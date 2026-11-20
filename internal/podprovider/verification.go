@@ -48,6 +48,17 @@ func outageReason(reason string) bool {
 	return reason == "CloudUnavailable" || reason == rateLimitedReason || reason == "ProviderNodeUnavailable"
 }
 
+func (r *Reconciler) throttleDelay(hint time.Duration) time.Duration {
+	wait := min(hint, maxRateLimitBackoff)
+	if wait <= 0 {
+		wait = pollInterval
+	}
+	if r.jitter != nil {
+		wait += r.jitter(min(wait/4, maxRateLimitJitter))
+	}
+	return wait
+}
+
 // rateLimited publishes RateLimited and waits as Cloud asked (pollInterval
 // when it named no wait), plus capped jitter. The wait never runs past the
 // verification deadline: throttling does not buy a guest more time.
@@ -57,13 +68,7 @@ func (r *Reconciler) rateLimited(ctx context.Context, pod *corev1.Pod, rec *reco
 	if err != nil || result.RequeueAfter <= 0 || (rec != nil && rec.TerminalStatus != nil) {
 		return result, err
 	}
-	wait := min(hint, maxRateLimitBackoff)
-	if wait <= 0 {
-		wait = pollInterval
-	}
-	if r.jitter != nil {
-		wait += r.jitter(min(wait/4, maxRateLimitJitter))
-	}
+	wait := r.throttleDelay(hint)
 	if rec != nil && rec.VerificationDeadline != nil {
 		remaining := rec.VerificationDeadline.Sub(r.now())
 		if remaining <= 0 {

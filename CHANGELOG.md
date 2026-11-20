@@ -46,6 +46,9 @@ changes from the commit history between their tags.
   only containers that still exist and have not exited, so the restarted plugin
   could report a smaller set than the pod ran and match an entry it should not
   ([docs/secrets.md](docs/secrets.md#the-report-is-a-high-water-mark)).
+- The Pod CVM provider releases a deleted Pod's instance during the grace
+  period once the guest reports completion or Cloud reports the instance
+  has ended.
 - The router tunnel no longer forwards sealed header names with an underscore
   to backends, so a client cannot pass `X-C8s_Exporter` to a backend that folds
   `_` into `-` ([docs/routes-evidence.md](docs/routes-evidence.md)).

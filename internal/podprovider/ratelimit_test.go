@@ -62,6 +62,7 @@ func TestRetryAfterParsing(t *testing.T) {
 		"soon":                          0,
 		"86400":                         maxRateLimitBackoff,
 		"Sun, 08 Nov 2026 12:00:42 GMT": 42 * time.Second,
+		"Sun, 08 Nov 2026 13:00:00 GMT": maxRateLimitBackoff,
 		"Sun, 08 Nov 2026 11:59:00 GMT": 0,
 	} {
 		if got := parseRetryAfter(value, now); got != want {

@@ -79,7 +79,7 @@ func parseRetryAfter(value string, now time.Time) time.Duration {
 		return time.Duration(min(seconds, int64(maxRateLimitBackoff/time.Second))) * time.Second
 	}
 	if at, err := http.ParseTime(value); err == nil && at.After(now) {
-		return at.Sub(now)
+		return min(at.Sub(now), maxRateLimitBackoff)
 	}
 	return 0
 }
