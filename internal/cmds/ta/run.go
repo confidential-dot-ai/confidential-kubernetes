@@ -218,7 +218,7 @@ func run(ctx context.Context, cfg config) error {
 			// keeps no sandbox ledger: release asks the inventory the sandbox
 			// token names, as issuance does.
 			secretsHandler.Store, secretsHandler.Bindings, secretsExplain.Bindings = replica.Secrets(), nil, nil
-			secretsOperator.Seal = replica.Seal
+			secretsOperator.Seal, secretsOperator.MaxValueBytes = replica.Seal, cfg.secretsMaxValueBytes
 		}
 		slog.Info("serving /secrets; release is gated on an allowlist entry carrying a secrets grant")
 	} else {

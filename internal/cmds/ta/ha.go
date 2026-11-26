@@ -370,7 +370,7 @@ func chainOperator(replica *taha.Replica, authorize taha.Authorizer) func(*http.
 	}
 }
 
-// secretsFollowChain binds a single replica's secrets routes to chainOperator.
+// secretsFollowChain binds a replica's secrets routes to chainOperator.
 func secretsFollowChain(replica *taha.Replica, authorize taha.Authorizer, write *secrets.OperatorHandler, explain *secrets.ExplainHandler) {
 	if write != nil {
 		write.Authorize = chainOperator(replica, authorize)
