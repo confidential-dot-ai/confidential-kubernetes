@@ -62,13 +62,59 @@ func positiveGeneration(text string) (uint64, bool) {
 
 func checkIntel() *cobra.Command {
 	return &cobra.Command{
-		Use:   "check-intel RAW-QUOTE MANIFEST OBJECT-DIRECTORY",
+		Use:   "check-intel RAW-QUOTE PROFILE MANIFEST SIGNATURE OBJECT-DIRECTORY",
 		Short: "Verify all objects of an Intel snapshot locally at the workstation's authenticated time",
-		Args:  cobra.ExactArgs(3),
+		Args:  cobra.ExactArgs(5),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return check(cmd.Context(), args[0], args[1], args[2], cmd.OutOrStdout())
+			at, err := siteTime(cmd.InOrStdin())
+			if err != nil {
+				return err
+			}
+			manifest, err := signedManifest(args[1], args[2], args[3], at)
+			if err != nil {
+				return err
+			}
+			return check(cmd.Context(), args[0], manifest, args[4], at, cmd.OutOrStdout())
 		},
 	}
+}
+
+// siteTime reads the authenticated site UTC the caller supplies on standard input.
+func siteTime(stdin io.Reader) (time.Time, error) {
+	stamp, err := io.ReadAll(io.LimitReader(stdin, 128))
+	if err != nil {
+		return time.Time{}, err
+	}
+	at, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(string(stamp)))
+	if err != nil || at.IsZero() {
+		return time.Time{}, errors.New("supply authenticated site UTC on standard input")
+	}
+	return at, nil
+}
+
+// signedManifest authenticates a manifest under the profile's media key and target.
+func signedManifest(profilePath, manifestPath, signaturePath string, at time.Time) (*sitecollateral.Manifest, error) {
+	profileBytes, err := os.ReadFile(profilePath)
+	if err != nil {
+		return nil, err
+	}
+	var profile sitecollateral.Profile
+	if err := strictjson.Unmarshal(profileBytes, &profile); err != nil {
+		return nil, err
+	}
+	key, err := sitecollateral.MediaKey([]byte(profile.MediaPublicKey))
+	if err != nil {
+		return nil, err
+	}
+	raw, err := readManifestFile(manifestPath)
+	if err != nil {
+		return nil, err
+	}
+	sig, err := os.ReadFile(signaturePath)
+	if err != nil {
+		return nil, err
+	}
+	return sitecollateral.Authenticate(raw, sig, key, profile.Target, at)
 }
 
 // intelResponses answers the quote verifier from the responses of one target.
@@ -87,18 +133,20 @@ func (r *intelResponses) Get(name string) (map[string][]string, []byte, error) {
 	return nil, nil, fmt.Errorf("candidate lacks Intel object %s", name)
 }
 
-// deadline verifies the enrolled quote through getter and returns the earliest
-// expiry of the responses, their issuers and the quote's PCK chain.
+// deadline verifies the enrolled quote through getter at the given time and
+// returns the earliest expiry of the responses, their issuers and the quote's
+// PCK chain.
 func (r *intelResponses) deadline(
 	ctx context.Context,
 	quotePath string,
 	getter trust.HTTPSGetter,
+	at time.Time,
 ) (time.Time, error) {
 	quote, err := os.ReadFile(quotePath)
 	if err != nil {
 		return time.Time{}, err
 	}
-	end, err := localverify.IntelMediaDeadline(ctx, quote, getter, time.Now())
+	end, err := localverify.IntelMediaDeadline(ctx, quote, getter, at)
 	if err != nil {
 		return time.Time{}, err
 	}
@@ -277,7 +325,7 @@ func prepare(
 		client:    client,
 		responses: &responses,
 	}
-	end, err := responses.deadline(ctx, quote, fetch)
+	end, err := responses.deadline(ctx, quote, fetch, time.Now())
 	if err != nil {
 		return err
 	}
@@ -325,30 +373,20 @@ func readManifestFile(path string) ([]byte, error) {
 func check(
 	ctx context.Context,
 	quote string,
-	path string,
+	m *sitecollateral.Manifest,
 	dir string,
+	at time.Time,
 	w io.Writer,
 ) error {
-	raw, err := readManifestFile(path)
+	responses, err := loadResponses(dir, m)
 	if err != nil {
 		return err
 	}
-	var m sitecollateral.Manifest
-	if err := strictjson.Unmarshal(raw, &m); err != nil {
-		return err
-	}
-	if m.Generation == 0 || m.Target == "" {
-		return errors.New("manifest requires a positive generation and a target")
-	}
-	responses, err := loadResponses(dir, &m)
+	end, err := responses.deadline(ctx, quote, responses, at)
 	if err != nil {
 		return err
 	}
-	end, err := responses.deadline(ctx, quote, responses)
-	if err != nil {
-		return err
-	}
-	if !time.Now().Before(m.ExpiresAt) || m.ExpiresAt.After(end) {
+	if !at.Before(m.ExpiresAt) || m.ExpiresAt.After(end) {
 		return fmt.Errorf("snapshot expiry %s outside Intel validity (ends %s)", m.ExpiresAt, end)
 	}
 	_, err = fmt.Fprintln(w, m.ExpiresAt.UTC().Format(time.RFC3339Nano))

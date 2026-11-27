@@ -1,7 +1,6 @@
 package collateral
 
 import (
-	"encoding/json"
 	"io"
 	"os"
 	"path/filepath"
@@ -14,7 +13,7 @@ import (
 
 func TestCheckRejectsExtraOrCorruptObjects(t *testing.T) {
 	dir := t.TempDir()
-	path := filepath.Join(dir, "manifest.json")
+
 	m := sitecollateral.Manifest{
 		Target:     "inventory",
 		Generation: 1,
@@ -23,18 +22,7 @@ func TestCheckRejectsExtraOrCorruptObjects(t *testing.T) {
 	}
 	run := func(want string) {
 		t.Helper()
-		raw, err := json.Marshal(m)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, raw, 0600); err != nil {
-			t.Fatal(err)
-		}
-		cmd := NewCmd()
-		cmd.SetArgs([]string{"check-intel", "reference-quote.bin", path, dir})
-		cmd.SilenceErrors = true
-		cmd.SilenceUsage = true
-		if err := cmd.ExecuteContext(t.Context()); err == nil || !strings.Contains(err.Error(), want) {
+		if err := check(t.Context(), "reference-quote.bin", &m, dir, time.Now(), io.Discard); err == nil || !strings.Contains(err.Error(), want) {
 			t.Fatalf("want %q, got %v", want, err)
 		}
 	}
@@ -48,12 +36,11 @@ func TestCheckRejectsExtraOrCorruptObjects(t *testing.T) {
 		t.Fatal(err)
 	}
 	run("invalid content digest")
-	m.Generation = 0
-	run("positive generation")
-	if err := os.WriteFile(path, make([]byte, sitecollateral.MaxManifestBytes+1), 0600); err != nil {
+	oversized := filepath.Join(dir, "manifest.json")
+	if err := os.WriteFile(oversized, make([]byte, sitecollateral.MaxManifestBytes+1), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := check(t.Context(), "reference-quote.bin", path, dir, io.Discard); err == nil || !strings.Contains(err.Error(), "manifest exceeds") {
+	if _, err := readManifestFile(oversized); err == nil || !strings.Contains(err.Error(), "manifest exceeds") {
 		t.Fatalf("want an oversized manifest refused, got %v", err)
 	}
 }
