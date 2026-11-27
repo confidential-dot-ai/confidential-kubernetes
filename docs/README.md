@@ -50,7 +50,7 @@ Everyone: [overview.md](overview.md), then [guarantees.md](guarantees.md).
 | [routes-evidence.md](routes-evidence.md) | explanation | Proving which routes the router serves |
 | **Operating a cluster** | | |
 | [operator.md](operator.md) | explanation | Running a cluster: install, the Trust Authority, the router |
-| [offline/guest.md](offline/guest.md) | how-to | Build the measured TA and worker against site trust anchors |
+| [offline/guest.md](offline/guest.md) | how-to | Build the measured TA and worker against site trust anchors and enrolled GPUs |
 | [cloud-ta.md](cloud-ta.md) | how-to | Where a cloud cluster's TA runs, the flows it needs, node pins on AKS and GKE |
 | [ta-ha.md](ta-ha.md) | reference | Trust Authority replica sets: the signed policy chain, its store, the operator commands and fork recovery |
 | [launch-configuration.md](launch-configuration.md) | reference | The launch document a measured worker boots with |

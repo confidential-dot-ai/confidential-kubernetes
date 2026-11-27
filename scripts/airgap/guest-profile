@@ -39,6 +39,14 @@ def is_registry_address(registry: str) -> bool:
     return re.fullmatch(r"[a-z0-9.-]+:[0-9]+", registry) is not None and 0 < int(registry.split(":")[1]) < 65536
 
 
+def enrolled_gpus(target: dict[str, object]) -> list[str]:
+    enrolled = target["gpuUEIDs"]
+    named = isinstance(enrolled, list) and all(isinstance(uid, str) and uid.strip() for uid in enrolled)
+    if not named or len(enrolled) != 8 or len(set(enrolled)) != 8:
+        raise ValueError("the disconnected worker requires eight distinct assigned GPU evidence UEIDs")
+    return sorted(enrolled)
+
+
 def site_registry(target: dict[str, str]) -> str:
     registry = target["registry"]
     if not is_registry_address(registry):
@@ -121,6 +129,7 @@ def build(site: Path, destination: Path, verifiers: Path, approval: Path) -> Non
     if not is_new_profile_dir(destination):
         raise ValueError("output must be a new directory named site-offline")
     target = json.loads((site / "target.json").read_bytes())
+    enrolled = enrolled_gpus(target)
     registry = site_registry(target)
     dns = site_address(target, "dnsIPv4")
     ntp = site_address(target, "ntpIPv4")
@@ -133,6 +142,7 @@ def build(site: Path, destination: Path, verifiers: Path, approval: Path) -> Non
         write_network_settings(etc, dns, ntp, registry)
         write(etc, "attestation-api/config.toml", service)
         copy_trust_anchors(site, etc / "c8s-site")
+        write(etc, "c8s-site/gpu-ueids.json", json.dumps(enrolled) + "\n")
         profile.rename(destination)
 
 
