@@ -129,6 +129,10 @@ def finalize(root: Path, profile: Path) -> None:
     install_approved(profile / "verifiers" / role, binaries / "attestation-api", hashes[role])
     install_approved(profile / "verifiers" / "c8s", binaries / "c8s", hashes["c8s"])
     probe_selected_tdx_helper(root)
+    if role == "worker":
+        unit = root / "etc/systemd/system/gpu-cc-enforce.service.d/90-enrollment.conf"
+        unit.parent.mkdir(parents=True, exist_ok=True)
+        unit.write_text("[Service]\nEnvironment=GPU_CC_ENROLLMENT=/etc/c8s-site/gpu-ueids.json\n")
 
 
 if __name__ == "__main__":

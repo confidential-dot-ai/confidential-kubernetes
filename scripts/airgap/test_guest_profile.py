@@ -42,6 +42,7 @@ def write_site(site: Path) -> None:
     (site / "collateral/profile.json").write_text('{"target":"fixture"}')
     (site / "registry-ca.pem").write_text("fixture")
     target = {
+        "gpuUEIDs": [f"enrolled-{n}" for n in range(8)],
         "registry": "registry.site:5000",
         "dnsIPv4": "10.0.0.53",
         "ntpIPv4": "10.0.0.123",
@@ -137,6 +138,8 @@ class GuestProfileTest(unittest.TestCase):
         self.approval.write_text(json.dumps(self.hashes))
 
     def assert_profile_contents(self, etc):
+        self.assertEqual(json.loads((etc / "c8s-site/gpu-ueids.json").read_text()),
+                         [f"enrolled-{n}" for n in range(8)])
         dns = (etc / "systemd/resolved.conf.d/90-site.conf").read_text()
         self.assertIn("DNS=\nDNS=10.0.0.53\n", dns)
         self.assertIn("FallbackDNS=\n", dns)
@@ -158,7 +161,7 @@ class GuestProfileTest(unittest.TestCase):
             self.assertIn(b"failed its in-guest", run_finalizer(self.profile, env).stderr)
             binary.write_bytes(STOCK_SERVICE)
             copy_with_libraries(root, Path("/bin/sh"))
-            self.assert_installs_approved(role, binary, env)
+            self.assert_installs_approved(role, root, env)
             self.assertIn(b"matches the pinned connected verifier", run_finalizer(self.profile, env).stderr)
             binary.write_bytes(STOCK_SERVICE)
             self.assert_rejects_unusable_helper(env)
@@ -170,10 +173,15 @@ class GuestProfileTest(unittest.TestCase):
         self.assertEqual(binary.read_bytes(), STOCK_SERVICE)
         shutil.copyfile(self.verifiers / role, candidate)
 
-    def assert_installs_approved(self, role, binary, env):
+    def assert_installs_approved(self, role, root, env):
+        binary = root / "usr/local/bin/attestation-api"
         result = run_finalizer(self.profile, env)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(digest(binary), self.hashes[role])
+        unit = root / "etc/systemd/system/gpu-cc-enforce.service.d/90-enrollment.conf"
+        self.assertEqual(unit.exists(), role == "worker")
+        if role == "worker":
+            self.assertIn("Environment=GPU_CC_ENROLLMENT=/etc/c8s-site/gpu-ueids.json", unit.read_text())
         self.assertEqual(subprocess.run([binary]).returncode, 0 if role == "ta" else 1)
         self.assertEqual((binary.parent / "c8s").read_bytes(), (self.verifiers / "c8s").read_bytes())
 
