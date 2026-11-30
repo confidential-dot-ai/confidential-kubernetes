@@ -20,8 +20,10 @@ private registry's host and port), `dnsIPv4` (the resolver before cluster
 DNS exists) and `ntpIPv4` (a private time server for the service clock).
 List eight independently enrolled evidence UEIDs in `gpuUEIDs`. The profile selects this inventory in a measured
 service drop-in. The worker requires this exact set in its nonce-bound, verified GPU claims before starting
-containerd. Missing GPUs, substituted identities and duplicate evidence fail
-the boot. Obtain UEIDs from authenticated evidence during enrollment.
+containerd. Missing or additional GPUs, substituted identities and duplicate
+evidence fail the boot. Obtain each UEID during enrollment as the exact `ueid`
+string of one device in `result.claims.nvidia_gpu.devices` of the worker's
+nonce-bound `/verify` verdict.
 Include `site/registry-ca.pem`, and save the verifier profile from
 [Site collateral for Intel TDX](site-collateral.md) as
 `site/collateral/profile.json`. Write `site/attestation-api.toml` from the
