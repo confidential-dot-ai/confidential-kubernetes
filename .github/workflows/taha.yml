@@ -67,7 +67,7 @@ jobs:
 
   result:
     # GitHub branch protection requires this check name.
-    name: CDS HA suite result
+    name: TA HA suite result
     runs-on: ubuntu-latest
     needs: [changes, harness]
     if: always()
