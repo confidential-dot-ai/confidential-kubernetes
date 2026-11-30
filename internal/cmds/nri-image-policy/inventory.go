@@ -154,6 +154,14 @@ func (b *admissionInventory) recovered() {
 	b.pendingExits = nil
 }
 
+// awaitingRecovery reports a startup check that has not yet recorded every
+// container it was handed.
+func (b *admissionInventory) awaitingRecovery() bool {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	return b.pendingExits != nil
+}
+
 // noteExit requires b.mu.
 func (b *admissionInventory) noteExit(containerID string, removed bool) {
 	if b.pendingExits != nil {
