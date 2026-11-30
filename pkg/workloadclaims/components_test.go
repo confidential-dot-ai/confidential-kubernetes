@@ -1,6 +1,7 @@
 package workloadclaims_test
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -147,6 +148,34 @@ func TestComponentSets(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A sidecar whose set entry binds its mount to a pod volume is on that set as
+// the Trust Authority reads the node's report, which names the volume.
+func TestASidecarInTheNodesReportIsOnItsSet(t *testing.T) {
+	entry := pinnedEntry(t, setMeshImg, allowlist.RoleMesh, "/mesh")
+	entry.Containers[0].Mounts.Rules = []allowlist.MountRule{{Destination: "/run/c8s", Kind: allowlist.MountEmptyDir, Source: "c8s-certs"}}
+	al := &allowlist.Allowlist{
+		Schema:     allowlist.Schema,
+		Components: map[string]allowlist.ComponentSet{"0.44.0": {Entries: map[string]allowlist.Workload{"c8s-mesh": entry}}},
+	}
+	mesh := reportedSidecar(setMeshImg, allowlist.RoleMesh, "/mesh")
+	mesh.Mounts = []allowlist.ObservedMount{{Destination: "/run/c8s", Volume: "c8s-certs", Class: allowlist.MountEmptyDir, Storage: allowlist.MountMemory}}
+	raw, err := json.Marshal(workloadclaims.SandboxDigestsResponse{Digests: []string{setMeshImg}, Containers: []workloadclaims.SandboxContainer{mesh}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var report workloadclaims.SandboxDigestsResponse
+	if err := json.Unmarshal(raw, &report); err != nil {
+		t.Fatal(err)
+	}
+	sets, err := workloadclaims.ComponentSets(al, report.Containers, setDeadline)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sets) != 1 || sets[0].Version != "0.44.0" {
+		t.Fatalf("sets = %v, want 0.44.0", sets)
 	}
 }
 

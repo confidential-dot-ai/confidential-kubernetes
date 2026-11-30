@@ -53,15 +53,17 @@ type PodClaims struct {
 	Containers           []SandboxContainer `json:"containers"`
 }
 
-// The Pod-only adapter preserves named source volumes, which the legacy node
-// callback omits. Host source paths are never serialized. Embedding retains
-// the existing observation field names; the explicit mounts member overrides
+// Host source paths are never serialized. Embedding retains the existing
+// observation field names; the explicit mounts member overrides
 // SandboxContainer.Mounts without emitting duplicate JSON keys.
 type podContainerWire struct {
 	SandboxContainer
 	Mounts     []podMountWire `json:"mounts"`
 	SpecDigest string         `json:"spec_digest"`
 }
+
+// podMountWire serializes the volume last, the field order the canonical bytes
+// and ContainerSpecDigest fix.
 type podMountWire struct {
 	allowlist.ObservedMount
 	Volume string `json:"volume,omitempty"`

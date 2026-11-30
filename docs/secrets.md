@@ -140,8 +140,8 @@ duplicates:
 `argv` is the effective command line a container ran, so release holds a
 sandbox to what its images were told to do, not only to which images ran.
 
-Mount evidence records each destination's class and storage, never the node
-path. `mounts: []` means no bind mounts were seen; a missing or null field means
+Mount evidence records each destination's class, storage and pod volume, never
+the node path. `mounts: []` means no bind mounts were seen; a missing or null field means
 the evidence is unavailable, on which `exact` and `deny` mount policies fail
 closed. Environment evidence is bounded, and a container whose share of it is
 missing or evicted fails an `env: match` policy; recovery depends on the cause —

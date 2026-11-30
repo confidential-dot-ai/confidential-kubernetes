@@ -26,7 +26,7 @@ type RunningContainer struct {
 type ObservedMount struct {
 	Destination      string       `json:"destination"`
 	Source           string       `json:"-"`
-	Volume           string       `json:"-"`
+	Volume           string       `json:"volume,omitempty"`
 	Class            MountClass   `json:"class"`
 	Storage          MountStorage `json:"storage"`
 	HostSourceDigest string       `json:"hostSourceDigest,omitempty"`
