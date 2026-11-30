@@ -238,7 +238,13 @@ entry's container; a launch the entry admits in any other pod is refused,
 naming the rule. Host ports are no part of it: they are declared or refused as
 for every other pod. Both rules read the containers the enforcer has recorded
 for each sandbox, so a restart recovers them with the containers it records
-again, and it records each grant under `/run/nri-image-policy-node-services` for the
+again. While a node service is declared, a pod whose records the enforcer
+cannot read, because one of its containers ran with no resolved image digest,
+starts no container, and while it lives no node service starts on the node. The
+refusal names that pod's sandbox, the enforcer logs the image whose digest it
+could not resolve, and deleting the pod lets node services start again. An
+enforcer whose config sets no `workload_claims.socket_dir` keeps no such
+records, and refuses every node service. The enforcer records each grant under `/run/nri-image-policy-node-services` for the
 runtime wrapper's floor, removed with the container
 ([node-exec-mode.md](node-exec-mode.md#the-privilege-floor)). The operator key
 therefore runs code as root on a worker; that is the cost of fixing a node

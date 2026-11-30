@@ -359,19 +359,20 @@ func (b *admissionInventory) podSnapshot(sandboxID string) ([]workloadclaims.San
 	return containers, b.revision, err
 }
 
-// containersBySandbox is every live sandbox's recorded containers.
-func (b *admissionInventory) containersBySandbox() map[string][]workloadclaims.SandboxContainer {
+// containersBySandbox is every live sandbox's recorded containers, or an error
+// naming a sandbox whose records cannot be read.
+func (b *admissionInventory) containersBySandbox() (map[string][]workloadclaims.SandboxContainer, error) {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 	bySandbox := make(map[string][]workloadclaims.SandboxContainer, len(b.sandboxes))
 	for sandboxID := range b.sandboxes {
 		_, containers, err := b.admitted[sandboxID].Snapshot(nil)
 		if err != nil {
-			continue
+			return nil, fmt.Errorf("sandbox %s %w", sandboxID, err)
 		}
 		bySandbox[sandboxID] = containers
 	}
-	return bySandbox
+	return bySandbox, nil
 }
 
 // liveContainerBeside names a container the sandbox runs other than
@@ -400,10 +401,11 @@ func (p *plugin) recordedContainers(sandboxID string) ([]workloadclaims.SandboxC
 }
 
 // recordedBySandbox is the recorded containers of every sandbox the inventory
-// knows, by sandbox ID. A sandbox whose answer is closed is left out.
-func (p *plugin) recordedBySandbox() map[string][]workloadclaims.SandboxContainer {
+// knows, by sandbox ID, or an error where the node keeps no inventory or one
+// sandbox's records cannot be read.
+func (p *plugin) recordedBySandbox() (map[string][]workloadclaims.SandboxContainer, error) {
 	if p.inventory == nil {
-		return nil
+		return nil, errors.New("this node records no pod's containers")
 	}
 	return p.inventory.containersBySandbox()
 }
