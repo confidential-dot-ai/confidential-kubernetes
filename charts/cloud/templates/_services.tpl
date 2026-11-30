@@ -40,6 +40,4 @@ enabled = false
 [attestation]
 enabled = true
 
-[certs]
-cache_max_entries = 1024
 {{- end -}}
