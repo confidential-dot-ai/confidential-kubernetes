@@ -101,6 +101,34 @@ func TestASetRefusesARolledBackSecret(t *testing.T) {
 	}
 }
 
+// A secret entry naming a value the store does not hold, or one sealed for
+// another path, is refused: the path keeps the value it had.
+func TestASetRefusesASecretEntryItCannotRelease(t *testing.T) {
+	s := newSet(t, 3)
+	s.bootstrap()
+	ctx := context.Background()
+	held := []byte("held-value")
+	s.putSecret(0, "/app/db", held)
+	n := s.node(0)
+	other, err := n.Seal(ctx, "/app/other", []byte("for-another-path"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	elsewhere, err := cdschain.ParseHash(other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, sealed := range map[string]cdschain.Hash{"a value the store does not hold": {7}, "a value sealed for another path": elsewhere} {
+		payload, _ := json.Marshal(cdschain.Secret{Path: "/app/db", Sealed: &sealed})
+		head := n.State().Head
+		e := s.sign(cdschain.Body{Cluster: "lane", Seq: head.Seq + 1, Prev: head.Hash, Type: cdschain.TypeSecret, Payload: payload})
+		if _, done, err := n.Submit(ctx, e); done || !errors.Is(err, ErrInvalid) {
+			t.Fatalf("an entry naming %s: done=%v %v, want ErrInvalid", name, done, err)
+		}
+	}
+	s.released("/app/db", held)
+}
+
 // A set generates no secret: a workload's create finds the operator's value
 // or is refused.
 func TestASetGeneratesNoSecret(t *testing.T) {

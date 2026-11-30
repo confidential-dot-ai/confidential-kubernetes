@@ -82,20 +82,44 @@ func (s setSecrets) Get(ctx context.Context, path string) ([]byte, error) {
 	s.r.mu.Lock()
 	st := s.r.store
 	s.r.mu.Unlock()
-	sctx, cancel := context.WithTimeout(ctx, s.r.cfg.StoreTimeout)
+	return s.r.openSealed(ctx, st, path, h)
+}
+
+// openSealed reads the value st holds under h and opens it for path.
+func (r *Replica) openSealed(ctx context.Context, st Store, path string, h cdschain.Hash) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, r.cfg.StoreTimeout)
 	defer cancel()
-	sealed, err := st.GetEntry(sctx, h)
+	sealed, err := st.GetEntry(ctx, h)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: the store is unreachable: %w", ErrUnavailable, err)
 	}
 	if sealedHash(sealed) != h {
 		return nil, fmt.Errorf("the store does not hold the value the chain names for %s", path)
 	}
-	aead, err := s.r.secretKey()
+	aead, err := r.secretKey()
 	if err != nil {
 		return nil, err
 	}
 	return aead.Open(nil, nil, sealed, []byte(path))
+}
+
+// secretHeld refuses a secret entry naming a value st does not hold or that
+// does not open for its path: the entry would leave the path with no value
+// a replica can release. It reports whether it read the store.
+func (r *Replica) secretHeld(ctx context.Context, st Store, b cdschain.Body) (read bool, err error) {
+	if b.Type != cdschain.TypeSecret {
+		return false, nil
+	}
+	var p cdschain.Secret
+	if err := cdschain.DecodeStrict(b.Payload, &p); err != nil || p.Sealed == nil {
+		return false, nil
+	}
+	if _, err := r.openSealed(ctx, st, p.Path, *p.Sealed); errors.Is(err, ErrUnavailable) {
+		return true, err
+	} else if err != nil {
+		return true, fmt.Errorf("%w: %w; run c8s secrets put again", ErrInvalid, err)
+	}
+	return true, nil
 }
 
 // PutIfAbsent generates nothing: a path the operator wrote is held, any

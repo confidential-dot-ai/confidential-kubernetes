@@ -622,6 +622,8 @@ func (r *Replica) Submit(ctx context.Context, e cdschain.Entry) (cdschain.Head, 
 // accepted entry returns its original head without another store write.
 func (r *Replica) swap(ctx context.Context, entry func(*cdschain.State) (cdschain.Entry, error), serving bool) (cdschain.Head, cdschain.Entry, error) {
 	var e cdschain.Entry
+	// heldIn is the store a secret entry's value was last found in.
+	var heldIn Store
 	for attempt := 1; ; attempt++ {
 		raw, err := r.refresh(ctx)
 		if err != nil {
@@ -679,6 +681,19 @@ func (r *Replica) swap(ctx context.Context, entry func(*cdschain.State) (cdschai
 		}
 		if err != nil {
 			return cdschain.Head{}, e, fmt.Errorf("%w: %w", ErrInvalid, err)
+		}
+		// Only for an entry that verified, and in the store the head moves in.
+		if heldIn != st {
+			read, err := r.secretHeld(ctx, st, b)
+			if err != nil {
+				return cdschain.Head{}, e, err
+			}
+			if heldIn = st; read {
+				// The read took time the checks above did not count: make
+				// them again, which is no retry of a lost swap.
+				attempt--
+				continue
+			}
 		}
 		data, err := e.Encode()
 		if err != nil {
