@@ -1,12 +1,16 @@
 package collateral
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
+	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -18,11 +22,23 @@ import (
 
 	"github.com/google/go-tdx-guest/pcs"
 
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/cmdsutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/sitecollateral"
 )
 
 // openSiteSnapshot serves one object per name as a signed site snapshot and reads it back.
 func openSiteSnapshot(t *testing.T, objects map[string]http.Header) *sitecollateral.Snapshot {
+	t.Helper()
+	path, _ := serveSite(t, objects)
+	snapshot, err := sitecollateral.Open(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return snapshot
+}
+
+// serveSite serves one object per name as a signed site snapshot and returns its profile.
+func serveSite(t *testing.T, objects map[string]http.Header) (string, *httptest.Server) {
 	t.Helper()
 	pub, key, err := ed25519.GenerateKey(nil)
 	if err != nil {
@@ -87,11 +103,53 @@ func openSiteSnapshot(t *testing.T, objects map[string]http.Header) *sitecollate
 	if err := os.WriteFile(path, profile, 0600); err != nil {
 		t.Fatal(err)
 	}
-	snapshot, err := sitecollateral.Open(t.Context(), path)
+	return path, server
+}
+
+// TestSelectedTDXPrintsTheSelectionOrExitsUnavailable runs the helper as the measured verifier does.
+func TestSelectedTDXPrintsTheSelectionOrExitsUnavailable(t *testing.T) {
+	chain := func(header string) http.Header {
+		return http.Header{header: {"issuer%20chain"}}
+	}
+	profile, server := serveSite(t, map[string]http.Header{
+		pcs.TcbInfoURL("00a06d080000"): chain("Tcb-Info-Issuer-Chain"),
+		pcs.QeIdentityURL():            chain("Sgx-Enclave-Identity-Issuer-Chain"),
+		pcs.PckCrlURL("platform"):      chain("Sgx-Pck-Crl-Issuer-Chain"),
+		rootCRLURL:                     nil,
+	})
+	run := func() ([]byte, error) {
+		var out bytes.Buffer
+		cmd := selectedTDX()
+		cmd.SilenceUsage = true // as the c8s root command sets it
+		cmd.SetOut(&out)
+		cmd.SetErr(io.Discard)
+		cmd.SetArgs([]string{profile})
+		err := cmd.ExecuteContext(t.Context())
+		return out.Bytes(), err
+	}
+
+	printed, err := run()
 	if err != nil {
 		t.Fatal(err)
 	}
-	return snapshot
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(printed, &fields); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"expires_at", "generation", "objects", "sha256", "time"}
+	if got := slices.Sorted(maps.Keys(fields)); !slices.Equal(got, want) {
+		t.Fatalf("printed fields %v, want %v", got, want)
+	}
+
+	server.Close()
+	printed, err = run()
+	var status *cmdsutil.ExitStatusError
+	if !errors.As(err, &status) || status.Status != 3 {
+		t.Fatalf("an unreachable site: %v, want exit status 3", err)
+	}
+	if len(printed) != 0 {
+		t.Fatalf("printed %q without a selection", printed)
+	}
 }
 
 func TestIntelObjects(t *testing.T) {
