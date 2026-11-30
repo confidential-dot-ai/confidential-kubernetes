@@ -107,7 +107,6 @@ type Replica struct {
 	store      Store
 	credential []byte
 	storeErr   string
-	storeSeq   uint64 // the seq of the last store head that verified
 	chain      []cdschain.Entry
 	state      *cdschain.State // nil until genesis or a handoff
 	heard      map[int]heard
@@ -255,11 +254,12 @@ func (r *Replica) refusalLocked() error {
 }
 
 // memberAheadSeqLocked is the highest head seq a current member's pong named
-// within T, if it is above the store's last read head; else 0.
-func (r *Replica) memberAheadSeqLocked() uint64 {
+// within T, if it is above read, the seq of a store head the caller's own
+// read verified; else 0.
+func (r *Replica) memberAheadSeqLocked(read uint64) uint64 {
 	ahead := uint64(0)
 	for slot, h := range r.heard {
-		if h.key == r.state.Members[slot] && time.Since(h.at) < r.cfg.Gossip && h.seq > r.storeSeq {
+		if h.key == r.state.Members[slot] && time.Since(h.at) < r.cfg.Gossip && h.seq > read {
 			ahead = max(ahead, h.seq)
 		}
 	}
@@ -346,9 +346,6 @@ func (r *Replica) refresh(ctx context.Context) ([]byte, error) {
 func (r *Replica) reconcile(ctx context.Context, st Store, raw []byte) ([]byte, error) {
 	if raw == nil {
 		// An empty store: wiped, or before entry 0 (written create-if-absent).
-		r.mu.Lock()
-		r.storeSeq = 0
-		r.mu.Unlock()
 		return r.writeForward(ctx, st, nil, 0)
 	}
 	var h cdschain.Head
@@ -358,9 +355,6 @@ func (r *Replica) reconcile(ctx context.Context, st Store, raw []byte) ([]byte, 
 	r.mu.Lock()
 	held, from := r.state.Head, r.walkFromLocked(h.Seq)
 	inChain := r.holdsLocked(h)
-	if inChain {
-		r.storeSeq = h.Seq
-	}
 	r.mu.Unlock()
 	switch {
 	case inChain && h.Seq == held.Seq:
@@ -378,12 +372,6 @@ func (r *Replica) reconcile(ctx context.Context, st Store, raw []byte) ([]byte, 
 	} else if err != nil {
 		return nil, err
 	}
-	// Only a head that verified says how far the store has come: an
-	// unverified seq would hide a member that is ahead. A newer read may
-	// have verified a later head while this one walked.
-	r.mu.Lock()
-	r.storeSeq = max(r.storeSeq, h.Seq)
-	r.mu.Unlock()
 	return raw, nil
 }
 
@@ -637,8 +625,16 @@ func (r *Replica) swap(ctx context.Context, entry func(*cdschain.State) (cdschai
 		if err != nil {
 			return cdschain.Head{}, e, err
 		}
+		// The head this read verified, not one another read left behind,
+		// says whether a member is ahead of the store.
+		var read cdschain.Head
+		if raw != nil {
+			if err := cdschain.DecodeStrict(raw, &read); err != nil {
+				return cdschain.Head{}, e, fmt.Errorf("%w: the store head this replica read: %w", ErrUnavailable, err)
+			}
+		}
 		r.mu.Lock()
-		state, halted, st, ahead := r.state, r.fork != nil, r.store, r.memberAheadSeqLocked()
+		state, halted, st, ahead := r.state, r.fork != nil, r.store, r.memberAheadSeqLocked(read.Seq)
 		var notServing error
 		if serving && !halted {
 			notServing = r.refusalLocked()

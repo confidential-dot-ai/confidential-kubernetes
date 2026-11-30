@@ -1072,8 +1072,8 @@ func TestReplicaLearnsItsSlot(t *testing.T) {
 	}
 }
 
-// A store head that does not verify does not say how far the store has come:
-// a member's pong above the last verified head still counts as ahead.
+// A store read that did not verify leaves nothing behind for a write to judge
+// a member by: the write compares a pong with the head its own read verified.
 func TestUnverifiedStoreHeadKeepsAMemberAhead(t *testing.T) {
 	s := newSet(t, 3)
 	s.bootstrap()
@@ -1082,6 +1082,7 @@ func TestUnverifiedStoreHeadKeepsAMemberAhead(t *testing.T) {
 	n.setStore(stale) // the store withholds the write below from this replica
 	n.cancel()        // no rounds: only the pong set below
 	time.Sleep(T)
+	old := n.State().Head
 	head := s.write(0)
 	bogus, _ := json.Marshal(cdschain.Head{V: cdschain.Version, Cluster: "lane", Seq: head.Seq + 1000, Hash: cdschain.Hash{1}})
 	if _, err := n.reconcile(context.Background(), stale, bogus); !errors.Is(err, ErrUnavailable) {
@@ -1089,9 +1090,12 @@ func TestUnverifiedStoreHeadKeepsAMemberAhead(t *testing.T) {
 	}
 	n.mu.Lock()
 	n.heard[0] = heard{key: n.state.Members[0], at: time.Now(), seq: head.Seq}
-	ahead := n.memberAheadSeqLocked()
+	below, at := n.memberAheadSeqLocked(old.Seq), n.memberAheadSeqLocked(head.Seq)
 	n.mu.Unlock()
-	if ahead != head.Seq {
-		t.Fatalf("ahead = %d, not the member's head %d", ahead, head.Seq)
+	if below != head.Seq || at != 0 {
+		t.Fatalf("ahead of %d = %d, ahead of %d = %d", old.Seq, below, head.Seq, at)
+	}
+	if _, _, err := n.commit(context.Background(), fixed(s.entry(old, 2)), false); !errors.Is(err, ErrUnavailable) || !strings.Contains(err.Error(), "gossiped head") {
+		t.Fatalf("a write below a gossiped head after an unverified read: %v", err)
 	}
 }
