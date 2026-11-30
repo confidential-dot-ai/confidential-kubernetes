@@ -113,7 +113,7 @@ class GuestProfileTest(unittest.TestCase):
         self.approval.write_text(json.dumps(self.hashes))
         self.assert_rejects_configs()
         (self.site / "attestation-api.toml").write_text(CONFIG)
-        self.assert_rejects_missing_enrollment()
+        self.assert_rejects_gpu_assignments()
         self.assert_rejects_unapproved_verifier()
         self.build()
         self.assert_profile_contents(self.output / "mkosi.extra/etc")
@@ -131,12 +131,17 @@ class GuestProfileTest(unittest.TestCase):
                     self.build()
                 self.assertFalse(self.output.exists())
 
-    def assert_rejects_missing_enrollment(self):
+    def assert_rejects_gpu_assignments(self):
         target = json.loads((self.site / "target.json").read_text())
-        (self.site / "target.json").write_text(json.dumps({key: target[key] for key in target if key != "gpuUEIDs"}))
-        with self.assertRaisesRegex(ValueError, "eight distinct assigned GPU evidence UEIDs"):
-            self.build()
-        self.assertFalse(self.output.exists())
+        enrolled = target["gpuUEIDs"]
+        unenrolled = {key: target[key] for key in target if key != "gpuUEIDs"}
+        for rejected in (None, {"ueid": enrolled[0]}, enrolled[:7], enrolled[:7] + enrolled[:1], enrolled[:7] + [" "]):
+            with self.subTest(gpuUEIDs=rejected):
+                listed = unenrolled if rejected is None else unenrolled | {"gpuUEIDs": rejected}
+                (self.site / "target.json").write_text(json.dumps(listed))
+                with self.assertRaisesRegex(ValueError, "eight distinct assigned GPU evidence UEIDs"):
+                    self.build()
+                self.assertFalse(self.output.exists())
         (self.site / "target.json").write_text(json.dumps(target))
 
     def assert_rejects_unapproved_verifier(self):

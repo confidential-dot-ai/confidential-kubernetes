@@ -23,7 +23,8 @@ service drop-in. The worker requires this exact set in its nonce-bound, verified
 containerd. Missing or additional GPUs, substituted identities and duplicate
 evidence fail the boot. Obtain each UEID during enrollment as the exact `ueid`
 string of one device in `result.claims.nvidia_gpu.devices` of the worker's
-nonce-bound `/verify` verdict. To change the enrolled set, regenerate the
+nonce-bound `/verify` verdict. A `ueid` is not the GPU UUID the driver reports.
+To change the enrolled set, regenerate the
 profile with the new `gpuUEIDs` and rebuild the worker image.
 Include `site/registry-ca.pem`, and save the verifier profile from
 [Site collateral for Intel TDX](site-collateral.md) as
