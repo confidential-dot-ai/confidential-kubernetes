@@ -129,11 +129,12 @@ func (p *plugin) sandboxHolding(snap *policySnapshot, recorded map[string][]work
 
 // noteNodeService records a node service's grant for the runtime wrapper's
 // privilege floor, and refuses a container of a pod the node-service rules do
-// not admit. The record belongs to the validation hook, as the capability
-// grant does: the wrapper reads it at the create.
-func (p *plugin) noteNodeService(ctx context.Context, snap *policySnapshot, observed observedContainer) error {
-	service, err := p.nodeServiceOf(ctx, snap, observed)
-	if err != nil {
+// not admit, unless the policy mode is audit. The record belongs to the
+// validation hook, as the capability grant does: the wrapper reads it at the
+// create. A refused container is granted nothing.
+func (p *plugin) noteNodeService(ctx context.Context, cfg *config, snap *policySnapshot, observed observedContainer) error {
+	service, refusal := p.nodeServiceAtValidation(ctx, snap, observed)
+	if err := p.enforcedNodeServiceRefusal(cfg, observed, refusal); err != nil {
 		return err
 	}
 	var granted [][]string
@@ -148,4 +149,30 @@ func (p *plugin) noteNodeService(ctx context.Context, snap *policySnapshot, obse
 			"container", observed.ctr.GetId(), "error", err)
 	}
 	return nil
+}
+
+// enforcedNodeServiceRefusal is a refusal of the node-service rules as the
+// sandbox policy and the policy mode hold it at validation.
+func (p *plugin) enforcedNodeServiceRefusal(cfg *config, observed observedContainer, refusal error) error {
+	err := p.sandboxedNodeServiceRefusal(cfg, observed, refusal)
+	if cfg.Policy.Mode == ModeAudit {
+		return nil
+	}
+	return err
+}
+
+// sandboxedNodeServiceRefusal is a refusal of the node-service rules as the
+// sandbox policy holds it: off ignores it, audit records and admits it, and
+// enforce records and returns it.
+func (p *plugin) sandboxedNodeServiceRefusal(cfg *config, observed observedContainer, refusal error) error {
+	if refusal == nil || !cfg.sandboxObserved() {
+		return nil
+	}
+	subject := containerSubject(nodeServiceRule, observed.pod, observed.ctr, observed.imageRef)
+	if cfg.sandboxMode() == SandboxAudit {
+		p.auditPrivilege(subject, refusal)
+		return nil
+	}
+	p.denyPrivilege(subject, refusal)
+	return refusal
 }

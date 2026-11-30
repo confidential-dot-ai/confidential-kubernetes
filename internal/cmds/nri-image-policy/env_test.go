@@ -743,6 +743,9 @@ func TestASecondNodeServiceWaitsUntilTheRunningOneIsRecorded(t *testing.T) {
 	if grant, err := ReadNodeServiceGrant(p.nodeServiceGrants.dir, ctr.GetId()); err != nil || grant.Granted() {
 		t.Fatalf("ReadNodeServiceGrant = %+v, %v, want no grant", grant, err)
 	}
+	if refusal := p.inventory.denial(second.GetId()); refusal != nil {
+		t.Fatalf("the wait recorded the refusal %v against the pod", refusal)
+	}
 
 	p.SetReady()
 	p.RunDeferredCheck(t.Context())
