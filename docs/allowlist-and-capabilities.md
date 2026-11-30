@@ -425,7 +425,9 @@ asks the API server to delete the Pod, so its controller replaces it on a set
 in force. A main container left without its sidecars would be cut off from the
 mesh and would still hold its secrets, and a dropped delete would otherwise
 leave the kubelet starting it again. A pod a newer set also admits runs on when
-the older set ends.
+the older set ends. The Trust Authority refuses a certificate and a secret to a
+pod with a container whose launch only ended sets declare
+([armtls.md](armtls.md#sandbox-identity)).
 
 A node must also keep up with the Trust Authority. A poll is **fresh** when its reply, a
 304 included, names by ETag the document the node applies, so a document the
