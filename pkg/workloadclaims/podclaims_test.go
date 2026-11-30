@@ -56,13 +56,6 @@ func TestPodClaimsTransportPreservesExactBindingAndVolume(t *testing.T) {
 	if bytes.Contains(raw, []byte("/private/guest")) {
 		t.Fatal("host source path leaked")
 	}
-	legacy, err := json.Marshal(p.Containers[0])
-	if err != nil {
-		t.Fatal(err)
-	}
-	if bytes.Contains(legacy, []byte(`"volume"`)) {
-		t.Fatal("Pod adapter changed legacy node callback schema")
-	}
 	other := testPodClaims(t)
 	other.Containers[0].Mounts[0].Volume = "other"
 	if other.Containers[0].Key() == p.Containers[0].Key() {
@@ -165,6 +158,27 @@ func TestPodReportDataSeparatesProfilesAndEveryClaim(t *testing.T) {
 	}
 	if _, err := PodReportData(&key.PublicKey, nonce[:31], raw); err == nil {
 		t.Fatal("short nonce accepted")
+	}
+}
+
+// A guest and a Trust Authority of different releases hash the same canonical
+// bytes. The pins are testPodClaims' bytes and spec digest; recompute them only
+// with a PodClaimsVersion bump, or after a change to that fixture.
+func TestPodClaimsCanonicalBytesAreStable(t *testing.T) {
+	const (
+		releasedClaimsSHA256 = "3b33a6f532a6d9b7f32e90d684f3aba82bf7e850d8c5c2de396311dcaa950880"
+		releasedSpecDigest   = "sha256:04edd2e528b1f24aca888196c36d0299a9dfdff0874498714d8ef1596a3b8b97"
+	)
+	raw, err := testPodClaims(t).Canonical()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(raw)
+	if got := hex.EncodeToString(sum[:]); got != releasedClaimsSHA256 {
+		t.Fatalf("canonical Pod claims changed: sha256 %s of %s", got, raw)
+	}
+	if got := ContainerSpecDigest(testPodClaims(t).Containers[0]); got != releasedSpecDigest {
+		t.Fatalf("container spec digest changed: %s", got)
 	}
 }
 

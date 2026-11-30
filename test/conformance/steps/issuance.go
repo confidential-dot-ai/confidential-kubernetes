@@ -31,8 +31,8 @@ import (
 // the operator's verifier.
 func registerIssuance(sc *godog.ScenarioContext) {
 	sc.Step(`^"([^"]*)" carries a workload ID$`, carriesWorkloadID)
-	sc.Step(`^"([^"]*)" holds a leaf the (?:Trust Authority|CDS) issued$`, holdsLeaf)
-	sc.Step(`^"([^"]*)" holds no leaf the (?:Trust Authority|CDS) issued$`, holdsNoLeaf)
+	sc.Step(`^"([^"]*)" holds a leaf the Trust Authority issued$`, holdsLeaf)
+	sc.Step(`^"([^"]*)" holds no leaf the Trust Authority issued$`, holdsNoLeaf)
 	sc.Step(`^"([^"]*)" renews its leaf$`, renewsLeaf)
 	sc.Step(`^the leaf "([^"]*)" holds has been replaced$`, leafReplaced)
 	sc.Step(`^the leaf "([^"]*)" holds is the one it held before$`, leafUnchanged)
@@ -49,7 +49,7 @@ func registerIssuance(sc *godog.ScenarioContext) {
 	sc.Step(`^the extended key usage of the leaf "([^"]*)" holds includes "([^"]*)"$`, leafExtKeyUsage)
 	sc.Step(`^the leaf "([^"]*)" holds is read$`, leafRead)
 	sc.Step(`^its TTL is at most (\d+) hours$`, leafTTLAtMost)
-	sc.Step(`^it does not chain to the mesh CA the (?:Trust Authority|CDS) now serves$`, leafDoesNotChainToServedCA)
+	sc.Step(`^it does not chain to the mesh CA the Trust Authority now serves$`, leafDoesNotChainToServedCA)
 	sc.Step(`^its matched workload records the version of the served allowlist$`, matchedRecordsVersion)
 	sc.Step(`^its matched workload records the digest of the served allowlist$`, matchedRecordsDigest)
 	sc.Step(`^both containers of "([^"]*)" hold the same leaf$`, containersShareLeaf)
@@ -60,10 +60,10 @@ func registerIssuance(sc *godog.ScenarioContext) {
 	sc.Step(`^the relying party expects the matched workload name "([^"]*)"$`, relyingPartyExpectsWorkload)
 	sc.Step(`^the relying party verifies the leaf "([^"]*)" holds$`, relyingPartyVerifies)
 	sc.Step(`^the relying party (accepts|rejects) that leaf$`, relyingPartyVerdict)
-	sc.Step(`^the (?:Trust Authority|CDS) pins launch digests$`, taPinsDigests)
-	sc.Step(`^the (?:Trust Authority|CDS) has an empty pin set$`, taEmptyPins)
+	sc.Step(`^the Trust Authority pins launch digests$`, taPinsDigests)
+	sc.Step(`^the Trust Authority has an empty pin set$`, taEmptyPins)
 	sc.Step(`^IP SAN binding is (on|off)$`, ipSANBinding)
-	sc.Step(`^the configured node address range of the (?:Trust Authority|CDS) covers no node$`, inventoryRangeCoversNoNode)
+	sc.Step(`^the configured node address range of the Trust Authority covers no node$`, inventoryRangeCoversNoNode)
 	sc.Step(`^the sandbox inventory on node "([^"]*)" restarts$`, inventoryRestarts)
 }
 
