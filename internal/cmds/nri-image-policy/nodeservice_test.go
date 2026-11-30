@@ -428,3 +428,28 @@ func TestOnlyTheNodeServiceMarkExcusesThePrivilege(t *testing.T) {
 		t.Fatalf("verdict = %d %q, want a host-privilege refusal", verdict, reason)
 	}
 }
+
+// A pod CVM admits no node service: a launch a node-service entry pins is held
+// to the host-privilege rules, and admission records no grant for the floor.
+func TestAPodCVMAdmitsNoNodeService(t *testing.T) {
+	p := nodeServicePlugin(t, nil)
+	pod := nodeServicePod(testSandboxID, testPodUID)
+	p.cfg.Allowlist.NodeTCB = false
+	p.cfg.Pod = &podConfig{
+		UID:       pod.GetUid(),
+		Namespace: pod.GetNamespace(),
+		Name:      pod.GetName(),
+		Images:    map[string]string{nodeServiceEntry: pushDigestB},
+	}
+	ctr := nodeServiceLaunch(pod)
+	if verdict, reason := admitNodeService(t, p, pod, ctr); verdict != verdictDeny || !strings.Contains(reason, "host privilege") {
+		t.Fatalf("verdict = %d %q, want a host-privilege refusal", verdict, reason)
+	}
+	req := &api.ValidateContainerAdjustmentRequest{Pod: pod, Container: ctr}
+	if err := p.ValidateContainerAdjustment(t.Context(), req); err != nil {
+		t.Fatalf("validation refused the launch: %v", err)
+	}
+	if grant, err := ReadNodeServiceGrant(p.nodeServiceGrants.dir, ctr.GetId()); err != nil || grant.Granted() {
+		t.Fatalf("ReadNodeServiceGrant = %+v, %v, want no grant", grant, err)
+	}
+}

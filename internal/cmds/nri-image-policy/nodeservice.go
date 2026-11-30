@@ -15,8 +15,8 @@ import (
 // (nodetcb.go), host ports aside, and records the grant for the runtime
 // wrapper's floor (nodeservicegrants.go). The control plane writes the pod, so
 // two rules hold it to what the entry leaves: the container runs alone in its
-// pod, and one pod of that entry runs on the node. See
-// docs/allowlist-and-capabilities.md.
+// pod, and one pod of that entry runs on the node. A pod CVM admits no node
+// service. See docs/allowlist-and-capabilities.md.
 
 // nodeServiceRule names the rule in a refusal's log and audit record.
 const nodeServiceRule = "node_service"
@@ -28,7 +28,7 @@ const nodeServiceRule = "node_service"
 // The digest is resolved only where the applied document declares a node
 // service, so an ordinary container costs no containerd round-trip.
 func (p *plugin) nodeServiceOf(ctx context.Context, snap *policySnapshot, observed observedContainer) (allowlist.NodeServiceRef, error) {
-	if !p.policy.declaresNodeService(snap) {
+	if !p.admitsNodeServices(snap) {
 		return allowlist.NodeServiceRef{}, nil
 	}
 	service, _ := p.policy.nodeServiceOf(snap, p.observedLaunch(ctx, observed))
@@ -36,6 +36,12 @@ func (p *plugin) nodeServiceOf(ctx context.Context, snap *policySnapshot, observ
 		return allowlist.NodeServiceRef{}, err
 	}
 	return service, nil
+}
+
+// admitsNodeServices reports a node that is not a pod CVM whose applied
+// document declares a node service.
+func (p *plugin) admitsNodeServices(snap *policySnapshot) bool {
+	return !p.cfg.podRole() && p.policy.declaresNodeService(snap)
 }
 
 // nodeServiceRefusal is why this container may not run in this sandbox, nil

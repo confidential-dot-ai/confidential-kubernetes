@@ -230,9 +230,11 @@ config whose static-pod entry declares host ports or capabilities is refused.
 
 A component set in force grants one more exemption: an entry marked
 `nodeService` names a pod of one container serving the whole node, such as
-`volumed`, and its container is excused exactly what a static pod the measured
-base pins is excused. The entry pins the launch whole — digest, command, args,
-environment and mounts — and the enforcer grants the exemption only while that
+`volumed`, and its container is excused the host-privilege rules a static pod
+the measured base pins is excused. A pod CVM admits no node service. The entry
+pins the launch's digest, command, args, environment and mounts, and the
+runtime wrapper's floor keeps its working directory off data and host mounts.
+The enforcer grants the exemption only while that
 container is the only one of its pod and no other pod on the node runs that
 entry's container; a launch the entry admits in any other pod is refused,
 naming the rule. Host ports are no part of it: they are declared or refused as
