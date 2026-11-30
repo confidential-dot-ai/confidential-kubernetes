@@ -17,7 +17,8 @@ import (
 	"crypto/x509/pkix"
 	"encoding/asn1"
 	"fmt"
-	"regexp"
+
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/setversion"
 )
 
 // OIDComponentSet identifies the component-set extension (see
@@ -25,10 +26,6 @@ import (
 //
 //	1.3.6.1.4.1.66378.1.11 - component set extension
 var OIDComponentSet = asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 66378, 1, 11}
-
-// componentVersionPattern is the version grammar a component set is keyed by:
-// MAJOR.MINOR.PATCH, each a decimal number without a leading zero.
-var componentVersionPattern = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
 
 // ComponentSet names the component set a leaf's pod is on.
 type ComponentSet struct {
@@ -41,7 +38,7 @@ type ComponentSet struct {
 // componentSetASN1 is the DER encoding:
 //
 //	ComponentSet ::= SEQUENCE {
-//	    version UTF8String,        -- MAJOR.MINOR.PATCH
+//	    version UTF8String,        -- MAJOR.MINOR.PATCH[-PRERELEASE]
 //	    digest  OCTET STRING (32)  -- SHA-256 of the set's entries
 //	}
 type componentSetASN1 struct {
@@ -51,8 +48,8 @@ type componentSetASN1 struct {
 
 // Validate rejects a value this package must neither emit nor accept.
 func (c *ComponentSet) Validate() error {
-	if !componentVersionPattern.MatchString(c.Version) {
-		return fmt.Errorf("armtls: component set version %q is not MAJOR.MINOR.PATCH", c.Version)
+	if err := setversion.Check(c.Version); err != nil {
+		return fmt.Errorf("armtls: component set: %w", err)
 	}
 	if len(c.Digest) != sha256.Size {
 		return fmt.Errorf("armtls: component set digest must be %d bytes, got %d", sha256.Size, len(c.Digest))

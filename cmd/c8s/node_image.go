@@ -15,7 +15,6 @@ import (
 
 	"github.com/distribution/reference"
 	"github.com/spf13/cobra"
-	"golang.org/x/mod/semver"
 	corev1 "k8s.io/api/core/v1"
 	k8sversion "k8s.io/apimachinery/pkg/util/version"
 	"sigs.k8s.io/yaml"
@@ -25,6 +24,7 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/helmchart"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/version"
 	pkgallowlist "github.com/confidential-dot-ai/confidential-kubernetes/pkg/allowlist"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/setversion"
 )
 
 const nodeImageNamespace = "c8s-system"
@@ -168,10 +168,11 @@ func renderNodeImage(ctx context.Context, cfg nodeImageRenderConfig, log io.Writ
 // release tag without the v, which a set is keyed by.
 func componentSetVersion() (string, error) {
 	tag := version.Version
-	if !semver.IsValid(tag) || semver.Canonical(tag) != tag {
+	setVersion, hasV := strings.CutPrefix(tag, "v")
+	if !hasV || setversion.Check(setVersion) != nil {
 		return "", fmt.Errorf("this build's version %q is no release tag (vMAJOR.MINOR.PATCH, optionally with a pre-release), and a component set is keyed by the release that built it", tag)
 	}
-	return strings.TrimPrefix(tag, "v"), nil
+	return setVersion, nil
 }
 
 // fillFloorTemplate is the worker image's floor template with the image

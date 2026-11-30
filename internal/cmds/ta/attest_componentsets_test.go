@@ -529,6 +529,39 @@ func TestAttest_ComponentSets_LeafNamesTheNewestSet(t *testing.T) {
 	}
 }
 
+// A beta release's set is stamped like any other, and orders after the
+// release before it and before the release it leads to.
+func TestAttest_ComponentSets_LeafNamesTheNewestSetAcrossABeta(t *testing.T) {
+	for _, tc := range []struct {
+		older, newer string
+	}{
+		{"0.43.0", "0.44.0-beta.1"},
+		{"0.44.0-beta.1", "0.44.0"},
+	} {
+		t.Run(tc.newer, func(t *testing.T) {
+			store := componentDoc(t,
+				[]string{anyArgvEntry("api", wlDigestA)},
+				[]string{
+					currentSet(tc.older, wlDigestB, pkgallowlist.RoleMesh),
+					currentSet(tc.newer, wlDigestB, pkgallowlist.RoleCredentials),
+				},
+			)
+			reported := []workloadclaims.SandboxContainer{
+				workloadLaunch(wlDigestA),
+				sidecarLaunch(wlDigestB, pkgallowlist.RoleMesh),
+			}
+			leaf := leafFromInventory(t, store, []string{wlDigestA, wlDigestB}, reported, nil)
+			stamp, err := armtls.ComponentSetFromCert(leaf)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if stamp == nil || stamp.Version != tc.newer {
+				t.Fatalf("stamp = %#v, want the newest set %s", stamp, tc.newer)
+			}
+		})
+	}
+}
+
 // A pod on no set carries no stamp, so a verifier can tell a judged pod from
 // one the workloads section alone admits.
 func TestAttest_ComponentSets_NoSetLeavesTheLeafUnstamped(t *testing.T) {
