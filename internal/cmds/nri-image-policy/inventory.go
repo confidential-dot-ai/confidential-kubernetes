@@ -23,12 +23,13 @@ import (
 // not that it passed the checks: audit mode or an undeliverable kill each
 // leave one running, and the inventory reports what runs.
 type admissionInventory struct {
-	mu         sync.RWMutex
-	containers map[string]ctrRec                   // live containerID -> record (caller resolution)
-	admitted   map[string]admissionhistory.History // sandboxID -> everything ever admitted there
-	denied     map[string]sandboxDenial            // sandboxID -> why it asserts no identity
-	sandboxes  map[string]struct{}                 // live pod sandbox IDs
-	procRoot   string
+	mu            sync.RWMutex
+	containers    map[string]ctrRec                   // live containerID -> record (caller resolution)
+	admitted      map[string]admissionhistory.History // sandboxID -> everything ever admitted there
+	denied        map[string]sandboxDenial            // sandboxID -> why it asserts no identity
+	sandboxes     map[string]struct{}                 // live pod sandbox IDs
+	recoveredPods map[string]struct{}                 // live sandboxes whose pod ran before this enforcer connected
+	procRoot      string
 	// revision stales a pod credential issuance in flight (commitPodCredentials).
 	// It moves when a sandbox's retained history gains an observation or its
 	// identity ends in a denial or removal, not on a container's stop or
@@ -65,11 +66,12 @@ type ctrRec struct {
 
 func newAdmissionInventory(procRoot string) *admissionInventory {
 	return &admissionInventory{
-		containers: map[string]ctrRec{},
-		admitted:   map[string]admissionhistory.History{},
-		denied:     map[string]sandboxDenial{},
-		sandboxes:  map[string]struct{}{},
-		procRoot:   procRoot,
+		containers:    map[string]ctrRec{},
+		admitted:      map[string]admissionhistory.History{},
+		denied:        map[string]sandboxDenial{},
+		sandboxes:     map[string]struct{}{},
+		recoveredPods: map[string]struct{}{},
+		procRoot:      procRoot,
 	}
 }
 
@@ -193,11 +195,27 @@ func (b *admissionInventory) removeSandbox(sandboxID string) {
 	delete(b.sandboxes, sandboxID)
 	delete(b.admitted, sandboxID)
 	delete(b.denied, sandboxID)
+	delete(b.recoveredPods, sandboxID)
 	for id, rec := range b.containers {
 		if rec.sandboxID == sandboxID {
 			delete(b.containers, id)
 		}
 	}
+}
+
+// recordRecoveredPod notes a sandbox whose pod ran before this enforcer
+// connected, so the roles its containers were admitted under are not known.
+func (b *admissionInventory) recordRecoveredPod(sandboxID string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.recoveredPods[sandboxID] = struct{}{}
+}
+
+func (b *admissionInventory) recoveredPod(sandboxID string) bool {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	_, recovered := b.recoveredPods[sandboxID]
+	return recovered
 }
 
 // recordDenial notes a refusal that kept a container of the sandbox from

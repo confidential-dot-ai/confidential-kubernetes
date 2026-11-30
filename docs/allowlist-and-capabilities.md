@@ -411,8 +411,13 @@ rechecks its running containers as an applied document does.
 A pod is on the component sets that admit every C8s component container it has
 run — the containers a role is bound to. A node computes that from the
 containers it has recorded for the sandbox, each judged at the Trust Authority's
-time, and keeps nothing beside those records, so a restart recovers the
-membership with the containers. One set must admit them all: a component
+time, so a restart recovers the membership with the containers. The one
+exception is a set a write removed while the node's enforcer was down: after
+the restart its containers hold no role. So a pod that was running before the
+restart is off its sets when no entry in force admits one of its containers.
+This holds for the rest of the sandbox's life: a later write that revokes one
+container of such a pod ends the whole pod, where the recheck of any other pod
+stops that container alone. One set must admit them all: a component
 container the pod's sets do not admit is refused, and the refusal names the
 sets, so a pod cannot mix two releases' components. A pod whose component
 containers the measured base alone admits is on no set, and is judged as a pod
@@ -449,9 +454,11 @@ answers it again.
 A node is not fresh until its first poll of this process lands. The startup
 fetch gives up after five failed attempts, at least 30s in all. The node then
 holds its base allowlist alone: the startup recheck stops each container it
-recovered that the base does not admit, and the node refuses new ones the same
-way until a poll lands. A restart while Trust Authority answers changes
-nothing. `GET /healthz` reports `fresh` and `freshness_limit_seconds`, so an
+recovered that the base does not admit, ends no pod, and the node refuses new
+containers the same way until a poll lands. The first document to land then
+ends the recovered pods off their component sets. A restart while the Trust
+Authority answers stops only what the document does not admit and the pods off
+their component sets. `GET /healthz` reports `fresh` and `freshness_limit_seconds`, so an
 operator sees a node falling behind before it stops taking pods.
 
 ## Bootstrap
