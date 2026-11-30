@@ -260,6 +260,88 @@ func TestNodeServiceRunsInOnePodOnTheNode(t *testing.T) {
 	}
 }
 
+// The node-service rules refuse what the inventory cannot answer for, naming
+// what they could not judge: a pod with a container recorded without a
+// resolved digest, or a node that keeps no inventory. Another pod's unreadable
+// records leave an ordinary container admitted.
+func TestNodeServiceRulesRefuseRecordsTheyCannotRead(t *testing.T) {
+	sidecar := func(pod *api.PodSandbox) *api.Container {
+		ctr := nodeServiceLaunch(pod)
+		ctr.Id = "2" + nodeServiceContainerID[1:]
+		ctr.Name = "sidecar"
+		ctr.Annotations = map[string]string{annotationImageName: "registry/repo@" + pushDigestA}
+		return ctr
+	}
+	// ranUnrecordedIn leaves a pod's records unreadable: a container ran there
+	// and was removed before its digest resolved.
+	ranUnrecordedIn := func(sandboxID string) func(*testing.T, *plugin) {
+		return func(_ *testing.T, p *plugin) {
+			p.inventory.record("unresolved", sandboxID, "previous", "", nil, nil)
+			p.inventory.remove("unresolved")
+		}
+	}
+	const otherSandboxID = "def456sandbox"
+	for _, tc := range []struct {
+		name   string
+		before func(t *testing.T, p *plugin)
+		pod    *api.PodSandbox
+		launch func(*api.PodSandbox) *api.Container
+		names  string
+	}{
+		{
+			name:   "a node service in a pod an unrecorded container ran in",
+			before: ranUnrecordedIn(testSandboxID),
+			pod:    nodeServicePod(testSandboxID, testPodUID),
+			launch: nodeServiceLaunch,
+			names:  testSandboxID,
+		},
+		{
+			name: "a second node service while the first pod's records are unreadable",
+			before: func(t *testing.T, p *plugin) {
+				first := nodeServicePod(testSandboxID, testPodUID)
+				if verdict, reason := admitNodeService(t, p, first, nodeServiceLaunch(first)); verdict != verdictAllow {
+					t.Fatalf("the node's one node service was refused: %d %q", verdict, reason)
+				}
+				ranUnrecordedIn(testSandboxID)(t, p)
+			},
+			pod:    nodeServicePod(otherSandboxID, "66666666-7777-8888-9999-000000000000"),
+			launch: nodeServiceLaunch,
+			names:  testSandboxID,
+		},
+		{
+			name:   "a node service on a node that keeps no inventory",
+			before: func(t *testing.T, p *plugin) { p.inventory = nil },
+			pod:    nodeServicePod(testSandboxID, testPodUID),
+			launch: nodeServiceLaunch,
+			names:  nodeServiceEntry,
+		},
+		{
+			name:   "an ordinary container in a pod whose records are unreadable",
+			before: ranUnrecordedIn(testSandboxID),
+			pod:    nodeServiceSharedPod(testSandboxID, testPodUID),
+			launch: sidecar,
+			names:  testSandboxID,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := nodeServicePlugin(t, nil)
+			tc.before(t, p)
+			verdict, reason := admitNodeService(t, p, tc.pod, tc.launch(tc.pod))
+			if verdict != verdictDeny || !strings.Contains(reason, tc.names) {
+				t.Fatalf("verdict = %d %q, want a refusal naming %s", verdict, reason, tc.names)
+			}
+		})
+	}
+	t.Run("an ordinary container beside another pod's unreadable records", func(t *testing.T) {
+		p := nodeServicePlugin(t, nil)
+		ranUnrecordedIn(otherSandboxID)(t, p)
+		pod := nodeServiceSharedPod(testSandboxID, testPodUID)
+		if verdict, reason := admitNodeService(t, p, pod, sidecar(pod)); verdict == verdictDeny {
+			t.Fatalf("verdict = %d %q, want the container admitted", verdict, reason)
+		}
+	})
+}
+
 // Admission records the node service's grant at the validation check, the hook
 // whose failure fails the create, and drops the record with the container.
 func TestValidationRecordsTheNodeServiceGrant(t *testing.T) {
