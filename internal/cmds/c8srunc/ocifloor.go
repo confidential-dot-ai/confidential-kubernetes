@@ -64,17 +64,27 @@ func requireFloor(create floorCreate) error {
 	if !floorApplies(spec, create.ContainerID, create.Floor) {
 		return nil
 	}
+	if err := requireWorkingDirOnImage(spec); err != nil {
+		return fmt.Errorf("the measured privilege floor refuses this container: %w", err)
+	}
 	grant, err := nriimagepolicy.ReadNodeServiceGrant(create.NodeServiceGrantDir, create.ContainerID)
 	if err != nil {
 		return fmt.Errorf("the container's node-service grant is not one admission wrote: %w", err)
 	}
-	// A granted node service is left as the measured policy found it, as a
-	// static pod is.
 	if grant.Granted() {
-		return nil
+		return requireNodeServiceOffPodCVM(create.Floor)
 	}
 	if err := floorChecks(spec, create.Floor, create.CapGrantDir, create.ContainerID); err != nil {
 		return fmt.Errorf("the measured privilege floor refuses this container: %w", err)
+	}
+	return nil
+}
+
+// requireNodeServiceOffPodCVM refuses a node-service grant on a pod CVM, which
+// runs no node service.
+func requireNodeServiceOffPodCVM(floor nriimagepolicy.MeshFloor) error {
+	if floor.PodRole {
+		return errors.New("a pod CVM runs no node service, but the container holds a node-service grant")
 	}
 	return nil
 }
@@ -100,10 +110,7 @@ func floorChecks(spec *specs.Spec, floor nriimagepolicy.MeshFloor, grantDir, con
 	if err := requireOwnNamespaces(spec.Linux); err != nil {
 		return err
 	}
-	if err := requireUnreservedIdentity(user, floor, role); err != nil {
-		return err
-	}
-	return requireWorkingDirOnImage(spec)
+	return requireUnreservedIdentity(user, floor, role)
 }
 
 // maxSymlinks bounds the links followed while resolving the working directory,
