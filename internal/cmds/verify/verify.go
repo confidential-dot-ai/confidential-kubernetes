@@ -459,6 +459,18 @@ func verifyEvidence(ctx context.Context, cfg config, plan *verifyPlan, ev *evide
 // evidence: only its chain to --mesh-ca stands behind it.
 const backendMeshChain = "mesh CA chain"
 
+// pinsHardwareEvidence reports whether a flag pins something only hardware
+// evidence can prove.
+func pinsHardwareEvidence(cfg config, plan *verifyPlan) bool {
+	return len(plan.policy.Policy.Measurements) > 0 ||
+		plan.pins.any() ||
+		!plan.refValues.Empty() ||
+		plan.initDataHash != nil ||
+		minTCBFromCfg(cfg) != nil ||
+		len(cfg.tdxTCBStatuses) > 0 ||
+		cfg.tdxCollateralProfile != ""
+}
+
 // verifyPodLeaf renders the verdict on a Pod CVM leaf (podLeafEvidence): the
 // chain to --mesh-ca, already checked, and the CA-vouched stamps the leaf
 // carries and the pins ask for. A pin on hardware evidence cannot hold for a
@@ -473,8 +485,7 @@ func verifyPodLeaf(cfg config, plan *verifyPlan, ev *evidence, held *heldAllowli
 		CertBody:   describeCertBody(cfg, ev),
 		Verified:   true,
 	}
-	if len(plan.policy.Policy.Measurements) > 0 || plan.pins.any() || !plan.refValues.Empty() || plan.initDataHash != nil ||
-		minTCBFromCfg(cfg) != nil || len(cfg.tdxTCBStatuses) > 0 || cfg.tdxCollateralProfile != "" {
+	if pinsHardwareEvidence(cfg, plan) {
 		oc.Verified = false
 		oc.Error = "a Pod CVM leaf carries no hardware evidence, so measurement, register, init-data, TCB and policy-history pins cannot be checked against it; pin its stamps (--workload, --client-document, --sandbox-id, --allowlist) instead"
 	}

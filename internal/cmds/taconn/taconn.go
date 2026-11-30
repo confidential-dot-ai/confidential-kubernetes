@@ -135,16 +135,28 @@ func (o *Options) CheckEndpoint() error {
 	return err
 }
 
+// checkSiteCollateral refuses a site collateral profile on a connection that
+// cannot verify with it.
+func (o *Options) checkSiteCollateral(u *url.URL) error {
+	if o.TDXCollateralProfile == "" {
+		return nil
+	}
+	if o.Insecure || u.Scheme != "https" {
+		return errors.New("--tdx-collateral-profile requires attested HTTPS")
+	}
+	if o.Timeout <= 0 {
+		return errors.New("--tdx-collateral-profile requires a positive --timeout")
+	}
+	return nil
+}
+
 func (o *Options) endpoint() (*url.URL, error) {
 	u, err := url.Parse(o.URL)
 	if err != nil || u.Host == "" {
 		return nil, fmt.Errorf("invalid --url %q", o.URL)
 	}
-	if o.TDXCollateralProfile != "" && (o.Insecure || u.Scheme != "https") {
-		return nil, fmt.Errorf("--tdx-collateral-profile requires attested HTTPS")
-	}
-	if o.TDXCollateralProfile != "" && o.Timeout <= 0 {
-		return nil, fmt.Errorf("--tdx-collateral-profile requires a positive --timeout")
+	if err := o.checkSiteCollateral(u); err != nil {
+		return nil, err
 	}
 	switch u.Scheme {
 	case "http":

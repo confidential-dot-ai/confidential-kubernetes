@@ -79,6 +79,10 @@ func verifySiteTDX(ctx context.Context, envelope teetypes.AttestationEvidence, p
 	return res, expires, err
 }
 
+func provesTDXStatus(res *teetypes.VerificationResult, accepted []teetypes.TdxTcbStatus) bool {
+	return res.Platform.IsTDX() && res.TCBStatus != nil && slices.Contains(accepted, res.TCBStatus.TCBStatus)
+}
+
 func verifyTDXStatus(ctx context.Context, envelope teetypes.AttestationEvidence, p Params, getter tdxtrust.HTTPSGetter, at time.Time) (*teetypes.VerificationResult, *time.Time, error) {
 	if at.IsZero() {
 		at = time.Now()
@@ -87,7 +91,11 @@ func verifyTDXStatus(ctx context.Context, envelope teetypes.AttestationEvidence,
 	if _, err := verifyEnvelope(ctx, envelope, p, teeverify.Options{TDX: tdx.Options{Now: at}}); err != nil {
 		return nil, nil, err
 	}
-	fetch := &collateralFetch{ctx: ctx, inner: getter, bodies: make(map[string][]byte)}
+	fetch := &collateralFetch{
+		ctx:    ctx,
+		inner:  getter,
+		bodies: make(map[string][]byte),
+	}
 	res, err := verifyEnvelope(ctx, envelope, p, teeverify.Options{TDX: tdx.Options{
 		GetCollateral:       true,
 		CheckRevocations:    true,
@@ -104,7 +112,7 @@ func verifyTDXStatus(ctx context.Context, envelope teetypes.AttestationEvidence,
 		}
 		return nil, nil, err
 	}
-	if !res.Platform.IsTDX() || res.TCBStatus == nil || !slices.Contains(p.TDXTCBStatuses, res.TCBStatus.TCBStatus) {
+	if !provesTDXStatus(res, p.TDXTCBStatuses) {
 		return nil, nil, fmt.Errorf("TDX TCB status not proven to be one of %v", p.TDXTCBStatuses)
 	}
 	expiresAt, err := fetch.earliestNextUpdate(res.TCBStatus.FMSPC, at)

@@ -221,15 +221,23 @@ func buildPolicy(cfg config) (*verifyPlan, error) {
 	}, nil
 }
 
+// checkNoIntelStatusFlags refuses the flags that ask for the Intel status
+// check --tdx-offline skips.
+func (cfg config) checkNoIntelStatusFlags() error {
+	if cfg.tdxCollateralProfile != "" {
+		return fmt.Errorf("--tdx-offline excludes --tdx-collateral-profile")
+	}
+	if len(cfg.tdxTCBStatuses) > 0 {
+		return fmt.Errorf("--tdx-offline excludes --tdx-tcb-status")
+	}
+	return nil
+}
+
 func (cfg config) acceptedTDXStatuses() ([]teetypes.TdxTcbStatus, error) {
-	switch {
-	case cfg.tdxOffline && cfg.tdxCollateralProfile != "":
-		return nil, fmt.Errorf("--tdx-offline excludes --tdx-collateral-profile")
-	case cfg.tdxOffline && len(cfg.tdxTCBStatuses) > 0:
-		return nil, fmt.Errorf("--tdx-offline excludes --tdx-tcb-status")
-	case cfg.tdxOffline:
-		return nil, nil
-	case len(cfg.tdxTCBStatuses) == 0:
+	if cfg.tdxOffline {
+		return nil, cfg.checkNoIntelStatusFlags()
+	}
+	if len(cfg.tdxTCBStatuses) == 0 {
 		return []teetypes.TdxTcbStatus{teetypes.TdxUpToDate}, nil
 	}
 	var statuses []teetypes.TdxTcbStatus
