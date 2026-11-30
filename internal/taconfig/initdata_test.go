@@ -108,7 +108,7 @@ func TestParseRefusesAnInitdataDocumentItCannotServe(t *testing.T) {
 		{"no configuration entry", InitdataAlgorithmSNP, map[string]string{"policy.rego": "package agent_policy\n"}, ConfigFile},
 		{"configuration under another name", InitdataAlgorithmSNP, map[string]string{"config.yaml": configuration}, ConfigFile},
 		{"malformed configuration", InitdataAlgorithmSNP, map[string]string{ConfigFile: "clusterID: [\n"}, "YAML"},
-		{"undeclared setting", InitdataAlgorithmSNP, map[string]string{ConfigFile: configuration + "cdsAddress: 10.0.0.1:8443\n"}, "cdsAddress"},
+		{"undeclared setting", InitdataAlgorithmSNP, map[string]string{ConfigFile: configuration + "unknownSetting: true\n"}, "unknownSetting"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
