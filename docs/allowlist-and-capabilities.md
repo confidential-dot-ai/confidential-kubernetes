@@ -202,11 +202,13 @@ and `hostPath` volumes to pods outside the release, router, `kube-system` and
 `local-path-storage` namespaces, the set every cloud install exempts
 ([operator.md](operator.md)).
 
-Some containers must hold host privilege: the worker's static pods. They are
-the node's trusted computing base, and the exemption belongs to whoever
-measured them. C8s's own node-side services are host units on a worker, which
-this policy never sees. A boot config can mark its own base allowlist as the
-node TCB, and nothing else exempts a container. The measured
+Some containers must hold host privilege: the worker's static pods, and node
+services — pods of one container serving the whole node, which a component
+set's `nodeService` entry names (below). The static pods are the node's trusted
+computing base (TCB), and their exemption belongs to whoever measured them.
+C8s's other node-side programs, such as the enforcer, run on a worker as
+systemd units outside any pod, so this policy never sees them. Only a boot
+config can mark its own base allowlist as the node TCB. The measured
 node image sets that marker, since its base is measured with the image; a
 chart-rendered base must not, and no served document can claim it: the marker is
 a boot-config key, not an allowlist field.
@@ -222,37 +224,63 @@ and mounts not `any`, and the environment constrained. Its manifest comes from
 the worker's own staging, out of the measured image and the document the launch
 bound.
 
-No other pod is exempt. An API pod holds the host binds, host ports and
-capabilities an entry declares for its launch, as the router does, and no other
-host privilege. A static pod's entry, which the worker's floor marks
+No other static pod is exempt. A pod the control plane writes (an API pod)
+holds the host binds, host ports and capabilities an entry declares for its
+launch, as the router does, and no other host privilege, unless it is a node
+service. A static pod's entry, which the worker's floor marks
 `staticPod: true`, grants no host bind, host port or capability, and a boot
 config whose static-pod entry declares host ports or capabilities is refused.
 
-A component set in force grants one more exemption: an entry marked
-`nodeService` names a pod of one container serving the whole node, such as
-`volumed`, and its container is excused the host-privilege rules a static pod
-the measured base pins is excused. A pod CVM admits no node service. The entry
-pins the launch's digest, command, args, environment and mounts, and the
-runtime wrapper's floor keeps its working directory off data and host mounts.
-The enforcer grants the exemption only while that
-container is the only one of its pod and no other pod on the node runs that
-entry's container; a launch the entry admits in any other pod is refused,
-naming the rule. Host ports are no part of it: they are declared or refused as
-for every other pod. Both rules read the containers the enforcer has recorded
-for each sandbox, so a restart recovers them with the containers it records
-again; until it has recorded them, a starting enforcer refuses a node
-service's container create, and the kubelet retries.
-While a node service is declared, a pod whose records the enforcer
-cannot read, because one of its containers ran with no resolved image digest,
-starts no container, and while it lives no node service starts on the node. The
-refusal names that pod's sandbox, the enforcer logs the image whose digest it
-could not resolve, and deleting the pod lets node services start again. An
-enforcer whose config sets no `workload_claims.socket_dir` keeps no such
-records, and refuses every node service. The enforcer records each grant under `/run/nri-image-policy-node-services` for the
-runtime wrapper's floor, removed with the container
-([node-exec-mode.md](node-exec-mode.md#the-privilege-floor)). The operator key
-therefore runs code as root on a worker; that is the cost of fixing a node
-service without a relaunch.
+A component set in force grants one more exemption: the container of a node
+service, such as `volumed`, is excused the host-privilege rules a static pod the
+measured base pins is excused. It holds the host namespaces, devices,
+capabilities and privileged marks its pod asks for. A pod CVM admits no node
+service. The entry pins the launch's digest, command, args, environment and
+mounts, and nothing else in the pod spec; the runtime wrapper's floor keeps the
+working directory off data and host mounts. So whoever holds the operator key
+can run code as root on a worker; that is the cost of fixing a node service
+without a relaunch. Host ports are no part of the exemption: they are declared
+or refused as for every other pod. The mesh protects a node service like an API
+pod when it runs in its own network namespace; one whose pod asks for the host
+network is not a mesh member, as a static pod is not.
+
+The enforcer grants the exemption only while the container is the only one its
+pod has started and no other pod on the node has started it; a launch the entry
+admits in any other pod is refused, naming the rule. The rules and how they
+follow the sets in force are in
+[allowlist-entries.md](allowlist-entries.md#component-sets). Where each part is
+enforced:
+
+| What | Enforced by | When |
+|---|---|---|
+| The entry's shape: one container, its launch pinned | the Trust Authority, and each node | the Trust Authority refuses a write that breaks it; a node ignores a served set that breaks it |
+| The pinned launch and the pod rules | the enforcer | at the container's [adjustment validation and start](#where-and-when-it-is-checked), and at each [recheck of running containers](#refresh-and-anti-rollback) |
+| The grant | the runtime wrapper's floor | at the container's create, from the record the enforcer wrote |
+
+A recheck stops a container the rules no longer admit only under
+`policy.mode: fail-closed` with `policy.enforce_existing` set, as on a worker,
+and outside the exempt namespaces, which a worker has none of.
+
+The enforcer records each grant under `/run/nri-image-policy-node-services`,
+removed with the container. The runtime wrapper's floor trusts that record and
+judges neither the launch nor the pod rules
+([node-exec-mode.md](node-exec-mode.md#the-privilege-floor)). The Trust
+Authority judges neither.
+
+The pod rules read the containers the enforcer has recorded for each sandbox.
+Where it has not recorded them yet or cannot read them, it refuses rather than
+guess:
+
+- A starting enforcer refuses a node service's container create until it has
+  recorded the containers that ran before it started; the kubelet retries the
+  create.
+- While a node service is declared, a pod whose records the enforcer cannot
+  read, because one of its containers ran with no resolved image digest, starts
+  no container, and while it lives no node service starts on the node. The
+  refusal names that pod's sandbox, the enforcer logs the image whose digest it
+  could not resolve, and deleting the pod lets node services start again.
+- An enforcer whose config sets no `workload_claims.socket_dir` keeps no
+  records, and refuses every node service.
 
 A worker's config also names no mesh-exempt namespace, so the mesh protects
 every API pod with its own network namespace wherever the control plane puts
@@ -559,7 +587,10 @@ before confirming it.
 `hostPrivilege` reports the host privilege the allowlist declared: an entry
 declares it with `hostPorts`, a container `capabilities`, or a `host` mount
 rule — a `nodeRootFile` rule names a measured node-image file and declares
-none. `declaredBySeed` is whether the measured seed this TA booted on
+none. A `nodeService` mark is not counted: the host privilege a node service
+holds comes from its pod spec ([Host privilege](#host-privilege)), and the
+record shows its entry only where the entry also declares one of these.
+`declaredBySeed` is whether the measured seed this TA booted on
 declares any. `firstOperatorGrant` names, as `{"digest"}`, the document of the
 first operator write that served a declaration — in the `workloads` section or
 in a component set — the document it replaced did not serve, and is `null`

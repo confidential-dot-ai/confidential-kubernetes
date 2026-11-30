@@ -54,7 +54,8 @@ object in the cluster.
 - **Hand an allowlisted image node root**: the measured node image denies host
   namespaces, foreign bind mounts, devices, hooks, and sysctls at start, and
   `c8s-runc` bounds every container of a member pod, the runtime's own sandbox
-  aside
+  aside; a node service's launch, which an operator-signed component set pins,
+  holds whatever host privilege its pod asks for, host ports aside
   ([allowlist-and-capabilities.md](allowlist-and-capabilities.md#host-privilege),
   [node-exec-mode.md](node-exec-mode.md#the-privilege-floor));
   [No privileged way in](guarantees.md#no-privileged-way-in).
