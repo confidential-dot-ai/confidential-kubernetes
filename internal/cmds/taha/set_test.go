@@ -584,8 +584,11 @@ func TestWriteSecretIsASecretEntry(t *testing.T) {
 	if got := secretsAt(); got["/app/db"] != (cdschain.Hash{2}) {
 		t.Fatalf("secrets after the overwrite %v", got)
 	}
-	if _, err := WriteSecret(ctx, opts, "/app/db", nil, false); err != nil {
-		t.Fatal(err)
+	// A trailing slash on --url reaches the same replica.
+	slash := *opts
+	slash.URL += "/"
+	if handled, err := WriteSecret(ctx, &slash, "/app/db", nil, false); !handled || err != nil {
+		t.Fatalf("a delete at a URL with a trailing slash: handled=%v %v", handled, err)
 	}
 	if got := secretsAt(); len(got) != 0 {
 		t.Fatalf("secrets after the delete %v", got)

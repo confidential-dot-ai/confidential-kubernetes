@@ -49,6 +49,11 @@ reaches a running pod when that pod next restarts.`,
 			if err != nil {
 				return err
 			}
+			// The path travels in the request URL, where ? and # end it: the
+			// value would be written at a shorter path than the one named.
+			if strings.ContainsAny(path, "?#") {
+				return fmt.Errorf("secret path %q contains ? or #, which the request URL cannot carry", path)
+			}
 			value, err := readValue(cmd, fromFile)
 			if err != nil {
 				return err
@@ -119,17 +124,14 @@ func putEntry(cmd *cobra.Command, o *options, path, sealed string, overwrite boo
 	if err != nil {
 		return fmt.Errorf("the replica answered no sealed value: %w", err)
 	}
-	// The entry goes to the address the value went to, spelled the same way.
-	opts := o.Options
-	opts.URL = strings.TrimRight(opts.URL, "/")
-	handled, err := taha.WriteSecret(cmd.Context(), &opts, path, &h, overwrite)
+	handled, err := taha.WriteSecret(cmd.Context(), &o.Options, path, &h, overwrite)
 	if err != nil {
 		// The cause says whether the entry may have been applied; either way
 		// the sealed value stays in the store.
 		return fmt.Errorf("%w (the replica sealed the value: it is released only if a secret entry names it at %s)", err, path)
 	}
 	if !handled {
-		return fmt.Errorf("the replica sealed the value but answers no HA status at %s: no secret entry was written, so %s is unchanged", opts.URL, path)
+		return fmt.Errorf("the replica sealed the value but answers no HA status at %s: no secret entry was written, so %s is unchanged", o.URL, path)
 	}
 	fmt.Fprintf(cmd.OutOrStdout(), "wrote %d bytes to %s\n", n, path)
 	return nil

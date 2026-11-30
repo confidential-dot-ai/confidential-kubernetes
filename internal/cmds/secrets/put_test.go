@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/confidential-dot-ai/attestation-go/attestation/teetypes"
@@ -506,6 +507,21 @@ func TestAnAnswerOverTheCapIsRefused(t *testing.T) {
 				t.Fatalf("err = %v", err)
 			}
 		})
+	}
+}
+
+// A path the request URL would cut short is refused before the value leaves.
+func TestPutRefusesAPathTheURLCannotCarry(t *testing.T) {
+	var asked atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { asked.Add(1) }))
+	t.Cleanup(srv.Close)
+	for _, path := range []string{"/tenant-a/db?tag=x", "/tenant-a/db#x"} {
+		if _, _, err := run(t, "hunter2", "put", path, "--url", srv.URL, "--insecure", "--operator-key", writeOperatorKey(t)); err == nil || !strings.Contains(err.Error(), "? or #") {
+			t.Fatalf("put %s = %v, want a refusal naming the path", path, err)
+		}
+	}
+	if n := asked.Load(); n != 0 {
+		t.Fatalf("%d requests left for a refused path", n)
 	}
 }
 

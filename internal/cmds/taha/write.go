@@ -429,7 +429,10 @@ func routeDigest(manifest []byte) string {
 // the value under, for path; nil deletes the secret. Without overwrite, a
 // path the chain holds a secret at is refused. Not handled: a single Trust Authority.
 func WriteSecret(ctx context.Context, opts *taconn.Options, path string, sealed *cdschain.Hash, overwrite bool) (bool, error) {
-	return writeEntry(ctx, opts, cdschain.TypeSecret, func(state *cdschain.State) (any, error) {
+	// A trailing slash on --url would ask //ha/status, which no replica routes.
+	o := *opts
+	o.URL = strings.TrimRight(o.URL, "/")
+	return writeEntry(ctx, &o, cdschain.TypeSecret, func(state *cdschain.State) (any, error) {
 		if _, held := state.Secrets[path]; held && sealed != nil && !overwrite {
 			return nil, fmt.Errorf("%s already holds an operator-supplied value; re-run with --overwrite to replace it", path)
 		}
