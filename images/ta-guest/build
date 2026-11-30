@@ -20,6 +20,8 @@
 #                      c8s-operator:<ref> to a digest and has no default. The
 #                      image must be published first (c8s docker.yml on main,
 #                      or workflow_dispatch for a branch).
+#   C8S_SITE_PROFILE=... the generated site-offline profile directory, see
+#                      docs/offline/guest.md. The build is then TDX-only.
 #   CONFOS_DIR=...     confos checkout to build with (default: sibling of
 #                      this repo's checkout).
 set -euo pipefail
