@@ -24,6 +24,7 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/issuer"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/pendingattestation"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/sandboxledger"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/secrets"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/taconfig"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/taha"
 	pkgallowlist "github.com/confidential-dot-ai/confidential-kubernetes/pkg/allowlist"
@@ -358,6 +359,24 @@ func haAuthorizer(store *allowlist.Store, started time.Time, skew time.Duration)
 	return func(r *http.Request, body []byte, keys []*ecdsa.PublicKey) error {
 		v := operatorauth.Verifier{Keys: keys, ClockSkew: skew}
 		return singleUse(v.AuthorizeIssuedAt, store, started, skew)(r, body)
+	}
+}
+
+// chainOperator checks an operator request to a replica's other routes under
+// the same keys as its HA requests, so a key the chain dropped writes nothing.
+func chainOperator(replica *taha.Replica, authorize taha.Authorizer) func(*http.Request, []byte) error {
+	return func(r *http.Request, body []byte) error {
+		return authorize(r, body, replica.OperatorKeys())
+	}
+}
+
+// secretsFollowChain binds a single replica's secrets routes to chainOperator.
+func secretsFollowChain(replica *taha.Replica, authorize taha.Authorizer, write *secrets.OperatorHandler, explain *secrets.ExplainHandler) {
+	if write != nil {
+		write.Authorize = chainOperator(replica, authorize)
+	}
+	if explain != nil {
+		explain.Authorize = chainOperator(replica, authorize)
 	}
 }
 

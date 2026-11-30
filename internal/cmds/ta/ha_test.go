@@ -27,6 +27,7 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cdschain"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/issuer"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/sandboxledger"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/secrets"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/taconfig"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/taha"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil"
@@ -669,4 +670,35 @@ func TestReadyzFailsDuringAStoreOutage(t *testing.T) {
 	}
 	st.down.Store(false)
 	waitFor("the replica to be ready again", func() bool { return readyz() == http.StatusOK })
+}
+
+// A single replica's secrets routes are checked under the keys its HA
+// requests are: the launch file's until it holds a chain.
+func TestChainOperatorUsesTheReplicasKeys(t *testing.T) {
+	mesh, err := issuer.NewMeshCA("keys", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replica, err := taha.New(taha.Config{Cluster: "lane", Endpoints: []string{"a:1"}, Mesh: mesh, OperatorKeys: []*ecdsa.PublicKey{&key.PublicKey}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []*ecdsa.PublicKey
+	refused := errors.New("no")
+	write, explain := &secrets.OperatorHandler{}, &secrets.ExplainHandler{}
+	secretsFollowChain(replica, func(_ *http.Request, _ []byte, keys []*ecdsa.PublicKey) error { got = keys; return refused }, write, explain)
+	for name, authorize := range map[string]func(*http.Request, []byte) error{"write": write.Authorize, "explain": explain.Authorize} {
+		got = nil
+		if err := authorize(httptest.NewRequest(http.MethodPut, "/secrets/app/key", nil), nil); !errors.Is(err, refused) {
+			t.Fatalf("%s: authorize = %v, want the verifier's refusal", name, err)
+		}
+		if len(got) != 1 || !got[0].Equal(&key.PublicKey) {
+			t.Fatalf("%s: checked under %d keys, want the launch key", name, len(got))
+		}
+	}
+	secretsFollowChain(replica, nil, nil, nil) // secrets off: nothing to bind
 }
