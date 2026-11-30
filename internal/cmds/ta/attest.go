@@ -379,9 +379,10 @@ type workloadDecision struct {
 	matched *armtls.MatchedWorkload
 	roles   []string
 	set     *armtls.ComponentSet
-	// leafEnd bounds the leaf: the earlier of when the first admission the
-	// membership gate relied on ends and when the last set the pod is on ends,
-	// zero while neither ends.
+	// leafEnd bounds the leaf: the earliest of when the first admission the
+	// membership gate relied on ends, when the last set the pod is on ends, and
+	// when the last set admitting any one container's launch ends; zero while
+	// none ends.
 	leafEnd time.Time
 }
 
@@ -596,11 +597,15 @@ func (h AttestHandler) decideWorkload(ctx context.Context, in reportedSandbox) (
 	if err != nil {
 		return workloadDecision{}, err
 	}
+	launchEnd, err := in.snapshot.lastLaunchEnd(in.answer.Containers, in.now)
+	if err != nil {
+		return workloadDecision{}, err
+	}
 	return workloadDecision{
 		matched: h.matchWorkload(ctx, in),
 		roles:   reportedRoles(in.answer.Containers),
 		set:     stamp,
-		leafEnd: firstEnd(admitted.end, setsEnd),
+		leafEnd: firstEnd(admitted.end, firstEnd(setsEnd, launchEnd)),
 	}, nil
 }
 

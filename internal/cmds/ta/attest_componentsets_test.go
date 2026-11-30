@@ -549,3 +549,26 @@ func TestAttest_ComponentSets_NoSetLeavesTheLeafUnstamped(t *testing.T) {
 		t.Fatalf("stamp = %#v, err = %v, want none", stamp, err)
 	}
 }
+
+// A container a retiring set's roleless entry admits ends the leaf with that
+// set, though the workloads section also lists its image: the Trust Authority
+// refuses the container at the deadline.
+func TestAttest_ComponentSets_RolelessLaunchFromARetiringSetCapsTheLeaf(t *testing.T) {
+	store := componentDoc(t,
+		[]string{anyArgvEntry("api", wlDigestA), anyArgvEntry("helper", wlDigestB)},
+		[]string{`"0.42.1":{"retire":{"deadline":"2026-12-01T00:00:00Z"},"entries":{"c8s-helper":` +
+			componentEntry(wlDigestB, "") + `}}`},
+	)
+	reported := []workloadclaims.SandboxContainer{
+		workloadLaunch(wlDigestA),
+		sidecarLaunch(wlDigestB, ""),
+	}
+	digests := []string{wlDigestA, wlDigestB}
+	leaf := leafFromInventory(t, store, digests, reported, atTime(componentDeadline.Add(-30*time.Minute)))
+	if got := leaf.NotAfter.Sub(leaf.NotBefore); got > 30*time.Minute || got < 29*time.Minute {
+		t.Fatalf("leaf lifetime = %s, want the 30 minutes left of the set admitting the launch", got)
+	}
+
+	w := attestWithInventory(t, store, digests, reported, atTime(componentDeadline))
+	wantWorkloadRefusal(t, w)
+}
