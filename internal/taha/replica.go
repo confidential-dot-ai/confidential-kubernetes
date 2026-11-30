@@ -107,7 +107,7 @@ type Replica struct {
 	store      Store
 	credential []byte
 	storeErr   string
-	storeSeq   uint64 // the head seq the last store read named
+	storeSeq   uint64 // the seq of the last store head that verified
 	chain      []cdschain.Entry
 	state      *cdschain.State // nil until genesis or a handoff
 	heard      map[int]heard
@@ -356,9 +356,11 @@ func (r *Replica) reconcile(ctx context.Context, st Store, raw []byte) ([]byte, 
 		return nil, fmt.Errorf("%w: the Trust Authority store names a head that does not verify", ErrUnavailable)
 	}
 	r.mu.Lock()
-	r.storeSeq = h.Seq
 	held, from := r.state.Head, r.walkFromLocked(h.Seq)
 	inChain := r.holdsLocked(h)
+	if inChain {
+		r.storeSeq = h.Seq
+	}
 	r.mu.Unlock()
 	switch {
 	case inChain && h.Seq == held.Seq:
@@ -376,6 +378,11 @@ func (r *Replica) reconcile(ctx context.Context, st Store, raw []byte) ([]byte, 
 	} else if err != nil {
 		return nil, err
 	}
+	// Only a head that verified says how far the store has come: an
+	// unverified seq would hide a member that is ahead.
+	r.mu.Lock()
+	r.storeSeq = h.Seq
+	r.mu.Unlock()
 	return raw, nil
 }
 

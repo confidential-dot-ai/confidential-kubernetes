@@ -1071,3 +1071,27 @@ func TestReplicaLearnsItsSlot(t *testing.T) {
 		t.Fatalf("a replica at no endpoint: slot %d, start %v", got, err)
 	}
 }
+
+// A store head that does not verify does not say how far the store has come:
+// a member's pong above the last verified head still counts as ahead.
+func TestUnverifiedStoreHeadKeepsAMemberAhead(t *testing.T) {
+	s := newSet(t, 3)
+	s.bootstrap()
+	n := s.node(2)
+	stale := s.store.Clone()
+	n.setStore(stale) // the store withholds the write below from this replica
+	n.cancel()        // no rounds: only the pong set below
+	time.Sleep(T)
+	head := s.write(0)
+	bogus, _ := json.Marshal(cdschain.Head{V: cdschain.Version, Cluster: "lane", Seq: head.Seq + 1000, Hash: cdschain.Hash{1}})
+	if _, err := n.reconcile(context.Background(), stale, bogus); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("a head that names no entry: %v", err)
+	}
+	n.mu.Lock()
+	n.heard[0] = heard{key: n.state.Members[0], at: time.Now(), seq: head.Seq}
+	ahead := n.memberAheadSeqLocked()
+	n.mu.Unlock()
+	if ahead != head.Seq {
+		t.Fatalf("ahead = %d, not the member's head %d", ahead, head.Seq)
+	}
+}
