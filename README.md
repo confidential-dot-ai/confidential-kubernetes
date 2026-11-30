@@ -3,7 +3,7 @@
 [![CI](https://github.com/confidential-dot-ai/confidential-kubernetes/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/confidential-dot-ai/confidential-kubernetes/actions/workflows/ci.yml)
 [![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-blue.svg)](LICENCE)
 
-**C8s is confidential Kubernetes.** It runs Kubernetes workloads inside
+**C8s is Confidential Kubernetes.** It runs Kubernetes workloads inside
 hardware-backed Trusted Execution Environments, so that the data they process
 (model weights, prompts, responses, datasets, credentials) stays encrypted in
 the memory of confidential CPU nodes. That boundary is cryptographically
