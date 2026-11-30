@@ -45,8 +45,9 @@ The selection contains a positive integer `generation` and the lowercase
 hexadecimal `sha256` of the complete manifest. The manifest binds
 `generation`, the site profile's `target`, `expiresAt` (RFC 3339 UTC), and
 an `objects` map. Each Intel object is keyed by the exact Intel URL the quote
-verifier requests. Its `sha256` covers its body. Its `header` maps HTTP header
-names to arrays of original values. Preserve the TCB Info, TD QE identity
+verifier requests. Its `sha256` covers its body. Its `header` maps each
+issuer-chain header name to an array holding its one original value, and
+`check-intel` rejects any other header. Each body is at most 8 MiB. Preserve the TCB Info, TD QE identity
 and PCK CRL issuer-chain headers, including their percent encoding. The
 root CRL has no issuer-chain header. The client reads at most four objects keyed
 by `https://` URLs and rejects a manifest that names more. It does not fetch
@@ -65,8 +66,10 @@ trust anchors.
 On a connected workstation with authenticated current time, use the raw DCAP
 quote enrolled for the target. The command authenticates the quote against
 the built-in Intel root, requests the four responses for that quote, checks
-revocation and requires an `UpToDate` verdict. It prints the earliest UTC
-deadline across the signed documents, CRLs and certificates. Select a new
+revocation and requires an `UpToDate` verdict. It records the earliest UTC
+deadline across the signed documents, CRLs and certificates as the manifest's
+`expiresAt` and prints it. Site verification rejects the snapshot from
+`expiresAt` on, so import a later generation before then. Select a new
 directory for each attempt.
 
 ```sh
