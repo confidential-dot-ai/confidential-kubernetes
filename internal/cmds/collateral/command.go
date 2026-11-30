@@ -63,7 +63,7 @@ func positiveGeneration(text string) (uint64, bool) {
 func checkIntel() *cobra.Command {
 	return &cobra.Command{
 		Use:   "check-intel RAW-QUOTE PROFILE MANIFEST SIGNATURE OBJECT-DIRECTORY",
-		Short: "Verify all objects of an Intel snapshot locally at the workstation's authenticated time",
+		Short: "Verify a signed Intel snapshot and its objects at the site time read from standard input",
 		Args:  cobra.ExactArgs(5),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			at, err := siteTime(cmd.InOrStdin())

@@ -2,13 +2,18 @@ package collateral
 
 import (
 	"bytes"
+	"crypto/ed25519"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/sitecollateral"
 )
 
 // TestCheckAcceptsACandidateForTheEnrolledQuote runs the offline check on
@@ -68,5 +73,93 @@ func TestCheckAcceptsACandidateForTheEnrolledQuote(t *testing.T) {
 	}
 	if err := check(t.Context(), quote, &manifest, objects, end, &printed); err == nil {
 		t.Fatal("accepted a candidate at its expiry instant")
+	}
+}
+
+// TestSignedManifestBindsTheProfile authenticates a candidate under the
+// profile's media key and target, as check-intel does before reading objects.
+func TestSignedManifestBindsTheProfile(t *testing.T) {
+	at := time.Date(2026, 10, 16, 0, 0, 0, 0, time.UTC)
+	dir := t.TempDir()
+	write := func(name string, data []byte) string {
+		t.Helper()
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	profile := func(name, target string) (string, ed25519.PrivateKey) {
+		t.Helper()
+		pub, key, err := ed25519.GenerateKey(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		der, err := x509.MarshalPKIXPublicKey(pub)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := json.Marshal(sitecollateral.Profile{
+			MediaPublicKey: string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der})),
+			Target:         target,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return write(name, data), key
+	}
+	raw, err := json.Marshal(sitecollateral.Manifest{
+		Generation: 7,
+		Target:     "inventory",
+		ExpiresAt:  at.Add(time.Hour),
+		Objects:    map[string]sitecollateral.Object{"https://example.test/object": {SHA256: strings.Repeat("ab", 32)}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	site, key := profile("site.json", "inventory")
+	manifest := write("manifest.json", raw)
+	signature := write("manifest.sig", ed25519.Sign(key, raw))
+
+	got, err := signedManifest(site, manifest, signature, at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Generation != 7 || got.Target != "inventory" {
+		t.Fatalf("authenticated generation %d for %q", got.Generation, got.Target)
+	}
+
+	otherTarget, otherTargetKey := profile("other-target.json", "another-inventory")
+	otherKey, _ := profile("other-key.json", "inventory")
+	for name, tc := range map[string]struct {
+		profile, manifest, signature string
+		at                           time.Time
+		want                         string
+	}{
+		"another media key":       {otherKey, manifest, signature, at, "invalid media signature"},
+		"another target":          {otherTarget, manifest, write("other-target.sig", ed25519.Sign(otherTargetKey, raw)), at, "matching inventory ID"},
+		"a changed manifest":      {site, write("changed.json", append(raw, '\n')), signature, at, "invalid media signature"},
+		"the expiry instant":      {site, manifest, signature, at.Add(time.Hour), "snapshot expired"},
+		"an unknown field":        {write("unknown.json", []byte(`{"target":"inventory","extra":1}`)), manifest, signature, at, "extra"},
+		"a missing signature":     {site, manifest, filepath.Join(dir, "absent.sig"), at, "no such file"},
+		"a profile without a key": {write("anchor.json", []byte(`{"target":"inventory","mediaPublicKey":"not a key"}`)), manifest, signature, at, "PEM media public key"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := signedManifest(tc.profile, tc.manifest, tc.signature, tc.at); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("signedManifest: %v, want an error naming %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestSiteTimeReadsOneTimestamp(t *testing.T) {
+	at, err := siteTime(strings.NewReader("2026-10-16T00:00:00Z\n"))
+	if err != nil || !at.Equal(time.Date(2026, 10, 16, 0, 0, 0, 0, time.UTC)) {
+		t.Fatalf("siteTime: %s, %v", at, err)
+	}
+	for _, input := range []string{"", "yesterday", "0001-01-01T00:00:00Z", "2026-10-16T00:00:00Z 2026-10-17T00:00:00Z"} {
+		if _, err := siteTime(strings.NewReader(input)); err == nil {
+			t.Errorf("accepted %q as site time", input)
+		}
 	}
 }
