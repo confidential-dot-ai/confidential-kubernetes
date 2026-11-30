@@ -34,6 +34,7 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/allowlistclient"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/armtls"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/attestclient"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/cdspin"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/certutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/workloadclaims"
 )
@@ -378,6 +379,7 @@ func allowlistPullHTTPClient(cfg pullConfig, clusterDNS netip.Addr) (*http.Clien
 // client certificate. Its pins are read on every handshake: the chain's pins
 // document once the node has followed the replica set's chain, else the
 // launch pins, so it follows the builds the replica set accepts.
+// With a chain pinned, every answer must name that chain.
 func taHTTPClientWithLeaf(cfg pullConfig, clusterDNS netip.Addr, chain *chainPins, clientCert func(*tls.CertificateRequestInfo) (*tls.Certificate, error)) (*http.Client, error) {
 	launch := cfg.TAMeasurementsConfig
 	client, err := armtls.NewFollowingHTTPClient(func() (armtls.Pins, error) {
@@ -393,7 +395,7 @@ func taHTTPClientWithLeaf(cfg pullConfig, clusterDNS netip.Addr, chain *chainPin
 	transport.DialContext = clusterFirstDialer(netip.AddrPortFrom(clusterDNS, clusterDNSPort)).DialContext
 	transport.TLSClientConfig.GetClientCertificate = clientCert
 	client.Timeout = cfg.Timeout
-	return client, nil
+	return cdspin.Client(client, cfg.CDSChain), nil
 }
 
 type healthServerConfig struct {

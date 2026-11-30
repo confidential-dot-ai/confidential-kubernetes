@@ -2,11 +2,13 @@ package nriimagepolicy
 
 import (
 	"crypto/tls"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -14,6 +16,7 @@ import (
 	"github.com/confidential-dot-ai/attestation-go/runtimemeasure"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/armtls"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/attestclient"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/cdspin"
 )
 
 // A pod CVM's secrets client holds Trust Authority to the launch pins until the node has
@@ -44,7 +47,12 @@ func TestPodSecretsClientFollowsTheChainPins(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := &http.Server{Handler: http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), ReadHeaderTimeout: time.Second}
+	var namesChain atomic.Bool
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if namesChain.Load() {
+			w.Header().Set(cdspin.Header, r.Header.Get(cdspin.Header))
+		}
+	}), ReadHeaderTimeout: time.Second}
 	go func() { _ = srv.Serve(l) }()
 	defer srv.Close()
 
@@ -75,4 +83,22 @@ func TestPodSecretsClientFollowsTheChainPins(t *testing.T) {
 	if reaches(measA) {
 		t.Fatal("after the chain is followed, the client still reaches the evicted launch build")
 	}
+
+	// A client that pins a chain takes no answer that does not name it.
+	pinned, err := taHTTPClientWithLeaf(pullConfig{TAMeasurementsConfig: launch, AttestationApiURL: as.URL(), Timeout: 5 * time.Second, CDSChain: "0:" + strings.Repeat("ab", 32)}, testClusterDNS, chain, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reaches(measB) {
+		t.Fatal("the accepted build is not reachable")
+	}
+	if _, err := pinned.Get("https://" + l.Addr().String() + "/"); !errors.Is(err, cdspin.ErrOtherGenesis) {
+		t.Fatalf("an answer naming no chain: %v, want ErrOtherGenesis", err)
+	}
+	namesChain.Store(true)
+	resp, err := pinned.Get("https://" + l.Addr().String() + "/")
+	if err != nil {
+		t.Fatalf("an answer naming the pinned chain: %v", err)
+	}
+	resp.Body.Close()
 }
