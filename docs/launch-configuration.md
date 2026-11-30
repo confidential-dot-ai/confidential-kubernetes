@@ -228,15 +228,21 @@ set, which carries the entries of the injected sidecars, the router and volumed
 ([allowlist-and-capabilities.md](allowlist-and-capabilities.md#component-sets)).
 
 ```sh
-c8s allowlist components add component-set-<PLATFORM>.json \
+c8s allowlist components add component-set-<TEE>.json \
   --url https://<TA_ADDRESS> \
   --image-policy-file ta-pin.json \
   --operator-key operator.key
 ```
 
-`component-set-<PLATFORM>.json` is the release asset for the CPU TEE the
-workers boot ([releases.md](releases.md)). Until it lands, a worker refuses
-every injected sidecar, the router and volumed. Each API server reaches the operator at
+`component-set-<TEE>.json` is the asset of the release the worker
+image was built from, for the CPU TEE the workers boot, `<TEE>` being `tdx` or
+`sev-snp`; verify it against the `componentSets` of that release's signed
+`release-statement.json`
+([releases.md](releases.md#verify-an-allowlist-seed-and-component-set)).
+`<TA_ADDRESS>` is the worker document's `ta.address`: the workers' Trust
+Authority. `ta-pin.json` is your TA pin and `operator.key` the operator private
+key. Until the write lands, a worker refuses every injected sidecar,
+the router and volumed. Each API server reaches the operator at
 `--webhook-host`, so a control plane with several replicas runs an operator
 beside each. The control plane the workers join must also accept the bootstrap
 token and run the client-certificate signer and approver, give each node a pod

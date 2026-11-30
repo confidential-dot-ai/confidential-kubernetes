@@ -336,7 +336,15 @@ that one set and nothing else, one per CPU TEE
 (`component-set-{tdx,sev-snp}.json`, [releases.md](releases.md)), since the
 router's entry pins the CPU TEE it attests on. A cluster needs one such write
 before its first pod: a worker image admits its own components from the set in
-force, not from its measured base. `c8s allowlist components add FILE` puts the
+force, not from its measured base. The set must pin the digests the worker
+image was built with, so take it from the release that built the image. For an
+image built from a commit without a release, the `c8s node-image render` run in
+[Bootstrap](#bootstrap) also writes the set as `component-set.json`: the
+document a release publishes as `component-set-<TEE>.json` for the TEE the
+render's `--hardware-platform` names, and `components add` takes it the same way. It
+carries the CLI's own version; a CLI whose version is not a release tag
+(`vMAJOR.MINOR.PATCH`, optionally with a pre-release) writes none and prints
+why. `c8s allowlist components add FILE` puts the
 set in as a current set and says what happens to the sets already there:
 
 ```

@@ -336,9 +336,10 @@ get on `main` and `N` counts the betas of that base. A beta publishes exact
 image and chart tags, guest-image aliases
 `guests/worker:vX.Y.Z-beta.N-{tdx,sev-snp}[-kubevirt]` and
 `guests/trust-authority:vX.Y.Z-beta.N[-kubevirt]`, and a GitHub prerelease with
-its own statement. It never moves `latest`, an `X.Y` alias, a stable tag, or a
-floating guest-image tag, and beta tags never change the stable baseline on
-`main`.
+its own statement. Its `component-set-{tdx,sev-snp}.json` assets carry the set
+under version `X.Y.Z-beta.N`, the tag without its leading `v`. It never moves
+`latest`, an `X.Y` alias, a stable tag, or a floating guest-image tag, and beta
+tags never change the stable baseline on `main`.
 
 A beta is signed under its own identity, so a verifier pinning the `main`
 identity does not accept one: verify it as above with
