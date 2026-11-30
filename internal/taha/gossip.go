@@ -470,7 +470,7 @@ func (r *Replica) Start(h Handoff) error {
 	if r.slot() < 0 {
 		return fmt.Errorf("%w: this replica has not learnt its slot yet", ErrUnavailable)
 	}
-	state, err := cdschain.Verify(h.Entries)
+	state, err := r.verify(h.Entries)
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrInvalid, err)
 	}

@@ -1176,3 +1176,60 @@ func TestWriteRefusedWhenTheStoreWasBehindAGossipedHead(t *testing.T) {
 		t.Fatalf("the withholding store moved to %s", raw)
 	}
 }
+
+// A replica holds every operator key set to Writers before it holds a state
+// that names it: a genesis's, and an operator-keys entry's on replay, even
+// when a later entry signed by the refused key removes it again.
+func TestWritersCheckedOnEveryInstalledChain(t *testing.T) {
+	s := newSet(t, 1)
+	forbidden := newKey(t)
+	writers := func(keys []*ecdsa.PublicKey) error {
+		for _, k := range keys {
+			if k.Equal(&forbidden.PublicKey) {
+				return errors.New("a forbidden writer")
+			}
+		}
+		return nil
+	}
+	s.node(0).cfg.Writers = writers
+	p, _ := s.node(0).Pending(false)
+	badPEM, _ := cdschain.PublicKeyPEM(&forbidden.PublicKey)
+	genesis := func(keys string) cdschain.Entry {
+		payload, _ := json.Marshal(cdschain.Genesis{Endpoints: endpoints(1), Members: []string{p.Member}, OperatorKeys: keys, CAKey: p.CAKey,
+			Accepted: []cdschain.Build{{Measurements: buildA, Version: "v1.0.0"}}})
+		return s.sign(cdschain.Body{Cluster: "lane", Type: cdschain.TypeGenesis, Payload: payload})
+	}
+	if err := s.node(0).Start(Handoff{Entries: []cdschain.Entry{genesis(s.opPEM + badPEM)}}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("a genesis naming a refused operator key: %v", err)
+	}
+	if got, _ := s.node(0).Pending(false); got == nil {
+		t.Fatal("the refused genesis did not leave the replica pending")
+	}
+	g := genesis(s.opPEM)
+	if err := s.node(0).Start(Handoff{Entries: []cdschain.Entry{g}}); err != nil {
+		t.Fatalf("negative control: %v", err)
+	}
+
+	keys := func(signer *ecdsa.PrivateKey, after cdschain.Entry, seq uint64, pem string) cdschain.Entry {
+		payload, _ := json.Marshal(cdschain.OperatorKeys{Keys: pem})
+		e, err := cdschain.Sign(signer, cdschain.Body{Cluster: "lane", Seq: seq, Prev: after.Hash(), Type: cdschain.TypeOperatorKeys, Payload: payload})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return e
+	}
+	add := keys(s.operator, g, 1, s.opPEM+badPEM)
+	drop := keys(forbidden, add, 2, s.opPEM)
+	if _, err := cdschain.Verify([]cdschain.Entry{g, add, drop}); err != nil {
+		t.Fatalf("the chain's own rules must accept the replayed entries: %v", err)
+	}
+	if _, err := s.node(0).verify([]cdschain.Entry{g, add, drop}); err == nil {
+		t.Error("a chain that passed through a refused operator key verified")
+	}
+	if err := s.node(0).adopt([]cdschain.Entry{add, drop}, "peer"); !errors.Is(err, ErrInvalid) {
+		t.Errorf("adopting an entry that names a refused operator key: %v", err)
+	}
+	if head := s.node(0).State().Head; head.Hash != g.Hash() {
+		t.Errorf("the replica moved to %+v", head)
+	}
+}

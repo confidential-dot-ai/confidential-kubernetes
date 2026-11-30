@@ -62,6 +62,10 @@ type Config struct {
 	OnState func(*cdschain.State) error
 	// Validate checks an entry's payload beyond the chain's rules.
 	Validate func(cdschain.Body) error
+	// Writers checks an operator key set before the replica holds a state
+	// that names it: a genesis's, and each operator-keys entry's, on
+	// every path that installs a chain.
+	Writers func([]*ecdsa.PublicKey) error
 }
 
 // Errors a write or a read maps to its HTTP status.
@@ -502,6 +506,9 @@ func (r *Replica) adopt(entries []cdschain.Entry, source string) error {
 			r.haltLocked(Fork{Seq: r.state.Head.Seq, Mine: r.state.Head.Hash, Theirs: b.Prev, Source: source})
 			return ErrHalted
 		}
+		if err == nil {
+			err = r.writersAllowed(b, next)
+		}
 		if err != nil {
 			return fmt.Errorf("%w: %s: %w", ErrInvalid, source, err)
 		}
@@ -519,6 +526,42 @@ func (r *Replica) haltLocked(f Fork) {
 
 // adoptedLocked tells the Trust Authority the new state and warns as the chain grows
 // (v1 never prunes it).
+// writersAllowed holds the operator keys entry b installs in next to
+// cfg.Writers.
+func (r *Replica) writersAllowed(b cdschain.Body, next *cdschain.State) error {
+	if r.cfg.Writers == nil || (b.Type != cdschain.TypeGenesis && b.Type != cdschain.TypeOperatorKeys) {
+		return nil
+	}
+	return r.cfg.Writers(next.OperatorKeys)
+}
+
+// verify is cdschain.Verify with every operator key set held to cfg.Writers
+// before it authorizes a successor.
+func (r *Replica) verify(entries []cdschain.Entry) (*cdschain.State, error) {
+	if len(entries) == 0 {
+		return nil, errors.New("empty chain")
+	}
+	var s *cdschain.State
+	for i, e := range entries {
+		b, err := e.Decode()
+		if err != nil {
+			return nil, err
+		}
+		if i == 0 {
+			s, err = cdschain.VerifyGenesis(e)
+		} else {
+			s, err = s.Apply(e)
+		}
+		if err == nil {
+			err = r.writersAllowed(b, s)
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return s, nil
+}
+
 func (r *Replica) adoptedLocked() {
 	s := r.state
 	for i, size := range []int64{int64(s.Entries), s.Bytes} {
@@ -826,7 +869,7 @@ func (r *Replica) Resolve(seq uint64, keep, drop cdschain.Hash) error {
 		for _, e := range r.chain[seq:] {
 			r.dropped[e.Hash()] = seq
 		}
-		state, err := cdschain.Verify(r.chain[:seq])
+		state, err := r.verify(r.chain[:seq])
 		if err != nil {
 			return err
 		}
