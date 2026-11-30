@@ -1140,3 +1140,39 @@ func TestWriteWaitsForTheStoreToHoldItsHead(t *testing.T) {
 		t.Fatalf("the store moved to %s past the entry it lacks", raw)
 	}
 }
+
+// A write is judged by what the store held when read, not by the head the
+// replica then wrote forward: a store behind a member's pong refuses the
+// write even after the replica repaired it.
+func TestWriteRefusedWhenTheStoreWasBehindAGossipedHead(t *testing.T) {
+	s := newSet(t, 3)
+	s.bootstrap()
+	n := s.node(2)
+	stale := s.store.Clone()
+	n.setStore(stale)
+	n.cancel() // no rounds: only the pong and the entry set below
+	time.Sleep(T)
+	old := n.State().Head
+	e := s.entry(old, 1)
+	if _, done, err := s.node(0).Submit(context.Background(), e); err != nil || !done {
+		t.Fatalf("write: done=%v %v", done, err)
+	}
+	if err := n.adopt([]cdschain.Entry{e}, "a peer"); err != nil {
+		t.Fatal(err)
+	}
+	head := n.State().Head
+	n.mu.Lock()
+	n.heard[0] = heard{key: n.state.Members[0], at: time.Now(), seq: head.Seq}
+	n.mu.Unlock()
+	_, _, err := n.commit(context.Background(), func(state *cdschain.State) (cdschain.Entry, error) {
+		return s.entry(state.Head, 2), nil
+	}, false)
+	if !errors.Is(err, ErrUnavailable) || !strings.Contains(err.Error(), "gossiped head") {
+		t.Fatalf("a write after a store read below a gossiped head: %v", err)
+	}
+	raw, _ := stale.GetHead(context.Background())
+	var h cdschain.Head
+	if json.Unmarshal(raw, &h) != nil || h.Seq > head.Seq {
+		t.Fatalf("the withholding store moved to %s", raw)
+	}
+}

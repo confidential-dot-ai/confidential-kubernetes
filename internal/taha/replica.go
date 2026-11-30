@@ -307,20 +307,27 @@ func (r *Replica) Current(ctx context.Context) (*cdschain.State, error) {
 // chain, write a store that is behind forward, halt on another branch. It
 // returns the head bytes the store now holds.
 func (r *Replica) refresh(ctx context.Context) ([]byte, error) {
+	raw, _, err := r.refreshRead(ctx)
+	return raw, err
+}
+
+// refreshRead is refresh, with the seq reconcileRead returns.
+func (r *Replica) refreshRead(ctx context.Context) ([]byte, uint64, error) {
 	r.mu.Lock()
 	st, state := r.store, r.state
 	r.mu.Unlock()
 	if state == nil {
-		return nil, fmt.Errorf("%w: the replica holds no chain yet", ErrUnavailable)
+		return nil, 0, fmt.Errorf("%w: the replica holds no chain yet", ErrUnavailable)
 	}
 	if st == nil {
-		return nil, fmt.Errorf("%w: the store is unreachable: no store credential yet", ErrUnavailable)
+		return nil, 0, fmt.Errorf("%w: the store is unreachable: no store credential yet", ErrUnavailable)
 	}
 	ctx, cancel := context.WithTimeout(ctx, r.cfg.StoreTimeout)
 	defer cancel()
+	var read uint64
 	raw, err := st.GetHead(ctx)
 	if err == nil {
-		raw, err = r.reconcile(ctx, st, raw)
+		raw, read, err = r.reconcileRead(ctx, st, raw)
 	}
 	switch {
 	case errors.Is(err, ErrHalted):
@@ -340,17 +347,26 @@ func (r *Replica) refresh(ctx context.Context) ([]byte, error) {
 		slog.Error("Trust Authority replica refuses: the store read failed", "error", err)
 	}
 	r.mu.Unlock()
-	return raw, err
+	return raw, read, err
 }
 
 func (r *Replica) reconcile(ctx context.Context, st Store, raw []byte) ([]byte, error) {
+	out, _, err := r.reconcileRead(ctx, st, raw)
+	return out, err
+}
+
+// reconcileRead is reconcile, and also returns the seq of the head the store
+// held when read, if it verified; 0 for an empty store or a dropped branch.
+// A head this replica then wrote forward is not what the store held.
+func (r *Replica) reconcileRead(ctx context.Context, st Store, raw []byte) ([]byte, uint64, error) {
 	if raw == nil {
 		// An empty store: wiped, or before entry 0 (written create-if-absent).
-		return r.writeForward(ctx, st, nil, 0)
+		out, err := r.writeForward(ctx, st, nil, 0)
+		return out, 0, err
 	}
 	var h cdschain.Head
 	if err := cdschain.DecodeStrict(raw, &h); err != nil || h.V != cdschain.Version || h.Cluster != r.cfg.Cluster {
-		return nil, fmt.Errorf("%w: the Trust Authority store names a head that does not verify", ErrUnavailable)
+		return nil, 0, fmt.Errorf("%w: the Trust Authority store names a head that does not verify", ErrUnavailable)
 	}
 	r.mu.Lock()
 	held, from := r.state.Head, r.walkFromLocked(h.Seq)
@@ -358,21 +374,23 @@ func (r *Replica) reconcile(ctx context.Context, st Store, raw []byte) ([]byte, 
 	r.mu.Unlock()
 	switch {
 	case inChain && h.Seq == held.Seq:
-		return raw, nil
+		return raw, h.Seq, nil
 	case inChain:
-		return r.writeForward(ctx, st, raw, h.Seq+1)
+		out, err := r.writeForward(ctx, st, raw, h.Seq+1)
+		return out, h.Seq, err
 	}
 	entries, err := walk(ctx, st, h, from, r.meets)
 	if err != nil {
-		return nil, fmt.Errorf("%w: the Trust Authority store names a head that does not verify: %w", ErrUnavailable, err)
+		return nil, 0, fmt.Errorf("%w: the Trust Authority store names a head that does not verify: %w", ErrUnavailable, err)
 	}
 	if err := r.adopt(entries, "the store"); errors.Is(err, errDropped) {
 		// The store is on a branch a resolve dropped: write ours over it.
-		return r.writeForward(ctx, st, raw, from)
+		out, err := r.writeForward(ctx, st, raw, from)
+		return out, 0, err
 	} else if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	return raw, nil
+	return raw, h.Seq, nil
 }
 
 // walkFromLocked is the lowest seq a fetch of a head at seq must start at to
@@ -621,12 +639,13 @@ func (r *Replica) swap(ctx context.Context, entry func(*cdschain.State) (cdschai
 	// heldIn is the store a secret entry's value was last found in.
 	var heldIn Store
 	for attempt := 1; ; attempt++ {
-		raw, err := r.refresh(ctx)
+		raw, readSeq, err := r.refreshRead(ctx)
 		if err != nil {
 			return cdschain.Head{}, e, err
 		}
-		// The head this read verified, not one another read left behind,
-		// says whether a member is ahead of the store.
+		// What the store held when this write read it, not a head another
+		// read left behind or this replica then wrote forward, says
+		// whether a member is ahead of the store.
 		var read cdschain.Head
 		if raw != nil {
 			if err := cdschain.DecodeStrict(raw, &read); err != nil {
@@ -634,7 +653,7 @@ func (r *Replica) swap(ctx context.Context, entry func(*cdschain.State) (cdschai
 			}
 		}
 		r.mu.Lock()
-		state, halted, st, ahead := r.state, r.fork != nil, r.store, r.memberAheadSeqLocked(read.Seq)
+		state, halted, st, ahead := r.state, r.fork != nil, r.store, r.memberAheadSeqLocked(readSeq)
 		var notServing error
 		if serving && !halted {
 			notServing = r.refusalLocked()
