@@ -204,11 +204,146 @@ func TestAttest_ComponentSets_LeafExpiresWithTheLastSet(t *testing.T) {
 	}
 }
 
+// A pod on a retiring set alone gets a leaf that expires with the set, though
+// each of its images is also listed elsewhere: by a current set under another
+// launch, by two current sets apart, beside a sidecar a current set admits, or
+// by the workloads section.
+func TestAttest_ComponentSets_LeafExpiresWithTheRetiringSetThePodIsOn(t *testing.T) {
+	retiringMeshAndCredentials := `"0.42.1":{"retire":{"deadline":"2026-12-01T00:00:00Z"},"entries":{` +
+		`"c8s-mesh":` + componentEntry(wlDigestB, pkgallowlist.RoleMesh) + `,` +
+		`"c8s-credentials":` + componentEntry(wlDigestC, pkgallowlist.RoleCredentials) + `}}`
+	meshUnderAnotherLaunch := `"0.43.0":{"entries":{"c8s-mesh":{"containers":[{"digest":"` + wlDigestB + `","role":"mesh",` +
+		`"command":{"policy":"exact","argv":["/app/c8s","armtls-mesh-v2"]},"args":{"policy":"any"},` +
+		`"mounts":{"policy":"exact","rules":[{"destination":"/run/c8s","kind":"emptyDir","source":"c8s-run"}]}}]}}}`
+	meshOnly := []workloadclaims.SandboxContainer{
+		workloadLaunch(wlDigestA),
+		sidecarLaunch(wlDigestB, pkgallowlist.RoleMesh),
+	}
+	for _, tc := range []struct {
+		name      string
+		workloads []string
+		sets      []string
+		reported  []workloadclaims.SandboxContainer
+	}{
+		{
+			name:      "its sidecars split across two current sets",
+			workloads: []string{anyArgvEntry("api", wlDigestA)},
+			sets: []string{
+				retiringMeshAndCredentials,
+				currentSet("0.43.0", wlDigestB, pkgallowlist.RoleMesh),
+				currentSet("0.44.0", wlDigestC, pkgallowlist.RoleCredentials),
+			},
+			reported: []workloadclaims.SandboxContainer{
+				workloadLaunch(wlDigestA),
+				sidecarLaunch(wlDigestB, pkgallowlist.RoleMesh),
+				sidecarLaunch(wlDigestC, pkgallowlist.RoleCredentials),
+			},
+		},
+		{
+			name:      "its sidecar on a current set under another launch",
+			workloads: []string{anyArgvEntry("api", wlDigestA)},
+			sets:      []string{retiringSet("0.42.1", wlDigestB, pkgallowlist.RoleMesh), meshUnderAnotherLaunch},
+			reported:  meshOnly,
+		},
+		{
+			name:      "its other sidecar also on a current set",
+			workloads: []string{anyArgvEntry("api", wlDigestA)},
+			sets: []string{
+				retiringMeshAndCredentials,
+				meshUnderAnotherLaunch,
+				currentSet("0.44.0", wlDigestC, pkgallowlist.RoleCredentials),
+			},
+			reported: []workloadclaims.SandboxContainer{
+				workloadLaunch(wlDigestA),
+				sidecarLaunch(wlDigestB, pkgallowlist.RoleMesh),
+				sidecarLaunch(wlDigestC, pkgallowlist.RoleCredentials),
+			},
+		},
+		{
+			name:      "its sidecar in the workloads section",
+			workloads: []string{anyArgvEntry("api", wlDigestA), anyArgvEntry("c8s-mesh-endpoint", wlDigestB)},
+			sets:      []string{retiringSet("0.42.1", wlDigestB, pkgallowlist.RoleMesh)},
+			reported:  meshOnly,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := componentDoc(t, tc.workloads, tc.sets)
+			var digests []string
+			for _, c := range tc.reported {
+				digests = append(digests, c.Digest)
+			}
+			leaf := leafFromInventory(t, store, digests, tc.reported, atTime(componentDeadline.Add(-30*time.Minute)))
+			if got := leaf.NotAfter.Sub(leaf.NotBefore); got > 30*time.Minute || got < 29*time.Minute {
+				t.Fatalf("leaf lifetime = %s, want the 30 minutes left of the retiring set", got)
+			}
+		})
+	}
+}
+
+// A pod whose mesh launch only a retiring set admits, beside a sidecar only a
+// current set admits, is on no common set and is refused.
+func TestAttest_ComponentSets_RetiringBesideCurrentSidecarRefused(t *testing.T) {
+	store := componentDoc(t,
+		[]string{anyArgvEntry("api", wlDigestA)},
+		[]string{
+			retiringSet("0.42.1", wlDigestB, pkgallowlist.RoleMesh),
+			currentSet("0.44.0", wlDigestC, pkgallowlist.RoleCredentials),
+		},
+	)
+	reported := []workloadclaims.SandboxContainer{
+		workloadLaunch(wlDigestA),
+		sidecarLaunch(wlDigestB, pkgallowlist.RoleMesh),
+		sidecarLaunch(wlDigestC, pkgallowlist.RoleCredentials),
+	}
+	w := attestWithInventory(t, store, []string{wlDigestA, wlDigestB, wlDigestC}, reported,
+		atTime(componentDeadline.Add(-30*time.Minute)))
+	wantWorkloadRefusal(t, w)
+}
+
+// A pod on two retiring sets gets a leaf that expires with the later one.
+func TestAttest_ComponentSets_LeafExpiresWithTheLaterRetiringSet(t *testing.T) {
+	laterRetiring := `"0.42.2":{"retire":{"deadline":"2026-12-01T00:15:00Z"},"entries":{"c8s-mesh":` +
+		componentEntry(wlDigestB, pkgallowlist.RoleMesh) + `}}`
+	store := componentDoc(t,
+		[]string{anyArgvEntry("api", wlDigestA)},
+		[]string{retiringSet("0.42.1", wlDigestB, pkgallowlist.RoleMesh), laterRetiring},
+	)
+	reported := []workloadclaims.SandboxContainer{
+		workloadLaunch(wlDigestA),
+		sidecarLaunch(wlDigestB, pkgallowlist.RoleMesh),
+	}
+	leaf := leafFromInventory(t, store, []string{wlDigestA, wlDigestB}, reported,
+		atTime(componentDeadline.Add(-30*time.Minute)))
+	if got := leaf.NotAfter.Sub(leaf.NotBefore); got > 45*time.Minute || got < 44*time.Minute {
+		t.Fatalf("leaf lifetime = %s, want the 45 minutes left of the later set", got)
+	}
+}
+
+// A pod a current set also admits whole is not capped by the retiring one.
+func TestAttest_ComponentSets_CurrentSetLeavesTheLeafUncapped(t *testing.T) {
+	store := componentDoc(t,
+		[]string{anyArgvEntry("api", wlDigestA)},
+		[]string{
+			retiringSet("0.42.1", wlDigestB, pkgallowlist.RoleMesh),
+			currentSet("0.43.0", wlDigestB, pkgallowlist.RoleMesh),
+		},
+	)
+	reported := []workloadclaims.SandboxContainer{
+		workloadLaunch(wlDigestA),
+		sidecarLaunch(wlDigestB, pkgallowlist.RoleMesh),
+	}
+	leaf := leafFromInventory(t, store, []string{wlDigestA, wlDigestB}, reported,
+		atTime(componentDeadline.Add(-30*time.Minute)))
+	if got := leaf.NotAfter.Sub(leaf.NotBefore); got <= 30*time.Minute {
+		t.Fatalf("leaf lifetime = %s, want more than the retiring set's 30 minutes", got)
+	}
+}
+
 // A set that ends between the judgement and the signature refuses the leaf
 // rather than signing one that is already expired.
 func TestLeafTTL_RefusesAnEndedSet(t *testing.T) {
 	h := AttestHandler{Now: func() time.Time { return componentDeadline }}
-	if _, err := h.leafTTL(workloadDecision{admissionEnd: componentDeadline}); err == nil {
+	if _, err := h.leafTTL(workloadDecision{leafEnd: componentDeadline}); err == nil {
 		t.Fatal("a leaf was issued after every set admitting the pod had ended")
 	}
 }

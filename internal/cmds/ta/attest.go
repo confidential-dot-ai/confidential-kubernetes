@@ -379,17 +379,18 @@ type workloadDecision struct {
 	matched *armtls.MatchedWorkload
 	roles   []string
 	set     *armtls.ComponentSet
-	// admissionEnd is when the first admission the membership gate relied on
-	// ends, zero while a workload entry or a current set lists every image the
-	// pod reported.
-	admissionEnd time.Time
+	// leafEnd bounds the leaf: the earlier of when the first admission the
+	// membership gate relied on ends and when the last set the pod is on ends,
+	// zero while neither ends.
+	leafEnd time.Time
 }
 
 // leafTTL is an issued leaf's lifetime. issuer.MaxNamedLeafTTL is a ceiling
 // NamedCertTTL can only lower; a non-positive NamedCertTTL lands on it. A leaf
-// never outlives the admission its images passed the membership gate on, and a
-// pod whose admission has ended since it was resolved is refused rather than
-// issued a certificate expiring in the past.
+// never outlives the admission its images passed the membership gate on, nor
+// the component sets the pod is on, and a pod whose admission has ended since
+// it was resolved is refused rather than issued a certificate expiring in the
+// past.
 func (h AttestHandler) leafTTL(decision workloadDecision) (time.Duration, error) {
 	ttl := issuer.CapTTL(h.CertTTL, issuer.MaxLeafTTL)
 	if decision.matched != nil {
@@ -402,10 +403,10 @@ func (h AttestHandler) leafTTL(decision workloadDecision) (time.Duration, error)
 	if h.RouterCertTTL > 0 && slices.Contains(decision.roles, allowlist.RoleRouter) {
 		ttl = min(ttl, h.RouterCertTTL)
 	}
-	if !decision.admissionEnd.IsZero() {
-		remaining := decision.admissionEnd.Sub(h.now())
+	if !decision.leafEnd.IsZero() {
+		remaining := decision.leafEnd.Sub(h.now())
 		if remaining <= 0 {
-			return 0, fmt.Errorf("the component set admitting the pod's images has ended")
+			return 0, fmt.Errorf("an admission of the pod's images or the last component set the pod is on has ended")
 		}
 		ttl = min(ttl, remaining)
 	}
@@ -591,11 +592,15 @@ func (h AttestHandler) decideWorkload(ctx context.Context, in reportedSandbox) (
 	if err != nil {
 		return workloadDecision{}, err
 	}
+	setsEnd, err := in.snapshot.lastSetEnd(sets)
+	if err != nil {
+		return workloadDecision{}, err
+	}
 	return workloadDecision{
-		matched:      h.matchWorkload(ctx, in),
-		roles:        reportedRoles(in.answer.Containers),
-		set:          stamp,
-		admissionEnd: admitted.end,
+		matched: h.matchWorkload(ctx, in),
+		roles:   reportedRoles(in.answer.Containers),
+		set:     stamp,
+		leafEnd: firstEnd(admitted.end, setsEnd),
 	}, nil
 }
 
