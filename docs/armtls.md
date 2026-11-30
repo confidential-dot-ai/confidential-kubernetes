@@ -289,7 +289,9 @@ sets the pod is on: the sets in force that admit every one of them. A pod whose
 component containers share no such set — two sets, or one set beside a
 container only a node's measured base admits — is refused a certificate, a
 secret and a volume key. A pod no set admits a component container of is judged
-by the workloads section alone, as a pod from before sets is.
+by the workloads section alone, as a pod from before sets is. A container whose
+launch only a set past its deadline declares is refused, though a set in force
+or the workloads section lists its image.
 
 A leaf expires with the admission its images passed the gate on. For an image
 the workloads section does not list, that is the last in-force set listing it,

@@ -188,7 +188,7 @@ func (h ExplainHandler) explain(ctx context.Context, sandboxID string) ExplainRe
 		resp.Refusal = err.Error()
 		return resp
 	}
-	if _, err := workloadclaims.ComponentSets(al, reported, now); err != nil {
+	if _, err := workloadclaims.ReportedComponentSets(al, reported, now); err != nil {
 		resp.Refusal = err.Error()
 		return resp
 	}

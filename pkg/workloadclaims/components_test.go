@@ -151,6 +151,38 @@ func TestComponentSets(t *testing.T) {
 	}
 }
 
+// At the Trust Authority a container whose launch only an ended set declares is
+// refused, even where a set in force lists its image under another launch.
+func TestReportedComponentSets(t *testing.T) {
+	al := componentDoc(t)
+	al.Components["0.44.0"].Entries["c8s-credentials"] = pinnedEntry(t, setCredentialsImg, allowlist.RoleCredentials, "/c8s-next")
+	workload := workloadclaims.SandboxContainer{Digest: setWorkloadImg, Argv: []string{"/serve"}}
+	credentials := reportedSidecar(setCredentialsImg, allowlist.RoleCredentials, "/c8s")
+	recovered := reportedSidecar(setCredentialsImg, "", "/c8s")
+	mesh := reportedSidecar(setMeshImg, allowlist.RoleMesh, "/mesh")
+	foreign := reportedSidecar(setForeignImg, allowlist.RoleMesh, "/other")
+
+	for _, tc := range []struct {
+		name     string
+		reported []workloadclaims.SandboxContainer
+		now      time.Time
+		refused  bool
+	}{
+		{name: "the ended set's launch", reported: []workloadclaims.SandboxContainer{workload, credentials}, now: setDeadline, refused: true},
+		{name: "that launch with no role, as a restarted node recovers it", reported: []workloadclaims.SandboxContainer{workload, recovered}, now: setDeadline, refused: true},
+		{name: "that launch before the deadline", reported: []workloadclaims.SandboxContainer{workload, credentials}, now: setDeadline.Add(-time.Hour)},
+		{name: "a launch the set in force admits", reported: []workloadclaims.SandboxContainer{workload, mesh}, now: setDeadline},
+		{name: "a launch no set declares", reported: []workloadclaims.SandboxContainer{workload, foreign}, now: setDeadline},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := workloadclaims.ReportedComponentSets(al, tc.reported, tc.now)
+			if (err != nil) != tc.refused {
+				t.Fatalf("error = %v, want refused %v", err, tc.refused)
+			}
+		})
+	}
+}
+
 // A sidecar whose set entry binds its mount to a pod volume is on that set as
 // the Trust Authority reads the node's report, which names the volume.
 func TestASidecarInTheNodesReportIsOnItsSet(t *testing.T) {
