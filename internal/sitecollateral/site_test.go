@@ -67,6 +67,7 @@ func TestSiteSelection(t *testing.T) {
 		{"changed during read", activeB, rawB, sigB, obj, now, true, true, false, false},
 		{"expired during read", activeB, rawB, sigB, obj, now, true, true, false, false},
 		{"clock moved back", activeB, rawB, sigB, obj, now, true, true, false, false},
+		{"site time before the leaf is valid", activeB, rawB, sigB, obj, time.Date(1969, 12, 31, 0, 0, 0, 0, time.UTC), true, true, false, false},
 		{"site unavailable", activeB, rawB, sigB, obj, now, true, false, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -133,6 +134,10 @@ func TestSiteSelection(t *testing.T) {
 				site, err := p.authority()
 				if err != nil {
 					t.Fatal(err)
+				}
+				transport := site.client.Transport.(*http.Transport)
+				if !transport.DisableKeepAlives || transport.TLSClientConfig.ClientSessionCache != nil {
+					t.Fatal("site client must open a new, unresumed connection for each request")
 				}
 				if site.client.Timeout <= 0 || site.client.Timeout > 10*time.Second {
 					t.Fatalf("site HTTP timeout = %s, want a positive bound of at most ten seconds", site.client.Timeout)

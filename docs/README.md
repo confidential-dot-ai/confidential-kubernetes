@@ -57,6 +57,7 @@ Everyone: [overview.md](overview.md), then [guarantees.md](guarantees.md).
 | [upgrade.md](upgrade.md) | how-to | Upgrade a cluster to a new release |
 | **Verifying a deployment** | | |
 | [verify.md](verify.md) | how-to | Verify a deployment from outside |
+| [offline/site-collateral.md](offline/site-collateral.md) | how-to | Prepare, authenticate and refresh the site’s Intel collateral |
 | [measurements.md](measurements.md) | reference | What each platform measures, and the measurements config |
 | [releases.md](releases.md) | reference | Versioning, published artifacts, release verification |
 | [../SECURITY.md](../SECURITY.md) | policy | Reporting a vulnerability |

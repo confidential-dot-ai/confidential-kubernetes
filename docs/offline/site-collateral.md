@@ -19,7 +19,8 @@ jq -n --arg origin https://collateral.site.example --arg target "$INVENTORY_ID" 
 
 A client opens a new TLS 1.3 connection directly to the configured origin for
 each selection. It verifies the server's hostname and exact provisioned
-certificate. The certificate authenticates the site's clock even at cold boot.
+certificate. The certificate authenticates the site's clock even at cold boot, and the
+handshake does not consult the local clock.
 The client checks the leaf's validity interval against the returned site time.
 
 | Request | Response from the site |
@@ -48,9 +49,11 @@ verifier requests. Its `sha256` covers its body. Its `header` maps HTTP header
 names to arrays of original values. Preserve the TCB Info, TD QE identity
 and PCK CRL issuer-chain headers, including their percent encoding. The
 root CRL has no issuer-chain header. The client reads at most four objects keyed
-by `https://` URLs and rejects a manifest that names more. It ignores objects
-under other keys. The Intel verifier checks the signed objects against its own
-Intel trust root at site time.
+by `https://` URLs and rejects a manifest that names more. It does not fetch
+objects under other keys, and every entry needs a valid `sha256`. It reads a
+manifest of at most 4 MiB and allows ten seconds for each request. The Intel
+verifier checks the signed objects against its own Intel trust root at site
+time.
 
 Use an independently authenticated build inventory for image and launch pins.
 Store the profile under workstation access control or bind it into the measured
