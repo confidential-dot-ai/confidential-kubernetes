@@ -55,15 +55,18 @@ func ValidateCDSEndpoints(endpoints []string) error {
 	if n := len(endpoints); n != 1 && n != 3 && n != 5 {
 		return fmt.Errorf("%d endpoints: a replica set has 1, 3 or 5", n)
 	}
-	seen := map[string]bool{}
+	// Compared as dialled: two spellings of one host and port are one endpoint.
+	seen := map[string]string{}
 	for _, endpoint := range endpoints {
-		if _, _, err := SplitTAAddress(endpoint); err != nil {
+		host, port, err := SplitTAAddress(endpoint)
+		if err != nil {
 			return fmt.Errorf("endpoint %w", err)
 		}
-		if seen[endpoint] {
-			return fmt.Errorf("endpoint %q is listed twice", endpoint)
+		dialled := net.JoinHostPort(host, strconv.Itoa(int(port)))
+		if first, ok := seen[dialled]; ok {
+			return fmt.Errorf("endpoint %q is listed twice (as %q)", endpoint, first)
 		}
-		seen[endpoint] = true
+		seen[dialled] = endpoint
 	}
 	return nil
 }

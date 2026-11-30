@@ -143,6 +143,13 @@ The store holds:
 - the head `{v, cluster, seq, hash}` at `cds-<cluster>-head` (ConfigMap) or `/cds/<cluster>/head` (etcd);
 - each entry at `cds-<cluster>-e-<hash>` (immutable ConfigMap) or `/cds/<cluster>/entries/<hash>`.
 
+A store keeps the first bytes written under an entry's hash. One ConfigMap
+holds an entry of at most 1 MiB, less than the 2 MiB the chain allows one, and
+an entry carries its signed body in base64: with the Kubernetes store a policy
+entry takes an allowlist of about 750 KiB. A replica refuses a submitted
+entry its store cannot hold with HTTP 422, and the chain is unchanged; a
+genesis is not checked against the store, which a replica may not hold yet.
+
 ## Reads, writes and gossip
 
 **Read** (every issuance, `/allowlist`, `/routes`, `/ha/chain`):
@@ -286,7 +293,7 @@ floor before establishing a genesis record or updating its verified-chain
 cache. An explicit genesis remains binding when a record already exists.
 
 The file must already contain canonical allowlist bytes, with no trailing
-newline, and be at most 1 MiB. `c8s allowlist export <file>` writes the
+newline, and be at most 1 MiB ([less with the Kubernetes store](#the-chain)). `c8s allowlist export <file>` writes the
 allowlist Trust Authority serves in that form: compact JSON of the normalized document. No
 command rewrites an edited file into it, so re-serialize an edited file the same
 way before computing its SHA-256. Preparation rejects a hash mismatch or

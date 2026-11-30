@@ -686,9 +686,14 @@ func (r *Replica) swap(ctx context.Context, entry func(*cdschain.State) (cdschai
 		}
 		head, _ := json.Marshal(next.Head)
 		sctx, cancel := context.WithTimeout(ctx, r.cfg.StoreTimeout)
-		if err = st.PutEntry(sctx, e.Hash(), data); err == nil {
+		switch err = st.PutEntry(sctx, e.Hash(), data); {
+		case err == nil:
 			err = st.CASHead(sctx, raw, head)
-		} else {
+		case errors.Is(err, ErrEntryTooLarge):
+			// No retry stores it: the writer is refused, not asked to wait.
+			cancel()
+			return cdschain.Head{}, e, fmt.Errorf("%w: %w", ErrInvalid, err)
+		default:
 			err = fmt.Errorf("%w: the store is unreachable: %w", ErrUnavailable, err)
 		}
 		cancel()

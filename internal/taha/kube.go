@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"unicode/utf8"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -30,7 +31,8 @@ type Kube struct {
 	Cluster    string
 }
 
-// MaxKubeEntry is what one ConfigMap holds.
+// MaxKubeEntry is what one ConfigMap holds: less than cdschain.MaxEntryBytes,
+// so this store refuses entries the chain's rules accept (ErrEntryTooLarge).
 const MaxKubeEntry = 1 << 20
 
 func (s *Kube) GetHead(ctx context.Context) ([]byte, error) {
@@ -44,7 +46,12 @@ func (s *Kube) GetHead(ctx context.Context) ([]byte, error) {
 	return []byte(cm.Data["head"]), nil
 }
 
+// CASHead keeps the head in a ConfigMap's string data, which holds UTF-8
+// alone: other bytes would not be read back as written, and are refused.
 func (s *Kube) CASHead(ctx context.Context, old, next []byte) error {
+	if !utf8.Valid(next) {
+		return errors.New("kubernetes cas head: the head is not UTF-8")
+	}
 	name := "cds-" + s.Cluster + "-head"
 	var err error
 	if old == nil {
@@ -73,7 +80,7 @@ func (s *Kube) CASHead(ctx context.Context, old, next []byte) error {
 
 func (s *Kube) PutEntry(ctx context.Context, hash cdschain.Hash, data []byte) error {
 	if len(data) > MaxKubeEntry {
-		return fmt.Errorf("entry %s is %d bytes; a ConfigMap holds %d", hash, len(data), MaxKubeEntry)
+		return fmt.Errorf("%w: entry %s is %d bytes; a ConfigMap holds %d", ErrEntryTooLarge, hash, len(data), MaxKubeEntry)
 	}
 	name := "cds-" + s.Cluster + "-e-" + hash.String()
 	// An entry is immutable and named by its hash: one already stored is

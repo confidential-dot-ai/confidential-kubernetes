@@ -183,10 +183,29 @@ type Nodes struct {
 	Nodes string `json:"nodes"`
 }
 
-// Member names the member key of one slot.
+// Member names the member key of one slot. The slot is stated: an entry
+// without one names no slot, and is not read as slot 0.
 type Member struct {
 	Slot int    `json:"slot"`
 	Key  string `json:"key"`
+}
+
+// UnmarshalJSON refuses a payload whose slot is absent or null.
+func (m *Member) UnmarshalJSON(data []byte) error {
+	var wire struct {
+		Slot *int   `json:"slot"`
+		Key  string `json:"key"`
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&wire); err != nil {
+		return err
+	}
+	if wire.Slot == nil {
+		return errors.New("member entry names no slot")
+	}
+	*m = Member{Slot: *wire.Slot, Key: wire.Key}
+	return nil
 }
 
 // OperatorKeys replaces the writers; a key of the old set signs it.
