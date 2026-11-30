@@ -1099,3 +1099,44 @@ func TestUnverifiedStoreHeadKeepsAMemberAhead(t *testing.T) {
 		t.Fatalf("a write below a gossiped head after an unverified read: %v", err)
 	}
 }
+
+// repairLosingStore loses every swap to the head seq it names, as a store
+// whose head object changed under a repair does.
+type repairLosingStore struct {
+	Store
+	seq uint64
+}
+
+func (l repairLosingStore) CASHead(ctx context.Context, old, next []byte) error {
+	var h cdschain.Head
+	if json.Unmarshal(next, &h) == nil && h.Seq == l.seq {
+		return ErrConflict
+	}
+	return l.Store.CASHead(ctx, old, next)
+}
+
+// A write follows the head the store is swapped from: while the store stays
+// behind the replica's own head, no entry is written past the gap.
+func TestWriteWaitsForTheStoreToHoldItsHead(t *testing.T) {
+	s := newSet(t, 1)
+	s.bootstrap()
+	n := s.node(0)
+	n.cancel() // no rounds: the store is repaired by the write's own read only
+	time.Sleep(T)
+	old := n.State().Head
+	n.setStore(repairLosingStore{Store: s.store, seq: old.Seq + 1})
+	if err := n.adopt([]cdschain.Entry{s.entry(old, 1)}, "a peer"); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err := n.commit(context.Background(), func(state *cdschain.State) (cdschain.Entry, error) {
+		return s.entry(state.Head, 2), nil
+	}, false)
+	if !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("a write past a head the store does not hold: %v", err)
+	}
+	raw, _ := s.store.GetHead(context.Background())
+	var h cdschain.Head
+	if json.Unmarshal(raw, &h) != nil || h != old {
+		t.Fatalf("the store moved to %s past the entry it lacks", raw)
+	}
+}

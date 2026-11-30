@@ -651,6 +651,15 @@ func (r *Replica) swap(ctx context.Context, entry func(*cdschain.State) (cdschai
 			// take a seq the set already took (a fork, then a halt).
 			return cdschain.Head{}, e, fmt.Errorf("%w: a member gossiped head %d, above the store head this replica read", ErrUnavailable, ahead)
 		}
+		if read != state.Head {
+			// INVARIANT: an entry follows the head the store is swapped
+			// from. A repair that lost its swap, or a chain adopted since
+			// the read, leaves the two apart: read again.
+			if attempt < 3 {
+				continue
+			}
+			return cdschain.Head{}, e, fmt.Errorf("%w: the store head %d is not this replica's head %d", ErrUnavailable, read.Seq, state.Head.Seq)
+		}
 		if e, err = entry(state); err != nil {
 			return cdschain.Head{}, e, err
 		}
