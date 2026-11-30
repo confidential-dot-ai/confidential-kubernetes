@@ -40,6 +40,27 @@ func ComponentSets(al *allowlist.Allowlist, reported []SandboxContainer, now tim
 	return sets, nil
 }
 
+// ReportedComponentSets are ComponentSets as the Trust Authority judges a
+// report: a container whose launch only an ended set declares is refused,
+// whatever else lists its image.
+func ReportedComponentSets(al *allowlist.Allowlist, reported []SandboxContainer, now time.Time) ([]allowlist.SetRef, error) {
+	for _, c := range reported {
+		if onEndedSet(al, c, now) {
+			return nil, fmt.Errorf("container %s runs a launch only an ended component set declares", c.Digest)
+		}
+	}
+	return ComponentSets(al, reported, now)
+}
+
+// onEndedSet reports whether no set in force admits the container while a set
+// the document still holds declares its launch.
+func onEndedSet(al *allowlist.Allowlist, c SandboxContainer, now time.Time) bool {
+	launch := c.Running()
+	admittedInForce := len(al.SetsAdmitting(launch, now)) > 0
+	declaredByASet := len(al.SetsDeclaring(launch)) > 0
+	return declaredByASet && !admittedInForce
+}
+
 // RequireAllowlisted is the membership gate the release path applies: every
 // container the sandbox runs is listed by an entry in force at now, so a pod
 // whose component set has ended gets nothing new.
