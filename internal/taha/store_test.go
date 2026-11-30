@@ -3,8 +3,10 @@ package taha
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -61,9 +63,64 @@ func TestStoreContract(t *testing.T) {
 					t.Fatalf("put (idempotent): %v", err)
 				}
 			}
+			// Two encodings of one signed body share a hash: the first stays.
+			if err := st.PutEntry(ctx, h, []byte("other")); err != nil {
+				t.Fatalf("put of other data under a stored hash: %v", err)
+			}
 			if data, _ := st.GetEntry(ctx, h); string(data) != "entry" {
-				t.Fatalf("entry = %q", data)
+				t.Fatalf("entry = %q, want the first data stored", data)
 			}
 		})
+	}
+}
+
+// A ConfigMap holds less than the chain's rules allow one entry, and string
+// data that is UTF-8: the Kubernetes store refuses what it would not return
+// as written.
+func TestKubeRefusesWhatAConfigMapCannotHold(t *testing.T) {
+	ctx := context.Background()
+	st := &Kube{ConfigMaps: fake.NewClientset().CoreV1().ConfigMaps("c8s-cds"), Cluster: "lane"}
+	if err := st.PutEntry(ctx, cdschain.Hash{1}, make([]byte, MaxKubeEntry)); err != nil {
+		t.Fatalf("an entry of the size a ConfigMap holds: %v", err)
+	}
+	if err := st.PutEntry(ctx, cdschain.Hash{2}, make([]byte, MaxKubeEntry+1)); !errors.Is(err, ErrEntryTooLarge) {
+		t.Fatalf("an entry one byte larger = %v, want %v", err, ErrEntryTooLarge)
+	}
+	if err := st.CASHead(ctx, nil, []byte{0xff}); err == nil {
+		t.Fatal("a head that is not UTF-8 was stored")
+	}
+	if head, err := st.GetHead(ctx); err != nil || head != nil {
+		t.Fatalf("head after the refused write = %q, %v", head, err)
+	}
+}
+
+// tooSmallStore holds no entry once armed.
+type tooSmallStore struct {
+	Store
+	armed atomic.Bool
+}
+
+func (s *tooSmallStore) PutEntry(ctx context.Context, h cdschain.Hash, data []byte) error {
+	if s.armed.Load() {
+		return fmt.Errorf("%w: %d bytes", ErrEntryTooLarge, len(data))
+	}
+	return s.Store.PutEntry(ctx, h, data)
+}
+
+// An entry the store cannot hold is the writer's to change: the replica
+// refuses it, and does not report a store to wait for.
+func TestSubmitRefusesAnEntryTheStoreCannotHold(t *testing.T) {
+	s := newSet(t, 1)
+	s.bootstrap()
+	st := &tooSmallStore{Store: NewMemory()}
+	s.node(0).setStore(st)
+	s.waitFor("the store written forward", func() bool { raw, _ := st.GetHead(context.Background()); return raw != nil })
+	if _, done, err := s.node(0).Submit(context.Background(), s.entry(s.node(0).State().Head, 1)); err != nil || !done {
+		t.Fatalf("negative control: done=%v %v", done, err)
+	}
+	st.armed.Store(true)
+	_, done, err := s.node(0).Submit(context.Background(), s.entry(s.node(0).State().Head, 2))
+	if done || !errors.Is(err, ErrInvalid) || errors.Is(err, ErrUnavailable) {
+		t.Fatalf("done=%v err=%v, want the entry refused as invalid", done, err)
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/allowlist"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/operatorauth"
 )
 
@@ -91,6 +92,29 @@ func TestApply(t *testing.T) {
 		return Body{Cluster: "lane", Seq: 1, Prev: f.state.Head.Hash, Type: typ, Payload: mustJSON(t, payload)}
 	}
 	ok := next(TypeOperatorKeys, OperatorKeys{Keys: f.opPEM})
+	// The same document twice: as the chain takes it, and with its two
+	// fields in the other order. Whitespace would not do: encoding the
+	// payload compacts it.
+	doc, err := allowlist.ParseJSON([]byte(`{"schema":"c8s.allowlist/v1","workloads":{"w":{"label":"l","containers":[{"digest":"sha256:` + strings.Repeat("1", 64) + `","command":{"policy":"any"},"args":{"policy":"any"}}]}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	canonical, err := doc.Canonical()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields struct {
+		Schema    json.RawMessage `json:"schema"`
+		Workloads json.RawMessage `json:"workloads"`
+	}
+	if err := DecodeStrict(canonical, &fields); err != nil {
+		t.Fatal(err)
+	}
+	policy := string(canonical)
+	reordered := `{"workloads":` + string(fields.Workloads) + `,"schema":` + string(fields.Schema) + `}`
+	if reordered == policy {
+		t.Fatal("the reordered policy is the canonical one")
+	}
 	for _, tc := range []struct {
 		name string
 		key  *ecdsa.PrivateKey
@@ -113,7 +137,9 @@ func TestApply(t *testing.T) {
 		{"nodes name no image", f.op, next(TypeNodes, Nodes{Nodes: `{"schema_version":"2","tee":"sev-snp","measurements":[]}`}), nil},
 		{"nodes not a measurements document", f.op, next(TypeNodes, Nodes{Nodes: "{}"}), nil},
 		{"member writes nodes", f.member, next(TypeNodes, Nodes{Nodes: build.Measurements}), nil},
-		{"policy not canonical", f.op, next(TypePolicy, Policy{Allowlist: json.RawMessage(`{"workloads":{} }`)}), nil},
+		{"policy not canonical", f.op, next(TypePolicy, Policy{Allowlist: json.RawMessage(reordered)}), nil},
+		{"member names no slot", f.member, Body{}, []byte(`{"v":1,"cluster":"lane","seq":1,"prev":"` + f.state.Head.Hash.String() + `","type":"member","payload":{"key":` + string(mustJSON(t, stranger)) + `}}`)},
+		{"member slot is null", f.member, Body{}, []byte(`{"v":1,"cluster":"lane","seq":1,"prev":"` + f.state.Head.Hash.String() + `","type":"member","payload":{"slot":null,"key":` + string(mustJSON(t, stranger)) + `}}`)},
 		{"unknown type", f.op, next("raise-floor", Accepted{}), nil},
 		{"second genesis", f.op, next(TypeGenesis, Genesis{}), nil},
 		{"unknown field", f.op, Body{}, []byte(`{"v":1,"cluster":"lane","seq":1,"prev":"` + f.state.Head.Hash.String() + `","type":"operator-keys","payload":{"keys":` + string(mustJSON(t, f.opPEM)) + `},"x":1}`)},
@@ -141,6 +167,14 @@ func TestApply(t *testing.T) {
 	e, _ = Sign(f.op, next(TypeNodes, Nodes{Nodes: build.Measurements}))
 	if s, err := f.state.Apply(e); err != nil || s.Nodes != build.Measurements {
 		t.Fatalf("a nodes entry binding its launch: %v", err)
+	}
+	e, _ = Sign(f.op, next(TypePolicy, Policy{Allowlist: json.RawMessage(policy)}))
+	if s, err := f.state.Apply(e); err != nil || string(s.Policy) != policy {
+		t.Fatalf("the canonical form of the refused policy: %v", err)
+	}
+	raw = signRaw(t, f.member, []byte(`{"v":1,"cluster":"lane","seq":1,"prev":"`+f.state.Head.Hash.String()+`","type":"member","payload":{"slot":0,"key":`+string(mustJSON(t, stranger))+`}}`))
+	if s, err := f.state.Apply(raw); err != nil || s.Members[0] != stranger {
+		t.Fatalf("a member entry stating slot 0: %v", err)
 	}
 	e, _ = Sign(f.member, next(TypeMember, Member{Slot: 1, Key: stranger}))
 	if _, err := f.state.Apply(e); err != nil {

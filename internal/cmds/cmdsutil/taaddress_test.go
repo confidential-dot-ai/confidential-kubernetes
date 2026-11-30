@@ -283,3 +283,15 @@ func TestCDSAddressCarriesTheChainPin(t *testing.T) {
 		t.Fatalf("no document: %v", err)
 	}
 }
+
+// Two spellings of one host and port dial one replica, so they are one
+// endpoint listed twice.
+func TestValidateCDSEndpointsComparesEndpointsAsDialled(t *testing.T) {
+	if err := ValidateCDSEndpoints([]string{"a:8443", "b:8443", "c:8443"}); err != nil {
+		t.Fatalf("three distinct endpoints: %v", err)
+	}
+	err := ValidateCDSEndpoints([]string{"a:8443", "a:08443", "b:8443"})
+	if err == nil || !strings.Contains(err.Error(), "listed twice") {
+		t.Fatalf("a:8443 beside a:08443 = %v, want it refused as listed twice", err)
+	}
+}

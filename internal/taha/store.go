@@ -15,7 +15,9 @@ type Store interface {
 	GetHead(ctx context.Context) ([]byte, error)
 	// CASHead sets the head to next if it is old (nil: absent), else ErrConflict.
 	CASHead(ctx context.Context, old, next []byte) error
-	// PutEntry stores data under hash; it is idempotent.
+	// PutEntry stores data under hash; it is idempotent, and keeps the
+	// first data stored under a hash. Data a store cannot hold is
+	// ErrEntryTooLarge.
 	PutEntry(ctx context.Context, hash cdschain.Hash, data []byte) error
 	// GetEntry returns the data under hash, nil when there is none.
 	GetEntry(ctx context.Context, hash cdschain.Hash) ([]byte, error)
@@ -23,6 +25,9 @@ type Store interface {
 
 // ErrConflict is a CASHead whose old head is not the store's.
 var ErrConflict = errors.New("the store head is not the expected head")
+
+// ErrEntryTooLarge is a PutEntry of more than the store holds under one hash.
+var ErrEntryTooLarge = errors.New("the entry is larger than the store holds")
 
 // MaxStoreAnswer caps one store answer: one entry is the largest.
 const MaxStoreAnswer = 4 << 20

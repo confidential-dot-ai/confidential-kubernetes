@@ -36,7 +36,9 @@ func (m *Memory) CASHead(_ context.Context, old, next []byte) error {
 func (m *Memory) PutEntry(_ context.Context, hash cdschain.Hash, data []byte) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.entries[hash] = bytes.Clone(data)
+	if _, stored := m.entries[hash]; !stored {
+		m.entries[hash] = bytes.Clone(data)
+	}
 	return nil
 }
 
