@@ -455,7 +455,7 @@ Accepted windows and residuals:
 
 ## Secrets
 
-A set of more than one replica holds only operator-written secrets; a workload that asks it to generate one is refused (501). A single replica keeps them as a single Trust Authority does. Its secret endpoints are mounted even with empty initial nodes, and a larger set's only when its launch file names node images; workload release still requires an admitted inventory and the usual [authorization checks](secrets.md#what-the-ta-checks).
+A set of more than one replica holds only operator-written secrets; a workload that asks it to generate one is refused (501). A single replica keeps them as a single Trust Authority does. Either mounts its secret endpoints even with empty initial nodes; workload release still requires an admitted inventory and the usual [authorization checks](secrets.md#what-the-ta-checks).
 
 - `c8s secrets put` sends the value to a replica, which seals it (AES-256-GCM, under a key derived from the mesh CA key every replica holds) and keeps it in the store under a SHA-256 over a fixed prefix and the sealed bytes. The CLI then writes a `secret` entry naming the path and that hash. `c8s secrets delete` writes one with no hash.
 - A replica releases a value only if the store's bytes hash that way to what the newest `secret` entry of the path names and open under the key. A store that rolls a value back or withholds it is refused, never served; the chain's own rules cover rolling back the entries.

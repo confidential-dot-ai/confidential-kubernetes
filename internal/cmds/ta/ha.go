@@ -431,11 +431,11 @@ func haLedger(ha *taconfig.HA, ledger *sandboxledger.Ledger) sandboxBinder {
 	return ledger
 }
 
-// haSecrets is secretsEnabled, except that a single replica can acquire its
-// first node pins from the chain; secret release still authorizes each
-// request against the current node set.
+// haSecrets is secretsEnabled, except that a replica can acquire its first
+// node pins from the chain; secret release still authorizes each request
+// against the current node set.
 func haSecrets(ha *taconfig.HA, images []remote.ImagePin, hosts workloadclaims.CIDRHosts) (bool, string) {
-	if ha != nil && len(ha.Endpoints) == 1 && len(hosts) > 0 {
+	if ha != nil && len(hosts) > 0 {
 		return true, ""
 	}
 	return secretsEnabled(images, hosts)

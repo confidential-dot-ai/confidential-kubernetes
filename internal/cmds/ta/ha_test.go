@@ -105,8 +105,8 @@ func TestRuntimeDiskSelectsTheEtcdStore(t *testing.T) {
 	}
 }
 
-// A single replica may acquire node identities after startup; a set of more
-// than one replica serves secrets under the existing rule.
+// A replica, alone or of a larger set, may acquire node identities after
+// startup.
 func TestReplicaSecretsWithoutInitialNodes(t *testing.T) {
 	images := []remote.ImagePin{{Name: "node"}}
 	hosts, err := workloadclaims.ParseInventoryHosts([]string{"10.0.0.0/24"})
@@ -133,7 +133,9 @@ func TestReplicaSecretsWithoutInitialNodes(t *testing.T) {
 		{
 			ha:    &taconfig.HA{Endpoints: []string{"a:1", "b:1", "c:1"}},
 			hosts: hosts,
+			want:  true,
 		},
+		{ha: &taconfig.HA{Endpoints: []string{"a:1", "b:1", "c:1"}}},
 		{hosts: hosts},
 	} {
 		if ok, why := haSecrets(tc.ha, nil, tc.hosts); ok != tc.want {
