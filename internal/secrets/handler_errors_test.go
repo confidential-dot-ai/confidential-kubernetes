@@ -164,6 +164,23 @@ func TestReleaseWithoutABindingAsksTheTokensInventory(t *testing.T) {
 	}
 }
 
+// Without a binding, a Pod CVM's instance ID is refused as issuance refuses a
+// sandbox token for one, whatever inventory signs for it.
+func TestReleaseWithoutABindingRefusesAPodCVMInstance(t *testing.T) {
+	hn := newHarness(t)
+	hn.h.Bindings = nil
+	hn.seed(t, "/api/db", []byte("s3cret"))
+	id := workloadclaims.PodInstancePrefix + testSandbox
+	leaf, _ := leafFor(t, id)
+	nonce := []byte("nonce-pcvm")
+	token := mintToken(t, hn.signer, id, leaf.PublicKey, nonce)
+	w := do(hn.h, hn.requestWithToken(t, http.MethodGet, "/api/db", leaf, token, nonce))
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("a Pod CVM instance ID without a binding = %d %s, want 403", w.Code, w.Body)
+	}
+	assertNoRelease(t, w, []byte("s3cret"))
+}
+
 // A store that generates nothing (a replica set's) refuses a workload's create
 // with why, so the pod's log names the fix.
 func TestCreateInAnOperatorOnlyStoreIsRefused(t *testing.T) {

@@ -439,6 +439,11 @@ func (h Handler) verifyToken(ctx context.Context, token *workloadclaims.SignedSa
 	if len(h.InventoryHosts) == 0 {
 		return "", fmt.Errorf("the inventory callback has no node addresses to bound it")
 	}
+	// Issuance refuses a sandbox token for this prefix and so binds none; the
+	// path without a binding refuses it here.
+	if strings.HasPrefix(sandboxID, workloadclaims.PodInstancePrefix) {
+		return "", fmt.Errorf("sandbox ID prefix %q is reserved for Pod CVM issuance", workloadclaims.PodInstancePrefix)
+	}
 	host, err := workloadclaims.UnverifiedInventoryHost(token.Token)
 	if err != nil {
 		return "", err
