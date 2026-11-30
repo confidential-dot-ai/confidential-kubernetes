@@ -175,7 +175,13 @@ func (w *writer) startRecord(c *verifiedChain, pinned bool) (*record, error) {
 // genesis, the hash of every entry by seq, and the state at its head. It is
 // local operator state, trusted as far as it was verified, so a later read
 // verifies only the entries after its head.
+// cacheFormat names what a cached State holds. A CLI built before a State
+// field rewrites the cache without that field and without this number, so a
+// cache of another format is read again from the replica.
+const cacheFormat = 2
+
 type verifiedChain struct {
+	Format  int             `json:"format"`
 	Genesis cdschain.Entry  `json:"genesis"`
 	Hashes  []cdschain.Hash `json:"hashes"`
 	State   cachedState     `json:"state"`
@@ -238,6 +244,9 @@ func (c *verifiedChain) extend(entries []cdschain.Entry) error {
 
 // restore rebuilds the state from its cached form.
 func (c *verifiedChain) restore() error {
+	if c.Format != cacheFormat {
+		return errors.New("the cached chain is of another format")
+	}
 	s := c.State.State
 	for _, k := range c.State.OperatorKeys {
 		key, err := cdschain.ParseKey(k)
@@ -264,6 +273,7 @@ func (o *options) cache(c *verifiedChain) {
 	if err != nil {
 		return
 	}
+	c.Format = cacheFormat
 	c.State = cachedState{State: *c.state}
 	for _, k := range c.state.OperatorKeys {
 		p, err := cdschain.PublicKeyPEM(k)
