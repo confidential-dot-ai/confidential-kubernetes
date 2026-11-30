@@ -240,7 +240,9 @@ entry's container; a launch the entry admits in any other pod is refused,
 naming the rule. Host ports are no part of it: they are declared or refused as
 for every other pod. Both rules read the containers the enforcer has recorded
 for each sandbox, so a restart recovers them with the containers it records
-again. While a node service is declared, a pod whose records the enforcer
+again; until it has recorded them, a starting enforcer refuses a node
+service's container create, and the kubelet retries.
+While a node service is declared, a pod whose records the enforcer
 cannot read, because one of its containers ran with no resolved image digest,
 starts no container, and while it lives no node service starts on the node. The
 refusal names that pod's sandbox, the enforcer logs the image whose digest it

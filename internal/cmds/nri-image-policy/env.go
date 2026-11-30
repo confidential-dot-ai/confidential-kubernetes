@@ -60,6 +60,10 @@ func (p *plugin) ValidateContainerAdjustment(ctx context.Context, req *api.Valid
 		return p.denyContainerCreation(req.GetPod().GetId(), ctr.GetName(), err)
 	}
 	snap := p.policy.current()
+	// Transient: the kubelet retries the create, and the retry is judged.
+	if p.nodeServiceAwaitsRecovery(ctx, snap, observed) {
+		return errNodeServiceAwaitsRecovery
+	}
 	verdict, reason := p.checkContainerObserved(ctx, p.cfg, snap, observed, launchFinal)
 	if verdict == verdictDeny && p.cfg.Policy.Mode != ModeAudit {
 		return p.denyContainerCreation(req.GetPod().GetId(), ctr.GetName(), fmt.Errorf("%s", reason))
@@ -71,6 +75,27 @@ func (p *plugin) ValidateContainerAdjustment(ctx context.Context, req *api.Valid
 	// No inventory record here: later validators can still reject creation, and
 	// CDI transformations under an any policy have not happened yet.
 	return nil
+}
+
+var errNodeServiceAwaitsRecovery = errors.New("a node service starts once this enforcer has recorded the containers that ran before it started")
+
+// nodeServiceAwaitsRecovery reports a node-service launch arriving before the
+// startup check has recorded the containers that ran before this enforcer
+// connected, one of which may hold the entry.
+func (p *plugin) nodeServiceAwaitsRecovery(ctx context.Context, snap *policySnapshot, observed observedContainer) bool {
+	return p.inventoryAwaitsRecovery() && p.isNodeServiceLaunch(ctx, snap, observed)
+}
+
+func (p *plugin) isNodeServiceLaunch(ctx context.Context, snap *policySnapshot, observed observedContainer) bool {
+	if !p.admitsNodeServices(snap) {
+		return false
+	}
+	_, isNodeService := p.policy.nodeServiceOf(snap, p.observedLaunch(ctx, observed))
+	return isNodeService
+}
+
+func (p *plugin) inventoryAwaitsRecovery() bool {
+	return p.inventory != nil && p.inventory.awaitingRecovery()
 }
 
 // noteCapabilityGrant records what the allowlists declare for this launch, for
