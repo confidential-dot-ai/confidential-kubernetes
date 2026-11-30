@@ -11,7 +11,7 @@ build private qualification images with independently approved candidate binarie
 Production guest pins require an
 offline-capable service release, its authenticated selection and verification
 paths, and a successful B200 qualification. The Intel-only importer cannot
-activate a snapshot containing NVIDIA collateral. The released C8s binaries cannot complete the pilot install.
+activate a snapshot containing NVIDIA collateral.
 
 ## Inputs
 
@@ -85,7 +85,7 @@ digest then fails at the site registry. The original image references and
 digests still identify the allowed workloads. [Containerd registry configuration](https://github.com/containerd/containerd/blob/v2.3.4/docs/hosts.md#setup-default-mirror-for-all-registries)
 
 Keep the qualification outputs on the workstation. Before approving production
-measurements or signing release media, verify the eight-device fresh challenge
-and refresh window on the target. Authenticate each disk, firmware and
+measurements, verify the eight-device fresh challenge and refresh window on the
+target. Authenticate each disk, firmware and
 measurement manifest and record their digests in the signed build inventory.
 Observe DNS and egress during the first pull, quote and background refresh.

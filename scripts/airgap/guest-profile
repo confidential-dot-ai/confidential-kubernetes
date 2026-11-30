@@ -27,15 +27,15 @@ def write(root: Path, path: str, text: str) -> None:
     dest.write_text(text)
 
 
-def build(site: Path, destination: Path, verifiers: Path, approval: Path) -> None:
-    if destination.name != "site-offline" or destination.exists():
-        raise ValueError("output must be a new directory named site-offline")
-    target = json.loads((site / "target.json").read_bytes())
+def site_registry(target: dict[str, str]) -> str:
     registry = target["registry"]
     if not re.fullmatch(r"[a-z0-9.-]+:[0-9]+", registry) or not 0 < int(registry.split(":")[1]) < 65536:
         raise ValueError("registry must be the site DNS name or IPv4 address and port")
-    dns = site_address(target, "dnsIPv4")
-    ntp = site_address(target, "ntpIPv4")
+    return registry
+
+
+def service_config(site: Path) -> str:
+    """Return the reviewed service configuration, whose only stock change is the loopback bind."""
     service = (site / "attestation-api.toml").read_text()
     expected_config = tomllib.loads(service)
     verify_config(expected_config, "0.0.0.0:8400")
@@ -45,34 +45,70 @@ def build(site: Path, destination: Path, verifiers: Path, approval: Path) -> Non
     narrowed = re.sub(f"^{canonical}$", 'bind = "127.0.0.1:8400"', service, flags=re.MULTILINE)
     if canonical not in service.split("\n") or tomllib.loads(narrowed) != expected_config:
         raise ValueError(f"stock finalization must change only server.bind; use the exact line {canonical}")
+    return service
+
+
+def stage_verifiers(profile: Path, verifiers: Path, approval: Path) -> None:
+    """Copy the approved executables and their finalizer beside the profile, outside the guest."""
+    (profile / "verifiers").mkdir()
+    shutil.copyfile(approval, profile / "approved-verifiers.json")
+    for role, expected in expected_digests(profile / "approved-verifiers.json").items():
+        candidate = profile / "verifiers" / role
+        shutil.copyfile(verifiers / role, candidate)
+        if digest(candidate) != expected:
+            raise ValueError(f"{role} verifier differs from the site-approved SHA-256")
+    shutil.copyfile(Path(__file__).with_name("site_verifier.py"), profile / "mkosi.finalize")
+    (profile / "mkosi.finalize").chmod(0o755)
+
+
+def write_network_settings(etc: Path, dns: str, ntp: str, registry: str) -> None:
+    write(
+        etc,
+        "systemd/resolved.conf.d/90-site.conf",
+        f"[Resolve]\nDNS=\nDNS={dns}\nDomains=~.\nFallbackDNS=\nLLMNR=no\nMulticastDNS=no\n",
+    )
+    write(
+        etc,
+        "systemd/timesyncd.conf.d/90-site.conf",
+        f"[Time]\nNTP=\nNTP={ntp}\nFallbackNTP=\n",
+    )
+    write(
+        etc,
+        "systemd/network/80-dhcp.network.d/90-site.conf",
+        "[DHCPv4]\nUseDNS=no\nUseNTP=no\nUseDomains=no\n"
+        "[DHCPv6]\nUseDNS=no\nUseNTP=no\nUseDomains=no\n"
+        "[IPv6AcceptRA]\nUseDNS=no\nUseDomains=no\n",
+    )
+    write(
+        etc,
+        "containerd/certs.d/_default/hosts.toml",
+        f'server = "https://{registry}"\n'
+        'capabilities = ["pull", "resolve"]\nca = "/etc/c8s-site/registry-ca.pem"\n',
+    )
+
+
+def copy_trust_anchors(site: Path, anchors: Path) -> None:
+    anchors.mkdir()
+    shutil.copyfile(site / "registry-ca.pem", anchors / "registry-ca.pem")
+    shutil.copyfile(site / "collateral/profile.json", anchors / "profile.json")
+
+
+def build(site: Path, destination: Path, verifiers: Path, approval: Path) -> None:
+    if destination.name != "site-offline" or destination.exists():
+        raise ValueError("output must be a new directory named site-offline")
+    target = json.loads((site / "target.json").read_bytes())
+    registry = site_registry(target)
+    dns = site_address(target, "dnsIPv4")
+    ntp = site_address(target, "ntpIPv4")
+    service = service_config(site)
     with TemporaryDirectory(dir=destination.parent) as tmp:
         profile = Path(tmp) / "site-offline"
         etc = profile / "mkosi.extra/etc"
         write(profile, "mkosi.conf", "[Build]\nToolsTreePackages=python3\n")
-        # These files stay in the builder's profile directory outside the guest.
-        (profile / "verifiers").mkdir()
-        shutil.copyfile(approval, profile / "approved-verifiers.json")
-        for role, expected in expected_digests(profile / "approved-verifiers.json").items():
-            candidate = profile / "verifiers" / role
-            shutil.copyfile(verifiers / role, candidate)
-            if digest(candidate) != expected:
-                raise ValueError(f"{role} verifier differs from the site-approved SHA-256")
-        shutil.copyfile(Path(__file__).with_name("site_verifier.py"), profile / "mkosi.finalize")
-        (profile / "mkosi.finalize").chmod(0o755)
-        write(etc, "systemd/resolved.conf.d/90-site.conf",
-              f"[Resolve]\nDNS=\nDNS={dns}\nDomains=~.\nFallbackDNS=\nLLMNR=no\nMulticastDNS=no\n")
-        write(etc, "systemd/timesyncd.conf.d/90-site.conf", f"[Time]\nNTP=\nNTP={ntp}\nFallbackNTP=\n")
-        write(etc, "systemd/network/80-dhcp.network.d/90-site.conf",
-              "[DHCPv4]\nUseDNS=no\nUseNTP=no\nUseDomains=no\n"
-              "[DHCPv6]\nUseDNS=no\nUseNTP=no\nUseDomains=no\n"
-              "[IPv6AcceptRA]\nUseDNS=no\nUseDomains=no\n")
-        write(etc, "containerd/certs.d/_default/hosts.toml", f'server = "https://{registry}"\n'
-              'capabilities = ["pull", "resolve"]\nca = "/etc/c8s-site/registry-ca.pem"\n')
+        stage_verifiers(profile, verifiers, approval)
+        write_network_settings(etc, dns, ntp, registry)
         write(etc, "attestation-api/config.toml", service)
-        anchors = etc / "c8s-site"
-        anchors.mkdir()
-        shutil.copyfile(site / "registry-ca.pem", anchors / "registry-ca.pem")
-        shutil.copyfile(site / "collateral/profile.json", anchors / "profile.json")
+        copy_trust_anchors(site, etc / "c8s-site")
         profile.rename(destination)
 
 
