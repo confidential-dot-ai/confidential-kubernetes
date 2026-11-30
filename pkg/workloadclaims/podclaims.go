@@ -63,7 +63,7 @@ type podContainerWire struct {
 }
 
 // podMountWire serializes the volume last, the field order the canonical bytes
-// and ContainerSpecDigest fix.
+// and ContainerSpecDigest fix; the node's report keeps ObservedMount's order.
 type podMountWire struct {
 	allowlist.ObservedMount
 	Volume string `json:"volume,omitempty"`

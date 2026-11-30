@@ -162,7 +162,8 @@ func TestPodReportDataSeparatesProfilesAndEveryClaim(t *testing.T) {
 }
 
 // A guest and a Trust Authority of different releases hash the same canonical
-// bytes, so they change only with PodClaimsVersion.
+// bytes. The pins are testPodClaims' bytes and spec digest; recompute them only
+// with a PodClaimsVersion bump, or after a change to that fixture.
 func TestPodClaimsCanonicalBytesAreStable(t *testing.T) {
 	const (
 		releasedClaimsSHA256 = "3b33a6f532a6d9b7f32e90d684f3aba82bf7e850d8c5c2de396311dcaa950880"
