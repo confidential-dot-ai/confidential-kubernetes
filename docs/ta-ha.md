@@ -146,8 +146,9 @@ The store holds:
 A store keeps the first bytes written under an entry's hash. One ConfigMap
 holds an entry of at most 1 MiB, less than the 2 MiB the chain allows one, and
 an entry carries its signed body in base64: with the Kubernetes store a policy
-entry takes an allowlist of about 750 KiB. A replica refuses an entry its store
-cannot hold with HTTP 422, and the chain is unchanged.
+entry takes an allowlist of about 750 KiB. A replica refuses a submitted
+entry its store cannot hold with HTTP 422, and the chain is unchanged; a
+genesis is not checked against the store, which a replica may not hold yet.
 
 ## Reads, writes and gossip
 

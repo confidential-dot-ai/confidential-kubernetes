@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
 	clientv3 "go.etcd.io/etcd/client/v3"
 	"k8s.io/client-go/kubernetes/fake"
 
@@ -122,5 +123,22 @@ func TestSubmitRefusesAnEntryTheStoreCannotHold(t *testing.T) {
 	_, done, err := s.node(0).Submit(context.Background(), s.entry(s.node(0).State().Head, 2))
 	if done || !errors.Is(err, ErrInvalid) || errors.Is(err, ErrUnavailable) {
 		t.Fatalf("done=%v err=%v, want the entry refused as invalid", done, err)
+	}
+}
+
+// Etcd refuses a request above its size limit whatever the retries; other
+// failures of a put stay failures of the store.
+func TestEtcdNamesARequestAboveTheServerLimit(t *testing.T) {
+	if err := etcdPutError(rpctypes.ErrGRPCRequestTooLarge); !errors.Is(err, ErrEntryTooLarge) {
+		t.Fatalf("the server's refusal as gRPC returns it = %v, want %v", err, ErrEntryTooLarge)
+	}
+	if err := etcdPutError(rpctypes.ErrRequestTooLarge); !errors.Is(err, ErrEntryTooLarge) {
+		t.Fatalf("the server's refusal as the client returns it = %v, want %v", err, ErrEntryTooLarge)
+	}
+	if err := etcdPutError(context.DeadlineExceeded); err == nil || errors.Is(err, ErrEntryTooLarge) {
+		t.Fatalf("a timeout = %v, want a failure that is not %v", err, ErrEntryTooLarge)
+	}
+	if err := etcdPutError(nil); err != nil {
+		t.Fatalf("a stored entry = %v", err)
 	}
 }

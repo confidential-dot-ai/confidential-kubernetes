@@ -2,9 +2,11 @@ package taha
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
+	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
 	clientv3 "go.etcd.io/etcd/client/v3"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/backoff"
@@ -66,10 +68,19 @@ func (s *Etcd) PutEntry(ctx context.Context, hash cdschain.Hash, data []byte) er
 		If(clientv3.Compare(clientv3.CreateRevision(key), "=", 0)).
 		Then(clientv3.OpPut(key, string(data))).
 		Commit()
-	if err != nil {
-		return fmt.Errorf("etcd put entry: %w", err)
+	return etcdPutError(err)
+}
+
+// etcdPutError names the server's refusal of a request above its size limit:
+// no retry of the same entry passes it.
+func etcdPutError(err error) error {
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(rpctypes.Error(err), rpctypes.ErrRequestTooLarge):
+		return fmt.Errorf("%w: etcd put entry: %w", ErrEntryTooLarge, err)
 	}
-	return nil
+	return fmt.Errorf("etcd put entry: %w", err)
 }
 
 func (s *Etcd) GetEntry(ctx context.Context, hash cdschain.Hash) ([]byte, error) {
