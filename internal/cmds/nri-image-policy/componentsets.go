@@ -84,9 +84,17 @@ func (p *plugin) recoveredPod(sandboxID string) bool {
 }
 
 // admittedByAnEntry reports whether the measured base or an entry snap holds
-// in force admits the container.
+// in force admits the container. A file bind recorded without provenance is
+// judged on its source alone: the check of each running container stays the
+// judge of its fs-verity digest.
 func (p *plugin) admittedByAnEntry(snap *policySnapshot, c workloadclaims.SandboxContainer) bool {
-	launch := c.Running()
+	var unmeasured []string
+	for _, m := range c.Mounts {
+		if unprovenFileBind(m) {
+			unmeasured = append(unmeasured, m.Destination)
+		}
+	}
+	launch := c.Running().DeferVerity(unmeasured...)
 	return p.policy.baseAdmits(launch, launchFinal) || snap.admits(launch, launchFinal)
 }
 

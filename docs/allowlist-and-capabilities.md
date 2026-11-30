@@ -425,6 +425,8 @@ time, so a restart recovers the membership with the containers. The one
 exception is a set a write removed while the node's enforcer was down: after
 the restart its containers hold no role. So a pod that was running before the
 restart is off its sets when no entry in force admits one of its containers.
+That check takes an `fsVerityFile` bind recorded with no measured digest on its
+source alone; the check of each running container judges the digest.
 This holds for the rest of the sandbox's life: a later write that revokes one
 container of such a pod ends the whole pod, where the recheck of any other pod
 stops that container alone. One set must admit them all: a component
