@@ -15,10 +15,11 @@ in [allowlist-entries.md](allowlist-entries.md), steps in
 [workloads.md](workloads.md), names in [glossary.md](glossary.md). A secret is
 not a Kubernetes Secret: nothing is written to the API server.
 
-This page describes a single TA. A TA replica set keeps only operator-written
-secrets, sealed in its store and named by chain entries, so the in-memory
-store, its path bounds, generated values and [Restarts](#restarts) do not
-apply to it: see [ta-ha.md](ta-ha.md#secrets).
+This page describes a single TA, a replica set of one replica included. A
+set of more than one replica keeps only operator-written secrets, sealed in
+its store and named by chain entries, so the in-memory store, its path bounds,
+generated values and [Restarts](#restarts) do not apply to it: see
+[ta-ha.md](ta-ha.md#secrets).
 
 ## When it is served
 
