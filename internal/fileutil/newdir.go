@@ -50,7 +50,7 @@ func WriteNew(path string, data []byte, mode os.FileMode) error {
 	}
 	if err != nil {
 		// A file that could not be removed is named: a rerun refuses the path.
-		if rmErr := os.Remove(path); rmErr != nil {
+		if rmErr := os.Remove(path); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
 			err = errors.Join(err, fmt.Errorf("the unfinished file was left behind: %w", rmErr))
 		}
 		return fmt.Errorf("write %s: %w", path, err)
@@ -79,7 +79,10 @@ func WriteNewDurable(path string, data []byte, mode os.FileMode) error {
 		}
 	}
 	if err != nil {
-		os.Remove(path)
+		// A file that could not be removed is named: a rerun refuses the path.
+		if rmErr := os.Remove(path); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+			err = errors.Join(err, fmt.Errorf("the unfinished file was left behind: %w", rmErr))
+		}
 		return fmt.Errorf("write %s: %w", path, err)
 	}
 	return nil

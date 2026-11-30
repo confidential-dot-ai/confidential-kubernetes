@@ -64,7 +64,7 @@ func readPreparedPolicy(path, digest string) ([]byte, error) {
 		return nil, err
 	}
 	if !bytes.Equal(data, canonical) {
-		return nil, errors.New("policy file is not in canonical form; write it with 'c8s allowlist export', then review those bytes and their SHA-256 before preparing")
+		return nil, errors.New("policy file is not in canonical form (the form 'c8s allowlist export' writes the served allowlist in); review canonical bytes and their SHA-256 before preparing")
 	}
 	return data, nil
 }

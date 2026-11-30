@@ -41,7 +41,7 @@ The Kubernetes store is the control plane the workers join, outside every TEE, a
 `c8s worker control-plane credentials` also writes `c8s-cds-store.kubeconfig`, a token of that account, which `c8s ta ha store-credential --file` posts to the replicas.
 Each replica must reach the API server it names.
 
-The credential is not measured. A replica verifies every entry it reads and moves the head by compare-and-swap, so a wrong or leaked credential can cost the set its availability and cannot forge an entry. `store-credential` posts under an operator signature, replaces a credential a replica already holds, and stops at the first replica that refuses: run it again until every replica takes it. Rotating the credential is posting a new one.
+The credential is not measured. A replica verifies every entry it reads and moves the head by compare-and-swap, so a wrong or leaked credential can cost the set its availability and cannot forge an entry. `store-credential` posts under an operator signature, replaces a credential a replica already holds, and stops at the first replica that refuses: run it again until every replica takes it. Posting a new credential changes what the replicas use; the old token stays valid until it is revoked in Kubernetes.
 
 ### Signed policy input from Kubernetes
 
@@ -139,7 +139,7 @@ Notes on the rules:
   RTMR[2] ([image pins](measurements.md)).
 - Raising the build floor means writing an `accepted` set without the old builds. `c8s ta ha raise-floor` does that.
 - Until the first `nodes` entry, a replica certifies the launch file's `nodes`. After one, `/attest`, the sandbox-digests callback and `/measurements` all follow the newest entry.
-- A `nodes` entry replaces the whole set: removing an image means writing the set without it.
+- A `nodes` entry replaces the whole set: removing an image means writing the set without it. The set must still name an image.
 - A measured Pod launch key is no node or operator authority ([armTLS](armtls.md)). A `nodes` or `operator-keys` entry naming one is refused when submitted, and a replica whose chain's node images name one certifies no node.
 - There is no log key. A head is vouched for by the replica that serves it over attested TLS.
 - Gossip is signed with member keys.
@@ -395,11 +395,14 @@ at `held`, and `policy_sha256` hashes its canonical allowlist bytes, the value
 A newer held head need not be confirmed. These results
 prove neither Git publication nor application readiness.
 
-The command exits 3, without success output, when every endpoint it asked
-lacks the confirmation, or when the local save fails: retry observation. It
-exits 1 when an endpoint cannot be read or verified, when the head does not
-match `--expect-head`, when other bytes hold the entry's position, or when the
-local record conflicts (see `c8s ta ha status` for a fork). Replica restart can lose confirmation records;
+The first endpoint that supplies a verified confirmation decides the result.
+When none does, the command exits 3 if every endpoint only lacked the
+confirmation: retry observation. It exits 1 if any endpoint failed otherwise:
+it could not be read or verified, the verified predecessor did not match
+`--expect-head`, or other bytes held the entry's position. A status head that
+moved between the two reads counts as lacking the confirmation. A failed local save exits 3 and a
+conflicting local record exits 1 (see `c8s ta ha status` for a fork); neither
+prints success output. Replica restart can lose confirmation records;
 the consumer or explicit manual submission must confirm again. Observation never
 submits automatically. Keep `--state-dir` on durable storage: an absent record is
 treated as first use, so callers must detect and recover lost established state.
