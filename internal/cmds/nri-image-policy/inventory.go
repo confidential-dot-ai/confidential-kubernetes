@@ -393,19 +393,6 @@ func (b *admissionInventory) containersBySandbox() (map[string][]workloadclaims.
 	return bySandbox, nil
 }
 
-// liveContainerBeside names a container the sandbox runs other than
-// containerID, "" when it runs no other.
-func (b *admissionInventory) liveContainerBeside(sandboxID, containerID string) string {
-	b.mu.RLock()
-	defer b.mu.RUnlock()
-	for id, rec := range b.containers {
-		if rec.sandboxID == sandboxID && id != containerID {
-			return rec.name
-		}
-	}
-	return ""
-}
-
 // recordedContainers are the containers the inventory holds for a sandbox:
 // every container admission let run there, each with the digest, argv, env,
 // mounts and role it was admitted under. It is empty where the
@@ -426,13 +413,4 @@ func (p *plugin) recordedBySandbox() (map[string][]workloadclaims.SandboxContain
 		return nil, errors.New("this node records no pod's containers")
 	}
 	return p.inventory.containersBySandbox()
-}
-
-// liveContainerBeside names a live container of the sandbox other than
-// containerID, "" when it has none.
-func (p *plugin) liveContainerBeside(sandboxID, containerID string) string {
-	if p.inventory == nil {
-		return ""
-	}
-	return p.inventory.liveContainerBeside(sandboxID, containerID)
 }

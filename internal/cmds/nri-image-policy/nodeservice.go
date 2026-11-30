@@ -46,10 +46,10 @@ func (p *plugin) admitsNodeServices(snap *policySnapshot) bool {
 
 // nodeServiceRefusal is why this container may not run in this sandbox, nil
 // when it may. The rules read the containers the inventory records for each
-// sandbox, so judging one container again — at its start, at a recheck or
-// after this enforcer restarted — judges it the same, and a kubelet that
-// starts the entry's container again takes its predecessor's place. Records
-// the inventory cannot read refuse.
+// sandbox and the containers running now, so judging one container again — at
+// its start, at a recheck or after this enforcer restarted — judges it the
+// same, and a kubelet that starts the entry's container again takes the place
+// of its stopped predecessor. Records the inventory cannot read refuse.
 func (p *plugin) nodeServiceRefusal(snap *policySnapshot, observed observedContainer, service allowlist.NodeServiceRef) error {
 	sandboxID := observed.pod.GetId()
 	if service.Entry == "" {
@@ -67,12 +67,23 @@ func (p *plugin) nodeServiceRefusal(snap *policySnapshot, observed observedConta
 	if holder := p.sandboxHolding(snap, recorded, sandboxID, service.Entry); holder != "" {
 		return fmt.Errorf("a node service runs in one pod on the node: node service %q runs in sandbox %s", service.Entry, holder)
 	}
-	// Two containers of one launch share a record, so the live containers tell
-	// a second copy of the node service from the container being judged.
-	if beside := p.liveContainerBeside(sandboxID, observed.ctr.GetId()); beside != "" {
+	// Two containers of one launch share a record, so the running containers
+	// tell a second copy of the node service from the container being judged.
+	if beside := p.runningContainerBeside(sandboxID, observed.ctr.GetId()); beside != "" {
 		return fmt.Errorf("a node service runs alone in its pod: node service %q runs beside container %q", service.Entry, beside)
 	}
 	return nil
+}
+
+// runningContainerBeside names a container on the running set in the sandbox
+// other than containerID, "" when there is none.
+func (p *plugin) runningContainerBeside(sandboxID, containerID string) string {
+	for _, c := range p.running.list() {
+		if c.pod.GetId() == sandboxID && c.ctr.GetId() != containerID {
+			return c.ctr.GetName()
+		}
+	}
+	return ""
 }
 
 // besideNodeServiceRefusal is why a container no node-service entry admits may

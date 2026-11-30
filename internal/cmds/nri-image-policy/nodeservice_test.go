@@ -1,6 +1,7 @@
 package nriimagepolicy
 
 import (
+	"context"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -117,17 +118,29 @@ func nodeServiceLaunch(pod *api.PodSandbox) *api.Container {
 	return ctr
 }
 
-// admitNodeService runs a container of a node service's pod through the final
-// check, where the host-privilege rules apply, and records what it admits as
-// admission does.
+// admitNodeService starts a container of a node service's pod through the
+// final check, where the host-privilege rules apply, and keeps what it admits
+// running and recorded as StartContainer does.
 func admitNodeService(t *testing.T, p *plugin, pod *api.PodSandbox, ctr *api.Container) (imageVerdict, string) {
 	t.Helper()
 	imageRef := ctr.GetAnnotations()[annotationImageName]
+	ctr.State = api.ContainerState_CONTAINER_RUNNING
+	p.running.add(pod, ctr)
 	verdict, reason := p.checkContainerPhase(t.Context(), p.cfg, pod, ctr, imageRef, launchFinal)
-	if verdict != verdictDeny {
+	if verdict == verdictDeny {
+		p.running.remove(ctr.GetId())
+	} else {
 		p.recordForInventory(t.Context(), pod, ctr, imageRef)
 	}
 	return verdict, reason
+}
+
+// nodeServiceRelaunch is the entry's container started again in pod under a
+// container ID of its own.
+func nodeServiceRelaunch(pod *api.PodSandbox) *api.Container {
+	ctr := nodeServiceLaunch(pod)
+	ctr.Id = "2" + nodeServiceContainerID[1:]
+	return ctr
 }
 
 // The entry pins the whole launch, so a pod that changes one argument, one
@@ -212,8 +225,7 @@ func TestASecondContainerOfTheNodeServiceIsRefused(t *testing.T) {
 	if verdict, reason := admitNodeService(t, p, pod, nodeServiceLaunch(pod)); verdict != verdictAllow {
 		t.Fatalf("the node's one node service was refused: %d %q", verdict, reason)
 	}
-	twin := nodeServiceLaunch(pod)
-	twin.Id = "2" + nodeServiceContainerID[1:]
+	twin := nodeServiceRelaunch(pod)
 	verdict, reason := admitNodeService(t, p, pod, twin)
 	if verdict != verdictDeny || !strings.Contains(reason, "alone in its pod") {
 		t.Fatalf("verdict = %d %q, want a refusal naming the rule", verdict, reason)
@@ -232,10 +244,48 @@ func TestTheNodeServiceStartsAgainUnderANewContainerID(t *testing.T) {
 	if err := p.RemoveContainer(t.Context(), pod, first); err != nil {
 		t.Fatal(err)
 	}
-	restarted := nodeServiceLaunch(pod)
-	restarted.Id = "2" + nodeServiceContainerID[1:]
+	restarted := nodeServiceRelaunch(pod)
 	if verdict, reason := admitNodeService(t, p, pod, restarted); verdict != verdictAllow {
 		t.Fatalf("the restarted node service was refused: %d %q", verdict, reason)
+	}
+}
+
+// The kubelet keeps a crashed container until its replacement runs, so the
+// stopped predecessor does not keep the node service from starting again.
+func TestTheNodeServiceStartsAgainBesideItsStoppedPredecessor(t *testing.T) {
+	p := nodeServicePlugin(t, nil)
+	pod := nodeServicePod(testSandboxID, testPodUID)
+	crashed := nodeServiceLaunch(pod)
+	if verdict, reason := admitNodeService(t, p, pod, crashed); verdict != verdictAllow {
+		t.Fatalf("the node's one node service was refused: %d %q", verdict, reason)
+	}
+	crashed.State = api.ContainerState_CONTAINER_STOPPED
+	if _, err := p.StopContainer(t.Context(), pod, crashed); err != nil {
+		t.Fatal(err)
+	}
+	restarted := nodeServiceRelaunch(pod)
+	if verdict, reason := admitNodeService(t, p, pod, restarted); verdict != verdictAllow {
+		t.Fatalf("the restarted node service was refused: %d %q", verdict, reason)
+	}
+}
+
+// A stop reported before the container started leaves it on the running set,
+// so a second copy of the node service stays refused.
+func TestAStopBeforeTheStartKeepsASecondCopyRefused(t *testing.T) {
+	p := nodeServicePlugin(t, nil)
+	pod := nodeServicePod(testSandboxID, testPodUID)
+	first := nodeServiceLaunch(pod)
+	if verdict, reason := admitNodeService(t, p, pod, first); verdict != verdictAllow {
+		t.Fatalf("the node's one node service was refused: %d %q", verdict, reason)
+	}
+	first.State = api.ContainerState_CONTAINER_CREATED
+	if _, err := p.StopContainer(t.Context(), pod, first); err != nil {
+		t.Fatal(err)
+	}
+	twin := nodeServiceRelaunch(pod)
+	verdict, reason := admitNodeService(t, p, pod, twin)
+	if verdict != verdictDeny || !strings.Contains(reason, "alone in its pod") {
+		t.Fatalf("verdict = %d %q, want a refusal naming the rule", verdict, reason)
 	}
 }
 
@@ -408,6 +458,30 @@ func TestARestartKeepsTheNodeServiceWithItsPod(t *testing.T) {
 	}
 	if verdict, reason := admitNodeService(t, p, replacement, nodeServiceLaunch(replacement)); verdict != verdictAllow {
 		t.Fatalf("the replacement was refused once the first pod was gone: %d %q", verdict, reason)
+	}
+}
+
+// An enforcer that restarts after the node service crashed once leaves the
+// replacement running beside its stopped predecessor.
+func TestARestartKeepsTheNodeServiceThatReplacedAStoppedOne(t *testing.T) {
+	p := nodeServicePlugin(t, nil)
+	p.cfg.Policy.EnforceExisting = true
+	var killed []string
+	p.containerd = &fakeContainerd{stop: func(_ context.Context, containerID string) error {
+		killed = append(killed, containerID)
+		return nil
+	}}
+	pod := nodeServicePod(testSandboxID, testPodUID)
+	crashed := nodeServiceLaunch(pod)
+	crashed.State = api.ContainerState_CONTAINER_STOPPED
+	replacement := nodeServiceRelaunch(pod)
+	replacement.State = api.ContainerState_CONTAINER_RUNNING
+	if _, err := p.Synchronize(t.Context(), []*api.PodSandbox{pod}, []*api.Container{crashed, replacement}); err != nil {
+		t.Fatal(err)
+	}
+	p.KillRevoked(t.Context())
+	if slices.Contains(killed, replacement.Id) {
+		t.Fatalf("killed %v, want the running node service kept", killed)
 	}
 }
 
