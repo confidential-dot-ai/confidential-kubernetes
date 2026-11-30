@@ -123,6 +123,7 @@ func (c nodeCVM) recordExisting(ctx context.Context, pod *api.PodSandbox, ctr *a
 		c.p.inventory.stop(ctr.GetId())
 	}
 	c.p.recordForInventory(ctx, pod, ctr, imageRef)
+	c.p.recordRecoveredPod(pod)
 }
 
 func (c nodeCVM) admitExisting(ctx context.Context, pod *api.PodSandbox, ctr *api.Container, imageRef string) (imageVerdict, string) {
