@@ -351,3 +351,35 @@ contexts:
 current-context: ta
 `, base64.StdEncoding.EncodeToString(certPEM))
 }
+
+// A giver that heard a member above the store head it read hands nothing
+// over: the store may withhold the entry that evicted the joiner's build.
+func TestNoHandoffBelowAGossipedHead(t *testing.T) {
+	s, joiner := givingSet(t)
+	giver := s.node(0)
+	// As handoff does, so a round's pending pong starts no handoff here.
+	giver.mu.Lock()
+	giver.handing[2] = true
+	giver.mu.Unlock()
+	// The joiner's member entry is already written, so no write of the
+	// giver's own refuses first.
+	p, err := joiner.Pending(false)
+	if err != nil || p == nil {
+		t.Fatalf("the joiner is not pending: %v", err)
+	}
+	if err := giver.writeMember(context.Background(), 2, p.Member, giver.State().Accepted); err != nil {
+		t.Fatal(err)
+	}
+	giver.mu.Lock()
+	giver.heard[1] = heard{key: giver.state.Members[1], at: time.Now(), seq: giver.state.Head.Seq + 2}
+	giver.mu.Unlock()
+	if err := giver.give(context.Background(), 2, giver.State()); err == nil || joiner.State() != nil {
+		t.Fatalf("a handoff below a gossiped head: %v", err)
+	}
+	giver.mu.Lock()
+	delete(giver.heard, 1)
+	giver.mu.Unlock()
+	if err := giver.give(context.Background(), 2, giver.State()); err != nil || joiner.State() == nil {
+		t.Fatalf("negative control: %v", err)
+	}
+}
