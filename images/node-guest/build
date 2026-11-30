@@ -55,6 +55,9 @@
 #   C8S_IMAGES_DIR=... local OCI layouts for c8s-operator and armtls-mesh,
 #                      tagged with C8S_REF. Requires C8S_BINARY. The repro gate
 #                      shares these container inputs between both builds.
+#   C8S_SITE_PROFILE=... the generated site-offline profile directory, see
+#                      docs/offline/guest.md. TDX worker only, and the build
+#                      then takes no extra arguments.
 #   CONFOS_DIR=...     confos checkout to build with (default: sibling of this
 #                      repo's checkout).
 #   MODULE_SIG_KEY_PEM / MODULE_SIG_KEY

@@ -25,6 +25,8 @@
 #   C8S_BINARY=...     pre-stage this locally built multi-command c8s binary
 #                      instead of the one c8s-operator:<C8S_REF> carries, to
 #                      test an unpublished change. Replaces C8S_REF.
+#   C8S_SITE_PROFILE=... the generated site-offline profile directory, see
+#                      docs/offline/guest.md. The build is then TDX-only.
 #   CONFOS_DIR=...     confos checkout to build with (default: sibling of
 #                      this repo's checkout).
 set -euo pipefail
