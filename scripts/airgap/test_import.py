@@ -86,6 +86,12 @@ class ImportTest(unittest.TestCase):
             self.assertIn(CHALLENGE, response)
             self.assertIn(b["sha256"], response)
 
+            # A selection that site clients cannot decode must not become active.
+            c, _ = stage(media, 3)
+            (media / "active").write_bytes(json.dumps(c).encode("utf-16"))
+            self.assertNotEqual(run_import(), 0)
+            self.assertEqual(selected(), b)
+
             # The site clock passes the candidate's expiry after its objects are published.
             c, _ = stage(media, 3)
             read_once = tmp / "clock-read"

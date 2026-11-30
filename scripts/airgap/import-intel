@@ -72,7 +72,8 @@ def site_time(state: Path) -> datetime:
 
 def publish(media: Path, state: Path, store: Path) -> None:
     selection_bytes = read_regular(media / "active", 1024)
-    selected = json.loads(selection_bytes, object_pairs_hook=unique)
+    # Site clients read the published selection as UTF-8.
+    selected = json.loads(selection_bytes.decode("utf-8"), object_pairs_hook=unique)
     if set(selected) != {"sha256", "generation"}:
         raise ValueError("selection must contain exactly sha256 and generation")
     pin = valid_digest(selected["sha256"])
