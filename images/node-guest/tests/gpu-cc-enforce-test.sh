@@ -237,5 +237,9 @@ ok "fewer CC-checked devices fail even with eight evidence claims" not run_enfor
 SMI_GPUS=8 stub_smi 0 "CC status: ON"
 jq -cn '[range(8) | "repeated"]' > "$WORK/site/gpu-ueids.json"
 ok "a duplicate measured assignment fails" not run_enforce
+jq -cn '[null] + [range(1; 8) | "device-" + tostring]' > "$WORK/site/gpu-ueids.json"
+api verify 200 "$(verdict 8 'del(.result.claims.nvidia_gpu.devices[0].ueid)')"
+ok "a non-string measured UEID fails" not run_enforce
+ok "names the measured assignment" stderr_has "missing or invalid measured GPU assignment"
 
 summarize "gpu-cc-enforce"
