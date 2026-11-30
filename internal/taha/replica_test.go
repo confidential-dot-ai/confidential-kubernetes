@@ -1232,4 +1232,13 @@ func TestWritersCheckedOnEveryInstalledChain(t *testing.T) {
 	if head := s.node(0).State().Head; head.Hash != g.Hash() {
 		t.Errorf("the replica moved to %+v", head)
 	}
+	// Submit refuses it before the store changes, with no Validate set.
+	s.waitServing(0)
+	if _, _, err := s.node(0).Submit(context.Background(), add); !errors.Is(err, ErrInvalid) {
+		t.Errorf("submitting an entry that names a refused operator key: %v", err)
+	}
+	var stored cdschain.Head
+	if raw, err := s.store.GetHead(context.Background()); err != nil || json.Unmarshal(raw, &stored) != nil || stored.Hash != g.Hash() {
+		t.Errorf("the store head moved to %s (%v)", raw, err)
+	}
 }

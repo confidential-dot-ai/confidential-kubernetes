@@ -63,8 +63,8 @@ type Config struct {
 	// Validate checks an entry's payload beyond the chain's rules.
 	Validate func(cdschain.Body) error
 	// Writers checks an operator key set before the replica holds a state
-	// that names it: a genesis's, and each operator-keys entry's, on
-	// every path that installs a chain.
+	// that names it, on every path that installs a chain and on Submit
+	// before the store changes.
 	Writers func([]*ecdsa.PublicKey) error
 }
 
@@ -507,7 +507,7 @@ func (r *Replica) adopt(entries []cdschain.Entry, source string) error {
 			return ErrHalted
 		}
 		if err == nil {
-			err = r.writersAllowed(b, next)
+			err = r.writersAllowed(next)
 		}
 		if err != nil {
 			return fmt.Errorf("%w: %s: %w", ErrInvalid, source, err)
@@ -526,10 +526,10 @@ func (r *Replica) haltLocked(f Fork) {
 
 // adoptedLocked tells the Trust Authority the new state and warns as the chain grows
 // (v1 never prunes it).
-// writersAllowed holds the operator keys entry b installs in next to
-// cfg.Writers.
-func (r *Replica) writersAllowed(b cdschain.Body, next *cdschain.State) error {
-	if r.cfg.Writers == nil || (b.Type != cdschain.TypeGenesis && b.Type != cdschain.TypeOperatorKeys) {
+// writersAllowed holds the operator keys of next to cfg.Writers. It runs
+// after every entry, which costs less than decoding one to learn its type.
+func (r *Replica) writersAllowed(next *cdschain.State) error {
+	if r.cfg.Writers == nil {
 		return nil
 	}
 	return r.cfg.Writers(next.OperatorKeys)
@@ -543,17 +543,14 @@ func (r *Replica) verify(entries []cdschain.Entry) (*cdschain.State, error) {
 	}
 	var s *cdschain.State
 	for i, e := range entries {
-		b, err := e.Decode()
-		if err != nil {
-			return nil, err
-		}
+		var err error
 		if i == 0 {
 			s, err = cdschain.VerifyGenesis(e)
 		} else {
 			s, err = s.Apply(e)
 		}
 		if err == nil {
-			err = r.writersAllowed(b, s)
+			err = r.writersAllowed(s)
 		}
 		if err != nil {
 			return nil, err
@@ -754,6 +751,9 @@ func (r *Replica) swap(ctx context.Context, entry func(*cdschain.State) (cdschai
 			if err = derr; err == nil {
 				err = r.cfg.Validate(b)
 			}
+		}
+		if err == nil {
+			err = r.writersAllowed(next)
 		}
 		if err != nil {
 			return cdschain.Head{}, e, fmt.Errorf("%w: %w", ErrInvalid, err)
