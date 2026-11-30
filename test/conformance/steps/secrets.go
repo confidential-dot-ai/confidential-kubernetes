@@ -53,27 +53,27 @@ func registerSecrets(sc *godog.ScenarioContext) {
 	sc.Step(`^the write is refused (as unauthorized|because the secret path already holds a value)$`, writeRefused)
 	sc.Step(`^the write result names the existing value as a workload's$`, writeNamesWorkload)
 	sc.Step(`^the write result carries no secret value$`, writeCarriesNoValue)
-	sc.Step(`^a caller holding an operator key the (?:Trust Authority|CDS) does not hold supplies a secret value at the secret path "([^"]*)"$`, foreignSupplies)
+	sc.Step(`^a caller holding an operator key the Trust Authority does not hold supplies a secret value at the secret path "([^"]*)"$`, foreignSupplies)
 	sc.Step(`^the operator has signed a write token for a write of a secret value to the secret path "([^"]*)"$`, operatorSignsSecretWrite)
 	sc.Step(`^the operator has signed a write token, now past its validity, for a write of a secret value to the secret path "([^"]*)"$`, operatorSignsExpiredSecretWrite)
 	sc.Step(`^the operator sends that write token with the same write to the secret path "([^"]*)"$`, sendsTokenToOtherPath)
 	sc.Step(`^the operator sends that write token with a different secret value$`, sendsTokenWithOtherValue)
 	sc.Step(`^the operator sends that write token with the write it signed$`, sendsTokenAsSigned)
 	sc.Step(`^the operator sends a delete for the secret path "([^"]*)"$`, operatorDeletes)
-	sc.Step(`^the (?:Trust Authority|CDS) refuses the delete$`, taRefusesDelete)
+	sc.Step(`^the Trust Authority refuses the delete$`, taRefusesDelete)
 
 	sc.Step(`^the secret client of "([^"]*)" is configured with the secret path "([^"]*)"$`, secretClientConfigured)
 	sc.Step(`^"([^"]*)" has an init container running image "([^"]*)"$`, hasInitContainer)
 	sc.Step(`^the argv of that container begins with a helper mode c8s injects$`, argvHelperMode)
 	sc.Step(`^that container mounts a volume on disk-backed storage$`, mountsDiskVolume)
 	sc.Step(`^the init container of "([^"]*)" (is running|has stopped)$`, initContainerState)
-	sc.Step(`^"([^"]*)" has obtained a sandbox-bound leaf from the (?:Trust Authority|CDS)$`, obtainedSandboxLeaf)
+	sc.Step(`^"([^"]*)" has obtained a sandbox-bound leaf from the Trust Authority$`, obtainedSandboxLeaf)
 	sc.Step(`^"([^"]*)" still holds the leaf it obtained before the restart$`, stillHoldsLeaf)
 
 	sc.Step(`^"([^"]*)" holds a release challenge$`, holdsChallenge)
 	sc.Step(`^"([^"]*)" holds no release challenge$`, holdsNoChallenge)
 	sc.Step(`^"([^"]*)" holds no sandbox token$`, holdsNoToken)
-	sc.Step(`^"([^"]*)" holds a release challenge (the (?:Trust Authority|CDS) never issued|that has passed the release challenge lifetime|the (?:Trust Authority|CDS) issued for certificate issuance|already spent by an authorized secret request|already spent by a secret request that failed authorization)$`, holdsFlawedChallenge)
+	sc.Step(`^"([^"]*)" holds a release challenge (the Trust Authority never issued|that has passed the release challenge lifetime|the Trust Authority issued for certificate issuance|already spent by an authorized secret request|already spent by a secret request that failed authorization)$`, holdsFlawedChallenge)
 	sc.Step(`^"([^"]*)" holds the sandbox token issued to "([^"]*)" for that release challenge$`, holdsOthersToken)
 	sc.Step(`^"([^"]*)" holds a sandbox token bound to a release challenge already spent$`, holdsSpentToken)
 	sc.Step(`^"([^"]*)" holds a sandbox token naming an inventory host other than the one bound to its sandbox$`, holdsForeignHostToken)
@@ -87,11 +87,11 @@ func registerSecrets(sc *godog.ScenarioContext) {
 	sc.Step(`^"([^"]*)" receives the stored secret value$`, receivesStoredValue)
 	sc.Step(`^"([^"]*)" receives a secret value$`, receivesAValue)
 	sc.Step(`^"([^"]*)" receives no secret value$`, receivesNoValue)
-	sc.Step(`^the (?:Trust Authority|CDS) answers "([^"]*)" not authorized for this secret$`, answersNotAuthorized)
-	sc.Step(`^the (?:Trust Authority|CDS) answers "([^"]*)" no such secret$`, answersNoSuchSecret)
-	sc.Step(`^the (?:Trust Authority|CDS) rejects the request of "([^"]*)" as invalid$`, answersInvalid)
-	sc.Step(`^the (?:Trust Authority|CDS) answers "([^"]*)" that the secret path already exists$`, answersExists)
-	sc.Step(`^the (?:Trust Authority|CDS) answers "([^"]*)" that the secret storage limit is reached$`, answersQuota)
+	sc.Step(`^the Trust Authority answers "([^"]*)" not authorized for this secret$`, answersNotAuthorized)
+	sc.Step(`^the Trust Authority answers "([^"]*)" no such secret$`, answersNoSuchSecret)
+	sc.Step(`^the Trust Authority rejects the request of "([^"]*)" as invalid$`, answersInvalid)
+	sc.Step(`^the Trust Authority answers "([^"]*)" that the secret path already exists$`, answersExists)
+	sc.Step(`^the Trust Authority answers "([^"]*)" that the secret storage limit is reached$`, answersQuota)
 	sc.Step(`^that secret value is (\d+) bytes long$`, valueLength)
 	sc.Step(`^that secret value differs from the one "([^"]*)" holds for the secret path "([^"]*)"$`, valueDiffersFromHeld)
 	sc.Step(`^that secret value differs from the one "([^"]*)" received before$`, valueDiffersFromBefore)
@@ -1179,7 +1179,7 @@ func holdsFlawedChallenge(ctx context.Context, name, flaw string) error {
 	s := w.secretState(p)
 	s.noChallenge = false
 	switch flaw {
-	case "the CDS never issued", "the Trust Authority never issued":
+	case "the Trust Authority never issued":
 		s.challenge = make([]byte, 32)
 		_, err = rand.Read(s.challenge)
 		return err
@@ -1188,7 +1188,7 @@ func holdsFlawedChallenge(ctx context.Context, name, flaw string) error {
 			return err
 		}
 		return challengeExpired(ctx)
-	case "the CDS issued for certificate issuance", "the Trust Authority issued for certificate issuance":
+	case "the Trust Authority issued for certificate issuance":
 		a, err := w.taRequest(http.MethodPost, authenticateRoute, []byte("{}"), "", "", "")
 		if err != nil {
 			return err

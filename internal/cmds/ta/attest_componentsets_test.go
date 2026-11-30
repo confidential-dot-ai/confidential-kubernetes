@@ -161,6 +161,31 @@ func TestAttest_ComponentSets_RolesNoSetAdmitsAreJudgedAsBefore(t *testing.T) {
 	}
 }
 
+// A pod on an ended set gets no leaf, though a set in force lists its sidecar's
+// image under another launch and the workloads section lists it as a release
+// seed does.
+func TestAttest_ComponentSets_AnEndedSetsLaunchIsRefused(t *testing.T) {
+	nextRelease := `"0.43.0":{"entries":{"c8s-mesh":{"containers":[{"digest":"` + wlDigestB + `","role":"mesh",` +
+		`"command":{"policy":"exact","argv":["/app/c8s","armtls-mesh-v2"]},"args":{"policy":"any"},` +
+		`"mounts":{"policy":"exact","rules":[{"destination":"/run/c8s","kind":"emptyDir","source":"c8s-run"}]}}]}}}`
+	store := componentDoc(t,
+		[]string{
+			anyArgvEntry("api", wlDigestA),
+			anyArgvEntry("c8s-mesh-endpoint", wlDigestB),
+		},
+		[]string{retiringSet("0.42.1", wlDigestB, pkgallowlist.RoleMesh), nextRelease},
+	)
+	reported := []workloadclaims.SandboxContainer{
+		workloadLaunch(wlDigestA),
+		sidecarLaunch(wlDigestB, pkgallowlist.RoleMesh),
+	}
+	digests := []string{wlDigestA, wlDigestB}
+	leafFromInventory(t, store, digests, reported, atTime(componentDeadline.Add(-time.Minute)))
+
+	w := attestWithInventory(t, store, digests, reported, atTime(componentDeadline))
+	wantWorkloadRefusal(t, w)
+}
+
 // A pod only a retiring set admits gets a leaf that expires with the set, so
 // it has to renew before the deadline to keep an identity.
 func TestAttest_ComponentSets_LeafExpiresWithTheLastSet(t *testing.T) {

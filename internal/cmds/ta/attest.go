@@ -583,7 +583,7 @@ func (h AttestHandler) decideWorkload(ctx context.Context, in reportedSandbox) (
 		return workloadDecision{}, err
 	}
 	in.membership = admitted.digests
-	sets, err := workloadclaims.ComponentSets(in.snapshot.Allowlist, in.answer.Containers, in.now)
+	sets, err := workloadclaims.ReportedComponentSets(in.snapshot.Allowlist, in.answer.Containers, in.now)
 	if err != nil {
 		return workloadDecision{}, err
 	}

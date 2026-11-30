@@ -1,6 +1,7 @@
 package workloadclaims_test
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -147,6 +148,66 @@ func TestComponentSets(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// At the Trust Authority a container whose launch only an ended set declares is
+// refused, even where a set in force lists its image under another launch.
+func TestReportedComponentSets(t *testing.T) {
+	al := componentDoc(t)
+	al.Components["0.44.0"].Entries["c8s-credentials"] = pinnedEntry(t, setCredentialsImg, allowlist.RoleCredentials, "/c8s-next")
+	workload := workloadclaims.SandboxContainer{Digest: setWorkloadImg, Argv: []string{"/serve"}}
+	credentials := reportedSidecar(setCredentialsImg, allowlist.RoleCredentials, "/c8s")
+	recovered := reportedSidecar(setCredentialsImg, "", "/c8s")
+	mesh := reportedSidecar(setMeshImg, allowlist.RoleMesh, "/mesh")
+	foreign := reportedSidecar(setForeignImg, allowlist.RoleMesh, "/other")
+
+	for _, tc := range []struct {
+		name     string
+		reported []workloadclaims.SandboxContainer
+		now      time.Time
+		refused  bool
+	}{
+		{name: "the ended set's launch", reported: []workloadclaims.SandboxContainer{workload, credentials}, now: setDeadline, refused: true},
+		{name: "that launch with no role, as a restarted node recovers it", reported: []workloadclaims.SandboxContainer{workload, recovered}, now: setDeadline, refused: true},
+		{name: "that launch before the deadline", reported: []workloadclaims.SandboxContainer{workload, credentials}, now: setDeadline.Add(-time.Hour)},
+		{name: "a launch the set in force admits", reported: []workloadclaims.SandboxContainer{workload, mesh}, now: setDeadline},
+		{name: "a launch no set declares", reported: []workloadclaims.SandboxContainer{workload, foreign}, now: setDeadline},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := workloadclaims.ReportedComponentSets(al, tc.reported, tc.now)
+			if (err != nil) != tc.refused {
+				t.Fatalf("error = %v, want refused %v", err, tc.refused)
+			}
+		})
+	}
+}
+
+// A sidecar whose set entry binds its mount to a pod volume is on that set as
+// the Trust Authority reads the node's report, which names the volume.
+func TestASidecarInTheNodesReportIsOnItsSet(t *testing.T) {
+	entry := pinnedEntry(t, setMeshImg, allowlist.RoleMesh, "/mesh")
+	entry.Containers[0].Mounts.Rules = []allowlist.MountRule{{Destination: "/run/c8s", Kind: allowlist.MountEmptyDir, Source: "c8s-certs"}}
+	al := &allowlist.Allowlist{
+		Schema:     allowlist.Schema,
+		Components: map[string]allowlist.ComponentSet{"0.44.0": {Entries: map[string]allowlist.Workload{"c8s-mesh": entry}}},
+	}
+	mesh := reportedSidecar(setMeshImg, allowlist.RoleMesh, "/mesh")
+	mesh.Mounts = []allowlist.ObservedMount{{Destination: "/run/c8s", Volume: "c8s-certs", Class: allowlist.MountEmptyDir, Storage: allowlist.MountMemory}}
+	raw, err := json.Marshal(workloadclaims.SandboxDigestsResponse{Digests: []string{setMeshImg}, Containers: []workloadclaims.SandboxContainer{mesh}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var report workloadclaims.SandboxDigestsResponse
+	if err := json.Unmarshal(raw, &report); err != nil {
+		t.Fatal(err)
+	}
+	sets, err := workloadclaims.ComponentSets(al, report.Containers, setDeadline)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sets) != 1 || sets[0].Version != "0.44.0" {
+		t.Fatalf("sets = %v, want 0.44.0", sets)
 	}
 }
 

@@ -19,12 +19,12 @@ func registerNode(sc *godog.ScenarioContext) {
 	sc.Step(`^the admission plugin on node "([^"]*)" is not running$`, pluginStops)
 	sc.Step(`^the admission plugin on node "([^"]*)" starts$`, pluginStarts)
 	sc.Step(`^the admission plugin on node "([^"]*)" is ready$`, pluginIsReady)
-	sc.Step(`^the (?:Trust Authority|CDS) cannot be reached from node "([^"]*)"$`, taUnreachable)
-	sc.Step(`^the admission plugin on node "([^"]*)" has started since the (?:Trust Authority|CDS) became unreachable$`, pluginStartedSinceBlock)
+	sc.Step(`^the Trust Authority cannot be reached from node "([^"]*)"$`, taUnreachable)
+	sc.Step(`^the admission plugin on node "([^"]*)" has started since the Trust Authority became unreachable$`, pluginStartedSinceBlock)
 	sc.Step(`^the first pull of the admission plugin on node "([^"]*)" has not succeeded$`, firstPullNotSucceeded)
 	sc.Step(`^the admission plugin on node "([^"]*)" pulls the served allowlist$`, pluginPulls)
-	sc.Step(`^the database of the (?:Trust Authority|CDS) does not survive a restart$`, taVolatile)
-	sc.Step(`^the (?:Trust Authority|CDS) (?:restarts|has restarted)$`, taRestarted)
+	sc.Step(`^the database of the Trust Authority does not survive a restart$`, taVolatile)
+	sc.Step(`^the Trust Authority (?:restarts|has restarted)$`, taRestarted)
 	sc.Step(`^the version of the served allowlist is below the version the admission plugin on node "([^"]*)" applied$`, versionBelowApplied)
 }
 

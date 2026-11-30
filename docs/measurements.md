@@ -155,7 +155,7 @@ takes the same document as `--ta-pin`. Some also accept
 | `mrtd` | TDX only and required there, 96 lowercase hex. |
 | `rtmr` | TDX only: up to four slots, `rtmr[0]` must be `null`, a null slot is unpinned, `""` pins the all-zero register. |
 | `approver_key` | Optional: a launch key, PEM. The entry then also requires that this guest was launched for that key — the RTMR[3] seed on TDX, `HOST_DATA` on SEV-SNP. |
-| `launch_file` | Optional, schema 2 or 3: exact launch-file bytes (configuration, or the whole [Kata initdata document](cloud-ta.md#under-a-kata-containers-runtime)). Excludes `approver_key`. |
+| `launch_file` | Optional, schema 2 or 3: exact launch-file bytes (configuration, or the whole [Kata initdata document](cloud-ta.md#under-a-kata-containers-runtime); in a TA pin that document must carry an [agent policy](cloud-ta.md#the-agent-policy)). Excludes `approver_key`. |
 | `launch_file_digest` | Optional, schema 2 or 3: the launch file's digest, lowercase hex: SHA-256 on SEV-SNP, SHA-384 on TDX. Excludes `approver_key` and `launch_file`. |
 | `launch_file_field` | Optional, schema 3, TDX only: `"init_data"` selects bare-metal `MRCONFIGID`. Requires `launch_file` or `launch_file_digest`. |
 
@@ -169,14 +169,15 @@ the all-zero register.
 
 Direct TA clients require the same full `launch_file` in every entry;
 digest-only pins are for consumers such as worker authorization.
-`c8s verify` currently mislabels a schema 3 MRCONFIGID binding as `not pinned`;
-its suggested `--init-data` flag does not accept the TDX digest.
+`c8s verify` reports the init-data digest as verified when every entry that
+accepts the evidence reads the launch file, or its digest, from `MRCONFIGID`;
+`--init-data` takes no TDX digest.
 
 Unknown fields, repeated JSON keys, trailing data and an empty `measurements`
 list are refused; omit the flag to pin nothing.
 
-`c8s install --ta-pin` currently requires schema 2: the cloud chart rejects
-schema 3 and carries accepted pins to every in-cluster verifier as a file.
+`c8s install --ta-pin` takes schema 2 or 3, and the cloud chart carries the
+pin to every in-cluster verifier as a file.
 The TA renders the set it enforces at
 `/measurements`, which `c8s verify --kind ta --served-policy-file` compares
 against the node identities you expect it to serve. To
