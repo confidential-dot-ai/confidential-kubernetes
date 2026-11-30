@@ -31,8 +31,9 @@ also requires initial node pins before mounting the secrets endpoint.
 A [single chain replica](ta-ha.md#starting-without-workers) mounts the endpoint
 with an empty initial node set, allowing operator writes before workers join.
 Workload release requires a signed node admission and the checks below. A set
-of more than one replica serves no secrets. Where the operator has no node
-inventory at all, a pod requesting secrets is refused at admission.
+of more than one replica mounts it only with initial node pins, and keeps
+secrets as [ta-ha.md](ta-ha.md#secrets) describes. Where the operator has no
+node inventory at all, a pod requesting secrets is refused at admission.
 
 Release is gated on a `secrets` grant in the workload entry. An entry without
 one releases nothing, so writing the grant is what turns release on; it is
