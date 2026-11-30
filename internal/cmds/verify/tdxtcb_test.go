@@ -88,6 +88,18 @@ func TestTDXTCBStatus(t *testing.T) {
 		}
 	})
 
+	t.Run("a site profile names the collateral source", func(t *testing.T) {
+		stubVerifyLocally(t, func(context.Context, string, json.RawMessage, localverify.Params) (*teetypes.VerificationResult, *time.Time, error) {
+			return tdxResultWithStatus(teetypes.TdxUpToDate), &expires, nil
+		})
+		cfg := tdxFixtureConfig("text")
+		cfg.tdxCollateralProfile = "site.json"
+		_, _, text := runVerify(t, context.Background(), cfg)
+		if !strings.Contains(text, "Intel TCB:    UpToDate (site-selected Intel collateral, expires 2026-12-17T21:30:01Z)") {
+			t.Fatalf("text verdict does not name the site source:\n%s", text)
+		}
+	})
+
 	t.Run("a status outside the accepted set fails the verdict", func(t *testing.T) {
 		stubVerifyLocally(t, func(context.Context, string, json.RawMessage, localverify.Params) (*teetypes.VerificationResult, *time.Time, error) {
 			return nil, nil, errors.New("tdx: platform TCB status OutOfDate is not accepted (accepted: [UpToDate])")

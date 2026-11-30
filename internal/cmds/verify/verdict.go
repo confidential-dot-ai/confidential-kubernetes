@@ -339,6 +339,13 @@ func (cfg config) tdxVerificationMode() string {
 	return "online TDX verification"
 }
 
+func (cfg config) tdxCollateralSource() string {
+	if cfg.tdxCollateralProfile != "" {
+		return "site-selected Intel collateral"
+	}
+	return "Intel PCS collateral"
+}
+
 func applyTDXTCBStatus(oc *Outcome, result *teetypes.VerificationResult, expiresAt *time.Time, cfg config) {
 	if oc.Error != "" || !isTDX(oc.Platform) {
 		return
