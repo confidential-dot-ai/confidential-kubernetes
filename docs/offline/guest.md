@@ -18,9 +18,13 @@ activate a snapshot containing NVIDIA collateral.
 On the trusted builder, prepare `site/target.json` with `registry` (the
 private registry's host and port), `dnsIPv4` (the resolver before cluster
 DNS exists) and `ntpIPv4` (a private time server for the service clock).
-Include `site/registry-ca.pem` and the independent site's
-`site/collateral/profile.json`. Use the verifier release's reviewed full
-configuration as `site/attestation-api.toml`. It must configure current
+Include `site/registry-ca.pem`, and save the verifier profile from
+[Site collateral for Intel TDX](site-collateral.md) as
+`site/collateral/profile.json`. Write `site/attestation-api.toml` from the
+candidate release's reviewed configuration. `guest-profile` accepts only its
+`server`, `auth`, `nras`, `token`, `attestation` and `verify` sections, and
+requires the `bind`, `platforms`, `tdx_quote_method`, `warm` and `selected_tdx`
+values shown below. It must configure current
 signed collateral from the authenticated site authority for cold start,
 requests and background refresh, including trusted time for every verdict.
 
@@ -80,8 +84,9 @@ service enters only its own disk before dm-verity and launch measurement.
 
 The optional profile replaces the worker's baked public DNS list, drops DHCP
 and router-advertised resolver information, clears fallback NTP, and configures
-containerd's default registry namespace to use the site TLS server. A missing
-digest then fails at the site registry. The original image references and
+containerd's default registry namespace to use the site TLS server. The guest
+resolves a `registry` host name only through `dnsIPv4`. A missing digest then
+fails at the site registry. The original image references and
 digests still identify the allowed workloads. [Containerd registry configuration](https://github.com/containerd/containerd/blob/v2.3.4/docs/hosts.md#setup-default-mirror-for-all-registries)
 
 Keep the qualification outputs on the workstation. Before approving production
