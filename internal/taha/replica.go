@@ -379,9 +379,10 @@ func (r *Replica) reconcile(ctx context.Context, st Store, raw []byte) ([]byte, 
 		return nil, err
 	}
 	// Only a head that verified says how far the store has come: an
-	// unverified seq would hide a member that is ahead.
+	// unverified seq would hide a member that is ahead. A newer read may
+	// have verified a later head while this one walked.
 	r.mu.Lock()
-	r.storeSeq = h.Seq
+	r.storeSeq = max(r.storeSeq, h.Seq)
 	r.mu.Unlock()
 	return raw, nil
 }
