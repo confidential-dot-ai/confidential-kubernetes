@@ -366,7 +366,7 @@ func (h Handler) authorize(ctx context.Context, r *http.Request, nonce []byte) (
 	if err := workloadclaims.RequireAllowlisted(al, reported, now); err != nil {
 		return grant{}, deny("sandbox %s: %v", sandboxID, err)
 	}
-	if _, err := workloadclaims.ComponentSets(al, reported, now); err != nil {
+	if _, err := workloadclaims.ReportedComponentSets(al, reported, now); err != nil {
 		return grant{}, deny("sandbox %s: %v", sandboxID, err)
 	}
 	containers := WorkloadContainers(reported)

@@ -427,10 +427,7 @@ func TestFloorExcusesAGrantedNodeService(t *testing.T) {
 		granted = "5f1c4e4f1e3a4b5c6d7e8f901a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d"
 		other   = "bb1c4e4f1e3a4b5c6d7e8f901a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d"
 	)
-	privileged := workloadBundle()
-	privileged.Process.User = specs.User{}
-	privileged.Linux.Namespaces = slices.DeleteFunc(privileged.Linux.Namespaces,
-		func(ns specs.LinuxNamespace) bool { return ns.Type == specs.PIDNamespace })
+	privileged := privilegedBundle()
 	if err := requireFloor(floorCreate{Spec: privileged, ContainerID: granted, Floor: testFloor()}); err == nil {
 		t.Fatal("a container holding the node's pid namespace was admitted without a grant")
 	}
@@ -465,6 +462,76 @@ func TestFloorExcusesAGrantedNodeService(t *testing.T) {
 		NodeServiceGrantDir: dir,
 	}); err == nil {
 		t.Fatal("a record anyone could write excused the container")
+	}
+}
+
+// nodeServiceGrantDir is a grant directory in which admission granted
+// containerID the volumed node service.
+func nodeServiceGrantDir(t *testing.T, containerID string) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, containerID), []byte(`{"nodeService":[["volumed"]]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// privilegedBundle is a container holding the node's pid namespace as root,
+// which only a node-service grant excuses.
+func privilegedBundle() *specs.Spec {
+	bundle := workloadBundle()
+	bundle.Process.User = specs.User{}
+	bundle.Linux.Namespaces = slices.DeleteFunc(bundle.Linux.Namespaces,
+		func(ns specs.LinuxNamespace) bool { return ns.Type == specs.PIDNamespace })
+	return bundle
+}
+
+// A pod CVM runs no node service, so its floor refuses a container that holds
+// a node-service grant.
+func TestPodFloorRefusesANodeServiceGrant(t *testing.T) {
+	const id = "5f1c4e4f1e3a4b5c6d7e8f901a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d"
+	floor := testFloor()
+	floor.PodRole = true
+	err := requireFloor(floorCreate{
+		Spec:                privilegedBundle(),
+		ContainerID:         id,
+		Floor:               floor,
+		NodeServiceGrantDir: nodeServiceGrantDir(t, id),
+	})
+	if err == nil || !strings.Contains(err.Error(), "a pod CVM runs no node service") {
+		t.Fatalf("requireFloor = %v, want the node-service grant refused", err)
+	}
+}
+
+// A node-service entry does not pin the working directory, so a granted
+// container keeps it off data and host mounts.
+func TestFloorKeepsAGrantedNodeServiceWorkingDirOnTheImage(t *testing.T) {
+	const id = "5f1c4e4f1e3a4b5c6d7e8f901a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d"
+	grants := nodeServiceGrantDir(t, id)
+	for _, tc := range []struct {
+		name  string
+		cwd   string
+		wants string
+	}{
+		{name: "the image root", cwd: "/"},
+		{name: "a host bind mount", cwd: "/srv", wants: "mount at /srv"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bundle := privilegedBundle()
+			bundle.Root.Path = t.TempDir()
+			bundle.Process.Cwd = tc.cwd
+			bundle.Mounts = append(bundle.Mounts, bind("/srv", "/srv/data"))
+			err := requireFloor(floorCreate{Spec: bundle, ContainerID: id, Floor: testFloor(), NodeServiceGrantDir: grants})
+			if tc.wants == "" {
+				if err != nil {
+					t.Fatalf("refused: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wants) {
+				t.Fatalf("got %v, want an error containing %q", err, tc.wants)
+			}
+		})
 	}
 }
 

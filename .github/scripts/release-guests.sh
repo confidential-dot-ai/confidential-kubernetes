@@ -6,7 +6,7 @@
 #   release-guests.sh publish TAG OUT_DIR
 #
 # DIGESTS_DIR holds exactly the six files `confos push --digest-file` wrote in
-# the release build, <image><alias suffix>.digest, each one line sha256:<64 hex>.
+# the release build, <guest><alias suffix>.digest, each one line sha256:<64 hex>.
 # promote creates each missing alias <image>:TAG<suffix> from its recorded
 # digest and refuses an alias that names another. statement checks that COMMIT
 # is on the channel's branch, that the release statement of TAG verifies and
@@ -25,8 +25,10 @@ issuer=https://token.actions.githubusercontent.com
 guest_signer=https://github.com/confidential-dot-ai/confidential-kubernetes/.github/workflows/c8s-image-publish.yml@refs/heads/main
 statement=guest-statement.json
 bundle=guest-statement.sigstore.json
-# One per confos push of a release build, named <image><alias suffix>.
+# One per confos push of a release build, named <guest><alias suffix>.
 pushes=(worker-tdx worker-tdx-kubevirt worker-sev-snp worker-sev-snp-kubevirt ta ta-kubevirt)
+# The image each guest is pushed to.
+declare -A images=([worker]=worker [ta]=trust-authority)
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 
@@ -42,8 +44,8 @@ usage() {
 
 bounded() { timeout --kill-after=5s 120s "$@"; }
 
-# worker-tdx-kubevirt is pushed to the image worker, under aliases that end in -tdx-kubevirt.
-image_of() { echo "$registry/${1%%-*}"; }
+# worker-tdx-kubevirt is a push of the guest worker, under aliases that end in -tdx-kubevirt.
+image_of() { echo "$registry/${images[${1%%-*}]}"; }
 suffix_of() { echo "${1#"${1%%-*}"}"; }
 
 require_release_tag() {
@@ -194,6 +196,9 @@ verify_guest_statement() {
 publish() {
   local tag=$1 out=$2 assets
   require_release_tag "$tag"
+  jq -e --arg repository "$repository" --arg tag "$tag" '.repository == $repository and .tag == $tag' \
+    "$out/$statement" >/dev/null 2>&1 ||
+    die "$out/$statement is not the guest statement of $tag; run statement first"
   assets=$(bounded gh release view "$tag" --repo "$repository" --json assets --jq '.assets[].name') ||
     die "there is no release $tag"
   if grep -Fxq "$statement" <<<"$assets" && grep -Fxq "$bundle" <<<"$assets"; then

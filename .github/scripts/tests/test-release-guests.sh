@@ -33,6 +33,8 @@ issuer=https://token.actions.githubusercontent.com
 guest_signer="https://github.com/$repo/.github/workflows/c8s-image-publish.yml@refs/heads/main"
 release_signer="https://github.com/$repo/.github/workflows/semver-tag.yml@refs/heads"
 pushes=(worker-tdx worker-tdx-kubevirt worker-sev-snp worker-sev-snp-kubevirt ta ta-kubevirt)
+# image_of PUSH: the image the release build pushes PUSH to.
+image_of() { if [[ "$1" == ta* ]]; then echo trust-authority; else echo worker; fi; }
 tag=v0.110.0
 commit=7fe79677eef399a25d779ee0caa13ecb10799037
 
@@ -41,7 +43,7 @@ cat >"$work/bin/oras" <<'EOF'
 #!/usr/bin/env bash
 echo "oras $*" >>"$FAKE/calls.log"
 unexpected() { echo "oras $*" >>"$FAKE/unexpected"; exit 3; }
-ref='ghcr[.]io/confidential-dot-ai/guests/(worker|ta)'
+ref='ghcr[.]io/confidential-dot-ai/guests/(worker|trust-authority)'
 digest='sha256:([0-9a-f]{64})'
 if [[ "$*" =~ ^"manifest fetch "$ref@$digest$ ]]; then
   cat "$FAKE/registry/${BASH_REMATCH[1]}/${BASH_REMATCH[2]}.json"
@@ -106,7 +108,7 @@ export PATH="$work/bin:$PATH" FAKE_OIDC_IDENTITY="$guest_signer" FAKE_OIDC_ISSUE
 # default) and the release build recorded DIGEST for PUSH.
 serve() {
   local digest=${3:-sha256:$(sha256sum <"$1" | cut -d' ' -f1)}
-  cp "$1" "$FAKE/registry/${2%%-*}/${digest#sha256:}.json"
+  cp "$1" "$FAKE/registry/$(image_of "$2")/${digest#sha256:}.json"
   echo "$digest" >"$digests/$2.digest"
 }
 fake_bundle() {
@@ -125,7 +127,7 @@ release_statement() {
 # world TAG COMMIT BRANCH: the state after the release build of TAG on BRANCH.
 world() {
   rm -rf "$FAKE" "$digests" "$out"
-  mkdir -p "$FAKE/registry/worker/tags" "$FAKE/registry/ta/tags" "$FAKE/branches" "$digests"
+  mkdir -p "$FAKE/registry/worker/tags" "$FAKE/registry/trust-authority/tags" "$FAKE/branches" "$digests"
   touch "$FAKE/calls.log" "$FAKE/cosign.log" "$FAKE/branches/main" "$FAKE/branches/beta"
   echo "$2" >"$FAKE/branches/$3"
   release_statement "$1" "$2" "$release_signer/$3"
@@ -143,7 +145,7 @@ world "$tag" "$commit" main
 run promote "$tag" "$digests"
 [[ $(calls 'oras tag') -eq 6 ]] || fail "promote did not tag six aliases"
 for push in "${pushes[@]}"; do
-  grep -Fxq "ghcr.io/confidential-dot-ai/guests/${push%%-*}:$tag${push#"${push%%-*}"}" "$work/stdout" ||
+  grep -Fxq "ghcr.io/confidential-dot-ai/guests/$(image_of "$push"):$tag${push#"${push%%-*}"}" "$work/stdout" ||
     fail "promote did not report $push"
 done
 run statement "$tag" "$commit" "$digests" "$out"
@@ -185,13 +187,13 @@ tests=$((tests + 1))
 # promote refuses an alias naming another digest before it creates any, and
 # checks each alias it creates.
 world "$tag" "$commit" main
-echo "sha256:$(printf '%064d' 1)" >"$FAKE/registry/ta/tags/$tag-kubevirt"
-expect_refusal "ta:$tag-kubevirt names sha256:$(printf '%064d' 1)" promote "$tag" "$digests"
+echo "sha256:$(printf '%064d' 1)" >"$FAKE/registry/trust-authority/tags/$tag-kubevirt"
+expect_refusal "trust-authority:$tag-kubevirt names sha256:$(printf '%064d' 1)" promote "$tag" "$digests"
 [[ $(calls 'oras tag') -eq 0 ]] || fail "promote tagged before refusing"
 world "$tag" "$commit" main
 run promote "$tag" "$digests"
-echo "sha256:$(printf '%064d' 1)" >"$FAKE/registry/ta/tags/$tag-kubevirt"
-expect_refusal "ta:$tag-kubevirt names sha256:$(printf '%064d' 1)" statement "$tag" "$commit" "$digests" "$out"
+echo "sha256:$(printf '%064d' 1)" >"$FAKE/registry/trust-authority/tags/$tag-kubevirt"
+expect_refusal "trust-authority:$tag-kubevirt names sha256:$(printf '%064d' 1)" statement "$tag" "$commit" "$digests" "$out"
 world "$tag" "$commit" main
 FAKE_TAGGED_DIGEST="sha256:$(printf '%064d' 2)" expect_refusal "names sha256:$(printf '%064d' 2)" promote "$tag" "$digests"
 world "$tag" "$commit" main
@@ -225,7 +227,7 @@ serve "$fixtures/worker-tdx.json" worker-tdx "$other"
 expect_refusal "worker@$other does not hash to its digest" statement "$tag" "$commit" "$digests" "$out"
 world "$tag" "$commit" main
 serve "$fixtures/ta-kubevirt.json" ta-kubevirt "$other"
-expect_refusal "ta@$other does not hash to its digest" statement "$tag" "$commit" "$digests" "$out"
+expect_refusal "trust-authority@$other does not hash to its digest" statement "$tag" "$commit" "$digests" "$out"
 for edit in '.artifactType = "application/vnd.oci.image.config.v1+json"' 'del(.artifactType)' \
   'del(.layers[] | select(.annotations["org.opencontainers.image.title"] == "manifest.json"))' \
   'del(.layers[] | select(.annotations["org.opencontainers.image.title"] == "disk.raw"))' \
@@ -297,7 +299,15 @@ rm "$release/guest-statement"*
 FAKE_OIDC_IDENTITY="https://github.com/$repo/.github/workflows/c8s-image-publish.yml@refs/heads/feature" \
   expect_refusal "is not a signature of" publish "$tag" "$out"
 [[ ! -e "$release/guest-statement.json" ]] || fail "a statement signed under another identity was uploaded"
-expect_refusal "there is no release v0.110.1" publish v0.110.1 "$out"
+# publish takes only the statement of its own tag, and asks GitHub nothing before it knows.
+: >"$FAKE/calls.log"
+expect_refusal "is not the guest statement of v0.110.1" publish v0.110.1 "$out"
+mkdir "$work/empty"
+expect_refusal "is not the guest statement of $tag" publish "$tag" "$work/empty"
+[[ ! -s "$FAKE/calls.log" ]] || fail "publish called out before it refused: $(cat "$FAKE/calls.log")"
+mkdir "$work/unreleased"
+jq -c '.tag = "v0.110.1"' "$out/guest-statement.json" >"$work/unreleased/guest-statement.json"
+expect_refusal "there is no release v0.110.1" publish v0.110.1 "$work/unreleased"
 tests=$((tests + 1))
 
 # Arguments.

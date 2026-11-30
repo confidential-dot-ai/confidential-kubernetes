@@ -115,3 +115,35 @@ func TestSecretRefusedWhenTheComponentSetHasEnded(t *testing.T) {
 	}
 	assertNoRelease(t, w, value)
 }
+
+// Release refuses a pod on an ended set, though a set in force lists its
+// sidecar's image under another launch.
+func TestSecretRefusedOnAnEndedSetsLaunch(t *testing.T) {
+	hn := newHarness(t)
+	al, err := hn.h.Policy.Allowlist()
+	if err != nil {
+		t.Fatal(err)
+	}
+	al.Components = map[string]pkgallowlist.ComponentSet{
+		"0.43.0": componentSet(t, true, map[string]pkgallowlist.Workload{
+			"c8s-mesh": pinnedEntry(t, testMeshImg, roleMesh, "/mesh"),
+		}),
+		"0.44.0": componentSet(t, false, map[string]pkgallowlist.Workload{
+			"c8s-mesh": pinnedEntry(t, testMeshImg, roleMesh, "/mesh-next"),
+		}),
+	}
+	hn.inv.containers = []workloadclaims.SandboxContainer{
+		{Digest: testAppImg, Argv: []string{"/serve"}},
+		{Digest: testAppImg2, Argv: []string{"/metrics"}},
+		reportedSidecar(testMeshImg, roleMesh, "/mesh"),
+	}
+	value := []byte("tenant-value")
+	hn.seed(t, "/api/x", value)
+
+	hn.h.Now = func() time.Time { return setDeadline }
+	w := do(hn.h, hn.request(t, http.MethodGet, "/api/x"))
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("status = %d, want 403", w.Code)
+	}
+	assertNoRelease(t, w, value)
+}

@@ -23,17 +23,17 @@ import (
 func registerRouter(sc *godog.ScenarioContext) {
 	sc.Step(`^the built-in allowlist route is enabled$`, allowlistRouteEnabled)
 	sc.Step(`^discovery publication is enabled$`, discoveryEnabled)
-	sc.Step(`^the (?:Trust Authority|CDS)-issued credential is the selected public TLS credential$`, taCredentialSelected)
+	sc.Step(`^the Trust Authority-issued credential is the selected public TLS credential$`, taCredentialSelected)
 	sc.Step(`^(?:a|the) client reads the allowlist through the built-in allowlist route$`, readsThroughRoute)
 	sc.Step(`^a client requests a lookalike of the built-in allowlist route$`, requestsLookalike)
 	sc.Step(`^the client (does not receive|receives) the served allowlist$`, clientReceivesServed)
 	sc.Step(`^the client (does not receive|receives) the relay failure$`, clientReceivesRelayFailure)
 	sc.Step(`^the operator sends that write through the built-in allowlist route with that write token$`, operatorSendsThroughRoute)
 	sc.Step(`^that caller sends a write of a workload entry "([^"]*)" admitting image "([^"]*)" under any argv through the built-in allowlist route$`, callerWritesThroughRoute)
-	sc.Step(`^the allowlist relay cannot reach the (?:Trust Authority|CDS)$`, relayCannotReachTA)
+	sc.Step(`^the allowlist relay cannot reach the Trust Authority$`, relayCannotReachTA)
 	sc.Step(`^the router serves the discovery document$`, servesDiscovery)
 	sc.Step(`^a client connects to the router$`, connectsToRouter)
-	sc.Step(`^the certificate the router presents is its (?:Trust Authority|CDS)-issued certificate$`, presentsTACertificate)
+	sc.Step(`^the certificate the router presents is its Trust Authority-issued certificate$`, presentsTACertificate)
 }
 
 // The router's built-in allowlist route (exact and prefix), a path that only

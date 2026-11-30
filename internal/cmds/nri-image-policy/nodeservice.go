@@ -15,8 +15,8 @@ import (
 // (nodetcb.go), host ports aside, and records the grant for the runtime
 // wrapper's floor (nodeservicegrants.go). The control plane writes the pod, so
 // two rules hold it to what the entry leaves: the container runs alone in its
-// pod, and one pod of that entry runs on the node. See
-// docs/allowlist-and-capabilities.md.
+// pod, and one pod of that entry runs on the node. A pod CVM admits no node
+// service. See docs/allowlist-and-capabilities.md.
 
 // nodeServiceRule names the rule in a refusal's log and audit record.
 const nodeServiceRule = "node_service"
@@ -28,7 +28,7 @@ const nodeServiceRule = "node_service"
 // The digest is resolved only where the applied document declares a node
 // service, so an ordinary container costs no containerd round-trip.
 func (p *plugin) nodeServiceOf(ctx context.Context, snap *policySnapshot, observed observedContainer) (allowlist.NodeServiceRef, error) {
-	if !p.policy.declaresNodeService(snap) {
+	if !p.admitsNodeServices(snap) {
 		return allowlist.NodeServiceRef{}, nil
 	}
 	service, _ := p.policy.nodeServiceOf(snap, p.observedLaunch(ctx, observed))
@@ -38,19 +38,26 @@ func (p *plugin) nodeServiceOf(ctx context.Context, snap *policySnapshot, observ
 	return service, nil
 }
 
+// admitsNodeServices reports a node that is not a pod CVM whose applied
+// document declares a node service.
+func (p *plugin) admitsNodeServices(snap *policySnapshot) bool {
+	return !p.cfg.podRole() && p.policy.declaresNodeService(snap)
+}
+
 // nodeServiceRefusal is why this container may not run in this sandbox, nil
 // when it may. The rules read the containers the inventory records for each
 // sandbox, so judging one container again — at its start, at a recheck or
 // after this enforcer restarted — judges it the same, and a kubelet that
-// starts the entry's container again takes its predecessor's place.
+// starts the entry's container again takes its predecessor's place. Records
+// the inventory cannot read refuse.
 func (p *plugin) nodeServiceRefusal(snap *policySnapshot, observed observedContainer, service allowlist.NodeServiceRef) error {
 	sandboxID := observed.pod.GetId()
-	recorded := p.recordedBySandbox()
 	if service.Entry == "" {
-		if held := p.nodeServiceIn(snap, recorded[sandboxID]); held != "" {
-			return fmt.Errorf("a node service runs alone in its pod: the pod runs node service %q", held)
-		}
-		return nil
+		return p.besideNodeServiceRefusal(snap, sandboxID)
+	}
+	recorded, err := p.recordedBySandbox()
+	if err != nil {
+		return fmt.Errorf("node service %q cannot be judged: %w", service.Entry, err)
 	}
 	for _, c := range recorded[sandboxID] {
 		if held, _ := p.policy.nodeServiceOf(snap, c.Running()); held.Entry != service.Entry {
@@ -64,6 +71,20 @@ func (p *plugin) nodeServiceRefusal(snap *policySnapshot, observed observedConta
 	// a second copy of the node service from the container being judged.
 	if beside := p.liveContainerBeside(sandboxID, observed.ctr.GetId()); beside != "" {
 		return fmt.Errorf("a node service runs alone in its pod: node service %q runs beside container %q", service.Entry, beside)
+	}
+	return nil
+}
+
+// besideNodeServiceRefusal is why a container no node-service entry admits may
+// not run in this sandbox: the pod runs a node service, or its records cannot
+// be read.
+func (p *plugin) besideNodeServiceRefusal(snap *policySnapshot, sandboxID string) error {
+	own, err := p.recordedContainers(sandboxID)
+	if err != nil {
+		return fmt.Errorf("a node service runs alone in its pod: the pod's records cannot be read: %w", err)
+	}
+	if held := p.nodeServiceIn(snap, own); held != "" {
+		return fmt.Errorf("a node service runs alone in its pod: the pod runs node service %q", held)
 	}
 	return nil
 }

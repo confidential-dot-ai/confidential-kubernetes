@@ -50,22 +50,22 @@ type routesRead struct {
 
 func registerRoutes(sc *godog.ScenarioContext) {
 	sc.Step(`^the operator (writes|has written) a route manifest$`, operatorWritesManifest)
-	sc.Step(`^that caller sends the (?:Trust Authority|CDS) a route manifest$`, callerSendsManifest)
+	sc.Step(`^that caller sends the Trust Authority a route manifest$`, callerSendsManifest)
 	sc.Step(`^the operator writes a route manifest with the revision of the stored one$`, operatorWritesSameRevision)
 	sc.Step(`^the operator writes a route manifest naming (the route digest of the stored one|a route digest other than the stored one's) in If-Match$`, operatorWritesIfMatch)
 	sc.Step(`^the operator writes a route manifest (carrying an unknown member|whose backend is neither a workload backend nor an address backend)$`, operatorWritesInvalidManifest)
-	sc.Step(`^the (?:Trust Authority|CDS) accepts the write$`, func(ctx context.Context) error {
+	sc.Step(`^the Trust Authority accepts the write$`, func(ctx context.Context) error {
 		return getWorld(ctx).taAnswered(http.StatusNoContent, "stored")
 	})
-	sc.Step(`^the (?:Trust Authority|CDS) refuses the write as stale$`, func(ctx context.Context) error {
+	sc.Step(`^the Trust Authority refuses the write as stale$`, func(ctx context.Context) error {
 		return getWorld(ctx).taAnswered(http.StatusConflict, "the revision is not greater than the stored one")
 	})
-	sc.Step(`^the (?:Trust Authority|CDS) refuses the write as conflicting$`, func(ctx context.Context) error {
+	sc.Step(`^the Trust Authority refuses the write as conflicting$`, func(ctx context.Context) error {
 		return getWorld(ctx).taAnswered(http.StatusPreconditionFailed, "If-Match differs from the stored route digest")
 	})
-	sc.Step(`^the (?:Trust Authority|CDS) serves that route manifest with its write token$`, taServesManifest)
+	sc.Step(`^the Trust Authority serves that route manifest with its write token$`, taServesManifest)
 	sc.Step(`^the router has applied a route manifest routing path "([^"]*)" on host "([^"]*)"$`, routerApplied)
-	sc.Step(`^the router has applied a route manifest routing path "([^"]*)" on host "([^"]*)" to the (?:Trust Authority|CDS) under trust anchors that did not issue its certificate$`, routerAppliedUnrelatedCA)
+	sc.Step(`^the router has applied a route manifest routing path "([^"]*)" on host "([^"]*)" to the Trust Authority under trust anchors that did not issue its certificate$`, routerAppliedUnrelatedCA)
 	sc.Step(`^a client requests path "([^"]*)" on host "([^"]*)" through the router$`, func(ctx context.Context, path, host string) error {
 		w := getWorld(ctx)
 		w.router.lastHost = w.routeHost(host)

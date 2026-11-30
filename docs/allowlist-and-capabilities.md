@@ -230,15 +230,23 @@ config whose static-pod entry declares host ports or capabilities is refused.
 
 A component set in force grants one more exemption: an entry marked
 `nodeService` names a pod of one container serving the whole node, such as
-`volumed`, and its container is excused exactly what a static pod the measured
-base pins is excused. The entry pins the launch whole — digest, command, args,
-environment and mounts — and the enforcer grants the exemption only while that
+`volumed`, and its container is excused the host-privilege rules a static pod
+the measured base pins is excused. A pod CVM admits no node service. The entry
+pins the launch's digest, command, args, environment and mounts, and the
+runtime wrapper's floor keeps its working directory off data and host mounts.
+The enforcer grants the exemption only while that
 container is the only one of its pod and no other pod on the node runs that
 entry's container; a launch the entry admits in any other pod is refused,
 naming the rule. Host ports are no part of it: they are declared or refused as
 for every other pod. Both rules read the containers the enforcer has recorded
 for each sandbox, so a restart recovers them with the containers it records
-again, and it records each grant under `/run/nri-image-policy-node-services` for the
+again. While a node service is declared, a pod whose records the enforcer
+cannot read, because one of its containers ran with no resolved image digest,
+starts no container, and while it lives no node service starts on the node. The
+refusal names that pod's sandbox, the enforcer logs the image whose digest it
+could not resolve, and deleting the pod lets node services start again. An
+enforcer whose config sets no `workload_claims.socket_dir` keeps no such
+records, and refuses every node service. The enforcer records each grant under `/run/nri-image-policy-node-services` for the
 runtime wrapper's floor, removed with the container
 ([node-exec-mode.md](node-exec-mode.md#the-privilege-floor)). The operator key
 therefore runs code as root on a worker; that is the cost of fixing a node
@@ -411,8 +419,13 @@ rechecks its running containers as an applied document does.
 A pod is on the component sets that admit every C8s component container it has
 run — the containers a role is bound to. A node computes that from the
 containers it has recorded for the sandbox, each judged at the Trust Authority's
-time, and keeps nothing beside those records, so a restart recovers the
-membership with the containers. One set must admit them all: a component
+time, so a restart recovers the membership with the containers. The one
+exception is a set a write removed while the node's enforcer was down: after
+the restart its containers hold no role. So a pod that was running before the
+restart is off its sets when no entry in force admits one of its containers.
+This holds for the rest of the sandbox's life: a later write that revokes one
+container of such a pod ends the whole pod, where the recheck of any other pod
+stops that container alone. One set must admit them all: a component
 container the pod's sets do not admit is refused, and the refusal names the
 sets, so a pod cannot mix two releases' components. A pod whose component
 containers the measured base alone admits is on no set, and is judged as a pod
@@ -425,7 +438,9 @@ asks the API server to delete the Pod, so its controller replaces it on a set
 in force. A main container left without its sidecars would be cut off from the
 mesh and would still hold its secrets, and a dropped delete would otherwise
 leave the kubelet starting it again. A pod a newer set also admits runs on when
-the older set ends.
+the older set ends. The Trust Authority refuses a certificate and a secret to a
+pod with a container whose launch only ended sets declare
+([armtls.md](armtls.md#sandbox-identity)).
 
 A node must also keep up with the Trust Authority. A poll is **fresh** when its reply, a
 304 included, names by ETag the document the node applies, so a document the
@@ -447,9 +462,11 @@ answers it again.
 A node is not fresh until its first poll of this process lands. The startup
 fetch gives up after five failed attempts, at least 30s in all. The node then
 holds its base allowlist alone: the startup recheck stops each container it
-recovered that the base does not admit, and the node refuses new ones the same
-way until a poll lands. A restart while Trust Authority answers changes
-nothing. `GET /healthz` reports `fresh` and `freshness_limit_seconds`, so an
+recovered that the base does not admit, ends no pod, and the node refuses new
+containers the same way until a poll lands. The first document to land then
+ends the recovered pods off their component sets. A restart while the Trust
+Authority answers stops only what the document does not admit and the pods off
+their component sets. `GET /healthz` reports `fresh` and `freshness_limit_seconds`, so an
 operator sees a node falling behind before it stops taking pods.
 
 ## Bootstrap
