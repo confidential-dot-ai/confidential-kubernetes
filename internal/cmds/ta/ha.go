@@ -1,6 +1,7 @@
 package ta
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/tls"
@@ -156,19 +157,20 @@ func openChainStore(ctx context.Context, cfg config, replicas int) (taha.Store, 
 
 // chainPolicyServer serves each state's allowlist once (servePolicy). Nodes
 // get nothing until the first one is served: before it, the store holds only
-// what the replica started with.
+// what the replica started with. A version does not name a policy: the kept
+// branch of a fork can hold another one at the version the dropped branch had.
 func chainPolicyServer(store *allowlist.Store, seed *pkgallowlist.Allowlist) func(*cdschain.State) error {
 	store.HoldNodes()
-	served := ""
+	served, policy := "", []byte(nil)
 	return func(s *cdschain.State) error {
 		v := s.CurrentPolicyVersion()
-		if v == served {
+		if v == served && bytes.Equal(s.Policy, policy) {
 			return nil
 		}
 		if err := servePolicy(store, s, seed, served == ""); err != nil {
 			return err
 		}
-		served = v
+		served, policy = v, s.Policy
 		return nil
 	}
 }

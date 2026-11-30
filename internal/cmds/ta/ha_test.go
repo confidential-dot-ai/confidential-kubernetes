@@ -27,6 +27,7 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cdschain"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/issuer"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/sandboxledger"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/secrets"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/taconfig"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/taha"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil"
@@ -179,6 +180,57 @@ func TestReplicaServesEachAllowlistAtANewVersion(t *testing.T) {
 			t.Fatalf("policy seq %d served at version %s after version %d", s.PolicySeq, version, last)
 		}
 		served[version], last = raw, n
+	}
+}
+
+// A replica that settles a fork goes back to the entry both branches share and
+// on to the kept branch, whose policy has the version the dropped one had:
+// secrets release reads the kept document, with no request in between.
+func TestSecretsPolicyFollowsAForkToTheKeptDocument(t *testing.T) {
+	store, err := allowlist.OpenInMemory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed := parseSeed(t, map[string]string{"attestation-api": digestA})
+	doc := func(d string) []byte {
+		raw, _ := parseSeed(t, map[string]string{"attestation-api": digestA, "web": d}).Canonical()
+		return raw
+	}
+	serve := chainPolicyServer(&store, seed)
+	released := secrets.NewCachedPolicy(&store)
+	read := func() []byte {
+		t.Helper()
+		al, err := released.Allowlist()
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := al.Canonical()
+		return raw
+	}
+	dropped, kept := &cdschain.State{Policy: doc(digestB), PolicySeq: 7}, &cdschain.State{Policy: doc(digestA), PolicySeq: 7}
+	if err := serve(dropped); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(read(), dropped.Policy) {
+		t.Fatal("the dropped branch's policy was not served before the fork settled")
+	}
+	for _, s := range []*cdschain.State{{}, kept} {
+		if err := serve(s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !bytes.Equal(read(), kept.Policy) {
+		t.Fatal("secrets release still reads the dropped branch's policy")
+	}
+	// Straight from one branch's policy to the other's at the same version,
+	// as when serving the shared entry failed.
+	for _, s := range []*cdschain.State{dropped, kept} {
+		if err := serve(s); err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(read(), s.Policy) {
+			t.Fatal("a policy at a version served before was not served")
+		}
 	}
 }
 
