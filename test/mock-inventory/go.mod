@@ -6,7 +6,7 @@ require github.com/confidential-dot-ai/confidential-kubernetes v0.0.0
 
 require (
 	github.com/cenkalti/backoff/v5 v5.0.3 // indirect
-	github.com/confidential-dot-ai/attestation-go v0.8.3 // indirect
+	github.com/confidential-dot-ai/attestation-go v0.8.4 // indirect
 	github.com/fxamacker/cbor/v2 v2.10.0 // indirect
 	github.com/go-logr/logr v1.4.4 // indirect
 	github.com/google/go-sev-guest v0.15.0 // indirect
@@ -22,7 +22,7 @@ require (
 	go.uber.org/multierr v1.11.0 // indirect
 	go.yaml.in/yaml/v2 v2.4.4 // indirect
 	golang.org/x/crypto v0.59.0 // indirect
-	golang.org/x/mod v0.42.0 // indirect
+	golang.org/x/mod v0.43.0 // indirect
 	golang.org/x/net v0.63.0 // indirect
 	golang.org/x/sys v0.50.0 // indirect
 	golang.org/x/text v0.44.0 // indirect

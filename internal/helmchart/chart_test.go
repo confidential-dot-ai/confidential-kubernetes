@@ -672,6 +672,10 @@ func TestChartAttestationApiDefaultsToNodeLocalSocket(t *testing.T) {
 	if strings.Contains(cfg, "[auth]") {
 		t.Fatalf("config must not render [auth] (nothing routable to protect); got:\n%s", cfg)
 	}
+	// attestation-api releases after v0.6.0 refuse a config with [certs].
+	if strings.Contains(cfg, "[certs]") {
+		t.Fatalf("config must not render [certs] (a newer attestation-api does not start on it); got:\n%s", cfg)
+	}
 
 	ds := renderedDaemonSet(t, out, "c8s-attestation-api")
 	proxy := renderedDaemonSetContainer(t, out, "c8s-attestation-api", "attest-proxy")

@@ -293,6 +293,12 @@ func (p rtmrPins) any() bool {
 // nothing about the cluster the VM serves.
 func requireTAIdentity(cfg config, refValues refvalues.ReferenceValues) error {
 	if cfg.kind != "ta" {
+		// The target may still be a Trust Authority, reached directly: hold
+		// any Trust Authority launch document the pins embed to what one
+		// starts from. Another guest's launch file is not read.
+		if err := cmdsutil.CheckLaunchFiles(refValues); err != nil {
+			return fmt.Errorf("--image-policy-file: %w", err)
+		}
 		return nil
 	}
 	if len(cfg.measurements) > 0 || cfg.measurementsFile != "" {

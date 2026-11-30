@@ -15,8 +15,9 @@ import (
 // A pod's component sets are computed where they are needed, from the
 // containers the inventory records for its sandbox: the sets in force that
 // admit every container a c8s component role was bound to
-// (workloadclaims.ComponentSets). Nothing is kept beside the inventory, so a
-// restart recovers the membership with the containers.
+// (workloadclaims.ComponentSets). A restart recovers the membership with the
+// containers, except for a container of a set the document no longer holds:
+// recovered with no role, it is told apart only by no entry admitting it.
 
 // admitOnComponentSets refuses a start the component sets in force forbid: the
 // pod's recorded component containers and the starting one must run on one set
@@ -31,7 +32,7 @@ func (p *plugin) admitOnComponentSets(ctx context.Context, pod *api.PodSandbox, 
 		recorded = nil
 	}
 	launch := p.observedLaunch(ctx, p.observeContainer(ctx, pod, ctr, imageRef))
-	return p.componentSetRefusal(append(recorded, p.sandboxContainer(launch)))
+	return p.componentSetRefusal(pod.GetId(), append(recorded, p.sandboxContainer(launch)))
 }
 
 // componentSetRefusal is why the containers of one sandbox may not run on the
@@ -40,21 +41,53 @@ func (p *plugin) admitOnComponentSets(ctx context.Context, pod *api.PodSandbox, 
 // tenant containers included, and the component containers of one pod must
 // share a set, so no pod mixes two releases' components — a set's beside the
 // measured base's included.
-func (p *plugin) componentSetRefusal(containers []workloadclaims.SandboxContainer) error {
+func (p *plugin) componentSetRefusal(sandboxID string, containers []workloadclaims.SandboxContainer) error {
 	snap := p.policy.current()
 	if snap == nil || snap.pulled == nil {
 		return nil
 	}
 	now := p.policy.clock.now()
+	recovered := p.recoveredPod(sandboxID)
 	for _, c := range containers {
 		if p.offItsSets(snap.pulled, c, now) {
 			return fmt.Errorf("no component set in force admits this pod's component container %s", c.Digest)
+		}
+		if recovered && !p.admittedByAnEntry(snap, c) {
+			return fmt.Errorf("this pod ran before the enforcer connected and no entry in force admits its container %s, which may be a component of a set the document no longer holds", c.Digest)
 		}
 	}
 	if _, err := workloadclaims.ComponentSets(snap.pulled, containers, now); err != nil {
 		return fmt.Errorf("%w: %s", err, setsPerComponent(snap.pulled, containers, now))
 	}
 	return nil
+}
+
+// recordRecoveredPod notes a pod the startup check found running, where
+// admission enforces.
+func (p *plugin) recordRecoveredPod(pod *api.PodSandbox) {
+	if p.inventory == nil || pod == nil || !p.admissionEnforcesOn(pod) {
+		return
+	}
+	p.inventory.recordRecoveredPod(pod.GetId())
+}
+
+// admissionEnforcesOn reports whether a refusal stops the pod's containers:
+// outside audit mode and the exempt namespaces.
+func (p *plugin) admissionEnforcesOn(pod *api.PodSandbox) bool {
+	return p.cfg.Policy.Mode != ModeAudit && !p.cfg.isExemptNamespace(pod.GetNamespace())
+}
+
+// recoveredPod reports whether the sandbox's pod ran before this enforcer
+// connected.
+func (p *plugin) recoveredPod(sandboxID string) bool {
+	return p.inventory != nil && p.inventory.recoveredPod(sandboxID)
+}
+
+// admittedByAnEntry reports whether the measured base or an entry snap holds
+// in force admits the container.
+func (p *plugin) admittedByAnEntry(snap *policySnapshot, c workloadclaims.SandboxContainer) bool {
+	launch := c.Running()
+	return p.policy.baseAdmits(launch, launchFinal) || snap.admits(launch, launchFinal)
 }
 
 // offItsSets reports whether this container of the pod is a c8s component no

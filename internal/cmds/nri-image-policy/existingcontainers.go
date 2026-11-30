@@ -231,6 +231,7 @@ func (p *plugin) recoveredExits(containers []workloadclaims.SandboxContainer) re
 
 // checkExisting records every container it is handed, checks the ones whose pod
 // sandbox it was also handed, and kills violations when enforce_existing is set.
+// It then ends every pod off its component sets.
 func (p *plugin) checkExisting(ctx context.Context, cfg *config, pods []*api.PodSandbox, ctrs []*api.Container) {
 	p.logger.Info("checking existing containers",
 		"pods", len(pods), "containers", len(ctrs), "enforcing", cfg.Policy.EnforceExisting)
@@ -269,12 +270,13 @@ func (p *plugin) checkExisting(ctx context.Context, cfg *config, pods []*api.Pod
 		if p.escalateOnRestart() {
 			p.boot.fatalExisting(pod, ctr)
 		}
-		if p.killRunning(ctx, pod, ctr, denial) {
+		if p.stopRunning(ctx, pod, ctr, denial) {
 			killed++
 		} else {
 			failed++
 		}
 	}
+	p.endPodsOnEndedSets(ctx)
 
 	p.logger.Info("existing-container check complete",
 		"killed", killed, "failed", failed, "checked", len(ctrs), "enforcing", cfg.Policy.EnforceExisting)
@@ -363,7 +365,7 @@ func (p *plugin) podsOffTheirSets() []endedPod {
 				"sandbox", sandboxID, "error", err)
 			continue
 		}
-		cause := p.componentSetRefusal(recorded)
+		cause := p.componentSetRefusal(sandboxID, recorded)
 		if cause == nil {
 			continue
 		}
@@ -385,9 +387,7 @@ func (p *plugin) runningPods() map[string][]runningContainer {
 	return byPod
 }
 
-// endPod stops the pod's containers and has the Pod deleted. A container
-// leaves the running set once its kill is delivered; one whose kill failed
-// stays on it, for the next recheck.
+// endPod stops the pod's containers and has the Pod deleted.
 func (p *plugin) endPod(ctx context.Context, ended endedPod) {
 	p.logger.Warn("ending a pod whose component sets have ended",
 		"namespace", ended.pod.GetNamespace(),
@@ -396,11 +396,20 @@ func (p *plugin) endPod(ctx context.Context, ended endedPod) {
 		"error", ended.cause)
 	p.cvm().endIdentityForRefusal(ended.pod, ended.cause)
 	for _, ctr := range ended.ctrs {
-		if p.killRunning(ctx, ended.pod, ctr, ended.cause.Error()) {
-			p.running.remove(ctr.GetId())
-		}
+		p.stopRunning(ctx, ended.pod, ctr, ended.cause.Error())
 	}
 	p.deleteEndedPod(ended.pod, ended.cause)
+}
+
+// stopRunning kills a running container and reports whether the kill was
+// delivered. A delivered kill takes it off the running set, so no later check
+// kills it again; one whose kill failed stays on it, for the next recheck.
+func (p *plugin) stopRunning(ctx context.Context, pod *api.PodSandbox, ctr *api.Container, denial string) bool {
+	if !p.killRunning(ctx, pod, ctr, denial) {
+		return false
+	}
+	p.running.remove(ctr.GetId())
+	return true
 }
 
 // The delete runs off the pull loop, which keeps polling while the API server

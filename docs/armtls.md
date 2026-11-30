@@ -289,12 +289,20 @@ sets the pod is on: the sets in force that admit every one of them. A pod whose
 component containers share no such set — two sets, or one set beside a
 container only a node's measured base admits — is refused a certificate, a
 secret and a volume key. A pod no set admits a component container of is judged
-by the workloads section alone, as a pod from before sets is.
+by the workloads section alone, as a pod from before sets is. Any container the
+inventory reports, with a role or without, whose launch only ended sets declare
+is refused, though a set in force or the workloads section lists its image. The
+TA judges this from the document alone, so it refuses such a container even
+where a node's measured base admits it and the node runs it on.
 
 A leaf expires with the admission its images passed the gate on. For an image
 the workloads section does not list, that is the last in-force set listing it,
 and the earliest of those ends bounds the leaf: the pod renews under the set
-that replaces them or loses its identity.
+that replaces them or loses its identity. The leaf ends at the earliest of that
+admission end, the latest deadline among the sets the pod is on, and, for each
+container, the latest deadline among the sets admitting its launch; a current
+set lifts its bound. That cap keeps the leaf from
+outliving the sets; once they have ended, the rules above refuse the pod.
 
 Issuance gates on membership, not on a whole workload entry
 ([allowlist-and-capabilities.md](allowlist-and-capabilities.md) owns that rule),

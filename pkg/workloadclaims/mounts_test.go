@@ -50,6 +50,8 @@ func TestMountEvidenceJSONRoundTrip(t *testing.T) {
 		{name: "observed empty", input: `{"mounts":[]}`, want: []allowlist.ObservedMount{}},
 		{name: "observed mount", input: `{"mounts":[{"destination":"/config","class":"data","storage":"memory"}]}`,
 			want: []allowlist.ObservedMount{{Destination: "/config", Class: allowlist.MountData, Storage: allowlist.MountMemory}}},
+		{name: "mount of a pod volume", input: `{"mounts":[{"destination":"/run/c8s","volume":"c8s-certs","class":"emptyDir","storage":"memory"}]}`,
+			want: []allowlist.ObservedMount{{Destination: "/run/c8s", Volume: "c8s-certs", Class: allowlist.MountEmptyDir, Storage: allowlist.MountMemory}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var c SandboxContainer
