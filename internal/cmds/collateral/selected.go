@@ -27,7 +27,7 @@ type selectedObject struct {
 type intelSelection struct {
 	sitecollateral.Selection
 	Time      time.Time        `json:"time"`
-	ExpiresAt time.Time        `json:"expiresAt"`
+	ExpiresAt time.Time        `json:"expires_at"`
 	Objects   []selectedObject `json:"objects"`
 }
 
@@ -55,6 +55,8 @@ func selectedTDX() *cobra.Command {
 
 var tcbInfoURL = regexp.MustCompile("^" + regexp.QuoteMeta(pcs.TcbInfoURL("")) + "[0-9a-f]{12}$")
 
+const rootCRLURL = "https://certificates.trustedservices.intel.com/IntelSGXRootCA.der"
+
 func intelObjects(s *sitecollateral.Snapshot) (intelSelection, error) {
 	result := intelSelection{
 		Selection: s.Selection,
@@ -70,41 +72,63 @@ func intelObjects(s *sitecollateral.Snapshot) (intelSelection, error) {
 		if u.Scheme == "" {
 			continue
 		}
-		var header string
-		switch {
-		case tcbInfoURL.MatchString(name):
-			header = "Tcb-Info-Issuer-Chain"
-		case name == pcs.QeIdentityURL():
-			header = "Sgx-Enclave-Identity-Issuer-Chain"
-		case name == pcs.PckCrlURL("platform") || name == pcs.PckCrlURL("processor"):
-			header = "Sgx-Pck-Crl-Issuer-Chain"
-		case name == "https://certificates.trustedservices.intel.com/IntelSGXRootCA.der":
-		default:
+		header, ok := issuerChainHeader(name)
+		if !ok {
 			return result, fmt.Errorf("unexpected Intel selector %q", name)
 		}
 		if seen[header] {
 			return result, fmt.Errorf("multiple responses for the same Intel object: %s", name)
 		}
 		seen[header] = true
-		headers, body, err := s.Get(name)
+		object, err := selectedObjectOf(s, name, header)
 		if err != nil {
 			return result, err
 		}
-		obj := selectedObject{URL: name, Body: body}
-		if header != "" {
-			values := http.Header(headers).Values(header)
-			if len(values) != 1 || values[0] == "" {
-				return result, fmt.Errorf("%s requires one %s", name, header)
-			}
-			obj.IssuerChain, err = url.QueryUnescape(values[0])
-			if err != nil {
-				return result, fmt.Errorf("%s issuer chain: %w", name, err)
-			}
-		}
-		result.Objects = append(result.Objects, obj)
+		result.Objects = append(result.Objects, object)
 	}
-	if len(result.Objects) != 4 {
+	if len(result.Objects) != intelObjectCount {
 		return result, fmt.Errorf("expected all four Intel objects, got %d", len(result.Objects))
 	}
 	return result, nil
+}
+
+// issuerChainHeader names the header that carries the issuer chain of an Intel
+// URL. The root CRL has none. Any other URL is not an Intel object.
+func issuerChainHeader(name string) (string, bool) {
+	switch {
+	case tcbInfoURL.MatchString(name):
+		return "Tcb-Info-Issuer-Chain", true
+	case name == pcs.QeIdentityURL():
+		return "Sgx-Enclave-Identity-Issuer-Chain", true
+	case name == pcs.PckCrlURL("platform") || name == pcs.PckCrlURL("processor"):
+		return "Sgx-Pck-Crl-Issuer-Chain", true
+	case name == rootCRLURL:
+		return "", true
+	}
+	return "", false
+}
+
+// selectedObjectOf returns the response for name with its issuer chain decoded
+// from header, when the object has one.
+func selectedObjectOf(s *sitecollateral.Snapshot, name, header string) (selectedObject, error) {
+	headers, body, err := s.Get(name)
+	if err != nil {
+		return selectedObject{}, err
+	}
+	object := selectedObject{
+		URL:  name,
+		Body: body,
+	}
+	if header == "" {
+		return object, nil
+	}
+	values := http.Header(headers).Values(header)
+	if len(values) != 1 || values[0] == "" {
+		return selectedObject{}, fmt.Errorf("%s requires one %s", name, header)
+	}
+	object.IssuerChain, err = url.QueryUnescape(values[0])
+	if err != nil {
+		return selectedObject{}, fmt.Errorf("%s issuer chain: %w", name, err)
+	}
+	return object, nil
 }
