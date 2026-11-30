@@ -29,6 +29,9 @@ var ErrUnavailable = errors.New("site collateral unavailable")
 // IntelObjectCount is the TCB Info, QE identity, PCK CRL and root CRL of one platform.
 const IntelObjectCount = 4
 
+// MaxManifestBytes is the largest signed manifest a client reads from a site.
+const MaxManifestBytes = 4 << 20
+
 var errNoFreshSelection = fmt.Errorf("%w: missing fresh site selection or authenticated time", ErrUnavailable)
 
 type Profile struct {
@@ -132,7 +135,7 @@ func (a *authority) manifest(
 	at time.Time,
 ) (*Manifest, error) {
 	base := "/snapshots/" + selection.SHA256
-	raw, _, err := a.get(ctx, base+".json", "", 4<<20)
+	raw, _, err := a.get(ctx, base+".json", "", MaxManifestBytes)
 	if err != nil {
 		return nil, err
 	}

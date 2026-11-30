@@ -299,14 +299,29 @@ func (r *intelResponses) write(out string, manifest sitecollateral.Manifest) err
 	return os.WriteFile(filepath.Join(out, "manifest.json"), raw, 0600)
 }
 
-func check(ctx context.Context, quote, path, dir string, w io.Writer) error {
+// readManifestFile reads a manifest no larger than a site client accepts.
+func readManifestFile(path string) ([]byte, error) {
 	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) > sitecollateral.MaxManifestBytes {
+		return nil, fmt.Errorf("manifest exceeds %d bytes", sitecollateral.MaxManifestBytes)
+	}
+	return raw, nil
+}
+
+func check(ctx context.Context, quote, path, dir string, w io.Writer) error {
+	raw, err := readManifestFile(path)
 	if err != nil {
 		return err
 	}
 	var m sitecollateral.Manifest
 	if err := strictjson.Unmarshal(raw, &m); err != nil {
 		return err
+	}
+	if m.Generation == 0 || m.Target == "" {
+		return errors.New("manifest requires a positive generation and a target")
 	}
 	responses, err := loadResponses(dir, &m)
 	if err != nil {

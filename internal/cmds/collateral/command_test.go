@@ -2,6 +2,7 @@ package collateral
 
 import (
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -45,4 +46,12 @@ func TestCheckRejectsExtraOrCorruptObjects(t *testing.T) {
 		t.Fatal(err)
 	}
 	run("invalid content digest")
+	m.Generation = 0
+	run("positive generation")
+	if err := os.WriteFile(path, make([]byte, sitecollateral.MaxManifestBytes+1), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := check(t.Context(), "reference-quote.bin", path, dir, io.Discard); err == nil || !strings.Contains(err.Error(), "manifest exceeds") {
+		t.Fatalf("want an oversized manifest refused, got %v", err)
+	}
 }
