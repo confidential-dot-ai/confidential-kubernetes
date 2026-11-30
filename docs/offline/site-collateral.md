@@ -69,8 +69,10 @@ the built-in Intel root, requests the four responses for that quote, checks
 revocation and requires an `UpToDate` verdict. It records the earliest UTC
 deadline across the signed documents, CRLs and certificates as the manifest's
 `expiresAt` and prints it. Site verification rejects the snapshot from
-`expiresAt` on, so import a later generation before then. Select a new
-directory for each attempt.
+`expiresAt` on, so import a later generation before then. Intel can change a
+platform's status before `expiresAt`. A site learns of the change only from a
+later generation, so prepare and import one after each Intel TCB recovery or
+advisory. Select a new directory for each attempt.
 
 ```sh
 c8s collateral prepare-intel enrolled-quote.bin "$INVENTORY_ID" 1 candidate

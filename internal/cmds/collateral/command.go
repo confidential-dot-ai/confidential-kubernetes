@@ -240,19 +240,14 @@ func intelClient() *http.Client {
 	return &http.Client{
 		Timeout:       15 * time.Second,
 		Transport:     transport,
-		CheckRedirect: refuseRedirect,
+		CheckRedirect: sitecollateral.RefuseRedirect,
 	}
 }
 
-func refuseRedirect(*http.Request, []*http.Request) error {
-	return http.ErrUseLastResponse
-}
-
 func readObject(r io.Reader) ([]byte, error) {
-	const limit = 8 << 20
-	b, err := io.ReadAll(io.LimitReader(r, limit+1))
-	if len(b) > limit {
-		return nil, errors.New("object exceeds 8 MiB")
+	b, err := io.ReadAll(io.LimitReader(r, sitecollateral.MaxObjectBytes+1))
+	if len(b) > sitecollateral.MaxObjectBytes {
+		return nil, fmt.Errorf("object exceeds %d bytes", sitecollateral.MaxObjectBytes)
 	}
 	return b, err
 }

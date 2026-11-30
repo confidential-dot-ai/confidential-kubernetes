@@ -29,8 +29,11 @@ var ErrUnavailable = errors.New("site collateral unavailable")
 // IntelObjectCount is the TCB Info, QE identity, PCK CRL and root CRL of one platform.
 const IntelObjectCount = 4
 
-// MaxManifestBytes is the largest signed manifest a client reads from a site.
-const MaxManifestBytes = 4 << 20
+// The largest signed manifest and the largest object a client reads from a site.
+const (
+	MaxManifestBytes = 4 << 20
+	MaxObjectBytes   = 8 << 20
+)
 
 var errNoFreshSelection = fmt.Errorf("%w: missing fresh site selection or authenticated time", ErrUnavailable)
 
@@ -166,7 +169,7 @@ func (a *authority) intelResponses(ctx context.Context, manifest *Manifest) ([]R
 		if len(responses) == IntelObjectCount {
 			return nil, errors.New("target snapshot contains more than four Intel responses")
 		}
-		body, _, err := a.get(ctx, "/objects/"+obj.SHA256, "", 8<<20)
+		body, _, err := a.get(ctx, "/objects/"+obj.SHA256, "", MaxObjectBytes)
 		if err != nil {
 			return nil, fmt.Errorf("read %s: %w", name, err)
 		}
@@ -319,12 +322,13 @@ func pinnedClient(leaf *x509.Certificate) *http.Client {
 	}
 	return &http.Client{
 		Timeout:       10 * time.Second,
-		CheckRedirect: refuseRedirect,
+		CheckRedirect: RefuseRedirect,
 		Transport:     transport,
 	}
 }
 
-func refuseRedirect(*http.Request, []*http.Request) error {
+// RefuseRedirect returns a redirect response to the caller instead of following it.
+func RefuseRedirect(*http.Request, []*http.Request) error {
 	return http.ErrUseLastResponse
 }
 
