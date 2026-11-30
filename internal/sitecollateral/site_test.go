@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -65,6 +66,7 @@ func TestSiteSelection(t *testing.T) {
 		{"replayed selection", activeB, rawB, sigB, obj, now, false, true, false, true},
 		{"changed during read", activeB, rawB, sigB, obj, now, true, true, false, false},
 		{"expired during read", activeB, rawB, sigB, obj, now, true, true, false, false},
+		{"clock moved back", activeB, rawB, sigB, obj, now, true, true, false, false},
 		{"site unavailable", activeB, rawB, sigB, obj, now, true, false, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -84,6 +86,9 @@ func TestSiteSelection(t *testing.T) {
 					}
 					if reads == 2 && tc.name == "expired during read" {
 						at = now.Add(time.Hour)
+					}
+					if reads == 2 && tc.name == "clock moved back" {
+						at = now.Add(-time.Second)
 					}
 					if at.IsZero() {
 						w.Header()["X-C8s-Time"] = nil
@@ -146,5 +151,8 @@ func TestSiteSelection(t *testing.T) {
 				t.Fatalf("unexpected result: %v", err)
 			}
 		})
+	}
+	if _, err := Authenticate(rawB, sigB, pub, "platform1", now.Add(time.Hour)); err == nil || !strings.Contains(err.Error(), "snapshot expired") {
+		t.Fatalf("at the expiry instant: %v, want snapshot expired", err)
 	}
 }

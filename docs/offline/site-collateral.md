@@ -34,8 +34,9 @@ the active selection from operator-controlled storage, and returns both over
 that connection. Disable caching and redirects. Return an error if selection or
 time is unavailable. Store the active selection separately from replaceable
 object storage. After reading the objects, the client confirms the selection again and uses the
-new site time to check the Intel collateral. It discards the selection after
-each verification.
+new site time to check the Intel collateral. The client rejects the selection
+unless both site times precede the manifest's `expiresAt` and the second is not
+earlier than the first. It discards the selection after each verification.
 
 ## Signed manifest
 
@@ -46,8 +47,10 @@ an `objects` map. Each Intel object is keyed by the exact Intel URL the quote
 verifier requests. Its `sha256` covers its body. Its `header` maps HTTP header
 names to arrays of original values. Preserve the TCB Info, TD QE identity
 and PCK CRL issuer-chain headers, including their percent encoding. The
-root CRL has no issuer-chain header. The Intel verifier checks the signed
-objects against its own Intel trust root at site time.
+root CRL has no issuer-chain header. The client reads at most four objects keyed
+by `https://` URLs and rejects a manifest that names more. It ignores objects
+under other keys. The Intel verifier checks the signed objects against its own
+Intel trust root at site time.
 
 Use an independently authenticated build inventory for image and launch pins.
 Store the profile under workstation access control or bind it into the measured
