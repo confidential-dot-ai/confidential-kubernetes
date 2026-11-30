@@ -106,6 +106,10 @@ test-integration:
 test-integration-cluster:
 	./test/integration/cluster/run.sh
 
+# Selection durability of the site collateral importer, with a stand-in verifier.
+test-site-collateral-import:
+	python3 -B -m unittest discover -s scripts/airgap -p test_import.py
+
 test-node-guest-image-gpu-cc:
 	./images/node-guest/tests/gpu-cc-enforce-test.sh
 

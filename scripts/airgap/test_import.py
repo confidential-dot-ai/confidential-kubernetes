@@ -4,13 +4,15 @@ import hashlib
 import json
 import os
 import subprocess
+import unittest
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
-
-import pytest
 
 IMPORT = Path(__file__).with_name("import-intel")
 ACTIVE = Path(__file__).with_name("active.cgi")
+CHALLENGE = "a" * 64
+FIXED_CLOCK = "#!/bin/sh\necho 2029-01-01T00:00:00Z\n"
 
 
 def stage(media: Path, generation: int) -> tuple[dict[str, Any], Path]:
@@ -35,46 +37,74 @@ def stage(media: Path, generation: int) -> tuple[dict[str, Any], Path]:
     return selection, media / "objects" / objects["QE"]["sha256"]
 
 
-def test_refresh(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    state, media, store = [tmp_path / name for name in ["state", "media", "served"]]
-    state.mkdir()
-    for root in [media, store]:
-        (root / "objects").mkdir(parents=True)
-        (root / "snapshots").mkdir()
-    (state / "profile.json").write_text('{"target":"test"}')
-    clock = state / "site-time"
-    clock.write_text("#!/bin/sh\necho 2029-01-01T00:00:00Z\n")
-    clock.chmod(0o755)
-    verifier = tmp_path / "c8s"
-    verifier.write_text(
-        '#!/bin/sh\nread -r clock || test -n "$clock"\ntest "$clock" = \'2029-01-01T00:00:00+00:00\'\n'
-    )
-    verifier.chmod(0o755)
-    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
-    monkeypatch.setenv("C8S_SITE_STATE", str(state))
-    monkeypatch.setenv("REQUEST_METHOD", "GET")
-    challenge = "a" * 64
-    monkeypatch.setenv("HTTP_X_C8S_CHALLENGE", challenge)
+class ImportTest(unittest.TestCase):
+    def test_refresh(self) -> None:
+        with TemporaryDirectory() as temp:
+            tmp = Path(temp)
+            state, media, store = [tmp / name for name in ["state", "media", "served"]]
+            state.mkdir()
+            for root in [media, store]:
+                (root / "objects").mkdir(parents=True)
+                (root / "snapshots").mkdir()
+            (state / "profile.json").write_text('{"target":"test"}')
+            clock = state / "site-time"
+            clock.write_text(FIXED_CLOCK)
+            clock.chmod(0o755)
+            verifier = tmp / "c8s"
+            verifier.write_text(
+                '#!/bin/sh\nread -r clock || test -n "$clock"\ntest "$clock" = \'2029-01-01T00:00:00+00:00\'\n'
+            )
+            verifier.chmod(0o755)
+            env = os.environ | {
+                "PATH": f"{tmp}:{os.environ['PATH']}",
+                "C8S_SITE_STATE": str(state),
+                "REQUEST_METHOD": "GET",
+                "HTTP_X_C8S_CHALLENGE": CHALLENGE,
+            }
 
-    def run_import() -> int:
-        return subprocess.run([IMPORT, media, state, store], check=False).returncode
+            def run_import() -> int:
+                return subprocess.run([IMPORT, media, state, store], check=False, env=env).returncode
 
-    a, _ = stage(media, 1)
-    assert run_import() == 0
-    b, obj = stage(media, 2)
-    obj.write_bytes(b"changed")
-    assert run_import() != 0
-    assert json.loads((state / "active").read_bytes()) == a
-    stage(media, 2)
-    assert run_import() == 0
-    stage(media, 1)
-    assert run_import() != 0
-    assert json.loads((state / "active").read_bytes()) == b
-    opt = subprocess.check_output([ACTIVE]).decode()
-    assert challenge in opt and b["sha256"] in opt
-    stage(media, 3)
-    verifier.write_text("#!/bin/sh\nexit 1\n")
-    assert run_import() != 0
-    clock.unlink()
-    assert b"503 Service Unavailable" in subprocess.check_output([ACTIVE])
-    assert json.loads((state / "active").read_bytes()) == b
+            def served() -> bytes:
+                return subprocess.check_output([ACTIVE], env=env)
+
+            def selected() -> dict[str, Any]:
+                return json.loads((state / "active").read_bytes())
+
+            a, _ = stage(media, 1)
+            self.assertEqual(run_import(), 0)
+            b, obj = stage(media, 2)
+            obj.write_bytes(b"changed")
+            self.assertNotEqual(run_import(), 0)
+            self.assertEqual(selected(), a)
+            stage(media, 2)
+            self.assertEqual(run_import(), 0)
+            stage(media, 1)
+            self.assertNotEqual(run_import(), 0)
+            self.assertEqual(selected(), b)
+            response = served().decode()
+            self.assertIn(CHALLENGE, response)
+            self.assertIn(b["sha256"], response)
+
+            # The site clock passes the candidate's expiry after its objects are published.
+            c, _ = stage(media, 3)
+            read_once = tmp / "clock-read"
+            clock.write_text(
+                f'#!/bin/sh\nif [ -e "{read_once}" ]; then echo 2031-01-01T00:00:00Z; exit; fi\n'
+                f': > "{read_once}"\necho 2029-01-01T00:00:00Z\n'
+            )
+            self.assertNotEqual(run_import(), 0)
+            self.assertTrue((store / "snapshots" / f"{c['sha256']}.json").exists())
+            self.assertEqual(selected(), b)
+            self.assertIn(b["sha256"], served().decode())
+            clock.write_text(FIXED_CLOCK)
+
+            verifier.write_text("#!/bin/sh\nexit 1\n")
+            self.assertNotEqual(run_import(), 0)
+            clock.unlink()
+            self.assertIn(b"503 Service Unavailable", served())
+            self.assertEqual(selected(), b)
+
+
+if __name__ == "__main__":
+    unittest.main()
