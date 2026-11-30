@@ -113,6 +113,7 @@ class GuestProfileTest(unittest.TestCase):
         self.approval.write_text(json.dumps(self.hashes))
         self.assert_rejects_configs()
         (self.site / "attestation-api.toml").write_text(CONFIG)
+        self.assert_rejects_missing_enrollment()
         self.assert_rejects_unapproved_verifier()
         self.build()
         self.assert_profile_contents(self.output / "mkosi.extra/etc")
@@ -129,6 +130,14 @@ class GuestProfileTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     self.build()
                 self.assertFalse(self.output.exists())
+
+    def assert_rejects_missing_enrollment(self):
+        target = json.loads((self.site / "target.json").read_text())
+        (self.site / "target.json").write_text(json.dumps({key: target[key] for key in target if key != "gpuUEIDs"}))
+        with self.assertRaisesRegex(ValueError, "eight distinct assigned GPU evidence UEIDs"):
+            self.build()
+        self.assertFalse(self.output.exists())
+        (self.site / "target.json").write_text(json.dumps(target))
 
     def assert_rejects_unapproved_verifier(self):
         self.approval.write_text(json.dumps(self.hashes | {"ta": "0" * 64}))

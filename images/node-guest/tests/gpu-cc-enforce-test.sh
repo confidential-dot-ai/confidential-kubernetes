@@ -40,7 +40,7 @@ stub_smi() {
     {
         echo '#!/bin/sh'
         echo 'case "$1" in'
-        echo '--query-gpu=index,uuid) i=0; while [ $i -lt '"${SMI_GPUS:-$n}"' ]; do echo "$i, GPU-$i"; i=$((i+1)); done; exit 0 ;;'
+        echo '--query-gpu=index,uuid) i=0; while [ $i -lt '"${SMI_GPUS:-$n}"' ]; do echo "'"${SMI_INDEX_PREFIX:-}"'$i, GPU-$i"; i=$((i+1)); done; exit 0 ;;'
         echo '--query-gpu=uuid) i=0; while [ $i -lt '"${SMI_GPUS:-$n}"' ]; do echo "GPU-$i"; i=$((i+1)); done; exit 0 ;;'
         echo 'esac'
         echo 'if [ "$1 $2" = "conf-compute -f" ] && [ "$3" = "-i" ]; then'
@@ -241,5 +241,17 @@ jq -cn '[null] + [range(1; 8) | "device-" + tostring]' > "$WORK/site/gpu-ueids.j
 api verify 200 "$(verdict 8 'del(.result.claims.nvidia_gpu.devices[0].ueid)')"
 ok "a non-string measured UEID fails" not run_enforce
 ok "names the measured assignment" stderr_has "missing or invalid measured GPU assignment"
+api verify 200 "$(verdict 8)"
+for invalid in '{"x":1}' '["device-0","device-1"]' '[" ","device-1","device-2","device-3","device-4","device-5","device-6","device-7"]'; do
+    printf '%s\n' "$invalid" > "$WORK/site/gpu-ueids.json"
+    ok "an invalid measured assignment fails: $invalid" not run_enforce
+    ok "names the measured assignment" stderr_has "missing or invalid measured GPU assignment"
+done
+jq -cn '[range(8) | "device-" + tostring]' > "$WORK/site/gpu-ueids.json"
+SMI_INDEX_PREFIX=x SMI_GPUS=8 stub_smi 0 "CC status: ON"
+ok "a non-numeric driver index fails" not run_enforce
+ok "names the driver enumeration" stderr_has "driver did not enumerate eight distinct assigned GPUs"
+SMI_GPUS=8 stub_smi 0 "CC status: ON"
+ok "the same assignment passes once the driver lists eight indices" run_enforce
 
 summarize "gpu-cc-enforce"
