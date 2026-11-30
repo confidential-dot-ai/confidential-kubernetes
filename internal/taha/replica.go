@@ -665,9 +665,10 @@ func (r *Replica) swap(ctx context.Context, entry func(*cdschain.State) (cdschai
 		if notServing != nil {
 			return cdschain.Head{}, e, notServing
 		}
-		if ahead > 0 {
+		if ahead > 0 && (read == state.Head || readSeq != read.Seq) {
 			// The store may withhold from this replica: a write on it could
-			// take a seq the set already took (a fork, then a halt).
+			// take a seq the set already took (a fork, then a halt). A head
+			// adopted since an unrepaired read is read again below instead.
 			return cdschain.Head{}, e, fmt.Errorf("%w: a member gossiped head %d, above the store head this replica read", ErrUnavailable, ahead)
 		}
 		if read != state.Head {
