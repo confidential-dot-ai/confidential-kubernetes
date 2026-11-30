@@ -613,4 +613,4 @@ Migration state (see [#264] for the full plan):
 [#264]: https://github.com/confidential-dot-ai/confidential-kubernetes/issues/264
 [#669]: https://github.com/confidential-dot-ai/confidential-kubernetes/issues/669
 
-For a site-specific measured network profile, see the [disconnected guest build](../../docs/offline-guest.md).
+For a site-specific measured network profile, see the [disconnected guest build](../../docs/offline/guest.md).
