@@ -8,6 +8,7 @@ import (
 
 	pkgallowlist "github.com/confidential-dot-ai/confidential-kubernetes/pkg/allowlist"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/types"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/workloadclaims"
 )
 
 // PolicySnapshot is one immutable allowlist state a certificate-issuance
@@ -182,9 +183,9 @@ func (s *PolicySnapshot) admissionEnd(digest string, now time.Time) (time.Time, 
 	return last, !last.IsZero()
 }
 
-// lastSetEnd is the latest deadline of refs, the sets ReportedComponentSets
-// judged in force at the request's now: zero for no refs or while one is
-// current, an error for a ref the snapshot does not hold.
+// lastSetEnd is the latest deadline of refs, sets judged in force at the
+// request's now: zero for no refs or while one is current, an error for a ref
+// the snapshot does not hold.
 func (s *PolicySnapshot) lastSetEnd(refs []pkgallowlist.SetRef) (time.Time, error) {
 	sets, err := s.componentSets(refs)
 	if err != nil {
@@ -194,6 +195,21 @@ func (s *PolicySnapshot) lastSetEnd(refs []pkgallowlist.SetRef) (time.Time, erro
 		return time.Time{}, nil
 	}
 	return latestDeadline(sets), nil
+}
+
+// lastLaunchEnd is when the first reported launch is admitted by no set in
+// force, after which the Trust Authority refuses its container: zero while a
+// current set, or no set, admits each launch.
+func (s *PolicySnapshot) lastLaunchEnd(reported []workloadclaims.SandboxContainer, now time.Time) (time.Time, error) {
+	var end time.Time
+	for _, c := range reported {
+		launchEnd, err := s.lastSetEnd(s.Allowlist.SetsAdmitting(c.Running(), now))
+		if err != nil {
+			return time.Time{}, err
+		}
+		end = firstEnd(end, launchEnd)
+	}
+	return end, nil
 }
 
 // componentSets are the snapshot's sets refs name.

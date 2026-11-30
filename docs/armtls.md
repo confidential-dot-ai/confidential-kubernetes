@@ -298,10 +298,11 @@ where a node's measured base admits it and the node runs it on.
 A leaf expires with the admission its images passed the gate on. For an image
 the workloads section does not list, that is the last in-force set listing it,
 and the earliest of those ends bounds the leaf: the pod renews under the set
-that replaces them or loses its identity. The leaf ends at the earlier of that
-admission end and the latest deadline among the sets the pod is on, with no set
-bound while one of them is current. That cap keeps the leaf from outliving the
-set; once the last set has ended, the membership rule above refuses the pod.
+that replaces them or loses its identity. The leaf ends at the earliest of that
+admission end, the latest deadline among the sets the pod is on, and, for each
+container, the latest deadline among the sets admitting its launch; a current
+set lifts its bound. That cap keeps the leaf from
+outliving the sets; once they have ended, the rules above refuse the pod.
 
 Issuance gates on membership, not on a whole workload entry
 ([allowlist-and-capabilities.md](allowlist-and-capabilities.md) owns that rule),
