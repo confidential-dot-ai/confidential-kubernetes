@@ -20,7 +20,7 @@ func (c *Config) ValidatePodAuthorities() error {
 }
 
 // ValidatePodNodeAuthorities applies the measured Pod authority boundary to a
-// current node set, including replacements accepted by an HA decree. Reject
+// current node set, including replacements a replica set's chain carries. Reject
 // the whole set on an overlap; never merge it with the bootstrap identities.
 func ValidatePodNodeAuthorities(pods, nodes []remote.ImagePin) error {
 	if len(pods) == 0 {

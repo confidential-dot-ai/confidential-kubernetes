@@ -51,6 +51,7 @@ Everyone: [overview.md](overview.md), then [guarantees.md](guarantees.md).
 | **Operating a cluster** | | |
 | [operator.md](operator.md) | explanation | Running a cluster: install, the Trust Authority, the router |
 | [cloud-ta.md](cloud-ta.md) | how-to | Where a cloud cluster's TA runs, the flows it needs, node pins on AKS and GKE |
+| [ta-ha.md](ta-ha.md) | reference | Trust Authority replica sets: the signed policy chain, its store, the operator commands and fork recovery |
 | [launch-configuration.md](launch-configuration.md) | reference | The launch document a measured worker boots with |
 | [pod-cvm-provider.md](pod-cvm-provider.md) | reference | Scheduling annotated Pods as Cloud Pod CVMs |
 | [upgrade.md](upgrade.md) | how-to | Upgrade a cluster to a new release |

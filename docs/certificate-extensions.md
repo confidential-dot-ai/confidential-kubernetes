@@ -23,7 +23,7 @@ C8s assigns them under its own Private Enterprise Number:
 1.3.6.1.4.1.66378.1.11 component set
 ```
 
-`.6` and `.7` are used on TA replica peer certificates.
+`.6` and `.7` were used on Trust Authority replica peer certificates by an earlier build. No certificate carries them now, and they are not reused.
 
 ## Three kinds of certificate
 
