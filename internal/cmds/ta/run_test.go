@@ -650,6 +650,34 @@ func TestRun_AllowlistWriteTokenSignsOnce(t *testing.T) {
 	}
 }
 
+// GET /allowlist reports the longest leaf the Trust Authority issues: --cert-ttl,
+// capped at issuer.MaxLeafTTL.
+func TestRun_AllowlistReportsTheCappedCertificateLifetime(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		certTTL time.Duration
+		want    string
+	}{
+		{"under the cap", 30 * time.Minute, "1800"},
+		{"over the 24h cap", 48 * time.Hour, "86400"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := armTLSRunConfig(t)
+			cfg.certTTL = tc.certTTL
+			base, client := startRunServer(t, cfg)
+
+			resp, err := client.Get(base + "/allowlist")
+			if err != nil {
+				t.Fatalf("GET /allowlist: %v", err)
+			}
+			_ = resp.Body.Close()
+			if got := resp.Header.Get(pkgallowlist.CertificateLifetimeHeader); got != tc.want {
+				t.Fatalf("%s = %q, want %q", pkgallowlist.CertificateLifetimeHeader, got, tc.want)
+			}
+		})
+	}
+}
+
 // TestRun_ARMTLSWarmupFailureFailsClosed: with armTLS enabled, a failed serving
 // cert warm-up must abort startup instead of serving.
 func TestRun_ARMTLSWarmupFailureFailsClosed(t *testing.T) {
