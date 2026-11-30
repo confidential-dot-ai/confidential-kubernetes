@@ -210,16 +210,18 @@ func run(ctx context.Context, cfg config) error {
 	if err != nil {
 		return fmt.Errorf("armtls server config: %w", err)
 	}
+	haAuthorize := haAuthorizer(&allowlistStore, started, time.Duration(cfg.jwtClockSkew)*time.Second)
 	var replica *taha.Replica
 	if cfg.measured.HA != nil {
 		if replica, err = startHA(ctx, cfg, mesh, &allowlistStore, tlsCfg, meshPeers, &chainNodes{set: nodes, launch: cfg.measured.Nodes, pods: cfg.measured.PodImages, retire: sandboxDigests.CloseIdleConnections}); err != nil {
 			return err
 		}
+		secretsFollowChain(replica, haAuthorize, secretsOperator, secretsExplain)
 	}
 
 	deps := dependencies{
 		HA:          replica,
-		HAAuthorize: haAuthorizer(&allowlistStore, started, time.Duration(cfg.jwtClockSkew)*time.Second),
+		HAAuthorize: haAuthorize,
 		AttestHandler: AttestHandler{
 			Challenges:        &challengeStore,
 			AttestationClient: asClient,

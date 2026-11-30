@@ -42,7 +42,8 @@ an allowlist entry whose 'secrets' grant covers the path. Write the grant with
 
 Writes are signed with an operator EC private key you supply via --operator-key
 (or C8S_OPERATOR_KEY), whose public half Trust Authority pins from its configuration
-('c8s ta config new --operator-keys').
+('c8s ta config new --operator-keys'). A single-replica set that holds a chain checks them
+under the operator keys that chain names, from its genesis on.
 
 Values live in the Trust Authority process and nowhere else, so a Trust Authority restart clears the
 store and every workload holding a secret has to be rolled (see
