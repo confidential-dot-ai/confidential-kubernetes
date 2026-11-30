@@ -44,24 +44,12 @@ another, so identify the TDX image with pins on MRTD, RTMR[1] and RTMR[2].
 The operator keys sit in the document's `ta-config.yaml` entry, so the
 whole-document digest binds them too. What the `MRCONFIGID` case does not
 show is which code read them: the image pins establish the image.
-`c8s verify` can also display `MRCONFIGID`. The pins a decree command
-generates read RTMR[3] unless you pass `--launch-file-field init_data`, which
-pins guests that read `MRCONFIGID` beside an all-zero RTMR[3].
-
-For an MRCONFIGID-only TDX deployment with one replica filling one voter seat,
-follow the [runbook's `--alone` warning](ta-ha-runbooks.md#1-start-a-cluster-genesis).
-Use `--platform tdx --image-manifest <manifest.json>` and omit `--vcpus`;
-the manifest must contain your Kata guest's MRTD, RTMR[1] and RTMR[2].
-`genesis --alone` still authenticates the target: pass a separate schema 3
-`--ta-pin` with MRTD, RTMR[1], RTMR[2], the full `launch_file`, and
-`"launch_file_field": "init_data"`. Also pin RTMR[3] to all zero (`""` in the
-`rtmr` array): every Trust Authority pin that reads `MRCONFIGID` must, and is
-refused otherwise, so the target cannot use a different RTMR[3]-bound launch
-file.
-`--alone` allows a one-voter Genesis without a peer response. Pass
-`--launch-file-field init_data` as well, so the pins the decree carries match
-that target; without it they read RTMR[3] and no replica or client holding
-them authenticates it.
+`c8s verify` can also display `MRCONFIGID`. A pin reads RTMR[3] unless it is a
+schema 3 pin with `"launch_file_field": "init_data"`, which pins a guest that
+reads `MRCONFIGID` beside an all-zero RTMR[3] ([image pins](measurements.md)).
+Identify that guest with MRTD, RTMR[1] and RTMR[2] from your Kata guest's
+manifest, and pin RTMR[3] to all zero (`""` in the `rtmr` array): a pin that
+reads `MRCONFIGID` is refused otherwise.
 
 `c8s install --ta-pin` takes that same schema 3 pin. A schema 2 TDX pin for
 such a guest passes rendering and fails TA authentication.
@@ -156,11 +144,11 @@ has not established a policy that admits each replica of a set.
 does not start on this release, and its pins are refused. Adding the entry
 makes a new launch file, with a new digest in `HOST_DATA` on SEV-SNP or
 `MRCONFIGID` on TDX, and there is no in-place path to it. For a single TA, write the new document, pin it, launch the TA
-again on it, and give every client the new pin. Replicas bind the launch file
-in their peer pins, decrees and snapshots, so replicas on the new document
-cannot join the old cluster: they are a new cluster, started with
-[Genesis](ta-ha-runbooks.md#1-start-a-cluster-genesis), and what the old
-one issued does not carry over.
+again on it, and give every client the new pin. Every accepted build of a
+[replica set](ta-ha.md) binds the one launch file, so replicas on the new
+document cannot join the old set: they are a new set, started with its own
+[genesis](ta-ha.md#genesis-joining-handoff), and what the old one issued does
+not carry over.
 
 `c8s ta config new` produces bare YAML and a pin for it. For Kata, write the
 pin for `c8s install --ta-pin` yourself. On TDX it is the schema 3 pin

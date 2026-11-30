@@ -270,6 +270,7 @@ if [ -n "$confos_ref" ]; then
   image_args+=(-f "inputs[confos_ref]=$confos_ref")
 fi
 
+# The tags .github/workflows/c8s-image.yml pushes for one commit: change both together.
 guest_refs=("guests/worker:sha-$short-tdx" "guests/worker:sha-$short-tdx-kubevirt"
             "guests/worker:sha-$short-sev-snp" "guests/worker:sha-$short-sev-snp-kubevirt"
             "guests/trust-authority:sha-$short" "guests/trust-authority:sha-$short-kubevirt")

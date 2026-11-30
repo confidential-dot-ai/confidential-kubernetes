@@ -466,7 +466,9 @@ fetch gives up after five failed attempts, at least 30s in all. The node then
 holds its base allowlist alone: the startup recheck stops each container it
 recovered that the base does not admit, ends no pod, and the node refuses new
 containers the same way until a poll lands. The first document to land then
-ends the recovered pods off their component sets. A restart while the Trust
+ends the recovered pods off their component sets. A node that
+follows a replica set's chain stops nothing at that recheck until an allowlist
+has landed. A restart while the Trust
 Authority answers stops only what the document does not admit and the pods off
 their component sets. `GET /healthz` reports `fresh` and `freshness_limit_seconds`, so an
 operator sees a node falling behind before it stops taking pods.

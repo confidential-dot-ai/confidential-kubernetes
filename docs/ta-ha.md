@@ -41,6 +41,8 @@ The Kubernetes store is the control plane the workers join, outside every TEE, a
 `c8s worker control-plane credentials` also writes `c8s-cds-store.kubeconfig`, a token of that account, which `c8s ta ha store-credential --file` posts to the replicas.
 Each replica must reach the API server it names.
 
+The credential is not measured. A replica verifies every entry it reads and moves the head by compare-and-swap, so a wrong or leaked credential can cost the set its availability and cannot forge an entry. `store-credential` posts under an operator signature, replaces a credential a replica already holds, and stops at the first replica that refuses: run it again until every replica takes it. Posting a new credential changes what the replicas use; the old token stays valid until it is revoked in Kubernetes.
+
 ### Signed policy input from Kubernetes
 
 With the Kubernetes chain store, generate the Trust Authority launch configuration with
@@ -50,7 +52,8 @@ an absent or empty field disables consumption. The verified launch file selects
 the input, with no runtime override. Changing its name changes the launch-file
 binding: regenerate the configuration and pin before launching the replacement.
 Use a ConfigMap name outside the reserved `cds-<cluster>-` prefix. Etcd and memory
-stores do not support this input.
+stores do not support this input: a replica configured with it on one of them
+refuses to start.
 Install the usual store credential and establish genesis first. The consumer
 waits until the replica serves; replacing the credential updates its API client
 and namespace for subsequent polls.
@@ -136,6 +139,8 @@ Notes on the rules:
   RTMR[2] ([image pins](measurements.md)).
 - Raising the build floor means writing an `accepted` set without the old builds. `c8s ta ha raise-floor` does that.
 - Until the first `nodes` entry, a replica certifies the launch file's `nodes`. After one, `/attest`, the sandbox-digests callback and `/measurements` all follow the newest entry.
+- A `nodes` entry replaces the whole set: removing an image means writing the set without it. The set must still name an image.
+- A measured Pod launch key is no node or operator authority ([armTLS](armtls.md)). A `nodes` or `operator-keys` entry naming one is refused when submitted, and a replica whose chain's node images name one certifies no node.
 - There is no log key. A head is vouched for by the replica that serves it over attested TLS.
 - Gossip is signed with member keys.
 
@@ -186,6 +191,8 @@ retry and is refused (409). An exact retry remains valid after its signing key i
 retired, because the held entry was verified under the authority at its original
 position. The replica must still be serving. Seeing the entry in a chain read
 alone does not establish confirmation.
+An exact retry can also answer 202 or 503. Neither shows the entry is absent:
+post the unchanged entry again.
 
 Other answers:
 - 202: committed, not confirmed. The write may have been applied.
@@ -356,6 +363,8 @@ Submission verifies the policy log, the recorded acknowledged-head floor and the
 entry's signature under the operator keys at its predecessor. It requires
 attested HTTPS and sends the file's exact bytes without rewriting or signing.
 It leaves the input file and verified-chain cache unchanged.
+Without a record for the cluster, submission is first use and checks no
+acknowledged-head floor.
 
 An exact retry is allowed after later policies or operator-key rotation. Keep
 `--expect-head` at the artifact's original predecessor. Finding the entry in the
@@ -388,12 +397,19 @@ confirmation. Each attempt verifies the log and status from the same endpoint.
 It saves that confirmation before printing JSON. `entry` identifies the artifact,
 `confirmed` its confirming head, and `held` the observed head. `current` says
 whether the artifact still supplies policy; `policy` identifies the policy entry
-at `held`, and `policy_sha256` hashes its canonical allowlist bytes.
+at `held`, and `policy_sha256` hashes its canonical allowlist bytes, the value
+`prepare-policy --policy-sha256` takes.
 A newer held head need not be confirmed. These results
 prove neither Git publication nor application readiness.
 
-Missing confirmation, a changed head or a failed local save exits 3 without
-success output. Retry observation. Replica restart can lose confirmation records;
+The first endpoint that supplies a verified confirmation decides the result.
+When none does, the command exits 3 if every endpoint only lacked the
+confirmation: retry observation. It exits 1 if any endpoint failed otherwise:
+it could not be read or verified, the verified predecessor did not match
+`--expect-head`, or other bytes held the entry's position. A status head that
+moved between the two reads counts as lacking the confirmation. A failed local save exits 3 and a
+conflicting local record exits 1 (see `c8s ta ha status` for a fork); neither
+prints success output. Replica restart can lose confirmation records;
 the consumer or explicit manual submission must confirm again. Observation never
 submits automatically. Keep `--state-dir` on durable storage: an absent record is
 treated as first use, so callers must detect and recover lost established state.
