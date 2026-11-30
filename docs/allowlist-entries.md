@@ -103,9 +103,11 @@ A policy constrains the bind mounts in the final OCI specification.
 
 Platform mounts are the node's own, admitted without a rule: `/etc/hosts`,
 `/etc/hostname`, `/etc/resolv.conf`, `/dev/shm`, `/dev/termination-log`, the
-service-account projected volume, and the read-only binds the node adds to an
-injected pod's credential clients. Each counts only at its destination from
-this pod's or sandbox's own source: a matching destination proves nothing.
+service-account projected volume, the read-only binds the node adds to an
+injected pod's credential clients, and the NVIDIA CDI spec's read-only bind of
+the node's `/dev/null` at `/var/run/nvidia-container-devices/void`. Each counts
+only at its destination from its expected source (this pod's or sandbox's
+directory, or the node's null device): a matching destination proves nothing.
 
 A rule has a `destination` (a clean absolute path, unique within the
 container), a `kind`, and for host kinds a `source` and `readOnly`; `exact`

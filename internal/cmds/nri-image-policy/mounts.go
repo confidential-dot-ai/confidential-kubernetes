@@ -12,6 +12,8 @@ import (
 )
 
 const (
+	nullDevicePath            = "/dev/null"
+	nvidiaVoidDestination     = "/var/run/nvidia-container-devices/void"
 	kubeletRoot               = "/var/lib/kubelet"
 	emptyDirPlugin            = "kubernetes.io~empty-dir"
 	projectedPlugin           = "kubernetes.io~projected"
@@ -160,11 +162,27 @@ func (platformMountHandler) Observe(ctx MountContext, m *api.Mount) (allowlist.O
 	case serviceAccountDestination:
 		prefix := kubeletRoot + "/pods/" + ctx.PodUID + "/volumes/" + projectedPlugin + "/kube-api-access-"
 		valid = strings.HasPrefix(src, prefix) && !strings.Contains(strings.TrimPrefix(src, prefix), "/")
+	case nvidiaVoidDestination:
+		valid = nvidiaVoidBind(m)
 	}
 	if !valid {
 		return allowlist.ObservedMount{}, false
 	}
 	return observed(m, allowlist.MountPlatform, allowlist.MountUnknown), true
+}
+
+// nvidiaVoidOptions are the options the NVIDIA CDI spec gives its void bind, sorted.
+var nvidiaVoidOptions = []string{"bind", "nodev", "nosuid", "ro"}
+
+// nvidiaVoidBind reports whether m is the bind of the node's null device that
+// the NVIDIA CDI spec adds to every GPU container, with the spec's options.
+func nvidiaVoidBind(m *api.Mount) bool {
+	return m.GetSource() == nullDevicePath && nullDevice(nullDevicePath) && fileBind(m) && optionsAre(m, nvidiaVoidOptions)
+}
+
+// optionsAre reports whether m's options, in any order, are exactly sorted.
+func optionsAre(m *api.Mount, sorted []string) bool {
+	return slices.Equal(slices.Sorted(slices.Values(m.GetOptions())), sorted)
 }
 
 func containerdSandboxSource(source, sandboxID, leaf string) bool {
