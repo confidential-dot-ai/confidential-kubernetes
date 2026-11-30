@@ -2,6 +2,7 @@ package ta
 
 import (
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -152,9 +153,7 @@ func (s *PolicySnapshot) admitDigests(reported []string, now time.Time) (admitte
 		if !ok {
 			return admittedDigests{}, fmt.Errorf("container image %s is not allowlisted", digest)
 		}
-		if !end.IsZero() && (admitted.end.IsZero() || end.Before(admitted.end)) {
-			admitted.end = end
-		}
+		admitted.end = firstEnd(admitted.end, end)
 		admitted.digests[digest.String()] = struct{}{}
 	}
 	return admitted, nil
@@ -181,6 +180,55 @@ func (s *PolicySnapshot) admissionEnd(digest string, now time.Time) (time.Time, 
 		}
 	}
 	return last, !last.IsZero()
+}
+
+// lastSetEnd is the latest deadline of refs, the sets ReportedComponentSets
+// judged in force at the request's now: zero for no refs or while one is
+// current, an error for a ref the snapshot does not hold.
+func (s *PolicySnapshot) lastSetEnd(refs []pkgallowlist.SetRef) (time.Time, error) {
+	sets, err := s.componentSets(refs)
+	if err != nil {
+		return time.Time{}, err
+	}
+	if slices.ContainsFunc(sets, pkgallowlist.ComponentSet.Current) {
+		return time.Time{}, nil
+	}
+	return latestDeadline(sets), nil
+}
+
+// componentSets are the snapshot's sets refs name.
+func (s *PolicySnapshot) componentSets(refs []pkgallowlist.SetRef) ([]pkgallowlist.ComponentSet, error) {
+	sets := make([]pkgallowlist.ComponentSet, 0, len(refs))
+	for _, ref := range refs {
+		set, ok := s.Allowlist.Components[ref.Version]
+		if !ok { // refs come from this snapshot, so this guards an invariant
+			return nil, fmt.Errorf("component set %s is not in the policy snapshot", ref.Version)
+		}
+		sets = append(sets, set)
+	}
+	return sets, nil
+}
+
+// latestDeadline takes retiring sets only.
+func latestDeadline(retiring []pkgallowlist.ComponentSet) time.Time {
+	var latest time.Time
+	for _, set := range retiring {
+		if deadline := set.Retire.Deadline.Time; deadline.After(latest) {
+			latest = deadline
+		}
+	}
+	return latest
+}
+
+// firstEnd is the earlier of two ends, where zero means it does not end.
+func firstEnd(a, b time.Time) time.Time {
+	if a.IsZero() {
+		return b
+	}
+	if b.IsZero() || a.Before(b) {
+		return a
+	}
+	return b
 }
 
 // setLists reports whether an entry of the set declares digest.
