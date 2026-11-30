@@ -124,7 +124,9 @@ func putEntry(cmd *cobra.Command, o *options, path, sealed string, overwrite boo
 	opts.URL = strings.TrimRight(opts.URL, "/")
 	handled, err := taha.WriteSecret(cmd.Context(), &opts, path, &h, overwrite)
 	if err != nil {
-		return err
+		// The cause says whether the entry may have been applied; either way
+		// the sealed value stays in the store.
+		return fmt.Errorf("%w (the replica sealed the value: it is released only if a secret entry names it at %s)", err, path)
 	}
 	if !handled {
 		return fmt.Errorf("the replica sealed the value but answers no HA status at %s: no secret entry was written, so %s is unchanged", opts.URL, path)
