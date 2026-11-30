@@ -154,9 +154,12 @@ the exact RIMs and OCSP responses for the enrolled GPUs.
 ## Measured verifier input
 
 `c8s collateral selected-tdx PROFILE` emits the currently selected Intel
-responses for an attestation service that supports a site source. It reports
-the active generation and manifest digest, site time and manifest expiry in
-UTC, standard base64 bodies keyed by their
-original URLs, and decoded PEM issuer chains. An unavailable authority or clock
-exits with status 3. The receiving service verifies the vendor signatures,
-revocation, validity and TCB status for the quote using these inputs.
+responses for an attestation service that supports a site source. It prints one
+JSON object with `generation`, `sha256` (the manifest digest), `time` (site
+time) and `expires_at` (manifest expiry) in RFC 3339 UTC, and an `objects`
+array sorted by `url`. Each element holds its `url`, its `body` in standard
+base64 and, except for the root CRL, its percent-decoded PEM `issuer_chain`.
+An unavailable authority or clock exits with status 3. Any other failure exits
+with status 1. The receiving service must verify the vendor signatures,
+revocation and validity at the reported site time and accept only an
+`UpToDate` TCB status.
