@@ -236,7 +236,7 @@ func parseSelection(active []byte) (Selection, error) {
 	if err := strictjson.Unmarshal(active, &selection); err != nil {
 		return Selection{}, errors.New("invalid active site selection")
 	}
-	if selection.Generation == 0 || !isDigest(selection.SHA256) {
+	if selection.Generation == 0 || !IsDigest(selection.SHA256) {
 		return Selection{}, errors.New("invalid active site selection")
 	}
 	return selection, nil
@@ -371,7 +371,7 @@ func Authenticate(
 		return nil, fmt.Errorf("snapshot expired at %s", m.ExpiresAt.UTC())
 	}
 	for name, obj := range m.Objects {
-		if name == "" || !isDigest(obj.SHA256) {
+		if name == "" || !IsDigest(obj.SHA256) {
 			return nil, fmt.Errorf("invalid object name or digest for %q", name)
 		}
 	}
@@ -423,8 +423,8 @@ func (s *Snapshot) Get(name string) (map[string][]string, []byte, error) {
 	return nil, nil, fmt.Errorf("snapshot %d lacks %s", s.Manifest.Generation, name)
 }
 
-// isDigest reports whether s is a SHA-256 as 64 lowercase hex characters.
-func isDigest(s string) bool {
+// IsDigest reports whether s is a SHA-256 as 64 lowercase hex characters.
+func IsDigest(s string) bool {
 	return types.IsCanonicalDigest("sha256:" + s)
 }
 

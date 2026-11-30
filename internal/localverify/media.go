@@ -19,8 +19,13 @@ func IntelMediaDeadline(ctx context.Context, quote []byte, getter trust.HTTPSGet
 	if err != nil {
 		return time.Time{}, err
 	}
-	envelope := teetypes.AttestationEvidence{Platform: teetypes.PlatformTDX, Evidence: evidence}
-	policy := Params{TDXTCBStatuses: []teetypes.TdxTcbStatus{teetypes.TdxUpToDate}}
+	envelope := teetypes.AttestationEvidence{
+		Platform: teetypes.PlatformTDX,
+		Evidence: evidence,
+	}
+	policy := Params{
+		TDXTCBStatuses: []teetypes.TdxTcbStatus{teetypes.TdxUpToDate},
+	}
 	_, expires, err := verifyTDXStatus(ctx, envelope, policy, getter, at)
 	if err != nil {
 		return time.Time{}, err
