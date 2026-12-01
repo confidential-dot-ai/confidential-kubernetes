@@ -311,9 +311,19 @@ allowlist:
             image: "@OPERATOR_REPO@@@OPERATOR_DIGEST@"
             role: "acme"
             command: {policy: exact, argv: ["/c8s", "acme"]}
-            # Per cluster: the domains it proves, the ACME directory it uses
-            # and the account it registers.
-            args: {policy: any}
+            # Its inputs are the node's launch files and the route manifest
+            # ta-attest publishes on pod loopback.
+            args:
+              policy: exact
+              argv:
+                - "--domains-file=/run/c8s-node/router/hostnames"
+                - "--acme-email-file=/run/c8s-node/router/acme-email"
+                - "--acme-directory-url-file=/run/c8s-node/router/acme-directory-url"
+                - "--standby-cert-dir=/etc/c8s/certs"
+                - "--challenge-port=8402"
+                - "--http-port=8080"
+                - "--route-publication-port=8800"
+                - "--ready-port=8403"
             # Its own leaf's volumes, the member credential it stands by for
             # and the node's launch inputs: the ACME key is the one credential
             # this role mints for itself, and it is written apart from the

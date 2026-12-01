@@ -4720,6 +4720,17 @@ func TestChartRouterPodTakesTheMeasuredRoles(t *testing.T) {
 	if got := renderedDeploymentContainer(t, out, "c8s-router", "nginx").Args; len(got) != 0 {
 		t.Errorf("nginx runs with arguments %v, which its measured entry denies", got)
 	}
+	// The acme sidecar takes no input from its argv, so its role is granted
+	// to the chart's argv alone.
+	acme, ok := findContainer(pod.InitContainers, "acme")
+	if !ok {
+		t.Fatal("launch-driven router lacks the acme sidecar")
+	}
+	launch := renderedLaunch(t, pod, acme, pins[digestOf(acme.Image)])
+	launch.Argv = append(launch.Argv, "--domains=control-plane.example")
+	if got := measured.RoleOf(launch); got != "" {
+		t.Errorf("the measured base grants an acme sidecar that names its own domains the role %q, want none", got)
+	}
 }
 
 // The enforcer admits no container of a member pod until the pod's own mesh
