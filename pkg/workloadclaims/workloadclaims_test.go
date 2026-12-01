@@ -6,6 +6,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/asn1"
 	"encoding/json"
@@ -14,6 +15,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -23,8 +25,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/confidential-dot-ai/attestation-go/refvalues"
-	"github.com/confidential-dot-ai/attestation-go/remote"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/readutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/armtls"
 )
@@ -732,19 +732,8 @@ func TestListenUnixNoChgrpWhenGIDNonPositive(t *testing.T) {
 
 // testPins name the guest a callback peer must be running, which armTLS
 // requires of every evidence-path policy.
-func testPins() armtls.PinSource {
-	return armtls.FixedPins(refvalues.ReferenceValues{Images: []remote.ImagePin{{
-		Name:   "ta",
-		Digest: bytes.Repeat([]byte{0x11}, refvalues.DigestSize),
-	}}})
-}
-
-// The node image the inventory Trust Authority calls back must be running.
-func testNodeImages() armtls.PinSource {
-	return armtls.FixedPins(refvalues.ReferenceValues{Images: []remote.ImagePin{{
-		Name:   "node",
-		Digest: bytes.Repeat([]byte{0x11}, refvalues.DigestSize),
-	}}})
+func testPins() armtls.Pins {
+	return armtls.Pins{Measurements: [][]byte{bytes.Repeat([]byte{0x11}, armtls.SNPMeasurementSize)}}
 }
 
 // Both ends of the callback need an attestation-api URL to verify their peer
@@ -755,11 +744,7 @@ func TestDigestsCallbackRequiresAttestationApi(t *testing.T) {
 	if _, _, err := DigestsServerTLSConfig("sev-snp", attest, "", testPins(), 0, ""); err == nil {
 		t.Fatal("server config built with no attestation-api URL")
 	}
-	if _, err := NewDigestsClient(context.Background(), DigestsClientConfig{
-		Platform:   "sev-snp",
-		AttestFunc: attest,
-		NodeImages: testNodeImages(),
-	}); err == nil {
+	if _, err := NewDigestsClient(context.Background(), DigestsClientConfig{Platform: "sev-snp", AttestFunc: attest, Pins: testPins()}); err == nil {
 		t.Fatal("client built with no attestation-api URL")
 	}
 }
@@ -768,7 +753,7 @@ func TestDigestsCallbackRequiresAttestationApi(t *testing.T) {
 // on the network, so the endpoint refuses to come up.
 func TestDigestsCallbackRefusesEmptyMeasurements(t *testing.T) {
 	attest := func(context.Context, string) (string, error) { return "", nil }
-	_, _, err := DigestsServerTLSConfig("sev-snp", attest, "http://127.0.0.1:8400", armtls.FixedPins(refvalues.ReferenceValues{}), 0, "")
+	_, _, err := DigestsServerTLSConfig("sev-snp", attest, "http://127.0.0.1:8400", armtls.Pins{}, 0, "")
 	if !errors.Is(err, armtls.ErrUnpinned) {
 		t.Fatalf("err = %v, want errors.Is armtls.ErrUnpinned", err)
 	}
@@ -1046,13 +1031,78 @@ func TestSandboxTokenAnswerMustBeOneDocument(t *testing.T) {
 // inventory's TDX pins reject it once the node measures one.
 func TestDigestsClientCertificateListsMeasuredPolicies(t *testing.T) {
 	const journal = "/run/custom-nri/measured-policies"
-	got := DigestsClientConfig{
-		Platform:             "tdx",
-		NodeImages:           testNodeImages(),
-		MeasuredPoliciesFile: journal,
-	}.tlsConfig().MeasuredPoliciesFile
+	got := DigestsClientConfig{Platform: "tdx", MeasuredPoliciesFile: journal}.tlsConfig().MeasuredPoliciesFile
 	if got != journal {
 		t.Fatalf("tlsConfig().MeasuredPoliciesFile = %q, want %q", got, journal)
+	}
+}
+
+func TestDigestsClientEmptyPins(t *testing.T) {
+	cfg := DigestsClientConfig{AttestationAPIURL: "http://127.0.0.1:1"}
+	if _, _, err := armtls.NewClientTLSConfig(cfg.tlsConfig()); !errors.Is(err, armtls.ErrUnpinned) {
+		t.Fatalf("static empty pins = %v, want ErrUnpinned", err)
+	}
+	cfg.CurrentPins = func() armtls.Pins { return armtls.Pins{} }
+	if _, _, err := armtls.NewClientTLSConfig(cfg.tlsConfig()); err != nil {
+		t.Fatalf("dynamic empty pins: %v", err)
+	}
+}
+
+// With CurrentPins the client's own configuration reads the set in force, so
+// it can be built before the set names a guest. What holds a callback to the
+// set in force is the transport (TestDigestsTransportFollowsTheNodeSetInForce).
+func TestDigestsClientFollowsCurrentPins(t *testing.T) {
+	current := testPins()
+	cfg := DigestsClientConfig{
+		Platform:          "sev-snp",
+		AttestationAPIURL: "http://127.0.0.1:1",
+		Pins:              armtls.Pins{Measurements: [][]byte{bytes.Repeat([]byte{0x22}, armtls.SNPMeasurementSize)}},
+		CurrentPins:       func() armtls.Pins { return current },
+	}.tlsConfig()
+	if cfg.Current == nil {
+		t.Fatal("the client reads no current pins")
+	}
+	current = armtls.Pins{Measurements: [][]byte{bytes.Repeat([]byte{0x33}, armtls.SNPMeasurementSize)}}
+	policy, err := cfg.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := policy.Policy.Measurements; len(got) != 1 || !bytes.Equal(got[0], current.Measurements[0]) {
+		t.Fatalf("handshake pins = %x, want the set in force %x", got, current.Measurements)
+	}
+}
+
+// A client over a fixed node set needs one pool and takes no proxy from the
+// environment. A client over a changing set holds each callback to the set in
+// force, not to the fixed one beside it.
+func TestDigestsTransportFollowsTheNodeSetInForce(t *testing.T) {
+	cfg := DigestsClientConfig{AttestationAPIURL: "http://127.0.0.1:1", Pins: testPins()}
+	fixed, ok := digestsTransport(cfg, &tls.Config{MinVersion: tls.VersionTLS13}).(*http.Transport)
+	if !ok || fixed.Proxy != nil {
+		t.Fatalf("a fixed set runs on %T, want one transport with no proxy", fixed)
+	}
+
+	inventory := httptest.NewTLSServer(http.NotFoundHandler())
+	t.Cleanup(inventory.Close)
+	inForce := testPins()
+	cfg.CurrentPins = func() armtls.Pins { return inForce }
+	client := &http.Client{Transport: digestsTransport(cfg, &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS13})}
+	t.Cleanup(client.CloseIdleConnections)
+	get := func() error {
+		resp, err := client.Get(inventory.URL)
+		if err == nil {
+			_ = resp.Body.Close()
+		}
+		return err
+	}
+	// The set in force names a guest, so the peer's evidence is asked for;
+	// this peer has none.
+	if err := get(); err == nil || errors.Is(err, armtls.ErrUnpinned) {
+		t.Fatalf("a callback under a set naming a guest = %v, want its evidence checked and refused", err)
+	}
+	inForce = armtls.Pins{}
+	if err := get(); !errors.Is(err, armtls.ErrUnpinned) {
+		t.Fatalf("a callback once the set in force names no guest = %v, want %v whatever the fixed set holds", err, armtls.ErrUnpinned)
 	}
 }
 

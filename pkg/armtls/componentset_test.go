@@ -46,6 +46,23 @@ func TestComponentSet_GoldenVector(t *testing.T) {
 	}
 }
 
+// A beta release's set is stamped with its pre-release.
+func TestComponentSet_RoundTripsAPreRelease(t *testing.T) {
+	beta := testComponentSet()
+	beta.Version = "0.44.0-beta.1"
+	ext, err := MarshalComponentSetExtension(beta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	set, err := UnmarshalComponentSet(ext.Value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if set.Version != beta.Version {
+		t.Fatalf("version = %q, want %q", set.Version, beta.Version)
+	}
+}
+
 // The version grammar and the digest length are the stamp's whole shape, and
 // both are checked on the way out and on the way in.
 func TestComponentSet_RejectsInvalid(t *testing.T) {
@@ -54,7 +71,7 @@ func TestComponentSet_RejectsInvalid(t *testing.T) {
 		"a v prefix":         func(c *ComponentSet) { c.Version = "v0.43.0" },
 		"two numbers":        func(c *ComponentSet) { c.Version = "0.43" },
 		"a leading zero":     func(c *ComponentSet) { c.Version = "0.043.0" },
-		"a pre-release":      func(c *ComponentSet) { c.Version = "0.43.0-rc1" },
+		"build metadata":     func(c *ComponentSet) { c.Version = "0.43.0+build.1" },
 		"a short digest":     func(c *ComponentSet) { c.Digest = c.Digest[:31] },
 		"no digest":          func(c *ComponentSet) { c.Digest = nil },
 		"an oversize digest": func(c *ComponentSet) { c.Digest = append(c.Digest, 0x22) },

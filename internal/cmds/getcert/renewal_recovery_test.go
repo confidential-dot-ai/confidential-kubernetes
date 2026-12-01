@@ -6,11 +6,45 @@ import (
 	"net/http"
 	"os"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/allowlistclient"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/attestclient"
 )
+
+func TestShortLivedGenerationIsReplacedBeforeExpiry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ca := newTestCA(t)
+		creds := publishedCredentials(t, ca, 20*time.Second)
+		time.Sleep(16 * time.Second)
+
+		old := obtainCertFn
+		defer func() { obtainCertFn = old }()
+		obtainCertFn = func(ctx context.Context, _ config, _ attestclient.Client, c *credentials) error {
+			time.Sleep(time.Second)
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			replacement, err := issueNamedFor(ca, c, 4*time.Second)
+			if err != nil {
+				return err
+			}
+			return c.publish(replacement, time.Now())
+		}
+		r := newRenewer(config{RenewInterval: time.Hour}, attestclient.Client{}, allowlistclient.Client{}, creds)
+		defer r.stop()
+		for range 3 {
+			previous := creds.current
+			if err := r.handleNextEvent(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if creds.current == previous || !time.Now().Before(generationExpiry(previous)) {
+				t.Fatal("replacement did not complete while the previous credentials were usable")
+			}
+		}
+	})
+}
 
 func TestRenewalRecoversPromptlyAfterExpiryDuringIssuance(t *testing.T) {
 	ca := newTestCA(t)

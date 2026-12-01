@@ -72,9 +72,10 @@ The bundle names a container's image, not the digest admission matched, so the
 plugin records what an entry declares for each launch it clears: the
 capabilities beyond the node's default set, under `/run/nri-image-policy-caps`,
 and the node-service entry that admitted a container, under
-`/run/nri-image-policy-node-services`, both removed with the container. The
-floor holds a container with a node-service grant to the working-directory rule
-alone, and refuses a node-service grant on a pod CVM, which runs no node service
+`/run/nri-image-policy-node-services`, both removed with the container. Of the
+rules above, the floor holds a container with a node-service grant to the
+working-directory rule alone; the attachability refusal below still applies, and
+a node-service grant on a pod CVM, which runs no node service, is refused
 ([allowlist-and-capabilities.md](allowlist-and-capabilities.md#host-privilege)). It writes them at the check whose failure fails the
 create, so a container the plugin's start check never judges — the check the
 runtime skips when the plugin does not answer — holds the default set alone.

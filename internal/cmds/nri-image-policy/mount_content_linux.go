@@ -17,6 +17,13 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// nullDevice reports whether the directory entry at file is the kernel's null
+// character device.
+func nullDevice(file string) bool {
+	var st unix.Stat_t
+	return unix.Lstat(file, &st) == nil && st.Mode&unix.S_IFMT == unix.S_IFCHR && st.Rdev == unix.Mkdev(1, 3)
+}
+
 // nodeRootFile reports whether source is a regular file reached through the
 // measured read-only root, without traversing symlinks or any intervening
 // mount. Bind mounts of arbitrary verity devices and writable overlays are not

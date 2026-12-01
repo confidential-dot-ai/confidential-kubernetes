@@ -21,8 +21,8 @@ import (
 
 // admitOnComponentSets refuses a start the component sets in force forbid: the
 // pod's recorded component containers and the starting one must run on one set
-// in force.
-func (p *plugin) admitOnComponentSets(ctx context.Context, pod *api.PodSandbox, ctr *api.Container, imageRef string) error {
+// in force. Audit mode logs the refusal and admits the start.
+func (p *plugin) admitOnComponentSets(ctx context.Context, cfg *config, pod *api.PodSandbox, ctr *api.Container, imageRef string) error {
 	recorded, err := p.recordedContainers(pod.GetId())
 	if err != nil {
 		// A sandbox that admitted a container with no resolved digest holds no
@@ -32,7 +32,13 @@ func (p *plugin) admitOnComponentSets(ctx context.Context, pod *api.PodSandbox, 
 		recorded = nil
 	}
 	launch := p.observedLaunch(ctx, p.observeContainer(ctx, pod, ctr, imageRef))
-	return p.componentSetRefusal(pod.GetId(), append(recorded, p.sandboxContainer(launch)))
+	refusal := p.componentSetRefusal(pod.GetId(), append(recorded, p.sandboxContainer(launch)))
+	if refusal != nil && cfg.Policy.Mode == ModeAudit {
+		p.logger.Warn("audit mode: admitting a start the component sets in force refuse",
+			"namespace", pod.GetNamespace(), "pod", pod.GetName(), "container", ctr.GetName(), "error", refusal)
+		return nil
+	}
+	return refusal
 }
 
 // componentSetRefusal is why the containers of one sandbox may not run on the

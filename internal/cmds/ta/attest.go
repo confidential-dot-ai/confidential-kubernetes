@@ -43,9 +43,13 @@ import (
 // claims the quote binds. Each gate is independent of the other and a set
 // that names no image admits nobody.
 type AttestHandler struct {
-	Challenges        attestation.Challenges
+	// Serving, set for a replica of a set, refuses issuance while the
+	// replica serves nothing.
+	Serving func(context.Context) error
+
+	Challenges        *attestation.ChallengeStore
 	AttestationClient remote.Client
-	MeshCA            meshCA
+	MeshCA            *issuer.MeshCA
 	CertTTL           time.Duration
 
 	// Now decides which component sets are in force for a request; nil reads
@@ -56,10 +60,10 @@ type AttestHandler struct {
 	// verification + signing. Zero = no timeout.
 	RequestTimeout time.Duration
 
-	// NodeImages are the node images permitted to obtain a signed leaf, each
-	// matched as one entry: its launch digest with the registers measured from
-	// the same build. Read per request, so the set in force decides.
-	NodeImages armtls.PinSource
+	// Images are the node images permitted to obtain a signed leaf, read per
+	// request, each matched as one entry: its launch digest with the
+	// registers measured from the same build. Empty admits nobody.
+	Images func() []remote.ImagePin
 
 	// PodImages grants only quote-bound Pod mesh issuance. It is never used
 	// for node callbacks, operator authorization, or node credential release.
@@ -276,13 +280,19 @@ func (h AttestHandler) HandleAttest(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteError(w, http.StatusForbidden, types.ErrorCodeCSRDenied, "sandbox workload not authorized")
 		return
 	}
-	// One read: the certificate that signs the leaf is the chain returned with it.
-	signing, issuing := h.MeshCA.Current()
-	if !issuing {
-		// A replica that stopped serving between the gate and the signature.
-		httputil.WriteError(w, http.StatusServiceUnavailable, types.ErrorCodeInternal, "this Trust Authority holds no mesh CA to sign with")
-		return
+	// A replica of a set signs only while it serves, checked last.
+	if h.Serving != nil {
+		if err := h.Serving(ctx); err != nil {
+			if ctx.Err() != nil {
+				httputil.WriteError(w, http.StatusGatewayTimeout, types.ErrorCodeTimeout, "request timeout")
+				return
+			}
+			http.Error(w, err.Error(), http.StatusServiceUnavailable)
+			return
+		}
 	}
+	// One read: the certificate that signs the leaf is the chain returned with it.
+	signing := h.MeshCA.Current()
 	clientDocument, clientDocumentDigest := profile.clientDocument()
 	// The evidence verified above is bound to the consumed challenge and so is
 	// not embeddable; the leaf carries the CSR's own key-bound armTLS extension
@@ -421,12 +431,12 @@ func (h AttestHandler) now() time.Time {
 	return time.Now()
 }
 
-// matchPinnedNodeImage holds the verified evidence to one node image this Trust Authority
-// certifies, judging the platform and extensions the caller claims.
+// matchPinnedNodeImage holds the verified evidence to one pinned node image.
+// The platform and extension list the caller claims are judged against it.
 func (h AttestHandler) matchPinnedNodeImage(verified remote.VerifyResponse, claimedPlatform teetypes.PlatformType, claimedExtensions []string) error {
-	images := h.NodeImages.Current().Images
+	images := h.Images()
 	if len(images) == 0 {
-		return errors.New("this Trust Authority certifies no node image")
+		return errors.New("the configuration pins no node image")
 	}
 	return armtls.EnforceImages(verified, images, claimedPlatform, claimedExtensions)
 }

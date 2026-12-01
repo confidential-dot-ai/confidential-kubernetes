@@ -7,7 +7,6 @@ import (
 
 	"github.com/confidential-dot-ai/attestation-go/refvalues"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/fileutil"
-	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/armtls"
 )
 
 // renderedTAPinsName is the policy document the plugin hands its injected
@@ -43,19 +42,38 @@ func renderNodeDocument(name string, document []byte) (string, error) {
 // form the node's config names its Trust Authority identities in, they reach every client
 // as one rendered document, and a set no client could load fails here instead
 // of in every pod.
-func (p *plugin) prepareTAPins(taPins armtls.PinSource) error {
+func (p *plugin) prepareTAPins() error {
 	if !p.cfg.injectsCredentialClients() {
 		// This boot supplies no node credential clients.
 		return nil
 	}
-	document, err := refvalues.Format(taPins.Current())
+	set, err := p.cfg.Allowlist.Pull.policySet()
+	if err != nil {
+		return err
+	}
+	document, err := refvalues.Format(set)
 	if err != nil {
 		return fmt.Errorf("render the node's Trust Authority pins: %w", err)
 	}
-	path, err := renderNodeDocument(renderedTAPinsName, document)
+	path, err := rewriteNodeDocument(renderedTAPinsName, document)
 	if err != nil {
 		return err
 	}
 	p.taPins = path
 	return nil
+}
+
+// rewriteNodeDocument is renderNodeDocument for a document pods read on every
+// handshake: one already rendered is rewritten in place, so the pods started
+// before a plugin restart, which bind-mount its inode, read the new contents
+// and the chain's later in-place updates too.
+func rewriteNodeDocument(name string, document []byte) (string, error) {
+	if err := os.MkdirAll(enforcerRuntimeDir, 0o700); err != nil {
+		return "", fmt.Errorf("the plugin's runtime directory: %w", err)
+	}
+	path := filepath.Join(enforcerRuntimeDir, name)
+	if err := writeInPlace(path, document, 0o644); err != nil {
+		return "", fmt.Errorf("write %s: %w", name, err)
+	}
+	return path, nil
 }

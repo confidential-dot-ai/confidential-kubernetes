@@ -88,6 +88,18 @@ func TestTDXTCBStatus(t *testing.T) {
 		}
 	})
 
+	t.Run("a site profile names the collateral source", func(t *testing.T) {
+		stubVerifyLocally(t, func(context.Context, string, json.RawMessage, localverify.Params) (*teetypes.VerificationResult, *time.Time, error) {
+			return tdxResultWithStatus(teetypes.TdxUpToDate), &expires, nil
+		})
+		cfg := tdxFixtureConfig("text")
+		cfg.tdxCollateralProfile = "site.json"
+		_, _, text := runVerify(t, context.Background(), cfg)
+		if !strings.Contains(text, "Intel TCB:    UpToDate (site-selected Intel collateral, expires 2026-12-17T21:30:01Z)") {
+			t.Fatalf("text verdict does not name the site source:\n%s", text)
+		}
+	})
+
 	t.Run("a status outside the accepted set fails the verdict", func(t *testing.T) {
 		stubVerifyLocally(t, func(context.Context, string, json.RawMessage, localverify.Params) (*teetypes.VerificationResult, *time.Time, error) {
 			return nil, nil, errors.New("tdx: platform TCB status OutOfDate is not accepted (accepted: [UpToDate])")
@@ -192,4 +204,45 @@ func TestTDXTCBStatusRealEngine(t *testing.T) {
 			t.Fatalf("cancelled fetch took %s", elapsed)
 		}
 	})
+}
+
+func TestVerifyRequiresSiteCollateralWhenSelected(t *testing.T) {
+	cfg := tdxFixtureConfig("json")
+	cfg.tdxCollateralProfile = "missing-site-profile"
+	code, oc, text := runVerify(t, t.Context(), cfg)
+	if code != exitFailed || oc.Verified {
+		t.Fatalf("exit %d, verified %t; want a failed verification", code, oc.Verified)
+	}
+	if !strings.Contains(text, cfg.tdxCollateralProfile) {
+		t.Fatalf("output %s; want a failure to read the required profile", text)
+	}
+	cfg.tdxOffline = true
+	code, _, text = runVerify(t, t.Context(), cfg)
+	if code != exitUsage || !strings.Contains(text, "--tdx-offline excludes --tdx-collateral-profile") {
+		t.Fatalf("exit %d, output %s; want conflicting flags", code, text)
+	}
+}
+
+func TestVerifyRefusesEmptySiteProfileFlag(t *testing.T) {
+	cmd := NewCmd(Defaults{})
+	if err := cmd.ParseFlags([]string{"--tdx-collateral-profile="}); err == nil {
+		t.Fatal("an explicitly empty profile must not fall back to the public Intel source")
+	}
+}
+
+func TestTDXMissingStatusDiagnostic(t *testing.T) {
+	assertMissingStatusDiagnostic(t, "", "online TDX verification requires a verified Intel TCB status and collateral expiry")
+	assertMissingStatusDiagnostic(t, "site.json", "site-selected TDX verification requires a verified Intel TCB status and collateral expiry")
+}
+
+func assertMissingStatusDiagnostic(t *testing.T, profile, want string) {
+	t.Helper()
+	oc := Outcome{
+		Platform: "tdx",
+		Verified: true,
+	}
+	applyTDXTCBStatus(&oc, &teetypes.VerificationResult{}, nil, config{tdxCollateralProfile: profile})
+	if oc.Verified || oc.Error != want {
+		t.Errorf("profile %q: verified %v, error %q, want %q", profile, oc.Verified, oc.Error, want)
+	}
 }

@@ -3,15 +3,20 @@
 package nriimagepolicy
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"unsafe"
 
+	"github.com/containerd/nri/pkg/api"
 	"golang.org/x/sys/unix"
+
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/allowlist"
 )
 
 func TestHostContentRequiresMeasuredRoot(t *testing.T) {
@@ -329,5 +334,93 @@ func TestMeasuredRootRetriesTransientFailures(t *testing.T) {
 	}
 	if calls != 2 {
 		t.Fatalf("probed %d times, want 2", calls)
+	}
+}
+
+func TestNullDeviceIsOnlyTheKernelNullDevice(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "null")
+	if err := os.WriteFile(file, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink("/dev/null", link); err != nil {
+		t.Fatal(err)
+	}
+	if !nullDevice("/dev/null") {
+		t.Fatal("nullDevice(/dev/null) = false, want true")
+	}
+	for _, source := range []string{"/dev/zero", file, link, "/missing"} {
+		if nullDevice(source) {
+			t.Errorf("nullDevice(%s) = true, want false", source)
+		}
+	}
+}
+
+func TestMountObserverClassifiesTheNVIDIAVoidBindAsPlatform(t *testing.T) {
+	pod := &api.PodSandbox{Id: "sandbox-a", Uid: "pod-a"}
+	cdiOptions := []string{"ro", "nosuid", "nodev", "bind"}
+	for _, tc := range []struct {
+		name  string
+		m     *api.Mount
+		class allowlist.MountClass
+	}{
+		{"the CDI spec's bind", &api.Mount{Source: "/dev/null", Destination: nvidiaVoidDestination, Options: cdiOptions}, allowlist.MountPlatform},
+		{"writable", &api.Mount{Source: "/dev/null", Destination: nvidiaVoidDestination, Options: []string{"nosuid", "nodev", "bind"}}, allowlist.MountHost},
+		{"ro then rw", &api.Mount{Source: "/dev/null", Destination: nvidiaVoidDestination, Options: []string{"ro", "nosuid", "nodev", "bind", "rw"}}, allowlist.MountHost},
+		{"without nodev", &api.Mount{Source: "/dev/null", Destination: nvidiaVoidDestination, Options: []string{"ro", "nosuid", "bind"}}, allowlist.MountHost},
+		{"a hostPath volume", &api.Mount{Source: "/dev/null", Destination: nvidiaVoidDestination, Options: []string{"rbind", "rprivate", "ro"}}, allowlist.MountHost},
+		{"another device", &api.Mount{Source: "/dev/zero", Destination: nvidiaVoidDestination, Options: cdiOptions}, allowlist.MountHost},
+		{"another destination", &api.Mount{Source: "/dev/null", Destination: "/var/run/nvidia-container-devices/all", Options: cdiOptions}, allowlist.MountHost},
+		{"not a bind", &api.Mount{Type: "tmpfs", Source: "/dev/null", Destination: nvidiaVoidDestination, Options: cdiOptions}, allowlist.MountHost},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctr := &api.Container{Name: "app", PodSandboxId: pod.Id, Mounts: []*api.Mount{tc.m}}
+			got := newMountObserver(fixedStorage(allowlist.MountUnknown), enforcerMounts{}).Observe(pod, ctr)
+			if len(got) != 1 || got[0].Class != tc.class {
+				t.Fatalf("observed %+v, want class %q", got, tc.class)
+			}
+		})
+	}
+}
+
+// Through StartContainer: an entry with an exit admits a GPU container with the
+// void bind, and grants the exit.
+func TestStartContainerGrantsExitsBesideTheNVIDIAVoidBind(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		options  []string
+		admitted bool
+	}{
+		{"the CDI spec's bind", []string{"ro", "nosuid", "nodev", "bind"}, true},
+		{"writable", []string{"nosuid", "nodev", "bind"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, _ := newCachedPlugin(&config{
+				Policy:    policyConfig{Mode: ModeFailClosed},
+				Allowlist: allowlistConfig{Pull: pullConfig{URL: "https://ta"}},
+			}, exitsAllowlist(t, ""))
+			p.SetReady()
+			p.inventory = newAdmissionInventory(t.TempDir())
+			pod := meshPod("default", "pod", testNetNS)
+			pod.Uid = "pod-uid"
+			p.inventory.recordSandbox(pod.GetId())
+			p.mesh.pods[pod.GetId()] = &protectedPod{netns: testNamespace(), kubeNamespace: "default"}
+			p.mesh.extend = func(podNamespace, meshPolicy, string, []exit) error { return nil }
+			p.mesh.nodeAddress = func() (netip.Addr, error) { return netip.MustParseAddr("10.0.2.15"), nil }
+
+			ctr := makeCtrWithImageArgs(pod.GetId(), "engine", "registry/repo@"+collectorDigest, []string{"/run"})
+			ctr.Mounts = []*api.Mount{{Source: "/dev/null", Destination: nvidiaVoidDestination, Options: tc.options}}
+			if _, _, err := p.CreateContainer(context.Background(), pod, ctr); err != nil {
+				t.Fatalf("CreateContainer = %v", err)
+			}
+			err := p.StartContainer(context.Background(), pod, ctr)
+			if (err == nil) != tc.admitted {
+				t.Fatalf("StartContainer = %v, want admitted %v", err, tc.admitted)
+			}
+			if exitsGranted := p.mesh.grantedExits(pod.GetId()) != nil; exitsGranted != tc.admitted {
+				t.Fatalf("exits granted = %v, want %v", exitsGranted, tc.admitted)
+			}
+		})
 	}
 }

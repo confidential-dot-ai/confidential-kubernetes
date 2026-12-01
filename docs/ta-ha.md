@@ -1,344 +1,460 @@
-# A highly available Trust Authority (TA)
+# Trust Authority replica sets (stateless HA)
 
-One cluster's TA can run as several confidential VMs instead of one. The
-replicas share one mesh CA, one allowlist and one secret store, and they agree
-on every change through a replicated log. A client reaches whichever replica
-answers: the certificate it gets, the policy that admits it and the secrets it
-reads are the cluster's, not that replica's.
+A Trust Authority can run as a fixed set of 1, 3 or 5 replicas. The replicas hold no state on disk.
+The policy log is a signed hash chain kept in an untrusted store (the cluster's Kubernetes API, or an etcd).
+The mesh CA key lives only in replica memory and moves replica to replica over attested TLS.
 
-The host is not trusted with any of it. Each replica admits a peer only after
-the peer's certificate proves a TA image the cluster accepts, booted on the
-same launch file. The operator's instructions arrive as signed decrees through
-an ordinary object store, and the store is never trusted: a replica acts on
-the signature, not on the object.
+The store orders writes with one compare-and-swap. Signatures prove every entry.
+Gossip between the replicas bounds staleness. No replica computes a value the others must agree with:
+a replica only verifies, adopts and relays.
 
-What the TA does for a cluster is unchanged, and this page assumes it:
-[operator.md](operator.md) for running it,
-[measurements.md](measurements.md) for what pins it,
-[armtls.md](armtls.md) for the attested channel.
+## Configuration
 
-The procedures are in [ta-ha-runbooks.md](ta-ha-runbooks.md), the alarms in
-[ta-ha-alerts.md](ta-ha-alerts.md).
+The Trust Authority launch file names the set:
 
-## Versions
-
-A cluster counts the operator commands it has applied. That count is its
-**version**. Every decree an operator signs names the version it applies on
-top of (`--base-version`), so two operators cannot apply conflicting commands
-in either order, and a decree the host replays later applies to nothing. The
-cluster reports its version in `c8s ta ha status`.
-
-A node keeps a **pin floor**: the lowest version at which it takes a decree
-naming the TA images it trusts. A node launched today never follows a decree
-the operator signed before the set its own launch document carries.
-
-## What the launch file starts and what it fixes
-
-Every replica boots the same launch file: `ta-config.yaml`, or the whole
-initdata document for [Kata replicas](cloud-ta.md#under-a-kata-containers-runtime).
-Clients pin those bytes, so the file is immutable. Some fields only start the
-cluster; the log rules afterwards.
-
-| Field | Role | How it changes |
-|---|---|---|
-| `nodes` | the node images the cluster certifies at its Genesis, if any | a `node-images` decree, which carries the whole set |
-| `workloads` | seeds the allowlist at every Genesis | operator allowlist writes |
-| `ha.voters` | the voter seats the cluster starts with | a `voters` decree, one seat at a time |
-| `ha.replicas` | the names and addresses discovery resolves to find the replicas | adding replicas behind a name needs no change; another list is another cluster |
-| `clusterID`, `operatorPublicKeys`, `nodeCIDRs`, `leafDNSNames`, `leafDNSPatterns` | as for a single TA | fixed for the cluster's life |
-
-The TA images a replica may run are not in the file at all: the Genesis
-decree carries the first set, and a `pins` decree replaces it.
-
-`c8s ta config new --replica ... --voters 3` writes the file. A
-file with no `--replica` runs one TA, which is the deployment
-[operator.md](operator.md) describes.
-
-## Addresses
-
-| Where | Syntax | Who reads it |
-|---|---|---|
-| `ha.replicas` entry | a DNS name or an IPv4 address, no port | every replica, to find the others |
-| `ta.address` in a node document | `<host>:<port>` | a node's credential clients |
-| `--url`, `--target`, `--cluster` of the `ha` commands | `<host>[:8443]` | the operator's CLI |
-
-A replica entry must resolve to the replicas themselves. One name may resolve
-to several of them, which is how a replica is added without changing the file.
-A name that resolves to a load-balanced address is refused: a replica that
-cannot tell one peer from another cannot hold an election. A replica raises an
-alarm when two members answer at one address.
-
-The ports are fixed. Clients and the operator reach a replica on 8443, and the
-replicas reach each other on 8444.
-
-The `ha` commands reach a name that resolves to one address by that name, so
-the TLS handshake carries it as SNI. Replicas can then sit behind one TLS
-passthrough front door that routes each name to its replica, and the operator
-still tells them apart. armTLS authenticates a replica by its evidence, never
-by the name. A name that resolves to several addresses is reached at each of
-them, as before.
-
-A node names its cluster's TA by one `ta.address`. Several replicas behind
-that one name, or a load balancer in front of them, is what makes a client's
-request survive the loss of a replica: ordinary DNS resolution and the
-client's own retry do the failover.
-
-A load balancer in front of the replicas must pass TLS through to them
-without terminating it: the TLS session to a replica is the attested channel.
-It must also health-check each replica with an HTTPS `GET /readyz` on 8443. A
-replica that does not serve fails `/readyz` but still accepts connections, so
-a TCP health check keeps it in rotation.
-
-## Decrees
-
-An operator instructs a cluster by signing a decree with a key the launch file
-pins and posting it to a replica over the attested channel:
-
-```sh
-c8s ta ha decree pins --config ta-config.yaml --operator-key operator.key \
-    --base-version 12 --platform sev-snp --vcpus 4 \
-    --image-manifest manifest.json \
-    --to ta-1.example.org --ta-pin ta-pin.json
+```yaml
+ha:
+  endpoints: ["10.0.0.11:8443", "10.0.0.12:8443", "10.0.0.13:8443"]
 ```
 
-The decree's signature is its authority, so the channel only has to reach an
-attested replica of the cluster. A replica hands what it is posted to the
-leader, which applies it through the log and answers with the version it
-produced or the reason the cluster refused it. The record of what the cluster
-applied is `c8s ta ha decrees`, read over the same channel.
+`c8s ta config new --ha-endpoint <host:port> ...` writes it.
+The order is the slot order. All replicas boot the same launch file, so they share one measurement.
 
-`genesis`, `recover` and `admit` are posted to the replica their `--target`
-names, which holds the decree until it acts on it. `--out` writes the signed
-decree to a file as well.
+The launch file's `nodes` is the initial authorization set and may be empty.
+Every image it contains must bind a launch (`approver_key`, `launch_file` or `launch_file_digest`).
+Signed `nodes` entries must be nonempty and every image must bind a launch.
+A replica refuses to start on a launch file with an unbound entry, and `accept-node` refuses to extend such a set.
 
-| Decree | What it does |
+Replica flags (none of them is measured; a wrong value costs availability, not safety):
+
+| flag | meaning |
 |---|---|
-| `genesis` | starts a cluster on one replica that holds none |
-| `pins` | replaces the TA images a replica of the cluster may run |
-| `node-images` | replaces the node images the cluster certifies |
-| `voters` | names the voter seats the cluster holds |
-| `rotate-key` | mints a new mesh CA key, which forks the mesh |
-| `admit` | lets one unjoined replica admit the cluster's images |
-| `recover` | break-glass: carries one surviving voter on alone |
-| `dismiss-recover` | lifts the doubt a Recover left on the cluster |
+| `--ha-self` | this replica's endpoint. Without it, the replica asks every endpoint for its status and takes the one that names its own member key |
+| `--ha-store-etcd` / `--ha-runtime-dir` | an etcd client file, given directly or as `etcd.yaml` of the runtime disk. Without it, the store is the Kubernetes API of the cluster's control plane, reached with the credential `c8s ta ha store-credential` posts |
+| `--ha-store-memory` | a single replica keeps the chain in its own memory |
+| `--ha-gossip-interval` | T (default 2s) |
+| `--ha-peer-timeout`, `--ha-store-timeout` | per-exchange and per-store-call timeouts |
+| `--ha-chain-warn-entries`, `--ha-chain-warn-bytes` | the chain-size warning thresholds (an ERROR is logged at each multiple; v1 never prunes) |
 
-`--expires-in` (10 minutes by default) bounds how long a cluster may adopt a
-decree. It is not the replay protection: a decree that applies once moves the
-version past it, and a decree for one replica names the member id that process
-minted at its start.
+The Kubernetes store is the control plane the workers join, outside every TEE, and it is trusted for nothing.
+`c8s worker control-plane render` creates its account, `c8s-cds/cds-store`, which may get, create and update the ConfigMaps of `c8s-cds`.
+`c8s worker control-plane credentials` also writes `c8s-cds-store.kubeconfig`, a token of that account, which `c8s ta ha store-credential --file` posts to the replicas.
+Each replica must reach the API server it names.
 
-## Starting a cluster
+The credential is not measured. A replica verifies every entry it reads and moves the head by compare-and-swap, so a wrong or leaked credential can cost the set its availability and cannot forge an entry. `store-credential` posts under an operator signature, replaces a credential a replica already holds, and stops at the first replica that refuses: run it again until every replica takes it. Posting a new credential changes what the replicas use; the old token stays valid until it is revoked in Kubernetes.
 
-The replicas boot, find each other, and wait: a cluster exists only once a
-Genesis decree starts it. The operator reads the member id and the mesh CA of
-one replica over the attested channel, signs them into the decree, and posts it
-back to that replica. It mints the mesh CA, seeds the allowlist from the launch file's
-`workloads`, and begins with the image sets the decree carries. The others
-join it. Runbook 1 has the steps.
+### Signed policy input from Kubernetes
 
-A Genesis is refused where the target already holds a cluster, so starting a
-cluster twice takes a deliberate second decree. Starting a cluster again under
-one cluster id is an **availability** step, not a way to change what the
-cluster holds: the new cluster has a new mesh CA, an allowlist seeded from
-`workloads` again, no secrets, and it resumes above the version the operator
-names, so nodes keep taking the newest pin decree. Every leaf issued under the
-old CA stops being trusted.
+With the Kubernetes chain store, generate the Trust Authority launch configuration with
+`c8s ta config new --ha-input-configmap policy-input` alongside its required
+inputs and `--ha-endpoint`. This writes the optional `ha.inputConfigMap` field;
+an absent or empty field disables consumption. The verified launch file selects
+the input, with no runtime override. Changing its name changes the launch-file
+binding: regenerate the configuration and pin before launching the replacement.
+Use a ConfigMap name outside the reserved `cds-<cluster>-` prefix. Etcd and memory
+stores do not support this input: a replica configured with it on one of them
+refuses to start.
+Install the usual store credential and establish genesis first. The consumer
+waits until the replica serves; replacing the credential updates its API client
+and namespace for subsequent polls.
 
-## Voter seats
-
-A cluster has as many voter seats as its log says: `ha.voters` at Genesis,
-then whatever a `voters` decree names. The first replicas to catch up fill
-the seats; every other replica follows the log without a vote and serves
-reads. Replicas and seats therefore scale apart: five replicas can hold three
-seats.
-
-A voter keeps its vote while it answers. One that has failed its heartbeats
-long enough to count dead is replaced by a caught-up replica, and the seat
-change itself goes through the log, one seat at a time, so the cluster keeps a
-majority throughout. A process that exits and restarts is a new member of the
-cluster: it rejoins, catches up, and takes over the seat of the member it
-replaced at that address.
-
-## Reading the cluster
+The ConfigMap must contain only `binaryData.entry`, holding one base64-encoded
+native signed entry file, with no `data` fields. For example:
 
 ```sh
-c8s ta ha status --config ta-config.yaml --ta-pin ta-pin.json
+kubectl -n c8s-cds create configmap policy-input \
+  --from-file=entry=policy.entry --dry-run=client -o json |
+  jq '.binaryData.entry = (.data.entry | @base64) | del(.data)' > policy-input.json
 ```
 
-One attested client per replica, and a summary of what they answered:
+This generates a local manifest; publish it through the system that manages the
+input ConfigMap. The namespace must match the store credential. The decoded
+file is limited to 1 MiB, including its encoding and whitespace. Trust Authority accepts only
+non-genesis `policy` and `routes` entries through this input, using the same
+validation, commit and confirmation path as `POST /ha/entries`.
 
+Polling runs independently of gossip, every five seconds normally, with jittered
+backoff up to one minute for unavailable or unconfirmed input. Reading the input
+uses `--ha-store-timeout`; submission uses its own store and peer timeouts.
+Unchanged confirmed or rejected artifacts are not submitted
+again unless the verified head changes. Uncertain submissions retry the original
+body and signature while that artifact remains published. Keep it published until
+attested observation confirms acceptance. Replacing or deleting it ends its retries;
+missing, deleted or invalid input never clears accepted policy.
+
+Logs report the file digest, supplied entry identity, observed head and outcome.
+An entry identity read from input is unverified until acceptance; logs do not
+replace attested observation. The publisher needs write access only to this input
+object, never to accepted chain objects. Trust Authority only reads the input and needs no
+operator private key. Kubernetes synchronization does not establish Trust Authority acceptance
+or application readiness.
+
+### Starting without workers
+
+Pass an explicit node document to `--node-pins`, even when no worker is admitted.
+For SEV-SNP workers, save this as `empty-nodes.json`:
+
+```json
+{"schema_version":"1","tee":"sev-snp","measurements":[]}
 ```
-ADDRESS                 MEMBER                        ROLE      VOTER  VERSION  HEALTH
-ta-1.example.org:8443  "ahn7yq4qnkwftxo6ihoyu2bxpi"  leader    yes    7        serving
-ta-2.example.org:8443  "mv3qa5kt2bdyl7ncu6hzjx4wpi"  follower  yes    7        serving
-ta-3.example.org:8443  "wq7tc4nxfi6sbz2hyolp5kdrue"  follower  yes    7        serving
-the replicas agree: leader "ahn7yq4qnkwftxo6ihoyu2bxpi", 3 voter seats, version 7
-```
 
-One row per replica, a line for each alarm a replica raises, then the line
-that answers the command: one leader, one set of voter seats and one applied
-version, or the first of those the replicas do not agree on. A column a
-replica cannot answer reads `-`. Every value a replica reports is quoted: the
-replica is what the command audits, not what it certifies.
+Use `"tdx"` for TDX workers. This is the worker family; the Trust Authority VM may use a
+different TEE. The empty form requires `--ha-endpoint`; a standalone Trust Authority
+requires initial node pins.
 
-`--json` prints each replica's whole report, where the state digests, the roll
-gate and the log indices are. The command exits non-zero when a replica
-answers nothing, does not serve, serves another cluster, or holds another
-version or mesh CA than the first.
+1. Generate the Trust Authority configuration with `--node-pins empty-nodes.json` and one
+   `--ha-endpoint`. Boot that measured Trust Authority with a reachable chain store; for a
+   disposable bootstrap test, `--ha-store-memory` supplies the store.
+2. Run `c8s ta ha genesis` with the generated `ta-pin.json`. Genesis establishes
+   the chain and accepted Trust Authority build; it admits no workers.
+3. Create the worker document with that Trust Authority pin and the genesis entry in
+   `ta.chain`. Run [`c8s ta ha accept-node`](launch-configuration.md#admitting-a-worker-document)
+   with the document and worker image measurements. The signed entry admits
+   that image bound to the document's exact digest.
+4. Launch the worker with that document. Until its admission commits, Trust Authority
+   refuses its node certificate and attested inventory callbacks. Changing the
+   document requires another admission.
 
-`c8s ta ha decrees` reads the record of applied decrees, with every signature
-checked against the keys the launch file pins. `c8s ta ha pin-policy` reads
-the pin decree the cluster applied and writes the pin document it makes, which
-is what a client pins and what `--ta-pin` takes during an image roll.
+## The chain
 
-`/readyz` answers for one replica: it serves when it holds the cluster,
-follows the log, and holds a read lease its leader confirmed. A replica that
-cannot reach a leader stops serving rather than answering from the state it
-still holds. KubeVirt guests use an HTTPS `/readyz` probe on port 8443.
-The aggregate client Service publishes ready guests on 8443; per-replica
-Services publish unready addresses on 8443 and 8444 for bootstrap, diagnostics
-and peer traffic.
+An entry is a signed body: `{v, cluster, seq, prev, type, payload}`.
+- The body is signed with `operatorauth.SignDetached`.
+- An entry's hash is `SHA-256("c8s-cds-chain-entry-v1\x00" || body)`, where `\x00` is one zero byte and `body` is the exact signed body. The signature is excluded.
 
-The cached readiness lease does not authorize a protected request. Each such
-request also confirms a new watermark through the leader's Raft barrier and
-waits for that watermark to apply locally before reading policy or releasing a
-secret. A revocation acknowledged before the request starts therefore applies
-to its authorization, even on a follower whose readiness lease is still valid.
+Entry types:
 
-If confirmation fails, the request returns HTTP 503 without reaching its
-handler. This adds a quorum confirmation to protected requests and can increase
-latency or refusals during leader transitions. Health, readiness, metrics and
-`/ha/status`, `/ha/pins`, `/ha/decrees` remain reachable for diagnosis and
-recovery without a fresh confirmation. `/readyz` can briefly remain successful
-while protected requests fail their confirmation.
+| type | payload | signed by |
+|---|---|---|
+| `genesis` | endpoints, one member key per slot, operator keys, the mesh CA public key, the accepted builds | an operator key of the launch file |
+| `policy` | a whole canonical allowlist | an operator key |
+| `routes` | the route manifest in the router's envelope | an operator key |
+| `accepted` | the whole set of accepted Trust Authority builds (pin + version); every pin binds the one launch file | an operator key |
+| `operator-keys` | the new writer keys | a current operator key |
+| `member` | slot → member key | a current member key (written by a giver at handoff) or an operator key |
+| `nodes` | the whole set of node images the Trust Authority certifies (a measurements document); every entry binds a launch | an operator key |
 
-A replica that observes its clock lagging an authenticated current member
-beyond the configured JWT allowance refuses client requests, CA acquisition
-and new local mutations. Its readiness reason describes the observed lag;
-voting, log application and in-memory state continue. This refusal lasts for
-the process lifetime, even if later clocks agree. Before an observation, a
-request can still fail JWT validation with HTTP 401. Restarting a process
-does not establish that the VM clock is repaired.
+Notes on the rules:
+- All accepted builds use the same TEE family and Trust Authority launch file. Each pin
+  includes that family's required guest registers; TDX pins need RTMR[1] and
+  RTMR[2] ([image pins](measurements.md)).
+- Raising the build floor means writing an `accepted` set without the old builds. `c8s ta ha raise-floor` does that.
+- Until the first `nodes` entry, a replica certifies the launch file's `nodes`. After one, `/attest`, the sandbox-digests callback and `/measurements` all follow the newest entry.
+- A `nodes` entry replaces the whole set: removing an image means writing the set without it. The set must still name an image.
+- A measured Pod launch key is no node or operator authority ([armTLS](armtls.md)). A `nodes` or `operator-keys` entry naming one is refused when submitted, and a replica whose chain's node images name one certifies no node.
+- There is no log key. A head is vouched for by the replica that serves it over attested TLS.
+- Gossip is signed with member keys.
 
-**roll_safe** is the other gate, and the leader alone answers it: the seats
-are filled by voters that answer, none of them is retiring, and every staying
-voter holds the newest seat change. It is the gate to wait for between the
-replicas of a roll, and `ha status --json` reports it as `roll_safe`. A current
-voter known to be clock-quarantined keeps this gate false. A quarantined
-leader hands authority to a caught-up, clock-eligible voter while retaining
-its vote and replicated state.
+The store holds:
+- the head `{v, cluster, seq, hash}` at `cds-<cluster>-head` (ConfigMap) or `/cds/<cluster>/head` (etcd);
+- each entry at `cds-<cluster>-e-<hash>` (immutable ConfigMap) or `/cds/<cluster>/entries/<hash>`.
 
-Controlled clock repair requires a serving leader and a working voting
-majority. Keep the serving leader and a majority of current voters available
-throughout repair.
-Repair or recreate one affected VM using the same launch file and address and a
-currently admitted image. Before repairing another, verify its replacement
-has joined, serves, has applied the leader's recorded watermark, and occupies
-a voter seat with the old member ID retired. The ordinary rolling gate stays
-false while a current voter is known quarantined. If no eligible voter can lead,
-preserve the running replicas and their state and escalate for recovery;
-a retained quorum alone does not restore authority.
+A store keeps the first bytes written under an entry's hash. One ConfigMap
+holds an entry of at most 1 MiB, less than the 2 MiB the chain allows one, and
+an entry carries its signed body in base64: with the Kubernetes store a policy
+entry takes an allowlist of about 750 KiB. A replica refuses a submitted
+entry its store cannot hold with HTTP 422, and the chain is unchanged; a
+genesis is not checked against the store, which a replica may not hold yet.
 
-## The TA images a replica may run
+## Reads, writes and gossip
 
-The cluster's log holds the set, and all of it is one decree's work:
+**Read** (every issuance, `/allowlist`, `/routes`, `/ha/chain`):
+1. The replica reads the store head linearizably.
+2. If the store is ahead, the replica walks the prev links (bounded) and adopts the verified entries.
+3. If the store is behind on the replica's chain, the replica writes it forward. This covers rollback and wipe.
+4. If the store is on another branch, the replica halts.
+5. The replica then serves only if all of these hold:
+   - it is the member of its slot;
+   - its own attested build is accepted;
+   - it is not halted;
+   - a majority of the set, counting itself, answered one of its pings sent within T.
 
-- the replicas admit each other by it;
-- clients and nodes pin the TA by it;
-- an Admit decree hands one unjoined replica the set, so a replica of a new
-  image can reach a leader still running the old one.
+**Write** (`POST /ha/entries`):
+1. The replica reads the store head, as for a read, and refuses unless it serves.
+2. It verifies the entry after its head and puts it.
+3. It swaps the head with the store's compare-and-swap.
+4. Only after that swap succeeds does it hold the entry.
+5. It then runs one gossip round. The write is **done (200)** only if a majority, counting the writer, then holds the entry.
 
-Replacing the VMs therefore goes in four steps: pin both images, replace the
-VMs one at a time behind `roll_safe` with an Admit each, pin the new image
-alone, then write node documents from the new pin document. Runbook 6 has the
-steps. An Admit is bound to one member id, so every restart of a replica
-during the overlap needs a new one.
+Retry an uncertain write by posting the same signed entry, body and signature,
+to `POST /ha/entries`. If the replica holds that exact entry, it appends nothing
+and does not reapply the payload. It runs a fresh gossip round as in step 5 and
+returns the original entry's head, even when later entries exist; the old policy
+does not become active again.
 
-## The node images the cluster certifies
+Overlapping retries of the same body and signature share one in-progress round.
+Every caller still checks the store and serving state; completed rounds are not
+cached for later retries. Cancelling the request that started the round can leave
+its waiters unconfirmed; they retry the unchanged entry.
 
-The cluster certifies the node images its log names, and a `node-images`
-decree replaces that set. Every entry of the set it carries must bind the
-launch of the nodes it certifies (`approver_key`, `launch_file` or
-`launch_file_digest`): `c8s ta ha decree node-images` and the leader it is
-posted to refuse one that binds none. A Genesis carries the nodes it names as
-they are. An upgrade is two decrees with the node relaunches between them:
-first the old and the new image together, then the new image alone. No launch
-file, client pin or TA VM changes for it. Runbook 5 has the steps.
+A newly signed copy of the same body has the same entry hash but is not an exact
+retry and is refused (409). An exact retry remains valid after its signing key is
+retired, because the held entry was verified under the authority at its original
+position. The replica must still be serving. Seeing the entry in a chain read
+alone does not establish confirmation.
+An exact retry can also answer 202 or 503. Neither shows the entry is absent:
+post the unchanged entry again.
 
-A launch file may name no nodes. The Genesis of a cluster of workers then
-certifies only the workers of its first worker document (`--worker-document`).
+Other answers:
+- 202: committed, not confirmed. The write may have been applied.
+- 409: another write won, or the entry does not follow the head. Nothing was applied.
+- 422: the entry is invalid.
+- 503: refused.
 
-For a verifier this moves where the set comes from. The launch file's `nodes`
-is only the set the cluster started from, so
-`c8s verify --kind ta --served-policy-file ta-config nodes` fails after the
-first `node-images` decree. The expected set is the node document the operator
-signed into the decree in force, and `c8s ta ha decrees` says which decree
-that is:
+**Gossip**, every T/2:
+- A ping carries the sender's head. The pong carries the receiver's head and the entries the pinger lacks.
+- Both are signed with member keys.
+- A pong counts toward serving only if it echoes the ping's nonce, and only while that ping was sent within the last T.
+- A newer head is adopted from the peer, and the store is then written forward.
+- Two different entries at one seq halt the replica. A halt is the only alarm that stops service.
+
+## Genesis, joining, handoff
+
+1. A replica boots pending, with a fresh member key and a fresh CA key.
+2. `c8s ta ha genesis` collects every pending replica's member key and the first replica's CA key, signs entry 0 and posts it.
+3. That replica writes entry 0 create-if-absent once the store answers.
+4. The other replicas join by handoff. A replica whose store already holds a chain is no genesis candidate.
+
+A giver hands the keys to a replica that answers "pending" at a slot's endpoint:
+1. It checks the joiner's attestation against the builds accepted at its head.
+2. It writes the `member` entry, which must be done.
+3. It checks the joiner again, with a new attested connection, under the builds accepted at the new head.
+4. It sends the chain, the CA key, any dropped branches and the store credential.
+
+A giver whose own build is no longer accepted still gives (U1). A halted replica gives nothing.
+
+## Fork recovery
+
+Two entries at one seq halt the replicas that see both. `c8s ta ha resolve --seq S --keep H --endpoints ...`:
+- reads every replica's status;
+- refuses if a replica does not answer, unless it is named with `--assume-lost`, which needs `--lost-head`: the highest seq the lost replica may have held;
+- refuses if a replica on the dropped side answered a write done at or after S;
+- refuses if the dropped entry is the CLI's acknowledged head.
+
+Each replica then drops the other branch. A replica holding the kept entry writes it over the store. A replica that held the dropped entry serves again only once it holds the kept one, from the store or a peer: the kept entry may be a done write.
+
+A replica reports a fork at the first seq where it found two entries, which can be above the seq where the branches split. When a replica is still halted after the resolve, the command names the seq to resolve next.
+
+Once the set serves again (it waits up to `--settle-timeout`, 30 s), the command writes the kept chain's allowlist again as a policy entry, above every head a replica held before the resolve and above `--lost-head`.
+A node that pulled a dropped branch's allowlist then sees a higher version and fetches the kept one.
+If the kept chain has no policy entry, the command says so; write the allowlist with `c8s allowlist`.
+
+Every done write prints `confirmed head N (hash)`: Trust Authority confirmed the entry at N. A `submit-policy` retry can confirm an entry that later entries already follow, so N is not always the chain's newest head; `status` shows that.
+
+## What nodes pin
+
+A worker document names `ta.chain: "<seq>:<hash>"` ([launch-configuration.md](launch-configuration.md)): the genesis, or a later entry as a reboot floor. nri-image-policy then:
+1. reads the chain (the entries verify by signature);
+2. requires the pinned entry and a chain that extends what it verified before;
+3. confirms the head over attested TLS with a replica of a build accepted at that head;
+4. when the accepted builds change, rewrites in place the Trust Authority pins its own clients load and the copy its pods mount, moves its allowlist pull to them, and hands them to its sandbox-digests endpoint. The chain counts as followed only once all of this is done, so a failed step is retried at the next pull.
+
+nri-image-policy holds the chain in memory, so after a restart it reads the chain again from genesis. On a long chain the first follow can take a while. Each chain request has the pull timeout; the whole read has none. Until the read finishes, the node uses its launch pins. Checkpoints that let a node start from a later entry are follow-up work.
+
+Every Trust Authority client of the node sends the pin in the `c8s-cds-pin` header. A replica names the pin back only when its chain holds that entry. A client refuses any other answer, so a set re-rooted under the same measurement is refused.
+The clients that do this: get-cert, the sidecars, allowlist-proxy, ta-attest and nri-image-policy.
+
+## Operator CLI (`c8s ta ha`)
+
+| command | does |
+|---|---|
+| `status` | every replica's status |
+| `genesis --cluster --version` | signs entry 0 (`--image-policy-file` pins the replicas and is the first accepted build) |
+| `prepare-policy --cluster --genesis --expect-head --file --policy-sha256 --out` | signs a reviewed canonical policy into a new native entry file without submitting it |
+| `verify-policy --cluster --genesis --expect-head --file --policy-sha256` | checks a signed successor against the reviewed policy digest and current attested head without submitting it |
+| `submit-policy --cluster --genesis --expect-head --file` | submits a prepared policy entry unchanged, without an operator private key |
+| `observe-policy --cluster --genesis --expect-head --file` | verifies held policy confirmation and saves the confirmed head without submitting the entry |
+| `accept-image --new-pin --version [--floor] [--force]` | accepts a build, optionally evicting builds below a version |
+| `raise-floor --to [--force]` | evicts builds below a version |
+| `accept-node --worker-document --worker-image` | admits a worker document: writes a `nodes` entry adding the worker image bound to the document's digest, after you confirm the facts it prints |
+| `store-credential --file` | posts the store kubeconfig (one https server, inline CA, a token, a namespace) to every replica |
+| `resolve --seq --keep [--assume-lost --lost-head] [--settle-timeout]` | settles a fork |
+
+Notes:
+- Every command takes `--endpoints`; a write goes through the first replica that serves. `--url` names one replica instead.
+- A set that a majority of the members' running builds are not in is refused without `--force` (U2).
+- `accept-image` and `raise-floor` re-read the chain and retry a write another write beat (409) for up to `--retry-for` (default 1m).
+- `c8s allowlist` and `c8s routes` write to a replica set as chain entries. A replica answers the old `PUT /allowlist` and `PUT /routes` with 409; a single replica still takes `PUT /secrets`, checked like its `/ha` requests under the operator keys its chain names, from the genesis on.
+- The CLI records, per cluster (`--state-dir`, default `c8s/ta-ha` in the user config directory), the genesis and its highest acknowledged confirmed head. It refuses a replica serving a chain without that head, or of another genesis. Without a record, writes require a genesis signed by `--operator-key` or explicitly pinned with `--genesis <hash>`.
+- A write that may have been applied exits 3, as does a `c8s allowlist` write to a single Trust Authority that no answer confirmed. A genesis no answer confirmed exits 3 too and names its hash: once `c8s ta ha status` shows the replicas hold it, pass that hash as `--genesis`. One applied write exits 1 instead: Trust Authority confirmed it, but the local record names another genesis, or another hash at the same seq. The error says so; check `c8s ta ha status` for a fork.
+- A successful CLI write syncs its acknowledged-head record, the state directory and that directory's parent before printing success. Before submitting a write, it creates the state directory if needed, creates and removes a file in it, and syncs it, so an unusable `--state-dir` refuses without submitting. Endpoint selection and genesis discovery can read replica status before this check. `genesis` also reads the cluster's record first and refuses one of another genesis. `resolve` durably saves its in-progress plan before sending a resolution. Concurrent commands retain the highest acknowledged head; retrying an equal or older head persists that record again. If Trust Authority accepts a write but the local record is not saved, the command exits 3 and names the accepted head. The new record may already be visible despite that error.
+- Keep `--state-dir` on persistent, trusted local storage that supports file and directory sync. Its path must remain stable during use. The CLI needs read and write access to the state directory and read access to every physical ancestor through the filesystem root. Each directory must support sync. On preparation and every record save, it syncs this directory chain even when it already exists, including directories left by an interrupted or failed attempt. Symlinks and their lexical parent directories must already be durable. The `.chain` cache remains best effort; it does not replace the acknowledged-head record.
+
+### Prepare a reviewed policy
+
+Review the canonical allowlist file and obtain its SHA-256 independently of the
+preparation command. Supply the intended cluster, trusted genesis and expected
+predecessor independently too. Replace the uppercase placeholders:
 
 ```sh
-c8s ta ha decrees --config ta-config.yaml --ta-pin ta-pin.json
-c8s verify https://<ta-address> --kind ta --served-policy-file nodes-v13.json ...
+c8s ta ha prepare-policy \
+  --url https://TA_HOST:PORT --image-policy-file ta-pin.json \
+  --state-dir durable-state --cluster CLUSTER --genesis GENESIS_HASH \
+  --expect-head SEQ:HEAD_HASH --operator-key operator.pem \
+  --file canonical-policy.json --policy-sha256 POLICY_SHA256 \
+  --out policy.entry.json
 ```
 
-A replica also publishes the set it enforces at `/measurements`, which is what
-`c8s verify` reads and compares. Expecting that same answer proves nothing:
-keep the signed node document.
+The command requires attested HTTPS under the supplied Trust Authority pins and refuses
+`--insecure`. It checks the target, expected head and remembered acknowledged
+floor before establishing a genesis record or updating its verified-chain
+cache. An explicit genesis remains binding when a record already exists.
 
-Nodes follow the pin decrees themselves. A node's enforcer reads
-`/ha/pins` from a TA it already pins, checks the operator signature and the
-launch-file digest, refuses anything below its pin floor, and hands the images
-to its credential clients.
+The file must already contain canonical allowlist bytes, with no trailing
+newline, and be at most 1 MiB ([less with the Kubernetes store](#the-chain)). `c8s allowlist export <file>` writes the
+allowlist Trust Authority serves in that form: compact JSON of the normalized document. No
+command rewrites an edited file into it, so re-serialize an edited file the same
+way before computing its SHA-256. Preparation rejects a hash mismatch or
+noncanonical input and preserves the exact checked bytes in the policy payload.
+It refuses an existing output path, or one in a missing directory, before it
+contacts Trust Authority. It validates the authorized signature and entry against the
+verified predecessor, then creates a mode-0600 file containing the native `body`
+and `sig`, and syncs it before reporting success.
 
-## The mesh CA
+Signing authorizes the entry at that position. Preparation does not submit it,
+acknowledge its head, cache it as accepted policy or reserve its sequence. If
+another entry takes that position, prepare a replacement with a new expected
+head and output path; the original artifact stays unchanged.
 
-The cluster holds one mesh CA key for its life. Past half the certificate's
-validity the leader signs a new certificate under the same key through the
-log, so every replica serves the same one and running workloads keep their
-trust anchor. Replacing the key is the `rotate-key` decree: every leaf must be
-issued again under the new key, which is why the command asks the operator to
-say so.
+### Verify a signed successor before publication
 
-## When the cluster stops serving
+Check the signed artifact against the independently reviewed policy hash and the
+head it is meant to extend:
 
-A replicated TA fails closed. Three reasons are worth telling apart, and
-`ha status` names each:
+```sh
+c8s ta ha verify-policy \
+  --url https://TA_HOST:PORT --image-policy-file ta-pin.json \
+  --state-dir durable-state --cluster CLUSTER --genesis GENESIS_HASH \
+  --expect-head SEQ:HEAD_HASH --file policy.entry.json \
+  --policy-sha256 REVIEWED_CANONICAL_ALLOWLIST_SHA256
+```
 
-- **No majority.** Fewer voters answer than a majority. No replica serves,
-  because none can confirm a read. Bring the replicas back; the cluster
-  continues on its own.
-- **Fenced.** The cluster holds the doubt of a Recover decree. Fencing is what
-  keeps a cut-off replica from being recovered into a second cluster beside
-  this one. Bring the member back, or dismiss the Recover. Runbook 7.
-- **Halted.** Every replica stopped at the same log entry, because applying it
-  failed on all of them, or because the store under them stopped answering.
-  The cluster keeps its leader, its membership and its log, and serves
-  nothing. Runbook 8.
+The command verifies the native signature, canonical policy bytes and saved
+acknowledged floor, then requires fresh, serving status at exactly that
+predecessor. It returns the full artifact hash, the candidate allowlist hash,
+the predecessor and the proposed entry head.
+`current_entries` contains the latest held `policy` and `routes` entries, with
+their exact bodies and signatures. A missing type has no entry in the verified
+log; `{}` identifies a bootstrap log without either type. These entries describe
+the held predecessor and do not establish confirmation. An already-held candidate is refused;
+use observation for accepted history. Validation sends only GETs, loads no
+operator key and leaves the artifact, records and cache unchanged.
 
-Recover is the break-glass answer to a majority that is gone for good: one
-surviving voter carries the cluster on with the state it holds, and the writes
-the lost voters committed and it never received are gone. The replicas destroy
-nothing by themselves, and the cluster refuses to serve on both sides of a
-split, so the operator's confirmation that the lost VMs are destroyed is what
-the step rests on.
+This does not confirm the predecessor or candidate, reserve a position, or prove
+Git review or application readiness. Deployment tooling must independently check
+the accepted Git baseline and phase gates. Another write can invalidate the
+successor after validation. An absent local record is first use; callers must
+detect and recover lost established state. ConfigMap size and byte round-trip
+checks belong to publication. Any failed validation withholds JSON and exits 1.
 
-## Replica divergence
+### Submit a prepared policy
 
-Every replica keeps a rolling digest of what it applied and records a state
-digest at every checkpoint the leader proposes. The leader compares them:
+Transfer the reviewed entry file to the delivery machine. Supply the cluster,
+trusted genesis, Trust Authority image pins and original predecessor independently of that
+file. The delivery machine needs no operator private key:
 
-- a replica that differs from a majority of the voters is stopped, and comes
-  back as a new member with the cluster's state;
-- a leader that differs from a majority of the other voters hands the cluster
-  over and leaves;
-- where no majority holds one state, nothing is stopped automatically,
-  because no side can be shown to be right. Runbook 9.
+```sh
+c8s ta ha submit-policy \
+  --url https://TA_HOST:PORT --image-policy-file ta-pin.json \
+  --state-dir durable-state --cluster CLUSTER --genesis GENESIS_HASH \
+  --expect-head SEQ:HEAD_HASH --file policy.entry.json
+```
 
-A replica also recomputes the digests of every snapshot it ships, and a
-snapshot whose content does not match them is refused.
+Submission verifies the policy log, the recorded acknowledged-head floor and the
+entry's signature under the operator keys at its predecessor. It requires
+attested HTTPS and sends the file's exact bytes without rewriting or signing.
+It leaves the input file and verified-chain cache unchanged.
+Without a record for the cluster, submission is first use and checks no
+acknowledged-head floor.
 
-## What a replica keeps
+An exact retry is allowed after later policies or operator-key rotation. Keep
+`--expect-head` at the artifact's original predecessor. Finding the entry in the
+log does not establish success: Trust Authority must freshly confirm that entry, and the CLI
+must persist its acknowledgement. A retry confirms the original entry; it does
+not make that policy current again or lower a newer local acknowledgement.
 
-Nothing survives the process. The log, the snapshots and the mesh CA key live
-in memory, and the allowlist database lives on a tmpfs the unit owns. A
-restarted replica is a new member that takes the cluster's state from the
-leader, which is also why losing a majority at once loses the cluster.
+After exit 3, retain the artifact and rerun the same submission to establish
+confirmation. A refused retry does not undo an earlier acceptance. If another
+entry occupies the position, an operator must review and prepare a replacement
+against the new head; submission never rebases the artifact.
+
+### Observe a policy delivered by another writer
+
+After ConfigMap consumption or manual delivery, check the unchanged artifact:
+
+```sh
+c8s ta ha observe-policy \
+  --url https://TA_HOST:PORT --image-policy-file ta-pin.json \
+  --state-dir durable-state --cluster CLUSTER --genesis GENESIS_HASH \
+  --expect-head SEQ:HEAD_HASH --file policy.entry.json
+```
+
+The independent pins and predecessor have the same meaning as for submission.
+Observation sends only reads and needs no operator key. It verifies exact body
+and signature membership, then requires a fresh, serving replica to report a
+matching held head and recorded confirmation of the entry or a descendant.
+With `--endpoints`, it checks replicas in order until one supplies a verified
+confirmation. Each attempt verifies the log and status from the same endpoint.
+It saves that confirmation before printing JSON. `entry` identifies the artifact,
+`confirmed` its confirming head, and `held` the observed head. `current` says
+whether the artifact still supplies policy; `policy` identifies the policy entry
+at `held`, and `policy_sha256` hashes its canonical allowlist bytes, the value
+`prepare-policy --policy-sha256` takes.
+A newer held head need not be confirmed. These results
+prove neither Git publication nor application readiness.
+
+The first endpoint that supplies a verified confirmation decides the result.
+When none does, the command exits 3 if every endpoint only lacked the
+confirmation: retry observation. It exits 1 if any endpoint failed otherwise:
+it could not be read or verified, the verified predecessor did not match
+`--expect-head`, or other bytes held the entry's position. A status head that
+moved between the two reads counts as lacking the confirmation. A failed local save exits 3 and a
+conflicting local record exits 1 (see `c8s ta ha status` for a fork); neither
+prints success output. Replica restart can lose confirmation records;
+the consumer or explicit manual submission must confirm again. Observation never
+submits automatically. Keep `--state-dir` on durable storage: an absent record is
+treated as first use, so callers must detect and recover lost established state.
+
+## Deployment and upgrades
+
+- Replicas must reach the node network: at issuance a replica dials the requesting node's sandbox-digests endpoint on port 1019.
+- Routers and nodes reach the set through one endpoint name. Put the replicas behind DNS with a short TTL (for example 60 s) or a health-checked load balancer, and take a dead replica out of the name.
+- A set of more than one replica serves no secrets and keeps no sandbox ledger (see Secrets).
+
+Upgrade the Trust Authority build in this order:
+1. `accept-image` the new build.
+2. Roll the replicas to it, one at a time.
+3. Render the operator and system objects again: the operator first, the system objects only once a node with the new image exists.
+4. Replace the nodes.
+5. `raise-floor` to evict the old build.
+
+After a `raise-floor`, a new worker needs a fresh worker document: an old one pins the evicted Trust Authority build, and `accept-node` refuses it.
+
+## Failures
+
+| failure | effect |
+|---|---|
+| one replica (a minority) dies or is cut off | the others serve; a replacement at its endpoint joins by handoff and writes its member entry |
+| fewer than a majority reachable | every replica refuses (503 "unconfirmed") |
+| store unreachable | reads, issuance and writes refuse; no halt |
+| store wiped or rolled back | written forward from replica memory, the head moving every 64 entries so a re-seed cut short keeps its progress; after a failure the next attempt waits (250 ms, doubling to 10 s); no replica serves below what it holds |
+| store withholds from a minority | that replica adopts newer entries from its peers within about T and writes its store forward (a WARN, not a halt). It refuses a write (503) while a member's latest gossip names a head above the store head it read |
+| store withholds from a replica that takes writes before gossip reaches it | its write can take a seq the set already took: at most one write is done, the replicas that see both halt, `resolve`. The host can halt the set this way at any time |
+| store accepts two swaps at one seq | at most one of the writes is done (two majorities intersect); the replicas that see both halt; `resolve` |
+| a store head that does not verify (or claims a huge seq) | refused, bounded work |
+| all replicas lost | the CA key is gone: re-root with a new cluster ID and re-pinned node launch documents |
+
+Accepted windows and residuals:
+- Under withholding, a replica may serve a stale head for at most T of its own monotonic time.
+- If the host pauses a VM whose clock stops, the window is unbounded in wall time.
+- A host that withholds the store from every replica but the writer, and cuts the writer off, can keep the others stale until an outside check notices (the CLI's acknowledged head).
+- With the vendor co-signature removed, an operator can accept a build of their own, which could read the keys.
+- A member whose build is no longer accepted still counts toward quorums until it is replaced.
+- Pod clients follow the node's Trust Authority pins, so a long-running one keeps reaching Trust Authority after the replica set moves to a new build. get-cert, allowlist-proxy and ta-attest routing read them before every request and leave the connections made under another set; the sidecars read them on every TLS handshake ([armtls.md](armtls.md#the-handshake-and-pin-checks)). A pin file that does not parse, mid-rewrite, fails that one request or handshake; the next one reads it again.
+- v1 never prunes the chain. Each entry is one ConfigMap in the cluster's etcd, and a re-seed after a wipe takes time linear in its length.
+
+## Secrets
+
+Secrets and the sandbox ledger are served only by a single replica. Its secret
+endpoints are mounted even with empty initial nodes; workload release still
+requires an admitted inventory and the usual [authorization checks](secrets.md#what-the-ta-checks).
+A set of more than one replica refuses secrets.

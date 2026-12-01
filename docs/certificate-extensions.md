@@ -23,7 +23,7 @@ C8s assigns them under its own Private Enterprise Number:
 1.3.6.1.4.1.66378.1.11 component set
 ```
 
-`.6` and `.7` are used on TA replica peer certificates.
+`.6` and `.7` were used on Trust Authority replica peer certificates by an earlier build. No certificate carries them now, and they are not reused.
 
 ## Three kinds of certificate
 
@@ -159,7 +159,7 @@ base32 of the digest's first 16 bytes, 26 characters (`armtls.AgentLabel`).
 
 ```text
 ComponentSet ::= SEQUENCE {
-    version UTF8String,        -- MAJOR.MINOR.PATCH, the release the set is keyed by
+    version UTF8String,        -- the release the set is keyed by
     digest  OCTET STRING (32)  -- SHA-256 of the set's entries
 }
 ```
@@ -168,9 +168,8 @@ The component set whose entries admitted the c8s component containers the pod
 runs — the newest when more than one does
 ([allowlist-entries.md](allowlist-entries.md#component-sets)). A pod whose
 component containers no set admits carries none. Canonical DER only: trailing
-bytes, a non-minimal encoding or a version outside `MAJOR.MINOR.PATCH` fail
-closed, and a certificate carrying two of them is an error, never read as
-absence.
+bytes, a non-minimal encoding or a version other than a set's key fail closed,
+and a certificate carrying two of them is an error, never read as absence.
 
 The mesh CA's signature vouches for this stamp, never the hardware evidence.
 

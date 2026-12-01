@@ -13,6 +13,9 @@ import (
 // write renders both outputs before it creates anything, so a refused input
 // leaves no half-built directory to launch a Trust Authority VM from.
 func write(opts options) error {
+	if opts.haInputConfigMap != "" && len(opts.haEndpoints) == 0 {
+		return fmt.Errorf("--ha-input-configmap requires --ha-endpoint")
+	}
 	family, err := taconfig.ParsePlatform(opts.platform)
 	if err != nil {
 		return fmt.Errorf("--platform: %w", err)
@@ -31,11 +34,9 @@ func write(opts options) error {
 			return err
 		}
 	}
-	var nodes []byte
-	if opts.nodePins != "" {
-		if nodes, err = readInput("node-pins", opts.nodePins); err != nil {
-			return err
-		}
+	nodes, err := readInput("node-pins", opts.nodePins)
+	if err != nil {
+		return err
 	}
 	var podImagePolicy []byte
 	if opts.podImagePolicy != "" {
@@ -63,11 +64,11 @@ func write(opts options) error {
 		ClusterCIDRs:    append(slices.Clone(opts.podCIDRs), opts.serviceCIDRs...),
 		LeafDNSNames:    opts.leafDNSNames,
 		LeafDNSPatterns: opts.leafDNSPatterns,
-		HA:              opts.ha,
 		KMS:             kms,
 		ManifestPath:    opts.manifest,
 		Family:          family,
 		VCPUs:           opts.vcpus,
+		HA:              haOf(opts.haEndpoints, opts.haInputConfigMap),
 	})
 	if err != nil {
 		return err
@@ -77,6 +78,13 @@ func write(opts options) error {
 		{Name: taconfig.ConfigFile, Data: config, Mode: 0o644},
 		{Name: taconfig.PinFile, Data: pin, Mode: 0o644},
 	})
+}
+
+func haOf(endpoints []string, inputConfigMap string) *taconfig.HA {
+	if len(endpoints) == 0 {
+		return nil
+	}
+	return &taconfig.HA{Endpoints: endpoints, InputConfigMap: inputConfigMap}
 }
 
 func readOperatorKeys(path string) (operatorauth.KeyBundle, error) {

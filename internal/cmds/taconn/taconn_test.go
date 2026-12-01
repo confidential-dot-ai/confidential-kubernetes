@@ -354,3 +354,34 @@ func TestCheckEndpointRefusesWithoutNetwork(t *testing.T) {
 		}
 	}
 }
+
+func TestSiteProfileRefusesPlaintext(t *testing.T) {
+	o := Options{
+		URL:                  "http://ta.example",
+		Insecure:             true,
+		TDXCollateralProfile: "site.json",
+	}
+	if err := o.CheckEndpoint(); err == nil || !strings.Contains(err.Error(), "requires attested HTTPS") {
+		t.Fatalf("site profile accepted an unauthenticated connection: %v", err)
+	}
+}
+
+func TestSiteProfileRequiresPositiveTimeout(t *testing.T) {
+	o := Options{
+		URL:                  "https://ta.example",
+		Measurements:         []string{strings.Repeat("ab", 48)},
+		TDXCollateralProfile: "site.json",
+	}
+	o.Timeout = -time.Second
+	if err := o.CheckEndpoint(); err == nil {
+		t.Fatal("CheckEndpoint accepted a negative timeout")
+	}
+	o.Timeout = 0
+	if err := o.CheckEndpoint(); err == nil {
+		t.Fatal("CheckEndpoint accepted a zero timeout")
+	}
+	o.Timeout = time.Second
+	if err := o.CheckEndpoint(); err != nil {
+		t.Fatalf("CheckEndpoint with a one-second timeout = %v", err)
+	}
+}

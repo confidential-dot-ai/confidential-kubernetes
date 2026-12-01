@@ -127,6 +127,8 @@ type config struct {
 	trustOperatorKeys  string
 	fetchAllowlists    string
 
+	tdxCollateralProfile string
+
 	output       string
 	showEvidence bool
 
@@ -163,7 +165,8 @@ bare report from AMD KDS (bounded by --timeout), so the machine running it needs
 outbound HTTPS to kdsintf.amd.com (no container runtime required). TDX evidence
 requires Intel's UpToDate TCB status by default, using fresh PCS collateral
 from api.trustedservices.intel.com and certificates.trustedservices.intel.com
-(bounded by --timeout). --tdx-offline skips the Intel TCB status check.
+(bounded by --timeout). --tdx-collateral-profile verifies Intel collateral
+selected by a trusted site. --tdx-offline skips the Intel TCB status check.
 
 Evidence sources:
   https://host:port      GET the discovery endpoint (/v1/discovery — cert +
@@ -233,7 +236,7 @@ responder chose).`,
 	f.StringVar(&cfg.operatorKeys, "operator-keys", "", "PEM bundle of expected operator public keys. kind=ta: verification fails unless the key set the attested target serves at /operator-keys matches it. --mode attest-pq/attest-lb: the manifest the router publishes at /.well-known/c8s/routes must verify under these keys, and its digest must be the one the evidence binds; refused with --kind ta")
 	f.StringVar(&cfg.routesFloor, "routes-floor", "", "with --operator-keys in attest-pq/attest-lb: <revision>:<route digest hex> last accepted; a published manifest with a lower revision, or the same revision and another digest, fails (rollback)")
 	f.StringSliceVar(&cfg.routeDigests, "route-digest", nil, "expected route digest(s) (repeatable / comma-separated), the hex SHA-256 of the route manifest bytes as 'c8s routes show' prints it; attest-pq and attest-lb evidence binds one, so evidence binding any other digest fails verification. These modes require this or --operator-keys")
-	f.StringVar(&cfg.servedPolicyFile, "served-policy-file", "", "path to a complete JSON image policy naming the exact set the target must serve and enforce at /measurements (kind=ta targets): the node identities a Trust Authority admits, which are not its own. It asks for the served-set equality check; --image-policy-file pins the target's own identity. For a singleton Trust Authority this is the file given to 'c8s ta config new --node-pins'; a replicated Trust Authority takes node identities by signed command, so take it from the decree in force (docs/ta-ha.md)")
+	f.StringVar(&cfg.servedPolicyFile, "served-policy-file", "", "path to a complete JSON image policy naming the exact set the target must serve and enforce at /measurements (kind=ta targets): the node identities a Trust Authority admits, which are not its own. It asks for the served-set equality check; --image-policy-file pins the target's own identity. For a singleton Trust Authority this is the file given to 'c8s ta config new --node-pins'")
 	const refusedWithKindTA = ". Refused with --kind ta: Trust Authority's serving certificate is self-signed"
 	f.StringVar(&cfg.sandboxID, "sandbox-id", "", "expected CRI pod sandbox ID on the target's leaf; requires --mesh-ca, since the Trust Authority's signature on the leaf is what vouches for the ID (docs/armtls.md)"+refusedWithKindTA)
 	f.StringVar(&cfg.clientDocument, "client-document", "", "file holding the exact client document the target Pod CVM was assigned; the leaf's client document digest must equal SHA-256 of these bytes. Requires --mesh-ca, since the Trust Authority's signature on the leaf is what vouches for the digest"+refusedWithKindTA)
@@ -247,8 +250,9 @@ responder chose).`,
 	f.UintVar(&cfg.minTCBTEE, "min-tcb-tee", 0, "minimum TEE TCB component"+tcbSNPOnly)
 	f.UintVar(&cfg.minTCBSNP, "min-tcb-snp", 0, "minimum SNP firmware TCB component"+tcbSNPOnly)
 	f.UintVar(&cfg.minTCBMicrocode, "min-tcb-microcode", 0, "minimum microcode TCB component"+tcbSNPOnly)
-	f.StringSliceVar(&cfg.tdxTCBStatuses, "tdx-tcb-status", nil, "accepted Intel TCB status(es), default UpToDate on TDX (repeatable / comma-separated; never Revoked; every component must match one, so keep UpToDate when adding a weaker status). Checks fresh Intel PCS collateral within --timeout. Explicit values require TDX evidence; excludes --tdx-offline")
-	f.BoolVar(&cfg.tdxOffline, "tdx-offline", false, "verify TDX without fetching Intel PCS collateral or checking Intel TCB status (UNSAFE); excludes --tdx-tcb-status")
+	f.StringSliceVar(&cfg.tdxTCBStatuses, "tdx-tcb-status", nil, "accepted Intel TCB status(es), default UpToDate on TDX (repeatable / comma-separated; never Revoked; every component must match one, so keep UpToDate when adding a weaker status). Checks fresh Intel PCS collateral within --timeout, or the site's selection with --tdx-collateral-profile. Explicit values require TDX evidence; excludes --tdx-offline")
+	cmdsutil.BindTDXCollateralProfile(f, &cfg.tdxCollateralProfile)
+	f.BoolVar(&cfg.tdxOffline, "tdx-offline", false, "verify TDX without fetching Intel PCS collateral or checking Intel TCB status (UNSAFE); excludes --tdx-tcb-status and --tdx-collateral-profile")
 	f.StringSliceVar(&cfg.pinPolicies, "pin-policy", nil, "accepted allowlist policy digest(s) sha256:<hex> (repeatable / comma-separated): every policy in the node's replayed history, and the policy the leaf was issued under, must be one of these. The leaf's stamp counts as proven only with --mesh-ca; without it the verdict stays partial. Requires --operator-pkey or a TDX --image-policy-file image pinning an approver_key; excludes --trust-operator")
 	f.BoolVar(&cfg.trustOperator, "trust-operator", false, "accept every policy in the node's replayed history, and the policy the leaf was issued under, only when it carries a valid operator signature: each one is fetched from <target>/allowlist/objects/sha256/<hex>, re-hashed, and its stored write token checked against --trust-operator-keys. Only a document uploaded whole with a signed PUT /allowlist carries a token; a per-workload edit yields an unsigned policy. The leaf's stamp counts as proven only with --mesh-ca; without it the verdict stays partial. Requires --operator-pkey or a TDX --image-policy-file image pinning an approver_key, and --trust-operator-keys")
 	f.StringVar(&cfg.trustOperatorKeys, "trust-operator-keys", "", "PEM bundle of the operator public keys --trust-operator accepts signatures from. Requires --trust-operator; --operator-keys does not feed it")
@@ -421,7 +425,7 @@ func verifyEvidence(ctx context.Context, cfg config, plan *verifyPlan, ev *evide
 		return verifyPodLeaf(cfg, plan, ev, held, out)
 	}
 	if isTDX(ev.platform) && !cfg.tdxOffline && cfg.timeout <= 0 {
-		fmt.Fprintln(errOut, "error: online TDX verification requires a positive --timeout")
+		fmt.Fprintf(errOut, "error: %s requires a positive --timeout\n", cfg.tdxVerificationMode())
 		return exitUsage
 	}
 	verifyCtx := ctx
@@ -455,6 +459,18 @@ func verifyEvidence(ctx context.Context, cfg config, plan *verifyPlan, ev *evide
 // evidence: only its chain to --mesh-ca stands behind it.
 const backendMeshChain = "mesh CA chain"
 
+// pinsHardwareEvidence reports whether a flag pins something only hardware
+// evidence can prove.
+func pinsHardwareEvidence(cfg config, plan *verifyPlan) bool {
+	return len(plan.policy.Policy.Measurements) > 0 ||
+		plan.pins.any() ||
+		!plan.refValues.Empty() ||
+		plan.initDataHash != nil ||
+		minTCBFromCfg(cfg) != nil ||
+		len(cfg.tdxTCBStatuses) > 0 ||
+		cfg.tdxCollateralProfile != ""
+}
+
 // verifyPodLeaf renders the verdict on a Pod CVM leaf (podLeafEvidence): the
 // chain to --mesh-ca, already checked, and the CA-vouched stamps the leaf
 // carries and the pins ask for. A pin on hardware evidence cannot hold for a
@@ -469,8 +485,7 @@ func verifyPodLeaf(cfg config, plan *verifyPlan, ev *evidence, held *heldAllowli
 		CertBody:   describeCertBody(cfg, ev),
 		Verified:   true,
 	}
-	if len(plan.policy.Policy.Measurements) > 0 || plan.pins.any() || !plan.refValues.Empty() || plan.initDataHash != nil ||
-		minTCBFromCfg(cfg) != nil || len(cfg.tdxTCBStatuses) > 0 {
+	if pinsHardwareEvidence(cfg, plan) {
 		oc.Verified = false
 		oc.Error = "a Pod CVM leaf carries no hardware evidence, so measurement, register, init-data, TCB and policy-history pins cannot be checked against it; pin its stamps (--workload, --client-document, --sandbox-id, --allowlist) instead"
 	}

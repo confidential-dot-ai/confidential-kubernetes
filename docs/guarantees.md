@@ -127,7 +127,11 @@ A name on a self-issued certificate is peer-chosen, so `c8s verify` needs
 ## No privileged way in
 
 On a measured node image no interface starts a new process in a running
-container or hands one host privilege, for any principal.
+container or adds host privilege to one, for any principal. A new container
+holds only the host privilege the measured base or the operator-signed
+allowlist grants its launch; a node service, which a component set marks, holds
+whatever host privilege its pod asks for, host ports aside
+([allowlist-and-capabilities.md](allowlist-and-capabilities.md#host-privilege)).
 
 Two independent layers close it: the kubelet serves no `exec`, `attach` or
 `port-forward`, and the measured `c8s-runc` wrapper denies the `exec` verb

@@ -2,6 +2,7 @@ package cmdsutil
 
 import (
 	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -24,12 +25,12 @@ func TestResolveTAAddress(t *testing.T) {
 		},
 		{
 			name:    "the node's endpoint",
-			mounted: string(FormatTAAddress("10.1.2.3:30808")),
+			mounted: string(FormatTAAddress("10.1.2.3:30808", "")),
 			want:    "https://10.1.2.3:30808",
 		},
 		{
 			name:    "the node's endpoint as a name",
-			mounted: string(FormatTAAddress("ta.example.org:8443")),
+			mounted: string(FormatTAAddress("ta.example.org:8443", "")),
 			want:    "https://ta.example.org:8443",
 		},
 		{
@@ -259,5 +260,38 @@ func TestValidateRoutableIPv4PublishesReachableAddressesOnly(t *testing.T) {
 		if err := ValidateRoutableIPv4(raw); !errors.Is(err, ErrNotIPv4) {
 			t.Errorf("ValidateRoutableIPv4(%q) = %v, want %v", raw, err, ErrNotIPv4)
 		}
+	}
+}
+
+// C-ID: the endpoint document carries the node's chain pin after the
+// address, and NodeCDSChain holds a client to it.
+func TestCDSAddressCarriesTheChainPin(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "ta-address")
+	if err := os.WriteFile(path, FormatTAAddress("ta.example:8443", "3:abc"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := os.ReadFile(path)
+	if address, err := ParseTAAddress(data); err != nil || address != "ta.example:8443" {
+		t.Fatalf("address %q, %v", address, err)
+	}
+	plain := &http.Client{}
+	held, err := NodeCDSChain(plain, path)
+	if err != nil || held == plain {
+		t.Fatalf("the client is not held to the pin: %v", err)
+	}
+	if c, err := NodeCDSChain(plain, filepath.Join(t.TempDir(), "absent")); err != nil || c != plain {
+		t.Fatalf("no document: %v", err)
+	}
+}
+
+// Two spellings of one host and port dial one replica, so they are one
+// endpoint listed twice.
+func TestValidateCDSEndpointsComparesEndpointsAsDialled(t *testing.T) {
+	if err := ValidateCDSEndpoints([]string{"a:8443", "b:8443", "c:8443"}); err != nil {
+		t.Fatalf("three distinct endpoints: %v", err)
+	}
+	err := ValidateCDSEndpoints([]string{"a:8443", "a:08443", "b:8443"})
+	if err == nil || !strings.Contains(err.Error(), "listed twice") {
+		t.Fatalf("a:8443 beside a:08443 = %v, want it refused as listed twice", err)
 	}
 }

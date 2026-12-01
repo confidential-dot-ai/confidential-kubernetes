@@ -88,12 +88,6 @@ func inputs(t *testing.T, out string) []string {
 	}
 }
 
-// withoutNodePins are args with --node-pins and its value taken out.
-func withoutNodePins(args []string) []string {
-	flag := slices.Index(args, "--node-pins")
-	return slices.Concat(args[:flag], args[flag+2:])
-}
-
 func run(t *testing.T, args ...string) error {
 	t.Helper()
 	cmd := NewCmd()
@@ -144,6 +138,112 @@ func TestNewWritesAConfigurationItsPinBinds(t *testing.T) {
 	// what the configuration carries.
 	if len(cfg.DNSSANPatterns) != 1 || !cfg.DNSSANPatterns[0].MatchString("mesh.c8s.svc") {
 		t.Fatalf("DNS SAN rules = %v", cfg.DNSSANPatterns)
+	}
+}
+
+func TestNewRequiresNodePins(t *testing.T) {
+	args := inputs(t, filepath.Join(t.TempDir(), "ta"))
+	at := slices.Index(args, "--node-pins")
+	err := run(t, slices.Delete(args, at, at+2)...)
+	if err == nil || !strings.Contains(err.Error(), "node-pins") {
+		t.Fatalf("config without --node-pins: %v", err)
+	}
+}
+
+// pinnedConfiguration is the written configuration, failing unless the pin
+// binds it.
+func pinnedConfiguration(t *testing.T, out string) []byte {
+	t.Helper()
+	launch, err := os.ReadFile(filepath.Join(out, taconfig.ConfigFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(out, taconfig.PinFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pin, err := refvalues.Parse(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pin.Images) != 1 || !bytes.Equal(pin.Images[0].LaunchFile, launch) {
+		t.Fatal("Trust Authority pin does not bind the written configuration")
+	}
+	return launch
+}
+
+func TestNewPinsAnEmptyChainNodeSet(t *testing.T) {
+	for _, family := range []teetypes.Family{teetypes.FamilySNP, teetypes.FamilyTDX} {
+		t.Run(string(family), func(t *testing.T) {
+			out := filepath.Join(t.TempDir(), "ta")
+			empty := fmt.Sprintf(`{"schema_version":"1","tee":%q,"measurements":[]}`, family)
+			args := append(inputs(t, out),
+				"--node-pins", writeInput(t, "empty-nodes.json", empty),
+				"--ha-endpoint", "ta.example.com:8443")
+			if err := run(t, args...); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := taconfig.Parse(pinnedConfiguration(t, out))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !cfg.Nodes.Empty() || cfg.Nodes.Family != family || cfg.HA == nil || len(cfg.HA.Endpoints) != 1 {
+				t.Fatalf("configuration lost the empty %s node set or replica: %+v", family, cfg)
+			}
+		})
+	}
+}
+
+func TestNewBindsPolicyInputToTheLaunchPin(t *testing.T) {
+	args := append(inputs(t, "unused"),
+		"--node-pins", writeInput(t, "empty-nodes.json", `{"schema_version":"1","tee":"tdx","measurements":[]}`),
+		"--ha-endpoint", "ta.example.com:8443")
+	var previous []byte
+	for _, input := range []string{"", "policy-input", "other-input"} {
+		out := filepath.Join(t.TempDir(), "ta")
+		current := slices.Clone(args)
+		current[slices.Index(current, "--out")+1] = out
+		if input != "" {
+			current = append(current, "--ha-input-configmap", input)
+		}
+		if err := run(t, current...); err != nil {
+			t.Fatal(err)
+		}
+		launch := pinnedConfiguration(t, out)
+		cfg, err := taconfig.Parse(launch)
+		if err != nil || cfg.HA == nil || cfg.HA.InputConfigMap != input {
+			t.Fatalf("input %q: %+v, %v", input, cfg, err)
+		}
+		if input == "" && bytes.Contains(launch, []byte("inputConfigMap")) {
+			t.Fatal("disabled input changed the existing launch-file format")
+		}
+		if previous != nil && bytes.Equal(previous, launch) {
+			t.Fatal("changing the input did not change the pinned launch file")
+		}
+		previous = launch
+	}
+}
+
+func TestNewRefusesPolicyInputWithoutValidHA(t *testing.T) {
+	for _, tc := range []struct {
+		input, endpoint, want string
+	}{
+		{input: "policy-input", want: "requires --ha-endpoint"},
+		{input: "invalid/name", endpoint: "ta.example.com:8443", want: "ha.inputConfigMap"},
+	} {
+		out := filepath.Join(t.TempDir(), "ta")
+		args := append(inputs(t, out),
+			"--node-pins", writeInput(t, "empty-nodes.json", `{"schema_version":"1","tee":"tdx","measurements":[]}`),
+			"--ha-input-configmap", tc.input)
+		if tc.endpoint != "" {
+			args = append(args, "--ha-endpoint", tc.endpoint)
+		}
+		if err := run(t, args...); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Fatalf("input %q: %v", tc.input, err)
+		}
+		if _, err := os.Stat(out); !os.IsNotExist(err) {
+			t.Fatal("refused input still created output")
+		}
 	}
 }
 
@@ -221,121 +321,15 @@ func TestNewEmbedsPodAuthorityInTheBoundConfiguration(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			configuration, err := os.ReadFile(filepath.Join(out, taconfig.ConfigFile))
-			if err != nil {
-				t.Fatal(err)
-			}
-			cfg, err := taconfig.Parse(configuration)
+			cfg, err := taconfig.Parse(pinnedConfiguration(t, out))
 			if err != nil {
 				t.Fatal(err)
 			}
 			if len(cfg.PodImages) != 1 || !bytes.Equal(cfg.PodImages[0].Anchor, []byte(podKey)) {
 				t.Fatal("measured Pod policy lost")
 			}
-			pinBytes, err := os.ReadFile(filepath.Join(out, taconfig.PinFile))
-			if err != nil {
-				t.Fatal(err)
-			}
-			pin, err := refvalues.Parse(pinBytes)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if len(pin.Images) != 1 || !bytes.Equal(pin.Images[0].LaunchFile, configuration) {
-				t.Fatal("Trust Authority pin does not bind Pod policy")
-			}
 		})
 	}
-}
-
-// Every replica of a cluster boots one configuration, so the generator takes
-// the replica set and writes no replica's own name into the document.
-func TestNewWritesTheReplicaSetOfACluster(t *testing.T) {
-	out := filepath.Join(t.TempDir(), "ta")
-	args := append(inputs(t, out),
-		"--replica", "ta-1.acme.example",
-		"--replica", "ta-2.acme.example",
-		"--replica", "ta-3.acme.example",
-		"--voters", "3")
-	if err := run(t, args...); err != nil {
-		t.Fatal(err)
-	}
-	cfg := parseWritten(t, out)
-	if cfg.HA == nil {
-		t.Fatal("the configuration runs the singleton Trust Authority, want the replica set")
-	}
-	if len(cfg.HA.Replicas) != 3 || cfg.HA.Voters != 3 {
-		t.Fatalf("replica set = %+v", cfg.HA)
-	}
-}
-
-// A cluster named with no replica runs one Trust Authority, and its configuration says so
-// by carrying no replica set at all.
-func TestNewWritesNoReplicaSetByDefault(t *testing.T) {
-	out := filepath.Join(t.TempDir(), "ta")
-	if err := run(t, inputs(t, out)...); err != nil {
-		t.Fatal(err)
-	}
-	if cfg := parseWritten(t, out); cfg.HA != nil {
-		t.Fatalf("replica set = %+v, want the singleton Trust Authority", cfg.HA)
-	}
-}
-
-// A replica set's Genesis may name its first node set; a single Trust Authority has no
-// Genesis.
-func TestNewNeedsNodePinsOnlyForASingleTA(t *testing.T) {
-	single := filepath.Join(t.TempDir(), "ta")
-	if err := run(t, withoutNodePins(inputs(t, single))...); err == nil {
-		t.Fatal("a single Trust Authority naming no nodes was written")
-	}
-	if _, err := os.Stat(single); !os.IsNotExist(err) {
-		t.Fatal("the refused run still wrote its outputs")
-	}
-	replicated := filepath.Join(t.TempDir(), "ta")
-	args := append(withoutNodePins(inputs(t, replicated)),
-		"--replica", "ta-1.acme.example",
-		"--voters", "1")
-	if err := run(t, args...); err != nil {
-		t.Fatal(err)
-	}
-	if cfg := parseWritten(t, replicated); !cfg.Nodes.Empty() {
-		t.Fatalf("nodes = %+v, want none", cfg.Nodes)
-	}
-}
-
-// The voter seats are the cluster's, so an input no replica set can run on is
-// refused before anything is written.
-func TestNewRefusesAReplicaSetItCannotRun(t *testing.T) {
-	for name, flags := range map[string][]string{
-		"an even voter count": {"--replica", "ta-1.acme.example", "--voters", "2"},
-		"no voter seat":       {"--replica", "ta-1.acme.example"},
-		"no replica":          {"--voters", "3"},
-		"a replica twice":     {"--replica", "ta-1.acme.example", "--replica", "ta-1.acme.example", "--voters", "1"},
-		"a replica's port":    {"--replica", "ta-1.acme.example:8443", "--voters", "1"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			out := filepath.Join(t.TempDir(), "ta")
-			if err := run(t, append(inputs(t, out), flags...)...); err == nil {
-				t.Fatalf("%s was accepted", name)
-			}
-			if _, err := os.Stat(out); !os.IsNotExist(err) {
-				t.Fatal("the refused run still wrote its outputs")
-			}
-		})
-	}
-}
-
-// parseWritten is the configuration a run wrote, as a replica parses it.
-func parseWritten(t *testing.T, out string) *taconfig.Config {
-	t.Helper()
-	config, err := os.ReadFile(filepath.Join(out, taconfig.ConfigFile))
-	if err != nil {
-		t.Fatal(err)
-	}
-	cfg, err := taconfig.Parse(config)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return cfg
 }
 
 func TestNewRefusesAKMSWithoutItsPinnedKey(t *testing.T) {

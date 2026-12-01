@@ -80,24 +80,37 @@ var (
 // admission is a union across every entry listing a digest: an entry pinning an
 // exact command guarantees nothing here if another entry widens the same digest.
 func (a *Allowlist) MatchWorkload(running []RunningContainer) (string, Workload, error) {
-	return resolveMatch(running, a.Workloads)
+	return resolveMatch(running, Section{Entries: a.Workloads})
 }
 
-// MatchWorkloadAt resolves a running container set against the workloads
-// section and the entries of every component set in force at now.
-func (a *Allowlist) MatchWorkloadAt(running []RunningContainer, now time.Time) (string, Workload, error) {
-	sections := make([]map[string]Workload, 0, len(a.Components)+1)
-	sections = append(sections, a.Workloads)
+// Section is a group of entries release matches against: the workloads
+// section, or the entries of the component set Set names.
+type Section struct {
+	// Set is the component set's version; empty for the workloads section.
+	Set     string
+	Entries map[string]Workload
+}
+
+// SectionsInForce are the sections release matches against at now: the
+// workloads section, then each component set in force, in version order.
+func (a *Allowlist) SectionsInForce(now time.Time) []Section {
+	sections := []Section{{Entries: a.Workloads}}
 	for _, ref := range a.SetsInForce(now) {
-		sections = append(sections, a.Components[ref.Version].Entries)
+		sections = append(sections, Section{Set: ref.Version, Entries: a.Components[ref.Version].Entries})
 	}
-	return resolveMatch(running, sections...)
+	return sections
+}
+
+// MatchWorkloadAt resolves a running container set against the sections in
+// force at now.
+func (a *Allowlist) MatchWorkloadAt(running []RunningContainer, now time.Time) (string, Workload, error) {
+	return resolveMatch(running, a.SectionsInForce(now)...)
 }
 
 // resolveMatch is the single entry describing the running set. Entries of one
 // name are one match however many sections carry them: two releases may carry
 // the same entry.
-func resolveMatch(running []RunningContainer, sections ...map[string]Workload) (string, Workload, error) {
+func resolveMatch(running []RunningContainer, sections ...Section) (string, Workload, error) {
 	if len(running) == 0 {
 		// A pod always runs at least the container that is asking, so an empty
 		// set is no evidence rather than a set that happens to match an entry
@@ -105,8 +118,8 @@ func resolveMatch(running []RunningContainer, sections ...map[string]Workload) (
 		return "", Workload{}, ErrNoMatch
 	}
 	matched := map[string]Workload{}
-	for _, entries := range sections {
-		for name, w := range entries {
+	for _, section := range sections {
+		for name, w := range section.Entries {
 			if w.describes(running) {
 				matched[name] = w
 			}

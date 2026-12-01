@@ -84,6 +84,13 @@ The sandbox ID is on the pod's certificate; 'c8s verify' prints it.`,
 	return cmd
 }
 
+func entryLabel(e intsecrets.EntryVerdict) string {
+	if e.Set == "" {
+		return e.Name
+	}
+	return fmt.Sprintf("%s (component set %s)", e.Name, e.Set)
+}
+
 // printExplain lays the report out in the order Trust Authority decides, so the first thing
 // that goes wrong is the first thing read.
 func printExplain(w io.Writer, r intsecrets.ExplainResponse) {
@@ -113,13 +120,14 @@ func printExplain(w io.Writer, r intsecrets.ExplainResponse) {
 
 	for _, e := range r.Entries {
 		fmt.Fprintln(w)
+		label := entryLabel(e)
 		switch {
 		case e.Matches && e.HasGrant:
-			fmt.Fprintf(w, "%s  MATCH\n", e.Name)
+			fmt.Fprintf(w, "%s  MATCH\n", label)
 		case e.Matches:
-			fmt.Fprintf(w, "%s  MATCH (no secret grant)\n", e.Name)
+			fmt.Fprintf(w, "%s  MATCH (no secret grant)\n", label)
 		default:
-			fmt.Fprintf(w, "%s  NEAR MISS\n", e.Name)
+			fmt.Fprintf(w, "%s  NEAR MISS\n", label)
 		}
 		for _, f := range e.Foreign {
 			fmt.Fprintf(w, "  foreign  %s  %s\n", f.Digest, shellArgv(f.Argv))

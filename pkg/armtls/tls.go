@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"errors"
 	"fmt"
 	"slices"
 	"sync"
@@ -15,6 +16,7 @@ import (
 	"github.com/cenkalti/backoff/v5"
 
 	"github.com/confidential-dot-ai/attestation-go/attestation/teetypes"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/certrefresh"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/certutil"
 )
 
@@ -99,6 +101,12 @@ type ClientConfig struct {
 	// the client verifies the server against it on every handshake.
 	Policy *VerifyPolicy
 
+	// Current, when set, replaces Policy on every handshake and permits an
+	// initially empty Policy. A nil, empty or failed current policy refuses
+	// the handshake. A client on a [RetiringTransport] reads its pins per
+	// request instead, and its pools replace this check.
+	Current func() (*VerifyPolicy, error)
+
 	// Platform and AttestFunc, when both set, enable mTLS: the client
 	// presents its own armTLS certificate to the server. Both must be
 	// set together or both left unset.
@@ -151,11 +159,11 @@ type certState struct {
 	revision        uint64
 	retryAt         time.Time
 	retryBackoff    *backoff.ExponentialBackOff
-	rotationEnded   chan struct{}
+	rotationChanged chan struct{}
 	rotationCancel  context.CancelFunc
 	provider        CertProvider // certificate provisioning strategy
 	logger          Logger
-	rotating        atomic.Bool   // prevents concurrent background rotations
+	rotations       sync.WaitGroup
 	rotationTimeout time.Duration // 0 = default (defaultRotationTimeout)
 	provisioned     atomic.Bool   // true after first successful provision
 	onRotationFail  func()        // optional callback on rotation failure (for metrics)
@@ -216,6 +224,10 @@ func (s *certState) CertUsable() bool {
 func (s *certState) CertExpiry() time.Time {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	return s.certExpiryLocked()
+}
+
+func (s *certState) certExpiryLocked() time.Time {
 	if s.cert == nil || s.cert.Leaf == nil {
 		return time.Time{}
 	}
@@ -246,7 +258,6 @@ func (s *certState) getOrProvision(ctx context.Context) (*tls.Certificate, error
 	s.mu.RLock()
 	cached := s.cert
 	rotateAt := s.rotateAt
-	currentProvider := s.provider // capture under RLock before releasing
 	retryAt := s.retryAt
 	revision := s.revision
 	s.mu.RUnlock()
@@ -261,7 +272,7 @@ func (s *certState) getOrProvision(ctx context.Context) (*tls.Certificate, error
 			}
 
 			// A renewal may install only against the revision that started it.
-			s.requestRotation(currentProvider, revision)
+			s.requestRotation(revision)
 			return cached, nil
 		case s.logger != nil && s.unusableLogged.CompareAndSwap(false, true):
 			s.logger.Warn("armtls: cached certificate is outside its validity window, provisioning synchronously", "err", err)
@@ -352,53 +363,77 @@ func (s *certState) provisionNow(ctx context.Context) (*tls.Certificate, error) 
 	pctx, cancel := context.WithTimeout(ctx, s.effectiveRotationTimeout())
 	defer cancel()
 
-	cert, ttl, err := provider.Provision(pctx)
+	cert, ttl, err := s.provision(pctx, provider)
 	if err != nil {
 		if s.logger != nil {
 			s.logger.Warn("armtls: certificate provisioning failed", "err", err)
 		}
 		return nil, fmt.Errorf("armtls: provision certificate: %w", err)
 	}
-	if err := ensureLeaf(cert); err != nil {
-		return nil, err
-	}
-
-	if err := usableForHandshake(cert, time.Now()); err != nil {
-		return nil, err
-	}
-	if ttl == 0 {
-		ttl = s.effectiveTTL()
-	}
-	newRotateAt := time.Now().Add(ttl / 2)
-
-	current, installed := s.installProvisionedCertificate(cert, newRotateAt, revision)
+	current, rotateAt, installed := s.installIfCurrent(cert, ttl, revision)
 	if !installed {
 		if current == nil {
 			return nil, fmt.Errorf("armtls: certificate changed during provisioning")
 		}
 		return current, usableForHandshake(current, time.Now())
 	}
-	s.provisioned.Store(true)
-	s.unusableLogged.Store(false)
 	s.clearCooldown()
 
 	if s.logger != nil {
-		s.logger.Info("armtls: certificate provisioned", "ttl", ttl, "rotateAt", newRotateAt)
+		s.logger.Info("armtls: certificate provisioned", "ttl", ttl, "rotateAt", rotateAt)
 	}
 
 	return cert, nil
 }
 
-func (s *certState) installProvisionedCertificate(cert *tls.Certificate, rotateAt time.Time, revision uint64) (*tls.Certificate, bool) {
+func (s *certState) provision(ctx context.Context, provider CertProvider) (*tls.Certificate, time.Duration, error) {
+	cert, ttl, err := provider.Provision(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	if ttl < 0 {
+		return nil, 0, fmt.Errorf("armtls: provider returned negative certificate TTL %s", ttl)
+	}
+	if err := ensureLeaf(cert); err != nil {
+		return nil, 0, err
+	}
+	if err := usableForHandshake(cert, time.Now()); err != nil {
+		return nil, 0, err
+	}
+	if ttl == 0 {
+		ttl = s.effectiveTTL()
+	}
+	return cert, ttl, nil
+}
+
+func (s *certState) installIfCurrent(cert *tls.Certificate, ttl time.Duration, revision uint64) (*tls.Certificate, time.Time, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.revision != revision {
-		return s.cert, false
+		return s.cert, s.rotateAt, false
 	}
+	return cert, s.installLocked(cert, ttl, s.certExpiryLocked()), true
+}
+
+func (s *certState) installLocked(cert *tls.Certificate, ttl time.Duration, previousExpiry time.Time) time.Time {
+	now := time.Now()
+	delay := certrefresh.MeshDelay(now, previousExpiry, cert.Leaf.NotAfter, certrefresh.HalfLife(ttl))
+	// Certificate deadlines follow the wall clock across clock corrections.
+	s.rotateAt = now.Round(0).Add(delay)
 	s.cert = cert
-	s.rotateAt = rotateAt
-	s.certificateInstalledLocked()
-	return cert, true
+	s.revision++
+	if s.rotationCancel != nil {
+		s.rotationCancel()
+		s.rotationCancel = nil
+	}
+	s.retryAt = time.Time{}
+	if s.retryBackoff != nil {
+		s.retryBackoff.Reset()
+	}
+	s.provisioned.Store(true)
+	s.unusableLogged.Store(false)
+	s.notifyRotationChangedLocked()
+	return s.rotateAt
 }
 
 // clearCooldown drops the negative cache. A success is newer evidence about
@@ -447,63 +482,37 @@ func usableForHandshake(cert *tls.Certificate, now time.Time) error {
 
 // backgroundProvision installs a renewal only while the captured revision is current.
 func (s *certState) backgroundProvision(ctx context.Context, spawnProvider CertProvider, revision uint64) {
-	defer func() {
-		s.mu.Lock()
-		if s.rotationCancel != nil {
-			s.rotationCancel()
-			s.rotationCancel = nil
-		}
-		s.rotating.Store(false)
-		s.notifyRotationEndedLocked()
-		s.mu.Unlock()
-	}()
-
 	ctx, cancel := context.WithTimeout(ctx, s.effectiveRotationTimeout())
 	defer cancel()
 
-	cert, ttl, err := spawnProvider.Provision(ctx)
-	if err == nil {
-		err = ensureLeaf(cert)
-	}
-	if err == nil {
-		err = usableForHandshake(cert, time.Now())
-	}
+	cert, ttl, err := s.provision(ctx, spawnProvider)
 	if err != nil {
+		s.mu.Lock()
+		if s.revision != revision {
+			s.mu.Unlock()
+			return
+		}
+		if s.retryBackoff == nil {
+			s.retryBackoff = backoff.NewExponentialBackOff()
+			s.retryBackoff.InitialInterval = syncProvisionCooldown
+			s.retryBackoff.MaxInterval = time.Minute
+			s.retryBackoff.Reset()
+		}
+		s.retryAt = time.Now().Add(s.retryBackoff.NextBackOff())
+		s.mu.Unlock()
 		if s.logger != nil {
 			s.logger.Warn("armtls: background certificate rotation failed", "err", err)
 		}
 		if s.onRotationFail != nil {
 			s.onRotationFail()
 		}
-		s.mu.Lock()
-		if s.revision == revision {
-			if s.retryBackoff == nil {
-				s.retryBackoff = backoff.NewExponentialBackOff()
-				s.retryBackoff.InitialInterval = syncProvisionCooldown
-				s.retryBackoff.MaxInterval = time.Minute
-				s.retryBackoff.Reset()
-			}
-			s.retryAt = time.Now().Add(s.retryBackoff.NextBackOff())
-		}
-		s.mu.Unlock()
 		return
 	}
 
-	if ttl == 0 {
-		ttl = s.effectiveTTL()
-	}
-	rotateAt := time.Now().Add(ttl / 2)
-	s.mu.Lock()
-	if s.revision != revision {
-		s.mu.Unlock()
+	_, rotateAt, installed := s.installIfCurrent(cert, ttl, revision)
+	if !installed {
 		return
 	}
-	s.cert = cert
-	s.rotateAt = rotateAt
-	s.certificateInstalledLocked()
-	s.mu.Unlock()
-	s.provisioned.Store(true)
-	s.unusableLogged.Store(false)
 	s.clearCooldown()
 
 	if s.logger != nil {
@@ -544,16 +553,7 @@ func (s *certState) SwapProvider(ctx context.Context, provider CertProvider) err
 	// Provision with the new provider BEFORE swapping. This prevents a
 	// readiness gap: if provisioning fails, the old cert and provider
 	// remain active (the mesh stays ready and serves traffic).
-	cert, ttl, err := provider.Provision(ctx)
-	if err == nil {
-		err = ensureLeaf(cert)
-	}
-	if err == nil {
-		// Symmetry with getOrProvision, which refuses to serve a cert outside
-		// its window: caching one here would install a credential the very
-		// next handshake discards, dropping the old cert that still works.
-		err = usableForHandshake(cert, time.Now())
-	}
+	cert, ttl, err := s.provision(ctx, provider)
 	if err != nil {
 		if s.logger != nil {
 			s.logger.Warn("armtls: certificate provisioning failed", "err", err)
@@ -561,20 +561,10 @@ func (s *certState) SwapProvider(ctx context.Context, provider CertProvider) err
 		return fmt.Errorf("armtls: provision certificate: %w", err)
 	}
 
-	if ttl == 0 {
-		ttl = s.effectiveTTL()
-	}
-	rotateAt := time.Now().Add(ttl / 2)
-
-	// Swap atomically: old cert served until this lock is released.
 	s.mu.Lock()
 	s.provider = provider
-	s.cert = cert
-	s.rotateAt = rotateAt
-	s.certificateInstalledLocked()
+	rotateAt := s.installLocked(cert, ttl, time.Time{})
 	s.mu.Unlock()
-	s.provisioned.Store(true)
-	s.unusableLogged.Store(false)
 
 	// A new provider is a different certificate source; a failure cached
 	// against the old one says nothing about it.
@@ -591,8 +581,9 @@ func (s *certState) SwapProvider(ctx context.Context, provider CertProvider) err
 // Use WarmUp to eagerly provision the certificate at startup and CertReady
 // to gate readiness probes.
 type CertManager struct {
-	state     *certState
-	clientCAs *atomic.Pointer[x509.CertPool]
+	state        *certState
+	clientCAs    *atomic.Pointer[x509.CertPool]
+	clientPolicy *atomic.Pointer[VerifyPolicy]
 }
 
 // WarmUp eagerly provisions the certificate. Call this at startup (after
@@ -639,6 +630,20 @@ func (m *CertManager) UpdateClientCA(ca *x509.Certificate) {
 	if m.clientCAs != nil {
 		m.clientCAs.Store(certPoolOf(ca))
 	}
+}
+
+// UpdateClientPolicy replaces the policy a ClientPolicy listener verifies
+// client certificates against, from the next handshake on: for a peer set
+// that changes at run time (a Trust Authority replica set's accepted builds).
+func (m *CertManager) UpdateClientPolicy(policy *VerifyPolicy) error {
+	if m.clientPolicy == nil {
+		return errors.New("armtls: the listener has no ClientPolicy")
+	}
+	if err := requirePins(policy.Policy); err != nil {
+		return err
+	}
+	m.clientPolicy.Store(policy)
+	return nil
 }
 
 // NewServerTLSConfig creates a tls.Config for an armTLS server. The private
@@ -691,6 +696,7 @@ func NewServerTLSConfig(cfg *ServerConfig) (*tls.Config, *CertManager, error) {
 	// mTLS: require and verify client certificates. A listener authenticates
 	// its peers one way.
 	var clientCAs *atomic.Pointer[x509.CertPool]
+	var clientPolicy *atomic.Pointer[VerifyPolicy]
 	if cfg.ClientCA != nil && cfg.ClientPolicy != nil {
 		return nil, nil, fmt.Errorf("armtls: ClientCA and ClientPolicy are mutually exclusive (ClientPolicy admits a self-issued armTLS peer, which ClientCA exists to refuse)")
 	}
@@ -708,11 +714,16 @@ func NewServerTLSConfig(cfg *ServerConfig) (*tls.Config, *CertManager, error) {
 		if err := requirePins(cfg.ClientPolicy.Policy); err != nil {
 			return nil, nil, err
 		}
+		clientPolicy = new(atomic.Pointer[VerifyPolicy])
+		clientPolicy.Store(cfg.ClientPolicy)
 		tlsCfg.ClientAuth = tls.RequireAnyClientCert
-		tlsCfg.VerifyPeerCertificate = verifyPeerCallback(cfg.ClientPolicy, x509.ExtKeyUsageClientAuth)
+		// Read per handshake: UpdateClientPolicy replaces it.
+		tlsCfg.VerifyPeerCertificate = func(raw [][]byte, chains [][]*x509.Certificate) error {
+			return verifyPeerCallback(clientPolicy.Load(), x509.ExtKeyUsageClientAuth)(raw, chains)
+		}
 	}
 
-	return tlsCfg, &CertManager{state: state, clientCAs: clientCAs}, nil
+	return tlsCfg, &CertManager{state: state, clientCAs: clientCAs, clientPolicy: clientPolicy}, nil
 }
 
 // clientCAsPerHandshake reads the client CA pool once per connection, so a
@@ -770,8 +781,10 @@ func NewClientTLSConfig(cfg *ClientConfig) (*tls.Config, *CertManager, error) {
 	if cfg.Policy == nil {
 		return nil, nil, fmt.Errorf("armtls: Policy is required: the client verifies the server's evidence against it on every handshake")
 	}
-	if err := requirePins(cfg.Policy.Policy); err != nil {
-		return nil, nil, err
+	if cfg.Current == nil {
+		if err := requirePins(cfg.Policy.Policy); err != nil {
+			return nil, nil, err
+		}
 	}
 
 	tlsCfg := &tls.Config{
@@ -781,6 +794,21 @@ func NewClientTLSConfig(cfg *ClientConfig) (*tls.Config, *CertManager, error) {
 	refuseResumption(tlsCfg)
 
 	tlsCfg.VerifyPeerCertificate = verifyPeerCallback(cfg.Policy, x509.ExtKeyUsageServerAuth)
+	if current := cfg.Current; current != nil {
+		tlsCfg.VerifyPeerCertificate = func(raw [][]byte, chains [][]*x509.Certificate) error {
+			policy, err := current()
+			if err == nil && policy == nil {
+				policy = &VerifyPolicy{}
+			}
+			if err == nil {
+				err = requirePins(policy.Policy)
+			}
+			if err != nil {
+				return fmt.Errorf("armtls: the current pins: %w", err)
+			}
+			return verifyPeerCallback(policy, x509.ExtKeyUsageServerAuth)(raw, chains)
+		}
+	}
 
 	var mgr *CertManager
 

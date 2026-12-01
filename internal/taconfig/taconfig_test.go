@@ -167,3 +167,76 @@ func TestParseRefusesAnUndeclaredField(t *testing.T) {
 		t.Fatal("Parse accepted a setting Trust Authority does not define")
 	}
 }
+
+// A replica set's launch file pins only node images that bind their launch,
+// the rule every nodes entry of its chain follows; a single Trust Authority keeps its
+// unbound pins.
+func TestParseRefusesUnboundNodesForAReplicaSet(t *testing.T) {
+	_, operatorPEM := testKey(t)
+	_, anchorPEM := testKey(t)
+	document := testDocument(t, operatorPEM, anchorPEM)
+	unbound, err := refvalues.Format(refvalues.ReferenceValues{Family: teetypes.FamilySNP, Images: []remote.ImagePin{{Name: "worker", Digest: bytes.Repeat([]byte{0x22}, refvalues.DigestSize)}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	document.Nodes = string(unbound)
+	if _, err := Parse(render(t, document)); err != nil {
+		t.Fatalf("a single Trust Authority with an unbound node pin: %v", err)
+	}
+	document.HA = &HA{Endpoints: []string{"10.0.0.11:8443", "10.0.0.12:8443", "10.0.0.13:8443"}}
+	if _, err := Parse(render(t, document)); err == nil || !strings.Contains(err.Error(), "binds no launch") {
+		t.Fatalf("a replica set with an unbound node pin: %v", err)
+	}
+	document.Nodes = testNodePins(t, anchorPEM)
+	if _, err := Parse(render(t, document)); err != nil {
+		t.Fatalf("a replica set with a bound node pin: %v", err)
+	}
+}
+
+func TestParseEmptyNodesRequiresAReplicaSetAndExplicitFamily(t *testing.T) {
+	_, operatorPEM := testKey(t)
+	_, anchorPEM := testKey(t)
+	document := testDocument(t, operatorPEM, anchorPEM)
+	document.HA = &HA{Endpoints: []string{"ta.example:8443"}}
+	for _, family := range []teetypes.Family{teetypes.FamilySNP, teetypes.FamilyTDX} {
+		empty, err := refvalues.Render(refvalues.ReferenceValues{Family: family})
+		if err != nil {
+			t.Fatal(err)
+		}
+		document.Nodes = string(empty)
+		cfg, err := Parse(render(t, document))
+		if err != nil || !cfg.Nodes.Empty() || cfg.Nodes.Family != family {
+			t.Fatalf("empty %s replica set: %+v, %v", family, cfg, err)
+		}
+		standalone := document
+		standalone.HA = nil
+		if _, err := Parse(render(t, standalone)); err == nil {
+			t.Fatal("standalone Trust Authority accepted empty nodes")
+		}
+	}
+	for _, invalid := range []string{"", `{}`, `{"schema_version":"1","measurements":[]}`, `{"schema_version":"1","tee":"unknown","measurements":[]}`} {
+		document.Nodes = invalid
+		if _, err := Parse(render(t, document)); err == nil {
+			t.Fatalf("replica set accepted nodes %q", invalid)
+		}
+	}
+}
+
+func TestParsePolicyInputName(t *testing.T) {
+	_, operatorPEM := testKey(t)
+	_, anchorPEM := testKey(t)
+	document := testDocument(t, operatorPEM, anchorPEM)
+	document.HA = &HA{Endpoints: []string{"ta.example:8443"}}
+	for _, name := range []string{"", "policy-input", "policy.input", "-invalid", "invalid/entry", "cds-" + document.ClusterID + "-head", strings.Repeat("a", 254)} {
+		document.HA.InputConfigMap = name
+		cfg, err := Parse(render(t, document))
+		valid := name == "" || name == "policy-input" || name == "policy.input"
+		if valid {
+			if err != nil || cfg.HA == nil || cfg.HA.InputConfigMap != name {
+				t.Fatalf("input %q: %+v, %v", name, cfg, err)
+			}
+		} else if err == nil || !strings.Contains(err.Error(), "ha.inputConfigMap") {
+			t.Fatalf("input %q: %v", name, err)
+		}
+	}
+}

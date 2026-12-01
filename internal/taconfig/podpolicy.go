@@ -20,7 +20,7 @@ func (c *Config) ValidatePodAuthorities() error {
 }
 
 // ValidatePodNodeAuthorities applies the measured Pod authority boundary to a
-// current node set, including replacements accepted by an HA decree. Reject
+// current node set, including replacements a replica set's chain carries. Reject
 // the whole set on an overlap; never merge it with the bootstrap identities.
 func ValidatePodNodeAuthorities(pods, nodes []remote.ImagePin) error {
 	if len(pods) == 0 {
@@ -38,6 +38,12 @@ func ValidatePodNodeAuthorities(pods, nodes []remote.ImagePin) error {
 		authorities = append(authorities, key)
 	}
 	return distinctPodAuthorities(pods, authorities)
+}
+
+// ValidatePodOperatorAuthorities refuses operator keys that name a Pod launch
+// key: a replica set's operator-keys entry is held to the launch file's rule.
+func ValidatePodOperatorAuthorities(pods []remote.ImagePin, keys []*ecdsa.PublicKey) error {
+	return distinctPodAuthorities(pods, keys)
 }
 
 func distinctPodAuthorities(pods []remote.ImagePin, authorities []*ecdsa.PublicKey) error {

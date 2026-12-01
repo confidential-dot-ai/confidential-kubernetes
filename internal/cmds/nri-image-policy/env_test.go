@@ -3,6 +3,7 @@ package nriimagepolicy
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -717,5 +718,38 @@ func TestPodAdjustmentRoleComesFromTheFinalMountSet(t *testing.T) {
 	// Unedited, the Pod guest's final mount set still carries its role.
 	if err := gate(newGuest(), nil); err != nil && strings.Contains(err.Error(), "private credential volume") {
 		t.Fatalf("the unedited mount set lost the credential volume: %v", err)
+	}
+}
+
+// A restarted enforcer refuses a node service's create until it has recorded
+// the node service already running, then refuses a second node-service pod by
+// the rule.
+func TestASecondNodeServiceWaitsUntilTheRunningOneIsRecorded(t *testing.T) {
+	p := nodeServicePlugin(t, nil)
+	// Starting: Synchronize defers recording the containers that run.
+	p.ready.Store(false)
+	running := nodeServicePod(testSandboxID, testPodUID)
+	if _, err := p.Synchronize(t.Context(), []*api.PodSandbox{running}, []*api.Container{nodeServiceLaunch(running)}); err != nil {
+		t.Fatal(err)
+	}
+	second := nodeServicePod("def456sandbox", "66666666-7777-8888-9999-000000000000")
+	ctr := nodeServiceLaunch(second)
+	ctr.Id = "2" + nodeServiceContainerID[1:]
+	req := &api.ValidateContainerAdjustmentRequest{Pod: second, Container: ctr}
+
+	if err := p.ValidateContainerAdjustment(t.Context(), req); !errors.Is(err, errNodeServiceAwaitsRecovery) {
+		t.Fatalf("before the running node service was recorded: %v, want %v", err, errNodeServiceAwaitsRecovery)
+	}
+	if grant, err := ReadNodeServiceGrant(p.nodeServiceGrants.dir, ctr.GetId()); err != nil || grant.Granted() {
+		t.Fatalf("ReadNodeServiceGrant = %+v, %v, want no grant", grant, err)
+	}
+	if refusal := p.inventory.denial(second.GetId()); refusal != nil {
+		t.Fatalf("the wait recorded the refusal %v against the pod", refusal)
+	}
+
+	p.SetReady()
+	p.RunDeferredCheck(t.Context())
+	if err := p.ValidateContainerAdjustment(t.Context(), req); err == nil || !strings.Contains(err.Error(), "one pod on the node") {
+		t.Fatalf("once recorded: %v, want a refusal naming the rule", err)
 	}
 }
