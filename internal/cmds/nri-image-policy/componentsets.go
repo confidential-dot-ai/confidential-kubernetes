@@ -31,7 +31,7 @@ func (p *plugin) admitOnComponentSets(ctx context.Context, cfg *config, pod *api
 			"namespace", pod.GetNamespace(), "pod", pod.GetName(), "container", ctr.GetName(), "error", err)
 		recorded = nil
 	}
-	launch := p.observedLaunch(ctx, p.observeContainer(pod, ctr, imageRef))
+	launch := p.observedLaunch(ctx, p.observeContainer(ctx, pod, ctr, imageRef))
 	refusal := p.componentSetRefusal(pod.GetId(), append(recorded, p.sandboxContainer(launch)))
 	if refusal != nil && cfg.Policy.Mode == ModeAudit {
 		p.logger.Warn("audit mode: admitting a start the component sets in force refuse",
@@ -90,9 +90,17 @@ func (p *plugin) recoveredPod(sandboxID string) bool {
 }
 
 // admittedByAnEntry reports whether the measured base or an entry snap holds
-// in force admits the container.
+// in force admits the container. A file bind recorded without provenance is
+// judged on its source alone: the check of each running container stays the
+// judge of its fs-verity digest.
 func (p *plugin) admittedByAnEntry(snap *policySnapshot, c workloadclaims.SandboxContainer) bool {
-	launch := c.Running()
+	var unmeasured []string
+	for _, m := range c.Mounts {
+		if unprovenFileBind(m) {
+			unmeasured = append(unmeasured, m.Destination)
+		}
+	}
+	launch := c.Running().DeferVerity(unmeasured...)
 	return p.policy.baseAdmits(launch, launchFinal) || snap.admits(launch, launchFinal)
 }
 

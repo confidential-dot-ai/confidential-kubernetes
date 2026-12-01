@@ -94,6 +94,10 @@ type Wrapper struct {
 	// NodeServiceGrantDir is where admission records the containers it
 	// admitted as a node service (nriimagepolicy.NodeServiceGrantDir).
 	NodeServiceGrantDir string
+	// VerityStartDir is where admission records the containers whose start
+	// waits on the start check's fs-verity measurement
+	// (nriimagepolicy.VerityStartDir).
+	VerityStartDir string
 	// CopyDir is where the checked process of an allowed exec is copied, on a
 	// filesystem every node has writable.
 	CopyDir string
@@ -121,6 +125,7 @@ func New(stderr io.Writer) Wrapper {
 		ExecGrantDir:        nriimagepolicy.ExecGrantDir,
 		CapGrantDir:         nriimagepolicy.CapabilityGrantDir,
 		NodeServiceGrantDir: nriimagepolicy.NodeServiceGrantDir,
+		VerityStartDir:      nriimagepolicy.VerityStartDir,
 		CopyDir:             "/run",
 		Stdin:               os.Stdin,
 		Exec:                syscall.Exec,
@@ -169,11 +174,19 @@ func (w Wrapper) Run(argv []string) int {
 			return w.deny(g, fmt.Sprintf("%s: %v", programName, err))
 		}
 	}
+	if g.verb == "run" {
+		if err := w.refuseUncheckedRun(g.rest); err != nil {
+			return w.deny(g, fmt.Sprintf("%s: %v", programName, err))
+		}
+	}
 	if !filepath.IsAbs(w.RealRunc) {
 		return w.deny(g, fmt.Sprintf("%s: real runtime path %q is not absolute", programName, w.RealRunc))
 	}
 	if g.verb == "start" {
 		if err := w.requirePodStart(g); err != nil {
+			return w.deny(g, fmt.Sprintf("%s: %v", programName, err))
+		}
+		if err := w.requireVerityStart(g); err != nil {
 			return w.deny(g, fmt.Sprintf("%s: %v", programName, err))
 		}
 	}
