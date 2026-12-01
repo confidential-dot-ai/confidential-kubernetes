@@ -1071,3 +1071,108 @@ func TestReplicaLearnsItsSlot(t *testing.T) {
 		t.Fatalf("a replica at no endpoint: slot %d, start %v", got, err)
 	}
 }
+
+// A store read that did not verify leaves nothing behind for a write to judge
+// a member by: the write compares a pong with the head its own read verified.
+func TestUnverifiedStoreHeadKeepsAMemberAhead(t *testing.T) {
+	s := newSet(t, 3)
+	s.bootstrap()
+	n := s.node(2)
+	stale := s.store.Clone()
+	n.setStore(stale) // the store withholds the write below from this replica
+	n.cancel()        // no rounds: only the pong set below
+	time.Sleep(T)
+	old := n.State().Head
+	head := s.write(0)
+	bogus, _ := json.Marshal(cdschain.Head{V: cdschain.Version, Cluster: "lane", Seq: head.Seq + 1000, Hash: cdschain.Hash{1}})
+	if _, err := n.reconcile(context.Background(), stale, bogus); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("a head that names no entry: %v", err)
+	}
+	n.mu.Lock()
+	n.heard[0] = heard{key: n.state.Members[0], at: time.Now(), seq: head.Seq}
+	below, at := n.memberAheadSeqLocked(old.Seq), n.memberAheadSeqLocked(head.Seq)
+	n.mu.Unlock()
+	if below != head.Seq || at != 0 {
+		t.Fatalf("ahead of %d = %d, ahead of %d = %d", old.Seq, below, head.Seq, at)
+	}
+	if _, _, err := n.commit(context.Background(), fixed(s.entry(old, 2)), false); !errors.Is(err, ErrUnavailable) || !strings.Contains(err.Error(), "gossiped head") {
+		t.Fatalf("a write below a gossiped head after an unverified read: %v", err)
+	}
+}
+
+// repairLosingStore loses every swap to the head seq it names, as a store
+// whose head object changed under a repair does.
+type repairLosingStore struct {
+	Store
+	seq uint64
+}
+
+func (l repairLosingStore) CASHead(ctx context.Context, old, next []byte) error {
+	var h cdschain.Head
+	if json.Unmarshal(next, &h) == nil && h.Seq == l.seq {
+		return ErrConflict
+	}
+	return l.Store.CASHead(ctx, old, next)
+}
+
+// A write follows the head the store is swapped from: while the store stays
+// behind the replica's own head, no entry is written past the gap.
+func TestWriteWaitsForTheStoreToHoldItsHead(t *testing.T) {
+	s := newSet(t, 1)
+	s.bootstrap()
+	n := s.node(0)
+	n.cancel() // no rounds: the store is repaired by the write's own read only
+	time.Sleep(T)
+	old := n.State().Head
+	n.setStore(repairLosingStore{Store: s.store, seq: old.Seq + 1})
+	if err := n.adopt([]cdschain.Entry{s.entry(old, 1)}, "a peer"); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err := n.commit(context.Background(), func(state *cdschain.State) (cdschain.Entry, error) {
+		return s.entry(state.Head, 2), nil
+	}, false)
+	if !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("a write past a head the store does not hold: %v", err)
+	}
+	raw, _ := s.store.GetHead(context.Background())
+	var h cdschain.Head
+	if json.Unmarshal(raw, &h) != nil || h != old {
+		t.Fatalf("the store moved to %s past the entry it lacks", raw)
+	}
+}
+
+// A write is judged by what the store held when read, not by the head the
+// replica then wrote forward: a store behind a member's pong refuses the
+// write even after the replica repaired it.
+func TestWriteRefusedWhenTheStoreWasBehindAGossipedHead(t *testing.T) {
+	s := newSet(t, 3)
+	s.bootstrap()
+	n := s.node(2)
+	stale := s.store.Clone()
+	n.setStore(stale)
+	n.cancel() // no rounds: only the pong and the entry set below
+	time.Sleep(T)
+	old := n.State().Head
+	e := s.entry(old, 1)
+	if _, done, err := s.node(0).Submit(context.Background(), e); err != nil || !done {
+		t.Fatalf("write: done=%v %v", done, err)
+	}
+	if err := n.adopt([]cdschain.Entry{e}, "a peer"); err != nil {
+		t.Fatal(err)
+	}
+	head := n.State().Head
+	n.mu.Lock()
+	n.heard[0] = heard{key: n.state.Members[0], at: time.Now(), seq: head.Seq}
+	n.mu.Unlock()
+	_, _, err := n.commit(context.Background(), func(state *cdschain.State) (cdschain.Entry, error) {
+		return s.entry(state.Head, 2), nil
+	}, false)
+	if !errors.Is(err, ErrUnavailable) || !strings.Contains(err.Error(), "gossiped head") {
+		t.Fatalf("a write after a store read below a gossiped head: %v", err)
+	}
+	raw, _ := stale.GetHead(context.Background())
+	var h cdschain.Head
+	if json.Unmarshal(raw, &h) != nil || h.Seq > head.Seq {
+		t.Fatalf("the withholding store moved to %s", raw)
+	}
+}
