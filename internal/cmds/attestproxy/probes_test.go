@@ -195,6 +195,19 @@ func TestServeProbes(t *testing.T) {
 	}
 }
 
+func TestServeProbesReturnsServeError(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := serveProbes(ctx, listener, "/run/api.sock"); err == nil {
+		t.Error("serveProbes on a closed listener = nil, want an error")
+	}
+}
+
 func TestProbesCmdRejectsBadFlags(t *testing.T) {
 	taken, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
