@@ -6,7 +6,6 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/json"
-	"encoding/pem"
 	"io"
 	"maps"
 	"math/big"
@@ -18,11 +17,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-tdx-guest/pcs"
+
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/sitecollateral"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/certutil"
 )
 
-const tcbInfoName = "https://api.trustedservices.intel.com/tdx/certification/v4/tcb?fmspc=00a06d080000"
+var tcbInfoName = pcs.TcbInfoURL("00a06d080000")
 
 // issuerChainValue returns a percent-encoded one-certificate chain and its expiry.
 func issuerChainValue(t *testing.T) (string, time.Time) {
@@ -37,11 +38,7 @@ func issuerChainValue(t *testing.T) (string, time.Time) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	chain := pem.EncodeToMemory(&pem.Block{
-		Type:  "CERTIFICATE",
-		Bytes: der,
-	})
-	return url.QueryEscape(string(chain)), notAfter
+	return url.QueryEscape(string(certutil.EncodeCertPEM(der))), notAfter
 }
 
 type roundTrip func(*http.Request) (*http.Response, error)
@@ -59,8 +56,8 @@ func TestCaptureRecordsIntelResponses(t *testing.T) {
 				StatusCode: status,
 				Status:     http.StatusText(status),
 				Header: http.Header{
-					"Tcb-Info-Issuer-Chain": {chain},
-					"Request-Id":            {"unrelated"},
+					pcs.TcbInfoIssuerChainPhrase: {chain},
+					"Request-Id":                 {"unrelated"},
 				},
 				Body: io.NopCloser(strings.NewReader("body of " + r.URL.Path)),
 			}, nil
@@ -77,8 +74,14 @@ func TestCaptureRecordsIntelResponses(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if string(body) != "body of /tdx/certification/v4/tcb" || len(header) != 1 || header["Tcb-Info-Issuer-Chain"][0] != chain {
-			t.Fatalf("got body %q and headers %v", body, header)
+		if string(body) != "body of /tdx/certification/v4/tcb" {
+			t.Fatalf("got body %q", body)
+		}
+		if len(header) != 1 {
+			t.Fatalf("got headers %v, want only the issuer chain", header)
+		}
+		if header[pcs.TcbInfoIssuerChainPhrase][0] != chain {
+			t.Fatalf("got issuer chain %q, want %q", header[pcs.TcbInfoIssuerChainPhrase][0], chain)
 		}
 	}
 	if len(responses.responses) != 1 || !responses.issuerDeadline.Equal(notAfter) {
@@ -110,17 +113,17 @@ func TestCandidateRoundTrip(t *testing.T) {
 	names := []string{
 		"https://certificates.trustedservices.intel.com/IntelSGXRootCA.der",
 		tcbInfoName,
-		"https://api.trustedservices.intel.com/tdx/certification/v4/qe/identity",
-		"https://api.trustedservices.intel.com/sgx/certification/v4/pckcrl?ca=platform&encoding=der",
+		pcs.QeIdentityURL(),
+		pcs.PckCrlURL("platform"),
 	}
 	var prepared intelResponses
 	for i, name := range names {
-		response := intelResponse{
+		response := sitecollateral.Response{
 			Name: name,
 			Body: []byte("body of " + name),
 		}
 		if i > 0 {
-			response.Header = http.Header{"Tcb-Info-Issuer-Chain": {chain}}
+			response.Header = http.Header{pcs.TcbInfoIssuerChainPhrase: {chain}}
 		}
 		if err := prepared.record(response); err != nil {
 			t.Fatal(err)
@@ -139,8 +142,17 @@ func TestCandidateRoundTrip(t *testing.T) {
 	if err := json.Unmarshal(raw, &m); err != nil {
 		t.Fatal(err)
 	}
-	if m.Generation != 7 || m.Target != "inventory" || !m.ExpiresAt.Equal(expires) || len(m.Objects) != intelObjectCount {
-		t.Fatalf("unexpected manifest %+v", m)
+	if m.Generation != 7 {
+		t.Fatalf("manifest generation %d, want 7", m.Generation)
+	}
+	if m.Target != "inventory" {
+		t.Fatalf("manifest target %q, want inventory", m.Target)
+	}
+	if !m.ExpiresAt.Equal(expires) {
+		t.Fatalf("manifest expiry %s, want %s", m.ExpiresAt, expires)
+	}
+	if len(m.Objects) != sitecollateral.IntelObjectCount {
+		t.Fatalf("manifest names %d objects, want %d", len(m.Objects), sitecollateral.IntelObjectCount)
 	}
 	objects := filepath.Join(out, "objects")
 	loaded, err := loadResponses(objects, &m)
@@ -156,7 +168,7 @@ func TestCandidateRoundTrip(t *testing.T) {
 	for want, change := range map[string]func(*sitecollateral.Object){
 		"invalid digest":    func(o *sitecollateral.Object) { o.SHA256 = strings.Repeat("Z", 64) },
 		"unexpected header": func(o *sitecollateral.Object) { o.Header = http.Header{"Etag": {"1"}} },
-		"issuer":            func(o *sitecollateral.Object) { o.Header = http.Header{"Tcb-Info-Issuer-Chain": {"not%20pem"}} },
+		"issuer":            func(o *sitecollateral.Object) { o.Header = http.Header{pcs.TcbInfoIssuerChainPhrase: {"not%20pem"}} },
 	} {
 		changed := sitecollateral.Manifest{Objects: maps.Clone(m.Objects)}
 		object := changed.Objects[tcbInfoName]

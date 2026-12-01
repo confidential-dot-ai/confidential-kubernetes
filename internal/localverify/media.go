@@ -13,7 +13,12 @@ import (
 )
 
 // IntelMediaDeadline verifies the candidate against a quote enrolled for this target.
-func IntelMediaDeadline(ctx context.Context, quote []byte, getter trust.HTTPSGetter, at time.Time) (time.Time, error) {
+func IntelMediaDeadline(
+	ctx context.Context,
+	quote []byte,
+	getter trust.HTTPSGetter,
+	at time.Time,
+) (time.Time, error) {
 	input := tdx.TdxEvidence{Quote: base64.StdEncoding.EncodeToString(quote)}
 	evidence, err := json.Marshal(input)
 	if err != nil {
@@ -35,7 +40,12 @@ func IntelMediaDeadline(ctx context.Context, quote []byte, getter trust.HTTPSGet
 
 // The initial verification establishes the start of the signed PCK validity window. DCAP exposes a
 // verdict at a given instant, and X.509 NotAfter has one-second resolution.
-func pckDeadline(ctx context.Context, evidence tdx.TdxEvidence, at, end time.Time) (time.Time, error) {
+func pckDeadline(
+	ctx context.Context,
+	evidence tdx.TdxEvidence,
+	at time.Time,
+	end time.Time,
+) (time.Time, error) {
 	valid := func(when time.Time) bool {
 		_, err := tdx.VerifyEvidence(evidence, teetypes.VerifyParams{}, tdx.Options{Now: when})
 		return err == nil

@@ -16,8 +16,10 @@ func TestCheckRejectsExtraOrCorruptObjects(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "manifest.json")
 	m := sitecollateral.Manifest{
-		Target: "inventory", Generation: 1, ExpiresAt: time.Now().Add(time.Hour),
-		Objects: map[string]sitecollateral.Object{"unexpected": {}},
+		Target:     "inventory",
+		Generation: 1,
+		ExpiresAt:  time.Now().Add(time.Hour),
+		Objects:    map[string]sitecollateral.Object{"unexpected": {}},
 	}
 	run := func(want string) {
 		t.Helper()

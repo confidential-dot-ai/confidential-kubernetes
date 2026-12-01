@@ -2,7 +2,6 @@ package collateral
 
 import (
 	"context"
-	"crypto/sha256"
 	"crypto/x509"
 	"encoding/json"
 	"errors"
@@ -17,17 +16,16 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/go-tdx-guest/pcs"
 	"github.com/google/go-tdx-guest/verify/trust"
 	"github.com/spf13/cobra"
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/localverify"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/readutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/sitecollateral"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/strictjson"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/certutil"
 )
-
-// intelObjectCount is the TCB Info, QE identity, PCK CRL and root CRL of one platform.
-const intelObjectCount = 4
 
 func NewCmd() *cobra.Command {
 	root := &cobra.Command{
@@ -47,13 +45,19 @@ func prepareIntel() *cobra.Command {
 		Short: "Collect and validate Intel responses on a connected, time-synchronized workstation",
 		Args:  cobra.ExactArgs(4),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			generation, err := strconv.ParseUint(args[2], 10, 64)
-			if err != nil || generation == 0 || args[1] == "" {
+			quote, target, out := args[0], args[1], args[3]
+			generation, ok := positiveGeneration(args[2])
+			if !ok || target == "" {
 				return errors.New("supply an inventory ID and positive generation")
 			}
-			return prepare(cmd.Context(), args[0], args[1], generation, args[3], cmd.OutOrStdout())
+			return prepare(cmd.Context(), quote, target, generation, out, cmd.OutOrStdout())
 		},
 	}
+}
+
+func positiveGeneration(text string) (uint64, bool) {
+	generation, err := strconv.ParseUint(text, 10, 64)
+	return generation, err == nil && generation != 0
 }
 
 func checkIntel() *cobra.Command {
@@ -67,20 +71,9 @@ func checkIntel() *cobra.Command {
 	}
 }
 
-// intelResponse is one Intel response, named by the URL the quote verifier requests.
-type intelResponse struct {
-	Name   string
-	Header http.Header
-	Body   []byte
-}
-
-func (r intelResponse) digest() string {
-	return fmt.Sprintf("%x", sha256.Sum256(r.Body))
-}
-
 // intelResponses answers the quote verifier from the responses of one target.
 type intelResponses struct {
-	responses []intelResponse
+	responses []sitecollateral.Response
 	// issuerDeadline is the earliest expiry among the issuer certificates.
 	issuerDeadline time.Time
 }
@@ -96,7 +89,11 @@ func (r *intelResponses) Get(name string) (map[string][]string, []byte, error) {
 
 // deadline verifies the enrolled quote through getter and returns the earliest
 // expiry of the responses, their issuers and the quote's PCK chain.
-func (r *intelResponses) deadline(ctx context.Context, quotePath string, getter trust.HTTPSGetter) (time.Time, error) {
+func (r *intelResponses) deadline(
+	ctx context.Context,
+	quotePath string,
+	getter trust.HTTPSGetter,
+) (time.Time, error) {
 	quote, err := os.ReadFile(quotePath)
 	if err != nil {
 		return time.Time{}, err
@@ -105,7 +102,7 @@ func (r *intelResponses) deadline(ctx context.Context, quotePath string, getter 
 	if err != nil {
 		return time.Time{}, err
 	}
-	if len(r.responses) != intelObjectCount {
+	if len(r.responses) != sitecollateral.IntelObjectCount {
 		return time.Time{}, errors.New("expected exactly the four Intel objects required by this target")
 	}
 	if !r.issuerDeadline.IsZero() && r.issuerDeadline.Before(end) {
@@ -115,7 +112,16 @@ func (r *intelResponses) deadline(ctx context.Context, quotePath string, getter 
 }
 
 // record keeps response, replacing an earlier response of the same name.
-func (r *intelResponses) record(response intelResponse) error {
+func (r *intelResponses) record(response sitecollateral.Response) error {
+	if err := r.readIssuerChains(response); err != nil {
+		return err
+	}
+	r.replaceOrAppend(response)
+	return nil
+}
+
+// readIssuerChains checks the issuer chains of response and keeps the earliest issuer expiry.
+func (r *intelResponses) readIssuerChains(response sitecollateral.Response) error {
 	for header, values := range response.Header {
 		if !isIssuerChainHeader(header) || len(values) != 1 {
 			return fmt.Errorf("unexpected header %q in %s", header, response.Name)
@@ -130,14 +136,17 @@ func (r *intelResponses) record(response intelResponse) error {
 			}
 		}
 	}
+	return nil
+}
+
+func (r *intelResponses) replaceOrAppend(response sitecollateral.Response) {
 	for i := range r.responses {
 		if r.responses[i].Name == response.Name {
 			r.responses[i] = response
-			return nil
+			return
 		}
 	}
 	r.responses = append(r.responses, response)
-	return nil
 }
 
 func isIssuerChainHeader(name string) bool {
@@ -158,7 +167,7 @@ func (r *intelResponses) manifest(target string, generation uint64, expiresAt ti
 	objects := make(map[string]sitecollateral.Object, len(r.responses))
 	for _, response := range r.responses {
 		objects[response.Name] = sitecollateral.Object{
-			SHA256: response.digest(),
+			SHA256: sitecollateral.Digest(response.Body),
 			Header: response.Header,
 		}
 	}
@@ -197,7 +206,7 @@ func (c *capture) Get(name string) (map[string][]string, []byte, error) {
 	if err != nil {
 		return nil, nil, fmt.Errorf("fetch Intel object %s: %w", name, err)
 	}
-	response := intelResponse{
+	response := sitecollateral.Response{
 		Name:   name,
 		Header: issuerChainHeaders(resp.Header),
 		Body:   body,
@@ -219,9 +228,9 @@ func isIntelCollateralURL(u *url.URL) bool {
 func issuerChainHeaders(all http.Header) http.Header {
 	kept := make(http.Header)
 	for _, name := range []string{
-		"Sgx-Enclave-Identity-Issuer-Chain",
-		"Sgx-Pck-Crl-Issuer-Chain",
-		"Tcb-Info-Issuer-Chain",
+		pcs.SgxQeIdentityIssuerChainPhrase,
+		pcs.SgxPckCrlIssuerChainPhrase,
+		pcs.TcbInfoIssuerChainPhrase,
 	} {
 		if values := all.Values(name); len(values) > 0 {
 			kept[name] = values
@@ -245,14 +254,21 @@ func intelClient() *http.Client {
 }
 
 func readObject(r io.Reader) ([]byte, error) {
-	b, err := io.ReadAll(io.LimitReader(r, sitecollateral.MaxObjectBytes+1))
-	if len(b) > sitecollateral.MaxObjectBytes {
+	b, err := readutil.ReadAll(r, sitecollateral.MaxObjectBytes)
+	if errors.Is(err, readutil.ErrTooLarge) {
 		return nil, fmt.Errorf("object exceeds %d bytes", sitecollateral.MaxObjectBytes)
 	}
 	return b, err
 }
 
-func prepare(ctx context.Context, quote, target string, generation uint64, out string, w io.Writer) error {
+func prepare(
+	ctx context.Context,
+	quote string,
+	target string,
+	generation uint64,
+	out string,
+	w io.Writer,
+) error {
 	var responses intelResponses
 	client := intelClient()
 	defer client.CloseIdleConnections()
@@ -283,7 +299,7 @@ func (r *intelResponses) write(out string, manifest sitecollateral.Manifest) err
 		return err
 	}
 	for _, response := range r.responses {
-		if err := os.WriteFile(filepath.Join(objects, response.digest()), response.Body, 0600); err != nil {
+		if err := os.WriteFile(filepath.Join(objects, sitecollateral.Digest(response.Body)), response.Body, 0600); err != nil {
 			return err
 		}
 	}
@@ -306,7 +322,13 @@ func readManifestFile(path string) ([]byte, error) {
 	return raw, nil
 }
 
-func check(ctx context.Context, quote, path, dir string, w io.Writer) error {
+func check(
+	ctx context.Context,
+	quote string,
+	path string,
+	dir string,
+	w io.Writer,
+) error {
 	raw, err := readManifestFile(path)
 	if err != nil {
 		return err
@@ -335,7 +357,7 @@ func check(ctx context.Context, quote, path, dir string, w io.Writer) error {
 
 // loadResponses reads the objects m names from dir and checks their digests.
 func loadResponses(dir string, m *sitecollateral.Manifest) (*intelResponses, error) {
-	if len(m.Objects) != intelObjectCount {
+	if len(m.Objects) != sitecollateral.IntelObjectCount {
 		return nil, errors.New("expected exactly four Intel objects in Intel-only media")
 	}
 	root, err := os.OpenRoot(dir)
@@ -352,12 +374,12 @@ func loadResponses(dir string, m *sitecollateral.Manifest) (*intelResponses, err
 		if err != nil {
 			return nil, fmt.Errorf("read %s: %w", name, err)
 		}
-		response := intelResponse{
+		response := sitecollateral.Response{
 			Name:   name,
 			Header: obj.Header,
 			Body:   body,
 		}
-		if response.digest() != obj.SHA256 {
+		if sitecollateral.Digest(response.Body) != obj.SHA256 {
 			return nil, fmt.Errorf("invalid content digest for %s", name)
 		}
 		if err := responses.record(response); err != nil {
