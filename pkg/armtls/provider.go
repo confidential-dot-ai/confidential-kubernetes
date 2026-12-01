@@ -16,9 +16,9 @@ import (
 // CertProvider abstracts certificate provisioning. Implementations handle
 // key generation, attestation, and certificate creation/signing.
 //
-// The returned time.Duration is the effective TTL so certState knows when to
-// schedule rotation (at 50% of the TTL). Returning 0 means the caller should
-// fall back to the configured default TTL.
+// The manager renews halfway through the shorter of the reported TTL and the
+// leaf's remaining validity. A repeated expiry keeps a minimum retry delay.
+// A zero TTL selects the configured default. Negative TTLs are invalid.
 //
 // INVARIANT: implementations set tls.Certificate.Leaf on the returned
 // certificate. The manager checks the leaf's validity window on every

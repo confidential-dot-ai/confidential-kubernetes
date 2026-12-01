@@ -25,6 +25,7 @@ import (
 
 	"golang.org/x/crypto/acme"
 
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/certrefresh"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/fileutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/certutil"
 )
@@ -173,7 +174,7 @@ func (m *manager) needsIssue() bool {
 	if !sameDomainSet(leaf.DNSNames, m.domains) {
 		return true
 	}
-	renewAt := leaf.NotBefore.Add(leaf.NotAfter.Sub(leaf.NotBefore) * 2 / 3)
+	renewAt := leaf.NotBefore.Add(certrefresh.ServingInterval(leaf.NotAfter.Sub(leaf.NotBefore)))
 	return time.Now().After(renewAt)
 }
 
@@ -470,7 +471,7 @@ func (m *manager) needsIssueFor(domains []string) bool {
 			return true
 		}
 	}
-	return time.Now().After(leaf.NotBefore.Add(lifetime * 2 / 3))
+	return time.Now().After(leaf.NotBefore.Add(certrefresh.ServingInterval(lifetime)))
 }
 
 // reachableDomains prevents an unavailable launch hostname from blocking the

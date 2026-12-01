@@ -245,7 +245,6 @@ func TestBackgroundProvisionDropsResultWhenNewerCertLanded(t *testing.T) {
 	s.rotateAt = spawnRotateAt
 	s.provisioned.Store(true)
 
-	s.rotating.Store(true)
 	rotationDone := make(chan struct{})
 	go func() {
 		defer close(rotationDone)
@@ -371,7 +370,6 @@ func TestSyncProvisionSuccessClearsTheNegativeCache(t *testing.T) {
 	s.provider = working
 	revision := s.revision
 	s.mu.Unlock()
-	s.rotating.Store(true)
 	s.backgroundProvision(context.Background(), working, revision)
 
 	// Back into the fail-closed path with a provider that works.

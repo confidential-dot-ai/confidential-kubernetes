@@ -99,6 +99,13 @@ envelope) maps to `ErrInvalidReport` and is terminal, as does an unset
 attestation-api URL; every other status, a non-JSON body and transport errors
 stay unwrapped, as retryable or as a verifier deployment fault.
 
+An armTLS client or server with a certificate provider schedules rotation
+halfway through the shorter of the provider's TTL and the leaf's remaining
+validity on the local clock. Its rotation worker wakes at that deadline even
+when the service receives no handshakes. Installing a certificate from a new
+provider reschedules the worker. When that provider renews with the same expiry,
+the worker waits at least five seconds before its next scheduled attempt.
+
 ## TA issuance
 
 The TA is the only component that signs leaves. Its mesh CA is a P-384 key
@@ -140,7 +147,13 @@ containers on the first certificate) and the mesh endpoint (`c8s-mesh`).
 get-cert publishes the pod's leaf, key and CA set as one generation on a
 memory-backed volume at `/etc/c8s/certs`, renewing at the earlier of
 `--renew-interval` and half the generation's remaining lifetime — its leaf's or
-its CA's, whichever expires first. Between renewals `--ca-watch-interval` polls
+its CA's, whichever expires first. A 20-second router leaf arriving with four
+seconds of local validity left is due for renewal within two seconds. A failed
+request backs off. A replacement with the same expiry also keeps a retry delay
+so that a CA nearing expiry cannot drive ever more frequent requests. The mesh
+withdraws unusable credentials at expiry.
+
+Between renewals `--ca-watch-interval` polls
 the TA, so a renewed mesh CA or a stale stamped policy snapshot is picked up early.
 The endpoint carries the pod's captured TCP over armTLS, on ports 15001
 outbound, 15006 inbound and 15021 for probes.

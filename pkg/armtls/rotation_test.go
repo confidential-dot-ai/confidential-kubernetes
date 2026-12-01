@@ -149,7 +149,7 @@ func TestRotationCancelsProvisioning(t *testing.T) {
 				default:
 					t.Fatal("worker failed to cancel in-flight provisioning")
 				}
-				if m.state.rotating.Load() {
+				if m.state.rotationCancel != nil {
 					t.Fatal("provisioning outlived worker shutdown")
 				}
 			})
@@ -182,36 +182,108 @@ func TestSynchronousProvisionCannotOverwriteProviderSwap(t *testing.T) {
 	})
 }
 
-func TestPollingExpiryBeforeNextTickFailsClosedAndHandshakeRecovers(t *testing.T) {
+func TestRotationUsesShortLeafDeadlineAfterProviderSwap(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		expiry := time.Now().Add(30 * time.Second)
-		short := simpleCertWithWindow(t, time.Now().Add(-time.Second), expiry)
-		fresh := generateSimpleCert(t)
-		m := &CertManager{state: &certState{
-			cert:     short,
-			rotateAt: time.Now().Add(time.Until(short.Leaf.NotAfter) / 2),
-			provider: &mockProvider{cert: fresh, ttl: time.Hour},
-		}}
-		ctx, cancel := context.WithCancel(context.Background())
+		old := &mockProvider{cert: generateSimpleCert(t), ttl: time.Hour}
+		m := &CertManager{state: &certState{provider: old}}
+		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		go m.RunRotation(ctx)
 		synctest.Wait()
-		time.Sleep(45 * time.Second)
+
+		short := simpleCertWithWindow(t, time.Now().Add(-16*time.Second), time.Now().Add(4*time.Second))
+		fresh := generateSimpleCert(t)
+		var calls atomic.Int32
+		provider := rotationProviderFunc(func(context.Context) (*tls.Certificate, time.Duration, error) {
+			if calls.Add(1) == 1 {
+				return short, time.Hour, nil
+			}
+			return fresh, time.Hour, nil
+		})
+		if err := m.SwapProvider(ctx, provider); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(2*time.Second - time.Nanosecond)
 		synctest.Wait()
-		if m.CertUsable() {
-			t.Fatal("certificate expired between polls remained usable")
+		if calls.Load() != 1 {
+			t.Fatal("worker refreshed before the new leaf's half-life")
 		}
-		got, err := m.state.getOrProvision(ctx)
-		if err != nil || got != fresh {
-			t.Fatalf("expired handshake recovery: certificate=%p, err=%v", got, err)
-		}
-		if !m.CertUsable() {
-			t.Fatal("fresh certificate did not restore usability")
+		time.Sleep(time.Nanosecond)
+		synctest.Wait()
+		if calls.Load() != 2 || !m.CertExpiry().Equal(fresh.Leaf.NotAfter) {
+			t.Fatal("idle manager did not replace the leaf halfway to its signed expiry")
 		}
 	})
 }
 
-func TestRotationPollHonorsBackoffAcrossTick(t *testing.T) {
+func TestProviderSwapStartsFreshRenewalSchedule(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		short := simpleCertWithWindow(t, time.Now().Add(-time.Second), time.Now().Add(4*time.Second))
+		m := &CertManager{state: &certState{provider: &mockProvider{cert: short, ttl: time.Hour}}}
+		if err := m.WarmUp(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		replacement := &issuingProvider{cert: short, ttl: time.Hour}
+		if err := m.SwapProvider(t.Context(), replacement); err != nil {
+			t.Fatal(err)
+		}
+		if delay := time.Until(rotateAtOf(m.state)); delay != 2*time.Second {
+			t.Fatalf("first refresh from replacement provider in %v, want 2s", delay)
+		}
+		m.state.backgroundProvision(t.Context(), replacement, m.state.revision)
+		if delay := time.Until(rotateAtOf(m.state)); delay != 5*time.Second {
+			t.Fatalf("same expiry from replacement provider: delay %v, want 5s", delay)
+		}
+	})
+}
+
+func TestSwapReleasesWorkerFromPreviousProvider(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		entered, release := make(chan struct{}), make(chan struct{})
+		blocked := rotationProviderFunc(func(ctx context.Context) (*tls.Certificate, time.Duration, error) {
+			close(entered)
+			<-ctx.Done()
+			<-release
+			return nil, 0, ctx.Err()
+		})
+		var failures atomic.Int32
+		m := &CertManager{state: &certState{provider: blocked, onRotationFail: func() { failures.Add(1) }}}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		defer close(release)
+		go m.RunRotation(ctx)
+		<-entered
+
+		short := simpleCertWithWindow(t, time.Now().Add(-time.Second), time.Now().Add(4*time.Second))
+		replacement := &issuingProvider{cert: short, ttl: time.Hour}
+		if err := m.SwapProvider(ctx, replacement); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		if replacement.calls.Load() != 2 || failures.Load() != 0 {
+			t.Fatalf("replacement attempts = %d, rotation failures = %d", replacement.calls.Load(), failures.Load())
+		}
+	})
+}
+
+func TestNegativeProviderTTLBacksOff(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		provider := &issuingProvider{cert: generateSimpleCert(t), ttl: -time.Second}
+		m := &CertManager{state: &certState{provider: provider}}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		go m.RunRotation(ctx)
+		synctest.Wait()
+		time.Sleep(time.Second)
+		synctest.Wait()
+		if provider.calls.Load() != 1 || m.CertReady() {
+			t.Fatal("a negative TTL must fail provisioning and back off")
+		}
+	})
+}
+
+func TestRotationWaitsForRetryDeadline(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var calls atomic.Int32
 		fresh := generateSimpleCert(t)
@@ -230,12 +302,12 @@ func TestRotationPollHonorsBackoffAcrossTick(t *testing.T) {
 		time.Sleep(time.Minute)
 		synctest.Wait()
 		if calls.Load() != 0 {
-			t.Fatal("minute tick retried before backoff elapsed")
+			t.Fatal("worker retried before backoff elapsed")
 		}
-		time.Sleep(time.Minute)
+		time.Sleep(30 * time.Second)
 		synctest.Wait()
 		if calls.Load() != 1 || !m.CertUsable() {
-			t.Fatal("next tick did not provision after backoff elapsed")
+			t.Fatal("worker did not provision at the retry deadline")
 		}
 	})
 }
