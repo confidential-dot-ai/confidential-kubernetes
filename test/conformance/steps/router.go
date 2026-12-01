@@ -392,23 +392,35 @@ const certSettle = 30 * time.Second
 
 // wireIsPublished reports whether the router presents the certificate it
 // publishes. wire is a leaf already read; a renewal between that read and
-// the published one makes them differ, so on a difference the wire is read
-// again, until a pair read together matches or timeout passes. A router
-// presenting some other certificate never yields a matching pair.
+// the published one makes them differ, so after the first comparison every
+// attempt reads both anew and compares only that pair, until one matches or
+// timeout passes. A router presenting some other certificate never yields a
+// matching pair. A read that fails mid-renewal is tried again, and the last
+// such error is the answer when no pair matched; a backend that cannot make
+// the read ends the wait at once.
 func wireIsPublished(timeout time.Duration, wire []byte, readWire, readPublished func() ([]byte, error)) (bool, error) {
-	return poll(timeout, func() (bool, error) {
+	var last error
+	same, err := poll(timeout, func() (bool, error) {
+		first := wire
+		wire = nil // never compared with a later published read
 		published, err := readPublished()
-		if err != nil {
-			return false, err
-		}
-		if bytes.Equal(published, wire) {
+		if err == nil && first != nil && bytes.Equal(published, first) {
 			return true, nil
 		}
-		if wire, err = readWire(); err != nil {
+		var fresh []byte
+		if err == nil {
+			fresh, err = readWire()
+		}
+		if errors.Is(err, godog.ErrSkip) {
 			return false, err
 		}
-		return bytes.Equal(published, wire), nil
+		last = err
+		return err == nil && bytes.Equal(published, fresh), nil
 	})
+	if err != nil || same {
+		return same, err
+	}
+	return false, last
 }
 
 // presentsTACertificate compares the leaf on the wire with the first
