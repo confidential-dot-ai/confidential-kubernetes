@@ -55,7 +55,11 @@ def replace(path: Path, data: bytes) -> None:
             os.replace(temp, path)
         finally:
             temp.unlink(missing_ok=True)
-    fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    fsync_directory(path.parent)
+
+
+def fsync_directory(path: Path) -> None:
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
     try:
         os.fsync(fd)
     finally:
@@ -70,85 +74,160 @@ def site_time(state: Path) -> datetime:
     return value
 
 
-def publish(media: Path, state: Path, store: Path) -> None:
+def is_uint64_generation(value: Any) -> bool:
+    return type(value) is int and 0 < value < 2**64
+
+
+def read_selection(media: Path) -> tuple[bytes, dict[str, Any]]:
     selection_bytes = read_regular(media / "active", 1024)
     # Site clients read the published selection as UTF-8.
     selected = json.loads(selection_bytes.decode("utf-8"), object_pairs_hook=unique)
     if set(selected) != {"sha256", "generation"}:
         raise ValueError("selection must contain exactly sha256 and generation")
-    pin = valid_digest(selected["sha256"])
-    generation = selected["generation"]
-    if type(generation) is not int or not 0 < generation < 2**64:
+    valid_digest(selected["sha256"])
+    if not is_uint64_generation(selected["generation"]):
         raise ValueError("generation must be a positive uint64")
+    return selection_bytes, selected
+
+
+def read_candidate(media: Path, pin: str) -> tuple[bytes, bytes]:
     raw = read_regular(media / "snapshots" / f"{pin}.json", 4 << 20)
     if digest(raw) != pin:
         raise ValueError("candidate manifest differs from selection")
     signature = read_regular(media / "snapshots" / f"{pin}.sig", 64)
+    return raw, signature
+
+
+def matches_selection_and_target(
+    candidate: dict[str, Any],
+    generation: int,
+    profile: dict[str, Any],
+) -> bool:
+    return (
+        candidate["generation"] == generation
+        and bool(profile["target"])
+        and candidate["target"] == profile["target"]
+    )
+
+
+def check_candidate(
+    candidate: dict[str, Any],
+    generation: int,
+    profile: dict[str, Any],
+) -> None:
+    if not matches_selection_and_target(candidate, generation, profile):
+        raise ValueError("signed manifest differs from the target or selection")
+    if len(candidate["objects"]) != 4:
+        raise ValueError("Intel import requires the four Intel verification objects")
+
+
+def stage_candidate(stage: Path, raw: bytes, signature: bytes) -> tuple[Path, Path]:
+    manifest = stage / "manifest.json"
+    manifest.write_bytes(raw)
+    sigfile = stage / "signature"
+    sigfile.write_bytes(signature)
+    return manifest, sigfile
+
+
+def stage_objects(media: Path, candidate: dict[str, Any], objects: Path) -> None:
+    objects.mkdir()
+    for name, obj in candidate["objects"].items():
+        obj_pin = valid_digest(obj["sha256"])
+        data = read_regular(media / "objects" / obj_pin, 8 << 20)
+        if digest(data) != obj_pin:
+            raise ValueError(f"digest mismatch for {name}")
+        (objects / obj_pin).write_bytes(data)
+
+
+def would_roll_back(previous: dict[str, Any], selected: dict[str, Any]) -> bool:
+    return previous["generation"] >= selected["generation"] and previous != selected
+
+
+def refuse_rollback(active: Path, selected: dict[str, Any]) -> None:
+    if not active.exists():
+        return
+    previous = json.loads(active.read_bytes(), object_pairs_hook=unique)
+    if would_roll_back(previous, selected):
+        raise ValueError("import would roll back or replace the active generation")
+
+
+def check_intel(
+    state: Path,
+    manifest: Path,
+    sigfile: Path,
+    objects: Path,
+    at: datetime,
+) -> None:
+    subprocess.run(
+        [
+            "c8s",
+            "collateral",
+            "check-intel",
+            state / "enrolled-quote.bin",
+            state / "profile.json",
+            manifest,
+            sigfile,
+            objects,
+        ],
+        input=at.isoformat(),
+        text=True,
+        check=True,
+        timeout=30,
+    )
+
+
+def store_candidate(
+    store: Path,
+    objects: Path,
+    pin: str,
+    raw: bytes,
+    signature: bytes,
+) -> None:
+    for path in objects.iterdir():
+        replace(store / "objects" / path.name, path.read_bytes())
+    replace(store / "snapshots" / f"{pin}.json", raw)
+    replace(store / "snapshots" / f"{pin}.sig", signature)
+
+
+def valid_through_import(
+    started: datetime,
+    completed: datetime,
+    expires_at: str,
+) -> bool:
+    return started <= completed < datetime.fromisoformat(expires_at)
+
+
+def publish(media: Path, state: Path, store: Path) -> None:
+    selection_bytes, selected = read_selection(media)
+    pin = selected["sha256"]
+    generation = selected["generation"]
+    raw, signature = read_candidate(media, pin)
     profile = json.loads(
         (state / "profile.json").read_bytes(), object_pairs_hook=unique
     )
     with TemporaryDirectory(dir=state) as directory:
         stage = Path(directory)
-        manifest = stage / "manifest.json"
-        manifest.write_bytes(raw)
-        sigfile = stage / "signature"
-        sigfile.write_bytes(signature)
-        m = json.loads(raw, object_pairs_hook=unique)
-        if (
-            m["generation"] != generation
-            or not profile["target"]
-            or m["target"] != profile["target"]
-        ):
-            raise ValueError("signed manifest differs from the target or selection")
-        if len(m["objects"]) != 4:
-            raise ValueError(
-                "Intel import requires the four Intel verification objects"
-            )
+        manifest, sigfile = stage_candidate(stage, raw, signature)
+        candidate = json.loads(raw, object_pairs_hook=unique)
+        check_candidate(candidate, generation, profile)
         objects = stage / "objects"
-        objects.mkdir()
-        for name, obj in m["objects"].items():
-            obj_pin = valid_digest(obj["sha256"])
-            data = read_regular(media / "objects" / obj_pin, 8 << 20)
-            if digest(data) != obj_pin:
-                raise ValueError(f"digest mismatch for {name}")
-            (objects / obj_pin).write_bytes(data)
+        stage_objects(media, candidate, objects)
         with (state / "import.lock").open("a") as lock:
             fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
-            active = state / "active"
-            if active.exists():
-                previous = json.loads(active.read_bytes(), object_pairs_hook=unique)
-                if previous["generation"] >= generation and previous != selected:
-                    raise ValueError(
-                        "import would roll back or replace the active generation"
-                    )
-            now = site_time(state)
-            subprocess.run(
-                [
-                    "c8s",
-                    "collateral",
-                    "check-intel",
-                    state / "enrolled-quote.bin",
-                    state / "profile.json",
-                    manifest,
-                    sigfile,
-                    objects,
-                ],
-                input=now.isoformat(),
-                text=True,
-                check=True,
-                timeout=30,
-            )
-            for path in objects.iterdir():
-                replace(store / "objects" / path.name, path.read_bytes())
-            replace(store / "snapshots" / f"{pin}.json", raw)
-            replace(store / "snapshots" / f"{pin}.sig", signature)
+            refuse_rollback(state / "active", selected)
+            started = site_time(state)
+            check_intel(state, manifest, sigfile, objects, started)
+            store_candidate(store, objects, pin, raw, signature)
             completed = site_time(state)
-            if completed < now or completed >= datetime.fromisoformat(m["expiresAt"]):
+            if not valid_through_import(started, completed, candidate["expiresAt"]):
                 raise ValueError(
                     "site time or candidate validity changed during import"
                 )
-            replace(active, selection_bytes)
-    print(f"Active generation {generation}, SHA-256 {pin}, expires {m['expiresAt']}")
+            replace(state / "active", selection_bytes)
+    print(
+        f"Active generation {generation}, SHA-256 {pin}, "
+        f"expires {candidate['expiresAt']}"
+    )
 
 
 if __name__ == "__main__":
