@@ -382,13 +382,26 @@ func (r *Replica) give(ctx context.Context, slot int, state *cdschain.State) err
 	}
 	// The keys leave at the store's head, which may hold an entry gossip
 	// has not brought yet.
-	if _, err := r.refresh(ctx); err != nil {
+	raw, readSeq, err := r.refreshRead(ctx)
+	if err != nil {
 		return err
+	}
+	var read cdschain.Head
+	if raw != nil {
+		if err := cdschain.DecodeStrict(raw, &read); err != nil {
+			return err
+		}
 	}
 	r.mu.Lock()
 	h := Handoff{Entries: slices.Clone(r.chain), Dropped: maps.Clone(r.dropped), Credential: r.credential}
 	state, halted := r.state, r.fork != nil
+	ahead := r.memberAheadSeqLocked(readSeq)
 	r.mu.Unlock()
+	if ahead > 0 || read != state.Head {
+		// The store may withhold from this replica: the joiner would be
+		// judged by builds the set may no longer accept.
+		return fmt.Errorf("the keys do not leave at head %d: the store held %d when read and a member gossiped %d", state.Head.Seq, readSeq, ahead)
+	}
 	// A halted replica hands nothing over.
 	if halted || state.Members[slot] != p.Member {
 		return errors.New("the joiner is not the member at the head the keys would leave at")
