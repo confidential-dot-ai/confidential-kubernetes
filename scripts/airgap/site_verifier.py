@@ -119,6 +119,12 @@ def probe_selected_tdx_helper(root: Path) -> None:
         raise ValueError(f"the measured c8s helper failed its in-guest collateral selected-tdx PROFILE probe: {detail}")
 
 
+def write_gpu_enrollment_unit(root: Path) -> None:
+    unit = root / "etc/systemd/system/gpu-cc-enforce.service.d/90-enrollment.conf"
+    unit.parent.mkdir(parents=True, exist_ok=True)
+    unit.write_text("[Service]\nEnvironment=GPU_CC_ENROLLMENT=/etc/c8s-site/gpu-ueids.json\n")
+
+
 def finalize(root: Path, profile: Path) -> None:
     role = image_role(root)
     hashes = expected_digests(profile / "approved-verifiers.json")
@@ -130,9 +136,7 @@ def finalize(root: Path, profile: Path) -> None:
     install_approved(profile / "verifiers" / "c8s", binaries / "c8s", hashes["c8s"])
     probe_selected_tdx_helper(root)
     if role == "worker":
-        unit = root / "etc/systemd/system/gpu-cc-enforce.service.d/90-enrollment.conf"
-        unit.parent.mkdir(parents=True, exist_ok=True)
-        unit.write_text("[Service]\nEnvironment=GPU_CC_ENROLLMENT=/etc/c8s-site/gpu-ueids.json\n")
+        write_gpu_enrollment_unit(root)
 
 
 if __name__ == "__main__":
