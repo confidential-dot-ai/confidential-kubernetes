@@ -34,6 +34,7 @@ func NewCmd() *cobra.Command {
 	root.AddCommand(
 		prepareIntel(),
 		checkIntel(),
+		selectedTDX(),
 	)
 	return root
 }

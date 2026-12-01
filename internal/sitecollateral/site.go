@@ -70,6 +70,7 @@ type Response struct {
 
 // Snapshot holds the selection and time authenticated for one evidence verification.
 type Snapshot struct {
+	Selection Selection
 	Time      time.Time
 	Manifest  Manifest
 	responses []Response
@@ -112,6 +113,7 @@ func Open(ctx context.Context, path string) (*Snapshot, error) {
 		return nil, errors.New("site selection or validity changed while reading collateral")
 	}
 	return &Snapshot{
+		Selection: current,
 		Time:      at,
 		Manifest:  *manifest,
 		responses: responses,
