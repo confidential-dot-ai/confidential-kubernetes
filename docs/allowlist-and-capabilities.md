@@ -390,7 +390,7 @@ c8s allowlist components add component-set-sev-snp.json
 c8s allowlist components add component-set-sev-snp.json \
     --retire 0.42.1=2026-12-01T00:00:00Z
 
-# add the new set and take the old one out of the document
+# add the new set and end the old one now
 c8s allowlist components add component-set-sev-snp.json \
     --remove 0.42.1
 ```
@@ -398,7 +398,18 @@ c8s allowlist components add component-set-sev-snp.json \
 `--retire` and `--remove` repeat, and name sets the live document holds. A
 deadline is RFC 3339 UTC with second precision and lies ahead. `retire
 VERSION DEADLINE` sets or moves one deadline, `unretire VERSION` takes it off,
-and `remove VERSION` drops one set; each is one write of its own.
+and `remove VERSION` removes one set; each is one write of its own.
+
+A removed set leaves the document only when no workload entry lists one of
+its images and no other set in force lists an image it binds a role to. Until
+then it stays, ended at the time of the removal: such an entry would admit the
+set's containers without their roles, and the ended set still declares them,
+so each node and the Trust Authority refuse them as they refuse any ended
+set's. The command names the entries; delete the workload entries with `c8s
+allowlist delete`, then remove the set again to drop it. A release's TA seed
+lists its component images as workload entries, so a set removed after an
+upgrade stays until the previous release's entries are deleted. `unretire`
+puts a set that stays back in force.
 
 `components list` prints every set of the live document in version order: its
 version, whether it is current, retiring until its deadline or ended at a

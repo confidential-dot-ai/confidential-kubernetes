@@ -286,8 +286,7 @@ So when the sets change under a running pod:
   again after a crash;
 - once no set in force admits it, the container is no longer a node service
   and its pod no longer counts against a new pod of the entry; a recheck ends
-  the pod when its set's deadline passed, and holds the container to the
-  host-privilege rules when a write removed the set.
+  the pod once its set has ended, at its deadline or by a removal.
 
 A set without `retire` is current. A set with one is retiring. A set is in
 force while it is current, or retiring with its deadline still ahead. A
@@ -352,7 +351,7 @@ Reads are unauthenticated; writes are signed with the operator key from
 | `components add FILE` | add a component set; `--retire VERSION=DEADLINE`, `--remove VERSION` |
 | `components retire <version> <deadline>` | set or move a set's deadline; `--force` |
 | `components unretire <version>` | take a set's deadline off |
-| `components remove <version>` | drop a set; `--force` |
+| `components remove <version>` | end a set now, and drop it once no workload entry lists its images and no other set in force its role images; `--force` |
 | `components list` | print every set, its state, entry count and digest |
 
 `derive` takes `--env=any|deny` or `--env-file` (exactly one is required),

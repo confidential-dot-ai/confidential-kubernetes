@@ -529,3 +529,168 @@ func TestComponentsAddUnconfirmedWriteThatLandedUnderAnother(t *testing.T) {
 		t.Fatalf("the added set is missing: %+v", ta.sets())
 	}
 }
+
+// listing is a workload entry listing one image.
+func listing(t *testing.T, digest string) pkgallowlist.Workload {
+	t.Helper()
+	return pkgallowlist.Workload{Containers: []pkgallowlist.Container{{Digest: mustDigest(t, digest)}}}
+}
+
+func TestComponentsRemoveKeepsASetWhileAWorkloadEntryListsItsImages(t *testing.T) {
+	ta, args := componentsTA(t)
+	ta.seedSet("0.42.1", mustSet(t, "0.42.1", digC))
+	ta.seedSet("0.43.0", mustSet(t, "0.43.0", digA))
+	ta.put("c8s-get-cert-old", listing(t, digC))
+	ta.put("web", listing(t, digD))
+
+	start := time.Now().Truncate(time.Second)
+	_, stderr, err := runCmd(append([]string{"components", "remove", "0.42.1"}, args...)...)
+	if err != nil {
+		t.Fatalf("components remove: %v", err)
+	}
+	kept, ok := ta.sets()["0.42.1"]
+	if !ok {
+		t.Fatal("remove dropped a set a workload entry lists the images of")
+	}
+	if kept.Current() || kept.Retire.Deadline.Before(start) || kept.InForce(time.Now()) {
+		t.Fatalf("the kept set does not end at the removal: %+v", kept.Retire)
+	}
+	if !strings.Contains(stderr, "c8s-get-cert-old") || strings.Contains(stderr, "web") {
+		t.Fatalf("remove does not name exactly the entry keeping the set:\n%s", stderr)
+	}
+
+	ended := ta.currentVersion()
+	if _, _, err := runCmd(append([]string{"components", "remove", "0.42.1"}, args...)...); err != nil {
+		t.Fatalf("components remove of the ended set: %v", err)
+	}
+	if got := ta.currentVersion(); got != ended {
+		t.Fatalf("removing the set again while the entry lists it wrote: version %d -> %d", ended, got)
+	}
+
+	if _, _, err := runCmd(append([]string{"delete", "c8s-get-cert-old"}, args...)...); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	if _, _, err := runCmd(append([]string{"components", "remove", "0.42.1"}, args...)...); err != nil {
+		t.Fatalf("components remove once no entry lists the set: %v", err)
+	}
+	if _, ok := ta.sets()["0.42.1"]; ok {
+		t.Fatal("remove kept a set no workload entry lists the images of")
+	}
+}
+
+func TestComponentsAddRemoveEndsARetiringSetAWorkloadEntryLists(t *testing.T) {
+	ta, args := componentsTA(t)
+	ta.seedSet("0.42.1", retiring(t, mustSet(t, "0.42.1", digC), futureDeadline))
+	ta.put("c8s-get-cert-old", listing(t, digC))
+	file := writeFile(t, "set.json", componentSetDoc("0.43.0", digA))
+
+	if _, _, err := runCmd(append([]string{"components", "add", file, "--remove", "0.42.1"}, args...)...); err != nil {
+		t.Fatalf("components add --remove: %v", err)
+	}
+	kept, ok := ta.sets()["0.42.1"]
+	if !ok || kept.InForce(time.Now()) {
+		t.Fatalf("the removed set was dropped or is still in force: %+v", kept)
+	}
+}
+
+// setWithRolelessImage is mustSet's set plus an entry for an image bound to no role.
+func setWithRolelessImage(t *testing.T, version, digest, rolelessDigest string) pkgallowlist.ComponentSet {
+	t.Helper()
+	doc := `{"schema":"c8s.allowlist/v1","components":{"` + version + `":{"entries":{` +
+		`"c8s-get-cert":{"containers":[{"digest":"` + digest + `","role":"credentials",` +
+		`"command":{"policy":"exact","argv":["/app/c8s","get-cert"]},"args":{"policy":"any"},` +
+		`"mounts":{"policy":"exact","rules":[{"destination":"/run/c8s","kind":"emptyDir","source":"c8s-run"}]}}]},` +
+		`"upstream-nginx":{"containers":[{"digest":"` + rolelessDigest + `",` +
+		`"command":{"policy":"exact","argv":["/docker-entrypoint.sh"]},"args":{"policy":"any"},` +
+		`"mounts":{"policy":"exact","rules":[{"destination":"/tmp","kind":"emptyDir","source":"tmp"}]}}]}}}}}`
+	return mustParseAllowlist(t, doc).Components[version]
+}
+
+// Only a role image another set shares keeps the removed set.
+func TestComponentsRemoveAndTheOtherSets(t *testing.T) {
+	t.Run("a role image is shared", func(t *testing.T) {
+		ta, args := componentsTA(t)
+		ta.seedSet("0.42.1", mustSet(t, "0.42.1", digC))
+		ta.seedSet("0.43.0", mustSet(t, "0.43.0", digC))
+
+		_, stderr, err := runCmd(append([]string{"components", "remove", "0.42.1"}, args...)...)
+		if err != nil {
+			t.Fatalf("components remove: %v", err)
+		}
+		if kept, ok := ta.sets()["0.42.1"]; !ok || kept.InForce(time.Now()) {
+			t.Fatalf("the removed set was dropped or is still in force: %+v", kept)
+		}
+		if !strings.Contains(stderr, "component set 0.43.0") {
+			t.Fatalf("remove does not name the set keeping it:\n%s", stderr)
+		}
+	})
+	t.Run("only a roleless image is shared", func(t *testing.T) {
+		ta, args := componentsTA(t)
+		ta.seedSet("0.42.1", setWithRolelessImage(t, "0.42.1", digC, digB))
+		ta.seedSet("0.43.0", setWithRolelessImage(t, "0.43.0", digA, digB))
+
+		if _, _, err := runCmd(append([]string{"components", "remove", "0.42.1"}, args...)...); err != nil {
+			t.Fatalf("components remove: %v", err)
+		}
+		if _, ok := ta.sets()["0.42.1"]; ok {
+			t.Fatal("a roleless image another set shares kept the removed set")
+		}
+	})
+}
+
+func TestComponentsRemoveKeepsAnEndedSetsDeadline(t *testing.T) {
+	const pastDeadline = "2020-01-01T00:00:00Z"
+	ta, args := componentsTA(t)
+	ta.seedSet("0.42.1", retiring(t, mustSet(t, "0.42.1", digC), pastDeadline))
+	ta.seedSet("0.43.0", mustSet(t, "0.43.0", digA))
+	ta.put("c8s-get-cert-old", listing(t, digC))
+	before := ta.currentVersion()
+
+	if _, _, err := runCmd(append([]string{"components", "remove", "0.42.1"}, args...)...); err != nil {
+		t.Fatalf("components remove: %v", err)
+	}
+	if got := ta.currentVersion(); got != before {
+		t.Fatalf("removing an ended set a workload entry lists wrote: version %d -> %d", before, got)
+	}
+	if got := ta.sets()["0.42.1"].Retire.Deadline.UTC().Format(time.RFC3339); got != pastDeadline {
+		t.Fatalf("deadline %s, want the earlier %s", got, pastDeadline)
+	}
+}
+
+// The drop is judged against the document written.
+func TestComponentsRemoveAfterARacingWriteListsItsImages(t *testing.T) {
+	ta, args := componentsTA(t)
+	ta.seedSet("0.42.1", mustSet(t, "0.42.1", digC))
+	ta.seedSet("0.43.0", mustSet(t, "0.43.0", digA))
+	raced := raceWrites(ta, 1, func(int) string { return "c8s-get-cert-old" }, listing(t, digC))
+
+	if _, _, err := runCmd(append([]string{"components", "remove", "0.42.1"}, args...)...); err != nil {
+		t.Fatalf("components remove after a racing write: %v", err)
+	}
+	if raced() != 1 {
+		t.Fatalf("raced %d writes, want 1", raced())
+	}
+	if kept, ok := ta.sets()["0.42.1"]; !ok || kept.InForce(time.Now()) {
+		t.Fatalf("the removed set was dropped or is still in force: %+v", kept)
+	}
+}
+
+// Sets removed together do not keep each other.
+func TestComponentsAddRemovesSetsSharingARoleImage(t *testing.T) {
+	ta, args := componentsTA(t)
+	ta.seedSet("0.41.0", mustSet(t, "0.41.0", digC))
+	ta.seedSet("0.42.1", mustSet(t, "0.42.1", digC))
+	file := writeFile(t, "set.json", componentSetDoc("0.43.0", digA))
+
+	if _, _, err := runCmd(append([]string{
+		"components", "add", file, "--remove", "0.41.0", "--remove", "0.42.1",
+	}, args...)...); err != nil {
+		t.Fatalf("components add --remove: %v", err)
+	}
+	sets := ta.sets()
+	for _, version := range []string{"0.41.0", "0.42.1"} {
+		if _, ok := sets[version]; ok {
+			t.Fatalf("set %s kept by a set removed with it: %+v", version, sets[version])
+		}
+	}
+}
