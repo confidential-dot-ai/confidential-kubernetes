@@ -3,6 +3,7 @@ package nriimagepolicy
 import (
 	"crypto/tls"
 	"errors"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -101,4 +102,61 @@ func TestPodSecretsClientFollowsTheChainPins(t *testing.T) {
 		t.Fatalf("an answer naming the pinned chain: %v", err)
 	}
 	resp.Body.Close()
+}
+
+// A connection the pod secrets client made under the launch pins carries no
+// request once the chain it followed accepts other builds.
+func TestPodSecretsClientLeavesAConnectionOfARetiredBuild(t *testing.T) {
+	as := mockapi.New(t)
+	measA, measB := strings.Repeat("a1", 48), strings.Repeat("b2", 48)
+	pinsDoc := func(meas string) []byte {
+		return []byte(`{"schema_version":"2","tee":"sev-snp","measurements":[{"name":"ta","measurement":"` + meas + `","launch_file":"schemaVersion: c8s-ta/v1"}]}`)
+	}
+	dir := t.TempDir()
+	launch, followed := filepath.Join(dir, "launch.json"), filepath.Join(dir, "chain.json")
+	for path, doc := range map[string][]byte{launch: pinsDoc(measA), followed: pinsDoc(measB)} {
+		if err := os.WriteFile(path, doc, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	serverTLS, _, err := armtls.NewServerTLSConfig(&armtls.ServerConfig{
+		Platform: "sev-snp", CertTTL: time.Hour,
+		AttestFunc: attestclient.MakeSNPARMTLSAttestFunc(attestclient.NewClient(""), as.URL()),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, err := tls.Listen("tcp", "127.0.0.1:0", serverTLS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), ReadHeaderTimeout: time.Second}
+	go func() { _ = srv.Serve(l) }()
+	defer srv.Close()
+
+	verdict := mockapi.PassingVerdict(measA)
+	binding := runtimemeasure.HostData([]byte("schemaVersion: c8s-ta/v1"))
+	verdict.Claims.InitData = binding[:]
+	as.SetVerdict(verdict)
+
+	chain := &chainPins{path: followed}
+	client, err := taHTTPClientWithLeaf(pullConfig{TAMeasurementsConfig: launch, AttestationApiURL: as.URL(), Timeout: 5 * time.Second}, testClusterDNS, chain, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	get := func() error {
+		resp, err := client.Get("https://" + l.Addr().String() + "/")
+		if err == nil {
+			_, _ = io.Copy(io.Discard, resp.Body)
+			resp.Body.Close()
+		}
+		return err
+	}
+	if err := get(); err != nil {
+		t.Fatalf("the launch build under the launch pins: %v", err)
+	}
+	chain.known = testState(t)
+	if err := get(); err == nil {
+		t.Fatal("a request ran on the connection made to a build the chain no longer accepts")
+	}
 }
