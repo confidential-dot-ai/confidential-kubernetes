@@ -464,5 +464,7 @@ A set of more than one replica holds only operator-written secrets; a workload t
 - A replica refuses a `secret` entry naming a value its store does not hold or that does not open for the path, so a path keeps the value it had.
 - A `put` seals the value before it writes the entry. If the entry is refused, the sealed value stays in the store, released by no entry: resolve the cause the error names, then run the command again (`--overwrite` only to replace the value a path holds). If the write may have been applied (exit 3), check `c8s ta ha status` first, as for any write. The store collects no sealed value, so each such attempt, each replaced value and each deleted one stays there.
 - A value is bounded by `--secrets-max-value-bytes`, and `PUT /secrets` is checked under the chain's operator keys.
+- The `--mesh-ca` check covers the request that carries the value. The `secret` entry carries the path and the hash only; it is written as any `c8s ta ha` entry is, signed by an operator key on a chain the CLI verified.
+- A `secret` entry is checked for its path alone, not against a grant. A path no workload entry's grant covers is held and released to no one ([secrets.md](secrets.md#what-the-ta-checks)).
 - A replica or a worker built before `secret` entries refuses a chain that holds one. Write the first only once every replica and worker runs a build that reads them.
 - `c8s volume create` against a set builds the volume and escrows its key, then asks you to store the key with `c8s secrets put`.
