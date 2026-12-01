@@ -236,9 +236,9 @@ func (s *Store) Contains(digest types.Digest) (bool, error) {
 }
 
 // Version returns the current allowlist version counter — the same value
-// GET /allowlist serves. It is a single-row read, so a caller that must not
-// pay for LoadAll on every request can use it to decide whether a cached
-// document is still current.
+// GET /allowlist serves. It does not name a document: a Trust Authority replica can
+// serve another one at a version it served before, so a cached document is
+// invalidated by Generation.
 func (s *Store) Version() (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
