@@ -245,20 +245,46 @@ container serving the whole node. A set entry's mount rule may also name one of
 the pod's own volumes in `source`.
 
 A `nodeService` entry grants its container the host privilege a worker's static
-pod holds, host ports aside: a host namespace, a host bind mount, a device and
-the marks of a privileged container, which every other pod of a node is refused
+pod holds, host ports aside: host namespaces, host bind mounts, devices,
+capabilities and the marks of a privileged container, which every other pod of
+a node is refused
 ([allowlist-and-capabilities.md](allowlist-and-capabilities.md#host-privilege)).
 It is granted while all three hold:
 
 - the container's launch is the one the entry pins — digest, `command`, `args`,
   `env` and `mounts`;
-- it is the only container of its pod;
-- no other pod on the node runs that entry's container.
+- it is the only container its pod has started, init containers included; an
+  earlier start of the same container that has since stopped, such as one that
+  crashed, does not count;
+- no other pod on the node has started that entry's container, unless the
+  kubelet has since removed that pod's sandbox.
 
 A launch the entry admits in a pod that breaks the second or third rule is
 refused, naming the rule. Host ports stay refused unless the entry declares
-them. A retiring set admits its node service until its deadline, so the pod
-starts again after a crash.
+them.
+
+A container's node service follows the sets in force, not the set that admitted
+it. The enforcer works it out again at every check, from the launch it recorded
+for the container: the newest set in force (defined below) whose `nodeService`
+entry admits the launch names it. Node services are told apart by entry name:
+when two sets each have an entry named `volumed`, both describe one node
+service, so the old `volumed` pod must go before the new one starts. Each
+check applies the rules again, including the recheck of running containers
+after a document is applied or a deadline passes. A recheck stops a container
+only where the enforcer fails closed with `policy.enforce_existing` set, as a
+worker does
+([allowlist-and-capabilities.md](allowlist-and-capabilities.md#refresh-and-anti-rollback)).
+So when the sets change under a running pod:
+
+- a set that adds a `nodeService` entry for a launch already running makes it a
+  node service; a recheck stops it, and the other containers of its pod, if it
+  breaks the second or third rule;
+- a retiring set admits its node service until its deadline, so the pod starts
+  again after a crash;
+- once no set in force admits it, the container is no longer a node service
+  and its pod no longer counts against a new pod of the entry; a recheck ends
+  the pod when its set's deadline passed, and holds the container to the
+  host-privilege rules when a write removed the set.
 
 A set without `retire` is current. A set with one is retiring. A set is in
 force while it is current, or retiring with its deadline still ahead. A
@@ -275,8 +301,9 @@ Every set is checked:
   and declares no `capabilities`;
 - no two containers of the set share a launch — the same digest under the same
   `command` argv, `args` policy and mount rules;
-- a `nodeService` entry has one container and no init container, and its
-  `command`, `args`, `env` and `mounts` are all `exact`.
+- a `nodeService` entry has one container and no init container, its
+  `command`, `args` and `mounts` are `exact`, and its `env` is `exact` or
+  `match`.
 
 Sets are operator-written: the measured Trust Authority configuration seeds the workloads
 section only, and a seed document naming a `components` section fails startup.
