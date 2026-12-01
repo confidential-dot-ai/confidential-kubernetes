@@ -463,3 +463,69 @@ func TestExplainChecksAuthBeforeTheID(t *testing.T) {
 		t.Fatalf("status = %d, want 401 rather than an ID error: %s", w.Code, w.Body)
 	}
 }
+
+func harnessAllowlist(t *testing.T, eh *explainHarness) *pkgallowlist.Allowlist {
+	t.Helper()
+	al, err := eh.h.Policy.Allowlist()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return al
+}
+
+// oneCurrentSet is a single current component set, 0.43.0, carrying one entry.
+func oneCurrentSet(t *testing.T, name string, entry pkgallowlist.Workload) map[string]pkgallowlist.ComponentSet {
+	t.Helper()
+	return map[string]pkgallowlist.ComponentSet{
+		"0.43.0": componentSet(t, false, map[string]pkgallowlist.Workload{name: entry}),
+	}
+}
+
+// Release matches a set's entries too, so a pod only a set entry describes is
+// reported as released through that entry.
+func TestExplainResolvesAGrantFromAComponentSet(t *testing.T) {
+	eh := newExplainHarness(t)
+	al := harnessAllowlist(t, eh)
+	al.Components = oneCurrentSet(t, "api", al.Workloads["api"])
+	delete(al.Workloads, "api")
+
+	_, resp := eh.serve(testSandbox)
+	if resp.Match != "api" || resp.Grant == nil || resp.Refusal != "" {
+		t.Fatalf("resp = %+v, want the set entry's grant", resp)
+	}
+	var verdict *EntryVerdict
+	for i := range resp.Entries {
+		if resp.Entries[i].Name == "api" {
+			verdict = &resp.Entries[i]
+		}
+	}
+	if verdict == nil || verdict.Set != "0.43.0" || !verdict.Matches {
+		t.Fatalf("verdict = %+v, want a match from set 0.43.0", verdict)
+	}
+}
+
+func TestExplainRefusesWhenAWorkloadsEntryAndASetEntryBothMatch(t *testing.T) {
+	eh := newExplainHarness(t)
+	al := harnessAllowlist(t, eh)
+	al.Components = oneCurrentSet(t, "api-next", al.Workloads["api"])
+
+	_, resp := eh.serve(testSandbox)
+	if resp.Match != "" || resp.Grant != nil {
+		t.Fatalf("an ambiguous match must refuse, got %+v", resp)
+	}
+	if !strings.Contains(resp.Refusal, "ambiguous") {
+		t.Fatalf("refusal = %q, want ambiguous", resp.Refusal)
+	}
+}
+
+// Two releases may carry the same entry: one name is one match.
+func TestExplainCountsAnEntryInWorkloadsAndASetOnce(t *testing.T) {
+	eh := newExplainHarness(t)
+	al := harnessAllowlist(t, eh)
+	al.Components = oneCurrentSet(t, "api", al.Workloads["api"])
+
+	_, resp := eh.serve(testSandbox)
+	if resp.Match != "api" || resp.Grant == nil || resp.Refusal != "" {
+		t.Fatalf("resp = %+v, want api's grant", resp)
+	}
+}

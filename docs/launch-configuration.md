@@ -21,8 +21,8 @@ and writes it to `--out`, or to stdout without one.
 ## Fields
 
 Names below are YAML paths: `kubernetes.apiServer` is `apiServer` under
-`kubernetes`. The document pins no measurement of its own: the `node-images`
-decree that admits it names the worker image it is bound to
+`kubernetes`. The document pins no measurement of its own: the `nodes` entry
+that admits it names the worker image it is bound to
 ([below](#admitting-a-worker-document)).
 
 | Field | Required | Holds |
@@ -30,7 +30,7 @@ decree that admits it names the worker image it is bound to
 | `schemaVersion` | yes | `c8s-worker/v1`. |
 | `ta.address` | yes | The TA endpoint, `<host>:<port>`, the host a DNS name or an IPv4 address. A name is resolved by the clients that dial it, through the resolvers the worker image is built with, so it must resolve there. |
 | `ta.measurements` | yes | One measurements JSON document ([measurements.md](measurements.md)), pinning the TA image to the launch file that VM boots with. Every entry must bind that file. |
-| `ta.pinFloor` | no | The lowest cluster version a worker takes a TA pin decree at. |
+| `ta.chain` | no | `<seq>:<hash>` of one entry of the Trust Authority replica set's chain ([ta-ha.md](ta-ha.md#what-nodes-pin)): the worker's Trust Authority pins then follow the builds the chain accepts, and every Trust Authority answer must name this entry. |
 | `tlsSAN` | yes | The DNS name of the router's front-door certificate. The TA configuration `ta.measurements` binds must let a leaf carry it. |
 | `router.hostnames` | no | Up to 100 lowercase DNS names the router serves. A non-empty list puts the baked front door in ACME mode at boot. |
 | `router.acmeEmail` | no | Bare email address for the ACME account. Requires `hostnames`. |
@@ -49,56 +49,50 @@ the TA configuration that `ta.measurements` binds.
 ## Admitting a worker document
 
 The TA certifies a worker only under a node image entry bound to its exact
-document, which the customer signs into a `node-images` decree
-([ta-ha.md](ta-ha.md#the-node-images-the-cluster-certifies)). Given the
-document, the decree adds that entry itself:
+document. On a Trust Authority replica set, the operator writes it into the chain's
+`nodes` entry ([ta-ha.md](ta-ha.md#the-chain)), and the command adds that
+entry itself. For the first worker, the launch file may name an
+[empty node set](ta-ha.md#starting-without-workers) declaring the worker's TEE
+family. The command then creates the first nonempty set:
 
 ```sh
-c8s ta ha decree node-images \
-    --config ta-config.yaml \
+c8s ta ha accept-node \
+    --url https://ta-1.example.org:8443 \
     --operator-key operator.key \
-    --base-version 12 \
-    --nodes nodes-v12.json \
+    --image-policy-file ta-pin.json \
     --worker-document worker.yaml \
-    --worker-image worker-image.json \
-    --to ta-1.example.org \
-    --ta-pin ta-pin.json
+    --worker-image worker-image.json
 ```
 
 | Flag | Holds |
 |---|---|
-| `--worker-document` | The worker document, read once. |
-| `--worker-image` | The worker image's measurements, as `c8s measurements derive` writes them: the TEE family of `--nodes`, and no launch binding. |
-| `--nodes` | The node images the cluster certifies now: the set of the `node-images` decree in force. |
-| `--ta-pin` | Your TA pin, as `c8s ta config new` wrote it. The document's `ta.measurements` must pin the same TEE family and the same images, each bound to the same configuration. |
+| `--worker-document` | The worker document, read once. Its `ta.chain` must name an entry of the set's chain, and its `ta.measurements` must pin exactly a Trust Authority build the chain accepts. |
+| `--worker-image` | The worker image's measurements, as `c8s measurements derive` writes them: the TEE family of the set in force, and no launch binding. |
 
-The decree certifies, under `schema_version` `"2"`, every entry of `--nodes`,
-unchanged, followed by each `--worker-image` entry with `launch_file_digest`
-set to the document's digest (SHA-256 on SEV-SNP, SHA-384 on TDX) and the
-digest's first 12 hex digits appended to its name. That set, the decree's
-`node_pins`, is the `--nodes` of the next `node-images` decree: `--out` writes
-it inside the signed decree, and `c8s ta ha decrees --json` prints it.
+The entry certifies, under `schema_version` `"2"`, every node image the chain
+certifies now (the TA configuration's `nodes` before the first `nodes`
+entry), unchanged, followed by each `--worker-image` entry with
+`launch_file_digest` set to the document's digest (SHA-256 on SEV-SNP, SHA-384
+on TDX) and the digest's first 12 hex digits appended to its name.
 
-Nothing is signed if a check fails: the document breaks the rules above or
-pins another TA, `--nodes` already admits the worker image with this
-document, or the set is one a `node-images` decree refuses. Otherwise the
-command prints, to standard error, the API server, the CA's subject and
-SHA-256 fingerprint, the pod and Service ranges, the cluster DNS address, the
-TA address and pin floor, the router's TLS SAN and hostnames, and the name of
-every node image it would certify. It signs only once you confirm them on
-standard input: any answer but `y` or `yes` (in any case), or none, signs
-nothing. Every worker launched with this document joins with these facts.
-Workers launched with the same document need no new decree; a changed
-document, such as one naming a new CA, is admitted beside the old one by a
-decree on the set in force.
+Nothing is written if a check fails: the document breaks the rules above,
+pins another chain or a Trust Authority build the chain does not accept, the set in force
+already admits the worker image with this document, or an entry would bind no
+launch. Otherwise the command prints, to standard error, the API server, the
+CA's subject and SHA-256 fingerprint, the pod and Service ranges, the cluster
+DNS address, the Trust Authority address and chain entry, the router's TLS SAN and
+hostnames, and the name of every node image it would certify. It writes only
+once you confirm them on standard input: any answer but `y` or `yes` (in any
+case), or none, writes nothing. Workers launched with the same document need
+no new entry; a changed document, such as one naming a new CA, is admitted
+beside the old one.
 
-A cluster whose nodes are all workers has no set in force before its first
-worker: its launch file names no nodes (`c8s ta config new` without
-`--node-pins`). Its Genesis admits the first document instead.
-`c8s ta ha decree genesis` takes `--worker-document` and `--worker-image`
-as above, checks the document against its `--ta-pin`, and starts the cluster
-certifying that worker image alone. The document needs nothing from a running
-cluster, so it can be written before Genesis.
+A standalone Trust Authority certifies the node images its configuration's `nodes` names: add
+the bound worker image entry there. On a replica set, every entry of the
+configuration's `nodes` must bind a launch (`approver_key`, `launch_file` or
+`launch_file_digest`), as every `nodes` entry of the chain does
+([ta-ha.md](ta-ha.md#configuration)).
+
 
 ## Launch binding
 
@@ -161,7 +155,7 @@ refused. It writes:
 | `/run/c8s-node/router/*` | The router settings `router.*` gives. |
 | `/run/c8s-node/operator-pubkey` | The operator keys of the TA configuration `ta.measurements` binds, which the router verifies route manifests under. |
 | `/run/c8s-node/tls-san` | `tlsSAN`. |
-| `/etc/nri/conf.d/image-policy.yaml` | The image's NRI floor, pulling from `ta.address` with `ta.pinFloor` as its pin floor, the credential role reaching the TA port, `podCIDR` and `serviceCIDR` as the mesh policy's cluster ranges, `clusterDNS` as its resolver, and its static-pod pins filled with this worker's values. Stage loads it as the NRI plugin will, and refuses one the plugin would refuse or that does not set `worker: true`. |
+| `/etc/nri/conf.d/image-policy.yaml` | The image's NRI floor, pulling from `ta.address`, the credential role reaching the TA port, `podCIDR` and `serviceCIDR` as the mesh policy's cluster ranges, `clusterDNS` as its resolver, and its static-pod pins filled with this worker's values. Stage loads it as the NRI plugin will, and refuses one the plugin would refuse or that does not set `worker: true`. |
 | `/run/nri-image-policy/node-ip` | The host's primary IPv4, the address the NRI inventory advertises. |
 | `/run/kubernetes/bootstrap-kubelet.conf` | Mode 0600: `https://` and `kubernetes.apiServer`, verified against `kubernetes.caCertificate` alone, with the bootstrap token. |
 | `/run/kubernetes/kubelet-config.yaml` | The kubelet's configuration: `kubernetes.clusterDNS` for the cluster domain `cluster.local`, the static pods' directory, no anonymous access or read-only port, and debugging, log, profiling and debug-flag handlers off, so the kubelet serves no exec, attach, port-forward, logs or checkpoint. What it still serves (`/pods`, `/stats`, `/metrics`) takes bearer tokens the API server reviews and authorizes. |
@@ -268,15 +262,21 @@ set, which carries the entries of the injected sidecars, the router and volumed
 ([allowlist-and-capabilities.md](allowlist-and-capabilities.md#component-sets)).
 
 ```sh
-c8s allowlist components add component-set-<PLATFORM>.json \
+c8s allowlist components add component-set-<TEE>.json \
   --url https://<TA_ADDRESS> \
   --image-policy-file ta-pin.json \
   --operator-key operator.key
 ```
 
-`component-set-<PLATFORM>.json` is the release asset for the CPU TEE the
-workers boot ([releases.md](releases.md)). Until it lands, a worker refuses
-every injected sidecar, the router and volumed. Each API server reaches the operator at
+`component-set-<TEE>.json` is the asset of the release the worker
+image was built from, for the CPU TEE the workers boot, `<TEE>` being `tdx` or
+`sev-snp`; verify it against the `componentSets` of that release's signed
+`release-statement.json`
+([releases.md](releases.md#verify-an-allowlist-seed-and-component-set)).
+`<TA_ADDRESS>` is the worker document's `ta.address`: the workers' Trust
+Authority. `ta-pin.json` is your TA pin and `operator.key` the operator private
+key. Until the write lands, a worker refuses every injected sidecar,
+the router and volumed. Each API server reaches the operator at
 `--webhook-host`, so a control plane with several replicas runs an operator
 beside each. The control plane the workers join must also accept the bootstrap
 token and run the client-certificate signer and approver, give each node a pod

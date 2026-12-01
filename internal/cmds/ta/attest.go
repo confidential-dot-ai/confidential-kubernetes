@@ -43,9 +43,13 @@ import (
 // claims the quote binds. Each gate is independent of the other and a set
 // that names no image admits nobody.
 type AttestHandler struct {
-	Challenges        attestation.Challenges
+	// Serving, set for a replica of a set, refuses issuance while the
+	// replica serves nothing.
+	Serving func(context.Context) error
+
+	Challenges        *attestation.ChallengeStore
 	AttestationClient remote.Client
-	MeshCA            meshCA
+	MeshCA            *issuer.MeshCA
 	CertTTL           time.Duration
 
 	// Now decides which component sets are in force for a request; nil reads
@@ -56,10 +60,10 @@ type AttestHandler struct {
 	// verification + signing. Zero = no timeout.
 	RequestTimeout time.Duration
 
-	// NodeImages are the node images permitted to obtain a signed leaf, each
-	// matched as one entry: its launch digest with the registers measured from
-	// the same build. Read per request, so the set in force decides.
-	NodeImages armtls.PinSource
+	// Images are the node images permitted to obtain a signed leaf, read per
+	// request, each matched as one entry: its launch digest with the
+	// registers measured from the same build. Empty admits nobody.
+	Images func() []remote.ImagePin
 
 	// PodImages grants only quote-bound Pod mesh issuance. It is never used
 	// for node callbacks, operator authorization, or node credential release.
@@ -276,13 +280,19 @@ func (h AttestHandler) HandleAttest(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteError(w, http.StatusForbidden, types.ErrorCodeCSRDenied, "sandbox workload not authorized")
 		return
 	}
-	// One read: the certificate that signs the leaf is the chain returned with it.
-	signing, issuing := h.MeshCA.Current()
-	if !issuing {
-		// A replica that stopped serving between the gate and the signature.
-		httputil.WriteError(w, http.StatusServiceUnavailable, types.ErrorCodeInternal, "this Trust Authority holds no mesh CA to sign with")
-		return
+	// A replica of a set signs only while it serves, checked last.
+	if h.Serving != nil {
+		if err := h.Serving(ctx); err != nil {
+			if ctx.Err() != nil {
+				httputil.WriteError(w, http.StatusGatewayTimeout, types.ErrorCodeTimeout, "request timeout")
+				return
+			}
+			http.Error(w, err.Error(), http.StatusServiceUnavailable)
+			return
+		}
 	}
+	// One read: the certificate that signs the leaf is the chain returned with it.
+	signing := h.MeshCA.Current()
 	clientDocument, clientDocumentDigest := profile.clientDocument()
 	// The evidence verified above is bound to the consumed challenge and so is
 	// not embeddable; the leaf carries the CSR's own key-bound armTLS extension
@@ -379,17 +389,19 @@ type workloadDecision struct {
 	matched *armtls.MatchedWorkload
 	roles   []string
 	set     *armtls.ComponentSet
-	// admissionEnd is when the first admission the membership gate relied on
-	// ends, zero while a workload entry or a current set lists every image the
-	// pod reported.
-	admissionEnd time.Time
+	// leafEnd bounds the leaf: the earliest of when the first admission the
+	// membership gate relied on ends, when the last set the pod is on ends, and
+	// when the last set admitting any one container's launch ends; zero while
+	// none ends.
+	leafEnd time.Time
 }
 
 // leafTTL is an issued leaf's lifetime. issuer.MaxNamedLeafTTL is a ceiling
 // NamedCertTTL can only lower; a non-positive NamedCertTTL lands on it. A leaf
-// never outlives the admission its images passed the membership gate on, and a
-// pod whose admission has ended since it was resolved is refused rather than
-// issued a certificate expiring in the past.
+// never outlives the admission its images passed the membership gate on, nor
+// the component sets the pod is on, and a pod whose admission has ended since
+// it was resolved is refused rather than issued a certificate expiring in the
+// past.
 func (h AttestHandler) leafTTL(decision workloadDecision) (time.Duration, error) {
 	ttl := issuer.CapTTL(h.CertTTL, issuer.MaxLeafTTL)
 	if decision.matched != nil {
@@ -402,10 +414,10 @@ func (h AttestHandler) leafTTL(decision workloadDecision) (time.Duration, error)
 	if h.RouterCertTTL > 0 && slices.Contains(decision.roles, allowlist.RoleRouter) {
 		ttl = min(ttl, h.RouterCertTTL)
 	}
-	if !decision.admissionEnd.IsZero() {
-		remaining := decision.admissionEnd.Sub(h.now())
+	if !decision.leafEnd.IsZero() {
+		remaining := decision.leafEnd.Sub(h.now())
 		if remaining <= 0 {
-			return 0, fmt.Errorf("the component set admitting the pod's images has ended")
+			return 0, fmt.Errorf("an admission of the pod's images or the last component set the pod is on has ended")
 		}
 		ttl = min(ttl, remaining)
 	}
@@ -419,12 +431,12 @@ func (h AttestHandler) now() time.Time {
 	return time.Now()
 }
 
-// matchPinnedNodeImage holds the verified evidence to one node image this Trust Authority
-// certifies, judging the platform and extensions the caller claims.
+// matchPinnedNodeImage holds the verified evidence to one pinned node image.
+// The platform and extension list the caller claims are judged against it.
 func (h AttestHandler) matchPinnedNodeImage(verified remote.VerifyResponse, claimedPlatform teetypes.PlatformType, claimedExtensions []string) error {
-	images := h.NodeImages.Current().Images
+	images := h.Images()
 	if len(images) == 0 {
-		return errors.New("this Trust Authority certifies no node image")
+		return errors.New("the configuration pins no node image")
 	}
 	return armtls.EnforceImages(verified, images, claimedPlatform, claimedExtensions)
 }
@@ -591,11 +603,19 @@ func (h AttestHandler) decideWorkload(ctx context.Context, in reportedSandbox) (
 	if err != nil {
 		return workloadDecision{}, err
 	}
+	setsEnd, err := in.snapshot.lastSetEnd(sets)
+	if err != nil {
+		return workloadDecision{}, err
+	}
+	launchEnd, err := in.snapshot.lastLaunchEnd(in.answer.Containers, in.now)
+	if err != nil {
+		return workloadDecision{}, err
+	}
 	return workloadDecision{
-		matched:      h.matchWorkload(ctx, in),
-		roles:        reportedRoles(in.answer.Containers),
-		set:          stamp,
-		admissionEnd: admitted.end,
+		matched: h.matchWorkload(ctx, in),
+		roles:   reportedRoles(in.answer.Containers),
+		set:     stamp,
+		leafEnd: firstEnd(admitted.end, firstEnd(setsEnd, launchEnd)),
 	}, nil
 }
 

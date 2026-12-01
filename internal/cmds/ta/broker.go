@@ -9,12 +9,29 @@ import (
 	"sync"
 	"time"
 
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/certrefresh"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/issuer"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/secretbroker"
 )
 
 // brokerCertTTL is the lifetime of a broker certificate. One is reissued when
 // half of it has passed or the mesh CA certificate changed.
 const brokerCertTTL = time.Hour
+
+// meshCA is the CA a Trust Authority issues under; the second answer reports whether it
+// may issue now.
+type meshCA interface {
+	Current() (issuer.CurrentCA, bool)
+}
+
+// ownCA is the mesh CA a Trust Authority mints at its start, which it always issues under.
+type ownCA struct {
+	*issuer.MeshCA
+}
+
+func (o ownCA) Current() (issuer.CurrentCA, bool) {
+	return o.MeshCA.Current(), true
+}
 
 // secretBroker holds this replica's broker key, generated in memory at start
 // and never shared with another replica, and the certificate the mesh CA
@@ -70,6 +87,6 @@ func (b *secretBroker) currentChain(now time.Time) ([][]byte, error) {
 		return nil, err
 	}
 	b.chain = [][]byte{der, signing.CA.Cert.Raw}
-	b.renewAt = cert.NotBefore.Add(brokerCertTTL / 2)
+	b.renewAt = cert.NotBefore.Add(certrefresh.HalfLife(cert.NotAfter.Sub(cert.NotBefore)))
 	return b.chain, nil
 }

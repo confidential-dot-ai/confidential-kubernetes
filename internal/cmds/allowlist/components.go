@@ -59,16 +59,17 @@ one whole-document write, conditional on the version it read.`,
 			if err != nil {
 				return err
 			}
-			deadlines, err := parseRetirements(retire, time.Now())
+			now := time.Now()
+			deadlines, err := parseRetirements(retire, now)
 			if err != nil {
 				return err
 			}
-			return applySetChange(cmd, o, addChange(version, set, deadlines, remove))
+			return applySetChange(cmd, o, addChange(version, set, deadlines, remove, removalTime(now)))
 		},
 	}
 	f := cmd.Flags()
 	f.StringArrayVar(&retire, "retire", nil, "set a retiring set's deadline, VERSION=RFC3339 (repeatable)")
-	f.StringArrayVar(&remove, "remove", nil, "drop a set from the allowlist (repeatable)")
+	f.StringArrayVar(&remove, "remove", nil, "remove a set, as components remove does (repeatable)")
 	return cmd
 }
 
@@ -123,17 +124,27 @@ func newComponentsRemoveCmd(o *options) *cobra.Command {
 	var force bool
 	cmd := &cobra.Command{
 		Use:   "remove VERSION",
-		Short: "Drop a component set from the allowlist",
-		Args:  cobra.ExactArgs(1),
+		Short: "End a component set now, and drop it from the allowlist",
+		Long: `End one component set now. The set leaves the document only when no workload
+entry lists one of its images and no other set in force lists an image it
+binds a role to; until then it stays, ended, and every node and the Trust
+Authority refuse the containers it declares, which those entries would
+otherwise admit. Take out the entries the command names, then run remove
+again to drop the set.`,
+		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := o.validate(); err != nil {
 				return err
 			}
-			return applySetChange(cmd, o, removeChange(args[0], force))
+			return applySetChange(cmd, o, removeChange(args[0], removalTime(time.Now()), force))
 		},
 	}
 	cmd.Flags().BoolVar(&force, "force", false, "write a result with no current set")
 	return cmd
+}
+
+func removalTime(now time.Time) time.Time {
+	return now.UTC().Truncate(time.Second)
 }
 
 func newComponentsListCmd(o *options) *cobra.Command {

@@ -14,26 +14,25 @@ import (
 
 // options are one cluster's Trust Authority settings as the operator supplies them.
 type options struct {
-	dir             string
-	clusterID       string
-	operatorKeys    string
-	allowlistSeed   string
-	workloads       string
-	nodePins        string
-	podImagePolicy  string
-	nodeCIDRs       []string
-	podCIDRs        []string
-	serviceCIDRs    []string
-	leafDNSNames    []string
-	leafDNSPatterns []string
-	manifest        string
-	platform        string
-	vcpus           []int
-	kmsURL          string
-	kmsTLSKey       string
-	// ha is the replica set the cluster's Trust Authority runs as, empty for a cluster
-	// whose Trust Authority is a singleton.
-	ha taconfig.HA
+	dir              string
+	clusterID        string
+	operatorKeys     string
+	allowlistSeed    string
+	workloads        string
+	nodePins         string
+	podImagePolicy   string
+	nodeCIDRs        []string
+	podCIDRs         []string
+	serviceCIDRs     []string
+	leafDNSNames     []string
+	leafDNSPatterns  []string
+	manifest         string
+	platform         string
+	vcpus            []int
+	kmsURL           string
+	kmsTLSKey        string
+	haEndpoints      []string
+	haInputConfigMap string
 }
 
 func NewCmd() *cobra.Command {
@@ -56,12 +55,7 @@ func newNewCmd() *cobra.Command {
   <out>/ta-pin.json      the measurements document its clients pin it with
 
 Each pin entry binds the configuration exactly; on SEV-SNP there is one entry
-per --vcpus count the VM may boot with.
-
-Every replica of a highly available Trust Authority boots these same bytes: --replica and
---voters describe the cluster, and nothing in the file names one replica.
-docs/ta-ha.md says which of its fields the replicas only start from and which
-fix the cluster for its life.`,
+per --vcpus count the VM may boot with.`,
 		Args:         cobra.NoArgs,
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -82,7 +76,7 @@ fix the cluster for its life.`,
 	f.StringVar(&opts.operatorKeys, "operator-keys", "", "PEM bundle of the operator public keys authorizing policy writes")
 	f.StringVar(&opts.allowlistSeed, "allowlist-seed", "", "JSON allowlist holding this cluster's component entries")
 	f.StringVar(&opts.workloads, "workloads", "", "JSON allowlist of tenant workloads added to the seed; an entry may not take a component entry's name")
-	f.StringVar(&opts.nodePins, "node-pins", "", "measurements config pinning the node launch identities Trust Authority admits and serves (required without --replica: a replica set's Genesis decree may name them instead)")
+	f.StringVar(&opts.nodePins, "node-pins", "", "node measurements document (required); with --ha-endpoint, measurements may be empty but tee must name the worker family")
 	f.StringVar(&opts.podImagePolicy, "pod-image-policy-file", "", "optional complete TDX Pod image and launch-key policy embedded in the measured Trust Authority configuration; grants no node authority")
 	f.StringArrayVar(&opts.nodeCIDRs, "node-cidr", nil, "subnet holding the node addresses Trust Authority may dial for a sandbox's admission inventory; repeatable")
 	f.StringArrayVar(&opts.podCIDRs, "pod-cidr", nil, "the cluster's pod range; a node subnet reaching into it is refused; repeatable")
@@ -92,15 +86,17 @@ fix the cluster for its life.`,
 		"regex a leaf's DNS SANs may match in full; repeatable (default the in-cluster Service DNS pattern)")
 	f.StringVar(&opts.kmsURL, "kms-url", "", "optional https URL of the key management service Trust Authority brokers pod secret release to (docs/pod-secrets.md); needs --pod-image-policy-file")
 	f.StringVar(&opts.kmsTLSKey, "kms-tls-key-sha256", "", "lowercase hex SHA-256 of the DER SubjectPublicKeyInfo of the KMS's TLS certificate; required with --kms-url")
-	taconfig.BindReplicaSetFlags(f, &opts.ha)
 	f.StringVar(&opts.manifest, "image-manifest", "", "manifest.json published with the Trust Authority guest image the VM boots")
 	f.StringVar(&opts.platform, "platform", "", "TEE platform the Trust Authority VM runs on: sev-snp or tdx")
 	f.IntSliceVar(&opts.vcpus, "vcpus", nil, "SEV-SNP only: a vCPU count the Trust Authority VM may boot with, one pin entry each; repeatable")
+	f.StringArrayVar(&opts.haEndpoints, "ha-endpoint", nil, "<host>:<port> one replica of a stateless Trust Authority serves on (1, 3 or 5); repeatable, in slot order")
+	f.StringVar(&opts.haInputConfigMap, "ha-input-configmap", "", "optional signed policy/routes input ConfigMap in the store credential's namespace; requires --ha-endpoint and is bound by the launch pin")
 	cmdsutil.RequireFlags(cmd,
 		"out",
 		"cluster-id",
 		"operator-keys",
 		"allowlist-seed",
+		"node-pins",
 		"node-cidr",
 		"pod-cidr",
 		"service-cidr",

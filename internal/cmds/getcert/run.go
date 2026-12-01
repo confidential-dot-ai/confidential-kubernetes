@@ -180,8 +180,8 @@ func setupLogging(verbose bool) {
 
 // newTAClient builds the attest and allowlist clients over one armTLS-pinned
 // HTTP client, so the policy watch trusts Trust Authority exactly as issuance does.
-func newTAClient(ctx context.Context, cfg config) (attestclient.Client, allowlistclient.Client, error) {
-	httpClient, err := taHTTPClient(ctx, cfg)
+func newTAClient(cfg config) (attestclient.Client, allowlistclient.Client, error) {
+	httpClient, err := taHTTPClient(cfg)
 	if err != nil {
 		return attestclient.Client{}, allowlistclient.Client{}, err
 	}
@@ -190,7 +190,7 @@ func newTAClient(ctx context.Context, cfg config) (attestclient.Client, allowlis
 	return client, allowlistclient.NewClientWithHTTP(cfg.TAURL, httpClient), nil
 }
 
-func taHTTPClient(ctx context.Context, cfg config) (*http.Client, error) {
+func taHTTPClient(cfg config) (*http.Client, error) {
 	parsed, err := url.Parse(cfg.TAURL)
 	if err != nil {
 		return nil, fmt.Errorf("--ta-url: %w", err)
@@ -204,23 +204,18 @@ func taHTTPClient(ctx context.Context, cfg config) (*http.Client, error) {
 		return nil, fmt.Errorf("--ta-url must use https (armTLS); got scheme %q", parsed.Scheme)
 	}
 
-	pins, err := taPins(ctx, cfg)
-	if err != nil {
-		return nil, err
-	}
-	client, err := armtls.NewRefreshingHTTPClient(pins, cfg.AttestationApiURL)
+	// Pins are read per request: a renewing get-cert follows a Trust Authority upgrade.
+	client, err := armtls.NewRetiringHTTPClient(func() (armtls.Pins, error) { return taPins(cfg) }, cfg.AttestationApiURL)
 	if err != nil {
 		return nil, fmt.Errorf("the Trust Authority armTLS client: %w", err)
 	}
-	return client, nil
+	return cmdsutil.NodeCDSChain(client, workloadclaims.TAAddressPath)
 }
 
-func taPins(ctx context.Context, cfg config) (armtls.PinSource, error) {
-	return cmdsutil.ClientTAPins(ctx, workloadclaims.TAPinsPath,
-		cmdsutil.ImagePolicySource{
-			File: cfg.MeasurementsConfig,
-			JSON: cfg.MeasurementsConfigJSON,
-		})
+// taPins resolves the pins get-cert holds its Trust Authority to.
+func taPins(cfg config) (armtls.Pins, error) {
+	return cmdsutil.TAPins(workloadclaims.TAPinsPath,
+		cmdsutil.ImagePolicySource{File: cfg.MeasurementsConfig, JSON: cfg.MeasurementsConfigJSON})
 }
 
 // obtainCertFn is a var so renewal-loop tests can observe attempts.
@@ -275,7 +270,7 @@ func run(ctx context.Context, cfg config) error {
 
 	ctx = cmdsutil.WatchNodeIP(ctx, rawAttestationURL, attestationURL)
 
-	client, policyClient, err := newTAClient(ctx, cfg)
+	client, policyClient, err := newTAClient(cfg)
 	if err != nil {
 		return err
 	}

@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"gopkg.in/yaml.v3"
+
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/allowlist"
 )
 
@@ -170,6 +172,7 @@ func TestComponentSetFileRefusesWhatItCannotPublish(t *testing.T) {
 		{"no platform role at all", regexp.MustCompile(`(?m)^ +role: .*\n`).ReplaceAll(template, nil), seed, testSetVersion, "holds no platform role"},
 		{"no volumed entry", template, []byte(strings.ReplaceAll(string(seed), testVolumedEntry, "other")), testSetVersion, "want one c8s-volumed-* entry"},
 		{"a volumed entry of two containers", template, twoContainerVolumed, testSetVersion, "a node service is one container"},
+		{"a template binding one launch twice", withMeshLaunchTwice(t, template), seed, testSetVersion, "is bound twice under the same command line and mounts"},
 		{"a version no set is keyed by", template, seed, "0.43", `version "0.43" is not MAJOR.MINOR.PATCH`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -178,4 +181,23 @@ func TestComponentSetFileRefusesWhatItCannotPublish(t *testing.T) {
 			}
 		})
 	}
+}
+
+// withMeshLaunchTwice is template with the mesh endpoint's container declared
+// a second time, identical to the first.
+func withMeshLaunchTwice(t *testing.T, template []byte) []byte {
+	t.Helper()
+	var doc map[string]any
+	if err := yaml.Unmarshal(template, &doc); err != nil {
+		t.Fatal(err)
+	}
+	base := doc["allowlist"].(map[string]any)["base"].(map[string]any)
+	mesh := base["workloads"].(map[string]any)["c8s-mesh-endpoint"].(map[string]any)
+	containers := mesh["containers"].([]any)
+	mesh["containers"] = append(containers, containers[0])
+	data, err := yaml.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
 }

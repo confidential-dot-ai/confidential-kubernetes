@@ -1,6 +1,7 @@
 package fileutil
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -48,7 +49,40 @@ func WriteNew(path string, data []byte, mode os.FileMode) error {
 		err = closeErr
 	}
 	if err != nil {
-		os.Remove(path)
+		// A file that could not be removed is named: a rerun refuses the path.
+		if rmErr := os.Remove(path); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+			err = errors.Join(err, fmt.Errorf("the unfinished file was left behind: %w", rmErr))
+		}
+		return fmt.Errorf("write %s: %w", path, err)
+	}
+	return nil
+}
+
+// WriteNewDurable is WriteNew, synced: the data, then the directory that
+// names it. A failed write or sync removes path again.
+func WriteNewDurable(path string, data []byte, mode os.FileMode) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(data)
+	if err == nil {
+		err = f.Sync()
+	}
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err == nil {
+		var dir *os.File
+		if dir, err = os.Open(filepath.Dir(path)); err == nil {
+			err = syncAndClose(dir, (*os.File).Sync)
+		}
+	}
+	if err != nil {
+		// A file that could not be removed is named: a rerun refuses the path.
+		if rmErr := os.Remove(path); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+			err = errors.Join(err, fmt.Errorf("the unfinished file was left behind: %w", rmErr))
+		}
 		return fmt.Errorf("write %s: %w", path, err)
 	}
 	return nil

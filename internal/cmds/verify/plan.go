@@ -51,8 +51,9 @@ type verifyPlan struct {
 	trustKeys []*ecdsa.PublicKey
 	// operatorKeysDigest is the digest the set a kind=ta target serves at
 	// /operator-keys must equal, nil when no --operator-keys bundle pins it.
-	operatorKeysDigest []byte
-	tdxTCBStatuses     []teetypes.TdxTcbStatus
+	operatorKeysDigest   []byte
+	tdxTCBStatuses       []teetypes.TdxTcbStatus
+	tdxCollateralProfile string
 }
 
 // buildPolicy parses the measurement allowlist, resolves the register pins and
@@ -207,25 +208,36 @@ func buildPolicy(cfg config) (*verifyPlan, error) {
 			Registers:    pins.manual,
 			AllowDebug:   cfg.allowDebug,
 		}},
-		pins:               pins,
-		meshCA:             caPool,
-		initDataHash:       initDataHash,
-		refValues:          refValues,
-		served:             served,
-		routes:             routes,
-		trustKeys:          trustKeys,
-		operatorKeysDigest: operatorKeysDigest,
-		tdxTCBStatuses:     tdxTCBStatuses,
+		pins:                 pins,
+		meshCA:               caPool,
+		initDataHash:         initDataHash,
+		refValues:            refValues,
+		served:               served,
+		routes:               routes,
+		trustKeys:            trustKeys,
+		operatorKeysDigest:   operatorKeysDigest,
+		tdxTCBStatuses:       tdxTCBStatuses,
+		tdxCollateralProfile: cfg.tdxCollateralProfile,
 	}, nil
 }
 
+// checkNoIntelStatusFlags refuses the flags that ask for the Intel status
+// check --tdx-offline skips.
+func (cfg config) checkNoIntelStatusFlags() error {
+	if cfg.tdxCollateralProfile != "" {
+		return fmt.Errorf("--tdx-offline excludes --tdx-collateral-profile")
+	}
+	if len(cfg.tdxTCBStatuses) > 0 {
+		return fmt.Errorf("--tdx-offline excludes --tdx-tcb-status")
+	}
+	return nil
+}
+
 func (cfg config) acceptedTDXStatuses() ([]teetypes.TdxTcbStatus, error) {
-	switch {
-	case cfg.tdxOffline && len(cfg.tdxTCBStatuses) > 0:
-		return nil, fmt.Errorf("--tdx-offline excludes --tdx-tcb-status")
-	case cfg.tdxOffline:
-		return nil, nil
-	case len(cfg.tdxTCBStatuses) == 0:
+	if cfg.tdxOffline {
+		return nil, cfg.checkNoIntelStatusFlags()
+	}
+	if len(cfg.tdxTCBStatuses) == 0 {
 		return []teetypes.TdxTcbStatus{teetypes.TdxUpToDate}, nil
 	}
 	var statuses []teetypes.TdxTcbStatus

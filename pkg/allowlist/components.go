@@ -7,10 +7,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"golang.org/x/mod/semver"
 
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/setversion"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/types"
 )
 
@@ -290,18 +292,19 @@ func (s *ComponentSet) normalize(version string) error {
 }
 
 // checkComponentVersion requires the set's key to be the release tag that
-// built it without its v: semver in its canonical spelling, so one release
-// has one key, and in the major version this reader judges. Build metadata is
-// refused, since two keys differing in it name one version.
+// built it, in the major version this reader judges.
 func checkComponentVersion(version string) error {
-	tag := "v" + version
-	if !semver.IsValid(tag) || semver.Canonical(tag) != tag {
-		return fmt.Errorf("version %q is not MAJOR.MINOR.PATCH, optionally with a pre-release, and nothing else", version)
+	if err := setversion.Check(version); err != nil {
+		return err
 	}
-	if major := fmt.Sprintf("v%d", SupportedComponentMajor); semver.Major(tag) != major {
-		return fmt.Errorf("major version %s is not %s, the one this reader judges", semver.Major(tag), major)
+	if !inSupportedMajor(version) {
+		return fmt.Errorf("version %q is not in major version %d, the one this reader judges", version, SupportedComponentMajor)
 	}
 	return nil
+}
+
+func inSupportedMajor(version string) bool {
+	return strings.HasPrefix(version, fmt.Sprintf("%d.", SupportedComponentMajor))
 }
 
 // checkComponentEntry requires an entry to pin what the privilege it carries

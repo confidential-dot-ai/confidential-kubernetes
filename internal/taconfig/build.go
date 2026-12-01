@@ -16,8 +16,8 @@ type Inputs struct {
 	// the operator's own, nil for a cluster running components only.
 	ComponentSeed   []byte
 	TenantWorkloads []byte
-	// Nodes is the measurements document pinning the nodes Trust Authority admits; nil
-	// for a replica set whose Genesis names the first set.
+	// Nodes is the measurements document pinning the nodes Trust Authority admits.
+	// A replica set may start with an explicitly typed empty set.
 	Nodes []byte
 	// PodImagePolicy optionally pins Pod identities separately from Nodes.
 	// Empty disables Pod issuance; nonempty bytes must be a complete policy.
@@ -29,10 +29,10 @@ type Inputs struct {
 	// LeafDNSNames and LeafDNSPatterns are the DNS SAN rules Trust Authority issues under.
 	LeafDNSNames    []string
 	LeafDNSPatterns []string
-	// HA is the replica set the cluster's Trust Authority runs as; a zero one the singleton.
-	HA HA
 	// KMS is where pod secret release is brokered to; nil serves no pod secrets.
 	KMS *KMS
+	// HA is the replica set, nil for a standalone Trust Authority.
+	HA *HA
 	// ManifestPath, Family and VCPUs select the Trust Authority guest image the VM boots
 	// and the launch digests its pin carries.
 	ManifestPath string
@@ -59,8 +59,8 @@ func Build(in Inputs) (config, pin []byte, err error) {
 		NodeCIDRs:       in.NodeCIDRs,
 		LeafDNSNames:    in.LeafDNSNames,
 		LeafDNSPatterns: in.LeafDNSPatterns,
-		HA:              in.HA,
 		KMS:             in.KMS,
+		HA:              in.HA,
 	})
 	if err != nil {
 		return nil, nil, err

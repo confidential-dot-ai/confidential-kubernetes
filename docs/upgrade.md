@@ -108,7 +108,7 @@ node shell, `kubectl -n c8s-system logs -l app=c8s-nri-image-policy -c install
 installer's last run on each node; the plugin keeps pulling, so that number
 can be below the version the node enforces now.
 
-## 3. Publish the TA seed
+## 3. Publish the TA seed and the component set
 
 ```sh
 c8s allowlist apply seed.json \
@@ -123,24 +123,47 @@ the whole live entry of every name. A lint error prints on stderr and nothing is
 written.
 
 A cluster of measured workers admits c8s's own components — the injected
-sidecars and the router — from the component sets in force, not from a worker
-image's base allowlist, so publish the new release's set too, naming what
-happens to the one it replaces:
+sidecars, the router and volumed — from the component sets in force, not from a
+worker image's base allowlist, so publish the new release's set too, naming what
+happens to the previous release's set:
 
 ```sh
-c8s allowlist components add component-set-<PLATFORM>.json \
+c8s allowlist components add component-set-<TEE>.json \
   --url "$TA" \
   --image-policy-file ta-pin.json \
   --operator-key c8s-operator.key \
-  --retire <X.Y.Z>=<DEADLINE>
+  --retire <PREVIOUS>=<DEADLINE>
 ```
 
-`component-set-<PLATFORM>.json` is the release asset for the CPU TEE of the
-worker image, and `<X.Y.Z>` the version of the set in force
-([releases.md](releases.md)). `--remove <X.Y.Z>` ends the old set with this
-write instead of at a deadline, and a new cluster takes this write, with
-neither flag, before its first pod
-([allowlist-and-capabilities.md](allowlist-and-capabilities.md#component-sets)).
+`component-set-<TEE>.json` is the new release's asset for the CPU TEE the
+workers boot, `<TEE>` being `tdx` or `sev-snp`; download and verify it as
+[releases.md](releases.md#verify-an-allowlist-seed-and-component-set) shows.
+`<PREVIOUS>` is the version of the previous release's set, as `c8s allowlist
+components list --url "$TA" --image-policy-file ta-pin.json` prints it; where
+it prints no set, leave out `--retire`. `<DEADLINE>` is an RFC 3339 UTC time
+that lies ahead, such as `2026-12-01T00:00:00Z`.
+`--remove <PREVIOUS>` ends the previous set with this write instead of at a
+deadline ([allowlist-and-capabilities.md](allowlist-and-capabilities.md#component-sets)).
+
+Once the deadline passes, each worker ends every pod that only the previous set
+admits
+([allowlist-and-capabilities.md](allowlist-and-capabilities.md#refresh-and-anti-rollback)).
+So on a cluster of workers, keep this order:
+
+1. Run both writes of this step: the seed `apply`, then `components add`. A
+   worker on the new image admits the components this release changed only
+   from the new set.
+2. Relaunch each worker on the new release's image.
+3. Let the deadline pass only after the last relaunch, and after the last time
+   you might roll back to the previous release.
+
+To roll back after the deadline, first put the previous set, which the document
+still holds, back in force with `c8s allowlist components unretire <PREVIOUS>`,
+under the same `--url`, `--image-policy-file` and `--operator-key` flags, then
+relaunch the workers on the previous image.
+
+A new cluster takes its first set the same way, without `--retire`, before its
+first pod ([launch-configuration.md](launch-configuration.md#a-workers-control-plane)).
 
 ## 4. Check the TA's version, and raise it if a node is ahead
 

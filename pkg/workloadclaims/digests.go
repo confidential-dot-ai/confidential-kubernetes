@@ -169,25 +169,17 @@ func outboundHost(ctx context.Context, target string) (string, error) {
 // measurement; pins that name no guest are refused ([armtls.ErrUnpinned]). A
 // TDX certificate lists the policies in the measuredPolicies journal; empty
 // lists none.
-//
-// taPins follows the node's own pins, so a replica relaunched on a newly
-// decreed Trust Authority image reaches the endpoint.
-func DigestsServerTLSConfig(platform string, attestFunc func(ctx context.Context, customData string) (string, error), attestationApiURL string, taPins armtls.PinSource, certTTL time.Duration, measuredPolicies string) (*tls.Config, *armtls.CertManager, error) {
+func DigestsServerTLSConfig(platform string, attestFunc func(ctx context.Context, customData string) (string, error), attestationApiURL string, taPins armtls.Pins, certTTL time.Duration, measuredPolicies string) (*tls.Config, *armtls.CertManager, error) {
 	if err := requireAttestationApi(attestationApiURL); err != nil {
 		return nil, nil, err
 	}
-	tlsCfg, certMgr, err := armtls.NewServerTLSConfig(&armtls.ServerConfig{
+	return armtls.NewServerTLSConfig(&armtls.ServerConfig{
 		Platform:             platform,
 		AttestFunc:           attestFunc,
 		CertTTL:              certTTL,
-		ClientPolicy:         armtls.Pins(taPins.Current().Policy()).VerifyPolicy(attestationApiURL),
+		ClientPolicy:         taPins.VerifyPolicy(attestationApiURL),
 		MeasuredPoliciesFile: measuredPolicies,
 	})
-	if err != nil {
-		return nil, nil, err
-	}
-	armtls.FollowClientPins(tlsCfg, taPins, attestationApiURL)
-	return tlsCfg, certMgr, nil
 }
 
 // requireAttestationApi rejects an empty attestation-api URL at construction.
@@ -201,23 +193,40 @@ func requireAttestationApi(url string) error {
 	return nil
 }
 
+// DigestsEndpointConfig configures [StartDigestsEndpoint].
+type DigestsEndpointConfig struct {
+	Resolver SandboxResolver
+	// Identity is the node's sandbox-token public key, DER-encoded, which the
+	// identity route serves.
+	Identity          []byte
+	Platform          string
+	AttestFunc        func(ctx context.Context, customData string) (string, error)
+	AttestationAPIURL string
+	// TAPins are what a calling Trust Authority must satisfy ([DigestsServerTLSConfig]).
+	TAPins armtls.Pins
+	// MeasuredPoliciesFile is the journal a TDX certificate lists the
+	// policies of. Empty lists none.
+	MeasuredPoliciesFile string
+}
+
 // StartDigestsEndpoint binds DigestsPort and serves the identity and digests
-// routes for the node's NRI inventory.
+// routes for the node's NRI inventory. The returned manager follows a
+// change of the Trust Authority pins (CertManager.UpdateClientPolicy).
 //
 // The listener is bound before the certificate warm-up so a token never names a
 // port nothing is listening on, and so a port conflict surfaces immediately
 // rather than after the warm-up window. Warm-up failure is logged, not fatal:
 // the endpoint provisions on the first handshake instead, and taking the
 // inventory down would cost far more than a slow first callback.
-func StartDigestsEndpoint(ctx context.Context, logger *slog.Logger, resolver SandboxResolver, identity []byte, platform string, attestFunc func(ctx context.Context, customData string) (string, error), attestationApiURL string, taPins armtls.PinSource, measuredPolicies string) error {
-	tlsCfg, certMgr, err := DigestsServerTLSConfig(platform, attestFunc, attestationApiURL, taPins, 0, measuredPolicies)
+func StartDigestsEndpoint(ctx context.Context, logger *slog.Logger, cfg DigestsEndpointConfig) (*armtls.CertManager, error) {
+	tlsCfg, certMgr, err := DigestsServerTLSConfig(cfg.Platform, cfg.AttestFunc, cfg.AttestationAPIURL, cfg.TAPins, 0, cfg.MeasuredPoliciesFile)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	addr := net.JoinHostPort("", strconv.Itoa(listenPort))
 	l, err := tls.Listen("tcp", addr, tlsCfg)
 	if err != nil {
-		return fmt.Errorf("listen on %s: %w", addr, err)
+		return nil, fmt.Errorf("listen on %s: %w", addr, err)
 	}
 	go func() {
 		warmupCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
@@ -228,11 +237,11 @@ func StartDigestsEndpoint(ctx context.Context, logger *slog.Logger, resolver San
 		}
 		go certMgr.RunRotation(ctx)
 		logger.Info("starting sandbox-digests endpoint", "addr", addr)
-		if err := ServeDigests(ctx, l, resolver, identity); err != nil {
+		if err := ServeDigests(ctx, l, cfg.Resolver, cfg.Identity); err != nil {
 			logger.Error("sandbox-digests endpoint error", "error", err)
 		}
 	}()
-	return nil
+	return certMgr, nil
 }
 
 // DigestsClient is Trust Authority's side of the callback: an armTLS client that verifies
@@ -248,10 +257,17 @@ type DigestsClientConfig struct {
 	Platform          string
 	AttestFunc        func(ctx context.Context, customData string) (string, error)
 	AttestationAPIURL string
-	// NodeImages are the node images an inventory may run — the set Trust Authority
-	// certifies its nodes by. A set that names no guest is refused
+	// Pins hold the launch digests (and any TDX RTMR pins) an inventory may
+	// present — the same allowlist Trust Authority pins for the inventory's armTLS
+	// certificate, so a sandbox token and the callback that follows it are
+	// held to one standard. Pins that name no guest are refused
 	// ([armtls.ErrUnpinned]).
-	NodeImages armtls.PinSource
+	Pins armtls.Pins
+	// CurrentPins, when set, replaces Pins on every callback: for a set that
+	// changes while Trust Authority runs (a replica set's nodes entry). A
+	// callback runs on a connection checked against the set in force when it
+	// started ([armtls.RetiringTransport]).
+	CurrentPins func() armtls.Pins
 	// Timeout bounds one callback. Zero or negative means 10s.
 	Timeout time.Duration
 	// MeasuredPoliciesFile is the node's measured-policy journal its TDX client
@@ -260,13 +276,29 @@ type DigestsClientConfig struct {
 }
 
 func (c DigestsClientConfig) tlsConfig() *armtls.ClientConfig {
-	return &armtls.ClientConfig{
-		Policy:               armtls.Pins(c.NodeImages.Current().Policy()).VerifyPolicy(c.AttestationAPIURL),
+	current := c.CurrentPins
+	if current == nil {
+		current = func() armtls.Pins { return c.Pins }
+	}
+	cfg := &armtls.ClientConfig{
+		Policy:               current().VerifyPolicy(c.AttestationAPIURL),
 		Platform:             c.Platform,
 		AttestFunc:           c.AttestFunc,
 		MeasuredPoliciesFile: c.MeasuredPoliciesFile,
 	}
+	// Current lets the client be built over a set that names no guest yet.
+	// Its handshake check is the one each pool of digestsTransport replaces.
+	if c.CurrentPins != nil {
+		cfg.Current = func() (*armtls.VerifyPolicy, error) {
+			return current().VerifyPolicy(c.AttestationAPIURL), nil
+		}
+	}
+	return cfg
 }
+
+// CloseIdleConnections drops the connections pooled now, which frees those of
+// a replaced set at once. No callback depends on it (CurrentPins).
+func (c *DigestsClient) CloseIdleConnections() { c.http.CloseIdleConnections() }
 
 // NewDigestsClient builds the client. ctx bounds the client's certificate
 // renewal, so callers pass their lifetime context.
@@ -278,47 +310,43 @@ func NewDigestsClient(ctx context.Context, cfg DigestsClientConfig) (*DigestsCli
 	if err := requireAttestationApi(cfg.AttestationAPIURL); err != nil {
 		return nil, err
 	}
-	if cfg.NodeImages == nil {
-		return nil, fmt.Errorf("workloadclaims: the sandbox-digests client holds an inventory to the node images Trust Authority certifies, and was given no source for them")
-	}
 	tlsCfg, certMgr, err := armtls.NewClientTLSConfig(cfg.tlsConfig())
 	if err != nil {
 		return nil, fmt.Errorf("workloadclaims: build sandbox-digests client: %w", err)
 	}
-	// An inventory relaunched on a newly certified image needs no restart.
-	armtls.FollowServerPins(tlsCfg, cfg.NodeImages, cfg.AttestationAPIURL)
 	warmupCtx, cancel := context.WithTimeout(ctx, warmUpBudget)
 	defer cancel()
 	if err := warmUpCert(warmupCtx, certMgr); err != nil {
 		return nil, fmt.Errorf("workloadclaims: warm up sandbox-digests client cert: %w", err)
-	}
-	// A handshake follows current pins; the pool must follow them too, so
-	// a connection authenticated before a retirement carries no later request.
-	// Clones share the same warmed certificate manager and its rotation loop.
-	transport, err := armtls.NewRefreshingTransport(cfg.NodeImages, func(_ armtls.Pins) (*http.Transport, error) {
-		return &http.Transport{
-			TLSClientConfig: tlsCfg.Clone(),
-			// No HTTP_PROXY can interpose on an attested inventory callback.
-			// Bound the idle pool whose dial targets come from requesters.
-			MaxIdleConns:        64,
-			MaxIdleConnsPerHost: 2,
-			IdleConnTimeout:     30 * time.Second,
-		}, nil
-	})
-	if err != nil {
-		return nil, fmt.Errorf("workloadclaims: build sandbox-digests transport: %w", err)
 	}
 	go certMgr.RunRotation(ctx)
 	timeout := cfg.Timeout
 	if timeout <= 0 {
 		timeout = 10 * time.Second
 	}
-	return &DigestsClient{
-		http: &http.Client{
-			Timeout:   timeout,
-			Transport: transport,
-		},
-	}, nil
+	return &DigestsClient{http: &http.Client{Timeout: timeout, Transport: digestsTransport(cfg, tlsCfg)}}, nil
+}
+
+// digestsTransport is the client's transport over tlsCfg. With CurrentPins it
+// starts a new pool whenever the node set changes ([armtls.RetiringTransport]),
+// which is what holds a callback to the set in force when it started.
+func digestsTransport(cfg DigestsClientConfig, tlsCfg *tls.Config) http.RoundTripper {
+	// Fresh Transport, so Proxy stays nil: no HTTP_PROXY can interpose
+	// on a call whose whole point is to reach one attested peer. The
+	// idle pool is bounded because the dial target is chosen by the
+	// requester: unbounded, never-expiring idle conns would be a
+	// retention primitive rather than a reuse optimisation.
+	pool := &http.Transport{
+		TLSClientConfig:     tlsCfg,
+		MaxIdleConns:        64,
+		MaxIdleConnsPerHost: 2,
+		IdleConnTimeout:     30 * time.Second,
+	}
+	current := cfg.CurrentPins
+	if current == nil {
+		return pool
+	}
+	return armtls.NewRetiringTransport(pool, func() (armtls.Pins, error) { return current(), nil }, cfg.AttestationAPIURL)
 }
 
 const (

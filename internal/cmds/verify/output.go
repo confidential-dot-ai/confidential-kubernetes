@@ -196,7 +196,7 @@ func renderText(cfg config, oc Outcome, out io.Writer) {
 		fmt.Fprintf(out, "  TCB:          %s   debug=%t smt=%t\n", oc.CurrentTCB, oc.Debug, oc.SMT)
 	}
 	if oc.TDXTCBStatus != "" {
-		fmt.Fprintf(out, "  Intel TCB:    %s (Intel PCS collateral, expires %s)\n", oc.TDXTCBStatus, oc.TDXCollateralExpiresAt.Format(time.RFC3339))
+		fmt.Fprintf(out, "  Intel TCB:    %s (%s, expires %s)\n", oc.TDXTCBStatus, cfg.tdxCollateralSource(), oc.TDXCollateralExpiresAt.Format(time.RFC3339))
 		if len(oc.TDXAdvisoryIDs) > 0 {
 			fmt.Fprintf(out, "  advisories:   %s\n", strings.Join(oc.TDXAdvisoryIDs, ", "))
 		}

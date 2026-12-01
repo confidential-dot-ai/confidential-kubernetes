@@ -13,6 +13,7 @@ import (
 
 	"github.com/cenkalti/backoff/v5"
 
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/certrefresh"
 	pkgallowlist "github.com/confidential-dot-ai/confidential-kubernetes/pkg/allowlist"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/allowlistclient"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/armtls"
@@ -121,7 +122,7 @@ func (r *renewer) takeFirstRequestDelay() time.Duration {
 	if !r.hasPublished() {
 		return r.unpublishedRetry.NextBackOff()
 	}
-	return renewalInterval(r.cfg, r.creds.current, r.unnamedRuns)
+	return renewalInterval(r.cfg, r.creds.current, r.unnamedRuns, time.Time{})
 }
 
 func (r *renewer) stop() {
@@ -252,6 +253,7 @@ func logPolicyChange(
 // renew requests the next generation and schedules the request after it.
 func (r *renewer) renew(ctx context.Context) error {
 	r.policyRenewalPending = false
+	previousExpiry := generationExpiry(r.creds.current)
 	err := obtainCertFn(ctx, r.cfg, r.client, r.creds)
 	if errors.Is(err, errFailClosed) {
 		return err
@@ -264,7 +266,7 @@ func (r *renewer) renew(ctx context.Context) error {
 	r.refusals = consecutiveRefusals(r.refusals, err)
 	switch {
 	case err == nil:
-		r.scheduleAfterSuccess()
+		r.scheduleAfterSuccess(previousExpiry)
 	case r.hasPublished():
 		r.retryRenewal(err)
 	default:
@@ -273,7 +275,7 @@ func (r *renewer) renew(ctx context.Context) error {
 	return nil
 }
 
-func (r *renewer) scheduleAfterSuccess() {
+func (r *renewer) scheduleAfterSuccess(previousExpiry time.Time) {
 	r.unpublishedRetry.Reset()
 	r.renewalFailures = 0
 	r.retryPending = false
@@ -283,7 +285,7 @@ func (r *renewer) scheduleAfterSuccess() {
 	} else {
 		r.unnamedRuns++
 	}
-	r.scheduleRenewal(renewalInterval(r.cfg, r.creds.current, r.unnamedRuns))
+	r.scheduleRenewal(renewalInterval(r.cfg, r.creds.current, r.unnamedRuns, previousExpiry))
 }
 
 func (r *renewer) retryWithoutCredentials(requestErr error) {
@@ -314,11 +316,6 @@ func (r *renewer) hasPublished() bool {
 }
 
 const (
-	// minRenewalDelay floors every computed delay so an already-expired leaf
-	// cannot turn the renewal loop into a hot attestation spin against the Trust Authority. It
-	// never raises a delay above --renew-interval, which the operator chose.
-	minRenewalDelay = 5 * time.Second
-
 	maxUnpublishedRetryInterval = time.Minute
 
 	defaultInitialRetryInterval = 2 * time.Second
@@ -348,44 +345,21 @@ const (
 // test shrinks and TestRenewalRetryInterval reads; keep the package non-parallel.
 var renewalRetryBase = 15 * time.Second
 
-// renewalInterval picks the next renewal delay.
-//
-// The ceiling is whichever comes first: --renew-interval, or half the published
-// generation's remaining lifetime — its leaf's or its CA's, whichever
-// expires first, so a CA renewed under the pod's bound key is picked up before
-// the previous CA certificate expires. That second bound is also what
-// keeps a leaf from expiring exactly as its renewal fires: Trust Authority caps a named
-// leaf at issuer.MaxNamedLeafTTL and nothing backdates NotBefore, so pacing on
-// the flag alone — which the chart sets below that cap — would reset the
-// timer after issuance, drift later every cycle, and leave a single failed
-// renewal on a dead generation for a full interval.
-//
-// Under that ceiling a leaf carrying no matched-workload stamp fast-polls from
-// unnamedFirstPoll up to --unnamed-renew-interval, so a pod picks up its name at
-// the first post-completion renewal. unnamedRuns is the number of consecutive
-// renewals that came back unnamed; see unnamedBackoffAfter.
-//
-// An unparseable or unknown leaf counts as unnamed — polling fast on damage is
-// harmless, serving stale identity is not.
-func renewalInterval(cfg config, g *generation, unnamedRuns int) time.Duration {
-	delay := cfg.RenewInterval
-	if expiry := generationExpiry(g); !expiry.IsZero() {
-		if half := time.Until(expiry) / 2; half < delay {
-			delay = half
-		}
+func renewalInterval(cfg config, g *generation, unnamedRuns int, previousExpiry time.Time) time.Duration {
+	delay := ordinaryRenewalInterval(cfg, previousExpiry, generationExpiry(g))
+	if fast := unnamedPollInterval(cfg, g, unnamedRuns); fast > 0 {
+		return min(fast, delay)
 	}
-	// Renew early by up to --renew-jitter-percent so certificates issued
-	// together do not refresh in lockstep. Keep the already-jittered unnamed
-	// fast poll and delay floor.
-	if spread := int64(delay) * int64(cfg.RenewJitterPercent) / 100; spread > 0 {
-		delay -= time.Duration(mrand.Int64N(spread + 1))
-	}
-	if delay < minRenewalDelay {
-		delay = min(minRenewalDelay, cfg.RenewInterval)
-	}
-	// The unnamed poll is under the floor at first; its own backoff bounds it.
-	if fast := unnamedPollInterval(cfg, g, unnamedRuns); fast > 0 && fast < delay {
-		delay = fast
+	return delay
+}
+
+func ordinaryRenewalInterval(cfg config, previousExpiry, expiry time.Time) time.Duration {
+	delay := certrefresh.MeshDelay(time.Now(), previousExpiry, expiry, cfg.RenewInterval)
+	delay = min(cfg.RenewInterval, delay)
+	// Jitter may advance a renewal to the retry floor, or leave an earlier deadline intact.
+	jitterWindow := min(delay-certrefresh.MinRetryDelay, delay/100*time.Duration(cfg.RenewJitterPercent))
+	if jitterWindow > 0 {
+		delay -= time.Duration(mrand.Int64N(int64(jitterWindow) + 1))
 	}
 	return delay
 }
@@ -427,12 +401,8 @@ func unnamedPollInterval(cfg config, g *generation, unnamedRuns int) time.Durati
 // after a refusal, but never slower than the ordinary pacing, which is itself
 // bounded by the published generation's remaining lifetime.
 func renewalRetryInterval(cfg config, g *generation, failures, refusals int) time.Duration {
-	// An unnamed or wrong-name generation still serves; back off like a named
-	// one, not at the fast poll, so a failure is not retried every few seconds
-	// (#1068).
-	cfg.ExpectedWorkload = ""
-	cfg.UnnamedRenewInterval = 0
-	ceiling := renewalInterval(cfg, g, 0)
+	expiry := generationExpiry(g)
+	ceiling := ordinaryRenewalInterval(cfg, expiry, expiry)
 	if refusals > 0 {
 		return min(refusedRetryInterval(cfg, refusals), ceiling)
 	}

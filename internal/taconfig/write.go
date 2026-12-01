@@ -30,8 +30,8 @@ type Document struct {
 	OperatorKeys operatorauth.KeyBundle
 	// Workloads is the cluster's allowlist, as MergeWorkloads builds it.
 	Workloads *allowlist.Allowlist
-	// Nodes is the measurements document pinning the nodes Trust Authority admits; nil
-	// for a replica set whose Genesis names the first set.
+	// Nodes is the measurements document pinning the nodes Trust Authority admits.
+	// A replica set may start with an explicitly typed empty set.
 	Nodes []byte
 	// PodImagePolicy optionally pins Pod identities separately from Nodes.
 	// Empty disables Pod issuance; nonempty bytes must be a complete policy.
@@ -41,10 +41,10 @@ type Document struct {
 	// LeafDNSNames and LeafDNSPatterns are the DNS SAN rules Trust Authority issues under.
 	LeafDNSNames    []string
 	LeafDNSPatterns []string
-	// HA is the replica set the cluster's Trust Authority runs as; a zero one the singleton.
-	HA HA
 	// KMS is where pod secret release is brokered to; nil serves no pod secrets.
 	KMS *KMS
+	// HA is the replica set, nil for a standalone Trust Authority.
+	HA *HA
 }
 
 // Format renders doc as a Trust Authority launch file under the schema version this
@@ -79,8 +79,8 @@ func (d Document) wire() (wire, error) {
 		NodeCIDRs:          d.NodeCIDRs,
 		LeafDNSNames:       d.LeafDNSNames,
 		LeafDNSPatterns:    d.LeafDNSPatterns,
-		HA:                 d.HA.wire(),
 		KMS:                d.KMS.wire(),
+		HA:                 d.HA,
 	}, nil
 }
 

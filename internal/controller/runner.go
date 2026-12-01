@@ -31,6 +31,7 @@ import (
 	crwebhook "sigs.k8s.io/controller-runtime/pkg/webhook"
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/api/v1alpha2"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/certrefresh"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/cmdsutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/issuer"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/podprovider"
@@ -592,7 +593,7 @@ func validatorConfigName(injectorName string) string {
 // is unchanged, so no caBundle re-patch is needed.
 func webhookCertRotator(ca *issuer.CA, hostnames []string, certDir string, leafTTL time.Duration, logger logr.Logger) manager.RunnableFunc {
 	return func(ctx context.Context) error {
-		interval := leafTTL * 2 / 3
+		interval := certrefresh.ServingInterval(leafTTL)
 		retry := time.Hour
 		if retry >= interval {
 			retry = interval / 2

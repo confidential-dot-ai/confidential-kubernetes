@@ -78,12 +78,12 @@ its root:
 - `bootstrap-token`: the Kubernetes bootstrap token the kubelet requests its
   client certificate with, outside the measurement.
 
-`c8s worker new` drafts a document, and `c8s ta ha decree node-images` admits
-it under the worker image's measurements, which is what lets the TA certify a
-worker booted on it. There is no diskless boot: a missing or unbound document
+`c8s worker new` drafts a document. The TA certifies a worker booted on it only
+under a node image entry that binds the document's digest (`c8s ta ha
+accept-node`). There is no diskless boot: a missing or unbound document
 fails staging, and `worker-stage.service` powers the VM off.
 
-Every field, the admission decree and the boot-time staging order are
+Every field, the admission rule and the boot-time staging order are
 [docs/launch-configuration.md](../../docs/launch-configuration.md). Each boot
 registers the worker under a node name derived from its primary IPv4 address.
 
@@ -470,6 +470,23 @@ Published builds resolve C8s container digests from the registry tag
 `C8S_REF` at build time. The rendered floor, the router configuration and the
 static pod pins record those digests. A rebuild after a mutable `C8S_REF` tag
 moves will not match.
+
+The sync log emits `C8S_BUILD_COMPONENT <repository> <digest>` for resolved core
+images and the plugin binary's source. Compare these records with deployment pins;
+source SHAs and guest digests alone do not establish their component map.
+`publish-ref-images.sh` verifies all six guest digests against its run's push logs.
+Pull the printed `repository@sha256:…` pins or the receipt's `images` values.
+Optional `--receipt <file>` saves run IDs, pins in `images`, and first-attempt numbers
+in `guestAttempt` and `componentAttempt`; component fields are empty for existing tags.
+Read logs with `gh run view <run> --attempt <attempt> --log --repo <repo>`.
+Receipts require Python 3 and a filesystem supporting hard links. The publisher
+probes that support before remote actions, then installs the receipt atomically
+without replacing existing paths.
+
+The publisher requires yq v4 and both target workflows' `expected_sha` source guards,
+which reject moved sources before component or guest builds. Unsupported targets
+are rejected before mutation; use their matching publisher. Component-pin verification also
+requires a target containing the sync log records.
 
 ## Physical host prerequisites
 

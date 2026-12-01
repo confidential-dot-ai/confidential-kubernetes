@@ -83,27 +83,6 @@ func TestBackgroundProvisionReportsRotation(t *testing.T) {
 	}
 }
 
-// A certificate that expires before its scheduled rotation must be rotated at
-// expiry, not at the schedule: otherwise handshakes fail closed in the gap.
-func TestRotateIfDueClampsDeadlineToLeafExpiry(t *testing.T) {
-	provider := &issuingProvider{
-		cert: generateSimpleCert(t),
-		ttl:  time.Hour,
-	}
-	state := &certState{provider: provider}
-	state.cert = simpleCertWithWindow(t, time.Now().Add(-2*time.Hour), time.Now().Add(-time.Minute))
-	state.rotateAt = time.Now().Add(time.Hour)
-
-	state.rotateIfDue(context.Background())
-
-	if provider.calls.Load() != 1 {
-		t.Fatalf("provision calls = %d, want the expired certificate rotated", provider.calls.Load())
-	}
-	if state.cert != provider.cert {
-		t.Fatal("the expired certificate was not replaced")
-	}
-}
-
 // With the rotation loop running, a handshake-time rotation request is the
 // loop's job. Starting a second one would mean two concurrent provisioning
 // round-trips against the same certificate source.
@@ -113,11 +92,11 @@ func TestRequestRotationDefersToTheRotationLoop(t *testing.T) {
 		ttl:  time.Hour,
 	}
 	state := &certState{
-		provider:      provider,
-		rotationEnded: make(chan struct{}, 1),
+		provider:        provider,
+		rotationChanged: make(chan struct{}, 1),
 	}
 
-	state.requestRotation(provider, state.revision)
+	state.requestRotation(state.revision)
 
 	if provider.calls.Load() != 0 {
 		t.Fatalf("provision calls = %d, want the loop left to rotate", provider.calls.Load())

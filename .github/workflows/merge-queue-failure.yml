@@ -6,7 +6,6 @@ on:
   workflow_run:
     workflows:
       - actionlint
-      - Trust Authority HA suite
       - CI
       - Docker
       - docs install parity

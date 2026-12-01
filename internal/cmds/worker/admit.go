@@ -16,16 +16,15 @@ import (
 	"github.com/confidential-dot-ai/attestation-go/refvalues"
 	"github.com/confidential-dot-ai/attestation-go/remote"
 	"github.com/confidential-dot-ai/attestation-go/runtimemeasure"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cdschain"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/cmdsutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/readutil"
-	"github.com/confidential-dot-ai/confidential-kubernetes/internal/tadecree"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/certutil"
 )
 
-// AdmitInputs are what a worker document is admitted against: the customer's
-// Trust Authority pin, the worker image's measurements, and the node images the cluster
-// certifies now, as the node-images decree's --ta-pin, --worker-image and
-// --nodes carry them.
+// AdmitInputs are what a worker document is admitted against: the Trust Authority pin of
+// an accepted build, the worker image's measurements, and the node images the
+// cluster certifies now ('c8s ta ha accept-node').
 type AdmitInputs struct {
 	TAPin       []byte
 	WorkerImage []byte
@@ -59,20 +58,6 @@ func Admit(document io.Reader, in AdmitInputs) (Admission, error) {
 		return Admission{}, err
 	}
 	return admit(document, in.TAPin, image, nodes)
-}
-
-// AdmitFirst checks a worker document and returns the first node image set of
-// a cluster of workers: the workers launched with it, alone.
-func AdmitFirst(
-	document io.Reader,
-	taPin []byte,
-	workerImage []byte,
-) (Admission, error) {
-	image, err := parseWorkerImage(workerImage)
-	if err != nil {
-		return Admission{}, err
-	}
-	return admit(document, taPin, image, refvalues.ReferenceValues{Family: image.Family})
 }
 
 // admit adds the worker image, bound to the document, to nodes. It reads the
@@ -125,7 +110,7 @@ func parseWorkerImage(measurements []byte) (refvalues.ReferenceValues, error) {
 		return image, fmt.Errorf("--worker-image: %w", err)
 	}
 	for _, pin := range image.Images {
-		if tadecree.EntryBindsLaunch(pin) {
+		if cdschain.BindsLaunch(pin) {
 			return image, fmt.Errorf("--worker-image entry %q binds a launch already: pass the image's measurements as 'c8s measurements derive' writes them", pin.Name)
 		}
 	}
@@ -135,7 +120,7 @@ func parseWorkerImage(measurements []byte) (refvalues.ReferenceValues, error) {
 // parseSetInForce is the node image set a worker joins, of the worker image's
 // TEE family.
 func parseSetInForce(nodes []byte, family teetypes.Family) (refvalues.ReferenceValues, error) {
-	set, err := refvalues.Parse(nodes)
+	set, err := refvalues.ParseRendered(nodes)
 	if err != nil {
 		return set, fmt.Errorf("--nodes: %w", err)
 	}
@@ -170,7 +155,7 @@ func checkNotAdmitted(nodes refvalues.ReferenceValues, added []remote.ImagePin) 
 	return nil
 }
 
-// admittedSet is the node image set a node-images decree accepts, under the
+// admittedSet is the node image set a nodes entry accepts, under the
 // schema that reads its launch file digests.
 func admittedSet(nodes refvalues.ReferenceValues) ([]byte, error) {
 	set, err := refvalues.Format(nodes)
@@ -186,11 +171,7 @@ func admittedSet(nodes refvalues.ReferenceValues) ([]byte, error) {
 	if declared.SchemaVersion != launchDigestSchema {
 		return nil, fmt.Errorf("schema_version is %q, want %q, which reads launch_file_digest", declared.SchemaVersion, launchDigestSchema)
 	}
-	images, err := tadecree.NewNodeImages(set)
-	if err != nil {
-		return nil, err
-	}
-	if err := images.RequireLaunchBindings(); err != nil {
+	if err := cdschain.CheckNodes(set); err != nil {
 		return nil, err
 	}
 	return set, nil
@@ -238,7 +219,11 @@ func (a Admission) Report(w io.Writer) error {
 	fact("Service range", k.ServiceCIDR)
 	fact("cluster DNS", k.ClusterDNS)
 	fact("Trust Authority address", a.document.TA.Address)
-	fact("Trust Authority pin floor", a.document.TA.PinFloor)
+	chain := a.document.TA.Chain
+	if chain == "" {
+		chain = "none"
+	}
+	fact("Trust Authority chain", chain)
 	fact("router TLS SAN", a.document.TLSSAN)
 	fact("router hostnames", hostnames)
 	set, err := refvalues.Parse(a.Nodes)

@@ -2,7 +2,6 @@ package cmdsutil
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -86,36 +85,43 @@ func (s ImagePolicySource) ValuesExcluding(pins MeasurementPins) (refvalues.Refe
 // ErrTAPinUnbound marks a pin set that does not name one Trust Authority VM.
 var ErrTAPinUnbound = errors.New("is not one Trust Authority VM's identity")
 
-// TALaunchFile is the configuration a pin set identifies its Trust Authority by: every
-// entry must pin the registers its family identifies a guest by, and bind the
-// same launch file; a set binding none, or two, names no one VM, and neither
-// does an initdata document no Trust Authority starts from. A Trust Authority is the
-// cluster's trust root, and its image alone says nothing about the cluster it
-// serves — the configuration does, and the launch binding is what proves it.
+// TALaunchFile is the configuration a pin set identifies its Trust Authority by
+// (CheckCDSPins).
 func TALaunchFile(values refvalues.ReferenceValues) ([]byte, error) {
+	if err := CheckCDSPins(values); err != nil {
+		return nil, err
+	}
+	return values.Images[0].LaunchFile, nil
+}
+
+// CheckCDSPins requires every image to pin its family's guest registers and
+// bind the same Trust Authority launch file. The launch binding identifies the cluster;
+// an image alone does not, and neither does an initdata document no Trust
+// Authority starts from.
+func CheckCDSPins(values refvalues.ReferenceValues) error {
 	if values.Empty() {
-		return nil, fmt.Errorf("%w: it pins no image, so nothing tells this cluster's Trust Authority from any other attested TEE", ErrTAPinUnbound)
+		return fmt.Errorf("%w: it pins no image, so nothing tells this cluster's Trust Authority from any other attested TEE", ErrTAPinUnbound)
 	}
 	if err := armtls.RequireImageRegisters(values.Family, values.Images); err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrTAPinUnbound, err)
+		return fmt.Errorf("%w: %w", ErrTAPinUnbound, err)
 	}
 	file := values.Images[0].LaunchFile
 	for _, image := range values.Images {
 		if len(image.LaunchFile) == 0 {
-			return nil, fmt.Errorf("%w: entry %q binds no launch file, and a Trust Authority is pinned to the configuration it runs on", ErrTAPinUnbound, image.Name)
+			return fmt.Errorf("%w: entry %q binds no launch file, and a Trust Authority is pinned to the configuration it runs on", ErrTAPinUnbound, image.Name)
 		}
 		if !bytes.Equal(image.LaunchFile, file) {
-			return nil, fmt.Errorf("%w: entry %q binds another configuration, and one pin names one Trust Authority", ErrTAPinUnbound, image.Name)
+			return fmt.Errorf("%w: entry %q binds another configuration, and one pin names one Trust Authority", ErrTAPinUnbound, image.Name)
 		}
 		if image.LaunchFileInInitData && !pinsUntouchedRTMR3(image) {
-			return nil, fmt.Errorf("%w: entry %q reads its launch file from MRCONFIGID without pinning RTMR[3] to all zero, and a Trust Authority starts from MRCONFIGID only beside an untouched RTMR[3]", ErrTAPinUnbound, image.Name)
+			return fmt.Errorf("%w: entry %q reads its launch file from MRCONFIGID without pinning RTMR[3] to all zero, and a Trust Authority starts from MRCONFIGID only beside an untouched RTMR[3]", ErrTAPinUnbound, image.Name)
 		}
 	}
 	// An initdata document no Trust Authority starts from pins none.
 	if err := initdata.CheckTrustAuthority(file, values.Family); err != nil {
-		return nil, fmt.Errorf("%w: its launch file: %w", ErrTAPinUnbound, err)
+		return fmt.Errorf("%w: its launch file: %w", ErrTAPinUnbound, err)
 	}
-	return file, nil
+	return nil
 }
 
 // CheckLaunchFiles refuses a pin set with an entry embedding a Trust Authority
@@ -141,49 +147,53 @@ func pinsUntouchedRTMR3(image remote.ImagePin) bool {
 }
 
 // ResolveTAPins returns the pins a client holds its Trust Authority to, and whether the
-// node's own policy decided them. While the node mounts a policy it is the
-// only source and a supplied one is refused. That policy follows the
-// cluster's pin decrees while ctx runs; a supplied one never moves.
-func ResolveTAPins(ctx context.Context, nodePolicy string, source ImagePolicySource) (armtls.PinSource, bool, error) {
-	node, err := FollowNodePins(ctx, nodePolicy)
+// node's own policy decided them. resolveNodePolicy states the rule.
+func ResolveTAPins(nodePolicy string, source ImagePolicySource) (remote.Policy, bool, error) {
+	values, fromNode, err := resolveNodePolicy(nodePolicy, suppliedPolicyFlags(source), refvalues.Parse)
 	if err != nil {
-		return nil, false, err
+		return remote.Policy{}, fromNode, err
 	}
-	if node != nil {
-		if supplied := suppliedPolicyFlags(source); len(supplied) > 0 {
-			return nil, false, fmt.Errorf("this node provides %s; remove %s", nodePolicy, strings.Join(supplied, " and "))
+	if !fromNode {
+		if values, err = source.Values(); err != nil {
+			return remote.Policy{}, false, err
 		}
-		return node, true, nil
 	}
-	values, err := source.Values()
-	if err != nil {
-		return nil, false, err
+	if err := CheckCDSPins(values); err != nil {
+		return remote.Policy{}, fromNode, fmt.Errorf("%s %w", taPinSource(nodePolicy, fromNode, source), err)
 	}
-	if _, err := TALaunchFile(values); err != nil {
-		return nil, false, fmt.Errorf("%s %w", suppliedPinSource(source), err)
-	}
-	return armtls.FixedPins(values), false, nil
+	return values.Policy(), fromNode, nil
 }
 
 // ClientTAPins is ResolveTAPins and the line a credential client logs about
 // the set it resolved. The conformance probe resolves silently
 // (internal/cmds/secretprobe).
-func ClientTAPins(ctx context.Context, nodePolicy string, source ImagePolicySource) (armtls.PinSource, error) {
-	pins, fromNode, err := ResolveTAPins(ctx, nodePolicy, source)
+func ClientTAPins(nodePolicy string, source ImagePolicySource) (armtls.Pins, error) {
+	policy, fromNode, err := ResolveTAPins(nodePolicy, source)
 	if err != nil {
-		return nil, err
+		return armtls.Pins{}, err
 	}
 	slog.Info("Trust Authority pins resolved", "from_node", fromNode)
-	return pins, nil
+	return armtls.Pins(policy), nil
 }
 
-// suppliedPinSource names where the refused pins came from, so a client is
-// told which input to fix.
-func suppliedPinSource(source ImagePolicySource) string {
-	if source.IsSet() {
+// TAPins resolves the pins as ResolveTAPins does: a client calling it before each
+// request or handshake follows the node's pins, which the node rewrites in place when its
+// Trust Authority replica set accepts other builds.
+func TAPins(nodePolicy string, source ImagePolicySource) (armtls.Pins, error) {
+	policy, _, err := ResolveTAPins(nodePolicy, source)
+	return armtls.Pins(policy), err
+}
+
+// taPinSource names where the refused pins came from, so a client is told
+// which input to fix.
+func taPinSource(nodePolicy string, fromNode bool, source ImagePolicySource) string {
+	switch {
+	case fromNode:
+		return "node policy " + nodePolicy
+	case source.IsSet():
 		return strings.Join(suppliedPolicyFlags(source), " and ")
 	}
-	return "the Trust Authority pin set"
+	return "--image-policy-file"
 }
 
 // NodeProvidesTAPins reports whether the enforcer mounts this node's Trust Authority pins

@@ -10,6 +10,7 @@ import (
 	"github.com/confidential-dot-ai/attestation-go/attestation/teetypes"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/cmdsutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/taca"
+	hacli "github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/taha"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/talaunch"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/verify"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/issuer"
@@ -39,7 +40,7 @@ func NewCmd() *cobra.Command {
 	flags := cmd.Flags()
 
 	flags.StringVar(&cfg.configPath, "config", "", "path to the launch file this VM was launched with (REQUIRED): the Trust Authority configuration document (c8s-ta/v1), or a Kata Containers initdata document declaring its platform's algorithm (sha256 on SEV-SNP, sha384 on TDX) and carrying it as its "+taconfig.ConfigFile+" entry beside a guest agent policy ("+taconfig.PolicyFile+"). Trust Authority serves the cluster it describes only if a verified self-report binds the file byte for byte: in HOST_DATA on SEV-SNP; on TDX in the RTMR[3] seed, or in MRCONFIGID beside an all-zero RTMR[3]")
-	flags.StringVar(&cfg.host, "host", "0.0.0.0", "listen address; auto selects this VM's primary IPv4 address")
+	flags.StringVar(&cfg.host, "host", "0.0.0.0", "listen address")
 	flags.IntVarP(&cfg.port, "port", "p", 8443, "listen port")
 	flags.StringVar(&cfg.logLevel, "log-level", "info", "log level: debug, info, warn, error")
 
@@ -81,6 +82,16 @@ func NewCmd() *cobra.Command {
 
 	flags.DurationVar(&cfg.armtlsCertTTL, "armtls-cert-ttl", 24*time.Hour, "lifetime of Trust Authority's self-attested armTLS serving certificate")
 
+	flags.StringVar(&cfg.ha.self, "ha-self", "", "replica set: this replica's endpoint among the configuration's ha.endpoints (its slot); without it the replica finds its own endpoint")
+	flags.StringVar(&cfg.ha.runtimeDir, "ha-runtime-dir", "", "replica set: the unmeasured runtime disk: an 'etcd.yaml' there is --ha-store-etcd")
+	flags.StringVar(&cfg.ha.storeEtcd, "ha-store-etcd", "", "replica set: etcd client configuration (YAML) of the chain store; without it the store is the Kubernetes API, from the credential 'c8s ta ha store-credential' posts")
+	flags.BoolVar(&cfg.ha.storeMemory, "ha-store-memory", false, "single replica: keep the chain in this process")
+	flags.DurationVar(&cfg.ha.gossip, "ha-gossip-interval", 2*time.Second, "replica set: T, the gossip interval; a replica refuses without answers from a majority within it")
+	flags.DurationVar(&cfg.ha.peerTimeout, "ha-peer-timeout", 2*time.Second, "replica set: timeout of one gossip exchange (at most T)")
+	flags.DurationVar(&cfg.ha.storeTimeout, "ha-store-timeout", 5*time.Second, "replica set: timeout of one chain store call")
+	flags.IntVar(&cfg.ha.warnEntries, "ha-chain-warn-entries", 10000, "replica set: log an error each time the chain passes a multiple of this many entries")
+	flags.Int64Var(&cfg.ha.warnBytes, "ha-chain-warn-bytes", 64<<20, "replica set: log an error each time the chain passes a multiple of this many bytes")
+
 	cmdsutil.RequireFlags(cmd, "config", "attestation-api-url", "allowlist-db")
 
 	// `c8s ta verify` — a shorthand for `c8s verify --kind ta`, sharing the
@@ -100,7 +111,7 @@ func NewCmd() *cobra.Command {
 
 	cmd.AddCommand(taca.NewCmd())
 	cmd.AddCommand(talaunch.NewCmd())
-	cmd.AddCommand(newHACmd())
+	cmd.AddCommand(hacli.NewCmd())
 
 	return cmd
 }
@@ -146,8 +157,9 @@ type config struct {
 	secretsMaxValueBytes       int
 	sandboxLedgerMax           int
 
-	// measured is the configuration document this VM was launched with, and
-	// measuredFile the bytes its launch bound and a cluster's decrees pin.
-	measured     *taconfig.Config
-	measuredFile []byte
+	ha haConfig
+
+	// measured is the configuration document this VM was launched with: every
+	// per-cluster setting Trust Authority serves.
+	measured *taconfig.Config
 }

@@ -3,6 +3,7 @@ package secrets
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -35,9 +36,13 @@ type ReportedContainer struct {
 	EnvEvidence string `json:"envEvidence,omitempty"`
 }
 
-// EntryVerdict is one workload entry measured against the candidate set.
+// EntryVerdict is one entry release matches against, measured against the
+// candidate set.
 type EntryVerdict struct {
 	Name string `json:"name"`
+	// Set is the version of the component set carrying the entry; empty for
+	// the workloads section.
+	Set string `json:"set,omitempty"`
 	// Foreign is what the sandbox runs that this entry does not declare.
 	Foreign []ReportedContainer `json:"foreign,omitempty"`
 	// MissingMains is the main containers this entry declares that nothing
@@ -198,48 +203,58 @@ func (h ExplainHandler) explain(ctx context.Context, sandboxID string) ExplainRe
 		return resp
 	}
 
-	var matched []string
-	for _, name := range sortedNames(al.Workloads) {
-		d := al.Workloads[name].Diff(candidates)
+	for _, section := range al.SectionsInForce(now) {
+		resp.Entries = append(resp.Entries, sectionVerdicts(section, candidates)...)
+	}
+
+	name, workload, err := al.MatchWorkloadAt(candidates, now)
+	switch {
+	case errors.Is(err, pkgallowlist.ErrAmbiguous):
+		resp.Refusal = "more than one entry describes the candidate set, so the match is ambiguous"
+		return resp
+	case errors.Is(err, pkgallowlist.ErrNoMatch):
+		resp.Refusal = "no entry describes the candidate set"
+		return resp
+	case err != nil:
+		resp.Refusal = err.Error()
+		return resp
+	}
+	resp.Match = name
+	if workload.Secrets == nil {
+		resp.Refusal = "the matching entry carries no secret grant"
+		return resp
+	}
+	if err := workload.PinnedForGrant(); err != nil {
+		resp.Refusal = "the matching entry leaves a container's launch to the host: " + err.Error()
+		return resp
+	}
+	resp.Grant = workload.Secrets
+	return resp
+}
+
+func sectionVerdicts(section pkgallowlist.Section, candidates []pkgallowlist.RunningContainer) []EntryVerdict {
+	var verdicts []EntryVerdict
+	for _, name := range sortedNames(section.Entries) {
+		entry := section.Entries[name]
+		d := entry.Diff(candidates)
 		v := EntryVerdict{
 			Name:     name,
+			Set:      section.Set,
 			Matches:  d.Describes(),
-			HasGrant: al.Workloads[name].Secrets != nil,
+			HasGrant: entry.Secrets != nil,
 		}
 		for _, f := range d.Foreign {
 			v.Foreign = append(v.Foreign, ReportedContainer{
 				Digest: f.Digest, Argv: f.Argv, Env: f.Env, Mounts: f.Mounts,
-				EnvEvidence: al.Workloads[name].DiagnoseEnvEvidence(f),
+				EnvEvidence: entry.DiagnoseEnvEvidence(f),
 			})
 		}
 		for _, m := range d.MissingMains {
 			v.MissingMains = append(v.MissingMains, MissingContainer{Digest: m.Digest.String(), Image: m.Image})
 		}
-		resp.Entries = append(resp.Entries, v)
-		if v.Matches {
-			matched = append(matched, name)
-		}
+		verdicts = append(verdicts, v)
 	}
-
-	switch {
-	case len(matched) == 0:
-		resp.Refusal = "no entry describes the candidate set"
-	case len(matched) > 1:
-		resp.Refusal = "more than one entry describes the candidate set, so the match is ambiguous"
-	default:
-		resp.Match = matched[0]
-		grant := al.Workloads[matched[0]].Secrets
-		if grant == nil {
-			resp.Refusal = "the matching entry carries no secret grant"
-			return resp
-		}
-		if err := al.Workloads[matched[0]].PinnedForGrant(); err != nil {
-			resp.Refusal = "the matching entry leaves a container's launch to the host: " + err.Error()
-			return resp
-		}
-		resp.Grant = grant
-	}
-	return resp
+	return verdicts
 }
 
 // sortedNames keeps the verdict list stable across calls.

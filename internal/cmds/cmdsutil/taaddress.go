@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io/fs"
 	"net"
+	"net/http"
 	"net/netip"
 	"net/url"
 	"os"
@@ -12,6 +13,8 @@ import (
 	"strings"
 
 	"k8s.io/apimachinery/pkg/util/validation"
+
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/cdspin"
 )
 
 // The Trust Authority endpoint document the enforcer hands an injected credential client:
@@ -46,6 +49,28 @@ func SplitTAAddress(address string) (string, uint16, error) {
 	return host, uint16(port), nil
 }
 
+// ValidateCDSEndpoints holds a Trust Authority replica set's endpoints, by slot, to the
+// rule every reader of them shares: 1, 3 or 5 distinct <host>:<port>.
+func ValidateCDSEndpoints(endpoints []string) error {
+	if n := len(endpoints); n != 1 && n != 3 && n != 5 {
+		return fmt.Errorf("%d endpoints: a replica set has 1, 3 or 5", n)
+	}
+	// Compared as dialled: two spellings of one host and port are one endpoint.
+	seen := map[string]string{}
+	for _, endpoint := range endpoints {
+		host, port, err := SplitTAAddress(endpoint)
+		if err != nil {
+			return fmt.Errorf("endpoint %w", err)
+		}
+		dialled := net.JoinHostPort(host, strconv.Itoa(int(port)))
+		if first, ok := seen[dialled]; ok {
+			return fmt.Errorf("endpoint %q is listed twice (as %q)", endpoint, first)
+		}
+		seen[dialled] = endpoint
+	}
+	return nil
+}
+
 // validateTAHost accepts the two things a node's clients can dial: an IPv4
 // address, and a lowercase DNS name they resolve.
 func validateTAHost(host string) error {
@@ -61,15 +86,17 @@ func validateTAHost(host string) error {
 	return nil
 }
 
-// FormatTAAddress renders the endpoint a node hands its clients.
-func FormatTAAddress(address string) []byte {
-	return []byte(address + "\n")
+// FormatTAAddress renders the endpoint a node hands its clients and, after
+// it, the Trust Authority replica set chain entry the node pins ("" for none).
+func FormatTAAddress(address, chain string) []byte {
+	return []byte(strings.TrimSpace(address+" "+chain) + "\n")
 }
 
-// ParseTAAddress reads that document. An empty one names no endpoint, which
-// is an error rather than a default: a client with no endpoint reaches no Trust Authority.
+// ParseTAAddress reads that document's endpoint. An empty one names no
+// endpoint, which is an error rather than a default: a client with no
+// endpoint reaches no Trust Authority.
 func ParseTAAddress(data []byte) (string, error) {
-	address := strings.TrimSpace(string(data))
+	address, _, _ := strings.Cut(strings.TrimSpace(string(data)), " ")
 	if address == "" {
 		return "", errors.New("names no address")
 	}
@@ -77,6 +104,21 @@ func ParseTAAddress(data []byte) (string, error) {
 		return "", err
 	}
 	return address, nil
+}
+
+// NodeCDSChain holds c to the Trust Authority replica set chain entry the node pins in
+// its endpoint document at path (C-ID): every answer must name it. Without
+// that document, or a pin in it, c is held to nothing more.
+func NodeCDSChain(c *http.Client, path string) (*http.Client, error) {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return c, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("node policy %s: %w", path, err)
+	}
+	_, pin, _ := strings.Cut(strings.TrimSpace(string(data)), " ")
+	return cdspin.Client(c, pin), nil
 }
 
 // TAURL is that endpoint as the base URL a client dials. Trust Authority is reached over

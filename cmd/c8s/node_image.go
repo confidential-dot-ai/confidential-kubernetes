@@ -5,8 +5,10 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,7 +17,6 @@ import (
 
 	"github.com/distribution/reference"
 	"github.com/spf13/cobra"
-	"golang.org/x/mod/semver"
 	corev1 "k8s.io/api/core/v1"
 	k8sversion "k8s.io/apimachinery/pkg/util/version"
 	"sigs.k8s.io/yaml"
@@ -25,6 +26,7 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/helmchart"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/version"
 	pkgallowlist "github.com/confidential-dot-ai/confidential-kubernetes/pkg/allowlist"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/setversion"
 )
 
 const nodeImageNamespace = "c8s-system"
@@ -73,7 +75,7 @@ func newNodeImageCmd() *cobra.Command {
 	f.StringVar(&cfg.volumedImageDigest, "volumed-image-digest", "", "digest of the volumed container image (sha256:..., required)")
 	f.StringVar(&cfg.volumedImageRepository, "volumed-image-repository", "", "volumed container repository; empty uses the chart default")
 	f.StringVar(&cfg.chartDir, "chart-dir", "", "c8s-worker chart directory; empty uses the chart bundled in this binary")
-	f.StringVar(&cfg.outputDir, "output-dir", "", "directory for allowlist-seed.json, component-set.json, router-image.txt, router-nginx/ and static-pods/ (required)")
+	f.StringVar(&cfg.outputDir, "output-dir", "", "directory for allowlist-seed.json, component-set.json (removed when the build is not a release), router-image.txt, router-nginx/ and static-pods/ (required)")
 	cmd.AddCommand(render)
 	return cmd
 }
@@ -151,7 +153,7 @@ func renderNodeImage(ctx context.Context, cfg nodeImageRenderConfig, log io.Writ
 	version, err := componentSetVersion()
 	if err != nil {
 		fmt.Fprintf(log, "no component-set.json: %v\n", err)
-		return nil
+		return removeEarlierComponentSet(cfg.outputDir, log)
 	}
 	template, err := cfg.fillFloorTemplate(ctx, routerImage)
 	if err != nil {
@@ -161,17 +163,37 @@ func renderNodeImage(ctx context.Context, cfg nodeImageRenderConfig, log io.Writ
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(cfg.outputDir, "component-set.json"), set, 0o644)
+	return os.WriteFile(componentSetPath(cfg.outputDir), set, 0o644)
+}
+
+func componentSetPath(outputDir string) string {
+	return filepath.Join(outputDir, "component-set.json")
+}
+
+// removeEarlierComponentSet deletes the set a release render left in
+// outputDir, so a later render does not ship it beside another image.
+func removeEarlierComponentSet(outputDir string, log io.Writer) error {
+	path := componentSetPath(outputDir)
+	err := os.Remove(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(log, "removed the earlier %s\n", path)
+	return nil
 }
 
 // componentSetVersion is the set version this build publishes under: its
 // release tag without the v, which a set is keyed by.
 func componentSetVersion() (string, error) {
 	tag := version.Version
-	if !semver.IsValid(tag) || semver.Canonical(tag) != tag {
+	setVersion, hasV := strings.CutPrefix(tag, "v")
+	if !hasV || setversion.Check(setVersion) != nil {
 		return "", fmt.Errorf("this build's version %q is no release tag (vMAJOR.MINOR.PATCH, optionally with a pre-release), and a component set is keyed by the release that built it", tag)
 	}
-	return strings.TrimPrefix(tag, "v"), nil
+	return setVersion, nil
 }
 
 // fillFloorTemplate is the worker image's floor template with the image
