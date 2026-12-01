@@ -717,9 +717,7 @@ func TestCertManagerRotationFailCallback(t *testing.T) {
 
 	// Trigger background rotation (which will fail).
 	state := mgr.state
-	if state.rotating.CompareAndSwap(false, true) {
-		state.backgroundProvision(context.Background(), state.provider, state.revision)
-	}
+	state.backgroundProvision(context.Background(), state.provider, state.revision)
 
 	// The failure callback should have been called.
 	if got := failCount.Load(); got != 1 {

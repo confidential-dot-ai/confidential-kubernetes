@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/issuer"
@@ -69,7 +70,7 @@ func TestRenewalInterval(t *testing.T) {
 			leaf:    &x509.Certificate{},
 			leafTTL: 24 * time.Hour,
 			caTTL:   24 * time.Hour,
-		}), 0)
+		}), 0, time.Time{})
 		if got < 2*time.Second || got > 2500*time.Millisecond {
 			t.Fatalf("interval = %v, want [2s, 2.5s]", got)
 		}
@@ -79,19 +80,19 @@ func TestRenewalInterval(t *testing.T) {
 			leaf:    &x509.Certificate{},
 			leafTTL: 24 * time.Hour,
 			caTTL:   24 * time.Hour,
-		}), 2); got < 8*time.Second || got > 10*time.Second {
+		}), 2, time.Time{}); got < 8*time.Second || got > 10*time.Second {
 			t.Fatalf("third unnamed interval = %v, want [8s, 10s]", got)
 		}
 		if got := renewalInterval(base, paced(pacing{
 			leaf:    &x509.Certificate{},
 			leafTTL: 24 * time.Hour,
 			caTTL:   24 * time.Hour,
-		}), 5); got < 30*time.Second || got > 38*time.Second {
+		}), 5, time.Time{}); got < 30*time.Second || got > 38*time.Second {
 			t.Fatalf("capped unnamed interval = %v, want [30s, ~37.5s]", got)
 		}
 	})
 	t.Run("nil leaf counts as unnamed", func(t *testing.T) {
-		if got := renewalInterval(base, nil, 0); got >= time.Minute {
+		if got := renewalInterval(base, nil, 0, time.Time{}); got >= time.Minute {
 			t.Fatalf("interval = %v, want fast", got)
 		}
 	})
@@ -100,7 +101,7 @@ func TestRenewalInterval(t *testing.T) {
 			leaf:    namedLeaf(t),
 			leafTTL: 24 * time.Hour,
 			caTTL:   24 * time.Hour,
-		}), 0); got < 288*time.Minute || got > 6*time.Hour {
+		}), 0, time.Time{}); got < 288*time.Minute || got > 6*time.Hour {
 			t.Fatalf("interval = %v, want [4h48m, 6h]", got)
 		}
 	})
@@ -111,7 +112,7 @@ func TestRenewalInterval(t *testing.T) {
 			leaf:    &x509.Certificate{},
 			leafTTL: 24 * time.Hour,
 			caTTL:   24 * time.Hour,
-		}), 0); got < 288*time.Minute || got > 6*time.Hour {
+		}), 0, time.Time{}); got < 288*time.Minute || got > 6*time.Hour {
 			t.Fatalf("interval = %v, want [4h48m, 6h]", got)
 		}
 	})
@@ -122,8 +123,33 @@ func TestRenewalInterval(t *testing.T) {
 			leaf:    &x509.Certificate{},
 			leafTTL: 24 * time.Hour,
 			caTTL:   24 * time.Hour,
-		}), 5); got < 8*time.Second || got > 10*time.Second {
+		}), 5, time.Time{}); got < 8*time.Second || got > 10*time.Second {
 			t.Fatalf("interval = %v, want the shorter renew-interval", got)
+		}
+	})
+}
+
+func TestShortGenerationRenewsWithTimeForIssuance(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cfg := config{RenewInterval: time.Hour}
+		for _, tc := range []pacing{
+			{leaf: namedLeaf(t), leafTTL: 20 * time.Second, caTTL: time.Hour},
+			{leaf: namedLeaf(t), leafTTL: time.Hour, caTTL: 20 * time.Second},
+		} {
+			g := paced(tc)
+			time.Sleep(16 * time.Second)
+			if delay := renewalInterval(cfg, g, 0, time.Time{}); delay != 2*time.Second {
+				t.Fatalf("4s of local validity left: next renewal in %v, want 2s", delay)
+			}
+			if delay := renewalInterval(cfg, g, 0, generationExpiry(g)); delay != 5*time.Second {
+				t.Fatalf("replacement expires at the same time: next renewal in %v, want 5s", delay)
+			}
+			if retry := renewalRetryInterval(cfg, g, 10, 10); retry != 5*time.Second {
+				t.Fatalf("repeated refusal: retry in %v, want 5s", retry)
+			}
+			if retry := renewalRetryInterval(cfg, g, 1, 0); retry != 5*time.Second {
+				t.Fatalf("failed renewal retry in %v, want 5s", retry)
+			}
 		}
 	})
 }
@@ -186,7 +212,7 @@ func TestRenewalIntervalFiresBeforeLeafExpiry(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			remaining := time.Until(generationExpiry(tc.gen))
-			if got := renewalInterval(tc.cfg, tc.gen, 0); got >= remaining {
+			if got := renewalInterval(tc.cfg, tc.gen, 0, time.Time{}); got >= remaining {
 				t.Fatalf("delay = %v, generation expires in %v: renewal would fire at or after expiry", got, remaining)
 			}
 		})
@@ -201,15 +227,15 @@ func TestRenewalIntervalFloor(t *testing.T) {
 		leaf:    &x509.Certificate{},
 		leafTTL: -time.Hour,
 		caTTL:   24 * time.Hour,
-	}), 0); got != minRenewalDelay {
-		t.Fatalf("expired leaf delay = %v, want the %v floor", got, minRenewalDelay)
+	}), 0, time.Time{}); got != 5*time.Second {
+		t.Fatalf("expired leaf delay = %v, want the %v floor", got, 5*time.Second)
 	}
 	cfg.RenewInterval = time.Second
 	if got := renewalInterval(cfg, paced(pacing{
 		leaf:    &x509.Certificate{},
 		leafTTL: -time.Hour,
 		caTTL:   24 * time.Hour,
-	}), 0); got != time.Second {
+	}), 0, time.Time{}); got != time.Second {
 		t.Fatalf("delay = %v, want the operator's shorter --renew-interval", got)
 	}
 }
@@ -218,7 +244,7 @@ func TestRenewalIntervalSpreadsDefaultRefreshes(t *testing.T) {
 	cfg := config{RenewInterval: 2 * time.Hour, RenewJitterPercent: defaultRenewJitterPercent}
 	seen := map[time.Duration]bool{}
 	for range 100 {
-		got := renewalInterval(cfg, nil, 0)
+		got := renewalInterval(cfg, nil, 0, time.Time{})
 		if got < 96*time.Minute || got > 2*time.Hour {
 			t.Fatalf("delay = %v, want [1h36m, 2h]", got)
 		}
@@ -242,7 +268,7 @@ func TestRenewalIntervalJitterIsClamped(t *testing.T) {
 			leaf:    &x509.Certificate{},
 			leafTTL: 24 * time.Hour,
 			caTTL:   24 * time.Hour,
-		}), 0); got > cfg.RenewInterval {
+		}), 0, time.Time{}); got > cfg.RenewInterval {
 			t.Fatalf("delay = %v exceeds --renew-interval %v", got, cfg.RenewInterval)
 		}
 	}
@@ -261,7 +287,7 @@ func TestRenewalIntervalTinyUnnamedIntervalDoesNotPanic(t *testing.T) {
 			leaf:    &x509.Certificate{},
 			leafTTL: 24 * time.Hour,
 			caTTL:   24 * time.Hour,
-		}), 0); got <= 0 {
+		}), 0, time.Time{}); got <= 0 {
 			t.Fatalf("unnamed interval %v: delay = %v, want positive", iv, got)
 		}
 	}
@@ -281,14 +307,14 @@ func TestRenewalIntervalUnnamedBacksOff(t *testing.T) {
 		caTTL:   24 * time.Hour,
 	})
 
-	steady := renewalInterval(cfg, gen, unnamedBackoffAfter)
+	steady := renewalInterval(cfg, gen, unnamedBackoffAfter, time.Time{})
 	if steady > 38*time.Second {
 		t.Fatalf("delay before backoff = %v, want the fast poll", steady)
 	}
-	if got := renewalInterval(cfg, gen, unnamedBackoffAfter+4); got < 8*steady {
+	if got := renewalInterval(cfg, gen, unnamedBackoffAfter+4, time.Time{}); got < 8*steady {
 		t.Fatalf("delay after 4 backoff steps = %v, want at least 8x the fast poll", got)
 	}
-	if got := renewalInterval(cfg, gen, 1000); got < 48*time.Minute || got > cfg.RenewInterval {
+	if got := renewalInterval(cfg, gen, 1000, time.Time{}); got < 48*time.Minute || got > cfg.RenewInterval {
 		t.Fatalf("delay for a permanently unnamed pod = %v, want [48m, 1h]", got)
 	}
 	// A leaf that gets named resets to the ordinary interval.
@@ -296,7 +322,7 @@ func TestRenewalIntervalUnnamedBacksOff(t *testing.T) {
 		leaf:    namedLeaf(t),
 		leafTTL: 24 * time.Hour,
 		caTTL:   24 * time.Hour,
-	}), 1000); got < 48*time.Minute || got > cfg.RenewInterval {
+	}), 1000, time.Time{}); got < 48*time.Minute || got > cfg.RenewInterval {
 		t.Fatalf("named delay = %v, want [48m, 1h]", got)
 	}
 }
@@ -390,7 +416,7 @@ func TestRenewalIntervalExpectedWorkload(t *testing.T) {
 				leaf:    tc.leaf,
 				leafTTL: 24 * time.Hour,
 				caTTL:   24 * time.Hour,
-			}), 0)
+			}), 0, time.Time{})
 			if fast := got <= 2500*time.Millisecond; fast != tc.wantFast {
 				t.Fatalf("renewalInterval(expected %q) = %v, want fast poll %v", tc.expected, got, tc.wantFast)
 			}

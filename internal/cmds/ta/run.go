@@ -19,6 +19,7 @@ import (
 	"github.com/confidential-dot-ai/attestation-go/remote"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/allowlist"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/attestation"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/certrefresh"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/cmdsutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/issuer"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/readiness"
@@ -491,7 +492,7 @@ func validateConfig(cfg config) error {
 	// Renewal starts at half the certificate's lifetime and is retried once
 	// per check interval, so this is what makes "renewed before the remaining
 	// validity falls below --min-ca-validity" hold by construction.
-	if cfg.caCertValidity/2 <= cfg.minCAValidity+caRenewalCheckInterval {
+	if certrefresh.HalfLife(cfg.caCertValidity) <= cfg.minCAValidity+caRenewalCheckInterval {
 		return fmt.Errorf("--ca-cert-validity (%v) must exceed 2 x (--min-ca-validity %v + %v renewal check interval)",
 			cfg.caCertValidity, cfg.minCAValidity, caRenewalCheckInterval)
 	}
@@ -577,5 +578,5 @@ func renewMeshCAWhenDue(ctx context.Context, mesh *issuer.MeshCA, every time.Dur
 // --ca-cert-validity guarantees leaves room for renewal to retry in before
 // readiness fails.
 func pastHalfLife(cert *x509.Certificate, now time.Time) bool {
-	return now.After(cert.NotBefore.Add(cert.NotAfter.Sub(cert.NotBefore) / 2))
+	return now.After(cert.NotBefore.Add(certrefresh.HalfLife(cert.NotAfter.Sub(cert.NotBefore))))
 }

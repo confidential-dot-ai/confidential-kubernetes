@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/certrefresh"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/issuer"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/secretbroker"
 )
@@ -86,6 +87,6 @@ func (b *secretBroker) currentChain(now time.Time) ([][]byte, error) {
 		return nil, err
 	}
 	b.chain = [][]byte{der, signing.CA.Cert.Raw}
-	b.renewAt = cert.NotBefore.Add(brokerCertTTL / 2)
+	b.renewAt = cert.NotBefore.Add(certrefresh.HalfLife(cert.NotAfter.Sub(cert.NotBefore)))
 	return b.chain, nil
 }
