@@ -800,3 +800,46 @@ func TestAcknowledgeTakesTurns(t *testing.T) {
 		t.Fatalf("record at %+v after acknowledging up to 64", rec)
 	}
 }
+
+// A CLI built before a State field rewrites the cache without it and without
+// the cache's format: the next read verifies the chain again from the replica
+// and does not resume from a state that lacks the field.
+func TestACacheOfAnotherFormatIsReadAgain(t *testing.T) {
+	const n = 5
+	entries, key := testChain(t, n)
+	var sent atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		from, _ := strconv.Atoi(r.URL.Query().Get("from"))
+		page := entries[min(from, n):n]
+		sent.Add(int32(len(page)))
+		_ = json.NewEncoder(w).Encode(haapi.Chain{Entries: page})
+	}))
+	defer srv.Close()
+	w := &writer{o: &options{stateDir: t.TempDir()}, url: srv.URL, client: srv.Client(), key: key}
+	if _, err := w.verified(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(w.o.stateDir, "lane.chain")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var older map[string]json.RawMessage
+	if err := json.Unmarshal(data, &older); err != nil || older["format"] == nil {
+		t.Fatalf("the cache names no format: %v", err)
+	}
+	delete(older, "format")
+	if data, err = json.Marshal(older); err == nil {
+		err = os.WriteFile(path, data, 0o600)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	sent.Store(0)
+	if _, err := w.verified(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := sent.Load(); got != n {
+		t.Fatalf("after a cache of another format, the read was sent %d entries, want the whole chain of %d", got, n)
+	}
+}

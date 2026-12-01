@@ -372,7 +372,7 @@ func chainOperator(replica *taha.Replica, authorize taha.Authorizer) func(*http.
 	}
 }
 
-// secretsFollowChain binds a single replica's secrets routes to chainOperator.
+// secretsFollowChain binds a replica's secrets routes to chainOperator.
 func secretsFollowChain(replica *taha.Replica, authorize taha.Authorizer, write *secrets.OperatorHandler, explain *secrets.ExplainHandler) {
 	if write != nil {
 		write.Authorize = chainOperator(replica, authorize)
@@ -421,22 +421,23 @@ func haServing(replica *taha.Replica) func(context.Context) error {
 	}
 }
 
+// haSet reports a replica set of more than one replica.
+func haSet(ha *taconfig.HA) bool { return ha != nil && len(ha.Endpoints) > 1 }
+
 // haLedger is the sandbox ledger issuance records into: none for a replica
-// set of more than one replica, whose replicas could not share it.
+// set, whose replicas could not share it.
 func haLedger(ha *taconfig.HA, ledger *sandboxledger.Ledger) sandboxBinder {
-	if ha != nil && len(ha.Endpoints) > 1 {
+	if haSet(ha) {
 		return nil
 	}
 	return ledger
 }
 
-// A single replica can acquire its first node pins from the chain; secret
-// release still authorizes each request against the current node set.
+// haSecrets is secretsEnabled, except that a replica can acquire its first
+// node pins from the chain; secret release still authorizes each request
+// against the current node set.
 func haSecrets(ha *taconfig.HA, images []remote.ImagePin, hosts workloadclaims.CIDRHosts) (bool, string) {
-	if ha != nil && len(ha.Endpoints) > 1 {
-		return false, "a Trust Authority replica set of more than one replica holds no secrets"
-	}
-	if ha != nil && len(ha.Endpoints) == 1 && len(hosts) > 0 {
+	if ha != nil && len(hosts) > 0 {
 		return true, ""
 	}
 	return secretsEnabled(images, hosts)

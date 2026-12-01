@@ -106,15 +106,16 @@ func TestRuntimeDiskSelectsTheEtcdStore(t *testing.T) {
 	}
 }
 
-// A single replica may acquire node identities after startup.
-func TestReplicaSetRefusesSecrets(t *testing.T) {
+// A replica, alone or of a larger set, may acquire node identities after
+// startup.
+func TestReplicaSecretsWithoutInitialNodes(t *testing.T) {
 	images := []remote.ImagePin{{Name: "node"}}
 	hosts, err := workloadclaims.ParseInventoryHosts([]string{"10.0.0.0/24"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ok, _ := haSecrets(&taconfig.HA{Endpoints: []string{"a:1", "b:1", "c:1"}}, images, hosts); ok {
-		t.Fatal("a set of three serves secrets")
+	if ok, why := haSecrets(&taconfig.HA{Endpoints: []string{"a:1", "b:1", "c:1"}}, images, hosts); !ok {
+		t.Fatalf("a set of three refuses secrets: %s", why)
 	}
 	if ok, why := haSecrets(&taconfig.HA{Endpoints: []string{"a:1"}}, images, hosts); !ok {
 		t.Fatalf("a single replica refuses secrets: %s", why)
@@ -133,13 +134,20 @@ func TestReplicaSetRefusesSecrets(t *testing.T) {
 		{
 			ha:    &taconfig.HA{Endpoints: []string{"a:1", "b:1", "c:1"}},
 			hosts: hosts,
+			want:  true,
 		},
+		{ha: &taconfig.HA{Endpoints: []string{"a:1", "b:1", "c:1"}}},
 		{hosts: hosts},
 	} {
 		if ok, why := haSecrets(tc.ha, nil, tc.hosts); ok != tc.want {
 			t.Fatalf("empty initial nodes: enabled = %v, want %v: %s", ok, tc.want, why)
 		}
 	}
+}
+
+// A replica set of more than one replica keeps no sandbox ledger; a single
+// replica keeps the existing rule.
+func TestReplicaSetKeepsNoSandboxLedger(t *testing.T) {
 	ledger := sandboxledger.New(time.Hour, 10)
 	if haLedger(&taconfig.HA{Endpoints: []string{"a:1", "b:1", "c:1"}}, ledger) != nil {
 		t.Fatal("a set of three keeps a sandbox ledger")

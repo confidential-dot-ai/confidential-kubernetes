@@ -15,6 +15,12 @@ in [allowlist-entries.md](allowlist-entries.md), steps in
 [workloads.md](workloads.md), names in [glossary.md](glossary.md). A secret is
 not a Kubernetes Secret: nothing is written to the API server.
 
+This page describes a single TA, a replica set of one replica included. A
+set of more than one replica keeps only operator-written secrets, sealed in
+its store and named by chain entries, so the in-memory store, its path bounds,
+generated values and [Restarts](#restarts) do not apply to it: see
+[ta-ha.md](ta-ha.md#secrets).
+
 ## When it is served
 
 The TA needs the TEE family its own launch proved and node addresses bounding its
@@ -25,8 +31,9 @@ also requires initial node pins before mounting the secrets endpoint.
 A [single chain replica](ta-ha.md#starting-without-workers) mounts the endpoint
 with an empty initial node set, allowing operator writes before workers join.
 Workload release requires a signed node admission and the checks below. A set
-of more than one replica serves no secrets. Where the operator has no node
-inventory at all, a pod requesting secrets is refused at admission.
+of more than one replica mounts it the same way and keeps secrets as
+[ta-ha.md](ta-ha.md#secrets) describes. Where the operator has no
+node inventory at all, a pod requesting secrets is refused at admission.
 
 Release is gated on a `secrets` grant in the workload entry. An entry without
 one releases nothing, so writing the grant is what turns release on; it is
@@ -107,7 +114,8 @@ there and then, provided the entry's grant covers that path for write, so no
 caller ever chooses what another will later read. Under a read-only grant the
 request answers `404` until an operator writes the value. Values the TA cannot
 invent — an API token, a database password, a wrapped key — an operator writes
-with `c8s secrets put`. The pin names the configuration that the TA runs on, and
+with `c8s secrets put`, which refuses a path holding `?` or `#`: the request
+URL cannot carry one. The pin names the configuration that the TA runs on, and
 such a write also pins the mesh CA you hold out of band, which is what ties the
 peer to the instance you read it from — [workloads.md](workloads.md).
 

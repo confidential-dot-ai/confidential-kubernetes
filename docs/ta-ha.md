@@ -132,6 +132,7 @@ Entry types:
 | `operator-keys` | the new writer keys | a current operator key |
 | `member` | slot → member key | a current member key (written by a giver at handoff) or an operator key |
 | `nodes` | the whole set of node images the Trust Authority certifies (a measurements document); every entry binds a launch | an operator key |
+| `secret` | a secret path and the hash of its sealed value, or none to delete it | an operator key |
 
 Notes on the rules:
 - All accepted builds use the same TEE family and Trust Authority launch file. Each pin
@@ -276,7 +277,7 @@ Notes:
 - Every command takes `--endpoints`; a write goes through the first replica that serves. `--url` names one replica instead.
 - A set that a majority of the members' running builds are not in is refused without `--force` (U2).
 - `accept-image` and `raise-floor` re-read the chain and retry a write another write beat (409) for up to `--retry-for` (default 1m).
-- `c8s allowlist` and `c8s routes` write to a replica set as chain entries. A replica answers the old `PUT /allowlist` and `PUT /routes` with 409; a single replica still takes `PUT /secrets`, checked like its `/ha` requests under the operator keys its chain names, from the genesis on.
+- `c8s allowlist` and `c8s routes` write to a replica set as chain entries. A replica answers the old `PUT /allowlist` and `PUT /routes` with 409. `c8s secrets put` and `c8s secrets delete` write `secret` entries (see Secrets); `PUT /secrets` is checked like its `/ha` requests under the operator keys its chain names, from the genesis on.
 - The CLI records, per cluster (`--state-dir`, default `c8s/ta-ha` in the user config directory), the genesis and its highest acknowledged confirmed head. It refuses a replica serving a chain without that head, or of another genesis. Without a record, writes require a genesis signed by `--operator-key` or explicitly pinned with `--genesis <hash>`.
 - A write that may have been applied exits 3, as does a `c8s allowlist` write to a single Trust Authority that no answer confirmed. A genesis no answer confirmed exits 3 too and names its hash: once `c8s ta ha status` shows the replicas hold it, pass that hash as `--genesis`. One applied write exits 1 instead: Trust Authority confirmed it, but the local record names another genesis, or another hash at the same seq. The error says so; check `c8s ta ha status` for a fork.
 - A successful CLI write syncs its acknowledged-head record, the state directory and that directory's parent before printing success. Before submitting a write, it creates the state directory if needed, creates and removes a file in it, and syncs it, so an unusable `--state-dir` refuses without submitting. Endpoint selection and genesis discovery can read replica status before this check. `genesis` also reads the cluster's record first and refuses one of another genesis. `resolve` durably saves its in-progress plan before sending a resolution. Concurrent commands retain the highest acknowledged head; retrying an equal or older head persists that record again. If Trust Authority accepts a write but the local record is not saved, the command exits 3 and names the accepted head. The new record may already be visible despite that error.
@@ -421,7 +422,7 @@ treated as first use, so callers must detect and recover lost established state.
 
 - Replicas must reach the node network: at issuance a replica dials the requesting node's sandbox-digests endpoint on port 1019.
 - Routers and nodes reach the set through one endpoint name. Put the replicas behind DNS with a short TTL (for example 60 s) or a health-checked load balancer, and take a dead replica out of the name.
-- A set of more than one replica serves no secrets and keeps no sandbox ledger (see Secrets).
+- A set of more than one replica keeps no sandbox ledger (see Secrets).
 
 Upgrade the Trust Authority build in this order:
 1. `accept-image` the new build.
@@ -457,7 +458,16 @@ Accepted windows and residuals:
 
 ## Secrets
 
-Secrets and the sandbox ledger are served only by a single replica. Its secret
-endpoints are mounted even with empty initial nodes; workload release still
-requires an admitted inventory and the usual [authorization checks](secrets.md#what-the-ta-checks).
-A set of more than one replica refuses secrets.
+A set of more than one replica holds only operator-written secrets; a workload that asks it to generate one is refused (501). A single replica keeps them as a single Trust Authority does. Either mounts its secret endpoints even with empty initial nodes; workload release still requires an admitted inventory and the usual [authorization checks](secrets.md#what-the-ta-checks).
+
+- `c8s secrets put` sends the value to a replica, which seals it (AES-256-GCM, under a key derived from the mesh CA key every replica holds) and keeps it in the store under a SHA-256 over a fixed prefix and the sealed bytes. The CLI then writes a `secret` entry naming the path and that hash. `c8s secrets delete` writes one with no hash.
+- A replica releases a value only if the allowlist and the node images are the ones its request was checked under (503, ask again, otherwise), and only if the store's bytes hash that way to what the newest `secret` entry of the path names and open under the key. A store that rolls a value back or withholds it is refused, never served; the chain's own rules cover rolling back the entries.
+- Release keeps no sandbox ledger: the replica asks the inventory the sandbox token names, bounded by the node addresses, as issuance does. It refuses a Pod CVM instance ID (`pcvm-`), which no node inventory vouches for; a Pod CVM takes its secrets as [pod-secrets.md](pod-secrets.md) describes. `c8s secrets explain` needs the ledger, so a set answers it with a refusal.
+- Secrets are bound to the set's CA key: losing every replica, or a re-root, loses them as it loses everything else. The sealed values are in the store alone, which no replica writes forward: a store that loses one loses that secret until `c8s secrets put --overwrite` writes it again.
+- A replica refuses a `secret` entry naming a value its store does not hold or that does not open for the path, so a path keeps the value it had.
+- A `put` seals the value before it writes the entry. If the entry is refused, the sealed value stays in the store, released by no entry: resolve the cause the error names, then run the command again (`--overwrite` only to replace the value a path holds). If the write may have been applied (exit 3), check `c8s ta ha status` first, as for any write. The store collects no sealed value, so each such attempt, each replaced value and each deleted one stays there.
+- A value is bounded by `--secrets-max-value-bytes`, and `PUT /secrets` is checked under the chain's operator keys.
+- The `--mesh-ca` check covers the request that carries the value. The `secret` entry carries the path and the hash only; it is written as any `c8s ta ha` entry is, signed by an operator key on a chain the CLI verified.
+- A `secret` entry is checked for its path alone, not against a grant. A path no workload entry's grant covers is held and released to no one ([secrets.md](secrets.md#what-the-ta-checks)).
+- A replica or a worker built before `secret` entries refuses a chain that holds one. Write the first only once every replica and worker runs a build that reads them.
+- `c8s volume create` against a set builds the volume and escrows its key, then asks you to store the key with `c8s secrets put`.

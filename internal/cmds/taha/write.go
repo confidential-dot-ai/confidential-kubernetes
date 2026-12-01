@@ -175,7 +175,13 @@ func (w *writer) startRecord(c *verifiedChain, pinned bool) (*record, error) {
 // genesis, the hash of every entry by seq, and the state at its head. It is
 // local operator state, trusted as far as it was verified, so a later read
 // verifies only the entries after its head.
+// cacheFormat names what a cached State holds. A CLI built before a State
+// field rewrites the cache without that field and without this number, so a
+// cache of another format is read again from the replica.
+const cacheFormat = 2
+
 type verifiedChain struct {
+	Format  int             `json:"format"`
 	Genesis cdschain.Entry  `json:"genesis"`
 	Hashes  []cdschain.Hash `json:"hashes"`
 	State   cachedState     `json:"state"`
@@ -238,6 +244,9 @@ func (c *verifiedChain) extend(entries []cdschain.Entry) error {
 
 // restore rebuilds the state from its cached form.
 func (c *verifiedChain) restore() error {
+	if c.Format != cacheFormat {
+		return errors.New("the cached chain is of another format")
+	}
 	s := c.State.State
 	for _, k := range c.State.OperatorKeys {
 		key, err := cdschain.ParseKey(k)
@@ -264,6 +273,7 @@ func (o *options) cache(c *verifiedChain) {
 	if err != nil {
 		return
 	}
+	c.Format = cacheFormat
 	c.State = cachedState{State: *c.state}
 	for _, k := range c.state.OperatorKeys {
 		p, err := cdschain.PublicKeyPEM(k)
@@ -423,6 +433,21 @@ func WriteRoutes(ctx context.Context, opts *taconn.Options, manifest []byte, sig
 func routeDigest(manifest []byte) string {
 	d := routes.Digest(manifest)
 	return hex.EncodeToString(d[:])
+}
+
+// WriteSecret writes a secret entry naming sealed, the hash a replica sealed
+// the value under, for path; nil deletes the secret. Without overwrite, a
+// path the chain holds a secret at is refused. Not handled: a single Trust Authority.
+func WriteSecret(ctx context.Context, opts *taconn.Options, path string, sealed *cdschain.Hash, overwrite bool) (bool, error) {
+	// A trailing slash on --url would ask //ha/status, which no replica routes.
+	o := *opts
+	o.URL = strings.TrimRight(o.URL, "/")
+	return writeEntry(ctx, &o, cdschain.TypeSecret, func(state *cdschain.State) (any, error) {
+		if _, held := state.Secrets[path]; held && sealed != nil && !overwrite {
+			return nil, fmt.Errorf("%s already holds an operator-supplied value; re-run with --overwrite to replace it", path)
+		}
+		return cdschain.Secret{Path: path, Sealed: sealed}, nil
+	})
 }
 
 // writeEntry appends payload(state) through the replica at opts, unless the
