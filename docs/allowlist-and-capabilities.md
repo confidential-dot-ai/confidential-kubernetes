@@ -282,6 +282,13 @@ guess:
 - An enforcer whose config sets no `workload_claims.socket_dir` keeps no
   records, and refuses every node service.
 
+The pod rules, and the refusals above, refuse only under `policy.mode:
+fail-closed` with `policy.sandbox: enforce`, as on a worker. With
+`policy.sandbox: off` the enforcer neither refuses nor logs; with
+`policy.sandbox: audit` or `policy.mode: audit` it logs the refusal and admits
+the container. An admitted container the rules refuse is not a node service: it
+gets no grant, so the runtime wrapper's floor still holds it.
+
 A worker's config also names no mesh-exempt namespace, so the mesh protects
 every API pod with its own network namespace wherever the control plane puts
 it; a static pod is the node's own and is never a member, on any node. It names
@@ -478,7 +485,9 @@ mesh and would still hold its secrets, and a dropped delete would otherwise
 leave the kubelet starting it again. A pod a newer set also admits runs on when
 the older set ends. The Trust Authority refuses a certificate and a secret to a
 pod with a container whose launch only ended sets declare
-([armtls.md](armtls.md#sandbox-identity)).
+([armtls.md](armtls.md#sandbox-identity)). Under `policy.mode: audit` a node
+logs a start the component sets refuse and admits it, and does not end a pod
+off its sets; a worker runs fail-closed.
 
 A node must also keep up with the Trust Authority. A poll is **fresh** when its reply, a
 304 included, names by ETag the document the node applies, so a document the
