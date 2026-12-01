@@ -21,7 +21,8 @@ Prerequisites:
 - Outbound HTTPS to `kdsintf.amd.com` for AMD endorsement certificates
   evidence does not carry inline.
 - For TDX, outbound HTTPS to `api.trustedservices.intel.com`
-  and `certificates.trustedservices.intel.com` for Intel collateral.
+  and `certificates.trustedservices.intel.com` for Intel collateral, or to the
+  origin of a `--tdx-collateral-profile` site profile.
 - The measurements you accept, from the operator or from the image build.
 
 ## Choose the pins and the CA anchor
@@ -153,7 +154,7 @@ c8s ta verify https://<TA_ADDRESS> --image-policy-file ta-pin.json \
     --tdx-tcb-status UpToDate
 ```
 
-Each verification, including `--from-file`, fetches signed TCB information,
+By default each verification, including `--from-file`, fetches signed TCB information,
 quoting enclave (QE) identity, and the PCK and root CA revocation lists from
 Intel PCS within a positive `--timeout`. It rejects revoked certificates and
 invalid or expired collateral. The platform and QE must each have an accepted
@@ -178,10 +179,32 @@ favourable:
 The CLI rejects `Revoked` and refuses explicit status requirements for
 evidence without a TDX quote. Use `--min-tcb-*` for SEV-SNP. With
 `--tdx-offline`, the CLI skips the PCS check and warns on a passing TDX
-verdict. Offline mode excludes named TCB statuses.
+verdict. The flag excludes named TCB statuses and a site profile.
 
-An online verdict reports Intel's advisories and the earliest signed
-`nextUpdate` across the four collateral documents.
+To check TDX at a disconnected site, provision the site profile on the trusted
+operator workstation and pass it to each verifying command. For example:
+
+```sh
+c8s ta verify "https://${TA_ADDRESS}" --image-policy-file ta-pin.json \
+    --tdx-collateral-profile site.json
+```
+
+The profile selects Intel collateral for the TA, router or workload evidence.
+Each hardware verification reads the active generation and site time from the
+pinned site endpoint, verifies the media signature and checks the selected
+Intel data. It requires an `UpToDate` platform, QE and TDX module under the
+same component rules as the connected check. An unreachable site, or an object it
+does not serve, exits 3 without a verdict. An invalid snapshot signature, a
+selection that changes during the read, or a missing or corrupt Intel response
+fails the verdict (exit 2). Include the same flag on TA connections for Genesis,
+decree submission and signed allowlist writes. Without it, those connections
+verify the TDX quote and pins but check no Intel TCB status. A Pod CVM leaf
+carries only a TA-issued certificate. Verify such a leaf through its pinned mesh
+CA.
+
+A TDX verdict reports Intel's advisories and the earliest signed
+`nextUpdate` across the four collateral documents. A site verification also
+bounds that deadline by the signed snapshot expiry.
 
 ```text
   Intel TCB:    UpToDate (Intel PCS collateral, expires 2026-12-17T21:30:01Z)
