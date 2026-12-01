@@ -135,7 +135,14 @@ class GuestProfileTest(unittest.TestCase):
         target = json.loads((self.site / "target.json").read_text())
         enrolled = target["gpuUEIDs"]
         unenrolled = {key: target[key] for key in target if key != "gpuUEIDs"}
-        for rejected in (None, {"ueid": enrolled[0]}, enrolled[:7], enrolled[:7] + enrolled[:1], enrolled[:7] + [" "]):
+        rejected_assignments = (
+            None,
+            {"ueid": enrolled[0]},
+            enrolled[:7],
+            enrolled[:7] + enrolled[:1],
+            enrolled[:7] + [" "],
+        )
+        for rejected in rejected_assignments:
             with self.subTest(gpuUEIDs=rejected):
                 listed = unenrolled if rejected is None else unenrolled | {"gpuUEIDs": rejected}
                 (self.site / "target.json").write_text(json.dumps(listed))

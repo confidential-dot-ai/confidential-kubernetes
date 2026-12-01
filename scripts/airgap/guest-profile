@@ -39,10 +39,18 @@ def is_registry_address(registry: str) -> bool:
     return re.fullmatch(r"[a-z0-9.-]+:[0-9]+", registry) is not None and 0 < int(registry.split(":")[1]) < 65536
 
 
+def is_eight_distinct_ueids(enrolled: object) -> bool:
+    return (
+        isinstance(enrolled, list)
+        and all(isinstance(uid, str) and uid.strip() for uid in enrolled)
+        and len(enrolled) == 8
+        and len(set(enrolled)) == 8
+    )
+
+
 def enrolled_gpus(target: dict[str, object]) -> list[str]:
     enrolled = target.get("gpuUEIDs")
-    named = isinstance(enrolled, list) and all(isinstance(uid, str) and uid.strip() for uid in enrolled)
-    if not named or len(enrolled) != 8 or len(set(enrolled)) != 8:
+    if not is_eight_distinct_ueids(enrolled):
         raise ValueError("the disconnected worker requires eight distinct assigned GPU evidence UEIDs")
     return sorted(enrolled)
 

@@ -98,6 +98,9 @@ api() { # api ENDPOINT CODE BODY
     printf '%s' "$3" > "$WORK/api/$1.body"
 }
 api_down() { rm -f "$WORK/api/$1".*; }
+assign_gpus() { # assign_gpus JSON
+    printf '%s\n' "$1" > "$WORK/site/gpu-ueids.json"
+}
 
 # verdict GPUS [OVERRIDE_JQ] — a passing /verify body for GPUS Hopper
 # devices plus one NVSwitch, optionally mutated by a jq expression.
@@ -214,7 +217,7 @@ set_vendor 0x8086
 ok "stock gate ignores an unrelated site directory" run_enforce
 export GPU_CC_ENROLLMENT="$WORK/site/gpu-ueids.json"
 ok "absent measured assignment fails before the GPU-less shortcut" not run_enforce
-jq -cn '[range(8) | "device-" + tostring] | reverse' > "$WORK/site/gpu-ueids.json"
+assign_gpus "$(jq -cn '[range(8) | "device-" + tostring] | reverse')"
 ok "the site worker refuses a launch with all GPUs detached" not run_enforce
 set_vendor 0x10de
 SMI_GPUS=8 stub_smi 0 "CC status: ON"
@@ -235,19 +238,19 @@ api verify 200 "$(verdict 8)"
 SMI_GPUS=7 stub_smi 0 "CC status: ON"
 ok "fewer CC-checked devices fail even with eight evidence claims" not run_enforce
 SMI_GPUS=8 stub_smi 0 "CC status: ON"
-jq -cn '[range(8) | "repeated"]' > "$WORK/site/gpu-ueids.json"
+assign_gpus "$(jq -cn '[range(8) | "repeated"]')"
 ok "a duplicate measured assignment fails" not run_enforce
-jq -cn '[null] + [range(1; 8) | "device-" + tostring]' > "$WORK/site/gpu-ueids.json"
+assign_gpus "$(jq -cn '[null] + [range(1; 8) | "device-" + tostring]')"
 api verify 200 "$(verdict 8 'del(.result.claims.nvidia_gpu.devices[0].ueid)')"
 ok "a non-string measured UEID fails" not run_enforce
 ok "names the measured assignment" stderr_has "missing or invalid measured GPU assignment"
 api verify 200 "$(verdict 8)"
 for invalid in '{"x":1}' '["device-0","device-1"]' '[" ","device-1","device-2","device-3","device-4","device-5","device-6","device-7"]'; do
-    printf '%s\n' "$invalid" > "$WORK/site/gpu-ueids.json"
+    assign_gpus "$invalid"
     ok "an invalid measured assignment fails: $invalid" not run_enforce
     ok "names the measured assignment" stderr_has "missing or invalid measured GPU assignment"
 done
-jq -cn '[range(8) | "device-" + tostring]' > "$WORK/site/gpu-ueids.json"
+assign_gpus "$(jq -cn '[range(8) | "device-" + tostring]')"
 SMI_INDEX_PREFIX=x SMI_GPUS=8 stub_smi 0 "CC status: ON"
 ok "a non-numeric driver index fails" not run_enforce
 ok "names the driver enumeration" stderr_has "driver did not enumerate eight distinct assigned GPUs"
