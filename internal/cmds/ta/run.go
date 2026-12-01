@@ -195,6 +195,7 @@ func run(ctx context.Context, cfg config) error {
 			Bindings:       sandboxBindings,
 			Policy:         policy,
 			InventoryHosts: inventoryHosts,
+			Nodes:          nodes.epoch,
 			Logger:         slog.Default(),
 		}
 		secretsOperator = &secrets.OperatorHandler{

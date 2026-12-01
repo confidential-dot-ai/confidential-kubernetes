@@ -117,6 +117,10 @@ type Handler struct {
 	// every request: without it a workload could name its own pod.
 	InventoryHosts workloadclaims.CIDRHosts
 
+	// Nodes names the node images an inventory is attested against: the same
+	// value for as long as they are unchanged. nil is a set that never changes.
+	Nodes func() any
+
 	// Now decides which component sets are in force for a request; nil reads
 	// the wall clock.
 	Now func() time.Time
@@ -137,11 +141,33 @@ func nowOrWallClock(clock func() time.Time) time.Time {
 
 // grant is the allowlist entry authorization matched: workload keys the store's
 // holder, secrets gates the path.
+// outdated answers 503 and reports true when g was read under another
+// allowlist or other node images than the ones in force now.
+func (h Handler) outdated(w http.ResponseWriter, g grant, path string) bool {
+	cur, err := h.Policy.Allowlist()
+	if err == nil && cur == g.policy && h.nodes() == g.nodes {
+		return false
+	}
+	h.logger().Warn("secret request refused: the allowlist or the node images changed during the request", "path", path, "error", err)
+	http.Error(w, "the allowlist or the node images changed during the request; ask again", http.StatusServiceUnavailable)
+	return true
+}
+
+// nodes is Nodes, nil without one.
+func (h Handler) nodes() any {
+	if h.Nodes == nil {
+		return nil
+	}
+	return h.Nodes()
+}
+
 type grant struct {
 	workload string
 	secrets  *pkgallowlist.SecretsPolicy
-	// policy is the allowlist the grant was read from.
+	// policy is the allowlist the grant was read from, and nodes the node
+	// images in force before its inventory was asked.
 	policy *pkgallowlist.Allowlist
+	nodes  any
 }
 
 // denial is a refusal to release. The reason reaches the Trust Authority log; the client is
@@ -216,10 +242,8 @@ func (h Handler) serveGet(ctx context.Context, w http.ResponseWriter, g grant, p
 	value, err := h.Store.Get(ctx, path)
 	// A store may read a state newer than the grant (a replica set's chain
 	// carries both): answer for it, found or not, only under the allowlist
-	// still in force.
-	if cur, policyErr := h.Policy.Allowlist(); policyErr != nil || cur != g.policy {
-		h.logger().Warn("secret read refused: the allowlist changed during the request", "path", path, "error", policyErr)
-		http.Error(w, "the allowlist changed during the request; ask again", http.StatusServiceUnavailable)
+	// and the node images still in force.
+	if h.outdated(w, g, path) {
 		return
 	}
 	if err != nil {
@@ -238,6 +262,11 @@ func (h Handler) servePost(ctx context.Context, w http.ResponseWriter, g grant, 
 	if !g.secrets.Allows(path, pkgallowlist.OpWrite) {
 		h.logger().Warn("secret create denied", "path", path)
 		http.Error(w, "no such secret", http.StatusNotFound)
+		return
+	}
+	// The inventory was asked a while ago: create nothing for a grant the
+	// allowlist or the node images have since left.
+	if h.outdated(w, g, path) {
 		return
 	}
 	// The value is minted here and never supplied by the caller, so no client
@@ -358,6 +387,8 @@ func (h Handler) authorize(ctx context.Context, r *http.Request, nonce []byte) (
 	if err != nil {
 		return grant{}, deny("%v", err)
 	}
+	// Read before the inventory is asked: a change after this fails the read.
+	nodes := h.nodes()
 	host, err := h.verifyToken(ctx, token, leaf.PublicKey, nonce, sandboxID)
 	if err != nil {
 		return grant{}, deny("%v", err)
@@ -394,7 +425,7 @@ func (h Handler) authorize(ctx context.Context, r *http.Request, nonce []byte) (
 	if err := workload.PinnedForGrant(); err != nil {
 		return grant{}, deny("workload %q holds a secret grant but leaves a container's launch to the host: %v", name, err)
 	}
-	return grant{workload: name, secrets: workload.Secrets, policy: al}, nil
+	return grant{workload: name, secrets: workload.Secrets, policy: al, nodes: nodes}, nil
 }
 
 // verifiedLeaf returns the client certificate, requiring that crypto/tls

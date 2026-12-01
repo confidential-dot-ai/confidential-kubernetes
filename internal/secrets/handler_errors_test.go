@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -366,6 +367,61 @@ func TestReleaseRefusedWhenTheAllowlistChangesDuringTheRequest(t *testing.T) {
 		t.Fatalf("release across an allowlist change = %d, want 503: %s", w.Code, w.Body)
 	}
 	assertNoRelease(t, w, []byte("s3cret"))
+}
+
+// getHook is a store whose read stands for a replica set's: the chain it
+// follows can move the node images while it reads.
+type getHook struct {
+	Store
+	onGet func()
+}
+
+func (s getHook) Get(ctx context.Context, path string) ([]byte, error) {
+	s.onGet()
+	return s.Store.Get(ctx, path)
+}
+
+// A grant whose inventory was attested under one set of node images releases
+// nothing once another is in force: a node removed since may have vouched.
+// The images are read before the inventory is asked and again after the
+// store is, so a change at either point refuses.
+func TestReleaseRefusedWhenTheNodeImagesChangeDuringTheRequest(t *testing.T) {
+	for name, change := range map[string]func(hn *harness, epoch *int){
+		"while the inventory is asked": func(hn *harness, epoch *int) { hn.inv.onKey = func() { *epoch++ } },
+		"while the store is read":      func(hn *harness, epoch *int) { hn.h.Store = getHook{hn.h.Store, func() { *epoch++ }} },
+	} {
+		hn := newHarness(t)
+		hn.seed(t, "/api/db", []byte("s3cret"))
+		epoch := 0
+		hn.h.Nodes = func() any { return epoch }
+		change(hn, &epoch)
+		w := do(hn.h, hn.request(t, http.MethodGet, "/api/db"))
+		if w.Code != http.StatusServiceUnavailable {
+			t.Fatalf("release across a change of node images %s = %d, want 503: %s", name, w.Code, w.Body)
+		}
+		assertNoRelease(t, w, []byte("s3cret"))
+	}
+	hn := newHarness(t)
+	hn.seed(t, "/api/db", []byte("s3cret"))
+	hn.h.Nodes = func() any { return "unchanged" }
+	if w := do(hn.h, hn.request(t, http.MethodGet, "/api/db")); w.Code != http.StatusOK {
+		t.Fatalf("release under unchanged node images = %d, want 200: %s", w.Code, w.Body)
+	}
+}
+
+// A create under node images that changed since the inventory was asked
+// writes nothing: the caller asks again.
+func TestCreateRefusedWhenTheNodeImagesChangeDuringTheRequest(t *testing.T) {
+	hn := newHarness(t)
+	epoch := 0
+	hn.h.Nodes = func() any { return epoch }
+	hn.inv.onKey = func() { epoch++ }
+	if w := do(hn.h, hn.request(t, http.MethodPost, "/api/db")); w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("create across a change of node images = %d, want 503: %s", w.Code, w.Body)
+	}
+	if _, err := hn.store.Get(context.Background(), "/api/db"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("the refused create left a value: %v", err)
+	}
 }
 
 // A path that is gone after the allowlist changed answers the change, not a
