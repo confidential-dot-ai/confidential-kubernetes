@@ -60,15 +60,15 @@ func (p *plugin) ValidateContainerAdjustment(ctx context.Context, req *api.Valid
 		return p.denyContainerCreation(req.GetPod().GetId(), ctr.GetName(), err)
 	}
 	snap := p.policy.current()
-	// Transient: the kubelet retries the create, and the retry is judged.
-	if p.nodeServiceAwaitsRecovery(ctx, snap, observed) {
-		return errNodeServiceAwaitsRecovery
-	}
 	verdict, reason := p.checkContainerObserved(ctx, p.cfg, snap, observed, launchFinal)
 	if verdict == verdictDeny && p.cfg.Policy.Mode != ModeAudit {
 		return p.denyContainerCreation(req.GetPod().GetId(), ctr.GetName(), fmt.Errorf("%s", reason))
 	}
-	if err := p.noteNodeService(ctx, snap, observed); err != nil {
+	if err := p.noteNodeService(ctx, p.cfg, snap, observed); err != nil {
+		// Transient: the kubelet retries the create once recovery has run.
+		if errors.Is(err, errNodeServiceAwaitsRecovery) {
+			return err
+		}
 		return p.denyContainerCreation(req.GetPod().GetId(), ctr.GetName(), err)
 	}
 	p.noteCapabilityGrant(ctx, p.cfg, snap, observed)
@@ -79,11 +79,23 @@ func (p *plugin) ValidateContainerAdjustment(ctx context.Context, req *api.Valid
 
 var errNodeServiceAwaitsRecovery = errors.New("a node service starts once this enforcer has recorded the containers that ran before it started")
 
-// nodeServiceAwaitsRecovery reports a node-service launch arriving before the
+// nodeServiceAtValidation is nodeServiceOf, refused while the startup check
+// awaits recovery.
+func (p *plugin) nodeServiceAtValidation(ctx context.Context, snap *policySnapshot, observed observedContainer) (allowlist.NodeServiceRef, error) {
+	if refusal := p.nodeServiceRecoveryRefusal(ctx, snap, observed); refusal != nil {
+		return allowlist.NodeServiceRef{}, refusal
+	}
+	return p.nodeServiceOf(ctx, snap, observed)
+}
+
+// nodeServiceRecoveryRefusal refuses a node-service launch arriving before the
 // startup check has recorded the containers that ran before this enforcer
 // connected, one of which may hold the entry.
-func (p *plugin) nodeServiceAwaitsRecovery(ctx context.Context, snap *policySnapshot, observed observedContainer) bool {
-	return p.inventoryAwaitsRecovery() && p.isNodeServiceLaunch(ctx, snap, observed)
+func (p *plugin) nodeServiceRecoveryRefusal(ctx context.Context, snap *policySnapshot, observed observedContainer) error {
+	if p.inventoryAwaitsRecovery() && p.isNodeServiceLaunch(ctx, snap, observed) {
+		return errNodeServiceAwaitsRecovery
+	}
+	return nil
 }
 
 func (p *plugin) isNodeServiceLaunch(ctx context.Context, snap *policySnapshot, observed observedContainer) bool {

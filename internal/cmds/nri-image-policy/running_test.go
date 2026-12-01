@@ -347,6 +347,26 @@ func TestComponentSetMixingIsRefused(t *testing.T) {
 	}
 }
 
+// Audit mode logs a start the component sets refuse and admits it, recording
+// no refusal against the pod.
+func TestAuditModeAdmitsAStartTheComponentSetsRefuse(t *testing.T) {
+	document := componentSetsDocument(t, nil, map[string]allowlist.ComponentSet{
+		"0.43.0": componentSet(nil, componentContainer(t, pushDigestA, allowlist.RoleMesh, meshArgv)),
+		"0.44.0": componentSet(nil, componentContainer(t, pushDigestB, allowlist.RoleCredentials, certArgv)),
+	})
+	p, _ := componentSetPlugin(t, time.Now, componentBase(), document)
+	p.cfg.Policy.Mode = ModeAudit
+	pod := componentPod("inference-0")
+	startAll(t, p, pod, componentCtr(pod, "c8s-mesh", pushDigestA, meshArgv))
+
+	if err := p.StartContainer(t.Context(), pod, componentCtr(pod, "c8s-get-cert", pushDigestB, certArgv)); err != nil {
+		t.Fatalf("audit mode refused a sidecar of another set: %v", err)
+	}
+	if refusal := p.inventory.denial(pod.GetId()); refusal != nil {
+		t.Fatalf("audit mode recorded the refusal %v against the pod", refusal)
+	}
+}
+
 // At a deadline the whole pod on the retiring set goes — sidecars and the
 // tenant container the document still admits — and the Pod is deleted so its
 // controller replaces it. A pod a current set also admits runs on.

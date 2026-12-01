@@ -328,9 +328,8 @@ func (p *plugin) checkContainerPhase(ctx context.Context, cfg *config, pod *api.
 // exemption excuses, are judged first.
 func (p *plugin) privilegeRefusal(ctx context.Context, cfg *config, snap *policySnapshot, observed observedContainer) string {
 	service, refusal := p.nodeServiceOf(ctx, snap, observed)
-	if refusal != nil {
-		p.denyPrivilege(containerSubject(nodeServiceRule, observed.pod, observed.ctr, observed.imageRef), refusal)
-		return refusal.Error()
+	if err := p.sandboxedNodeServiceRefusal(cfg, observed, refusal); err != nil {
+		return err.Error()
 	}
 	if port := p.hostPortRefusal(ctx, cfg, snap, observed); port != "" {
 		return port

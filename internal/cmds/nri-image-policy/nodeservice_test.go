@@ -527,3 +527,76 @@ func TestAPodCVMAdmitsNoNodeService(t *testing.T) {
 		t.Fatalf("ReadNodeServiceGrant = %+v, %v, want no grant", grant, err)
 	}
 }
+
+// The node-service rules are host-privilege rules: under audit mode or an
+// audited sandbox policy a refused create is admitted with no grant, and with
+// the sandbox policy off they do not refuse at all. That holds before the
+// enforcer has recorded the node service already running, as after.
+func TestNodeServiceRefusalFollowsThePolicyModes(t *testing.T) {
+	running := nodeServicePod(testSandboxID, testPodUID)
+	recorded := func(t *testing.T, p *plugin) {
+		if verdict, reason := admitNodeService(t, p, running, nodeServiceLaunch(running)); verdict != verdictAllow {
+			t.Fatalf("the node's one node service was refused: %d %q", verdict, reason)
+		}
+	}
+	awaitingRecovery := func(t *testing.T, p *plugin) {
+		p.ready.Store(false)
+		if _, err := p.Synchronize(t.Context(), []*api.PodSandbox{running}, []*api.Container{nodeServiceLaunch(running)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		name    string
+		mode    string
+		sandbox sandboxMode
+		refused bool
+	}{
+		{name: "enforced", mode: ModeFailClosed, sandbox: SandboxEnforce, refused: true},
+		{name: "audit mode", mode: ModeAudit, sandbox: SandboxEnforce},
+		{name: "sandbox audit", mode: ModeFailClosed, sandbox: SandboxAudit},
+		{name: "sandbox off", mode: ModeFailClosed, sandbox: SandboxOff},
+	} {
+		for _, holder := range []struct {
+			name  string
+			setUp func(*testing.T, *plugin)
+		}{
+			{name: "recorded", setUp: recorded},
+			{name: "awaiting recovery", setUp: awaitingRecovery},
+		} {
+			t.Run(tc.name+"/"+holder.name, func(t *testing.T) {
+				p := nodeServicePlugin(t, nil)
+				holder.setUp(t, p)
+				p.cfg.Policy.Mode = tc.mode
+				p.cfg.Policy.Sandbox = tc.sandbox
+				second := nodeServicePod("def456sandbox", "66666666-7777-8888-9999-000000000000")
+				ctr := nodeServiceLaunch(second)
+				ctr.Id = "2" + nodeServiceContainerID[1:]
+
+				err := p.ValidateContainerAdjustment(t.Context(), &api.ValidateContainerAdjustmentRequest{Pod: second, Container: ctr})
+				if refused := err != nil; refused != tc.refused {
+					t.Fatalf("validation = %v, want refused %v", err, tc.refused)
+				}
+				if grant, err := ReadNodeServiceGrant(p.nodeServiceGrants.dir, ctr.GetId()); err != nil || grant.Granted() {
+					t.Fatalf("ReadNodeServiceGrant = %+v, %v, want no grant", grant, err)
+				}
+			})
+		}
+	}
+}
+
+// An audited sandbox policy admits a second node-service pod at its start and
+// holds it to the host-privilege rules, which it audits too.
+func TestSandboxAuditAdmitsASecondNodeServiceAtItsStart(t *testing.T) {
+	p := nodeServicePlugin(t, nil)
+	running := nodeServicePod(testSandboxID, testPodUID)
+	if verdict, reason := admitNodeService(t, p, running, nodeServiceLaunch(running)); verdict != verdictAllow {
+		t.Fatalf("the node's one node service was refused: %d %q", verdict, reason)
+	}
+	p.cfg.Policy.Sandbox = SandboxAudit
+	second := nodeServicePod("def456sandbox", "66666666-7777-8888-9999-000000000000")
+	ctr := nodeServiceLaunch(second)
+	ctr.Id = "2" + nodeServiceContainerID[1:]
+	if verdict, reason := admitNodeService(t, p, second, ctr); verdict == verdictDeny {
+		t.Fatalf("verdict = %d %q, want the start admitted", verdict, reason)
+	}
+}
