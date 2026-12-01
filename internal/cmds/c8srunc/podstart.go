@@ -14,6 +14,7 @@ import (
 
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 
+	nriimagepolicy "github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/nri-image-policy"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/podstart"
 )
 
@@ -83,4 +84,52 @@ func (b *stateOutput) Write(p []byte) (int, error) {
 	}
 	b.remaining -= len(p)
 	return b.buffer.Write(p)
+}
+
+// requireVerityStart holds a container whose create admission judged an
+// fsVerityFile bind without its digest to the start check that measures it:
+// the runtime skips that check when the plugin does not answer, and the
+// create's grants were written already. Every node role, pod CVM or not.
+func (w Wrapper) requireVerityStart(g globals) error {
+	id, ok := startedContainer(g.rest)
+	if !ok || !nriimagepolicy.VerityStartRecorded(w.VerityStartDir, id) {
+		return nil
+	}
+	if w.State == nil {
+		return errors.New("the runtime state needed to check the fs-verity start is unavailable")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), podstart.Timeout)
+	defer cancel()
+	state, err := w.State(ctx, w.RealRunc, append(slices.Clone(g.options), "state", id))
+	if err != nil {
+		return fmt.Errorf("read created process: %w", err)
+	}
+	if state.ID != id || state.Status != specs.StateCreated || state.Pid <= 0 || int64(state.Pid) > math.MaxUint32 {
+		return errors.New("runtime state does not identify the requested created process")
+	}
+	return nriimagepolicy.ConsumeVerityStart(w.VerityStartDir, id, uint32(state.Pid))
+}
+
+// refuseUncheckedRun refuses a create-and-start of a container whose start
+// waits on the start check, which a single run never reaches.
+func (w Wrapper) refuseUncheckedRun(args []string) error {
+	_, id, err := readBundle(args)
+	if err != nil {
+		return err
+	}
+	if nriimagepolicy.VerityStartRecorded(w.VerityStartDir, id) {
+		return errors.New("a container whose fs-verity files the start check measures needs separate create and start")
+	}
+	return nil
+}
+
+// startedContainer is the one container ID a start names.
+func startedContainer(args []string) (string, bool) {
+	if len(args) > 0 && args[0] == "--" {
+		args = args[1:]
+	}
+	if len(args) != 1 || isFlag(args[0]) || args[0] == "" {
+		return "", false
+	}
+	return args[0], true
 }

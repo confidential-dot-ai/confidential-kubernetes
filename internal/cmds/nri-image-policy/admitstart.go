@@ -116,7 +116,10 @@ func (p *plugin) admitStart(ctx context.Context, pod *api.PodSandbox, ctr *api.C
 	// unresolved digest closes the sandbox's inventory answer for its life.
 	p.noteMeshStarted(ctx, pod, ctr, imageRef)
 	p.recordForInventory(ctx, pod, ctr, imageRef)
-	return p.cvm().finishStart(ctx, pod, ctr, credentialSource)
+	if err := p.cvm().finishStart(ctx, pod, ctr, credentialSource); err != nil {
+		return err
+	}
+	return p.releaseVerityStart(ctr)
 }
 
 // admitContainer refuses a start the image policy denies.
