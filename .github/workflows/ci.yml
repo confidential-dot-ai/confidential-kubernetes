@@ -51,6 +51,7 @@ jobs:
               # The integration harness (test/integration) and its mocks
               # (test/mock-*) gate merges via the Integration job below.
               - "test/**"
+              - "scripts/airgap/**"
               - "scripts/coverage-gate.sh"
               - "scripts/mutation-check.sh"
               - ".gremlins.yaml"
@@ -187,6 +188,9 @@ jobs:
 
       - name: Test the pod ruleset in a network namespace
         run: make test-podmesh-netns
+
+      - name: Test the site collateral importer
+        run: make test-site-collateral-import
 
       # The advisory mutation job only exercises the 0-mutant path on
       # script-only diffs; this guards the summary paths it skips.
