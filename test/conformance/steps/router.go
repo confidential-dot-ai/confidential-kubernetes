@@ -386,8 +386,8 @@ func (w *world) publishedCert(path string) ([]byte, error) {
 }
 
 // certSettle bounds how long the leaf on the wire and the published one may
-// differ: the router renews its leaf on its own schedule and after an
-// allowlist write, and the two are read on separate connections.
+// differ: the router renews its leaf while it runs, and the two are read on
+// separate connections.
 const certSettle = 30 * time.Second
 
 // wireIsPublished reports whether the router presents the certificate it
