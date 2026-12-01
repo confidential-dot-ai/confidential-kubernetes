@@ -32,7 +32,7 @@ that admits it names the worker image it is bound to
 | `ta.measurements` | yes | One measurements JSON document ([measurements.md](measurements.md)), pinning the TA image to the launch file that VM boots with. Every entry must bind that file. |
 | `ta.chain` | no | `<seq>:<hash>` of one entry of the Trust Authority replica set's chain ([ta-ha.md](ta-ha.md#what-nodes-pin)): the worker's Trust Authority pins then follow the builds the chain accepts, and every Trust Authority answer must name this entry. |
 | `tlsSAN` | yes | The DNS name of the router's front-door certificate. The TA configuration `ta.measurements` binds must let a leaf carry it. |
-| `router.hostnames` | no | Up to 100 lowercase DNS names the router serves. A non-empty list puts the baked front door in ACME mode at boot. |
+| `router.hostnames` | no | Up to 100 lowercase DNS names the router serves. A non-empty list puts the baked front door in ACME mode at boot, and its certificate then also covers the hosts of the applied route manifest ([operator.md](operator.md#route-manifest)). |
 | `router.acmeEmail` | no | Bare email address for the ACME account. Requires `hostnames`. |
 | `router.acmeDirectoryURL` | no | An `https` ACME directory URL, for example a staging directory. Requires `hostnames`. |
 | `router.maxRequestBodyBytes` | no | Largest application request body the public listener accepts. Default 1048576. |

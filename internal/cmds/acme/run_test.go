@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -28,9 +29,9 @@ func freePort(t *testing.T) int {
 }
 
 // TestRunIssuesAndInstalls drives the real run(): bootstrap placeholder, the
-// challenge listener, ACME issuance against the fake directory, the installed
-// key's mode, and shutdown when its context is cancelled. nginx reads it per
-// TLS handshake.
+// challenge listener, ACME issuance against the fake directory for the domains
+// and the published route host, the installed key's mode, and shutdown when
+// its context is cancelled. nginx reads it per TLS handshake.
 func TestRunIssuesAndInstalls(t *testing.T) {
 	ca := newTestCA(t)
 	port := freePort(t)
@@ -44,6 +45,9 @@ func TestRunIssuesAndInstalls(t *testing.T) {
 	}))
 	t.Cleanup(frontDoor.Close)
 
+	publication := newRoutePublication(t)
+	publication.apply(t, "route.example")
+
 	credentials := t.TempDir()
 	certDir := filepath.Join(credentials, "tls")
 	keyDir := filepath.Join(credentials, "key")
@@ -56,6 +60,8 @@ func TestRunIssuesAndInstalls(t *testing.T) {
 		certDir:       certDir,
 		keyDir:        keyDir,
 		logLevel:      "debug",
+
+		routePublicationPort: publication.port,
 	}
 	ctx, stop := context.WithCancel(t.Context())
 	done := make(chan error, 1)
@@ -65,12 +71,12 @@ func TestRunIssuesAndInstalls(t *testing.T) {
 	deadline := time.Now().Add(30 * time.Second)
 	for {
 		if time.Now().After(deadline) {
-			t.Fatal("no CA-issued certificate installed")
+			t.Fatal("no CA-issued certificate covering the route host installed")
 		}
 		data, err := os.ReadFile(filepath.Join(certDir, certFile))
 		if err == nil {
 			leaf, err := certutil.ParseCertificatePEM(data)
-			if err == nil && leaf.Issuer.CommonName == "Fake ACME CA" {
+			if err == nil && leaf.Issuer.CommonName == "Fake ACME CA" && slices.Contains(leaf.DNSNames, "route.example") {
 				break
 			}
 		}
