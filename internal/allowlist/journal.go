@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strconv"
 	"strings"
 	"time"
 
@@ -193,16 +194,23 @@ func (s *Store) StartJournal() error {
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	if _, err := publishTx(tx); err != nil {
+	if _, err := publishTx(tx, false); err != nil {
 		return err
 	}
 	return tx.Commit()
 }
 
+// versionAbove reports whether both versions are counters and a is the higher.
+func versionAbove(a, b string) bool {
+	x, errA := strconv.ParseUint(a, 10, 64)
+	y, errB := strconv.ParseUint(b, 10, 64)
+	return errA == nil && errB == nil && x > y
+}
+
 // publishTx appends a history entry for the document tx leaves in the store
-// when its digest differs from the head's, and returns that document's
-// canonical bytes.
-func publishTx(tx *sql.Tx) ([]byte, error) {
+// when its digest differs from the head's, or when versioned and the store's
+// version is above the head's, and returns that document's canonical bytes.
+func publishTx(tx *sql.Tx, versioned bool) ([]byte, error) {
 	document, err := loadDocument(tx)
 	if err != nil {
 		return nil, err
@@ -213,18 +221,22 @@ func publishTx(tx *sql.Tx) ([]byte, error) {
 	}
 	digest := objectDigest(body)
 
-	var head string
+	var head, headVersion string
 	var position int64
-	err = tx.QueryRow("SELECT digest, position FROM journal_event ORDER BY position DESC LIMIT 1").Scan(&head, &position)
+	err = tx.QueryRow("SELECT digest, version, position FROM journal_event ORDER BY position DESC LIMIT 1").Scan(&head, &headVersion, &position)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
-	}
-	if head == digest {
-		return body, nil
 	}
 	var version string
 	if err := tx.QueryRow("SELECT version FROM allowlist_version LIMIT 1").Scan(&version); err != nil {
 		return nil, err
+	}
+	// A write that names a higher version (a replica set's) is served to
+	// nodes at that version even when the document is the one already
+	// served: a node that saw a version between the two elsewhere takes
+	// nothing lower.
+	if head == digest && !(versioned && versionAbove(version, headVersion)) {
+		return body, nil
 	}
 	if _, err := tx.Exec("INSERT OR IGNORE INTO journal_object (digest, body) VALUES (?, ?)", digest, body); err != nil {
 		return nil, err

@@ -254,8 +254,8 @@ func (s *Store) Version() (string, error) {
 // document's operator signature, records the host privilege latch grants under
 // that document's digest, commits, and records the mutation for snapshot-cache
 // invalidation. Every write path goes through it. Callers must hold s.mu.
-func (s *Store) commitTx(tx *sql.Tx, sig documentSignature, latch hostPrivilegeLatch) error {
-	journaled, err := publishTx(tx)
+func (s *Store) commitTx(tx *sql.Tx, sig documentSignature, latch hostPrivilegeLatch, versioned bool) error {
+	journaled, err := publishTx(tx, versioned)
 	if err != nil {
 		return fmt.Errorf("journal allowlist: %w", err)
 	}
@@ -324,7 +324,7 @@ func (s *Store) SeedWorkloads(workloads map[string]pkgallowlist.Workload) (added
 			return 0, 0, err
 		}
 	}
-	return added, retired, s.commitTx(tx, documentSignature{}, hostPrivilegeLatch{})
+	return added, retired, s.commitTx(tx, documentSignature{}, hostPrivilegeLatch{}, false)
 }
 
 // retireReplacedTx deletes every stored entry seed replaces and returns how
@@ -470,7 +470,7 @@ func (s *Store) ReplaceAll(al *pkgallowlist.Allowlist, write OperatorWrite) erro
 	if err != nil {
 		return err
 	}
-	return s.commitTx(tx, documentSignature{token: write.Signature, document: signed}, latch)
+	return s.commitTx(tx, documentSignature{token: write.Signature, document: signed}, latch, write.SetVersion != "")
 }
 
 // requireVersionTx returns ErrVersionMismatch unless the store is at version,
