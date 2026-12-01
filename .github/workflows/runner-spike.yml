@@ -1,0 +1,89 @@
+# Temporary benchmark, not for merge: runs CI's two longest pull request jobs
+# on each candidate runner so their step timings can be compared on one commit.
+# Runs only on pushes to this branch; delete the branch to retire it.
+name: Runner spike
+
+on:
+  push:
+    branches: ["spike/blacksmith-runners"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: runner-spike-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  bench:
+    name: ${{ matrix.task }} (${{ matrix.cache }}) on ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # Same vCPU count on both sides: ubuntu-latest is 4 vCPU on a public
+        # repository.
+        runner: [ubuntu-latest, blacksmith-4vcpu-ubuntu-2404]
+        task: [test, coverage]
+        cache: [cold]
+        include:
+          - {runner: ubuntu-latest, task: test, cache: warm}
+          - {runner: blacksmith-4vcpu-ubuntu-2404, task: test, cache: warm}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Runner facts
+        run: |
+          echo "ImageOS=${ImageOS:-unset} ImageVersion=${ImageVersion:-unset}"
+          . /etc/os-release && echo "$PRETTY_NAME, kernel $(uname -r)"
+          echo "vCPU: $(nproc), $(lscpu | sed -n 's/^Model name: *//p')"
+          free -g | sed -n 2p
+          df -h / | sed -n 2p
+          ls -l /dev/kvm || echo "no /dev/kvm"
+
+      - uses: ./.github/actions/setup-go-c8s
+        with:
+          cache: "false"
+
+      # Each provider keeps its own cache store, so main's go-ci-* entries are
+      # not a fair warm start. The first run seeds a per-runner entry; every
+      # later run restores the newest one and measures the warm path.
+      - name: Go caches (warm legs)
+        if: matrix.cache == 'warm'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: runner-spike-${{ matrix.runner }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            runner-spike-${{ matrix.runner }}-
+
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v3.14.4
+
+      - name: Build
+        if: matrix.task == 'test'
+        run: go build ./...
+
+      - name: Install iptables and nftables
+        if: matrix.task == 'test'
+        run: sudo apt-get update && sudo apt-get install -y iptables nftables
+
+      - name: Test
+        if: matrix.task == 'test'
+        env:
+          C8S_REQUIRE_IPTABLES_TRANSLATE: "1"
+        run: make test C8S_TEST_COUNT=
+
+      - name: Test the pod ruleset in a network namespace
+        if: matrix.task == 'test'
+        run: make test-podmesh-netns
+
+      - name: Measure coverage
+        if: matrix.task == 'coverage'
+        run: ./scripts/coverage-gate.sh run head.out

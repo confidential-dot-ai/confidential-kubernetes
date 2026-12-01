@@ -5,3 +5,5 @@ self-hosted-runner:
     - the-machine
     - cvm-launcher-tdx
     - cvm-launcher
+    # Temporary, for runner-spike.yml.
+    - blacksmith-4vcpu-ubuntu-2404
