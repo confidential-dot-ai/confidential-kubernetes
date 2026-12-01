@@ -5,6 +5,7 @@ WORKDIR /src
 # Repo-root build context (the module replaces c8s => ../..); #13's .dockerignore must keep these paths.
 COPY go.mod go.sum ./
 COPY pkg/ ./pkg/
+COPY internal/certrefresh/ ./internal/certrefresh/
 COPY internal/readutil/ ./internal/readutil/
 COPY internal/strictjson/ ./internal/strictjson/
 COPY test/mock-ta/ ./test/mock-ta/
