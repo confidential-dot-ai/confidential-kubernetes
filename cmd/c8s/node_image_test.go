@@ -190,33 +190,52 @@ func assertComponentSet(t *testing.T, file []byte, name string, seed *pkgallowli
 }
 
 // A build that is no release publishes no component set: a set is keyed by
-// the release that built it. The seed is written either way.
+// the release that built it. The seed is written either way, and a set an
+// earlier release render left in the directory is removed.
 func TestNodeImageRenderPublishesNoSetForADevBuild(t *testing.T) {
 	if _, err := exec.LookPath("helm"); err != nil {
 		t.Fatal("helm CLI not found")
 	}
 	setCLIVersion(t, "dev")
-	out := t.TempDir()
-	cmd := newNodeImageCmd()
-	var log bytes.Buffer
-	cmd.SetErr(&log)
-	cmd.SetArgs([]string{
-		"render", "--hardware-platform", "tdx", "--kube-version", "v1.36.6",
-		"--image-digest", testDigest, "--armtls-mesh-image-digest", nodeImageTestMeshDigest,
-		"--volumed-image-digest", nodeImageTestVolumedDigest,
-		"--output-dir", out,
-	})
-	if err := cmd.Execute(); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(filepath.Join(out, "component-set.json")); !os.IsNotExist(err) {
-		t.Errorf("stat component-set.json = %v, want it unwritten", err)
-	}
-	if _, err := os.Stat(filepath.Join(out, "allowlist-seed.json")); err != nil {
-		t.Errorf("the render wrote no seed: %v", err)
-	}
-	if !strings.Contains(log.String(), `"dev" is no release tag`) {
-		t.Errorf("the render said %q, want it name the version it refuses the set over", log.String())
+	for _, tc := range []struct {
+		name       string
+		earlierSet bool
+	}{
+		{name: "into an empty directory", earlierSet: false},
+		{name: "over an earlier release's set file", earlierSet: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out := t.TempDir()
+			if tc.earlierSet {
+				if err := os.WriteFile(filepath.Join(out, "component-set.json"), []byte("{}"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cmd := newNodeImageCmd()
+			var log bytes.Buffer
+			cmd.SetErr(&log)
+			cmd.SetArgs([]string{
+				"render", "--hardware-platform", "tdx", "--kube-version", "v1.36.6",
+				"--image-digest", testDigest, "--armtls-mesh-image-digest", nodeImageTestMeshDigest,
+				"--volumed-image-digest", nodeImageTestVolumedDigest,
+				"--output-dir", out,
+			})
+			if err := cmd.Execute(); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(filepath.Join(out, "component-set.json")); !os.IsNotExist(err) {
+				t.Errorf("stat component-set.json = %v, want it absent", err)
+			}
+			if _, err := os.Stat(filepath.Join(out, "allowlist-seed.json")); err != nil {
+				t.Errorf("the render wrote no seed: %v", err)
+			}
+			if !strings.Contains(log.String(), `"dev" is no release tag`) {
+				t.Errorf("the render said %q, want it name the version it refuses the set over", log.String())
+			}
+			if reported := strings.Contains(log.String(), "removed the earlier"); reported != tc.earlierSet {
+				t.Errorf("the render said %q, want the removal reported only when there was a set to remove", log.String())
+			}
+		})
 	}
 }
 
