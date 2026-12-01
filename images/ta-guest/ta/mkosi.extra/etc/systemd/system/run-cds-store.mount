@@ -6,6 +6,6 @@ ConditionPathExists=/dev/disk/by-label/cds-store
 
 [Mount]
 What=/dev/disk/by-label/cds-store
-Where=/run/cds-store
+Where=/run/cds/store
 Type=iso9660
 Options=ro,nosuid,nodev,noexec

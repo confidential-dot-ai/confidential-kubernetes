@@ -455,7 +455,7 @@ func TestValidateHAConfig(t *testing.T) {
 	if err := validateHAConfig(config{measured: set, ha: valid}); err != nil {
 		t.Fatalf("defaults refused: %v", err)
 	}
-	if err := validateHAConfig(config{measured: &taconfig.Config{}, ha: haConfig{runtimeDir: "/run/cds-store"}}); err != nil {
+	if err := validateHAConfig(config{measured: &taconfig.Config{}, ha: haConfig{runtimeDir: "/run/cds/store"}}); err != nil {
 		t.Fatalf("a single Trust Authority refuses the runtime disk every Trust Authority VM is given: %v", err)
 	}
 	for name, tc := range map[string]struct {

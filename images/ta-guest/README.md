@@ -65,7 +65,7 @@ A replica of a set (a config with an `ha` block, docs/ta-ha.md) finds its
 own endpoint among `ha.endpoints` by asking each for its status. Its
 Kubernetes store credential arrives over the attested HA API
 (`c8s ta ha store-credential`). An etcd store instead needs a disk labelled
-`cds-store`, mounted read-only at `/run/cds-store` and not measured, holding
+`cds-store`, mounted read-only at `/run/cds/store` and not measured, holding
 the etcd client file `etcd.yaml`.
 
 For signed policy input through the Kubernetes store, generate the launch file
