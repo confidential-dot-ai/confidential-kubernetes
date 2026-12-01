@@ -274,6 +274,24 @@ func soleCA(caPEM []byte) (*x509.Certificate, error) {
 	return cas[0], nil
 }
 
+// warnLeafClockSkew warns when a just-issued leaf has under half its validity
+// left, or is not yet valid, on this node's clock. The Trust Authority stamps
+// the validity from its own clock, so either case points at clock skew between
+// it and this node (or a slow issuance), which a short leaf cannot absorb.
+func warnLeafClockSkew(leaf *x509.Certificate, now time.Time) {
+	lifetime := leaf.NotAfter.Sub(leaf.NotBefore)
+	remaining := leaf.NotAfter.Sub(now)
+	if !now.Before(leaf.NotBefore) && remaining >= lifetime/2 {
+		return
+	}
+	slog.Warn("issued certificate's validity is off this node's clock; check the Trust Authority VM's time sync",
+		"not_before", leaf.NotBefore,
+		"not_after", leaf.NotAfter,
+		"local_time", now,
+		"remaining", remaining,
+	)
+}
+
 // generationExpiry is when the set stops being usable: the first NotAfter of
 // the leaf and of the CA it chains to. A set without a leaf has no expiry.
 func generationExpiry(g *generation) time.Time {
@@ -639,7 +657,11 @@ func (c *credentials) withdrawUnusable(now time.Time) error {
 	if err == nil {
 		return nil
 	}
-	slog.Error("published generation is no longer usable, withdrawing it", "error", err)
+	slog.Error("published generation is no longer usable, withdrawing it",
+		"error", err,
+		"expires", generationExpiry(c.current),
+		"local_time", now,
+	)
 	if err := withdrawGeneration(c.volume); err != nil {
 		return err
 	}

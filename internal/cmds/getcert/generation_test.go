@@ -11,6 +11,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math/big"
 	"net/http"
 	"os"
@@ -841,4 +842,54 @@ func TestRecreatedPodBindsToTheReplacementCAKey(t *testing.T) {
 		t.Fatalf("recreated pod bound to %q, want the replacement key %q", record, want)
 	}
 	assertReaderPaths(t, creds.volume, generation)
+}
+
+// A Trust Authority clock that lags or leads the node's makes router leaves
+// expire early or arrive not yet valid; get-cert must say so (issue #1991).
+func TestWarnLeafClockSkew(t *testing.T) {
+	now := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	cases := []struct {
+		name      string
+		notBefore time.Time
+		wantWarn  bool
+	}{
+		{
+			name:      "fresh leaf",
+			notBefore: now.Add(-time.Second),
+			wantWarn:  false,
+		},
+		{
+			name:      "exactly half left",
+			notBefore: now.Add(-10 * time.Second),
+			wantWarn:  false,
+		},
+		{
+			name:      "issuer clock behind",
+			notBefore: now.Add(-15 * time.Second),
+			wantWarn:  true,
+		},
+		{
+			name:      "issuer clock ahead",
+			notBefore: now.Add(2 * time.Second),
+			wantWarn:  true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var logs bytes.Buffer
+			old := slog.Default()
+			slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+			defer slog.SetDefault(old)
+
+			leaf := &x509.Certificate{
+				NotBefore: tc.notBefore,
+				NotAfter:  tc.notBefore.Add(20 * time.Second),
+			}
+			warnLeafClockSkew(leaf, now)
+
+			if got := strings.Contains(logs.String(), "level=WARN"); got != tc.wantWarn {
+				t.Fatalf("warned = %v, want %v; logs: %s", got, tc.wantWarn, logs.String())
+			}
+		})
+	}
 }

@@ -132,6 +132,19 @@ issuance response and afterwards accept only a bundle already trusted, a
 certificate renewed under a trusted CA's own key, or a CA certificate signed by
 one they already trust, so a tampered read injects no root.
 
+### Clock synchronization
+
+The TA stamps a leaf's `notBefore` and `notAfter` from its own clock; get-cert,
+the mesh sidecars and every peer judge it by their node's clock. A skew of S
+seconds therefore costs each leaf S seconds of life. That is noise for a
+6-hour leaf but fatal for a 20s router leaf: get-cert renews no sooner than
+every 5s, so once the TA runs about 15s behind the router's node, each router
+leaf expires before its replacement arrives and the router refuses mesh
+connections in the gap. The TA image therefore runs `systemd-timesyncd`, as the
+worker image does. get-cert warns when a new leaf arrives with less than half
+its validity left, or not yet valid, and logs the expiry and local time when it
+withdraws a generation.
+
 ## get-cert and the mesh endpoint
 
 A member pod gets two injected containers for this: get-cert (the `c8s-cert`

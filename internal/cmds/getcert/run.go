@@ -480,6 +480,7 @@ func obtainCert(ctx context.Context, cfg config, client attestclient.Client, cre
 	if err != nil {
 		return err
 	}
+	warnLeafClockSkew(generation.Leaf, time.Now())
 	if err := creds.publish(generation, time.Now()); err != nil {
 		return err
 	}

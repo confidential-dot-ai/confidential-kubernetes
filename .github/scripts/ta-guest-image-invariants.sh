@@ -33,11 +33,23 @@ if grep -qF -- '"$@"' "$build"; then
   exit 1
 fi
 
-# The Trust Authority is one static binary, so the profile adds no package to the image
-# and installs no second service: everything else would be attack surface on
-# the trust root's VM.
-if grep -qE '^Packages=' "$profile/mkosi.conf"; then
-  echo "::error::$profile/mkosi.conf declares image packages; the Trust Authority needs none beyond the base and attest profiles"
+# The Trust Authority is one static binary. The only package the profile adds is
+# the clock sync that every leaf's validity depends on, and it installs no
+# second service of its own: everything else would be attack surface on the
+# trust root's VM.
+packages=$(awk '
+  /^Packages=/ { on = 1; sub(/^Packages=/, ""); if ($1 != "") print $1; next }
+  on && /^[[:space:]]+#/ { next }
+  on && /^[[:space:]]+[^[:space:]]/ { print $1; next }
+  { on = 0 }
+' "$profile/mkosi.conf" | sort | tr '\n' ' ')
+if [ "$packages" != "systemd-timesyncd " ]; then
+  echo "::error::$profile/mkosi.conf may add only systemd-timesyncd beyond the base and attest profiles, got: ${packages:-none}"
+  exit 1
+fi
+enabled=$(grep -E '^enable ' "$preset" | awk '{print $2}' | sort | tr '\n' ' ')
+if [ "$enabled" != "systemd-timesyncd.service ta.service " ]; then
+  echo "::error::$preset must enable exactly ta.service and systemd-timesyncd.service, got: ${enabled:-none}"
   exit 1
 fi
 # confos's SNP kernel replaces a report's REPORT_DATA with its

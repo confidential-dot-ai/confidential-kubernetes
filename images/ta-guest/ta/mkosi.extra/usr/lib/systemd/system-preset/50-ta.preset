@@ -1,3 +1,4 @@
 # Presets are applied at image build time. The Trust Authority is the only service this
-# profile adds; the attester comes from the attest profile.
+# profile adds besides the clock sync; the attester comes from the attest profile.
 enable ta.service
+enable systemd-timesyncd.service

@@ -27,8 +27,11 @@ The sync log records the selected C8s operator image as
 ## What the image contains
 
 confos's `base` + `attest` profiles and this profile: the `c8s` binary at
-`/usr/local/bin/c8s`, `ta.service`, and the attestation API on
-`127.0.0.1:8400`. Its `attestation-api` is the attestation-rs build
+`/usr/local/bin/c8s`, `ta.service`, the attestation API on
+`127.0.0.1:8400`, and `systemd-timesyncd`, since every leaf's validity is
+stamped from this VM's clock
+([armtls.md](../../docs/armtls.md#clock-synchronization)). Its
+`attestation-api` is the attestation-rs build
 `.github/build-pins.json` pins for the node images, fetched by the manifest's
 `attestation_api_digest` and by nothing a registry tag names on build day, so
 a cluster has one verifier version. No RKE2, kubelet, container runtime or SSH server, and
