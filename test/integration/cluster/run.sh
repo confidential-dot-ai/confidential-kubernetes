@@ -740,6 +740,10 @@ kubectl -n kube-system wait --for=jsonpath='{.status.phase}'=Succeeded pod/it-cu
 [ "$(kubectl -n kube-system logs it-curl-healthz)" = "ok" ] || fail "front-door /healthz did not return ok"
 pass "router front door serves HTTPS verified against the TA mesh CA"
 
+# The adoption below replaces this router pod, and its log with it.
+router_credential_steady
+pass "the installed router kept a usable credential across renewals of its $ROUTER_CERT_TTL leaf"
+
 log "Workload adoption"
 # Without --operator-key, install writes the --upstream route as a new
 # manifest; the harness stores it with optoken below, since `c8s routes
@@ -857,6 +861,10 @@ img = json.load(sys.stdin)["nriImagePolicy"]["image"]
 assert img.get("digest") == sys.argv[1], f"nriImagePolicy.image = {img}; want digest {sys.argv[1]}"
 ' "$NRI_STORE_DIGEST"
 pass "served allowlist pins the host sweep argv (no any-argv hole for the nri digest)"
+
+# Last, while the router the adoption started still holds its log.
+router_credential_steady
+pass "the router the adoption started kept a usable credential across renewals of its $ROUTER_CERT_TTL leaf"
 
 log "Uninstall"
 ./build/c8s uninstall --namespace "$NS" || fail "c8s uninstall failed"
