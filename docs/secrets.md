@@ -114,7 +114,8 @@ there and then, provided the entry's grant covers that path for write, so no
 caller ever chooses what another will later read. Under a read-only grant the
 request answers `404` until an operator writes the value. Values the TA cannot
 invent — an API token, a database password, a wrapped key — an operator writes
-with `c8s secrets put`. The pin names the configuration that the TA runs on, and
+with `c8s secrets put`, which refuses a path holding `?` or `#`: the request
+URL cannot carry one. The pin names the configuration that the TA runs on, and
 such a write also pins the mesh CA you hold out of band, which is what ties the
 peer to the instance you read it from — [workloads.md](workloads.md).
 
