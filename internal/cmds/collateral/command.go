@@ -23,7 +23,6 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/localverify"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/readutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/sitecollateral"
-	"github.com/confidential-dot-ai/confidential-kubernetes/internal/strictjson"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/certutil"
 )
 
@@ -93,13 +92,14 @@ func siteTime(stdin io.Reader) (time.Time, error) {
 }
 
 // signedManifest authenticates a manifest under the profile's media key and target.
-func signedManifest(profilePath, manifestPath, signaturePath string, at time.Time) (*sitecollateral.Manifest, error) {
-	profileBytes, err := os.ReadFile(profilePath)
+func signedManifest(
+	profilePath string,
+	manifestPath string,
+	signaturePath string,
+	at time.Time,
+) (*sitecollateral.Manifest, error) {
+	profile, err := sitecollateral.ReadProfile(profilePath)
 	if err != nil {
-		return nil, err
-	}
-	var profile sitecollateral.Profile
-	if err := strictjson.Unmarshal(profileBytes, &profile); err != nil {
 		return nil, err
 	}
 	key, err := sitecollateral.MediaKey([]byte(profile.MediaPublicKey))
@@ -386,7 +386,9 @@ func check(
 	if err != nil {
 		return err
 	}
-	if !at.Before(m.ExpiresAt) || m.ExpiresAt.After(end) {
+	unexpired := at.Before(m.ExpiresAt)
+	withinIntelValidity := !m.ExpiresAt.After(end)
+	if !unexpired || !withinIntelValidity {
 		return fmt.Errorf("snapshot expiry %s outside Intel validity (ends %s)", m.ExpiresAt, end)
 	}
 	_, err = fmt.Fprintln(w, m.ExpiresAt.UTC().Format(time.RFC3339Nano))

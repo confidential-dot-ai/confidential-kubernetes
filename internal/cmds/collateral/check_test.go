@@ -3,10 +3,7 @@ package collateral
 import (
 	"bytes"
 	"crypto/ed25519"
-	"crypto/x509"
 	"encoding/json"
-	"encoding/pem"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,6 +11,7 @@ import (
 	"time"
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/sitecollateral"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil/sitetest"
 )
 
 // TestCheckAcceptsACandidateForTheEnrolledQuote runs the offline check on
@@ -25,21 +23,14 @@ func TestCheckAcceptsACandidateForTheEnrolledQuote(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var recorded map[string]struct {
-		Body   []byte      `json:"body"`
-		Header http.Header `json:"header"`
-	}
+	var recorded map[string]sitecollateral.Response
 	if err := json.Unmarshal(data, &recorded); err != nil {
 		t.Fatal(err)
 	}
 	var responses intelResponses
 	for name, response := range recorded {
-		err := responses.record(intelResponse{
-			Name:   name,
-			Header: response.Header,
-			Body:   response.Body,
-		})
-		if err != nil {
+		response.Name = name
+		if err := responses.record(response); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -95,12 +86,8 @@ func TestSignedManifestBindsTheProfile(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		der, err := x509.MarshalPKIXPublicKey(pub)
-		if err != nil {
-			t.Fatal(err)
-		}
 		data, err := json.Marshal(sitecollateral.Profile{
-			MediaPublicKey: string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der})),
+			MediaPublicKey: sitetest.MediaKeyPEM(t, pub),
 			Target:         target,
 		})
 		if err != nil {
@@ -112,7 +99,11 @@ func TestSignedManifestBindsTheProfile(t *testing.T) {
 		Generation: 7,
 		Target:     "inventory",
 		ExpiresAt:  at.Add(time.Hour),
-		Objects:    map[string]sitecollateral.Object{"https://example.test/object": {SHA256: strings.Repeat("ab", 32)}},
+		Objects: map[string]sitecollateral.Object{
+			"https://example.test/object": {
+				SHA256: strings.Repeat("ab", 32),
+			},
+		},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -132,17 +123,61 @@ func TestSignedManifestBindsTheProfile(t *testing.T) {
 	otherTarget, otherTargetKey := profile("other-target.json", "another-inventory")
 	otherKey, _ := profile("other-key.json", "inventory")
 	for name, tc := range map[string]struct {
-		profile, manifest, signature string
-		at                           time.Time
-		want                         string
+		profile   string
+		manifest  string
+		signature string
+		at        time.Time
+		want      string
 	}{
-		"another media key":       {otherKey, manifest, signature, at, "invalid media signature"},
-		"another target":          {otherTarget, manifest, write("other-target.sig", ed25519.Sign(otherTargetKey, raw)), at, "matching inventory ID"},
-		"a changed manifest":      {site, write("changed.json", append(raw, '\n')), signature, at, "invalid media signature"},
-		"the expiry instant":      {site, manifest, signature, at.Add(time.Hour), "snapshot expired"},
-		"an unknown field":        {write("unknown.json", []byte(`{"target":"inventory","extra":1}`)), manifest, signature, at, "extra"},
-		"a missing signature":     {site, manifest, filepath.Join(dir, "absent.sig"), at, "no such file"},
-		"a profile without a key": {write("anchor.json", []byte(`{"target":"inventory","mediaPublicKey":"not a key"}`)), manifest, signature, at, "PEM media public key"},
+		"another media key": {
+			profile:   otherKey,
+			manifest:  manifest,
+			signature: signature,
+			at:        at,
+			want:      "invalid media signature",
+		},
+		"another target": {
+			profile:   otherTarget,
+			manifest:  manifest,
+			signature: write("other-target.sig", ed25519.Sign(otherTargetKey, raw)),
+			at:        at,
+			want:      "matching inventory ID",
+		},
+		"a changed manifest": {
+			profile:   site,
+			manifest:  write("changed.json", append(raw, '\n')),
+			signature: signature,
+			at:        at,
+			want:      "invalid media signature",
+		},
+		"the expiry instant": {
+			profile:   site,
+			manifest:  manifest,
+			signature: signature,
+			at:        at.Add(time.Hour),
+			want:      "snapshot expired",
+		},
+		"an unknown field": {
+			profile:   write("unknown.json", []byte(`{"target":"inventory","extra":1}`)),
+			manifest:  manifest,
+			signature: signature,
+			at:        at,
+			want:      "extra",
+		},
+		"a missing signature": {
+			profile:   site,
+			manifest:  manifest,
+			signature: filepath.Join(dir, "absent.sig"),
+			at:        at,
+			want:      "no such file",
+		},
+		"a profile without a key": {
+			profile:   write("anchor.json", []byte(`{"target":"inventory","mediaPublicKey":"not a key"}`)),
+			manifest:  manifest,
+			signature: signature,
+			at:        at,
+			want:      "PEM media public key",
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := signedManifest(tc.profile, tc.manifest, tc.signature, tc.at); err == nil || !strings.Contains(err.Error(), tc.want) {

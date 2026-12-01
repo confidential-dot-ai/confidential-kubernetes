@@ -83,7 +83,7 @@ type authority struct {
 }
 
 func Open(ctx context.Context, path string) (*Snapshot, error) {
-	p, err := readProfile(path)
+	p, err := ReadProfile(path)
 	if err != nil {
 		return nil, err
 	}
@@ -118,7 +118,8 @@ func Open(ctx context.Context, path string) (*Snapshot, error) {
 	}, nil
 }
 
-func readProfile(path string) (Profile, error) {
+// ReadProfile reads a trusted site profile.
+func ReadProfile(path string) (Profile, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return Profile{}, fmt.Errorf("read trusted site profile: %w", err)
