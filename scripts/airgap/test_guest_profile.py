@@ -1,4 +1,3 @@
-import hashlib
 import json
 import os
 import re
@@ -10,133 +9,191 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from site_verifier import digest
+
 REPO = Path(__file__).resolve().parents[2]
 BUILD = runpy.run_path(str(Path(__file__).with_name("guest-profile")))["build"]
+STOCK_SERVICE = b"connected stock service"
+CONFIG = (
+    '[server]\nbind = "0.0.0.0:8400"\n[attestation]\nplatforms=["tdx"]\n'
+    'tdx_quote_method="configfs"\n[verify]\nwarm=[]\n[verify.selected_tdx]\n'
+    'helper="/usr/local/bin/c8s"\nprofile="/etc/c8s-site/profile.json"\n'
+)
+REJECTED_CONFIGS = (
+    CONFIG.replace("warm=[]", 'warm=["https://example.org"]'),
+    CONFIG.replace("/usr/local/bin/c8s", "/usr/bin/other"),
+    CONFIG.replace("/etc/c8s-site/profile.json", "/tmp/host.json"),
+    CONFIG.split("[verify.selected_tdx]")[0],
+    CONFIG.replace("0.0.0.0:8400", r"0.0.0.0\u003a8400"),
+    CONFIG.replace('bind = "', 'bind= "') + '[token]\nissuer="""\nbind = "0.0.0.0:8400"\n"""\n',
+    CONFIG + '[token]\nissuer="""\nbind = "0X0Y0Z0:8400"\n"""\n',
+    CONFIG + "[certs]\nprefetch_nras_jwks=false\n",
+    CONFIG.replace("0.0.0.0:8400", "0.0.0.0:9999") + '[auth]\nbind="0.0.0.0:8400"\n',
+)
+
+
+def write_executable(path: Path, script: str) -> None:
+    path.write_text(script)
+    path.chmod(0o755)
+
+
+def write_site(site: Path) -> None:
+    (site / "collateral").mkdir()
+    (site / "collateral/profile.json").write_text('{"target":"fixture"}')
+    (site / "registry-ca.pem").write_text("fixture")
+    target = {
+        "registry": "registry.site:5000",
+        "dnsIPv4": "10.0.0.53",
+        "ntpIPv4": "10.0.0.123",
+    }
+    (site / "target.json").write_text(json.dumps(target))
+
+
+def write_candidate_verifiers(verifiers: Path) -> dict[str, str]:
+    verifiers.mkdir()
+    shutil.copy("/bin/true", verifiers / "ta")
+    shutil.copy("/bin/false", verifiers / "worker")
+    (verifiers / "c8s").write_text('#!/bin/sh\n[ "$*" = "collateral selected-tdx --help" ] || exit 1\n'
+                                  'echo "c8s collateral selected-tdx PROFILE [flags]"\n')
+    return {file.name: digest(file) for file in verifiers.iterdir()}
+
+
+def write_guest_root(root: Path, extra: Path, marker: str) -> Path:
+    shutil.copytree(extra, root)
+    (root / marker).parent.mkdir(parents=True)
+    (root / marker).touch()
+    binary = root / "usr/local/bin/attestation-api"
+    binary.parent.mkdir(parents=True)
+    binary.write_bytes(STOCK_SERVICE)
+    return binary
+
+
+def copy_with_libraries(root: Path, executable: Path) -> None:
+    libraries = subprocess.check_output(["ldd", executable], text=True)
+    for dependency in (executable, *map(Path, re.findall(r"(/\S+)\s+\(", libraries))):
+        target = root / dependency.relative_to("/")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(dependency, target)
+
+
+def run_finalizer(profile: Path, env: dict[str, str]) -> subprocess.CompletedProcess[bytes]:
+    enter_namespace = [] if os.geteuid() == 0 else ["unshare", "--user", "--map-root-user"]
+    return subprocess.run([*enter_namespace, profile / "mkosi.finalize"], env=env, capture_output=True)
+
+
+def fake_confos(directory: Path) -> Path:
+    confos = directory / "confos"
+    (confos / "bin").mkdir(parents=True)
+    write_executable(confos / "bin/confos", '#!/bin/sh\nprintf "%s\\n" "$@" > args\n')
+    (confos / "kernel").mkdir()
+    (confos / "kernel/version").write_text("LINUX_VERSION=fixture\n")
+    kernel = confos / "output/kernel/build/linux-fixture"
+    kernel.mkdir(parents=True)
+    shutil.copy(REPO / "images/node-guest/kernel/c8s.config", kernel / ".config")
+    (confos / "output/kernel/manifest.json").touch()
+    write_executable(confos / "bin/confos-fetch-gpu", "#!/bin/sh\nmkdir -p mkosi/base/mkosi.local/mkosi.extra\n")
+    return confos
 
 
 class GuestProfileTest(unittest.TestCase):
+    def setUp(self):
+        self.site = Path(self.enterContext(TemporaryDirectory()))
+        self.output = self.site / "site-offline"
+        self.verifiers = self.site / "candidate"
+        self.approval = self.site / "approved.json"
+        self.profile = self.site / "mkosi.profiles/site-offline"
+
+    def build(self):
+        BUILD(self.site, self.output, self.verifiers, self.approval)
+
     def test_site_only(self):
-        with TemporaryDirectory() as temp:
-            site = Path(temp)
-            output = site / "site-offline"
-            (site / "collateral").mkdir()
-            (site / "collateral/profile.json").write_text('{"target":"fixture"}')
-            (site / "registry-ca.pem").write_text("fixture")
-            (site / "target.json").write_text(json.dumps({
-                "registry": "registry.site:5000", "dnsIPv4": "10.0.0.53", "ntpIPv4": "10.0.0.123",
-            }))
-            verifiers = site / "candidate"
-            verifiers.mkdir()
-            for role, source in (("ta", "/bin/true"), ("worker", "/bin/false")):
-                shutil.copy(source, verifiers / role)
-            (verifiers / "c8s").write_text('#!/bin/sh\n[ "$*" = "collateral selected-tdx --help" ] || exit 1\n'
-                                          'echo "c8s collateral selected-tdx PROFILE [flags]"\n')
-            hashes = {file.name: hashlib.sha256(file.read_bytes()).hexdigest() for file in verifiers.iterdir()}
-            approval = site / "approved.json"
-            approval.write_text(json.dumps(hashes))
-            config = ('[server]\nbind = "0.0.0.0:8400"\n[attestation]\nplatforms=["tdx"]\n'
-                      'tdx_quote_method="configfs"\n[verify]\nwarm=[]\n[verify.selected_tdx]\n'
-                      'helper="/usr/local/bin/c8s"\nprofile="/etc/c8s-site/profile.json"\n')
-            invalid = (config.replace("warm=[]", 'warm=["https://example.org"]'),
-                       config.replace("/usr/local/bin/c8s", "/usr/bin/other"),
-                       config.replace("/etc/c8s-site/profile.json", "/tmp/host.json"),
-                       config.split("[verify.selected_tdx]")[0],
-                       config.replace("0.0.0.0:8400", r"0.0.0.0\u003a8400"),
-                       config.replace('bind = "', 'bind= "') + '[token]\nissuer="""\nbind = "0.0.0.0:8400"\n"""\n',
-                       config + '[token]\nissuer="""\nbind = "0X0Y0Z0:8400"\n"""\n',
-                       config + "[certs]\nprefetch_nras_jwks=false\n",
-                       config.replace("0.0.0.0:8400", "0.0.0.0:9999") + '[auth]\nbind="0.0.0.0:8400"\n')
-            for rejected in invalid:
-                with self.subTest(rejected=rejected):
-                    (site / "attestation-api.toml").write_text(rejected)
-                    with self.assertRaises(ValueError):
-                        BUILD(site, output, verifiers, approval)
-                    self.assertFalse(output.exists())
-            (site / "attestation-api.toml").write_text(config)
-            approval.write_text(json.dumps(hashes | {"ta": "0" * 64}))
-            with self.assertRaisesRegex(ValueError, "ta verifier differs"):
-                BUILD(site, output, verifiers, approval)
-            self.assertFalse(output.exists())
-            approval.write_text(json.dumps(hashes))
-            BUILD(site, output, verifiers, approval)
-            etc = output / "mkosi.extra/etc"
-            dns = (etc / "systemd/resolved.conf.d/90-site.conf").read_text()
-            self.assertIn("DNS=\nDNS=10.0.0.53\n", dns)
-            self.assertIn("FallbackDNS=\n", dns)
-            self.assertIn("NTP=\nNTP=10.0.0.123\nFallbackNTP=\n", (etc / "systemd/timesyncd.conf.d/90-site.conf").read_text())
-            registry = tomllib.loads((etc / "containerd/certs.d/_default/hosts.toml").read_text())
-            self.assertEqual(registry["server"], "https://registry.site:5000")
-            self.assertEqual(registry["capabilities"], ["pull", "resolve"])
-            self.assertEqual((etc / "c8s-site/profile.json").read_bytes(), (site / "collateral/profile.json").read_bytes())
-            self.check_build_entry_points(site, output)
-            source_dir = site / "mkosi.profiles"
-            source_dir.mkdir()
-            output.rename(source_dir / "site-offline")
-            profile = source_dir / "site-offline"
-            for role, marker, finalizer in (
-                ("ta", "etc/systemd/system/ta.service", "images/ta-guest/ta/mkosi.finalize"),
-                ("worker", "usr/lib/c8s/worker-image", "images/node-guest/worker/mkosi.finalize"),
-            ):
-                with self.subTest(role=role):
-                    root = site / role
-                    shutil.copytree(profile / "mkosi.extra", root)
-                    (root / marker).parent.mkdir(parents=True)
-                    (root / marker).touch()
-                    binary = root / "usr/local/bin/attestation-api"
-                    binary.parent.mkdir(parents=True)
-                    binary.write_bytes(b"connected stock service")
-                    env = os.environ | {"BUILDROOT": str(root), "SRCDIR": str(site)}
-                    def run_site():
-                        enter_namespace = [] if os.geteuid() == 0 else ["unshare", "--user", "--map-root-user"]
-                        return subprocess.run([*enter_namespace, profile / "mkosi.finalize"], env=env, capture_output=True)
-                    self.assertIn(b"expected server.bind", run_site().stderr)
-                    subprocess.run([REPO / finalizer], env=env, check=True)
-                    candidate = profile / "verifiers" / role
-                    candidate.write_bytes(b"substituted after preparation")
-                    self.assertIn(b"differs from the site-approved SHA-256", run_site().stderr)
-                    self.assertEqual(binary.read_bytes(), b"connected stock service")
-                    shutil.copyfile(verifiers / role, candidate)
-                    # The approved helper uses /bin/sh. A shell on the builder cannot satisfy its guest dependency.
-                    self.assertIn(b"failed its in-guest", run_site().stderr)
-                    binary.write_bytes(b"connected stock service")
-                    shell = Path("/bin/sh")
-                    libraries = subprocess.check_output(["ldd", shell], text=True)
-                    for dependency in (shell, *map(Path, re.findall(r"(/\S+)\s+\(", libraries))):
-                        target = root / dependency.relative_to("/")
-                        target.parent.mkdir(parents=True, exist_ok=True)
-                        shutil.copy(dependency, target)
-                    result = run_site()
-                    self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertEqual(hashlib.sha256(binary.read_bytes()).hexdigest(), hashes[role])
-                    self.assertEqual(subprocess.run([binary]).returncode, 0 if role == "ta" else 1)
-                    self.assertEqual((binary.parent / "c8s").read_bytes(), (verifiers / "c8s").read_bytes())
-                    self.assertIn(b"matches the pinned connected verifier", run_site().stderr)
-                    binary.write_bytes(b"connected stock service")
-                    bad_helper = profile / "verifiers/c8s"
-                    bad_helper.write_bytes(b"#!/bin/sh\nexit 0\n")
-                    inventory = profile / "approved-verifiers.json"
-                    inventory.write_text(json.dumps(hashes | {"c8s": hashlib.sha256(bad_helper.read_bytes()).hexdigest()}))
-                    self.assertIn(b"failed its in-guest collateral selected-tdx", run_site().stderr)
-                    shutil.copyfile(verifiers / "c8s", bad_helper)
-                    inventory.write_text(json.dumps(hashes))
+        write_site(self.site)
+        self.hashes = write_candidate_verifiers(self.verifiers)
+        self.approval.write_text(json.dumps(self.hashes))
+        self.assert_rejects_configs()
+        (self.site / "attestation-api.toml").write_text(CONFIG)
+        self.assert_rejects_unapproved_verifier()
+        self.build()
+        self.assert_profile_contents(self.output / "mkosi.extra/etc")
+        self.check_build_entry_points(self.site, self.output)
+        self.profile.parent.mkdir()
+        self.output.rename(self.profile)
+        self.check_finalizer("ta", "etc/systemd/system/ta.service", "images/ta-guest/ta/mkosi.finalize")
+        self.check_finalizer("worker", "usr/lib/c8s/worker-image", "images/node-guest/worker/mkosi.finalize")
+
+    def assert_rejects_configs(self):
+        for rejected in REJECTED_CONFIGS:
+            with self.subTest(rejected=rejected):
+                (self.site / "attestation-api.toml").write_text(rejected)
+                with self.assertRaises(ValueError):
+                    self.build()
+                self.assertFalse(self.output.exists())
+
+    def assert_rejects_unapproved_verifier(self):
+        self.approval.write_text(json.dumps(self.hashes | {"ta": "0" * 64}))
+        with self.assertRaisesRegex(ValueError, "ta verifier differs"):
+            self.build()
+        self.assertFalse(self.output.exists())
+        self.approval.write_text(json.dumps(self.hashes))
+
+    def assert_profile_contents(self, etc):
+        dns = (etc / "systemd/resolved.conf.d/90-site.conf").read_text()
+        self.assertIn("DNS=\nDNS=10.0.0.53\n", dns)
+        self.assertIn("FallbackDNS=\n", dns)
+        self.assertIn("NTP=\nNTP=10.0.0.123\nFallbackNTP=\n", (etc / "systemd/timesyncd.conf.d/90-site.conf").read_text())
+        registry = tomllib.loads((etc / "containerd/certs.d/_default/hosts.toml").read_text())
+        self.assertEqual(registry["server"], "https://registry.site:5000")
+        self.assertEqual(registry["capabilities"], ["pull", "resolve"])
+        self.assertEqual((etc / "c8s-site/profile.json").read_bytes(), (self.site / "collateral/profile.json").read_bytes())
+
+    def check_finalizer(self, role, marker, finalizer):
+        with self.subTest(role=role):
+            root = self.site / role
+            binary = write_guest_root(root, self.profile / "mkosi.extra", marker)
+            env = os.environ | {"BUILDROOT": str(root), "SRCDIR": str(self.site)}
+            self.assertIn(b"expected server.bind", run_finalizer(self.profile, env).stderr)
+            subprocess.run([REPO / finalizer], env=env, check=True)
+            self.assert_rejects_substituted_candidate(role, binary, env)
+            # The approved helper uses /bin/sh. A shell on the builder cannot satisfy its guest dependency.
+            self.assertIn(b"failed its in-guest", run_finalizer(self.profile, env).stderr)
+            binary.write_bytes(STOCK_SERVICE)
+            copy_with_libraries(root, Path("/bin/sh"))
+            self.assert_installs_approved(role, binary, env)
+            self.assertIn(b"matches the pinned connected verifier", run_finalizer(self.profile, env).stderr)
+            binary.write_bytes(STOCK_SERVICE)
+            self.assert_rejects_unusable_helper(env)
+
+    def assert_rejects_substituted_candidate(self, role, binary, env):
+        candidate = self.profile / "verifiers" / role
+        candidate.write_bytes(b"substituted after preparation")
+        self.assertIn(b"differs from the site-approved SHA-256", run_finalizer(self.profile, env).stderr)
+        self.assertEqual(binary.read_bytes(), STOCK_SERVICE)
+        shutil.copyfile(self.verifiers / role, candidate)
+
+    def assert_installs_approved(self, role, binary, env):
+        result = run_finalizer(self.profile, env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(digest(binary), self.hashes[role])
+        self.assertEqual(subprocess.run([binary]).returncode, 0 if role == "ta" else 1)
+        self.assertEqual((binary.parent / "c8s").read_bytes(), (self.verifiers / "c8s").read_bytes())
+
+    def assert_rejects_unusable_helper(self, env):
+        bad_helper = self.profile / "verifiers/c8s"
+        bad_helper.write_bytes(b"#!/bin/sh\nexit 0\n")
+        inventory = self.profile / "approved-verifiers.json"
+        inventory.write_text(json.dumps(self.hashes | {"c8s": digest(bad_helper)}))
+        self.assertIn(b"failed its in-guest collateral selected-tdx", run_finalizer(self.profile, env).stderr)
+        shutil.copyfile(self.verifiers / "c8s", bad_helper)
+        inventory.write_text(json.dumps(self.hashes))
 
     def check_build_entry_points(self, directory, profile):
-        confos = directory / "confos"
-        (confos / "bin").mkdir(parents=True)
-        command = confos / "bin/confos"
-        command.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > args\n')
-        command.chmod(0o755)
-        (confos / "kernel").mkdir()
-        (confos / "kernel/version").write_text("LINUX_VERSION=fixture\n")
-        kernel = confos / "output/kernel/build/linux-fixture"
-        kernel.mkdir(parents=True)
-        shutil.copy(REPO / "images/node-guest/kernel/c8s.config", kernel / ".config")
-        (confos / "output/kernel/manifest.json").touch()
-        fetch = confos / "bin/confos-fetch-gpu"
-        fetch.write_text("#!/bin/sh\nmkdir -p mkosi/base/mkosi.local/mkosi.extra\n")
-        fetch.chmod(0o755)
-        env = os.environ | {"C8S_REF": "fixture", "C8S_PLATFORM": "tdx", "CONFOS_DIR": str(confos),
-                            "C8S_SITE_PROFILE": str(profile)}
+        confos = fake_confos(directory)
+        env = os.environ | {
+            "C8S_REF": "fixture",
+            "C8S_PLATFORM": "tdx",
+            "CONFOS_DIR": str(confos),
+            "C8S_SITE_PROFILE": str(profile),
+        }
         for role in ("ta-guest", "node-guest"):
             subprocess.run([REPO / "images" / role / "build"], env=env, check=True, capture_output=True)
             args = (confos / "args").read_text().splitlines()
