@@ -107,6 +107,24 @@ pass() {
     echo "PASS: $*"
 }
 
+# router_credential_steady waits until the running router's requester has
+# published three credential generations, and fails if it withdrew one: a leaf
+# that expired before its replacement, which leaves the router refusing new
+# mesh connections. A router leaf lives ROUTER_CERT_TTL, so three take seconds.
+router_credential_steady() {
+    local logs withdrawn published=0
+    for _ in $(seq 1 30); do
+        if logs="$(kubectl -n "$ROUTER_NS" logs -l app.kubernetes.io/name=router --all-containers --prefix --tail=-1 2>/dev/null)"; then
+            withdrawn="$(grep "published generation is no longer usable" <<<"$logs" || true)"
+            [ -z "$withdrawn" ] || fail "a router credential expired before its replacement: $withdrawn"
+            published="$(grep -c "credential generation published" <<<"$logs" || true)"
+            [ "$published" -lt 3 ] || return 0
+        fi
+        sleep 2
+    done
+    fail "the router published $published credential generations in 60s, want 3"
+}
+
 node_exec() { docker exec "$NODE" "$@"; }
 
 # store_digests prints "digest<TAB>ref" for every real image reference in the
