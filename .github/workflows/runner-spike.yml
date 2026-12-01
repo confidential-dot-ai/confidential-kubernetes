@@ -30,6 +30,7 @@ jobs:
         include:
           - {runner: ubuntu-latest, task: test, cache: warm}
           - {runner: blacksmith-4vcpu-ubuntu-2404, task: test, cache: warm}
+          - {runner: blacksmith-4vcpu-ubuntu-2604, task: test, cache: cold}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -83,6 +84,16 @@ jobs:
       - name: Test the pod ruleset in a network namespace
         if: matrix.task == 'test'
         run: make test-podmesh-netns
+
+      # Which kernel piece the ruleset needs and this runner lacks.
+      - name: Diagnose a ruleset the kernel refused
+        if: failure() && matrix.task == 'test'
+        run: |
+          uname -r; nft --version
+          sudo unshare -n nft -f internal/podmesh/ruleset/testdata/ruleset.golden || true
+          { zcat /proc/config.gz 2>/dev/null || cat "/boot/config-$(uname -r)" 2>/dev/null; } |
+            grep -E '^(# )?CONFIG_(NF_TABLES|NFT_|NF_CONNTRACK|NF_NAT|NF_TPROXY|NF_SOCKET|NETKIT|NET_CLS_ACT|NET_SCH_INGRESS|BPF_SYSCALL)' || echo "no kernel config exposed"
+          lsmod | grep -E '^(nf|nft)' | awk '{print $1}' | tr '\n' ' '
 
       - name: Measure coverage
         if: matrix.task == 'coverage'
