@@ -3,6 +3,7 @@ package nriimagepolicy
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/allowlist"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/workloadclaims"
@@ -59,12 +60,11 @@ func (p *plugin) nodeServiceRefusal(snap *policySnapshot, observed observedConta
 	if err != nil {
 		return fmt.Errorf("node service %q cannot be judged: %w", service.Entry, err)
 	}
-	for _, c := range recorded[sandboxID] {
-		if held, _ := p.policy.nodeServiceOf(snap, c.Running()); held.Entry != service.Entry {
-			return fmt.Errorf("a node service runs alone in its pod: node service %q runs beside the container admitted as %s", service.Entry, c.Digest)
-		}
+	admitted := p.nodeServicesBySandbox(snap, recorded)
+	if other, found := notAdmittedBy(admitted[sandboxID], service.Entry); found {
+		return fmt.Errorf("a node service runs alone in its pod: node service %q runs beside the container admitted as %s", service.Entry, other.digest)
 	}
-	if holder := p.sandboxHolding(snap, recorded, sandboxID, service.Entry); holder != "" {
+	if holder := sandboxHolding(admitted, sandboxID, service.Entry); holder != "" {
 		return fmt.Errorf("a node service runs in one pod on the node: node service %q runs in sandbox %s", service.Entry, holder)
 	}
 	// Two containers of one launch share a record, so the running containers
@@ -94,37 +94,79 @@ func (p *plugin) besideNodeServiceRefusal(snap *policySnapshot, sandboxID string
 	if err != nil {
 		return fmt.Errorf("a node service runs alone in its pod: the pod's records cannot be read: %w", err)
 	}
-	if held := p.nodeServiceIn(snap, own); held != "" {
+	if held := nodeServiceIn(p.nodeServicesAdmitting(snap, own)); held != "" {
 		return fmt.Errorf("a node service runs alone in its pod: the pod runs node service %q", held)
 	}
 	return nil
 }
 
-// nodeServiceIn is the node-service entry one of these recorded containers was
-// admitted by, "" when none was.
-func (p *plugin) nodeServiceIn(snap *policySnapshot, containers []workloadclaims.SandboxContainer) string {
+// admittedContainer is a recorded container and the node-service entry a set
+// in force binds to the launch it was admitted under, "" for none.
+type admittedContainer struct {
+	digest string
+	entry  string
+}
+
+// nodeServicesBySandbox is nodeServicesAdmitting for each sandbox's recorded
+// containers.
+func (p *plugin) nodeServicesBySandbox(snap *policySnapshot, recorded map[string][]workloadclaims.SandboxContainer) map[string][]admittedContainer {
+	bySandbox := make(map[string][]admittedContainer, len(recorded))
+	for sandboxID, containers := range recorded {
+		bySandbox[sandboxID] = p.nodeServicesAdmitting(snap, containers)
+	}
+	return bySandbox
+}
+
+// nodeServicesAdmitting pairs each recorded container with the node-service
+// entry it was admitted by.
+func (p *plugin) nodeServicesAdmitting(snap *policySnapshot, containers []workloadclaims.SandboxContainer) []admittedContainer {
+	admitted := make([]admittedContainer, 0, len(containers))
 	for _, c := range containers {
-		if service, held := p.policy.nodeServiceOf(snap, c.Running()); held {
-			return service.Entry
+		service, _ := p.policy.nodeServiceOf(snap, c.Running())
+		admitted = append(admitted, admittedContainer{digest: c.Digest, entry: service.Entry})
+	}
+	return admitted
+}
+
+// notAdmittedBy is a container that entry did not admit, found false when
+// entry admitted all of them.
+func notAdmittedBy(containers []admittedContainer, entry string) (admittedContainer, bool) {
+	for _, c := range containers {
+		if c.entry != entry {
+			return c, true
+		}
+	}
+	return admittedContainer{}, false
+}
+
+// nodeServiceIn is the node-service entry one of these containers was admitted
+// by, "" when none was.
+func nodeServiceIn(containers []admittedContainer) string {
+	for _, c := range containers {
+		if c.entry != "" {
+			return c.entry
 		}
 	}
 	return ""
 }
 
-// sandboxHolding is the sandbox other than this one whose recorded containers
-// hold entry, "" when none does.
-func (p *plugin) sandboxHolding(snap *policySnapshot, recorded map[string][]workloadclaims.SandboxContainer, sandboxID, entry string) string {
-	for id, containers := range recorded {
+// sandboxHolding is the sandbox other than this one with a container admitted
+// by entry, "" when none has one.
+func sandboxHolding(admitted map[string][]admittedContainer, sandboxID, entry string) string {
+	for id, containers := range admitted {
 		if id == sandboxID {
 			continue
 		}
-		for _, c := range containers {
-			if service, held := p.policy.nodeServiceOf(snap, c.Running()); held && service.Entry == entry {
-				return id
-			}
+		if admitsAny(containers, entry) {
+			return id
 		}
 	}
 	return ""
+}
+
+// admitsAny reports whether entry admitted one of these containers.
+func admitsAny(containers []admittedContainer, entry string) bool {
+	return slices.ContainsFunc(containers, func(c admittedContainer) bool { return c.entry == entry })
 }
 
 // noteNodeService records a node service's grant for the runtime wrapper's
