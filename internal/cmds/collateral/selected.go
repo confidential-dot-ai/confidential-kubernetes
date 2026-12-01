@@ -39,7 +39,10 @@ func selectedTDX() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			s, err := sitecollateral.Open(cmd.Context(), args[0])
 			if errors.Is(err, sitecollateral.ErrUnavailable) {
-				return &cmdsutil.ExitStatusError{Status: 3, Err: err}
+				return &cmdsutil.ExitStatusError{
+					Status: 3,
+					Err:    err,
+				}
 			}
 			if err != nil {
 				return err
@@ -86,7 +89,7 @@ func intelObjects(s *sitecollateral.Snapshot) (intelSelection, error) {
 		}
 		result.Objects = append(result.Objects, object)
 	}
-	if len(result.Objects) != intelObjectCount {
+	if len(result.Objects) != sitecollateral.IntelObjectCount {
 		return result, fmt.Errorf("expected all four Intel objects, got %d", len(result.Objects))
 	}
 	return result, nil
@@ -97,11 +100,11 @@ func intelObjects(s *sitecollateral.Snapshot) (intelSelection, error) {
 func issuerChainHeader(name string) (string, bool) {
 	switch {
 	case tcbInfoURL.MatchString(name):
-		return "Tcb-Info-Issuer-Chain", true
+		return pcs.TcbInfoIssuerChainPhrase, true
 	case name == pcs.QeIdentityURL():
-		return "Sgx-Enclave-Identity-Issuer-Chain", true
+		return pcs.SgxQeIdentityIssuerChainPhrase, true
 	case name == pcs.PckCrlURL("platform") || name == pcs.PckCrlURL("processor"):
-		return "Sgx-Pck-Crl-Issuer-Chain", true
+		return pcs.SgxPckCrlIssuerChainPhrase, true
 	case name == rootCRLURL:
 		return "", true
 	}
