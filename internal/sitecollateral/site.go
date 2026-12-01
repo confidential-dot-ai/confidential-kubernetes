@@ -29,6 +29,12 @@ var ErrUnavailable = errors.New("site collateral unavailable")
 // IntelObjectCount is the TCB Info, QE identity, PCK CRL and root CRL of one platform.
 const IntelObjectCount = 4
 
+// The largest signed manifest and the largest object a client reads from a site.
+const (
+	MaxManifestBytes = 4 << 20
+	MaxObjectBytes   = 8 << 20
+)
+
 var errNoFreshSelection = fmt.Errorf("%w: missing fresh site selection or authenticated time", ErrUnavailable)
 
 type Profile struct {
@@ -132,7 +138,7 @@ func (a *authority) manifest(
 	at time.Time,
 ) (*Manifest, error) {
 	base := "/snapshots/" + selection.SHA256
-	raw, _, err := a.get(ctx, base+".json", "", 4<<20)
+	raw, _, err := a.get(ctx, base+".json", "", MaxManifestBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -163,7 +169,7 @@ func (a *authority) intelResponses(ctx context.Context, manifest *Manifest) ([]R
 		if len(responses) == IntelObjectCount {
 			return nil, errors.New("target snapshot contains more than four Intel responses")
 		}
-		body, _, err := a.get(ctx, "/objects/"+obj.SHA256, "", 8<<20)
+		body, _, err := a.get(ctx, "/objects/"+obj.SHA256, "", MaxObjectBytes)
 		if err != nil {
 			return nil, fmt.Errorf("read %s: %w", name, err)
 		}
@@ -236,7 +242,7 @@ func parseSelection(active []byte) (Selection, error) {
 	if err := strictjson.Unmarshal(active, &selection); err != nil {
 		return Selection{}, errors.New("invalid active site selection")
 	}
-	if selection.Generation == 0 || !isDigest(selection.SHA256) {
+	if selection.Generation == 0 || !IsDigest(selection.SHA256) {
 		return Selection{}, errors.New("invalid active site selection")
 	}
 	return selection, nil
@@ -316,12 +322,13 @@ func pinnedClient(leaf *x509.Certificate) *http.Client {
 	}
 	return &http.Client{
 		Timeout:       10 * time.Second,
-		CheckRedirect: refuseRedirect,
+		CheckRedirect: RefuseRedirect,
 		Transport:     transport,
 	}
 }
 
-func refuseRedirect(*http.Request, []*http.Request) error {
+// RefuseRedirect returns a redirect response to the caller instead of following it.
+func RefuseRedirect(*http.Request, []*http.Request) error {
 	return http.ErrUseLastResponse
 }
 
@@ -371,7 +378,7 @@ func Authenticate(
 		return nil, fmt.Errorf("snapshot expired at %s", m.ExpiresAt.UTC())
 	}
 	for name, obj := range m.Objects {
-		if name == "" || !isDigest(obj.SHA256) {
+		if name == "" || !IsDigest(obj.SHA256) {
 			return nil, fmt.Errorf("invalid object name or digest for %q", name)
 		}
 	}
@@ -423,8 +430,8 @@ func (s *Snapshot) Get(name string) (map[string][]string, []byte, error) {
 	return nil, nil, fmt.Errorf("snapshot %d lacks %s", s.Manifest.Generation, name)
 }
 
-// isDigest reports whether s is a SHA-256 as 64 lowercase hex characters.
-func isDigest(s string) bool {
+// IsDigest reports whether s is a SHA-256 as 64 lowercase hex characters.
+func IsDigest(s string) bool {
 	return types.IsCanonicalDigest("sha256:" + s)
 }
 
