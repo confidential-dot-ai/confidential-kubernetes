@@ -260,8 +260,11 @@ It is granted while all three hold:
   kubelet has since removed that pod's sandbox.
 
 A launch the entry admits in a pod that breaks the second or third rule is
-refused, naming the rule. Host ports stay refused unless the entry declares
-them.
+refused, naming the rule, where the enforcer runs `policy.mode: fail-closed`
+with `policy.sandbox: enforce`, as on a worker; elsewhere it is admitted
+without the grant
+([allowlist-and-capabilities.md](allowlist-and-capabilities.md#host-privilege)).
+Host ports stay refused unless the entry declares them.
 
 A container's node service follows the sets in force, not the set that admitted
 it. The enforcer works it out again at every check, from the launch it recorded
