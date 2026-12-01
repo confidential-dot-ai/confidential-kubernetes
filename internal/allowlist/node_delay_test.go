@@ -67,9 +67,9 @@ func TestInEffectWaitsOutTheDelay(t *testing.T) {
 	}
 }
 
-// A replica set's write that names a higher version reaches nodes at that
-// version even when the document is the one already served; one that names a
-// lower version, and a plain rewrite of the same document, add no history.
+// A replica set's write that names another version reaches nodes at that
+// version even when the document is the one already served; a plain rewrite
+// of the same document adds no history.
 func TestAVersionedRewriteOfTheSameDocumentReachesNodes(t *testing.T) {
 	store, err := OpenInMemory()
 	if err != nil {
@@ -116,13 +116,53 @@ func TestAVersionedRewriteOfTheSameDocumentReachesNodes(t *testing.T) {
 	if at10 != at8+1 {
 		t.Fatalf("history grew from %d to %d entries, want one more", at8, at10)
 	}
-	if err := store.ReplaceAll(al, OperatorWrite{SetVersion: "4"}); err != nil {
-		t.Fatal(err)
-	}
 	if err := store.ReplaceAll(al, OperatorWrite{}); err != nil {
 		t.Fatal(err)
 	}
 	if got := events(); got != at10 {
-		t.Fatalf("a lower version and a plain rewrite grew the history to %d entries", got)
+		t.Fatalf("a plain rewrite grew the history to %d entries", got)
+	}
+	// A resolved fork can take the chain back to a lower version.
+	if err := store.ReplaceAll(al, OperatorWrite{SetVersion: "4"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := nodeVersion(); got != "4" {
+		t.Fatalf("after the same document at version 4, nodes served version %s", got)
+	}
+}
+
+// A write of the served document at another version does not put off the
+// document's effect on nodes: the delay runs from its first entry.
+func TestAVersionOnlyEntryKeepsTheDocumentsDeadline(t *testing.T) {
+	store, err := OpenInMemory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { store.Close() })
+	store.SetNodeDelay(30 * time.Second)
+	if err := store.StartJournal(); err != nil {
+		t.Fatal(err)
+	}
+	al, err := pkgallowlist.ParseJSON(canonicalDoc(t, map[string]pkgallowlist.Workload{"a": oneContainerWorkload(mustParseDigest(t, digestA))}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ReplaceAll(al, OperatorWrite{SetVersion: "8"}); err != nil {
+		t.Fatal(err)
+	}
+	// Backdate the change by 25 seconds, then write it again at version 10.
+	if _, err := store.db.Exec("UPDATE journal_event SET published_at_ms = published_at_ms - 25000 WHERE version = '8'"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ReplaceAll(al, OperatorWrite{SetVersion: "10"}); err != nil {
+		t.Fatal(err)
+	}
+	want, _ := al.Canonical()
+	body, version, err := store.InEffect(time.Now().Add(6 * time.Second))
+	if err != nil || version != "10" || objectDigest(body) != objectDigest(want) {
+		t.Fatalf("31 seconds after the change, nodes served version %s (%v), not the change at version 10", version, err)
+	}
+	if body, _, err := store.InEffect(time.Now()); err != nil || objectDigest(body) == objectDigest(want) {
+		t.Fatalf("25 seconds after the change, nodes were served it already (%v)", err)
 	}
 }

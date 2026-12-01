@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"strconv"
 	"strings"
 	"time"
 
@@ -128,34 +127,6 @@ func (s *Store) FloorNodesAtHead() error {
 	return nil
 }
 
-// inEffect walks the history from the newest entry to the first that was not
-// replaced within the node delay. Callers must hold s.mu.
-func (s *Store) inEffect(now time.Time) (version, digest string, err error) {
-	rows, err := s.db.Query("SELECT position, version, digest, published_at_ms FROM journal_event ORDER BY position DESC")
-	if err != nil {
-		return "", "", fmt.Errorf("read the allowlist history: %w", err)
-	}
-	defer rows.Close()
-	replacedMS := now.UnixMilli()
-	for rows.Next() {
-		var position, publishedMS int64
-		if err := rows.Scan(&position, &version, &digest, &publishedMS); err != nil {
-			return "", "", err
-		}
-		if position == 1 || replacedMS-publishedMS >= s.nodeDelay.Milliseconds() {
-			if position < s.nodeFloor {
-				return "", "", ErrNotYetInEffect
-			}
-			return version, digest, nil
-		}
-		replacedMS = publishedMS
-	}
-	if err := rows.Err(); err != nil {
-		return "", "", err
-	}
-	return "", "", errors.New("no allowlist in the history is in effect")
-}
-
 // StartJournal checks that every journaled document still hashes to its
 // digest, then journals the document the store serves now if it is not
 // already the head, so a fresh database starts its history with it. Trust Authority calls
@@ -200,16 +171,9 @@ func (s *Store) StartJournal() error {
 	return tx.Commit()
 }
 
-// versionAbove reports whether both versions are counters and a is the higher.
-func versionAbove(a, b string) bool {
-	x, errA := strconv.ParseUint(a, 10, 64)
-	y, errB := strconv.ParseUint(b, 10, 64)
-	return errA == nil && errB == nil && x > y
-}
-
 // publishTx appends a history entry for the document tx leaves in the store
 // when its digest differs from the head's, or when versioned and the store's
-// version is above the head's, and returns that document's canonical bytes.
+// version is not the head's, and returns that document's canonical bytes.
 func publishTx(tx *sql.Tx, versioned bool) ([]byte, error) {
 	document, err := loadDocument(tx)
 	if err != nil {
@@ -231,11 +195,11 @@ func publishTx(tx *sql.Tx, versioned bool) ([]byte, error) {
 	if err := tx.QueryRow("SELECT version FROM allowlist_version LIMIT 1").Scan(&version); err != nil {
 		return nil, err
 	}
-	// A write that names a higher version (a replica set's) is served to
-	// nodes at that version even when the document is the one already
-	// served: a node that saw a version between the two elsewhere takes
-	// nothing lower.
-	if head == digest && !(versioned && versionAbove(version, headVersion)) {
+	// A write that names its version (a replica set's) is served to nodes
+	// at that version even when the document is the one already served:
+	// a node compares versions, and the chain it follows may have moved
+	// to a higher one or, after a resolved fork, back to a lower one.
+	if head == digest && !(versioned && version != headVersion) {
 		return body, nil
 	}
 	if _, err := tx.Exec("INSERT OR IGNORE INTO journal_object (digest, body) VALUES (?, ?)", digest, body); err != nil {
@@ -374,4 +338,49 @@ func (s *Store) ConsumeToken(token string) error {
 		return operatorauth.ErrTokenReused
 	}
 	return nil
+}
+
+// inEffect walks the history from the newest entry to the first document that
+// was not replaced within the node delay. Consecutive entries of one document
+// (a replica set's write of it at another version) are one document: it takes
+// effect the delay after its oldest entry and is served at its newest
+// entry's version. Callers must hold s.mu.
+func (s *Store) inEffect(now time.Time) (version, digest string, err error) {
+	rows, err := s.db.Query("SELECT position, version, digest, published_at_ms FROM journal_event ORDER BY position DESC")
+	if err != nil {
+		return "", "", fmt.Errorf("read the allowlist history: %w", err)
+	}
+	defer rows.Close()
+	type event struct {
+		position, publishedMS int64
+		version, digest       string
+	}
+	var events []event
+	for rows.Next() {
+		var e event
+		if err := rows.Scan(&e.position, &e.version, &e.digest, &e.publishedMS); err != nil {
+			return "", "", err
+		}
+		events = append(events, e)
+	}
+	if err := rows.Err(); err != nil {
+		return "", "", err
+	}
+	replacedMS := now.UnixMilli()
+	for i := 0; i < len(events); {
+		newest := events[i]
+		for i+1 < len(events) && events[i+1].digest == newest.digest {
+			i++
+		}
+		oldest := events[i]
+		i++
+		if oldest.position == 1 || replacedMS-oldest.publishedMS >= s.nodeDelay.Milliseconds() {
+			if newest.position < s.nodeFloor {
+				return "", "", ErrNotYetInEffect
+			}
+			return newest.version, newest.digest, nil
+		}
+		replacedMS = oldest.publishedMS
+	}
+	return "", "", errors.New("no allowlist in the history is in effect")
 }

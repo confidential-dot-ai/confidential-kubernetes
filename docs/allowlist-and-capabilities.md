@@ -594,7 +594,9 @@ another release leaves pods waiting in `c8s-cert-wait`.
 
 The TA keeps an append-only history of every document it served: a write that
 changes the document appends an entry, as does the TA's start when the document
-differs from the head. A policy digest is `sha256:<hex>` of the exact bytes
+differs from the head. A replica set also appends one when it serves the same
+document at another version; nodes take such a run of entries as one document,
+in effect from its first entry and served at its newest version. A policy digest is `sha256:<hex>` of the exact bytes
 `GET /allowlist` serves. The routes are unauthenticated reads:
 
 | Route | Returns |
