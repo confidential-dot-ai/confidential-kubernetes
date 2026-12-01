@@ -355,32 +355,42 @@ func (s *Store) inEffect(now time.Time) (version, digest string, err error) {
 		position, publishedMS int64
 		version, digest       string
 	}
-	var events []event
+	// newest and oldest bound the run of entries being read; the walk stops
+	// at the first run in effect, so a poll reads no more history than that.
+	var newest, oldest event
+	replacedMS := now.UnixMilli()
+	inEffect := func() (string, string, bool, error) {
+		if oldest.position != 1 && replacedMS-oldest.publishedMS < s.nodeDelay.Milliseconds() {
+			return "", "", false, nil
+		}
+		if newest.position < s.nodeFloor {
+			return "", "", true, ErrNotYetInEffect
+		}
+		return newest.version, newest.digest, true, nil
+	}
 	for rows.Next() {
 		var e event
 		if err := rows.Scan(&e.position, &e.version, &e.digest, &e.publishedMS); err != nil {
 			return "", "", err
 		}
-		events = append(events, e)
+		switch {
+		case newest.position == 0:
+			newest = e
+		case e.digest != newest.digest:
+			if v, d, ok, err := inEffect(); ok {
+				return v, d, err
+			}
+			replacedMS, newest = oldest.publishedMS, e
+		}
+		oldest = e
 	}
 	if err := rows.Err(); err != nil {
 		return "", "", err
 	}
-	replacedMS := now.UnixMilli()
-	for i := 0; i < len(events); {
-		newest := events[i]
-		for i+1 < len(events) && events[i+1].digest == newest.digest {
-			i++
+	if newest.position != 0 {
+		if v, d, ok, err := inEffect(); ok {
+			return v, d, err
 		}
-		oldest := events[i]
-		i++
-		if oldest.position == 1 || replacedMS-oldest.publishedMS >= s.nodeDelay.Milliseconds() {
-			if newest.position < s.nodeFloor {
-				return "", "", ErrNotYetInEffect
-			}
-			return newest.version, newest.digest, nil
-		}
-		replacedMS = oldest.publishedMS
 	}
 	return "", "", errors.New("no allowlist in the history is in effect")
 }
