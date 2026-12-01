@@ -168,6 +168,9 @@ genesis is not checked against the store, which a replica may not hold yet.
    - it is not halted;
    - a majority of the set, counting itself, answered one of its pings sent within T.
 
+A replica answers `/ha/*`, `/healthz`, `/readyz`, `/metrics`, `/ca`, `/operator-keys`, `/measurements` and `GET` of an allowlist object or its signature whether or not it serves. `PUT /allowlist` and `PUT /routes` answer 409: a set takes writes as chain entries. Every other route answers 503 while the replica does not serve.
+`/operator-keys` serves the launch file's keys, not the keys an `operator-keys` entry names; those are in the chain (`GET /ha/chain?from=0` is its first page).
+
 **Write** (`POST /ha/entries`):
 1. The replica reads the store head, as for a read, and refuses unless it serves.
 2. It verifies the entry after its head and puts it.
@@ -220,7 +223,7 @@ A giver hands the keys to a replica that answers "pending" at a slot's endpoint:
 3. It checks the joiner again, with a new attested connection, under the builds accepted at the new head.
 4. It sends the chain, the CA key, any dropped branches and the store credential.
 
-A giver whose own build is no longer accepted still gives (U1). A halted replica gives nothing.
+A giver whose own build is no longer accepted still gives. A halted replica gives nothing.
 
 ## Fork recovery
 
