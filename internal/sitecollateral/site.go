@@ -12,7 +12,6 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -20,11 +19,15 @@ import (
 	"strings"
 	"time"
 
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/readutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/strictjson"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/types"
 )
 
 var ErrUnavailable = errors.New("site collateral unavailable")
+
+// IntelObjectCount is the TCB Info, QE identity, PCK CRL and root CRL of one platform.
+const IntelObjectCount = 4
 
 var errNoFreshSelection = fmt.Errorf("%w: missing fresh site selection or authenticated time", ErrUnavailable)
 
@@ -52,11 +55,18 @@ type Manifest struct {
 	Objects    map[string]Object `json:"objects"`
 }
 
+// Response is one Intel response a manifest names, with the header it was served with.
+type Response struct {
+	Name   string
+	Header http.Header
+	Body   []byte
+}
+
 // Snapshot holds the selection and time authenticated for one evidence verification.
 type Snapshot struct {
 	Time      time.Time
 	Manifest  Manifest
-	responses map[string][]byte
+	responses []Response
 }
 
 type authority struct {
@@ -115,7 +125,12 @@ func readProfile(path string) (Profile, error) {
 }
 
 // manifest reads the selected snapshot and authenticates it at site time.
-func (a *authority) manifest(ctx context.Context, selection Selection, target string, at time.Time) (*Manifest, error) {
+func (a *authority) manifest(
+	ctx context.Context,
+	selection Selection,
+	target string,
+	at time.Time,
+) (*Manifest, error) {
 	base := "/snapshots/" + selection.SHA256
 	raw, _, err := a.get(ctx, base+".json", "", 4<<20)
 	if err != nil {
@@ -138,14 +153,14 @@ func (a *authority) manifest(ctx context.Context, selection Selection, target st
 	return manifest, nil
 }
 
-// intelResponses reads the Intel objects of manifest, keyed by their Intel URL.
-func (a *authority) intelResponses(ctx context.Context, manifest *Manifest) (map[string][]byte, error) {
-	responses := make(map[string][]byte)
+// intelResponses reads the Intel objects of manifest, named by their Intel URL.
+func (a *authority) intelResponses(ctx context.Context, manifest *Manifest) ([]Response, error) {
+	var responses []Response
 	for name, obj := range manifest.Objects {
 		if !strings.HasPrefix(name, "https://") {
 			continue
 		}
-		if len(responses) == 4 {
+		if len(responses) == IntelObjectCount {
 			return nil, errors.New("target snapshot contains more than four Intel responses")
 		}
 		body, _, err := a.get(ctx, "/objects/"+obj.SHA256, "", 8<<20)
@@ -155,7 +170,11 @@ func (a *authority) intelResponses(ctx context.Context, manifest *Manifest) (map
 		if !matchesDigest(body, obj.SHA256) {
 			return nil, fmt.Errorf("digest mismatch for %s", name)
 		}
-		responses[name] = body
+		responses = append(responses, Response{
+			Name:   name,
+			Header: obj.Header,
+			Body:   body,
+		})
 	}
 	return responses, nil
 }
@@ -185,16 +204,27 @@ func (a *authority) selection(ctx context.Context) (Selection, time.Time, error)
 // freshSiteTime returns the site time of a response that echoes challenge.
 // A site sends each of the two headers exactly once.
 func freshSiteTime(headers http.Header, challenge string) (time.Time, error) {
-	echoed := headers.Values("X-C8s-Challenge")
-	stamps := headers.Values("X-C8s-Time")
-	if len(echoed) != 1 || echoed[0] != challenge || len(stamps) != 1 {
+	echoed, ok := soleHeader(headers, "X-C8s-Challenge")
+	if !ok || echoed != challenge {
 		return time.Time{}, errNoFreshSelection
 	}
-	at, err := time.Parse(time.RFC3339Nano, stamps[0])
+	stamp, ok := soleHeader(headers, "X-C8s-Time")
+	if !ok {
+		return time.Time{}, errNoFreshSelection
+	}
+	at, err := time.Parse(time.RFC3339Nano, stamp)
 	if err != nil {
 		return time.Time{}, errNoFreshSelection
 	}
 	return at, nil
+}
+
+func soleHeader(headers http.Header, name string) (string, bool) {
+	values := headers.Values(name)
+	if len(values) != 1 {
+		return "", false
+	}
+	return values[0], true
 }
 
 func (a *authority) leafValidAt(at time.Time) bool {
@@ -247,8 +277,8 @@ func bareHTTPSOrigin(raw string) (*url.URL, bool) {
 
 // tlsLeaf parses a profile field that holds exactly one certificate and nothing else.
 func tlsLeaf(pemText string) (*x509.Certificate, error) {
-	block, rest := pem.Decode([]byte(pemText))
-	if block == nil || block.Type != "CERTIFICATE" || strings.TrimSpace(string(rest)) != "" {
+	block, ok := solePEMBlock([]byte(pemText), "CERTIFICATE")
+	if !ok {
 		return nil, errors.New("site profile requires one PEM TLS leaf certificate")
 	}
 	leaf, err := x509.ParseCertificate(block.Bytes)
@@ -296,8 +326,8 @@ func refuseRedirect(*http.Request, []*http.Request) error {
 }
 
 func MediaKey(data []byte) (ed25519.PublicKey, error) {
-	block, rest := pem.Decode(data)
-	if block == nil || block.Type != "PUBLIC KEY" || strings.TrimSpace(string(rest)) != "" {
+	block, ok := solePEMBlock(data, "PUBLIC KEY")
+	if !ok {
 		return nil, errors.New("expected one PEM media public key")
 	}
 	key, err := x509.ParsePKIXPublicKey(block.Bytes)
@@ -311,7 +341,22 @@ func MediaKey(data []byte) (ed25519.PublicKey, error) {
 	return pub, nil
 }
 
-func Authenticate(raw, sig []byte, pub ed25519.PublicKey, target string, now time.Time) (*Manifest, error) {
+// solePEMBlock decodes data that holds exactly one PEM block of blockType and nothing after it.
+func solePEMBlock(data []byte, blockType string) (*pem.Block, bool) {
+	block, rest := pem.Decode(data)
+	if block == nil || block.Type != blockType || strings.TrimSpace(string(rest)) != "" {
+		return nil, false
+	}
+	return block, true
+}
+
+func Authenticate(
+	raw []byte,
+	sig []byte,
+	pub ed25519.PublicKey,
+	target string,
+	now time.Time,
+) (*Manifest, error) {
 	if !ed25519.Verify(pub, raw, sig) {
 		return nil, errors.New("invalid media signature on snapshot")
 	}
@@ -337,7 +382,12 @@ func (m *Manifest) numberedSnapshotOf(target string) bool {
 	return m.Generation != 0 && target != "" && m.Target == target && len(m.Objects) != 0
 }
 
-func (a *authority) get(ctx context.Context, path, challenge string, limit int64) ([]byte, http.Header, error) {
+func (a *authority) get(
+	ctx context.Context,
+	path string,
+	challenge string,
+	limit int64,
+) ([]byte, http.Header, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.origin+path, nil)
 	if err != nil {
 		return nil, nil, err
@@ -354,22 +404,23 @@ func (a *authority) get(ctx context.Context, path, challenge string, limit int64
 	if resp.StatusCode != http.StatusOK {
 		return nil, nil, fmt.Errorf("%w: GET %s: %s", ErrUnavailable, path, resp.Status)
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	body, err := readutil.ReadAll(resp.Body, limit)
+	if errors.Is(err, readutil.ErrTooLarge) {
+		return nil, nil, fmt.Errorf("site response %s exceeds %d bytes", path, limit)
+	}
 	if err != nil {
 		return nil, nil, fmt.Errorf("%w: read %s: %w", ErrUnavailable, path, err)
-	}
-	if int64(len(body)) > limit {
-		return nil, nil, fmt.Errorf("site response %s exceeds %d bytes", path, limit)
 	}
 	return body, resp.Header, nil
 }
 
 func (s *Snapshot) Get(name string) (map[string][]string, []byte, error) {
-	body, ok := s.responses[name]
-	if !ok {
-		return nil, nil, fmt.Errorf("snapshot %d lacks %s", s.Manifest.Generation, name)
+	for _, response := range s.responses {
+		if response.Name == name {
+			return response.Header.Clone(), response.Body, nil
+		}
 	}
-	return s.Manifest.Objects[name].Header.Clone(), body, nil
+	return nil, nil, fmt.Errorf("snapshot %d lacks %s", s.Manifest.Generation, name)
 }
 
 // isDigest reports whether s is a SHA-256 as 64 lowercase hex characters.
@@ -377,6 +428,12 @@ func isDigest(s string) bool {
 	return types.IsCanonicalDigest("sha256:" + s)
 }
 
+// Digest returns the lowercase hex SHA-256 that names data in a manifest.
+func Digest(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
 func matchesDigest(data []byte, digest string) bool {
-	return fmt.Sprintf("%x", sha256.Sum256(data)) == digest
+	return Digest(data) == digest
 }
