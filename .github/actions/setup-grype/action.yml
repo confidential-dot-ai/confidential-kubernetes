@@ -12,22 +12,22 @@ runs:
   steps:
     - id: dir
       shell: bash
-      run: echo "dir=$RUNNER_TOOL_CACHE/grype/0.118.0" >>"$GITHUB_OUTPUT"
+      run: echo "dir=$RUNNER_TOOL_CACHE/grype/0.122.1" >>"$GITHUB_OUTPUT"
 
     - id: cache
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ steps.dir.outputs.dir }}
-        key: grype-bin-0.118.0-${{ runner.os }}-${{ runner.arch }}
+        key: grype-bin-0.122.1-${{ runner.os }}-${{ runner.arch }}
 
     - name: Install grype (checksum-pinned)
       if: steps.cache.outputs.cache-hit != 'true'
       shell: bash
       env:
         DIR: ${{ steps.dir.outputs.dir }}
-        VERSION: 0.118.0
+        VERSION: 0.122.1
         # SHA256 from the release's checksums.txt (linux_amd64).
-        SHA256: 1d444c5e7360471815f7158f71935fcecc68a3c417d85c7344f770854300bba2
+        SHA256: f1ba7e2917ee1395618de20a98da0aa7c0fb1788927797651047c50502a37538
       run: |
         set -euo pipefail
         archive="$RUNNER_TEMP/grype.tar.gz"
