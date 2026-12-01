@@ -395,9 +395,9 @@ const certSettle = 30 * time.Second
 // the published one makes them differ, so after the first comparison every
 // attempt reads both anew and compares only that pair, until one matches or
 // timeout passes. A router presenting some other certificate never yields a
-// matching pair. A read that fails mid-renewal is tried again, and the last
-// such error is the answer when no pair matched; a backend that cannot make
-// the read ends the wait at once.
+// matching pair. A read that fails mid-renewal is tried again, and an error
+// on the last attempt is the answer; a backend that cannot make the read
+// ends the wait at once.
 func wireIsPublished(timeout time.Duration, wire []byte, readWire, readPublished func() ([]byte, error)) (bool, error) {
 	var last error
 	same, err := poll(timeout, func() (bool, error) {
