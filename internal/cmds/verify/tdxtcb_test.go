@@ -210,8 +210,11 @@ func TestVerifyRequiresSiteCollateralWhenSelected(t *testing.T) {
 	cfg := tdxFixtureConfig("json")
 	cfg.tdxCollateralProfile = "missing-site-profile"
 	code, oc, text := runVerify(t, t.Context(), cfg)
-	if code != exitFailed || oc.Verified || !strings.Contains(text, cfg.tdxCollateralProfile) {
-		t.Fatalf("exit %d, output %s; want a failure to read the required profile", code, text)
+	if code != exitFailed || oc.Verified {
+		t.Fatalf("exit %d, verified %t; want a failed verification", code, oc.Verified)
+	}
+	if !strings.Contains(text, cfg.tdxCollateralProfile) {
+		t.Fatalf("output %s; want a failure to read the required profile", text)
 	}
 	cfg.tdxOffline = true
 	code, _, text = runVerify(t, t.Context(), cfg)
@@ -228,14 +231,18 @@ func TestVerifyRefusesEmptySiteProfileFlag(t *testing.T) {
 }
 
 func TestTDXMissingStatusDiagnostic(t *testing.T) {
-	for profile, want := range map[string]string{
-		"":          "online TDX verification requires a verified Intel TCB status and collateral expiry",
-		"site.json": "site-selected TDX verification requires a verified Intel TCB status and collateral expiry",
-	} {
-		oc := Outcome{Platform: "tdx", Verified: true}
-		applyTDXTCBStatus(&oc, &teetypes.VerificationResult{}, nil, config{tdxCollateralProfile: profile})
-		if oc.Verified || oc.Error != want {
-			t.Errorf("profile %q: verified %v, error %q, want %q", profile, oc.Verified, oc.Error, want)
-		}
+	assertMissingStatusDiagnostic(t, "", "online TDX verification requires a verified Intel TCB status and collateral expiry")
+	assertMissingStatusDiagnostic(t, "site.json", "site-selected TDX verification requires a verified Intel TCB status and collateral expiry")
+}
+
+func assertMissingStatusDiagnostic(t *testing.T, profile, want string) {
+	t.Helper()
+	oc := Outcome{
+		Platform: "tdx",
+		Verified: true,
+	}
+	applyTDXTCBStatus(&oc, &teetypes.VerificationResult{}, nil, config{tdxCollateralProfile: profile})
+	if oc.Verified || oc.Error != want {
+		t.Errorf("profile %q: verified %v, error %q, want %q", profile, oc.Verified, oc.Error, want)
 	}
 }

@@ -56,21 +56,13 @@ func verifySiteTDX(ctx context.Context, envelope teetypes.AttestationEvidence, p
 	if !envelope.Platform.IsTDX() {
 		return nil, nil, fmt.Errorf("--tdx-collateral-profile requires TDX evidence, received %q", envelope.Platform)
 	}
-	for _, status := range p.TDXTCBStatuses {
-		if status != teetypes.TdxUpToDate {
-			return nil, nil, fmt.Errorf("--tdx-collateral-profile requires an UpToDate TCB, cannot accept %s", status)
-		}
-	}
-	p.TDXTCBStatuses = []teetypes.TdxTcbStatus{teetypes.TdxUpToDate}
-	snapshot, err := sitecollateral.Open(ctx, p.TDXCollateralProfile)
-	if errors.Is(err, sitecollateral.ErrUnavailable) {
-		return nil, nil, &CollateralError{Err: err}
-	}
-	if err != nil {
+	if err := requireUpToDateOnly(p.TDXTCBStatuses); err != nil {
 		return nil, nil, err
 	}
-	if snapshot.Time.IsZero() {
-		return nil, nil, fmt.Errorf("site selection lacks authenticated verification time")
+	p.TDXTCBStatuses = []teetypes.TdxTcbStatus{teetypes.TdxUpToDate}
+	snapshot, err := openSiteSnapshot(ctx, p.TDXCollateralProfile)
+	if err != nil {
+		return nil, nil, err
 	}
 	res, expires, err := verifyTDXStatus(ctx, envelope, p, snapshot, snapshot.Time)
 	if err == nil && snapshot.Manifest.ExpiresAt.Before(*expires) {
@@ -79,11 +71,40 @@ func verifySiteTDX(ctx context.Context, envelope teetypes.AttestationEvidence, p
 	return res, expires, err
 }
 
+func requireUpToDateOnly(statuses []teetypes.TdxTcbStatus) error {
+	for _, status := range statuses {
+		if status != teetypes.TdxUpToDate {
+			return fmt.Errorf("--tdx-collateral-profile requires an UpToDate TCB, cannot accept %s", status)
+		}
+	}
+	return nil
+}
+
+func openSiteSnapshot(ctx context.Context, path string) (*sitecollateral.Snapshot, error) {
+	snapshot, err := sitecollateral.Open(ctx, path)
+	if errors.Is(err, sitecollateral.ErrUnavailable) {
+		return nil, &CollateralError{Err: err}
+	}
+	if err != nil {
+		return nil, err
+	}
+	if snapshot.Time.IsZero() {
+		return nil, fmt.Errorf("site selection lacks authenticated verification time")
+	}
+	return snapshot, nil
+}
+
 func provesTDXStatus(res *teetypes.VerificationResult, accepted []teetypes.TdxTcbStatus) bool {
 	return res.Platform.IsTDX() && res.TCBStatus != nil && slices.Contains(accepted, res.TCBStatus.TCBStatus)
 }
 
-func verifyTDXStatus(ctx context.Context, envelope teetypes.AttestationEvidence, p Params, getter tdxtrust.HTTPSGetter, at time.Time) (*teetypes.VerificationResult, *time.Time, error) {
+func verifyTDXStatus(
+	ctx context.Context,
+	envelope teetypes.AttestationEvidence,
+	p Params,
+	getter tdxtrust.HTTPSGetter,
+	at time.Time,
+) (*teetypes.VerificationResult, *time.Time, error) {
 	if at.IsZero() {
 		at = time.Now()
 	}

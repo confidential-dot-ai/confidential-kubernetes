@@ -20,6 +20,8 @@ import (
 // The signed fixture rates this platform OutOfDate at the capture time.
 var recordedPCSTime = time.Date(2026, time.November, 17, 22, 30, 0, 0, time.UTC)
 
+const recordedPCSPath = "testdata/tdx-pcs-collateral.json"
+
 type recordedPCS struct {
 	responses map[string]struct {
 		Header map[string][]string `json:"header"`
@@ -54,9 +56,9 @@ func useRecordedPCS(t *testing.T, getter tdxtrust.HTTPSGetter) {
 	t.Cleanup(func() { pcsGetter, tdxCollateralTime = prevGetter, prevTime })
 }
 
-func loadRecordedPCS(t *testing.T) *recordedPCS {
+func loadRecordedPCS(t *testing.T, path string) *recordedPCS {
 	t.Helper()
-	data, err := os.ReadFile("testdata/tdx-pcs-collateral.json")
+	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,7 +78,7 @@ func TestVerifyTDXTCBStatus(t *testing.T) {
 	upToDate := []teetypes.TdxTcbStatus{teetypes.TdxUpToDate}
 
 	t.Run("OutOfDate platform is rejected when only UpToDate is accepted", func(t *testing.T) {
-		useRecordedPCS(t, loadRecordedPCS(t))
+		useRecordedPCS(t, loadRecordedPCS(t, recordedPCSPath))
 		_, _, err := VerifyWithCollateralExpiry(context.Background(), platform, evidence, Params{TDXTCBStatuses: upToDate})
 		if err == nil || !strings.Contains(err.Error(), "OutOfDate is not accepted") {
 			t.Fatalf("want an OutOfDate rejection, got %v", err)
@@ -87,7 +89,7 @@ func TestVerifyTDXTCBStatus(t *testing.T) {
 	})
 
 	t.Run("accepted status is reported with the collateral expiry", func(t *testing.T) {
-		pcs := loadRecordedPCS(t)
+		pcs := loadRecordedPCS(t, recordedPCSPath)
 		useRecordedPCS(t, pcs)
 		res, collateral, err := VerifyWithCollateralExpiry(context.Background(), platform, evidence, Params{
 			TDXTCBStatuses: []teetypes.TdxTcbStatus{teetypes.TdxUpToDate, teetypes.TdxOutOfDate},
@@ -107,7 +109,7 @@ func TestVerifyTDXTCBStatus(t *testing.T) {
 	})
 
 	t.Run("collateral rewritten to UpToDate fails its Intel signature", func(t *testing.T) {
-		pcs := loadRecordedPCS(t)
+		pcs := loadRecordedPCS(t, recordedPCSPath)
 		pcs.tamper = func(url string, body []byte) []byte {
 			if strings.Contains(url, "/tcb?") {
 				return bytes.ReplaceAll(body, []byte(`"OutOfDate"`), []byte(`"UpToDate"`))
@@ -132,7 +134,7 @@ func TestVerifyTDXTCBStatus(t *testing.T) {
 			{"data after the object", "/tcb?", ""},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
-				pcs := loadRecordedPCS(t)
+				pcs := loadRecordedPCS(t, recordedPCSPath)
 				pcs.tamper = func(url string, body []byte) []byte {
 					if !strings.Contains(url, tc.url) {
 						return body
@@ -158,7 +160,7 @@ func TestVerifyTDXTCBStatus(t *testing.T) {
 	})
 
 	t.Run("evidence that fails on its own is rejected without a fetch", func(t *testing.T) {
-		pcs := loadRecordedPCS(t)
+		pcs := loadRecordedPCS(t, recordedPCSPath)
 		useRecordedPCS(t, pcs)
 		_, _, err := VerifyWithCollateralExpiry(context.Background(), platform, evidence, Params{
 			TDXTCBStatuses: upToDate,
@@ -173,7 +175,7 @@ func TestVerifyTDXTCBStatus(t *testing.T) {
 	})
 
 	t.Run("Intel TCB info cannot grade the quote before its signed issue date", func(t *testing.T) {
-		useRecordedPCS(t, loadRecordedPCS(t))
+		useRecordedPCS(t, loadRecordedPCS(t, recordedPCSPath))
 		tdxCollateralTime = recordedPCSTime.Add(-time.Hour)
 		_, _, err := VerifyWithCollateralExpiry(t.Context(), platform, evidence, Params{
 			TDXTCBStatuses: []teetypes.TdxTcbStatus{teetypes.TdxUpToDate, teetypes.TdxOutOfDate},
@@ -184,7 +186,7 @@ func TestVerifyTDXTCBStatus(t *testing.T) {
 	})
 
 	t.Run("expired collateral is refused", func(t *testing.T) {
-		useRecordedPCS(t, loadRecordedPCS(t))
+		useRecordedPCS(t, loadRecordedPCS(t, recordedPCSPath))
 		tdxCollateralTime = recordedPCSTime.AddDate(0, 2, 0)
 		if _, _, err := VerifyWithCollateralExpiry(context.Background(), platform, evidence, Params{
 			TDXTCBStatuses: []teetypes.TdxTcbStatus{teetypes.TdxOutOfDate},
@@ -220,7 +222,7 @@ func TestVerifyTDXTCBStatus(t *testing.T) {
 	})
 
 	t.Run("without accepted statuses TDX verifies offline", func(t *testing.T) {
-		pcs := loadRecordedPCS(t)
+		pcs := loadRecordedPCS(t, recordedPCSPath)
 		useRecordedPCS(t, pcs)
 		res, collateral, err := VerifyWithCollateralExpiry(context.Background(), platform, evidence, Params{})
 		if err != nil {
@@ -244,7 +246,7 @@ func TestParseTDXTCBStatus(t *testing.T) {
 }
 
 func TestTDXCollateralExpiryIncludesCRLs(t *testing.T) {
-	responses := loadRecordedPCS(t).responses
+	responses := loadRecordedPCS(t, recordedPCSPath).responses
 	bodies := make(map[string][]byte, len(responses))
 	for url, response := range responses {
 		bodies[url] = response.Body
@@ -272,7 +274,7 @@ func TestTDXCollateralExpiryIncludesCRLs(t *testing.T) {
 }
 
 func TestPCSFetchRecovery(t *testing.T) {
-	fetch := collateralFetch{ctx: t.Context(), inner: loadRecordedPCS(t), bodies: make(map[string][]byte)}
+	fetch := collateralFetch{ctx: t.Context(), inner: loadRecordedPCS(t, recordedPCSPath), bodies: make(map[string][]byte)}
 	if _, _, err := fetch.Get("unavailable"); err == nil || fetch.failure() == nil {
 		t.Fatal("missing response must record a fetch failure")
 	}
