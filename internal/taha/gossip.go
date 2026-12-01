@@ -346,7 +346,7 @@ type Handoff struct {
 // handoff gives the keys to the pending replica at slot. Its attested
 // build must be accepted at the head the member entry follows and again at
 // the head the keys leave at: a new client, so a new handshake, under the
-// pins of that head. The giver's own build is not checked (U1).
+// pins of that head. The giver's own build is not checked.
 func (r *Replica) handoff(ctx context.Context, slot int) {
 	r.mu.Lock()
 	busy := r.handing[slot]
@@ -433,7 +433,10 @@ func (r *Replica) writeMember(ctx context.Context, slot int, key string, atteste
 	if errors.Is(err, errMemberWritten) || (err == nil && confirmed) {
 		return nil
 	}
-	return fmt.Errorf("member entry for slot %d not done: %v", slot, err)
+	if err == nil {
+		err = errors.New("a majority did not confirm it")
+	}
+	return fmt.Errorf("member entry for slot %d not done: %w", slot, err)
 }
 
 // attestedCall calls a replica over a fresh client pinned to state's builds.

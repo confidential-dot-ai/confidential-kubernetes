@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -28,18 +30,27 @@ type retiring struct {
 	pins    Pins
 	pinsErr error
 	checked []Pins
+	closed  []string // the client addresses of connections the server saw close
 }
 
 func newRetiring(t *testing.T, pins Pins) *retiring {
 	t.Helper()
 	r := &retiring{started: make(chan struct{}), release: make(chan struct{}), pins: pins}
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if req.URL.Path == "/slow" {
 			close(r.started)
 			<-r.release
 		}
 		fmt.Fprint(w, req.RemoteAddr)
 	}))
+	srv.Config.ConnState = func(c net.Conn, state http.ConnState) {
+		if state == http.StateClosed {
+			r.mu.Lock()
+			r.closed = append(r.closed, c.RemoteAddr().String())
+			r.mu.Unlock()
+		}
+	}
+	srv.StartTLS()
 	t.Cleanup(srv.Close)
 	// Registered after the server's close, so it runs first: a handler that
 	// started is let go whatever the test fails on.
@@ -197,5 +208,29 @@ func TestNewRetiringHTTPClient(t *testing.T) {
 	}
 	if err := rt.verify(Pins{})(nil, nil); !errors.Is(err, ErrUnpinned) {
 		t.Fatalf("a pool of empty pins checked its peer: %v", err)
+	}
+}
+
+// An idle connection checked against pins that changed is closed once a
+// request sees the change, not left open for a later request to find.
+func TestRetiredIdleConnectionIsClosed(t *testing.T) {
+	r := newRetiring(t, pinsOf(1))
+	first := r.mustConn(t)
+	r.set(pinsOf(2), nil)
+	if moved := r.mustConn(t); moved == first {
+		t.Fatalf("a request under new pins ran on the retired connection %s", first)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		r.mu.Lock()
+		closed := slices.Contains(r.closed, first)
+		r.mu.Unlock()
+		if closed {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the idle connection %s checked against the old pins stayed open", first)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }

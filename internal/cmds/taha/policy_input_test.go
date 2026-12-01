@@ -6,6 +6,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -217,8 +218,14 @@ func TestReadPolicyRefusesInvalidHistory(t *testing.T) {
 				}
 			}
 			before := prepareFiles(t, f.w.o.stateDir)
-			if _, err := f.w.readPolicy(context.Background(), f.target, f.entry); err == nil {
+			_, err := f.w.readPolicy(context.Background(), f.target, f.entry)
+			if err == nil {
 				t.Fatalf("invalid artifact, history or floor accepted: %v", err)
+			}
+			// Only other bytes at the artifact's position are a moved head,
+			// which the caller answers by reading again.
+			if moved := name == "held signature" || name == "held body"; errors.Is(err, errHeadMoved) != moved {
+				t.Fatalf("moved head = %v, want %v: %v", !moved, moved, err)
 			}
 			if !reflect.DeepEqual(before, prepareFiles(t, f.w.o.stateDir)) {
 				t.Fatal("refusal changed local state")
