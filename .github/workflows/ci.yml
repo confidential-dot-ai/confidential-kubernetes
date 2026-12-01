@@ -192,6 +192,9 @@ jobs:
       - name: Test the site collateral importer
         run: make test-site-collateral-import
 
+      - name: Test the site guest profile
+        run: sudo make test-site-guest-profile
+
       # The advisory mutation job only exercises the 0-mutant path on
       # script-only diffs; this guards the summary paths it skips.
       - name: mutation-check selftest
