@@ -80,8 +80,9 @@ func TestChartDefaultRendersReplacementStack(t *testing.T) {
 		// The CA watch keeps the served mesh CA tracking the live Trust Authority CA: a
 		// Trust Authority restart regenerates the mesh CA in-memory, and without the watch
 		// the /.well-known/mesh-ca.pem discovery endpoint serves the dead CA
-		// until the next scheduled renewal.
-		"--ca-watch-interval=1m",
+		// until the next scheduled renewal. At 10s it also moves the router's
+		// allowlist stamp within seconds of a write.
+		"--ca-watch-interval=10s",
 	)
 	if cert.RestartPolicy == nil || *cert.RestartPolicy != corev1.ContainerRestartPolicyAlways {
 		t.Fatalf("c8s-cert restartPolicy = %v, want Always", cert.RestartPolicy)
@@ -1502,7 +1503,7 @@ func TestChartRouterGetCertRedeemsASandboxToken(t *testing.T) {
 	if !ok {
 		t.Fatal("c8s-cert init container missing")
 	}
-	assertContainerArgs(t, cert, "--ca-watch-interval=1m")
+	assertContainerArgs(t, cert, "--ca-watch-interval=10s")
 	var mount *corev1.VolumeMount
 	for i, m := range cert.VolumeMounts {
 		if m.Name == "workload-claims" {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/x509"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -18,6 +19,7 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/allowlistclient"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/armtls"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/attestclient"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/types"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/workloadclaims"
 )
 
@@ -30,7 +32,8 @@ import (
 //     certificate under the pod's bound key, or an allowlist policy other than
 //     the one the leaf is stamped with;
 //   - in a guest, a changed pod snapshot renews at once;
-//   - a generation that stops validating is withdrawn, even mid-request.
+//   - a generation that stops validating is withdrawn, even mid-request, and
+//     so is one the Trust Authority refuses to renew.
 func renewLoop(
 	ctx context.Context,
 	cfg config,
@@ -259,7 +262,7 @@ func (r *renewer) renew(ctx context.Context) error {
 		return err
 	}
 	if err != nil {
-		if withdrawalErr := r.creds.withdrawUnusable(time.Now()); withdrawalErr != nil {
+		if withdrawalErr := r.creds.withdrawAfterFailure(err, time.Now()); withdrawalErr != nil {
 			return withdrawalErr
 		}
 	}
@@ -424,6 +427,21 @@ func refused(err error) bool {
 		return status.Status == http.StatusForbidden || status.Status == http.StatusTooManyRequests
 	}
 	return errors.Is(err, workloadclaims.ErrSandboxRefused)
+}
+
+// refusedByTA reports a Trust Authority refusal that ends the published
+// generation: 403 measurement_denied, which the TA answers only after the
+// evidence verified, when the node or Pod image it measured is no longer
+// admitted. csr_denied cannot be told apart from a refusal given before the
+// requester is authenticated, or from an inventory the TA did not reach, so
+// it, like every other failure, keeps the generation and retries.
+func refusedByTA(err error) bool {
+	var status *attestclient.StatusError
+	if !errors.As(err, &status) || status.Status != http.StatusForbidden {
+		return false
+	}
+	var refusal types.ErrorResponse
+	return json.Unmarshal([]byte(status.Body), &refusal) == nil && refusal.Error == types.ErrorCodeMeasurementDenied
 }
 
 // consecutiveRefusals is the consecutive refusal count after a request that

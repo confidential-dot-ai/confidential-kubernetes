@@ -388,7 +388,7 @@ func obtainCertWithRetry(ctx context.Context, cfg config, client attestclient.Cl
 	ctx, cancel := generationValidityContext(ctx, creds.current)
 	defer cancel()
 	defer func() {
-		err = errors.Join(err, creds.withdrawUnusable(time.Now()))
+		err = errors.Join(err, creds.withdrawAfterFailure(err, time.Now()))
 	}()
 	if cfg.InitialRetryTimeout <= 0 {
 		return obtainCertFn(ctx, cfg, client, creds)
@@ -402,6 +402,11 @@ func obtainCertWithRetry(ctx context.Context, cfg config, client attestclient.Cl
 	})
 	_, err = backoff.Retry(ctx, func() (struct{}, error) {
 		err := obtainCertFn(ctx, cfg, client, creds)
+		if err != nil {
+			if withdrawalErr := creds.withdrawAfterFailure(err, time.Now()); withdrawalErr != nil {
+				return struct{}{}, backoff.Permanent(errors.Join(err, withdrawalErr))
+			}
+		}
 		refusals = consecutiveRefusals(refusals, err)
 		return struct{}{}, err
 	},
@@ -483,6 +488,7 @@ func obtainCert(ctx context.Context, cfg config, client attestclient.Client, cre
 		return err
 	}
 	creds.noteClockSkew(generation.Leaf, t0, t1)
+	generation.deadline = issuanceDeadline(t0, generation.Leaf)
 	if err := creds.publish(generation, time.Now()); err != nil {
 		return err
 	}

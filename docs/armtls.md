@@ -167,8 +167,9 @@ get-cert measures the skew on each issuance. The TA stamps `notBefore` after
 the request leaves (t0) and before the response arrives (t1), at one-second
 resolution, so the TA's clock minus the node's lies in
 [`notBefore` − t1, `notBefore` + 1 s − t0]. get-cert warns once when that range
-lies wholly outside ±2 s, and logs again when it no longer does. When it
-withdraws a generation it logs the expiry and the local time.
+lies wholly outside ±2 s, and logs again when it no longer does. The same t0
+starts the generation's issuance deadline (below). When it withdraws a
+generation it logs the expiry and the local time.
 
 ## get-cert and the mesh endpoint
 
@@ -182,7 +183,12 @@ its CA's, whichever expires first. A one-minute router leaf arriving with four
 seconds of local validity left is due for renewal within two seconds. A failed
 request backs off. A replacement with the same expiry also keeps a retry delay
 so that a CA nearing expiry cannot drive ever more frequent requests. The mesh
-withdraws unusable credentials at expiry.
+withdraws unusable credentials at expiry. A generation also ends at the
+lifetime its leaf states, counted on the pod's monotonic clock from just before
+the request, so a wall clock set back does not extend it; a restarted get-cert
+has lost that reading and goes by NotAfter. get-cert withdraws a generation the
+TA refuses to renew because the node or Pod image it measured is no longer
+admitted (403 `measurement_denied`); any other failure keeps it and retries.
 
 Between renewals `--ca-watch-interval` polls
 the TA, so a renewed mesh CA or a stale stamped policy snapshot is picked up early.

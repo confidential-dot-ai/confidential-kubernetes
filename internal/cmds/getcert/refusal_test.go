@@ -1,12 +1,15 @@
 package getcert
 
 import (
+	"context"
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"net/http"
 	"testing"
 	"time"
 
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/allowlistclient"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/attestclient"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/workloadclaims"
 )
@@ -83,5 +86,37 @@ func TestObtainCertWithRetryBacksOffOnRefusal(t *testing.T) {
 	// fits at most 8 in 400ms.
 	if n := len(attempts()); n < 2 || n > 8 {
 		t.Fatalf("%d attempts in %v, want 2-8 on a doubling backoff", n, cfg.InitialRetryTimeout)
+	}
+}
+
+// A refusal of the measured image withdraws the published generation at once;
+// csr_denied, which the TA also gives before it authenticates a requester, a
+// rate limit or an outage keeps it while it validates.
+func TestRenewalWithdrawsOnRefusal(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		err       error
+		withdrawn bool
+	}{
+		{"measurement denied", fmt.Errorf("attestation failed: %w", &attestclient.StatusError{Status: http.StatusForbidden, Body: `{"error":"measurement_denied","message":"node identity not allowed"}`}), true},
+		{"csr denied", fmt.Errorf("attestation failed: %w", &attestclient.StatusError{Status: http.StatusForbidden, Body: `{"error":"csr_denied","message":"sandbox token rejected"}`}), false},
+		{"rate limit", &attestclient.StatusError{Status: http.StatusTooManyRequests}, false},
+		{"outage", errors.New("issuer unavailable"), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			creds := publishedCredentials(t, newTestCA(t), time.Hour)
+			old := obtainCertFn
+			t.Cleanup(func() { obtainCertFn = old })
+			obtainCertFn = func(context.Context, config, attestclient.Client, *credentials) error { return tc.err }
+			r := newRenewer(config{RenewInterval: time.Hour}, attestclient.Client{}, allowlistclient.Client{}, creds)
+			defer r.stop()
+			if err := r.renew(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			_, err := storedGeneration(creds.volume)
+			if withdrawn := errors.Is(err, errNoGeneration); withdrawn != tc.withdrawn || (creds.current == nil) != tc.withdrawn {
+				t.Fatalf("after %v: withdrawn = %v (stored: %v), want %v", tc.err, withdrawn, err, tc.withdrawn)
+			}
+		})
 	}
 }

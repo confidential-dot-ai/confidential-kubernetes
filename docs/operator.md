@@ -321,8 +321,13 @@ detectable only by pinning the route digest or the operator keys.
   serving advertises it before it takes effect. A write replaced before it
   takes effect never does. After a TA restart nodes wait a full delay for any
   allowlist. When its certificate expires the router
-  retires every backend pool and dials nothing until it renews.
-  After withdrawing expired credentials, get-cert retries issuance with jittered
+  retires every backend pool and dials nothing until it renews. get-cert also
+  withdraws the router's credentials when the TA refuses to renew them because
+  the node image is no longer admitted (403 `measurement_denied`), and at
+  the end of their lifetime counted on the pod's monotonic clock, whatever the
+  wall clock says. The router's `--ca-watch-interval` is 10s, so its stamp
+  follows a write within seconds.
+  After withdrawing credentials, get-cert retries issuance with jittered
   exponential backoff from `--initial-retry-interval` (2s by default). A successful
   issuance resets that backoff; TA refusals use their separate backoff.
   Its nginx supervisor checks credentials every five seconds, stops nginx on

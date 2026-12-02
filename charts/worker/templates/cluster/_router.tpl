@@ -152,7 +152,7 @@ securityContext:
   (printf "--discovery-public-tls-mode-file=%s/front-door-mode" $settings)
   (printf "--discovery-public-tls-hostnames-file=%s/hostnames" $settings)
   (printf "--discovery-mesh-ca-url=%s" (include "router.meshCAPath" .))
-  "--ca-watch-interval=1m"
+  "--ca-watch-interval=10s"
   (printf "--expected-workload=%s" (include "c8s.routerWorkloadName" .))
   | toJson -}}
 {{- end -}}
