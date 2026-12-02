@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -88,6 +89,29 @@ func TestNewWritesTheDocumentItsFlagsName(t *testing.T) {
 	}
 	if doc.Kubernetes != want {
 		t.Fatalf("kubernetes = %+v, want %+v", doc.Kubernetes, want)
+	}
+}
+
+// A trusted PROXY peer alone drafts a router block.
+func TestNewDraftsTheProxyProtocolPeers(t *testing.T) {
+	pinPath, caPath := newFiles(t, "192.168.0.0/16")
+	args := append([]string{
+		"--ta-address", "ta.acme.example:8443",
+		"--ta-pin", pinPath,
+		"--tls-san", "c8s.acme.example",
+		"--router-proxy-protocol-peer", "10.0.0.0/8",
+		"--router-proxy-protocol-peer", "2001:db8::/32",
+	}, kubernetesFlags(caPath)...)
+	stdout, err := runNew(t, args...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := Parse([]byte(stdout))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"10.0.0.0/8", "2001:db8::/32"}; doc.Router == nil || !slices.Equal(doc.Router.ProxyProtocolPeers, want) {
+		t.Fatalf("router = %+v, want proxyProtocolPeers %v", doc.Router, want)
 	}
 }
 
