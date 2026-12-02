@@ -7,8 +7,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/fileutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/initdata"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/readutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/armtls"
@@ -26,6 +29,29 @@ const (
 	siteMode  = "site"
 	stockMode = "stock"
 )
+
+// VerifierGenerationFile is where a guest's attestation-api loads its
+// generation from, once, when it starts.
+const VerifierGenerationFile = "/run/attestation-api/generation.json"
+
+// StageVerifierGeneration writes the generation launchFile carries to path,
+// which must not exist. It writes nothing for a connected cluster's launch file.
+//
+// INVARIANT: launchFile is not proven here. CheckVerifierCollateral holds the
+// attestation-api to the proven launch file before the guest serves.
+func StageVerifierGeneration(launchFile []byte, path string) error {
+	launchGeneration, err := initdata.LaunchGeneration(launchFile)
+	if err != nil {
+		return err
+	}
+	if isConnected := launchGeneration == nil; isConnected {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	return fileutil.WriteNew(path, launchGeneration, 0o444)
+}
 
 // CheckVerifierCollateral requires the attestation-api to verify with the
 // generation launchFile carries, or in stock mode when it carries none.
