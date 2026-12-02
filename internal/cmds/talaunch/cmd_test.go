@@ -70,8 +70,19 @@ func writeInput(t *testing.T, name, content string) string {
 	return path
 }
 
-// inputs are the flags every test varies from.
+// inputs are the flags every test varies from: a cluster whose Trust
+// Authority runs on SEV-SNP.
 func inputs(t *testing.T, out string) []string {
+	t.Helper()
+	return append(clusterInputs(t, out),
+		"--image-manifest", writeInput(t, "manifest.json", imageManifest(t)),
+		"--platform", "sev-snp",
+		"--vcpus", "4",
+	)
+}
+
+// clusterInputs are the flags that do not name the Trust Authority's platform.
+func clusterInputs(t *testing.T, out string) []string {
 	t.Helper()
 	return []string{"new",
 		"--out", out,
@@ -82,9 +93,6 @@ func inputs(t *testing.T, out string) []string {
 		"--node-cidr", "10.0.0.0/24",
 		"--pod-cidr", "10.42.0.0/16",
 		"--service-cidr", "10.43.0.0/16",
-		"--image-manifest", writeInput(t, "manifest.json", imageManifest(t)),
-		"--platform", "sev-snp",
-		"--vcpus", "4",
 	}
 }
 
