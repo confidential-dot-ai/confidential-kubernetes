@@ -1,0 +1,21 @@
+# config.toml on the loopback bind, verifying from the generation the launch file carries.
+
+[server]
+bind = "127.0.0.1:8400"
+
+[server.tls]
+enabled = false
+
+[auth]
+api_keys = []
+
+[token]
+enabled = false
+
+[attestation]
+enabled = true
+platforms = ["snp", "tdx"]
+
+[verify.site]
+generation = "/run/attestation-api/generation.json"
+local_gpu_verification = false
