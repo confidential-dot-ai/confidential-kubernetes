@@ -110,3 +110,38 @@ func TestBoundHostSourceBoundsTheSymlinkHops(t *testing.T) {
 		}
 	}
 }
+
+// Without --image-root, `worker floor` pins every host source as written, as
+// it did before the flag, so a build that does not pass it keeps its floor.
+func TestFloorCmdPinsHostSourcesAsWrittenWithoutAnImageRoot(t *testing.T) {
+	dir := t.TempDir()
+	templatePath := filepath.Join(dir, "floor-template.yaml")
+	if err := os.WriteFile(templatePath, renderedTemplate(t), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	pods := filepath.Join(dir, "static-pods")
+	if err := os.Mkdir(pods, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(staticPodTree, "dcgm-exporter.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pods, "dcgm-exporter.yaml"), data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(dir, "image-policy.yaml")
+	cmd := NewFloorCmd()
+	cmd.SetArgs([]string{"--floor-template", templatePath, "--static-pods", pods, "--out", out})
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	floor, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rules := workloadsOf(t, floor)["dcgm-exporter"].Containers[0].Mounts.Rules
+	if len(rules) != 1 || rules[0].Source != "/usr/lib/x86_64-linux-gnu/libnvidia-ml.so.1" {
+		t.Fatalf("dcgm-exporter mount rules = %+v, want the library pinned as written", rules)
+	}
+}
