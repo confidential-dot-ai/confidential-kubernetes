@@ -33,11 +33,28 @@ if grep -qF -- '"$@"' "$build"; then
   exit 1
 fi
 
-# The Trust Authority is one static binary, so the profile adds no package to the image
-# and installs no second service: everything else would be attack surface on
-# the trust root's VM.
-if grep -qE '^Packages=' "$profile/mkosi.conf"; then
-  echo "::error::$profile/mkosi.conf declares image packages; the Trust Authority needs none beyond the base and attest profiles"
+# The Trust Authority is one static binary. The profile adds one package,
+# chrony, because every leaf's validity is stamped from this VM's clock, and
+# enables no service beyond chrony and the Trust Authority: everything else
+# would be attack surface on the trust root's VM. mkosi reads every
+# whitespace- or comma-separated field of a Packages= line and its continuation
+# lines, across blank and comment lines, as a package, so the gate does too.
+# It reads mkosi.conf only, so the profile may carry no drop-in directory.
+if [ -e "$profile/mkosi.conf.d" ]; then
+  echo "::error::$profile/mkosi.conf.d must not exist; the gate reads the profile's packages from $profile/mkosi.conf only"
+  exit 1
+fi
+packages=$(awk '
+  {
+    if (/^Packages[[:space:]]*=/) { on = 1; sub(/^Packages[[:space:]]*=/, "") }
+    else if (/^[^[:space:]#]/) on = 0
+    if (!on || /^[[:space:]]*#/) next
+    gsub(/,/, " ")
+    for (i = 1; i <= NF; i++) print $i
+  }
+' "$profile/mkosi.conf" | sort | tr '\n' ' ')
+if [ "$packages" != "chrony " ]; then
+  echo "::error::$profile/mkosi.conf may add only chrony beyond the base and attest profiles, got: ${packages:-none}"
   exit 1
 fi
 # confos's SNP kernel replaces a report's REPORT_DATA with its
@@ -52,8 +69,9 @@ if [ "$units" != "ta.service " ]; then
   echo "::error::$profile/mkosi.extra may install ta.service only, got: ${units:-none}"
   exit 1
 fi
-if ! grep -qx 'enable ta.service' "$preset"; then
-  echo "::error::$preset must enable ta.service; an unenabled unit never runs"
+enabled=$(awk '$1 == "enable"' "$preset" | sort | tr '\n' ' ')
+if [ "$enabled" != "enable chrony.service enable ta.service " ]; then
+  echo "::error::$preset must enable exactly chrony.service and ta.service, got: ${enabled:-none}"
   exit 1
 fi
 if ! grep -qF -- '"$STAGE_DIR/usr/local/bin/c8s"' "$profile/mkosi.sync"; then

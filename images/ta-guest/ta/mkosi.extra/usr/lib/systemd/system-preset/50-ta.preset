@@ -1,3 +1,6 @@
-# Presets are applied at image build time. The Trust Authority is the only service this
-# profile adds; the attester comes from the attest profile.
+# Presets are applied at image build time. The Trust Authority and chrony are the
+# only services this profile enables; the attester comes from the attest profile.
+enable chrony.service
 enable ta.service
+# Nothing waits for sync, and its PrivateUsers=yes fails without user namespaces.
+disable chrony-wait.service

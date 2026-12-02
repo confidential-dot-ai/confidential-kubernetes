@@ -470,7 +470,9 @@ func obtainCert(ctx context.Context, cfg config, client attestclient.Client, cre
 	}
 
 	slog.Info("requesting certificate from the Trust Authority", "ta_url", cfg.TAURL, "san", cfg.SAN, "instance_id", creds.instanceID)
+	t0 := time.Now()
 	result, err := client.ObtainCertificateWithSandboxContext(ctx, cfg.AttestationApiURL, string(csrPEM), challenge.Challenge, sandboxToken)
+	t1 := time.Now()
 	if err != nil {
 		return fmt.Errorf("attestation failed: %w", err)
 	}
@@ -480,6 +482,7 @@ func obtainCert(ctx context.Context, cfg config, client attestclient.Client, cre
 	if err != nil {
 		return err
 	}
+	creds.noteClockSkew(generation.Leaf, t0, t1)
 	if err := creds.publish(generation, time.Now()); err != nil {
 		return err
 	}
