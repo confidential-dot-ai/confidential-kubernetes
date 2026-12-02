@@ -35,8 +35,10 @@ of its own.
   [Identity comes from hardware evidence](guarantees.md#identity-comes-from-hardware-evidence).
 - **Edit or roll back a volume's ciphertext**: an immutable volume's dm-verity
   tree sits inside the encryption, so a changed block surfaces as an I/O error,
-  and the wrong disk fails closed on the key or the root hash; a `--mutable`
-  volume has no tree, so keep such data immutable ([volumes.md](volumes.md));
+  and the wrong disk fails closed on the key or the root hash; an
+  `--unencrypted` volume's tree is in the clear, but its root hash comes from
+  the TA, so the same holds; a `--mutable` volume has no tree, so keep such
+  data immutable ([volumes.md](volumes.md));
   [Data stays in the TEE](guarantees.md#data-stays-in-the-tee).
 
 ## The Kubernetes control plane and the cluster administrator

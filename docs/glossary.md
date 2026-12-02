@@ -56,8 +56,8 @@ CVM mode is [overview.md](overview.md#cvm-modes-and-hardware-platforms).
 | **Workload data** | | |
 | `c8s-secret` | Injected sidecar that fetches a pod's granted secrets and writes them to files. | [secrets.md](secrets.md) |
 | `c8s-volume` | Injected sidecar that fetches a pod's volume keys and has the node open them. | [volumes.md](volumes.md) |
-| encrypted volume | Host-stored disk opened inside the CVM; immutable by default, writable with `--mutable`. | [volumes.md](volumes.md) |
-| key blob | A volume's key, held in the TA and in the escrow file you keep. | [volumes.md](volumes.md) |
+| encrypted volume | Host-stored disk opened inside the CVM; immutable by default, writable with `--mutable`, or immutable and readable by the host with `--unencrypted`. | [volumes.md](volumes.md) |
+| key blob | A volume's key, none when unencrypted, and root hash, held in the TA and in the escrow file you keep. | [volumes.md](volumes.md) |
 | secret store | the TA's in-memory store of values, each addressed by a store path. | [secrets.md](secrets.md) |
 | volumed | Node agent that opens an entitled pod's encrypted volumes and mounts them in. | [volumes.md](volumes.md) |
 | **Ingress and routing** | | |

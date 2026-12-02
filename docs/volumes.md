@@ -2,7 +2,9 @@
 
 On a confidential node, a volume's plaintext exists only inside that node's CVM,
 and the Trust Authority (TA) releases its key only to a pod whose containers match an entitled
-allowlist entry; every pod on the node shares that boundary.
+allowlist entry; every pod on the node shares that boundary. An unencrypted
+volume, built for public data, is the exception: the host can read it, and the
+TEE still checks every read against its root hash.
 
 Guarantee: [Data stays in the TEE](guarantees.md#data-stays-in-the-tee),
 [Only allowlisted code runs](guarantees.md#only-allowlisted-code-runs).
@@ -21,13 +23,14 @@ key must also be in the store first: the fetcher only reads.
 
 ## The artifact
 
-`c8s volume create` builds an immutable image, or writable with `--mutable`.
+`c8s volume create` builds an immutable image, writable with `--mutable`, or
+immutable and unencrypted with `--unencrypted`.
 
-| | immutable (default) | mutable (`--mutable`) |
-|---|---|---|
-| filesystem | erofs, read-only by construction | ext4, read-write |
-| integrity | dm-verity, hash tree inside the encryption | none |
-| confidentiality | plain dm-crypt, `aes-xts-plain64`, 512-bit key, 512-byte sectors | same |
+| | immutable (default) | mutable (`--mutable`) | unencrypted (`--unencrypted`) |
+|---|---|---|---|
+| filesystem | erofs, read-only by construction | ext4, read-write | erofs, read-only by construction |
+| integrity | dm-verity, hash tree inside the encryption | none | dm-verity, hash tree after the filesystem |
+| confidentiality | plain dm-crypt, `aes-xts-plain64`, 512-bit key, 512-byte sectors | same | none: the host reads the contents |
 
 The pieces are the standard Linux ones: `dm-crypt` is the kernel's block-layer
 encryption and `aes-xts-plain64` its usual full-disk mode; `erofs` is a
@@ -37,6 +40,14 @@ against a root hash.
 A mutable volume trades integrity away: dm-verity cannot cover a writable
 device, so the host can flip bits or roll it back undetected. On an immutable
 volume both are detected, but lazily: a modified block surfaces as an I/O error.
+
+An unencrypted volume trades confidentiality away, for data that is public
+anyway, such as open model weights. Its integrity is the immutable volume's:
+the root hash comes from the TA, so the host cannot swap the contents. The host
+also sees which blocks are read, and with a public layout, which files: do not
+put data there whose access pattern is private. It is built in place at
+`--out` with no encryption pass, so `--jobs` and `--work-dir` do not apply,
+and it cannot be `--mutable`.
 
 There is no LUKS header. Its on-disk metadata is protected only by a checksum
 the host can recompute, and the TEE would parse it with root privilege on every
@@ -57,6 +68,8 @@ and nothing else.
 The root hash rides here rather than in an annotation or the entry because it is
 the integrity anchor, and an anchor the host can edit anchors nothing. A mutable
 blob carries `"mutable": true` and no tree; one with both or neither is refused.
+An unencrypted blob carries `"unencrypted": true`, the tree and no key; one with
+a key, without a tree or marked mutable is refused.
 
 The required `name` is the name passed to `volume create --name`.
 `get-volume` and `volumed` require it to match the requested volume name before
@@ -67,7 +80,9 @@ for blobs sharing a name.
 ### Keep the escrow file
 
 `--escrow-out` is required, written `0600`, and refuses to overwrite. It is the
-only copy of the key outside the TA. A TA replica set keeps it sealed in its
+only copy of the key outside the TA. An unencrypted volume's escrow file holds
+no secret, but its root hash decides what pods read: keep it where nobody can
+edit it, and write it back the same way. A TA replica set keeps it sealed in its
 store ([ta-ha.md](ta-ha.md#secrets)): there, store it with `c8s secrets put`
 after `volume create`. The set loses it with the store's copy or with every
 replica, and the escrow file writes it back. A single TA holds secrets in
@@ -83,7 +98,8 @@ whole recovery, and what else a restart drops, is in
 
 ### The device
 
-The image is ciphertext, so it travels by any means, including through the host.
+The image is ciphertext, or public when unencrypted, so it travels by any
+means, including through the host.
 The node finds it as a raw block device whose disk serial is `c8s-vol-<name>`.
 That serial is a selector, not a trust input: the host chooses it, so the wrong
 device fails closed on the key or the root hash. A volume has to be a device

@@ -219,3 +219,53 @@ func TestDecodeBlobRejectsMissingName(t *testing.T) {
 		t.Fatal("accepted a nameless blob")
 	}
 }
+
+func TestUnencryptedBlobRoundTripsWithNoKey(t *testing.T) {
+	b, err := NewUnencryptedBlob("weights", validVerity())
+	if err != nil {
+		t.Fatalf("new blob: %v", err)
+	}
+	raw, err := b.Marshal()
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if strings.Contains(string(raw), `"key"`) {
+		t.Errorf("unencrypted blob carries a key field: %s", raw)
+	}
+	got, err := DecodeBlob(raw)
+	if err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if !got.Unencrypted || got.Mutable || got.Verity == nil || *got.Verity != validVerity() {
+		t.Fatalf("decoded %+v", got)
+	}
+	if _, err := got.DecodeKey(); err == nil {
+		t.Error("decoded a key from an unencrypted blob")
+	}
+}
+
+// Unencrypted is immutable and keyless: a key would be ignored, and a writable
+// volume with neither key nor tree would protect nothing.
+func TestValidateRejectsUnencryptedWithKeyOrMutable(t *testing.T) {
+	withKey := validBlob(t)
+	withKey.Unencrypted = true
+	if err := withKey.Validate(); err == nil {
+		t.Error("accepted an unencrypted blob carrying a key")
+	}
+
+	mutable := Blob{Type: BlobType, Name: "weights", Unencrypted: true, Mutable: true}
+	if err := mutable.Validate(); err == nil {
+		t.Error("accepted a mutable unencrypted blob")
+	}
+
+	noTree := Blob{Type: BlobType, Name: "weights", Unencrypted: true}
+	if err := noTree.Validate(); err == nil {
+		t.Error("accepted an unencrypted blob without verity geometry")
+	}
+
+	noKey := validBlob(t)
+	noKey.Key = ""
+	if err := noKey.Validate(); err == nil {
+		t.Error("accepted an encrypted blob without a key")
+	}
+}
