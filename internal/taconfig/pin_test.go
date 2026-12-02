@@ -122,3 +122,36 @@ func TestPinOnTDXPinsTheBuildRegistersOnly(t *testing.T) {
 		t.Fatalf("registers = %v", image.Registers)
 	}
 }
+
+// A Kata guest's launch file is an initdata document. On TDX it is bound in
+// MRCONFIGID, which a Trust Authority starts from only beside an untouched
+// RTMR[3]; on SEV-SNP HOST_DATA binds it as it binds any launch file.
+func TestKataPinBindsTheDocumentAsItsFamilyReadsIt(t *testing.T) {
+	document := func(algorithm string) []byte {
+		return fmt.Appendf(nil, "algorithm = %q\n[data]\n\"ta-config.yaml\" = '''\nschemaVersion: c8s-ta/v1\n'''\n\"policy.rego\" = '''\npackage agent_policy\n'''\n", algorithm)
+	}
+	tdx, err := KataPin(tdxManifest(t), teetypes.FamilyTDX, nil, document(InitdataAlgorithmTDX))
+	if err != nil {
+		t.Fatal(err)
+	}
+	image := parsePin(t, tdx).Images[0]
+	if !image.LaunchFileInInitData || !bytes.Equal(image.Registers[3], make([]byte, refvalues.DigestSize)) || len(image.Registers) != 3 {
+		t.Fatalf("TDX pin: in initdata %v, registers %v", image.LaunchFileInInitData, image.Registers)
+	}
+	snp, err := KataPin(snpManifest(t), teetypes.FamilySNP, []int{2}, document(InitdataAlgorithmSNP))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if image := parsePin(t, snp).Images[0]; image.LaunchFileInInitData || !bytes.Equal(image.LaunchFile, document(InitdataAlgorithmSNP)) {
+		t.Fatalf("SEV-SNP pin: %+v", image)
+	}
+	for name, file := range map[string][]byte{
+		"a bare configuration":       []byte("schemaVersion: c8s-ta/v1\n"),
+		"another family's algorithm": document(InitdataAlgorithmSNP),
+		"another schema":             bytes.Replace(document(InitdataAlgorithmTDX), []byte("c8s-ta/v1"), []byte("other"), 1),
+	} {
+		if _, err := KataPin(tdxManifest(t), teetypes.FamilyTDX, nil, file); err == nil {
+			t.Errorf("%s: pinned", name)
+		}
+	}
+}

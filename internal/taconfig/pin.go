@@ -8,6 +8,7 @@ import (
 	"github.com/confidential-dot-ai/attestation-go/attestation/teetypes"
 	"github.com/confidential-dot-ai/attestation-go/refvalues"
 	"github.com/confidential-dot-ai/attestation-go/remote"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/initdata"
 )
 
 // pinName names the Trust Authority image in the pin document; entries are matched on
@@ -33,6 +34,30 @@ func ParsePlatform(platform string) (teetypes.Family, error) {
 // launch digest varies with the vCPU count; a TDX tuple holds for every VM
 // shape and takes no count.
 func Pin(manifestPath string, family teetypes.Family, vcpus []int, config []byte) ([]byte, error) {
+	return pin(manifestPath, family, vcpus, config, false)
+}
+
+// KataPin is [Pin] for a guest a Kata Containers runtime launches on an
+// initdata document: on TDX the document is bound in MRCONFIGID, which a
+// Trust Authority starts from only beside an untouched RTMR[3], so the pin
+// names that field and holds the register to zero.
+func KataPin(manifestPath string, family teetypes.Family, vcpus []int, document []byte) ([]byte, error) {
+	if len(document) > initdata.MaxSize {
+		return nil, fmt.Errorf("the initdata document is %d bytes, over the %d one may be", len(document), initdata.MaxSize)
+	}
+	if _, algorithm, err := initdata.Read(document); err != nil {
+		return nil, err
+	} else if algorithm == "" {
+		return nil, errors.New("a Kata Trust Authority pin binds an initdata document, and the launch file is a bare configuration")
+	}
+	// Held to what every reader of a Trust Authority pin holds it to.
+	if err := initdata.CheckTrustAuthority(document, family); err != nil {
+		return nil, err
+	}
+	return pin(manifestPath, family, vcpus, document, family == teetypes.FamilyTDX)
+}
+
+func pin(manifestPath string, family teetypes.Family, vcpus []int, config []byte, inInitData bool) ([]byte, error) {
 	if len(config) == 0 {
 		return nil, errors.New("a Trust Authority pin binds a launch file: the configuration is empty")
 	}
@@ -52,6 +77,13 @@ func Pin(manifestPath string, family teetypes.Family, vcpus []int, config []byte
 	}
 	for i := range images {
 		images[i].LaunchFile = slices.Clone(config)
+		if inInitData {
+			images[i].LaunchFileInInitData = true
+			if images[i].Registers == nil {
+				images[i].Registers = map[int][]byte{}
+			}
+			images[i].Registers[3] = make([]byte, len(images[i].Digest))
+		}
 	}
 	return refvalues.Format(refvalues.ReferenceValues{
 		Family: family,
