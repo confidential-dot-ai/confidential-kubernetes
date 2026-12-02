@@ -3,13 +3,16 @@
 package initdata
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 
 	toml "github.com/pelletier/go-toml/v2"
+	"gopkg.in/yaml.v3"
 
 	"github.com/confidential-dot-ai/attestation-go/attestation/teetypes"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/generation"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/yamlutil"
 )
 
@@ -149,22 +152,61 @@ func CheckTrustAuthority(launchFile []byte, family teetypes.Family) error {
 	if err != nil {
 		return err
 	}
-	// Decoded as the Trust Authority decodes it, so what it refuses for its
-	// form, an anchor or a repeated key, is refused here too.
-	tree, err := yamlutil.DecodeTree(configuration)
-	if err != nil {
-		return fmt.Errorf("the configuration the launch file carries: %w", err)
-	}
 	var declared struct {
 		SchemaVersion string `yaml:"schemaVersion"`
 	}
-	if err := tree.Decode(&declared); err != nil {
-		return fmt.Errorf("the configuration the launch file carries is not a YAML mapping: %w", err)
+	if err := decodeKeys(configuration, &declared); err != nil {
+		return err
 	}
 	if declared.SchemaVersion != ConfigSchema {
 		return fmt.Errorf("the configuration the launch file carries declares schemaVersion %q, want %q", declared.SchemaVersion, ConfigSchema)
 	}
 	return nil
+}
+
+// decodeKeys decodes the keys of a configuration that out names and ignores
+// the rest. It decodes as the Trust Authority does, so what that refuses for
+// its form, an anchor or a repeated key, is refused here too.
+func decodeKeys(configuration []byte, out any) error {
+	tree, err := yamlutil.DecodeTree(configuration)
+	if err != nil {
+		return fmt.Errorf("the configuration the launch file carries: %w", err)
+	}
+	if err := tree.Decode(out); err != nil {
+		return fmt.Errorf("the configuration the launch file carries is not a YAML mapping: %w", err)
+	}
+	return nil
+}
+
+// LaunchGeneration returns the generation file a launch file's configuration
+// carries, which makes its cluster offline; nil for a connected cluster.
+// The file is returned byte for byte.
+func LaunchGeneration(launchFile []byte) ([]byte, error) {
+	configuration, _, err := Read(launchFile)
+	if err != nil {
+		return nil, err
+	}
+	var carried struct {
+		Collateral yaml.Node `yaml:"collateral"`
+	}
+	if err := decodeKeys(configuration, &carried); err != nil {
+		return nil, err
+	}
+	if keyIsAbsent := carried.Collateral.IsZero(); keyIsAbsent {
+		return nil, nil
+	}
+	if !isString(carried.Collateral) {
+		return nil, errors.New("the configuration the launch file carries names a collateral that is not a generation file")
+	}
+	file := []byte(carried.Collateral.Value)
+	if _, err := generation.Parse(file); err != nil {
+		return nil, fmt.Errorf("the configuration the launch file carries names a collateral that is not a generation file: %w", err)
+	}
+	return file, nil
+}
+
+func isString(value yaml.Node) bool {
+	return value.Kind == yaml.ScalarNode && value.Tag == "!!str"
 }
 
 // CheckIfTrustAuthority is [Check] for a launch file that is an initdata
