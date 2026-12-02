@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -76,5 +77,36 @@ func TestStaticPodEntryPinsTheBoundHostSource(t *testing.T) {
 	rules := w.Containers[0].Mounts.Rules
 	if len(rules) != 1 || rules[0].Source != "/usr/lib/x86_64-linux-gnu/libnvidia-ml.so.595.71.05" {
 		t.Fatalf("dcgm-exporter mount rules = %+v, want the library's target pinned", rules)
+	}
+}
+
+// A host source follows at most maxSymlinkHops links, as the kernel's
+// MAXSYMLINKS bounds a lookup: a chain of exactly that many resolves and one
+// link more is refused.
+func TestBoundHostSourceBoundsTheSymlinkHops(t *testing.T) {
+	for _, tc := range []struct {
+		links   int
+		refused bool
+	}{{maxSymlinkHops, false}, {maxSymlinkHops + 1, true}} {
+		root := t.TempDir()
+		if err := os.WriteFile(filepath.Join(root, "target"), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		for i := range tc.links {
+			target := "target"
+			if i < tc.links-1 {
+				target = fmt.Sprintf("l%d", i+1)
+			}
+			if err := os.Symlink(target, filepath.Join(root, fmt.Sprintf("l%d", i))); err != nil {
+				t.Fatal(err)
+			}
+		}
+		got, err := boundHostSource(root, "/l0")
+		switch {
+		case tc.refused && err == nil:
+			t.Errorf("a chain of %d links resolved to %q, want a refusal", tc.links, got)
+		case !tc.refused && (err != nil || got != "/target"):
+			t.Errorf("a chain of %d links = %q, %v; want /target", tc.links, got, err)
+		}
 	}
 }
