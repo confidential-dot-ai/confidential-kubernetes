@@ -10,12 +10,14 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 
 	"github.com/google/go-tdx-guest/pcs"
 	sigsjson "sigs.k8s.io/json"
 
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/readutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/strictjson"
 )
 
@@ -142,6 +144,20 @@ func (o Object) intelHeader() map[string][]string {
 		return nil
 	}
 	return map[string][]string{name: {url.QueryEscape(o.IssuerChain)}}
+}
+
+// ReadFile reads a file no larger than a generation file may be.
+func ReadFile(path string) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	file, err := readutil.ReadAll(f, MaxBytes)
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", path, err)
+	}
+	return file, nil
 }
 
 // NewIntelObject is the answer Intel gave for one of its TDX collateral

@@ -17,7 +17,6 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/fileutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/generation"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/localverify"
-	"github.com/confidential-dot-ai/confidential-kubernetes/internal/readutil"
 )
 
 func prepareGeneration() *cobra.Command {
@@ -126,7 +125,7 @@ func checkEnrolledQuote(ctx context.Context, quotePath, generationPath string, w
 	if err != nil {
 		return err
 	}
-	file, err := readGenerationFile(generationPath)
+	file, err := generation.ReadFile(generationPath)
 	if err != nil {
 		return err
 	}
@@ -138,19 +137,6 @@ func checkEnrolledQuote(ctx context.Context, quotePath, generationPath string, w
 		return err
 	}
 	return report(w, file, carried.PreparedAt)
-}
-
-func readGenerationFile(path string) ([]byte, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	file, err := readutil.ReadAll(f, generation.MaxBytes)
-	if err != nil {
-		return nil, fmt.Errorf("read %s: %w", path, err)
-	}
-	return file, nil
 }
 
 func verifyEnrolledQuote(ctx context.Context, quote []byte, alone *generation.Generation) error {
