@@ -21,9 +21,9 @@ Prerequisites:
 - Outbound HTTPS to `kdsintf.amd.com` for AMD endorsement certificates
   evidence does not carry inline.
 - For TDX, outbound HTTPS to `api.trustedservices.intel.com`
-  and `certificates.trustedservices.intel.com` for Intel collateral, a
-  collateral mirror named by `--intel-collateral-mirror`, or the origin of a
-  `--tdx-collateral-profile` site profile.
+  and `certificates.trustedservices.intel.com` for Intel collateral, or a
+  collateral mirror named by `--intel-collateral-mirror`. An offline
+  cluster needs neither: its generation file holds the collateral.
 - The measurements you accept, from the operator or from the image build.
 
 ## Choose the pins and the CA anchor
@@ -180,28 +180,34 @@ favourable:
 The CLI rejects `Revoked` and refuses explicit status requirements for
 evidence without a TDX quote. Use `--min-tcb-*` for SEV-SNP. With
 `--tdx-offline`, the CLI skips the PCS check and warns on a passing TDX
-verdict. The flag excludes named TCB statuses and a site profile.
+verdict. The flag excludes named TCB statuses and `--collateral`.
 
-To check TDX at a disconnected site, provision the site profile on the trusted
-operator workstation and pass it to each verifying command. For example:
+An offline cluster is verified from its generation file, without reaching
+Intel's services. The pin of its TA carries the file, so the TA needs no other
+flag:
 
 ```sh
-c8s ta verify "https://${TA_ADDRESS}" --image-policy-file ta-pin.json \
-    --tdx-collateral-profile site.json
+c8s ta verify "https://${TA_ADDRESS}" --image-policy-file ta-pin.json
 ```
 
-The profile selects Intel collateral for the TA, router or workload evidence.
-Each hardware verification reads the active generation and site time from the
-pinned site endpoint, verifies the media signature and checks the selected
-Intel data. It requires an `UpToDate` platform, QE and TDX module under the
-same component rules as the connected check. An unreachable site, or an object it
-does not serve, exits 3 without a verdict. An invalid snapshot signature, a
-selection that changes during the read, or a missing or corrupt Intel response
-fails the verdict (exit 2). Include the same flag on TA connections for Genesis,
-decree submission and signed allowlist writes. Without it, those connections
-verify the TDX quote and pins but check no Intel TCB status. A Pod CVM leaf
-carries only a TA-issued certificate. Verify such a leaf through its pinned mesh
-CA.
+For a target whose pins name no TA, a router or a workload, name the file the
+cluster was created on:
+
+```sh
+c8s verify "https://${ROUTER_ADDRESS}" --kind lb --image-policy-file router-pins.json \
+    --collateral generation.json
+```
+
+The verdict is judged at the generation's preparation time. It requires an
+`UpToDate` platform, QE and TDX module under the same component rules as the
+connected check, and accepts TDX evidence only. An object the generation does
+not hold, or one Intel did not sign, fails the verdict (exit 2). A pinned TA
+launch file decides: `--collateral` is refused when that launch file carries
+another generation or none. Every command that connects to a TA or a router,
+for Genesis, decree submission and signed allowlist writes, takes the
+generation the same way: from the TA pin, or from `--collateral` beside router
+pins. A Pod CVM leaf carries only a TA-issued certificate. Verify such a leaf
+through its pinned mesh CA.
 
 To check TDX at a site that reaches no Intel service but runs a collateral
 mirror, pass the mirror's base URL. The CLI fetches each Intel URL
@@ -222,16 +228,20 @@ URL takes `http` or `https` and no credentials, query or fragment. Plain
 against Intel's signatures and root as it does for Intel's own responses, so a
 mirror can withhold collateral or serve an older signed copy but cannot change
 a status. Withheld collateral exits 3 without a verdict. The mirror applies
-only to the live check, not to `--tdx-collateral-profile` or `--tdx-offline`.
-TA connections check no Intel TCB status without a site profile, so they fetch
-no Intel collateral and take no mirror.
+only to the live check, not to an offline cluster's generation or
+`--tdx-offline`. Connected TA connections check no Intel TCB status, so they
+fetch no Intel collateral and take no mirror.
 
 A TDX verdict reports Intel's advisories and the earliest signed
-`nextUpdate` across the four collateral documents. A site verification also
-bounds that deadline by the signed snapshot expiry.
+`nextUpdate` across the four collateral documents. For an offline cluster that
+time is when Intel's objects in the generation stop being current; passing it
+does not change the verdict.
+
+A connected verdict, then an offline one:
 
 ```text
   Intel TCB:    UpToDate (Intel PCS collateral, expires 2026-12-17T21:30:01Z)
+  Intel TCB:    UpToDate (offline generation, Intel objects current until 2026-12-17T21:30:01Z)
 ```
 
 `-o json` carries these as `tdx_tcb_status`, `tdx_advisory_ids` and

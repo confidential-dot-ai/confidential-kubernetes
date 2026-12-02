@@ -53,7 +53,7 @@ type verifyPlan struct {
 	// /operator-keys must equal, nil when no --operator-keys bundle pins it.
 	operatorKeysDigest    []byte
 	tdxTCBStatuses        []teetypes.TdxTcbStatus
-	tdxCollateralProfile  string
+	collateral            plannedCollateral
 	intelCollateralMirror string
 }
 
@@ -129,6 +129,10 @@ func buildPolicy(cfg config) (*verifyPlan, error) {
 		return nil, err
 	}
 	if err := requireTAIdentity(cfg, refValues); err != nil {
+		return nil, err
+	}
+	collateral, err := cfg.plannedCollateral(refValues)
+	if err != nil {
 		return nil, err
 	}
 	measurements, err := cmdsutil.LoadMeasurements(cfg.measurements, cfg.measurementsFile)
@@ -240,7 +244,7 @@ func buildPolicy(cfg config) (*verifyPlan, error) {
 		trustKeys:             trustKeys,
 		operatorKeysDigest:    operatorKeysDigest,
 		tdxTCBStatuses:        tdxTCBStatuses,
-		tdxCollateralProfile:  cfg.tdxCollateralProfile,
+		collateral:            collateral,
 		intelCollateralMirror: mirror,
 	}, nil
 }
@@ -248,9 +252,6 @@ func buildPolicy(cfg config) (*verifyPlan, error) {
 // checkNoIntelStatusFlags refuses the flags that ask for the Intel status
 // check --tdx-offline skips.
 func (cfg config) checkNoIntelStatusFlags() error {
-	if cfg.tdxCollateralProfile != "" {
-		return fmt.Errorf("--tdx-offline excludes --tdx-collateral-profile")
-	}
 	if len(cfg.tdxTCBStatuses) > 0 {
 		return fmt.Errorf("--tdx-offline excludes --tdx-tcb-status")
 	}

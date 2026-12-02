@@ -83,12 +83,11 @@ type Params struct {
 	RuntimeExtensions []string
 
 	// A nonempty set requires an Intel status check for TDX evidence.
-	TDXTCBStatuses       []teetypes.TdxTcbStatus
-	TDXCollateralProfile string
+	TDXTCBStatuses []teetypes.TdxTcbStatus
 
 	// IntelCollateralMirror, when set, fetches live Intel PCS collateral from
-	// this base URL instead of Intel (ParseIntelCollateralMirror). A site
-	// profile does not use it.
+	// this base URL instead of Intel (ParseIntelCollateralMirror). An offline
+	// generation does not use it.
 	IntelCollateralMirror string
 }
 
@@ -117,9 +116,6 @@ func VerifyWithCollateralExpiry(ctx context.Context, platform string, evidence j
 	envelope := teetypes.AttestationEvidence{
 		Platform: teetypes.NormalizePlatform(platform),
 		Evidence: evidence,
-	}
-	if p.TDXCollateralProfile != "" {
-		return verifySiteTDX(ctx, envelope, p)
 	}
 	if envelope.Platform.IsTDX() && len(p.TDXTCBStatuses) > 0 {
 		getter := pcsGetter()
