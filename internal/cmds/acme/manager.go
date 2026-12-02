@@ -454,6 +454,9 @@ func (m *manager) issueDomains(ctx context.Context, domains []string) error {
 	if err != nil {
 		return fmt.Errorf("finalize: %w", err)
 	}
+	if err := requireOrderedLeaf(ders, key, domains); err != nil {
+		return err
+	}
 	var chainPEM []byte
 	for _, der := range ders {
 		chainPEM = append(chainPEM, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})...)
@@ -475,6 +478,31 @@ func (m *manager) issueDomains(ctx context.Context, domains []string) error {
 		return fmt.Errorf("write certificate: %w", err)
 	}
 	return nil
+}
+
+// requireOrderedLeaf refuses a chain whose leaf is not the certificate ordered.
+// INVARIANT: an installed leaf carries a key generated here and the ordered
+// names, because ta-attest attests that leaf as served from this TEE.
+func requireOrderedLeaf(leafThenIssuers [][]byte, key *ecdsa.PrivateKey, domains []string) error {
+	if len(leafThenIssuers) == 0 {
+		return errors.New("the CA issued no certificate")
+	}
+	leaf, err := x509.ParseCertificate(leafThenIssuers[0])
+	if err != nil {
+		return fmt.Errorf("issued certificate: %w", err)
+	}
+	if !key.PublicKey.Equal(leaf.PublicKey) {
+		return errors.New("the issued certificate carries a key this sidecar did not generate")
+	}
+	if !namesExactly(leaf, domains) {
+		return fmt.Errorf("the issued certificate does not name exactly the ordered %v", domains)
+	}
+	return nil
+}
+
+func namesExactly(leaf *x509.Certificate, domains []string) bool {
+	otherNames := len(leaf.IPAddresses) + len(leaf.URIs) + len(leaf.EmailAddresses)
+	return sameDomainSet(leaf.DNSNames, domains) && otherNames == 0
 }
 
 // fulfillAuthorization answers one authorization's http-01 challenge.

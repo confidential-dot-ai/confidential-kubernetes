@@ -33,6 +33,8 @@ type fakeACME struct {
 	// onNewOrder observes each new-order request (front-door race test).
 	onNewOrder   func()
 	failFinalize bool
+	// misissue changes the request before the CA signs it.
+	misissue func(*x509.CertificateRequest)
 
 	mu         sync.Mutex
 	domains    map[string][]string // order id -> identifier values
@@ -204,6 +206,9 @@ func (f *fakeACME) handle(w http.ResponseWriter, r *http.Request) {
 		if !sameDomainSet(csr.DNSNames, f.domains[id]) {
 			http.Error(w, "csr names the wrong domain set", http.StatusBadRequest)
 			return
+		}
+		if f.misissue != nil {
+			f.misissue(csr)
 		}
 		f.certs[id] = f.ca.sign(f.t, csr)
 		w.Header().Set("Location", f.srv.URL+"/order/"+id)
