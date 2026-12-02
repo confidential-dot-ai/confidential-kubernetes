@@ -69,7 +69,7 @@ if [ "$units" != "ta.service " ]; then
   echo "::error::$profile/mkosi.extra may install ta.service only, got: ${units:-none}"
   exit 1
 fi
-enabled=$(awk 'NF && $1 !~ /^#/' "$preset" | sort | tr '\n' ' ')
+enabled=$(awk '$1 == "enable"' "$preset" | sort | tr '\n' ' ')
 if [ "$enabled" != "enable chrony.service enable ta.service " ]; then
   echo "::error::$preset must enable exactly chrony.service and ta.service, got: ${enabled:-none}"
   exit 1

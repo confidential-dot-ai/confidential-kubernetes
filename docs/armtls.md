@@ -158,7 +158,8 @@ The TA image therefore runs chrony with NTS against three pinned servers
 (`images/ta-guest/ta/mkosi.extra/etc/chrony/chrony.conf`) and takes no server
 from DHCP. chrony steps the clock only in its first three updates after boot,
 to correct the clock the host set, and afterwards only slews it, at most
-500 ppm. NTS keeps the network from steering the clock. The host still sets the
+500 ppm. The TA does not wait for sync; chrony corrects the boot clock within
+seconds. NTS keeps the network from steering the clock. The host still sets the
 boot clock and can block sync: time checks in the TA VM do not defend against
 the host.
 

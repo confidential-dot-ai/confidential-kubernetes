@@ -2,3 +2,5 @@
 # only services this profile enables; the attester comes from the attest profile.
 enable chrony.service
 enable ta.service
+# Nothing waits for sync, and its PrivateUsers=yes fails without user namespaces.
+disable chrony-wait.service
