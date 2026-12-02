@@ -254,6 +254,11 @@ daemon's reach is one tenant's — the node is the confidential VM, and every po
 on it shares that boundary, so a blob one of them can obtain is one they are all
 entitled to. Run volume workloads on single-tenant nodes.
 
+An unencrypted volume's blob holds no key, so any pod reaching the socket can
+open a volume disk with a root hash it supplies. `verified` mount storage says
+the mount reads through a read-only C8s verity mapping, not which root hash
+that mapping checks.
+
 ## Uninstalling, and what is left behind
 
 `c8s uninstall` refuses while a pod holds a volume, because volumed is the only
