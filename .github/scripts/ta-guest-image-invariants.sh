@@ -39,6 +39,11 @@ fi
 # would be attack surface on the trust root's VM. mkosi reads every
 # whitespace- or comma-separated field of a Packages= line and its continuation
 # lines, across blank and comment lines, as a package, so the gate does too.
+# It reads mkosi.conf only, so the profile may carry no drop-in directory.
+if [ -e "$profile/mkosi.conf.d" ]; then
+  echo "::error::$profile/mkosi.conf.d must not exist; the gate reads the profile's packages from $profile/mkosi.conf only"
+  exit 1
+fi
 packages=$(awk '
   {
     if (/^Packages[[:space:]]*=/) { on = 1; sub(/^Packages[[:space:]]*=/, "") }

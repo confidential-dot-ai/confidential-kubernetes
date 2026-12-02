@@ -64,6 +64,10 @@ add_package_after_a_blank_line() {
 add_package_with_spaced_key() {
   echo 'Packages = openssh-server' >> images/ta-guest/ta/mkosi.conf
 }
+add_conf_drop_in() {
+  mkdir images/ta-guest/ta/mkosi.conf.d
+  printf '[Content]\nPackages=openssh-server\n' > images/ta-guest/ta/mkosi.conf.d/10-extra.conf
+}
 enable_another_service() {
   echo 'enable ssh.service' \
     >> images/ta-guest/ta/mkosi.extra/usr/lib/systemd/system-preset/50-ta.preset
@@ -123,6 +127,8 @@ rejects "a second package after a blank line" \
   "may add only chrony" add_package_after_a_blank_line
 rejects "a second package under a spaced Packages key" \
   "may add only chrony" add_package_with_spaced_key
+rejects "a mkosi.conf.d drop-in" \
+  "mkosi.conf.d must not exist" add_conf_drop_in
 rejects "another enabled service" \
   "must enable exactly chrony.service and ta.service" enable_another_service
 rejects "chrony left disabled" \
