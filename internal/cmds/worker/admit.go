@@ -230,9 +230,9 @@ func (a Admission) Report(w io.Writer) error {
 	if len(a.document.RegistryMirrors) > 0 {
 		var each []string
 		for _, m := range a.document.RegistryMirrors {
-			each = append(each, m.Registry+" -> "+m.Endpoint)
+			each = append(each, m.Describe())
 		}
-		mirrors = strings.Join(each, ", ")
+		mirrors = strings.Join(each, "; ")
 	}
 	fact("registry mirrors", mirrors)
 	set, err := refvalues.Parse(a.Nodes)

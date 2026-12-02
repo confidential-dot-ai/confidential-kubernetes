@@ -12,7 +12,7 @@ import (
 // without them leaves none from the earlier boot.
 func TestStageWritesTheDocumentsRegistryMirrors(t *testing.T) {
 	doc, key, pub := testPodDocument(t, "tdx")
-	doc.RegistryMirrors = []registrymirror.Mirror{{Registry: "ghcr.io", Endpoint: "http://10.0.0.10:5000/v2/ghcr.io"}}
+	doc.RegistryMirrors = []registrymirror.Mirror{{Registry: "ghcr.io", Endpoint: "https://10.0.0.10:5000/v2/ghcr.io"}}
 	testLoader(t, doc, pub)
 	cfg := testConfig(t, doc, key)
 	if err := Stage(context.Background(), cfg); err != nil {

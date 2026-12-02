@@ -48,6 +48,8 @@ type PodBundleOptions struct {
 	CDSChain string
 	// RegistryMirrors are <registry>=<url> values, as --registry-mirror takes them.
 	RegistryMirrors []string
+	// RegistryMirrorCAs are <registry>=<file> values, as --registry-mirror-ca takes them.
+	RegistryMirrorCAs []string
 }
 
 // NewPodBundle writes a signed role-pod document. It names no pod: the guest
@@ -69,7 +71,7 @@ func NewPodBundle(opts PodBundleOptions) (err error) {
 	if _, err := ta.Parse(); err != nil {
 		return err
 	}
-	mirrors, err := registrymirror.ParseFlags(opts.RegistryMirrors)
+	mirrors, err := registrymirror.ParseFlags(opts.RegistryMirrors, opts.RegistryMirrorCAs)
 	if err != nil {
 		return fmt.Errorf("--registry-mirror: %w", err)
 	}

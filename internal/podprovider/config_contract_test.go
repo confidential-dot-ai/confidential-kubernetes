@@ -120,7 +120,7 @@ func TestTheProviderPinsPodsToTheCDSChain(t *testing.T) {
 // Every pod CVM's launch document carries the configured mirrors, and an
 // invalid mirror stops the provider.
 func TestTheProviderCarriesRegistryMirrorsIntoPodDocuments(t *testing.T) {
-	for endpoint, valid := range map[string]bool{"http://10.0.0.10:5000/v2/ghcr.io": true, "ftp://10.0.0.10:5000": false} {
+	for endpoint, valid := range map[string]bool{"https://10.0.0.10:5000/v2/ghcr.io": true, "ftp://10.0.0.10:5000": false} {
 		cfg := fixtureConfig(t)
 		cfg.RegistryMirrors = []registrymirror.Mirror{{Registry: "ghcr.io", Endpoint: endpoint}}
 		path := filepath.Join(filepath.Dir(cfg.CloudTokenFile), "config.json")

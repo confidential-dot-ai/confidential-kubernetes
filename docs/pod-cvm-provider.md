@@ -91,7 +91,8 @@ their original trust.
 every assignment; its entries may be empty. `meshPeers` lists the static mesh
 peer endpoints every assignment carries.
 
-`registryMirrors`, optional, is a list of `{"registry", "endpoint"}` entries
+`registryMirrors`, optional, is a list of `{"registry", "endpoint",
+"caCertificate"}` entries
 signed into every pod CVM's launch document, for a site that cannot reach the
 registries its images name. The entries follow the worker document's
 [rules](launch-configuration.md#fields); an invalid entry stops the provider at
