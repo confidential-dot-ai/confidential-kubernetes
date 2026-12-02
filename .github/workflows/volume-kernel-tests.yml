@@ -62,10 +62,15 @@ jobs:
             sudo modprobe -a loop dm_crypt dm_verity erofs
           fi
 
+      # The guest runs no udev and volumed sets DM_DISABLE_UDEV=1, so device-mapper
+      # makes its own /dev/mapper nodes. The runner's udev would race it for them.
+      - name: Stop udev, as in the guest
+        run: sudo systemctl stop systemd-udevd-control.socket systemd-udevd-kernel.socket systemd-udevd.service
+
       - name: Run both tests in volumed's base image
         run: |
           image=$(sed -n 's/^FROM //p' cmd/volumed/Dockerfile)
-          docker run --rm --privileged -v /dev:/dev -v "$PWD/test:/tests:ro" "$image" sh -euc '
+          docker run --rm --privileged -e DM_DISABLE_UDEV=1 -v /dev:/dev -v "$PWD/test:/tests:ro" "$image" sh -euc '
             apt-get update -qq
             apt-get install -y -qq --no-install-recommends cryptsetup-bin erofs-utils mount python3 >/dev/null
             veritysetup --version

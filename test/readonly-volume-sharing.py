@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import traceback
 import uuid
 
 assert os.geteuid() == 0
@@ -152,7 +153,8 @@ try:
     report['checks']['wrongKeyStillRejectedByVerity'] = True
     report['allPassed'] = all(report['checks'].values())
 except Exception as error:
-    report.update(allPassed=False, failedStage=stage, errorType=type(error).__name__)
+    report.update(allPassed=False, failedStage=stage, errorType=type(error).__name__,
+                  failedLine=traceback.extract_tb(error.__traceback__)[-1].lineno)
 finally:
     failures = 0
     for target in reversed(mounted):
