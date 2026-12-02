@@ -1,6 +1,5 @@
 import json
 import os
-import re
 import runpy
 import shutil
 import subprocess
@@ -16,20 +15,37 @@ BUILD = runpy.run_path(str(Path(__file__).with_name("guest-profile")))["build"]
 STOCK_SERVICE = b"connected stock service"
 CONFIG = (
     '[server]\nbind = "0.0.0.0:8400"\n[attestation]\nplatforms=["tdx"]\n'
-    'tdx_quote_method="configfs"\n[verify]\nwarm=[]\n[verify.selected_tdx]\n'
-    'helper="/usr/local/bin/c8s"\nprofile="/etc/c8s-site/profile.json"\n'
+    'tdx_quote_method="configfs"\n[verify.site]\n'
+    'generation="/run/attestation-api/generation.json"\nlocal_gpu_verification = true\n'
 )
+GPU_LINE = "local_gpu_verification = true"
+GPU_LINE_IN_STRING = f'[token]\nissuer = """\n{GPU_LINE}\n"""\n'
 REJECTED_CONFIGS = (
-    CONFIG.replace("warm=[]", 'warm=["https://example.org"]'),
-    CONFIG.replace("/usr/local/bin/c8s", "/usr/bin/other"),
-    CONFIG.replace("/etc/c8s-site/profile.json", "/tmp/host.json"),
-    CONFIG.split("[verify.selected_tdx]")[0],
+    CONFIG.replace("/run/attestation-api/generation.json", "/etc/c8s-site/generation.json"),
+    CONFIG.split("[verify.site]")[0],
+    CONFIG + 'profile="/etc/c8s-site/profile.json"\n',
     CONFIG.replace("0.0.0.0:8400", r"0.0.0.0\u003a8400"),
     CONFIG.replace('bind = "', 'bind= "') + '[token]\nissuer="""\nbind = "0.0.0.0:8400"\n"""\n',
     CONFIG + '[token]\nissuer="""\nbind = "0X0Y0Z0:8400"\n"""\n',
     CONFIG + "[certs]\nprefetch_nras_jwks=false\n",
     CONFIG.replace("0.0.0.0:8400", "0.0.0.0:9999") + '[auth]\nbind="0.0.0.0:8400"\n',
 )
+REJECTED_GPU_VERIFICATION = (
+    (CONFIG.replace(f"{GPU_LINE}\n", ""), "verify.site requires exactly"),
+    (CONFIG.replace(GPU_LINE, "local_gpu_verification = false"), "verify.site requires exactly"),
+    (CONFIG.replace(GPU_LINE, 'local_gpu_verification = "true"'), "verify.site requires exactly"),
+    (CONFIG.replace(GPU_LINE, "local_gpu_verification=true"), f"exact line {GPU_LINE}"),
+    (CONFIG.replace(GPU_LINE, "local_gpu_verification=true") + GPU_LINE_IN_STRING, f"exact line {GPU_LINE}"),
+)
+
+
+def refused_final_configs(role: str, narrowed: str) -> tuple[tuple[str, bytes], ...]:
+    if role == "worker":
+        return ((narrowed.replace(GPU_LINE, "local_gpu_verification = false"), b"verify.site requires exactly"),)
+    return (
+        (narrowed.replace(GPU_LINE, "local_gpu_verification=true"), f"exact line {GPU_LINE} once".encode()),
+        (narrowed + GPU_LINE_IN_STRING, f"exact line {GPU_LINE} once".encode()),
+    )
 
 
 def write_executable(path: Path, script: str) -> None:
@@ -38,8 +54,6 @@ def write_executable(path: Path, script: str) -> None:
 
 
 def write_site(site: Path) -> None:
-    (site / "collateral").mkdir()
-    (site / "collateral/profile.json").write_text('{"target":"fixture"}')
     (site / "registry-ca.pem").write_text("fixture")
     target = {
         "gpuUEIDs": [f"enrolled-{n}" for n in range(8)],
@@ -54,8 +68,6 @@ def write_candidate_verifiers(verifiers: Path) -> dict[str, str]:
     verifiers.mkdir()
     shutil.copy("/bin/true", verifiers / "ta")
     shutil.copy("/bin/false", verifiers / "worker")
-    (verifiers / "c8s").write_text('#!/bin/sh\n[ "$*" = "collateral selected-tdx --help" ] || exit 1\n'
-                                  'echo "c8s collateral selected-tdx PROFILE [flags]"\n')
     return {file.name: digest(file) for file in verifiers.iterdir()}
 
 
@@ -69,17 +81,8 @@ def write_guest_root(root: Path, extra: Path, marker: str) -> Path:
     return binary
 
 
-def copy_with_libraries(root: Path, executable: Path) -> None:
-    libraries = subprocess.check_output(["ldd", executable], text=True)
-    for dependency in (executable, *map(Path, re.findall(r"(/\S+)\s+\(", libraries))):
-        target = root / dependency.relative_to("/")
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy(dependency, target)
-
-
 def run_finalizer(profile: Path, env: dict[str, str]) -> subprocess.CompletedProcess[bytes]:
-    enter_namespace = [] if os.geteuid() == 0 else ["unshare", "--user", "--map-root-user"]
-    return subprocess.run([*enter_namespace, profile / "mkosi.finalize"], env=env, capture_output=True)
+    return subprocess.run([profile / "mkosi.finalize"], env=env, capture_output=True)
 
 
 def fake_confos(directory: Path) -> Path:
@@ -130,6 +133,12 @@ class GuestProfileTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     self.build()
                 self.assertFalse(self.output.exists())
+        for rejected, message in REJECTED_GPU_VERIFICATION:
+            with self.subTest(rejected=rejected):
+                (self.site / "attestation-api.toml").write_text(rejected)
+                with self.assertRaisesRegex(ValueError, message):
+                    self.build()
+                self.assertFalse(self.output.exists())
 
     def assert_rejects_gpu_assignments(self):
         target = json.loads((self.site / "target.json").read_text())
@@ -168,24 +177,27 @@ class GuestProfileTest(unittest.TestCase):
         registry = tomllib.loads((etc / "containerd/certs.d/_default/hosts.toml").read_text())
         self.assertEqual(registry["server"], "https://registry.site:5000")
         self.assertEqual(registry["capabilities"], ["pull", "resolve"])
-        self.assertEqual((etc / "c8s-site/profile.json").read_bytes(), (self.site / "collateral/profile.json").read_bytes())
 
     def check_finalizer(self, role, marker, finalizer):
         with self.subTest(role=role):
             root = self.site / role
             binary = write_guest_root(root, self.profile / "mkosi.extra", marker)
             env = os.environ | {"BUILDROOT": str(root), "SRCDIR": str(self.site)}
+            config = root / "etc/attestation-api/config.toml"
             self.assertIn(b"expected server.bind", run_finalizer(self.profile, env).stderr)
             subprocess.run([REPO / finalizer], env=env, check=True)
+            narrowed = config.read_text()
             self.assert_rejects_substituted_candidate(role, binary, env)
-            # The approved helper uses /bin/sh. A shell on the builder cannot satisfy its guest dependency.
-            self.assertIn(b"failed its in-guest", run_finalizer(self.profile, env).stderr)
-            binary.write_bytes(STOCK_SERVICE)
-            copy_with_libraries(root, Path("/bin/sh"))
+            self.assertEqual(config.read_text(), narrowed)
+            self.assert_refuses_final_configs(role, config, narrowed, env)
             self.assert_installs_approved(role, root, env)
             self.assertIn(b"matches the pinned connected verifier", run_finalizer(self.profile, env).stderr)
-            binary.write_bytes(STOCK_SERVICE)
-            self.assert_rejects_unusable_helper(env)
+
+    def assert_refuses_final_configs(self, role, config, narrowed, env):
+        for refused, message in refused_final_configs(role, narrowed):
+            config.write_text(refused)
+            self.assertIn(message, run_finalizer(self.profile, env).stderr)
+        config.write_text(narrowed)
 
     def assert_rejects_substituted_candidate(self, role, binary, env):
         candidate = self.profile / "verifiers" / role
@@ -199,21 +211,13 @@ class GuestProfileTest(unittest.TestCase):
         result = run_finalizer(self.profile, env)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(digest(binary), self.hashes[role])
-        unit = root / "etc/systemd/system/gpu-cc-enforce.service.d/90-enrollment.conf"
+        config = tomllib.loads((root / "etc/attestation-api/config.toml").read_text())
+        self.assertIs(config["verify"]["site"]["local_gpu_verification"], role == "worker")
+        unit = root /"etc/systemd/system/gpu-cc-enforce.service.d/90-enrollment.conf"
         self.assertEqual(unit.exists(), role == "worker")
         if role == "worker":
             self.assertIn("Environment=GPU_CC_ENROLLMENT=/etc/c8s-site/gpu-ueids.json", unit.read_text())
         self.assertEqual(subprocess.run([binary]).returncode, 0 if role == "ta" else 1)
-        self.assertEqual((binary.parent / "c8s").read_bytes(), (self.verifiers / "c8s").read_bytes())
-
-    def assert_rejects_unusable_helper(self, env):
-        bad_helper = self.profile / "verifiers/c8s"
-        bad_helper.write_bytes(b"#!/bin/sh\nexit 0\n")
-        inventory = self.profile / "approved-verifiers.json"
-        inventory.write_text(json.dumps(self.hashes | {"c8s": digest(bad_helper)}))
-        self.assertIn(b"failed its in-guest collateral selected-tdx", run_finalizer(self.profile, env).stderr)
-        shutil.copyfile(self.verifiers / "c8s", bad_helper)
-        inventory.write_text(json.dumps(self.hashes))
 
     def check_build_entry_points(self, directory, profile):
         confos = fake_confos(directory)

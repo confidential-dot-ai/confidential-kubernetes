@@ -110,7 +110,7 @@ test-integration-cluster:
 test-site-collateral-import:
 	python3 -B -m unittest discover -s scripts/airgap -p test_import.py
 
-# Site guest profile generation and its image finalizer. Needs root or user namespaces.
+# Site guest profile generation and its image finalizer.
 test-site-guest-profile:
 	python3 -B -m unittest discover -s scripts/airgap -p test_guest_profile.py
 
