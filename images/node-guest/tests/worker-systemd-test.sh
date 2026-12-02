@@ -41,14 +41,16 @@ EXTRA=$TESTS_DIR/../worker/mkosi.extra
 UNITS=$EXTRA/etc/systemd/system
 PRESET=usr/lib/systemd/system-preset/50-worker.preset
 
-# Staging is one unit; a oneshot is a boot gate that finishes before any pod
-# can start; everything else is a host service that must wait for staging.
-# worker-invariants.sh holds the image to that split.
+# Staging is one unit, and generation staging the unit the attester it
+# requires starts after; any other oneshot is a boot gate that finishes before
+# any pod can start; everything else is a host service that must wait for
+# staging. worker-invariants.sh holds the image to that split.
+GENERATION_STAGE=generation-stage.service
 mapfile -t BAKED < <(cd "$UNITS" && printf '%s\n' *.service | sort)
 STAGED=()
 GATES=()
 for unit in "${BAKED[@]}"; do
-    [[ $unit == worker-stage.service ]] && continue
+    [[ $unit == worker-stage.service || $unit == "$GENERATION_STAGE" ]] && continue
     if grep -qx 'Type=oneshot' "$UNITS/$unit"; then GATES+=("$unit"); else STAGED+=("$unit"); fi
 done
 
@@ -79,6 +81,11 @@ install -D -m644 /dev/stdin /etc/systemd/system/worker-stage.service.d/90-test-p
 [Service]
 ExecStart=
 ExecStart=/bin/sh -c 'test ! -e /run/worker-stage-fail'
+EOF
+install -D -m644 /dev/stdin "/etc/systemd/system/$GENERATION_STAGE.d/90-test-payload.conf" <<'EOF'
+[Service]
+ExecStart=
+ExecStart=/bin/sh -c 'test ! -e /run/generation-stage-fail && echo ran >> /run/generation-stage-runs'
 EOF
 for unit in "${STAGED[@]}"; do
     install -D -m644 /dev/stdin "/etc/systemd/system/$unit.d/90-test-payload.conf" <<'EOF'
@@ -124,16 +131,21 @@ done < <(grep -Ev '^[[:space:]]*(#|$)' "$EXTRA/$PRESET")
 CASE=staging-policy
 ok "staging powers the worker off on failure" \
     test "$(systemctl show -p FailureAction --value worker-stage.service)" = poweroff-force
-install -D -m644 /dev/stdin /etc/systemd/system/worker-stage.service.d/95-test-no-poweroff.conf <<'EOF'
+ok "generation staging powers the worker off on failure" \
+    test "$(systemctl show -p FailureAction --value "$GENERATION_STAGE")" = poweroff-force
+for unit in worker-stage.service "$GENERATION_STAGE"; do
+    install -D -m644 /dev/stdin "/etc/systemd/system/$unit.d/95-test-no-poweroff.conf" <<'EOF'
 [Unit]
 FailureAction=none
 EOF
+done
 systemctl daemon-reload
 
 # The dependencies under test, as systemd parsed them.
 contains() { case " $1 " in *" $2 "*) return 0 ;; *) return 1 ;; esac; }
 ordered_after() { contains "$(systemctl show -p After --value "$1")" "$2"; }
 required_by_the_runtime() { contains "$(systemctl show -p Requires --value containerd.service)" "$1"; }
+required_by_the_attester() { contains "$(systemctl show -p Requires --value attestation-api.service)" "$1"; }
 active() { systemctl is-active --quiet "$1"; }
 not_active() { ! active "$1"; }
 # no_ordering_cycle: the manager reported no ordering cycle since the journal
@@ -142,9 +154,10 @@ no_ordering_cycle() { ! journalctl -b --no-pager | grep -qiF 'ordering cycle'; }
 
 boot() { systemctl start "${STAGED[@]}"; }
 scenario_reset() {
-    systemctl stop "${STAGED[@]}" worker-stage.service "${GATES[@]}" >/dev/null 2>&1 || true
+    systemctl stop "${STAGED[@]}" worker-stage.service "${GATES[@]}" \
+        attestation-api.service "$GENERATION_STAGE" >/dev/null 2>&1 || true
     systemctl reset-failed >/dev/null 2>&1 || true
-    rm -f /run/worker-stage-fail /run/gate-fail-*
+    rm -f /run/worker-stage-fail /run/gate-fail-* /run/generation-stage-fail /run/generation-stage-runs
 }
 
 CASE=ordering
@@ -154,10 +167,13 @@ done
 for unit in "${GATES[@]}"; do
     ok "$unit is ordered before the runtime" ordered_after containerd.service "$unit"
 done
+ok "the attester is ordered after generation staging" ordered_after attestation-api.service "$GENERATION_STAGE"
+ok "the attester requires generation staging" required_by_the_attester "$GENERATION_STAGE"
 
 CASE=boot
 scenario_reset
 ok "the worker boots" boot
+ok "generation staging is active" active "$GENERATION_STAGE"
 ok "staging is active" active worker-stage.service
 for unit in "${STAGED[@]}"; do ok "$unit active" active "$unit"; done
 for unit in "${GATES[@]}"; do
@@ -176,6 +192,21 @@ scenario_reset
 ok "startup fails visibly" not boot
 ok "staging failed" systemctl is-failed --quiet worker-stage.service
 for unit in "${STAGED[@]}"; do ok "$unit stayed down" not_active "$unit"; done
+
+CASE=generation-failure
+scenario_reset
+: > /run/generation-stage-fail
+ok "startup fails visibly" not boot
+ok "generation staging failed" systemctl is-failed --quiet "$GENERATION_STAGE"
+ok "the attester stayed down" not_active attestation-api.service
+ok "staging stayed down" not_active worker-stage.service
+for unit in "${STAGED[@]}"; do ok "$unit stayed down" not_active "$unit"; done
+
+CASE=attester-restart
+scenario_reset
+ok "the worker boots" boot
+ok "the attester restarts" systemctl restart attestation-api.service
+ok "the generation was staged once" test "$(wc -l < /run/generation-stage-runs)" = 1
 
 CASE=gate-failure
 scenario_reset

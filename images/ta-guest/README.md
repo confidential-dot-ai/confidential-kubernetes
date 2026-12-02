@@ -27,8 +27,11 @@ The sync log records the selected C8s operator image as
 ## What the image contains
 
 confos's `base` + `attest` profiles and this profile: the `c8s` binary at
-`/usr/local/bin/c8s`, `ta.service`, the attestation API on
-`127.0.0.1:8400`, and chrony. chrony syncs the clock every leaf's validity is
+`/usr/local/bin/c8s`, `ta.service`, `generation-stage.service`, the
+attestation API on `127.0.0.1:8400`, and chrony. `generation-stage.service`
+runs before the attestation API: it writes the generation an offline
+cluster's launch file carries to `/run/attestation-api/generation.json`, which
+the attestation API loads when it starts, and nothing for a connected cluster. chrony syncs the clock every leaf's validity is
 stamped from, over NTS from three pinned servers
 ([armtls.md](../../docs/armtls.md#clock-synchronization)), so the VM needs
 TCP 4460 and UDP 123 out to them

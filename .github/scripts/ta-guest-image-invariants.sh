@@ -9,6 +9,7 @@ image=images/ta-guest
 build="$image/build"
 profile="$image/ta"
 unit="$profile/mkosi.extra/etc/systemd/system/ta.service"
+generation_stage="$profile/mkosi.extra/etc/systemd/system/generation-stage.service"
 preset="$profile/mkosi.extra/usr/lib/systemd/system-preset/50-ta.preset"
 finalize="$profile/mkosi.finalize"
 worker_finalize=images/node-guest/worker/mkosi.finalize
@@ -35,8 +36,9 @@ fi
 
 # The Trust Authority is one static binary. The profile adds one package,
 # chrony, because every leaf's validity is stamped from this VM's clock, and
-# enables no service beyond chrony and the Trust Authority: everything else
-# would be attack surface on the trust root's VM. mkosi reads every
+# enables no service beyond chrony, the Trust Authority and the unit that
+# stages its generation: everything else would be attack surface on the trust
+# root's VM. mkosi reads every
 # whitespace- or comma-separated field of a Packages= line and its continuation
 # lines, across blank and comment lines, as a package, so the gate does too.
 # It reads mkosi.conf only, so the profile may carry no drop-in directory.
@@ -65,13 +67,13 @@ if ! grep -qE '^KernelCommandLine=.*snp_measurement_registers=off' "$profile/mko
   exit 1
 fi
 units=$(find "$profile/mkosi.extra" -name '*.service' -printf '%f\n' | sort | tr '\n' ' ')
-if [ "$units" != "ta.service " ]; then
-  echo "::error::$profile/mkosi.extra may install ta.service only, got: ${units:-none}"
+if [ "$units" != "generation-stage.service ta.service " ]; then
+  echo "::error::$profile/mkosi.extra may install generation-stage.service and ta.service only, got: ${units:-none}"
   exit 1
 fi
 enabled=$(awk '$1 == "enable"' "$preset" | sort | tr '\n' ' ')
-if [ "$enabled" != "enable chrony.service enable ta.service " ]; then
-  echo "::error::$preset must enable exactly chrony.service and ta.service, got: ${enabled:-none}"
+if [ "$enabled" != "enable chrony.service enable generation-stage.service enable ta.service " ]; then
+  echo "::error::$preset must enable exactly chrony.service, generation-stage.service and ta.service, got: ${enabled:-none}"
   exit 1
 fi
 if ! grep -qF -- '"$STAGE_DIR/usr/local/bin/c8s"' "$profile/mkosi.sync"; then
@@ -145,6 +147,34 @@ fi
 if ! grep -qE '^Requires=.*attestation-api[.]service' "$unit" \
    || ! grep -qE '^After=.*attestation-api[.]service' "$unit"; then
   echo "::error::$unit must require the local attester: the boot self-check verifies the config against a fresh report"
+  exit 1
+fi
+
+# An offline cluster's attester loads its generation when it starts, so the
+# launch file's generation is written first, once in a boot. The preset check
+# above enables the unit, which creates the attester's .requires link.
+if ! grep -qxF "ConditionPathExists=$staged" "$generation_stage" \
+   || ! grep -qF -- "c8s ta stage-generation --config=$staged" "$generation_stage"; then
+  echo "::error::$generation_stage must stage the generation of the staged launch file ($staged), the file $unit runs on"
+  exit 1
+fi
+if ! grep -qxF 'Before=attestation-api.service' "$generation_stage" \
+   || ! grep -qxF 'RequiredBy=attestation-api.service' "$generation_stage"; then
+  echo "::error::the local attester must require and start after $generation_stage: it loads the generation when it starts"
+  exit 1
+fi
+if ! grep -qxF 'Type=oneshot' "$generation_stage" \
+   || ! grep -qxF 'RemainAfterExit=yes' "$generation_stage"; then
+  echo "::error::$generation_stage must run once in a boot: a restarted attester loads the generation it loaded first"
+  exit 1
+fi
+if ! grep -qxF 'NoNewPrivileges=yes' "$generation_stage" \
+   || ! grep -qxF 'CapabilityBoundingSet=' "$generation_stage"; then
+  echo "::error::$generation_stage reads a launch file nothing has proven yet, so it must hold no capability and gain none"
+  exit 1
+fi
+if ! grep -qF 'grep -qw stage-generation <<<"$("$STAGE_DIR/usr/local/bin/c8s" ta --help)"' "$profile/mkosi.sync"; then
+  echo "::error::$profile/mkosi.sync must refuse a c8s binary without the command $generation_stage runs"
   exit 1
 fi
 

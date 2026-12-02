@@ -110,6 +110,26 @@ refuses "a host unit unordered after staging" staging-dependency \
     sed -i '/^After=.*worker-stage.service/d' "$(baked etc/systemd/system/kubelet.service)"
 refuses "staging that survives its own failure" staging-poweroff \
     sed -i '/^FailureAction=poweroff-force$/d' "$(baked etc/systemd/system/worker-stage.service)"
+refuses "a generation written after the attestation-api started" generation-stage-order \
+    sed -i '/^Before=attestation-api.service$/d' "$(baked etc/systemd/system/generation-stage.service)"
+refuses "an attestation-api that starts without its generation staged" generation-stage-required \
+    sed -i '/^RequiredBy=attestation-api.service$/d' "$(baked etc/systemd/system/generation-stage.service)"
+refuses "a generation unit the preset leaves off" generation-stage-required \
+    sed -i '/^enable generation-stage.service$/d' "$(baked usr/lib/systemd/system-preset/50-worker.preset)"
+refuses "a generation written again when the attestation-api restarts" generation-stage-once \
+    sed -i '/^RemainAfterExit=yes$/d' "$(baked etc/systemd/system/generation-stage.service)"
+refuses "a worker that runs on without its generation staged" generation-stage-poweroff \
+    sed -i '/^FailureAction=poweroff-force$/d' "$(baked etc/systemd/system/generation-stage.service)"
+refuses "generation staging that keeps root's capabilities" generation-stage-privileges \
+    sed -i '/^CapabilityBoundingSet=$/d' "$(baked etc/systemd/system/generation-stage.service)"
+refuses "generation staging that may gain privileges" generation-stage-privileges \
+    sed -i '/^NoNewPrivileges=yes$/d' "$(baked etc/systemd/system/generation-stage.service)"
+refuses "a generation staged from another file than the worker document" generation-stage-document \
+    sed -i 's|--document=/run/confai/operator-pubkey|--document=/run/other|' "$(baked etc/systemd/system/generation-stage.service)"
+refuses "generation staging that outlives its one write" generation-stage-once \
+    sed -i 's/^Type=oneshot$/Type=simple/' "$(baked etc/systemd/system/generation-stage.service)"
+refuses "a build that bakes a c8s binary without the staging command" generation-stage-command \
+    sed -i '/stage-generation/d' "$WORKER/mkosi.sync"
 refuses "a runtime that stops waiting for a boot gate" boot-gate \
     sed -i 's/ scratch-enforce.service//g' "$(baked etc/systemd/system/containerd.service)"
 refuses "a boot gate that does not order itself before the runtime" boot-gate \
