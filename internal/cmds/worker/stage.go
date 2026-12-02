@@ -91,7 +91,7 @@ func clearOutputs(rootDir string) error {
 	if err := nodeservices.ClearNodeIP(rootDir); err != nil {
 		return err
 	}
-	if err := timeserver.ClearTimesyncd(rootDir); err != nil {
+	if err := timeserver.Write(filepath.Join(rootDir, timeserver.TimesyncdDropIn), nil, nil); err != nil {
 		return err
 	}
 	return nodeservices.Clear(rootDir)
@@ -178,7 +178,7 @@ func writeOutputs(
 	if err := nodeservices.PublishNodeAddress(rootDir, address); err != nil {
 		return err
 	}
-	if err := timeserver.WriteTimesyncd(rootDir, doc.TimeServers); err != nil {
+	if err := timeserver.Write(filepath.Join(rootDir, timeserver.TimesyncdDropIn), doc.TimeServers, timeserver.Timesyncd); err != nil {
 		return fmt.Errorf("write time servers: %w", err)
 	}
 	return kubelet.write(rootDir)

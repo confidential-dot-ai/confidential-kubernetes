@@ -29,6 +29,7 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/nodeservices"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/fileutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/taconfig"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/timeserver"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/allowlist"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/armtls"
 )
@@ -889,5 +890,23 @@ func TestStageRemovesTheFloorWhenTheKubeletsInputsFail(t *testing.T) {
 	}
 	if left := stagedOutputs(t, root); len(left) != 0 {
 		t.Fatalf("a failed kubelet write left outputs behind: %v", slices.Sorted(maps.Keys(left)))
+	}
+}
+
+func TestStageWritesThenClearsTheTimeServers(t *testing.T) {
+	doc := testDocument(t)
+	doc.TimeServers = []string{"10.0.0.10"}
+	root := workerRoot(t)
+	dropIn := filepath.Join(root, timeserver.TimesyncdDropIn)
+	for _, want := range []string{"[Time]\nNTP=10.0.0.10\n", ""} {
+		data := marshalDocument(t, doc)
+		if err := stage(context.Background(), root, stagedDocument(t, data), tokenFile(t), launchedWith(t, data)); err != nil {
+			t.Fatal(err)
+		}
+		got, err := os.ReadFile(dropIn)
+		if want == "" && !os.IsNotExist(err) || want != "" && string(got) != want {
+			t.Fatalf("timesyncd drop-in = %q, %v; want %q", got, err, want)
+		}
+		doc.TimeServers = nil
 	}
 }
