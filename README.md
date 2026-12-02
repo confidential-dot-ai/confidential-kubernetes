@@ -1,6 +1,7 @@
 # C8s
 
 [![CI](https://github.com/confidential-dot-ai/confidential-kubernetes/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/confidential-dot-ai/confidential-kubernetes/actions/workflows/ci.yml)
+[![Conformance (nightly)](https://github.com/confidential-dot-ai/confidential-ci/actions/workflows/conformance-c8s.yml/badge.svg?branch=main&event=schedule)](https://github.com/confidential-dot-ai/confidential-ci/actions/workflows/conformance-c8s.yml?query=branch%3Amain+event%3Aschedule)
 [![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-blue.svg)](LICENCE)
 
 **C8s is Confidential Kubernetes.** It runs Kubernetes workloads inside
