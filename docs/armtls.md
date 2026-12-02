@@ -163,6 +163,20 @@ seconds. NTS keeps the network from steering the clock. The host still sets the
 boot clock and can block sync: time checks in the TA VM do not defend against
 the host.
 
+A site without a route to those servers names plain NTP servers instead:
+`c8s ta config new --time-server` puts them in the TA configuration's
+`timeServers`, and the worker document carries its own `timeServers`.
+Before chrony starts, `ta-time-sources.service` checks the launch binding and
+writes them to `/run/c8s-time`, which chrony reads last. chrony has no
+per-source quorum, so that file also sets `minsources 1`: where the NTS servers
+answer they still outvote a fallback server that disagrees, and where none
+answers one fallback server sets the clock. A worker's `worker stage` names
+its servers to systemd-timesyncd ahead of the built-in ones. Plain NTP is
+unauthenticated, so anyone on the path to a named server can steer the TA's
+clock, within the slew limit once the first three updates are past. Name these
+only where the NTS servers cannot be reached, and name the same servers to
+the TA and its workers, since what issuance needs is their agreement.
+
 get-cert measures the skew on each issuance. The TA stamps `notBefore` after
 the request leaves (t0) and before the response arrives (t1), at one-second
 resolution, so the TA's clock minus the node's lies in

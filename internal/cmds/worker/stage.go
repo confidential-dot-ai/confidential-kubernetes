@@ -16,6 +16,7 @@ import (
 	nriimagepolicy "github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/nri-image-policy"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/launchbinding"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/readutil"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/timeserver"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/armtls"
 )
 
@@ -88,6 +89,9 @@ func clearOutputs(rootDir string) error {
 		return err
 	}
 	if err := nodeservices.ClearNodeIP(rootDir); err != nil {
+		return err
+	}
+	if err := timeserver.ClearTimesyncd(rootDir); err != nil {
 		return err
 	}
 	return nodeservices.Clear(rootDir)
@@ -173,6 +177,9 @@ func writeOutputs(
 	}
 	if err := nodeservices.PublishNodeAddress(rootDir, address); err != nil {
 		return err
+	}
+	if err := timeserver.WriteTimesyncd(rootDir, doc.TimeServers); err != nil {
+		return fmt.Errorf("write time servers: %w", err)
 	}
 	return kubelet.write(rootDir)
 }

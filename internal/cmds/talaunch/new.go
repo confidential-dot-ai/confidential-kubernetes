@@ -69,6 +69,7 @@ func write(opts options) error {
 		Family:          family,
 		VCPUs:           opts.vcpus,
 		HA:              haOf(opts.haEndpoints, opts.haInputConfigMap),
+		TimeServers:     opts.timeServers,
 	})
 	if err != nil {
 		return err

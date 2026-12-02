@@ -226,6 +226,11 @@ func (a Admission) Report(w io.Writer) error {
 	fact("Trust Authority chain", chain)
 	fact("router TLS SAN", a.document.TLSSAN)
 	fact("router hostnames", hostnames)
+	timeServers := "none"
+	if len(a.document.TimeServers) > 0 {
+		timeServers = strings.Join(a.document.TimeServers, ", ")
+	}
+	fact("plain NTP servers", timeServers)
 	set, err := refvalues.Parse(a.Nodes)
 	if err != nil {
 		return err

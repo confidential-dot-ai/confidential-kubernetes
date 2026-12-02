@@ -32,6 +32,9 @@ for attempt in $(seq "$attempts"); do
     rc=0
     c8s worker stage --bootstrap-token-file="$mount_dir/bootstrap-token" || rc=$?
     if [ "$rc" -eq 0 ]; then
+        # timesyncd reads its servers only at start: pick up the document's
+        # time servers, or drop an earlier boot's.
+        systemctl try-restart systemd-timesyncd.service || true
         exit 0
     fi
     if [ "$attempt" -eq "$attempts" ]; then

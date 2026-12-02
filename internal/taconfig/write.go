@@ -45,6 +45,8 @@ type Document struct {
 	KMS *KMS
 	// HA is the replica set, nil for a standalone Trust Authority.
 	HA *HA
+	// TimeServers are plain NTP fallback servers for the Trust Authority VM's clock.
+	TimeServers []string
 }
 
 // Format renders doc as a Trust Authority launch file under the schema version this
@@ -81,6 +83,7 @@ func (d Document) wire() (wire, error) {
 		LeafDNSPatterns:    d.LeafDNSPatterns,
 		KMS:                d.KMS.wire(),
 		HA:                 d.HA,
+		TimeServers:        d.TimeServers,
 	}, nil
 }
 
