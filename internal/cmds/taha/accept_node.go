@@ -12,6 +12,7 @@ import (
 
 	"github.com/confidential-dot-ai/attestation-go/refvalues"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/cmdsutil"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/taconn"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/worker"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/taconfig"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/cdschain"
@@ -29,7 +30,11 @@ file's before its first nodes entry) plus each --worker-image entry bound to the
 digest of --worker-document. The document must pin an entry of this chain
 (ta.chain) and an accepted Trust Authority build (ta.measurements). The command prints
 the facts every worker launched with the document joins with, and writes only
-once you confirm them on standard input.`,
+once you confirm them on standard input.
+
+In a replica set whose genesis names policy keys, sign with --policy-key: each
+added entry embeds the document (launch_file), and before the chain's first
+nodes entry the set starts empty.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			document, err := os.ReadFile(documentPath)
@@ -69,6 +74,7 @@ once you confirm them on standard input.`,
 			return nil
 		},
 	}
+	taconn.BindPolicyKeyFlag(cmd.Flags(), &o.Options)
 	f := cmd.Flags()
 	f.StringVar(&documentPath, "worker-document", "", "the worker document, read once")
 	f.StringVar(&imagePath, "worker-image", "", "the worker image's measurements, as 'c8s measurements derive' writes them")
@@ -99,11 +105,11 @@ func admitOnChain(c *verifiedChain, state *cdschain.State, document, image []byt
 	if err != nil {
 		return worker.Admission{}, err
 	}
-	nodes, err := nodesInForce(state)
-	if err != nil {
+	in := worker.AdmitInputs{TAPin: taPin, WorkerImage: image, EmbedLaunchFile: state.PolicyKeys != nil}
+	if in.Nodes, err = nodesInForce(state, image); err != nil {
 		return worker.Admission{}, err
 	}
-	return worker.Admit(bytes.NewReader(document), worker.AdmitInputs{TAPin: taPin, WorkerImage: image, Nodes: nodes})
+	return worker.Admit(bytes.NewReader(document), in)
 }
 
 // acceptedPin is the accepted build that pins exactly what measurements does.
@@ -125,10 +131,20 @@ func acceptedPin(state *cdschain.State, measurements string) ([]byte, error) {
 }
 
 // nodesInForce is the node image set the chain certifies: its newest nodes
-// entry, else the nodes of the launch file every accepted build binds.
-func nodesInForce(state *cdschain.State) ([]byte, error) {
+// entry, else the nodes of the launch file every accepted build binds. A
+// chain with policy keys certifies none before its first nodes entry, of the
+// family of the worker image: the launch file's nodes are no policy key's
+// word.
+func nodesInForce(state *cdschain.State, image []byte) ([]byte, error) {
 	if state.Nodes != "" {
 		return []byte(state.Nodes), nil
+	}
+	if state.PolicyKeys != nil {
+		values, err := refvalues.Parse(image)
+		if err != nil {
+			return nil, fmt.Errorf("--worker-image: %w", err)
+		}
+		return refvalues.Render(refvalues.ReferenceValues{Family: values.Family})
 	}
 	launch, err := cmdsutil.TALaunchFile(state.Pins())
 	if err != nil {

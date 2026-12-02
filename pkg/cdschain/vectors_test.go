@@ -228,7 +228,7 @@ func TestVectors(t *testing.T) {
 		t.Fatalf("format %q, want %q", v.Format, vectorsFormat)
 	}
 	if diff := cmp.Diff(errorCodes, v.ErrorCodes); diff != "" {
-		t.Errorf("error codes (-policylog +vectors):\n%s", diff)
+		t.Errorf("error codes (-cdschain +vectors):\n%s", diff)
 	}
 	check(t, v)
 }
@@ -386,7 +386,7 @@ func checkEntries(t *testing.T, v vectors, l *cdschain.Log) {
 		verified = append(verified, manifestVector{Seq: e.Seq, Hash: hex.EncodeToString(e.Hash[:]), Type: e.Type, Manifest: e.Manifest})
 	}
 	if diff := cmp.Diff(v.Manifests, verified); diff != "" {
-		t.Errorf("policylog manifests (-vectors +policylog):\n%s", diff)
+		t.Errorf("cdschain manifests (-vectors +cdschain):\n%s", diff)
 	}
 }
 
@@ -710,7 +710,7 @@ func generate(t *testing.T) vectors {
 
 	v := vectors{
 		Format: vectorsFormat,
-		Description: "Policy log vectors for c8s pkg/policylog, written by TestVectors in pkg/policylog with " + writeVectors + "=1. " +
+		Description: "Policy log vectors for c8s pkg/cdschain, written by TestVectors in pkg/cdschain with " + writeVectors + "=1. " +
 			"Hashes and digests are lowercase hex, documents and launch files base64, times Unix seconds. A page is the exact JSON text a client parses. " +
 			"An accepted entry's manifest names its own seq with an all-zero hash.",
 		ErrorCodes:    errorCodes,

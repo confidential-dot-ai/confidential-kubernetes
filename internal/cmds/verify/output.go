@@ -145,6 +145,10 @@ type Outcome struct {
 	// --pin-policy and --trust-operator at partial. True does not mean the
 	// stamp was authenticated: that takes --mesh-ca (see WorkloadNote).
 	LeafStamped *bool `json:"leaf_stamped,omitempty"`
+
+	// PolicyLog is what a policy-pinned run proved about the cluster's
+	// policy log, nil without a policy pin.
+	PolicyLog *PolicyLogReport `json:"policy_log,omitempty"`
 }
 
 func render(cfg config, oc Outcome, out io.Writer) {

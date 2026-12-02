@@ -301,3 +301,59 @@ c8s routes show --url https://<TA_ADDRESS> --image-policy-file ta-pin.json
 ```
 
 [releases.md](releases.md) shows which commit a release tag names.
+
+## Verify a cluster by its policy pin
+
+A Trust Authority replica set whose genesis names policy keys
+([ta-ha.md](ta-ha.md#policy-keys)) publishes its policy log at
+`/.well-known/c8s/log`. To trust such a cluster by its policy key holder's
+signatures alone, pass its policy pin instead of measurements, keys and
+digests:
+
+```sh
+c8s verify https://ROUTER_HOST --policy-pin CLUSTER:DIGEST --log-floor SEQ:HASH
+```
+
+Replace the following:
+
+- `ROUTER_HOST`: the router's public host name.
+- `CLUSTER:DIGEST`: the pin `c8s ta ha genesis` printed, or that
+  `c8s ta ha policy-pin --policy-keys FILE --cluster CLUSTER` prints. In place
+  of it, `--policy-key FILE --cluster CLUSTER` computes it.
+- `SEQ:HASH`: the `new floor` a previous verified run printed. Omit
+  `--log-floor` on the first run.
+
+The command verifies the log from its genesis, then the router's attest-pq
+evidence (`--mode attest-lb` for attest-lb) against it:
+
+1. The router leaf chains to the genesis CA key, is valid for at most one
+   minute and starts at most five minutes after your clock.
+2. The leaf's [head stamp](certificate-extensions.md#head-stamp-112), the
+   chain head the Trust Authority held when it issued the leaf, is an entry
+   of the log at or after its first policy entry.
+3. The evidence matches a node image of the `nodes` document in force at that
+   head, and the node's runtime register proves the policy entries the node
+   adopted, in order. The last is the node's position; the image must still
+   be in force there. Only an image that embeds its launch file counts, and
+   on TDX only one that pins MRTD, RTMR[1] and RTMR[2].
+4. The position is at or after the newest policy entry at the stamped head.
+5. The leaf's allowlist stamp is the allowlist of that entry, and the route
+   digest is a manifest's from the position on.
+6. The position is at or after `--log-floor`, an entry the log holds.
+
+A stale stamp or position gets one retry with the rest of the log and fresh
+evidence. A failure names its code, such as `node_stale`, `journal_unmapped`
+or `below_floor`. A cluster that publishes no log fails with `log_unavailable`;
+there is no fallback. Every other trust input (`--measurements`,
+`--image-policy-file`, `--operator-pkey`, `--operator-keys`, `--route-digest`,
+`--mesh-ca`, `--pin-policy`, `--trust-operator` and the rest) is refused beside
+the pin.
+
+A node on a platform without a runtime register, such as SEV-SNP, cannot prove
+its position, and fails with `position_unproven`. `--allow-unproven-position`
+accepts it at the position the Trust Authority stamped instead: the Trust
+Authority, not the register, then vouches for what the node enforces.
+
+`--show-log` lists every entry: its seq, type, hash and signer role, and the
+manifest of each policy entry. The client verifies the policy key signature of
+policy entries only; operator and member entries are checked for linkage.

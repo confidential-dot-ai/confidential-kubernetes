@@ -127,6 +127,13 @@ type config struct {
 	trustOperatorKeys  string
 	fetchAllowlists    string
 
+	policyPin             string
+	policyKeyFile         string
+	policyCluster         string
+	logFloor              string
+	allowUnprovenPosition bool
+	showLog               bool
+
 	tdxCollateralProfile string
 
 	output       string
@@ -196,6 +203,15 @@ manifest the router applied. Check it with exactly one of:
                          to bind its digest; add
                          --routes-floor REV:HEX to refuse a rollback.
 
+--policy-pin <cluster>:<digest> (or --policy-key FILE --cluster NAME) trusts a
+cluster whose Trust Authority replica set names policy keys by that pin alone.
+It verifies the cluster's public policy log from the genesis, then the
+router's attest-pq (or --mode attest-lb) evidence against it: the leaf's
+chain to the genesis CA key, its head stamp, the node image and position its
+runtime register proves, freshness, the allowlist and route digests, and
+--log-floor. Every other trust input is refused beside it; --show-log lists
+the log. Failures name a code such as node_stale or journal_unmapped.
+
 Exit codes: 0 verified · 1 usage · 2 verification/policy failed · 3 evidence
 or collateral unavailable (unreachable / unparseable; AMD KDS or Intel PCS
 unreachable) · 4 partially verified (the evidence
@@ -209,6 +225,10 @@ responder chose).`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if len(args) == 1 {
 				cfg.url = args[0]
+			}
+			if err := policyPinConflicts(cmd.Flags()); err != nil {
+				fmt.Fprintf(cmd.ErrOrStderr(), "error: %v\n", err)
+				os.Exit(exitUsage)
 			}
 			os.Exit(run(cmd.Context(), cfg, cmd.OutOrStdout(), cmd.ErrOrStderr()))
 			return nil
@@ -259,6 +279,8 @@ responder chose).`,
 	f.StringVar(&cfg.fetchAllowlists, "fetch-allowlists", "", "directory to save each policy in the node's replayed history to, as <hex>.json, after checking it hashes to its digest. A failed fetch or write fails the verdict (allowlist_fetch_failed). Requires --operator-pkey or a TDX --image-policy-file image pinning an approver_key")
 	f.StringVar(&cfg.expectedRDHex, "expected-report-data", "", "hex REPORTDATA / TPM-nonce anchor override for bare evidence files (1–64 bytes, exactly as bound by the producer); refused in --mode attest-pq and attest-lb")
 
+	bindPolicyPinFlags(f, &cfg)
+
 	f.StringVarP(&cfg.output, "output", "o", "text", "output format: text or json")
 	f.BoolVar(&cfg.showEvidence, "show-evidence", false, "print the raw report fields")
 
@@ -296,6 +318,13 @@ func run(ctx context.Context, cfg config, out, errOut io.Writer) int {
 		return exitUsage
 	}
 
+	if cfg.usesPolicyPin() {
+		return runPolicyPin(ctx, cfg, out, errOut)
+	}
+	if cfg.logFloor != "" || cfg.showLog || cfg.allowUnprovenPosition {
+		fmt.Fprintf(errOut, "error: --log-floor, --show-log and --allow-unproven-position need a policy pin\n")
+		return exitUsage
+	}
 	plan, err := buildPolicy(cfg)
 	if err != nil {
 		fmt.Fprintf(errOut, "error: %v\n", err)

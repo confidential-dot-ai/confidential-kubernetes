@@ -18,6 +18,7 @@ const (
 	GenesisPath         = "/ha/genesis"
 	EntriesPath         = "/ha/entries"
 	ChainPath           = "/ha/chain"
+	ManifestPath        = "/ha/manifest"
 	StatusPath          = "/ha/status"
 	ResolvePath         = "/ha/resolve"
 	StoreCredentialPath = "/ha/store-credential"
@@ -33,6 +34,14 @@ const chainPage = 32
 type Chain struct {
 	Entries []cdschain.Entry `json:"entries"`
 	Head    cdschain.Head    `json:"head"`
+}
+
+// Manifest is the newest policy entry of a chain with policy keys: the
+// signed cluster manifest.
+type Manifest struct {
+	V     int            `json:"v"`
+	Seq   uint64         `json:"seq"`
+	Entry cdschain.Entry `json:"entry"`
 }
 
 // Status is a replica's view of itself, for operators and the CLI.
@@ -176,6 +185,22 @@ func (r *Replica) Handler(authorize Authorizer) http.Handler {
 		}
 		writeJSON(w, http.StatusOK, Chain{Head: state.Head, Entries: r.entries(from, state.Head)})
 	})
+	mux.HandleFunc("GET "+ManifestPath, func(w http.ResponseWriter, req *http.Request) {
+		// Served while refusing, as the chain is.
+		state, err := r.Current(req.Context())
+		if err != nil {
+			if state = r.State(); state == nil {
+				reply(w, nil, err)
+				return
+			}
+		}
+		e, ok := r.manifestEntry(state)
+		if !ok {
+			http.Error(w, "the chain holds no policy entry", http.StatusNotFound)
+			return
+		}
+		writeJSON(w, http.StatusOK, Manifest{V: 1, Seq: state.Manifest.Seq, Entry: e})
+	})
 	mux.HandleFunc("POST "+ResolvePath, func(w http.ResponseWriter, req *http.Request) {
 		var res Resolution
 		if body, ok := r.operator(w, req, authorize, 4096); ok {
@@ -209,6 +234,21 @@ func (r *Replica) entries(from uint64, head cdschain.Head) []cdschain.Entry {
 		return nil
 	}
 	return r.chain[from:end]
+}
+
+// manifestEntry is the entry state names as its newest policy entry, unless
+// a resolve has cut it from the held chain since state was read.
+func (r *Replica) manifestEntry(state *cdschain.State) (cdschain.Entry, bool) {
+	if state.Manifest == nil {
+		return cdschain.Entry{}, false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	seq := state.Manifest.Seq
+	if seq >= uint64(len(r.chain)) || r.chain[seq].Hash() != cdschain.Hash(state.Manifest.Hash) {
+		return cdschain.Entry{}, false
+	}
+	return r.chain[seq], true
 }
 
 // OperatorKeys are the keys an operator request is checked under: the held
