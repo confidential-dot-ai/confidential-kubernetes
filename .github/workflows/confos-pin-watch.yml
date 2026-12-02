@@ -101,13 +101,15 @@ jobs:
           # carries whatever changed, and nothing else may have.
           values=charts/lib/files/components.yaml
           bash .github/scripts/chart-attestation-api-digest.sh set "$attest_digest" "$values"
-          git add -- .github/build-pins.json "$values"
+          kata=cmd/ta-kata/Dockerfile
+          bash .github/scripts/chart-attestation-api-digest.sh set "$attest_digest" "$kata"
+          git add -- .github/build-pins.json "$values" "$kata"
           bash .github/scripts/pin-watch-pr.sh \
             --branch "pin-watch/${DOMAIN}-${confos:0:12}-${attest:0:12}" \
             --prefix "pin-watch/${DOMAIN}-" \
-            --allow .github/build-pins.json --allow "$values" \
+            --allow .github/build-pins.json --allow "$values" --allow "$kata" \
             --title "build(${DOMAIN}): pin-watch bump — confos ${confos_tag}, attestation-rs ${attest_tag}" \
-            --body "Automated \`${DOMAIN}\` pin-set bump in \`.github/build-pins.json\` to the latest releases: confos \`${confos_tag}\` (\`${confos:0:9}\`) with mkosi \`${mkosi_sha:0:9} ${mkosi_ver}\` from that confos commit's base workflow, and attestation-rs \`${attest_tag}\` (\`${attest:0:9}\`, image \`${attest_digest:0:19}…\`, also written to the chart's \`attestationApi\` \`pinnedDigest\`). This rolls the affected measurements; review the release notes and the reproducibility gate before merging. An attestation-rs release that changes the attestation-api config or /verify contract needs the c8s and confos ports added to this PR."
+            --body "Automated \`${DOMAIN}\` pin-set bump in \`.github/build-pins.json\` to the latest releases: confos \`${confos_tag}\` (\`${confos:0:9}\`) with mkosi \`${mkosi_sha:0:9} ${mkosi_ver}\` from that confos commit's base workflow, and attestation-rs \`${attest_tag}\` (\`${attest:0:9}\`, image \`${attest_digest:0:19}…\`, also written to the chart's \`attestationApi\` \`pinnedDigest\` and the \`trust-authority-kata\` image's attester stage). This rolls the affected measurements; review the release notes and the reproducibility gate before merging. An attestation-rs release that changes the attestation-api config or /verify contract needs the c8s and confos ports added to this PR."
       - name: Bump rebuilt chart images and open the PR
         env:
           GH_TOKEN: ${{ steps.pin-watch-app-token.outputs.token || github.token }}

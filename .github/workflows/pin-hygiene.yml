@@ -124,6 +124,14 @@ jobs:
           else
             echo "::error file=$pins::could not read the chart's pinnedDigest"; fail=1
           fi
+          kata=cmd/ta-kata/Dockerfile
+          if kata_digest=$(bash .github/scripts/chart-attestation-api-digest.sh get "$kata"); then
+            if [ "$kata_digest" != "$ATTESTATION_API_DIGEST" ]; then
+              echo "::error file=$kata::attester stage is $kata_digest but build-pins.json attestation_api_digest=$ATTESTATION_API_DIGEST; run .github/scripts/chart-attestation-api-digest.sh set $ATTESTATION_API_DIGEST $kata"; fail=1
+            fi
+          else
+            echo "::error file=$kata::could not read the attester stage's digest"; fail=1
+          fi
           for values in "$pins" charts/cloud/values.yaml; do
             # The chart's third-party images (every digest in $values whose
             # Resolve line names a tag) are digest-pinned into the
