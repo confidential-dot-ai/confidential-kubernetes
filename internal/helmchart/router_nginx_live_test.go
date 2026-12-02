@@ -91,6 +91,15 @@ func TestRouterNginxProxyProtocol(t *testing.T) {
 		router.assertBackendNeverSaw(t, "forged")
 	})
 
+	t.Run("a PROXY listener refuses a trusted peer sending no header", func(t *testing.T) {
+		for port, path := range map[uint16]string{8444: "/headerless-8444", 8081: "/.well-known/acme-challenge/headerless-8081"} {
+			if resp := router.get(t, viaTrusted, port, nil, path, ""); resp.err == nil {
+				t.Errorf("GET %s via %d without a PROXY header = %d, want the connection closed", path, port, resp.status)
+			}
+		}
+		router.assertBackendNeverSaw(t, "headerless")
+	})
+
 	t.Run("a direct listener ignores the trusted CIDRs", func(t *testing.T) {
 		for addr, gateway := range map[netip.Addr]netip.Addr{viaTrusted: trusted.gateway, viaOther: other.gateway} {
 			resp := router.get(t, addr, 8443, nil, "/echo", "")
