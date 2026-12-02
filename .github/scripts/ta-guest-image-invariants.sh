@@ -38,11 +38,11 @@ fi
 # enables no service beyond chrony and the Trust Authority: everything else
 # would be attack surface on the trust root's VM. mkosi reads every
 # whitespace- or comma-separated field of a Packages= line and its continuation
-# lines as a package, so the gate does too.
+# lines, across blank and comment lines, as a package, so the gate does too.
 packages=$(awk '
   {
-    if (/^Packages=/) { on = 1; sub(/^Packages=/, "") }
-    else if (!/^[[:space:]#]/) on = 0
+    if (/^Packages[[:space:]]*=/) { on = 1; sub(/^Packages[[:space:]]*=/, "") }
+    else if (/^[^[:space:]#]/) on = 0
     if (!on || /^[[:space:]]*#/) next
     gsub(/,/, " ")
     for (i = 1; i <= NF; i++) print $i

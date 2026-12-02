@@ -58,6 +58,12 @@ add_package_on_the_chrony_line() {
 add_package_line() {
   sed -i 's|^    chrony$|    chrony\n    # comment\n    openssh-server|' images/ta-guest/ta/mkosi.conf
 }
+add_package_after_a_blank_line() {
+  sed -i 's|^    chrony$|    chrony\n\n    openssh-server|' images/ta-guest/ta/mkosi.conf
+}
+add_package_with_spaced_key() {
+  echo 'Packages = openssh-server' >> images/ta-guest/ta/mkosi.conf
+}
 enable_another_service() {
   echo 'enable ssh.service' \
     >> images/ta-guest/ta/mkosi.extra/usr/lib/systemd/system-preset/50-ta.preset
@@ -113,6 +119,10 @@ rejects "a second package on the chrony line" \
   "may add only chrony" add_package_on_the_chrony_line
 rejects "a second package on its own line" \
   "may add only chrony" add_package_line
+rejects "a second package after a blank line" \
+  "may add only chrony" add_package_after_a_blank_line
+rejects "a second package under a spaced Packages key" \
+  "may add only chrony" add_package_with_spaced_key
 rejects "another enabled service" \
   "must enable exactly chrony.service and ta.service" enable_another_service
 rejects "chrony left disabled" \
