@@ -63,7 +63,9 @@ func checkServer(server string) error {
 // NTS server answers, and chrony has no per-source quorum, so the fragment
 // switches authselectmode off and lowers minsources to 1. chrony restarts to
 // read it, which would reopen the makestep window to whichever source answers
-// first, so the fragment forbids stepping: from then on the clock only slews.
+// first, so the fragment forbids stepping. c8s-time-sources.service steps the
+// clock once on the fragment's first load in a boot, in place of the boot-time
+// window the restart cut short; from then on the clock only slews.
 func Chrony(servers []string) []byte {
 	var b strings.Builder
 	for _, server := range servers {

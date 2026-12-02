@@ -3,6 +3,12 @@ Description=Restart chrony on the Trust Authority's fallback NTP fragment
 
 # chrony reads confdir only at startup; `chronyc reload sources` rereads
 # sourcedir alone, which cannot set authselectmode, minsources or makestep.
+# The fragment forbids stepping, so the restart cannot reopen chrony's step
+# window. That window is what corrects the boot clock the host set, and the
+# restart usually lands before it has, so the fragment's first load this boot
+# steps the clock once, if a source is selected within a minute. The host sets
+# the boot clock anyway; no later load steps it.
 [Service]
 Type=oneshot
 ExecStart=/usr/bin/systemctl try-restart chrony.service
+ExecStart=/bin/sh -c 'mkdir /run/c8s-time-step 2>/dev/null || exit 0; for i in 1 2 3 4 5 6 7 8 9 10 11 12; do chronyc -n waitsync 1 >/dev/null 2>&1 && exec chronyc -n makestep; sleep 5; done; echo "c8s-time-sources: no source selected within a minute, so the clock only slews this boot" >&2'
