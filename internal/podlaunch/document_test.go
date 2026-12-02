@@ -29,6 +29,7 @@ func TestValidateDocumentFields(t *testing.T) {
 		{"SNP registers", func(d *Document) { d.Image.Platform = "snp" }, "a sev-snp image pins no RTMRs"},
 		{"oversized key", func(d *Document) { d.PodOperatorPublicKey = strings.Repeat("k", maxLaunchKeySize+1) }, "launch public key is too large"},
 		{"Trust Authority chain pin", func(d *Document) { d.TA.Chain = "not-a-pin" }, "ta.chain"},
+		{"time server", func(d *Document) { d.TimeServers = []string{"127.0.0.1"} }, "timeServers[0]"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			doc, _, _ := testPodDocument(t, "tdx")

@@ -167,7 +167,7 @@ A site without a route to those servers names plain NTP servers in the TA
 configuration's and the worker document's `timeServers`. Once the TA has
 verified its launch file it writes them to `/run/c8s-time`, chrony's last
 `confdir`, with `minsources 1`, and `c8s-time-sources.path` restarts chrony;
-workers name them to systemd-timesyncd. Plain NTP is unauthenticated, so the
+workers and pod CVMs name them to systemd-timesyncd. Plain NTP is unauthenticated, so the
 network can steer these clocks: name the same servers to the TA and its
 workers, and only where the NTS servers are unreachable.
 

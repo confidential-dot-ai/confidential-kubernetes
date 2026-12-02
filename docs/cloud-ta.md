@@ -190,7 +190,7 @@ against `--platform`; TA startup checks it against the attested family.
 | The operator's workstation | TA | the `--ta-address` port | `c8s install`, allowlist, route and secret writes, `c8s ta verify` |
 | the TA, every confidential node, and the operator's workstation | `kdsintf.amd.com`, `api.trustedservices.intel.com` | TCP 443 | the endorsement certificate for evidence that carries none, and revocation lists |
 | TA | `time.cloudflare.com`, `nts.time.nl`, `ptbtime1.ptb.de` | TCP 4460, then UDP 123 | the TA's clock: NTS key exchange, then authenticated NTP ([armtls.md](armtls.md#clock-synchronization)) |
-| TA, and every worker whose document names them | the servers of `c8s ta config new --time-server` and the worker document's `timeServers`, when set | UDP 123 | plain NTP for a site without a route to the NTS servers ([armtls.md](armtls.md#clock-synchronization)) |
+| TA, and every worker or pod CVM whose document names them | the servers of `c8s ta config new --time-server` and the worker or pod launch document's `timeServers`, when set | UDP 123 | plain NTP for a site without a route to the NTS servers ([armtls.md](armtls.md#clock-synchronization)) |
 | TA | the KMS of `c8s ta config new --kms-url`, when set | that URL's port | Pod CVM secret release ([pod-secrets.md](pod-secrets.md)) |
 
 The TA dialing a node on 1019 is the flow a cloud network breaks. Each sandbox

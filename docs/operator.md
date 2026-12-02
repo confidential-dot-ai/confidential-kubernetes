@@ -444,6 +444,11 @@ pod, allowlist entries or mesh peers: the guest refuses a document that
 carries any of them. Re-signing it after an edit
 requires the Pod launch key.
 
+At a site without a route to public time servers, repeat `--time-server`. The
+signed document's `timeServers` follow the worker document's
+[rules](launch-configuration.md#fields), and stage names them to
+systemd-timesyncd.
+
 The guest starts only its attested status service: no container runtime,
 admission plugin or kubelet runs until a pod is assigned, so nothing can start a
 sandbox or container before then.

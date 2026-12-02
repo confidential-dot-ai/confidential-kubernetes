@@ -44,6 +44,7 @@ func TestNewPodBundleRefuses(t *testing.T) {
 		{"launch key is not a key", func(t *testing.T, o *PodBundleOptions) {
 			o.LaunchKeyPath = writeFile(t, "pod.key", "not a key")
 		}, "--launch-key"},
+		{"time server", func(_ *testing.T, o *PodBundleOptions) { o.TimeServers = []string{"127.0.0.1"} }, "--time-server[0]"},
 		{"node name the document refuses", func(_ *testing.T, o *PodBundleOptions) { o.NodeName = "P_1" }, "rendered launch document for P_1"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
