@@ -61,7 +61,7 @@ def crypt(name, shared=False, key='key', required=True):
 def verity(crypt_name, name, required=True):
     assert not os.path.lexists('/dev/mapper/' + name)
     result = command(['veritysetup', 'open', '/dev/mapper/' + crypt_name, name,
-        '/dev/mapper/' + crypt_name, root_hash, '--no-superblock', '--format', '1',
+        '/dev/mapper/' + crypt_name, root_hash, '--shared', '--no-superblock', '--format', '1',
         '--hash', 'sha256', '--data-block-size', '4096', '--hash-block-size', '4096',
         '--data-blocks', str(blocks), '--hash-offset', str(offset), '--salt', salt], required=required)
     if result.returncode == 0:

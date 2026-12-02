@@ -1,0 +1,89 @@
+# Kernel tests for the device stacks volumed opens: a disposable encrypted and
+# a disposable unencrypted EROFS image on loop devices, each opened by several
+# readers at once with the arguments volumed passes. They run with the
+# cryptsetup of volumed's own base image (cmd/volumed/Dockerfile), because the
+# sharing they check depends on its version.
+name: volume kernel tests
+
+on:
+  pull_request:
+  merge_group:
+    types: [checks_requested]
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: volume-kernel-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  changes:
+    name: Relevant changes
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      relevant: ${{ steps.changes.outputs.relevant }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: changes
+        uses: ./.github/actions/relevant-changes
+        with:
+          filters: |
+            relevant:
+              - ".github/actions/relevant-changes/**"
+              - ".github/workflows/volume-kernel-tests.yml"
+              - "cmd/volumed/Dockerfile"
+              - "internal/cmds/volumed/systemops.go"
+              - "test/readonly-volume-sharing.py"
+              - "test/unencrypted-volume-sharing.py"
+
+  sharing:
+    name: volume sharing on device-mapper
+    runs-on: ubuntu-latest
+    needs: changes
+    if: needs.changes.outputs.relevant == 'true'
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Load loop, dm-crypt, dm-verity and erofs
+        run: |
+          if ! sudo modprobe -a loop dm_crypt dm_verity erofs; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq "linux-modules-extra-$(uname -r)"
+            sudo modprobe -a loop dm_crypt dm_verity erofs
+          fi
+
+      - name: Run both tests in volumed's base image
+        run: |
+          image=$(sed -n 's/^FROM //p' cmd/volumed/Dockerfile)
+          docker run --rm --privileged -v /dev:/dev -v "$PWD/test:/tests:ro" "$image" sh -euc '
+            apt-get update -qq
+            apt-get install -y -qq --no-install-recommends cryptsetup-bin erofs-utils mount python3 >/dev/null
+            veritysetup --version
+            python3 /tests/readonly-volume-sharing.py
+            python3 /tests/unencrypted-volume-sharing.py
+          '
+
+  result:
+    name: volume kernel tests result
+    runs-on: ubuntu-latest
+    needs: [changes, sharing]
+    if: always()
+    steps:
+      # A job skipped by a failed dependency also reports skipped, so the changes job is read on its own.
+      - name: Require every job to have succeeded or skipped
+        if: needs.changes.result != 'success' || contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          echo "$RESULTS"
+          exit 1
