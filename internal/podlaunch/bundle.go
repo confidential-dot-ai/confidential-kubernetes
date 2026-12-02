@@ -18,6 +18,7 @@ import (
 	"github.com/confidential-dot-ai/attestation-go/runtimemeasure"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/cmdsutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/fileutil"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/registrymirror"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/certutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/operatorauth"
 )
@@ -45,6 +46,8 @@ type PodBundleOptions struct {
 	TAImagePolicyPath string
 	// CDSChain, "<seq>:<hash>", pins a Trust Authority replica set by an entry of its chain.
 	CDSChain string
+	// RegistryMirrors are <registry>=<url> values, as --registry-mirror takes them.
+	RegistryMirrors []string
 }
 
 // NewPodBundle writes a signed role-pod document. It names no pod: the guest
@@ -64,6 +67,13 @@ func NewPodBundle(opts PodBundleOptions) (err error) {
 		Chain:        opts.CDSChain,
 	}
 	if _, err := ta.Parse(); err != nil {
+		return err
+	}
+	mirrors, err := registrymirror.ParseFlags(opts.RegistryMirrors)
+	if err != nil {
+		return fmt.Errorf("--registry-mirror: %w", err)
+	}
+	if err := registrymirror.Validate("--registry-mirror", mirrors); err != nil {
 		return err
 	}
 	identity, err := runtimemeasure.LoadImageManifest(opts.ManifestPath)
@@ -97,6 +107,7 @@ func NewPodBundle(opts PodBundleOptions) (err error) {
 		Node:                 Node{Name: opts.NodeName},
 		PodOperatorPublicKey: pub,
 		TA:                   ta,
+		RegistryMirrors:      mirrors,
 	}
 	return writeSignedDocument(filepath.Join(opts.Dir, podDir), doc, key, pub)
 }

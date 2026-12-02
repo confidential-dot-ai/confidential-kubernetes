@@ -27,6 +27,7 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cdschain"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/cmdsutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/readutil"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/registrymirror"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/yamlutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/armtls"
 )
@@ -61,6 +62,9 @@ type Document struct {
 	// TA names the Trust Authority the guest's credential broker
 	// reaches, outside the pod network.
 	TA cmdsutil.TA `yaml:"ta" json:"ta"`
+	// RegistryMirrors sends named registries' pulls to mirrors, for a site
+	// that cannot reach them.
+	RegistryMirrors []registrymirror.Mirror `yaml:"registryMirrors,omitempty" json:"registry_mirrors,omitempty"`
 }
 
 // Image pins this boot's complete software identity. Platform names which
@@ -181,7 +185,7 @@ func (d *Document) validate() error {
 	if _, err := parseLaunchKey(d.PodOperatorPublicKey); err != nil {
 		return fmt.Errorf("podOperatorPublicKey: %w", err)
 	}
-	return nil
+	return registrymirror.Validate("registryMirrors", d.RegistryMirrors)
 }
 
 func (d *Document) authorizeKey(pub []byte) error {

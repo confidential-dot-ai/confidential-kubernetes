@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"github.com/spf13/cobra"
 	"gopkg.in/yaml.v3"
@@ -111,12 +110,8 @@ func (d draft) render() ([]byte, error) {
 		doc.Router = &d.router
 	}
 	doc.Kubernetes.CACertificate = string(ca)
-	for _, flag := range d.registryMirrors {
-		registry, endpoint, ok := strings.Cut(flag, "=")
-		if !ok {
-			return nil, fmt.Errorf("--registry-mirror %q must be <registry>=<url>", flag)
-		}
-		doc.RegistryMirrors = append(doc.RegistryMirrors, registrymirror.Mirror{Registry: registry, Endpoint: endpoint})
+	if doc.RegistryMirrors, err = registrymirror.ParseFlags(d.registryMirrors); err != nil {
+		return nil, fmt.Errorf("--registry-mirror: %w", err)
 	}
 	data, err := yaml.Marshal(doc)
 	if err != nil {

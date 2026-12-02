@@ -78,6 +78,7 @@ func (c *Config) document(name string) podlaunch.Document {
 	return podlaunch.Document{
 		SchemaVersion: podlaunch.SchemaVersion, ClusterID: c.ClusterID, Role: podlaunch.Pod, Image: c.image,
 		Node: podlaunch.Node{Name: name}, PodOperatorPublicKey: c.pub, TA: c.ta,
+		RegistryMirrors: c.RegistryMirrors,
 	}
 }
 

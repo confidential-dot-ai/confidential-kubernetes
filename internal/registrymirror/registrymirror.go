@@ -60,6 +60,20 @@ func Validate(field string, mirrors []Mirror) error {
 	return nil
 }
 
+// ParseFlags reads <registry>=<url> flag values into entries; Validate checks
+// them.
+func ParseFlags(values []string) ([]Mirror, error) {
+	var mirrors []Mirror
+	for _, value := range values {
+		registry, endpoint, ok := strings.Cut(value, "=")
+		if !ok {
+			return nil, fmt.Errorf("%q must be <registry>=<url>", value)
+		}
+		mirrors = append(mirrors, Mirror{Registry: registry, Endpoint: endpoint})
+	}
+	return mirrors, nil
+}
+
 // checkRegistry accepts a lowercase DNS name with an optional port.
 func checkRegistry(registry string) error {
 	host, port, hasPort := strings.Cut(registry, ":")
