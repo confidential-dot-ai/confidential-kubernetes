@@ -22,6 +22,7 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cdschain"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/cmdsutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/podlaunch"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/timeserver"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/certutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/workloadclaims"
 )
@@ -59,6 +60,7 @@ type Config struct {
 	ReservedMemoryMiB          int64    `json:"reservedMemoryMiB"`
 	MaxPods                    int64    `json:"maxPods"`
 	MeshPeers                  []string `json:"meshPeers,omitempty"`
+	TimeServers                []string `json:"timeServers,omitempty"`
 	PublicIP                   string   `json:"publicIP,omitempty"`
 	VerificationTimeoutSeconds int64    `json:"verificationTimeoutSeconds,omitempty"`
 	MaxDeletionGraceSeconds    int64    `json:"maxDeletionGraceSeconds,omitempty"`
@@ -113,6 +115,9 @@ func (c *Config) validate() error {
 	}
 	if c.MaxDeletionGraceSeconds < 1 || c.MaxDeletionGraceSeconds > 3600 {
 		return errors.New("maxDeletionGraceSeconds must be between 1 and 3600")
+	}
+	if err := timeserver.Validate("timeServers", c.TimeServers); err != nil {
+		return err
 	}
 	c.CloudURL = strings.TrimRight(c.CloudURL, "/")
 	// The ID names this provider's records, Node and Cloud instances; an empty

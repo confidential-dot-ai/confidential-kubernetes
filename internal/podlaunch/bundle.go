@@ -18,6 +18,7 @@ import (
 	"github.com/confidential-dot-ai/attestation-go/runtimemeasure"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/cmdsutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/fileutil"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/timeserver"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/certutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/operatorauth"
 )
@@ -45,6 +46,8 @@ type PodBundleOptions struct {
 	TAImagePolicyPath string
 	// CDSChain, "<seq>:<hash>", pins a Trust Authority replica set by an entry of its chain.
 	CDSChain string
+	// TimeServers are plain NTP servers, as --time-server takes them.
+	TimeServers []string
 }
 
 // NewPodBundle writes a signed role-pod document. It names no pod: the guest
@@ -64,6 +67,9 @@ func NewPodBundle(opts PodBundleOptions) (err error) {
 		Chain:        opts.CDSChain,
 	}
 	if _, err := ta.Parse(); err != nil {
+		return err
+	}
+	if err := timeserver.Validate("--time-server", opts.TimeServers); err != nil {
 		return err
 	}
 	identity, err := runtimemeasure.LoadImageManifest(opts.ManifestPath)
@@ -97,6 +103,7 @@ func NewPodBundle(opts PodBundleOptions) (err error) {
 		Node:                 Node{Name: opts.NodeName},
 		PodOperatorPublicKey: pub,
 		TA:                   ta,
+		TimeServers:          opts.TimeServers,
 	}
 	return writeSignedDocument(filepath.Join(opts.Dir, podDir), doc, key, pub)
 }

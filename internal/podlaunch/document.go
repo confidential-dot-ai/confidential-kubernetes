@@ -27,6 +27,7 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cdschain"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/cmdsutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/readutil"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/timeserver"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/yamlutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/armtls"
 )
@@ -61,6 +62,9 @@ type Document struct {
 	// TA names the Trust Authority the guest's credential broker
 	// reaches, outside the pod network.
 	TA cmdsutil.TA `yaml:"ta" json:"ta"`
+	// TimeServers are plain NTP servers the guest's clock syncs from before
+	// the image's built-in ones, for a site those cannot be reached from.
+	TimeServers []string `yaml:"timeServers,omitempty" json:"time_servers,omitempty"`
 }
 
 // Image pins this boot's complete software identity. Platform names which
@@ -181,7 +185,7 @@ func (d *Document) validate() error {
 	if _, err := parseLaunchKey(d.PodOperatorPublicKey); err != nil {
 		return fmt.Errorf("podOperatorPublicKey: %w", err)
 	}
-	return nil
+	return timeserver.Validate("timeServers", d.TimeServers)
 }
 
 func (d *Document) authorizeKey(pub []byte) error {

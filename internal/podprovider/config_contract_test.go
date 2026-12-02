@@ -9,6 +9,7 @@ import (
 	"encoding/pem"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -110,6 +111,30 @@ func TestTheProviderPinsPodsToTheCDSChain(t *testing.T) {
 		}
 		if valid && loaded.ta.Chain != chain {
 			t.Fatalf("pod documents pin chain %q, want %q", loaded.ta.Chain, chain)
+		}
+	}
+}
+
+// Every pod CVM's launch document carries the configured time servers, and an
+// invalid one stops the provider.
+func TestTheProviderCarriesTimeServersIntoPodDocuments(t *testing.T) {
+	for server, valid := range map[string]bool{"10.0.0.10": true, "127.0.0.1": false} {
+		cfg := fixtureConfig(t)
+		cfg.TimeServers = []string{server}
+		path := filepath.Join(filepath.Dir(cfg.CloudTokenFile), "config.json")
+		body, err := json.Marshal(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, body, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		loaded, err := LoadConfig(path)
+		if (err == nil) != valid {
+			t.Fatalf("time server %q: %v", server, err)
+		}
+		if valid && !slices.Equal(loaded.document("pod-a").TimeServers, cfg.TimeServers) {
+			t.Fatalf("pod document time servers = %q, want %q", loaded.document("pod-a").TimeServers, cfg.TimeServers)
 		}
 	}
 }

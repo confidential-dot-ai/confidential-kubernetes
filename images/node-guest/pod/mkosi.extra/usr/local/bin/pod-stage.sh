@@ -51,5 +51,7 @@ for attempt in $(seq "$attempts"); do
     sleep "$retry_delay"
     retry_delay=$((retry_delay * 2))
 done
+# timesyncd reads its servers only at start: pick up the document's time servers.
+systemctl try-restart systemd-timesyncd.service || true
 c8s node-services prepare
 complete=1

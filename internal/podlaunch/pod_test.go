@@ -3,6 +3,7 @@ package podlaunch
 import (
 	"context"
 	"crypto/ecdsa"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -13,6 +14,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 
 	"github.com/confidential-dot-ai/attestation-go/attestation/teetypes"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/timeserver"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/workloadclaims"
 )
 
@@ -140,11 +142,12 @@ func TestNewPodBundleStages(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "bundle")
 	if err := runBundleCmd(t, "new-pod", "--out", dir, "--cluster-id", "cluster-one",
 		"--image-manifest", writeManifest(t, "tdx"), "--name", "p-1",
-		"--ta-address", "ta.example.org:8443", "--ta-image-policy-file", writePodTAPin(t)); err != nil {
+		"--ta-address", "ta.example.org:8443", "--ta-image-policy-file", writePodTAPin(t),
+		"--time-server", "10.0.0.10"); err != nil {
 		t.Fatal(err)
 	}
 	doc, _ := readBundleDocument(t, dir, podDir)
-	if doc.Role != Pod || doc.Node.Name != "p-1" {
+	if doc.Role != Pod || doc.Node.Name != "p-1" || !slices.Equal(doc.TimeServers, []string{"10.0.0.10"}) {
 		t.Fatalf("pod document %+v", doc)
 	}
 	if doc.TA.Address != "ta.example.org:8443" || stagedTAPolicy(t, doc).Family != teetypes.FamilySNP {
@@ -352,5 +355,28 @@ func TestAssignRefusesInvalidDocument(t *testing.T) {
 	doc.ClusterID = "Cluster_One"
 	if _, err := Assign(&doc, []byte(testPodManifest("")), []byte(emptyPodEntries), []byte("[]"), nil); err == nil || !strings.Contains(err.Error(), "clusterID") {
 		t.Fatalf("got %v, want the document refused", err)
+	}
+}
+
+// Stage names the document's time servers to timesyncd, and a restage under a
+// document without them leaves none from the earlier boot.
+func TestStageWritesThenClearsTheTimeServers(t *testing.T) {
+	doc, key, pub := testPodDocument(t, "tdx")
+	root := t.TempDir()
+	for _, want := range []string{"[Time]\nNTP=10.0.0.10\n", ""} {
+		doc.TimeServers = nil
+		if want != "" {
+			doc.TimeServers = []string{"10.0.0.10"}
+		}
+		testLoader(t, doc, pub)
+		cfg := testConfig(t, doc, key)
+		cfg.RootDir = root
+		if err := Stage(context.Background(), cfg); err != nil {
+			t.Fatal(err)
+		}
+		got, err := os.ReadFile(cfg.path(timeserver.TimesyncdDropIn))
+		if want == "" && !errors.Is(err, os.ErrNotExist) || want != "" && string(got) != want {
+			t.Fatalf("timesyncd drop-in = %q, %v; want %q", got, err, want)
+		}
 	}
 }

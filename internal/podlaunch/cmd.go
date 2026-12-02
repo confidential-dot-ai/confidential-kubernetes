@@ -52,6 +52,7 @@ launch-file-bound --ta-image-policy-file.`,
 	f.StringVar(&opts.LaunchKeyPath, "launch-key", "", "existing pod launch key PEM (default: generate <out>/pod.key)")
 	f.StringVar(&opts.TAAddress, "ta-address", "", "external Trust Authority host:port")
 	f.StringVar(&opts.TAImagePolicyPath, "ta-image-policy-file", "", "measurements document binding the external Trust Authority image to its exact launch file")
+	f.StringArrayVar(&opts.TimeServers, "time-server", nil, "plain NTP server, a routable IPv4 address or DNS name, the pod CVM's clock syncs from before the image's built-in servers; unauthenticated, for a site without a route to those; repeatable")
 	f.StringVar(&opts.CDSChain, "cds-chain", "", "<seq>:<hash> of one entry of the Trust Authority replica set's chain the pod CVM pins (docs/ta-ha.md)")
 	cmdsutil.RequireFlags(cmd, "out", "cluster-id", "image-manifest", "name", "ta-address", "ta-image-policy-file")
 	return cmd
