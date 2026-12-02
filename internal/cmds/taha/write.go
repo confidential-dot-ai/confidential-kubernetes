@@ -178,7 +178,7 @@ func (w *writer) startRecord(c *verifiedChain, pinned bool) (*record, error) {
 // cacheFormat names what a cached State holds. A CLI built before a State
 // field rewrites the cache without that field and without this number, so a
 // cache of another format is read again from the replica.
-const cacheFormat = 2
+const cacheFormat = 3
 
 type verifiedChain struct {
 	Format  int             `json:"format"`
@@ -259,7 +259,7 @@ func (c *verifiedChain) restore() error {
 	if s.CAKey, err = cdschain.ParseKey(c.State.CAKey); err != nil {
 		return err
 	}
-	if uint64(len(c.Hashes)) != s.Head.Seq+1 || c.Hashes[0] != s.Genesis || c.Genesis.Hash() != s.Genesis {
+	if uint64(len(c.Hashes)) != s.Head.Seq+1 || c.Hashes[0] != s.Genesis || c.Genesis.Hash() != s.Genesis || len(s.LaunchFile) == 0 {
 		return errors.New("the cached chain is not whole")
 	}
 	c.state = &s

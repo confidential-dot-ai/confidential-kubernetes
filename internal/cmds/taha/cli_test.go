@@ -154,13 +154,19 @@ func TestResolutionsSkipPendingReplicas(t *testing.T) {
 // testChain is a genesis and n-1 operator-keys entries signed by key.
 func testChain(t *testing.T, n int) ([]cdschain.Entry, *ecdsa.PrivateKey) {
 	t.Helper()
+	return testChainCreatedOn(t, testutil.TAPinDocument(testutil.TestMeasurement, "schemaVersion: c8s-ta/v1"), n)
+}
+
+// testChainCreatedOn is a chain of n entries whose genesis accepts the build taPin pins.
+func testChainCreatedOn(t *testing.T, taPin string, n int) ([]cdschain.Entry, *ecdsa.PrivateKey) {
+	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
 	pub, _ := cdschain.PublicKeyPEM(&key.PublicKey)
 	payload, _ := json.Marshal(cdschain.Genesis{Endpoints: []string{"a:1"}, Members: []string{pub}, OperatorKeys: pub, CAKey: pub,
-		Accepted: []cdschain.Build{{Measurements: testutil.TAPinDocument(testutil.TestMeasurement, "schemaVersion: c8s-ta/v1"), Version: "v1.0.0"}}})
+		Accepted: []cdschain.Build{{Measurements: taPin, Version: "v1.0.0"}}})
 	e, err := cdschain.Sign(key, cdschain.Body{Cluster: "lane", Type: cdschain.TypeGenesis, Payload: payload})
 	if err != nil {
 		t.Fatal(err)
@@ -805,6 +811,33 @@ func TestAcknowledgeTakesTurns(t *testing.T) {
 // the cache's format: the next read verifies the chain again from the replica
 // and does not resume from a state that lacks the field.
 func TestACacheOfAnotherFormatIsReadAgain(t *testing.T) {
+	requireWholeChainReadAfter(t, func(cache map[string]json.RawMessage) {
+		if cache["format"] == nil {
+			t.Fatal("the cache names no format")
+		}
+		delete(cache, "format")
+	})
+}
+
+func TestACacheWithoutTheGenesisLaunchFileIsReadAgain(t *testing.T) {
+	requireWholeChainReadAfter(t, func(cache map[string]json.RawMessage) {
+		var state map[string]json.RawMessage
+		if err := json.Unmarshal(cache["state"], &state); err != nil || state["LaunchFile"] == nil {
+			t.Fatalf("the cached state holds no launch file: %v", err)
+		}
+		delete(state, "LaunchFile")
+		without, err := json.Marshal(state)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cache["state"] = without
+	})
+}
+
+// requireWholeChainReadAfter caches a verified chain, changes the cache, and
+// requires the next read to be sent the whole chain.
+func requireWholeChainReadAfter(t *testing.T, change func(cache map[string]json.RawMessage)) {
+	t.Helper()
 	const n = 5
 	entries, key := testChain(t, n)
 	var sent atomic.Int32
@@ -824,12 +857,12 @@ func TestACacheOfAnotherFormatIsReadAgain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var older map[string]json.RawMessage
-	if err := json.Unmarshal(data, &older); err != nil || older["format"] == nil {
-		t.Fatalf("the cache names no format: %v", err)
+	var cache map[string]json.RawMessage
+	if err := json.Unmarshal(data, &cache); err != nil {
+		t.Fatal(err)
 	}
-	delete(older, "format")
-	if data, err = json.Marshal(older); err == nil {
+	change(cache)
+	if data, err = json.Marshal(cache); err == nil {
 		err = os.WriteFile(path, data, 0o600)
 	}
 	if err != nil {
@@ -840,6 +873,81 @@ func TestACacheOfAnotherFormatIsReadAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got := sent.Load(); got != n {
-		t.Fatalf("after a cache of another format, the read was sent %d entries, want the whole chain of %d", got, n)
+		t.Fatalf("after the cache changed, the read was sent %d entries, want the whole chain of %d", got, n)
+	}
+}
+
+// replicaServing serves a chain that grows between reads, and counts the
+// reads that start at the genesis.
+type replicaServing struct {
+	mu               sync.Mutex
+	entries          []cdschain.Entry
+	readsFromGenesis int
+}
+
+func (r *replicaServing) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	from, _ := strconv.Atoi(req.URL.Query().Get("from"))
+	if from == 0 {
+		r.readsFromGenesis++
+	}
+	_ = json.NewEncoder(w).Encode(haapi.Chain{Entries: r.entries[min(from, len(r.entries)):]})
+}
+
+func (r *replicaServing) genesisReads() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.readsFromGenesis
+}
+
+// acceptImageOn appends an accepted-builds entry for another TDX image bound to launchFile.
+func (r *replicaServing) acceptImageOn(t *testing.T, key *ecdsa.PrivateKey, launchFile string) {
+	t.Helper()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	payload, err := json.Marshal(cdschain.Accepted{Accepted: []cdschain.Build{{
+		Measurements: testutil.TDXTAPinDocument(testutil.NextTAImage, launchFile),
+		Version:      "v1.1.0",
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry, err := cdschain.Sign(key, cdschain.Body{
+		Cluster: "lane",
+		Seq:     uint64(len(r.entries)),
+		Prev:    r.entries[len(r.entries)-1].Hash(),
+		Type:    cdschain.TypeAccepted,
+		Payload: payload,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.entries = append(r.entries, entry)
+}
+
+func TestAnOfflineChainResumedFromTheCacheKeepsItsLaunchFile(t *testing.T) {
+	const connected = "schemaVersion: c8s-ta/v1"
+	offline := connected + "\ncollateral: " + strconv.Quote(testutil.GenerationFile)
+	entries, key := testChainCreatedOn(t, testutil.TDXTAPinDocument(testutil.TestMeasurement, offline), 2)
+	replica := &replicaServing{entries: entries}
+	srv := httptest.NewServer(replica)
+	defer srv.Close()
+	w := &writer{o: &options{stateDir: t.TempDir()}, url: srv.URL, client: srv.Client(), key: key}
+	if _, err := w.verified(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	replica.acceptImageOn(t, key, offline)
+	if _, err := w.verified(context.Background()); err != nil {
+		t.Fatalf("a new image on the cluster's launch file: %v", err)
+	}
+	if reads := replica.genesisReads(); reads != 1 {
+		t.Fatalf("the chain was read from its genesis %d times, want once before the cache held it", reads)
+	}
+
+	replica.acceptImageOn(t, key, connected)
+	if _, err := w.verified(context.Background()); err == nil || !strings.Contains(err.Error(), "an offline cluster keeps the launch file") {
+		t.Fatalf("an image on a connected launch file, after resuming from the cache: %v", err)
 	}
 }

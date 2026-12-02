@@ -26,6 +26,7 @@ import (
 	"github.com/confidential-dot-ai/attestation-go/remote"
 	"github.com/confidential-dot-ai/attestation-go/runtimemeasure"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/cmdsutil"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/initdata"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/strictjson"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/allowlist"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/operatorauth"
@@ -243,6 +244,8 @@ type State struct {
 	OperatorKeys []*ecdsa.PublicKey
 	CAKey        *ecdsa.PublicKey
 	Accepted     []Build
+	// LaunchFile is the Trust Authority launch file the genesis builds bind.
+	LaunchFile []byte
 	// Policy is the canonical allowlist of the newest policy entry, at
 	// PolicySeq; nil before one.
 	Policy    []byte
@@ -304,7 +307,7 @@ func VerifyGenesis(e Entry) (*State, error) {
 				return err
 			}
 		}
-		return s.setAccepted(g.Accepted)
+		return s.createOn(g.Accepted)
 	})
 }
 
@@ -409,11 +412,7 @@ func (s *State) applyPayload(b Body) error {
 		if err := DecodeStrict(b.Payload, &p); err != nil {
 			return err
 		}
-		if err := CheckNodes([]byte(p.Nodes)); err != nil {
-			return err
-		}
-		s.Nodes = p.Nodes
-		return nil
+		return s.setNodes(p.Nodes)
 	case TypeSecret:
 		var p Secret
 		if err := DecodeStrict(b.Payload, &p); err != nil {
@@ -466,64 +465,143 @@ func (s *State) setSecret(p Secret) error {
 	return nil
 }
 
+// createOn records the launch file the genesis builds bind, then accepts them.
+func (s *State) createOn(builds []Build) error {
+	launchFile, _, err := boundLaunchFile(builds)
+	if err != nil {
+		return err
+	}
+	s.LaunchFile = launchFile
+	return s.setAccepted(builds)
+}
+
 func (s *State) setAccepted(builds []Build) error {
+	launchFile, family, err := boundLaunchFile(builds)
+	if err != nil {
+		return err
+	}
+	if err := s.requireModeOfCreation(launchFile); err != nil {
+		return err
+	}
+	if err := initdata.CheckOfflineFamily(s.LaunchFile, family); err != nil {
+		return err
+	}
+	s.Accepted = builds
+	return nil
+}
+
+func (s *State) setNodes(measurements string) error {
+	nodes, err := parseNodes([]byte(measurements))
+	if err != nil {
+		return err
+	}
+	if err := initdata.CheckOfflineFamily(s.LaunchFile, nodes.Family); err != nil {
+		return fmt.Errorf("nodes: %w", err)
+	}
+	s.Nodes = measurements
+	return nil
+}
+
+// INVARIANT: a cluster is offline or connected for life. A chain created on
+// a launch file that carries a generation keeps that launch file, and any
+// other chain accepts no launch file that carries one.
+func (s *State) requireModeOfCreation(launchFile []byte) error {
+	createdOffline, err := carriesGeneration(s.LaunchFile)
+	if err != nil {
+		return err
+	}
+	if createdOffline {
+		return s.requireLaunchFileOfCreation(launchFile)
+	}
+	return requireConnected(launchFile)
+}
+
+func (s *State) requireLaunchFileOfCreation(launchFile []byte) error {
+	if !bytes.Equal(launchFile, s.LaunchFile) {
+		return errors.New("an offline cluster keeps the launch file it was created on, and these builds bind another")
+	}
+	return nil
+}
+
+func requireConnected(launchFile []byte) error {
+	offline, err := carriesGeneration(launchFile)
+	if err != nil {
+		return err
+	}
+	if offline {
+		return errors.New("a connected cluster stays connected, and these builds bind a launch file that carries a generation")
+	}
+	return nil
+}
+
+// carriesGeneration reports whether a launch file makes its cluster offline.
+func carriesGeneration(launchFile []byte) (bool, error) {
+	generation, err := initdata.LaunchGeneration(launchFile)
+	return generation != nil, err
+}
+
+// boundLaunchFile is the one launch file every build binds, and their one TEE family.
+func boundLaunchFile(builds []Build) (launchFile []byte, family teetypes.Family, err error) {
 	if len(builds) == 0 {
-		return fmt.Errorf("%w: no accepted build pins an image", cmdsutil.ErrTAPinUnbound)
+		return nil, "", fmt.Errorf("%w: no accepted build pins an image", cmdsutil.ErrTAPinUnbound)
 	}
 	seen := map[string]bool{}
-	var launchFile []byte
-	var family teetypes.Family
 	for _, b := range builds {
 		if !semver.IsValid(b.Version) {
-			return fmt.Errorf("build version %q is not a semantic version", b.Version)
+			return nil, "", fmt.Errorf("build version %q is not a semantic version", b.Version)
 		}
 		values, err := b.Values()
 		if err != nil {
-			return fmt.Errorf("build %s: %w", b.Version, err)
+			return nil, "", fmt.Errorf("build %s: %w", b.Version, err)
 		}
 		// The combined pin set retains only one family; validate before combining.
 		if err := cmdsutil.CheckCDSPins(values); err != nil {
-			return fmt.Errorf("build %s: %w", b.Version, err)
+			return nil, "", fmt.Errorf("build %s: %w", b.Version, err)
 		}
 		if family == "" {
 			family = values.Family
 		} else if values.Family != family {
-			return fmt.Errorf("accepted builds use different TEE families: %s and %s", family, values.Family)
+			return nil, "", fmt.Errorf("accepted builds use different TEE families: %s and %s", family, values.Family)
 		}
 		file := values.Images[0].LaunchFile
 		if launchFile == nil {
 			launchFile = file
 		}
 		if !bytes.Equal(file, launchFile) {
-			return fmt.Errorf("build %s: %w: binds another configuration, and one pin names one Trust Authority", b.Version, cmdsutil.ErrTAPinUnbound)
+			return nil, "", fmt.Errorf("build %s: %w: binds another configuration, and one pin names one Trust Authority", b.Version, cmdsutil.ErrTAPinUnbound)
 		}
 		if seen[b.Measurements] {
-			return fmt.Errorf("build %s is listed twice", b.Version)
+			return nil, "", fmt.Errorf("build %s is listed twice", b.Version)
 		}
 		seen[b.Measurements] = true
 	}
-	s.Accepted = builds
-	return nil
+	return launchFile, family, nil
 }
 
-// CheckNodes holds a node image set to what a nodes entry may carry: at least
+// CheckNodes refuses a node image set a nodes entry may not carry.
+func CheckNodes(measurements []byte) error {
+	_, err := parseNodes(measurements)
+	return err
+}
+
+// parseNodes holds a node image set to what a nodes entry may carry: at least
 // one image, every one binding the launch of the nodes it certifies.
 // INVARIANT: an entry binding no launch would certify its image however the
 // host launched it.
-func CheckNodes(measurements []byte) error {
+func parseNodes(measurements []byte) (refvalues.ReferenceValues, error) {
 	nodes, err := refvalues.Parse(measurements)
 	if err != nil {
-		return fmt.Errorf("nodes: %w", err)
+		return nodes, fmt.Errorf("nodes: %w", err)
 	}
 	if len(nodes.Images) == 0 {
-		return errors.New("nodes: the set names no image")
+		return nodes, errors.New("nodes: the set names no image")
 	}
 	for _, image := range nodes.Images {
 		if !BindsLaunch(image) {
-			return fmt.Errorf("nodes: entry %q binds no launch: give it an approver_key, launch_file or launch_file_digest", image.Name)
+			return nodes, fmt.Errorf("nodes: entry %q binds no launch: give it an approver_key, launch_file or launch_file_digest", image.Name)
 		}
 	}
-	return nil
+	return nodes, nil
 }
 
 // BindsLaunch reports whether one entry binds the launch of the guests it
