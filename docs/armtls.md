@@ -186,7 +186,8 @@ withdraws unusable credentials at expiry. A generation also ends at the
 lifetime its leaf states, counted on the pod's monotonic clock from just before
 the request, so a wall clock set back does not extend it; a restarted get-cert
 has lost that reading and goes by NotAfter. get-cert withdraws a generation the
-TA refuses to renew (403).
+TA refuses to renew (403). A TA that cannot reach the pod's node inventory
+answers 503 `inventory_unreachable` instead, which withdraws nothing.
 
 Between renewals `--ca-watch-interval` polls
 the TA, so a renewed mesh CA or a stale stamped policy snapshot is picked up early.

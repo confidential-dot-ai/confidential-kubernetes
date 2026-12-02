@@ -242,7 +242,7 @@ func TestAttest_SandboxToken_RejectsHostOutsideNodeCIDRs(t *testing.T) {
 }
 
 // A refused sandbox token tells the caller nothing about the inventory it
-// names: whether the Trust Authority dialled it, reached it or got a key from it, the answer is
+// names: whether the Trust Authority dialled it or got a key from it, the answer is
 // the same and the detail stays in the log.
 func TestAttest_SandboxToken_RefusalWithholdsInventoryDetail(t *testing.T) {
 	insideNodeRanges, err := workloadclaims.ParseInventoryHosts([]string{"10.0.0.0/24"})
@@ -262,7 +262,7 @@ func TestAttest_SandboxToken_RefusalWithholdsInventoryDetail(t *testing.T) {
 		t.Fatal(err)
 	}
 	answering := fakeDigests{key: inventory.PublicKey()}
-	unreachable := fakeDigests{}
+	keyless := fakeDigests{}
 
 	var answers []string
 	for _, tc := range []struct {
@@ -276,9 +276,9 @@ func TestAttest_SandboxToken_RefusalWithholdsInventoryDetail(t *testing.T) {
 			inventory:  answering,
 		},
 		{
-			name:       "inventory unreachable",
+			name:       "inventory holds no key",
 			nodeRanges: insideNodeRanges,
-			inventory:  unreachable,
+			inventory:  keyless,
 		},
 		{
 			name:       "inventory answers with its own key",
@@ -311,6 +311,33 @@ func TestAttest_SandboxToken_RefusalWithholdsInventoryDetail(t *testing.T) {
 		if answer != answers[0] {
 			t.Fatalf("refusals differ by what Trust Authority saw of the inventory: %q", answers)
 		}
+	}
+}
+
+// unreachableInventory is an inventory no request reaches.
+type unreachableInventory struct{}
+
+func (unreachableInventory) InventoryKey(_ context.Context, host string) (*ecdsa.PublicKey, error) {
+	return nil, fmt.Errorf("%w: %s: connection refused", workloadclaims.ErrInventoryUnreachable, host)
+}
+
+func (unreachableInventory) FetchSandbox(_ context.Context, host, _ string) (workloadclaims.SandboxDigestsResponse, error) {
+	return workloadclaims.SandboxDigestsResponse{}, fmt.Errorf("%w: %s: connection refused", workloadclaims.ErrInventoryUnreachable, host)
+}
+
+// An inventory the Trust Authority cannot reach is no refusal: the answer is
+// 503, so get-cert keeps the generation it holds and asks again, and the
+// detail stays in the log.
+func TestAttest_SandboxToken_UnreachableInventoryIsUnavailable(t *testing.T) {
+	stub := newStubAttestationApi(t, testLaunchDigest)
+	h, signer := newSandboxTestEnv(t, stub.URL())
+	h.SandboxDigests = unreachableInventory{}
+	csrPEM := sandboxCSR(t)
+	challenge := issueChallenge(t, h)
+	w := postAttestSandbox(t, h, challenge, csrPEM, signedSandboxToken(t, signer, csrPEM, challenge, testSandboxID))
+	wantRefusal(t, w, http.StatusServiceUnavailable, types.ErrorCodeInventoryUnreachable)
+	if strings.Contains(w.Body.String(), "connection refused") {
+		t.Fatalf("answer %s carries the dial error", w.Body.String())
 	}
 }
 

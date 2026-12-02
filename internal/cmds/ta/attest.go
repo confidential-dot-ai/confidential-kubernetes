@@ -263,7 +263,7 @@ func (h AttestHandler) HandleAttest(w http.ResponseWriter, r *http.Request) {
 		slog.Warn("sandbox workload rejected",
 			"sandbox_id", sandbox.SandboxID, "inventory_addr", sandbox.InventoryHost, "error", err,
 			"remote_addr", r.RemoteAddr)
-		httputil.WriteError(w, http.StatusForbidden, types.ErrorCodeCSRDenied, "sandbox workload not authorized")
+		writeSandboxRefusal(w, err, "sandbox workload not authorized")
 		return
 	}
 
@@ -439,6 +439,18 @@ func (h AttestHandler) matchPinnedNodeImage(verified remote.VerifyResponse, clai
 		return errors.New("the configuration pins no node image")
 	}
 	return armtls.EnforceImages(verified, images, claimedPlatform, claimedExtensions)
+}
+
+// writeSandboxRefusal answers a failed sandbox check: 503 when the inventory
+// could not be reached, which refuses nothing, else 403 with msg. Only a
+// node address the operator configured is dialled, so the status tells a
+// requester no more than whether that node's inventory answers.
+func writeSandboxRefusal(w http.ResponseWriter, err error, msg string) {
+	if errors.Is(err, workloadclaims.ErrInventoryUnreachable) {
+		httputil.WriteError(w, http.StatusServiceUnavailable, types.ErrorCodeInventoryUnreachable, "the sandbox's inventory did not answer")
+		return
+	}
+	httputil.WriteError(w, http.StatusForbidden, types.ErrorCodeCSRDenied, msg)
 }
 
 // serialHex renders a certificate serial the way `openssl x509 -serial` does,

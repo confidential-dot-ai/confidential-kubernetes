@@ -17,6 +17,10 @@ const (
 	ErrorCodeInternal                  = "internal"
 	ErrorCodeAttestationUnavailable    = "attestation_unavailable"
 	ErrorCodeBindingUnavailable        = "binding_unavailable"
+	// ErrorCodeInventoryUnreachable: the Trust Authority could not reach the
+	// node inventory that vouches for the sandbox (503). It is no refusal;
+	// asking again later can succeed.
+	ErrorCodeInventoryUnreachable = "inventory_unreachable"
 	// ErrorCodeTooManyRequests: the caller holds as many sessions as one
 	// client may. Retrying once the sessions it holds expire succeeds.
 	ErrorCodeTooManyRequests = "too_many_requests"

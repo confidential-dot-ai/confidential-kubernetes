@@ -400,6 +400,11 @@ func warmUpCert(ctx context.Context, w certWarmer) error {
 	}
 }
 
+// ErrInventoryUnreachable reports that no answer came back from the inventory:
+// the dial or the request failed. Unlike any answer it sends, it says nothing
+// about the sandbox.
+var ErrInventoryUnreachable = errors.New("workloadclaims: inventory unreachable")
+
 // ErrSandboxUnknown reports that the inventory does not know the sandbox — it
 // never admitted it, or the pod is already gone. Distinguished from a
 // transport or policy failure so the caller can say which happened; both are
@@ -454,7 +459,7 @@ func (c *DigestsClient) get(ctx context.Context, host, route string) (*http.Resp
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("workloadclaims: reach inventory %s: %w", dialHost, err)
+		return nil, fmt.Errorf("%w: %s: %w", ErrInventoryUnreachable, dialHost, err)
 	}
 	return resp, nil
 }
