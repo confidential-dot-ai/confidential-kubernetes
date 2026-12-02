@@ -17,6 +17,7 @@ import (
 	"github.com/confidential-dot-ai/attestation-go/remote"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cdschain"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/cmdsutil"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/generation"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/initdata"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/yamlutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/allowlist"
@@ -84,6 +85,9 @@ type wire struct {
 	LeafDNSPatterns    []string `yaml:"leafDNSPatterns"`
 	KMS                *kmsWire `yaml:"kms,omitempty"`
 	HA                 *HA      `yaml:"ha,omitempty"`
+	// Collateral is the generation file an offline cluster verifies with,
+	// which a reader takes through [initdata.LaunchGeneration].
+	Collateral *string `yaml:"collateral,omitempty"`
 }
 
 // Parse validates the Trust Authority configuration a launch file carries: the
@@ -100,11 +104,19 @@ func Parse(launchFile []byte) (*Config, error) {
 
 // ParseForFamily is [Parse] for a launch file whose TEE family is known, as a
 // reader holding a pin or a verified report knows it. The same read refuses
-// an initdata document declaring another family's digest. A command that
-// signs for a cluster from --config alone has no family and uses [Parse].
+// an initdata document declaring another family's digest, and an offline
+// cluster's launch file on a family other than TDX. A command that signs for a
+// cluster from --config alone has no family and uses [Parse].
 func ParseForFamily(launchFile []byte, family teetypes.Family) (*Config, error) {
 	data, err := configDocumentFor(launchFile, family)
-	return parseDocument(launchFile, data, err)
+	config, err := parseDocument(launchFile, data, err)
+	if err != nil {
+		return nil, err
+	}
+	if err := initdata.CheckOfflineFamily(launchFile, family); err != nil {
+		return nil, err
+	}
+	return config, nil
 }
 
 func parseDocument(launchFile, data []byte, err error) (*Config, error) {
@@ -115,7 +127,17 @@ func parseDocument(launchFile, data []byte, err error) (*Config, error) {
 	if err := yamlutil.Decode(data, &document); err != nil {
 		return nil, overCap(launchFile, err)
 	}
-	return document.parse()
+	config, err := document.parse()
+	if err != nil {
+		return nil, err
+	}
+	if _, err := initdata.LaunchGeneration(launchFile); err != nil {
+		return nil, err
+	}
+	if err := initdata.CheckOfflineFamily(launchFile, config.Nodes.Family); err != nil {
+		return nil, fmt.Errorf("nodes: %w", err)
+	}
+	return config, nil
 }
 
 func (w wire) parse() (*Config, error) {
@@ -168,6 +190,11 @@ func (w wire) parse() (*Config, error) {
 	}
 	if err := w.HA.validate(w.ClusterID); err != nil {
 		return nil, err
+	}
+	if w.Collateral != nil {
+		if _, err := generation.Parse([]byte(*w.Collateral)); err != nil {
+			return nil, fmt.Errorf("collateral: %w", err)
+		}
 	}
 	// Every initial node must satisfy the chain's launch-binding rule.
 	if w.HA != nil && !nodes.Empty() {

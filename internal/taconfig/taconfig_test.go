@@ -44,8 +44,14 @@ func testKey(t *testing.T) (*ecdsa.PublicKey, string) {
 // operator key authorizes writes, a launch key says which node booted.
 func testNodePins(t *testing.T, anchor string) string {
 	t.Helper()
+	return testNodePinsOn(t, teetypes.FamilySNP, anchor)
+}
+
+// testNodePinsOn is testNodePins for nodes on family.
+func testNodePinsOn(t *testing.T, family teetypes.Family, anchor string) string {
+	t.Helper()
 	pins, err := refvalues.Format(refvalues.ReferenceValues{
-		Family: teetypes.FamilySNP,
+		Family: family,
 		Images: []remote.ImagePin{{
 			Name:   "server",
 			Digest: bytes.Repeat([]byte{0x11}, refvalues.DigestSize),
@@ -238,5 +244,88 @@ func TestParsePolicyInputName(t *testing.T) {
 		} else if err == nil || !strings.Contains(err.Error(), "ha.inputConfigMap") {
 			t.Fatalf("input %q: %v", name, err)
 		}
+	}
+}
+
+func TestParseRefusesANullCollateralWithoutBlamingTheNodes(t *testing.T) {
+	_, operatorPEM := testKey(t)
+	_, anchorPEM := testKey(t)
+	rendered, err := testDocumentFor(t, operatorPEM, anchorPEM).wire()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = Parse(append(render(t, rendered), "collateral: null\n"...))
+	if want := "the configuration the launch file carries names a collateral that is not a generation file"; err == nil || err.Error() != want {
+		t.Fatalf("Parse = %v, want %q", err, want)
+	}
+}
+
+func TestEveryReaderRefusesAnOfflineLaunchFileWhoseNodesAreNotOnTDX(t *testing.T) {
+	_, operatorPEM := testKey(t)
+	_, anchorPEM := testKey(t)
+	replicaSet := &HA{Endpoints: []string{"ta.acme.example:8443"}}
+	offSNP := "nodes: an offline cluster runs on tdx only, not on sev-snp"
+	for name, tc := range map[string]struct {
+		nodes   string
+		ha      *HA
+		refusal string
+	}{
+		"a TDX set":                 {nodes: testNodePinsOn(t, teetypes.FamilyTDX, anchorPEM)},
+		"an SEV-SNP set":            {nodes: testNodePinsOn(t, teetypes.FamilySNP, anchorPEM), refusal: offSNP},
+		"a typed empty TDX set":     {nodes: `{"schema_version":"1","tee":"tdx","measurements":[]}`, ha: replicaSet},
+		"a typed empty SEV-SNP set": {nodes: `{"schema_version":"1","tee":"sev-snp","measurements":[]}`, ha: replicaSet, refusal: offSNP},
+	} {
+		document := offlineDocumentFor(t, operatorPEM, anchorPEM)
+		document.Nodes, document.HA = []byte(tc.nodes), tc.ha
+		rendered, err := document.wire()
+		if err != nil {
+			t.Fatal(err)
+		}
+		launchFile := render(t, rendered)
+		_, parseErr := Parse(launchFile)
+		_, familyErr := ParseForFamily(launchFile, teetypes.FamilyTDX)
+		_, formatErr := Format(document)
+		for reader, err := range map[string]error{"Parse": parseErr, "ParseForFamily": familyErr, "Format": formatErr} {
+			checkRefusal(t, name+": "+reader, err, tc.refusal)
+		}
+	}
+}
+
+func TestParseForFamilyRefusesAnOfflineLaunchFileOffTDX(t *testing.T) {
+	_, operatorPEM := testKey(t)
+	_, anchorPEM := testKey(t)
+	connected, err := Format(testDocumentFor(t, operatorPEM, anchorPEM))
+	if err != nil {
+		t.Fatal(err)
+	}
+	offline, err := Format(offlineDocumentFor(t, operatorPEM, anchorPEM))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		launchFile []byte
+		family     teetypes.Family
+		refusal    string
+	}{
+		"an offline launch file on TDX":      {launchFile: offline, family: teetypes.FamilyTDX},
+		"an offline launch file on SEV-SNP":  {launchFile: offline, family: teetypes.FamilySNP, refusal: "an offline cluster runs on tdx only, not on sev-snp"},
+		"a connected launch file on SEV-SNP": {launchFile: connected, family: teetypes.FamilySNP},
+	} {
+		_, err := ParseForFamily(tc.launchFile, tc.family)
+		checkRefusal(t, name+": ParseForFamily", err, tc.refusal)
+	}
+}
+
+// checkRefusal fails t unless err holds refusal, or is nil where refusal is empty.
+func checkRefusal(t *testing.T, call string, err error, refusal string) {
+	t.Helper()
+	if refusal == "" {
+		if err != nil {
+			t.Errorf("%s = %v, want no error", call, err)
+		}
+		return
+	}
+	if err == nil || !strings.Contains(err.Error(), refusal) {
+		t.Errorf("%s = %v, want a refusal holding %q", call, err, refusal)
 	}
 }

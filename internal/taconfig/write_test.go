@@ -2,8 +2,14 @@ package taconfig
 
 import (
 	"bytes"
+	"strconv"
+	"strings"
 	"testing"
 
+	"github.com/confidential-dot-ai/attestation-go/attestation/teetypes"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/generation"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/initdata"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/allowlist"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/operatorauth"
 )
@@ -27,6 +33,16 @@ func testDocumentFor(t *testing.T, operatorPEM string, anchorPEM string) Documen
 		LeafDNSNames:    []string{"ta.acme.example"},
 		LeafDNSPatterns: []string{testServicePattern},
 	}
+}
+
+// offlineDocumentFor is testDocumentFor for an offline cluster: its nodes on
+// TDX, its launch file carrying a generation.
+func offlineDocumentFor(t *testing.T, operatorPEM string, anchorPEM string) Document {
+	t.Helper()
+	document := testDocumentFor(t, operatorPEM, anchorPEM)
+	document.Nodes = []byte(testNodePinsOn(t, teetypes.FamilyTDX, anchorPEM))
+	document.Generation = []byte(testutil.GenerationFile)
+	return document
 }
 
 func TestFormatWritesWhatTAParses(t *testing.T) {
@@ -135,5 +151,52 @@ func TestFormatWritesAnAbsentLeafNameList(t *testing.T) {
 	}
 	if len(cfg.DNSSANPatterns) != 1 {
 		t.Fatalf("DNS SAN rules = %v", cfg.DNSSANPatterns)
+	}
+}
+
+func TestFormatCarriesTheGenerationByteForByte(t *testing.T) {
+	_, operatorPEM := testKey(t)
+	_, anchorPEM := testKey(t)
+	document := testDocumentFor(t, operatorPEM, anchorPEM)
+	connected, err := Format(document)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if carried, err := initdata.LaunchGeneration(connected); err != nil || carried != nil {
+		t.Fatalf("a connected cluster's launch file carries %q, %v", carried, err)
+	}
+	offline, err := Format(offlineDocumentFor(t, operatorPEM, anchorPEM))
+	if err != nil {
+		t.Fatal(err)
+	}
+	carried, err := initdata.LaunchGeneration(offline)
+	if err != nil || string(carried) != testutil.GenerationFile {
+		t.Fatalf("an offline cluster's launch file carries %q, %v", carried, err)
+	}
+}
+
+func TestFormatRefusesWhatIsNotAGeneration(t *testing.T) {
+	_, operatorPEM := testKey(t)
+	_, anchorPEM := testKey(t)
+	for name, file := range map[string]string{
+		"an empty file":          "",
+		"a file with no objects": `{"prepared_at":"2026-12-01T10:00:00Z","objects":[]}`,
+	} {
+		document := offlineDocumentFor(t, operatorPEM, anchorPEM)
+		document.Generation = []byte(file)
+		if _, err := Format(document); err == nil || !strings.Contains(err.Error(), "collateral") {
+			t.Errorf("%s: Format = %v, want a refusal naming collateral", name, err)
+		}
+	}
+}
+
+func TestFormatRefusesAGenerationThatTakesTheLaunchFileOverItsCap(t *testing.T) {
+	_, operatorPEM := testKey(t)
+	_, anchorPEM := testKey(t)
+	document := offlineDocumentFor(t, operatorPEM, anchorPEM)
+	paddedToItsOwnCap := testutil.GenerationFile + strings.Repeat(" ", generation.MaxBytes-len(testutil.GenerationFile))
+	document.Generation = []byte(paddedToItsOwnCap)
+	if _, err := Format(document); err == nil || !strings.Contains(err.Error(), strconv.Itoa(initdata.MaxSize)) {
+		t.Fatalf("Format = %v, want a refusal naming the launch file's cap", err)
 	}
 }
