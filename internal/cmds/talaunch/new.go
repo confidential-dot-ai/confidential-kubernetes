@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/fileutil"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/generation"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/taconfig"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/operatorauth"
 )
@@ -53,6 +54,12 @@ func write(opts options) error {
 			return fmt.Errorf("--kms-url/--kms-tls-key-sha256: %w", err)
 		}
 	}
+	var generationFile []byte
+	if opts.collateral != "" {
+		if generationFile, err = generation.ReadFile(opts.collateral); err != nil {
+			return fmt.Errorf("--collateral: %w", err)
+		}
+	}
 	config, pin, err := taconfig.Build(taconfig.Inputs{
 		ClusterID:       opts.clusterID,
 		OperatorKeys:    operatorKeys,
@@ -69,6 +76,7 @@ func write(opts options) error {
 		Family:          family,
 		VCPUs:           opts.vcpus,
 		HA:              haOf(opts.haEndpoints, opts.haInputConfigMap),
+		Generation:      generationFile,
 	})
 	if err != nil {
 		return err

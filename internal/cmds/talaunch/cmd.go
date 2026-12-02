@@ -3,8 +3,10 @@
 package talaunch
 
 import (
+	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -33,6 +35,7 @@ type options struct {
 	kmsTLSKey        string
 	haEndpoints      []string
 	haInputConfigMap string
+	collateral       string
 }
 
 func NewCmd() *cobra.Command {
@@ -55,7 +58,13 @@ func newNewCmd() *cobra.Command {
   <out>/ta-pin.json      the measurements document its clients pin it with
 
 Each pin entry binds the configuration exactly; on SEV-SNP there is one entry
-per --vcpus count the VM may boot with.`,
+per --vcpus count the VM may boot with.
+
+--collateral makes the cluster offline: the launch file carries the generation
+file, and the cluster's Trust Authority, its workers and the commands given
+its pin verify TDX evidence from that file alone, as of the time
+c8s collateral prepare wrote it. A cluster created with --collateral stays
+offline for its life, and one created without it stays connected.`,
 		Args:         cobra.NoArgs,
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -90,6 +99,13 @@ per --vcpus count the VM may boot with.`,
 	f.StringVar(&opts.platform, "platform", "", "TEE platform the Trust Authority VM runs on: sev-snp or tdx")
 	f.IntSliceVar(&opts.vcpus, "vcpus", nil, "SEV-SNP only: a vCPU count the Trust Authority VM may boot with, one pin entry each; repeatable")
 	f.StringArrayVar(&opts.haEndpoints, "ha-endpoint", nil, "<host>:<port> one replica of a stateless Trust Authority serves on (1, 3 or 5); repeatable, in slot order")
+	f.Func("collateral", "generation `file` that c8s collateral prepare wrote, which makes the cluster offline for life; TDX only", func(path string) error {
+		if strings.TrimSpace(path) == "" {
+			return errors.New("--collateral requires a generation file")
+		}
+		opts.collateral = path
+		return nil
+	})
 	f.StringVar(&opts.haInputConfigMap, "ha-input-configmap", "", "optional signed policy/routes input ConfigMap in the store credential's namespace; requires --ha-endpoint and is bound by the launch pin")
 	cmdsutil.RequireFlags(cmd,
 		"out",
