@@ -55,14 +55,16 @@ type Status struct {
 	Serving      string          `json:"serving,omitempty"`
 }
 
-// Resolution is an operator's settlement of a fork at one replica.
+// Resolution is an operator's settlement of a fork at one replica. A chain
+// with policy keys also needs PolicySig (SignResolution).
 type Resolution struct {
-	Cluster string        `json:"cluster"`
-	Slot    int           `json:"slot"`
-	Seq     uint64        `json:"seq"`
-	Keep    cdschain.Hash `json:"keep"`
-	Drop    cdschain.Hash `json:"drop"`
-	Nonce   string        `json:"nonce"`
+	Cluster   string        `json:"cluster"`
+	Slot      int           `json:"slot"`
+	Seq       uint64        `json:"seq"`
+	Keep      cdschain.Hash `json:"keep"`
+	Drop      cdschain.Hash `json:"drop"`
+	Nonce     string        `json:"nonce"`
+	PolicySig string        `json:"policy_sig,omitempty"`
 }
 
 // Authorizer checks an operator request's token for its exact body under keys.
@@ -181,7 +183,12 @@ func (r *Replica) Handler(authorize Authorizer) http.Handler {
 				http.Error(w, "the resolution is not for this replica", http.StatusUnprocessableEntity)
 				return
 			}
-			reply(w, nil, r.Resolve(res.Seq, res.Keep, res.Drop))
+			reply(w, nil, r.ResolveSigned(SignedResolution{
+				Seq:       res.Seq,
+				Keep:      res.Keep,
+				Drop:      res.Drop,
+				PolicySig: res.PolicySig,
+			}))
 		}
 	})
 	mux.HandleFunc("POST "+StoreCredentialPath, func(w http.ResponseWriter, req *http.Request) {

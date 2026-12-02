@@ -77,6 +77,8 @@ type set struct {
 	forge func(slot int, n *Note) *ecdsa.PrivateKey
 	// unslotted boots replicas that are not told their slot.
 	unslotted bool
+	// policy signs the policy entries of a chain with policy keys.
+	policy *ecdsa.PrivateKey
 }
 
 func endpoints(n int) []string {
@@ -155,6 +157,12 @@ func (s *set) boot(slot int, b string) *node {
 			}
 			return m == n.build, nil
 		},
+		Attest: func(_ context.Context, reportData []byte) ([]byte, error) {
+			return fakeEvidence(measurementOf(n.build), reportData), nil
+		},
+		VerifyEvidence: verifyFakeEvidence,
+		// A test node launch file is its ta.chain pin.
+		LaunchChain: func(launchFile []byte) (string, error) { return string(launchFile), nil },
 	}, s.store)
 	if err != nil {
 		s.t.Fatal(err)
@@ -254,6 +262,33 @@ func (tr transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 	}
 	return rec.Result(), nil
+}
+
+// fakeEvidence is test evidence of a guest of the build measured
+// measurement over reportData.
+func fakeEvidence(measurement string, reportData []byte) []byte {
+	data, _ := json.Marshal(struct {
+		Measurement string `json:"measurement"`
+		ReportData  []byte `json:"report_data"`
+	}{measurement, reportData})
+	return data
+}
+
+func verifyFakeEvidence(_ context.Context, pins armtls.Pins, evidence, reportData []byte) error {
+	var e struct {
+		Measurement string `json:"measurement"`
+		ReportData  []byte `json:"report_data"`
+	}
+	if err := json.Unmarshal(evidence, &e); err != nil {
+		return err
+	}
+	if !slices.ContainsFunc(pins.Images, func(p remote.ImagePin) bool { return hex.EncodeToString(p.Digest) == e.Measurement }) {
+		return errors.New("the evidence is of a build the pins do not name")
+	}
+	if !bytes.Equal(e.ReportData, reportData) {
+		return errors.New("the evidence binds other report data")
+	}
+	return nil
 }
 
 func measurementOf(build string) string {
