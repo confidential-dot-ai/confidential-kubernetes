@@ -55,10 +55,8 @@ func TestInEffectWaitsOutTheDelay(t *testing.T) {
 	if got := nodes(written); got != seed {
 		t.Errorf("before the newest write takes effect: nodes served %s, want the seed %s", got, seed)
 	}
-	if got := nodes(written.Add(31 * time.Second)); got != objectDigest(newest) {
-		t.Errorf("once the newest write takes effect: nodes served %s, want %s", got, objectDigest(newest))
-	}
-
+	// Asked before the later reading below: once nodes have the newest,
+	// they are never handed the seed again.
 	h := Handler{Store: &store}
 	for query, want := range map[string]string{"": objectDigest(newest), "?" + pkgallowlist.NodeQuery: seed} {
 		w := httptest.NewRecorder()
@@ -66,6 +64,9 @@ func TestInEffectWaitsOutTheDelay(t *testing.T) {
 		if w.Code != http.StatusOK || objectDigest(w.Body.Bytes()) != want {
 			t.Errorf("GET /allowlist%s = %d %s, want %s", query, w.Code, objectDigest(w.Body.Bytes()), want)
 		}
+	}
+	if got := nodes(written.Add(31 * time.Second)); got != objectDigest(newest) {
+		t.Errorf("once the newest write takes effect: nodes served %s, want %s", got, objectDigest(newest))
 	}
 }
 
