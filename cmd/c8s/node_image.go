@@ -196,9 +196,9 @@ func componentSetVersion() (string, error) {
 	return setVersion, nil
 }
 
-// fillFloorTemplate is the worker image's floor template with the image
-// placeholders of this render substituted, as the image build substitutes them
-// before `c8s worker floor` reads it.
+// fillFloorTemplate is the worker image's floor template with the placeholders
+// of this render substituted, as the image build substitutes them before
+// `c8s worker floor` reads it.
 func (cfg nodeImageRenderConfig) fillFloorTemplate(ctx context.Context, routerImage string) ([]byte, error) {
 	values, err := chartValues(ctx, cfg.chartDir)
 	if err != nil {
@@ -206,6 +206,11 @@ func (cfg nodeImageRenderConfig) fillFloorTemplate(ctx context.Context, routerIm
 	}
 	routerRepository, routerDigest, _ := strings.Cut(routerImage, "@")
 	filled := []string{"@ROUTER_REPO@", routerRepository, "@ROUTER_DIGEST@", routerDigest}
+	attest, err := cfg.attestPlaceholders()
+	if err != nil {
+		return nil, err
+	}
+	filled = append(filled, attest...)
 	for _, input := range cfg.images() {
 		if input.placeholder == "" {
 			continue
@@ -223,6 +228,32 @@ func (cfg nodeImageRenderConfig) fillFloorTemplate(ctx context.Context, routerIm
 		)
 	}
 	return []byte(strings.NewReplacer(filled...).Replace(string(workerprofile.FloorTemplate))), nil
+}
+
+// attestPlaceholders pairs each placeholder of ta-attest's pinned argv with
+// the value the chart renders for cfg's CPU TEE.
+func (cfg nodeImageRenderConfig) attestPlaceholders() ([]string, error) {
+	stockFile, err := workerStockFile(cfg.chartDir, cfg.platform)
+	if err != nil {
+		return nil, err
+	}
+	data, err := os.ReadFile(stockFile)
+	if err != nil {
+		return nil, err
+	}
+	var stock map[string]any
+	if err := yaml.Unmarshal(data, &stock); err != nil {
+		return nil, fmt.Errorf("parse %s: %w", stockFile, err)
+	}
+	var filled []string
+	for _, value := range []string{"platform", "generation"} {
+		rendered, err := stringAtPath(stock, "router.attest."+value)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", stockFile, err)
+		}
+		filled = append(filled, "@"+strings.ToUpper(value)+"@", rendered)
+	}
+	return filled, nil
 }
 
 // resolveWorkerChart is cfg with chartDir naming a chart directory on disk:

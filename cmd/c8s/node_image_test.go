@@ -181,11 +181,43 @@ func assertComponentSet(t *testing.T, file []byte, name string, seed *pkgallowli
 	if router := seed.Workloads[name]; !reflect.DeepEqual(set.Entries[name], router) {
 		t.Errorf("the set's %s entry =\n%+v\nwant the seed's\n%+v", name, set.Entries[name], router)
 	}
+	assertSidecarRolesPinTheRoutersLaunch(t, set, set.Entries[name])
 	volumedName, volumed := seededEntry(t, seed, "c8s-volumed-")
 	volumed.NodeService = true
 	if !reflect.DeepEqual(set.Entries[volumedName], volumed) {
 		t.Errorf("the set's %s entry =\n%+v\nwant the seed's as a node service\n%+v",
 			volumedName, set.Entries[volumedName], volumed)
+	}
+}
+
+// assertSidecarRolesPinTheRoutersLaunch checks that every declaration of the
+// set granting the acme or the upstream role pins the argv and the environment
+// the router entry pins for that sidecar.
+func assertSidecarRolesPinTheRoutersLaunch(t *testing.T, set pkgallowlist.ComponentSet, router pkgallowlist.Workload) {
+	t.Helper()
+	launch := func(c pkgallowlist.Container) []string { return slices.Concat(c.Command.Argv, c.Args.Argv) }
+	for role, subcommand := range map[string]string{pkgallowlist.RoleACME: "acme", pkgallowlist.RoleUpstream: "ta-attest"} {
+		sidecars := slices.Concat(router.InitContainers, router.Containers)
+		i := slices.IndexFunc(sidecars, func(c pkgallowlist.Container) bool { return slices.Contains(launch(c), subcommand) })
+		if i < 0 {
+			t.Fatalf("the router entry declares no %s sidecar", subcommand)
+		}
+		want, granted := sidecars[i], 0
+		for name, entry := range set.Entries {
+			for _, c := range slices.Concat(entry.InitContainers, entry.Containers) {
+				if c.Role != role {
+					continue
+				}
+				granted++
+				if !slices.Equal(launch(c), launch(want)) || !reflect.DeepEqual(c.Env, want.Env) {
+					t.Errorf("%s grants the %s role to\n%v under %+v\nwant the router entry's\n%v under %+v",
+						name, role, launch(c), c.Env, launch(want), want.Env)
+				}
+			}
+		}
+		if granted == 0 {
+			t.Errorf("no entry of the set grants the %s role", role)
+		}
 	}
 }
 
