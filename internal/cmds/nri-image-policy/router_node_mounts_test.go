@@ -19,16 +19,19 @@ import (
 func TestChartRouterNodeMountAdmission(t *testing.T) {
 	deployment := renderWorkerRouterDeployment(t)
 	for _, client := range []struct {
-		name string
-		role string
+		name     string
+		workload string
+		role     string
 	}{
 		{
-			name: workloadclaims.AttestContainerName,
-			role: allowlist.RoleUpstream,
+			name:     workloadclaims.AttestContainerName,
+			workload: "c8s-router-upstream",
+			role:     allowlist.RoleUpstream,
 		},
 		{
-			name: "allowlist-proxy",
-			role: allowlist.RoleCredentials,
+			name:     "allowlist-proxy",
+			workload: "c8s-allowlist-proxy",
+			role:     allowlist.RoleCredentials,
 		},
 	} {
 		t.Run(client.name, func(t *testing.T) {
@@ -41,6 +44,8 @@ func TestChartRouterNodeMountAdmission(t *testing.T) {
 			pod.Uid = "5a1d-pod"
 			pod.Annotations = deployment.Spec.Template.Annotations
 			ctr := chartRouterContainer(t, pod, deployment.Spec.Template.Spec, client.name)
+			// The node, not the chart, sets the environment the role entry pins.
+			ctr.Env = append(ctr.Env, entryEnv(p.cfg.Allowlist.Base.Workloads[client.workload].Containers[0].Env)...)
 			adjustment, _, err := p.CreateContainer(t.Context(), pod, ctr)
 			if err != nil {
 				t.Fatalf("create chart container: %v", err)
@@ -219,8 +224,9 @@ func routerNodeMountPod() *api.PodSandbox {
 }
 
 func routerNodeMountContainer(pod *api.PodSandbox, name string, uid uint32, declaration allowlist.Container) *api.Container {
-	ctr := makeCtrWithImageArgs(pod.Id, name, declaration.Image, slices.Clone(declaration.Command.Argv))
+	ctr := makeCtrWithImageArgs(pod.Id, name, declaration.Image, slices.Concat(declaration.Command.Argv, declaration.Args.Argv))
 	ctr.User = &api.User{Uid: uid}
+	ctr.Env = entryEnv(declaration.Env)
 	for _, rule := range declaration.Mounts.Rules {
 		source := rule.Source
 		switch rule.Kind {

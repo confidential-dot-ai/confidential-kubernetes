@@ -54,6 +54,7 @@ func renderImagePolicyTemplate(t *testing.T) string {
 	out := string(body)
 	for placeholder, value := range map[string]string{
 		"@PLATFORM@":        "snp",
+		"@GENERATION@":      "genoa",
 		"@MESH_REPO@":       meshImageRepo,
 		"@MESH_DIGEST@":     meshImageDigest,
 		"@OPERATOR_REPO@":   operatorImageRepo,
@@ -141,10 +142,15 @@ func TestWorkerImageBaseRefusesASwappedVolume(t *testing.T) {
 	}
 	store := newPolicyStore(cfg.Allowlist.Base, localClock())
 	for _, container := range entry.Containers {
+		env, err := allowlist.ObserveEnv(entryEnv(container.Env))
+		if err != nil {
+			t.Fatal(err)
+		}
 		launch := allowlist.RunningContainer{
 			Digest: container.Digest.String(),
-			Argv:   append(slices.Clone(container.Command.Argv), "--front-door-mode=acme"),
+			Argv:   slices.Concat(container.Command.Argv, container.Args.Argv),
 			Mounts: entryMounts(container.Mounts),
+			Env:    env,
 		}
 		if !store.baseAdmits(launch, launchFinal) {
 			t.Fatalf("the entry does not admit the launch it describes: %v", mountDestinations(container.Mounts))
@@ -251,6 +257,21 @@ func entryMounts(p allowlist.MountPolicy) []allowlist.ObservedMount {
 	default:
 		return observedNoMounts
 	}
+}
+
+// entryEnv is an environment the policy admits: the variables a match policy
+// names, each with its pinned value or one the node chose.
+func entryEnv(p allowlist.EnvPolicy) []string {
+	pinned := p.ExactValues()
+	var env []string
+	for name := range p.Variables {
+		value, exact := pinned[name]
+		if !exact {
+			value = "node-chosen"
+		}
+		env = append(env, name+"="+value)
+	}
+	return env
 }
 
 // observedNoMounts is evidence of a launch with no bind mounts; nil would be
