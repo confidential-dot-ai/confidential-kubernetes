@@ -283,10 +283,20 @@ func runConfigured(ctx context.Context, cfg *config, logger *slog.Logger, health
 		}()
 	}
 
-	measure := policyMeasurer(cfg, logger)
-	var initialETag string
+	var measure func(string) error
+	if chain != nil {
+		measure = chain.log.measure
+		chain.log.setTarget(target)
+	} else {
+		measure = policyMeasurer(cfg, logger)
+	}
+	var (
+		initialETag string
+		fromLog     *logLoop
+		startErr    error
+	)
 	if cfg.PullEnabled() {
-		initialETag, err = pullInitial(ctx, pullArgs{
+		initialETag, fromLog, startErr = startPolicy(ctx, chain, pullArgs{
 			client:      wlClient,
 			target:      target,
 			measure:     measure,
@@ -294,36 +304,43 @@ func runConfigured(ctx context.Context, cfg *config, logger *slog.Logger, health
 			timeout:     cfg.Allowlist.Pull.Timeout,
 			pluginErrCh: pluginErrCh,
 			logger:      logger,
-		})
-		if err != nil {
-			switch {
-			// INVARIANT: shutdown is read off the parent context, never off
-			// the error chain. pullInitial gives every attempt its own
-			// deadline, so a merely slow Trust Authority returns an error wrapping
-			// context.DeadlineExceeded that is indistinguishable from a
-			// SIGTERM by inspection — and taking that branch parks the
-			// process on pluginErrCh forever, never ready and never pulling.
-			case ctx.Err() != nil:
-				logger.Info("shutdown before plugin became ready")
-				if perr := <-pluginErrCh; perr != nil {
-					logger.Error("plugin error during shutdown", "error", perr)
-				}
-				return nil
-			case errors.Is(err, errPluginDied):
-				return err
-			default:
-				// The cache already holds the base allowlist, so stay up
-				// serving it rather than crash-loop the plugin and block
-				// container creation node-wide. runPullLoop keeps retrying.
-				logger.Warn("initial allowlist pull failed; serving the base allowlist and retrying in background", "error", err)
+		}, cfg.Allowlist.Pull.Interval)
+	}
+	if err := startErr; err != nil {
+		switch {
+		// INVARIANT: shutdown is read off the parent context, never off
+		// the error chain. pullInitial gives every attempt its own
+		// deadline, so a merely slow Trust Authority returns an error wrapping
+		// context.DeadlineExceeded that is indistinguishable from a
+		// SIGTERM by inspection — and taking that branch parks the
+		// process on pluginErrCh forever, never ready and never pulling.
+		case ctx.Err() != nil:
+			logger.Info("shutdown before plugin became ready")
+			if perr := <-pluginErrCh; perr != nil {
+				logger.Error("plugin error during shutdown", "error", perr)
 			}
+			return nil
+		case errors.Is(err, errPluginDied):
+			return err
+		default:
+			// The cache already holds the base allowlist, so stay up
+			// serving it rather than crash-loop the plugin and block
+			// container creation node-wide. runPullLoop keeps retrying.
+			logger.Warn("initial allowlist pull failed; serving the base allowlist and retrying in background", "error", err)
 		}
 	}
 
 	plugin.SetReady()
 	logger.Info("plugin ready")
 
-	if cfg.PullEnabled() {
+	switch {
+	case fromLog != nil:
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			fromLog.run(ctx)
+		}()
+	case cfg.PullEnabled():
 		workers.Add(1)
 		go func() {
 			defer workers.Done()
@@ -355,6 +372,25 @@ func runConfigured(ctx context.Context, cfg *config, logger *slog.Logger, health
 	}
 	logger.Info("nri-image-policy stopped")
 	return nil
+}
+
+// startPolicy puts the node's first allowlist from the Trust Authority into
+// force. A node that pins a chain first follows it once, and takes the
+// allowlist the source its genesis fixes: the chain itself, returning the
+// loop that keeps it there, or the served pull, returning its ETag.
+func startPolicy(ctx context.Context, chain *chainPins, args pullArgs, interval time.Duration) (string, *logLoop, error) {
+	if chain != nil {
+		if err := awaitChain(ctx, chain, args.pluginErrCh, args.logger); err != nil {
+			return "", nil, err
+		}
+		if chain.mode() == modeLog {
+			loop := newLogLoop(chain, args.client, args.target, args.pull, interval, args.timeout, args.logger)
+			loop.start(ctx)
+			return "", loop, nil
+		}
+	}
+	etag, err := pullInitial(ctx, args)
+	return etag, nil, err
 }
 
 // allowlistPullHTTPClient builds the armTLS client for the Trust Authority pull. The pull

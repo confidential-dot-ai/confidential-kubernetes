@@ -23,6 +23,7 @@ import (
 	"github.com/confidential-dot-ai/attestation-go/attestation/teetypes"
 	"github.com/confidential-dot-ai/attestation-go/refvalues"
 	"github.com/confidential-dot-ai/attestation-go/remote"
+	"github.com/confidential-dot-ai/attestation-go/runtimemeasure"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/allowlist"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/issuer"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/sandboxledger"
@@ -31,6 +32,7 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/taha"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil"
 	pkgallowlist "github.com/confidential-dot-ai/confidential-kubernetes/pkg/allowlist"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/armtls"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/cdschain"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/cdspin"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/secretbroker"
@@ -429,16 +431,16 @@ func TestReplicaCertifiesTheChainsNodeImages(t *testing.T) {
 	}
 	retired := 0
 	served := &chainNodes{set: nodes, launch: launch, retire: func() { retired++ }}
-	if err := served.serve(string(worker)); err != nil {
+	if err := served.serve(string(worker), false); err != nil {
 		t.Fatal(err)
 	}
 	if code := attest(); code != http.StatusOK {
 		t.Fatalf("a node the chain's nodes entry names: status %d", code)
 	}
-	if err := served.serve(string(worker)); err != nil || retired != 1 {
+	if err := served.serve(string(worker), false); err != nil || retired != 1 {
 		t.Fatalf("the same nodes entry again: %v, inventory connections retired %d times, want once", err, retired)
 	}
-	if err := served.serve(""); err != nil {
+	if err := served.serve("", false); err != nil {
 		t.Fatal(err)
 	}
 	if code := attest(); code == http.StatusOK {
@@ -498,7 +500,7 @@ func TestAPodLaunchKeyIsNoNodeOrOperatorAuthorityOnTheChain(t *testing.T) {
 	}
 	for anchor, certified := range map[string]int{podKey: 0, otherKey: 1} {
 		served := &chainNodes{set: nodes, pods: pods, retire: func() {}}
-		if err := served.serve(nodesDoc(anchor)); err != nil {
+		if err := served.serve(nodesDoc(anchor), false); err != nil {
 			t.Fatal(err)
 		}
 		if got := len(nodes.images()); got != certified {
@@ -904,4 +906,58 @@ func TestSecretsRoutesFollowAnOperatorKeyChange(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 	checkedUnder(&next.PublicKey)
+}
+
+// A chain with policy keys makes node images embed their launch file. A
+// measuring TDX worker extends its runtime register over that file's binding,
+// so there the Trust Authority admits it with the extensions it replays;
+// without policy keys an embedded launch file still admits no extension.
+func TestAPolicyKeyChainAdmitsAWorkerThatExtended(t *testing.T) {
+	launchFile := []byte("schemaVersion: c8s-worker/v1\nta:\n  chain: \"0:" + strings.Repeat("ab", 32) + "\"\n")
+	mrtd, rtmr1, rtmr2 := bytes.Repeat([]byte{0x21}, refvalues.DigestSize), bytes.Repeat([]byte{0x22}, refvalues.DigestSize), bytes.Repeat([]byte{0x23}, refvalues.DigestSize)
+	document, err := refvalues.Format(refvalues.ReferenceValues{Family: teetypes.FamilyTDX, Images: []remote.ImagePin{{
+		Name: "worker", Digest: mrtd, LaunchFile: launchFile,
+		Registers: map[int][]byte{1: rtmr1, 2: rtmr2},
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	evidence := func(extensions []string) remote.VerifyResponse {
+		rtmr3 := runtimemeasure.FromDigestsSeeded(runtimemeasure.Seed(launchFile), extensions)
+		result := teetypes.VerificationResult{Platform: teetypes.PlatformTDX, SignatureValid: true}
+		result.Claims.LaunchDigest = hex.EncodeToString(mrtd)
+		result.Claims.PlatformData = map[string]any{
+			"rtmr_1": hex.EncodeToString(rtmr1),
+			"rtmr_2": hex.EncodeToString(rtmr2),
+			"rtmr_3": hex.EncodeToString(rtmr3[:]),
+		}
+		return remote.VerifyResponse{Result: result}
+	}
+	extended := []string{"sha256:" + strings.Repeat("a", 64)}
+	for _, tc := range []struct {
+		name       string
+		policyKeys bool
+		extensions []string
+		admitted   bool
+	}{
+		{name: "policy_keys_fresh", policyKeys: true, admitted: true},
+		{name: "policy_keys_extended", policyKeys: true, extensions: extended, admitted: true},
+		{name: "no_policy_keys_fresh", admitted: true},
+		{name: "no_policy_keys_extended", extensions: extended},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			nodes, err := newNodeSet(refvalues.ReferenceValues{Family: teetypes.FamilyTDX})
+			if err != nil {
+				t.Fatal(err)
+			}
+			served := &chainNodes{set: nodes, retire: func() {}}
+			if err := served.serve(string(document), tc.policyKeys); err != nil {
+				t.Fatal(err)
+			}
+			err = armtls.EnforceImages(evidence(tc.extensions), nodes.images(), teetypes.PlatformTDX, tc.extensions)
+			if (err == nil) != tc.admitted {
+				t.Errorf("EnforceImages(%d extensions) = %v, admitted want %v", len(tc.extensions), err, tc.admitted)
+			}
+		})
+	}
 }

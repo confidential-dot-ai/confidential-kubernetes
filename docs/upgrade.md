@@ -76,6 +76,18 @@ opens one. Stop the pods holding one before rolling volumed back: an older
 volumed cannot adopt the mapping, so it drops the record, and the mapping stays
 open, reported stuck, until the node reboots.
 
+## Chain-pinned workers wait for their first chain read
+
+From this release, a worker whose document pins a Trust Authority chain
+(`ta.chain`) reads that chain before anything else, also in a cluster whose
+genesis names no policy keys: only the genesis says which kind the cluster is.
+Until its first chain read succeeds, the node pulls no served allowlist,
+measures nothing, admits only its base allowlist and reports not ready, and
+its router verifies no route manifest. With a replica set that is down or
+slow to answer, a new or restarted worker therefore stays not ready longer
+than before. Nothing changes once the read succeeds
+([ta-ha.md](ta-ha.md#what-nodes-pin)).
+
 ## 1. Render the new release's TA seed
 
 Render from the values the upgrade will apply, or the entries you publish are

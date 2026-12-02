@@ -84,7 +84,9 @@ Each policy digest is SHA-256 of the exact allowlist bytes served by the TA, whi
 carries ([certificate-extensions.md](certificate-extensions.md)). The node
 journals a digest before extending it, so a reader's list may run ahead of a
 quote but never lags it, and each digest is extended at most once and at most
-256 times per boot; past that cap the node keeps the policy it has.
+256 times per boot; past that cap the node keeps the policy it has. A node
+whose Trust Authority chain names policy keys extends policy-entry events
+instead of policy digests ([ta-ha.md](ta-ha.md#what-nodes-pin)).
 
 Evidence carries the list for replay: as `runtimeExtensions` in the armTLS
 attestation extension, and as `measured_policies` in the bundle from attest-pq

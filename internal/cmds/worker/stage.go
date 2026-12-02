@@ -204,8 +204,9 @@ const (
 )
 
 // routerOutputs are the files the router reads under /run/c8s-node: its
-// settings, the operator keys it verifies routes under and its front-door
-// name.
+// settings, the operator keys it verifies routes under, its front-door name
+// and the chain pin, which tells it to verify routes under the keys the NRI
+// plugin stages from that chain.
 func routerOutputs(doc *Document) (map[string][]byte, error) {
 	outputs, err := nodeservices.RouterOutputs(doc.router())
 	if err != nil {
@@ -217,16 +218,20 @@ func routerOutputs(doc *Document) (map[string][]byte, error) {
 	}
 	outputs[operatorKeysOutput] = keys
 	outputs[tlsSANOutput] = []byte(doc.TLSSAN + "\n")
+	if doc.TA.Chain != "" {
+		outputs[nodeservices.ChainOutput] = []byte(doc.TA.Chain + "\n")
+	}
 	return outputs, nil
 }
 
-// stagedPublicNames are the files stage publishes under /run/c8s-node.
+// stagedPublicNames are the files stage publishes under /run/c8s-node, the
+// chain pin only for a document that names one.
 func stagedPublicNames() ([]string, error) {
 	router, err := nodeservices.RouterOutputs(nodeservices.Router{})
 	if err != nil {
 		return nil, err
 	}
-	return append(slices.Collect(maps.Keys(router)), nodeservices.TAOutput, operatorKeysOutput, tlsSANOutput), nil
+	return append(slices.Collect(maps.Keys(router)), nodeservices.TAOutput, nodeservices.ChainOutput, operatorKeysOutput, tlsSANOutput), nil
 }
 
 func readDocument(path string) ([]byte, error) {

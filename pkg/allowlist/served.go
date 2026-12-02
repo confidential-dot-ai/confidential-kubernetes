@@ -1,5 +1,7 @@
 package allowlist
 
+import "time"
+
 // VersionHeader names the response header in which GET /allowlist carries the
 // store version of the document it serves.
 const VersionHeader = "X-C8s-Allowlist-Version"
@@ -18,3 +20,9 @@ const CertificateLifetimeHeader = "X-C8s-Certificate-Lifetime"
 // NodeQuery is the query with which a node asks GET /allowlist for the
 // allowlist in effect.
 const NodeQuery = "requester=node"
+
+// DefaultNodeDelay is how long after the Trust Authority adopts an allowlist
+// write it takes effect on nodes, unless the Trust Authority is configured
+// otherwise. In a chain with policy keys it is the longest a node keeps
+// enforcing the allowlist a newer position replaced.
+const DefaultNodeDelay = 90 * time.Second
