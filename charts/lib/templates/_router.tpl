@@ -65,10 +65,12 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{/* Ports and paths the files name; c8s.routerContainers and each chart's
      ta-attest argv must match them. */}}
 {{- define "router.nginxHTTPSPort" -}}8443{{- end -}}
+{{- define "router.nginxHTTPSProxyPort" -}}8444{{- end -}}
 {{- define "router.attestPort" -}}8800{{- end -}}
 {{- define "router.allowlistProxyPort" -}}8801{{- end -}}
 {{- define "router.routingPort" -}}8802{{- end -}}
 {{- define "router.acmeHTTPPort" -}}8080{{- end -}}
+{{- define "router.acmeHTTPProxyPort" -}}8081{{- end -}}
 {{- define "router.acmeChallengePort" -}}8402{{- end -}}
 {{- define "router.backendTimeout" -}}1h{{- end -}}
 {{- define "router.tunnelBodyDir" -}}/var/lib/c8s-tunnel-body{{- end -}}

@@ -1431,7 +1431,7 @@ func TestChartRouterProbePortsAreUncaptured(t *testing.T) {
 		t.Fatalf("helm template: %v\n%s", err, out)
 	}
 	// internal/cmds/nri-image-policy's routerListeners.
-	uncaptured := []uint16{8443, 8080, 8403, uint16(workloadclaims.MeshHealthPort)}
+	uncaptured := []uint16{8443, 8444, 8080, 8081, 8403, uint16(workloadclaims.MeshHealthPort)}
 	pod := renderedDeployment(t, out, "c8s-router").Spec.Template.Spec
 	for _, container := range append(slices.Clone(pod.InitContainers), pod.Containers...) {
 		for kind, probe := range map[string]*corev1.Probe{
@@ -5058,7 +5058,8 @@ func TestChartRouterIngressPolicyStaysReachableFromOffCluster(t *testing.T) {
 		t.Fatalf("the front-door rule names sources (%v); external clients would be refused", np.Spec.Ingress[0].From)
 	}
 
-	// The cloud runs no acme sidecar, so nginx's :80 server stays unpublished.
+	// The cloud runs no acme sidecar, so nginx's :80 server stays unpublished,
+	// and it trusts no PROXY peer, so neither PROXY listener is published.
 	if published := assertRouterFrontDoorPorts(t, out, renderedRouterNginxConf(t, out)); !slices.Equal(published, []int32{8443}) {
 		t.Errorf("the cloud router publishes %v, want only the HTTPS port 8443", published)
 	}
