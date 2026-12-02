@@ -11,8 +11,9 @@ Layout:
   `confos build --profile-dir`; the dir basename **is** the profile name, so
   it must stay `ta`.
 - `build` — the canonical entrypoint. `C8S_REF` selects the published C8s
-  commit or tag whose `c8s` binary the image bakes; point `CONFOS_DIR` at a
-  confos checkout (default: a sibling dir).
+  commit or tag whose `c8s` binary the image bakes, or `C8S_BINARY` names a
+  locally built `c8s` to bake instead, for testing an unpublished change;
+  point `CONFOS_DIR` at a confos checkout (default: a sibling dir).
 
 ```sh
 C8S_REF=abc1234 images/ta-guest/build   # -> output/ta/ in the confos checkout
