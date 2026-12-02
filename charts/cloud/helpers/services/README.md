@@ -12,7 +12,7 @@ rebases the socket path for injected get-cert sidecars, and nri-image-policy
 NRI-mounts the directory read-only into those sidecars.
 
 Kubelet cannot probe a Unix socket, so the pod's `probes` sidecar
-(`c8s attest-proxy probes`) serves the probes on `c8s.attestationApiProbePort`:
+(`c8s attestation-probes`) serves the probes on `c8s.attestationApiProbePort`:
 its own liveness (`/livez`), readiness over the socket (`/healthz`) and the
 API's liveness (`/api/livez`). `c8s.attestationApiConfig` renders the API's
 TOML.

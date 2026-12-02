@@ -638,7 +638,7 @@ func TestChartNRIImagePolicyUsesPullMode(t *testing.T) {
 }
 
 // The default attestation-api shape publishes nothing routable: no Service at
-// all, no TCP listener, a default-deny NetworkPolicy on the DaemonSet pods,
+// all, no TCP API listener, a default-deny NetworkPolicy on the DaemonSet pods,
 // and the API itself bound on the on-node Unix socket every consumer dials,
 // with a probes sidecar that only connects to it.
 func TestChartAttestationApiDefaultsToNodeLocalSocket(t *testing.T) {
@@ -710,8 +710,7 @@ func TestChartAttestationApiDefaultsToNodeLocalSocket(t *testing.T) {
 
 	probes := renderedDaemonSetContainer(t, out, "c8s-attestation-api", "probes")
 	assertContainerArgs(t, probes,
-		"attest-proxy",
-		"probes",
+		"attestation-probes",
 		"--socket=/run/nri-image-policy/attestation-api.sock",
 	)
 	for _, flag := range []string{"--upstream", "--socket-gid", "--api-key-file"} {

@@ -44,7 +44,7 @@ Every output is removed first, and again if any step fails.`,
 		Args:         cobra.NoArgs,
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if err := stage(cmd.Context(), "", document, bootstrapTokenFile, DefaultAttestationAPIURL); err != nil {
+			if err := stage(cmd.Context(), "", document, bootstrapTokenFile, armtls.NodeAttestationAPIURL); err != nil {
 				return err
 			}
 			fmt.Fprintln(cmd.OutOrStdout(), "worker document staged")
@@ -130,10 +130,6 @@ func stageDocument(ctx context.Context, rootDir, documentPath, tokenPath, attest
 	}
 	return writeOutputs(rootDir, doc, token)
 }
-
-// DefaultAttestationAPIURL is the loopback attestation-api the worker image's
-// unit serves, which staging checks the launch binding against.
-const DefaultAttestationAPIURL = "http://127.0.0.1:8400"
 
 // writeOutputs checks the floor it writes before writing the node address and
 // the kubelet's inputs, the outputs clearOutputs removes first.

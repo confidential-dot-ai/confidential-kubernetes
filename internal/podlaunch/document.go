@@ -33,7 +33,7 @@ import (
 
 const (
 	SchemaVersion            = "c8s-launch/v2"
-	DefaultAttestationAPIURL = "http://127.0.0.1:8400"
+	DefaultAttestationAPIURL = armtls.NodeAttestationAPIURL
 	// Dir holds the root-only artifacts Stage writes for the guest services.
 	Dir               = "/run/confos/launch"
 	DefaultStagedPath = Dir + "/config.json"
