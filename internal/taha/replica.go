@@ -64,8 +64,14 @@ type Config struct {
 	// Validate checks an entry's payload beyond the chain's rules.
 	Validate func(cdschain.Body) error
 	// Attest is this replica's TEE evidence over 48 bytes of report data;
-	// nil serves no mesh CA evidence.
+	// nil serves no genesis evidence and no mesh CA evidence.
 	Attest func(ctx context.Context, reportData []byte) ([]byte, error)
+	// VerifyEvidence checks evidence Attest returned against pins and the
+	// report data. A chain with policy keys starts only with it.
+	VerifyEvidence func(ctx context.Context, pins armtls.Pins, evidence, reportData []byte) error
+	// LaunchChain is the ta.chain pin ("<seq>:<hash>") of a node launch
+	// file. A chain with policy keys takes a nodes entry only with it.
+	LaunchChain func(launchFile []byte) (string, error)
 }
 
 // Errors a write or a read maps to its HTTP status.
@@ -137,6 +143,11 @@ type Replica struct {
 	indexed  int
 	// caEvidence is the newest mesh CA evidence (attestCA).
 	caEvidence *published.CAEvidence
+	// evidence is a pending replica's genesis evidence (attestGenesis).
+	evidence []byte
+	// resolutions are the signed resolutions of a chain with policy keys
+	// whose seq-1 the chain holds; they travel with a handoff.
+	resolutions []SignedResolution
 }
 
 // New starts a pending replica with a fresh member key.
@@ -718,6 +729,9 @@ func (r *Replica) swap(ctx context.Context, entry func(*cdschain.State) (cdschai
 				err = r.cfg.Validate(b)
 			}
 		}
+		if err == nil && next.PolicyKeys != nil && b.Type == cdschain.TypeNodes {
+			err = r.checkNodePins(b)
+		}
 		if err != nil {
 			return cdschain.Head{}, e, fmt.Errorf("%w: %w", ErrInvalid, err)
 		}
@@ -806,8 +820,17 @@ func (r *Replica) commit(ctx context.Context, entry func(*cdschain.State) (cdsch
 // Resolve settles a fork at seq: a replica holding drop there drops its
 // entries from seq on; every replica (also one behind seq) then ignores
 // drop's branch and clears its halt. The caller (the operator CLI) has
-// checked that nothing dropped was answered done.
+// checked that nothing dropped was answered done. A chain with policy keys
+// takes only a signed resolution (ResolveSigned).
 func (r *Replica) Resolve(seq uint64, keep, drop cdschain.Hash) error {
+	return r.ResolveSigned(SignedResolution{Seq: seq, Keep: keep, Drop: drop})
+}
+
+// ResolveSigned is Resolve, which in a chain with policy keys also needs
+// res signed by a policy key in force at seq-1, and a replica that holds an
+// entry at seq halted on the fork between keep and drop there.
+func (r *Replica) ResolveSigned(res SignedResolution) error {
+	seq, keep, drop := res.Seq, res.Keep, res.Drop
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.state == nil {
@@ -815,6 +838,15 @@ func (r *Replica) Resolve(seq uint64, keep, drop cdschain.Hash) error {
 	}
 	if seq == 0 {
 		return fmt.Errorf("%w: the genesis cannot be dropped; re-root instead", ErrInvalid)
+	}
+	signed := r.state.PolicyKeys != nil
+	if signed {
+		if err := verifyResolution(r.cfg.Cluster, r.chain, res); err != nil {
+			return err
+		}
+		if uint64(len(r.chain)) > seq && !r.forkIsLocked(seq, keep, drop) {
+			return fmt.Errorf("%w: this replica holds an entry at seq %d and is not halted on the fork between %s and %s", ErrInvalid, seq, keep, drop)
+		}
 	}
 	// A replica holding the dropped entry drops it, whether or not it saw
 	// the kept one; one holding a third entry at seq refuses (an operator
@@ -838,10 +870,20 @@ func (r *Replica) Resolve(seq uint64, keep, drop cdschain.Hash) error {
 		}
 		r.chain, r.state, r.cut = r.chain[:seq], state, seq
 		r.policies, r.indexed = nil, 0
+		// A joiner verifies a resolution on the chain up to its seq-1.
+		r.resolutions = slices.DeleteFunc(r.resolutions, func(s SignedResolution) bool { return s.Seq > seq })
 		r.adoptedLocked()
 	}
 	r.dropped[drop] = seq
-	r.fork = nil
+	// A signature names one fork: it clears no halt on another.
+	if !signed || r.forkIsLocked(seq, keep, drop) {
+		r.fork = nil
+	}
+	if signed && !slices.ContainsFunc(r.resolutions, func(s SignedResolution) bool {
+		return s.Seq == seq && s.Keep == keep && s.Drop == drop
+	}) {
+		r.resolutions = append(r.resolutions, res)
+	}
 	slog.Warn("Trust Authority fork resolved by the operator", "audit", true, "seq", seq, "dropped", drop)
 	return nil
 }

@@ -2,6 +2,7 @@ package taha
 
 import (
 	"context"
+	"crypto/ecdsa"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/cmdsutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/fileutil"
 	haapi "github.com/confidential-dot-ai/confidential-kubernetes/internal/taha"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/cdschain"
@@ -40,7 +42,14 @@ policy entry above every head a replica held, so a node that pulled the
 dropped branch's allowlist sees a newer version and fetches the kept one. A
 replica named by --assume-lost may have held a longer dropped branch than any
 replica that answers: --lost-head then names the highest seq it may have
-held. A replica still halted names the next seq to resolve.`,
+held. A replica still halted names the next seq to resolve.
+
+In a set whose genesis names policy keys, a replica takes a resolution only
+under the signature of --policy-key, a policy key in force at --seq minus 1,
+and only while it is halted on this fork or holds no entry at --seq; a
+replica holding an entry at --seq without the fork, or not yet holding
+--seq minus 1, is skipped. --policy-key
+also signs the allowlist refresh.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			kept, err := cdschain.ParseHash(keep)
@@ -63,6 +72,7 @@ held. A replica still halted names the next seq to resolve.`,
 	cmd.Flags().IntSliceVar(&assumeLost, "assume-lost", nil, "slot of a replica lost or restarted since the fork (repeatable); what it answered done is not known")
 	cmd.Flags().DurationVar(&settle, "settle-timeout", 30*time.Second, "how long to wait for the set to serve again and take the allowlist refresh")
 	cmd.Flags().Uint64Var(&lostHead, "lost-head", 0, "with --assume-lost: the highest seq a lost replica may have held; the allowlist refresh is written above it")
+	cmd.Flags().StringVar(&o.resolvePolicyKey, "policy-key", "", "policy private key file that signs the resolution and the allowlist refresh, in a set whose genesis names policy keys")
 	_ = cmd.MarkFlagRequired("seq")
 	_ = cmd.MarkFlagRequired("keep")
 	return cmd
@@ -122,6 +132,10 @@ func (o *options) resolve(ctx context.Context, out io.Writer, urls []string, seq
 		}
 		plan = &resolvePlan{Seq: seq, Keep: kept, Drop: drop, Held: held}
 	}
+	policyKey, err := o.policyKey()
+	if err != nil {
+		return err
+	}
 	if err := o.prepareStateDir(); err != nil {
 		return err
 	}
@@ -129,6 +143,11 @@ func (o *options) resolve(ctx context.Context, out io.Writer, urls []string, seq
 		return err
 	}
 	reqs := resolutions(statuses, cluster, seq, kept, plan.Drop)
+	if policyKey != nil {
+		if reqs, err = signResolutions(reqs, statuses, policyKey); err != nil {
+			return err
+		}
+	}
 	for _, slot := range slices.Sorted(maps.Keys(reqs)) {
 		body, _ := json.Marshal(reqs[slot])
 		if err := o.operatorPost(ctx, urls[slot], haapi.ResolvePath, body); err != nil {
@@ -140,6 +159,38 @@ func (o *options) resolve(ctx context.Context, out io.Writer, urls []string, seq
 		return err
 	}
 	return o.savePlan(cluster, nil)
+}
+
+// policyKey is resolve --policy-key, nil when unset.
+func (o *options) policyKey() (*ecdsa.PrivateKey, error) {
+	if o.resolvePolicyKey == "" {
+		return nil, nil
+	}
+	key, err := cmdsutil.LoadOperatorKey(o.resolvePolicyKey)
+	if err != nil {
+		return nil, fmt.Errorf("--policy-key: %w", err)
+	}
+	return key, nil
+}
+
+// signResolutions signs reqs with a policy key and keeps those a replica of a
+// chain with policy keys takes: one halted on the fork, or holding seq-1 and
+// nothing at seq. A replica further behind catches up from the others.
+func signResolutions(reqs map[int]haapi.Resolution, statuses []*haapi.Status, key *ecdsa.PrivateKey) (map[int]haapi.Resolution, error) {
+	out := map[int]haapi.Resolution{}
+	for slot, req := range reqs {
+		s := statuses[slot]
+		if (s.Fork == nil || s.Fork.Seq != req.Seq) && s.Held.Seq+1 != req.Seq {
+			continue
+		}
+		sig, err := haapi.SignResolution(key, req.Cluster, req.Seq, req.Keep, req.Drop)
+		if err != nil {
+			return nil, err
+		}
+		req.PolicySig = sig
+		out[slot] = req
+	}
+	return out, nil
 }
 
 // resolvePlan is a resolve in progress, kept as <cluster>.resolve until the
@@ -354,11 +405,41 @@ func (w *writer) refreshPolicy(ctx context.Context, held uint64) error {
 			return nil
 		case state.PolicySeq > held:
 			return w.acknowledgeRefresh(ctx, state)
+		case state.PolicyKeys != nil:
+			if err := w.appendPolicy(ctx, state); err != nil {
+				return err
+			}
+			continue
 		}
 		if _, err := w.append(ctx, state, cdschain.TypePolicy, cdschain.Policy{Allowlist: state.Policy}); err != nil {
 			return err
 		}
 	}
+}
+
+// appendPolicy writes the allowlist refresh of a chain with policy keys,
+// signed with resolve --policy-key.
+func (w *writer) appendPolicy(ctx context.Context, state *cdschain.State) error {
+	key, err := w.o.policyKey()
+	if err != nil {
+		return err
+	}
+	if key == nil {
+		return errors.New("the chain names policy keys: pass --policy-key to sign the allowlist refresh")
+	}
+	payload, err := json.Marshal(cdschain.Policy{Allowlist: state.Policy})
+	if err != nil {
+		return err
+	}
+	e, err := state.SignPolicy(key, cdschain.TypePolicy, payload)
+	if err != nil {
+		return err
+	}
+	head, err := Submit(ctx, w.client, w.url, e)
+	if err != nil {
+		return err
+	}
+	return w.o.complete(state.Genesis, head)
 }
 
 // acknowledgeRefresh reconfirms the exact policy entry before saving its head.
