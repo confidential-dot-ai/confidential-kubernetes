@@ -167,8 +167,9 @@ get-cert measures the skew on each issuance. The TA stamps `notBefore` after
 the request leaves (t0) and before the response arrives (t1), at one-second
 resolution, so the TA's clock minus the node's lies in
 [`notBefore` − t1, `notBefore` + 1 s − t0]. get-cert warns once when that range
-lies wholly outside ±2 s, and logs again when it no longer does. When it
-withdraws a generation it logs the expiry and the local time.
+lies wholly outside ±2 s, and logs again when it no longer does. The same t0
+starts the generation's issuance deadline (below). When it withdraws a
+generation it logs the expiry and the local time.
 
 ## get-cert and the mesh endpoint
 
