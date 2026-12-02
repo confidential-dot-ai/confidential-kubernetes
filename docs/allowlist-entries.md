@@ -116,13 +116,18 @@ needs at least one rule.
 | `kind` | Requires | Admits |
 |---|---|---|
 | `emptyDir` | no `readOnly` | one of this pod's `emptyDir` volumes on memory or encrypted storage |
-| `data` | a destination under `/mnt/c8s-data/` | any other volume of this pod, on memory or encrypted storage |
+| `data` | a destination under `/mnt/c8s-data/` | any other volume of this pod, on memory or encrypted storage, or an unencrypted volume's read-only verity mapping |
 | `host` | a clean absolute `source`; `readOnly` matched exactly | a host bind whose source commitment and access mode match |
 | `nodeRootFile` | the same `source`, plus `readOnly: true` | the same, and node-root provenance for the file |
 | `fsVerityFile` | the same, plus `verityDigest` | the same, and fs-verity provenance with that digest |
 
 A `source` naming a pod volume is refused in JSON: only a measured base does
 that.
+
+A `data` rule admits an unencrypted volume, which the host can read, as well as
+an encrypted one. Which a pod gets is set by the key blob at the path its
+`secrets` grant names, so grant an unencrypted volume's path only to an entry
+that may read host-visible data ([volumes.md](volumes.md#the-mount-policy)).
 
 Node-root provenance is a plain bind of a regular file reached directly through
 the node's read-only dm-verity root, with no symlink or intervening mount. The

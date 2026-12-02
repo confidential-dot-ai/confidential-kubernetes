@@ -46,8 +46,11 @@ anyway, such as open model weights. Its integrity is the immutable volume's:
 the root hash comes from the TA, so the host cannot swap the contents. The host
 also sees which blocks are read, and with a public layout, which files: do not
 put data there whose access pattern is private. It is built in place at
-`--out` with no encryption pass, so `--jobs` and `--work-dir` do not apply,
-and it cannot be `--mutable`.
+`--out` with no encryption pass, so `--jobs` and `--work-dir` are refused, as
+is `--mutable`. Its mount reports `verified` storage, which only a `data` rule
+admits ([The mount policy](#the-mount-policy)), and it needs this release on
+the TA, the node image and volumed
+([upgrade.md](upgrade.md#unencrypted-volumes-need-the-whole-release)).
 
 There is no LUKS header. Its on-disk metadata is protected only by a checksum
 the host can recompute, and the TEE would parse it with root privilege on every
@@ -136,6 +139,12 @@ at `<volume-dir>/<NAME>`, by default `/mnt/c8s-data/c8s-volumes/<NAME>` and
 otherwise where `confidential.ai/c8s-volume-dir` points inside `/mnt/c8s-data/`,
 while a container that mounts nothing carries `deny`. Grant the exact path, not
 a subtree: the annotation naming which volume to open is host-written.
+
+The node reports an encrypted volume's mount as `encrypted` storage, and an
+unencrypted one's as `verified`: the mounted device is volumed's read-only
+dm-verity mapping, with nothing stacked above it. A `data` rule admits both, so
+the same entry serves either kind of volume; an `emptyDir` rule admits neither
+`verified` nor anything else the host can read.
 
 ## Opening a volume
 

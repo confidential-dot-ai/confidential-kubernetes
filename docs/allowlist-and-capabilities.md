@@ -125,7 +125,8 @@ digest the node measures through the container's root at its start check. The de
 recognized by destination and source together, and a `data` rule only under
 `/mnt/c8s-data/`, where operator-supplied content must sit, on storage the node
 proves memory-backed or encrypted — which no persistent volume is
-([operator.md](operator.md)).
+([operator.md](operator.md)) — or verified, the read-only dm-verity mapping of
+an unencrypted volume ([volumes.md](volumes.md#the-mount-policy)).
 
 ## Host privilege
 
