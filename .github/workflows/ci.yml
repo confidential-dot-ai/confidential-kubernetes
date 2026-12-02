@@ -179,6 +179,8 @@ jobs:
       - name: Test
         env:
           C8S_REQUIRE_IPTABLES_TRANSLATE: "1"
+          # The router's nginx runs under docker; a missing daemon fails.
+          C8S_REQUIRE_DOCKER: "1"
         # C8S_TEST_COUNT= : unchanged packages reuse cached results from the
         # restored GOCACHE; Go invalidates by content, so edits still rerun.
         # External binaries the tests exec (iptables-translate) are covered
