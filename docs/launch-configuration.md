@@ -81,8 +81,9 @@ pins another chain or a Trust Authority build the chain does not accept, the set
 already admits the worker image with this document, or an entry would bind no
 launch. Otherwise the command prints, to standard error, the API server, the
 CA's subject and SHA-256 fingerprint, the pod and Service ranges, the cluster
-DNS address, the Trust Authority address and chain entry, the router's TLS SAN and
-hostnames, and the name of every node image it would certify. It writes only
+DNS address, the Trust Authority address and chain entry, the router's TLS SAN,
+hostnames and PROXY protocol peers, and the name of every node image it would
+certify. It writes only
 once you confirm them on standard input: any answer but `y` or `yes` (in any
 case), or none, writes nothing. Workers launched with the same document need
 no new entry; a changed document, such as one naming a new CA, is admitted

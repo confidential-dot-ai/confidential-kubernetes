@@ -123,6 +123,7 @@ func TestRouterValidateProxyProtocolPeers(t *testing.T) {
 		{name: "include injection", peers: []string{"10.0.0.0/8; include /etc/passwd"}, want: "router.proxyProtocolPeers"},
 		{name: "block injection", peers: []string{"10.0.0.0/8 1; } server { listen 9000; "}, want: "router.proxyProtocolPeers"},
 		{name: "newline injection", peers: []string{"10.0.0.0/8\nset_real_ip_from 0.0.0.0/0"}, want: "router.proxyProtocolPeers"},
+		{name: "ipv4-mapped", peers: []string{"::ffff:10.0.0.0/104"}, want: "IPv4-mapped"},
 		{name: "zone", peers: []string{"fe80::/64%eth0"}, want: "router.proxyProtocolPeers"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

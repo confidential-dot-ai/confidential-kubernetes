@@ -97,8 +97,8 @@ func (r Router) Validate() (ValidRouter, error) {
 	return ValidRouter{router: r, peers: peers}, nil
 }
 
-// parseProxyProtocolPeers accepts distinct CIDRs, each written in its
-// canonical form, none covering every address.
+// parseProxyProtocolPeers accepts distinct IPv4 or IPv6 CIDRs, each written
+// in its canonical form, none covering every address.
 func parseProxyProtocolPeers(peers []string) ([]netip.Prefix, error) {
 	if len(peers) > maxProxyProtocolPeers {
 		return nil, fmt.Errorf("lists more than %d CIDRs", maxProxyProtocolPeers)
@@ -111,6 +111,9 @@ func parseProxyProtocolPeers(peers []string) ([]netip.Prefix, error) {
 		}
 		if canonical := p.Masked(); canonical != p || canonical.String() != raw {
 			return nil, fmt.Errorf("%q is not canonical, write %q", raw, canonical.String())
+		}
+		if p.Addr().Is4In6() {
+			return nil, fmt.Errorf("%q is IPv4-mapped, which no IPv4 peer matches; write it as IPv4", raw)
 		}
 		if p.Bits() == 0 {
 			return nil, fmt.Errorf("%q trusts every address", raw)
