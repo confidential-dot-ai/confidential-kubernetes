@@ -23,8 +23,12 @@ type Record struct {
 	Pod     PodCgroup `json:"pod"`
 	Device  string    `json:"device"`
 	Mutable bool      `json:"mutable"`
-	// Mapper is the crypt mapping; an immutable volume's verity mapping above
-	// it is derived from the pod and the volume.
+	// Unencrypted is omitted when false, so an encrypted volume's record reads
+	// exactly as an earlier volumed wrote it.
+	Unencrypted bool `json:"unencrypted,omitempty"`
+	// Mapper is the mapping holding the device: the crypt mapping, with an
+	// immutable volume's verity mapping above it derived from the pod and the
+	// volume, or an unencrypted volume's verity mapping.
 	Mapper string `json:"mapper"`
 	Target string `json:"target"`
 	// Commitment is the mapping's binding to the key and mode that opened it,
@@ -114,13 +118,14 @@ func recordFile(podUID, volumeName string) (string, error) {
 // recordFor is the record of a live mount.
 func recordFor(m *mount) Record {
 	return Record{
-		Volume:     m.name,
-		Pod:        m.pod,
-		Device:     m.device,
-		Mutable:    m.mutable,
-		Mapper:     m.cryptDev,
-		Target:     m.target,
-		Commitment: hex.EncodeToString(m.commitment[:]),
+		Volume:      m.name,
+		Pod:         m.pod,
+		Device:      m.device,
+		Mutable:     m.mutable,
+		Unencrypted: m.unencrypted,
+		Mapper:      m.base(),
+		Target:      m.target,
+		Commitment:  hex.EncodeToString(m.commitment[:]),
 	}
 }
 
@@ -132,7 +137,10 @@ func (r Record) mount() (*mount, error) {
 	if _, err := recordFile(r.Pod.UID, r.Volume); err != nil {
 		return nil, err
 	}
-	if r.Mapper != mapperName(cryptKind, r.Pod.UID, r.Volume) {
+	if r.Unencrypted && r.Mutable {
+		return nil, fmt.Errorf("volumed: record for %s is mutable and unencrypted", r.Volume)
+	}
+	if r.Mapper != baseMapper(r.Unencrypted, r.Pod.UID, r.Volume) {
 		return nil, fmt.Errorf("volumed: record mapper %q is not %s's mapping", r.Mapper, r.Volume)
 	}
 	if r.Device == "" || r.Target == "" {
@@ -143,12 +151,12 @@ func (r Record) mount() (*mount, error) {
 		return nil, fmt.Errorf("volumed: record for %s has no usable commitment", r.Volume)
 	}
 	m := &mount{
-		pod:      r.Pod,
-		name:     r.Volume,
-		device:   r.Device,
-		mutable:  r.Mutable,
-		cryptDev: r.Mapper,
-		target:   r.Target,
+		pod:         r.Pod,
+		name:        r.Volume,
+		device:      r.Device,
+		mutable:     r.Mutable,
+		unencrypted: r.Unencrypted,
+		target:      r.Target,
 	}
 	copy(m.commitment[:], commitment)
 	return m, nil
