@@ -3,6 +3,8 @@ Description=Stage the measured worker document, the NRI floor and the kubelet's 
 Requires=attestation-api.service
 After=network-online.target attestation-api.service
 Wants=network-online.target
+# The GPU gate verifies each GPU under the generation the staged document pins.
+Before=gpu-cc-enforce.service
 # A worker that cannot stage its document powers off.
 FailureAction=poweroff-force
 
@@ -16,3 +18,5 @@ TimeoutStartSec=900
 
 [Install]
 WantedBy=multi-user.target
+# Preset creates the .requires link: the GPU gate runs only once staging succeeded.
+RequiredBy=gpu-cc-enforce.service

@@ -110,6 +110,10 @@ refuses "a host unit unordered after staging" staging-dependency \
     sed -i '/^After=.*worker-stage.service/d' "$(baked etc/systemd/system/kubelet.service)"
 refuses "staging that survives its own failure" staging-poweroff \
     sed -i '/^FailureAction=poweroff-force$/d' "$(baked etc/systemd/system/worker-stage.service)"
+refuses "a GPU gate free to run before staging" gpu-gate-after-staging \
+    sed -i '/^Before=gpu-cc-enforce.service$/d' "$(baked etc/systemd/system/worker-stage.service)"
+refuses "a GPU gate that runs when staging failed" gpu-gate-after-staging \
+    sed -i '/^RequiredBy=gpu-cc-enforce.service$/d' "$(baked etc/systemd/system/worker-stage.service)"
 refuses "a generation written after the attestation-api started" generation-stage-order \
     sed -i '/^Before=attestation-api.service$/d' "$(baked etc/systemd/system/generation-stage.service)"
 refuses "an attestation-api that starts without its generation staged" generation-stage-required \
