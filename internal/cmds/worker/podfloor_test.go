@@ -40,7 +40,7 @@ func TestPodImageFloorRendersAnAssignedPod(t *testing.T) {
 			t.Errorf("the Pod CVM floor's %s entry grants no role", name)
 		}
 	}
-	worker, err := Floor(template, map[string][]byte{"agent.yaml": []byte(agentTemplate)})
+	worker, err := Floor(template, map[string][]byte{"agent.yaml": []byte(agentTemplate)}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
