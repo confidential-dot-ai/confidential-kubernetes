@@ -102,10 +102,10 @@ func TestRouterNginxProxyProtocol(t *testing.T) {
 	})
 
 	t.Run("each client behind the trusted peer has its own limit budget", func(t *testing.T) {
-		// Twice the read burst at once, so the refill during the run cannot
-		// cover it however slow each request is.
+		// The read zone passes 40 at once and 20 a second after: all 200 pass
+		// only if their arrivals spread over 8s, near the client timeout.
 		header := proxyV2Header(netip.MustParseAddrPort("198.51.100.1:40000"), netip.AddrPortFrom(viaTrusted, 8444))
-		statuses := make(chan liveResponse, 80)
+		statuses := make(chan liveResponse, 200)
 		for range cap(statuses) {
 			go func() { statuses <- router.get(t, viaTrusted, 8444, header, "/allowlist", "") }()
 		}
