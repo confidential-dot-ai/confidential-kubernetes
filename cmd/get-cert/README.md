@@ -80,7 +80,7 @@ a changed CA certificate only under the pod's bound issuer key.
 | `--unnamed-renew-interval` | | `30s` | With `--renew-interval`, fast-poll renewal while the leaf carries no matched-workload stamp, starting at 2s and doubling up to this value; `0` disables |
 | `--expected-workload` | | *(empty)* | Allowlist entry this pod should be stamped with; a leaf stamped otherwise stays on the fast poll. Requires `--renew-interval` and a workload identity assertion |
 | `--initial-retry-timeout` | | `2m` | Retry the first certificate request for up to this long before failing; `0` tries once |
-| `--initial-retry-interval` | | `2s` | Delay between those retries; a refusal (403) or rate limit (429) backs off from here, doubling with jitter up to 5m |
+| `--initial-retry-interval` | | `2s` | Delay between those retries; a refusal (403) or rate limit (429) backs off from here, doubling with jitter up to 5m, or up to `--unnamed-renew-interval` when the node inventory refuses the pod |
 | `--continue-on-initial-error` | | `false` | In renewal mode, keep running when the first certificate request fails, retrying until a certificate is issued |
 | `--no-workload-claims` | | `false` | Request certificates without a workload identity assertion, for a pod whose node runs no admission inventory; the leaf then names no workload instance |
 | `--workload-claims-timeout` | | `5s` | Timeout for the admission inventory request |

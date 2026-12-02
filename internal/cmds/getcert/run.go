@@ -394,9 +394,10 @@ func obtainCertWithRetry(ctx context.Context, cfg config, client attestclient.Cl
 		return obtainCertFn(ctx, cfg, client, creds)
 	}
 	var refusals int
+	var lastErr error
 	bo := retryPacer(func() time.Duration {
 		if refusals > 0 {
-			return refusedRetryInterval(cfg, refusals)
+			return refusedRetryInterval(cfg, refusals, lastErr)
 		}
 		return cfg.InitialRetryInterval
 	})
@@ -407,7 +408,7 @@ func obtainCertWithRetry(ctx context.Context, cfg config, client attestclient.Cl
 				return struct{}{}, backoff.Permanent(errors.Join(err, withdrawalErr))
 			}
 		}
-		refusals = consecutiveRefusals(refusals, err)
+		refusals, lastErr = consecutiveRefusals(refusals, err), err
 		return struct{}{}, err
 	},
 		backoff.WithBackOff(bo),
