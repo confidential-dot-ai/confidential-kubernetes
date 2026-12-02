@@ -63,6 +63,9 @@ type generation struct {
 	Leaf     *x509.Certificate
 	Key      *ecdsa.PrivateKey
 	CA       *x509.Certificate
+	// deadline is the issuance deadline (issuanceDeadline), zero for a set
+	// read back from the volume: a restart has lost the monotonic reading.
+	deadline time.Time
 }
 
 // credentialVolume is the private volume a pod publishes on, named by the file
@@ -275,15 +278,36 @@ func soleCA(caPEM []byte) (*x509.Certificate, error) {
 }
 
 // generationExpiry is when the set stops being usable: the first NotAfter of
-// the leaf and of the CA it chains to. A set without a leaf has no expiry.
+// the leaf and of the CA it chains to, or its issuance deadline when that
+// comes first. A set without a leaf has no expiry.
 func generationExpiry(g *generation) time.Time {
+	return generationExpiryAt(g, time.Now())
+}
+
+// generationExpiryAt is generationExpiry judged at now. NotAfter counts on the
+// wall clock and the deadline on the monotonic one, so the one that comes
+// first is the one with less time left from now: a wall clock stepped back
+// after issuance does not let NotAfter outrun the deadline.
+func generationExpiryAt(g *generation, now time.Time) time.Time {
 	if g == nil || g.Leaf == nil {
 		return time.Time{}
 	}
-	if g.CA != nil && g.CA.NotAfter.Before(g.Leaf.NotAfter) {
-		return g.CA.NotAfter
+	expiry := g.Leaf.NotAfter
+	if g.CA != nil && g.CA.NotAfter.Before(expiry) {
+		expiry = g.CA.NotAfter
 	}
-	return g.Leaf.NotAfter
+	if !g.deadline.IsZero() && g.deadline.Sub(now) < expiry.Sub(now) {
+		return g.deadline
+	}
+	return expiry
+}
+
+// issuanceDeadline is requested, read from time.Now just before the issuance
+// request, plus the lifetime the leaf states. It keeps requested's monotonic
+// reading, so the pod's wall clock cannot extend a leaf past the lifetime the
+// Trust Authority gave it.
+func issuanceDeadline(requested time.Time, leaf *x509.Certificate) time.Time {
+	return requested.Add(leaf.NotAfter.Sub(leaf.NotBefore))
 }
 
 // clockSkewTolerance is how far the Trust Authority's clock may be from this
@@ -387,7 +411,7 @@ func requireInstanceID(leaf *x509.Certificate, instanceID string) error {
 // chainIssuer checks the leaf against the generation's own CA at now. That CA
 // is the only anchor a consumer of this generation has.
 func chainIssuer(g *generation, now time.Time) error {
-	if expiry := generationExpiry(g); !expiry.IsZero() && now.After(expiry) {
+	if expiry := generationExpiryAt(g, now); !expiry.IsZero() && now.After(expiry) {
 		return fmt.Errorf("%w at %s", errGenerationExpired, expiry.Format(time.RFC3339))
 	}
 	roots := x509.NewCertPool()
@@ -685,6 +709,22 @@ func (c *credentials) withdrawUnusable(now time.Time) error {
 		"expires", generationExpiry(c.current),
 		"local_time", now,
 	)
+	return c.withdraw()
+}
+
+// withdrawAfterFailure is withdrawUnusable after a request that failed with
+// requestErr, except that a Trust Authority refusal withdraws the published
+// generation outright: the Trust Authority would not issue it again.
+func (c *credentials) withdrawAfterFailure(requestErr error, now time.Time) error {
+	if c.current == nil || !refusedByTA(requestErr) {
+		return c.withdrawUnusable(now)
+	}
+	slog.Error("the Trust Authority refused to renew the published generation, withdrawing it", "error", requestErr)
+	return c.withdraw()
+}
+
+// withdraw withdraws the published generation, leaving the pod bound but empty.
+func (c *credentials) withdraw() error {
 	if err := withdrawGeneration(c.volume); err != nil {
 		return err
 	}

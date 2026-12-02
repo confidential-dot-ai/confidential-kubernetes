@@ -124,6 +124,7 @@ func obtainGuestCert(ctx context.Context, guest GuestConfig, client attestclient
 		return err
 	}
 	creds.noteClockSkew(g.Leaf, t0, t1)
+	g.deadline = issuanceDeadline(t0, g.Leaf)
 	return guest.Commit(claims, func() error {
 		if err := ctx.Err(); err != nil {
 			return err

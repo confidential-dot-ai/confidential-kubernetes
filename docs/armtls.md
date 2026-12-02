@@ -182,7 +182,11 @@ its CA's, whichever expires first. A one-minute router leaf arriving with four
 seconds of local validity left is due for renewal within two seconds. A failed
 request backs off. A replacement with the same expiry also keeps a retry delay
 so that a CA nearing expiry cannot drive ever more frequent requests. The mesh
-withdraws unusable credentials at expiry.
+withdraws unusable credentials at expiry. A generation also ends at the
+lifetime its leaf states, counted on the pod's monotonic clock from just before
+the request, so a wall clock set back does not extend it; a restarted get-cert
+has lost that reading and goes by NotAfter. get-cert withdraws a generation the
+TA refuses to renew (403).
 
 Between renewals `--ca-watch-interval` polls
 the TA, so a renewed mesh CA or a stale stamped policy snapshot is picked up early.

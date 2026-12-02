@@ -30,7 +30,8 @@ import (
 //     certificate under the pod's bound key, or an allowlist policy other than
 //     the one the leaf is stamped with;
 //   - in a guest, a changed pod snapshot renews at once;
-//   - a generation that stops validating is withdrawn, even mid-request.
+//   - a generation that stops validating is withdrawn, even mid-request, and
+//     so is one the Trust Authority refuses to renew.
 func renewLoop(
 	ctx context.Context,
 	cfg config,
@@ -259,7 +260,7 @@ func (r *renewer) renew(ctx context.Context) error {
 		return err
 	}
 	if err != nil {
-		if withdrawalErr := r.creds.withdrawUnusable(time.Now()); withdrawalErr != nil {
+		if withdrawalErr := r.creds.withdrawAfterFailure(err, time.Now()); withdrawalErr != nil {
 			return withdrawalErr
 		}
 	}
@@ -424,6 +425,13 @@ func refused(err error) bool {
 		return status.Status == http.StatusForbidden || status.Status == http.StatusTooManyRequests
 	}
 	return errors.Is(err, workloadclaims.ErrSandboxRefused)
+}
+
+// refusedByTA reports a 403 from the Trust Authority: it will not issue this pod
+// a leaf. A rate limit is not one.
+func refusedByTA(err error) bool {
+	var status *attestclient.StatusError
+	return errors.As(err, &status) && status.Status == http.StatusForbidden
 }
 
 // consecutiveRefusals is the consecutive refusal count after a request that

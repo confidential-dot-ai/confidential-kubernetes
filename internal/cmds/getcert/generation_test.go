@@ -910,3 +910,51 @@ func TestClockSkewBounds(t *testing.T) {
 		})
 	}
 }
+
+// The issuance deadline ends a generation on the pod's monotonic clock, before
+// a NotAfter that lies further out, as it does on a wall clock held back.
+func TestIssuanceDeadlineEndsTheGeneration(t *testing.T) {
+	ca := newTestCA(t)
+	key, keyPEM := testKey(t)
+	bound, err := issuerKeyIDOf(ca.cert)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := testGeneration(t, ca, key, keyPEM, testInstanceID, time.Hour)
+	requested := time.Now()
+	g.deadline = requested.Add(10 * time.Minute)
+	if got := generationExpiryAt(g, requested); !got.Equal(g.deadline) {
+		t.Fatalf("expiry = %v, want the deadline %v", got, g.deadline)
+	}
+	if err := validateGeneration(g, testInstanceID, bound, requested.Add(9*time.Minute)); err != nil {
+		t.Fatalf("before the deadline: %v", err)
+	}
+	if err := validateGeneration(g, testInstanceID, bound, requested.Add(11*time.Minute)); !errors.Is(err, errGenerationExpired) {
+		t.Fatalf("past the deadline: err = %v, want errGenerationExpired", err)
+	}
+	g.deadline = requested.Add(2 * time.Hour)
+	if got := generationExpiryAt(g, requested); !got.Equal(g.Leaf.NotAfter) {
+		t.Fatalf("expiry = %v, want NotAfter %v, which comes first", got, g.Leaf.NotAfter)
+	}
+}
+
+// The deadline is the lifetime the leaf states, counted from the request,
+// whatever the Trust Authority's clock read when it signed.
+func TestIssuanceDeadlineIsTheStatedLifetime(t *testing.T) {
+	requested := time.Now()
+	ahead := &x509.Certificate{NotBefore: requested.Add(time.Hour), NotAfter: requested.Add(time.Hour + 10*time.Minute)}
+	if got := issuanceDeadline(requested, ahead).Sub(requested); got != 10*time.Minute {
+		t.Fatalf("deadline is %v after the request, want 10m", got)
+	}
+}
+
+// Renewal is paced on the deadline when it comes before NotAfter.
+func TestRenewalIntervalFollowsTheIssuanceDeadline(t *testing.T) {
+	ca := newTestCA(t)
+	key, keyPEM := testKey(t)
+	g := testGeneration(t, ca, key, keyPEM, testInstanceID, time.Hour)
+	g.deadline = time.Now().Add(10 * time.Minute)
+	if got := renewalInterval(config{RenewInterval: 2 * time.Hour}, g, 0, time.Time{}); got > 5*time.Minute {
+		t.Fatalf("renewal in %v, want at most half the 10m left to the deadline", got)
+	}
+}
