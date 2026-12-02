@@ -157,19 +157,35 @@ directions:
 The TA image therefore runs chrony with NTS against three pinned servers
 (`images/ta-guest/ta/mkosi.extra/etc/chrony/chrony.conf`) and takes no server
 from DHCP. chrony steps the clock only in its first three updates after boot,
-to correct the clock the host set, and afterwards only slews it, at most
-500 ppm. The TA does not wait for sync; chrony corrects the boot clock within
-seconds. NTS keeps the network from steering the clock. The host still sets the
-boot clock and can block sync: time checks in the TA VM do not defend against
-the host.
+to correct the clock the host set. Afterwards it only slews it, at most
+500 ppm, and corrects its frequency by at most 500 ppm, so no source moves it more
+than about 3.6 s an hour. The TA does not wait for sync; chrony corrects the
+boot clock within seconds. NTS keeps the network from steering the clock. The
+host still sets the boot clock and can block sync: time checks in the TA VM do
+not defend against the host.
 
-A site without a route to those servers names plain NTP servers in the TA
-configuration's and the worker document's `timeServers`. Once the TA has
-verified its launch file it writes them to `/run/c8s-time`, chrony's last
-`confdir`, with `minsources 1`, and `c8s-time-sources.path` restarts chrony;
-workers and pod CVMs name them to systemd-timesyncd. Plain NTP is unauthenticated, so the
-network can steer these clocks: name the same servers to the TA and its
-workers, and only where the NTS servers are unreachable.
+A site without a route to those servers names plain NTP servers in the
+`timeServers` of the TA configuration, the worker document and the pod launch
+document. Once the TA has verified its launch file it writes them to
+`/run/c8s-time`, chrony's last `confdir`, and `c8s-time-sources.path` restarts
+chrony to read them. chrony's default `authselectmode` would let a plain server
+set the clock only while an NTS server answers, so the fragment turns it off,
+lowers `minsources` to 1, and forbids stepping, since the restart would
+otherwise reopen the three-update step window. The NTS servers are marked
+`trust`, so a fallback that disagrees with an answering one is a falseticker.
+Workers and pod CVMs name the servers to systemd-timesyncd.
+
+Plain NTP is unauthenticated. The host carries every packet, so it can drop the
+NTS traffic, leave only the fallback, and forge its replies. That moves the
+TA's clock about 3.6 s an hour at most, either way, for as long as it blocks
+the NTS servers, and the leaves the TA stamps move with it. A boot clock far
+from true time is corrected at the same rate, since the fallback never steps;
+the host sets the boot clock either way. With the fallback configured, one
+answering NTS server sets the TA's clock where two must otherwise agree.
+timesyncd on workers and pod CVMs steps freely, so the network can set their
+clocks outright, as it already can through the image's built-in servers, which
+are plain NTP too. Name the same servers to the TA and its nodes, and only
+where the NTS servers are unreachable.
 
 get-cert measures the skew on each issuance. The TA stamps `notBefore` after
 the request leaves (t0) and before the response arrives (t1), at one-second

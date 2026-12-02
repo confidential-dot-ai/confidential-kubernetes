@@ -57,16 +57,19 @@ func checkServer(server string) error {
 	return nil
 }
 
-// Chrony adds servers beside the image's NTS servers. chrony has no
-// per-source quorum, so it lowers minsources to 1: answering NTS servers
-// still outvote a disagreeing fallback, and without them one fallback sets
-// the clock.
+// Chrony adds servers beside the image's NTS servers, which chrony.conf marks
+// trust so a fallback that disagrees with one that answers is a falseticker.
+// The default authselectmode would let a fallback set the clock only while an
+// NTS server answers, and chrony has no per-source quorum, so the fragment
+// switches authselectmode off and lowers minsources to 1. chrony restarts to
+// read it, which would reopen the makestep window to whichever source answers
+// first, so the fragment forbids stepping: from then on the clock only slews.
 func Chrony(servers []string) []byte {
 	var b strings.Builder
 	for _, server := range servers {
 		fmt.Fprintf(&b, "server %s iburst\n", server)
 	}
-	b.WriteString("minsources 1\n")
+	b.WriteString("authselectmode ignore\nminsources 1\nmakestep 1 0\n")
 	return []byte(b.String())
 }
 
