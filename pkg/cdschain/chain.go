@@ -8,12 +8,14 @@ import (
 	"crypto/ecdsa"
 	"crypto/sha256"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -28,6 +30,7 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/strictjson"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/allowlist"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/operatorauth"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/policylog"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/taidentity"
 )
 
@@ -86,17 +89,31 @@ const (
 	TypeAccepted     Type = "accepted"
 	TypeNodes        Type = "nodes"
 	TypeSecret       Type = "secret"
+	TypePolicyKeys   Type = "policy-keys"
 )
+
+// IsPolicy reports whether t is a policy entry: in a chain whose genesis
+// names policy keys, only a policy key signs it, and it carries a manifest.
+func (t Type) IsPolicy() bool {
+	switch t {
+	case TypePolicy, TypeRoutes, TypeAccepted, TypeNodes, TypePolicyKeys:
+		return true
+	}
+	return false
+}
 
 // Body is what a writer signs. Seq and Prev place it at one position of one
 // chain, so a signed body cannot be replayed elsewhere.
 type Body struct {
-	V       int             `json:"v"`
-	Cluster string          `json:"cluster"`
-	Seq     uint64          `json:"seq"`
-	Prev    Hash            `json:"prev"`
-	Type    Type            `json:"type"`
-	Payload json.RawMessage `json:"payload"`
+	V       int    `json:"v"`
+	Cluster string `json:"cluster"`
+	Seq     uint64 `json:"seq"`
+	Prev    Hash   `json:"prev"`
+	Type    Type   `json:"type"`
+	// Manifest is the cluster manifest of a policy entry in a chain with
+	// policy keys, and absent on every other entry.
+	Manifest *policylog.Manifest `json:"manifest,omitempty"`
+	Payload  json.RawMessage     `json:"payload"`
 }
 
 // Entry is a signed body as stored and sent, with the exact signed bytes.
@@ -125,6 +142,13 @@ func (e Entry) Decode() (Body, error) {
 	var b Body
 	if err := DecodeStrict(e.Body, &b); err != nil {
 		return b, fmt.Errorf("entry body: %w", err)
+	}
+	fields, err := members(e.Body, "manifest")
+	if err != nil {
+		return b, fmt.Errorf("entry body: %w", err)
+	}
+	if _, ok := fields["manifest"]; ok && b.Manifest == nil {
+		return b, errors.New("entry body: the manifest is null")
 	}
 	if b.V != Version {
 		return b, fmt.Errorf("entry format version %d, this build reads %d", b.V, Version)
@@ -157,13 +181,48 @@ type Head struct {
 }
 
 // Genesis is entry 0: endpoints, member keys by slot, writers, the mesh CA
-// key and the first accepted builds.
+// key and the first accepted builds. A genesis with PolicyKeys gives those
+// keys sole authority over policy entries for the life of the chain, and then
+// carries Evidence of every member.
 type Genesis struct {
-	Endpoints    []string `json:"endpoints"`
-	Members      []string `json:"members"`
-	OperatorKeys string   `json:"operator_keys"`
-	CAKey        string   `json:"ca_key"`
-	Accepted     []Build  `json:"accepted"`
+	Endpoints    []string   `json:"endpoints"`
+	Members      []string   `json:"members"`
+	OperatorKeys string     `json:"operator_keys"`
+	CAKey        string     `json:"ca_key"`
+	Accepted     []Build    `json:"accepted"`
+	PolicyKeys   string     `json:"policy_keys,omitempty"`
+	Evidence     []Evidence `json:"evidence,omitempty"`
+}
+
+// Evidence is TEE evidence of the pending replica at one member slot.
+// INVARIANT: this package checks its shape only, and no replica verifies the
+// evidence yet: a policy key holder must verify it before its first signature.
+type Evidence struct {
+	Slot     int    `json:"slot"`
+	Evidence []byte `json:"evidence"`
+}
+
+// UnmarshalJSON refuses an item whose slot is absent or null.
+func (e *Evidence) UnmarshalJSON(data []byte) error {
+	var wire struct {
+		Slot     *int   `json:"slot"`
+		Evidence []byte `json:"evidence"`
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&wire); err != nil {
+		return err
+	}
+	if wire.Slot == nil {
+		return errors.New("evidence names no slot")
+	}
+	*e = Evidence{Slot: *wire.Slot, Evidence: wire.Evidence}
+	return nil
+}
+
+// PolicyKeys replaces the policy keys; a key of the old set signs it.
+type PolicyKeys struct {
+	Keys string `json:"keys"`
 }
 
 // Build is a Trust Authority build the set accepts: its pin, which binds the launch file,
@@ -255,6 +314,17 @@ type State struct {
 	Secrets map[string]Hash
 	Entries int
 	Bytes   int64
+
+	// PolicyKeys are the policy keys in force: nil in a chain whose genesis
+	// names none.
+	PolicyKeys []*ecdsa.PublicKey
+	// Evidence is the genesis evidence of each member slot.
+	Evidence []Evidence
+	// AcceptedBy names the entry that set Accepted.
+	AcceptedBy policylog.Ref
+	// Manifest is the newest policy entry of a chain with policy keys: the
+	// signed cluster manifest. nil before one.
+	Manifest *policylog.PolicyEntry
 }
 
 // VerifyGenesis checks entry 0 on its own: a chain's genesis is pinned by
@@ -270,8 +340,30 @@ func VerifyGenesis(e Entry) (*State, error) {
 	if len(validation.IsDNS1123Label(b.Cluster)) != 0 {
 		return nil, fmt.Errorf("cluster %q is not an RFC1123 label", b.Cluster)
 	}
+	if b.Manifest != nil {
+		return nil, errors.New("a genesis carries no manifest")
+	}
 	var g Genesis
 	if err := DecodeStrict(b.Payload, &g); err != nil {
+		return nil, fmt.Errorf("genesis: %w", err)
+	}
+	fields, err := members(b.Payload, "policy_keys", "evidence")
+	if err != nil {
+		return nil, fmt.Errorf("genesis: %w", err)
+	}
+	if _, ok := fields["policy_keys"]; ok {
+		if err := exactNames(b.Payload, g); err != nil {
+			return nil, fmt.Errorf("genesis: %w", err)
+		}
+		if err := exactNames(e.Body, b); err != nil {
+			return nil, fmt.Errorf("genesis body: %w", err)
+		}
+		if err := canonicalBase64(e.Sig); err != nil {
+			return nil, fmt.Errorf("genesis signature: %w", err)
+		}
+	}
+	policyKeys, err := g.policyKeys(fields)
+	if err != nil {
 		return nil, fmt.Errorf("genesis: %w", err)
 	}
 	if err := taidentity.ValidateEndpoints(g.Endpoints); err != nil {
@@ -284,7 +376,12 @@ func VerifyGenesis(e Entry) (*State, error) {
 	if err := e.VerifySignature(operatorKeys); err != nil {
 		return nil, fmt.Errorf("genesis: %w", err)
 	}
-	caKey, err := ParseKey(g.CAKey)
+	var caKey *ecdsa.PublicKey
+	if policyKeys != nil {
+		caKey, err = policylog.ParseCAKey([]byte(g.CAKey))
+	} else {
+		caKey, err = ParseKey(g.CAKey)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("genesis CA key: %w", err)
 	}
@@ -297,6 +394,9 @@ func VerifyGenesis(e Entry) (*State, error) {
 		Endpoints:    g.Endpoints,
 		OperatorKeys: operatorKeys,
 		CAKey:        caKey,
+		PolicyKeys:   policyKeys,
+		Evidence:     g.Evidence,
+		AcceptedBy:   policylog.Ref{Seq: 0, Hash: e.Hash()},
 	}
 	return empty.extend(e, b, func(s *State) error {
 		for slot, key := range g.Members {
@@ -306,6 +406,37 @@ func VerifyGenesis(e Entry) (*State, error) {
 		}
 		return s.setAccepted(g.Accepted)
 	})
+}
+
+// policyKeys returns the policy keys of a genesis whose members are fields,
+// nil for a genesis without them, after checking the evidence shape.
+func (g Genesis) policyKeys(fields map[string]json.RawMessage) ([]*ecdsa.PublicKey, error) {
+	_, hasKeys := fields["policy_keys"]
+	_, hasEvidence := fields["evidence"]
+	if !hasKeys {
+		if hasEvidence {
+			return nil, errors.New("evidence without policy keys")
+		}
+		return nil, nil
+	}
+	keys, err := policylog.ParseKeys([]byte(g.PolicyKeys))
+	if err != nil {
+		return nil, err
+	}
+	if len(g.Evidence) != len(g.Endpoints) {
+		return nil, fmt.Errorf("%d evidence items for %d member slots", len(g.Evidence), len(g.Endpoints))
+	}
+	seen := map[int]bool{}
+	for _, item := range g.Evidence {
+		if item.Slot < 0 || item.Slot >= len(g.Endpoints) || seen[item.Slot] {
+			return nil, fmt.Errorf("evidence slot %d is outside the %d slots or repeated", item.Slot, len(g.Endpoints))
+		}
+		if len(item.Evidence) == 0 {
+			return nil, fmt.Errorf("evidence of slot %d is empty", item.Slot)
+		}
+		seen[item.Slot] = true
+	}
+	return keys, nil
 }
 
 // Apply verifies e as the entry after s's head and returns the state after it.
@@ -320,22 +451,126 @@ func (s *State) Apply(e Entry) (*State, error) {
 	if b.Seq != s.Head.Seq+1 || b.Prev != s.Head.Hash {
 		return nil, fmt.Errorf("%w: entry %d after %s does not follow head %d (%s)", ErrNotNext, b.Seq, b.Prev, s.Head.Seq, s.Head.Hash)
 	}
-	signers := s.OperatorKeys
-	if b.Type == TypeMember {
-		members, err := parseEach(s.Members)
-		if err != nil {
-			return nil, err
+	if s.PolicyKeys != nil {
+		if err := exactNames(e.Body, b); err != nil {
+			return nil, fmt.Errorf("entry %d body: %w", b.Seq, err)
 		}
-		signers = append(slices.Clone(signers), members...)
+		if err := canonicalBase64(e.Sig); err != nil {
+			return nil, fmt.Errorf("entry %d signature: %w", b.Seq, err)
+		}
+	}
+	signers, err := s.signers(b.Type)
+	if err != nil {
+		return nil, err
 	}
 	if err := e.VerifySignature(signers); err != nil {
 		return nil, fmt.Errorf("entry %d: %w", b.Seq, err)
 	}
-	next, err := s.extend(e, b, func(next *State) error { return next.applyPayload(b) })
+	next, err := s.extend(e, b, func(next *State) error {
+		if err := next.applyPayload(b); err != nil {
+			return err
+		}
+		return next.applyManifest(e, b)
+	})
 	if err != nil {
 		return nil, fmt.Errorf("entry %d (%s): %w", b.Seq, b.Type, err)
 	}
 	return next, nil
+}
+
+// signers are the keys that may sign an entry of type t after s.
+func (s *State) signers(t Type) ([]*ecdsa.PublicKey, error) {
+	members := func() ([]*ecdsa.PublicKey, error) { return parseEach(s.Members) }
+	if s.PolicyKeys == nil {
+		if t != TypeMember {
+			return s.OperatorKeys, nil
+		}
+		keys, err := members()
+		return append(slices.Clone(s.OperatorKeys), keys...), err
+	}
+	switch {
+	case t.IsPolicy():
+		return s.PolicyKeys, nil
+	case t == TypeMember:
+		return members()
+	}
+	return s.OperatorKeys, nil
+}
+
+// applyManifest checks the manifest of entry e, whose payload s holds, and
+// records a policy entry as the newest.
+func (s *State) applyManifest(e Entry, b Body) error {
+	if s.PolicyKeys == nil || !b.Type.IsPolicy() {
+		if b.Manifest != nil {
+			return errors.New("only a policy entry of a chain with policy keys carries a manifest")
+		}
+		return nil
+	}
+	if b.Manifest == nil {
+		return errors.New("a policy entry carries the manifest")
+	}
+	want := s.manifest(b)
+	if *b.Manifest != want {
+		return fmt.Errorf("manifest %+v, the chain yields %+v", *b.Manifest, want)
+	}
+	hash := policylog.Ref{Seq: b.Seq, Hash: e.Hash()}
+	if b.Type == TypeAccepted {
+		s.AcceptedBy = hash
+	}
+	s.Manifest = &policylog.PolicyEntry{Seq: b.Seq, Hash: hash.Hash, Type: string(b.Type), Manifest: want}
+	return nil
+}
+
+// manifest is the manifest of policy entry b after which s is in force.
+func (s *State) manifest(b Body) policylog.Manifest {
+	d := policylog.Documents{
+		Allowlist:  s.Policy,
+		Nodes:      s.Nodes,
+		Accepted:   s.AcceptedBy,
+		PolicyKeys: s.policyKeyDigest(),
+	}
+	if s.Routes != nil {
+		d.Routes = s.Routes.Manifest
+	}
+	if b.Type == TypeAccepted {
+		d.Accepted = policylog.Ref{Seq: b.Seq}
+	}
+	return d.Manifest()
+}
+
+func (s *State) policyKeyDigest() [sha256.Size]byte {
+	// Keys reached the state through ParseKeys, which digests any of them.
+	d, _ := policylog.KeySetDigest(s.PolicyKeys)
+	return d
+}
+
+// SignPolicy signs a policy entry of type t with payload as the entry after
+// s's head, with the manifest of the state after it. It checks the entry as
+// Apply would, so key must be a policy key in force.
+func (s *State) SignPolicy(key *ecdsa.PrivateKey, t Type, payload json.RawMessage) (Entry, error) {
+	if s.PolicyKeys == nil || !t.IsPolicy() {
+		return Entry{}, fmt.Errorf("a %s entry is no policy entry of this chain", t)
+	}
+	b := Body{Cluster: s.Cluster, Seq: s.Head.Seq + 1, Prev: s.Head.Hash, Type: t, Payload: payload}
+	var m policylog.Manifest
+	if _, err := s.extend(Entry{}, b, func(next *State) error {
+		if err := next.applyPayload(b); err != nil {
+			return err
+		}
+		m = next.manifest(b)
+		return nil
+	}); err != nil {
+		return Entry{}, err
+	}
+	b.Manifest = &m
+	e, err := Sign(key, b)
+	if err != nil {
+		return Entry{}, err
+	}
+	if _, err := s.Apply(e); err != nil {
+		return Entry{}, err
+	}
+	return e, nil
 }
 
 // extend is the one way a state gains an entry: decide applies e's payload
@@ -358,6 +593,11 @@ func (s *State) extend(e Entry, b Body, decide func(*State) error) (*State, erro
 var ErrNotNext = errors.New("not the next entry")
 
 func (s *State) applyPayload(b Body) error {
+	if s.PolicyKeys != nil {
+		if err := checkPayloadForm(b); err != nil {
+			return err
+		}
+	}
 	switch b.Type {
 	case TypeOperatorKeys:
 		var p OperatorKeys
@@ -412,6 +652,11 @@ func (s *State) applyPayload(b Body) error {
 		if err := CheckNodes([]byte(p.Nodes)); err != nil {
 			return err
 		}
+		if s.PolicyKeys != nil {
+			if err := checkPolicyNodes([]byte(p.Nodes)); err != nil {
+				return err
+			}
+		}
 		s.Nodes = p.Nodes
 		return nil
 	case TypeSecret:
@@ -420,8 +665,69 @@ func (s *State) applyPayload(b Body) error {
 			return err
 		}
 		return s.setSecret(p)
+	case TypePolicyKeys:
+		if s.PolicyKeys == nil {
+			return errors.New("the genesis names no policy keys")
+		}
+		var p PolicyKeys
+		if err := DecodeStrict(b.Payload, &p); err != nil {
+			return err
+		}
+		keys, err := policylog.ParseKeys([]byte(p.Keys))
+		s.PolicyKeys = keys
+		return err
 	}
 	return fmt.Errorf("unknown entry type %q", b.Type)
+}
+
+// checkPayloadForm holds the payload of b to the form a client verifier
+// reads: exact member names and a canonical route manifest.
+func checkPayloadForm(b Body) error {
+	payloads := map[Type]any{
+		TypeOperatorKeys: OperatorKeys{},
+		TypeMember:       Member{},
+		TypePolicy:       Policy{},
+		TypeRoutes:       routesForm{},
+		TypeAccepted:     Accepted{},
+		TypeNodes:        Nodes{},
+		TypeSecret:       Secret{},
+		TypePolicyKeys:   PolicyKeys{},
+	}
+	p, ok := payloads[b.Type]
+	if !ok {
+		return fmt.Errorf("unknown entry type %q", b.Type)
+	}
+	if err := exactNames(b.Payload, p); err != nil {
+		return err
+	}
+	if b.Type != TypeRoutes {
+		return nil
+	}
+	var routes routesForm
+	if err := json.Unmarshal(b.Payload, &routes); err != nil {
+		return err
+	}
+	if err := canonicalBase64(routes.Manifest); err != nil {
+		return fmt.Errorf("route manifest: %w", err)
+	}
+	return nil
+}
+
+// routesForm is a routes payload as a client verifier reads it.
+type routesForm struct {
+	Manifest string `json:"manifest"`
+	Token    string `json:"token,omitempty"`
+}
+
+// canonicalBase64 refuses s unless it is the standard base64 encoding of its
+// bytes. encoding/json and the signature check decode leniently, a client
+// verifier strictly, and a replica serves s as signed or given.
+func canonicalBase64(s string) error {
+	data, err := base64.StdEncoding.DecodeString(s)
+	if err != nil || base64.StdEncoding.EncodeToString(data) != s {
+		return errors.New("not canonical base64")
+	}
+	return nil
 }
 
 // setMember names key for slot. A key holds at most one slot, so one
@@ -526,6 +832,22 @@ func CheckNodes(measurements []byte) error {
 	return nil
 }
 
+// checkPolicyNodes holds a nodes entry of a chain with policy keys to images
+// that embed their launch file and name no launch_file_field (MRCONFIGID):
+// a client derives each node's register origin from those bytes.
+func checkPolicyNodes(measurements []byte) error {
+	nodes, err := refvalues.Parse(measurements)
+	if err != nil {
+		return fmt.Errorf("nodes: %w", err)
+	}
+	for _, image := range nodes.Images {
+		if image.LaunchFile == nil || image.LaunchFileInInitData {
+			return fmt.Errorf("nodes: entry %q must embed its launch_file and name no launch_file_field", image.Name)
+		}
+	}
+	return nil
+}
+
 // BindsLaunch reports whether one entry binds the launch of the guests it
 // admits: by approver key, launch file or launch file digest.
 func BindsLaunch(image remote.ImagePin) bool {
@@ -621,6 +943,81 @@ func parseEach(pems []string) ([]*ecdsa.PublicKey, error) {
 		keys[i] = k
 	}
 	return keys, nil
+}
+
+// members returns the members of the JSON object data, refusing one whose
+// name differs from one of added only in case: encoding/json would take it
+// for a member a chain without policy keys has never read.
+func members(data []byte, added ...string) (map[string]json.RawMessage, error) {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return nil, err
+	}
+	for name := range fields {
+		for _, a := range added {
+			if name != a && strings.EqualFold(name, a) {
+				return nil, fmt.Errorf("unknown member %q", name)
+			}
+		}
+	}
+	return fields, nil
+}
+
+// exactNames holds the JSON object data to the members of v's struct type at
+// every depth, as a client verifier reads them: names match exactly, where
+// encoding/json matches them case-insensitively, and only a member tagged
+// omitempty may be absent or null, where encoding/json leaves it zero.
+func exactNames(data []byte, v any) error {
+	return exactType(data, reflect.TypeOf(v))
+}
+
+func exactType(data []byte, t reflect.Type) error {
+	switch t.Kind() {
+	case reflect.Pointer:
+		return exactType(data, t.Elem())
+	case reflect.Slice:
+		if t.Elem().Kind() != reflect.Struct {
+			return nil
+		}
+		var items []json.RawMessage
+		if err := json.Unmarshal(data, &items); err != nil {
+			return err
+		}
+		for i, item := range items {
+			if err := exactType(item, t.Elem()); err != nil {
+				return fmt.Errorf("item %d: %w", i, err)
+			}
+		}
+		return nil
+	case reflect.Struct:
+	default:
+		return nil
+	}
+	fields, err := members(data)
+	if err != nil {
+		return err
+	}
+	known := map[string]bool{}
+	for i := range t.NumField() {
+		name, options, _ := strings.Cut(t.Field(i).Tag.Get("json"), ",")
+		known[name] = true
+		value, ok := fields[name]
+		if !ok || string(value) == "null" {
+			if options == "omitempty" {
+				continue
+			}
+			return fmt.Errorf("member %q is absent or null", name)
+		}
+		if err := exactType(value, t.Field(i).Type); err != nil {
+			return fmt.Errorf("%s: %w", name, err)
+		}
+	}
+	for name := range fields {
+		if !known[name] {
+			return fmt.Errorf("unknown member %q", name)
+		}
+	}
+	return nil
 }
 
 // DecodeStrict refuses duplicate keys, unknown fields and trailing data, so a
