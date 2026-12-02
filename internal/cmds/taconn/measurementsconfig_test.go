@@ -50,7 +50,7 @@ func TestOperatorCLIVerifierRejectsAgentAndCrossedTuple(t *testing.T) {
 	o := Options{MeasurementsConfig: nodePolicyPath, Verifier: testutil.VerifierStub(func(context.Context, string, json.RawMessage, localverify.Params) (*teetypes.VerificationResult, error) {
 		return report, nil
 	})}
-	verify := o.pinVerifier(pins)
+	verify := pinVerifierOf(t, &o, pins)
 	for _, test := range []struct {
 		name     string
 		key      []byte

@@ -6,13 +6,17 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/confidential-dot-ai/attestation-go/attestation/teetypes"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/localverify"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil"
 )
 
 const tdxFixtureReportData = "b8b9e582d1efb326120f7215e75a2ac2327da81aa5b44209f69460ae5af99e00"
@@ -27,11 +31,28 @@ func tdxFixtureConfig(output string, statuses ...string) config {
 	}
 }
 
-func stubVerifyLocally(t *testing.T, stub func(context.Context, string, json.RawMessage, localverify.Params) (*teetypes.VerificationResult, *time.Time, error)) {
+type stubSource func(context.Context, string, json.RawMessage, localverify.Params) (*teetypes.VerificationResult, *time.Time, error)
+
+func (stub stubSource) Verify(ctx context.Context, platform string, evidence json.RawMessage, p localverify.Params) (*teetypes.VerificationResult, *time.Time, error) {
+	return stub(ctx, platform, evidence, p)
+}
+
+// stubVerifyLocally verifies with stub, whichever collateral source the run selects.
+func stubVerifyLocally(t *testing.T, stub stubSource) {
 	t.Helper()
-	prev := verifyLocally
-	verifyLocally = stub
-	t.Cleanup(func() { verifyLocally = prev })
+	prev := collateralSourceOf
+	collateralSourceOf = func([]byte) (localverify.CollateralSource, error) { return stub, nil }
+	t.Cleanup(func() { collateralSourceOf = prev })
+}
+
+// fileHolding writes content to a new file and returns its path.
+func fileHolding(t *testing.T, content string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "file.json")
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
 }
 
 func tdxResultWithStatus(status teetypes.TdxTcbStatus) *teetypes.VerificationResult {
@@ -88,15 +109,15 @@ func TestTDXTCBStatus(t *testing.T) {
 		}
 	})
 
-	t.Run("a site profile names the collateral source", func(t *testing.T) {
+	t.Run("a generation names the collateral source", func(t *testing.T) {
 		stubVerifyLocally(t, func(context.Context, string, json.RawMessage, localverify.Params) (*teetypes.VerificationResult, *time.Time, error) {
 			return tdxResultWithStatus(teetypes.TdxUpToDate), &expires, nil
 		})
 		cfg := tdxFixtureConfig("text")
-		cfg.tdxCollateralProfile = "site.json"
+		cfg.collateral = fileHolding(t, testutil.GenerationFile)
 		_, _, text := runVerify(t, context.Background(), cfg)
-		if !strings.Contains(text, "Intel TCB:    UpToDate (site-selected Intel collateral, expires 2026-12-17T21:30:01Z)") {
-			t.Fatalf("text verdict does not name the site source:\n%s", text)
+		if !strings.Contains(text, "Intel TCB:    UpToDate (offline generation, Intel objects current until 2026-12-17T21:30:01Z)") {
+			t.Fatalf("text verdict does not name the generation:\n%s", text)
 		}
 	})
 
@@ -206,43 +227,64 @@ func TestTDXTCBStatusRealEngine(t *testing.T) {
 	})
 }
 
-func TestVerifyRequiresSiteCollateralWhenSelected(t *testing.T) {
+func TestVerifyRequiresTheGenerationItIsGiven(t *testing.T) {
 	cfg := tdxFixtureConfig("json")
-	cfg.tdxCollateralProfile = "missing-site-profile"
+	cfg.collateral = "missing-generation"
 	code, oc, text := runVerify(t, t.Context(), cfg)
-	if code != exitFailed || oc.Verified {
-		t.Fatalf("exit %d, verified %t; want a failed verification", code, oc.Verified)
+	if code == exitVerified || oc.Verified {
+		t.Fatalf("exit %d, verified %t; want a refusal", code, oc.Verified)
 	}
-	if !strings.Contains(text, cfg.tdxCollateralProfile) {
-		t.Fatalf("output %s; want a failure to read the required profile", text)
-	}
-	cfg.tdxOffline = true
-	code, _, text = runVerify(t, t.Context(), cfg)
-	if code != exitUsage || !strings.Contains(text, "--tdx-offline excludes --tdx-collateral-profile") {
-		t.Fatalf("exit %d, output %s; want conflicting flags", code, text)
+	if !strings.Contains(text, cfg.collateral) {
+		t.Fatalf("output %s; want a failure to read the generation file", text)
 	}
 }
 
-func TestVerifyRefusesEmptySiteProfileFlag(t *testing.T) {
+func TestVerifyBindsTheCollateralFlag(t *testing.T) {
 	cmd := NewCmd(Defaults{})
-	if err := cmd.ParseFlags([]string{"--tdx-collateral-profile="}); err == nil {
-		t.Fatal("an explicitly empty profile must not fall back to the public Intel source")
+	if err := cmd.ParseFlags([]string{"--collateral="}); err == nil {
+		t.Fatal("an explicitly empty generation file must not fall back to Intel's services")
+	}
+}
+
+func TestVerifySelectsItsCollateralSourceFromThePins(t *testing.T) {
+	var selectedWith []byte
+	prev := collateralSourceOf
+	collateralSourceOf = func(generationFile []byte) (localverify.CollateralSource, error) {
+		selectedWith = generationFile
+		return prev(generationFile)
+	}
+	t.Cleanup(func() { collateralSourceOf = prev })
+	offlineLaunchFile := "schemaVersion: c8s-ta/v1\ncollateral: " + strconv.Quote(testutil.GenerationFile)
+	cfg := config{
+		kind:               "ta",
+		measurementsConfig: fileHolding(t, testutil.TDXTAPinDocument(testutil.TestMeasurement, offlineLaunchFile)),
+	}
+	plan, err := buildPolicy(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !plan.collateral.offline || string(selectedWith) != testutil.GenerationFile {
+		t.Fatalf("offline %t, source selected with %q; want the pinned generation", plan.collateral.offline, selectedWith)
+	}
+	cfg.tdxOffline = true
+	if _, err := buildPolicy(cfg); err == nil || !strings.Contains(err.Error(), "--tdx-offline skips the Intel TCB status check") {
+		t.Fatalf("--tdx-offline with a pinned generation: %v", err)
 	}
 }
 
 func TestTDXMissingStatusDiagnostic(t *testing.T) {
-	assertMissingStatusDiagnostic(t, "", "online TDX verification requires a verified Intel TCB status and collateral expiry")
-	assertMissingStatusDiagnostic(t, "site.json", "site-selected TDX verification requires a verified Intel TCB status and collateral expiry")
+	assertMissingStatusDiagnostic(t, plannedCollateral{}, "online TDX verification requires a verified Intel TCB status and collateral expiry")
+	assertMissingStatusDiagnostic(t, plannedCollateral{offline: true}, "offline TDX verification requires a verified Intel TCB status and collateral expiry")
 }
 
-func assertMissingStatusDiagnostic(t *testing.T, profile, want string) {
+func assertMissingStatusDiagnostic(t *testing.T, collateral plannedCollateral, want string) {
 	t.Helper()
 	oc := Outcome{
 		Platform: "tdx",
 		Verified: true,
 	}
-	applyTDXTCBStatus(&oc, &teetypes.VerificationResult{}, nil, config{tdxCollateralProfile: profile})
+	applyTDXTCBStatus(&oc, &teetypes.VerificationResult{}, nil, config{}, collateral)
 	if oc.Verified || oc.Error != want {
-		t.Errorf("profile %q: verified %v, error %q, want %q", profile, oc.Verified, oc.Error, want)
+		t.Errorf("offline %t: verified %v, error %q, want %q", collateral.offline, oc.Verified, oc.Error, want)
 	}
 }

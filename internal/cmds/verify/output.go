@@ -40,6 +40,8 @@ type Outcome struct {
 	TDXTCBStatus           string     `json:"tdx_tcb_status,omitempty"`
 	TDXAdvisoryIDs         []string   `json:"tdx_advisory_ids,omitempty"`
 	TDXCollateralExpiresAt *time.Time `json:"tdx_collateral_expires_at,omitempty"`
+	// tdxCollateral names the Intel objects behind TDXTCBStatus in the text verdict.
+	tdxCollateral string
 
 	// InitData is the init-data digest the verified evidence commits, and
 	// InitDataNote says what stands behind it: compared against --init-data,
@@ -196,7 +198,7 @@ func renderText(cfg config, oc Outcome, out io.Writer) {
 		fmt.Fprintf(out, "  TCB:          %s   debug=%t smt=%t\n", oc.CurrentTCB, oc.Debug, oc.SMT)
 	}
 	if oc.TDXTCBStatus != "" {
-		fmt.Fprintf(out, "  Intel TCB:    %s (%s, expires %s)\n", oc.TDXTCBStatus, cfg.tdxCollateralSource(), oc.TDXCollateralExpiresAt.Format(time.RFC3339))
+		fmt.Fprintf(out, "  Intel TCB:    %s (%s)\n", oc.TDXTCBStatus, oc.tdxCollateral)
 		if len(oc.TDXAdvisoryIDs) > 0 {
 			fmt.Fprintf(out, "  advisories:   %s\n", strings.Join(oc.TDXAdvisoryIDs, ", "))
 		}

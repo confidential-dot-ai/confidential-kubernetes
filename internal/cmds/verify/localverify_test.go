@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/localverify"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/armtls"
 )
 
@@ -37,6 +38,14 @@ func bareSnpEvidence(t *testing.T) *evidence {
 	return &evidence{platform: env.Platform, rawEvidence: raw, source: "test"}
 }
 
+// connectedPlan is the plan of a run that pins nothing, in a connected cluster.
+func connectedPlan() *verifyPlan {
+	return &verifyPlan{
+		policy:     &armtls.VerifyPolicy{},
+		collateral: plannedCollateral{CollateralSource: localverify.Vendors{}},
+	}
+}
+
 // TestVerifyInProcess_KDSFetchBoundedByContext is the regression test for the
 // Siena hang: a bare report needs a KDS fetch, and an expired context must stop
 // it promptly with a connectError (exit 3 — collateral unavailable, not a
@@ -47,7 +56,7 @@ func TestVerifyInProcess_KDSFetchBoundedByContext(t *testing.T) {
 	cancel()
 
 	start := time.Now()
-	_, _, err := verifyInProcess(ctx, bareSnpEvidence(t), &verifyPlan{policy: &armtls.VerifyPolicy{}}, nil)
+	_, _, err := verifyInProcess(ctx, bareSnpEvidence(t), connectedPlan(), nil)
 	if elapsed := time.Since(start); elapsed > 5*time.Second {
 		t.Fatalf("expired ctx took %v, want prompt return", elapsed)
 	}
@@ -66,7 +75,7 @@ func TestVerifyEvidence_TimeoutBoundsCollateralFetch(t *testing.T) {
 	cfg := config{timeout: 50 * time.Millisecond, output: "text"}
 	var out, errOut bytes.Buffer
 	start := time.Now()
-	code := verifyEvidence(context.Background(), cfg, &verifyPlan{policy: &armtls.VerifyPolicy{}}, bareSnpEvidence(t), nil, operatorKeysReport{}, measurementsReport{}, &out, &errOut)
+	code := verifyEvidence(context.Background(), cfg, connectedPlan(), bareSnpEvidence(t), nil, operatorKeysReport{}, measurementsReport{}, &out, &errOut)
 	if elapsed := time.Since(start); elapsed > 10*time.Second {
 		t.Fatalf("verifyEvidence took %v, want the 50ms timeout enforced", elapsed)
 	}

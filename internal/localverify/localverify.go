@@ -83,8 +83,7 @@ type Params struct {
 	RuntimeExtensions []string
 
 	// A nonempty set requires an Intel status check for TDX evidence.
-	TDXTCBStatuses       []teetypes.TdxTcbStatus
-	TDXCollateralProfile string
+	TDXTCBStatuses []teetypes.TdxTcbStatus
 }
 
 // VerifyFunc is the signature of [Verify], taken as a parameter by consumers
@@ -112,9 +111,6 @@ func VerifyWithCollateralExpiry(ctx context.Context, platform string, evidence j
 	envelope := teetypes.AttestationEvidence{
 		Platform: teetypes.NormalizePlatform(platform),
 		Evidence: evidence,
-	}
-	if p.TDXCollateralProfile != "" {
-		return verifySiteTDX(ctx, envelope, p)
 	}
 	if envelope.Platform.IsTDX() && len(p.TDXTCBStatuses) > 0 {
 		return verifyTDXStatus(ctx, envelope, p, pcsGetter(), tdxCollateralTime)
