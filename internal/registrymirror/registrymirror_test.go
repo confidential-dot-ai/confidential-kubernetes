@@ -128,8 +128,8 @@ func TestWriteAndClear(t *testing.T) {
 		t.Fatal(err)
 	}
 	for registry, want := range map[string]string{
-		"ghcr.io":   "[host.\"https://10.0.0.10:5000/v2/ghcr.io\"]\n  capabilities = [\"pull\", \"resolve\"]\n  ca = \"ca.crt\"\n  override_path = true\n",
-		"docker.io": "[host.\"https://10.0.0.10:5000\"]\n  capabilities = [\"pull\", \"resolve\"]\n",
+		"ghcr.io":   "[host.\"https://10.0.0.10:5000/v2/ghcr.io\"]\n  capabilities = [\"pull\"]\n  ca = \"ca.crt\"\n  override_path = true\n",
+		"docker.io": "[host.\"https://10.0.0.10:5000\"]\n  capabilities = [\"pull\"]\n",
 	} {
 		got, err := os.ReadFile(filepath.Join(root, Dir, registry, "hosts.toml"))
 		if err != nil || string(got) != want {

@@ -232,8 +232,9 @@ func canonicalPort(text string) bool {
 	return err == nil && port >= 1 && !strings.HasPrefix(text, "0")
 }
 
-// hostsTOML is containerd's host file sending a registry's pulls to m. No
-// skip_verify is ever written.
+// hostsTOML is containerd's host file sending a registry's pulls to m. The
+// mirror serves pulls by digest only: a tag never resolves through it, so it
+// cannot choose which image a name means. No skip_verify is ever written.
 func (m Mirror) hostsTOML() ([]byte, error) {
 	u, err := parseEndpoint(m.Endpoint)
 	if err != nil {
@@ -241,7 +242,7 @@ func (m Mirror) hostsTOML() ([]byte, error) {
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "[host.%q]\n", u.String())
-	b.WriteString("  capabilities = [\"pull\", \"resolve\"]\n")
+	b.WriteString("  capabilities = [\"pull\"]\n")
 	if m.CACertificate != "" {
 		fmt.Fprintf(&b, "  ca = %q\n", caFile)
 	}
