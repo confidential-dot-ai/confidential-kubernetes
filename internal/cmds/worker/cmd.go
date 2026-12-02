@@ -12,6 +12,7 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/cmdsutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/nodeservices"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/fileutil"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/registrymirror"
 )
 
 // NewCmd returns the worker command group.
@@ -115,7 +116,7 @@ func (d draft) render() ([]byte, error) {
 		if !ok {
 			return nil, fmt.Errorf("--registry-mirror %q must be <registry>=<url>", flag)
 		}
-		doc.RegistryMirrors = append(doc.RegistryMirrors, RegistryMirror{Registry: registry, Endpoint: endpoint})
+		doc.RegistryMirrors = append(doc.RegistryMirrors, registrymirror.Mirror{Registry: registry, Endpoint: endpoint})
 	}
 	data, err := yaml.Marshal(doc)
 	if err != nil {

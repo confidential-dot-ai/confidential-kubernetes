@@ -16,6 +16,7 @@ import (
 	nriimagepolicy "github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/nri-image-policy"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/launchbinding"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/readutil"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/registrymirror"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/armtls"
 )
 
@@ -87,7 +88,7 @@ func clearOutputs(rootDir string) error {
 	if err := os.RemoveAll(filepath.Join(rootDir, kubernetesDir)); err != nil {
 		return err
 	}
-	if err := clearRegistryMirrors(rootDir); err != nil {
+	if err := registrymirror.Clear(rootDir); err != nil {
 		return err
 	}
 	if err := nodeservices.ClearNodeIP(rootDir); err != nil {
@@ -177,7 +178,7 @@ func writeOutputs(
 	if err := nodeservices.PublishNodeAddress(rootDir, address); err != nil {
 		return err
 	}
-	if err := writeRegistryMirrors(rootDir, doc.RegistryMirrors); err != nil {
+	if err := registrymirror.Write(rootDir, doc.RegistryMirrors); err != nil {
 		return fmt.Errorf("write registry mirrors: %w", err)
 	}
 	return kubelet.write(rootDir)
