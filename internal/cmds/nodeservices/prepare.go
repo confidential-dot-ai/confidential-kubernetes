@@ -439,10 +439,20 @@ func appendCredentialRole(policy map[string]any, port uint16) error {
 // publicOutputNames are every file Prepare may publish under PublicDir. It
 // removes each one it does not publish, so no output outlives the staging
 // that wrote it.
-var publicOutputNames = append([]string{TAOutput, "operator-pubkey", "tls-san"}, routerOutputNames...)
+var publicOutputNames = append([]string{TAOutput, ChainOutput, "operator-pubkey", "tls-san"}, routerOutputNames...)
 
-// TAOutput is the Trust Authority pin Prepare publishes under PublicDir.
-const TAOutput = "ta.json"
+const (
+	// TAOutput is the Trust Authority pin Prepare publishes under PublicDir.
+	TAOutput = "ta.json"
+	// ChainOutput is the chain pin, "<seq>:<hash>", a worker publishes under
+	// PublicDir when its document pins one.
+	ChainOutput = "ta-chain"
+	// PolicyKeysOutput is the file under PublicDir the NRI plugin of a node
+	// that pins a chain writes once it has verified the chain's genesis: the
+	// PEM policy keys in force, or empty for a chain without policy keys.
+	// Staging never writes or clears it.
+	PolicyKeysOutput = "policy-keys"
+)
 
 // removeOutputs removes the named outputs from the public directory, trying
 // every one.

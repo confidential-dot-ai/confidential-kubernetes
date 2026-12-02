@@ -152,7 +152,9 @@ to schedule. Before containerd starts, staging writes the measured floor to
 
 Staging publishes only public identity inputs under `/run/c8s-node`: the TA
 pin the document carries, the operator keys of the TA configuration that pin
-binds, the TLS hostname and the router's settings. Core pods mount these
+binds, the TLS hostname, the router's settings and the document's chain pin,
+if it names one. The NRI plugin of a node that pins a chain adds the route
+keys it stages from that chain ([ta-ha.md](../../docs/ta-ha.md#what-nodes-pin)). Core pods mount these
 root-owned files read-only. They never mount the kubelet's inputs under
 `/run/kubernetes`, which carry the bootstrap token. Every TA client holds the
 TA to the document's pin.

@@ -169,7 +169,7 @@ In a chain with policy keys the signers change:
 | `member` | a current member key, not an operator key |
 | `genesis`, `operator-keys`, `secret` | an operator key, as in the table above |
 
-Every image of a `nodes` entry embeds its `launch_file` and names no `launch_file_field`.
+Every image of a `nodes` entry embeds its `launch_file` and names no `launch_file_field`. A replica holds a node to such an image by the digest of that file, as if it named `launch_file_digest`, so a measuring worker's runtime extensions over the file's binding replay; `/measurements` serves the images in that form. In a chain without policy keys an embedded `launch_file` still admits no runtime extension.
 
 Every policy entry carries `manifest`, the digests of the documents in force after it applies:
 
@@ -324,7 +324,17 @@ A worker document names `ta.chain: "<seq>:<hash>"` ([launch-configuration.md](la
 3. confirms the head over attested TLS with a replica of a build accepted at that head;
 4. when the accepted builds change, rewrites in place the Trust Authority pins its own clients load and the copy its pods mount, moves its allowlist pull to them, and hands them to its sandbox-digests endpoint. The chain counts as followed only once all of this is done, so a failed step is retried at the next pull.
 
-nri-image-policy holds the chain in memory, so after a restart it reads the chain again from genesis. On a long chain the first follow can take a while. Each chain request has the pull timeout; the whole read has none. Until the read finishes, the node uses its launch pins. Checkpoints that let a node start from a later entry are follow-up work.
+nri-image-policy holds the chain in memory, so after a restart it reads the chain again from genesis. On a long chain the first follow can take a while. Each chain request has the pull timeout; the whole read has none. Until the first follow succeeds, the node uses its launch pins, installs no served allowlist, admits only its base allowlist and reports not ready; it retries with backoff. Checkpoints that let a node start from a later entry are follow-up work.
+
+The genesis fixes for the boot where the node takes its allowlist from. Without `policy_keys`, it pulls the served allowlist and measures its digest as described in [allowlist-and-capabilities.md](allowlist-and-capabilities.md#measured-policy-history). With `policy_keys`, the node takes its policy from the verified chain:
+
+1. Its position is the newest policy entry whose event it extended into its runtime register. The event of entry E is the journal line `sha256:<hex>` of `SHA-256("c8s-log-event/v1\x00" || H)`, H being E's entry hash (`policylog.EventLine`).
+2. After each follow, when the newest policy entry at or before the confirmed head is newer than its position, the node extends that entry's event before it applies anything up to it: allowlist, pins or keys. It extends no event for a genesis, `member`, `secret` or `operator-keys` entry, and never an allowlist digest. At the journal cap it adopts nothing newer.
+3. It installs the allowlist the chain holds at its position, whose SHA-256 is that entry's `manifest.allowlist`; an empty one leaves only the base allowlist. The served `GET /allowlist` is read only for the Trust Authority's time and certificate lifetime. The node keeps the allowlist a newer position replaced for the node delay (`--allowlist-node-delay`'s default, 90s) on its own monotonic clock, then installs the new one; the first one of a process goes in at once.
+4. After a plugin restart in the same boot, it maps its journal onto the verified chain and takes its position from the last line. It refuses, and stays as it is, a journal line that names no policy entry, a chain that does not hold its position, and a head whose newest policy entry is below its position.
+5. On a worker, it writes the policy keys in force to `/run/c8s-node/policy-keys` once they are in force, and an empty file for a chain without policy keys. A router whose node pins a chain (`/run/c8s-node/ta-chain`) verifies route manifests under that file at every poll: under the policy keys alone, under the launch operator keys when it is empty, and under nothing while it is missing.
+
+A follow that fails is logged as an error. The node keeps its position, and counts as behind the Trust Authority once its certificate lifetime passes without a successful follow.
 
 Every Trust Authority client of the node sends the pin in the `c8s-cds-pin` header. A replica names the pin back only when its chain holds that entry. A client refuses any other answer, so a set re-rooted under the same measurement is refused.
 The clients that do this: get-cert, the sidecars, allowlist-proxy, ta-attest and nri-image-policy.
