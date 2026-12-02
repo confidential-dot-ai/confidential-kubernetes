@@ -42,7 +42,7 @@ func TestRunMeasuredConfigWritesTheBoundTimeServers(t *testing.T) {
 	if err := run(servers, true); !stoppedPastTheBinding(err) {
 		t.Fatalf("run = %v, want startup past the binding", err)
 	}
-	if got, err := os.ReadFile(fragment); err != nil || string(got) != "server 10.0.0.10 iburst\nminsources 1\n" {
+	if got, err := os.ReadFile(fragment); err != nil || string(got) != "server 10.0.0.10 iburst\nauthselectmode ignore\nminsources 1\nmakestep 1 0\n" {
 		t.Fatalf("fragment = %q, %v", got, err)
 	}
 	if err := run("", true); !stoppedPastTheBinding(err) {
