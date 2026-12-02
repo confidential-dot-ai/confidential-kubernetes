@@ -29,6 +29,7 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/strictjson"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/allowlist"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/armtls"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/cdschain"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/certutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/types"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/workloadclaims"
@@ -46,14 +47,17 @@ type AttestHandler struct {
 	// Serving, set for a replica of a set, refuses issuance while the
 	// replica serves nothing.
 	Serving func(context.Context) error
+	// ServingState is Serving that also returns the state the replica
+	// serves; it takes precedence over Serving.
+	ServingState func(context.Context) (*cdschain.State, error)
 
 	Challenges        *attestation.ChallengeStore
 	AttestationClient remote.Client
 	MeshCA            *issuer.MeshCA
 	CertTTL           time.Duration
 
-	// Now decides which component sets are in force for a request; nil reads
-	// the wall clock.
+	// Now decides which component sets are in force for a request and, in a
+	// cluster with policy keys, dates the leaf; nil reads the wall clock.
 	Now func() time.Time
 
 	// RequestTimeout caps how long /attest may spend on attestation
@@ -280,13 +284,21 @@ func (h AttestHandler) HandleAttest(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteError(w, http.StatusForbidden, types.ErrorCodeCSRDenied, "sandbox workload not authorized")
 		return
 	}
-	// A replica of a set signs only while it serves, checked last.
-	if h.Serving != nil {
-		if err := h.Serving(ctx); err != nil {
+	// A replica of a set signs only while it serves, checked last. The clock
+	// is read before that check (see headStamp).
+	var stamp policyStamp
+	if h.Serving != nil || h.ServingState != nil {
+		checkedAt := h.now()
+		state, err := h.servingState(ctx)
+		if err != nil {
 			if ctx.Err() != nil {
 				httputil.WriteError(w, http.StatusGatewayTimeout, types.ErrorCodeTimeout, "request timeout")
 				return
 			}
+			http.Error(w, err.Error(), http.StatusServiceUnavailable)
+			return
+		}
+		if stamp, err = headStamp(state, checkedAt, decision.matched); err != nil {
 			http.Error(w, err.Error(), http.StatusServiceUnavailable)
 			return
 		}
@@ -305,6 +317,8 @@ func (h AttestHandler) HandleAttest(w http.ResponseWriter, r *http.Request) {
 		MatchedWorkload:      decision.matched,
 		ComponentSet:         decision.set,
 		ClientDocumentDigest: clientDocument,
+		NotBefore:            stamp.notBefore,
+		HeadStamp:            stamp.head,
 	})
 	if errors.Is(err, issuer.ErrSubjectDenied) {
 		slog.Warn("leaf subject denied", "error", err, "remote_addr", r.RemoteAddr)
@@ -422,6 +436,50 @@ func (h AttestHandler) leafTTL(decision workloadDecision) (time.Duration, error)
 		ttl = min(ttl, remaining)
 	}
 	return ttl, nil
+}
+
+// policyStamp is what a cluster with policy keys adds to a leaf; the zero
+// value adds nothing.
+type policyStamp struct {
+	notBefore time.Time
+	head      *armtls.HeadStamp
+}
+
+// headStamp dates a leaf issued under state from checkedAt, read before the
+// serving check, so a replica paused after the check cannot date a leaf later
+// than it; a named leaf also carries the head the check confirmed. A named
+// leaf's allowlist stamp must come from that head's policy, which a store
+// refresh during the check may have replaced. The digest decides it: the kept
+// branch of a fork can hold another allowlist at the same version. Before the
+// first policy entry the manifest names no allowlist, and the launch seed the
+// replica serves is held by the version alone.
+func headStamp(state *cdschain.State, checkedAt time.Time, matched *armtls.MatchedWorkload) (policyStamp, error) {
+	if state == nil || len(state.PolicyKeys) == 0 {
+		return policyStamp{}, nil
+	}
+	stamp := policyStamp{notBefore: checkedAt}
+	if matched == nil {
+		return stamp, nil
+	}
+	if v := state.CurrentPolicyVersion(); matched.AllowlistVersion != v {
+		return policyStamp{}, fmt.Errorf("the allowlist moved from version %s to %s during issuance; retry", matched.AllowlistVersion, v)
+	}
+	if m := state.Manifest; m != nil && m.Manifest.Allowlist != "" {
+		got := "sha256:" + hex.EncodeToString(matched.AllowlistDigest)
+		if want := m.Manifest.Allowlist; got != want {
+			return policyStamp{}, fmt.Errorf("the allowlist changed from %s to %s during issuance; retry", got, want)
+		}
+	}
+	stamp.head = &armtls.HeadStamp{Seq: state.Head.Seq, Hash: state.Head.Hash}
+	return stamp, nil
+}
+
+// servingState runs the replica's serving check.
+func (h AttestHandler) servingState(ctx context.Context) (*cdschain.State, error) {
+	if h.ServingState != nil {
+		return h.ServingState(ctx)
+	}
+	return nil, h.Serving(ctx)
 }
 
 func (h AttestHandler) now() time.Time {

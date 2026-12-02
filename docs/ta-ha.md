@@ -181,6 +181,8 @@ Every policy entry carries `manifest`, the digests of the documents in force aft
 | `accepted` | `<seq>:<hash>` of the entry that set the accepted builds: the genesis or an `accepted` entry. An `accepted` entry names itself with its seq and an all-zero hash, since its hash covers its manifest. |
 | `policy_keys` | `sha256:<hex>` of the policy key set digest: `SHA-256("c8s-policy-key-set-v1\x00" \|\| F1 \|\| … \|\| Fn)`, each `Fi` the SHA-256 of one key's SubjectPublicKeyInfo DER, sorted, duplicates removed |
 
+A replica of a chain with policy keys stamps every named leaf with its head ([head stamp](certificate-extensions.md#head-stamp-112)) and dates the leaf from a clock reading taken before its serving check. It serves nothing while `--router-cert-ttl` exceeds 1 minute (`cdschain.MaxRouterLeafSpan`), the longest router leaf a client of such a cluster accepts. Only the chain says whether it has policy keys, so a replica checks this when it adopts a state, not at process start.
+
 A replica recomputes the manifest and refuses an entry whose `manifest` differs. In a chain with policy keys the member names of every body, manifest and payload match exactly at every depth, not case-insensitively, and only an optional member may be absent or null. Every signature and route manifest is canonical base64, and the `ca_key` is one PEM `PUBLIC KEY` block with only whitespace around it. A client pins `<cluster>:<policy key set digest hex>` and verifies the chain with `pkg/cdschain`, under the rules replicas hold it to; its golden vectors are `pkg/cdschain/testdata/policy_log_vectors.json`.
 
 ## Reads, writes and gossip
