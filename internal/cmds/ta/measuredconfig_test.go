@@ -21,6 +21,7 @@ import (
 	"github.com/confidential-dot-ai/attestation-go/remote/mockapi"
 	"github.com/confidential-dot-ai/attestation-go/runtimemeasure"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/taconfig"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil"
 )
 
 // nodeMRTD is the TDVF firmware measurement the node images in these tests
@@ -251,6 +252,50 @@ func TestRunMeasuredConfigRefusesADocumentTheLaunchDidNotBind(t *testing.T) {
 	err := runMeasuredConfig(context.Background(), cfg)
 	if err == nil || !strings.Contains(err.Error(), "launched with") {
 		t.Fatalf("runMeasuredConfig = %v, want a launch-binding refusal", err)
+	}
+}
+
+// carryingAGeneration is launchFile for an offline cluster.
+func carryingAGeneration(launchFile []byte) []byte {
+	return append(bytes.Clone(launchFile), "collateral: |\n  "+testutil.GenerationFile...)
+}
+
+// launchedOnTDX serves the attestation API of a TDX Trust Authority VM whose
+// RTMR[3] holds launchFile's seed.
+func launchedOnTDX(t *testing.T, launchFile []byte) string {
+	t.Helper()
+	stub := mockapi.New(t)
+	stub.SetPlatform(teetypes.PlatformTDX)
+	verdict := mockapi.PassingVerdict(strings.Repeat("ab", 48))
+	seed := runtimemeasure.Seed(launchFile)
+	verdict.Claims.PlatformData = map[string]any{"rtmr_3": hex.EncodeToString(seed[:])}
+	stub.SetVerdict(verdict)
+	return stub.URL()
+}
+
+// A launch file that carries a generation makes its cluster offline, and one
+// that carries none makes it connected: the verifier in this VM must agree.
+func TestRunMeasuredConfigRefusesAVerifierOfTheOtherMode(t *testing.T) {
+	connected := measuredDocument(t, cluster{operatorPEM: operatorKeysPEM(t), workloads: map[string]string{"attestation-api": digestA}})
+	offline := carryingAGeneration(connected)
+	for name, tc := range map[string]struct {
+		launchFile []byte
+		health     string
+	}{
+		"a connected launch file on a site verifier": {connected, testutil.SiteHealth(testutil.GenerationFile)},
+		"an offline launch file on a stock verifier": {offline, testutil.StockHealth},
+	} {
+		path := filepath.Join(t.TempDir(), "ta-config.yaml")
+		if err := os.WriteFile(path, tc.launchFile, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg := config{
+			configPath:        path,
+			attestationApiURL: testutil.WithHealth(t, launchedOnTDX(t, tc.launchFile), tc.health),
+		}
+		if err := runMeasuredConfig(t.Context(), cfg); err == nil || !strings.Contains(err.Error(), "the launch file requires") {
+			t.Errorf("%s = %v, want a refusal of the verifier", name, err)
+		}
 	}
 }
 

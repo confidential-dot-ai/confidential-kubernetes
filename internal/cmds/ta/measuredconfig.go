@@ -30,6 +30,9 @@ func runMeasuredConfig(ctx context.Context, cfg config) error {
 	if err != nil {
 		return fmt.Errorf("--config %s is not the document this VM was launched with: %w", cfg.configPath, err)
 	}
+	if err := launchbinding.CheckVerifierCollateral(ctx, cfg.attestationApiURL, document); err != nil {
+		return fmt.Errorf("--config %s: %w", cfg.configPath, err)
+	}
 	measured, err := taconfig.ParseForFamily(document, platform)
 	if err != nil {
 		return fmt.Errorf("--config %s: %w", cfg.configPath, err)

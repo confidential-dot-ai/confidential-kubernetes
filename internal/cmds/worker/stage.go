@@ -124,11 +124,24 @@ func stageDocument(ctx context.Context, rootDir, documentPath, tokenPath, attest
 	if err != nil {
 		return err
 	}
+	if err := checkVerifierCollateral(ctx, attestationAPIURL, doc); err != nil {
+		return err
+	}
 	token, err := readBootstrapToken(tokenPath)
 	if err != nil {
 		return err
 	}
 	return writeOutputs(rootDir, doc, token)
+}
+
+// checkVerifierCollateral holds this worker's verifier to the launch file of
+// the Trust Authority its document pins.
+func checkVerifierCollateral(ctx context.Context, attestationAPIURL string, doc *Document) error {
+	trustAuthority, err := doc.TA.Parse()
+	if err != nil {
+		return err
+	}
+	return launchbinding.CheckVerifierCollateral(ctx, attestationAPIURL, trustAuthority.LaunchFile)
 }
 
 // DefaultAttestationAPIURL is the loopback attestation-api the worker image's

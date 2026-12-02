@@ -29,6 +29,7 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/nodeservices"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/fileutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/taconfig"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/allowlist"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/armtls"
 )
@@ -354,6 +355,22 @@ func TestStageFailsClosed(t *testing.T) {
 				t.Fatalf("a refused document left outputs behind: %v", slices.Sorted(maps.Keys(left)))
 			}
 		})
+	}
+}
+
+// The Trust Authority launch file a document pins carries no generation, so
+// its cluster is connected, and a worker verifying with a generation is not
+// that cluster's.
+func TestStageRefusesAVerifierTheDocumentsTrustAuthorityDoesNotRunOn(t *testing.T) {
+	data := workerDocumentBytes(t)
+	root := workerRoot(t)
+	siteVerifier := testutil.WithHealth(t, launchedWith(t, data), testutil.SiteHealth(testutil.GenerationFile))
+	err := stage(context.Background(), root, stagedDocument(t, data), tokenFile(t), siteVerifier)
+	if err == nil || !strings.Contains(err.Error(), "the launch file requires") {
+		t.Fatalf("stage = %v, want a refusal of the verifier", err)
+	}
+	if left := stagedOutputs(t, root); len(left) != 0 {
+		t.Fatalf("a refused verifier left outputs behind: %v", slices.Sorted(maps.Keys(left)))
 	}
 }
 
