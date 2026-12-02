@@ -102,23 +102,28 @@ func TestRouterNginxProxyProtocol(t *testing.T) {
 	})
 
 	t.Run("each client behind the trusted peer has its own limit budget", func(t *testing.T) {
-		limited := func(client string) bool {
-			header := proxyV2Header(netip.MustParseAddrPort(client+":40000"), netip.AddrPortFrom(viaTrusted, 8444))
-			for range 200 {
-				resp := router.get(t, viaTrusted, 8444, header, "/allowlist", "")
-				if resp.status == http.StatusTooManyRequests {
-					return true
-				}
-				if resp.status != http.StatusOK {
-					t.Fatalf("GET /allowlist as %s = %d, %v", client, resp.status, resp.err)
-				}
+		// Twice the read burst at once, so the refill during the run cannot
+		// cover it however slow each request is.
+		header := proxyV2Header(netip.MustParseAddrPort("198.51.100.1:40000"), netip.AddrPortFrom(viaTrusted, 8444))
+		statuses := make(chan liveResponse, 80)
+		for range cap(statuses) {
+			go func() { statuses <- router.get(t, viaTrusted, 8444, header, "/allowlist", "") }()
+		}
+		limited := 0
+		for range cap(statuses) {
+			resp := <-statuses
+			switch resp.status {
+			case http.StatusTooManyRequests:
+				limited++
+			case http.StatusOK:
+			default:
+				t.Errorf("GET /allowlist as one client = %d, %v", resp.status, resp.err)
 			}
-			return false
 		}
-		if !limited("198.51.100.1") {
-			t.Fatal("200 reads from one client never met the per-client limit")
+		if limited == 0 {
+			t.Fatalf("%d concurrent reads from one client never met the per-client limit", cap(statuses))
 		}
-		header := proxyV2Header(netip.MustParseAddrPort("198.51.100.2:40000"), netip.AddrPortFrom(viaTrusted, 8444))
+		header = proxyV2Header(netip.MustParseAddrPort("198.51.100.2:40000"), netip.AddrPortFrom(viaTrusted, 8444))
 		if resp := router.get(t, viaTrusted, 8444, header, "/allowlist", ""); resp.status != http.StatusOK {
 			t.Errorf("GET /allowlist as another client = %d, %v, want 200 from its own budget", resp.status, resp.err)
 		}
@@ -139,7 +144,7 @@ func TestRouterNginxProxyProtocol(t *testing.T) {
 
 // requireDocker skips the test where no docker daemon answers, unless
 // C8S_REQUIRE_DOCKER=1 makes that a failure. The host must reach container
-// addresses directly, which only a Linux daemon offers.
+// addresses directly, which only a rootful daemon on the Linux host offers.
 func requireDocker(t *testing.T) {
 	t.Helper()
 	skip := t.Skip
@@ -149,8 +154,12 @@ func requireDocker(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		skip("the host reaches container addresses only on Linux")
 	}
-	if err := exec.Command("docker", "info").Run(); err != nil {
+	info, err := exec.Command("docker", "info", "-f", "{{.OperatingSystem}} {{.SecurityOptions}}").Output()
+	if err != nil {
 		skip("no docker daemon: ", err)
+	}
+	if strings.Contains(string(info), "Docker Desktop") || strings.Contains(string(info), "rootless") {
+		skip("the daemon's containers are not reachable from the host: ", string(info))
 	}
 }
 
