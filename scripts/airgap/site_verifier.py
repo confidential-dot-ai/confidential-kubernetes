@@ -6,34 +6,48 @@ import json
 import os
 import re
 import shutil
-import subprocess
 import sys
 import tomllib
 from pathlib import Path
 from typing import Any
+
+LOCAL_GPU_VERIFICATION = "local_gpu_verification = true"
 
 
 def quotes_tdx_through_configfs(attestation: dict[str, Any]) -> bool:
     return attestation["tdx_quote_method"] == "configfs" and attestation["platforms"] == ["tdx"]
 
 
-def uses_measured_selected_tdx(verify: dict[str, Any]) -> bool:
-    selected = {
-        "helper": "/usr/local/bin/c8s",
-        "profile": "/etc/c8s-site/profile.json",
-    }
-    return verify.get("selected_tdx") == selected and verify.get("warm") == []
+def loads_boot_generation(verify: dict[str, Any], local_gpu_verification: bool) -> bool:
+    site = verify.get("site")
+    return (
+        isinstance(site, dict)
+        and set(site) == {"generation", "local_gpu_verification"}
+        and site["generation"] == "/run/attestation-api/generation.json"
+        and site["local_gpu_verification"] is local_gpu_verification
+    )
 
 
-def verify_config(conf: dict[str, Any], bind: str) -> None:
+def verify_config(conf: dict[str, Any], bind: str, local_gpu_verification: bool) -> None:
     if set(conf) - {"server", "auth", "nras", "token", "attestation", "verify"}:
         raise ValueError("unknown attestation service configuration section")
     if conf.get("server", {}).get("bind") != bind:
         raise ValueError(f"expected server.bind = {bind}")
     if not quotes_tdx_through_configfs(conf["attestation"]):
         raise ValueError("the site service must quote TDX through configfs for the Unix QGS socket")
-    if not uses_measured_selected_tdx(conf.get("verify", {})):
-        raise ValueError("verify requires the measured selected_tdx helper and profile, and warm = []")
+    if not loads_boot_generation(conf.get("verify", {}), local_gpu_verification):
+        raise ValueError(
+            'verify.site requires exactly generation = "/run/attestation-api/generation.json" '
+            f"and local_gpu_verification = {str(local_gpu_verification).lower()}"
+        )
+
+
+def without_local_gpu_verification(service: str) -> str:
+    lines = service.split("\n")
+    if lines.count(LOCAL_GPU_VERIFICATION) != 1:
+        raise ValueError(f"Trust Authority finalization requires the exact line {LOCAL_GPU_VERIFICATION} once")
+    lines[lines.index(LOCAL_GPU_VERIFICATION)] = "local_gpu_verification = false"
+    return "\n".join(lines)
 
 
 def digest(path: Path) -> str:
@@ -48,7 +62,7 @@ def is_sha256_hex(value: Any) -> bool:
 def is_approved_inventory(hashes: Any) -> bool:
     return (
         isinstance(hashes, dict)
-        and set(hashes) == {"ta", "worker", "c8s"}
+        and set(hashes) == {"ta", "worker"}
         and all(is_sha256_hex(value) for value in hashes.values())
     )
 
@@ -56,7 +70,7 @@ def is_approved_inventory(hashes: Any) -> bool:
 def expected_digests(approval: Path) -> dict[str, str]:
     hashes = json.loads(approval.read_bytes())
     if not is_approved_inventory(hashes):
-        raise ValueError("expected approved c8s, ta and worker executable SHA-256 digests")
+        raise ValueError("expected approved ta and worker executable SHA-256 digests")
     return hashes
 
 
@@ -96,29 +110,6 @@ def install_approved(candidate: Path, installed: Path, expected: str) -> None:
     installed.chmod(0o755)
 
 
-def prints_selected_tdx_usage(result: subprocess.CompletedProcess[bytes]) -> bool:
-    return result.returncode == 0 and b"c8s collateral selected-tdx PROFILE" in result.stdout
-
-
-def probe_selected_tdx_helper(root: Path) -> None:
-    check = subprocess.run(
-        [
-            "chroot",
-            root,
-            "/usr/local/bin/c8s",
-            "collateral",
-            "selected-tdx",
-            "--help",
-        ],
-        capture_output=True,
-        timeout=15,
-        check=False,
-    )
-    if not prints_selected_tdx_usage(check):
-        detail = check.stderr.decode(errors="replace").strip() or "unexpected CLI usage"
-        raise ValueError(f"the measured c8s helper failed its in-guest collateral selected-tdx PROFILE probe: {detail}")
-
-
 def write_gpu_enrollment_unit(root: Path) -> None:
     unit = root / "etc/systemd/system/gpu-cc-enforce.service.d/90-enrollment.conf"
     unit.parent.mkdir(parents=True, exist_ok=True)
@@ -130,11 +121,13 @@ def finalize(root: Path, profile: Path) -> None:
     hashes = expected_digests(profile / "approved-verifiers.json")
     binaries = root / "usr/local/bin"
     refuse_connected_verifier(binaries / "attestation-api", role, hashes[role])
-    config = tomllib.loads((root / "etc/attestation-api/config.toml").read_text())
-    verify_config(config, "127.0.0.1:8400")
+    config = root / "etc/attestation-api/config.toml"
+    service = config.read_text()
+    if role == "ta":
+        service = without_local_gpu_verification(service)
+    verify_config(tomllib.loads(service), "127.0.0.1:8400", local_gpu_verification=role == "worker")
     install_approved(profile / "verifiers" / role, binaries / "attestation-api", hashes[role])
-    install_approved(profile / "verifiers" / "c8s", binaries / "c8s", hashes["c8s"])
-    probe_selected_tdx_helper(root)
+    config.write_text(service)
     if role == "worker":
         write_gpu_enrollment_unit(root)
 
@@ -142,5 +135,5 @@ def finalize(root: Path, profile: Path) -> None:
 if __name__ == "__main__":
     try:
         finalize(Path(os.environ["BUILDROOT"]), Path(os.environ["SRCDIR"]) / "mkosi.profiles/site-offline")
-    except (ValueError, KeyError, OSError, subprocess.TimeoutExpired) as err:
+    except (ValueError, KeyError, OSError) as err:
         sys.exit(str(err))

@@ -191,7 +191,7 @@ jobs:
         run: make test-podmesh-netns
 
       - name: Test the site guest profile
-        run: sudo make test-site-guest-profile
+        run: make test-site-guest-profile
 
       # The advisory mutation job only exercises the 0-mutant path on
       # script-only diffs; this guards the summary paths it skips.
