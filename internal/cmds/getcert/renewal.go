@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/x509"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -18,6 +19,7 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/allowlistclient"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/armtls"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/attestclient"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/types"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/workloadclaims"
 )
 
@@ -427,11 +429,19 @@ func refused(err error) bool {
 	return errors.Is(err, workloadclaims.ErrSandboxRefused)
 }
 
-// refusedByTA reports a 403 from the Trust Authority: it will not issue this pod
-// a leaf. A rate limit is not one.
+// refusedByTA reports a Trust Authority refusal that ends the published
+// generation: 403 measurement_denied, which the TA answers only after the
+// evidence verified, when the node or Pod image it measured is no longer
+// admitted. csr_denied cannot be told apart from a refusal given before the
+// requester is authenticated, or from an inventory the TA did not reach, so
+// it, like every other failure, keeps the generation and retries.
 func refusedByTA(err error) bool {
 	var status *attestclient.StatusError
-	return errors.As(err, &status) && status.Status == http.StatusForbidden
+	if !errors.As(err, &status) || status.Status != http.StatusForbidden {
+		return false
+	}
+	var refusal types.ErrorResponse
+	return json.Unmarshal([]byte(status.Body), &refusal) == nil && refusal.Error == types.ErrorCodeMeasurementDenied
 }
 
 // consecutiveRefusals is the consecutive refusal count after a request that

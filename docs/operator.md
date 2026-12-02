@@ -322,7 +322,8 @@ detectable only by pinning the route digest or the operator keys.
   takes effect never does. After a TA restart nodes wait a full delay for any
   allowlist. When its certificate expires the router
   retires every backend pool and dials nothing until it renews. get-cert also
-  withdraws the router's credentials when the TA refuses to renew them, and at
+  withdraws the router's credentials when the TA refuses to renew them because
+  the node image is no longer admitted (403 `measurement_denied`), and at
   the end of their lifetime counted on the pod's monotonic clock, whatever the
   wall clock says. The router's `--ca-watch-interval` is 10s, so its stamp
   follows a write within seconds.

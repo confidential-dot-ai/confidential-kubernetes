@@ -89,15 +89,17 @@ func TestObtainCertWithRetryBacksOffOnRefusal(t *testing.T) {
 	}
 }
 
-// A Trust Authority refusal withdraws the published generation at once; a rate
-// limit or an outage keeps it while it validates.
+// A refusal of the measured image withdraws the published generation at once;
+// csr_denied, which the TA also gives before it authenticates a requester, a
+// rate limit or an outage keeps it while it validates.
 func TestRenewalWithdrawsOnRefusal(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
 		err       error
 		withdrawn bool
 	}{
-		{"refusal", fmt.Errorf("attestation failed: %w", &attestclient.StatusError{Status: http.StatusForbidden}), true},
+		{"measurement denied", fmt.Errorf("attestation failed: %w", &attestclient.StatusError{Status: http.StatusForbidden, Body: `{"error":"measurement_denied","message":"node identity not allowed"}`}), true},
+		{"csr denied", fmt.Errorf("attestation failed: %w", &attestclient.StatusError{Status: http.StatusForbidden, Body: `{"error":"csr_denied","message":"sandbox token rejected"}`}), false},
 		{"rate limit", &attestclient.StatusError{Status: http.StatusTooManyRequests}, false},
 		{"outage", errors.New("issuer unavailable"), false},
 	} {

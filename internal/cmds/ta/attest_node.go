@@ -32,7 +32,7 @@ func (n nodeIssuance) bind(ctx context.Context, w http.ResponseWriter, csrPub *e
 		if err != nil {
 			// The caller names the host Trust Authority dials, so the detail stays in the log.
 			slog.Warn("sandbox token rejected", "error", err, "remote_addr", n.remoteAddr)
-			writeSandboxRefusal(w, err, "sandbox token rejected")
+			httputil.WriteError(w, http.StatusForbidden, types.ErrorCodeCSRDenied, "sandbox token rejected")
 			return [64]byte{}, sandbox, false
 		}
 		sandbox = verified
