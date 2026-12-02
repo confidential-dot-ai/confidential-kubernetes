@@ -12,7 +12,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/cmdsutil"
+	"k8s.io/apimachinery/pkg/util/validation"
 )
 
 const MaxServers = 8
@@ -27,15 +27,31 @@ func Validate(field string, servers []string) error {
 		return fmt.Errorf("%s holds more than %d entries", field, MaxServers)
 	}
 	for i, server := range servers {
-		err := cmdsutil.ValidateHostname(server)
-		if _, parseErr := netip.ParseAddr(server); parseErr == nil {
-			err = cmdsutil.ValidateRoutableIPv4(server)
-		}
-		if err != nil {
-			return fmt.Errorf("%s[%d] %q: %w", field, i, server, err)
+		if err := checkServer(server); err != nil {
+			return fmt.Errorf("%s[%d] %q %w", field, i, server, err)
 		}
 		if slices.Index(servers, server) != i {
 			return fmt.Errorf("%s names %s twice", field, server)
+		}
+	}
+	return nil
+}
+
+// checkServer accepts a routable IPv4 address or a lowercase DNS name of
+// RFC 1123 labels.
+func checkServer(server string) error {
+	if addr, err := netip.ParseAddr(server); err == nil {
+		if !addr.Is4() || !addr.IsGlobalUnicast() {
+			return errors.New("must be a routable IPv4 address")
+		}
+		return nil
+	}
+	if server == "" || len(server) > 253 {
+		return errors.New("must be a DNS name of 1..253 characters")
+	}
+	for _, label := range strings.Split(server, ".") {
+		if problems := validation.IsDNS1123Label(label); len(problems) > 0 {
+			return fmt.Errorf("label %q %s", label, strings.Join(problems, "; "))
 		}
 	}
 	return nil
