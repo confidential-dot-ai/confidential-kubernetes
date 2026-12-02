@@ -146,7 +146,7 @@ containers on the first certificate) and the mesh endpoint (`c8s-mesh`).
 get-cert publishes the pod's leaf, key and CA set as one generation on a
 memory-backed volume at `/etc/c8s/certs`, renewing at the earlier of
 `--renew-interval` and half the generation's remaining lifetime — its leaf's or
-its CA's, whichever expires first. A 20-second router leaf arriving with four
+its CA's, whichever expires first. A one-minute router leaf arriving with four
 seconds of local validity left is due for renewal within two seconds. A failed
 request backs off. A replacement with the same expiry also keeps a retry delay
 so that a CA nearing expiry cannot drive ever more frequent requests. The mesh
@@ -362,7 +362,7 @@ keeps a route's backend inside its own allowlist by requiring the entry the
 backend's stamp names to be the same in both stamps' documents, checking the name alone while its own leaf carries no
 stamp and refusing every workload dial with 502 while its own stamp does not
 parse ([operator.md](operator.md#route-manifest)). A sandbox whose inventory
-reports a `router`-role container gets a leaf of `--router-cert-ttl` (20s),
+reports a `router`-role container gets a leaf of `--router-cert-ttl` (1 min),
 shorter than the delay before an allowlist write takes effect on nodes
 ([allowlist-and-capabilities.md](allowlist-and-capabilities.md#refresh-and-anti-rollback)).
 
