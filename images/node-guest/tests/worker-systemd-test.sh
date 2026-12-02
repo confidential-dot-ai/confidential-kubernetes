@@ -167,6 +167,9 @@ done
 for unit in "${GATES[@]}"; do
     ok "$unit is ordered before the runtime" ordered_after containerd.service "$unit"
 done
+ok "the GPU gate is ordered after staging" ordered_after gpu-cc-enforce.service worker-stage.service
+ok "the GPU gate requires staging" \
+    contains "$(systemctl show -p Requires --value gpu-cc-enforce.service)" worker-stage.service
 ok "the attester is ordered after generation staging" ordered_after attestation-api.service "$GENERATION_STAGE"
 ok "the attester requires generation staging" required_by_the_attester "$GENERATION_STAGE"
 
@@ -191,6 +194,7 @@ scenario_reset
 : > /run/worker-stage-fail
 ok "startup fails visibly" not boot
 ok "staging failed" systemctl is-failed --quiet worker-stage.service
+ok "the GPU gate did not run" not_active gpu-cc-enforce.service
 for unit in "${STAGED[@]}"; do ok "$unit stayed down" not_active "$unit"; done
 
 CASE=generation-failure

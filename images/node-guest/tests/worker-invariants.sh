@@ -20,10 +20,11 @@ CONFOS_DIR=${CONFOS_DIR:-$(cd "$IMAGE_DIR/../.." && pwd)/confos}
 FRAGMENT=$IMAGE_DIR/kernel/c8s.config
 SNAPSHOT=$IMAGE_DIR/kernel/config-x86_64-c8s.snapshot
 
-# The boot gates that may run before the worker document is staged: each is a
-# oneshot containerd waits for, and each either powers the worker off or is a
-# no-op. Every other host unit the image bakes must wait for staging, so a new
-# exemption is an edit here.
+# The boot gates: each is a oneshot containerd waits for, and each either
+# powers the worker off or is a no-op. The GPU gate alone requires staging,
+# through worker-stage.service's own unit. Every other host unit the image
+# bakes must name staging in its Requires= and After=, so a new exemption is
+# an edit here.
 BOOT_GATES=(apparmor-enforce.service c8s-modules-latch.service
             scratch-enforce.service gpu-cc-enforce.service
             containerd-data-disk.service models-disk.service)
@@ -142,8 +143,17 @@ for gate in "${BOOT_GATES[@]}"; do
   holds "$(sed -n 's/^Before=//p' "$units/$gate" | tr '\n' ' ')" containerd.service \
       || fail boot-gate "the boot gate $gate must order itself before containerd.service, the unit it gates"
   grep -qx 'Type=oneshot' "$units/$gate" \
-      || fail boot-gate "the boot gate $gate runs before staging, so it must be a oneshot"
+      || fail boot-gate "containerd.service waits for the boot gate $gate to finish, so it must be a oneshot"
 done
+# The GPU gate verifies each GPU under the generation the staged document
+# pins, so it runs only after staging succeeded. The pod image runs the same
+# gate unit without worker staging, so the edges are worker-stage.service's.
+if ! grep -qx 'Before=gpu-cc-enforce.service' "$units/worker-stage.service" \
+   || ! grep -qx 'RequiredBy=gpu-cc-enforce.service' "$units/worker-stage.service" \
+   || ! grep -qx 'enable worker-stage.service' "$preset"; then
+  fail gpu-gate-after-staging "gpu-cc-enforce.service must require and start after worker-stage.service: Before= and RequiredBy= in worker-stage.service, enabled by ${preset##*/}"
+fi
+
 generation_stage=$units/$GENERATION_STAGE
 grep -qx 'Before=attestation-api.service' "$generation_stage" \
     || fail generation-stage-order "$GENERATION_STAGE must order itself before attestation-api.service, which loads the generation when it starts"
