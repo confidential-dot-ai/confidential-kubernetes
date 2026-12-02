@@ -60,19 +60,21 @@ stub_smi() {
     chmod +x "$WORK/bin/nvidia-smi"
 }
 
-# The curl stub serves $WORK/api/<endpoint>.{code,body}; a missing file is a
-# connection failure. POST bodies are recorded in $WORK/api/<endpoint>.req.
+# The curl stub requires the native attester socket and serves
+# $WORK/api/<endpoint>.{code,body}. POST bodies go to $WORK/api/<endpoint>.req.
 cat > "$WORK/bin/curl" <<'EOF'
 #!/bin/sh
-out=""; url=""; data=""
+out=""; url=""; data=""; socket=""
 while [ $# -gt 0 ]; do
     case "$1" in
     -o) out=$2; shift ;;
     --data-binary) data=$2; shift ;;
+    --unix-socket) socket=$2; shift ;;
     http*) url=$1 ;;
     esac
     shift
 done
+[ "$socket" = /run/nri-image-policy/attestation-api.sock ] || exit 7
 ep=${url##*/}
 # Real curl reads the body from a file when the argument starts with @
 # (gpu-cc-enforce does this so an 8-GPU /verify bundle cannot exceed

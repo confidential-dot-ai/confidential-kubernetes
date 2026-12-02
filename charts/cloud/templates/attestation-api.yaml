@@ -69,8 +69,7 @@ containers:
     imagePullPolicy: IfNotPresent
     command: {{ include "c8s.entrypoint" (dict "root" . "valuePath" "image") }}
     args:
-      - attest-proxy
-      - probes
+      - attestation-probes
       - --socket={{ include "c8s.attestationApiSocket" . }}
       - --addr=:{{ include "c8s.attestationApiProbePort" . }}
     ports:

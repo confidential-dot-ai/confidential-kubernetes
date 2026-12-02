@@ -90,7 +90,7 @@ jobs:
           CONFOS_DIR: ${{ github.workspace }}/confos
         run: make test-node-guest-image-invariants
 
-      - name: Each image narrows its attester to a loopback bind
+      - name: Each image gives its attester a node-local bind
         env:
           CONFOS_DIR: ${{ github.workspace }}/confos
         run: make test-node-guest-image-attester-finalize

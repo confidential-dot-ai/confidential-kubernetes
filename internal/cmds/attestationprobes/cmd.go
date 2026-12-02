@@ -1,4 +1,5 @@
-package attestproxy
+// Package attestationprobes serves kubelet probes for a Unix socket attester.
+package attestationprobes
 
 import (
 	"context"
@@ -16,13 +17,11 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/cmdsutil"
 )
 
-// newProbesCmd returns the subcommand serving the kubelet's probes for an
-// attestation-api that binds the socket itself, which the kubelet cannot
-// dial. It only connects to the socket, never binds it.
-func newProbesCmd() *cobra.Command {
+// NewCmd returns the command serving kubelet probes over TCP.
+func NewCmd() *cobra.Command {
 	var socket, addr string
 	cmd := &cobra.Command{
-		Use:          "probes",
+		Use:          "attestation-probes",
 		Short:        "Serve HTTP probes for the attestation-api on a Unix socket",
 		Args:         cobra.NoArgs,
 		SilenceUsage: true,
@@ -46,7 +45,7 @@ func newProbesCmd() *cobra.Command {
 func serveProbes(ctx context.Context, listener net.Listener, socket string) error {
 	srv := &http.Server{
 		Handler:           probesHandler(socket),
-		ReadHeaderTimeout: defaultReadHeaderTimeout,
+		ReadHeaderTimeout: 5 * time.Second,
 	}
 	go cmdsutil.ShutdownOnDone(ctx, srv, 5*time.Second)
 	slog.Info("attestation-api probes listening", "addr", listener.Addr(), "socket", socket)
@@ -86,4 +85,23 @@ func probesHandler(socket string) http.Handler {
 		fmt.Fprintln(w, "ok")
 	})
 	return mux
+}
+
+func checkHealth(ctx context.Context, client remote.Client) error {
+	health, err := fetchHealth(ctx, client)
+	if err != nil {
+		return err
+	}
+	if health.Status != "ok" {
+		return fmt.Errorf("health status %q, want %q", health.Status, "ok")
+	}
+	return nil
+}
+
+const healthcheckTimeout = 3 * time.Second
+
+func fetchHealth(ctx context.Context, client remote.Client) (remote.HealthResponse, error) {
+	ctx, cancel := context.WithTimeout(ctx, healthcheckTimeout)
+	defer cancel()
+	return client.Health(ctx)
 }

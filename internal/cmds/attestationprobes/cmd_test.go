@@ -1,7 +1,8 @@
-package attestproxy
+package attestationprobes
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,13 @@ import (
 	"testing"
 	"time"
 )
+
+func healthStatus(status string) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"status":%q}`, status)
+	})
+}
 
 // serveAPI runs handler as a fake attestation-api bound on a 0660 socket, as
 // the real one binds it, and returns the socket path.
@@ -231,7 +239,7 @@ func TestProbesCmdRejectsBadFlags(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cmd := newProbesCmd()
+			cmd := NewCmd()
 			cmd.SetArgs(tc.args)
 			if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("probes %v = %v, want a %s error", tc.args, err, tc.want)

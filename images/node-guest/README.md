@@ -122,7 +122,7 @@ staging, which publishes the document's `imageCacheDisk`. Kubernetes owns the co
 | Component | Lifecycle | Placement |
 |---|---|---|
 | Launch verification, floor and kubelet staging | systemd oneshot | Every worker, before containerd |
-| Local attestation API and Unix-socket proxy | systemd services | Every worker |
+| Unix-socket attestation API | systemd service | Every worker |
 | NRI image admission | systemd service; the plugin containerd requires | Every worker, before pods |
 | containerd and the kubelet | systemd services | Every worker, after staging |
 | Cilium agent, kube-proxy and CoreDNS | kubelet static pods | Every worker |
@@ -132,9 +132,10 @@ staging, which publishes the document's `imageCacheDisk`. Kubernetes owns the co
 
 `worker-stage.service` verifies and stages launch settings before containerd
 starts. The local attester must precede this gate because launch
-verification uses it. The host attester listens on `127.0.0.1:8400`;
-pods access its Unix socket in the admission-inventory directory. Every TA
-client dials the address the worker document names; the router exposes port
+verification uses it. The host attester binds its Unix socket in the
+admission-inventory directory, which the plugin mounts into credential
+clients. Every TA client dials the address the worker document names. The
+router exposes port
 `443`. Cilium's VXLAN runs on UDP `8473`, not the kernel default `8472`: a
 nested guest's outer host often runs its own VXLAN on `8472` and drops the
 inner overlay. Open UDP `8473` between nodes in any firewall or security
@@ -196,8 +197,8 @@ under a standalone kubelet and joins no cluster. It reuses the worker's
 kernel, runtime binaries, runtime wrapper, NRI plugin and boot gates, bakes a
 floor of its own, and changes what stages and starts them:
 
-- `40-pod.preset` turns off worker staging, the worker's containerd,
-  kubelet and attest-proxy. `pod-stage.service` replaces worker
+- `40-pod.preset` turns off worker staging, the worker's containerd and
+  kubelet. `pod-stage.service` replaces worker
   staging: `c8s launch-config stage` verifies the signed pod launch document
   on the `opkeydata` disk under the measured pod launch key, then
   `c8s node-services prepare` stages the pod network and kubelet inputs.
@@ -247,8 +248,8 @@ every host unit, each against a copy of the profile, and
 including the measured runtime wrapper's path. The systemd harness
 runs the host units under real systemd with stubbed payloads, in a disposable
 privileged container. The containerd check proves that every ordinary-pod
-handler runs the wrapper, and the finalize check that each image narrows its
-attester to a loopback bind.
+handler runs the wrapper. The finalize check verifies the Unix socket on
+node guest images and the loopback listener on the TA image.
 These checks do not replace boot and attestation testing on TDX or SNP hardware.
 
 ## Immutable root checks

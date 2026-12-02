@@ -27,7 +27,7 @@
 # covered (#669).
 set -eu
 
-API=${GPU_CC_API:-http://127.0.0.1:8400}
+SOCKET=/run/nri-image-policy/attestation-api.sock
 DRIVER_TIMEOUT=${GPU_CC_DRIVER_TIMEOUT:-180}
 API_TIMEOUT=${GPU_CC_API_TIMEOUT:-60}
 
@@ -93,6 +93,10 @@ gpu_uuids=$(nvidia-smi --query-gpu=uuid --format=csv,noheader 2>&1) \
 gpu_count=$(printf '%s\n' "$gpu_uuids" | grep -c . || true)
 [ "$gpu_count" -gt 0 ] || fail "nvidia-smi enumerates no GPU despite CC mode on"
 
+api() {
+    curl --unix-socket "$SOCKET" "$@"
+}
+
 # post PATH JSON — POST to attestation-api; print the body on 200, else fail
 # with the status and body.
 post() {
@@ -103,8 +107,8 @@ post() {
     # Feed it on stdin instead, which has no size limit.
     req=$(mktemp)
     printf '%s' "$2" > "$req"
-    code=$(curl -sS -o "$body" -w '%{http_code}' -X POST \
-        -H 'content-type: application/json' --data-binary @"$req" "$API$1" 2>&1) \
+    code=$(api -sS -o "$body" -w '%{http_code}' -X POST \
+        -H 'content-type: application/json' --data-binary @"$req" "http://localhost$1" 2>&1) \
         || { rm -f "$body" "$req"; fail "POST $1: $code"; }
     rm -f "$req"
     if [ "$code" != 200 ]; then
@@ -115,12 +119,12 @@ post() {
 }
 
 api_deadline=$(deadline "$API_TIMEOUT")
-until curl -sf "$API/health" >/dev/null 2>&1; do
-    expired "$api_deadline" && fail "attestation-api not up at $API within ${API_TIMEOUT}s"
+until api -sf http://localhost/health >/dev/null 2>&1; do
+    expired "$api_deadline" && fail "attestation-api not up at $SOCKET within ${API_TIMEOUT}s"
     sleep 2
 done
 
-platform_json=$(curl -sf "$API/platform") || fail "GET /platform failed"
+platform_json=$(api -sf http://localhost/platform) || fail "GET /platform failed"
 platform=$(printf '%s' "$platform_json" | jq -r '.platform // empty')
 [ -n "$platform" ] || fail "attestation-api detected no TEE platform"
 
