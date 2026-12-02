@@ -286,6 +286,44 @@ func generationExpiry(g *generation) time.Time {
 	return g.Leaf.NotAfter
 }
 
+// clockSkewTolerance is how far the Trust Authority's clock may be from this
+// node's before get-cert warns: a little above NotBefore's one-second
+// resolution. Mesh verifiers allow no skew on NotBefore, so a Trust Authority
+// ahead by more than the issuance round trip already fails publication.
+const clockSkewTolerance = 2 * time.Second
+
+// clockSkewBounds bounds the Trust Authority's clock minus this node's from one
+// issuance. The Trust Authority stamps NotBefore from its clock after the
+// request leaves (t0) and before the response arrives (t1), and X.509 drops the
+// fraction of a second, so the stamp lies in [NotBefore, NotBefore+1s). A slow
+// issuance widens the bounds instead of looking like skew.
+func clockSkewBounds(notBefore, t0, t1 time.Time) (lo, hi time.Duration) {
+	return notBefore.Sub(t1), notBefore.Add(time.Second).Sub(t0)
+}
+
+// clockSkewed is whether the bounds rule out a skew within clockSkewTolerance.
+func clockSkewed(lo, hi time.Duration) bool {
+	return lo > clockSkewTolerance || hi < -clockSkewTolerance
+}
+
+// noteClockSkew logs when an issuance shows the Trust Authority's clock off
+// this node's, and when a later one no longer does.
+func (c *credentials) noteClockSkew(leaf *x509.Certificate, t0, t1 time.Time) {
+	lo, hi := clockSkewBounds(leaf.NotBefore, t0, t1)
+	skewed := clockSkewed(lo, hi)
+	if skewed == c.clockSkewed {
+		return
+	}
+	c.clockSkewed = skewed
+	if skewed {
+		slog.Warn("the Trust Authority's clock is off this node's; check the time sync of both",
+			"skew_min", lo, "skew_max", hi, "not_before", leaf.NotBefore, "local_time", t1)
+		return
+	}
+	slog.Info("the Trust Authority's clock is back in sync with this node's",
+		"skew_min", lo, "skew_max", hi)
+}
+
 // issuerKeyID identifies a CA key: SHA-256 over its SPKI DER, so a CA
 // certificate renewed under the same key keeps one identity.
 type issuerKeyID string
@@ -539,6 +577,9 @@ type credentials struct {
 	instanceID string
 	issuer     issuerKeyID
 	current    *generation
+	// clockSkewed is whether the last issuance showed the Trust Authority's
+	// clock off this node's, so each change is logged once.
+	clockSkewed bool
 }
 
 // loadCredentials reads what the volume holds. A readable issuer record is the
@@ -639,7 +680,11 @@ func (c *credentials) withdrawUnusable(now time.Time) error {
 	if err == nil {
 		return nil
 	}
-	slog.Error("published generation is no longer usable, withdrawing it", "error", err)
+	slog.Error("published generation is no longer usable, withdrawing it",
+		"error", err,
+		"expires", generationExpiry(c.current),
+		"local_time", now,
+	)
 	if err := withdrawGeneration(c.volume); err != nil {
 		return err
 	}

@@ -189,6 +189,7 @@ against `--platform`; TA startup checks it against the attested family.
 | TA | every node, at the node's own address | TCP 1019 | the admission inventory's identity and digests, read on every issuance ([armtls.md](armtls.md#sandbox-identity)) |
 | The operator's workstation | TA | the `--ta-address` port | `c8s install`, allowlist, route and secret writes, `c8s ta verify` |
 | the TA, every confidential node, and the operator's workstation | `kdsintf.amd.com`, `api.trustedservices.intel.com` | TCP 443 | the endorsement certificate for evidence that carries none, and revocation lists |
+| TA | `time.cloudflare.com`, `nts.time.nl`, `ptbtime1.ptb.de` | TCP 4460, then UDP 123 | the TA's clock: NTS key exchange, then authenticated NTP ([armtls.md](armtls.md#clock-synchronization)) |
 | TA | the KMS of `c8s ta config new --kms-url`, when set | that URL's port | Pod CVM secret release ([pod-secrets.md](pod-secrets.md)) |
 
 The TA dialing a node on 1019 is the flow a cloud network breaks. Each sandbox

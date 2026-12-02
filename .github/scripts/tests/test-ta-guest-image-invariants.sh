@@ -52,6 +52,20 @@ add_second_service() {
   install -m 0644 /dev/null \
     images/ta-guest/ta/mkosi.extra/etc/systemd/system/rke2-agent.service
 }
+add_package_on_the_chrony_line() {
+  sed -i 's|^    chrony$|    chrony openssh-server|' images/ta-guest/ta/mkosi.conf
+}
+add_package_line() {
+  sed -i 's|^    chrony$|    chrony\n    # comment\n    openssh-server|' images/ta-guest/ta/mkosi.conf
+}
+enable_another_service() {
+  echo 'enable ssh.service' \
+    >> images/ta-guest/ta/mkosi.extra/usr/lib/systemd/system-preset/50-ta.preset
+}
+leave_chrony_disabled() {
+  sed -i '/^enable chrony.service$/d' \
+    images/ta-guest/ta/mkosi.extra/usr/lib/systemd/system-preset/50-ta.preset
+}
 widen_attester_bind() {
   sed -i 's|127.0.0.1:8400|0.0.0.0:8400|g' images/ta-guest/ta/mkosi.finalize
 }
@@ -95,6 +109,14 @@ rejects "a profile dir under another name" \
   "must stage a profile dir named ta" rename_profile_dir
 rejects "a second service in the image" \
   "may install ta.service only" add_second_service
+rejects "a second package on the chrony line" \
+  "may add only chrony" add_package_on_the_chrony_line
+rejects "a second package on its own line" \
+  "may add only chrony" add_package_line
+rejects "another enabled service" \
+  "must enable exactly chrony.service and ta.service" enable_another_service
+rejects "chrony left disabled" \
+  "must enable exactly chrony.service and ta.service" leave_chrony_disabled
 rejects "a host-reachable attester" \
   "byte-identical to images/node-guest/worker/mkosi.finalize" widen_attester_bind
 rejects "an allowlist store outside the runtime directory" \

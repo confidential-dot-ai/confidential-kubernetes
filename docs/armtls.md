@@ -138,6 +138,37 @@ issuance response and afterwards accept only a bundle already trusted, a
 certificate renewed under a trusted CA's own key, or a CA certificate signed by
 one they already trust, so a tampered read injects no root.
 
+### Clock synchronization
+
+The TA stamps a leaf's `notBefore` and `notAfter` from its own clock. get-cert,
+the mesh sidecar and every mesh peer judge the leaf by their node's clock, and
+on this path they allow no skew on either end. So skew hurts in both
+directions:
+
+- TA behind the node by S: every leaf has S less life on every node. get-cert
+  renews at half of what is left, so a leaf of lifetime T fails once S nears
+  T − 3L, where L is the issuance round trip: the leaf expires before its
+  replacement arrives. A 6-hour leaf does not notice seconds; a short router
+  leaf does.
+- TA ahead of the node by more than the round trip, about a second: each new
+  leaf is not yet valid when it arrives, so get-cert refuses to publish it and
+  peers refuse it. That stops issuance for every pod, not just routers.
+
+The TA image therefore runs chrony with NTS against three pinned servers
+(`images/ta-guest/ta/mkosi.extra/etc/chrony/chrony.conf`) and takes no server
+from DHCP. chrony steps the clock only in its first three updates after boot,
+to correct the clock the host set, and afterwards only slews it, at most
+500 ppm. NTS keeps the network from steering the clock. The host still sets the
+boot clock and can block sync: time checks in the TA VM do not defend against
+the host.
+
+get-cert measures the skew on each issuance. The TA stamps `notBefore` after
+the request leaves (t0) and before the response arrives (t1), at one-second
+resolution, so the TA's clock minus the node's lies in
+[`notBefore` − t1, `notBefore` + 1 s − t0]. get-cert warns once when that range
+lies wholly outside ±2 s, and logs again when it no longer does. When it
+withdraws a generation it logs the expiry and the local time.
+
 ## get-cert and the mesh endpoint
 
 A member pod gets two injected containers for this: get-cert (the `c8s-cert`

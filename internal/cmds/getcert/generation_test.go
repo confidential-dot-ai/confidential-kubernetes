@@ -842,3 +842,71 @@ func TestRecreatedPodBindsToTheReplacementCAKey(t *testing.T) {
 	}
 	assertReaderPaths(t, creds.volume, generation)
 }
+
+func TestClockSkewBounds(t *testing.T) {
+	t0 := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	cases := []struct {
+		name       string
+		notBefore  time.Time
+		t1         time.Time
+		lo, hi     time.Duration
+		wantSkewed bool
+	}{
+		{
+			name:      "in sync",
+			notBefore: t0,
+			t1:        t0.Add(500 * time.Millisecond),
+			lo:        -500 * time.Millisecond,
+			hi:        time.Second,
+		},
+		{
+			name:       "issuer behind",
+			notBefore:  t0.Add(-15 * time.Second),
+			t1:         t0.Add(time.Second),
+			lo:         -16 * time.Second,
+			hi:         -14 * time.Second,
+			wantSkewed: true,
+		},
+		{
+			name:       "issuer ahead",
+			notBefore:  t0.Add(4 * time.Second),
+			t1:         t0.Add(time.Second),
+			lo:         3 * time.Second,
+			hi:         5 * time.Second,
+			wantSkewed: true,
+		},
+		{
+			name:       "issuer behind, slow issuance",
+			notBefore:  t0.Add(-15 * time.Second),
+			t1:         t0.Add(30 * time.Second),
+			lo:         -45 * time.Second,
+			hi:         -14 * time.Second,
+			wantSkewed: true,
+		},
+		{
+			name:      "slow issuance hides skew within its round trip",
+			notBefore: t0.Add(10 * time.Second),
+			t1:        t0.Add(30 * time.Second),
+			lo:        -20 * time.Second,
+			hi:        11 * time.Second,
+		},
+		{
+			name:      "behind by the tolerance",
+			notBefore: t0.Add(-3 * time.Second),
+			t1:        t0,
+			lo:        -3 * time.Second,
+			hi:        -2 * time.Second,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			lo, hi := clockSkewBounds(tc.notBefore, t0, tc.t1)
+			if lo != tc.lo || hi != tc.hi {
+				t.Fatalf("bounds = [%v, %v], want [%v, %v]", lo, hi, tc.lo, tc.hi)
+			}
+			if got := clockSkewed(lo, hi); got != tc.wantSkewed {
+				t.Fatalf("skewed = %v, want %v", got, tc.wantSkewed)
+			}
+		})
+	}
+}
