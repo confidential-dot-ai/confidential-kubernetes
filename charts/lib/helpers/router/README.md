@@ -10,9 +10,9 @@ replaced by the one directory its caller mounts, and fails when a file still
 names a worker directory.
 
 The ports and paths those files use are constants here: nginx's HTTPS port
-and its PROXY protocol twin, ta-attest's in-pod attest, allowlist-proxy and routing ports, the ACME
-HTTP-01 port, its PROXY protocol twin and the challenge port, and the paths
-nginx answers itself.
+and its PROXY protocol twin, ta-attest's in-pod attest, allowlist-proxy and
+routing ports, the ACME HTTP-01 port, its PROXY protocol twin and the
+challenge port, and the paths nginx answers itself.
 `router.reservedPaths` joins the latter for ta-attest's `--reserved-paths`,
 so no manifest route is selected under them.
 
