@@ -4,9 +4,9 @@
     "node-image": {
       "confos_ref": "edea705a68eb6ae790031531b50ce6cc275d5525",
       "confos_tag": "v0.9.0",
-      "attestation_rs_ref": "de2674adc84e5d0b2cd4151d68d125bb1b64f838",
-      "attestation_rs_tag": "v0.7.0",
-      "attestation_api_digest": "sha256:9c6f21ee40ab9ff9c383d60830582f55c87fb6d2fe78aac82b5145928e928c3c",
+      "attestation_rs_ref": "f190efc623db0bffb8db5f57cf78a33eb82f5a1d",
+      "attestation_rs_tag": "v0.8.0",
+      "attestation_api_digest": "sha256:861441babe69a3f0f0321e431869a116676750f2db999f222f30a5d9a777f1ee",
       "mkosi_ref": "4736cd836108a97772142c461c49f1ddb4172348",
       "mkosi_version": "v27"
     }
