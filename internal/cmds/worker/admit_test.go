@@ -133,12 +133,25 @@ func TestAdmitPrintsTheFactsTheDocumentCarries(t *testing.T) {
 		"Trust Authority chain         none\n",
 		"router TLS SAN                c8s.acme.example\n",
 		"router hostnames              api.acme.example\n",
+		"plain NTP servers             none\n",
 		"Signing certifies these node images:\n  server\n",
 		"  worker-" + hex.EncodeToString(independentDigest(f.family, f.document)[:6]) + "  bound to this document, launch_file_digest " + hex.EncodeToString(independentDigest(f.family, f.document)) + "\n",
 	} {
 		if !strings.Contains(stdout, fact) {
 			t.Errorf("stdout lacks %q:\n%s", fact, stdout)
 		}
+	}
+}
+
+func TestAdmitPrintsTheTimeServers(t *testing.T) {
+	f := newAdmitFixture(t, teetypes.FamilySNP)
+	f.doc.TimeServers = []string{"10.0.0.10"}
+	var report strings.Builder
+	if err := admitted(t, f, marshalDocument(t, f.doc)).Report(&report); err != nil {
+		t.Fatal(err)
+	}
+	if want := "plain NTP servers             10.0.0.10\n"; !strings.Contains(report.String(), want) {
+		t.Fatalf("stdout lacks %q:\n%s", want, report.String())
 	}
 }
 
