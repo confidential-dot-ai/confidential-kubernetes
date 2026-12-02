@@ -90,17 +90,27 @@ stage_published_binary() {
     echo "ta sync: staged $binary from ${repo}@${digest}"
 }
 
-C8S_REF=$(sync_input c8s-ref)
 ATTESTATION_API_DIGEST=$(sync_input attestation-api-digest)
 
-# `c8s ta` is the service the image runs; its image is this repository's own
-# build at C8S_REF, published by the run that builds this image.
-C8S_OPERATOR_REPO=ghcr.io/confidential-dot-ai/c8s-operator
-C8S_OPERATOR_DIGEST=$(resolve_published "$C8S_OPERATOR_REPO" "$C8S_REF")
-printf 'C8S_BUILD_COMPONENT %s %s\n' "$C8S_OPERATOR_REPO" "$C8S_OPERATOR_DIGEST"
-stage_published_binary "$C8S_OPERATOR_REPO" \
-    "$C8S_OPERATOR_DIGEST" \
-    "$STAGE_DIR/usr/local/bin/c8s"
+# `c8s ta` is the service the image runs: this repository's own build at
+# C8S_REF, published by the run that builds this image, or a binary the build
+# pre-staged (images/ta-guest/build C8S_BINARY).
+case "$(cat "$SYNC_INPUTS/c8s-binary" 2>/dev/null || true)" in
+    1)  [ -x "$STAGE_DIR/usr/local/bin/c8s" ] || {
+            echo "ta sync: FATAL c8s-binary=1 but no executable c8s pre-staged at usr/local/bin/c8s" >&2
+            exit 1
+        }
+        echo "ta sync: c8s pre-staged by the build, sha256 $(sha256sum "$STAGE_DIR/usr/local/bin/c8s" | cut -d' ' -f1)" ;;
+    "") C8S_REF=$(sync_input c8s-ref)
+        C8S_OPERATOR_REPO=ghcr.io/confidential-dot-ai/c8s-operator
+        C8S_OPERATOR_DIGEST=$(resolve_published "$C8S_OPERATOR_REPO" "$C8S_REF")
+        printf 'C8S_BUILD_COMPONENT %s %s\n' "$C8S_OPERATOR_REPO" "$C8S_OPERATOR_DIGEST"
+        stage_published_binary "$C8S_OPERATOR_REPO" \
+            "$C8S_OPERATOR_DIGEST" \
+            "$STAGE_DIR/usr/local/bin/c8s" ;;
+    *)  echo "ta sync: FATAL the c8s-binary sync-input must be 1 or empty" >&2
+        exit 1 ;;
+esac
 # The attestation-api is pinned by digest in .github/build-pins.json, so the
 # pin and not the registry decides which bytes are measured; pin-hygiene
 # checks the attestation-rs release still names it.
