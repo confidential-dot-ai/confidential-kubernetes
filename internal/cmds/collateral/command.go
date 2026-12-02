@@ -32,6 +32,8 @@ func NewCmd() *cobra.Command {
 		Short: "Prepare and check site collateral against an enrolled TDX quote",
 	}
 	root.AddCommand(
+		prepareGeneration(),
+		checkGeneration(),
 		prepareIntel(),
 		checkIntel(),
 		selectedTDX(),
@@ -160,6 +162,14 @@ func (r *intelResponses) deadline(
 	return end.UTC(), nil
 }
 
+func (r *intelResponses) recordFetched(address string, header http.Header, body []byte) error {
+	return r.record(sitecollateral.Response{
+		Name:   address,
+		Header: header,
+		Body:   body,
+	})
+}
+
 // record keeps response, replacing an earlier response of the same name.
 func (r *intelResponses) record(response sitecollateral.Response) error {
 	if err := r.readIssuerChains(response); err != nil {
@@ -230,9 +240,9 @@ func (r *intelResponses) manifest(target string, generation uint64, expiresAt ti
 
 // capture fetches Intel responses and records each one it returns.
 type capture struct {
-	ctx       context.Context
-	client    *http.Client
-	responses *intelResponses
+	ctx    context.Context
+	client *http.Client
+	record func(address string, header http.Header, body []byte) error
 }
 
 func (c *capture) Get(name string) (map[string][]string, []byte, error) {
@@ -255,15 +265,11 @@ func (c *capture) Get(name string) (map[string][]string, []byte, error) {
 	if err != nil {
 		return nil, nil, fmt.Errorf("fetch Intel object %s: %w", name, err)
 	}
-	response := sitecollateral.Response{
-		Name:   name,
-		Header: issuerChainHeaders(resp.Header),
-		Body:   body,
-	}
-	if err := c.responses.record(response); err != nil {
+	header := issuerChainHeaders(resp.Header)
+	if err := c.record(name, header, body); err != nil {
 		return nil, nil, err
 	}
-	return response.Header, response.Body, nil
+	return header, body, nil
 }
 
 func isIntelCollateralURL(u *url.URL) bool {
@@ -322,9 +328,9 @@ func prepare(
 	client := intelClient()
 	defer client.CloseIdleConnections()
 	fetch := &capture{
-		ctx:       ctx,
-		client:    client,
-		responses: &responses,
+		ctx:    ctx,
+		client: client,
+		record: responses.recordFetched,
 	}
 	end, err := responses.deadline(ctx, quote, fetch, time.Now())
 	if err != nil {
