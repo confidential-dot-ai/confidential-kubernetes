@@ -36,6 +36,9 @@ type Document struct {
 	// nil when the document sets none.
 	Router     *nodeservices.Router `yaml:"router,omitempty"`
 	Kubernetes Kubernetes           `yaml:"kubernetes"`
+	// RegistryMirrors sends named registries' pulls to mirrors, for a site
+	// that cannot reach them.
+	RegistryMirrors []RegistryMirror `yaml:"registryMirrors,omitempty"`
 }
 
 // Kubernetes holds the cluster facts a worker joins its control plane with.
@@ -94,7 +97,10 @@ func (d Document) validate() error {
 	if _, err := d.router().Validate(); err != nil {
 		return err
 	}
-	return d.Kubernetes.validate(nodeSubnets)
+	if err := d.Kubernetes.validate(nodeSubnets); err != nil {
+		return err
+	}
+	return validateRegistryMirrors(d.RegistryMirrors)
 }
 
 // router is the document's router block; the zero block is a document with

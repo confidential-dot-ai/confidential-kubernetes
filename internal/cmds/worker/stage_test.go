@@ -191,7 +191,7 @@ func launchedWith(t *testing.T, launchFile []byte) string {
 func stagedOutputs(t *testing.T, root string) map[string]string {
 	t.Helper()
 	outputs := map[string]string{}
-	for _, dir := range []string{nodeservices.PublicDir, "/etc/nri", "/run/nri-image-policy", kubernetesDir} {
+	for _, dir := range []string{nodeservices.PublicDir, "/etc/nri", "/run/nri-image-policy", kubernetesDir, registryMirrorDir} {
 		err := filepath.WalkDir(filepath.Join(root, dir), func(path string, entry fs.DirEntry, err error) error {
 			if err != nil || !entry.Type().IsRegular() {
 				return err

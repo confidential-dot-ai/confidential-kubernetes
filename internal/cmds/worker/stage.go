@@ -87,6 +87,9 @@ func clearOutputs(rootDir string) error {
 	if err := os.RemoveAll(filepath.Join(rootDir, kubernetesDir)); err != nil {
 		return err
 	}
+	if err := clearRegistryMirrors(rootDir); err != nil {
+		return err
+	}
 	if err := nodeservices.ClearNodeIP(rootDir); err != nil {
 		return err
 	}
@@ -173,6 +176,9 @@ func writeOutputs(
 	}
 	if err := nodeservices.PublishNodeAddress(rootDir, address); err != nil {
 		return err
+	}
+	if err := writeRegistryMirrors(rootDir, doc.RegistryMirrors); err != nil {
+		return fmt.Errorf("write registry mirrors: %w", err)
 	}
 	return kubelet.write(rootDir)
 }

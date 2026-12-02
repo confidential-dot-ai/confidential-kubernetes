@@ -41,6 +41,7 @@ that admits it names the worker image it is bound to
 | `kubernetes.podCIDR` | yes | The pod range: IPv4, written as its network address and prefix length. |
 | `kubernetes.serviceCIDR` | yes | The Service range, under the same rules, and `/30` or wider. |
 | `kubernetes.clusterDNS` | yes | The cluster DNS Service's IPv4 address: inside `serviceCIDR`, and neither its network nor its broadcast address. |
+| `registryMirrors` | no | Up to 16 entries, each a `registry` and an `endpoint`, for a site that cannot reach the registries its images name. `registry` is the `<host>[:<port>]` image references name, such as `ghcr.io`, at most once. `endpoint` is an `http` or `https` URL with an explicit `<host>:<port>` under the `kubernetes.apiServer` host rules, and no userinfo, query or fragment. Its path, when present, replaces `/v2` as the registry API root. Image references keep naming the source registry and the NRI floor still admits images by digest, so a mirror can serve only the bytes the floor admits. |
 
 Neither range may reach into `0.0.0.0/8`, `127.0.0.0/8`, `169.254.0.0/16` or
 `224.0.0.0/4`, overlap the other, or overlap a node subnet (`nodeCIDRs`) of
