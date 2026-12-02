@@ -109,11 +109,11 @@ func parseProxyProtocolPeers(peers []string) ([]netip.Prefix, error) {
 		if err != nil {
 			return nil, err
 		}
-		if canonical := p.Masked(); canonical != p || canonical.String() != raw {
-			return nil, fmt.Errorf("%q is not canonical, write %q", raw, canonical.String())
-		}
 		if p.Addr().Is4In6() {
 			return nil, fmt.Errorf("%q is IPv4-mapped, which no IPv4 peer matches; write it as IPv4", raw)
+		}
+		if canonical := p.Masked(); canonical != p || canonical.String() != raw {
+			return nil, fmt.Errorf("%q is not canonical, write %q", raw, canonical.String())
 		}
 		if p.Bits() == 0 {
 			return nil, fmt.Errorf("%q trusts every address", raw)
