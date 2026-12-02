@@ -69,6 +69,7 @@ func testDocument(t *testing.T, operatorPEM, anchorPEM string) wire {
 		NodeCIDRs:          []string{"10.0.0.0/24"},
 		LeafDNSNames:       []string{"ta.acme.example"},
 		LeafDNSPatterns:    []string{testServicePattern},
+		TimeServers:        []string{"10.0.0.10"},
 	}
 }
 
@@ -119,6 +120,9 @@ func TestParseReturnsEverySettingParsed(t *testing.T) {
 	if !cfg.DNSSANPatterns[1].MatchString("ta.acme.example") || cfg.DNSSANPatterns[1].MatchString("evil.ta.acme.example") {
 		t.Fatal("leaf name is not matched as a whole name")
 	}
+	if len(cfg.TimeServers) != 1 || cfg.TimeServers[0] != "10.0.0.10" {
+		t.Fatalf("time servers = %v", cfg.TimeServers)
+	}
 }
 
 func TestParseRefusesEachMalformedField(t *testing.T) {
@@ -143,6 +147,7 @@ func TestParseRefusesEachMalformedField(t *testing.T) {
 		{"leaf address", func(w *wire) { w.LeafDNSNames = []string{"10.0.0.5"} }, "leafDNSNames"},
 		{"leaf wildcard", func(w *wire) { w.LeafDNSNames = []string{"*.acme.example"} }, "leafDNSNames"},
 		{"uncompilable pattern", func(w *wire) { w.LeafDNSPatterns = []string{"^[a-"} }, "leafDNSPatterns"},
+		{"loopback time server", func(w *wire) { w.TimeServers = []string{"127.0.0.1"} }, "timeServers"},
 	}
 	_, operatorPEM := testKey(t)
 	_, anchorPEM := testKey(t)

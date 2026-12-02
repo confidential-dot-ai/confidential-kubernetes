@@ -112,6 +112,7 @@ func NewCmd() *cobra.Command {
 	cmd.AddCommand(taca.NewCmd())
 	cmd.AddCommand(talaunch.NewCmd())
 	cmd.AddCommand(hacli.NewCmd())
+	cmd.AddCommand(newTimeSourcesCmd())
 
 	return cmd
 }

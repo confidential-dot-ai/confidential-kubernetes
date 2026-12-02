@@ -32,6 +32,7 @@ type options struct {
 	kmsURL           string
 	kmsTLSKey        string
 	haEndpoints      []string
+	timeServers      []string
 	haInputConfigMap string
 }
 
@@ -90,6 +91,7 @@ per --vcpus count the VM may boot with.`,
 	f.StringVar(&opts.platform, "platform", "", "TEE platform the Trust Authority VM runs on: sev-snp or tdx")
 	f.IntSliceVar(&opts.vcpus, "vcpus", nil, "SEV-SNP only: a vCPU count the Trust Authority VM may boot with, one pin entry each; repeatable")
 	f.StringArrayVar(&opts.haEndpoints, "ha-endpoint", nil, "<host>:<port> one replica of a stateless Trust Authority serves on (1, 3 or 5); repeatable, in slot order")
+	f.StringArrayVar(&opts.timeServers, "time-server", nil, "plain NTP server, a routable IPv4 address or DNS name, the Trust Authority VM syncs from when its NTS servers are unreachable; unauthenticated, for a site without them; repeatable")
 	f.StringVar(&opts.haInputConfigMap, "ha-input-configmap", "", "optional signed policy/routes input ConfigMap in the store credential's namespace; requires --ha-endpoint and is bound by the launch pin")
 	cmdsutil.RequireFlags(cmd,
 		"out",

@@ -1,0 +1,24 @@
+[Unit]
+Description=Write the Trust Authority launch file's fallback NTP servers for chrony
+# The launch file the confos initrd staged; without it ta.service is skipped too.
+ConditionPathExists=/run/confai/operator-pubkey
+Requires=attestation-api.service
+After=attestation-api.service
+# chrony reads the fragment only at startup. A failure here leaves chrony on
+# the image's NTS servers alone, so chrony does not require this unit.
+Before=chrony.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/c8s ta time-sources \
+    --config=/run/confai/operator-pubkey \
+    --attestation-api-url=http://127.0.0.1:8400
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/run
+
+[Install]
+WantedBy=multi-user.target

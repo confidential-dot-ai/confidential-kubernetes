@@ -31,6 +31,7 @@ type draft struct {
 	router            nodeservices.Router
 	kubernetes        Kubernetes
 	caCertificatePath string
+	timeServers       []string
 }
 
 // NewNewCmd returns `worker new`, run by whoever drafts a worker document.
@@ -73,6 +74,7 @@ parses it with, then written to --out, or to stdout without one.`,
 	f.StringVar(&d.kubernetes.PodCIDR, "pod-cidr", "", "the cluster's pod range, an IPv4 CIDR")
 	f.StringVar(&d.kubernetes.ServiceCIDR, "service-cidr", "", "the cluster's Service range, an IPv4 CIDR")
 	f.StringVar(&d.kubernetes.ClusterDNS, "cluster-dns", "", "the cluster DNS Service's IPv4 address, inside --service-cidr")
+	f.StringArrayVar(&d.timeServers, "time-server", nil, "plain NTP server, a routable IPv4 address or DNS name, the worker's clock syncs from before the image's built-in servers; unauthenticated, for a site without a route to those; repeatable")
 	cmdsutil.RequireFlags(cmd,
 		"ta-address",
 		"ta-pin",
@@ -107,6 +109,7 @@ func (d draft) render() ([]byte, error) {
 		doc.Router = &d.router
 	}
 	doc.Kubernetes.CACertificate = string(ca)
+	doc.TimeServers = d.timeServers
 	data, err := yaml.Marshal(doc)
 	if err != nil {
 		return nil, fmt.Errorf("render worker document: %w", err)
