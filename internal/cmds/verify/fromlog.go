@@ -83,6 +83,8 @@ func deriveFromLog(ctx context.Context, cfg config, status io.Writer) (config, f
 		return cfg, nil, errors.New("--ta-images requires --operator-keys: any genuine Trust Authority can hold a chain, and only your operator's signature on its genesis makes it your cluster's")
 	case cfg.kind != "" && cfg.kind != "auto" && cfg.kind != "lb":
 		return cfg, nil, fmt.Errorf("--ta-images verifies a router: --kind %s is refused", cfg.kind)
+	case cfg.usesPolicyPin():
+		return cfg, nil, errors.New("--ta-images cannot be combined with a policy pin: each is the whole trust input of a run")
 	}
 	images, err := loadTAImages(cfg.taImages)
 	if err != nil {
@@ -92,8 +94,7 @@ func deriveFromLog(ctx context.Context, cfg config, status io.Writer) (config, f
 	if err != nil {
 		return cfg, nil, err
 	}
-	client := policyClient(cfg.server, cfg.timeout)
-	get := func(ctx context.Context, url string) ([]byte, error) { return fetchPolicy(ctx, client, url) }
+	get := publishedGetter(cfg)
 	operatorKeys, err := os.ReadFile(cfg.operatorKeys)
 	if err != nil {
 		return cfg, nil, fmt.Errorf("read --operator-keys: %w", err)
@@ -152,6 +153,13 @@ func deriveFromLog(ctx context.Context, cfg config, status io.Writer) (config, f
 	fmt.Fprintf(status, "log: cluster %s, genesis %s, head %d %s; mesh CA held by a Trust Authority of an accepted image, evidence taken %s\n",
 		state.Cluster, chain.Hashes[0], state.Head.Seq, state.Head.Hash, time.Unix(e.IssuedAt, 0).UTC().Format(time.RFC3339))
 	return cfg, cleanup, nil
+}
+
+// publishedGetter reads what the router publishes from any peer: a client
+// verifies what it returns. A 404 is errNotFound.
+func publishedGetter(cfg config) published.Getter {
+	client := policyClient(cfg.server, cfg.timeout)
+	return func(ctx context.Context, url string) ([]byte, error) { return fetchPolicy(ctx, client, url) }
 }
 
 // verifyTAEvidence requires e to hold to the chain and to be evidence of a

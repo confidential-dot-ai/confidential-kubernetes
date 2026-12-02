@@ -211,9 +211,10 @@ type Config struct {
 	// /.well-known/c8s/routes (E4). Off, that path answers 404: the manifest
 	// names hosts and backends a private deployment may not want public.
 	PublishRoutes bool
-	// Log is the Trust Authority the chain and its mesh CA evidence are
-	// copied from; nil, those paths answer 404. The chain is relayed only
-	// with PublishRoutes, since it carries the route manifest.
+	// Log is the Trust Authority the chain, its newest policy entry and its
+	// mesh CA evidence are copied from; nil, those paths answer 404. The
+	// chain carries the route manifest, so it is relayed only with
+	// PublishRoutes, or when its genesis names policy keys.
 	Log LogSource
 	// SessionTTL is the idle TTL: a session unused for this long is dropped.
 	SessionTTL time.Duration
@@ -377,11 +378,8 @@ func (s *Server) Handler() http.Handler {
 	}
 	if s.cfg.Log != nil {
 		r.Method(http.MethodGet, caEvidencePath, s.perClient(http.HandlerFunc(s.handleCAEvidence)))
-		// The chain carries the route manifest, so it is public only where
-		// the routes are.
-		if s.cfg.PublishRoutes {
-			r.Method(http.MethodGet, logPath, s.perClient(http.HandlerFunc(s.handleLog)))
-		}
+		r.Method(http.MethodGet, logPath, s.perClient(http.HandlerFunc(s.handleLog)))
+		r.Method(http.MethodGet, manifestPath, s.perClient(http.HandlerFunc(s.handleManifest)))
 	}
 	return r
 }

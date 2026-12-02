@@ -164,12 +164,13 @@ genesis is not checked against the store, which a replica may not hold yet.
 The router serves its Trust Authority's mesh CA evidence with no
 authentication, and its chain too when route publication is on
 (`--publish-routes`; the worker chart and node image turn it on, the cloud
-chart's `router.routePublication.enabled` defaults off). The chain names the
+chart's `router.routePublication.enabled` defaults off) or the chain's genesis
+names policy keys ([Public policy log](#public-policy-log)). The chain names the
 allowlist, the route manifest, the node pins, the replica endpoints and the
-paths and sealed-value hashes of operator secrets, so publishing the routes
-makes all of them public.
+paths and sealed-value hashes of operator secrets, so publishing it makes all
+of them public.
 
-- `GET /.well-known/c8s/log?from=N` answers the replica's `GET /ha/chain?from=N`: `{"entries":[{"body":"<base64>","sig":"<base64>"}],"head":{…}}`, at most 32 entries from seq `N` on (`from` defaults to 0). `head` is a hint; a client's verified head is the last entry it verified.
+- `GET /.well-known/c8s/log?from=N` answers the replica's `GET /ha/chain?from=N`: `{"entries":[{"body":"<base64>","sig":"<base64>"}],"head":{…}}`, at most 32 entries and 4 MiB of them from seq `N` on (`from` defaults to 0), and at least one entry when the chain holds one at or after `N`. `head` is the replica's head, `{"v":1,"cluster":"…","seq":n,"hash":"<hex>"}`, a hint; a client's verified head is the last entry it verified.
 - `GET /.well-known/c8s/ca-evidence` answers the replica's `GET /ha/ca-evidence`: `{"cluster":"…","ca_cert":"<PEM>","genesis":"<hex>","head":{"seq":n,"hash":"<hex>"},"issued_at":<unix seconds>,"evidence":"<base64>"}`, its TEE evidence over `SHA-384("c8s-mesh-ca/v1" || 0x00 || u8(len(cluster)) || cluster || SHA-256(SPKI DER of ca_cert's key) || genesis || u64be(head seq) || head hash || u64be(issued_at))`. `ca_cert` is the one mesh CA certificate in force. A replica takes it again every 10 minutes and whenever its head moves, and answers 503 until it holds a chain.
 
 The router's `ta-attest` sidecar serves a copy of both, refreshed from the
@@ -204,6 +205,14 @@ Every policy entry carries `manifest`, the digests of the documents in force aft
 A replica of a chain with policy keys stamps every named leaf with its head ([head stamp](certificate-extensions.md#head-stamp-112)) and dates the leaf from a clock reading taken before its serving check. It serves nothing while `--router-cert-ttl` exceeds 1 minute (`cdschain.MaxRouterLeafSpan`), the longest router leaf a client of such a cluster accepts. Only the chain says whether it has policy keys, so a replica checks this when it adopts a state, not at process start.
 
 A replica recomputes the manifest and refuses an entry whose `manifest` differs. In a chain with policy keys the member names of every body, manifest and payload match exactly at every depth, not case-insensitively, and only an optional member may be absent or null. Every signature and route manifest is canonical base64, and the `ca_key` is one PEM `PUBLIC KEY` block with only whitespace around it. A client pins `<cluster>:<policy key set digest hex>` and verifies the chain with `pkg/cdschain`, under the rules replicas hold it to; its golden vectors are `pkg/cdschain/testdata/policy_log_vectors.json`.
+
+#### Public policy log
+
+A chain whose genesis names policy keys is public whether or not route publication is on: a client of such a cluster verifies from its policy pin and the chain alone. The router serves it at `/.well-known/c8s/log` as above, and its newest policy entry:
+
+- `GET /.well-known/c8s/manifest` answers `{"v":1,"seq":n,"entry":{"body":"…","sig":"…"}}`: the newest policy entry of the router's copy. It is for inspection; a client that verifies reads the log. It answers 404 for a chain whose genesis names no policy keys and before the first policy entry.
+
+Without a copy, both answer as the mesh CA evidence does: 404 for a Trust Authority that is not a replica set, 503 while the replica serves nothing yet. The router checks only whether the genesis names policy keys: it is outside the trust a client places in the log, which verifies from its pin.
 
 ## Reads, writes and gossip
 
@@ -347,7 +356,7 @@ The clients that do this: get-cert, the sidecars, allowlist-proxy, ta-attest and
 | command | does |
 |---|---|
 | `status` | every replica's status |
-| `genesis --cluster --version` | signs entry 0 (`--image-policy-file` pins the replicas and is the first accepted build) |
+| `genesis --cluster --version [--policy-keys]` | signs entry 0 (`--image-policy-file` pins the replicas and is the first accepted build); with `--policy-keys`, names those policy keys, collects every replica's genesis evidence and prints the policy pin |
 | `prepare-policy --cluster --genesis --expect-head --file --policy-sha256 --out` | signs a reviewed canonical policy into a new native entry file without submitting it |
 | `verify-policy --cluster --genesis --expect-head --file --policy-sha256` | checks a signed successor against the reviewed policy digest and current attested head without submitting it |
 | `submit-policy --cluster --genesis --expect-head --file` | submits a prepared policy entry unchanged, without an operator private key |
@@ -357,8 +366,13 @@ The clients that do this: get-cert, the sidecars, allowlist-proxy, ta-attest and
 | `accept-node --worker-document --worker-image` | admits a worker document: writes a `nodes` entry adding the worker image bound to the document's digest, after you confirm the facts it prints |
 | `store-credential --file` | posts the store kubeconfig (one https server, inline CA, a token, a namespace) to every replica |
 | `resolve --seq --keep [--assume-lost --lost-head] [--settle-timeout] [--policy-key]` | settles a fork |
+| `policy-keys --keys` | replaces the policy keys of a set with policy keys, signed with `--policy-key` |
+| `policy-pin --policy-keys --cluster` | prints the policy pin of a cluster and its genesis policy keys, from the files alone |
 
 Notes:
+- In a set whose genesis names policy keys, `--policy-key` signs the policy entries, and `--operator-key` is refused for them: `prepare-policy`, `accept-image`, `raise-floor`, `accept-node`, `policy-keys`, and the `c8s allowlist` and `c8s routes` writes. `c8s routes` then signs the write token with the policy key too. With `--policy-key` alone the CLI loads no operator key, and a cluster it has no record of needs `--genesis`. In a set without policy keys, `--policy-key` is refused. The other `c8s ta ha` commands, except `resolve`, do not take `--policy-key`.
+- `accept-node` in a set with policy keys embeds the worker document in each added entry (`launch_file`), and before the first `nodes` entry starts from an empty set: the launch file's nodes are no policy key's word. It refuses a worker image that `c8s verify --policy-pin` would not accept: on TDX, each entry pins MRTD, RTMR[1] and RTMR[2].
+- `genesis --policy-keys` refuses while any pending replica serves no genesis evidence. Before it posts the genesis it verifies every slot's evidence in-process against the `--image-policy-file` build, as a replica does before it starts ([Members and the CA key with policy keys](#members-and-the-ca-key-with-policy-keys)).
 - Every command takes `--endpoints`; a write goes through the first replica that serves. `--url` names one replica instead.
 - A set that a majority of the members' running builds are not in is refused without `--force` (U2).
 - `accept-image` and `raise-floor` re-read the chain and retry a write another write beat (409) for up to `--retry-for` (default 1m).
@@ -382,6 +396,8 @@ c8s ta ha prepare-policy \
   --file canonical-policy.json --policy-sha256 POLICY_SHA256 \
   --out policy.entry.json
 ```
+
+In a set whose genesis names policy keys, pass `--policy-key policy.pem` in place of `--operator-key`.
 
 The command requires attested HTTPS under the supplied Trust Authority pins and refuses
 `--insecure`. It checks the target, expected head and remembered acknowledged

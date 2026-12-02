@@ -25,8 +25,8 @@ type options struct {
 	retryFor  time.Duration
 	// genesisPin binds verified reads even when the cluster has a local record.
 	genesisPin string
-	// resolvePolicyKey is resolve --policy-key, "" when unset.
-	resolvePolicyKey string
+	// policyKeys is genesis --policy-keys, nil when unset.
+	policyKeys []byte
 	// persist replaces fileutil.WriteAtomicDurable in tests.
 	persist func(path string, data []byte, mode os.FileMode) error
 }
@@ -41,6 +41,10 @@ func NewCmd() *cobra.Command {
 accept or evict Trust Authority builds, prepare, verify, submit or observe a signed policy entry, hand it
 the store credential and settle a fork.
 
+In a set whose genesis names policy keys, --policy-key signs the policy,
+routes, accepted, nodes and policy-keys entries; --operator-key signs the
+others.
+
 Each replica is reached over the attested connection the other operator
 commands use, pinned with --image-policy-file. --endpoints is the set's
 <host>:<port> list in slot order. The CLI records per cluster (--state-dir)
@@ -54,7 +58,7 @@ replica serving a chain without that head.`,
 	pf.StringVar(&o.stateDir, "state-dir", "", "directory of the per-cluster record (default c8s/ta-ha in the user config directory: $XDG_CONFIG_HOME on Linux)")
 	pf.DurationVar(&o.retryFor, "retry-for", time.Minute, "how long accept-image and raise-floor re-read and retry a write another write beat")
 	pf.StringVar(&o.genesisPin, "genesis", "", "the required genesis hash; mandatory for prepare-policy, verify-policy, submit-policy and observe-policy, including with an existing local record")
-	cmd.AddCommand(newStatusCmd(o), newGenesisCmd(o), newAcceptImageCmd(o), newRaiseFloorCmd(o), newStoreCredentialCmd(o), newResolveCmd(o), newPreparePolicyCmd(o), newVerifyPolicyCmd(o), newSubmitPolicyCmd(o), newObservePolicyCmd(o))
+	cmd.AddCommand(newStatusCmd(o), newGenesisCmd(o), newAcceptImageCmd(o), newRaiseFloorCmd(o), newStoreCredentialCmd(o), newResolveCmd(o), newPreparePolicyCmd(o), newVerifyPolicyCmd(o), newSubmitPolicyCmd(o), newObservePolicyCmd(o), newPolicyKeysCmd(o), newPolicyPinCmd())
 	for _, c := range operatorCommands {
 		cmd.AddCommand(c(o))
 	}

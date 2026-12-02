@@ -29,6 +29,10 @@ type AdmitInputs struct {
 	TAPin       []byte
 	WorkerImage []byte
 	Nodes       []byte
+	// EmbedLaunchFile binds each added entry by the document's bytes
+	// (launch_file) instead of their digest, as a chain with policy keys
+	// requires.
+	EmbedLaunchFile bool
 }
 
 // Admission is a worker document that passed every check. Nodes is the set
@@ -40,6 +44,7 @@ type Admission struct {
 	ca       *x509.Certificate
 	digest   []byte
 	added    []string
+	embedded bool
 }
 
 // launchDigestSchema is the measurements schema that reads
@@ -57,7 +62,7 @@ func Admit(document io.Reader, in AdmitInputs) (Admission, error) {
 	if err != nil {
 		return Admission{}, err
 	}
-	return admit(document, in.TAPin, image, nodes)
+	return admit(document, in.TAPin, image, nodes, in.EmbedLaunchFile)
 }
 
 // admit adds the worker image, bound to the document, to nodes. It reads the
@@ -67,6 +72,7 @@ func admit(
 	taPin []byte,
 	image refvalues.ReferenceValues,
 	nodes refvalues.ReferenceValues,
+	embed bool,
 ) (Admission, error) {
 	data, err := readutil.ReadAll(document, MaxDocumentSize)
 	if err != nil {
@@ -88,6 +94,11 @@ func admit(
 		return Admission{}, err
 	}
 	added := boundTo(image, digest)
+	if embed {
+		for i := range added {
+			added[i].LaunchFileDigest, added[i].LaunchFile = nil, data
+		}
+	}
 	if err := checkNotAdmitted(nodes, added); err != nil {
 		return Admission{}, err
 	}
@@ -96,11 +107,16 @@ func admit(
 	if err != nil {
 		return Admission{}, fmt.Errorf("the node images with the worker image added: %w", err)
 	}
+	if embed {
+		if err := checkEligible(set, added); err != nil {
+			return Admission{}, err
+		}
+	}
 	names := make([]string, len(added))
 	for i, pin := range added {
 		names[i] = pin.Name
 	}
-	return Admission{Nodes: set, document: doc, ca: ca, digest: digest, added: names}, nil
+	return Admission{Nodes: set, document: doc, ca: ca, digest: digest, added: names, embedded: embed}, nil
 }
 
 // parseWorkerImage is the worker image's measurements, binding no launch yet.
@@ -139,6 +155,22 @@ func boundTo(image refvalues.ReferenceValues, digest []byte) []remote.ImagePin {
 		bound[i].LaunchFileDigest = digest
 	}
 	return bound
+}
+
+// checkEligible requires every added entry to be an image a client of the
+// policy log matches node evidence against, so a policy key never certifies
+// a worker no client accepts.
+func checkEligible(set []byte, added []remote.ImagePin) error {
+	eligible, err := cdschain.EligibleNodeImages(string(set))
+	if err != nil {
+		return err
+	}
+	for _, pin := range added {
+		if !slices.ContainsFunc(eligible, func(image cdschain.NodeImage) bool { return image.Name == pin.Name }) {
+			return fmt.Errorf("--worker-image entry %q is no image a policy log client accepts: on TDX it must pin MRTD, RTMR[1] and RTMR[2], as 'c8s measurements derive' writes them", pin.Name)
+		}
+	}
+	return nil
 }
 
 // checkNotAdmitted refuses entries the set in force already holds, by name or
@@ -241,7 +273,11 @@ func (a Admission) Report(w io.Writer) error {
 	}
 	b.WriteString("Signing certifies these node images:\n")
 	for _, pin := range set.Images {
-		if slices.Contains(a.added, pin.Name) {
+		switch {
+		case slices.Contains(a.added, pin.Name) && a.embedded:
+			fmt.Fprintf(&b, "  %s  embeds this document, launch file digest %x\n", pin.Name, a.digest)
+			continue
+		case slices.Contains(a.added, pin.Name):
 			fmt.Fprintf(&b, "  %s  bound to this document, launch_file_digest %x\n", pin.Name, a.digest)
 			continue
 		}

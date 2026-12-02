@@ -63,7 +63,9 @@ To sign writes, pass the operator key with --operator-key (or
 C8S_OPERATOR_KEY), as for 'c8s allowlist'. --operator-keys names the operator
 public keys you trust. 'show' verifies against them when given; 'add' and
 'rm' require them once the Trust Authority stores a manifest, since they re-sign the stored
-routes.
+routes. A Trust Authority replica set whose genesis names policy keys takes
+the manifest only signed with a policy key: pass --policy-key, which also
+signs the write token, and its public key as --operator-keys.
 
 Point --url at Trust Authority itself, with no path, because the router does not relay
 /routes, and pin Trust Authority with --image-policy-file ta-pin.json, the pin
@@ -72,6 +74,7 @@ Point --url at Trust Authority itself, with no path, because the router does not
 	}
 	pf := cmd.PersistentFlags()
 	taconn.BindFlags(pf, &o.Options)
+	taconn.BindPolicyKeyFlag(pf, &o.Options)
 	pf.StringVar(&o.operatorKeys, "operator-keys", "", "PEM file of trusted operator public keys; verifies the write token of every fetched route manifest")
 
 	digest := newDigestCmd()
