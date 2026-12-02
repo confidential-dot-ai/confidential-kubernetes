@@ -344,6 +344,9 @@ func TestRunCreateUnencryptedEscrowsTheTreeAndNoKey(t *testing.T) {
 	if !strings.Contains(out.String(), "Trust Authority not called") {
 		t.Errorf("dry run did not say Trust Authority was skipped: %s", out.String())
 	}
+	if !strings.Contains(out.String(), "data blocks, unencrypted") {
+		t.Errorf("dry run did not say the volume is unencrypted: %s", out.String())
+	}
 }
 
 func TestPrintResultSaysUnencryptedIsReadable(t *testing.T) {
