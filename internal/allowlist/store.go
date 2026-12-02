@@ -39,8 +39,13 @@ type Store struct {
 	// (InEffect).
 	nodeDelay time.Duration
 	// nodeFloor is the lowest history position InEffect hands nodes
-	// (HoldNodes, FloorNodesAtHead).
+	// (HoldNodes, FloorNodesAtHead), raised to every position it handed them.
 	nodeFloor int64
+	// started is when this process opened the store and adopted the history
+	// it found; adopted is when it wrote each entry since (adoptedAt). Both
+	// keep their monotonic readings.
+	started time.Time
+	adopted map[int64]time.Time
 	// routesFloor is the highest route manifest revision SetRoutes stored
 	// (RoutesFloor).
 	routesFloor uint64
@@ -100,7 +105,7 @@ func OpenStore(path string) (Store, error) {
 		return Store{}, fmt.Errorf("init allowlist schema: %w", err)
 	}
 
-	return Store{db: db}, nil
+	return Store{db: db, started: time.Now()}, nil
 }
 
 // OpenInMemory opens an in-memory allowlist store, useful for testing.
@@ -113,7 +118,7 @@ func OpenInMemory() (Store, error) {
 		db.Close()
 		return Store{}, err
 	}
-	return Store{db: db}, nil
+	return Store{db: db, started: time.Now()}, nil
 }
 
 // Close closes the underlying database connection.
@@ -255,7 +260,7 @@ func (s *Store) Version() (string, error) {
 // that document's digest, commits, and records the mutation for snapshot-cache
 // invalidation. Every write path goes through it. Callers must hold s.mu.
 func (s *Store) commitTx(tx *sql.Tx, sig documentSignature, latch hostPrivilegeLatch) error {
-	journaled, err := publishTx(tx)
+	journaled, position, err := publishTx(tx)
 	if err != nil {
 		return fmt.Errorf("journal allowlist: %w", err)
 	}
@@ -268,6 +273,7 @@ func (s *Store) commitTx(tx *sql.Tx, sig documentSignature, latch hostPrivilegeL
 	if err := tx.Commit(); err != nil {
 		return err
 	}
+	s.recordAdoption(position)
 	s.gen++
 	return nil
 }

@@ -442,11 +442,16 @@ seen can live.
 Nodes ask for the allowlist in effect (`?requester=node`). The node plugin
 sends it over attested TLS to the TA; anything else sending it just gets the
 allowlist in effect. An allowlist write takes effect on nodes
-`--allowlist-node-delay` (30s) after it is written. The TA issues certificates
-under it at once, and router certificates (`--router-cert-ttl`, 20s) last less
-than that, so any router still serving advertises it before it
-takes effect. A write replaced before it takes effect never does. The first
-allowlist takes effect at once. Requests in flight or queued when a write takes
+`--allowlist-node-delay` (90s) after the TA adopted it. The TA issues
+certificates under it at once, and router certificates (`--router-cert-ttl`,
+1 min) last less than that, so any router still serving advertises it before
+it takes effect. A write replaced before it takes effect never does. The delay
+runs on the TA's monotonic clock from when this process wrote the entry, or
+from when it started for an entry it found in its history, so a wall-clock
+step changes nothing; the `published_at` the history records plays no part.
+After a restart nodes therefore get no allowlist for a full delay; on a fresh
+store the first allowlist takes effect at once. A TA process never hands
+nodes an older allowlist than one it already handed them. Requests in flight or queued when a write takes
 effect can still reach the new code, and removals wait the delay too. A node image older than this change enforces a
 write at once.
 

@@ -315,10 +315,12 @@ detectable only by pinning the route digest or the operator keys.
   get 503 `router_digest_changed`. Other requests are forwarded under the renewed
   digest, subject to the per-backend entry check.
 - An allowlist write takes effect on nodes `--allowlist-node-delay` (TA flag,
-  30s) after it is written. The TA issues certificates under it at once, and
-  router certificates (`--router-cert-ttl`, 20s) last less than that, so any
-  router still serving advertises it before it takes effect. A write replaced
-  before it takes effect never does. When its certificate expires the router
+  90s) after the TA adopted it, timed on the TA's monotonic clock. The TA
+  issues certificates under it at once, and router certificates
+  (`--router-cert-ttl`, 1 min) last less than that, so any router still
+  serving advertises it before it takes effect. A write replaced before it
+  takes effect never does. After a TA restart nodes wait a full delay for any
+  allowlist. When its certificate expires the router
   retires every backend pool and dials nothing until it renews.
   After withdrawing expired credentials, get-cert retries issuance with jittered
   exponential backoff from `--initial-retry-interval` (2s by default). A successful
