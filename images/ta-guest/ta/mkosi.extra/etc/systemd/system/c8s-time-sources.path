@@ -1,0 +1,9 @@
+[Unit]
+Description=Watch the Trust Authority's fallback NTP fragment
+
+# Fires when ta.service writes or removes the fragment.
+[Path]
+PathChanged=/run/c8s-time/fallback.conf
+
+[Install]
+WantedBy=multi-user.target

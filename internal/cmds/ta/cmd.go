@@ -43,6 +43,7 @@ func NewCmd() *cobra.Command {
 	flags.StringVar(&cfg.host, "host", "0.0.0.0", "listen address")
 	flags.IntVarP(&cfg.port, "port", "p", 8443, "listen port")
 	flags.StringVar(&cfg.logLevel, "log-level", "info", "log level: debug, info, warn, error")
+	flags.StringVar(&cfg.timeServersFile, "time-servers-file", "", "once the launch file is verified, write its timeServers here as a chrony fragment, or remove the file when it names none (empty writes nothing)")
 
 	flags.StringVar(&cfg.attestationApiURL, "attestation-api-url", "", "URL of this VM's own attestation-api (REQUIRED); it must name a loopback address")
 	flags.StringVar(&cfg.caCommonName, "ca-common-name", issuer.DefaultCACommonName, "common name for the in-memory generated mesh CA")
@@ -112,13 +113,13 @@ func NewCmd() *cobra.Command {
 	cmd.AddCommand(taca.NewCmd())
 	cmd.AddCommand(talaunch.NewCmd())
 	cmd.AddCommand(hacli.NewCmd())
-	cmd.AddCommand(newTimeSourcesCmd())
 
 	return cmd
 }
 
 type config struct {
 	configPath          string
+	timeServersFile     string
 	host                string
 	port                int
 	logLevel            string

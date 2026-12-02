@@ -26,10 +26,14 @@ ExecStart=/usr/local/bin/c8s ta \
     --allowlist-db=/run/ta/allowlist.db \
     --max-request-size=262144 \
     --san-validation=false \
-    --ha-runtime-dir=/run/cds/store
+    --ha-runtime-dir=/run/cds/store \
+    --time-servers-file=/run/c8s-time/fallback.conf
 Restart=on-failure
 RestartSec=5
 RuntimeDirectory=ta
+# Holds the chrony fragment c8s-time-sources.path watches; it goes with the
+# Trust Authority, which returns chrony to its NTS servers alone.
+RuntimeDirectory=c8s-time
 NoNewPrivileges=yes
 # Nothing the Trust Authority runs needs a capability.
 CapabilityBoundingSet=

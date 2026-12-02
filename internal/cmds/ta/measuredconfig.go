@@ -12,6 +12,7 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/cmdsutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/launchbinding"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/taconfig"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/timeserver"
 )
 
 // runMeasuredConfig runs Trust Authority on the configuration document its VM was launched
@@ -33,6 +34,11 @@ func runMeasuredConfig(ctx context.Context, cfg config) error {
 	measured, err := taconfig.ParseForFamily(document, platform)
 	if err != nil {
 		return fmt.Errorf("--config %s: %w", cfg.configPath, err)
+	}
+	if cfg.timeServersFile != "" {
+		if err := timeserver.Write(cfg.timeServersFile, measured.TimeServers, timeserver.Chrony); err != nil {
+			return fmt.Errorf("--time-servers-file: %w", err)
+		}
 	}
 	slog.Info("serving a measured Trust Authority configuration", "cluster_id", measured.ClusterID, "platform", platform)
 	return run(ctx, withMeasuredConfig(cfg, measured, platform))

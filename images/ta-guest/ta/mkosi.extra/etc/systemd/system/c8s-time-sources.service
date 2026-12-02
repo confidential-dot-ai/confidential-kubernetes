@@ -1,0 +1,8 @@
+[Unit]
+Description=Restart chrony on the Trust Authority's fallback NTP fragment
+
+# chrony reads confdir and minsources only at startup; `chronyc reload sources`
+# rereads sourcedir alone.
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/systemctl try-restart chrony.service
