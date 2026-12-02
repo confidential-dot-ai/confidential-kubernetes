@@ -376,6 +376,41 @@ func TestStageRefusesAVerifierTheDocumentsTrustAuthorityDoesNotRunOn(t *testing.
 	}
 }
 
+// offlineWorkerDocumentBytes is a worker document for a cluster on TDX whose
+// Trust Authority launch file carries testutil.GenerationFile.
+func offlineWorkerDocumentBytes(t *testing.T) []byte {
+	t.Helper()
+	doc := testDocument(t)
+	doc.TA.Measurements = testutil.TDXTAPinDocument(testutil.TestMeasurement, taConfigOn(t, teetypes.FamilyTDX, "192.168.0.0/16")+"collateral: |\n  "+testutil.GenerationFile)
+	return marshalDocument(t, doc)
+}
+
+// launchedOnTDXWith is launchedWith for a worker on TDX, its RTMR[3] seeded
+// from launchFile.
+func launchedOnTDXWith(t *testing.T, launchFile []byte) string {
+	t.Helper()
+	stub := mockapi.New(t)
+	stub.SetPlatform(teetypes.PlatformTDX)
+	verdict := mockapi.PassingVerdict("")
+	seed := runtimemeasure.Seed(launchFile)
+	verdict.Claims.PlatformData = map[string]any{"rtmr_3": hex.EncodeToString(seed[:])}
+	stub.SetVerdict(verdict)
+	return stub.URL()
+}
+
+func TestStageHoldsTheVerifierToAnOfflineClustersGeneration(t *testing.T) {
+	data := offlineWorkerDocumentBytes(t)
+	stockVerifier := launchedOnTDXWith(t, data)
+	verifierOnTheGeneration := testutil.WithHealth(t, stockVerifier, testutil.SiteHealth(testutil.GenerationFile))
+	if err := stage(context.Background(), workerRoot(t), stagedDocument(t, data), tokenFile(t), verifierOnTheGeneration); err != nil {
+		t.Fatalf("stage on a verifier that loaded the cluster's generation: %v", err)
+	}
+	err := stage(context.Background(), workerRoot(t), stagedDocument(t, data), tokenFile(t), stockVerifier)
+	if err == nil || !strings.Contains(err.Error(), "the launch file requires") {
+		t.Fatalf("stage on a stock verifier = %v, want a refusal of the verifier", err)
+	}
+}
+
 // A preparation that fails after publishing some outputs takes them back.
 func TestStageRemovesAFailedPreparationsOutputs(t *testing.T) {
 	data := workerDocumentBytes(t)

@@ -41,6 +41,12 @@ func publicKeyPEM(t *testing.T) string {
 // taConfig is a Trust Authority configuration the Trust Authority's own parser accepts.
 func taConfig(t *testing.T, nodeSubnets ...string) string {
 	t.Helper()
+	return taConfigOn(t, teetypes.FamilySNP, nodeSubnets...)
+}
+
+// taConfigOn is taConfig for a cluster whose nodes run on family.
+func taConfigOn(t *testing.T, family teetypes.Family, nodeSubnets ...string) string {
+	t.Helper()
 	operator := publicKeyPEM(t)
 	keys, err := operatorauth.ParseKeyBundle([]byte(operator))
 	if err != nil {
@@ -51,7 +57,7 @@ func taConfig(t *testing.T, nodeSubnets ...string) string {
 		t.Fatal(err)
 	}
 	nodes, err := refvalues.Format(refvalues.ReferenceValues{
-		Family: teetypes.FamilySNP,
+		Family: family,
 		Images: []remote.ImagePin{{Name: "node", Digest: bytes.Repeat([]byte{0x11}, refvalues.DigestSize), Anchor: []byte(operator)}},
 	})
 	if err != nil {

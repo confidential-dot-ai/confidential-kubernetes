@@ -8,6 +8,8 @@ import (
 	"github.com/confidential-dot-ai/attestation-go/attestation/teetypes"
 	"github.com/confidential-dot-ai/attestation-go/refvalues"
 	"github.com/confidential-dot-ai/attestation-go/remote"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/initdata"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil"
 )
 
 func testPodPolicy(t *testing.T, anchor string) []byte {
@@ -24,6 +26,44 @@ func testPodPolicy(t *testing.T, anchor string) []byte {
 		t.Fatal(err)
 	}
 	return document
+}
+
+func offlineClusterInputs(t *testing.T) Inputs {
+	t.Helper()
+	_, operator := testKey(t)
+	_, node := testKey(t)
+	doc := offlineDocumentFor(t, operator, node)
+	return Inputs{
+		ClusterID:     doc.ClusterID,
+		OperatorKeys:  doc.OperatorKeys,
+		ComponentSeed: []byte(testWorkloads),
+		Nodes:         doc.Nodes,
+		NodeCIDRs:     doc.NodeCIDRs,
+		ClusterCIDRs:  []string{"10.42.0.0/16", "10.43.0.0/16"},
+		Generation:    doc.Generation,
+		ManifestPath:  tdxManifest(t),
+		Family:        teetypes.FamilyTDX,
+	}
+}
+
+func TestBuildCarriesAGenerationIntoTheLaunchFile(t *testing.T) {
+	launchFile, _, err := Build(offlineClusterInputs(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if carried, err := initdata.LaunchGeneration(launchFile); err != nil || string(carried) != testutil.GenerationFile {
+		t.Fatalf("an offline TDX cluster's launch file carries %q, %v", carried, err)
+	}
+}
+
+func TestBuildRefusesAnOfflineClusterOnSEVSNP(t *testing.T) {
+	onSEVSNP := offlineClusterInputs(t)
+	onSEVSNP.ManifestPath = snpManifest(t)
+	onSEVSNP.Family = teetypes.FamilySNP
+	onSEVSNP.VCPUs = []int{2}
+	if _, _, err := Build(onSEVSNP); err == nil || !strings.Contains(err.Error(), "offline cluster") {
+		t.Fatalf("Build on SEV-SNP = %v, want a refusal of an offline cluster", err)
+	}
 }
 
 // podImagePolicy rides the measured configuration the Trust Authority pin

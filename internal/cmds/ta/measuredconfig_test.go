@@ -273,6 +273,45 @@ func launchedOnTDX(t *testing.T, launchFile []byte) string {
 	return stub.URL()
 }
 
+func TestRunMeasuredConfigServesAnOfflineClusterOnItsGeneration(t *testing.T) {
+	connected := measuredDocument(t, cluster{operatorPEM: operatorKeysPEM(t), workloads: map[string]string{"attestation-api": digestA}})
+	offline := carryingAGeneration(connected)
+	path := filepath.Join(t.TempDir(), "ta-config.yaml")
+	if err := os.WriteFile(path, offline, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config{
+		configPath:        path,
+		attestationApiURL: testutil.WithHealth(t, launchedOnTDX(t, offline), testutil.SiteHealth(testutil.GenerationFile)),
+		logLevel:          pastTheBinding,
+	}
+	if err := runMeasuredConfig(t.Context(), cfg); !stoppedPastTheBinding(err) {
+		t.Fatalf("an offline launch file on a verifier that loaded its generation = %v, want startup to pass", err)
+	}
+}
+
+func TestRunMeasuredConfigRefusesAnOfflineClusterOnSEVSNP(t *testing.T) {
+	offline := carryingAGeneration(measuredDocument(t, cluster{operatorPEM: operatorKeysPEM(t), workloads: map[string]string{"attestation-api": digestA}}))
+	path := filepath.Join(t.TempDir(), "ta-config.yaml")
+	if err := os.WriteFile(path, offline, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stub := mockapi.New(t)
+	stub.SetPlatform(teetypes.PlatformSNP)
+	verdict := mockapi.PassingVerdict(strings.Repeat("ab", 48))
+	hostData := runtimemeasure.HostData(offline)
+	verdict.Claims.InitData = hostData[:]
+	stub.SetVerdict(verdict)
+	cfg := config{
+		configPath:        path,
+		attestationApiURL: testutil.WithHealth(t, stub.URL(), testutil.SiteHealth(testutil.GenerationFile)),
+		logLevel:          pastTheBinding,
+	}
+	if err := runMeasuredConfig(t.Context(), cfg); err == nil || !strings.Contains(err.Error(), "an offline cluster runs on tdx only, not on sev-snp") {
+		t.Fatalf("an offline launch file on an SEV-SNP Trust Authority = %v, want a refusal of the platform", err)
+	}
+}
+
 // A launch file that carries a generation makes its cluster offline, and one
 // that carries none makes it connected: the verifier in this VM must agree.
 func TestRunMeasuredConfigRefusesAVerifierOfTheOtherMode(t *testing.T) {
