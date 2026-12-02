@@ -116,3 +116,11 @@ Cloud with `docker rm -f c8s-it-ta c8s-it-ta-attestation c8s-it-cloud`.
   from the install-time allowlist, which the harness writes from the node's
   image store before install. Pre-pull the image in the
   `node_exec ctr -n k8s.io images pull` block near the top of `run.sh`.
+
+## Test the router's nginx
+
+`make test-router-nginx` runs the router's `nginx.conf` under the pinned nginx
+image, with a stub backend, and checks the PROXY protocol listeners: which
+peers nginx trusts, the client address it forwards, and the per-client limits.
+It needs a docker daemon on Linux. `make test` runs the same test and skips it
+without one.
