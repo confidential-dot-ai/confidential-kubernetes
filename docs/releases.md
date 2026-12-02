@@ -30,7 +30,7 @@ gate.
 
 | Artifact | Where |
 |---|---|
-| Component images: `c8s-operator`, `trust-authority`, `get-cert`, `armtls-mesh`, `nri-image-policy`, `volumed` | `ghcr.io/confidential-dot-ai/<name>`, tagged `vX.Y.Z`, `X.Y.Z`, and the 7-character commit SHA |
+| Component images: `c8s-operator`, `trust-authority`, `trust-authority-kata`, `get-cert`, `armtls-mesh`, `nri-image-policy`, `volumed` | `ghcr.io/confidential-dot-ai/<name>`, tagged `vX.Y.Z`, `X.Y.Z`, and the 7-character commit SHA |
 | Helm chart | `ghcr.io/confidential-dot-ai/charts/c8s-cloud`, version `X.Y.Z`, carrying the release's component image digests, packaged byte-reproducibly from the release commit |
 | Guest images | `ghcr.io/confidential-dot-ai/guests/worker:vX.Y.Z-{tdx,sev-snp}[-kubevirt]` and `ghcr.io/confidential-dot-ai/guests/trust-authority:vX.Y.Z[-kubevirt]` |
 | GitHub release | `release-statement.json`, `release-statement.sigstore.json`, `guest-statement.json`, `guest-statement.sigstore.json`, the CLI as `c8s-linux-amd64` and `c8s-darwin-arm64`, and the allowlist seed and component set of each CPU TEE as `allowlist-seed-{tdx,sev-snp}.json` and `component-set-{tdx,sev-snp}.json` |
