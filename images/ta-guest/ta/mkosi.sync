@@ -111,6 +111,11 @@ case "$(cat "$SYNC_INPUTS/c8s-binary" 2>/dev/null || true)" in
     *)  echo "ta sync: FATAL the c8s-binary sync-input must be 1 or empty" >&2
         exit 1 ;;
 esac
+# generation-stage.service runs this command at boot.
+if ! grep -qw stage-generation <<<"$("$STAGE_DIR/usr/local/bin/c8s" ta --help)"; then
+    echo "ta sync: FATAL c8s ${C8S_REF:-pre-staged} has no ta stage-generation command, which generation-stage.service runs at boot" >&2
+    exit 1
+fi
 # The attestation-api is pinned by digest in .github/build-pins.json, so the
 # pin and not the registry decides which bytes are measured; pin-hygiene
 # checks the attestation-rs release still names it.

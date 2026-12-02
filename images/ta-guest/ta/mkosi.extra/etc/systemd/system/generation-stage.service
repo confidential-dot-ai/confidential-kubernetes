@@ -1,0 +1,19 @@
+# An offline cluster's attestation-api loads its generation when it starts.
+# ta.service holds it to the launch file this VM was launched with.
+[Unit]
+Description=Write the generation the launch file carries for the attestation-api
+ConditionPathExists=/run/confai/operator-pubkey
+# When this unit fails, neither the attestation-api nor ta.service starts.
+Before=attestation-api.service
+
+[Service]
+Type=oneshot
+# Stays active, so a restarted attestation-api does not run it again.
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/c8s ta stage-generation --config=/run/confai/operator-pubkey
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+
+[Install]
+# Preset creates the .requires link.
+RequiredBy=attestation-api.service

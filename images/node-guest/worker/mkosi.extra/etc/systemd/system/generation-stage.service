@@ -1,0 +1,19 @@
+# An offline cluster's attestation-api loads its generation when it starts.
+# worker-stage.service holds it to the document the worker launched with.
+[Unit]
+Description=Write the generation the worker document pins for the attestation-api
+Before=attestation-api.service
+# A worker whose document cannot be read powers off.
+FailureAction=poweroff-force
+
+[Service]
+Type=oneshot
+# Stays active, so a restarted attestation-api does not run it again.
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/c8s worker stage-generation --document=/run/confai/operator-pubkey
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+
+[Install]
+# Preset creates the .requires link.
+RequiredBy=attestation-api.service

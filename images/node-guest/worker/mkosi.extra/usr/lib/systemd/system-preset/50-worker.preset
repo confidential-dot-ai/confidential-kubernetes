@@ -1,4 +1,5 @@
 # Presets are applied at image build time.
+enable generation-stage.service
 enable worker-stage.service
 enable containerd.service
 enable nri-image-policy.service

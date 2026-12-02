@@ -85,6 +85,41 @@ persist_allowlist_store() {
   sed -i 's|--allowlist-db=/run/ta/|--allowlist-db=/var/lib/ta/|' \
     images/ta-guest/ta/mkosi.extra/etc/systemd/system/ta.service
 }
+stage_another_files_generation() {
+  sed -i 's|--config=/run/confai/operator-pubkey|--config=/run/confai/generation|' \
+    images/ta-guest/ta/mkosi.extra/etc/systemd/system/generation-stage.service
+}
+stage_the_generation_after_the_attester() {
+  sed -i '/^Before=attestation-api.service$/d' \
+    images/ta-guest/ta/mkosi.extra/etc/systemd/system/generation-stage.service
+}
+start_the_attester_without_its_generation() {
+  sed -i '/^RequiredBy=attestation-api.service$/d' \
+    images/ta-guest/ta/mkosi.extra/etc/systemd/system/generation-stage.service
+}
+leave_generation_staging_disabled() {
+  sed -i '/^enable generation-stage.service$/d' \
+    images/ta-guest/ta/mkosi.extra/usr/lib/systemd/system-preset/50-ta.preset
+}
+stage_the_generation_at_each_attester_start() {
+  sed -i '/^RemainAfterExit=yes$/d' \
+    images/ta-guest/ta/mkosi.extra/etc/systemd/system/generation-stage.service
+}
+keep_generation_staging_running_after_its_write() {
+  sed -i 's/^Type=oneshot$/Type=simple/' \
+    images/ta-guest/ta/mkosi.extra/etc/systemd/system/generation-stage.service
+}
+keep_capabilities_while_staging_the_generation() {
+  sed -i '/^CapabilityBoundingSet=$/d' \
+    images/ta-guest/ta/mkosi.extra/etc/systemd/system/generation-stage.service
+}
+gain_privileges_while_staging_the_generation() {
+  sed -i '/^NoNewPrivileges=yes$/d' \
+    images/ta-guest/ta/mkosi.extra/etc/systemd/system/generation-stage.service
+}
+bake_a_binary_without_the_staging_command() {
+  sed -i '/grep -qw stage-generation/,/^fi$/d' images/ta-guest/ta/mkosi.sync
+}
 rename_staged_launch_file() {
   sed -i 's|/sysroot/run/confai/operator-pubkey|/sysroot/run/confai/launch-file|g' \
     confos/mkosi/initrd/mkosi.extra/init
@@ -145,8 +180,8 @@ rejects "arguments forwarded to confos build" \
   "must not forward extra arguments" forward_arguments
 rejects "a profile dir under another name" \
   "must stage a profile dir named ta" rename_profile_dir
-rejects "a second service in the image" \
-  "may install c8s-time-sources.service and ta.service only" add_second_service
+rejects "an extra service in the image" \
+  "may install c8s-time-sources.service, generation-stage.service and ta.service only" add_second_service
 rejects "a second package on the chrony line" \
   "may add only chrony" add_package_on_the_chrony_line
 rejects "a second package on its own line" \
@@ -158,9 +193,27 @@ rejects "a second package under a spaced Packages key" \
 rejects "a mkosi.conf.d drop-in" \
   "mkosi.conf.d must not exist" add_conf_drop_in
 rejects "another enabled service" \
-  "must enable exactly c8s-time-sources.path, chrony.service and ta.service" enable_another_service
+  "must enable exactly c8s-time-sources.path, chrony.service, generation-stage.service and ta.service" enable_another_service
 rejects "chrony left disabled" \
-  "must enable exactly c8s-time-sources.path, chrony.service and ta.service" leave_chrony_disabled
+  "must enable exactly c8s-time-sources.path, chrony.service, generation-stage.service and ta.service" leave_chrony_disabled
+rejects "generation staging left disabled" \
+  "must enable exactly c8s-time-sources.path, chrony.service, generation-stage.service and ta.service" leave_generation_staging_disabled
+rejects "a generation staged from another file than the launch file" \
+  "must stage the generation of the staged launch file" stage_another_files_generation
+rejects "a generation staged after the attester started" \
+  "must require and start after" stage_the_generation_after_the_attester
+rejects "an attester that starts without its generation staged" \
+  "must require and start after" start_the_attester_without_its_generation
+rejects "a generation staged again when the attester restarts" \
+  "must run once in a boot" stage_the_generation_at_each_attester_start
+rejects "generation staging that outlives its one write" \
+  "must run once in a boot" keep_generation_staging_running_after_its_write
+rejects "generation staging that keeps root's capabilities" \
+  "must hold no capability and gain none" keep_capabilities_while_staging_the_generation
+rejects "generation staging that may gain privileges" \
+  "must hold no capability and gain none" gain_privileges_while_staging_the_generation
+rejects "a build that bakes a c8s binary without the staging command" \
+  "must refuse a c8s binary without the command" bake_a_binary_without_the_staging_command
 rejects "a host-reachable attester" \
   "byte-identical to images/node-guest/worker/mkosi.finalize" widen_attester_bind
 rejects "an allowlist store outside the runtime directory" \

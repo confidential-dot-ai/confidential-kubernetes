@@ -274,6 +274,9 @@ mapfile -t STAGED_BINARIES < <(cd "$STAGE_DIR$RUNTIME_BIN_DIR" && printf '%s\n' 
 
 # --- 2. The plugin and the runtime wrapper --------------------------------
 [ -x "$C8S" ] || fail "no executable c8s binary at usr/local/bin/c8s"
+# generation-stage.service runs this command at boot.
+grep -qw stage-generation <<<"$("$C8S" worker --help)" \
+    || fail "c8s ${C8S_REF} has no worker stage-generation command, which generation-stage.service runs at boot"
 install -D -m 0755 "$C8S" "$STAGE_DIR/opt/nri/plugins/10-nri-image-policy"
 install -D -m 0755 "$C8S" "$STAGE_DIR$RUNC_WRAPPER"
 
