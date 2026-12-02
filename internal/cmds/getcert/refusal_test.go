@@ -32,8 +32,11 @@ func TestRefused(t *testing.T) {
 	}
 }
 
+// errTARefusal is a refusal by the Trust Authority.
+var errTARefusal = fmt.Errorf("attestation failed: %w", &attestclient.StatusError{Status: http.StatusForbidden})
+
 func TestRefusedRetryInterval(t *testing.T) {
-	cfg := config{InitialRetryInterval: 2 * time.Second}
+	cfg := config{InitialRetryInterval: 2 * time.Second, UnnamedRenewInterval: 30 * time.Second}
 	for refusals, want := range map[int]time.Duration{
 		1:  2 * time.Second,
 		2:  4 * time.Second,
@@ -42,13 +45,35 @@ func TestRefusedRetryInterval(t *testing.T) {
 		50: maxRefusedRetryInterval,
 	} {
 		for range 50 {
-			if got := refusedRetryInterval(cfg, refusals); got < want/2 || got > want {
+			if got := refusedRetryInterval(cfg, refusals, errTARefusal); got < want/2 || got > want {
 				t.Fatalf("retry after %d refusals = %v, want within [%v, %v]", refusals, got, want/2, want)
 			}
 		}
 	}
-	if got := refusedRetryInterval(config{}, 1); got < defaultInitialRetryInterval/2 || got > defaultInitialRetryInterval {
+	if got := refusedRetryInterval(config{}, 1, errTARefusal); got < defaultInitialRetryInterval/2 || got > defaultInitialRetryInterval {
 		t.Fatalf("retry without an initial interval = %v, want within [%v, %v]", got, defaultInitialRetryInterval/2, defaultInitialRetryInterval)
+	}
+}
+
+// A refusal by the node's inventory backs off to --unnamed-renew-interval at
+// most: it lasts only until the node admits the pod's containers.
+func TestInventoryRefusalRetriesOnTheUnnamedCadence(t *testing.T) {
+	cfg := config{InitialRetryInterval: 2 * time.Second, UnnamedRenewInterval: 30 * time.Second, RenewInterval: 2 * time.Hour}
+	inventory := fmt.Errorf("fetch sandbox token: %w", workloadclaims.ErrSandboxRefused)
+	for refusals := 1; refusals <= 50; refusals++ {
+		if got := refusedRetryInterval(cfg, refusals, inventory); got > cfg.UnnamedRenewInterval {
+			t.Fatalf("retry after %d inventory refusals = %v, want at most %v", refusals, got, cfg.UnnamedRenewInterval)
+		}
+	}
+	if got := refusedRetryInterval(cfg, 50, inventory); got < cfg.UnnamedRenewInterval/2 {
+		t.Fatalf("retry after 50 inventory refusals = %v, want at least %v", got, cfg.UnnamedRenewInterval/2)
+	}
+	unnamed := paced(pacing{leaf: &x509.Certificate{}, leafTTL: 24 * time.Hour, caTTL: 24 * time.Hour})
+	if got := renewalRetryInterval(cfg, unnamed, 20, 20, inventory); got > cfg.UnnamedRenewInterval {
+		t.Fatalf("renewal retry after 20 inventory refusals = %v, want at most %v", got, cfg.UnnamedRenewInterval)
+	}
+	if got := renewalRetryInterval(cfg, unnamed, 20, 20, errTARefusal); got < maxRefusedRetryInterval/2 {
+		t.Fatalf("renewal retry after 20 Trust Authority refusals = %v, want at least %v", got, maxRefusedRetryInterval/2)
 	}
 }
 
@@ -61,15 +86,15 @@ func TestRenewalRetryIntervalUnnamedBacksOff(t *testing.T) {
 		InitialRetryInterval: 2 * time.Second,
 	}
 	unnamed := paced(pacing{leaf: &x509.Certificate{}, leafTTL: 24 * time.Hour, caTTL: 24 * time.Hour})
-	if got := renewalRetryInterval(cfg, unnamed, 5, 0); got != 16*renewalRetryBase {
+	if got := renewalRetryInterval(cfg, unnamed, 5, 0, nil); got != 16*renewalRetryBase {
 		t.Fatalf("retry after 5 failures on an unnamed leaf = %v, want %v", got, 16*renewalRetryBase)
 	}
-	if got := renewalRetryInterval(cfg, unnamed, 20, 20); got < maxRefusedRetryInterval/2 {
+	if got := renewalRetryInterval(cfg, unnamed, 20, 20, errTARefusal); got < maxRefusedRetryInterval/2 {
 		t.Fatalf("retry after 20 refusals on an unnamed leaf = %v, want at least %v", got, maxRefusedRetryInterval/2)
 	}
 	// A refusal never waits past the generation's remaining lifetime.
 	short := paced(pacing{leaf: namedLeaf(t), leafTTL: 12 * time.Second, caTTL: 24 * time.Hour})
-	if got := renewalRetryInterval(cfg, short, 20, 20); got > 12*time.Second {
+	if got := renewalRetryInterval(cfg, short, 20, 20, errTARefusal); got > 12*time.Second {
 		t.Fatalf("retry = %v, want under the leaf's remaining 12s", got)
 	}
 }
