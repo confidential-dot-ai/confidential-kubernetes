@@ -160,9 +160,51 @@ document cannot join the old set: they are a new set, started with its own
 [genesis](ta-ha.md#genesis-joining-handoff), and what the old one issued does
 not carry over.
 
-`c8s ta config new` produces bare YAML and a pin for it. For Kata, write the
-pin for `c8s install --ta-pin` yourself. On TDX it is the schema 3 pin
-described above. On SEV-SNP it is a schema 2
+#### Building the launch with `c8s ta config kata`
+
+`c8s ta config new` produces bare YAML and a pin for it. `c8s ta config kata`
+takes that YAML and writes the rest for one pod on the
+`trust-authority-kata` image:
+
+```bash
+c8s ta config kata --out kata \
+  --config out/ta-config.yaml \
+  --image ghcr.io/confidential-dot-ai/trust-authority-kata@sha256:<digest> \
+  --namespace <namespace> --platform <tdx|sev-snp> \
+  --image-manifest <kata-guest-manifest.json>   # SEV-SNP: add --vcpus <n>
+kubectl create -f kata/launch-configmap.yaml -f kata/pod.yaml
+c8s ta verify https://<pod-ip>:8443 --image-policy-file kata/ta-pin.json
+```
+
+It runs `genpolicy` (`--genpolicy`, with that release's rules and settings
+from `--genpolicy-defaults`) on the pod it renders, so run it where the
+cluster's Kata tools are installed and the image can be pulled. It then
+matches the settings to a guest that pulls its own images, adds the image
+rule, assembles the document and writes the pod, the ConfigMap holding the
+same bytes, and the pin. `--image-manifest` holds your Kata guest's
+measurements in the form `c8s ta config new` reads. Notes:
+
+- It accepts `genpolicy` 3.30 output and refuses output it does not
+  recognise.
+- `--containerd-task-dir` names the cluster's containerd task directory.
+  RKE2's, `/run/k3s/containerd/io.containerd.runtime.v2.task`, is the one
+  that has been run.
+- The policy denies `ReadStreamRequest` unless `--allow-logs` is given.
+- The policy names the pod, its namespace and the image digest: create the
+  manifests unchanged. Use `kubectl create`: `kubectl apply` copies the pod,
+  document included, into a second annotation, which can pass the size
+  Kubernetes allows.
+- Any change means running the command again and a new guest: delete the pod
+  and its ConfigMap, create the new ones, and give every client the new pin.
+  A running guest keeps the document it was launched on.
+- The pod keeps its allowlist database in the container, at
+  `/tmp/allowlist.db`. Deleting the pod, or a restart of the TA container,
+  discards every allowlist and route change made since launch, and the TA
+  then starts from the configuration's seed. Tenant workloads can go into that seed; component sets and routes
+  cannot, so keep a record of them and submit them again afterwards.
+
+The rest of this section is what that pin holds, for writing one by hand.
+On TDX it is the schema 3 pin described above. On SEV-SNP it is a schema 2
 [measurements config](measurements.md#the-measurements-config):
 
 - Set `measurement` to your Kata guest's launch digest, established from your

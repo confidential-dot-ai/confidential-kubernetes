@@ -40,7 +40,7 @@ func NewCmd() *cobra.Command {
 		Use:   "config",
 		Short: "Build the configuration a Trust Authority VM boots on",
 	}
-	cmd.AddCommand(newNewCmd())
+	cmd.AddCommand(newNewCmd(), newKataCmd())
 	return cmd
 }
 
