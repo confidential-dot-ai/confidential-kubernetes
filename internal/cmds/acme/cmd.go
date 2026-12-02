@@ -37,6 +37,8 @@ type config struct {
 	keyDir        string
 	logLevel      string
 
+	routePublicationPort int
+
 	// Launch-driven inputs (node image): each file overrides its flag.
 	domainsFile      string
 	emailFile        string
@@ -82,7 +84,10 @@ On a node image the inputs come from the signed launch file:
 --domains-file, --acme-email-file and --acme-directory-url-file. When the
 domains file is empty, no ACME account is used: nginx serves the mesh leaf
 from --standby-cert-dir instead, and the sidecar only reports ready once that
-leaf exists.`,
+leaf exists.
+
+With --route-publication-port the certificate also covers the hosts of the
+route manifest the router applied, re-read every minute.`,
 		Args:         cobra.NoArgs,
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -98,6 +103,7 @@ leaf exists.`,
 	f.IntVar(&cfg.challengePort, "challenge-port", 8402, "loopback port answering ACME HTTP-01 challenges (nginx's :80 server proxies /.well-known/acme-challenge/ to it)")
 	f.IntVar(&cfg.httpPort, "http-port", 8080, "loopback port of nginx's :80 server, probed round-trip before each order so no validation is sent at a listener that is still starting")
 	f.IntVar(&cfg.readyPort, "ready-port", 0, "port serving GET /healthz, and GET /readyz, 200 once the chain and its key are both written (0 disables it). nginx's startup probe uses it: a locked node image denies exec probes")
+	f.IntVar(&cfg.routePublicationPort, "route-publication-port", 0, "loopback port the router publishes its applied route manifest on (ta-attest --publish-routes); the certificate also covers that manifest's hosts (0 covers the configured domains alone)")
 	f.StringVar(&cfg.logLevel, "log-level", "info", "log level: debug, info, warn, error")
 	f.StringVar(&cfg.domainsFile, "domains-file", "", "file with one domain per line, read at start instead of --domains; empty file means no ACME (see --standby-cert-dir)")
 	f.StringVar(&cfg.emailFile, "acme-email-file", "", "file holding --acme-email; an empty file keeps the flag value")
@@ -212,6 +218,9 @@ func validateConfig(cfg *config) error {
 	if cfg.readyPort != 0 && (cfg.readyPort == cfg.challengePort || cfg.readyPort == cfg.httpPort) {
 		return fmt.Errorf("--ready-port must differ from --challenge-port and --http-port, got %d", cfg.readyPort)
 	}
+	if cfg.routePublicationPort < 0 || cfg.routePublicationPort > 65535 {
+		return fmt.Errorf("--route-publication-port must be between 0 and 65535, got %d", cfg.routePublicationPort)
+	}
 	return nil
 }
 
@@ -239,6 +248,7 @@ func runWith(ctx context.Context, cfg config, probe *http.Client) error {
 	}
 	mgr := newManager(cfg.directoryURL, cfg.email, cfg.certDir, cfg.keyDir, cfg.domains, logger)
 	mgr.httpPort = cfg.httpPort
+	mgr.routePublicationPort = cfg.routePublicationPort
 	if probe == nil {
 		probe = publicProbeClient()
 	}

@@ -9,11 +9,13 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/base64"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"math/big"
 	"net/http"
 	"os"
@@ -27,15 +29,17 @@ import (
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/certrefresh"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/fileutil"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/readutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/certutil"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/routes"
 )
 
 const (
 	challengePrefix = "/.well-known/acme-challenge/"
 	issueTimeout    = 5 * time.Minute
 	// recheckInterval paces the renewal loop; retryInterval is its pace while
-	// the disk certificate misses a configured name, so a hostname that starts
-	// reaching this router is picked up quickly.
+	// the disk certificate misses a name or a route manifest can add one, so a
+	// hostname that starts reaching this router is picked up quickly.
 	recheckInterval = time.Hour
 	retryInterval   = time.Minute
 	accountKeyFile  = "account.key"
@@ -55,13 +59,20 @@ type manager struct {
 	email        string
 	certDir      string
 	keyDir       string
-	domains      []string
-	log          *slog.Logger
+	// domains are the names the certificate covers: configured, then the
+	// hosts of the applied route manifest, which maxCertificateNames cuts
+	// first.
+	domains    []string
+	configured []string
+	log        *slog.Logger
 	// httpPort is nginx's :80 server on pod loopback, probed before any CA
 	// contact so a validation is never sent at a listener that is still
 	// starting. 0 (tests without a front door) skips the probe; the CLI
 	// validates the flag into 1-65535.
 	httpPort int
+	// routePublicationPort is where ta-attest publishes the applied route
+	// manifest on pod loopback.
+	routePublicationPort int
 	// probe dials each configured domain's public challenge path, so issuance
 	// covers only the domains that reach this router. nil (tests without a
 	// front door) treats every domain as reachable.
@@ -83,6 +94,7 @@ func newManager(directoryURL, email, certDir, keyDir string, domains []string, l
 		certDir:      certDir,
 		keyDir:       keyDir,
 		domains:      domains,
+		configured:   domains,
 		log:          log,
 		recheck:      recheckInterval,
 		retry:        retryInterval,
@@ -130,15 +142,19 @@ func (m *manager) handler() http.Handler {
 
 // run issues eagerly, then re-checks until ctx is done. Renewal fires at 2/3
 // of the certificate's lifetime; while the disk certificate does not cover
-// every configured name the loop re-checks at retryInterval.
+// every name, or a route manifest can add one, the loop re-checks at
+// retryInterval.
 func (m *manager) run(ctx context.Context) {
 	if err := m.bootstrap(); err != nil {
 		m.log.Error("bootstrap certificate failed", "error", err)
 	}
 	for {
+		if m.followsRouteManifest() {
+			m.followRouteManifest()
+		}
 		m.ensure(ctx)
 		wait := m.recheck
-		if m.needsIssue() {
+		if m.needsIssue() || m.followsRouteManifest() {
 			wait = m.retry
 		}
 		select {
@@ -147,6 +163,56 @@ func (m *manager) run(ctx context.Context) {
 		case <-time.After(wait):
 		}
 	}
+}
+
+func (m *manager) followsRouteManifest() bool {
+	return m.routePublicationPort != 0
+}
+
+// followRouteManifest makes the certificate cover the configured domains plus
+// the hosts of the route manifest the router applied. A manifest it cannot
+// read keeps the current names.
+func (m *manager) followRouteManifest() {
+	hosts, err := m.appliedRouteHosts()
+	if err != nil {
+		m.log.Warn("applied route manifest not read; keeping the current certificate names", "error", err)
+		return
+	}
+	alsoConfigured := func(host string) bool { return slices.Contains(m.configured, host) }
+	m.domains = slices.Concat(m.configured, slices.DeleteFunc(hosts, alsoConfigured))
+}
+
+// maxPublicationBytes holds a published manifest of the Trust Authority's 1 MiB cap.
+const maxPublicationBytes = 4 << 20
+
+// appliedRouteHosts are the hosts of the route manifest the router applied,
+// in name order.
+// INVARIANT: read on pod loopback alone, where ta-attest serves the manifest
+// it verified.
+func (m *manager) appliedRouteHosts() ([]string, error) {
+	url := fmt.Sprintf("http://127.0.0.1:%d%s", m.routePublicationPort, routes.PublicationPath)
+	client := &http.Client{Timeout: 2 * time.Second}
+	resp, err := client.Get(url)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("GET %s: %s", url, resp.Status)
+	}
+	body, err := readutil.ReadAll(resp.Body, maxPublicationBytes)
+	if err != nil {
+		return nil, err
+	}
+	var published routes.Envelope
+	if err := json.Unmarshal(body, &published); err != nil {
+		return nil, err
+	}
+	manifest, err := routes.Parse(published.Manifest)
+	if err != nil {
+		return nil, err
+	}
+	return slices.Sorted(maps.Keys(manifest.Hosts)), nil
 }
 
 func (m *manager) diskLeaf() (*x509.Certificate, error) {
@@ -161,8 +227,8 @@ func (m *manager) diskLeaf() (*x509.Certificate, error) {
 }
 
 // needsIssue reports whether the disk certificate is absent, is the
-// self-signed bootstrap placeholder, covers a different SAN set than the
-// configured domains, or is past 2/3 of its lifetime.
+// self-signed bootstrap placeholder, covers a different SAN set than
+// m.domains, or is past 2/3 of its lifetime.
 func (m *manager) needsIssue() bool {
 	leaf, err := m.diskLeaf()
 	if err != nil {
@@ -225,6 +291,9 @@ func (m *manager) bootstrap() error {
 	return nil
 }
 
+// maxCertificateNames is what a CA puts in one certificate (Let's Encrypt).
+const maxCertificateNames = 100
+
 func sameDomainSet(a, b []string) bool {
 	a, b = slices.Clone(a), slices.Clone(b)
 	slices.Sort(a)
@@ -243,6 +312,10 @@ func (m *manager) ensure(ctx context.Context) {
 	if len(domains) == 0 {
 		m.log.Warn("no configured hostname reaches this router's public HTTP challenge path")
 		return
+	}
+	if len(domains) > maxCertificateNames {
+		m.log.Warn("more names reach this router than one certificate holds", "left_out", domains[maxCertificateNames:])
+		domains = domains[:maxCertificateNames]
 	}
 	if !m.needsIssueFor(domains) {
 		return
@@ -445,9 +518,9 @@ func (m *manager) fulfillAuthorization(ctx context.Context, client *acme.Client,
 }
 
 // needsIssueFor keeps a valid certificate when it already covers the reachable
-// names. Names outside the signed launch configuration are never retained.
-// A configured name the certificate covers but the probe missed may be a
-// transient failure, so it blocks issuance until 5/6 of the lifetime.
+// names. A name outside m.domains is never retained.
+// A name the certificate covers but the probe missed may be a transient
+// failure, so it blocks issuance until 5/6 of the lifetime.
 func (m *manager) needsIssueFor(domains []string) bool {
 	leaf, err := m.diskLeaf()
 	if err != nil || bytes.Equal(leaf.RawIssuer, leaf.RawSubject) {
