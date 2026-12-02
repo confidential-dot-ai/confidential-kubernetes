@@ -14,7 +14,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/cmdsutil"
+	"k8s.io/apimachinery/pkg/util/validation"
 )
 
 // Dir holds containerd's per-registry host files for this boot.
@@ -80,7 +80,7 @@ func checkRegistry(registry string) error {
 	if hasPort && !canonicalPort(port) {
 		return fmt.Errorf("%q must name a port 1..65535 without leading zeros", registry)
 	}
-	return cmdsutil.ValidateHostname(host)
+	return checkHostname(host)
 }
 
 // parseEndpoint accepts http or https, an explicit <host>:<port> whose host
@@ -101,16 +101,29 @@ func parseEndpoint(endpoint string) (*url.URL, error) {
 	if !ok || !canonicalPort(port) {
 		return nil, fmt.Errorf("%q must name a port 1..65535 without leading zeros", endpoint)
 	}
-	if _, err := netip.ParseAddr(host); err == nil {
-		if err := cmdsutil.ValidateRoutableIPv4(host); err != nil {
-			return nil, fmt.Errorf("%q host %w", endpoint, err)
+	if addr, err := netip.ParseAddr(host); err == nil {
+		if !addr.Is4() || !addr.IsGlobalUnicast() {
+			return nil, fmt.Errorf("%q host must be a routable IPv4 address", endpoint)
 		}
 		return u, nil
 	}
-	if err := cmdsutil.ValidateHostname(host); err != nil {
+	if err := checkHostname(host); err != nil {
 		return nil, fmt.Errorf("%q host %w", endpoint, err)
 	}
 	return u, nil
+}
+
+// checkHostname accepts a lowercase DNS name of RFC 1123 labels.
+func checkHostname(name string) error {
+	if name == "" || len(name) > 253 {
+		return fmt.Errorf("%q must be a DNS name of 1..253 characters", name)
+	}
+	for _, label := range strings.Split(name, ".") {
+		if problems := validation.IsDNS1123Label(label); len(problems) > 0 {
+			return fmt.Errorf("%q label %q %s", name, label, strings.Join(problems, "; "))
+		}
+	}
+	return nil
 }
 
 func canonicalPort(text string) bool {
