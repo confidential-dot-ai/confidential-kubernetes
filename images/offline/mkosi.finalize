@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Append [verify.site] to the guest's measured attestation-api configuration so
+# the verifier loads the boot-staged /run/attestation-api/generation.json.
+set -euo pipefail
+
+ta=0
+worker=0
+[ -f "$BUILDROOT/etc/systemd/system/ta.service" ] && ta=1
+[ -f "$BUILDROOT/usr/lib/c8s/worker-image" ] && worker=1
+if [ "$ta" = "$worker" ]; then
+    echo "images/offline/mkosi.finalize: image must contain exactly one of the TA and worker profiles" >&2
+    exit 1
+fi
+
+config="$BUILDROOT/etc/attestation-api/config.toml"
+grep -qx 'bind = "127.0.0.1:8400"' "$config" \
+    || { echo "images/offline/mkosi.finalize: expected loopback bind in $config" >&2; exit 1; }
+if grep -qE '^\[verify\.site\]' "$config"; then
+    echo "images/offline/mkosi.finalize: $config already declares [verify.site]" >&2
+    exit 1
+fi
+
+local_gpu=false
+[ "$worker" = 1 ] && local_gpu=true
+
+cat >>"$config" <<EOF
+
+[verify.site]
+generation = "/run/attestation-api/generation.json"
+local_gpu_verification = $local_gpu
+EOF

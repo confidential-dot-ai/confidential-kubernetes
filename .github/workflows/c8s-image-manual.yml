@@ -24,6 +24,11 @@ on:
         required: false
         type: boolean
         default: false
+      offline:
+        description: "Build generic offline (site-mode, TDX-only) TA and worker images; publishes :sha-<ref>-offline[-tdx][-kubevirt] tags without moving floating tags."
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -56,5 +61,6 @@ jobs:
       c8s_ref: ${{ inputs.c8s_ref }}
       confos_ref: ${{ inputs.confos_ref }}
       gate: ${{ inputs.gate }}
+      offline: ${{ inputs.offline }}
     secrets:
       MODULE_SIG_KEY_PEM: ${{ secrets.MODULE_SIG_KEY_PEM }}

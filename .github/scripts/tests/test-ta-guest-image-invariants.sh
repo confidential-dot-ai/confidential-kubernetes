@@ -8,7 +8,7 @@ fixture=$(mktemp -d)
 trap 'rm -rf -- "$fixture"' EXIT
 mkdir -p "$fixture/.github" "$fixture/confos/mkosi/initrd/mkosi.extra" \
          "$fixture/images/node-guest/worker"
-cp -a "$repo_dir/images/ta-guest" "$fixture/images/"
+cp -a "$repo_dir/images/ta-guest" "$repo_dir/images/offline" "$fixture/images/"
 cp -a "$repo_dir/.github/scripts" "$fixture/.github/"
 cp "$(cd "$repo_dir/confos" && pwd -P)/mkosi/initrd/mkosi.extra/init" \
    "$fixture/confos/mkosi/initrd/mkosi.extra/init"
@@ -167,6 +167,9 @@ resolve_without_vsock() {
 drift_from_the_bare_kernel() {
   echo 'CONFIG_EXAMPLE_NEW_SYMBOL=y' >> confos/kernel/config-x86_64.snapshot
 }
+add_package_to_offline_profile() {
+  printf '[Content]\nPackages=openssh-server\n' >> images/offline/mkosi.conf
+}
 
 if ! run_gate; then
   cat "$fixture/output"
@@ -242,5 +245,7 @@ rejects "a resolved kernel without virtio vsock" \
   "plus vsock and nothing else" resolve_without_vsock
 rejects "a snapshot stale against confos's bare kernel" \
   "plus vsock and nothing else" drift_from_the_bare_kernel
+rejects "a package added to the offline profile" \
+  "must add no packages" add_package_to_offline_profile
 
 echo "$tests ta-image invariant assertions passed"

@@ -25,8 +25,17 @@ if [ "${profiles[*]}" != "attest ta" ]; then
   exit 1
 fi
 mapfile -t profile_dirs < <(grep -oE -- '--profile-dir "[^"]+"' "$build" | cut -d'"' -f2)
-if [[ "${profile_dirs[*]}" != '$site_dir $IMAGE_DIR/ta' ]]; then
-  echo "::error::$build must stage a profile dir named ta, plus the optional generated site profile; got: ${profile_dirs[*]}"
+if [[ "${profile_dirs[*]}" != '$IMAGE_DIR/../offline $IMAGE_DIR/ta' ]]; then
+  echo "::error::$build must stage a profile dir named ta, plus the optional generic offline profile; got: ${profile_dirs[*]}"
+  exit 1
+fi
+offline_profile=images/offline
+if [ -e "$offline_profile/mkosi.conf.d" ] || grep -qE '^[[:space:]]*Packages[[:space:]]*=' "$offline_profile/mkosi.conf"; then
+  echo "::error::$offline_profile must add no packages beyond the base, attest and ta profiles"
+  exit 1
+fi
+if [ ! -x "$offline_profile/mkosi.finalize" ]; then
+  echo "::error::$offline_profile/mkosi.finalize must be executable"
   exit 1
 fi
 if grep -qF -- '"$@"' "$build"; then

@@ -55,9 +55,8 @@
 #   C8S_IMAGES_DIR=... local OCI layouts for c8s-operator and armtls-mesh,
 #                      tagged with C8S_REF. Requires C8S_BINARY. The repro gate
 #                      shares these container inputs between both builds.
-#   C8S_SITE_PROFILE=... the generated site-offline profile directory, see
-#                      docs/offline/guest.md. TDX worker only, and the build
-#                      then takes no extra arguments.
+#   C8S_OFFLINE=1      Build the offline (site-mode) worker image, TDX worker
+#                      only. See docs/offline/site-collateral.md.
 #   CONFOS_DIR=...     confos checkout to build with (default: sibling of this
 #                      repo's checkout).
 #   MODULE_SIG_KEY_PEM / MODULE_SIG_KEY
@@ -98,13 +97,14 @@ fi
 IMAGE_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 CONFOS_DIR=${CONFOS_DIR:-"$IMAGE_DIR/../../../confidential-os-builder"}
 [ -x "$CONFOS_DIR/bin/confos" ] || { echo "images/node-guest/build: confos checkout not found at $CONFOS_DIR (set CONFOS_DIR)" >&2; exit 1; }
-is_tdx_worker() { [ "$C8S_PROFILE" = worker ] && [ "$C8S_PLATFORM" = tdx ]; }
-site_profile=()
-if [ -n "${C8S_SITE_PROFILE:-}" ]; then
-    site_dir=$("$IMAGE_DIR/../../scripts/airgap/check-site-profile" "$C8S_SITE_PROFILE")
-    is_tdx_worker || { echo "site-offline requires a TDX worker and the generated site-offline profile" >&2; exit 1; }
-    [ "$#" = 0 ] || { echo "site-offline requires a fixed worker profile stack" >&2; exit 1; }
-    site_profile=(--profile-dir "$site_dir")
+offline_profile=()
+if [ "${C8S_OFFLINE:-}" = 1 ]; then
+    [ "$C8S_PROFILE" = worker ] && [ "$C8S_PLATFORM" = tdx ] \
+        || { echo "images/node-guest/build: C8S_OFFLINE=1 requires a TDX worker" >&2; exit 1; }
+    offline_profile=(--profile-dir "$IMAGE_DIR/../offline")
+elif [ -n "${C8S_OFFLINE:-}" ]; then
+    echo "images/node-guest/build: C8S_OFFLINE must be 1 or unset, got '$C8S_OFFLINE'" >&2
+    exit 1
 fi
 cd "$CONFOS_DIR"
 FRAGMENT="$IMAGE_DIR/kernel/c8s.config"
@@ -128,7 +128,7 @@ if [ "$C8S_PROFILE" = pod ]; then
     PROFILES+=(--profile pod)
     PROFILE_DIRS+=(--profile-dir "$IMAGE_DIR/pod")
 fi
-PROFILE_DIRS+=("${site_profile[@]}")
+PROFILE_DIRS+=("${offline_profile[@]}")
 # Fingerprint-gated: the module build must rerun iff the kernel, the fetch
 # script (NVIDIA pins), or the signing cert changed. The kernel manifest
 # covers the kernel side; signatures are deterministic, so a staged tree
@@ -151,12 +151,7 @@ else
     cp -a mkosi/base/mkosi.local/mkosi.extra "$GPU_MIRROR"
     echo "$GPU_FPR" > "$GPU_STAMP"
 fi
-if [ -n "${C8S_SITE_PROFILE:-}" ]; then
-    # Force attest-gpu's pinned OCI sync, including its matching libnvat and ICU.
-    rm -f mkosi/base/mkosi.local/mkosi.extra/usr/local/bin/attestation-api
-else
-    bin/confos-fetch-attest-gpu
-fi
+bin/confos-fetch-attest-gpu
 if [ -n "${C8S_BINARY:-}" ]; then
     install -D -m 0755 "$C8S_BINARY" mkosi/base/mkosi.local/mkosi.extra/usr/local/bin/c8s
 fi

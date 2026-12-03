@@ -72,9 +72,9 @@ the digest with the one the workstation printed.
 
 ## Create the cluster
 
-Build the Trust Authority and worker images with an attestation API that runs
-in site mode: its configuration holds a `[verify.site]` table of exactly two
-keys. In the worker image:
+Build the Trust Authority and worker images with `C8S_OFFLINE=1` (or dispatch
+`c8s-image-manual.yml` with `offline=true`) so `images/offline/mkosi.finalize`
+adds `[verify.site]` to `/etc/attestation-api/config.toml`. In the worker image:
 
 ```toml
 [verify.site]

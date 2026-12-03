@@ -43,6 +43,7 @@ jobs:
               - ".github/actions/relevant-changes/**"
               - "images/node-guest/**"
               - "images/ta-guest/**"
+              - "images/offline/**"
               - "internal/cmds/ta/**"
               - "test/e2e/**"
               - "test/conformance/**"
