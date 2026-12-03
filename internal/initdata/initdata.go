@@ -182,39 +182,48 @@ func decodeKeys(configuration []byte, out any) error {
 // carries, which makes its cluster offline; nil for a connected cluster.
 // The file is returned byte for byte.
 func LaunchGeneration(launchFile []byte) ([]byte, error) {
+	file, _, err := launchGeneration(launchFile)
+	return file, err
+}
+
+func launchGeneration(launchFile []byte) ([]byte, *generation.Generation, error) {
 	configuration, _, err := Read(launchFile)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var carried struct {
 		Collateral yaml.Node `yaml:"collateral"`
 	}
 	if err := decodeKeys(configuration, &carried); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if keyIsAbsent := carried.Collateral.IsZero(); keyIsAbsent {
-		return nil, nil
+		return nil, nil, nil
 	}
 	if !isString(carried.Collateral) {
-		return nil, errors.New("the configuration the launch file carries names a collateral that is not a generation file")
+		return nil, nil, errors.New("the configuration the launch file carries names a collateral that is not a generation file")
 	}
 	file := []byte(carried.Collateral.Value)
-	if _, err := generation.Parse(file); err != nil {
-		return nil, fmt.Errorf("the configuration the launch file carries names a collateral that is not a generation file: %w", err)
+	parsed, err := generation.Parse(file)
+	if err != nil {
+		return nil, nil, fmt.Errorf("the configuration the launch file carries names a collateral that is not a generation file: %w", err)
 	}
-	return file, nil
+	return file, parsed, nil
 }
 
 // CheckOfflineFamily refuses family for a launch file that carries a
-// generation: an offline cluster runs on TDX only.
+// generation for another family: an offline cluster runs on the family whose
+// vendor objects its generation holds.
 func CheckOfflineFamily(launchFile []byte, family teetypes.Family) error {
-	generation, err := LaunchGeneration(launchFile)
+	_, carried, err := launchGeneration(launchFile)
 	if err != nil {
 		return err
 	}
-	isOffline := generation != nil
-	if isOffline && family != teetypes.FamilyTDX {
-		return fmt.Errorf("an offline cluster runs on %s only, not on %s", teetypes.FamilyTDX, family)
+	if isConnected := carried == nil; isConnected {
+		return nil
+	}
+	if required := carried.Platform().Family(); family != required {
+		return fmt.Errorf("an offline cluster runs on %s only, not on %s", required, family)
 	}
 	return nil
 }

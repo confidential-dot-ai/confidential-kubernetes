@@ -7,6 +7,7 @@ import (
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/fileutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/generation"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/localverify"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/taconfig"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/operatorauth"
 )
@@ -58,6 +59,10 @@ func write(opts options) error {
 	if opts.collateral != "" {
 		if generationFile, err = generation.ReadFile(opts.collateral); err != nil {
 			return fmt.Errorf("--collateral: %w", err)
+		}
+		// INVARIANT: a launch file carries only a generation operator commands can verify with.
+		if _, err := localverify.SourceOf(generationFile); err != nil {
+			return fmt.Errorf("--collateral %s: %w", opts.collateral, err)
 		}
 	}
 	config, pin, err := taconfig.Build(taconfig.Inputs{
