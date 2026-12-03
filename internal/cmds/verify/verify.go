@@ -161,22 +161,25 @@ policy, then reports the verdict.
 Verification runs in-process using attestation-go — the Go port of the
 attestation-rs engine the cluster runs. It auto-detects the platform and AMD
 product — including Zen4c (Siena/Bergamo), which stock go-sev-guest cannot — so
-the product line never has to be supplied by hand, and it fetches the VCEK for a
-bare report from AMD KDS (bounded by --timeout), so the machine running it needs
-outbound HTTPS to kdsintf.amd.com (no container runtime required). TDX evidence
+the product line never has to be supplied by hand. For a connected cluster it
+fetches the VCEK for a bare report from AMD KDS (bounded by --timeout), so the
+machine running it needs outbound HTTPS to kdsintf.amd.com (no container
+runtime required). TDX evidence
 requires Intel's UpToDate TCB status by default, using fresh PCS collateral
 from api.trustedservices.intel.com and certificates.trustedservices.intel.com
 (bounded by --timeout), or from --intel-collateral-mirror when set. A target in
 an offline cluster is verified from the cluster's generation file alone, judged
 at its preparation time: the pin of its Trust Authority carries the file, and
---collateral names it for any other target. --tdx-offline skips the Intel TCB
+--collateral names it for any other target. On SEV-SNP the report must come
+from a chip and reported TCB the file enrolls, verified with the enrolled VCEK
+and never a VCEK the evidence carries. --tdx-offline skips the Intel TCB
 status check.
 
 Evidence sources:
   https://host:port      GET the discovery endpoint (/v1/discovery — cert +
                          evidence with the VCEK inline), or, in --mode armtls-cert,
-                         dial the armTLS serving cert (bare report; the VCEK is
-                         fetched from AMD KDS). Default mode: ta → armtls-cert,
+                         dial the armTLS serving cert (bare report; a connected
+                         cluster's VCEK is fetched from AMD KDS). Default mode: ta → armtls-cert,
                          lb → discovery, auto → discovery then serving cert.
   --from-file FILE       verify a saved PEM cert or attestation-response JSON.
                          With --mode attest-lb, also pass the

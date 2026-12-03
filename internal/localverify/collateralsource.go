@@ -2,6 +2,7 @@ package localverify
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,7 +20,8 @@ type CollateralSource interface {
 }
 
 // SourceOf selects the collateral source of a cluster from the generation
-// file its launch file carries: nil for a connected cluster.
+// file its launch file carries: nil for a connected cluster. An AMD
+// generation's objects are checked here, before any evidence is verified.
 func SourceOf(generationFile []byte) (CollateralSource, error) {
 	if generationFile == nil {
 		return Vendors{}, nil
@@ -28,7 +30,18 @@ func SourceOf(generationFile []byte) (CollateralSource, error) {
 	if err != nil {
 		return nil, fmt.Errorf("generation file: %w", err)
 	}
-	return offline{generation: parsed}, nil
+	switch platform := parsed.Platform(); platform {
+	case teetypes.PlatformSNP:
+		checked, err := CheckAMDGeneration(parsed)
+		if err != nil {
+			return nil, fmt.Errorf("generation file: %w", err)
+		}
+		return offlineSNP{generation: checked}, nil
+	case teetypes.PlatformTDX:
+		return offlineTDX{generation: parsed}, nil
+	default:
+		return nil, fmt.Errorf("generation file: no offline verifier for %s", platform)
+	}
 }
 
 // Vendors is the collateral source of a connected cluster: the vendors'
@@ -39,15 +52,15 @@ func (Vendors) Verify(ctx context.Context, platform string, evidence json.RawMes
 	return VerifyWithCollateralExpiry(ctx, platform, evidence, p)
 }
 
-// offline is the collateral source of an offline cluster: the objects of its
-// generation, judged at the generation's preparation time.
-type offline struct {
+// offlineTDX is the collateral source of an offline cluster on TDX: the Intel
+// objects of its generation, judged at the generation's preparation time.
+type offlineTDX struct {
 	generation *generation.Generation
 }
 
 // INVARIANT: an offline verdict reads the generation alone: TDX evidence,
 // an UpToDate status, at the generation's preparation time.
-func (o offline) Verify(ctx context.Context, platform string, evidence json.RawMessage, p Params) (*teetypes.VerificationResult, *time.Time, error) {
+func (o offlineTDX) Verify(ctx context.Context, platform string, evidence json.RawMessage, p Params) (*teetypes.VerificationResult, *time.Time, error) {
 	if teetypes.NormalizePlatform(platform) != teetypes.PlatformTDX {
 		return nil, nil, fmt.Errorf("an offline cluster verifies TDX evidence only, received %q", platform)
 	}
@@ -75,4 +88,40 @@ func refuseWeakerThanUpToDate(statuses []teetypes.TdxTcbStatus) error {
 		}
 	}
 	return nil
+}
+
+// offlineSNP is the collateral source of an offline cluster on SEV-SNP: the
+// VCEKs its generation enrolls, judged at the generation's preparation time.
+type offlineSNP struct {
+	generation CheckedAMDGeneration
+}
+
+// INVARIANT: an offline SNP verdict reads the generation alone: bare-metal SNP
+// evidence whose report verifies with an enrolled VCEK. A VCEK in the evidence
+// is ignored.
+func (o offlineSNP) Verify(ctx context.Context, platform string, evidence json.RawMessage, p Params) (*teetypes.VerificationResult, *time.Time, error) {
+	if teetypes.NormalizePlatform(platform) != teetypes.PlatformSNP {
+		return nil, nil, fmt.Errorf("an offline cluster on SEV-SNP verifies bare-metal SNP evidence only, received %q", platform)
+	}
+	report, err := reportOf(evidence)
+	if err != nil {
+		return nil, nil, err
+	}
+	result, err := VerifySiteSNPReport(ctx, report, o.generation, p)
+	return result, nil, err
+}
+
+// reportOf is the raw report of bare-metal SNP evidence.
+func reportOf(evidence json.RawMessage) ([]byte, error) {
+	var envelope struct {
+		AttestationReport string `json:"attestation_report"`
+	}
+	if err := json.Unmarshal(evidence, &envelope); err != nil {
+		return nil, fmt.Errorf("decode SNP evidence: %w", err)
+	}
+	report, err := base64.StdEncoding.DecodeString(envelope.AttestationReport)
+	if err != nil {
+		return nil, fmt.Errorf("decode SNP evidence: attestation_report: %w", err)
+	}
+	return report, nil
 }
