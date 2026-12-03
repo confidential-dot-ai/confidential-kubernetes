@@ -820,12 +820,12 @@ jobs:
           key: ${{ runner.os }}-tools-v2-mkosi-${{ steps.pins.outputs.mkosi }}-${{ hashFiles('confidential-os-builder/mkosi/kernel-builder/mkosi.conf','confidential-os-builder/mkosi/kernel-builder/mkosi.sandbox/**') }}
 
       - name: Cache kernel
-        # The Trust Authority image passes no kernel fragment, so this flavor's inputs are
-        # confos's own kernel configs; it shares nothing with the worker's.
+        # Every input of confos's kernel fingerprint for the Trust Authority's
+        # own fragment and lineage snapshot; it shares nothing with the worker's.
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: confidential-os-builder/output/kernel
-          key: ${{ runner.os }}-kernel-v3-ta-mkosi-${{ steps.pins.outputs.mkosi }}-${{ hashFiles('confidential-os-builder/mkosi/kernel-builder/mkosi.conf','confidential-os-builder/mkosi/kernel-builder/mkosi.sandbox/**','confidential-os-builder/kernel/required.config','confidential-os-builder/kernel/hardening.config','confidential-os-builder/kernel/confidential.config','confidential-os-builder/kernel/config-x86_64.snapshot','confidential-os-builder/kernel/randstruct.seed','confidential-os-builder/kernel/version') }}
+          key: ${{ runner.os }}-kernel-v3-ta-mkosi-${{ steps.pins.outputs.mkosi }}-${{ hashFiles('confidential-os-builder/mkosi/kernel-builder/mkosi.conf','confidential-os-builder/mkosi/kernel-builder/mkosi.sandbox/**','confidential-os-builder/kernel/required.config','confidential-os-builder/kernel/hardening.config','confidential-os-builder/kernel/confidential.config','c8s/images/ta-guest/kernel/ta.config','c8s/images/ta-guest/kernel/config-x86_64-ta.snapshot','confidential-os-builder/kernel/randstruct.seed','confidential-os-builder/kernel/version') }}
 
       - name: Rebuild the kernel when its toolchain is gone
         if: steps.tools-tree.outputs.cache-hit != 'true'

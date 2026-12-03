@@ -33,6 +33,37 @@ if grep -qF -- '"$@"' "$build"; then
   exit 1
 fi
 
+# The kernel is confos's bare kernel plus vsock, the one interface the host
+# collateral cache needs, and nothing else: one fragment, setting exactly the
+# vsock symbols, whose committed resolved config differs from confos's bare
+# snapshot by exactly the vsock lines. confos rewrites the snapshot on every
+# build, so a confos pin or fragment change that resolves to anything more
+# shows up here as a diff to review.
+fragment="$image/kernel/ta.config"
+snapshot="$image/kernel/config-x86_64-ta.snapshot"
+bare=confos/kernel/config-x86_64.snapshot
+fragments=$({ grep -oE -- '--kernel-config-fragment [^ ]+' "$build" || true; } | awk '{print $2}' | tr '\n' ' ')
+if [ "$fragments" != '"$IMAGE_DIR/kernel/ta.config" ' ]; then
+  echo "::error::$build must pass exactly one kernel fragment, \$IMAGE_DIR/kernel/ta.config, got: ${fragments:-none}"
+  exit 1
+fi
+symbols=$({ grep -E '^(CONFIG_|# CONFIG_[A-Z0-9_]+ is not set$)' "$fragment" || true; } | LC_ALL=C sort | tr '\n' ';')
+if [ "$symbols" != '# CONFIG_VSOCKETS_DIAG is not set;# CONFIG_VSOCKETS_LOOPBACK is not set;CONFIG_VIRTIO_VSOCKETS=y;CONFIG_VSOCKETS=y;' ]; then
+  echo "::error::$fragment may set the vsock symbols only (VSOCKETS and VIRTIO_VSOCKETS on, VSOCKETS_DIAG and VSOCKETS_LOOPBACK off), got: ${symbols:-none}"
+  exit 1
+fi
+if [ ! -f "$snapshot" ] || [ ! -f "$bare" ]; then
+  echo "::error::$snapshot and confos's $bare must both exist; the gate compares the Trust Authority kernel with confos's bare one"
+  exit 1
+fi
+removed=$(LC_ALL=C comm -23 <(LC_ALL=C sort "$bare") <(LC_ALL=C sort "$snapshot") | tr '\n' ';')
+added=$(LC_ALL=C comm -13 <(LC_ALL=C sort "$bare") <(LC_ALL=C sort "$snapshot") | tr '\n' ';')
+if [ "$removed" != '# CONFIG_VSOCKETS is not set;' ] \
+   || [ "$added" != '# CONFIG_VHOST_VSOCK is not set;# CONFIG_VSOCKETS_DIAG is not set;# CONFIG_VSOCKETS_LOOPBACK is not set;CONFIG_VIRTIO_VSOCKETS=y;CONFIG_VIRTIO_VSOCKETS_COMMON=y;CONFIG_VSOCKETS=y;' ]; then
+  echo "::error::$snapshot must be confos's bare kernel config plus vsock and nothing else; rebuild the image at the pinned confos and commit the snapshot it writes. Removed: ${removed:-none} Added: ${added:-none}"
+  exit 1
+fi
+
 # The Trust Authority is one static binary. The profile adds one package,
 # chrony, because every leaf's validity is stamped from this VM's clock, and
 # enables no unit beyond chrony, the path unit restarting it on its fallback

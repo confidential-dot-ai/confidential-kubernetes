@@ -12,6 +12,8 @@ cp -a "$repo_dir/images/ta-guest" "$fixture/images/"
 cp -a "$repo_dir/.github/scripts" "$fixture/.github/"
 cp "$(cd "$repo_dir/confos" && pwd -P)/mkosi/initrd/mkosi.extra/init" \
    "$fixture/confos/mkosi/initrd/mkosi.extra/init"
+mkdir -p "$fixture/confos/kernel"
+cp "$repo_dir/confos/kernel/config-x86_64.snapshot" "$fixture/confos/kernel/"
 cp "$repo_dir/images/node-guest/worker/mkosi.finalize" "$fixture/images/node-guest/worker/"
 pristine="$fixture/pristine"
 mkdir "$pristine"
@@ -104,6 +106,32 @@ stage_the_tag_instead() {
   sed -i 's|"\$ATTESTATION_API_DIGEST"|"$(resolve_published ghcr.io/confidential-dot-ai/attestation-api sha-c52cd8e)"|' \
     images/ta-guest/ta/mkosi.sync
 }
+drop_the_kernel_fragment() {
+  sed -i '/--kernel-config-fragment/d' images/ta-guest/build
+}
+add_a_second_kernel_fragment() {
+  # shellcheck disable=SC2016 # Literal sed pattern, not an expansion.
+  sed -i 's|^\(    --kernel-config-fragment "$IMAGE_DIR/kernel/ta.config" \\\)$|\1\n    --kernel-config-fragment "$IMAGE_DIR/kernel/dev.config" \\|' \
+    images/ta-guest/build
+}
+enable_another_kernel_symbol() {
+  echo 'CONFIG_VIRTIO_FS=y' >> images/ta-guest/kernel/ta.config
+}
+enable_vsock_diag() {
+  sed -i 's|^# CONFIG_VSOCKETS_DIAG is not set$|CONFIG_VSOCKETS_DIAG=y|' \
+    images/ta-guest/kernel/ta.config
+}
+resolve_another_symbol() {
+  sed -i 's|^# CONFIG_VIRTIO_BALLOON is not set$|CONFIG_VIRTIO_BALLOON=y|' \
+    images/ta-guest/kernel/config-x86_64-ta.snapshot
+}
+resolve_without_vsock() {
+  sed -i 's|^CONFIG_VIRTIO_VSOCKETS=y$|# CONFIG_VIRTIO_VSOCKETS is not set|' \
+    images/ta-guest/kernel/config-x86_64-ta.snapshot
+}
+drift_from_the_bare_kernel() {
+  echo 'CONFIG_EXAMPLE_NEW_SYMBOL=y' >> confos/kernel/config-x86_64.snapshot
+}
 
 if ! run_gate; then
   cat "$fixture/output"
@@ -147,5 +175,19 @@ rejects "an attester pinned apart from the node images" \
   "must flow from images/ta-guest/build" pin_a_separate_attester
 rejects "an attester staged from a tag instead of the pinned digest" \
   "must flow from images/ta-guest/build" stage_the_tag_instead
+rejects "a build without the kernel fragment" \
+  "must pass exactly one kernel fragment" drop_the_kernel_fragment
+rejects "a second kernel fragment" \
+  "must pass exactly one kernel fragment" add_a_second_kernel_fragment
+rejects "a fragment enabling more than vsock" \
+  "may set the vsock symbols only" enable_another_kernel_symbol
+rejects "a fragment enabling vsock diagnostics" \
+  "may set the vsock symbols only" enable_vsock_diag
+rejects "a resolved kernel with another symbol on" \
+  "plus vsock and nothing else" resolve_another_symbol
+rejects "a resolved kernel without virtio vsock" \
+  "plus vsock and nothing else" resolve_without_vsock
+rejects "a snapshot stale against confos's bare kernel" \
+  "plus vsock and nothing else" drift_from_the_bare_kernel
 
 echo "$tests ta-image invariant assertions passed"
