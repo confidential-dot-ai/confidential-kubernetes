@@ -312,6 +312,7 @@ install -m 0644 "$TMP/floor-template.yaml" "$CACHE_DIR/floor-template.yaml"
 "$C8S" worker floor \
     --floor-template "$TMP/floor-template.yaml" \
     --static-pods "$STATIC_PODS" \
+    --image-root "$STAGE_DIR" \
     --out "$STAGE_DIR/usr/lib/c8s/image-policy.yaml"
 printf '{"schema":"c8s.allowlist/v1","workloads":{}}\n' > "$STAGE_DIR/usr/lib/c8s/allowlist-seed.json"
 install -D -m 0644 -t "$STAGE_DIR/usr/lib/c8s/router-nginx" "$RENDER"/router-nginx/*

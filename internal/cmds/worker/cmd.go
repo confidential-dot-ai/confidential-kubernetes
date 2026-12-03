@@ -119,14 +119,17 @@ func (d draft) render() ([]byte, error) {
 
 // NewFloorCmd returns `worker floor`, run when a worker image is built.
 func NewFloorCmd() *cobra.Command {
-	var floorTemplatePath, staticPodDir, out string
+	var floorTemplatePath, staticPodDir, imageRoot, out string
 	cmd := &cobra.Command{
 		Use:   "floor",
 		Short: "Build a worker image's NRI floor",
 		Long: `Build a worker image's NRI floor from the image's floor template, its
 digests filled in. The floor keeps the template's settings, holds an entry
 pinning each static pod template in --static-pods, and leaves the mesh's
-resolver and cluster ranges to worker stage. The template's platform role
+resolver and cluster ranges to worker stage. With --image-root, each host
+source is pinned as containerd binds it on the image staged there, where a
+path whose last component is a symlink binds its target; without it, host
+sources are pinned as written. The template's platform role
 entries stay out of the floor: a cluster admits them from the component set
 'c8s node-image render' publishes. It refuses a template key it does not know
 and a static pod template it cannot pin.`,
@@ -141,7 +144,7 @@ and a static pod template it cannot pin.`,
 			if err != nil {
 				return err
 			}
-			floor, err := Floor(template, staticPods)
+			floor, err := Floor(template, staticPods, imageRoot)
 			if err != nil {
 				return err
 			}
@@ -151,6 +154,7 @@ and a static pod template it cannot pin.`,
 	f := cmd.Flags()
 	f.StringVar(&floorTemplatePath, "floor-template", "", "the worker image's NRI floor template, its digests filled in")
 	f.StringVar(&staticPodDir, "static-pods", "", "the worker image's static pod templates, as stage reads them")
+	f.StringVar(&imageRoot, "image-root", "", "the worker image's staged root, whose symlinks decide the host sources containerd binds (default: pin host sources as written)")
 	f.StringVar(&out, "out", "", "file to write the worker's floor to")
 	cmdsutil.RequireFlags(cmd, "floor-template", "static-pods", "out")
 	return cmd
