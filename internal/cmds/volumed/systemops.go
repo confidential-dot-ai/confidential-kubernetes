@@ -72,10 +72,12 @@ func (s SystemOps) CryptClose(ctx context.Context, mapper string) error {
 	return s.run(ctx, "cryptsetup", nil, "close", mapper)
 }
 
-// VerityOpen creates the dm-verity mapping over the crypt device.
+// VerityOpen creates the dm-verity mapping over the crypt device, or over an
+// unencrypted volume's own device.
 //
 // Data and hash device are the same device: the tree was appended to the
-// filesystem before encryption, so it sits at HashOffset within the plaintext.
+// filesystem, before any encryption, so it sits at HashOffset within the
+// image dataDev presents.
 func (s SystemOps) VerityOpen(ctx context.Context, dataDev, mapper string, v volume.Verity) error {
 	return s.run(ctx, "veritysetup", nil, verityOpenArgs(dataDev, mapper, v)...)
 }
@@ -179,9 +181,16 @@ func cryptOpenArgs(device, mapper string, readOnly bool) []string {
 // --no-superblock is why the geometry is passed: the alternative is reading it
 // from a superblock on the device, which the host writes. Everything here comes
 // from the attested blob instead.
+//
+// --shared is passed on every verity open, though only an unencrypted volume
+// needs it: there pods share the disk itself, each through its own mapping, as
+// --shared does for dm-crypt. An encrypted volume's verity sits on its pod's
+// own crypt mapping, which nothing else claims. A verity mapping is read-only,
+// so sharing its data device is safe. It needs cryptsetup 2.7.4 or later.
 func verityOpenArgs(dataDev, mapper string, v volume.Verity) []string {
 	return []string{
 		"open", dataDev, mapper, dataDev, v.RootHash,
+		"--shared",
 		"--no-superblock",
 		"--format", "1",
 		"--hash", "sha256",
