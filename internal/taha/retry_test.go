@@ -12,7 +12,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cdschain"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/cdschain"
 )
 
 type retryStore struct {

@@ -15,12 +15,12 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cdschain"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/cmdsutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/taconn"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/fileutil"
 	haapi "github.com/confidential-dot-ai/confidential-kubernetes/internal/taha"
 	pkgallowlist "github.com/confidential-dot-ai/confidential-kubernetes/pkg/allowlist"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/cdschain"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/operatorauth"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/routes"
 )

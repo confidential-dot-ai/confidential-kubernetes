@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/confidential-dot-ai/attestation-go/refvalues"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/taidentity"
 )
 
 var ErrNoTAAddress = errors.New("names no <host>:<port> a Trust Authority serves on")
@@ -40,7 +41,7 @@ func (c TA) Parse() (TAEndpoint, error) {
 	if c.Address == "" {
 		return TAEndpoint{}, fmt.Errorf("ta.address %w", ErrNoTAAddress)
 	}
-	host, port, err := SplitTAAddress(c.Address)
+	host, port, err := taidentity.SplitAddress(c.Address)
 	if err != nil {
 		return TAEndpoint{}, fmt.Errorf("ta.address %w", err)
 	}

@@ -9,13 +9,14 @@ import (
 	"net"
 	"net/netip"
 
-	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cdschain"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/cmdsutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/nodeservices"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/issuer"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/registrymirror"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/taconfig"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/yamlutil"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/cdschain"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/dnsname"
 )
 
 const SchemaVersion = "c8s-worker/v1"
@@ -89,7 +90,7 @@ func (d Document) validate() error {
 	if err != nil {
 		return err
 	}
-	if err := cmdsutil.ValidateHostname(d.TLSSAN); err != nil {
+	if err := dnsname.Validate(d.TLSSAN); err != nil {
 		return fmt.Errorf("tlsSAN %w", err)
 	}
 	if !(issuer.CSRPolicy{DNSSANPatterns: config.DNSSANPatterns}).AdmitsDNSName(d.TLSSAN) {

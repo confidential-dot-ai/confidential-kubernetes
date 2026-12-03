@@ -27,6 +27,7 @@ import (
 	ctrdresolver "github.com/confidential-dot-ai/confidential-kubernetes/internal/containerd"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/allowlist"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/allowlistclient"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/taidentity"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/workloadclaims"
 )
 
@@ -585,8 +586,8 @@ func TestAllowlistPullHTTPClient_RefusesWithoutPins(t *testing.T) {
 		AttestationApiURL: "http://127.0.0.1:30840",
 		Timeout:           time.Second,
 	}, testClusterDNS)
-	if !errors.Is(err, cmdsutil.ErrTAPinUnbound) {
-		t.Fatalf("err = %v, want errors.Is cmdsutil.ErrTAPinUnbound", err)
+	if !errors.Is(err, taidentity.ErrPinUnbound) {
+		t.Fatalf("err = %v, want errors.Is taidentity.ErrPinUnbound", err)
 	}
 }
 

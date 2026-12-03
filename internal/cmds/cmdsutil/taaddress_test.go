@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/taidentity"
 )
 
 // The node's endpoint mount decides, and an argument beside it is refused: a
@@ -147,45 +149,6 @@ func TestResolveTAURLPrefersTheNodesEndpoint(t *testing.T) {
 	}
 }
 
-// Where this cluster's Trust Authority serves is one host and one port: the host a name
-// a client resolves or an address it dials as it stands, so a node's packet
-// rules can admit the port and nothing wider.
-func TestSplitTAAddress(t *testing.T) {
-	for _, tc := range []struct {
-		address string
-		host    string
-		port    uint16
-		wants   string
-	}{
-		{address: "10.9.9.9:8443", host: "10.9.9.9", port: 8443},
-		{address: "ta.example.org:8443", host: "ta.example.org", port: 8443},
-		{address: "ta:8443", host: "ta", port: 8443},
-		{address: "10.9.9.9", wants: "must be <host>:<port>"},
-		{address: "ta.example.org", wants: "must be <host>:<port>"},
-		{address: "10.9.9.9:0", wants: "no Trust Authority serves on"},
-		{address: "10.9.9.9:https", wants: "no Trust Authority serves on"},
-		{address: "10.9.9.9:70000", wants: "no Trust Authority serves on"},
-		{address: "127.0.0.1:8443", host: "127.0.0.1", port: 8443},
-		{address: "[2001:db8::1]:8443", wants: "must be an IPv4 address"},
-		{address: "TA.example.org:8443", wants: "lowercase DNS name"},
-		{address: "ta_one.example.org:8443", wants: "lowercase DNS name"},
-		{address: ":8443", wants: "lowercase DNS name"},
-	} {
-		t.Run(tc.address, func(t *testing.T) {
-			host, port, err := SplitTAAddress(tc.address)
-			if tc.wants != "" {
-				if err == nil || !strings.Contains(err.Error(), tc.wants) {
-					t.Fatalf("error = %v, want it to name %q", err, tc.wants)
-				}
-				return
-			}
-			if err != nil || host != tc.host || port != tc.port {
-				t.Fatalf("host, port = %q, %d, %v; want %q, %d", host, port, err, tc.host, tc.port)
-			}
-		})
-	}
-}
-
 // A measured config names the Trust Authority by URL, and what a node's rules and its
 // clients need out of it is the endpoint.
 func TestTAURLAddress(t *testing.T) {
@@ -214,24 +177,6 @@ func TestTAURLAddress(t *testing.T) {
 	}
 }
 
-// A certificate or a server block carries a literal lowercase DNS name, never
-// an address or a pattern.
-func TestValidateHostnameTakesALowercaseDNSNameOnly(t *testing.T) {
-	for _, name := range []string{"api.example.com", "c8s.local", "a-b.example"} {
-		if err := ValidateHostname(name); err != nil {
-			t.Errorf("ValidateHostname(%q) = %v", name, err)
-		}
-	}
-	for _, name := range []string{"", "10.0.0.1", "*.example.com", "API.example.com", "a.example.com;"} {
-		if err := ValidateHostname(name); !errors.Is(err, ErrNotDNSHostname) {
-			t.Errorf("ValidateHostname(%q) = %v, want %v", name, err, ErrNotDNSHostname)
-		}
-	}
-	if err := ValidateHostname(strings.Repeat("a", 254)); err == nil {
-		t.Error("ValidateHostname took a name over the DNS length limit")
-	}
-}
-
 // A node reads addresses it may not publish; a mapped IPv6 literal is not one.
 func TestValidateIPv4TakesIPv4Text(t *testing.T) {
 	for _, raw := range []string{"192.0.2.10", "127.0.0.1", "0.0.0.0", "224.0.0.1"} {
@@ -240,8 +185,8 @@ func TestValidateIPv4TakesIPv4Text(t *testing.T) {
 		}
 	}
 	for _, raw := range []string{"2001:db8::1", "::ffff:192.0.2.1", "not-an-ip", ""} {
-		if _, err := parseIPv4(raw); !errors.Is(err, ErrNotIPv4) {
-			t.Errorf("parseIPv4(%q) = %v, want %v", raw, err, ErrNotIPv4)
+		if _, err := parseIPv4(raw); !errors.Is(err, taidentity.ErrNotIPv4) {
+			t.Errorf("parseIPv4(%q) = %v, want %v", raw, err, taidentity.ErrNotIPv4)
 		}
 	}
 }
@@ -257,8 +202,8 @@ func TestValidateRoutableIPv4PublishesReachableAddressesOnly(t *testing.T) {
 		}
 	}
 	for _, raw := range []string{"2001:db8::1", "not-an-ip"} {
-		if err := ValidateRoutableIPv4(raw); !errors.Is(err, ErrNotIPv4) {
-			t.Errorf("ValidateRoutableIPv4(%q) = %v, want %v", raw, err, ErrNotIPv4)
+		if err := ValidateRoutableIPv4(raw); !errors.Is(err, taidentity.ErrNotIPv4) {
+			t.Errorf("ValidateRoutableIPv4(%q) = %v, want %v", raw, err, taidentity.ErrNotIPv4)
 		}
 	}
 }
@@ -281,17 +226,5 @@ func TestCDSAddressCarriesTheChainPin(t *testing.T) {
 	}
 	if c, err := NodeCDSChain(plain, filepath.Join(t.TempDir(), "absent")); err != nil || c != plain {
 		t.Fatalf("no document: %v", err)
-	}
-}
-
-// Two spellings of one host and port dial one replica, so they are one
-// endpoint listed twice.
-func TestValidateCDSEndpointsComparesEndpointsAsDialled(t *testing.T) {
-	if err := ValidateCDSEndpoints([]string{"a:8443", "b:8443", "c:8443"}); err != nil {
-		t.Fatalf("three distinct endpoints: %v", err)
-	}
-	err := ValidateCDSEndpoints([]string{"a:8443", "a:08443", "b:8443"})
-	if err == nil || !strings.Contains(err.Error(), "listed twice") {
-		t.Fatalf("a:8443 beside a:08443 = %v, want it refused as listed twice", err)
 	}
 }

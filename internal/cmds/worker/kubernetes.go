@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/cmdsutil"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/dnsname"
 )
 
 // reservedRanges are the IPv4 blocks no pod or Service range may reach into:
@@ -77,7 +78,7 @@ func checkAPIServer(address string) error {
 		}
 		return nil
 	}
-	if err := cmdsutil.ValidateHostname(host); err != nil {
+	if err := dnsname.Validate(host); err != nil {
 		return fmt.Errorf("%q host %w", address, err)
 	}
 	return nil

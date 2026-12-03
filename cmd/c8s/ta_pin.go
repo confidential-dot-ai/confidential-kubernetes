@@ -11,6 +11,7 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/cmdsutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/fileutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/taconfig"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/taidentity"
 )
 
 // An install names its Trust Authority by address and pin together.
@@ -26,7 +27,7 @@ func taInstallValues(address string, pin string) (map[string]any, error) {
 		}
 		return nil, fmt.Errorf("--%s and --%s name one Trust Authority together: pass both", flagTAAddress, flagTAPin)
 	}
-	if _, _, err := cmdsutil.SplitTAAddress(address); err != nil {
+	if _, _, err := taidentity.SplitAddress(address); err != nil {
 		return nil, fmt.Errorf("--%s %w", flagTAAddress, err)
 	}
 	// The release carries the bytes that were held to a pin's rules.

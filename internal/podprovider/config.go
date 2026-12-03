@@ -19,11 +19,12 @@ import (
 	"github.com/confidential-dot-ai/attestation-go/attestation/teetypes"
 	"github.com/confidential-dot-ai/attestation-go/refvalues"
 	"github.com/confidential-dot-ai/attestation-go/runtimemeasure"
-	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cdschain"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/cmdsutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/podlaunch"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/registrymirror"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/cdschain"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/certutil"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/taidentity"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/workloadclaims"
 )
 
@@ -141,7 +142,7 @@ func (c *Config) validate() error {
 	if c.ReservedMemoryMiB == 0 {
 		c.ReservedMemoryMiB = 1024
 	}
-	if _, _, err := cmdsutil.SplitTAAddress(c.TAAddress); err != nil {
+	if _, _, err := taidentity.SplitAddress(c.TAAddress); err != nil {
 		return fmt.Errorf("taAddress %w", err)
 	}
 	if c.CDSChain != "" {

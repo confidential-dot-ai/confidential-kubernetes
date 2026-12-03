@@ -16,8 +16,8 @@ import (
 
 	"github.com/confidential-dot-ai/attestation-go/attestation/teetypes"
 	"github.com/confidential-dot-ai/attestation-go/remote"
-	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/cmdsutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/taidentity"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/types"
 )
 
@@ -133,7 +133,7 @@ func TestRunRefusesBeforeServing(t *testing.T) {
 		{
 			name:    "an unpinned Trust Authority",
 			edit:    func(c *config) { c.routing.imagePolicyFile = "" },
-			wantSub: cmdsutil.ErrTAPinUnbound.Error(),
+			wantSub: taidentity.ErrPinUnbound.Error(),
 		},
 	}
 	for _, tc := range tests {

@@ -25,6 +25,7 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/operatorauth"
 	pkgroutes "github.com/confidential-dot-ai/confidential-kubernetes/pkg/routes"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/routesclient"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/taidentity"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/workloadclaims"
 )
 
@@ -127,7 +128,7 @@ func installTAURL(values map[string]any) (string, error) {
 	if address == "" {
 		return "", fmt.Errorf("ta.address must name the Trust Authority endpoint")
 	}
-	if _, _, err := cmdsutil.SplitTAAddress(address); err != nil {
+	if _, _, err := taidentity.SplitAddress(address); err != nil {
 		return "", fmt.Errorf("ta.address %w", err)
 	}
 	return cmdsutil.TAURL(address), nil

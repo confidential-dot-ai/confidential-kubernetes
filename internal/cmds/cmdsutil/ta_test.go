@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/dnsname"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/taidentity"
 )
 
 // boundPin is the document `c8s ta config new` writes.
@@ -38,11 +40,11 @@ func TestTAParseRefusesWhatAClientCannotUse(t *testing.T) {
 		want    error
 	}{
 		{name: "no address", want: ErrNoTAAddress},
-		{name: "address without port", address: "ta.example.com", want: ErrNotHostPort},
-		{name: "ipv6 address", address: "[2001:db8::1]:8443", want: ErrNotIPv4},
-		{name: "port zero", address: "192.0.2.50:0", want: ErrPortUnserved},
+		{name: "address without port", address: "ta.example.com", want: taidentity.ErrNotHostPort},
+		{name: "ipv6 address", address: "[2001:db8::1]:8443", want: taidentity.ErrNotIPv4},
+		{name: "port zero", address: "192.0.2.50:0", want: taidentity.ErrPortUnserved},
 		{name: "loopback address", address: "127.0.0.1:8443", want: ErrNotRoutableIPv4},
-		{name: "uppercase name", address: "TA.example.com:8443", want: ErrNotDNSHostname},
+		{name: "uppercase name", address: "TA.example.com:8443", want: dnsname.ErrNotHostname},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ta := TA{Address: tc.address, Measurements: boundPin()}
