@@ -205,8 +205,8 @@ func TestRouterNginxProxyProtocol(t *testing.T) {
 				t.Fatalf("a tunnel POST past %d held ones from one client = %.40q, want tunnel_busy", limit, got)
 			}
 		}
-		other := proxyV2Header(netip.MustParseAddrPort("198.51.100.4:40000"), netip.AddrPortFrom(viaTrusted, 8444))
-		if got := router.exchange(t, viaTrusted, 8444, other, true, post+"x"); !strings.HasPrefix(got, "HTTP/1.1 200 ") {
+		second := proxyV2Header(netip.MustParseAddrPort("198.51.100.4:40000"), netip.AddrPortFrom(viaTrusted, 8444))
+		if got := router.exchange(t, viaTrusted, 8444, second, true, post+"x"); !strings.HasPrefix(got, "HTTP/1.1 200 ") {
 			t.Errorf("a tunnel POST from another client = %.40q, want 200 from its own connections", got)
 		}
 	})
