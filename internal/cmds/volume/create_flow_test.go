@@ -309,3 +309,49 @@ func TestPrintResultWarnsThatMutableHasNoIntegrity(t *testing.T) {
 		}
 	}
 }
+
+func TestRunCreateUnencryptedEscrowsTheTreeAndNoKey(t *testing.T) {
+	f := newFlowFixture(t)
+	fake := newFake()
+	cfg := f.config(fake)
+	cfg.dryRun = true
+	cfg.unencrypted = true
+
+	cmd, out := captureCmd()
+	if err := runCreate(cmd, &options{}, cfg); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	img, err := os.ReadFile(f.out)
+	if err != nil {
+		t.Fatalf("image not written: %v", err)
+	}
+	want := append(bytes.Repeat([]byte{0xA5}, fake.dataBytes), bytes.Repeat([]byte{0x5A}, fake.treeBytes)...)
+	if !bytes.Equal(img, want) {
+		t.Fatal("image is not the erofs followed by its tree, unencrypted")
+	}
+	raw, err := os.ReadFile(f.escrow)
+	if err != nil {
+		t.Fatalf("escrow not written: %v", err)
+	}
+	blob, err := DecodeBlob(raw)
+	if err != nil {
+		t.Fatalf("escrow is not a key blob: %v", err)
+	}
+	if !blob.Unencrypted || blob.Key != "" || blob.Verity == nil || blob.Verity.RootHash != fake.rootHash {
+		t.Fatalf("escrow blob = %+v, want unencrypted with the built root hash", blob)
+	}
+	if !strings.Contains(out.String(), "Trust Authority not called") {
+		t.Errorf("dry run did not say Trust Authority was skipped: %s", out.String())
+	}
+}
+
+func TestPrintResultSaysUnencryptedIsReadable(t *testing.T) {
+	var out bytes.Buffer
+	printResult(&out, createConfig{
+		name: "weights", out: "/tmp/vol.img", escrowOut: "/tmp/escrow.json", unencrypted: true,
+	}, "/tenant-a/volumes/weights", 0, Verity{DataBlocks: 4})
+	if !strings.Contains(out.String(), "the host can read the contents") {
+		t.Errorf("output does not warn the volume is readable:\n%s", out.String())
+	}
+}

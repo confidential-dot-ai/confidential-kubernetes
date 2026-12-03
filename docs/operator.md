@@ -449,6 +449,15 @@ signed document's `timeServers` follow the worker document's
 [rules](launch-configuration.md#fields), and stage names them to
 systemd-timesyncd.
 
+At a site that cannot reach the registries its images name, repeat
+`--registry-mirror <registry>=<url>`, for example
+`--registry-mirror ghcr.io=https://10.0.0.10:5000/v2/ghcr.io`, and add
+`--registry-mirror-ca ghcr.io=<pem file>` when the mirror's certificate chains
+to a private CA. The signed
+document's `registryMirrors` follow the worker document's
+[rules](launch-configuration.md#fields), and stage writes them as containerd
+host files before the guest's runtime starts.
+
 The guest starts only its attested status service: no container runtime,
 admission plugin or kubelet runs until a pod is assigned, so nothing can start a
 sandbox or container before then.

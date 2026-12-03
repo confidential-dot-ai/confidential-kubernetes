@@ -18,6 +18,7 @@ import (
 	"github.com/confidential-dot-ai/attestation-go/runtimemeasure"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/cmdsutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/fileutil"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/registrymirror"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/timeserver"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/certutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/operatorauth"
@@ -48,6 +49,10 @@ type PodBundleOptions struct {
 	CDSChain string
 	// TimeServers are plain NTP servers, as --time-server takes them.
 	TimeServers []string
+	// RegistryMirrors are <registry>=<url> values, as --registry-mirror takes them.
+	RegistryMirrors []string
+	// RegistryMirrorCAs are <registry>=<file> values, as --registry-mirror-ca takes them.
+	RegistryMirrorCAs []string
 }
 
 // NewPodBundle writes a signed role-pod document. It names no pod: the guest
@@ -70,6 +75,13 @@ func NewPodBundle(opts PodBundleOptions) (err error) {
 		return err
 	}
 	if err := timeserver.Validate("--time-server", opts.TimeServers); err != nil {
+		return err
+	}
+	mirrors, err := registrymirror.ParseFlags(opts.RegistryMirrors, opts.RegistryMirrorCAs)
+	if err != nil {
+		return fmt.Errorf("--registry-mirror: %w", err)
+	}
+	if err := registrymirror.Validate("--registry-mirror", mirrors); err != nil {
 		return err
 	}
 	identity, err := runtimemeasure.LoadImageManifest(opts.ManifestPath)
@@ -104,6 +116,7 @@ func NewPodBundle(opts PodBundleOptions) (err error) {
 		PodOperatorPublicKey: pub,
 		TA:                   ta,
 		TimeServers:          opts.TimeServers,
+		RegistryMirrors:      mirrors,
 	}
 	return writeSignedDocument(filepath.Join(opts.Dir, podDir), doc, key, pub)
 }

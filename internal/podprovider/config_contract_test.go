@@ -12,6 +12,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/registrymirror"
 )
 
 func TestLoadConfigRefusesUnsafeInputs(t *testing.T) {
@@ -135,6 +137,30 @@ func TestTheProviderCarriesTimeServersIntoPodDocuments(t *testing.T) {
 		}
 		if valid && !slices.Equal(loaded.document("pod-a").TimeServers, cfg.TimeServers) {
 			t.Fatalf("pod document time servers = %q, want %q", loaded.document("pod-a").TimeServers, cfg.TimeServers)
+		}
+	}
+}
+
+// Every pod CVM's launch document carries the configured mirrors, and an
+// invalid mirror stops the provider.
+func TestTheProviderCarriesRegistryMirrorsIntoPodDocuments(t *testing.T) {
+	for endpoint, valid := range map[string]bool{"https://10.0.0.10:5000/v2/ghcr.io": true, "ftp://10.0.0.10:5000": false} {
+		cfg := fixtureConfig(t)
+		cfg.RegistryMirrors = []registrymirror.Mirror{{Registry: "ghcr.io", Endpoint: endpoint}}
+		path := filepath.Join(filepath.Dir(cfg.CloudTokenFile), "config.json")
+		body, err := json.Marshal(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, body, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		loaded, err := LoadConfig(path)
+		if (err == nil) != valid {
+			t.Fatalf("endpoint %q: %v", endpoint, err)
+		}
+		if valid && !slices.Equal(loaded.document("pod-a").RegistryMirrors, cfg.RegistryMirrors) {
+			t.Fatalf("pod document mirrors = %+v, want %+v", loaded.document("pod-a").RegistryMirrors, cfg.RegistryMirrors)
 		}
 	}
 }

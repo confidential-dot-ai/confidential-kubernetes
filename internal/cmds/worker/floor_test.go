@@ -100,7 +100,7 @@ func workloadsOf(t *testing.T, floor []byte) map[string]allowlist.Workload {
 // the plugin runs as a worker's.
 func TestFloorHoldsTheStaticPodsAlone(t *testing.T) {
 	template := renderedTemplate(t)
-	floor, err := Floor(template, map[string][]byte{"agent.yaml": []byte(agentTemplate)})
+	floor, err := Floor(template, map[string][]byte{"agent.yaml": []byte(agentTemplate)}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,7 +172,7 @@ func TestFloorWritesNoSettingTheTemplateLacks(t *testing.T) {
 	} {
 		t.Run(strings.Join(path, "."), func(t *testing.T) {
 			template := withoutKey(t, renderedTemplate(t), path...)
-			floor, err := Floor(template, nil)
+			floor, err := Floor(template, nil, "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -202,7 +202,7 @@ func TestFloorRefusesInputsItCannotBuildAWorkersFloorFrom(t *testing.T) {
 		{"a mesh key only a node has", []byte(strings.Replace(string(template), "\nmesh:\n", "\nmesh:\n  exempt_namespaces: [kube-system]\n", 1)), "field exempt_namespaces not found in type worker.workerMesh"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, err := Floor(tc.template, nil); err == nil || !strings.Contains(err.Error(), tc.want) {
+			if _, err := Floor(tc.template, nil, ""); err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("Floor = %v, want a refusal naming %q", err, tc.want)
 			}
 		})
@@ -213,7 +213,7 @@ func TestFloorRefusesInputsItCannotBuildAWorkersFloorFrom(t *testing.T) {
 // one of them.
 func TestFloorRefusesTwoTemplatesOfOnePod(t *testing.T) {
 	pods := map[string][]byte{"agent.yaml": []byte(agentTemplate), "agent-copy.yaml": []byte(agentTemplate)}
-	if _, err := Floor(renderedTemplate(t), pods); err == nil || !strings.Contains(err.Error(), "pod agent is named as another entry") {
+	if _, err := Floor(renderedTemplate(t), pods, ""); err == nil || !strings.Contains(err.Error(), "pod agent is named as another entry") {
 		t.Fatalf("Floor = %v, want a refusal over the second template of pod agent", err)
 	}
 }

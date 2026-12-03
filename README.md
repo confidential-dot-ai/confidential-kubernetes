@@ -98,9 +98,11 @@ that satisfy its admission, image, and network policies.
 - **Encrypted volumes.** Data too large to be a secret — model weights, in
   practice — encrypted at rest on host-visible storage (dm-crypt) and opened
   only inside the TEE. Immutable volumes verify every read (erofs, dm-verity);
-  mutable volumes are writable ext4. The key travels as a secret
-  through the release path above, so possession of the volume implies nothing
-  without attestation. On node-as-CVM the `volumed` node agent ships
+  mutable volumes are writable ext4; unencrypted volumes, for public data such
+  as open weights, keep the verified reads and drop the encryption. The key
+  blob, with the key and root hash, travels as a secret through the release
+  path above, so possession of an encrypted volume implies nothing without
+  attestation. On node-as-CVM the `volumed` node agent ships
   disabled — `c8s install --volumes` deploys it.
 
 - **Fail-closed admission.** A mutating webhook injects certificate sidecars
@@ -531,6 +533,7 @@ bare or moving SemVer alias.
 |---|---|---|
 | `ghcr.io/confidential-dot-ai/c8s-operator` | distroless | Multi-mode `c8s` binary for operator/install and non-node roles |
 | `ghcr.io/confidential-dot-ai/trust-authority` | distroless | |
+| `ghcr.io/confidential-dot-ai/trust-authority-kata` | distroless (glibc) | The Trust Authority beside its attestation API, for a [Kata guest](docs/cloud-ta.md#under-a-kata-containers-runtime) |
 | `ghcr.io/confidential-dot-ai/get-cert` | distroless | |
 | `ghcr.io/confidential-dot-ai/armtls-mesh` | debian-slim | |
 | `ghcr.io/confidential-dot-ai/nri-image-policy` | debian-slim | |
