@@ -72,6 +72,10 @@ func TestRouterNginxProxyProtocol(t *testing.T) {
 				t.Errorf("backend saw %q, want %q", resp.body, want)
 			}
 		}
+		v1 := []byte("PROXY TCP4 203.0.113.6 " + viaTrusted.String() + " 40000 8444\r\n")
+		if resp := router.get(t, viaTrusted, 8444, v1, "/echo", ""); resp.err != nil || !strings.Contains(resp.body, "x-real-ip=203.0.113.6\n") {
+			t.Errorf("GET via 8444 with a v1 header = %d, %v, %q, want the header's client in X-Real-IP", resp.status, resp.err, resp.body)
+		}
 		header := proxyV2Header(netip.MustParseAddrPort("203.0.113.5:40000"), netip.AddrPortFrom(viaTrusted, 8081))
 		if resp := router.get(t, viaTrusted, 8081, header, "/.well-known/acme-challenge/trusted", ""); resp.status != http.StatusOK {
 			t.Errorf("HTTP-01 via 8081 = %d, %v, want 200 from the challenge port", resp.status, resp.err)
