@@ -40,8 +40,7 @@ func (f *fakeTools) run(_ context.Context, name string, args ...string) ([]byte,
 		}
 		return nil, nil
 	case "veritysetup":
-		tree := args[2]
-		if err := os.WriteFile(tree, bytes.Repeat([]byte{0x5A}, f.treeBytes), 0o600); err != nil {
+		if err := writeTree(args[2], hashOffset(args), f.treeBytes); err != nil {
 			return nil, err
 		}
 		return []byte("VERITY header information\nRoot hash:      " + f.rootHash + "\n"), nil
@@ -51,6 +50,34 @@ func (f *fakeTools) run(_ context.Context, name string, args ...string) ([]byte,
 		return nil, nil
 	}
 	return nil, errors.New("unexpected tool " + name)
+}
+
+// writeTree writes a fake tree into path at offset, as veritysetup does with
+// --hash-offset, or as the whole file without it.
+func writeTree(path string, offset int64, n int) error {
+	tree := bytes.Repeat([]byte{0x5A}, n)
+	if offset < 0 {
+		return os.WriteFile(path, tree, 0o600)
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY, 0)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	_, err = f.WriteAt(tree, offset)
+	return err
+}
+
+// hashOffset is the --hash-offset in a veritysetup argv, or -1 without one.
+func hashOffset(args []string) int64 {
+	for i, a := range args[:len(args)-1] {
+		if a == "--hash-offset" {
+			var n int64
+			fmt.Sscan(args[i+1], &n)
+			return n
+		}
+	}
+	return -1
 }
 
 func newFake() *fakeTools {
@@ -587,5 +614,143 @@ func TestBuildCleansPlaintextAndPreservesWorkDir(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestBuildUnencryptedFormatsTheTreeInPlace(t *testing.T) {
+	f := newFake()
+	dir := t.TempDir()
+	src := filepath.Join(dir, "src")
+	if err := os.MkdirAll(src, 0o755); err != nil {
+		t.Fatalf("mkdir src: %v", err)
+	}
+	out := filepath.Join(dir, "vol.img")
+
+	v, err := BuildUnencrypted(t.Context(), UnencryptedBuildConfig{Source: src, Out: out, Run: f.run})
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	img, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatalf("read image: %v", err)
+	}
+	want := append(bytes.Repeat([]byte{0xA5}, f.dataBytes), bytes.Repeat([]byte{0x5A}, f.treeBytes)...)
+	if !bytes.Equal(img, want) {
+		t.Fatal("image is not the erofs followed by its tree")
+	}
+	if v.DataBlocks != 4 || v.HashOffset != uint64(f.dataBytes) || v.RootHash != f.rootHash {
+		t.Errorf("verity = %+v", v)
+	}
+	format := strings.Join(f.calls[1], " ")
+	for _, arg := range []string{"format " + out + " " + out, "--no-superblock", "--data-blocks 4", fmt.Sprintf("--hash-offset %d", f.dataBytes)} {
+		if !strings.Contains(format, arg) {
+			t.Errorf("veritysetup argv %q lacks %q", format, arg)
+		}
+	}
+	if _, err := BuildUnencrypted(t.Context(), UnencryptedBuildConfig{Source: src, Out: out, Run: f.run}); err == nil {
+		t.Error("a second build overwrote the image")
+	}
+}
+
+// A failed build removes the image it created, so the same command can be run
+// again, and never removes one it did not create.
+func TestFailedBuildLeavesNoImage(t *testing.T) {
+	builds := map[string]struct {
+		failOn string
+		build  func(t *testing.T, out string, run Runner) error
+	}{
+		"immutable": {"veritysetup", func(t *testing.T, out string, run Runner) error {
+			_, err := Build(t.Context(), BuildConfig{Source: t.TempDir(), Out: out, Key: testKey(), Run: run})
+			return err
+		}},
+		"mutable": {"mkfs.ext4", func(t *testing.T, out string, run Runner) error {
+			_, err := BuildMutable(t.Context(), MutableBuildConfig{Out: out, Key: testKey(), Size: minMutableBytes, Run: run})
+			return err
+		}},
+		"unencrypted": {"veritysetup", func(t *testing.T, out string, run Runner) error {
+			_, err := BuildUnencrypted(t.Context(), UnencryptedBuildConfig{Source: t.TempDir(), Out: out, Run: run})
+			return err
+		}},
+	}
+	for name, b := range builds {
+		t.Run(name, func(t *testing.T) {
+			out := filepath.Join(t.TempDir(), "vol.img")
+			failing := newFake()
+			failing.failOn = b.failOn
+			if err := b.build(t, out, failing.run); err == nil {
+				t.Fatalf("build succeeded despite %s failing", b.failOn)
+			}
+			if _, err := os.Lstat(out); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("failed build left %s: %v", out, err)
+			}
+			if err := b.build(t, out, newFake().run); err != nil {
+				t.Fatalf("retry: %v", err)
+			}
+			if err := b.build(t, out, newFake().run); err == nil {
+				t.Fatal("a second build overwrote the image")
+			}
+			if _, err := os.Stat(out); err != nil {
+				t.Fatalf("refused build removed the existing image: %v", err)
+			}
+		})
+	}
+}
+
+// The opener reads the tree at hash_offset of the image itself, so the real
+// tools must produce a tree that verifies there and fails on a changed block.
+func TestBuildUnencryptedVerifiesWithRealTools(t *testing.T) {
+	for _, tool := range []string{"mkfs.erofs", "veritysetup"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skipf("%s is not installed", tool)
+		}
+	}
+	dir := t.TempDir()
+	src := filepath.Join(dir, "src")
+	if err := os.MkdirAll(src, 0o755); err != nil {
+		t.Fatalf("mkdir src: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(src, "weights.bin"), bytes.Repeat([]byte("model"), 1<<16), 0o644); err != nil {
+		t.Fatalf("write source: %v", err)
+	}
+	out := filepath.Join(dir, "vol.img")
+	v, err := BuildUnencrypted(t.Context(), UnencryptedBuildConfig{Source: src, Out: out})
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	if _, err := NewUnencryptedBlob("weights", v); err != nil {
+		t.Fatalf("blob: %v", err)
+	}
+	verify := func() error {
+		args := append([]string{"verify", out, out, v.RootHash}, verityOpenGeometry(v)...)
+		return exec.CommandContext(t.Context(), "veritysetup", args...).Run()
+	}
+	if err := verify(); err != nil {
+		t.Fatalf("veritysetup verify: %v", err)
+	}
+	img, err := os.OpenFile(out, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatalf("open image: %v", err)
+	}
+	if _, err := img.WriteAt([]byte{0xFF}, VerityBlockSize+7); err != nil {
+		t.Fatalf("corrupt image: %v", err)
+	}
+	img.Close()
+	if err := verify(); err == nil {
+		t.Fatal("veritysetup verified a changed data block")
+	}
+}
+
+// verityOpenGeometry is the geometry volumed opens a tree with, taken from the
+// blob alone.
+func verityOpenGeometry(v Verity) []string {
+	return []string{
+		"--no-superblock",
+		"--format", "1",
+		"--hash", "sha256",
+		"--data-block-size", fmt.Sprint(VerityBlockSize),
+		"--hash-block-size", fmt.Sprint(VerityBlockSize),
+		"--data-blocks", fmt.Sprint(v.DataBlocks),
+		"--hash-offset", fmt.Sprint(v.HashOffset),
+		"--salt", v.Salt,
 	}
 }

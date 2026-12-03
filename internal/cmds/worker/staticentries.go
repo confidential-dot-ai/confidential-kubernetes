@@ -18,8 +18,9 @@ import (
 // container of the static pod template data as the kubelet runs it: digest,
 // command and args (their placeholders filled at stage, as the template's), the
 // declared environment with the node name the kubelet fills and the variables
-// it and containerd add, and the template's mounts.
-func staticPodEntry(data []byte) (string, allowlist.Workload, error) {
+// it and containerd add, and the template's mounts. Host sources are pinned as
+// containerd binds them on the image at imageRoot (hostsource.go).
+func staticPodEntry(data []byte, imageRoot string) (string, allowlist.Workload, error) {
 	pod, err := decodeStaticPod(data)
 	if err != nil {
 		return "", allowlist.Workload{}, err
@@ -31,7 +32,7 @@ func staticPodEntry(data []byte) (string, allowlist.Workload, error) {
 	entry := map[string][]any{}
 	for key, containers := range map[string][]corev1.Container{"initContainers": pod.Spec.InitContainers, "containers": pod.Spec.Containers} {
 		for _, c := range containers {
-			container, err := containerEntry(c, volumes)
+			container, err := containerEntry(c, volumes, imageRoot)
 			if err != nil {
 				return "", allowlist.Workload{}, fmt.Errorf("pod %s container %s: %w", pod.Name, c.Name, err)
 			}
@@ -98,7 +99,7 @@ func isMemoryEmptyDir(v corev1.Volume) bool {
 }
 
 // containerEntry is c's allowlist container, as YAML values.
-func containerEntry(c corev1.Container, volumes map[string]corev1.Volume) (map[string]any, error) {
+func containerEntry(c corev1.Container, volumes map[string]corev1.Volume, imageRoot string) (map[string]any, error) {
 	ref, err := reference.ParseNormalizedNamed(c.Image)
 	if err != nil {
 		return nil, fmt.Errorf("image: %w", err)
@@ -142,7 +143,11 @@ func containerEntry(c corev1.Container, volumes map[string]corev1.Volume) (map[s
 		case m.SubPath != "" || m.SubPathExpr != "":
 			return nil, fmt.Errorf("mounts a subPath of volume %s", m.Name)
 		case v.HostPath != nil:
-			rules = append(rules, map[string]any{"destination": m.MountPath, "kind": string(allowlist.MountHost), "source": v.HostPath.Path, "readOnly": m.ReadOnly})
+			source, err := boundHostSource(imageRoot, v.HostPath.Path)
+			if err != nil {
+				return nil, fmt.Errorf("volume %s: %w", m.Name, err)
+			}
+			rules = append(rules, map[string]any{"destination": m.MountPath, "kind": string(allowlist.MountHost), "source": source, "readOnly": m.ReadOnly})
 		case m.ReadOnly:
 			return nil, fmt.Errorf("mounts emptyDir %s read-only", m.Name)
 		default:

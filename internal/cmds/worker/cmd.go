@@ -11,6 +11,7 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/cmdsutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/nodeservices"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/fileutil"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/registrymirror"
 )
 
 // NewCmd returns the worker command group.
@@ -31,6 +32,8 @@ type draft struct {
 	router            nodeservices.Router
 	kubernetes        Kubernetes
 	caCertificatePath string
+	registryMirrors   []string
+	registryMirrorCAs []string
 }
 
 // NewNewCmd returns `worker new`, run by whoever drafts a worker document.
@@ -73,6 +76,8 @@ parses it with, then written to --out, or to stdout without one.`,
 	f.StringVar(&d.kubernetes.PodCIDR, "pod-cidr", "", "the cluster's pod range, an IPv4 CIDR")
 	f.StringVar(&d.kubernetes.ServiceCIDR, "service-cidr", "", "the cluster's Service range, an IPv4 CIDR")
 	f.StringVar(&d.kubernetes.ClusterDNS, "cluster-dns", "", "the cluster DNS Service's IPv4 address, inside --service-cidr")
+	f.StringArrayVar(&d.registryMirrors, "registry-mirror", nil, "<registry>=<url> sending that registry's pulls to a mirror, such as ghcr.io=https://10.0.0.10:5000/v2/ghcr.io; repeatable")
+	f.StringArrayVar(&d.registryMirrorCAs, "registry-mirror-ca", nil, "<registry>=<file> naming PEM CA certificates a --registry-mirror's serving certificate may chain to; repeatable")
 	cmdsutil.RequireFlags(cmd,
 		"ta-address",
 		"ta-pin",
@@ -107,6 +112,9 @@ func (d draft) render() ([]byte, error) {
 		doc.Router = &d.router
 	}
 	doc.Kubernetes.CACertificate = string(ca)
+	if doc.RegistryMirrors, err = registrymirror.ParseFlags(d.registryMirrors, d.registryMirrorCAs); err != nil {
+		return nil, fmt.Errorf("--registry-mirror: %w", err)
+	}
 	data, err := yaml.Marshal(doc)
 	if err != nil {
 		return nil, fmt.Errorf("render worker document: %w", err)
@@ -119,14 +127,17 @@ func (d draft) render() ([]byte, error) {
 
 // NewFloorCmd returns `worker floor`, run when a worker image is built.
 func NewFloorCmd() *cobra.Command {
-	var floorTemplatePath, staticPodDir, out string
+	var floorTemplatePath, staticPodDir, imageRoot, out string
 	cmd := &cobra.Command{
 		Use:   "floor",
 		Short: "Build a worker image's NRI floor",
 		Long: `Build a worker image's NRI floor from the image's floor template, its
 digests filled in. The floor keeps the template's settings, holds an entry
 pinning each static pod template in --static-pods, and leaves the mesh's
-resolver and cluster ranges to worker stage. The template's platform role
+resolver and cluster ranges to worker stage. With --image-root, each host
+source is pinned as containerd binds it on the image staged there, where a
+path whose last component is a symlink binds its target; without it, host
+sources are pinned as written. The template's platform role
 entries stay out of the floor: a cluster admits them from the component set
 'c8s node-image render' publishes. It refuses a template key it does not know
 and a static pod template it cannot pin.`,
@@ -141,7 +152,7 @@ and a static pod template it cannot pin.`,
 			if err != nil {
 				return err
 			}
-			floor, err := Floor(template, staticPods)
+			floor, err := Floor(template, staticPods, imageRoot)
 			if err != nil {
 				return err
 			}
@@ -151,6 +162,7 @@ and a static pod template it cannot pin.`,
 	f := cmd.Flags()
 	f.StringVar(&floorTemplatePath, "floor-template", "", "the worker image's NRI floor template, its digests filled in")
 	f.StringVar(&staticPodDir, "static-pods", "", "the worker image's static pod templates, as stage reads them")
+	f.StringVar(&imageRoot, "image-root", "", "the worker image's staged root, whose symlinks decide the host sources containerd binds (default: pin host sources as written)")
 	f.StringVar(&out, "out", "", "file to write the worker's floor to")
 	cmdsutil.RequireFlags(cmd, "floor-template", "static-pods", "out")
 	return cmd

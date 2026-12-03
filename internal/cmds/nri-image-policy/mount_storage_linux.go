@@ -73,11 +73,30 @@ func (i linuxStorageInspector) inspect(source string, seen map[string]bool) allo
 	if err := unix.Stat(clean, &st); err != nil {
 		return allowlist.MountUnknown
 	}
-	dev := fmt.Sprintf("%d:%d", unix.Major(uint64(st.Dev)), unix.Minor(uint64(st.Dev)))
-	if i.isTrustedEncryptedDevice(filepath.Join(i.sysDevBlock, dev), map[string]bool{}) {
+	sysDev := filepath.Join(i.sysDevBlock, fmt.Sprintf("%d:%d", unix.Major(uint64(st.Dev)), unix.Minor(uint64(st.Dev))))
+	if i.isTrustedEncryptedDevice(sysDev, map[string]bool{}) {
 		return allowlist.MountEncrypted
 	}
+	if isC8sVerityDevice(sysDev) {
+		return allowlist.MountVerified
+	}
 	return allowlist.MountUnknown
+}
+
+// isC8sVerityDevice accepts a read-only cryptsetup verity mapping with a C8s
+// name. It relies on only volumed (internal/cmds/volumed) creating such names
+// in the guest. volumed builds each from the root hash in the blob a pod
+// presents, so a match shows the mount is verified, not against which hash.
+// The mounted device must itself be that mapping: a mapping stacked on it could
+// be writable, so isC8sVerityDevice does not look below the device it is given.
+func isC8sVerityDevice(device string) bool {
+	resolved, err := filepath.EvalSymlinks(device)
+	if err != nil {
+		return false
+	}
+	return strings.HasPrefix(readTrim(filepath.Join(resolved, "dm/uuid")), "CRYPT-VERITY-") &&
+		strings.HasPrefix(readTrim(filepath.Join(resolved, "dm/name")), "c8s-verity-") &&
+		readTrim(filepath.Join(resolved, "ro")) == "1"
 }
 
 // isTrustedEncryptedDevice accepts C8s volume mappings and the measured initrd
@@ -130,7 +149,12 @@ func (i linuxStorageInspector) overlayStorage(source string, seen map[string]boo
 	if device, ok := i.bootScratchDevice(); ok && i.isDeclaredStateDir(mountpoint) && i.isTrustedScratchMapping(device) {
 		return allowlist.MountEncrypted
 	}
-	return i.inspect(upper, seen)
+	// Only the upper dir was inspected, and an overlay also reads from lower
+	// layers nothing checked, so a verified upper says nothing about it.
+	if storage := i.inspect(upper, seen); storage != allowlist.MountVerified {
+		return storage
+	}
+	return allowlist.MountUnknown
 }
 
 // isDeclaredStateDir reports whether mountpoint is one of the directories the

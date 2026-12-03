@@ -70,9 +70,12 @@ func (r emptyDirRule) validate() error {
 // volume. The node names that volume (internal/cmds/nri-image-policy); a
 // mount it read out of no pod volume names none and is refused.
 func (r emptyDirRule) admits(m ObservedMount) bool {
-	if m.Storage != MountMemory && m.Storage != MountEncrypted {
-		return false
-	}
+	return (m.Storage == MountMemory || m.Storage == MountEncrypted) && r.bindsObservedVolume(m)
+}
+
+// bindsObservedVolume reports whether m came out of the volume the rule names,
+// if it names one.
+func (r emptyDirRule) bindsObservedVolume(m ObservedMount) bool {
 	return r.Source == "" || m.Volume == r.Source
 }
 
@@ -86,6 +89,19 @@ func (emptyDirRule) grantPinned() bool {
 
 type dataRule struct {
 	emptyDirRule
+}
+
+// admits also takes a verified mount: the volume's owner built it
+// unencrypted, and the host can neither change nor write it. An emptyDir rule
+// does not, because a container writes there expecting the host not to read
+// it.
+func (r dataRule) admits(m ObservedMount) bool {
+	switch m.Storage {
+	case MountMemory, MountEncrypted, MountVerified:
+		return r.bindsObservedVolume(m)
+	default:
+		return false
+	}
 }
 
 func (r dataRule) validate() error {

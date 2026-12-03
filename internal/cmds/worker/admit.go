@@ -231,6 +231,15 @@ func (a Admission) Report(w io.Writer) error {
 	fact("router TLS SAN", a.document.TLSSAN)
 	fact("router hostnames", hostnames)
 	fact("router PROXY protocol peers", peers)
+	mirrors := "none"
+	if len(a.document.RegistryMirrors) > 0 {
+		var each []string
+		for _, m := range a.document.RegistryMirrors {
+			each = append(each, m.Describe())
+		}
+		mirrors = strings.Join(each, "; ")
+	}
+	fact("registry mirrors", mirrors)
 	set, err := refvalues.Parse(a.Nodes)
 	if err != nil {
 		return err

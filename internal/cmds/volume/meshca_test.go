@@ -192,7 +192,7 @@ func TestRunCreateAcceptsThePinnedMeshCA(t *testing.T) {
 	if keys.count() != 1 {
 		t.Fatalf("sent %d writes, want 1", keys.count())
 	}
-	if !strings.Contains(out.String(), "key stored at /tenant-a/volumes/weights") {
+	if !strings.Contains(out.String(), "key blob stored at /tenant-a/volumes/weights") {
 		t.Errorf("output = %s", out.String())
 	}
 }

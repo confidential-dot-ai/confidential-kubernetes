@@ -79,7 +79,7 @@ func withMounts(launch allowlist.RunningContainer, mounts ...allowlist.ObservedM
 // A template's entry pins each container's digest, argv, environment and
 // mounts; staged, it admits the pod stage renders and no other launch.
 func TestStaticPodEntryPinsTheTemplate(t *testing.T) {
-	name, w, err := staticPodEntry([]byte(agentTemplate))
+	name, w, err := staticPodEntry([]byte(agentTemplate), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,7 +102,7 @@ func TestStaticPodEntryPinsTheTemplate(t *testing.T) {
 	}
 
 	root := workerRoot(t)
-	floor, err := Floor(renderedTemplate(t), map[string][]byte{"agent.yaml": []byte(agentTemplate)})
+	floor, err := Floor(renderedTemplate(t), map[string][]byte{"agent.yaml": []byte(agentTemplate)}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -219,7 +219,7 @@ func TestStaticPodEntryRefusesTemplatesTheControlPlaneCouldShape(t *testing.T) {
 			if template == agentTemplate {
 				t.Fatalf("agentTemplate holds no %q", tc.old)
 			}
-			if _, _, err := staticPodEntry([]byte(template)); err == nil || !strings.Contains(err.Error(), tc.want) {
+			if _, _, err := staticPodEntry([]byte(template), ""); err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("staticPodEntry = %v, want a refusal naming %q", err, tc.want)
 			}
 		})

@@ -19,6 +19,7 @@ import (
 	"github.com/confidential-dot-ai/attestation-go/remote"
 	"github.com/confidential-dot-ai/attestation-go/runtimemeasure"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cdschain"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/registrymirror"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/armtls"
 )
 
@@ -136,6 +137,7 @@ func TestAdmitPrintsTheFactsTheDocumentCarries(t *testing.T) {
 		"router TLS SAN                c8s.acme.example\n",
 		"router hostnames              api.acme.example\n",
 		"router PROXY protocol peers   10.0.0.0/8, 2001:db8::/32\n",
+		"registry mirrors              none\n",
 		"Signing certifies these node images:\n  server\n",
 		"  worker-" + hex.EncodeToString(independentDigest(f.family, f.document)[:6]) + "  bound to this document, launch_file_digest " + hex.EncodeToString(independentDigest(f.family, f.document)) + "\n",
 	} {
@@ -438,5 +440,26 @@ func TestAdmitFromTypedEmptySet(t *testing.T) {
 		if _, err := Admit(bytes.NewReader(f.document), f.in); err == nil {
 			t.Fatal("omitted set inferred a TEE family")
 		}
+	}
+}
+
+// The person accepting a worker sees each mirror and the CA it trusts.
+func TestAdmitPrintsTheRegistryMirrors(t *testing.T) {
+	f := newAdmitFixture(t, teetypes.FamilyTDX)
+	f.doc.RegistryMirrors = []registrymirror.Mirror{
+		{Registry: "ghcr.io", Endpoint: "https://10.0.0.10:5000/v2/ghcr.io", CACertificate: f.doc.Kubernetes.CACertificate},
+		{Registry: "docker.io", Endpoint: "https://mirror.example:443"},
+	}
+	f.document = marshalDocument(t, f.doc)
+	var report bytes.Buffer
+	if err := admitted(t, f, f.document).Report(&report); err != nil {
+		t.Fatal(err)
+	}
+	block, _ := pem.Decode([]byte(f.doc.Kubernetes.CACertificate))
+	sum := sha256.Sum256(block.Bytes)
+	want := "registry mirrors              ghcr.io -> https://10.0.0.10:5000/v2/ghcr.io (CA SHA-256 " +
+		hex.EncodeToString(sum[:]) + "); docker.io -> https://mirror.example:443\n"
+	if !strings.Contains(report.String(), want) {
+		t.Fatalf("report lacks %q:\n%s", want, report.String())
 	}
 }

@@ -25,7 +25,9 @@ type recordingOps struct {
 	mounted []string
 	key     []byte
 	verity  volume.Verity
-	mounts  []recordedMount
+	// verityLower is the device the last verity mapping was stacked on.
+	verityLower string
+	mounts      []recordedMount
 }
 
 // recordedMount is what one Mount was asked to do.
@@ -49,11 +51,12 @@ func (o *recordingOps) CryptClose(context.Context, string) error {
 	return nil
 }
 
-func (o *recordingOps) VerityOpen(_ context.Context, _, mapper string, v volume.Verity) error {
+func (o *recordingOps) VerityOpen(_ context.Context, lower, mapper string, v volume.Verity) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.calls = append(o.calls, "VerityOpen "+mapper)
 	o.verity = v
+	o.verityLower = lower
 	return nil
 }
 
@@ -328,5 +331,51 @@ func TestSidecarClosesItsVolumesAtTermination(t *testing.T) {
 	got := strings.Join(ops.calls, ",")
 	if !strings.HasSuffix(got, "Unmount,VerityClose,CryptClose") {
 		t.Fatalf("calls = %q, want the close to unwind mount, verity, then crypt", got)
+	}
+}
+
+// An unencrypted blob travels the same delivery path with no key: the daemon
+// stacks verity straight on the device.
+func TestSidecarOpensAnUnencryptedVolumeEndToEnd(t *testing.T) {
+	endpoint := "unix://" + testutil.StartInventory(t)
+	blob, err := volume.NewUnencryptedBlob("weights", *testBlob(t).Verity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := blob.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, url := newFakeTA(t, map[string][]reply{
+		"GET /secrets/tenant-a/volumes/weights": {{status: http.StatusOK, value: raw}},
+	})
+
+	socketDir := t.TempDir()
+	ops := startDaemon(t, socketDir)
+
+	cfg := flowConfig(t, url)
+	cfg.SocketDir = socketDir
+	daemon, daemonBase := daemonClient(cfg)
+	if err := openAllWith(context.Background(), cfg, http.DefaultClient, testKey(t), endpoint, daemon, daemonBase); err != nil {
+		t.Fatalf("open: %v", err)
+	}
+
+	ops.mu.Lock()
+	defer ops.mu.Unlock()
+	want := []string{
+		"VerityOpen c8s-verity-" + e2ePodUID + "-weights",
+		"MountRO",
+	}
+	if strings.Join(ops.calls, ",") != strings.Join(want, ",") {
+		t.Fatalf("calls = %v, want %v", ops.calls, want)
+	}
+	if ops.verityLower != "/dev/disk/by-id/virtio-c8s-vol-weights" {
+		t.Errorf("verity stacked on %q, want the volume's device", ops.verityLower)
+	}
+	if ops.verity != *blob.Verity {
+		t.Error("the verity anchor did not come from the blob")
+	}
+	if len(ops.mounts) != 1 || ops.mounts[0].fsType != "erofs" || !ops.mounts[0].readOnly {
+		t.Errorf("mount = %+v, want read-only erofs", ops.mounts)
 	}
 }

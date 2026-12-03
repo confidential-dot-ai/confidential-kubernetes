@@ -299,3 +299,24 @@ func TestParseSize(t *testing.T) {
 		}
 	}
 }
+
+func TestCreateUnencryptedRejectsEncryptionOnlyFlags(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "src")
+	if err := os.MkdirAll(src, 0o755); err != nil {
+		t.Fatalf("mkdir src: %v", err)
+	}
+	for _, extra := range [][]string{
+		{"--mutable", "--size=50Gi"},
+		{"--jobs=4"},
+		{"--work-dir=" + filepath.Join(dir, "work")},
+	} {
+		err := runCreateArgs(dir, append([]string{"--source=" + src, "--unencrypted"}, extra...)...)
+		if err == nil || !strings.Contains(err.Error(), "--unencrypted") {
+			t.Errorf("%v: got %v, want a refusal", extra, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "vol.img")); err == nil {
+		t.Error("a refused create left an image behind")
+	}
+}
