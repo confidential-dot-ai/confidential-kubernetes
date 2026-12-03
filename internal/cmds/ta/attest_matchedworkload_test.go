@@ -407,6 +407,8 @@ func TestAttest_WorkloadStampRequiresMountEvidence(t *testing.T) {
 		want   bool
 	}{
 		{"memory data", []pkgallowlist.ObservedMount{{Destination: "/mnt/c8s-data/config", Class: pkgallowlist.MountData, Storage: pkgallowlist.MountMemory}}, true},
+		{"verified data", []pkgallowlist.ObservedMount{{Destination: "/mnt/c8s-data/config", Class: pkgallowlist.MountData, Storage: pkgallowlist.MountVerified}}, true},
+		{"unknown data", []pkgallowlist.ObservedMount{{Destination: "/mnt/c8s-data/config", Class: pkgallowlist.MountData, Storage: pkgallowlist.MountUnknown}}, false},
 		{"foreign destination", []pkgallowlist.ObservedMount{{Destination: "/other", Class: pkgallowlist.MountData, Storage: pkgallowlist.MountUnknown}}, false},
 		{"unobserved", nil, false},
 	} {

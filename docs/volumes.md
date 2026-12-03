@@ -46,8 +46,11 @@ anyway, such as open model weights. Its integrity is the immutable volume's:
 the root hash comes from the TA, so the host cannot swap the contents. The host
 also sees which blocks are read, and with a public layout, which files: do not
 put data there whose access pattern is private. It is built in place at
-`--out` with no encryption pass, so `--jobs` and `--work-dir` do not apply,
-and it cannot be `--mutable`.
+`--out` with no encryption pass, so `--jobs` and `--work-dir` are refused, as
+is `--mutable`. Its mount reports `verified` storage, which only a `data` rule
+admits ([The mount policy](#the-mount-policy)), and it needs this release on
+the TA, the node image and volumed
+([upgrade.md](upgrade.md#unencrypted-volumes-need-the-whole-release)).
 
 There is no LUKS header. Its on-disk metadata is protected only by a checksum
 the host can recompute, and the TEE would parse it with root privilege on every
@@ -137,6 +140,12 @@ otherwise where `confidential.ai/c8s-volume-dir` points inside `/mnt/c8s-data/`,
 while a container that mounts nothing carries `deny`. Grant the exact path, not
 a subtree: the annotation naming which volume to open is host-written.
 
+The node reports an encrypted volume's mount as `encrypted` storage, and an
+unencrypted one's as `verified`: the mounted device is volumed's read-only
+dm-verity mapping, with nothing stacked above it. A `data` rule admits both, so
+the same entry serves either kind of volume; an `emptyDir` rule admits neither
+`verified` nor anything else the host can read.
+
 ## Opening a volume
 
 A pod names its volumes in `confidential.ai/c8s-volumes`, as `NAME=/store/path`
@@ -168,6 +177,12 @@ while another reader remains mounted. Each reader still has its own dm-verity
 mapping and its authorized key and root hash. Mutable opens omit `--shared`.
 The existing checks refuse any open that conflicts with a mutable holder.
 
+An unencrypted volume has no key, so each pod's dm-verity mapping sits
+straight on the device. Every verity open passes `--shared`, as the crypt open
+does, so readers share the device; that needs cryptsetup 2.7.4 or later, which
+the volumed image carries. With no key, a second request under the same pod
+must match the root hash alone.
+
 The kernel test in `test/readonly-volume-sharing.py` creates a new 32 MiB loop
 device with encrypted EROFS and dm-verity. It checks a second reader, reader
 replacement, read-only mappings and rejection of a wrong key. It removes its
@@ -177,6 +192,11 @@ test host with `cryptsetup`, `veritysetup`, `mkfs.erofs` and loop-device support
 ```sh
 sudo python3 test/readonly-volume-sharing.py
 ```
+
+`test/unencrypted-volume-sharing.py` does the same for an unencrypted image
+built in place, with veritysetup 2.7.4 or later. It checks that a second
+reader is refused without `--shared` and served with it, that a replacement
+reader opens while the other stays mounted, and that a wrong root hash fails.
 
 On the worker lane, volumed is a DaemonSet of the worker chart, applied with
 the rest of `c8s worker control-plane render`'s `cluster.yaml`, and admitted as

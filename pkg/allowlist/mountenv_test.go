@@ -265,6 +265,18 @@ func TestTypedMountPolicy(t *testing.T) {
 			{Destination: "/cache", Class: MountEmptyDir, Storage: MountEncrypted},
 			{Destination: "/mnt/c8s-data/config", Class: MountData, Storage: MountMemory},
 		}, true},
+		{"verified data", []ObservedMount{
+			{Destination: "/cache", Class: MountEmptyDir, Storage: MountMemory},
+			{Destination: "/mnt/c8s-data/config", Class: MountData, Storage: MountVerified},
+		}, true},
+		{"verified emptyDir", []ObservedMount{
+			{Destination: "/cache", Class: MountEmptyDir, Storage: MountVerified},
+			{Destination: "/mnt/c8s-data/config", Class: MountData, Storage: MountEncrypted},
+		}, false},
+		{"plain data", []ObservedMount{
+			{Destination: "/cache", Class: MountEmptyDir, Storage: MountMemory},
+			{Destination: "/mnt/c8s-data/config", Class: MountData, Storage: MountUnknown},
+		}, false},
 		{"plain emptyDir", []ObservedMount{
 			{Destination: "/cache", Class: MountEmptyDir, Storage: MountUnknown},
 			{Destination: "/mnt/c8s-data/config", Class: MountData, Storage: MountEncrypted},
@@ -380,5 +392,18 @@ workloads:
 	}
 	if c.admits(fromAnotherVolume) {
 		t.Error("a mount out of another volume satisfied the binding")
+	}
+}
+
+// A verified mount still has to come out of the volume a data rule names.
+func TestDataRuleBindsTheVolumeOfAVerifiedMount(t *testing.T) {
+	rule := MountRule{Destination: "/mnt/c8s-data/weights", Kind: MountData, Source: "c8s-volume-weights"}.behavior()
+	m := ObservedMount{Destination: "/mnt/c8s-data/weights", Class: MountData, Storage: MountVerified, Volume: "c8s-volume-weights"}
+	if !rule.admits(m) {
+		t.Error("the verified volume was refused at its own destination")
+	}
+	m.Volume = "c8s-volume-other"
+	if rule.admits(m) {
+		t.Error("a verified mount out of another volume satisfied the binding")
 	}
 }

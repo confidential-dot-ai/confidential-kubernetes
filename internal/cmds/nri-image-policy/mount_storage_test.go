@@ -4,9 +4,12 @@ package nriimagepolicy
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/allowlist"
 )
@@ -366,6 +369,89 @@ func TestOverlayStorageFailsClosed(t *testing.T) {
 			tc.corrupt(t, &f)
 			if got := f.inspector.overlayStorage(source, map[string]bool{}); got != allowlist.MountUnknown {
 				t.Fatalf("storage = %q, want %q", got, allowlist.MountUnknown)
+			}
+		})
+	}
+}
+
+// fakeDevice writes a device-mapper sysfs entry with the given name, uuid and
+// read-only flag, stacked on slaves.
+func fakeDevice(t *testing.T, dir, name, uuid, ro string, slaves ...string) string {
+	t.Helper()
+	for _, sub := range []string{"dm", "slaves"} {
+		if err := os.MkdirAll(filepath.Join(dir, sub), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeFixture(t, filepath.Join(dir, "dm/name"), name+"\n")
+	writeFixture(t, filepath.Join(dir, "dm/uuid"), uuid+"\n")
+	writeFixture(t, filepath.Join(dir, "ro"), ro+"\n")
+	for _, slave := range slaves {
+		if err := os.Symlink(slave, filepath.Join(dir, "slaves", filepath.Base(slave))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+// An unencrypted volume is verified only when the mounted device is itself
+// volumed's read-only verity mapping. A verity mapping over a crypt mapping is
+// still an encrypted volume, and anything stacked above verity, or a verity
+// mapping that is not read-only, proves nothing.
+func TestInspectClassifiesVerityMappings(t *testing.T) {
+	source := t.TempDir()
+	var fs unix.Statfs_t
+	if err := unix.Statfs(source, &fs); err != nil {
+		t.Fatal(err)
+	}
+	if fs.Type == unix.TMPFS_MAGIC || fs.Type == overlayFSMagic {
+		t.Skip("the test directory is not on a block device")
+	}
+	var st unix.Stat_t
+	if err := unix.Stat(source, &st); err != nil {
+		t.Fatal(err)
+	}
+	majMin := fmt.Sprintf("%d:%d", unix.Major(uint64(st.Dev)), unix.Minor(uint64(st.Dev)))
+
+	const verityName, verityUUID = "c8s-verity-pod-weights", "CRYPT-VERITY-pod-weights"
+	for _, tc := range []struct {
+		name  string
+		build func(root string) string
+		want  allowlist.MountStorage
+	}{
+		{"verity on the disk", func(root string) string {
+			return fakeDevice(t, filepath.Join(root, "dm-1"), verityName, verityUUID, "1", filepath.Join(root, "vdb"))
+		}, allowlist.MountVerified},
+		{"verity on a crypt mapping", func(root string) string {
+			crypt := fakeDevice(t, filepath.Join(root, "dm-0"), "c8s-crypt-pod-weights", "CRYPT-PLAIN-pod-weights", "1")
+			return fakeDevice(t, filepath.Join(root, "dm-1"), verityName, verityUUID, "1", crypt)
+		}, allowlist.MountEncrypted},
+		{"writable verity-named mapping", func(root string) string {
+			return fakeDevice(t, filepath.Join(root, "dm-1"), verityName, verityUUID, "0")
+		}, allowlist.MountUnknown},
+		{"verity name on another target", func(root string) string {
+			return fakeDevice(t, filepath.Join(root, "dm-1"), verityName, "DM-LINEAR-pod-weights", "1")
+		}, allowlist.MountUnknown},
+		{"verity outside c8s", func(root string) string {
+			return fakeDevice(t, filepath.Join(root, "dm-1"), "unrelated", verityUUID, "1")
+		}, allowlist.MountUnknown},
+		{"mapping above verity", func(root string) string {
+			verity := fakeDevice(t, filepath.Join(root, "dm-1"), verityName, verityUUID, "1")
+			return fakeDevice(t, filepath.Join(root, "dm-2"), "c8s-snapshot", "DM-LINEAR-snapshot", "0", verity)
+		}, allowlist.MountUnknown},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			devBlock := filepath.Join(root, "dev")
+			if err := os.Mkdir(devBlock, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(tc.build(root), filepath.Join(devBlock, majMin)); err != nil {
+				t.Fatal(err)
+			}
+			inspector := linuxStorageInspector{sysDevBlock: devBlock}
+			if got := inspector.Inspect(source); got != tc.want {
+				t.Fatalf("storage = %q, want %q", got, tc.want)
 			}
 		})
 	}

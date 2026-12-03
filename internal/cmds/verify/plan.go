@@ -51,9 +51,28 @@ type verifyPlan struct {
 	trustKeys []*ecdsa.PublicKey
 	// operatorKeysDigest is the digest the set a kind=ta target serves at
 	// /operator-keys must equal, nil when no --operator-keys bundle pins it.
-	operatorKeysDigest   []byte
-	tdxTCBStatuses       []teetypes.TdxTcbStatus
-	tdxCollateralProfile string
+	operatorKeysDigest    []byte
+	tdxTCBStatuses        []teetypes.TdxTcbStatus
+	tdxCollateralProfile  string
+	intelCollateralMirror string
+}
+
+// envIntelCollateralMirror supplies --intel-collateral-mirror when the flag is unset.
+const envIntelCollateralMirror = "C8S_INTEL_COLLATERAL_MIRROR"
+
+// resolveIntelCollateralMirror resolves and checks the mirror from the flag or the environment.
+func (cfg config) resolveIntelCollateralMirror() (string, error) {
+	mirror := cfg.intelCollateralMirror
+	if mirror == "" {
+		mirror = os.Getenv(envIntelCollateralMirror)
+	}
+	if mirror == "" {
+		return "", nil
+	}
+	if _, err := localverify.ParseIntelCollateralMirror(mirror); err != nil {
+		return "", fmt.Errorf("--intel-collateral-mirror: %w", err)
+	}
+	return mirror, nil
 }
 
 // buildPolicy parses the measurement allowlist, resolves the register pins and
@@ -62,6 +81,10 @@ type verifyPlan struct {
 // only Measurements and AllowDebug are read by the verifier itself.
 func buildPolicy(cfg config) (*verifyPlan, error) {
 	tdxTCBStatuses, err := cfg.acceptedTDXStatuses()
+	if err != nil {
+		return nil, err
+	}
+	mirror, err := cfg.resolveIntelCollateralMirror()
 	if err != nil {
 		return nil, err
 	}
@@ -208,16 +231,17 @@ func buildPolicy(cfg config) (*verifyPlan, error) {
 			Registers:    pins.manual,
 			AllowDebug:   cfg.allowDebug,
 		}},
-		pins:                 pins,
-		meshCA:               caPool,
-		initDataHash:         initDataHash,
-		refValues:            refValues,
-		served:               served,
-		routes:               routes,
-		trustKeys:            trustKeys,
-		operatorKeysDigest:   operatorKeysDigest,
-		tdxTCBStatuses:       tdxTCBStatuses,
-		tdxCollateralProfile: cfg.tdxCollateralProfile,
+		pins:                  pins,
+		meshCA:                caPool,
+		initDataHash:          initDataHash,
+		refValues:             refValues,
+		served:                served,
+		routes:                routes,
+		trustKeys:             trustKeys,
+		operatorKeysDigest:    operatorKeysDigest,
+		tdxTCBStatuses:        tdxTCBStatuses,
+		tdxCollateralProfile:  cfg.tdxCollateralProfile,
+		intelCollateralMirror: mirror,
 	}, nil
 }
 
