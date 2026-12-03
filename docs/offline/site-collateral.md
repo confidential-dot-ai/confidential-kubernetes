@@ -1,97 +1,32 @@
-# Site collateral for Intel TDX
+# Collateral for an offline cluster on Intel TDX
 
-An operator-controlled HTTPS origin supplies the current generation of Intel
-verification collateral and the site's authenticated time. Run the origin
-outside the hypervisor, control plane and Trust Authority. Provision its exact
-TLS leaf and the media signer's Ed25519 public key on the trusted workstation.
-Distribute key rotations over the same independent channel.
+An offline cluster verifies TDX evidence without reaching Intel's services.
+Its [Trust Authority](../ta-ha.md), its workers and the operator's commands
+verify from one generation file: Intel's answers for the site's CPU model and
+the time they were fetched. The operator prepares the file on a connected
+workstation and creates the cluster with it.
 
-Create the verifier profile on that workstation. The target names the
-provisioning inventory whose PCK certificates and FMSPC the operator approved.
+## Prepare a generation
 
-```sh
-jq -n --arg origin https://collateral.site.example --arg target "$INVENTORY_ID" \
-  --rawfile tlsCertificate site-tls.crt --rawfile mediaPublicKey media-public.pem \
-  '$ARGS.named' > site-profile.json
-```
-
-## Site endpoint
-
-A client opens a new TLS 1.3 connection directly to the configured origin for
-each selection. It verifies the server's hostname and exact provisioned
-certificate. The certificate authenticates the site's clock even at cold boot, and the
-handshake does not consult the local clock.
-The client checks the leaf's validity interval against the returned site time.
-
-| Request | Response from the site |
-| --- | --- |
-| `GET /active` with `X-C8s-Challenge` (32 random bytes in hex) | Current selection as JSON, the echoed challenge, and `X-C8s-Time` as RFC 3339 UTC. |
-| `GET /snapshots/<sha256>.json` | Exact bytes of the selected manifest. |
-| `GET /snapshots/<sha256>.sig` | Raw Ed25519 signature over those bytes. |
-| `GET /objects/<sha256>` | Raw bytes named in the manifest. |
-
-For each challenge the origin obtains authenticated current site time, reads
-the active selection from operator-controlled storage, and returns both over
-that connection. Disable caching and redirects. Return an error if selection or
-time is unavailable. Store the active selection separately from replaceable
-object storage. After reading the objects, the client confirms the selection again and uses the
-new site time to check the Intel collateral. The client rejects the selection
-unless both site times precede the manifest's `expiresAt` and the second is not
-earlier than the first. It discards the selection after each verification.
-
-## Signed manifest
-
-The selection contains a positive integer `generation` and the lowercase
-hexadecimal `sha256` of the complete manifest. The manifest binds
-`generation`, the site profile's `target`, `expiresAt` (RFC 3339 UTC), and
-an `objects` map. Each Intel object is keyed by the exact Intel URL the quote
-verifier requests. Its `sha256` covers its body. Its `header` maps each
-issuer-chain header name to an array holding its one original value, and
-`check-intel` rejects any other header. Each body is at most 8 MiB. Preserve the TCB Info, TD QE identity
-and PCK CRL issuer-chain headers, including their percent encoding. The
-root CRL has no issuer-chain header. The client reads at most four objects keyed
-by `https://` URLs and rejects a manifest that names more. It does not fetch
-objects under other keys, and every entry needs a valid `sha256`. It reads a
-manifest of at most 4 MiB and allows ten seconds for each request. The Intel
-verifier checks the signed objects against its own Intel trust root at site
-time.
-
-Use an independently authenticated build inventory for image and launch pins.
-Store the profile under workstation access control or bind it into the measured
-guest build. An HTTPS endpoint chosen by the hypervisor cannot supply these
-trust anchors.
-
-## Prepare Intel verification collateral
-
-On a connected workstation with authenticated current time, use the raw DCAP
-quote enrolled for the target. The command authenticates the quote against
-the built-in Intel root, requests the four responses for that quote, checks
-revocation and requires an `UpToDate` verdict. It records the earliest UTC
-deadline across the signed documents, CRLs and certificates as the manifest's
-`expiresAt` and prints it. Site verification rejects the snapshot from
-`expiresAt` on, so import a later generation before then. Intel can change a
-platform's status before `expiresAt`. A site learns of the change only from a
-later generation, so prepare and import one after each Intel TCB recovery or
-advisory. Select a new directory for each attempt.
+Take a raw DCAP quote on one of the site's TDX hosts: the enrolled quote. On
+a connected workstation with a synchronized clock, write the generation for
+it to a new file:
 
 ```sh
-c8s collateral prepare-intel enrolled-quote.bin "$INVENTORY_ID" 1 candidate
-mkdir -p candidate/snapshots
-digest=$(sha256sum candidate/manifest.json | cut -d' ' -f1)
-mv candidate/manifest.json "candidate/snapshots/$digest.json"
-openssl pkeyutl -sign -rawin -inkey "$MEDIA_SIGNING_KEY" \
-  -in "candidate/snapshots/$digest.json" -out "candidate/snapshots/$digest.sig"
-"$SITE_TIME" | c8s collateral check-intel enrolled-quote.bin site-profile.json \
-  "candidate/snapshots/$digest.json" "candidate/snapshots/$digest.sig" candidate/objects
-jq -n --arg sha256 "$digest" --argjson generation 1 \
-  '{generation:$generation,sha256:$sha256}' >candidate/active
+c8s collateral prepare enrolled-quote.bin generation.json
 ```
 
-Keep the private key on the workstation. A reference quote identifies the Intel
-provisioning target during import. Each connection to a running guest still
-uses the ordinary attestation flow. These commands prepare the Intel subset;
-GPU qualification also needs the assigned devices' RIMs, signed OCSP responses
-and the approved maximum status age.
+The command authenticates the quote against the built-in Intel root. It
+fetches the four objects that verify the quote from
+`api.trustedservices.intel.com` and `certificates.trustedservices.intel.com`:
+the TCB Info, the TD QE identity, the PCK CRL and the root CRL. It checks
+revocation and requires an `UpToDate` verdict. It writes the file only if the
+file's objects alone give that verdict, and prints the file's SHA-256 and the
+time it stamped the generation with:
+
+```
+generation 3f8a1c5e9b2d47a60c1e8f3b5d7a9c2e4f6081a3b5c7d9e1f20416283a4c5e6f prepared at 2026-12-01T10:00:00Z
+```
 
 The quote generator also needs the platform's PCK certificates in its
 provisioning cache. For a deployment using PCCS in offline mode, register the
@@ -100,66 +35,82 @@ the connected machine and use the PCCS admin tool's `put` operation at the
 site. Use Intel's procedure for the installed DCAP tool version.
 [Intel PCCS cache management flows](https://cc-enabling.trustedservices.intel.com/intel-sgx-tdx-pccs/08/cache_management_flows/)
 
-## Import and serve an Intel generation
+## The generation file
 
-Run the authority on the operator's independent system. Use two separately
-owned locations, a durable selection directory and a static web directory.
-Install the verified `c8s` CLI on its trusted PATH. Set `SITE_TIME` to the
-site's executable that performs a fresh authenticated time query, prints one
-UTC RFC 3339 timestamp and exits with an error if the clock is unavailable.
-It must finish within eight seconds. Keep its credentials on the authority.
+```json
+{
+  "prepared_at": "2026-12-01T10:00:00Z",
+  "objects": [
+    { "url": "https://api.trustedservices.intel.com/...", "body": "<base64>", "issuer_chain": "<PEM>" }
+  ]
+}
+```
+
+- `prepared_at` is the time every verdict is judged at.
+- `objects` holds each answer byte for byte, under the URL it was fetched
+  from. `issuer_chain` is the percent-decoded chain Intel sent with a signed
+  object; the root CRL and NVIDIA's objects have none.
+- The SHA-256 of the file's bytes names the generation.
+
+A generation holds exactly one of each of Intel's four objects, so the
+cluster's TDX hosts share one FMSPC and one PCK CA. Beside them it may hold
+NVIDIA's RIMs and certificate statuses, and nothing else: `c8s` and a guest's
+attestation API refuse a file with a second TCB Info, both PCK CRLs, or any
+other object.
+
+## Check a generation at the site
+
+Carry the file to the site and check it there against the same quote:
 
 ```sh
-install -d -m 0750 -o root -g www-data /etc/c8s/site
-install -m 0640 site-profile.json /etc/c8s/site/profile.json
-install -m 0640 enrolled-quote.bin /etc/c8s/site/enrolled-quote.bin
-install -m 0750 -o root -g www-data "$SITE_TIME" /etc/c8s/site/site-time
-install -d -m 0755 /srv/c8s-collateral/{objects,snapshots}
-scripts/airgap/import-intel candidate /etc/c8s/site /srv/c8s-collateral
+c8s collateral check enrolled-quote.bin generation.json
 ```
 
-Mount incoming media read-only with `nodev,nosuid,noexec`. For every refresh
-run the same import command with the new candidate. The importer stages
-candidate bytes, verifies the media signature and target, and validates all
-four Intel objects under the enrolled quote. It then writes the immutable
-objects and replaces the selection in one rename while holding the import
-lock. The receiving machine's web server needs read access to the selection
-and execute access to the authenticated clock helper.
+The command uses no network. It requires an `UpToDate` verdict on the quote
+from the file's objects alone and prints the line `prepare` printed. Compare
+the digest with the one the workstation printed.
 
-For Apache with CGI enabled, install `active.cgi` as
-`/usr/lib/cgi-bin/c8s-active`. Configure the site's pinned TLS virtual host
-with these mappings, allowing read access to the static directories and
-execution of the single CGI. Disable shared caches on this origin. After an
-import, check the selection and time under the Apache service identity.
+## Create the cluster
+
+Build the Trust Authority and worker images with an attestation API that runs
+in site mode: its configuration holds a `[verify.site]` table of exactly two
+keys. In the worker image:
+
+```toml
+[verify.site]
+generation = "/run/attestation-api/generation.json"
+local_gpu_verification = true
+```
+
+The Trust Authority image sets `local_gpu_verification = false`. A guest whose
+attestation API runs in another mode stops at boot.
+
+Pass the file to the command that writes the Trust Authority's launch file,
+beside its other flags ([operator.md](../operator.md)):
 
 ```sh
-challenge=$(openssl rand -hex 32)
-sudo -u www-data env REQUEST_METHOD=GET HTTP_X_C8S_CHALLENGE="$challenge" \
-  /usr/lib/cgi-bin/c8s-active
+c8s ta config new --platform tdx --collateral generation.json ...
 ```
 
-The response must echo the challenge, include the site timestamp and name the
-generation just imported. The CGI account has read and execute access only.
+The command requires a Trust Authority and a node set (`--node-pins`) on TDX.
+The launch file carries the generation and holds at most 1 MiB.
 
-```apache
-ScriptAlias "/active" "/usr/lib/cgi-bin/c8s-active"
-Alias "/objects/" "/srv/c8s-collateral/objects/"
-Alias "/snapshots/" "/srv/c8s-collateral/snapshots/"
-```
+The choice holds for the cluster's life ([ta-ha.md](../ta-ha.md)). A cluster
+takes a later generation by being created again, with a new launch file, a
+new genesis and new worker documents.
 
-The Intel importer rejects additional objects. Activation of a mixed
-Intel/NVIDIA generation requires the qualified NVIDIA verifier to validate
-the exact RIMs and OCSP responses for the enrolled GPUs.
+## What verifies with the generation
 
-## Measured verifier input
+- A Trust Authority and a worker give the generation in the launch file they
+  boot with to their attestation API, which verifies from it alone. Before
+  serving, each requires `GET /health` on its attestation API to report
+  `"mode": "site"` and the generation's SHA-256, and stops otherwise. In a
+  connected cluster each requires `"mode": "stock"`.
+- Operator commands take the generation from the Trust Authority pin, or from
+  `--collateral` beside pins that name no Trust Authority
+  ([verify.md](../verify.md)).
 
-`c8s collateral selected-tdx PROFILE` emits the currently selected Intel
-responses for an attestation service that supports a site source. It prints one
-JSON object with `generation`, `sha256` (the manifest digest), `time` (site
-time) and `expires_at` (manifest expiry) in RFC 3339 UTC, and an `objects`
-array sorted by `url`. Each element holds its `url`, its `body` in standard
-base64 and, except for the root CRL, its percent-decoded PEM `issuer_chain`.
-An unavailable authority or clock exits with status 3. Any other failure exits
-with status 1. The receiving service must verify the vendor signatures,
-revocation and validity at the reported site time and accept only an
-`UpToDate` TCB status.
+A host of another CPU model than the enrolled quote's is refused: the
+generation holds the TCB Info of one model. A change Intel makes after
+`prepared_at`, a TCB recovery or a revocation, reaches a cluster only when it
+is created again with a later generation.

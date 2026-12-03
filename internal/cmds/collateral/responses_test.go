@@ -1,45 +1,18 @@
 package collateral
 
 import (
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
-	"crypto/x509"
-	"encoding/json"
+	"bytes"
 	"io"
-	"maps"
-	"math/big"
 	"net/http"
-	"net/url"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/google/go-tdx-guest/pcs"
 
-	"github.com/confidential-dot-ai/confidential-kubernetes/internal/sitecollateral"
-	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/certutil"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/generation"
 )
 
 var tcbInfoName = pcs.TcbInfoURL("00a06d080000")
-
-// issuerChainValue returns a percent-encoded one-certificate chain and its expiry.
-func issuerChainValue(t *testing.T) (string, time.Time) {
-	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	notAfter := time.Now().Add(24 * time.Hour).UTC().Truncate(time.Second)
-	template := certutil.NewCATemplate(big.NewInt(1), "issuer", notAfter)
-	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return url.QueryEscape(string(certutil.EncodeCertPEM(der))), notAfter
-}
 
 type roundTrip func(*http.Request) (*http.Response, error)
 
@@ -48,7 +21,7 @@ func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) {
 }
 
 func TestCaptureRecordsIntelResponses(t *testing.T) {
-	chain, notAfter := issuerChainValue(t)
+	const chain = "issuer chain"
 	status := http.StatusOK
 	client := &http.Client{
 		Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
@@ -63,11 +36,14 @@ func TestCaptureRecordsIntelResponses(t *testing.T) {
 			}, nil
 		}),
 	}
-	var responses intelResponses
+	recorded := map[string]string{}
 	fetch := &capture{
 		ctx:    t.Context(),
 		client: client,
-		record: responses.recordFetched,
+		record: func(address string, _ http.Header, body []byte) error {
+			recorded[address] = string(body)
+			return nil
+		},
 	}
 	for range 2 {
 		header, body, err := fetch.Get(tcbInfoName)
@@ -84,14 +60,8 @@ func TestCaptureRecordsIntelResponses(t *testing.T) {
 			t.Fatalf("got issuer chain %q, want %q", header[pcs.TcbInfoIssuerChainPhrase][0], chain)
 		}
 	}
-	if len(responses.responses) != 1 || !responses.issuerDeadline.Equal(notAfter) {
-		t.Fatalf("recorded %d responses with issuer deadline %s, want 1 and %s", len(responses.responses), responses.issuerDeadline, notAfter)
-	}
-	if _, body, err := responses.Get(tcbInfoName); err != nil || string(body) != "body of /tdx/certification/v4/tcb" {
-		t.Fatalf("recorded response: %q, %v", body, err)
-	}
-	if _, _, err := responses.Get("https://api.trustedservices.intel.com/unrecorded"); err == nil || !strings.Contains(err.Error(), "candidate lacks") {
-		t.Fatalf("unrecorded response: %v", err)
+	if len(recorded) != 1 || recorded[tcbInfoName] != "body of /tdx/certification/v4/tcb" {
+		t.Fatalf("recorded %v, want the one response under its URL", recorded)
 	}
 	for _, refused := range []string{
 		"https://example.com/tcb",
@@ -108,74 +78,25 @@ func TestCaptureRecordsIntelResponses(t *testing.T) {
 	}
 }
 
-func TestCandidateRoundTrip(t *testing.T) {
-	chain, _ := issuerChainValue(t)
-	names := []string{
-		"https://certificates.trustedservices.intel.com/IntelSGXRootCA.der",
-		tcbInfoName,
-		pcs.QeIdentityURL(),
-		pcs.PckCrlURL("platform"),
+func TestCaptureRefusesAnObjectOverWhatAGenerationHolds(t *testing.T) {
+	recorded := 0
+	fetch := &capture{
+		ctx: t.Context(),
+		client: &http.Client{
+			Transport: roundTrip(func(*http.Request) (*http.Response, error) {
+				oversized := bytes.NewReader(make([]byte, generation.MaxBytes+1))
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(oversized)}, nil
+			}),
+		},
+		record: func(string, http.Header, []byte) error {
+			recorded++
+			return nil
+		},
 	}
-	var prepared intelResponses
-	for i, name := range names {
-		response := sitecollateral.Response{
-			Name: name,
-			Body: []byte("body of " + name),
-		}
-		if i > 0 {
-			response.Header = http.Header{pcs.TcbInfoIssuerChainPhrase: {chain}}
-		}
-		if err := prepared.record(response); err != nil {
-			t.Fatal(err)
-		}
+	if _, _, err := fetch.Get(tcbInfoName); err == nil || !strings.Contains(err.Error(), "object exceeds") {
+		t.Fatalf("an object over the cap: %v", err)
 	}
-	out := filepath.Join(t.TempDir(), "candidate")
-	expires := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
-	if err := prepared.write(out, prepared.manifest("inventory", 7, expires)); err != nil {
-		t.Fatal(err)
-	}
-	raw, err := os.ReadFile(filepath.Join(out, "manifest.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var m sitecollateral.Manifest
-	if err := json.Unmarshal(raw, &m); err != nil {
-		t.Fatal(err)
-	}
-	if m.Generation != 7 {
-		t.Fatalf("manifest generation %d, want 7", m.Generation)
-	}
-	if m.Target != "inventory" {
-		t.Fatalf("manifest target %q, want inventory", m.Target)
-	}
-	if !m.ExpiresAt.Equal(expires) {
-		t.Fatalf("manifest expiry %s, want %s", m.ExpiresAt, expires)
-	}
-	if len(m.Objects) != sitecollateral.IntelObjectCount {
-		t.Fatalf("manifest names %d objects, want %d", len(m.Objects), sitecollateral.IntelObjectCount)
-	}
-	objects := filepath.Join(out, "objects")
-	loaded, err := loadResponses(objects, &m)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, name := range names {
-		if _, body, err := loaded.Get(name); err != nil || string(body) != "body of "+name {
-			t.Errorf("%s: %q, %v", name, body, err)
-		}
-	}
-
-	for want, change := range map[string]func(*sitecollateral.Object){
-		"invalid digest":    func(o *sitecollateral.Object) { o.SHA256 = strings.Repeat("Z", 64) },
-		"unexpected header": func(o *sitecollateral.Object) { o.Header = http.Header{"Etag": {"1"}} },
-		"issuer":            func(o *sitecollateral.Object) { o.Header = http.Header{pcs.TcbInfoIssuerChainPhrase: {"not%20pem"}} },
-	} {
-		changed := sitecollateral.Manifest{Objects: maps.Clone(m.Objects)}
-		object := changed.Objects[tcbInfoName]
-		change(&object)
-		changed.Objects[tcbInfoName] = object
-		if _, err := loadResponses(objects, &changed); err == nil || !strings.Contains(err.Error(), want) {
-			t.Errorf("want %q, got %v", want, err)
-		}
+	if recorded != 0 {
+		t.Fatal("an object over the cap was recorded")
 	}
 }
