@@ -19,7 +19,7 @@ import (
 func BindCollateral(flags *pflag.FlagSet, path *string) {
 	flags.Func(
 		"collateral",
-		"generation file of the offline cluster the target runs in, for pins that name no Trust Authority: TDX evidence is verified from its objects alone, judged UpToDate at its preparation time. A Trust Authority pin carries its cluster's generation and needs no flag",
+		"generation file of the offline cluster the target runs in, for pins that name no Trust Authority: evidence is verified from its objects alone, judged at its preparation time; TDX must be UpToDate and an SEV-SNP report must come from a chip and TCB it enrolls. A Trust Authority pin carries its cluster's generation and needs no flag",
 		func(value string) error {
 			if strings.TrimSpace(value) == "" {
 				return errors.New("--collateral requires a generation file")

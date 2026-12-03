@@ -18,8 +18,9 @@ Prerequisites:
 - The `c8s` binary of the release the cluster runs ([releases.md](releases.md)).
 - HTTPS to the router, and to the TA at the address the install named with
   `--ta-address`: the front door relays neither TA endpoint used here.
-- Outbound HTTPS to `kdsintf.amd.com` for AMD endorsement certificates
-  evidence does not carry inline.
+- For a connected cluster's SEV-SNP evidence, outbound HTTPS to
+  `kdsintf.amd.com` for AMD endorsement certificates the evidence does not
+  carry inline.
 - For TDX, outbound HTTPS to `api.trustedservices.intel.com`
   and `certificates.trustedservices.intel.com` for Intel collateral, or a
   collateral mirror named by `--intel-collateral-mirror`. An offline
@@ -183,7 +184,7 @@ evidence without a TDX quote. Use `--min-tcb-*` for SEV-SNP. With
 verdict. The flag excludes named TCB statuses and `--collateral`.
 
 An offline cluster is verified from its generation file, without reaching
-Intel's services. The pin of its TA carries the file, so the TA needs no other
+Intel's or AMD's services. The pin of its TA carries the file, so the TA needs no other
 flag:
 
 ```sh
@@ -198,10 +199,16 @@ c8s verify "https://${ROUTER_ADDRESS}" --kind lb --image-policy-file router-pins
     --collateral generation.json
 ```
 
-The verdict is judged at the generation's preparation time. It requires an
-`UpToDate` platform, QE and TDX module under the same component rules as the
-connected check, and accepts TDX evidence only. An object the generation does
-not hold, or one Intel did not sign, fails the verdict (exit 2). A pinned TA
+The verdict is judged at the generation's preparation time. On TDX it requires
+an `UpToDate` platform, QE and TDX module under the same component rules as the
+connected check. On SEV-SNP it accepts bare-metal evidence only, and the report
+must verify with the VCEK the generation holds for its chip and reported TCB; a
+VCEK sent with the report is ignored. The reported, committed and launch TCB
+must each meet the generation's minimum for the processor family and any
+stronger `--min-tcb-*` floor. Evidence of the other platform, an object the
+generation does not hold, or one Intel did not sign, fails the verdict
+(exit 2). An AMD generation with an object that does not check at its
+preparation time is refused before any evidence is fetched (exit 1). A pinned TA
 launch file decides: `--collateral` is refused when that launch file carries
 another generation or none. Every command that connects to a TA or a router,
 for Genesis, decree submission and signed allowlist writes, takes the
