@@ -52,8 +52,8 @@ staging tag and promoted by digest; an exact release tag that already exists
 must resolve to that same digest. The chart's `values.yaml` names each
 component by the digest its image build pushed. The CLI ships inside the
 `c8s-operator` image and as a GitHub release asset for each platform above. The
-two are separate builds of the release commit, and only the release assets are
-listed in the statement and reproducible. A
+two are separate builds of the release commit: the statement lists the
+SHA-256 of the release assets only, and only they are reproducible. A
 released binary prints its tag with `c8s --version`. The release workflow
 stamps that tag; a plain `go build` of the same commit prints `dev`. A released
 `c8s install` reads the image digests from the chart of its own version; any
@@ -106,6 +106,9 @@ Each release from `v0.36.0` on has a GitHub release carrying
       "sha256": "<HEX>"
     }
   },
+  "images": {
+    "ghcr.io/confidential-dot-ai/<NAME>": "sha256:<DIGEST>"
+  },
   "repository": "confidential-dot-ai/confidential-kubernetes",
   "tag": "vX.Y.Z"
 }
@@ -118,11 +121,13 @@ covers its bytes, so the formatting above carries no meaning.
 `OCIRepository` can pin. `cli` names each CLI asset and its SHA-256, keyed by
 `<os>-<arch>`; `allowlistSeeds` and `componentSets` name each allowlist seed
 and component set asset and its SHA-256, keyed by CPU TEE, `tdx` or `sev-snp`.
-A statement without `cli`, `allowlistSeeds` or `componentSets` belongs to a
-release older than those assets; published statements do not change, so build
-that CLI from source, and render that seed and set as
+`images` names every component image of the release by repository and manifest
+digest, including `trust-authority-kata`, which the chart does not deploy.
+A statement without `cli`, `allowlistSeeds`, `componentSets` or `images`
+belongs to a release older than that field; published statements do not
+change, so build that CLI from source, render that seed and set as
 [allowlist-and-capabilities.md](allowlist-and-capabilities.md#bootstrap)
-describes.
+describes, and read the digests of the images the chart deploys from the chart.
 
 and `release-statement.sigstore.json`, a Sigstore bundle over those bytes,
 signed keyless through GitHub Actions OIDC, so there is no release key. A
@@ -222,6 +227,24 @@ cmp "rebuilt/c8s-$PLATFORM" "c8s-$PLATFORM"
 `cmp` prints nothing when the files are equal.
 [`release-cli.sh`](../.github/scripts/release-cli.sh) fixes every build input,
 so the same commit, tag, toolchain and platform give the same bytes on any host.
+
+### Verify a component image
+
+After the two release checks above, compare the digest the registry serves for
+the release tag with the one the statement lists, and deploy the image by that
+digest. With `crane`:
+
+```sh
+IMAGE=ghcr.io/confidential-dot-ai/trust-authority-kata
+WANT=$(jq -er --arg i "$IMAGE" '.images[$i]' release-statement.json) &&
+  test "$(crane digest "$IMAGE:$TAG")" = "$WANT" && echo OK
+```
+
+```text
+OK
+```
+
+An image the statement does not list fails this check.
 
 ### Verify an allowlist seed and component set
 

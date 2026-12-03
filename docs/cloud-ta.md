@@ -60,7 +60,9 @@ binaries: run it as two containers of one pod, the attestation API with
 `command: ["/attestation-api", "--config", "/etc/attestation-api/config.toml"]`
 and the TA on the image's entrypoint with
 `--attestation-api-url=http://127.0.0.1:8400`, and the policy has one image
-digest to name. That configuration file is in the image and binds the API to
+digest to name: the one the
+[release statement](releases.md#verify-a-component-image) lists, where the
+release's statement has `images`. That configuration file is in the image and binds the API to
 guest loopback; mount nothing over it, because a mounted file comes from the
 host and the policy does not cover its contents. The image leaves out the TPM
 transports, so it attests only where the guest exposes its report through
