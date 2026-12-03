@@ -10,6 +10,18 @@ ignore:
       name: zlib
       version: 1.3.2-r1
       type: apk
+  # CVE-2026-140044 is in busybox-openrc's httpd init script, which started
+  # busybox httpd as root serving /. busybox 1.37.0-r32 changes only that
+  # script. The image has no busybox-openrc, no OpenRC and no
+  # /etc/init.d/httpd, and nothing in it starts busybox httpd. No
+  # nginx-unprivileged image ships r32 yet. Remove when the router image
+  # includes busybox >= 1.37.0-r32.
+  - vulnerability: CVE-2026-140044
+    reason: Affects busybox-openrc's httpd init script, which the image does not contain.
+    package:
+      upstream-name: busybox
+      version: 1.37.0-r31
+      type: apk
   # Alpine 3.24 still ships OpenSSL 3.5.9-r0, which the advisories below
   # affect. Nothing in the image that links OpenSSL (nginx, nginx-debug,
   # ssl_client, libapk) imports a CMS or PKCS#7 function, looks a cipher up by
