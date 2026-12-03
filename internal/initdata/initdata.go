@@ -205,6 +205,20 @@ func LaunchGeneration(launchFile []byte) ([]byte, error) {
 	return file, nil
 }
 
+// CheckOfflineFamily refuses family for a launch file that carries a
+// generation: an offline cluster runs on TDX only.
+func CheckOfflineFamily(launchFile []byte, family teetypes.Family) error {
+	generation, err := LaunchGeneration(launchFile)
+	if err != nil {
+		return err
+	}
+	isOffline := generation != nil
+	if isOffline && family != teetypes.FamilyTDX {
+		return fmt.Errorf("an offline cluster runs on %s only, not on %s", teetypes.FamilyTDX, family)
+	}
+	return nil
+}
+
 func isString(value yaml.Node) bool {
 	return value.Kind == yaml.ScalarNode && value.Tag == "!!str"
 }

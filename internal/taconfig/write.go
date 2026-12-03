@@ -47,6 +47,9 @@ type Document struct {
 	HA *HA
 	// TimeServers are plain NTP fallback servers for the Trust Authority VM's clock.
 	TimeServers []string
+	// Generation is the generation file an offline cluster verifies with,
+	// nil for a connected cluster.
+	Generation []byte
 }
 
 // Format renders doc as a Trust Authority launch file under the schema version this
@@ -84,7 +87,16 @@ func (d Document) wire() (wire, error) {
 		KMS:                d.KMS.wire(),
 		HA:                 d.HA,
 		TimeServers:        d.TimeServers,
+		Collateral:         d.collateral(),
 	}, nil
+}
+
+func (d Document) collateral() *string {
+	if d.Generation == nil {
+		return nil
+	}
+	file := string(d.Generation)
+	return &file
 }
 
 // MergeWorkloads builds the document's allowlist: the cluster's component

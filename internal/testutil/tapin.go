@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -20,6 +21,14 @@ const NextTAImage = "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdc
 func TAPinDocument(measurement, launchFile string) string {
 	return `{"schema_version":"2","tee":"sev-snp","measurements":[{"name":"ta","measurement":"` +
 		measurement + `","launch_file":` + strconv.Quote(launchFile) + `}]}`
+}
+
+// TDXTAPinDocument is TAPinDocument for a Trust Authority on TDX, its image at
+// mrtd with RTMR[1] and RTMR[2] pinned.
+func TDXTAPinDocument(mrtd, launchFile string) string {
+	register := strconv.Quote(strings.Repeat("b2", 48))
+	return `{"schema_version":"2","tee":"tdx","measurements":[{"name":"ta","mrtd":"` + mrtd +
+		`","rtmr":[null,` + register + `,` + register + `,null],"launch_file":` + strconv.Quote(launchFile) + `}]}`
 }
 
 // TAPinFile writes TAPinDocument at TestMeasurement and returns its path.

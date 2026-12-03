@@ -2,6 +2,7 @@ package taconfig
 
 import (
 	"github.com/confidential-dot-ai/attestation-go/attestation/teetypes"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/initdata"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/operatorauth"
 )
 
@@ -35,6 +36,9 @@ type Inputs struct {
 	HA *HA
 	// TimeServers are plain NTP fallback servers for the Trust Authority VM's clock.
 	TimeServers []string
+	// Generation is the generation file an offline cluster verifies with,
+	// nil for a connected cluster.
+	Generation []byte
 	// ManifestPath, Family and VCPUs select the Trust Authority guest image the VM boots
 	// and the launch digests its pin carries.
 	ManifestPath string
@@ -64,8 +68,12 @@ func Build(in Inputs) (config, pin []byte, err error) {
 		KMS:             in.KMS,
 		HA:              in.HA,
 		TimeServers:     in.TimeServers,
+		Generation:      in.Generation,
 	})
 	if err != nil {
+		return nil, nil, err
+	}
+	if err := initdata.CheckOfflineFamily(config, in.Family); err != nil {
 		return nil, nil, err
 	}
 	if pin, err = Pin(in.ManifestPath, in.Family, in.VCPUs, config); err != nil {
