@@ -140,8 +140,8 @@ Notes on the rules:
   RTMR[2] ([image pins](measurements.md)).
 - A launch file that carries a generation makes the cluster offline for life: every later
   `accepted` set must bind that same launch file. A cluster created without one refuses an
-  `accepted` set whose launch file carries a generation. An offline cluster runs on TDX only:
-  every `accepted` set, the launch file's `nodes` and every `nodes` entry must be TDX.
+  `accepted` set whose launch file carries a generation. The generation selects the cluster's TEE family (TDX or SEV-SNP):
+  every `accepted` set, the launch file's `nodes` and every `nodes` entry must use that family.
 - Raising the build floor means writing an `accepted` set without the old builds. `c8s ta ha raise-floor` does that.
 - Until the first `nodes` entry, a replica certifies the launch file's `nodes`. After one, `/attest`, the sandbox-digests callback and `/measurements` all follow the newest entry.
 - A `nodes` entry replaces the whole set: removing an image means writing the set without it. The set must still name an image.

@@ -68,6 +68,11 @@ touch "$both_root/usr/lib/c8s/worker-image"
 ! BUILDROOT="$both_root" "$FINALIZE" 2>/dev/null \
     || fail "must refuse image with both TA and worker markers"
 
+pod_root="$WORK/pod"
+make_root "$pod_root" "usr/lib/c8s/worker-image"
+touch "$pod_root/usr/lib/c8s/pod-image"
+! BUILDROOT="$pod_root" "$FINALIZE" 2>/dev/null || fail "must refuse a worker with the pod overlay"
+
 # 4. Build entrypoints with C8S_OFFLINE=1 vs unset.
 confos="$WORK/confos"
 mkdir -p "$confos/bin" "$confos/kernel" "$confos/output/kernel/build/linux-fixture"
@@ -90,19 +95,19 @@ touch "$confos/output/kernel/manifest.json"
 
 C8S_REF=fixture C8S_OFFLINE=1 CONFOS_DIR="$confos" "$REPO/images/ta-guest/build" >/dev/null
 grep -qxF -- "$REPO/images/ta-guest/../offline" "$confos/args" || fail "ta offline missing profile-dir"
-awk '$0=="--platform"{getline; if($0!="tdx") exit 1}' "$confos/args" || fail "ta offline must be tdx"
+grep -A1 -x -- '--platform' "$confos/args" | grep -qx both || fail "ta offline must measure both platforms"
 
 C8S_REF=fixture CONFOS_DIR="$confos" "$REPO/images/ta-guest/build" >/dev/null
 ! grep -qF -- "/offline" "$confos/args" || fail "ta stock must not include offline profile"
 awk '$0=="--platform"{getline; if($0!="both") exit 1}' "$confos/args" || fail "ta stock must be both"
 
-rm -f "$confos/fetch-attest-gpu.ran"
-C8S_REF=fixture C8S_PLATFORM=tdx C8S_OFFLINE=1 CONFOS_DIR="$confos" "$REPO/images/node-guest/build" >/dev/null
-grep -qxF -- "$REPO/images/node-guest/../offline" "$confos/args" || fail "worker offline missing profile-dir"
-[ -f "$confos/fetch-attest-gpu.ran" ] || fail "worker offline must still run confos-fetch-attest-gpu"
-
-! C8S_REF=fixture C8S_PLATFORM=snp C8S_OFFLINE=1 CONFOS_DIR="$confos" "$REPO/images/node-guest/build" 2>/dev/null \
-    || fail "worker offline must refuse snp"
+for platform in tdx snp; do
+    rm -f "$confos/fetch-attest-gpu.ran"
+    C8S_REF=fixture C8S_PLATFORM="$platform" C8S_OFFLINE=1 CONFOS_DIR="$confos" "$REPO/images/node-guest/build" >/dev/null
+    grep -qxF -- "$REPO/images/node-guest/../offline" "$confos/args" || fail "$platform worker missing offline profile"
+    grep -A1 -x -- '--platform' "$confos/args" | grep -qx "$platform" || fail "expected $platform worker measurements"
+    [ -f "$confos/fetch-attest-gpu.ran" ] || fail "$platform worker must stage the GPU verifier"
+done
 ! C8S_REF=fixture C8S_PLATFORM=tdx C8S_PROFILE=pod C8S_OFFLINE=1 CONFOS_DIR="$confos" "$REPO/images/node-guest/build" 2>/dev/null \
     || fail "worker offline must refuse pod"
 ! C8S_REF=fixture C8S_OFFLINE=2 CONFOS_DIR="$confos" "$REPO/images/ta-guest/build" 2>/dev/null \

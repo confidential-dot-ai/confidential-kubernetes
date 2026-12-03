@@ -25,8 +25,7 @@
 #   C8S_BINARY=...     pre-stage this locally built multi-command c8s binary
 #                      instead of the one c8s-operator:<C8S_REF> carries, to
 #                      test an unpublished change. Replaces C8S_REF.
-#   C8S_OFFLINE=1      Build the offline (site-mode) Trust Authority image,
-#                      TDX-only. See docs/offline/site-collateral.md.
+#   C8S_OFFLINE=1      Build the offline (site-mode) Trust Authority image. See docs/offline/site-collateral.md.
 #   CONFOS_DIR=...     confos checkout to build with (default: sibling of
 #                      this repo's checkout).
 set -euo pipefail
@@ -52,10 +51,8 @@ CONFOS_DIR=${CONFOS_DIR:-"$IMAGE_DIR/../../../confidential-os-builder"}
 # A profile dir is enabled under its basename, so ./ta must keep that name.
 # attest before ta: profile order is mkosi's config-merge order, so ./ta's
 # sync hook runs last and its attestation-api is the one measured.
-platform=both
 offline_profile=()
 if [ "${C8S_OFFLINE:-}" = 1 ]; then
-    platform=tdx
     offline_profile=(--profile-dir "$IMAGE_DIR/../offline")
 elif [ -n "${C8S_OFFLINE:-}" ]; then
     echo "images/ta-guest/build: C8S_OFFLINE must be 1 or unset, got '$C8S_OFFLINE'" >&2
@@ -75,5 +72,5 @@ exec bin/confos build ta \
     --sync-input "c8s-binary=${C8S_BINARY:+1}" \
     --sync-input "attestation-api-digest=${ATTESTATION_API_DIGEST}" \
     --kernel-config-fragment "$IMAGE_DIR/kernel/ta.config" \
-    --platform "$platform" \
+    --platform both \
     --memory 4G

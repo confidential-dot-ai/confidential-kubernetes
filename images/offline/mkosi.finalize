@@ -3,6 +3,8 @@
 # the verifier loads the boot-staged /run/attestation-api/generation.json.
 set -euo pipefail
 
+[[ ! -e "$BUILDROOT/usr/lib/c8s/pod-image" ]] || { echo "offline verification requires a TA or worker image" >&2; exit 1; }
+
 ta=0
 worker=0
 [ -f "$BUILDROOT/etc/systemd/system/ta.service" ] && ta=1
