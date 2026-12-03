@@ -108,10 +108,12 @@ Additional optional disks:
 ## Measured services and Kubernetes integration
 
 Host units are enabled at build time, and every one of them requires and
-follows `worker-stage.service`, the invariant gate's rule. The boot gates run
-before it: `scratch-enforce`, `apparmor-enforce`, `gpu-cc-enforce`,
+follows `worker-stage.service`, the invariant gate's rule. The boot gates are
+the exception: `scratch-enforce`, `apparmor-enforce`, `gpu-cc-enforce`,
 `c8s-modules-latch` and the two data-disk units, each a oneshot containerd
-waits for. `generation-stage.service` runs first of all, before the
+waits for. Of these only `gpu-cc-enforce` requires and follows staging: it
+verifies each GPU under the generation the staged document pins.
+`generation-stage.service` runs first of all, before the
 attestation API that staging requires: it writes the generation an offline
 cluster's worker document pins to `/run/attestation-api/generation.json`,
 where the attestation API loads it when it starts, and nothing for a
