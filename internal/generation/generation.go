@@ -233,6 +233,7 @@ const (
 	rimURLPrefix               = "https://rim.attestation.nvidia.com/v1/rim/"
 	certificateStatusURLPrefix = "https://ocsp.ndis.nvidia.com#cert-id="
 	rimIDCharacters            = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-"
+	maxRIMIDLength             = 128
 	lowercaseHex               = "0123456789abcdef"
 	decimalDigits              = "0123456789"
 )
@@ -282,7 +283,7 @@ func isPCKCRLURL(address string) bool {
 
 func isRIM(address string) bool {
 	id, found := strings.CutPrefix(address, rimURLPrefix)
-	return found && consistsOf(id, rimIDCharacters)
+	return found && len(id) <= maxRIMIDLength && id != "." && id != ".." && consistsOf(id, rimIDCharacters)
 }
 
 func isCertificateStatus(address string) bool {
