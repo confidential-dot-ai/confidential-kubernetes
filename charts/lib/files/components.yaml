@@ -38,7 +38,7 @@ components:
     ## pin-watch writes both; by hand, after bumping the manifest, run
     ##   .github/scripts/chart-attestation-api-digest.sh set <attestation_api_digest>
     ## pin-hygiene fails the PR when the manifest, the tags and this disagree.
-    pinnedDigest: sha256:861441babe69a3f0f0321e431869a116676750f2db999f222f30a5d9a777f1ee
+    pinnedDigest: sha256:dc78875a487fff6998c2deba5630dd06ed363bbe6e65c657e6a09c2e2b8a2f8c
     ## The injected mesh endpoint: every covered pod runs it, so the node
     ## must admit it whatever else is deployed.
   - valuePath: armtlsMesh.image
