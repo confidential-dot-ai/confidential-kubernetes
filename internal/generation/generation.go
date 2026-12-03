@@ -17,6 +17,7 @@ import (
 	"github.com/google/go-tdx-guest/pcs"
 	sigsjson "sigs.k8s.io/json"
 
+	"github.com/confidential-dot-ai/attestation-go/attestation/teetypes"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/readutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/strictjson"
 )
@@ -27,7 +28,9 @@ const MaxBytes = 1 << 20
 // judged at PreparedAt.
 type Generation struct {
 	PreparedAt time.Time `json:"prepared_at"`
-	Objects    []Object  `json:"objects"`
+	// SNPMinTCB holds one entry per processor family of the AMD chips enrolled.
+	SNPMinTCB map[string]MinTCB `json:"snp_min_tcb,omitempty"`
+	Objects   []Object          `json:"objects"`
 }
 
 // Object is one vendor answer, byte for byte, under the URL it was fetched from.
@@ -85,6 +88,43 @@ func (g *Generation) validate() error {
 		held[object.URL] = true
 		heldOfKind[kindOf(object.URL)]++
 	}
+	platform, err := cpuPlatform(heldOfKind)
+	if err != nil {
+		return err
+	}
+	if platform == teetypes.PlatformSNP {
+		return g.validateAMD()
+	}
+	return g.validateIntel(heldOfKind)
+}
+
+// Platform is the processor platform whose evidence the generation verifies.
+func (g *Generation) Platform() teetypes.PlatformType {
+	heldOfKind := map[objectKind]int{}
+	for _, object := range g.Objects {
+		heldOfKind[kindOf(object.URL)]++
+	}
+	platform, _ := cpuPlatform(heldOfKind)
+	return platform
+}
+
+// cpuPlatform is SNP for a generation of AMD objects, TDX for any other.
+func cpuPlatform(heldOfKind map[objectKind]int) (teetypes.PlatformType, error) {
+	holdsIntel := heldOfKind[tcbInfo]+heldOfKind[qeIdentity]+heldOfKind[pckCRL]+heldOfKind[rootCRL] > 0
+	holdsAMD := heldOfKind[vcek]+heldOfKind[vcekCRL] > 0
+	switch {
+	case holdsIntel && holdsAMD:
+		return "", errors.New("objects hold both Intel and AMD collateral")
+	case holdsAMD:
+		return teetypes.PlatformSNP, nil
+	}
+	return teetypes.PlatformTDX, nil
+}
+
+func (g *Generation) validateIntel(heldOfKind map[objectKind]int) error {
+	if g.SNPMinTCB != nil {
+		return errors.New("snp_min_tcb applies to AMD objects only")
+	}
 	for _, intel := range []objectKind{tcbInfo, qeIdentity, pckCRL, rootCRL} {
 		if heldOfKind[intel] != 1 {
 			return fmt.Errorf("objects must hold exactly one %s, not %d", intel, heldOfKind[intel])
@@ -95,7 +135,7 @@ func (g *Generation) validate() error {
 
 func (o Object) validate() error {
 	if kindOf(o.URL) == noObject {
-		return fmt.Errorf("object url %q is neither Intel TDX collateral nor an NVIDIA RIM or certificate status", o.URL)
+		return fmt.Errorf("object url %q is not Intel TDX collateral, a Milan or Genoa VCEK or VCEK CRL, or an NVIDIA RIM or certificate status", o.URL)
 	}
 	if len(o.Body) == 0 {
 		return fmt.Errorf("object %s has no body", o.URL)
@@ -194,6 +234,7 @@ const (
 	certificateStatusURLPrefix = "https://ocsp.ndis.nvidia.com#cert-id="
 	rimIDCharacters            = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-"
 	lowercaseHex               = "0123456789abcdef"
+	decimalDigits              = "0123456789"
 )
 
 type objectKind string
@@ -204,6 +245,8 @@ const (
 	qeIdentity   objectKind = "TDX QE Identity"
 	pckCRL       objectKind = "PCK CRL"
 	rootCRL      objectKind = "Root CA CRL"
+	vcek         objectKind = "AMD VCEK"
+	vcekCRL      objectKind = "AMD VCEK CRL"
 	nvidiaObject objectKind = "NVIDIA RIM or certificate status"
 )
 
@@ -218,6 +261,10 @@ func kindOf(address string) objectKind {
 		return pckCRL
 	case address == rootCRLURL:
 		return rootCRL
+	case isStoredVCEKURL(address):
+		return vcek
+	case isVCEKCRLURL(address):
+		return vcekCRL
 	case isRIM(address), isCertificateStatus(address):
 		return nvidiaObject
 	}
