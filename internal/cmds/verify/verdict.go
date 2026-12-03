@@ -332,21 +332,13 @@ func replayedHistory(response remote.VerifyResponse, images []remote.ImagePin, p
 
 const tdxTCBUncheckedWarning = "Intel TCB status not checked: --tdx-offline accepts an out-of-date TDX platform"
 
-func (cfg config) tdxVerificationMode() string {
-	if cfg.tdxCollateralProfile != "" {
-		return "site-selected TDX verification"
-	}
-	return "online TDX verification"
-}
-
-func (cfg config) tdxCollateralSource() string {
-	if cfg.tdxCollateralProfile != "" {
-		return "site-selected Intel collateral"
-	}
-	return "Intel PCS collateral"
-}
-
-func applyTDXTCBStatus(oc *Outcome, result *teetypes.VerificationResult, expiresAt *time.Time, cfg config) {
+func applyTDXTCBStatus(
+	oc *Outcome,
+	result *teetypes.VerificationResult,
+	expiresAt *time.Time,
+	cfg config,
+	collateral plannedCollateral,
+) {
 	if oc.Error != "" || !isTDX(oc.Platform) {
 		return
 	}
@@ -356,12 +348,13 @@ func applyTDXTCBStatus(oc *Outcome, result *teetypes.VerificationResult, expires
 	}
 	if result.TCBStatus == nil || expiresAt == nil {
 		oc.Verified, oc.Partial = false, false
-		oc.Error = cfg.tdxVerificationMode() + " requires a verified Intel TCB status and collateral expiry"
+		oc.Error = collateral.tdxVerificationMode() + " requires a verified Intel TCB status and collateral expiry"
 		return
 	}
 	oc.TDXTCBStatus = string(result.TCBStatus.TCBStatus)
 	oc.TDXAdvisoryIDs = result.TCBStatus.AdvisoryIDs
 	oc.TDXCollateralExpiresAt = expiresAt
+	oc.tdxCollateral = collateral.describe(*expiresAt)
 }
 
 // enforceMinTCB settles the --min-tcb-* floor on the signature-verified

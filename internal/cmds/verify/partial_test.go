@@ -281,7 +281,7 @@ func genoaFileEvidence(t *testing.T) *evidence {
 // not observe one) exits 4, and the same evidence with the attestation-bound
 // front door observed — or no front-door property at all — still exits 0.
 func TestVerifyEvidenceFrontDoorExitCodes(t *testing.T) {
-	plan := &verifyPlan{policy: &armtls.VerifyPolicy{}}
+	plan := connectedPlan()
 
 	t.Run("unbound front door exits partial", func(t *testing.T) {
 		ev := genoaFileEvidence(t)

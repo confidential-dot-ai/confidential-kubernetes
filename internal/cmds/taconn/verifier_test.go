@@ -45,7 +45,7 @@ func TestPinVerifierPreservesEvidencePolicyAndCancellation(t *testing.T) {
 				}
 				return nil, gotCtx.Err()
 			})}
-			result, err := o.pinVerifier(pins).Verify(ctx, "tdx", evidence, params)
+			result, err := pinVerifierOf(t, &o, pins).Verify(ctx, "tdx", evidence, params)
 			if !called || result != nil || !errors.Is(err, context.Canceled) {
 				t.Fatalf("called=%v, result=%v, error=%v; want canceled verification", called, result, err)
 			}
@@ -60,7 +60,7 @@ func TestPinVerifierPreservesCollateralErrors(t *testing.T) {
 			o := Options{MeasurementsConfig: config, Verifier: testutil.VerifierStub(func(context.Context, string, json.RawMessage, localverify.Params) (*teetypes.VerificationResult, error) {
 				return nil, want
 			})}
-			result, err := o.pinVerifier(refvalues.ReferenceValues{}).Verify(context.Background(), "tdx", nil, localverify.Params{})
+			result, err := pinVerifierOf(t, &o, refvalues.ReferenceValues{}).Verify(context.Background(), "tdx", nil, localverify.Params{})
 			var collateral *localverify.CollateralError
 			if result != nil || !errors.As(err, &collateral) || collateral != want {
 				t.Fatalf("result=%v, error=%v; want the original collateral error", result, err)
@@ -115,7 +115,7 @@ func TestImagePinVerifierRejectsMixedEntries(t *testing.T) {
 			o := Options{MeasurementsConfig: nodePolicyPath, Verifier: testutil.VerifierStub(func(context.Context, string, json.RawMessage, localverify.Params) (*teetypes.VerificationResult, error) {
 				return report, nil
 			})}
-			result, err := o.pinVerifier(pins).Verify(context.Background(), "tdx", nil, params)
+			result, err := pinVerifierOf(t, &o, pins).Verify(context.Background(), "tdx", nil, params)
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("error=%v, want %v", err, tc.want)
 			}
@@ -162,7 +162,7 @@ func TestImagePinVerifierRequiresGuestRegisters(t *testing.T) {
 			o := Options{Verifier: testutil.VerifierStub(func(context.Context, string, json.RawMessage, localverify.Params) (*teetypes.VerificationResult, error) {
 				return report, nil
 			})}
-			result, err := o.pinVerifier(tc.pins).Verify(context.Background(), string(tc.platform), nil, localverify.Params{})
+			result, err := pinVerifierOf(t, &o, tc.pins).Verify(context.Background(), string(tc.platform), nil, localverify.Params{})
 			if tc.want == "" {
 				if err != nil {
 					t.Fatalf("Verify = %v, want the pinned guest accepted", err)
@@ -183,4 +183,13 @@ func TestImagePinVerifierRequiresGuestRegisters(t *testing.T) {
 			}
 		})
 	}
+}
+
+func pinVerifierOf(t *testing.T, o *Options, pins refvalues.ReferenceValues) PinVerifier {
+	t.Helper()
+	verify, err := o.pinVerifier(pins)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return verify
 }
