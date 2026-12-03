@@ -101,8 +101,12 @@ func startHA(ctx context.Context, cfg config, mesh *issuer.MeshCA, store *allowl
 		StoreTimeout:   cfg.ha.storeTimeout,
 		InputConfigMap: cfg.measured.HA.InputConfigMap,
 		Validate:       func(b cdschain.Body) error { return validateEntry(b, cfg.measured.PodImages, mesh, store) },
-		WarnBytes:      cfg.ha.warnBytes,
-		WarnEntries:    cfg.ha.warnEntries,
+		// A genesis and a chain from the store or a handoff pass no Validate.
+		Writers: func(keys []*ecdsa.PublicKey) error {
+			return taconfig.ValidatePodOperatorAuthorities(cfg.measured.PodImages, keys)
+		},
+		WarnBytes:   cfg.ha.warnBytes,
+		WarnEntries: cfg.ha.warnEntries,
 	}, chainStore)
 	if err != nil {
 		return nil, err
