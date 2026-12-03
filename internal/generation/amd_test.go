@@ -18,8 +18,8 @@ var (
 	chipB     = [64]byte{0x0c}
 	genoaTCB  = teetypes.SnpTcb{Bootloader: 10, Snp: 27, Microcode: 28}
 	genoaMin  = MinTCB{Bootloader: 10, SNP: 27, Microcode: 28}
-	genoaCRL  = vcekCRLURL("Genoa")
-	milanCRL  = vcekCRLURL("Milan")
+	genoaCRL  = VCEKCRLURL("Genoa")
+	milanCRL  = VCEKCRLURL("Milan")
 	vcekGenoa = vcekIdentity{family: "Genoa", chipID: chipA, tcb: genoaTCB}.url()
 )
 

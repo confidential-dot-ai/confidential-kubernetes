@@ -20,7 +20,7 @@ import (
 func NewCmd() *cobra.Command {
 	root := &cobra.Command{
 		Use:   "collateral",
-		Short: "Prepare and check the generation an offline cluster verifies TDX evidence with",
+		Short: "Prepare and check the generation an offline cluster verifies TDX or SEV-SNP evidence with",
 	}
 	root.AddCommand(
 		prepareGeneration(),
@@ -85,7 +85,7 @@ func issuerChainHeaders(all http.Header) http.Header {
 	return kept
 }
 
-func intelClient() *http.Client {
+func vendorClient() *http.Client {
 	dialer := &net.Dialer{
 		Timeout: 4 * time.Second,
 	}
