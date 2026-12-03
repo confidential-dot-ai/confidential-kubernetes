@@ -235,7 +235,7 @@ func TestRouterNginxClientLimitKeyIsTheIPv6Slash64(t *testing.T) {
 				continue
 			}
 			value := r.value
-			for _, name := range []string{"g", "h"} {
+			for _, name := range []string{"g", "h", "v4"} {
 				if i := r.pattern.SubexpIndex(name); i > 0 {
 					value = strings.ReplaceAll(value, "$"+name, m[i])
 				}
@@ -271,7 +271,9 @@ func TestRouterNginxClientLimitKeyIsTheIPv6Slash64(t *testing.T) {
 			}
 		}
 	}
-	if got := key(netip.MustParseAddr("::ffff:192.0.2.1")); got != "0:0:0:0" {
-		t.Errorf("key(::ffff:192.0.2.1) = %q, want 0:0:0:0", got)
+	for _, mapped := range []string{"::ffff:192.0.2.1", "::ffff:192.0.2.2"} {
+		if got, want := key(netip.MustParseAddr(mapped)), strings.TrimPrefix(mapped, "::ffff:"); got != want {
+			t.Errorf("key(%s) = %q, want %q", mapped, got, want)
+		}
 	}
 }

@@ -167,6 +167,7 @@ func TestRouterNginxProxyProtocol(t *testing.T) {
 		}{
 			{"IPv4 by address", "198.51.100.3", "198.51.100.3", "198.51.100.4"},
 			{"IPv6 by /64", "2001:db8:1:2::1", "2001:db8:1:2:ffff:0:ffff:9", "2001:db8:1:3::1"},
+			{"IPv4-mapped by address", "::ffff:198.51.100.5", "::ffff:198.51.100.5", "::ffff:198.51.100.6"},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				held := make([]net.Conn, 0, limit)
