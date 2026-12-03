@@ -1,5 +1,5 @@
-github.com/confidential-dot-ai/attestation-go v0.8.5-0.20261203103450-2ae7c194c3ed h1:JRaGwVTzuH1tlLK3gGGln7Nsyn4uuE2sSQ/etg0vuVk=
-github.com/confidential-dot-ai/attestation-go v0.8.5-0.20261203103450-2ae7c194c3ed/go.mod h1:7luQNoTMU2oBLpE80es/Vctg+Nx8sMCeX9SYW/cZfQM=
+github.com/confidential-dot-ai/attestation-go v0.8.5 h1:hrnOx5TPhndZho79ND1Uk+Q+BLjwZ+8Km+DYVRRKwsw=
+github.com/confidential-dot-ai/attestation-go v0.8.5/go.mod h1:7luQNoTMU2oBLpE80es/Vctg+Nx8sMCeX9SYW/cZfQM=
 github.com/fxamacker/cbor/v2 v2.10.0 h1:HVF3T5vYwLqO81ebPirWEPNv2SMrUMD3HLnKgEr6uWE=
 github.com/fxamacker/cbor/v2 v2.10.0/go.mod h1:uSwlToFuT9BZAKRxxVm3qQC8DR4tlWl7D6pf20iRYH4=
 github.com/google/go-cmp v0.7.0 h1:wk8382ETsv4JYUZwIsn6YpYiWiBsYLSJiTsyBybVuN8=

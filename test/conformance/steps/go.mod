@@ -3,7 +3,7 @@ module github.com/confidential-dot-ai/confidential-kubernetes/test/conformance/s
 go 1.27.3
 
 require (
-	github.com/confidential-dot-ai/attestation-go v0.8.5-0.20261203103450-2ae7c194c3ed
+	github.com/confidential-dot-ai/attestation-go v0.8.5
 	github.com/confidential-dot-ai/confidential-kubernetes v0.104.0
 	github.com/cucumber/godog v0.16.0
 	github.com/google/go-sev-guest v0.15.0
