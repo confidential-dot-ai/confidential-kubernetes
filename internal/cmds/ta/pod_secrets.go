@@ -153,8 +153,8 @@ func newKMSClient(kms *taconfig.KMS) *kmsClient {
 // configuration names, whatever signed its certificate.
 func pinVerifiedTLSConfig(pin [sha256.Size]byte) *tls.Config {
 	return &tls.Config{
-		MinVersion:         tls.VersionTLS12,
-		InsecureSkipVerify: true, //nolint:gosec // VerifyConnection checks the pinned key
+		MinVersion:         tls.VersionTLS12, //nolint:forbidigo // the operator runs the KMS, which may speak only TLS 1.2
+		InsecureSkipVerify: true,             //nolint:gosec // VerifyConnection checks the pinned key
 		VerifyConnection: func(cs tls.ConnectionState) error {
 			if len(cs.PeerCertificates) == 0 || sha256.Sum256(cs.PeerCertificates[0].RawSubjectPublicKeyInfo) != pin {
 				return errors.New("KMS TLS key does not match the pinned key")
