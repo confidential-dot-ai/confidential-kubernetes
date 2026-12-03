@@ -1,0 +1,22 @@
+# config.toml on the loopback bind, verifying the worker and its GPUs from the generation its document pins.
+
+[server]
+bind = "127.0.0.1:8400"
+
+[server.tls]
+enabled = false
+
+[auth]
+api_keys = []
+
+[token]
+enabled = false
+
+[attestation]
+enabled = true
+tdx_quote_method = "vsock"
+platforms = ["snp", "tdx"]
+
+[verify.site]
+generation = "/run/attestation-api/generation.json"
+local_gpu_verification = true
