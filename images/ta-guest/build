@@ -15,16 +15,28 @@
 # operator picks the platform when launching.
 #
 # Knobs:
-#   C8S_REF=...        REQUIRED. Bake the c8s binary from a specific C8s
-#                      COMMIT (short SHA) or release tag; mkosi.sync resolves
+#   C8S_REF=...        Bake the c8s binary from a specific C8s COMMIT
+#                      (short SHA) or release tag; mkosi.sync resolves
 #                      c8s-operator:<ref> to a digest and has no default. The
 #                      image must be published first (c8s docker.yml on main,
-#                      or workflow_dispatch for a branch).
+#                      or workflow_dispatch for a branch). Required unless
+#                      C8S_BINARY is set.
+#   C8S_BINARY=...     pre-stage this locally built multi-command c8s binary
+#                      instead of the one c8s-operator:<C8S_REF> carries, to
+#                      test an unpublished change. Replaces C8S_REF.
 #   CONFOS_DIR=...     confos checkout to build with (default: sibling of
 #                      this repo's checkout).
 set -euo pipefail
-[ -n "${C8S_REF:-}" ] \
-    || { echo "images/ta-guest/build: C8S_REF is required (published short SHA or release tag)" >&2; exit 1; }
+if [ -n "${C8S_BINARY:-}" ]; then
+    [ -z "${C8S_REF:-}" ] \
+        || { echo "images/ta-guest/build: set C8S_REF or C8S_BINARY, not both" >&2; exit 1; }
+    C8S_BINARY=$(realpath -e -- "$C8S_BINARY")
+    [ -f "$C8S_BINARY" ] && [ -x "$C8S_BINARY" ] \
+        || { echo "images/ta-guest/build: C8S_BINARY=$C8S_BINARY is not an executable file" >&2; exit 1; }
+else
+    [ -n "${C8S_REF:-}" ] \
+        || { echo "images/ta-guest/build: C8S_REF is required (published short SHA or release tag), or C8S_BINARY" >&2; exit 1; }
+fi
 IMAGE_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # One verifier version for the whole cluster: .github/build-pins.json pins the
 # attestation-api image of the attestation-rs release CI's node images build
@@ -35,6 +47,10 @@ CONFOS_DIR=${CONFOS_DIR:-"$IMAGE_DIR/../../../confidential-os-builder"}
 [ -x "$CONFOS_DIR/bin/confos" ] \
     || { echo "images/ta-guest/build: confos checkout not found at $CONFOS_DIR (set CONFOS_DIR)" >&2; exit 1; }
 cd "$CONFOS_DIR"
+# confos wipes mkosi.local when a build exits, so the binary is staged per build.
+if [ -n "${C8S_BINARY:-}" ]; then
+    install -D -m 0755 "$C8S_BINARY" mkosi/base/mkosi.local/mkosi.extra/usr/local/bin/c8s
+fi
 # A profile dir is enabled under its basename, so ./ta must keep that name.
 # attest before ta: profile order is mkosi's config-merge order, so ./ta's
 # sync hook runs last and its attestation-api is the one measured.
@@ -42,7 +58,8 @@ exec bin/confos build ta \
     --profile attest \
     --profile ta \
     --profile-dir "$IMAGE_DIR/ta" \
-    --sync-input "c8s-ref=${C8S_REF}" \
+    --sync-input "c8s-ref=${C8S_REF:-}" \
+    --sync-input "c8s-binary=${C8S_BINARY:+1}" \
     --sync-input "attestation-api-digest=${ATTESTATION_API_DIGEST}" \
     --platform both \
     --memory 4G

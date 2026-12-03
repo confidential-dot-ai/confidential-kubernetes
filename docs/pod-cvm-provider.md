@@ -96,6 +96,13 @@ launch document, for a site without a route to public time servers. They follow
 the worker document's [rules](launch-configuration.md#fields); an invalid entry
 stops the provider at startup.
 
+`registryMirrors`, optional, is a list of `{"registry", "endpoint",
+"caCertificate"}` entries
+signed into every pod CVM's launch document, for a site that cannot reach the
+registries its images name. The entries follow the worker document's
+[rules](launch-configuration.md#fields); an invalid entry stops the provider at
+startup.
+
 `vCPUs` and `memoryMiB` describe one VM of the selected size. Each workload must
 fit that VM after the memory reserve. The virtual node advertises the aggregate
 capacity for `maxPods`; this is a placement limit, not a reservation of Cloud

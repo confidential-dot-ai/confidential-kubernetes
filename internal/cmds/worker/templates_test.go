@@ -35,7 +35,7 @@ func TestWorkerImageStaticPods(t *testing.T) {
 		t.Fatalf("templates = %v, want %v", got, want)
 	}
 	for file, data := range templates {
-		if _, _, err := staticPodEntry(data); err != nil {
+		if _, _, err := staticPodEntry(data, ""); err != nil {
 			t.Errorf("%s builds no floor entry: %v", file, err)
 		}
 	}

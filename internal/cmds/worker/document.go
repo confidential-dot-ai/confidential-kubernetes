@@ -13,6 +13,7 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/cmdsutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/nodeservices"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/issuer"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/registrymirror"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/taconfig"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/timeserver"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/yamlutil"
@@ -40,6 +41,9 @@ type Document struct {
 	// TimeServers are plain NTP servers the worker's clock syncs from before
 	// the image's built-in ones, for a site those cannot be reached from.
 	TimeServers []string `yaml:"timeServers,omitempty"`
+	// RegistryMirrors sends named registries' pulls to mirrors, for a site
+	// that cannot reach them.
+	RegistryMirrors []registrymirror.Mirror `yaml:"registryMirrors,omitempty"`
 }
 
 // Kubernetes holds the cluster facts a worker joins its control plane with.
@@ -101,7 +105,10 @@ func (d Document) validate() error {
 	if err := d.Kubernetes.validate(nodeSubnets); err != nil {
 		return err
 	}
-	return timeserver.Validate("timeServers", d.TimeServers)
+	if err := timeserver.Validate("timeServers", d.TimeServers); err != nil {
+		return err
+	}
+	return registrymirror.Validate("registryMirrors", d.RegistryMirrors)
 }
 
 // router is the document's router block; the zero block is a document with

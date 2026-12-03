@@ -353,8 +353,8 @@ module loading after boot. For QEMU/KVM, cold-plug virtio-blk at VM launch or
 hot-attach scsi-hd on a virtio-scsi controller provisioned at launch; see
 docs/volumes.md for both recipes.
 
-The image is ciphertext and this does not read it. Pointing a pod at the wrong
-device fails closed — the key will not decrypt it to anything that mounts.
+This does not read the image. Pointing a pod at the wrong device fails closed:
+the key will not decrypt it, or its tree will not match the root hash.
 
 The device serves the file this command opens, not the path. Replace an image
 by 'detach', overwrite, then 'attach' again: writing a new file over the path
@@ -379,7 +379,7 @@ of an attached image leaves the device on the old one.`,
 		},
 	}
 	f := cmd.Flags()
-	f.StringVar(&image, "image", "", "path on this node to the encrypted image (required)")
+	f.StringVar(&image, "image", "", "path on this node to the volume image (required)")
 	f.StringVar(&a.Root, "config-root", "", "configfs mount (default "+DefaultConfigRoot+")")
 	f.BoolVar(&asJSON, "json", false, "print the result as JSON")
 	return cmd

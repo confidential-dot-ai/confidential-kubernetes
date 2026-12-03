@@ -22,6 +22,7 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cdschain"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/cmdsutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/podlaunch"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/registrymirror"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/timeserver"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/certutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/workloadclaims"
@@ -50,20 +51,22 @@ type Config struct {
 	TAImagePolicyFile string `json:"taImagePolicyFile"`
 	// CDSChain, "<seq>:<hash>", pins a Trust Authority replica set by an entry of its
 	// chain; every pod CVM's document carries it.
-	CDSChain                   string   `json:"cdsChain,omitempty"`
-	WorkloadsFile              string   `json:"workloadsFile"`
-	ClusterID                  string   `json:"clusterID"`
-	Size                       string   `json:"size"`
-	Location                   string   `json:"location"`
-	VCPUs                      int64    `json:"vCPUs"`
-	MemoryMiB                  int64    `json:"memoryMiB"`
-	ReservedMemoryMiB          int64    `json:"reservedMemoryMiB"`
-	MaxPods                    int64    `json:"maxPods"`
-	MeshPeers                  []string `json:"meshPeers,omitempty"`
-	TimeServers                []string `json:"timeServers,omitempty"`
-	PublicIP                   string   `json:"publicIP,omitempty"`
-	VerificationTimeoutSeconds int64    `json:"verificationTimeoutSeconds,omitempty"`
-	MaxDeletionGraceSeconds    int64    `json:"maxDeletionGraceSeconds,omitempty"`
+	CDSChain          string   `json:"cdsChain,omitempty"`
+	WorkloadsFile     string   `json:"workloadsFile"`
+	ClusterID         string   `json:"clusterID"`
+	Size              string   `json:"size"`
+	Location          string   `json:"location"`
+	VCPUs             int64    `json:"vCPUs"`
+	MemoryMiB         int64    `json:"memoryMiB"`
+	ReservedMemoryMiB int64    `json:"reservedMemoryMiB"`
+	MaxPods           int64    `json:"maxPods"`
+	MeshPeers         []string `json:"meshPeers,omitempty"`
+	TimeServers       []string `json:"timeServers,omitempty"`
+	// RegistryMirrors is carried into every pod CVM's launch document.
+	RegistryMirrors            []registrymirror.Mirror `json:"registryMirrors,omitempty"`
+	PublicIP                   string                  `json:"publicIP,omitempty"`
+	VerificationTimeoutSeconds int64                   `json:"verificationTimeoutSeconds,omitempty"`
+	MaxDeletionGraceSeconds    int64                   `json:"maxDeletionGraceSeconds,omitempty"`
 
 	token     string
 	key       *ecdsa.PrivateKey
@@ -117,6 +120,9 @@ func (c *Config) validate() error {
 		return errors.New("maxDeletionGraceSeconds must be between 1 and 3600")
 	}
 	if err := timeserver.Validate("timeServers", c.TimeServers); err != nil {
+		return err
+	}
+	if err := registrymirror.Validate("registryMirrors", c.RegistryMirrors); err != nil {
 		return err
 	}
 	c.CloudURL = strings.TrimRight(c.CloudURL, "/")

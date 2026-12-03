@@ -55,11 +55,21 @@ reads `MRCONFIGID` is refused otherwise.
 such a guest passes rendering and fails TA authentication.
 
 Supply the TA container and an attestation API on guest loopback
-(`--attestation-api-url`). The guest launch digest does not cover containers
-loaded after launch: the [agent policy](#the-agent-policy) in the initdata
-document is what holds the guest to the TA's containers. C8s provides no
-measured Kata TA image or integration tests for this deployment, including
-replicated TAs.
+(`--attestation-api-url`). The `trust-authority-kata` image carries both
+binaries: run it as two containers of one pod, the attestation API with
+`command: ["/attestation-api", "--config", "/etc/attestation-api/config.toml"]`
+and the TA on the image's entrypoint with
+`--attestation-api-url=http://127.0.0.1:8400`, and the policy has one image
+digest to name. That configuration file is in the image and binds the API to
+guest loopback; mount nothing over it, because a mounted file comes from the
+host and the policy does not cover its contents. The image leaves out the TPM
+transports, so it attests only where the guest exposes its report through
+ConfigFS.
+
+The guest launch digest does not cover containers loaded after launch: the
+[agent policy](#the-agent-policy) in the initdata document is what holds the
+guest to the TA's containers. C8s provides no measured Kata guest image or
+integration tests for this deployment, including replicated TAs.
 
 Put the TA configuration in the initdata document as follows (schematic, the
 SEV-SNP form; on TDX write `algorithm = "sha384"`):

@@ -83,6 +83,47 @@ func Build(ctx context.Context, cfg BuildConfig) (Verity, error) {
 	return b.verity, nil
 }
 
+// UnencryptedBuildConfig describes one build of an immutable volume without
+// encryption.
+type UnencryptedBuildConfig struct {
+	// Source is the directory whose contents become the volume.
+	Source string
+	// Out is where the image is written. It must not already exist.
+	Out string
+	// Run executes the build tools; nil uses execRunner.
+	Run Runner
+}
+
+// BuildUnencrypted packages Source into an erofs image at Out and formats a
+// dm-verity tree after it, in place, in the layout Build encrypts. Nothing is
+// copied: the image is written once and read once to hash it.
+func BuildUnencrypted(ctx context.Context, cfg UnencryptedBuildConfig) (Verity, error) {
+	if _, err := checkSource(cfg.Source); err != nil {
+		return Verity{}, err
+	}
+	run := cfg.Run
+	if run == nil {
+		run = execRunner
+	}
+	out, err := os.OpenFile(cfg.Out, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return Verity{}, fmt.Errorf("volume: create %s: %w", cfg.Out, err)
+	}
+	if err := out.Close(); err != nil {
+		return Verity{}, fmt.Errorf("volume: create %s: %w", cfg.Out, err)
+	}
+	if _, err := run(ctx, "mkfs.erofs", erofsArgs(cfg.Out, cfg.Source)...); err != nil {
+		return Verity{}, err
+	}
+	dataSize, err := erofsSize(cfg.Out)
+	if err != nil {
+		return Verity{}, err
+	}
+	// Out is both data and hash device, so the data is bounded explicitly and
+	// the tree lands right after it.
+	return formatVerity(ctx, run, cfg.Out, cfg.Out, dataSize, "--data-blocks", fmt.Sprint(dataSize/VerityBlockSize), "--hash-offset", fmt.Sprint(dataSize))
+}
+
 type immutableImage struct {
 	source     string
 	data, tree imagePart
@@ -100,36 +141,50 @@ func (b *immutableImage) build(ctx context.Context, run Runner) error {
 	if _, err := run(ctx, "mkfs.erofs", erofsArgs(dataPath, b.source)...); err != nil {
 		return err
 	}
-	dataSize, err := fileSize(dataPath)
+	dataSize, err := erofsSize(dataPath)
 	if err != nil {
 		return err
 	}
-	if dataSize == 0 || dataSize%VerityBlockSize != 0 {
-		return fmt.Errorf("volume: erofs image is %d bytes, not a multiple of %d", dataSize, VerityBlockSize)
-	}
+	b.verity, err = formatVerity(ctx, run, dataPath, treePath, dataSize)
+	return err
+}
 
+// erofsSize is the size of a built erofs image, which dm-verity requires to be
+// a whole number of its blocks.
+func erofsSize(path string) (uint64, error) {
+	size, err := fileSize(path)
+	if err != nil {
+		return 0, err
+	}
+	if size == 0 || size%VerityBlockSize != 0 {
+		return 0, fmt.Errorf("volume: erofs image is %d bytes, not a multiple of %d", size, VerityBlockSize)
+	}
+	return size, nil
+}
+
+// formatVerity formats a tree over the dataSize bytes of data into tree under a
+// fresh salt. The tree always starts at dataSize in the opened image.
+func formatVerity(ctx context.Context, run Runner, data, tree string, dataSize uint64, extra ...string) (Verity, error) {
 	salt := make([]byte, saltBytes)
 	if _, err := rand.Read(salt); err != nil {
-		return fmt.Errorf("volume: generate verity salt: %w", err)
+		return Verity{}, fmt.Errorf("volume: generate verity salt: %w", err)
 	}
 	saltHex := hex.EncodeToString(salt)
 
-	stdout, err := run(ctx, "veritysetup", verityArgs(dataPath, treePath, saltHex)...)
+	stdout, err := run(ctx, "veritysetup", append(verityArgs(data, tree, saltHex), extra...)...)
 	if err != nil {
-		return err
+		return Verity{}, err
 	}
 	rootHash, err := parseRootHash(stdout)
 	if err != nil {
-		return err
+		return Verity{}, err
 	}
-
-	b.verity = Verity{
+	return Verity{
 		RootHash:   rootHash,
 		Salt:       saltHex,
 		DataBlocks: dataSize / VerityBlockSize,
 		HashOffset: dataSize,
-	}
-	return nil
+	}, nil
 }
 
 // MutableBuildConfig describes one writable image build.
