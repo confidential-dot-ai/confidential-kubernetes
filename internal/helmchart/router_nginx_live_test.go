@@ -21,6 +21,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -168,6 +169,45 @@ func TestRouterNginxProxyProtocol(t *testing.T) {
 		header = proxyV2Header(netip.MustParseAddrPort("198.51.100.2:40000"), netip.AddrPortFrom(viaTrusted, 8444))
 		if resp := router.get(t, viaTrusted, 8444, header, "/allowlist", ""); resp.status != http.StatusOK {
 			t.Errorf("GET /allowlist as another client = %d, %v, want 200 from its own budget", resp.status, resp.err)
+		}
+	})
+
+	t.Run("each client behind the trusted peer has its own tunnel connections", func(t *testing.T) {
+		cfg := parseNginxConfig(t, libRouterNginxFiles(t)["nginx.conf"])
+		limit, err := strconv.Atoi(cfg.location(t, "exact", "/.well-known/c8s/tunnel").directives["limit_conn"][0][1])
+		if err != nil {
+			t.Fatal(err)
+		}
+		// A POST whose body never comes holds one of its client's tunnel
+		// connections until client_body_timeout.
+		post := "POST /.well-known/c8s/tunnel HTTP/1.1\r\nHost: router.test\r\nConnection: close\r\nContent-Length: 1\r\n\r\n"
+		holder := proxyV2Header(netip.MustParseAddrPort("198.51.100.3:40000"), netip.AddrPortFrom(viaTrusted, 8444))
+		held := make([]net.Conn, 0, limit)
+		defer func() {
+			for _, conn := range held {
+				conn.Close()
+			}
+		}()
+		for range limit {
+			conn := router.dial(t, viaTrusted, 8444, holder, true)
+			held = append(held, conn)
+			if _, err := io.WriteString(conn, post); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// nginx counts a held connection once it has read its headers.
+		for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+			got := router.exchange(t, viaTrusted, 8444, holder, true, post+"x")
+			if strings.HasPrefix(got, "HTTP/1.1 503 ") && strings.Contains(got, "tunnel_busy") {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("a tunnel POST past %d held ones from one client = %.40q, want tunnel_busy", limit, got)
+			}
+		}
+		other := proxyV2Header(netip.MustParseAddrPort("198.51.100.4:40000"), netip.AddrPortFrom(viaTrusted, 8444))
+		if got := router.exchange(t, viaTrusted, 8444, other, true, post+"x"); !strings.HasPrefix(got, "HTTP/1.1 200 ") {
+			t.Errorf("a tunnel POST from another client = %.40q, want 200 from its own connections", got)
 		}
 	})
 
