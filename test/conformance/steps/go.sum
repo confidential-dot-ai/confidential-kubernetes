@@ -1,7 +1,7 @@
 github.com/cenkalti/backoff/v5 v5.0.3 h1:ZN+IMa753KfX5hd8vVaMixjnqRZ3y8CuJKRKj1xcsSM=
 github.com/cenkalti/backoff/v5 v5.0.3/go.mod h1:rkhZdG3JZukswDf7f0cwqPNk4K0sa+F97BxZthm/crw=
-github.com/confidential-dot-ai/attestation-go v0.8.4 h1:5vgzhcBz4UtkpNy1aZhj0O8Yhe4wzbRK5Mc0hKvVtnQ=
-github.com/confidential-dot-ai/attestation-go v0.8.4/go.mod h1:7luQNoTMU2oBLpE80es/Vctg+Nx8sMCeX9SYW/cZfQM=
+github.com/confidential-dot-ai/attestation-go v0.8.5-0.20261203103450-2ae7c194c3ed h1:JRaGwVTzuH1tlLK3gGGln7Nsyn4uuE2sSQ/etg0vuVk=
+github.com/confidential-dot-ai/attestation-go v0.8.5-0.20261203103450-2ae7c194c3ed/go.mod h1:7luQNoTMU2oBLpE80es/Vctg+Nx8sMCeX9SYW/cZfQM=
 github.com/confidential-dot-ai/confidential-kubernetes v0.104.0 h1:uWrbCipZjpROOguGnyPUgJd3qZ72ucRWDyjfIHtNyko=
 github.com/confidential-dot-ai/confidential-kubernetes v0.104.0/go.mod h1:qW62QvlZBnF3tJncTT0zIibO/qtsJhk/xM8Jg8IkJ4g=
 github.com/creack/pty v1.1.9/go.mod h1:oKZEueFk5CKHvIhNR5MUki03XCEU+Q6VDXinZuGJ33E=
