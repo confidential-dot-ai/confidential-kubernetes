@@ -159,33 +159,43 @@ func TestRouterNginxProxyProtocol(t *testing.T) {
 		// A POST whose body never comes holds one of its client's tunnel
 		// connections until client_body_timeout.
 		post := "POST /.well-known/c8s/tunnel HTTP/1.1\r\nHost: router.test\r\nConnection: close\r\nContent-Length: 1\r\n\r\n"
-		holder := proxyV2Header(netip.MustParseAddrPort("198.51.100.3:40000"), netip.AddrPortFrom(viaTrusted, 8444))
-		held := make([]net.Conn, 0, limit)
-		defer func() {
-			for _, conn := range held {
-				conn.Close()
-			}
-		}()
-		for range limit {
-			conn := router.dial(t, viaTrusted, 8444, holder, true)
-			held = append(held, conn)
-			if _, err := io.WriteString(conn, post); err != nil {
-				t.Fatal(err)
-			}
+		header := func(client string) []byte {
+			return proxyV2Header(netip.MustParseAddrPort(net.JoinHostPort(client, "40000")), netip.AddrPortFrom(viaTrusted, 8444))
 		}
-		// nginx counts a held connection once it has read its headers.
-		for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(50 * time.Millisecond) {
-			got := router.exchange(t, viaTrusted, 8444, holder, true, post+"x")
-			if strings.HasPrefix(got, "HTTP/1.1 503 ") && strings.Contains(got, "tunnel_busy") {
-				break
-			}
-			if time.Now().After(deadline) {
-				t.Fatalf("a tunnel POST past %d held ones from one client = %.40q, want tunnel_busy", limit, got)
-			}
-		}
-		second := proxyV2Header(netip.MustParseAddrPort("198.51.100.4:40000"), netip.AddrPortFrom(viaTrusted, 8444))
-		if got := router.exchange(t, viaTrusted, 8444, second, true, post+"x"); !strings.HasPrefix(got, "HTTP/1.1 200 ") {
-			t.Errorf("a tunnel POST from another client = %.40q, want 200 from its own connections", got)
+		for _, tc := range []struct {
+			name, holder, sharer, other string
+		}{
+			{"IPv4 by address", "198.51.100.3", "198.51.100.3", "198.51.100.4"},
+			{"IPv6 by /64", "2001:db8:1:2::1", "2001:db8:1:2:ffff:0:ffff:9", "2001:db8:1:3::1"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				held := make([]net.Conn, 0, limit)
+				defer func() {
+					for _, conn := range held {
+						conn.Close()
+					}
+				}()
+				for range limit {
+					conn := router.dial(t, viaTrusted, 8444, header(tc.holder), true)
+					held = append(held, conn)
+					if _, err := io.WriteString(conn, post); err != nil {
+						t.Fatal(err)
+					}
+				}
+				// nginx counts a held connection once it has read its headers.
+				for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+					got := router.exchange(t, viaTrusted, 8444, header(tc.sharer), true, post+"x")
+					if strings.HasPrefix(got, "HTTP/1.1 503 ") && strings.Contains(got, "tunnel_busy") {
+						break
+					}
+					if time.Now().After(deadline) {
+						t.Fatalf("a tunnel POST from %s past %d held by %s = %.40q, want tunnel_busy", tc.sharer, limit, tc.holder, got)
+					}
+				}
+				if got := router.exchange(t, viaTrusted, 8444, header(tc.other), true, post+"x"); !strings.HasPrefix(got, "HTTP/1.1 200 ") {
+					t.Errorf("a tunnel POST from %s = %.40q, want 200 from its own connections", tc.other, got)
+				}
+			})
 		}
 	})
 

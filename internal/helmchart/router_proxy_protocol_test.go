@@ -1,6 +1,9 @@
 package helmchart
 
 import (
+	"fmt"
+	"net/netip"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -140,7 +143,11 @@ func TestRouterNginxClientAddressFeedsOnlyLimitsAndForwardedHeaders(t *testing.T
 		}
 	}
 	for line := range strings.SplitSeq(conf, "\n") {
-		if trimmed := strings.TrimSpace(line); strings.HasSuffix(trimmed, "{") && addressBearing(trimmed) {
+		trimmed := strings.TrimSpace(line)
+		if fields := strings.Fields(trimmed); len(fields) == 4 && fields[0] == "map" && zoneKeys[fields[2]] {
+			continue // a limit key derived from the address
+		}
+		if strings.HasSuffix(trimmed, "{") && addressBearing(trimmed) {
 			t.Errorf("block %q decides on the client address", trimmed)
 		}
 	}
@@ -195,5 +202,76 @@ func TestWorkerChartRouterPublishesTheProxyProtocolListeners(t *testing.T) {
 	slices.Sort(published)
 	if want := []int32{8080, 8081, 8443, 8444}; !slices.Equal(published, want) {
 		t.Errorf("the worker router publishes %v, want %v", published, want)
+	}
+}
+
+// nginx and netip both print an IPv6 address in RFC 5952 form, so applying
+// the map's patterns, in order, to netip's text is what nginx computes.
+func TestRouterNginxClientLimitKeyIsTheIPv6Slash64(t *testing.T) {
+	t.Parallel()
+	conf := libRouterNginxFiles(t)["nginx.conf"]
+	_, body, ok := strings.Cut(conf, "map $remote_addr $client_limit_key {\n")
+	if !ok {
+		t.Fatal("nginx.conf has no $client_limit_key map")
+	}
+	body, _, _ = strings.Cut(body, "\n    }\n")
+	type rule struct {
+		pattern *regexp.Regexp
+		value   string
+	}
+	var rules []rule
+	for line := range strings.SplitSeq(body, "\n") {
+		fields := strings.Fields(strings.TrimSuffix(strings.TrimSpace(line), ";"))
+		if len(fields) != 2 || fields[0] == "default" {
+			continue
+		}
+		rules = append(rules, rule{regexp.MustCompile(strings.TrimPrefix(strings.Trim(fields[0], `"`), "~")), fields[1]})
+	}
+	key := func(addr netip.Addr) string {
+		text := addr.String()
+		for _, r := range rules {
+			m := r.pattern.FindStringSubmatch(text)
+			if m == nil {
+				continue
+			}
+			value := r.value
+			for _, name := range []string{"g", "h"} {
+				if i := r.pattern.SubexpIndex(name); i > 0 {
+					value = strings.ReplaceAll(value, "$"+name, m[i])
+				}
+			}
+			return value
+		}
+		return "default"
+	}
+	slash64 := func(addr netip.Addr) string {
+		b := addr.As16()
+		return fmt.Sprintf("%x:%x:%x:%x", uint16(b[0])<<8|uint16(b[1]), uint16(b[2])<<8|uint16(b[3]), uint16(b[4])<<8|uint16(b[5]), uint16(b[6])<<8|uint16(b[7]))
+	}
+
+	if got := key(netip.MustParseAddr("192.0.2.1")); got != "default" {
+		t.Errorf("key(192.0.2.1) = %q, want the default ($binary_remote_addr)", got)
+	}
+	// Every pattern of zero and non-zero groups, so "::" lands in every
+	// position nginx can print it.
+	for mask := range 256 {
+		for _, fill := range []uint16{1, 0xabcd} {
+			var b [16]byte
+			for i := range 8 {
+				if mask&(1<<i) != 0 {
+					b[2*i], b[2*i+1] = byte(fill>>8)|byte(i), byte(fill)
+				}
+			}
+			addr := netip.AddrFrom16(b)
+			if addr.Is4In6() {
+				continue
+			}
+			if got, want := key(addr), slash64(addr); got != want {
+				t.Errorf("key(%s) = %q, want %q", addr, got, want)
+			}
+		}
+	}
+	if got := key(netip.MustParseAddr("::ffff:192.0.2.1")); got != "0:0:0:0" {
+		t.Errorf("key(::ffff:192.0.2.1) = %q, want 0:0:0:0", got)
 	}
 }

@@ -296,8 +296,9 @@ nginx relays no request from a TCP peer outside that list: it closes the
 connection without a response. A request it cannot parse still gets nginx's
 error status, as on the direct ports. For a trusted peer, the header's
 source address becomes the client address: the per-client rate and connection
-limits then apply to each real client rather than to the proxy, and
-`ta-attest` and application backends see it in `X-Real-IP` and
+limits then apply to each real client rather than to the proxy (an IPv6
+client by its /64, as `ta-attest` meters it), and `ta-attest` and
+application backends see it in `X-Real-IP` and
 `X-Forwarded-For`.
 
 The trusted proxy is host-operated, so it can set any client address. The
