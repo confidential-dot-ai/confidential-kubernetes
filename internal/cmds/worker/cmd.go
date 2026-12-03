@@ -11,6 +11,7 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/cmdsutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/nodeservices"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/fileutil"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/registrymirror"
 )
 
 // NewCmd returns the worker command group.
@@ -31,6 +32,8 @@ type draft struct {
 	router            nodeservices.Router
 	kubernetes        Kubernetes
 	caCertificatePath string
+	registryMirrors   []string
+	registryMirrorCAs []string
 }
 
 // NewNewCmd returns `worker new`, run by whoever drafts a worker document.
@@ -73,6 +76,8 @@ parses it with, then written to --out, or to stdout without one.`,
 	f.StringVar(&d.kubernetes.PodCIDR, "pod-cidr", "", "the cluster's pod range, an IPv4 CIDR")
 	f.StringVar(&d.kubernetes.ServiceCIDR, "service-cidr", "", "the cluster's Service range, an IPv4 CIDR")
 	f.StringVar(&d.kubernetes.ClusterDNS, "cluster-dns", "", "the cluster DNS Service's IPv4 address, inside --service-cidr")
+	f.StringArrayVar(&d.registryMirrors, "registry-mirror", nil, "<registry>=<url> sending that registry's pulls to a mirror, such as ghcr.io=https://10.0.0.10:5000/v2/ghcr.io; repeatable")
+	f.StringArrayVar(&d.registryMirrorCAs, "registry-mirror-ca", nil, "<registry>=<file> naming PEM CA certificates a --registry-mirror's serving certificate may chain to; repeatable")
 	cmdsutil.RequireFlags(cmd,
 		"ta-address",
 		"ta-pin",
@@ -107,6 +112,9 @@ func (d draft) render() ([]byte, error) {
 		doc.Router = &d.router
 	}
 	doc.Kubernetes.CACertificate = string(ca)
+	if doc.RegistryMirrors, err = registrymirror.ParseFlags(d.registryMirrors, d.registryMirrorCAs); err != nil {
+		return nil, fmt.Errorf("--registry-mirror: %w", err)
+	}
 	data, err := yaml.Marshal(doc)
 	if err != nil {
 		return nil, fmt.Errorf("render worker document: %w", err)

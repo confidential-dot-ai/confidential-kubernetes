@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/fileutil"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/registrymirror"
 )
 
 // PodMarker is written last by Stage: the pod boot's authorization verdict.
@@ -45,6 +46,9 @@ func clearOutputs(cfg Config) error {
 			errs = append(errs, fmt.Errorf("remove stale %s: %w", path, err))
 		}
 	}
+	if err := registrymirror.Clear(cfg.RootDir); err != nil {
+		errs = append(errs, fmt.Errorf("remove stale registry mirrors: %w", err))
+	}
 	return errors.Join(errs...)
 }
 
@@ -68,6 +72,9 @@ func stageVerified(cfg Config, v *Verified) error {
 		if err := fileutil.WriteAtomic(path, out.data, 0o600); err != nil {
 			return fmt.Errorf("stage %s: %w", out.path, err)
 		}
+	}
+	if err := registrymirror.Write(cfg.RootDir, v.document.RegistryMirrors); err != nil {
+		return fmt.Errorf("stage registry mirrors: %w", err)
 	}
 	// No fallible work follows publishing the authorization verdict.
 	return fileutil.WriteAtomic(cfg.path(PodMarker), nil, 0o600)

@@ -28,6 +28,7 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/cmdsutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/nodeservices"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/fileutil"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/registrymirror"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/taconfig"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/allowlist"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/armtls"
@@ -191,7 +192,7 @@ func launchedWith(t *testing.T, launchFile []byte) string {
 func stagedOutputs(t *testing.T, root string) map[string]string {
 	t.Helper()
 	outputs := map[string]string{}
-	for _, dir := range []string{nodeservices.PublicDir, "/etc/nri", "/run/nri-image-policy", kubernetesDir} {
+	for _, dir := range []string{nodeservices.PublicDir, "/etc/nri", "/run/nri-image-policy", kubernetesDir, registrymirror.Dir} {
 		err := filepath.WalkDir(filepath.Join(root, dir), func(path string, entry fs.DirEntry, err error) error {
 			if err != nil || !entry.Type().IsRegular() {
 				return err
