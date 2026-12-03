@@ -97,7 +97,7 @@ type UnencryptedBuildConfig struct {
 // BuildUnencrypted packages Source into an erofs image at Out and formats a
 // dm-verity tree after it, in place, in the layout Build encrypts. Nothing is
 // copied: the image is written once and read once to hash it.
-func BuildUnencrypted(ctx context.Context, cfg UnencryptedBuildConfig) (Verity, error) {
+func BuildUnencrypted(ctx context.Context, cfg UnencryptedBuildConfig) (_ Verity, err error) {
 	if _, err := checkSource(cfg.Source); err != nil {
 		return Verity{}, err
 	}
@@ -109,6 +109,7 @@ func BuildUnencrypted(ctx context.Context, cfg UnencryptedBuildConfig) (Verity, 
 	if err != nil {
 		return Verity{}, fmt.Errorf("volume: create %s: %w", cfg.Out, err)
 	}
+	defer removeIfFailed(cfg.Out, &err)
 	if err := out.Close(); err != nil {
 		return Verity{}, fmt.Errorf("volume: create %s: %w", cfg.Out, err)
 	}
@@ -406,7 +407,7 @@ type imageBuilder interface {
 	build(context.Context, Runner) error
 }
 
-func buildImage(ctx context.Context, cfg BuildConfig, builder imageBuilder) error {
+func buildImage(ctx context.Context, cfg BuildConfig, builder imageBuilder) (err error) {
 	run := cfg.Run
 	if run == nil {
 		run = execRunner
@@ -415,6 +416,7 @@ func buildImage(ctx context.Context, cfg BuildConfig, builder imageBuilder) erro
 	if err != nil {
 		return fmt.Errorf("volume: create %s: %w", cfg.Out, err)
 	}
+	defer removeIfFailed(cfg.Out, &err)
 	defer out.Close()
 	work, cleanup, err := workDir(cfg.WorkDir)
 	if err != nil {
@@ -438,6 +440,14 @@ func buildImage(ctx context.Context, cfg BuildConfig, builder imageBuilder) erro
 		readers = append(readers, f)
 	}
 	return EncryptAt(ctx, out, io.MultiReader(readers...), cfg.Key, cfg.Jobs)
+}
+
+// removeIfFailed removes the image a failed build created at out, so a retry
+// can create it again. Out was created with O_EXCL, so it is the build's own.
+func removeIfFailed(out string, err *error) {
+	if *err != nil {
+		_ = os.Remove(out)
+	}
 }
 
 func checkSource(source string) (os.FileInfo, error) {

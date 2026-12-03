@@ -144,7 +144,7 @@ func runCreate(cmd *cobra.Command, o *options, cfg createConfig) error {
 	out := cmd.OutOrStdout()
 	if cfg.dryRun {
 		fmt.Fprintf(out, "built %s (%s); key blob escrowed to %s; Trust Authority not called\n",
-			cfg.out, buildSummary(cfg.mutable, size, verity), cfg.escrowOut)
+			cfg.out, buildSummary(cfg, size, verity), cfg.escrowOut)
 		return nil
 	}
 
@@ -286,16 +286,19 @@ func writeEscrow(dest string, blob Blob) error {
 }
 
 // buildSummary is the one-line description of what a build produced: a size
-// for mutable, a block count for immutable.
-func buildSummary(mutable bool, size uint64, v Verity) string {
-	if mutable {
+// for mutable, a block count for immutable, and whether the host can read it.
+func buildSummary(cfg createConfig, size uint64, v Verity) string {
+	if cfg.mutable {
 		return fmt.Sprintf("%s, mutable, read-write", resource.NewQuantity(int64(size), resource.BinarySI))
+	}
+	if cfg.unencrypted {
+		return fmt.Sprintf("%d data blocks, unencrypted", v.DataBlocks)
 	}
 	return fmt.Sprintf("%d data blocks", v.DataBlocks)
 }
 
 func printResult(w io.Writer, cfg createConfig, path string, size uint64, v Verity) {
-	fmt.Fprintf(w, "+ %s (%s)\n", cfg.out, buildSummary(cfg.mutable, size, v))
+	fmt.Fprintf(w, "+ %s (%s)\n", cfg.out, buildSummary(cfg, size, v))
 	if cfg.mutable {
 		fmt.Fprintf(w, "  mutable volumes have no integrity protection: the host can flip bits or roll back undetected\n")
 	}

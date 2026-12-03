@@ -652,6 +652,50 @@ func TestBuildUnencryptedFormatsTheTreeInPlace(t *testing.T) {
 	}
 }
 
+// A failed build removes the image it created, so the same command can be run
+// again, and never removes one it did not create.
+func TestFailedBuildLeavesNoImage(t *testing.T) {
+	builds := map[string]struct {
+		failOn string
+		build  func(t *testing.T, out string, run Runner) error
+	}{
+		"immutable": {"veritysetup", func(t *testing.T, out string, run Runner) error {
+			_, err := Build(t.Context(), BuildConfig{Source: t.TempDir(), Out: out, Key: testKey(), Run: run})
+			return err
+		}},
+		"mutable": {"mkfs.ext4", func(t *testing.T, out string, run Runner) error {
+			_, err := BuildMutable(t.Context(), MutableBuildConfig{Out: out, Key: testKey(), Size: minMutableBytes, Run: run})
+			return err
+		}},
+		"unencrypted": {"veritysetup", func(t *testing.T, out string, run Runner) error {
+			_, err := BuildUnencrypted(t.Context(), UnencryptedBuildConfig{Source: t.TempDir(), Out: out, Run: run})
+			return err
+		}},
+	}
+	for name, b := range builds {
+		t.Run(name, func(t *testing.T) {
+			out := filepath.Join(t.TempDir(), "vol.img")
+			failing := newFake()
+			failing.failOn = b.failOn
+			if err := b.build(t, out, failing.run); err == nil {
+				t.Fatalf("build succeeded despite %s failing", b.failOn)
+			}
+			if _, err := os.Lstat(out); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("failed build left %s: %v", out, err)
+			}
+			if err := b.build(t, out, newFake().run); err != nil {
+				t.Fatalf("retry: %v", err)
+			}
+			if err := b.build(t, out, newFake().run); err == nil {
+				t.Fatal("a second build overwrote the image")
+			}
+			if _, err := os.Stat(out); err != nil {
+				t.Fatalf("refused build removed the existing image: %v", err)
+			}
+		})
+	}
+}
+
 // The opener reads the tree at hash_offset of the image itself, so the real
 // tools must produce a tree that verifies there and fails on a changed block.
 func TestBuildUnencryptedVerifiesWithRealTools(t *testing.T) {

@@ -67,9 +67,10 @@ with `c8s allowlist edit <NAME>`, or remove it with `c8s allowlist delete
 
 A volume built with `c8s volume create --unencrypted` mounts as `verified`
 storage, which every `data` rule, existing ones included, now admits
-([volumes.md](volumes.md#the-mount-policy)). An older TA refuses that
-evidence, so the pod gets no certificate or secret; an older node refuses the
-container; an older volumed refuses the volume's key blob. Each fails closed.
+([volumes.md](volumes.md#the-mount-policy)). An older TA matches no entry to
+that evidence, so the pod's certificate names no workload and it gets no
+secret; an older node refuses the container; an older volumed refuses the
+volume's key blob. Each fails closed.
 Finish this upgrade on the TA, every node image and the chart before a pod
 opens one. Stop the pods holding one before rolling volumed back: an older
 volumed cannot adopt the mapping, so it drops the record, and the mapping stays

@@ -172,9 +172,10 @@ jobs:
 
       # The cw-guard rule assertions resolve through iptables-translate;
       # C8S_REQUIRE_IPTABLES_TRANSLATE fails the job if it is missing. The pod
-      # ruleset golden is checked with nft.
-      - name: Install iptables and nftables
-        run: sudo apt-get update && sudo apt-get install -y iptables nftables
+      # ruleset golden is checked with nft. The volume build tests run the real
+      # mkfs.erofs and veritysetup, and skip without them.
+      - name: Install iptables, nftables and the volume build tools
+        run: sudo apt-get update && sudo apt-get install -y iptables nftables erofs-utils cryptsetup-bin
 
       - name: Test
         env:

@@ -85,10 +85,10 @@ func (i linuxStorageInspector) inspect(source string, seen map[string]bool) allo
 
 // isC8sVerityDevice accepts a read-only cryptsetup verity mapping with a C8s
 // name. It relies on only volumed (internal/cmds/volumed) creating such names
-// in the guest, and volumed opens one only with the root hash the Trust
-// Authority released for the volume. The mounted device must itself be that
-// mapping: a mapping stacked on it could be writable, so isC8sVerityDevice
-// does not look below the device it is given.
+// in the guest. volumed builds each from the root hash in the blob a pod
+// presents, so a match shows the mount is verified, not against which hash.
+// The mounted device must itself be that mapping: a mapping stacked on it could
+// be writable, so isC8sVerityDevice does not look below the device it is given.
 func isC8sVerityDevice(device string) bool {
 	resolved, err := filepath.EvalSymlinks(device)
 	if err != nil {

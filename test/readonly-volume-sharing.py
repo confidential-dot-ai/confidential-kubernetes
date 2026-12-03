@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import traceback
 import uuid
 
 assert os.geteuid() == 0
@@ -61,7 +62,7 @@ def crypt(name, shared=False, key='key', required=True):
 def verity(crypt_name, name, required=True):
     assert not os.path.lexists('/dev/mapper/' + name)
     result = command(['veritysetup', 'open', '/dev/mapper/' + crypt_name, name,
-        '/dev/mapper/' + crypt_name, root_hash, '--no-superblock', '--format', '1',
+        '/dev/mapper/' + crypt_name, root_hash, '--shared', '--no-superblock', '--format', '1',
         '--hash', 'sha256', '--data-block-size', '4096', '--hash-block-size', '4096',
         '--data-blocks', str(blocks), '--hash-offset', str(offset), '--salt', salt], required=required)
     if result.returncode == 0:
@@ -152,7 +153,8 @@ try:
     report['checks']['wrongKeyStillRejectedByVerity'] = True
     report['allPassed'] = all(report['checks'].values())
 except Exception as error:
-    report.update(allPassed=False, failedStage=stage, errorType=type(error).__name__)
+    report.update(allPassed=False, failedStage=stage, errorType=type(error).__name__,
+                  failedLine=traceback.extract_tb(error.__traceback__)[-1].lineno)
 finally:
     failures = 0
     for target in reversed(mounted):
