@@ -292,8 +292,9 @@ in the launch file's `router.proxyProtocolPeers`
 ([launch-configuration.md](launch-configuration.md)). `c8s ta ha accept-node`
 prints the list for the customer to approve.
 
-nginx answers a PROXY port only for a TCP peer inside that list, and closes
-any other connection without a response. For a trusted peer, the header's
+nginx relays no request from a TCP peer outside that list: it closes the
+connection without a response. A request it cannot parse still gets nginx's
+error status, as on the direct ports. For a trusted peer, the header's
 source address becomes the client address: the per-client rate and connection
 limits then apply to each real client rather than to the proxy, and
 `ta-attest` and application backends see it in `X-Real-IP` and

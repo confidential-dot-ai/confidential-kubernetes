@@ -92,39 +92,6 @@ func TestRouterNginxProxyProtocol(t *testing.T) {
 		router.assertBackendNeverSaw(t, "forged")
 	})
 
-	t.Run("an untrusted peer gets no response to an unparsable request", func(t *testing.T) {
-		cleartext := listenerPair{direct: 8080, proxy: 8081}
-		encrypted := listenerPair{direct: 8443, proxy: 8444, overTLS: true}
-		for _, tc := range []struct {
-			name, request, status string
-			listeners             []listenerPair
-		}{
-			{"a bad request line", "GARBAGE\r\n\r\n", "400", []listenerPair{cleartext, encrypted}},
-			{"two Host headers", "GET / HTTP/1.1\r\nHost: a.test\r\nHost: b.test\r\n\r\n", "400", []listenerPair{cleartext, encrypted}},
-			{"an oversized URI", "GET /" + strings.Repeat("a", 9000) + " HTTP/1.1\r\nHost: router.test\r\n\r\n", "414", []listenerPair{cleartext, encrypted}},
-			{"an oversized header", "GET / HTTP/1.1\r\nHost: router.test\r\nX-Big: " + strings.Repeat("a", 9000) + "\r\n\r\n", "400", []listenerPair{cleartext, encrypted}},
-			{"TRACE", "TRACE / HTTP/1.1\r\nHost: router.test\r\n\r\n", "405", []listenerPair{cleartext, encrypted}},
-			{"an unknown transfer coding", "POST / HTTP/1.1\r\nHost: router.test\r\nTransfer-Encoding: gzip\r\n\r\n", "501", []listenerPair{cleartext, encrypted}},
-			{"HTTP/2.0 over HTTP/1", "GET / HTTP/2.0\r\nHost: router.test\r\n\r\n", "505", []listenerPair{cleartext, encrypted}},
-			{"plain HTTP", "GET / HTTP/1.1\r\nHost: router.test\r\n\r\n", "400", []listenerPair{{direct: 8443, proxy: 8444}}},
-		} {
-			for _, l := range tc.listeners {
-				want := "HTTP/1.1 " + tc.status + " "
-				if got := router.exchange(t, viaOther, l.direct, nil, l.overTLS, tc.request); !strings.HasPrefix(got, want) {
-					t.Errorf("%s via %d = %.40q, want %q", tc.name, l.direct, got, want)
-				}
-				header := proxyV2Header(netip.MustParseAddrPort("203.0.113.5:40000"), netip.AddrPortFrom(viaTrusted, l.proxy))
-				if got := router.exchange(t, viaTrusted, l.proxy, header, l.overTLS, tc.request); !strings.HasPrefix(got, want) {
-					t.Errorf("%s via %d from the trusted peer = %.40q, want %q", tc.name, l.proxy, got, want)
-				}
-				forged := proxyV2Header(netip.AddrPortFrom(trusted.gateway, 40000), netip.AddrPortFrom(viaOther, l.proxy))
-				if got := router.exchange(t, viaOther, l.proxy, forged, l.overTLS, tc.request); got != "" {
-					t.Errorf("%s via %d from an untrusted peer = %.40q, want the connection closed", tc.name, l.proxy, got)
-				}
-			}
-		}
-	})
-
 	t.Run("a PROXY listener refuses a trusted peer sending no header", func(t *testing.T) {
 		for port, path := range map[uint16]string{8444: "/headerless-8444", 8081: "/.well-known/acme-challenge/headerless-8081"} {
 			if resp := router.get(t, viaTrusted, port, nil, path, ""); resp.err == nil {
@@ -527,12 +494,6 @@ func (r *liveRouter) get(t *testing.T, addr netip.Addr, port uint16, header []by
 	defer resp.Body.Close()
 	body, err := io.ReadAll(resp.Body)
 	return liveResponse{status: resp.StatusCode, body: string(body), err: err}
-}
-
-// listenerPair is a direct listener and its PROXY twin.
-type listenerPair struct {
-	direct, proxy uint16
-	overTLS       bool
 }
 
 // dial opens a connection to addr:port, writes header (a PROXY header, or

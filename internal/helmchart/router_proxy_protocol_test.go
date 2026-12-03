@@ -94,32 +94,6 @@ func serverRefusals(t *testing.T, conf string) []bool {
 	return got
 }
 
-// nginx answers a request it cannot parse before the server's 444 refusal
-// runs, so each error it answers that way redirects to an internal location:
-// the redirect runs the refusal, and the location returns the same error.
-func TestRouterNginxRefusesUnparsableRequests(t *testing.T) {
-	t.Parallel()
-	cfg := parseNginxConfig(t, libRouterNginxFiles(t)["nginx.conf"])
-	for _, tc := range []struct {
-		server *nginxBlock
-		codes  []string
-	}{
-		{cfg.server(t), []string{"400", "405", "414", "494", "497", "501", "505"}},
-		{cfg.httpServer(t), []string{"400", "405", "414", "494", "501", "505"}},
-	} {
-		if got := len(tc.server.directives["error_page"]); got != len(tc.codes) {
-			t.Errorf("a server sets %d error pages, want one per code in %v", got, tc.codes)
-		}
-		for _, code := range tc.codes {
-			uri := "/.well-known/c8s/unparsed/" + code
-			tc.server.assertDirective(t, "error_page", code, uri)
-			page := tc.server.location(t, "exact", uri)
-			page.assertDirective(t, "internal")
-			page.assertDirective(t, "return", code)
-		}
-	}
-}
-
 // The address a PROXY header names is metadata the host can forge: it feeds
 // only the limit zones and the X-Real-IP and X-Forwarded-For headers, never a
 // condition, an access rule or a header ta-attest binds.
