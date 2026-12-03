@@ -227,6 +227,24 @@ jobs:
             echo "exists=false" >> "$GITHUB_OUTPUT"
           fi
 
+      # Checked before the staging tag exists, so a retry never reuses an
+      # image whose attester does not load. See docker.yml.
+      - name: Build the Kata image for its load check
+        if: matrix.binary == 'ta-kata' && steps.staging.outputs.exists != 'true'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          load: true
+          tags: ${{ matrix.image }}:load-check
+          cache-from: type=registry,ref=${{ matrix.image }}:main
+
+      - name: Load the attestation API in the Kata image
+        if: matrix.binary == 'ta-kata' && steps.staging.outputs.exists != 'true'
+        env:
+          IMAGE: ${{ matrix.image }}:load-check
+        run: docker run --rm --entrypoint /attestation-api "$IMAGE" --help >/dev/null
+
       - name: Build and push commit-scoped staging image
         id: build
         if: steps.staging.outputs.exists != 'true'
@@ -243,6 +261,14 @@ jobs:
           # The apt layers come from the :main image CI built and scanned;
           # see docker.yml.
           cache-from: type=registry,ref=${{ matrix.image }}:main
+
+      # The staged image itself, which a retry reuses without building.
+      - name: Load the attestation API in the staged Kata image
+        if: matrix.binary == 'ta-kata'
+        env:
+          IMAGE: ${{ matrix.image }}
+          DIGEST: ${{ steps.build.outputs.digest || steps.staging.outputs.digest }}
+        run: docker run --rm --entrypoint /attestation-api "$IMAGE@$DIGEST" --help >/dev/null
 
       # The chart job stamps the digest this leg pushed or reused.
       - name: Validate and record commit-scoped staging image
