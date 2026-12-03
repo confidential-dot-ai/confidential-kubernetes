@@ -26,6 +26,79 @@ time it stamped the generation with:
 generation 3f8a1c5e9b2d47a60c1e8f3b5d7a9c2e4f6081a3b5c7d9e1f20416283a4c5e6f prepared at 2026-12-01T10:00:00Z
 ```
 
+### GPU clusters (`--gpu-evidence`)
+
+For a cluster with NVIDIA GPUs, capture one bare `/attest` response from a
+TDX guest on the site's hardware with its GPUs attached, using a fresh 32-byte
+random `report_data` challenge:
+
+```sh
+nonce=$(openssl rand -base64 32)
+curl -sf http://127.0.0.1:8400/attest \
+  -H 'content-type: application/json' \
+  -d "{\"platform\":\"tdx\",\"report_data\":\"$nonce\",\"nvidia_gpu\":true}" \
+  > enrolled-attest.json
+jq -er .evidence.quote enrolled-attest.json | base64 -d > enrolled-quote.bin
+```
+
+Pass the enrolled response to `prepare` on the connected workstation:
+
+```sh
+c8s collateral prepare enrolled-quote.bin generation.json \
+  --gpu-evidence enrolled-attest.json
+```
+
+`c8s` verifies that `enrolled-attest.json` carries the exact quote in
+`enrolled-quote.bin`, fetches Intel's four objects, runs
+`attestation-site-collateral record` to capture every RIM and certificate
+status NVIDIA's SDK asks for, stamps `prepared_at` after the last fetch, and
+runs `attestation-site-collateral check` offline on the encoded generation
+bytes before writing the file. It prints each enrolled GPU's UEID (for the
+worker enrollment document) followed by the generation digest:
+
+```
+enrolled GPU 100000000000000000000000000000000000000000000001
+generation 3f8a1c5e9b2d47a60c1e8f3b5d7a9c2e4f6081a3b5c7d9e1f20416283a4c5e6f prepared at 2026-12-01T10:00:00Z
+```
+
+#### Getting `attestation-site-collateral`
+
+`c8s` locates `attestation-site-collateral` from `--gpu-tool`, then
+`$C8S_GPU_TOOL`, then `PATH`. The binary links NVIDIA's `libnvat` library
+(Linux x86\_64, Ubuntu 24.04 `libicu74` and `libxml2`). Build it from
+`attestation-rs` at the pinned release on Ubuntu 24.04 with `libnvat`
+installed on the system:
+
+```sh
+NVAT_USE_SYSTEM_LIB=1 cargo build --locked --release -p attestation-api \
+  --features nvidia-gpu-attest --bin attestation-site-collateral
+```
+
+On another host OS or distribution, wrap the Ubuntu 24.04 container image
+containing `attestation-site-collateral` and `libnvat` in an executable
+script and point `--gpu-tool` or `C8S_GPU_TOOL` at it (using `--network=none`
+for every subcommand except `record`):
+
+```sh
+#!/usr/bin/env bash
+set -euo pipefail
+subcmd="${1:-}"
+docker_args=(run --rm)
+[[ "$subcmd" != "record" ]] && docker_args+=(--network=none)
+tool_args=("$subcmd")
+for arg in "${@:2}"; do
+  if [[ "$arg" != "--" && -e "$arg" ]]; then
+    abs=$(readlink -f "$arg")
+    docker_args+=(-v "$abs:$abs:ro")
+    tool_args+=("$abs")
+  else
+    tool_args+=("$arg")
+  fi
+done
+exec docker "${docker_args[@]}" "$ATTESTATION_SITE_COLLATERAL_IMAGE" \
+  attestation-site-collateral "${tool_args[@]}"
+```
+
 The quote generator also needs the platform's PCK certificates in its
 provisioning cache. For a deployment using PCCS in offline mode, register the
 platform, export the pending registration, fetch its platform collateral on
@@ -107,6 +180,17 @@ c8s collateral check enrolled-quote.bin generation.json
 The command uses no network. It requires an `UpToDate` verdict on the quote
 from the file's objects alone and prints the line `prepare` printed. Compare
 the digest with the one the workstation printed.
+
+To also verify the NVIDIA objects and enrolled GPU evidence offline, pass
+`--gpu-evidence` (and `--gpu-tool` or `C8S_GPU_TOOL` if the tool is not on
+`PATH`):
+
+```sh
+c8s collateral check enrolled-quote.bin generation.json \
+  --gpu-evidence enrolled-attest.json
+```
+
+Without `--gpu-evidence`, `check` verifies only Intel's half of the file.
 
 ## Create the cluster
 
