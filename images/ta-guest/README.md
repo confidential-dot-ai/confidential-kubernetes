@@ -10,6 +10,10 @@ Layout:
   `mkosi.extra/`). Staged into the confos build via
   `confos build --profile-dir`; the dir basename **is** the profile name, so
   it must stay `ta`.
+- `kernel/ta.config` — the one kernel fragment, merged onto confos's bare
+  kernel: it adds vsock and nothing else.
+  `kernel/config-x86_64-ta.snapshot` is the resolved config it gives, which
+  the build rewrites and the gate compares against confos's bare snapshot.
 - `build` — the canonical entrypoint. `C8S_REF` selects the published C8s
   commit or tag whose `c8s` binary the image bakes, or `C8S_BINARY` names a
   locally built `c8s` to bake instead, for testing an unpublished change;
@@ -37,7 +41,12 @@ TCP 4460 and UDP 123 out to them
 `attestation-api` is the attestation-rs build
 `.github/build-pins.json` pins for the node images, fetched by the manifest's
 `attestation_api_digest` and by nothing a registry tag names on build day, so
-a cluster has one verifier version. No RKE2, kubelet, container runtime or SSH server, and
+a cluster has one verifier version. The kernel adds vsock to confos's
+bare kernel and nothing else, for one flow: on TDX, attestation-api takes
+Intel collateral from a host collateral cache at vsock CID 2, port 8455, when
+one answers, and from Intel otherwise. That collateral is Intel-signed and
+checked against Intel's root as an answer from Intel is, so the host can
+withhold it or serve an older copy that is still valid, and nothing more. No RKE2, kubelet, container runtime or SSH server, and
 cloud-init is disabled. A replica can use the Kubernetes API as its untrusted
 policy-log store, through the credential described below.
 
@@ -87,7 +96,8 @@ re-bootstraps the trust root and a reboot leaves nothing behind.
 
 A Trust Authority VM that never answers on 8443 has one of three causes: no launch file
 (the unit is skipped), a binding the initrd refused (the VM halts), or no
-route to AMD's or Intel's certificate service. systemd restarts the service
+route to AMD's or Intel's certificate service and, on TDX, no host
+collateral cache on vsock. systemd restarts the service
 every 5s for as long as the VM runs.
 
 [confos]: https://github.com/confidential-dot-ai/confidential-os-builder

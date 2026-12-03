@@ -216,6 +216,11 @@ verification runs through the node's own attestation API, and a TA serving
 certificate on SEV-SNP carries a bare report whose VCEK that API fetches from
 AMD.
 
+On TDX, a host that runs a collateral cache on vsock port 8455 replaces the
+Intel flow for the TA VM and every confidential node on it: their
+attestation API finds the cache at boot and takes Intel's signed responses
+from it, checked against Intel's root as before.
+
 ## Node pins on AKS and GKE
 
 `c8s ta config new --node-pins` takes the measurements config pinning the node
