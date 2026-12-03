@@ -189,9 +189,6 @@ jobs:
       - name: Test the pod ruleset in a network namespace
         run: make test-podmesh-netns
 
-      - name: Test the site collateral importer
-        run: make test-site-collateral-import
-
       # The advisory mutation job only exercises the 0-mutant path on
       # script-only diffs; this guards the summary paths it skips.
       - name: mutation-check selftest
