@@ -65,9 +65,9 @@ func TestCaptureRecordsIntelResponses(t *testing.T) {
 	}
 	var responses intelResponses
 	fetch := &capture{
-		ctx:       t.Context(),
-		client:    client,
-		responses: &responses,
+		ctx:    t.Context(),
+		client: client,
+		record: responses.recordFetched,
 	}
 	for range 2 {
 		header, body, err := fetch.Get(tcbInfoName)
