@@ -41,6 +41,7 @@ that admits it names the worker image it is bound to
 | `kubernetes.podCIDR` | yes | The pod range: IPv4, written as its network address and prefix length. |
 | `kubernetes.serviceCIDR` | yes | The Service range, under the same rules, and `/30` or wider. |
 | `kubernetes.clusterDNS` | yes | The cluster DNS Service's IPv4 address: inside `serviceCIDR`, and neither its network nor its broadcast address. |
+| `timeServers` | no | Up to 8 plain NTP servers, each a routable IPv4 address or a lowercase DNS name, at most once. `worker stage` names them to systemd-timesyncd ahead of the image's built-in servers. Plain NTP is unauthenticated, so this is for a site without a route to public time servers, and it should name the same servers as the Trust Authority's `timeServers` ([armtls.md](armtls.md#clock-synchronization)). |
 
 Neither range may reach into `0.0.0.0/8`, `127.0.0.0/8`, `169.254.0.0/16` or
 `224.0.0.0/4`, overlap the other, or overlap a node subnet (`nodeCIDRs`) of
@@ -81,7 +82,8 @@ already admits the worker image with this document, or an entry would bind no
 launch. Otherwise the command prints, to standard error, the API server, the
 CA's subject and SHA-256 fingerprint, the pod and Service ranges, the cluster
 DNS address, the Trust Authority address and chain entry, the router's TLS SAN and
-hostnames, and the name of every node image it would certify. It writes only
+hostnames, the plain NTP servers, and the name of every node image it would
+certify. It writes only
 once you confirm them on standard input: any answer but `y` or `yes` (in any
 case), or none, writes nothing. Workers launched with the same document need
 no new entry; a changed document, such as one naming a new CA, is admitted

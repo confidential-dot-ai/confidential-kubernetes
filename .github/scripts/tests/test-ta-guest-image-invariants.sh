@@ -118,7 +118,7 @@ rejects "arguments forwarded to confos build" \
 rejects "a profile dir under another name" \
   "must stage a profile dir named ta" rename_profile_dir
 rejects "a second service in the image" \
-  "may install ta.service only" add_second_service
+  "may install c8s-time-sources.service and ta.service only" add_second_service
 rejects "a second package on the chrony line" \
   "may add only chrony" add_package_on_the_chrony_line
 rejects "a second package on its own line" \
@@ -130,9 +130,9 @@ rejects "a second package under a spaced Packages key" \
 rejects "a mkosi.conf.d drop-in" \
   "mkosi.conf.d must not exist" add_conf_drop_in
 rejects "another enabled service" \
-  "must enable exactly chrony.service and ta.service" enable_another_service
+  "must enable exactly c8s-time-sources.path, chrony.service and ta.service" enable_another_service
 rejects "chrony left disabled" \
-  "must enable exactly chrony.service and ta.service" leave_chrony_disabled
+  "must enable exactly c8s-time-sources.path, chrony.service and ta.service" leave_chrony_disabled
 rejects "a host-reachable attester" \
   "byte-identical to images/node-guest/worker/mkosi.finalize" widen_attester_bind
 rejects "an allowlist store outside the runtime directory" \

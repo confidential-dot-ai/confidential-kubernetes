@@ -18,6 +18,7 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cdschain"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/cmdsutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/initdata"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/timeserver"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/yamlutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/allowlist"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/operatorauth"
@@ -48,6 +49,9 @@ type Config struct {
 	// HA is the replica set of a stateless Trust Authority (docs/ta-ha.md), nil for a
 	// single Trust Authority. A replica's slot is its endpoint's index.
 	HA *HA
+	// TimeServers are plain NTP servers the ta-guest image's chrony adds
+	// beside its NTS servers, for a site those cannot be reached from.
+	TimeServers []string
 }
 
 // HA is a fixed replica set: 1, 3 or 5 distinct <host>:<port> endpoints.
@@ -84,6 +88,7 @@ type wire struct {
 	LeafDNSPatterns    []string `yaml:"leafDNSPatterns"`
 	KMS                *kmsWire `yaml:"kms,omitempty"`
 	HA                 *HA      `yaml:"ha,omitempty"`
+	TimeServers        []string `yaml:"timeServers,omitempty"`
 }
 
 // Parse validates the Trust Authority configuration a launch file carries: the
@@ -169,6 +174,9 @@ func (w wire) parse() (*Config, error) {
 	if err := w.HA.validate(w.ClusterID); err != nil {
 		return nil, err
 	}
+	if err := timeserver.Validate("timeServers", w.TimeServers); err != nil {
+		return nil, err
+	}
 	// Every initial node must satisfy the chain's launch-binding rule.
 	if w.HA != nil && !nodes.Empty() {
 		if err := cdschain.CheckNodes([]byte(w.Nodes)); err != nil {
@@ -185,6 +193,7 @@ func (w wire) parse() (*Config, error) {
 		NodeCIDRs:      subnets,
 		DNSSANPatterns: patterns,
 		KMS:            kms,
+		TimeServers:    w.TimeServers,
 	}
 	if err := cfg.ValidatePodAuthorities(); err != nil {
 		return nil, fmt.Errorf("podImagePolicy: %w", err)

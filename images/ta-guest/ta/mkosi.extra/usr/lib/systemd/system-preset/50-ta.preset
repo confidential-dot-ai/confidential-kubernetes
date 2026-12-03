@@ -1,6 +1,8 @@
-# Presets are applied at image build time. The Trust Authority and chrony are the
-# only services this profile enables; the attester comes from the attest profile.
+# Presets are applied at image build time. The Trust Authority, chrony and
+# the path unit restarting chrony on its fallback sources are the only units
+# this profile enables; the attester comes from the attest profile.
 enable chrony.service
+enable c8s-time-sources.path
 enable ta.service
 # Nothing waits for sync, and its PrivateUsers=yes fails without user namespaces.
 disable chrony-wait.service

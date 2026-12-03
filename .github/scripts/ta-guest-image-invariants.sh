@@ -35,7 +35,8 @@ fi
 
 # The Trust Authority is one static binary. The profile adds one package,
 # chrony, because every leaf's validity is stamped from this VM's clock, and
-# enables no service beyond chrony and the Trust Authority: everything else
+# enables no unit beyond chrony, the path unit restarting it on its fallback
+# sources, and the Trust Authority: everything else
 # would be attack surface on the trust root's VM. mkosi reads every
 # whitespace- or comma-separated field of a Packages= line and its continuation
 # lines, across blank and comment lines, as a package, so the gate does too.
@@ -65,13 +66,13 @@ if ! grep -qE '^KernelCommandLine=.*snp_measurement_registers=off' "$profile/mko
   exit 1
 fi
 units=$(find "$profile/mkosi.extra" -name '*.service' -printf '%f\n' | sort | tr '\n' ' ')
-if [ "$units" != "ta.service " ]; then
-  echo "::error::$profile/mkosi.extra may install ta.service only, got: ${units:-none}"
+if [ "$units" != "c8s-time-sources.service ta.service " ]; then
+  echo "::error::$profile/mkosi.extra may install c8s-time-sources.service and ta.service only, got: ${units:-none}"
   exit 1
 fi
 enabled=$(awk '$1 == "enable"' "$preset" | sort | tr '\n' ' ')
-if [ "$enabled" != "enable chrony.service enable ta.service " ]; then
-  echo "::error::$preset must enable exactly chrony.service and ta.service, got: ${enabled:-none}"
+if [ "$enabled" != "enable c8s-time-sources.path enable chrony.service enable ta.service " ]; then
+  echo "::error::$preset must enable exactly c8s-time-sources.path, chrony.service and ta.service, got: ${enabled:-none}"
   exit 1
 fi
 if ! grep -qF -- '"$STAGE_DIR/usr/local/bin/c8s"' "$profile/mkosi.sync"; then

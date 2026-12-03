@@ -33,6 +33,8 @@ type Inputs struct {
 	KMS *KMS
 	// HA is the replica set, nil for a standalone Trust Authority.
 	HA *HA
+	// TimeServers are plain NTP fallback servers for the Trust Authority VM's clock.
+	TimeServers []string
 	// ManifestPath, Family and VCPUs select the Trust Authority guest image the VM boots
 	// and the launch digests its pin carries.
 	ManifestPath string
@@ -61,6 +63,7 @@ func Build(in Inputs) (config, pin []byte, err error) {
 		LeafDNSPatterns: in.LeafDNSPatterns,
 		KMS:             in.KMS,
 		HA:              in.HA,
+		TimeServers:     in.TimeServers,
 	})
 	if err != nil {
 		return nil, nil, err

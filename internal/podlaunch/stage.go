@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/fileutil"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/timeserver"
 )
 
 // PodMarker is written last by Stage: the pod boot's authorization verdict.
@@ -40,7 +41,7 @@ func (c Config) path(absolute string) string {
 
 func clearOutputs(cfg Config) error {
 	var errs []error
-	for _, path := range []string{PodMarker, Dir + "/operator-pubkey", DefaultStagedPath} {
+	for _, path := range []string{PodMarker, Dir + "/operator-pubkey", DefaultStagedPath, timeserver.TimesyncdDropIn} {
 		if err := os.Remove(cfg.path(path)); err != nil && !errors.Is(err, os.ErrNotExist) {
 			errs = append(errs, fmt.Errorf("remove stale %s: %w", path, err))
 		}
@@ -68,6 +69,9 @@ func stageVerified(cfg Config, v *Verified) error {
 		if err := fileutil.WriteAtomic(path, out.data, 0o600); err != nil {
 			return fmt.Errorf("stage %s: %w", out.path, err)
 		}
+	}
+	if err := timeserver.Write(cfg.path(timeserver.TimesyncdDropIn), v.document.TimeServers, timeserver.Timesyncd); err != nil {
+		return fmt.Errorf("stage time servers: %w", err)
 	}
 	// No fallible work follows publishing the authorization verdict.
 	return fileutil.WriteAtomic(cfg.path(PodMarker), nil, 0o600)
