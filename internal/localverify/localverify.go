@@ -85,6 +85,11 @@ type Params struct {
 	// A nonempty set requires an Intel status check for TDX evidence.
 	TDXTCBStatuses       []teetypes.TdxTcbStatus
 	TDXCollateralProfile string
+
+	// IntelCollateralMirror, when set, fetches live Intel PCS collateral from
+	// this base URL instead of Intel (ParseIntelCollateralMirror). A site
+	// profile does not use it.
+	IntelCollateralMirror string
 }
 
 // VerifyFunc is the signature of [Verify], taken as a parameter by consumers
@@ -117,7 +122,15 @@ func VerifyWithCollateralExpiry(ctx context.Context, platform string, evidence j
 		return verifySiteTDX(ctx, envelope, p)
 	}
 	if envelope.Platform.IsTDX() && len(p.TDXTCBStatuses) > 0 {
-		return verifyTDXStatus(ctx, envelope, p, pcsGetter(), tdxCollateralTime)
+		getter := pcsGetter()
+		if p.IntelCollateralMirror != "" {
+			base, err := ParseIntelCollateralMirror(p.IntelCollateralMirror)
+			if err != nil {
+				return nil, nil, err
+			}
+			getter = mirrorGetter{base: base, inner: getter}
+		}
+		return verifyTDXStatus(ctx, envelope, p, getter, tdxCollateralTime)
 	}
 	res, err := verifyEnvelope(ctx, envelope, p, teeverify.Options{
 		SNP: snp.Options{Getter: snp.NewCachingKDSGetter(defaultKDSCacheDir(), kdsGetter())},
