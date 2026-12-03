@@ -1,8 +1,9 @@
-// Package volume implements the `c8s volume` operator CLI: building an
-// encrypted block image and putting its key into the Trust Authority secret store.
+// Package volume implements the `c8s volume` operator CLI: building a block
+// image and putting its key blob into the Trust Authority secret store.
 //
 // The image is plain dm-crypt — erofs with a dm-verity tree inside it for an
-// immutable volume, writable ext4 for a mutable one. There is deliberately no
+// immutable volume, writable ext4 for a mutable one — or, for an unencrypted
+// immutable volume, the erofs and its tree alone. There is deliberately no
 // LUKS header: a LUKS2 header is on-disk metadata whose only integrity is an
 // unkeyed checksum the host can recompute, and it is parsed as root inside the
 // TEE on every open. Plain dm-crypt has no on-disk metadata at all, so every
@@ -35,18 +36,21 @@ const verityHashBytes = 32
 // Blob is what the store holds for one volume: everything needed to open it,
 // and nothing that could be taken from anywhere else.
 //
-// Two shapes, and exactly two. An immutable volume (erofs under dm-verity)
+// Three shapes, and exactly three. An immutable volume (erofs under dm-verity)
 // carries Verity: the root hash rides here rather than in an annotation or the
 // allowlist entry because it is the integrity anchor, and an anchor the host
 // can edit anchors nothing. A mutable volume (ext4 over writable dm-crypt) has
 // no integrity anchor to carry — by design, the host can flip bits — so it
 // carries the name and key, and Mutable says the opener must not expect a tree.
+// An unencrypted volume is immutable with no key: the root hash is its only
+// protection, so Unencrypted says the opener must not expect a key.
 type Blob struct {
-	Type    string  `json:"type"`
-	Name    string  `json:"name"`
-	Key     string  `json:"key"`
-	Mutable bool    `json:"mutable,omitempty"`
-	Verity  *Verity `json:"verity,omitempty"`
+	Type        string  `json:"type"`
+	Name        string  `json:"name"`
+	Key         string  `json:"key,omitempty"`
+	Mutable     bool    `json:"mutable,omitempty"`
+	Unencrypted bool    `json:"unencrypted,omitempty"`
+	Verity      *Verity `json:"verity,omitempty"`
 }
 
 // Verity is the geometry needed to open the hash tree without reading a
@@ -74,6 +78,21 @@ func NewBlob(name string, key []byte, v Verity) (Blob, error) {
 		Name:   name,
 		Key:    base64.StdEncoding.EncodeToString(key),
 		Verity: &v,
+	}
+	if err := b.Validate(); err != nil {
+		return Blob{}, err
+	}
+	return b, nil
+}
+
+// NewUnencryptedBlob builds a blob for an immutable volume built without
+// encryption.
+func NewUnencryptedBlob(name string, v Verity) (Blob, error) {
+	b := Blob{
+		Type:        BlobType,
+		Name:        name,
+		Unencrypted: true,
+		Verity:      &v,
 	}
 	if err := b.Validate(); err != nil {
 		return Blob{}, err
@@ -124,12 +143,8 @@ func (b Blob) Validate() error {
 	if err := ValidVolumeName(b.Name); err != nil {
 		return fmt.Errorf("volume: key blob name: %w", err)
 	}
-	key, err := base64.StdEncoding.DecodeString(b.Key)
-	if err != nil {
-		return fmt.Errorf("volume: key is not base64: %w", err)
-	}
-	if len(key) != KeyBytes {
-		return fmt.Errorf("volume: key is %d bytes, want %d", len(key), KeyBytes)
+	if err := b.validateEncryption(); err != nil {
+		return err
 	}
 	// The mode and the tree are one invariant: mutable has no verity to check,
 	// immutable cannot open without it. A blob carrying both is refused rather
@@ -162,8 +177,30 @@ func (b Blob) Validate() error {
 	return nil
 }
 
-// DecodeKey returns the raw XTS key. Validate has already run, so the only way
-// this fails is a caller that built a Blob without it.
+// validateEncryption ties the key to the encryption flag. A writable volume
+// with neither encryption nor a tree would protect nothing, so it is refused.
+func (b Blob) validateEncryption() error {
+	if b.Unencrypted {
+		if b.Key != "" {
+			return fmt.Errorf("volume: unencrypted blob must not carry a key")
+		}
+		if b.Mutable {
+			return fmt.Errorf("volume: a mutable volume must be encrypted")
+		}
+		return nil
+	}
+	key, err := base64.StdEncoding.DecodeString(b.Key)
+	if err != nil {
+		return fmt.Errorf("volume: key is not base64: %w", err)
+	}
+	if len(key) != KeyBytes {
+		return fmt.Errorf("volume: key is %d bytes, want %d", len(key), KeyBytes)
+	}
+	return nil
+}
+
+// DecodeKey returns the raw XTS key. Validate has already run, so this fails
+// only for an unencrypted blob or a caller that built a Blob without it.
 func (b Blob) DecodeKey() ([]byte, error) {
 	key, err := base64.StdEncoding.DecodeString(b.Key)
 	if err != nil || len(key) != KeyBytes {
