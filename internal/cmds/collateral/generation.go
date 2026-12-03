@@ -20,37 +20,93 @@ import (
 )
 
 func prepareGeneration() *cobra.Command {
-	return &cobra.Command{
-		Use:   "prepare RAW-QUOTE NEW-FILE",
-		Short: "Write the generation an offline cluster verifies TDX quotes with",
-		Long: `On a connected workstation with a synchronized clock, fetch the Intel objects
-that verify the enrolled TDX quote, require an UpToDate verdict, and stamp them
-with the time read after the last fetch. The generation is written only if it
-verifies the quote by itself at that time. Prints the file's SHA-256.`,
-		Args: cobra.ExactArgs(2),
+	var flags collateralFlags
+	cmd := &cobra.Command{
+		Use:   "prepare (RAW-QUOTE | --amd-collateral --min-tcb FILE --chips FILE --enroll REPORT=CHALLENGE...) NEW-FILE",
+		Short: "Write the generation an offline cluster verifies TDX quotes or SEV-SNP reports with",
+		Long: `On a connected workstation with a synchronized clock, fetch the vendor objects
+that verify the enrolled evidence and stamp them with the time read after the
+last fetch. The generation is written only if it verifies the evidence by
+itself at that time. Prints the file's SHA-256.
+
+Without --amd-collateral, fetch the Intel objects that verify the enrolled TDX
+quote and require an UpToDate verdict.
+
+With --amd-collateral, fetch from AMD the VCEK for each enrolled report's chip
+and reported TCB and the VCEK CRL of each family. The generation must also
+verify every report against its challenge and the minimum TCBs, and enroll
+exactly the inventory's chips. Also prints the enrolled chips and the minimum
+TCBs.`,
+		Args: cobra.RangeArgs(1, 2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			client := intelClient()
-			defer client.CloseIdleConnections()
-			connected := preparation{
-				intel: client,
-				now:   time.Now,
+			enrolled, out, err := flags.evidence(args)
+			if err != nil {
+				return err
 			}
-			return connected.run(cmd.Context(), args[0], args[1], cmd.OutOrStdout())
+			client := vendorClient()
+			defer client.CloseIdleConnections()
+			return enrolled.prepare(cmd.Context(), vendorConnection{client: client, now: time.Now}, out, cmd.OutOrStdout())
 		},
 	}
+	flags.bind(cmd)
+	return cmd
 }
 
 func checkGeneration() *cobra.Command {
-	return &cobra.Command{
-		Use:   "check RAW-QUOTE GENERATION",
-		Short: "Verify an enrolled TDX quote against a generation, without network",
-		Long: `Require an UpToDate verdict on the enrolled TDX quote from the generation's
-objects alone, judged at its preparation time. Prints the file's SHA-256.`,
-		Args: cobra.ExactArgs(2),
+	var flags collateralFlags
+	cmd := &cobra.Command{
+		Use:   "check (RAW-QUOTE | --amd-collateral --min-tcb FILE --chips FILE --enroll REPORT=CHALLENGE...) GENERATION",
+		Short: "Verify enrolled TDX or SEV-SNP evidence against a generation, without network",
+		Long: `Verify the enrolled evidence from the generation's objects alone, judged at its
+preparation time. Prints the file's SHA-256.
+
+Without --amd-collateral, require an UpToDate verdict on the enrolled TDX quote.
+
+With --amd-collateral, require the generation's AMD objects to be valid, its
+minimum TCBs to equal --min-tcb, its chips to be exactly the inventory's, and
+each of its VCEKs to verify an enrolled report against its challenge. Also
+prints the enrolled chips and the minimum TCBs.`,
+		Args: cobra.RangeArgs(1, 2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return checkEnrolledQuote(cmd.Context(), args[0], args[1], cmd.OutOrStdout())
+			enrolled, generationPath, err := flags.evidence(args)
+			if err != nil {
+				return err
+			}
+			return enrolled.check(cmd.Context(), generationPath, cmd.OutOrStdout())
 		},
 	}
+	flags.bind(cmd)
+	return cmd
+}
+
+// enrolledEvidence is what a generation must verify by itself: a TDX quote,
+// or reviewed SEV-SNP reports.
+type enrolledEvidence interface {
+	prepare(ctx context.Context, vendor vendorConnection, out string, w io.Writer) error
+	check(ctx context.Context, generationPath string, w io.Writer) error
+}
+
+// vendorConnection is how a preparation reaches its vendor and reads the time.
+type vendorConnection struct {
+	client *http.Client
+	now    func() time.Time
+}
+
+// tdxQuote is an enrolled raw TDX quote.
+type tdxQuote struct {
+	path string
+}
+
+func (q tdxQuote) prepare(ctx context.Context, vendor vendorConnection, out string, w io.Writer) error {
+	connected := preparation{
+		intel: vendor.client,
+		now:   vendor.now,
+	}
+	return connected.run(ctx, q.path, out, w)
+}
+
+func (q tdxQuote) check(ctx context.Context, generationPath string, w io.Writer) error {
+	return checkEnrolledQuote(ctx, q.path, generationPath, w)
 }
 
 type preparation struct {
@@ -68,7 +124,7 @@ func (p preparation) run(ctx context.Context, quotePath, out string, w io.Writer
 		return err
 	}
 	fetched := generation.Generation{
-		PreparedAt: p.nextWholeSecond(),
+		PreparedAt: nextWholeSecond(p.now),
 		Objects:    objects,
 	}
 	file, err := fetched.Encode()
@@ -116,8 +172,8 @@ func (p preparation) fetchIntelObjects(ctx context.Context, quote []byte) ([]gen
 }
 
 // nextWholeSecond is later than the clock's reading, so later than every fetch before it.
-func (p preparation) nextWholeSecond() time.Time {
-	return p.now().UTC().Truncate(time.Second).Add(time.Second)
+func nextWholeSecond(now func() time.Time) time.Time {
+	return now().UTC().Truncate(time.Second).Add(time.Second)
 }
 
 func checkEnrolledQuote(ctx context.Context, quotePath, generationPath string, w io.Writer) error {

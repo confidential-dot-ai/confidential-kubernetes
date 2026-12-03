@@ -99,7 +99,7 @@ func (g *Generation) EnrolledVCEKAt(kdsURL string) (EnrolledVCEK, error) {
 // VCEKCRL is the AMD VCEK CRL the generation holds for family.
 func (g *Generation) VCEKCRL(family string) ([]byte, error) {
 	for _, object := range g.Objects {
-		if object.URL == vcekCRLURL(family) {
+		if object.URL == VCEKCRLURL(family) {
 			return object.Body, nil
 		}
 	}
@@ -127,7 +127,7 @@ func (g *Generation) validateAMD() error {
 		enrolledFamilies[enrolled.Family] = true
 	}
 	for _, family := range snpFamilies {
-		hasCRL := g.holds(vcekCRLURL(family))
+		hasCRL := g.holds(VCEKCRLURL(family))
 		minTCB, hasMinTCB := g.SNPMinTCB[family]
 		switch {
 		case enrolledFamilies[family] && !hasCRL:
@@ -175,6 +175,16 @@ func storedVCEKIdentity(address string) (vcekIdentity, bool) {
 	return id, ok && id.url() == address
 }
 
+// NewVCEKObject is the VCEK AMD served for the chip and reported TCB address
+// names, under that identity's spelling in a generation.
+func NewVCEKObject(address string, der []byte) (Object, error) {
+	id, ok := parseVCEKURL(address)
+	if !ok {
+		return Object{}, fmt.Errorf("%s does not name a Milan or Genoa VCEK", address)
+	}
+	return Object{URL: id.url(), Body: der}, nil
+}
+
 func isStoredVCEKURL(address string) bool {
 	_, ok := storedVCEKIdentity(address)
 	return ok
@@ -220,10 +230,11 @@ func securityVersion(component, name string) (uint8, bool) {
 	return uint8(version), err == nil
 }
 
-func vcekCRLURL(family string) string {
+// VCEKCRLURL is where AMD publishes the VCEK CRL of family.
+func VCEKCRLURL(family string) string {
 	return amdVCEKService + family + "/crl"
 }
 
 func isVCEKCRLURL(address string) bool {
-	return slices.ContainsFunc(snpFamilies, func(family string) bool { return address == vcekCRLURL(family) })
+	return slices.ContainsFunc(snpFamilies, func(family string) bool { return address == VCEKCRLURL(family) })
 }
