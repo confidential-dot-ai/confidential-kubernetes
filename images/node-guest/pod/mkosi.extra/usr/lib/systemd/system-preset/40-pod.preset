@@ -4,6 +4,7 @@
 # runtime, kubelet and node services stay off.
 enable pod-stage.service
 enable podcvm-status.service
+disable generation-stage.service
 disable worker-stage.service
 disable containerd.service
 disable nri-image-policy.service

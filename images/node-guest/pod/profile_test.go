@@ -80,6 +80,13 @@ func TestNothingStartsWorkerStaging(t *testing.T) {
 	}
 }
 
+// The worker's unit reads a worker document, and powers off a VM that has none.
+func TestNothingStagesAWorkerDocumentsGeneration(t *testing.T) {
+	if presetted(t)["generation-stage.service"] != "disable" {
+		t.Fatal("40-pod.preset must disable generation-stage.service")
+	}
+}
+
 // podcvm-status starts the runtime and the kubelet once a pod is assigned
 // (internal/cmds/podstatus), so neither starts at boot.
 func TestTheAssignmentStartsTheRuntime(t *testing.T) {

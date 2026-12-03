@@ -27,6 +27,10 @@ SNAPSHOT=$IMAGE_DIR/kernel/config-x86_64-c8s.snapshot
 BOOT_GATES=(apparmor-enforce.service c8s-modules-latch.service
             scratch-enforce.service gpu-cc-enforce.service
             containerd-data-disk.service models-disk.service)
+# The unit that writes the generation the worker document pins. The
+# attestation-api loads it when it starts, and staging requires the
+# attestation-api, so this unit runs before both.
+GENERATION_STAGE=generation-stage.service
 # The programs the image bakes: its own boot gates. The build stages the
 # pinned runtime binaries beside them.
 BAKED_PROGRAMS=(apparmor-enforce.sh containerd-data-disk.sh gpu-cc-enforce.sh
@@ -140,6 +144,28 @@ for gate in "${BOOT_GATES[@]}"; do
   grep -qx 'Type=oneshot' "$units/$gate" \
       || fail boot-gate "the boot gate $gate runs before staging, so it must be a oneshot"
 done
+generation_stage=$units/$GENERATION_STAGE
+grep -qx 'Before=attestation-api.service' "$generation_stage" \
+    || fail generation-stage-order "$GENERATION_STAGE must order itself before attestation-api.service, which loads the generation when it starts"
+if ! grep -qx 'RequiredBy=attestation-api.service' "$generation_stage" \
+   || ! grep -qx "enable $GENERATION_STAGE" "$preset"; then
+  fail generation-stage-required "attestation-api.service must require $GENERATION_STAGE: RequiredBy= in the unit, enabled by ${preset##*/}"
+fi
+if ! grep -qx 'Type=oneshot' "$generation_stage" \
+   || ! grep -qx 'RemainAfterExit=yes' "$generation_stage"; then
+  fail generation-stage-once "$GENERATION_STAGE must run once in a boot: a restarted attestation-api loads the generation it loaded first"
+fi
+grep -qx 'FailureAction=poweroff-force' "$generation_stage" \
+    || fail generation-stage-poweroff "$GENERATION_STAGE must power the worker off when it cannot read the worker document"
+if ! grep -qx 'NoNewPrivileges=yes' "$generation_stage" \
+   || ! grep -qx 'CapabilityBoundingSet=' "$generation_stage"; then
+  fail generation-stage-privileges "$GENERATION_STAGE reads a document nothing has proven yet, so it must hold no capability and gain none"
+fi
+grep -qx 'ExecStart=/usr/local/bin/c8s worker stage-generation --document=/run/confai/operator-pubkey' "$generation_stage" \
+    || fail generation-stage-document "$GENERATION_STAGE must stage the generation of /run/confai/operator-pubkey, the worker document staging proves"
+grep -qF 'grep -qw stage-generation <<<"$("$C8S" worker --help)"' "$IMAGE_DIR/worker/mkosi.sync" \
+    || fail generation-stage-command "worker/mkosi.sync must refuse a c8s binary without the command $GENERATION_STAGE runs"
+
 baked_units=""
 for unit in "$units"/*; do
   name=${unit##*/}
@@ -153,7 +179,7 @@ for unit in "$units"/*; do
         || fail staging-poweroff "$name must power the worker off when staging fails"
     continue
   fi
-  if holds "${BOOT_GATES[*]}" "$name"; then
+  if holds "${BOOT_GATES[*]}" "$name" || [ "$name" = "$GENERATION_STAGE" ]; then
     continue
   fi
   if ! grep -qE '^Requires=.*worker-stage[.]service' "$unit" \
