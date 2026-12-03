@@ -16,6 +16,7 @@ import (
 	"github.com/confidential-dot-ai/attestation-go/refvalues"
 	"github.com/confidential-dot-ai/attestation-go/remote"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/cmdsutil"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil"
 )
 
 const testWorkloads = `{"schema":"c8s.allowlist/v1","workloads":{"c8s-router":{"containers":[{"digest":"sha256:` +
@@ -312,6 +313,31 @@ func TestParseForFamilyRefusesAnOfflineLaunchFileOffTDX(t *testing.T) {
 		"a connected launch file on SEV-SNP": {launchFile: connected, family: teetypes.FamilySNP},
 	} {
 		_, err := ParseForFamily(tc.launchFile, tc.family)
+		checkRefusal(t, name+": ParseForFamily", err, tc.refusal)
+	}
+}
+
+func TestEveryReaderHoldsAnAMDGenerationsLaunchFileToSEVSNP(t *testing.T) {
+	_, operatorPEM := testKey(t)
+	_, anchorPEM := testKey(t)
+	offTDX := "an offline cluster runs on sev-snp only, not on tdx"
+	for name, tc := range map[string]struct {
+		nodes   teetypes.Family
+		family  teetypes.Family
+		refusal string
+	}{
+		"SEV-SNP nodes, read on SEV-SNP": {nodes: teetypes.FamilySNP, family: teetypes.FamilySNP},
+		"SEV-SNP nodes, read on TDX":     {nodes: teetypes.FamilySNP, family: teetypes.FamilyTDX, refusal: offTDX},
+		"TDX nodes":                      {nodes: teetypes.FamilyTDX, family: teetypes.FamilySNP, refusal: "nodes: " + offTDX},
+	} {
+		document := testDocumentFor(t, operatorPEM, anchorPEM)
+		document.Nodes = []byte(testNodePinsOn(t, tc.nodes, anchorPEM))
+		document.Generation = []byte(testutil.AMDGenerationFile)
+		rendered, err := document.wire()
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = ParseForFamily(render(t, rendered), tc.family)
 		checkRefusal(t, name+": ParseForFamily", err, tc.refusal)
 	}
 }

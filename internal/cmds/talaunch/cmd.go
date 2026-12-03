@@ -63,8 +63,10 @@ per --vcpus count the VM may boot with.
 
 --collateral makes the cluster offline: the launch file carries the generation
 file, and the cluster's Trust Authority, its workers and the commands given
-its pin verify TDX evidence from that file alone, as of the time
-c8s collateral prepare wrote it. A cluster created with --collateral stays
+its pin verify evidence from that file alone, as of the time
+c8s collateral prepare wrote it. The cluster runs on the platform the file's
+objects are for: Intel objects make it TDX, and AMD objects, prepared with
+--amd-collateral, make it SEV-SNP. A cluster created with --collateral stays
 offline for its life, and one created without it stays connected.`,
 		Args:         cobra.NoArgs,
 		SilenceUsage: true,
@@ -101,7 +103,7 @@ offline for its life, and one created without it stays connected.`,
 	f.IntSliceVar(&opts.vcpus, "vcpus", nil, "SEV-SNP only: a vCPU count the Trust Authority VM may boot with, one pin entry each; repeatable")
 	f.StringArrayVar(&opts.haEndpoints, "ha-endpoint", nil, "<host>:<port> one replica of a stateless Trust Authority serves on (1, 3 or 5); repeatable, in slot order")
 	f.StringArrayVar(&opts.timeServers, "time-server", nil, "plain NTP server, a routable IPv4 address or DNS name, the Trust Authority VM syncs from when its NTS servers are unreachable; unauthenticated, for a site without them; repeatable")
-	f.Func("collateral", "generation `file` that c8s collateral prepare wrote, which makes the cluster offline for life; TDX only", func(path string) error {
+	f.Func("collateral", "generation `file` that c8s collateral prepare wrote, which makes the cluster offline for life on the platform its objects are for", func(path string) error {
 		if strings.TrimSpace(path) == "" {
 			return errors.New("--collateral requires a generation file")
 		}

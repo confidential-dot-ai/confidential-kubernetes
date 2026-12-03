@@ -1,6 +1,7 @@
 package talaunch
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -89,6 +90,66 @@ func TestNewCarriesTheGenerationInTheLaunchFileAndItsPin(t *testing.T) {
 	}
 	if string(pinned) != testutil.GenerationFile {
 		t.Fatalf("a command given the pin verifies with %q, want the generation file", pinned)
+	}
+}
+
+// emptySNPNodeSet is the node set an offline SEV-SNP cluster's replica set starts with.
+const emptySNPNodeSet = `{"schema_version":"1","tee":"sev-snp","measurements":[]}`
+
+// snpOfflineInputs are the flags of a Trust Authority replica set on SEV-SNP
+// that starts with no worker, offline on the AMD generation at generationPath.
+func snpOfflineInputs(t *testing.T, out, generationPath string) []string {
+	t.Helper()
+	return append(inputs(t, out),
+		"--node-pins", writeInput(t, "snp-nodes.json", emptySNPNodeSet),
+		"--ha-endpoint", "ta.example.com:8443",
+		"--collateral", generationPath,
+	)
+}
+
+// amdGeneration is testdata/amd-generation.json: one Genoa chip's VCEKs at two
+// TCBs and the Genoa CRL, as AMD signed them, prepared on 2026-10-15.
+func amdGeneration(t *testing.T) []byte {
+	t.Helper()
+	file, err := os.ReadFile("testdata/amd-generation.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return file
+}
+
+func TestNewCarriesAnAMDGenerationOnSEVSNP(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "ta")
+	if err := run(t, snpOfflineInputs(t, out, writeInput(t, "generation.json", string(amdGeneration(t))))...); err != nil {
+		t.Fatal(err)
+	}
+	carried, err := initdata.LaunchGeneration(pinnedConfiguration(t, out))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(carried) != string(amdGeneration(t)) {
+		t.Fatal("the launch file does not carry the AMD generation byte for byte")
+	}
+}
+
+func TestNewRefusesAnAMDGenerationWhoseObjectsDoNotCheck(t *testing.T) {
+	var g generation.Generation
+	if err := json.Unmarshal(amdGeneration(t), &g); err != nil {
+		t.Fatal(err)
+	}
+	vcek := g.Objects[0].Body
+	vcek[len(vcek)-1] ^= 0x01
+	corrupted, err := g.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(t.TempDir(), "ta")
+	err = run(t, snpOfflineInputs(t, out, writeInput(t, "generation.json", string(corrupted)))...)
+	if err == nil || !strings.Contains(err.Error(), "--collateral") {
+		t.Fatalf("%v, want a refusal of --collateral", err)
+	}
+	if _, statErr := os.Stat(out); !os.IsNotExist(statErr) {
+		t.Fatalf("a refused generation left %s behind: %v", out, statErr)
 	}
 }
 
