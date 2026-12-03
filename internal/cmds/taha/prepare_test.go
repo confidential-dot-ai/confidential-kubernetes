@@ -16,7 +16,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cdschain"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/cdschain"
 )
 
 func prepareFixture(t *testing.T) (*writer, policyTarget) {

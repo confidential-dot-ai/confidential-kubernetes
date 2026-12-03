@@ -15,9 +15,9 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cdschain"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/fileutil"
 	haapi "github.com/confidential-dot-ai/confidential-kubernetes/internal/taha"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/cdschain"
 )
 
 func newResolveCmd(o *options) *cobra.Command {

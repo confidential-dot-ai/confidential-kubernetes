@@ -10,8 +10,8 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cdschain"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/armtls"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/cdschain"
 )
 
 func (s *set) follow(pin *cdschain.Head, known *cdschain.State) (*cdschain.State, error) {

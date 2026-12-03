@@ -25,10 +25,10 @@ import (
 	"github.com/confidential-dot-ai/attestation-go/refvalues"
 	"github.com/confidential-dot-ai/attestation-go/remote"
 	"github.com/confidential-dot-ai/attestation-go/runtimemeasure"
-	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/cmdsutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/strictjson"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/allowlist"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/operatorauth"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/taidentity"
 )
 
 // Version is the format version of every body, head and note.
@@ -274,7 +274,7 @@ func VerifyGenesis(e Entry) (*State, error) {
 	if err := DecodeStrict(b.Payload, &g); err != nil {
 		return nil, fmt.Errorf("genesis: %w", err)
 	}
-	if err := cmdsutil.ValidateCDSEndpoints(g.Endpoints); err != nil {
+	if err := taidentity.ValidateEndpoints(g.Endpoints); err != nil {
 		return nil, err
 	}
 	operatorKeys, err := parseKeys(g.OperatorKeys)
@@ -468,7 +468,7 @@ func (s *State) setSecret(p Secret) error {
 
 func (s *State) setAccepted(builds []Build) error {
 	if len(builds) == 0 {
-		return fmt.Errorf("%w: no accepted build pins an image", cmdsutil.ErrTAPinUnbound)
+		return fmt.Errorf("%w: no accepted build pins an image", taidentity.ErrPinUnbound)
 	}
 	seen := map[string]bool{}
 	var launchFile []byte
@@ -482,7 +482,7 @@ func (s *State) setAccepted(builds []Build) error {
 			return fmt.Errorf("build %s: %w", b.Version, err)
 		}
 		// The combined pin set retains only one family; validate before combining.
-		if err := cmdsutil.CheckCDSPins(values); err != nil {
+		if err := taidentity.CheckPins(values); err != nil {
 			return fmt.Errorf("build %s: %w", b.Version, err)
 		}
 		if family == "" {
@@ -495,7 +495,7 @@ func (s *State) setAccepted(builds []Build) error {
 			launchFile = file
 		}
 		if !bytes.Equal(file, launchFile) {
-			return fmt.Errorf("build %s: %w: binds another configuration, and one pin names one Trust Authority", b.Version, cmdsutil.ErrTAPinUnbound)
+			return fmt.Errorf("build %s: %w: binds another configuration, and one pin names one Trust Authority", b.Version, taidentity.ErrPinUnbound)
 		}
 		if seen[b.Measurements] {
 			return fmt.Errorf("build %s is listed twice", b.Version)

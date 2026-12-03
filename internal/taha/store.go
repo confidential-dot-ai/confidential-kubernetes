@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 
-	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cdschain"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/cdschain"
 )
 
 // Store is the four calls the chain needs from an untrusted store with a

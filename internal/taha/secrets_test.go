@@ -7,8 +7,8 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cdschain"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/secrets"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/cdschain"
 )
 
 // putSecret seals value through slot and writes the operator's secret entry

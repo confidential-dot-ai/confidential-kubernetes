@@ -15,8 +15,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cdschain"
 	haapi "github.com/confidential-dot-ai/confidential-kubernetes/internal/taha"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/cdschain"
 )
 
 type prepareTransport func(*http.Request) (*http.Response, error)
