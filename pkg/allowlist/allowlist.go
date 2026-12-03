@@ -279,7 +279,12 @@ type MountStorage string
 const (
 	MountMemory    MountStorage = "memory"
 	MountEncrypted MountStorage = "encrypted"
-	MountUnknown   MountStorage = "unknown"
+	// MountVerified is a read-only C8s dm-verity mapping on a disk the host
+	// can read: every block is checked against the root hash the Trust
+	// Authority released, so the host chooses no content but sees all of it.
+	// Only a data rule admits it.
+	MountVerified MountStorage = "verified"
+	MountUnknown  MountStorage = "unknown"
 )
 
 // DataMountPrefix is reserved for operator-supplied data.
