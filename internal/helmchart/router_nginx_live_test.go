@@ -92,6 +92,17 @@ func TestRouterNginxProxyProtocol(t *testing.T) {
 		router.assertBackendNeverSaw(t, "forged")
 	})
 
+	t.Run("an untrusted peer is refused even naming a direct port", func(t *testing.T) {
+		direct := map[uint16]uint16{8444: 8443, 8081: 8080}
+		for port, path := range map[uint16]string{8444: "/direct-8444", 8081: "/.well-known/acme-challenge/direct-8081"} {
+			header := proxyV2Header(netip.MustParseAddrPort("203.0.113.5:40000"), netip.AddrPortFrom(viaOther, direct[port]))
+			if resp := router.get(t, viaOther, port, header, path, ""); resp.err == nil {
+				t.Errorf("GET %s via %d naming port %d = %d, want the connection closed", path, port, direct[port], resp.status)
+			}
+		}
+		router.assertBackendNeverSaw(t, "direct-")
+	})
+
 	t.Run("a PROXY listener refuses a trusted peer sending no header", func(t *testing.T) {
 		for port, path := range map[uint16]string{8444: "/headerless-8444", 8081: "/.well-known/acme-challenge/headerless-8081"} {
 			if resp := router.get(t, viaTrusted, port, nil, path, ""); resp.err == nil {
