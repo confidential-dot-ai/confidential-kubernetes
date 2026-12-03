@@ -43,6 +43,14 @@ the TA tags name no TEE because one TA image serves both. The floating
 `guests/trust-authority:main[-kubevirt]` tags track `main` builds, so pin the
 exact release whose measurement you accept.
 
+Releases before `v0.125.0` did not build `trust-authority-kata`. Where that
+image carries the `vX.Y.Z` tag of a release from `v0.116.0` on, the manually dispatched
+[`kata-image-for-release.yml`](../.github/workflows/kata-image-for-release.yml)
+published it: `/c8s` is copied unchanged from that release's
+`trust-authority` image, and the attestation API and its configuration are
+those of `main` at the dispatch. Such an image is in no release statement;
+the run's summary names its digest and the image it copied from.
+
 A release without `trust-authority` tags carries the same two images as `ta`
 and `guests/ta`. The floating tags of those two names stay at the last such
 release.

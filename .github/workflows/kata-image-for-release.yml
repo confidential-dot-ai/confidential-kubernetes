@@ -1,0 +1,106 @@
+name: Kata image for an earlier release
+
+# Publishes trust-authority-kata for a release cut before that image existed.
+# The Trust Authority binary is copied unchanged from that release's published
+# trust-authority image; the attestation API and its configuration come from
+# cmd/ta-kata at the dispatched revision. Nothing is compiled, and an existing
+# tag is never moved. Releases from v0.125.0 on carry the image themselves.
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: "Release tag whose Trust Authority to package, from v0.116.0 up to v0.125.0, such as v0.116.9."
+        required: true
+        type: string
+
+permissions: {}
+
+# One run per release at a time, so two cannot both find the tag absent.
+concurrency:
+  group: kata-image-for-release-${{ inputs.release }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Publish trust-authority-kata for ${{ inputs.release }}
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    env:
+      RELEASE: ${{ inputs.release }}
+      SOURCE: ghcr.io/confidential-dot-ai/trust-authority
+      TARGET: ghcr.io/confidential-dot-ai/trust-authority-kata
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Take the released Trust Authority binary
+        run: |
+          set -euo pipefail
+
+          [[ "$RELEASE" =~ ^v0[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)$ ]]
+          # v0.116.0 is the first release that published $SOURCE.
+          if [ "${BASH_REMATCH[1]}" -lt 116 ] || [ "${BASH_REMATCH[1]}" -ge 125 ]; then
+            echo "::error::only v0.116.0 up to v0.125.0, which publishes its own $TARGET"
+            exit 1
+          fi
+          # Only a registry answer of "not found" shows the tag is free.
+          if found="$(docker buildx imagetools inspect "$TARGET:$RELEASE" 2>&1)"; then
+            echo "::error::$TARGET:$RELEASE already exists"
+            exit 1
+          elif ! grep -q "not found" <<< "$found"; then
+            echo "::error::cannot tell whether $TARGET:$RELEASE exists: $found"
+            exit 1
+          fi
+          docker pull --quiet "$SOURCE:$RELEASE"
+          source_ref="$(docker inspect --format '{{index .RepoDigests 0}}' "$SOURCE:$RELEASE")"
+          [[ "$source_ref" =~ ^"$SOURCE"@sha256:[0-9a-f]{64}$ ]]
+          docker inspect "$source_ref" | jq -e --arg version "${RELEASE#v}" '.[0].Config
+            | .Entrypoint == ["/c8s", "ta"]
+              and .Labels["org.opencontainers.image.version"] == $version
+              and (.Labels["org.opencontainers.image.revision"] | test("^[0-9a-f]{40}$"))' > /dev/null
+          revision="$(docker inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$source_ref")"
+          container="$(docker create "$source_ref")"
+          mkdir -p build
+          docker cp "$container:/c8s" build/c8s
+          docker rm "$container" > /dev/null
+          {
+            echo "SOURCE_REF=$source_ref"
+            echo "REVISION=$revision"
+          } >> "$GITHUB_ENV"
+
+      - name: Build the image and load both of its programs
+        run: |
+          set -euo pipefail
+
+          docker build --file cmd/ta-kata/Dockerfile --tag "$TARGET:$RELEASE" \
+            --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "org.opencontainers.image.version=${RELEASE#v}" \
+            --label "org.opencontainers.image.description=/c8s of commit $REVISION from $SOURCE_REF" \
+            .
+          docker run --rm --entrypoint /attestation-api "$TARGET:$RELEASE" --help > /dev/null
+          test "$(docker run --rm --entrypoint /c8s "$TARGET:$RELEASE" --version)" = "c8s version $RELEASE"
+
+      - name: Publish
+        run: |
+          set -euo pipefail
+
+          docker push --quiet "$TARGET:$RELEASE"
+          digest="$(docker inspect --format '{{index .RepoDigests 0}}' "$TARGET:$RELEASE")"
+          {
+            echo "Published \`$digest\`"
+            echo "with \`/c8s\` from \`$SOURCE_REF\` (commit \`$REVISION\`)"
+            echo "and cmd/ta-kata at \`$GITHUB_SHA\`."
+          } >> "$GITHUB_STEP_SUMMARY"
