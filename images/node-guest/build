@@ -55,8 +55,7 @@
 #   C8S_IMAGES_DIR=... local OCI layouts for c8s-operator and armtls-mesh,
 #                      tagged with C8S_REF. Requires C8S_BINARY. The repro gate
 #                      shares these container inputs between both builds.
-#   C8S_OFFLINE=1      Build the offline (site-mode) worker image, TDX worker
-#                      only. See docs/offline/site-collateral.md.
+#   C8S_OFFLINE=1      Build the offline (site-mode) worker image. See docs/offline/site-collateral.md.
 #   CONFOS_DIR=...     confos checkout to build with (default: sibling of this
 #                      repo's checkout).
 #   MODULE_SIG_KEY_PEM / MODULE_SIG_KEY
@@ -99,8 +98,8 @@ CONFOS_DIR=${CONFOS_DIR:-"$IMAGE_DIR/../../../confidential-os-builder"}
 [ -x "$CONFOS_DIR/bin/confos" ] || { echo "images/node-guest/build: confos checkout not found at $CONFOS_DIR (set CONFOS_DIR)" >&2; exit 1; }
 offline_profile=()
 if [ "${C8S_OFFLINE:-}" = 1 ]; then
-    [ "$C8S_PROFILE" = worker ] && [ "$C8S_PLATFORM" = tdx ] \
-        || { echo "images/node-guest/build: C8S_OFFLINE=1 requires a TDX worker" >&2; exit 1; }
+    [ "$C8S_PROFILE" = worker ] \
+        || { echo "images/node-guest/build: C8S_OFFLINE=1 requires a worker" >&2; exit 1; }
     offline_profile=(--profile-dir "$IMAGE_DIR/../offline")
 elif [ -n "${C8S_OFFLINE:-}" ]; then
     echo "images/node-guest/build: C8S_OFFLINE must be 1 or unset, got '$C8S_OFFLINE'" >&2

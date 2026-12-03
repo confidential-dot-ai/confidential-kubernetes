@@ -1,12 +1,10 @@
-# Collateral for an offline cluster on Intel TDX
+# Collateral for an offline cluster
 
-An offline cluster verifies TDX evidence without reaching Intel's services.
-Its [Trust Authority](../ta-ha.md), its workers and the operator's commands
-verify from one generation file: Intel's answers for the site's CPU model and
-the time they were fetched. The operator prepares the file on a connected
-workstation and creates the cluster with it.
+An offline cluster's [Trust Authority](../ta-ha.md), workers and operator
+verify evidence using vendor responses in a generation file. Prepare the file
+on a connected workstation and bind its exact bytes into the launch file.
 
-## Prepare a generation
+## Prepare an Intel TDX generation
 
 Take a raw DCAP quote on one of the site's TDX hosts: the enrolled quote. On
 a connected workstation with a synchronized clock, write the generation for
@@ -35,7 +33,46 @@ the connected machine and use the PCCS admin tool's `put` operation at the
 site. Use Intel's procedure for the installed DCAP tool version.
 [Intel PCCS cache management flows](https://cc-enabling.trustedservices.intel.com/intel-sgx-tdx-pccs/08/cache_management_flows/)
 
+## Prepare an AMD SEV-SNP generation
+
+Inventory each Milan or Genoa chip independently of the report you enroll.
+Write one 128-character lowercase hex chip ID per line to `chip-ids.txt`.
+On each chip, launch a trusted reference guest, supply a fresh 64-byte
+challenge from the workstation and collect a raw SNP report with those exact
+bytes in REPORT_DATA. Keep the reference image measurement and launch binding
+and check them independently. Treat reports, inventory and generation files
+as sensitive: their VCEK identities identify the site's hardware.
+
+Set a minimum approved firmware version for each enrolled family in
+`floors.json`. For each family supply all four integer fields (`bootloader`,
+`tee`, `snp`, `microcode`); choose these versions from site policy, not from
+the report. With a synchronized clock on the connected workstation, run:
+
+```sh
+c8s collateral prepare --amd-collateral --min-tcb floors.json --chips chip-ids.txt \
+  --enroll report.bin=challenge.bin generation.json
+```
+
+Repeat `--enroll` for other chips or approved reported TCBs. The command
+fetches each VCEK and the enrolled families' CRLs from AMD's KDS. It writes
+only a generation that verifies the enrollment evidence. Carry the file to
+the site, check it without a network connection, and compare the SHA-256
+with the one from `prepare`:
+
+```sh
+c8s collateral check --amd-collateral --min-tcb floors.json --chips chip-ids.txt \
+  --enroll report.bin=challenge.bin generation.json
+```
+
+The generation authorizes specific chip and reported-TCB pairs. Attaching
+a different VCEK to a report does not extend that set. The reported,
+committed and launch TCBs must each meet the site's component-wise floor
+and any stronger request floor. A fresh challenge and the independently
+chosen worker and Trust Authority launch pins are still required at join.
+
 ## The generation file
+
+An Intel generation has this shape:
 
 ```json
 {
@@ -49,16 +86,17 @@ site. Use Intel's procedure for the installed DCAP tool version.
 - `prepared_at` is the time every verdict is judged at.
 - `objects` holds each answer byte for byte, under the URL it was fetched
   from. `issuer_chain` is the percent-decoded chain Intel sent with a signed
-  object; the root CRL and NVIDIA's objects have none.
+  object. AMD objects, the Intel root CRL and NVIDIA objects have none.
 - The SHA-256 of the file's bytes names the generation.
 
-A generation holds exactly one of each of Intel's four objects, so the
-cluster's TDX hosts share one FMSPC and one PCK CA. Beside them it may hold
-NVIDIA's RIMs and certificate statuses, and nothing else: `c8s` and a guest's
-attestation API refuse a file with a second TCB Info, both PCK CRLs, or any
-other object.
+For TDX, include exactly one set of the four Intel objects for the site's
+FMSPC and PCK CA. For SNP, include each enrolled VCEK and each enrolled
+family's VCEK CRL. The `snp_min_tcb` field contains the per-family floors
+from `floors.json`. A generation can also hold NVIDIA RIMs and certificate
+statuses. GPU verification requires an SDK-enabled verifier and GPU evidence;
+the Trust Authority and the operator CLI verify CPU evidence.
 
-## Check a generation at the site
+## Check an Intel generation at the site
 
 Carry the file to the site and check it there against the same quote:
 
@@ -92,7 +130,9 @@ beside its other flags ([operator.md](../operator.md)):
 c8s ta config new --platform tdx --collateral generation.json ...
 ```
 
-The command requires a Trust Authority and a node set (`--node-pins`) on TDX.
+For an SNP Trust Authority, use `--platform sev-snp`. Supply an AMD generation
+that covers both the Trust Authority and the workers (`--node-pins`). An offline
+cluster uses one TEE family throughout.
 The launch file carries the generation and holds at most 1 MiB.
 
 The choice holds for the cluster's life ([ta-ha.md](../ta-ha.md)). A cluster
@@ -110,7 +150,5 @@ new genesis and new worker documents.
   `--collateral` beside pins that name no Trust Authority
   ([verify.md](../verify.md)).
 
-A host of another CPU model than the enrolled quote's is refused: the
-generation holds the TCB Info of one model. A change Intel makes after
-`prepared_at`, a TCB recovery or a revocation, reaches a cluster only when it
-is created again with a later generation.
+Refreshing collateral means creating a new cluster with a new launch file and
+worker documents. Decisions at `prepared_at` do not include later revocations.
