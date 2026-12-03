@@ -6,9 +6,10 @@
 # The Trust Authority VM carries the trust root and nothing else, so the composition is
 # confos's base + attest plus ./ta, which stages the measured c8s binary, the
 # attestation-api the nodes verify with, and the unit that runs them. One
-# `confos build` does it: no kernel fragment (the base lineage already carries
-# both TEEs' symbols and the ISO9660 driver the launch disk needs), no GPU
-# staging, no module signing.
+# `confos build` does it: no GPU staging, no module signing. The kernel is
+# confos's base lineage, which already carries both TEEs' symbols and the
+# ISO9660 driver the launch disk needs, plus ./kernel/ta.config, which adds
+# vsock and nothing else so attestation-api can reach a host collateral cache.
 #
 # One image serves both TEE families. Nothing platform-specific is baked, so
 # a single build measures the SNP launch digests and the TDX block, and the
@@ -61,5 +62,6 @@ exec bin/confos build ta \
     --sync-input "c8s-ref=${C8S_REF:-}" \
     --sync-input "c8s-binary=${C8S_BINARY:+1}" \
     --sync-input "attestation-api-digest=${ATTESTATION_API_DIGEST}" \
+    --kernel-config-fragment "$IMAGE_DIR/kernel/ta.config" \
     --platform both \
     --memory 4G
