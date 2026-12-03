@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -325,6 +326,166 @@ func TestAcceptedBuildsCheckTheirOwnFamily(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+const connectedLaunchFile = "schemaVersion: c8s-ta/v1"
+
+// launchFileCarrying is a Trust Authority launch file that carries generationFile.
+func launchFileCarrying(generationFile string) string {
+	return connectedLaunchFile + "\ncollateral: " + strconv.Quote(generationFile)
+}
+
+// tdxBuild is a TDX Trust Authority image at mrtd, bound to launchFile.
+func tdxBuild(mrtd, launchFile string) Build {
+	return Build{Measurements: testutil.TDXTAPinDocument(mrtd, launchFile), Version: "v1.0.0"}
+}
+
+// genesisAccepting is a genesis of f's cluster that accepts created alone.
+func (f fixture) genesisAccepting(t *testing.T, created Build) Entry {
+	t.Helper()
+	_, caPEM := key(t)
+	genesis, err := Sign(f.op, Body{Cluster: f.state.Cluster, Type: TypeGenesis, Payload: mustJSON(t, Genesis{
+		Endpoints:    f.state.Endpoints,
+		Members:      f.members,
+		OperatorKeys: f.opPEM,
+		CAKey:        caPEM,
+		Accepted:     []Build{created},
+	})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return genesis
+}
+
+func TestAcceptedBuildsKeepTheModeTheChainWasCreatedIn(t *testing.T) {
+	offlineLaunchFile := launchFileCarrying(testutil.GenerationFile)
+	for name, tc := range map[string]struct {
+		created  string
+		accepted string
+		refusal  string
+	}{
+		"an offline chain, a new image on its launch file": {
+			created:  offlineLaunchFile,
+			accepted: offlineLaunchFile,
+		},
+		"an offline chain, a launch file with a later generation": {
+			created:  offlineLaunchFile,
+			accepted: launchFileCarrying(testutil.LaterGenerationFile),
+			refusal:  "an offline cluster keeps the launch file",
+		},
+		"an offline chain, its generation in a launch file with other settings": {
+			created:  offlineLaunchFile,
+			accepted: offlineLaunchFile + "\nclusterID: another",
+			refusal:  "an offline cluster keeps the launch file",
+		},
+		"an offline chain, a connected launch file": {
+			created:  offlineLaunchFile,
+			accepted: connectedLaunchFile,
+			refusal:  "an offline cluster keeps the launch file",
+		},
+		"a connected chain, another connected launch file": {
+			created:  connectedLaunchFile,
+			accepted: connectedLaunchFile + "\nclusterID: another",
+		},
+		"a connected chain, a launch file with a generation": {
+			created:  connectedLaunchFile,
+			accepted: offlineLaunchFile,
+			refusal:  "a connected cluster stays connected",
+		},
+		"a connected chain, a launch file whose collateral is not a generation": {
+			created:  connectedLaunchFile,
+			accepted: launchFileCarrying("{}"),
+			refusal:  "not a generation file",
+		},
+	} {
+		f := newFixture(t)
+		created, err := VerifyGenesis(f.genesisAccepting(t, tdxBuild(testutil.TestMeasurement, tc.created)))
+		if err != nil {
+			t.Fatalf("%s: genesis: %v", name, err)
+		}
+		entry, err := Sign(f.op, Body{
+			Cluster: created.Cluster,
+			Seq:     created.Head.Seq + 1,
+			Prev:    created.Head.Hash,
+			Type:    TypeAccepted,
+			Payload: mustJSON(t, Accepted{Accepted: []Build{tdxBuild(testutil.NextTAImage, tc.accepted)}}),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		next, err := created.Apply(entry)
+		checkRefusal(t, name+": Apply", err, tc.refusal)
+		if err == nil && string(next.LaunchFile) != tc.created {
+			t.Errorf("%s: the chain's launch file changed to %q", name, next.LaunchFile)
+		}
+	}
+}
+
+func TestGenesisRefusesALaunchFileWhoseCollateralIsNotAGeneration(t *testing.T) {
+	f := newFixture(t)
+	for name, collateral := range map[string]string{
+		"null":            "null",
+		"an empty file":   `""`,
+		"an empty object": `'{}'`,
+	} {
+		launchFile := connectedLaunchFile + "\ncollateral: " + collateral
+		genesis := f.genesisAccepting(t, tdxBuild(testutil.TestMeasurement, launchFile))
+		if _, err := VerifyGenesis(genesis); err == nil || !strings.Contains(err.Error(), "not a generation file") {
+			t.Errorf("collateral %s: VerifyGenesis = %v, want a refusal of the collateral", name, err)
+		}
+	}
+}
+
+// snpBuild is an SEV-SNP Trust Authority image at measurement, bound to launchFile.
+func snpBuild(measurement, launchFile string) Build {
+	return Build{Measurements: testutil.TAPinDocument(measurement, launchFile), Version: "v1.0.0"}
+}
+
+func TestAnOfflineChainRunsOnTDXOnly(t *testing.T) {
+	offlineLaunchFile := launchFileCarrying(testutil.GenerationFile)
+	const offTDX = "an offline cluster runs on tdx only, not on sev-snp"
+	f := newFixture(t)
+	_, err := VerifyGenesis(f.genesisAccepting(t, snpBuild(testutil.TestMeasurement, offlineLaunchFile)))
+	checkRefusal(t, "an offline genesis on SEV-SNP: VerifyGenesis", err, offTDX)
+	tdxNodes := Nodes{Nodes: tdxBuild(testutil.NextTAImage, "a node's launch file").Measurements}
+	snpNodes := Nodes{Nodes: snpBuild(testutil.NextTAImage, "a node's launch file").Measurements}
+	for name, tc := range map[string]struct {
+		created Build
+		entry   Type
+		payload any
+		refusal string
+	}{
+		"an offline chain, SEV-SNP builds on its launch file": {tdxBuild(testutil.TestMeasurement, offlineLaunchFile), TypeAccepted, Accepted{Accepted: []Build{snpBuild(testutil.NextTAImage, offlineLaunchFile)}}, offTDX},
+		"an offline chain, a TDX node set":                    {tdxBuild(testutil.TestMeasurement, offlineLaunchFile), TypeNodes, tdxNodes, ""},
+		"an offline chain, an SEV-SNP node set":               {tdxBuild(testutil.TestMeasurement, offlineLaunchFile), TypeNodes, snpNodes, offTDX},
+		"a connected chain, SEV-SNP builds":                   {snpBuild(testutil.TestMeasurement, connectedLaunchFile), TypeAccepted, Accepted{Accepted: []Build{snpBuild(testutil.NextTAImage, connectedLaunchFile)}}, ""},
+		"a connected chain, an SEV-SNP node set":              {snpBuild(testutil.TestMeasurement, connectedLaunchFile), TypeNodes, snpNodes, ""},
+	} {
+		created, err := VerifyGenesis(f.genesisAccepting(t, tc.created))
+		if err != nil {
+			t.Fatalf("%s: genesis: %v", name, err)
+		}
+		entry, err := Sign(f.op, Body{Cluster: created.Cluster, Seq: created.Head.Seq + 1, Prev: created.Head.Hash, Type: tc.entry, Payload: mustJSON(t, tc.payload)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = created.Apply(entry)
+		checkRefusal(t, name+": Apply", err, tc.refusal)
+	}
+}
+
+// checkRefusal fails t unless err holds refusal, or is nil where refusal is empty.
+func checkRefusal(t *testing.T, call string, err error, refusal string) {
+	t.Helper()
+	if refusal == "" {
+		if err != nil {
+			t.Errorf("%s = %v, want no error", call, err)
+		}
+		return
+	}
+	if err == nil || !strings.Contains(err.Error(), refusal) {
+		t.Errorf("%s = %v, want a refusal holding %q", call, err, refusal)
 	}
 }
 

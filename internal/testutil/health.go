@@ -19,6 +19,9 @@ const unsignedIntelObjects = `{"url":"https://api.trustedservices.intel.com/tdx/
 	`{"url":"https://api.trustedservices.intel.com/sgx/certification/v4/pckcrl?ca=platform&encoding=der","body":"AA==","issuer_chain":"x"},` +
 	`{"url":"https://certificates.trustedservices.intel.com/IntelSGXRootCA.der","body":"AA=="}`
 
+// LaterGenerationFile is GenerationFile prepared again, six months on.
+const LaterGenerationFile = `{"prepared_at":"2027-06-01T10:00:00Z","objects":[` + unsignedIntelObjects + `]}` + "\n"
+
 // StockHealth is the health of an attestation-api that fetches from the vendors.
 const StockHealth = `{"status":"ok","mode":"stock"}`
 
