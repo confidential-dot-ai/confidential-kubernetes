@@ -152,6 +152,7 @@ func TestParseAccepts(t *testing.T) {
 		)),
 		"a RIM id of letters, digits, dots, underscores and hyphens": fileOf(t, adding(unsignedObject(nvidiaRIMs+"gb100-Driver_595.71.05"))),
 		"a null issuer_chain on unsigned objects":                    nullIssuerChains,
+		"a fractional preparation time":                              replaced(t, valid, `"2026-12-01T10:00:00Z"`, `"2026-12-01T10:00:00.5Z"`, 1),
 	} {
 		if _, err := Parse([]byte(file)); err != nil {
 			t.Errorf("refused a generation with %s: %v", name, err)
