@@ -241,6 +241,25 @@ jobs:
             type=sha,prefix=
             type=ref,event=branch
 
+      # The attester is dynamically linked and its libraries are copied onto
+      # another base: a pin bump can keep every COPY path and still not load.
+      # Checked before any tag is pushed; the push below reuses these layers.
+      - name: Build the Kata image for its load check
+        if: matrix.binary == 'ta-kata'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          load: true
+          tags: ${{ matrix.image }}:load-check
+          cache-from: type=registry,ref=${{ matrix.image }}:main
+
+      - name: Load the attestation API in the Kata image
+        if: matrix.binary == 'ta-kata'
+        env:
+          IMAGE: ${{ matrix.image }}:load-check
+        run: docker run --rm --entrypoint /attestation-api "$IMAGE" --help >/dev/null
+
       - name: Build and push
         id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -270,15 +289,6 @@ jobs:
           # Merge queue runs read :main and, not pushing, write nothing.
           cache-from: type=registry,ref=${{ matrix.image }}:main
           cache-to: type=inline
-
-      # The attester is dynamically linked and its libraries are copied onto
-      # another base: a pin bump can keep every COPY path and still not load.
-      - name: Load the attestation API in the Kata image
-        if: matrix.binary == 'ta-kata'
-        env:
-          # The pushed build by digest, since its tags can move; the loaded one by tag.
-          IMAGE: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && format('{0}@{1}', matrix.image, steps.build.outputs.digest) || fromJSON(steps.meta.outputs.json).tags[0] }}
-        run: docker run --rm --entrypoint /attestation-api "$IMAGE" --help >/dev/null
 
       - uses: ./.github/actions/setup-grype
 
