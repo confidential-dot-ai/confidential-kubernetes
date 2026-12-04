@@ -9,12 +9,14 @@ import (
 	"net"
 	"net/netip"
 
-	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cdschain"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/cmdsutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/nodeservices"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/issuer"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/registrymirror"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/taconfig"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/yamlutil"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/cdschain"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/dnsname"
 )
 
 const SchemaVersion = "c8s-worker/v1"
@@ -36,6 +38,9 @@ type Document struct {
 	// nil when the document sets none.
 	Router     *nodeservices.Router `yaml:"router,omitempty"`
 	Kubernetes Kubernetes           `yaml:"kubernetes"`
+	// RegistryMirrors sends named registries' pulls to mirrors, for a site
+	// that cannot reach them.
+	RegistryMirrors []registrymirror.Mirror `yaml:"registryMirrors,omitempty"`
 }
 
 // Kubernetes holds the cluster facts a worker joins its control plane with.
@@ -85,7 +90,7 @@ func (d Document) validate() error {
 	if err != nil {
 		return err
 	}
-	if err := cmdsutil.ValidateHostname(d.TLSSAN); err != nil {
+	if err := dnsname.Validate(d.TLSSAN); err != nil {
 		return fmt.Errorf("tlsSAN %w", err)
 	}
 	if !(issuer.CSRPolicy{DNSSANPatterns: config.DNSSANPatterns}).AdmitsDNSName(d.TLSSAN) {
@@ -94,7 +99,10 @@ func (d Document) validate() error {
 	if _, err := d.router().Validate(); err != nil {
 		return err
 	}
-	return d.Kubernetes.validate(nodeSubnets)
+	if err := d.Kubernetes.validate(nodeSubnets); err != nil {
+		return err
+	}
+	return registrymirror.Validate("registryMirrors", d.RegistryMirrors)
 }
 
 // router is the document's router block; the zero block is a document with

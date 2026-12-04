@@ -56,6 +56,7 @@ func (ca *testCA) sign(t *testing.T, csr *x509.CertificateRequest) []byte {
 		KeyUsage:     x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 		DNSNames:     csr.DNSNames,
+		IPAddresses:  csr.IPAddresses,
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, ca.cert, csr.PublicKey, ca.key)
 	if err != nil {

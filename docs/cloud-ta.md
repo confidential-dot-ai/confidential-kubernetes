@@ -55,11 +55,23 @@ reads `MRCONFIGID` is refused otherwise.
 such a guest passes rendering and fails TA authentication.
 
 Supply the TA container and an attestation API on guest loopback
-(`--attestation-api-url`). The guest launch digest does not cover containers
-loaded after launch: the [agent policy](#the-agent-policy) in the initdata
-document is what holds the guest to the TA's containers. C8s provides no
-measured Kata TA image or integration tests for this deployment, including
-replicated TAs.
+(`--attestation-api-url`). The `trust-authority-kata` image carries both
+binaries: run it as two containers of one pod, the attestation API with
+`command: ["/attestation-api", "--config", "/etc/attestation-api/config.toml"]`
+and the TA on the image's entrypoint with
+`--attestation-api-url=http://127.0.0.1:8400`, and the policy has one image
+digest to name: the one the
+[release statement](releases.md#verify-a-component-image) lists, where the
+release's statement has `images`. That configuration file is in the image and binds the API to
+guest loopback; mount nothing over it, because a mounted file comes from the
+host and the policy does not cover its contents. The image leaves out the TPM
+transports, so it attests only where the guest exposes its report through
+ConfigFS.
+
+The guest launch digest does not cover containers loaded after launch: the
+[agent policy](#the-agent-policy) in the initdata document is what holds the
+guest to the TA's containers. C8s provides no measured Kata guest image or
+integration tests for this deployment, including replicated TAs.
 
 Put the TA configuration in the initdata document as follows (schematic, the
 SEV-SNP form; on TDX write `algorithm = "sha384"`):
@@ -189,6 +201,7 @@ against `--platform`; TA startup checks it against the attested family.
 | TA | every node, at the node's own address | TCP 1019 | the admission inventory's identity and digests, read on every issuance ([armtls.md](armtls.md#sandbox-identity)) |
 | The operator's workstation | TA | the `--ta-address` port | `c8s install`, allowlist, route and secret writes, `c8s ta verify` |
 | the TA, every confidential node, and the operator's workstation | `kdsintf.amd.com`, `api.trustedservices.intel.com` | TCP 443 | the endorsement certificate for evidence that carries none, and revocation lists |
+| TA | `time.cloudflare.com`, `nts.time.nl`, `ptbtime1.ptb.de` | TCP 4460, then UDP 123 | the TA's clock: NTS key exchange, then authenticated NTP ([armtls.md](armtls.md#clock-synchronization)) |
 | TA | the KMS of `c8s ta config new --kms-url`, when set | that URL's port | Pod CVM secret release ([pod-secrets.md](pod-secrets.md)) |
 
 The TA dialing a node on 1019 is the flow a cloud network breaks. Each sandbox

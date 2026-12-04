@@ -132,6 +132,7 @@ Entry types:
 | `operator-keys` | the new writer keys | a current operator key |
 | `member` | slot → member key | a current member key (written by a giver at handoff) or an operator key |
 | `nodes` | the whole set of node images the Trust Authority certifies (a measurements document); every entry binds a launch | an operator key |
+| `secret` | a secret path and the hash of its sealed value, or none to delete it | an operator key |
 
 Notes on the rules:
 - All accepted builds use the same TEE family and Trust Authority launch file. Each pin
@@ -155,6 +156,24 @@ entry takes an allowlist of about 750 KiB. A replica refuses a submitted
 entry its store cannot hold with HTTP 422, and the chain is unchanged; a
 genesis is not checked against the store, which a replica may not hold yet.
 
+### Public chain and mesh CA evidence
+
+The router serves its Trust Authority's mesh CA evidence with no
+authentication, and its chain too when route publication is on
+(`--publish-routes`; the worker chart and node image turn it on, the cloud
+chart's `router.routePublication.enabled` defaults off). The chain names the
+allowlist, the route manifest, the node pins, the replica endpoints and the
+paths and sealed-value hashes of operator secrets, so publishing the routes
+makes all of them public.
+
+- `GET /.well-known/c8s/log?from=N` answers the replica's `GET /ha/chain?from=N`: `{"entries":[{"body":"<base64>","sig":"<base64>"}],"head":{…}}`, at most 32 entries from seq `N` on (`from` defaults to 0). `head` is a hint; a client's verified head is the last entry it verified.
+- `GET /.well-known/c8s/ca-evidence` answers the replica's `GET /ha/ca-evidence`: `{"cluster":"…","ca_cert":"<PEM>","genesis":"<hex>","head":{"seq":n,"hash":"<hex>"},"issued_at":<unix seconds>,"evidence":"<base64>"}`, its TEE evidence over `SHA-384("c8s-mesh-ca/v1" || 0x00 || u8(len(cluster)) || cluster || SHA-256(SPKI DER of ca_cert's key) || genesis || u64be(head seq) || head hash || u64be(issued_at))`. `ca_cert` is the one mesh CA certificate in force. A replica takes it again every 10 minutes and whenever its head moves, and answers 503 until it holds a chain.
+
+The router's `ta-attest` sidecar serves a copy of both, refreshed from the
+replica on a request at most every 5 seconds, so its clients' reads do not
+reach the Trust Authority; it checks nothing, and serves the copy it holds
+while the replica does not answer. `c8s verify --ta-images` verifies them ([verify.md](verify.md#verify-with-nothing-but-the-routers-address)).
+
 ## Reads, writes and gossip
 
 **Read** (every issuance, `/allowlist`, `/routes`, `/ha/chain`):
@@ -167,6 +186,9 @@ genesis is not checked against the store, which a replica may not hold yet.
    - its own attested build is accepted;
    - it is not halted;
    - a majority of the set, counting itself, answered one of its pings sent within T.
+
+A replica answers `/ha/*`, `/healthz`, `/readyz`, `/metrics`, `/ca`, `/operator-keys`, `/measurements` and `GET` of an allowlist object or its signature whether or not it serves. `PUT /allowlist` and `PUT /routes` answer 409: a set takes writes as chain entries. Every other route answers 503 while the replica does not serve.
+`/operator-keys` serves the launch file's keys, not the keys an `operator-keys` entry names; those are in the chain (`GET /ha/chain?from=0` is its first page).
 
 **Write** (`POST /ha/entries`):
 1. The replica reads the store head, as for a read, and refuses unless it serves.
@@ -220,7 +242,7 @@ A giver hands the keys to a replica that answers "pending" at a slot's endpoint:
 3. It checks the joiner again, with a new attested connection, under the builds accepted at the new head.
 4. It sends the chain, the CA key, any dropped branches and the store credential.
 
-A giver whose own build is no longer accepted still gives (U1). A halted replica gives nothing.
+A giver whose own build is no longer accepted still gives. A halted replica gives nothing.
 
 ## Fork recovery
 
@@ -273,7 +295,7 @@ Notes:
 - Every command takes `--endpoints`; a write goes through the first replica that serves. `--url` names one replica instead.
 - A set that a majority of the members' running builds are not in is refused without `--force` (U2).
 - `accept-image` and `raise-floor` re-read the chain and retry a write another write beat (409) for up to `--retry-for` (default 1m).
-- `c8s allowlist` and `c8s routes` write to a replica set as chain entries. A replica answers the old `PUT /allowlist` and `PUT /routes` with 409; a single replica still takes `PUT /secrets`, checked like its `/ha` requests under the operator keys its chain names, from the genesis on.
+- `c8s allowlist` and `c8s routes` write to a replica set as chain entries. A replica answers the old `PUT /allowlist` and `PUT /routes` with 409. `c8s secrets put` and `c8s secrets delete` write `secret` entries (see Secrets); `PUT /secrets` is checked like its `/ha` requests under the operator keys its chain names, from the genesis on.
 - The CLI records, per cluster (`--state-dir`, default `c8s/ta-ha` in the user config directory), the genesis and its highest acknowledged confirmed head. It refuses a replica serving a chain without that head, or of another genesis. Without a record, writes require a genesis signed by `--operator-key` or explicitly pinned with `--genesis <hash>`.
 - A write that may have been applied exits 3, as does a `c8s allowlist` write to a single Trust Authority that no answer confirmed. A genesis no answer confirmed exits 3 too and names its hash: once `c8s ta ha status` shows the replicas hold it, pass that hash as `--genesis`. One applied write exits 1 instead: Trust Authority confirmed it, but the local record names another genesis, or another hash at the same seq. The error says so; check `c8s ta ha status` for a fork.
 - A successful CLI write syncs its acknowledged-head record, the state directory and that directory's parent before printing success. Before submitting a write, it creates the state directory if needed, creates and removes a file in it, and syncs it, so an unusable `--state-dir` refuses without submitting. Endpoint selection and genesis discovery can read replica status before this check. `genesis` also reads the cluster's record first and refuses one of another genesis. `resolve` durably saves its in-progress plan before sending a resolution. Concurrent commands retain the highest acknowledged head; retrying an equal or older head persists that record again. If Trust Authority accepts a write but the local record is not saved, the command exits 3 and names the accepted head. The new record may already be visible despite that error.
@@ -418,7 +440,7 @@ treated as first use, so callers must detect and recover lost established state.
 
 - Replicas must reach the node network: at issuance a replica dials the requesting node's sandbox-digests endpoint on port 1019.
 - Routers and nodes reach the set through one endpoint name. Put the replicas behind DNS with a short TTL (for example 60 s) or a health-checked load balancer, and take a dead replica out of the name.
-- A set of more than one replica serves no secrets and keeps no sandbox ledger (see Secrets).
+- A set of more than one replica keeps no sandbox ledger (see Secrets).
 
 Upgrade the Trust Authority build in this order:
 1. `accept-image` the new build.
@@ -449,12 +471,21 @@ Accepted windows and residuals:
 - A host that withholds the store from every replica but the writer, and cuts the writer off, can keep the others stale until an outside check notices (the CLI's acknowledged head).
 - With the vendor co-signature removed, an operator can accept a build of their own, which could read the keys.
 - A member whose build is no longer accepted still counts toward quorums until it is replaced.
-- Pod clients follow the node's Trust Authority pins, so a long-running one keeps reaching Trust Authority after the replica set moves to a new build. get-cert, allowlist-proxy and ta-attest routing read them before every request and leave the connections made under another set; the sidecars read them on every TLS handshake ([armtls.md](armtls.md#the-handshake-and-pin-checks)). A pin file that does not parse, mid-rewrite, fails that one request or handshake; the next one reads it again.
+- Pod clients follow the node's Trust Authority pins, so a long-running one keeps reaching Trust Authority after the replica set moves to a new build. get-cert, allowlist-proxy, ta-attest routing and the sidecars read them before every request and leave the connections made under another set ([armtls.md](armtls.md#the-handshake-and-pin-checks)). A pin file that does not parse, mid-rewrite, fails that one request or handshake; the next one reads it again.
 - v1 never prunes the chain. Each entry is one ConfigMap in the cluster's etcd, and a re-seed after a wipe takes time linear in its length.
 
 ## Secrets
 
-Secrets and the sandbox ledger are served only by a single replica. Its secret
-endpoints are mounted even with empty initial nodes; workload release still
-requires an admitted inventory and the usual [authorization checks](secrets.md#what-the-ta-checks).
-A set of more than one replica refuses secrets.
+A set of more than one replica holds only operator-written secrets; a workload that asks it to generate one is refused (501). A single replica keeps them as a single Trust Authority does. Either mounts its secret endpoints even with empty initial nodes; workload release still requires an admitted inventory and the usual [authorization checks](secrets.md#what-the-ta-checks).
+
+- `c8s secrets put` sends the value to a replica, which seals it (AES-256-GCM, under a key derived from the mesh CA key every replica holds) and keeps it in the store under a SHA-256 over a fixed prefix and the sealed bytes. The CLI then writes a `secret` entry naming the path and that hash. `c8s secrets delete` writes one with no hash.
+- A replica releases a value only if the allowlist and the node images are the ones its request was checked under (503, ask again, otherwise), and only if the store's bytes hash that way to what the newest `secret` entry of the path names and open under the key. A store that rolls a value back or withholds it is refused, never served; the chain's own rules cover rolling back the entries.
+- Release keeps no sandbox ledger: the replica asks the inventory the sandbox token names, bounded by the node addresses, as issuance does. It refuses a Pod CVM instance ID (`pcvm-`), which no node inventory vouches for; a Pod CVM takes its secrets as [pod-secrets.md](pod-secrets.md) describes. `c8s secrets explain` needs the ledger, so a set answers it with a refusal.
+- Secrets are bound to the set's CA key: losing every replica, or a re-root, loses them as it loses everything else. The sealed values are in the store alone, which no replica writes forward: a store that loses one loses that secret until `c8s secrets put --overwrite` writes it again.
+- A replica refuses a `secret` entry naming a value its store does not hold or that does not open for the path, so a path keeps the value it had.
+- A `put` seals the value before it writes the entry. If the entry is refused, the sealed value stays in the store, released by no entry: resolve the cause the error names, then run the command again (`--overwrite` only to replace the value a path holds). If the write may have been applied (exit 3), check `c8s ta ha status` first, as for any write. The store collects no sealed value, so each such attempt, each replaced value and each deleted one stays there.
+- A value is bounded by `--secrets-max-value-bytes`, and `PUT /secrets` is checked under the chain's operator keys.
+- The `--mesh-ca` check covers the request that carries the value. The `secret` entry carries the path and the hash only; it is written as any `c8s ta ha` entry is, signed by an operator key on a chain the CLI verified.
+- A `secret` entry is checked for its path alone, not against a grant. A path no workload entry's grant covers is held and released to no one ([secrets.md](secrets.md#what-the-ta-checks)).
+- A replica or a worker built before `secret` entries refuses a chain that holds one. Write the first only once every replica and worker runs a build that reads them.
+- `c8s volume create` against a set builds the volume and escrows its key, then asks you to store the key with `c8s secrets put`.

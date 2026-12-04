@@ -126,6 +126,18 @@ no boundary between, and so are OCI hooks at creation, the sandbox's included. A
 plugin restart means replacing the pod CVM: old permissions are not restored.
 The node role keeps its existing admission path.
 
+## fs-verity starts
+
+On every role, a container with a bind an `fsVerityFile` rule names starts only
+once the start check measured its files. Create admission judges that bind on
+its source alone and records the container under
+`/run/nri-image-policy-verity-starts`; the start check, once it admitted the
+start, records the created PID there. On `start` the wrapper reads the persisted
+runc state and refuses unless the record names that PID, then removes the
+record, so a start the runtime sends while the plugin does not answer runs
+nothing. `run` is refused for such a container. The record is removed with the
+container.
+
 ## What this means for debugging a workload
 
 A worker's kubelet answers no log request, so `kubectl logs` reads nothing

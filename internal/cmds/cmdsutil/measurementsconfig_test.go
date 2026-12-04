@@ -15,6 +15,7 @@ import (
 
 	"github.com/confidential-dot-ai/attestation-go/refvalues"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/taidentity"
 )
 
 const identityPolicyFile = "../../../internal/testdata/node-identities.json"
@@ -406,7 +407,7 @@ func TestTALaunchFileRequiresAnUntouchedRTMR3BesideMRCONFIGID(t *testing.T) {
 			t.Fatalf("%s: parse: %v", tc.name, err)
 		}
 		_, err = TALaunchFile(values)
-		if tc.wantErr != errors.Is(err, ErrTAPinUnbound) || (!tc.wantErr && err != nil) {
+		if tc.wantErr != errors.Is(err, taidentity.ErrPinUnbound) || (!tc.wantErr && err != nil) {
 			t.Errorf("%s: TALaunchFile = %v, want refusal %v", tc.name, err, tc.wantErr)
 		}
 		if tc.wantErr && err != nil && !strings.Contains(err.Error(), "RTMR[3]") {
@@ -454,7 +455,7 @@ func TestTALaunchFileRefusesAnInitdataDocumentNoTrustAuthorityStartsFrom(t *test
 		switch {
 		case tc.want == "" && (err != nil || string(got) != tc.launchFile):
 			t.Errorf("%s: TALaunchFile = %q, %v, want the launch file", tc.name, got, err)
-		case tc.want != "" && (!errors.Is(err, ErrTAPinUnbound) || !strings.Contains(err.Error(), tc.want)):
+		case tc.want != "" && (!errors.Is(err, taidentity.ErrPinUnbound) || !strings.Contains(err.Error(), tc.want)):
 			t.Errorf("%s: TALaunchFile = %v, want a refusal naming %q", tc.name, err, tc.want)
 		}
 		// A set that may also pin other guests refuses the same entries.

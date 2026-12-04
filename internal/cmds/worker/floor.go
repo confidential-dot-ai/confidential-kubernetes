@@ -58,14 +58,14 @@ type workerFloor struct {
 // base it writes holds the static pods alone; the template's platform role
 // entries are published in the release's component set
 // (ComponentSetFile). See NewFloorCmd for what it keeps.
-func Floor(templateData []byte, staticPods map[string][]byte) ([]byte, error) {
+func Floor(templateData []byte, staticPods map[string][]byte, imageRoot string) ([]byte, error) {
 	template, err := parseTemplate(templateData)
 	if err != nil {
 		return nil, err
 	}
 	base := map[string]allowlist.Workload{}
 	for file, data := range staticPods {
-		pod, entry, err := staticPodEntry(data)
+		pod, entry, err := staticPodEntry(data, imageRoot)
 		if err != nil {
 			return nil, fmt.Errorf("static pod template %s: %w", file, err)
 		}

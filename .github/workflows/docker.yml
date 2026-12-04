@@ -10,7 +10,7 @@ on:
   #
   # A push that changes no buildable source is cheap AND is the correct thing to
   # publish: paths-filter reports every component unchanged, docker-build-matrix.sh
-  # emits has_images=false with all five components in retag_matrix, `images`
+  # emits has_images=false with every component in retag_matrix, `images`
   # skips, and retag-unchanged aliases each component's current :main manifest to
   # :<short-sha> (`oras tag` writes the registry tag index only, no layer upload).
   # That alias is what the worker image bakes at that C8S_REF.
@@ -161,6 +161,9 @@ jobs:
               - '{charts/**,cmd/c8s/**,internal/cmds/**,internal/helmchart/**,images/node-guest/worker/embed.go,images/node-guest/worker/image-policy.yaml.in}'
             ta:
               - '{cmd/ta/**,internal/cmds/ta/**}'
+            ta-kata:
+              # The same binary beside the attestation API, for a Kata guest.
+              - '{cmd/ta-kata/**,internal/cmds/ta/**}'
             get-cert:
               - '{cmd/get-cert/**,internal/cmds/getcert/**}'
             armtls-mesh:
@@ -178,6 +181,7 @@ jobs:
           SHARED: ${{ github.ref == 'refs/heads/beta' || steps.filter.outputs['shared-core'] == 'true' || steps.filter.outputs['shared-cmdsutil'] == 'true' || steps.filter.outputs['shared-root'] == 'true' || steps.filter.outputs.c8s == 'true' }}
           C8S: ${{ steps.filter.outputs.c8s }}
           TA: ${{ steps.filter.outputs.ta }}
+          TA_KATA: ${{ steps.filter.outputs['ta-kata'] }}
           GET_CERT: ${{ steps.filter.outputs['get-cert'] }}
           ARMTLS_MESH: ${{ steps.filter.outputs['armtls-mesh'] }}
           NRI_IMAGE_POLICY: ${{ steps.filter.outputs['nri-image-policy'] }}
@@ -237,7 +241,27 @@ jobs:
             type=sha,prefix=
             type=ref,event=branch
 
+      # The attester is dynamically linked and its libraries are copied onto
+      # another base: a pin bump can keep every COPY path and still not load.
+      # Checked before any tag is pushed; the push below reuses these layers.
+      - name: Build the Kata image for its load check
+        if: matrix.binary == 'ta-kata'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          load: true
+          tags: ${{ matrix.image }}:load-check
+          cache-from: type=registry,ref=${{ matrix.image }}:main
+
+      - name: Load the attestation API in the Kata image
+        if: matrix.binary == 'ta-kata'
+        env:
+          IMAGE: ${{ matrix.image }}:load-check
+        run: docker run --rm --entrypoint /attestation-api "$IMAGE" --help >/dev/null
+
       - name: Build and push
+        id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .

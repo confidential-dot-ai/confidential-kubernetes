@@ -151,6 +151,11 @@ cannot store the key leaves both files and says so; store the key with
 `c8s secrets put <path> --from-file <escrow>`, since `--out` refuses a second
 build.
 
+A TA replica set of more than one replica keeps the key sealed in its store
+instead. There `create` always stops after the escrow, before the output
+below: store the key with that `c8s secrets put`
+([volumes.md](volumes.md#keep-the-escrow-file)).
+
 `create` prints the grant and the `data` mount rule for step 6, plus what the
 pod needs:
 

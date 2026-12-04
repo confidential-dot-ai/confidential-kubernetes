@@ -8,8 +8,8 @@ import (
 	"net/http"
 	"strconv"
 
-	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cdschain"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/httputil"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/cdschain"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/operatorauth"
 )
 
@@ -18,6 +18,7 @@ const (
 	GenesisPath         = "/ha/genesis"
 	EntriesPath         = "/ha/entries"
 	ChainPath           = "/ha/chain"
+	CAEvidencePath      = "/ha/ca-evidence"
 	StatusPath          = "/ha/status"
 	ResolvePath         = "/ha/resolve"
 	StoreCredentialPath = "/ha/store-credential"
@@ -154,6 +155,14 @@ func (r *Replica) Handler(authorize Authorizer) http.Handler {
 		default:
 			reply(w, head, err)
 		}
+	})
+	mux.HandleFunc("GET "+CAEvidencePath, func(w http.ResponseWriter, _ *http.Request) {
+		e := r.CAEvidence()
+		if e == nil {
+			http.Error(w, "the replica holds no mesh CA evidence yet", http.StatusServiceUnavailable)
+			return
+		}
+		writeJSON(w, http.StatusOK, e)
 	})
 	mux.HandleFunc("GET "+ChainPath, func(w http.ResponseWriter, req *http.Request) {
 		from, err := strconv.ParseUint(req.URL.Query().Get("from"), 10, 64)

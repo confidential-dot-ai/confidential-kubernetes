@@ -348,16 +348,79 @@ func servesDiscovery(ctx context.Context) error {
 
 func connectsToRouter(ctx context.Context) error {
 	w := getWorld(ctx)
-	out, err := w.be.call("router_serving_cert")
+	der, err := w.routerLeaf()
 	if err != nil {
 		return err
 	}
+	w.router.serving = der
+	return nil
+}
+
+// routerLeaf is the DER of the leaf the router presents to a new connection.
+func (w *world) routerLeaf() ([]byte, error) {
+	out, err := w.be.call("router_serving_cert")
+	if err != nil {
+		return nil, err
+	}
 	block, _ := pem.Decode([]byte(out))
 	if block == nil {
-		return fmt.Errorf("the router presented no certificate: %q", out)
+		return nil, fmt.Errorf("the router presented no certificate: %q", out)
 	}
-	w.router.serving = block.Bytes
-	return nil
+	return block.Bytes, nil
+}
+
+// publishedCert is the DER of the first certificate the router serves at path.
+func (w *world) publishedCert(path string) ([]byte, error) {
+	a, err := w.httpRequest("router_request", http.MethodGet, path, nil, "", "", "")
+	if err != nil {
+		return nil, err
+	}
+	if a.status != http.StatusOK {
+		return nil, fmt.Errorf("GET %s at the router answered %d", path, a.status)
+	}
+	block, _ := pem.Decode(a.body)
+	if block == nil {
+		return nil, fmt.Errorf("%s holds no PEM certificate", path)
+	}
+	return block.Bytes, nil
+}
+
+// certSettle bounds how long the leaf on the wire and the published one may
+// differ: the router renews its leaf while it runs, and the two are read on
+// separate connections.
+const certSettle = 30 * time.Second
+
+// wireIsPublished reports whether the router presents the certificate it
+// publishes. wire is a leaf already read; a renewal between that read and
+// the published one makes them differ, so after the first comparison every
+// attempt reads both anew and compares only that pair, until one matches or
+// timeout passes. A router presenting some other certificate never yields a
+// matching pair. A read that fails mid-renewal is tried again, and an error
+// on the last attempt is the answer; a backend that cannot make the read
+// ends the wait at once.
+func wireIsPublished(timeout time.Duration, wire []byte, readWire, readPublished func() ([]byte, error)) (bool, error) {
+	var last error
+	same, err := poll(timeout, func() (bool, error) {
+		first := wire
+		wire = nil // never compared with a later published read
+		published, err := readPublished()
+		if err == nil && first != nil && bytes.Equal(published, first) {
+			return true, nil
+		}
+		var fresh []byte
+		if err == nil {
+			fresh, err = readWire()
+		}
+		if errors.Is(err, godog.ErrSkip) {
+			return false, err
+		}
+		last = err
+		return err == nil && bytes.Equal(published, fresh), nil
+	})
+	if err != nil || same {
+		return same, err
+	}
+	return false, last
 }
 
 // presentsTACertificate compares the leaf on the wire with the first
@@ -375,18 +438,12 @@ func presentsTACertificate(ctx context.Context) error {
 	if path == "" {
 		return errors.New("the router publishes no Trust Authority-issued certificate")
 	}
-	a, err := w.httpRequest("router_request", http.MethodGet, path, nil, "", "", "")
+	same, err := wireIsPublished(certSettle, w.router.serving, w.routerLeaf,
+		func() ([]byte, error) { return w.publishedCert(path) })
 	if err != nil {
 		return err
 	}
-	if a.status != http.StatusOK {
-		return fmt.Errorf("GET %s at the router answered %d", path, a.status)
-	}
-	block, _ := pem.Decode(a.body)
-	if block == nil {
-		return fmt.Errorf("%s holds no PEM certificate", path)
-	}
-	if !bytes.Equal(block.Bytes, w.router.serving) {
+	if !same {
 		return fmt.Errorf("the certificate on the wire is not the first certificate at %s", path)
 	}
 	return nil

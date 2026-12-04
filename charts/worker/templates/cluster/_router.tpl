@@ -152,7 +152,7 @@ securityContext:
   (printf "--discovery-public-tls-mode-file=%s/front-door-mode" $settings)
   (printf "--discovery-public-tls-hostnames-file=%s/hostnames" $settings)
   (printf "--discovery-mesh-ca-url=%s" (include "router.meshCAPath" .))
-  "--ca-watch-interval=1m"
+  "--ca-watch-interval=10s"
   (printf "--expected-workload=%s" (include "c8s.routerWorkloadName" .))
   | toJson -}}
 {{- end -}}
@@ -194,7 +194,8 @@ securityContext:
 {{/* Issues one ACME leaf for the launch file's hostnames, answers HTTP-01
      behind nginx's :80 server, and stands by when it names none. An HTTP
      startup probe holds nginx until the leaf exists: the node denies every
-     runc exec it was not granted. */}}
+     runc exec it was not granted. The leaf also covers the hosts of the
+     route manifest ta-attest publishes. */}}
 {{- define "router.acmeContainer" -}}
 - name: acme
   image: {{ include "c8s.image" . }}
@@ -241,6 +242,7 @@ securityContext:
   (printf "--standby-cert-dir=%s" (include "c8s.certDir" .))
   (printf "--challenge-port=%s" (include "router.acmeChallengePort" .))
   (printf "--http-port=%s" (include "router.acmeHTTPPort" .))
+  (printf "--route-publication-port=%s" (include "router.attestPort" .))
   (printf "--ready-port=%s" (include "router.acmeReadyPort" .))
   | toJson -}}
 {{- end -}}

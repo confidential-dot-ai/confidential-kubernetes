@@ -113,7 +113,9 @@ func obtainGuestCert(ctx context.Context, guest GuestConfig, client attestclient
 	if err != nil {
 		return err
 	}
+	t0 := time.Now()
 	result, err := workloadclaims.ObtainPodCertificateContext(ctx, client, guest.AttestationAPIURL, string(csr), claims)
+	t1 := time.Now()
 	if err != nil {
 		return err
 	}
@@ -121,6 +123,8 @@ func obtainGuestCert(ctx context.Context, guest GuestConfig, client attestclient
 	if err != nil {
 		return err
 	}
+	creds.noteClockSkew(g.Leaf, t0, t1)
+	g.deadline = issuanceDeadline(t0, g.Leaf)
 	return guest.Commit(claims, func() error {
 		if err := ctx.Err(); err != nil {
 			return err

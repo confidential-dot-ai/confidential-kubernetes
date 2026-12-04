@@ -1,0 +1,214 @@
+package acme
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"slices"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/routes"
+)
+
+// routePublication stands in for ta-attest: 404 until a manifest is applied,
+// then the applied manifest's envelope.
+type routePublication struct {
+	port     int
+	envelope atomic.Pointer[[]byte]
+	reads    atomic.Int32
+}
+
+func newRoutePublication(t *testing.T) *routePublication {
+	t.Helper()
+	p := &routePublication{}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET "+routes.PublicationPath, func(w http.ResponseWriter, r *http.Request) {
+		p.reads.Add(1)
+		envelope := p.envelope.Load()
+		if envelope == nil {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write(*envelope)
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	p.port = serverPort(t, srv.URL)
+	return p
+}
+
+// awaitReads returns once the publication was read n more times.
+func (p *routePublication) awaitReads(t *testing.T, n int32) {
+	t.Helper()
+	want := p.reads.Load() + n
+	for deadline := time.Now().Add(30 * time.Second); p.reads.Load() < want; {
+		if time.Now().After(deadline) {
+			t.Fatalf("the publication was read %d times, want %d", p.reads.Load(), want)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// newRouteFollower is a test manager that follows a new publication.
+func newRouteFollower(t *testing.T) (*manager, *routePublication) {
+	t.Helper()
+	mgr := newTestManager(t, newTestCA(t), testDomains)
+	publication := newRoutePublication(t)
+	mgr.routePublicationPort = publication.port
+	return mgr, publication
+}
+
+// apply publishes a manifest with one route for each host and one pattern.
+func (p *routePublication) apply(t *testing.T, hosts ...string) {
+	t.Helper()
+	backend := map[string]any{"address": "backend.example:8443", "workload": "backend"}
+	routed := map[string]any{}
+	for _, host := range hosts {
+		routed[host] = map[string]any{"routes": []any{map[string]any{"path": "/", "match": "prefix", "backend": backend}}}
+	}
+	manifest, err := json.Marshal(map[string]any{
+		"schema":        routes.Schema,
+		"revision":      1,
+		"notBefore":     "2026-09-01T00:00:00Z",
+		"maxAgeSeconds": 86400,
+		"hosts":         routed,
+		"patterns":      []any{map[string]any{"hostSuffix": "agents.example", "workload": "agent", "port": 8443}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.publish(t, manifest)
+}
+
+func (p *routePublication) publish(t *testing.T, manifest []byte) {
+	t.Helper()
+	envelope, err := json.Marshal(routes.Envelope{Manifest: manifest})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.envelope.Store(&envelope)
+}
+
+// The certificate names are the configured domains, then the hosts of the
+// applied route manifest in name order, each once; a pattern adds none.
+func TestCertificateNamesAreConfiguredDomainsThenRouteHosts(t *testing.T) {
+	mgr, publication := newRouteFollower(t)
+	publication.apply(t, "b.example", testDomains[0], "a.example")
+
+	mgr.followRouteManifest()
+
+	want := slices.Concat(testDomains, []string{"a.example", "b.example"})
+	if !slices.Equal(mgr.domains, want) {
+		t.Fatalf("certificate names = %v, want %v", mgr.domains, want)
+	}
+}
+
+// One certificate holds maxCertificateNames names: past that the configured
+// domains stay and the last route hosts are left out.
+func TestCertificateLeavesOutRouteHostsPastTheNameLimit(t *testing.T) {
+	mgr, publication := newRouteFollower(t)
+	var hosts []string
+	for i := range maxCertificateNames {
+		hosts = append(hosts, fmt.Sprintf("a%03d.example", i))
+	}
+	publication.apply(t, hosts...)
+	mgr.followRouteManifest()
+
+	mgr.ensure(t.Context())
+
+	leaf, err := mgr.diskLeaf()
+	if err != nil {
+		t.Fatal(err)
+	}
+	routeHostsThatFit := maxCertificateNames - len(testDomains)
+	want := slices.Concat(testDomains, hosts[:routeHostsThatFit])
+	if !sameDomainSet(leaf.DNSNames, want) {
+		t.Fatalf("certificate covers %v, want %v", leaf.DNSNames, want)
+	}
+}
+
+// Only a manifest that was read changes the names: a ta-attest that has
+// applied none, serves something else or is down keeps them, so its restart
+// orders nothing.
+func TestUnreadRouteManifestKeepsCertificateNames(t *testing.T) {
+	mgr, publication := newRouteFollower(t)
+	publication.apply(t, "route.example")
+	mgr.followRouteManifest()
+	followed := slices.Clone(mgr.domains)
+
+	for _, unread := range []struct {
+		name  string
+		cause func()
+	}{
+		{"none applied", func() { publication.envelope.Store(nil) }},
+		{"not a manifest", func() { publication.publish(t, []byte(`{"schema":"other"}`)) }},
+		{"not listening", func() { mgr.routePublicationPort = freePort(t) }},
+	} {
+		unread.cause()
+		mgr.followRouteManifest()
+		if !slices.Equal(mgr.domains, followed) {
+			t.Fatalf("%s: certificate names = %v, want the followed %v", unread.name, mgr.domains, followed)
+		}
+	}
+}
+
+// A host the manifest gains reaches the certificate while the sidecar runs, a
+// manifest that stays the same orders nothing, and a host the manifest loses
+// leaves the certificate.
+func TestRunFollowsTheAppliedRouteManifest(t *testing.T) {
+	mgr, publication := newRouteFollower(t)
+	mgr.recheck = time.Hour
+	mgr.retry = 10 * time.Millisecond
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() { mgr.run(ctx); close(done) }()
+	defer func() { cancel(); <-done }()
+
+	configured := []string{"infer.lb.example.com", "lb.example.com"}
+	withRouteHost := []string{"infer.lb.example.com", "lb.example.com", "route.example"}
+
+	awaitCertificateFor(t, mgr, configured)
+	publication.apply(t, "route.example")
+	awaitCertificateFor(t, mgr, withRouteHost)
+
+	issued := readCertificate(t, mgr)
+	publication.awaitReads(t, 3)
+	if !bytes.Equal(readCertificate(t, mgr), issued) {
+		t.Fatal("an unchanged route manifest ordered another certificate")
+	}
+
+	publication.apply(t)
+	awaitCertificateFor(t, mgr, configured)
+}
+
+// awaitCertificateFor waits for a CA-issued certificate on disk whose names
+// are exactly want, which is sorted.
+func awaitCertificateFor(t *testing.T, mgr *manager, want []string) {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		leaf, err := mgr.diskLeaf()
+		if err == nil && !bytes.Equal(leaf.RawIssuer, leaf.RawSubject) && slices.Equal(slices.Sorted(slices.Values(leaf.DNSNames)), want) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no certificate for %v was issued", want)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func readCertificate(t *testing.T, mgr *manager) []byte {
+	t.Helper()
+	chain, err := os.ReadFile(mgr.certPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return chain
+}

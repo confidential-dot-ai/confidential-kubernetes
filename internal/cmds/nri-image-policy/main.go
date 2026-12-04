@@ -376,24 +376,27 @@ func allowlistPullHTTPClient(cfg pullConfig, clusterDNS netip.Addr) (*http.Clien
 }
 
 // taHTTPClientWithLeaf is a Trust Authority client presenting clientCert as its TLS
-// client certificate. Its pins are read on every handshake: the chain's pins
+// client certificate. Its pins are read on every request: the chain's pins
 // document once the node has followed the replica set's chain, else the
-// launch pins, so it follows the builds the replica set accepts.
+// launch pins, so it follows the builds the replica set accepts and leaves
+// a connection made under other pins.
 // With a chain pinned, every answer must name that chain.
 func taHTTPClientWithLeaf(cfg pullConfig, clusterDNS netip.Addr, chain *chainPins, clientCert func(*tls.CertificateRequestInfo) (*tls.Certificate, error)) (*http.Client, error) {
 	launch := cfg.TAMeasurementsConfig
-	client, err := armtls.NewFollowingHTTPClient(func() (armtls.Pins, error) {
+	pins := func() (armtls.Pins, error) {
 		pinCfg := cfg
 		pinCfg.TAMeasurementsConfig = chain.pinsPath(launch)
 		set, err := pinCfg.policySet()
 		return armtls.Pins(set.Policy()), err
-	}, cfg.AttestationApiURL)
+	}
+	client, err := armtls.NewFollowingHTTPClient(pins, cfg.AttestationApiURL)
 	if err != nil {
 		return nil, fmt.Errorf("the Trust Authority armTLS client: %w", err)
 	}
 	transport := client.Transport.(*http.Transport)
 	transport.DialContext = clusterFirstDialer(netip.AddrPortFrom(clusterDNS, clusterDNSPort)).DialContext
 	transport.TLSClientConfig.GetClientCertificate = clientCert
+	client.Transport = armtls.NewRetiringTransport(transport, pins, cfg.AttestationApiURL)
 	client.Timeout = cfg.Timeout
 	return cdspin.Client(client, cfg.CDSChain), nil
 }

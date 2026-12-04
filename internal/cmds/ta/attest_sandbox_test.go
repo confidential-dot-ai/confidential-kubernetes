@@ -262,7 +262,7 @@ func TestAttest_SandboxToken_RefusalWithholdsInventoryDetail(t *testing.T) {
 		t.Fatal(err)
 	}
 	answering := fakeDigests{key: inventory.PublicKey()}
-	unreachable := fakeDigests{}
+	keyless := fakeDigests{}
 
 	var answers []string
 	for _, tc := range []struct {
@@ -276,9 +276,9 @@ func TestAttest_SandboxToken_RefusalWithholdsInventoryDetail(t *testing.T) {
 			inventory:  answering,
 		},
 		{
-			name:       "inventory unreachable",
+			name:       "inventory holds no key",
 			nodeRanges: insideNodeRanges,
-			inventory:  unreachable,
+			inventory:  keyless,
 		},
 		{
 			name:       "inventory answers with its own key",

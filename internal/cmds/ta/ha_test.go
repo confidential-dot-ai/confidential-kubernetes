@@ -24,7 +24,6 @@ import (
 	"github.com/confidential-dot-ai/attestation-go/refvalues"
 	"github.com/confidential-dot-ai/attestation-go/remote"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/allowlist"
-	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cdschain"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/issuer"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/sandboxledger"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/secrets"
@@ -32,6 +31,8 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/taha"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil"
 	pkgallowlist "github.com/confidential-dot-ai/confidential-kubernetes/pkg/allowlist"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/cdschain"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/cdspin"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/secretbroker"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/workloadclaims"
 )
@@ -105,15 +106,16 @@ func TestRuntimeDiskSelectsTheEtcdStore(t *testing.T) {
 	}
 }
 
-// A single replica may acquire node identities after startup.
-func TestReplicaSetRefusesSecrets(t *testing.T) {
+// A replica, alone or of a larger set, may acquire node identities after
+// startup.
+func TestReplicaSecretsWithoutInitialNodes(t *testing.T) {
 	images := []remote.ImagePin{{Name: "node"}}
 	hosts, err := workloadclaims.ParseInventoryHosts([]string{"10.0.0.0/24"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ok, _ := haSecrets(&taconfig.HA{Endpoints: []string{"a:1", "b:1", "c:1"}}, images, hosts); ok {
-		t.Fatal("a set of three serves secrets")
+	if ok, why := haSecrets(&taconfig.HA{Endpoints: []string{"a:1", "b:1", "c:1"}}, images, hosts); !ok {
+		t.Fatalf("a set of three refuses secrets: %s", why)
 	}
 	if ok, why := haSecrets(&taconfig.HA{Endpoints: []string{"a:1"}}, images, hosts); !ok {
 		t.Fatalf("a single replica refuses secrets: %s", why)
@@ -132,13 +134,20 @@ func TestReplicaSetRefusesSecrets(t *testing.T) {
 		{
 			ha:    &taconfig.HA{Endpoints: []string{"a:1", "b:1", "c:1"}},
 			hosts: hosts,
+			want:  true,
 		},
+		{ha: &taconfig.HA{Endpoints: []string{"a:1", "b:1", "c:1"}}},
 		{hosts: hosts},
 	} {
 		if ok, why := haSecrets(tc.ha, nil, tc.hosts); ok != tc.want {
 			t.Fatalf("empty initial nodes: enabled = %v, want %v: %s", ok, tc.want, why)
 		}
 	}
+}
+
+// A replica set of more than one replica keeps no sandbox ledger; a single
+// replica keeps the existing rule.
+func TestReplicaSetKeepsNoSandboxLedger(t *testing.T) {
 	ledger := sandboxledger.New(time.Hour, 10)
 	if haLedger(&taconfig.HA{Endpoints: []string{"a:1", "b:1", "c:1"}}, ledger) != nil {
 		t.Fatal("a set of three keeps a sandbox ledger")
@@ -180,6 +189,57 @@ func TestReplicaServesEachAllowlistAtANewVersion(t *testing.T) {
 			t.Fatalf("policy seq %d served at version %s after version %d", s.PolicySeq, version, last)
 		}
 		served[version], last = raw, n
+	}
+}
+
+// A replica that settles a fork goes back to the entry both branches share and
+// on to the kept branch, whose policy has the version the dropped one had:
+// secrets release reads the kept document, with no request in between.
+func TestSecretsPolicyFollowsAForkToTheKeptDocument(t *testing.T) {
+	store, err := allowlist.OpenInMemory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed := parseSeed(t, map[string]string{"attestation-api": digestA})
+	doc := func(d string) []byte {
+		raw, _ := parseSeed(t, map[string]string{"attestation-api": digestA, "web": d}).Canonical()
+		return raw
+	}
+	serve := chainPolicyServer(&store, seed)
+	released := secrets.NewCachedPolicy(&store)
+	read := func() []byte {
+		t.Helper()
+		al, err := released.Allowlist()
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := al.Canonical()
+		return raw
+	}
+	dropped, kept := &cdschain.State{Policy: doc(digestB), PolicySeq: 7}, &cdschain.State{Policy: doc(digestA), PolicySeq: 7}
+	if err := serve(dropped); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(read(), dropped.Policy) {
+		t.Fatal("the dropped branch's policy was not served before the fork settled")
+	}
+	for _, s := range []*cdschain.State{{}, kept} {
+		if err := serve(s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !bytes.Equal(read(), kept.Policy) {
+		t.Fatal("secrets release still reads the dropped branch's policy")
+	}
+	// Straight from one branch's policy to the other's at the same version,
+	// as when serving the shared entry failed.
+	for _, s := range []*cdschain.State{dropped, kept} {
+		if err := serve(s); err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(read(), s.Policy) {
+			t.Fatal("a policy at a version served before was not served")
+		}
 	}
 }
 
@@ -701,4 +761,147 @@ func TestChainOperatorUsesTheReplicasKeys(t *testing.T) {
 		}
 	}
 	secretsFollowChain(replica, nil, nil, nil) // secrets off: nothing to bind
+}
+
+// A pinned client reaches a replica through the real gate: the gate names the
+// pin back when the replica's chain holds it, the genesis otherwise, and
+// nothing before the replica holds a chain.
+func TestPinnedClientThroughTheGate(t *testing.T) {
+	operator, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mesh, err := issuer.NewMeshCA("lane", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replica, err := taha.New(taha.Config{
+		Cluster: "lane", Endpoints: []string{"a:1"},
+		OperatorKeys: []*ecdsa.PublicKey{&operator.PublicKey},
+		Gossip:       100 * time.Millisecond, PeerTimeout: 100 * time.Millisecond, StoreTimeout: time.Second,
+		Mesh:      mesh,
+		SelfCheck: func(context.Context, string) (bool, error) { return true, nil },
+	}, taha.NewMemory())
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(haGate(replica)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {})))
+	defer srv.Close()
+	get := func(pin string) error {
+		resp, err := cdspin.Client(srv.Client(), pin).Get(srv.URL + "/healthz")
+		if err == nil {
+			resp.Body.Close()
+		}
+		return err
+	}
+	other := "0:" + cdschain.Hash{9}.String()
+	if err := get(other); !errors.Is(err, cdspin.ErrOtherGenesis) {
+		t.Fatalf("a replica that holds no chain answered a pinned client: %v", err)
+	}
+	pending, err := replica.Pending(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opPEM, _ := cdschain.PublicKeyPEM(&operator.PublicKey)
+	genesis, _ := json.Marshal(cdschain.Genesis{
+		Endpoints: []string{"a:1"}, Members: []string{pending.Member}, OperatorKeys: opPEM, CAKey: pending.CAKey,
+		Accepted: []cdschain.Build{{Measurements: testutil.TAPinDocument(strings.Repeat("a1", 48), "schemaVersion: c8s-ta/v1"), Version: "v1.0.0"}},
+	})
+	entry, err := cdschain.Sign(operator, cdschain.Body{Cluster: "lane", Type: cdschain.TypeGenesis, Payload: genesis})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := replica.Start(taha.Handoff{Entries: []cdschain.Entry{entry}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := get("0:" + entry.Hash().String()); err != nil {
+		t.Fatalf("a pin the chain holds: %v", err)
+	}
+	if err := get(other); !errors.Is(err, cdspin.ErrOtherGenesis) {
+		t.Fatalf("a pin the chain does not hold: %v", err)
+	}
+	if err := get(""); err != nil {
+		t.Fatalf("an unpinned client: %v", err)
+	}
+}
+
+// After the chain names other operator keys than the launch file, a single
+// replica's secrets routes are checked under the chain's keys only.
+func TestSecretsRoutesFollowAnOperatorKeyChange(t *testing.T) {
+	launch, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mesh, err := issuer.NewMeshCA("lane", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replica, err := taha.New(taha.Config{
+		Cluster: "lane", Endpoints: []string{"a:1"},
+		OperatorKeys: []*ecdsa.PublicKey{&launch.PublicKey},
+		Gossip:       100 * time.Millisecond, PeerTimeout: 100 * time.Millisecond, StoreTimeout: time.Second,
+		Mesh:      mesh,
+		SelfCheck: func(context.Context, string) (bool, error) { return true, nil },
+	}, taha.NewMemory())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending, err := replica.Pending(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	launchPEM, _ := cdschain.PublicKeyPEM(&launch.PublicKey)
+	nextPEM, _ := cdschain.PublicKeyPEM(&next.PublicKey)
+	payload, _ := json.Marshal(cdschain.Genesis{
+		Endpoints: []string{"a:1"}, Members: []string{pending.Member}, OperatorKeys: launchPEM, CAKey: pending.CAKey,
+		Accepted: []cdschain.Build{{Measurements: testutil.TAPinDocument(strings.Repeat("a1", 48), "schemaVersion: c8s-ta/v1"), Version: "v1.0.0"}},
+	})
+	genesis, err := cdschain.Sign(launch, cdschain.Body{Cluster: "lane", Type: cdschain.TypeGenesis, Payload: payload})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := replica.Start(taha.Handoff{Entries: []cdschain.Entry{genesis}}); err != nil {
+		t.Fatal(err)
+	}
+	var got []*ecdsa.PublicKey
+	write, explain := &secrets.OperatorHandler{}, &secrets.ExplainHandler{}
+	secretsFollowChain(replica, func(_ *http.Request, _ []byte, keys []*ecdsa.PublicKey) error { got = keys; return nil }, write, explain)
+	checkedUnder := func(want *ecdsa.PublicKey) {
+		t.Helper()
+		for name, authorize := range map[string]func(*http.Request, []byte) error{"write": write.Authorize, "explain": explain.Authorize} {
+			got = nil
+			if err := authorize(httptest.NewRequest(http.MethodPut, "/secrets/app/key", nil), nil); err != nil {
+				t.Fatal(err)
+			}
+			if len(got) != 1 || !got[0].Equal(want) {
+				t.Fatalf("%s: checked under %d keys, not the one the chain names", name, len(got))
+			}
+		}
+	}
+	checkedUnder(&launch.PublicKey)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go replica.Run(ctx)
+	rotate, _ := json.Marshal(cdschain.OperatorKeys{Keys: nextPEM})
+	entry, err := cdschain.Sign(launch, cdschain.Body{Cluster: "lane", Seq: 1, Prev: genesis.Hash(), Type: cdschain.TypeOperatorKeys, Payload: rotate})
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		_, _, err := replica.Submit(context.Background(), entry)
+		if err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the operator-keys entry was not written: %v", err)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	checkedUnder(&next.PublicKey)
 }

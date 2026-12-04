@@ -16,9 +16,9 @@ import (
 	"slices"
 	"time"
 
-	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cdschain"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/readutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/armtls"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/cdschain"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/operatorauth"
 )
 
@@ -240,6 +240,7 @@ func (r *Replica) Run(ctx context.Context) {
 		_, _ = r.refresh(ctx)
 		r.checkBuild(ctx)
 		r.findChain(ctx)
+		r.attestCA(ctx)
 		select {
 		case <-ctx.Done():
 			return
@@ -346,7 +347,7 @@ type Handoff struct {
 // handoff gives the keys to the pending replica at slot. Its attested
 // build must be accepted at the head the member entry follows and again at
 // the head the keys leave at: a new client, so a new handshake, under the
-// pins of that head. The giver's own build is not checked (U1).
+// pins of that head. The giver's own build is not checked.
 func (r *Replica) handoff(ctx context.Context, slot int) {
 	r.mu.Lock()
 	busy := r.handing[slot]
@@ -382,13 +383,26 @@ func (r *Replica) give(ctx context.Context, slot int, state *cdschain.State) err
 	}
 	// The keys leave at the store's head, which may hold an entry gossip
 	// has not brought yet.
-	if _, err := r.refresh(ctx); err != nil {
+	raw, readSeq, err := r.refreshRead(ctx)
+	if err != nil {
 		return err
+	}
+	var read cdschain.Head
+	if raw != nil {
+		if err := cdschain.DecodeStrict(raw, &read); err != nil {
+			return err
+		}
 	}
 	r.mu.Lock()
 	h := Handoff{Entries: slices.Clone(r.chain), Dropped: maps.Clone(r.dropped), Credential: r.credential}
 	state, halted := r.state, r.fork != nil
+	ahead := r.memberAheadSeqLocked(readSeq)
 	r.mu.Unlock()
+	if ahead > 0 || read != state.Head {
+		// The store may withhold from this replica: the joiner would be
+		// judged by builds the set may no longer accept.
+		return fmt.Errorf("the keys do not leave at head %d: the store held %d when read and a member gossiped %d", state.Head.Seq, readSeq, ahead)
+	}
 	// A halted replica hands nothing over.
 	if halted || state.Members[slot] != p.Member {
 		return errors.New("the joiner is not the member at the head the keys would leave at")
@@ -433,7 +447,10 @@ func (r *Replica) writeMember(ctx context.Context, slot int, key string, atteste
 	if errors.Is(err, errMemberWritten) || (err == nil && confirmed) {
 		return nil
 	}
-	return fmt.Errorf("member entry for slot %d not done: %v", slot, err)
+	if err == nil {
+		err = errors.New("a majority did not confirm it")
+	}
+	return fmt.Errorf("member entry for slot %d not done: %w", slot, err)
 }
 
 // attestedCall calls a replica over a fresh client pinned to state's builds.

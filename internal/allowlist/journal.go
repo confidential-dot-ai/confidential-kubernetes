@@ -78,20 +78,24 @@ func (s *Store) Served() (body []byte, version string, err error) {
 	return body, version, nil
 }
 
-// InEffect returns the allowlist in effect on nodes at now: a write takes
-// effect the node delay after it is written, unless another write replaced it
-// first, and the first allowlist takes effect at once. ErrNotYetInEffect: the
-// one in effect lies below the node floor (FloorNodesAtHead).
+// InEffect returns the allowlist in effect on nodes at now, which must be a
+// time.Now reading: a write takes effect the node delay after this process
+// adopted it, unless another write replaced it first. The delay runs on the
+// monotonic clock, so a wall-clock step changes nothing. ErrNotYetInEffect:
+// the one in effect lies below the node floor, or this process has not yet
+// held any allowlist for the delay.
 func (s *Store) InEffect(now time.Time) (body []byte, version string, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	version, digest, err := s.inEffect(now)
+	position, version, digest, err := s.inEffect(now)
 	if err != nil {
 		return nil, "", err
 	}
 	if err := s.db.QueryRow("SELECT body FROM journal_object WHERE digest = ?", digest).Scan(&body); err != nil {
 		return nil, "", fmt.Errorf("read the allowlist in effect: %w", err)
 	}
+	// Never hand nodes an older allowlist than one they were already handed.
+	s.nodeFloor = max(s.nodeFloor, position)
 	return body, version, nil
 }
 
@@ -103,8 +107,8 @@ func (s *Store) SetNodeDelay(d time.Duration) {
 	s.nodeDelay = d
 }
 
-// ErrNotYetInEffect: the allowlist in effect on nodes is below the node
-// floor; the node asks again later.
+// ErrNotYetInEffect: no allowlist is in effect on nodes yet, or the one in
+// effect is below the node floor; the node asks again later.
 var ErrNotYetInEffect = errors.New("no allowlist this Trust Authority may hand nodes is in effect yet")
 
 // HoldNodes hands nodes no allowlist until FloorNodesAtHead.
@@ -128,31 +132,56 @@ func (s *Store) FloorNodesAtHead() error {
 }
 
 // inEffect walks the history from the newest entry to the first that was not
-// replaced within the node delay. Callers must hold s.mu.
-func (s *Store) inEffect(now time.Time) (version, digest string, err error) {
-	rows, err := s.db.Query("SELECT position, version, digest, published_at_ms FROM journal_event ORDER BY position DESC")
+// replaced within the node delay. Each entry is timed from when this process
+// adopted it (adoptedAt); the first allowlist takes effect at once when this
+// process wrote it. Callers must hold s.mu.
+func (s *Store) inEffect(now time.Time) (position int64, version, digest string, err error) {
+	rows, err := s.db.Query("SELECT position, version, digest FROM journal_event ORDER BY position DESC")
 	if err != nil {
-		return "", "", fmt.Errorf("read the allowlist history: %w", err)
+		return 0, "", "", fmt.Errorf("read the allowlist history: %w", err)
 	}
 	defer rows.Close()
-	replacedMS := now.UnixMilli()
+	replaced := now
 	for rows.Next() {
-		var position, publishedMS int64
-		if err := rows.Scan(&position, &version, &digest, &publishedMS); err != nil {
-			return "", "", err
+		if err := rows.Scan(&position, &version, &digest); err != nil {
+			return 0, "", "", err
 		}
-		if position == 1 || replacedMS-publishedMS >= s.nodeDelay.Milliseconds() {
+		adopted, ours := s.adoptedAt(position)
+		if (position == 1 && ours) || replaced.Sub(adopted) >= s.nodeDelay {
 			if position < s.nodeFloor {
-				return "", "", ErrNotYetInEffect
+				return 0, "", "", ErrNotYetInEffect
 			}
-			return version, digest, nil
+			return position, version, digest, nil
 		}
-		replacedMS = publishedMS
+		replaced = adopted
 	}
 	if err := rows.Err(); err != nil {
-		return "", "", err
+		return 0, "", "", err
 	}
-	return "", "", errors.New("no allowlist in the history is in effect")
+	return 0, "", "", ErrNotYetInEffect
+}
+
+// adoptedAt is when this process adopted the history entry at position, and
+// whether it wrote that entry itself. An entry from before it started counts
+// as adopted at its start: the wall-clock time the history records is not a
+// reading this process can compare with its own.
+func (s *Store) adoptedAt(position int64) (time.Time, bool) {
+	if at, ok := s.adopted[position]; ok {
+		return at, true
+	}
+	return s.started, false
+}
+
+// recordAdoption notes that this process just wrote the history entry at
+// position; zero is no entry. Callers must hold s.mu.
+func (s *Store) recordAdoption(position int64) {
+	if position == 0 {
+		return
+	}
+	if s.adopted == nil {
+		s.adopted = map[int64]time.Time{}
+	}
+	s.adopted[position] = time.Now()
 }
 
 // StartJournal checks that every journaled document still hashes to its
@@ -193,23 +222,28 @@ func (s *Store) StartJournal() error {
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	if _, err := publishTx(tx); err != nil {
+	_, position, err := publishTx(tx)
+	if err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.recordAdoption(position)
+	return nil
 }
 
 // publishTx appends a history entry for the document tx leaves in the store
 // when its digest differs from the head's, and returns that document's
-// canonical bytes.
-func publishTx(tx *sql.Tx) ([]byte, error) {
+// canonical bytes and the position appended, zero for none.
+func publishTx(tx *sql.Tx) ([]byte, int64, error) {
 	document, err := loadDocument(tx)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	body, err := document.Canonical()
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	digest := objectDigest(body)
 
@@ -217,23 +251,23 @@ func publishTx(tx *sql.Tx) ([]byte, error) {
 	var position int64
 	err = tx.QueryRow("SELECT digest, position FROM journal_event ORDER BY position DESC LIMIT 1").Scan(&head, &position)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return nil, err
+		return nil, 0, err
 	}
 	if head == digest {
-		return body, nil
+		return body, 0, nil
 	}
 	var version string
 	if err := tx.QueryRow("SELECT version FROM allowlist_version LIMIT 1").Scan(&version); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	if _, err := tx.Exec("INSERT OR IGNORE INTO journal_object (digest, body) VALUES (?, ?)", digest, body); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	if _, err := tx.Exec("INSERT INTO journal_event (position, version, digest, published_at_ms) VALUES (?, ?, ?, ?)",
 		position+1, version, digest, time.Now().UnixMilli()); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	return body, nil
+	return body, position + 1, nil
 }
 
 // History is what GET /allowlist/history serves: the host privilege the

@@ -1,7 +1,6 @@
 package cmdsutil
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -15,6 +14,7 @@ import (
 	"github.com/confidential-dot-ai/attestation-go/remote"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/initdata"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/armtls"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/taidentity"
 )
 
 // ImagePolicySource selects one complete refvalues JSON document. File and JSON
@@ -82,46 +82,13 @@ func (s ImagePolicySource) ValuesExcluding(pins MeasurementPins) (refvalues.Refe
 	return s.Values()
 }
 
-// ErrTAPinUnbound marks a pin set that does not name one Trust Authority VM.
-var ErrTAPinUnbound = errors.New("is not one Trust Authority VM's identity")
-
 // TALaunchFile is the configuration a pin set identifies its Trust Authority by
-// (CheckCDSPins).
+// (taidentity.CheckPins).
 func TALaunchFile(values refvalues.ReferenceValues) ([]byte, error) {
-	if err := CheckCDSPins(values); err != nil {
+	if err := taidentity.CheckPins(values); err != nil {
 		return nil, err
 	}
 	return values.Images[0].LaunchFile, nil
-}
-
-// CheckCDSPins requires every image to pin its family's guest registers and
-// bind the same Trust Authority launch file. The launch binding identifies the cluster;
-// an image alone does not, and neither does an initdata document no Trust
-// Authority starts from.
-func CheckCDSPins(values refvalues.ReferenceValues) error {
-	if values.Empty() {
-		return fmt.Errorf("%w: it pins no image, so nothing tells this cluster's Trust Authority from any other attested TEE", ErrTAPinUnbound)
-	}
-	if err := armtls.RequireImageRegisters(values.Family, values.Images); err != nil {
-		return fmt.Errorf("%w: %w", ErrTAPinUnbound, err)
-	}
-	file := values.Images[0].LaunchFile
-	for _, image := range values.Images {
-		if len(image.LaunchFile) == 0 {
-			return fmt.Errorf("%w: entry %q binds no launch file, and a Trust Authority is pinned to the configuration it runs on", ErrTAPinUnbound, image.Name)
-		}
-		if !bytes.Equal(image.LaunchFile, file) {
-			return fmt.Errorf("%w: entry %q binds another configuration, and one pin names one Trust Authority", ErrTAPinUnbound, image.Name)
-		}
-		if image.LaunchFileInInitData && !pinsUntouchedRTMR3(image) {
-			return fmt.Errorf("%w: entry %q reads its launch file from MRCONFIGID without pinning RTMR[3] to all zero, and a Trust Authority starts from MRCONFIGID only beside an untouched RTMR[3]", ErrTAPinUnbound, image.Name)
-		}
-	}
-	// An initdata document no Trust Authority starts from pins none.
-	if err := initdata.CheckTrustAuthority(file, values.Family); err != nil {
-		return fmt.Errorf("%w: its launch file: %w", ErrTAPinUnbound, err)
-	}
-	return nil
 }
 
 // CheckLaunchFiles refuses a pin set with an entry embedding a Trust Authority
@@ -137,15 +104,6 @@ func CheckLaunchFiles(values refvalues.ReferenceValues) error {
 	return nil
 }
 
-// pinsUntouchedRTMR3 reports whether image pins RTMR[3] to all zero. A pin
-// that reads the launch file from MRCONFIGID leaves the register unread
-// otherwise, and a guest whose RTMR[3] holds another file's seed runs that
-// file whatever MRCONFIGID holds.
-func pinsUntouchedRTMR3(image remote.ImagePin) bool {
-	register, pinned := image.Registers[3]
-	return pinned && len(register) > 0 && bytes.Equal(register, make([]byte, len(register)))
-}
-
 // ResolveTAPins returns the pins a client holds its Trust Authority to, and whether the
 // node's own policy decided them. resolveNodePolicy states the rule.
 func ResolveTAPins(nodePolicy string, source ImagePolicySource) (remote.Policy, bool, error) {
@@ -158,7 +116,7 @@ func ResolveTAPins(nodePolicy string, source ImagePolicySource) (remote.Policy, 
 			return remote.Policy{}, false, err
 		}
 	}
-	if err := CheckCDSPins(values); err != nil {
+	if err := taidentity.CheckPins(values); err != nil {
 		return remote.Policy{}, fromNode, fmt.Errorf("%s %w", taPinSource(nodePolicy, fromNode, source), err)
 	}
 	return values.Policy(), fromNode, nil

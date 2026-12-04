@@ -39,6 +39,7 @@ updates:
     directories:
       - /cmd/c8s
       - /cmd/ta
+      - /cmd/ta-kata
       - /cmd/get-cert
       - /cmd/nri-image-policy
       - /cmd/armtls-mesh

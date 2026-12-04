@@ -148,6 +148,7 @@ type routingEngine struct {
 	poller *routing.Poller
 	kube   kubernetes.Interface
 	agents *routing.AgentIndex
+	ta     *routing.TAClient
 }
 
 // newRoutingEngine builds the engine; its routing listener refuses requests on
@@ -183,6 +184,7 @@ func newRoutingEngine(cfg config, bindings *Bindings, logger *slog.Logger) (*rou
 		log:    logger,
 		kube:   kube,
 		agents: agents,
+		ta:     ta,
 		proxy: routing.NewProxy(routing.ProxyConfig{
 			State:        state,
 			Transports:   transports,

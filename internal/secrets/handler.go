@@ -97,7 +97,8 @@ type bindingSource interface {
 	Lookup(sandboxID string) (host string, ok bool)
 }
 
-// policySource supplies the current allowlist.
+// policySource supplies the current allowlist: the same pointer for as long as
+// the allowlist is unchanged.
 type policySource interface {
 	Allowlist() (*pkgallowlist.Allowlist, error)
 }
@@ -107,12 +108,18 @@ type Handler struct {
 	Store      Store
 	Challenges challengeSource
 	Inventory  inventorySource
-	Bindings   bindingSource
-	Policy     policySource
+	// Bindings is the sandbox ledger; nil (a replica set) asks the inventory
+	// the sandbox token names.
+	Bindings bindingSource
+	Policy   policySource
 
 	// InventoryHosts bounds the addresses the callback may dial. Empty refuses
 	// every request: without it a workload could name its own pod.
 	InventoryHosts workloadclaims.CIDRHosts
+
+	// Nodes names the node images an inventory is attested against: the same
+	// value for as long as they are unchanged. nil is a set that never changes.
+	Nodes func() any
 
 	// Now decides which component sets are in force for a request; nil reads
 	// the wall clock.
@@ -134,9 +141,33 @@ func nowOrWallClock(clock func() time.Time) time.Time {
 
 // grant is the allowlist entry authorization matched: workload keys the store's
 // holder, secrets gates the path.
+// outdated answers 503 and reports true when g was read under another
+// allowlist or other node images than the ones in force now.
+func (h Handler) outdated(w http.ResponseWriter, g grant, path string) bool {
+	cur, err := h.Policy.Allowlist()
+	if err == nil && cur == g.policy && h.nodes() == g.nodes {
+		return false
+	}
+	h.logger().Warn("secret request refused: the allowlist or the node images changed during the request", "path", path, "error", err)
+	http.Error(w, "the allowlist or the node images changed during the request; ask again", http.StatusServiceUnavailable)
+	return true
+}
+
+// nodes is Nodes, nil without one.
+func (h Handler) nodes() any {
+	if h.Nodes == nil {
+		return nil
+	}
+	return h.Nodes()
+}
+
 type grant struct {
 	workload string
 	secrets  *pkgallowlist.SecretsPolicy
+	// policy is the allowlist the grant was read from, and nodes the node
+	// images in force before its inventory was asked.
+	policy *pkgallowlist.Allowlist
+	nodes  any
 }
 
 // denial is a refusal to release. The reason reaches the Trust Authority log; the client is
@@ -209,6 +240,12 @@ func (h Handler) serveGet(ctx context.Context, w http.ResponseWriter, g grant, p
 		return
 	}
 	value, err := h.Store.Get(ctx, path)
+	// A store may read a state newer than the grant (a replica set's chain
+	// carries both): answer for it, found or not, only under the allowlist
+	// and the node images still in force.
+	if h.outdated(w, g, path) {
+		return
+	}
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
 			http.Error(w, "no such secret", http.StatusNotFound)
@@ -227,6 +264,11 @@ func (h Handler) servePost(ctx context.Context, w http.ResponseWriter, g grant, 
 		http.Error(w, "no such secret", http.StatusNotFound)
 		return
 	}
+	// The inventory was asked a while ago: create nothing for a grant the
+	// allowlist or the node images have since left.
+	if h.outdated(w, g, path) {
+		return
+	}
 	// The value is minted here and never supplied by the caller, so no client
 	// chooses what another client will later read.
 	candidate, err := Generate()
@@ -237,6 +279,10 @@ func (h Handler) servePost(ctx context.Context, w http.ResponseWriter, g grant, 
 	}
 	_, held, err := h.Store.PutIfAbsent(ctx, path, candidate, WorkloadHolder(g.workload))
 	switch {
+	case errors.Is(err, ErrOperatorOnly):
+		h.logger().Warn("secret create refused", "path", path, "workload", g.workload, "error", err)
+		http.Error(w, err.Error(), http.StatusNotImplemented)
+		return
 	case errors.Is(err, ErrHolderQuota):
 		h.logger().Warn("secret create refused", "path", path, "workload", g.workload, "error", err)
 		writeError(w, http.StatusInsufficientStorage, types.ErrorCodeSecretHolderQuota, "secret storage limit reached")
@@ -341,6 +387,8 @@ func (h Handler) authorize(ctx context.Context, r *http.Request, nonce []byte) (
 	if err != nil {
 		return grant{}, deny("%v", err)
 	}
+	// Read before the inventory is asked: a change after this fails the read.
+	nodes := h.nodes()
 	host, err := h.verifyToken(ctx, token, leaf.PublicKey, nonce, sandboxID)
 	if err != nil {
 		return grant{}, deny("%v", err)
@@ -377,7 +425,7 @@ func (h Handler) authorize(ctx context.Context, r *http.Request, nonce []byte) (
 	if err := workload.PinnedForGrant(); err != nil {
 		return grant{}, deny("workload %q holds a secret grant but leaves a container's launch to the host: %v", name, err)
 	}
-	return grant{workload: name, secrets: workload.Secrets}, nil
+	return grant{workload: name, secrets: workload.Secrets, policy: al, nodes: nodes}, nil
 }
 
 // verifiedLeaf returns the client certificate, requiring that crypto/tls
@@ -416,28 +464,37 @@ func (h Handler) parseToken(r *http.Request) (*workloadclaims.SignedSandboxToken
 // verifyToken checks the token against the inventory this process already
 // believes owns the sandbox, and returns that inventory's host.
 func (h Handler) verifyToken(ctx context.Context, token *workloadclaims.SignedSandboxToken, requesterPub crypto.PublicKey, nonce []byte, sandboxID string) (string, error) {
-	if h.Inventory == nil || h.Bindings == nil {
+	if h.Inventory == nil {
 		return "", fmt.Errorf("secrets are not configured to reach an inventory")
 	}
 	if len(h.InventoryHosts) == 0 {
 		return "", fmt.Errorf("the inventory callback has no node addresses to bound it")
 	}
-	// The binding, not the token, decides who is asked. The token names a host
-	// too, but that is the requester's choice; taking it would let anything able
-	// to answer on the inventory port vouch for someone else's sandbox.
-	host, ok := h.Bindings.Lookup(sandboxID)
-	if !ok {
-		return "", fmt.Errorf("no inventory is bound to sandbox %s", sandboxID)
+	// Issuance refuses a sandbox token for this prefix and so binds none; the
+	// path without a binding refuses it here.
+	if strings.HasPrefix(sandboxID, workloadclaims.PodInstancePrefix) {
+		return "", fmt.Errorf("sandbox ID prefix %q is reserved for Pod CVM issuance", workloadclaims.PodInstancePrefix)
 	}
-	if !h.InventoryHosts.Contains(host) {
-		return "", fmt.Errorf("bound inventory is outside the node bound")
-	}
-	claimed, err := workloadclaims.UnverifiedInventoryHost(token.Token)
+	host, err := workloadclaims.UnverifiedInventoryHost(token.Token)
 	if err != nil {
 		return "", err
 	}
-	if claimed != host {
-		return "", fmt.Errorf("sandbox token names an inventory other than the one bound to this sandbox")
+	// With a binding, it, not the token, decides who is asked: taking the
+	// requester's choice would let anything able to answer on the inventory
+	// port vouch for someone else's sandbox. A replica set keeps no binding
+	// (it would be per replica), so it asks the inventory the token names, as
+	// issuance does: only that node's attested inventory key verifies it.
+	if h.Bindings != nil {
+		bound, ok := h.Bindings.Lookup(sandboxID)
+		if !ok {
+			return "", fmt.Errorf("no inventory is bound to sandbox %s", sandboxID)
+		}
+		if host != bound {
+			return "", fmt.Errorf("sandbox token names an inventory other than the one bound to this sandbox")
+		}
+	}
+	if !h.InventoryHosts.Contains(host) {
+		return "", fmt.Errorf("the inventory is outside the node bound")
 	}
 	key, err := h.Inventory.InventoryKey(ctx, host)
 	if err != nil {

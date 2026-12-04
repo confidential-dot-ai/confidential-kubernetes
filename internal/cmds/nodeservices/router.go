@@ -8,7 +8,7 @@ import (
 
 	"github.com/spf13/pflag"
 
-	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/cmdsutil"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/dnsname"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/types"
 )
 
@@ -57,7 +57,7 @@ func (r Router) Validate() (ValidRouter, error) {
 		return ValidRouter{}, fmt.Errorf("router.hostnames lists more than %d names", maxStagedHostnames)
 	}
 	for _, name := range r.Hostnames {
-		if err := cmdsutil.ValidateHostname(name); err != nil {
+		if err := dnsname.Validate(name); err != nil {
 			return ValidRouter{}, fmt.Errorf("router.hostnames: %w", err)
 		}
 	}

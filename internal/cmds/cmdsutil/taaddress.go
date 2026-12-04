@@ -4,17 +4,14 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
 	"os"
-	"strconv"
 	"strings"
 
-	"k8s.io/apimachinery/pkg/util/validation"
-
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/cdspin"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/taidentity"
 )
 
 // The Trust Authority endpoint document the enforcer hands an injected credential client:
@@ -22,69 +19,8 @@ import (
 // it with FormatTAAddress (internal/cmds/nri-image-policy) and its clients
 // read it back from workloadclaims.TAAddressPath.
 
-// Refusals a caller can match on.
-var (
-	ErrNotHostPort     = errors.New("must be <host>:<port>")
-	ErrPortUnserved    = errors.New("no Trust Authority serves on")
-	ErrNotDNSHostname  = errors.New("must be a lowercase DNS hostname")
-	ErrNotIPv4         = errors.New("must be an IPv4 address")
-	ErrNotRoutableIPv4 = errors.New("must be a unicast IPv4 address")
-)
-
-// SplitTAAddress is the host and port of the <host>:<port> this cluster's
-// Trust Authority serves on: a DNS name the node resolves, or an IPv4 address it dials as
-// it stands.
-func SplitTAAddress(address string) (string, uint16, error) {
-	host, portText, err := net.SplitHostPort(address)
-	if err != nil {
-		return "", 0, fmt.Errorf("%q %w: %w", address, ErrNotHostPort, err)
-	}
-	port, err := strconv.ParseUint(portText, 10, 16)
-	if err != nil || port == 0 {
-		return "", 0, fmt.Errorf("%q names port %q, which %w", address, portText, ErrPortUnserved)
-	}
-	if err := validateTAHost(host); err != nil {
-		return "", 0, err
-	}
-	return host, uint16(port), nil
-}
-
-// ValidateCDSEndpoints holds a Trust Authority replica set's endpoints, by slot, to the
-// rule every reader of them shares: 1, 3 or 5 distinct <host>:<port>.
-func ValidateCDSEndpoints(endpoints []string) error {
-	if n := len(endpoints); n != 1 && n != 3 && n != 5 {
-		return fmt.Errorf("%d endpoints: a replica set has 1, 3 or 5", n)
-	}
-	// Compared as dialled: two spellings of one host and port are one endpoint.
-	seen := map[string]string{}
-	for _, endpoint := range endpoints {
-		host, port, err := SplitTAAddress(endpoint)
-		if err != nil {
-			return fmt.Errorf("endpoint %w", err)
-		}
-		dialled := net.JoinHostPort(host, strconv.Itoa(int(port)))
-		if first, ok := seen[dialled]; ok {
-			return fmt.Errorf("endpoint %q is listed twice (as %q)", endpoint, first)
-		}
-		seen[dialled] = endpoint
-	}
-	return nil
-}
-
-// validateTAHost accepts the two things a node's clients can dial: an IPv4
-// address, and a lowercase DNS name they resolve.
-func validateTAHost(host string) error {
-	if address, err := netip.ParseAddr(host); err == nil {
-		if !address.Is4() {
-			return fmt.Errorf("%q %w", host, ErrNotIPv4)
-		}
-		return nil
-	}
-	if err := ValidateHostname(host); err != nil {
-		return fmt.Errorf("%q must be a lowercase DNS name or an IPv4 address: %w", host, err)
-	}
-	return nil
-}
+// ErrNotRoutableIPv4 marks an address a node cannot publish.
+var ErrNotRoutableIPv4 = errors.New("must be a unicast IPv4 address")
 
 // FormatTAAddress renders the endpoint a node hands its clients and, after
 // it, the Trust Authority replica set chain entry the node pins ("" for none).
@@ -100,7 +36,7 @@ func ParseTAAddress(data []byte) (string, error) {
 	if address == "" {
 		return "", errors.New("names no address")
 	}
-	if _, _, err := SplitTAAddress(address); err != nil {
+	if _, _, err := taidentity.SplitAddress(address); err != nil {
 		return "", err
 	}
 	return address, nil
@@ -137,7 +73,7 @@ func TAURLAddress(raw string) (string, error) {
 	if parsed.Scheme != "https" {
 		return "", fmt.Errorf("%q must use https, as armTLS does", raw)
 	}
-	if _, _, err := SplitTAAddress(parsed.Host); err != nil {
+	if _, _, err := taidentity.SplitAddress(parsed.Host); err != nil {
 		return "", err
 	}
 	return parsed.Host, nil
@@ -200,22 +136,6 @@ func resolveNodePolicy[T any](path string, supplied []string, parse func([]byte)
 	return parsed, true, nil
 }
 
-// ValidateHostname accepts a lowercase DNS hostname: no IP, no wildcard.
-func ValidateHostname(name string) error {
-	if len(name) > 253 {
-		return fmt.Errorf("%q exceeds DNS name length", name)
-	}
-	if name == "" || net.ParseIP(name) != nil {
-		return fmt.Errorf("%q %w", name, ErrNotDNSHostname)
-	}
-	for _, label := range strings.Split(name, ".") {
-		if problems := validation.IsDNS1123Label(label); len(problems) > 0 {
-			return fmt.Errorf("%q %w: label %q %s", name, ErrNotDNSHostname, label, strings.Join(problems, "; "))
-		}
-	}
-	return nil
-}
-
 // ValidateRoutableIPv4 accepts a global-unicast IPv4 address, one a node can
 // publish or dial.
 func ValidateRoutableIPv4(raw string) error {
@@ -245,7 +165,7 @@ func isAddress(host string) bool {
 func parseIPv4(raw string) (netip.Addr, error) {
 	addr, err := netip.ParseAddr(raw)
 	if err != nil || !addr.Is4() {
-		return netip.Addr{}, ErrNotIPv4
+		return netip.Addr{}, taidentity.ErrNotIPv4
 	}
 	return addr, nil
 }

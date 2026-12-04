@@ -35,8 +35,10 @@ of its own.
   [Identity comes from hardware evidence](guarantees.md#identity-comes-from-hardware-evidence).
 - **Edit or roll back a volume's ciphertext**: an immutable volume's dm-verity
   tree sits inside the encryption, so a changed block surfaces as an I/O error,
-  and the wrong disk fails closed on the key or the root hash; a `--mutable`
-  volume has no tree, so keep such data immutable ([volumes.md](volumes.md));
+  and the wrong disk fails closed on the key or the root hash; an
+  `--unencrypted` volume's tree is in the clear, but its root hash comes from
+  the TA, so the same holds; a `--mutable` volume has no tree, so keep such
+  data immutable ([volumes.md](volumes.md));
   [Data stays in the TEE](guarantees.md#data-stays-in-the-tee).
 
 ## The Kubernetes control plane and the cluster administrator
@@ -156,8 +158,8 @@ node is out of scope. Pin every container of an entry that holds a grant.
 
 - **Serve other bytes under a release tag**: a release publishes
   `release-statement.json` with a Sigstore bundle signed keyless through GitHub
-  Actions, naming the commit, the tag, the chart digest, and the SHA-256 of
-  each CLI binary and allowlist seed
+  Actions, naming the commit, the tag, the chart digest, each component image
+  digest, and the SHA-256 of each CLI binary and allowlist seed
   ([releases.md](releases.md#verify-a-release));
   [Anyone can verify it](guarantees.md#anyone-can-verify-it).
 - **Move a tag under a running cluster**: every admission decision keys on the

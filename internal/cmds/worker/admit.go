@@ -16,9 +16,9 @@ import (
 	"github.com/confidential-dot-ai/attestation-go/refvalues"
 	"github.com/confidential-dot-ai/attestation-go/remote"
 	"github.com/confidential-dot-ai/attestation-go/runtimemeasure"
-	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cdschain"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/cmdsutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/readutil"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/cdschain"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/certutil"
 )
 
@@ -226,6 +226,15 @@ func (a Admission) Report(w io.Writer) error {
 	fact("Trust Authority chain", chain)
 	fact("router TLS SAN", a.document.TLSSAN)
 	fact("router hostnames", hostnames)
+	mirrors := "none"
+	if len(a.document.RegistryMirrors) > 0 {
+		var each []string
+		for _, m := range a.document.RegistryMirrors {
+			each = append(each, m.Describe())
+		}
+		mirrors = strings.Join(each, "; ")
+	}
+	fact("registry mirrors", mirrors)
 	set, err := refvalues.Parse(a.Nodes)
 	if err != nil {
 		return err

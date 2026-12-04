@@ -37,6 +37,9 @@ func (n *nodeSet) set(values refvalues.ReferenceValues) error {
 	return nil
 }
 
+// epoch names the set in force: another value after every set.
+func (n *nodeSet) epoch() any { return n.current.Load() }
+
 func (n *nodeSet) images() []remote.ImagePin { return n.current.Load().values.Images }
 
 func (n *nodeSet) pins() armtls.Pins { return armtls.Pins{Images: n.images()} }

@@ -79,14 +79,17 @@ type Request struct {
 // to be handed the same mapping. The device and mode are kept so an open that
 // would mount the same device unsafely is refused (see ErrVolumeInUse).
 type mount struct {
-	pod        PodCgroup
-	name       string
-	commitment [sha256.Size]byte
-	device     string
-	mutable    bool
-	cryptDev   string
-	target     string
+	pod         PodCgroup
+	name        string
+	commitment  [sha256.Size]byte
+	device      string
+	mutable     bool
+	unencrypted bool
+	target      string
 }
+
+// base is the mapping holding the volume's device.
+func (m *mount) base() string { return baseMapper(m.unencrypted, m.pod.UID, m.name) }
 
 // Opener opens volumes and remembers what it has open.
 type Opener struct {
@@ -118,13 +121,16 @@ const DefaultMaxMounts = 64
 // a name is a label in a host-written annotation: any pod reaching the socket
 // would be handed the plaintext once one entitled pod had opened it.
 func (o *Opener) Open(ctx context.Context, req Request) error {
-	key, err := req.Blob.DecodeKey()
-	if err != nil {
-		return err
-	}
-	defer zero(key)
 	if err := req.Blob.Validate(); err != nil {
 		return err
+	}
+	var key []byte
+	if !req.Blob.Unencrypted {
+		var err error
+		if key, err = req.Blob.DecodeKey(); err != nil {
+			return err
+		}
+		defer zero(key)
 	}
 	if err := volume.ValidVolumeName(req.Name); err != nil {
 		return err
@@ -257,26 +263,30 @@ func (o *Opener) open(ctx context.Context, req Request, key []byte, commitment [
 		return nil, err
 	}
 
-	cryptMapper := mapperName(cryptKind, req.Pod.UID, req.Name)
-	if err := o.Ops.CryptOpen(ctx, req.Device, cryptMapper, key, !req.Blob.Mutable); err != nil {
-		return fail(fmt.Errorf("volumed: open dm-crypt: %w", err))
+	lower := req.Device
+	if !req.Blob.Unencrypted {
+		cryptMapper := mapperName(cryptKind, req.Pod.UID, req.Name)
+		if err := o.Ops.CryptOpen(ctx, req.Device, cryptMapper, key, !req.Blob.Mutable); err != nil {
+			return fail(fmt.Errorf("volumed: open dm-crypt: %w", err))
+		}
+		undo = append(undo, func(ctx context.Context) { _ = o.Ops.CryptClose(ctx, cryptMapper) })
+		lower = devPath(cryptMapper)
 	}
-	undo = append(undo, func(ctx context.Context) { _ = o.Ops.CryptClose(ctx, cryptMapper) })
 
 	mode := modeFor(req.Blob.Mutable)
-	if err := mode.open(ctx, o.Ops, req.Pod.UID, req.Name, cryptMapper, req.Blob, target); err != nil {
+	if err := mode.open(ctx, o.Ops, req.Pod.UID, req.Name, lower, req.Blob, target); err != nil {
 		return fail(err)
 	}
-	undo = append(undo, func(ctx context.Context) { mode.close(ctx, o.Ops, req.Pod.UID, req.Name, target.Name()) })
+	undo = append(undo, func(ctx context.Context) { _ = mode.close(ctx, o.Ops, req.Pod.UID, req.Name, target.Name()) })
 
 	return &mount{
-		pod:        req.Pod,
-		name:       req.Name,
-		commitment: commitment,
-		device:     req.Device,
-		mutable:    req.Blob.Mutable,
-		cryptDev:   cryptMapper,
-		target:     target.Name(),
+		pod:         req.Pod,
+		name:        req.Name,
+		commitment:  commitment,
+		device:      req.Device,
+		mutable:     req.Blob.Mutable,
+		unencrypted: req.Blob.Unencrypted,
+		target:      target.Name(),
 	}, nil
 }
 
@@ -349,13 +359,16 @@ func (o *Opener) closeMount(ctx context.Context, key string, m *mount) bool {
 
 // teardown unwinds in reverse and does not stop at the first failure: the
 // device-mapper targets hold the key, so a failed unmount must not leave them
-// behind. It reports whether the crypt mapping — the layer holding the key and
-// the device — actually closed.
+// behind. It reports whether the base mapping — the layer holding the device,
+// and the key when there is one — actually closed.
 func (o *Opener) teardown(ctx context.Context, m *mount) bool {
 	cleanup, cancel := cleanupContext(ctx)
 	defer cancel()
-	modeFor(m.mutable).close(cleanup, o.Ops, m.pod.UID, m.name, m.target)
-	return o.Ops.CryptClose(cleanup, m.cryptDev) == nil
+	err := modeFor(m.mutable).close(cleanup, o.Ops, m.pod.UID, m.name, m.target)
+	if m.unencrypted {
+		return err == nil
+	}
+	return o.Ops.CryptClose(cleanup, m.base()) == nil
 }
 
 // Reconciliation is what Adopt did to this node's C8s mappings: the volumes it
@@ -396,7 +409,7 @@ func (o *Opener) Adopt(ctx context.Context, live PodLiveness) Reconciliation {
 	// Closing an adopted volume is the same teardown a pod that goes now gets.
 	for _, m := range taken.gone {
 		if !o.closeVolume(ctx, mountKey(m.pod.UID, m.name)) {
-			out.Stuck = append(out.Stuck, m.cryptDev)
+			out.Stuck = append(out.Stuck, m.base())
 			continue
 		}
 		out.Closed++
@@ -426,12 +439,12 @@ func (o *Opener) takeRecorded(records []Record, mappings []string, live PodLiven
 	taken := recorded{ours: map[string]bool{}}
 	for _, rec := range records {
 		m, err := rec.mount()
-		if err != nil || !published[m.cryptDev] {
+		if err != nil || !published[m.base()] {
 			o.removeRecord(rec.Pod.UID, rec.Volume)
 			continue
 		}
 		o.adopt(m)
-		taken.ours[m.cryptDev] = true
+		taken.ours[m.base()] = true
 		taken.ours[mapperName(verityKind, m.pod.UID, m.name)] = true
 		if heldByLivePod(m, live) {
 			taken.held = append(taken.held, m)
@@ -537,9 +550,15 @@ func (o *Opener) maxMounts() int {
 // commitmentFor binds a mapping to the exact key and mode that opened it — and,
 // for an immutable volume, the root hash. Without the mode a caller holding the
 // key could be handed a writable mapping by presenting an immutable request, or
-// the reverse.
+// the reverse. An unencrypted volume has no key, so its root hash alone binds
+// it: nothing it guards is secret from the host. The encrypted forms are what
+// an earlier volumed recorded, so they stay as they were; the unencrypted tag
+// cannot read as one of them, because a key is always KeyBytes long.
 func commitmentFor(key []byte, b volume.Blob) [sha256.Size]byte {
 	h := sha256.New()
+	if b.Unencrypted {
+		h.Write([]byte("unencrypted"))
+	}
 	h.Write(key)
 	if b.Mutable {
 		h.Write([]byte("mutable"))
@@ -553,15 +572,23 @@ func commitmentFor(key []byte, b volume.Blob) [sha256.Size]byte {
 
 func mountKey(podUID, name string) string { return podUID + "/" + name }
 
-// mapperName is scoped by pod so two pods opening the same volume get their own
-// mappings, and one pod's teardown cannot remove another's.
-// The two halves of a volume's device stack, and the mapper-name prefixes
-// Adopt matches on.
+// The layers of a volume's device stack, and the mapper-name prefixes Adopt
+// matches on: crypt unless unencrypted, and verity above it when immutable.
 const (
 	cryptKind  = "crypt"
 	verityKind = "verity"
 )
 
+// baseMapper names the mapping holding a volume's device.
+func baseMapper(unencrypted bool, podUID, name string) string {
+	if unencrypted {
+		return mapperName(verityKind, podUID, name)
+	}
+	return mapperName(cryptKind, podUID, name)
+}
+
+// mapperName is scoped by pod so two pods opening the same volume get their own
+// mappings, and one pod's teardown cannot remove another's.
 func mapperName(kind, podUID, name string) string {
 	return fmt.Sprintf("c8s-%s-%s-%s", kind, podUID, name)
 }

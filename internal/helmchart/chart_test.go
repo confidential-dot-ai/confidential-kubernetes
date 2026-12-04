@@ -81,8 +81,9 @@ func TestChartDefaultRendersReplacementStack(t *testing.T) {
 		// The CA watch keeps the served mesh CA tracking the live Trust Authority CA: a
 		// Trust Authority restart regenerates the mesh CA in-memory, and without the watch
 		// the /.well-known/mesh-ca.pem discovery endpoint serves the dead CA
-		// until the next scheduled renewal.
-		"--ca-watch-interval=1m",
+		// until the next scheduled renewal. At 10s it also moves the router's
+		// allowlist stamp within seconds of a write.
+		"--ca-watch-interval=10s",
 	)
 	if cert.RestartPolicy == nil || *cert.RestartPolicy != corev1.ContainerRestartPolicyAlways {
 		t.Fatalf("c8s-cert restartPolicy = %v, want Always", cert.RestartPolicy)
@@ -1613,7 +1614,7 @@ func TestChartRouterGetCertRedeemsASandboxToken(t *testing.T) {
 	if !ok {
 		t.Fatal("c8s-cert init container missing")
 	}
-	assertContainerArgs(t, cert, "--ca-watch-interval=1m")
+	assertContainerArgs(t, cert, "--ca-watch-interval=10s")
 	var mount *corev1.VolumeMount
 	for i, m := range cert.VolumeMounts {
 		if m.Name == "workload-claims" {
@@ -4786,10 +4787,13 @@ func TestChartRouterPodTakesTheMeasuredRoles(t *testing.T) {
 		operatorDigest = "sha256:" + "bb00000000000000000000000000000000000000000000000000000000000002"
 	)
 	nginxDigest := chartImageDigest(t, componentsFile, "routerNginx", "image", "digest")
+	// helmTemplateWorker renders the SEV-SNP stock file.
 	measured := measuredBaseAllowlist(t, map[string]string{
 		"@MESH_DIGEST@":     meshDigest,
 		"@OPERATOR_DIGEST@": operatorDigest,
 		"@ROUTER_DIGEST@":   nginxDigest,
+		"@PLATFORM@":        "snp",
+		"@GENERATION@":      "genoa",
 	}).BuildIndex()
 	wantRoles := map[string]string{
 		"c8s-mesh":        "mesh",
@@ -4830,6 +4834,34 @@ func TestChartRouterPodTakesTheMeasuredRoles(t *testing.T) {
 	if got := renderedDeploymentContainer(t, out, "c8s-router", "nginx").Args; len(got) != 0 {
 		t.Errorf("nginx runs with arguments %v, which its measured entry denies", got)
 	}
+	// Neither sidecar takes an argument or a variable from the pod, so its
+	// role is granted to the chart's launch alone.
+	for _, tc := range []struct {
+		container string
+		change    string
+		arg, env  string
+	}{
+		{container: "acme", change: "names its own domains", arg: "--domains=control-plane.example"},
+		{container: "acme", change: "trusts other roots", env: "SSL_CERT_FILE=/other/ca.crt"},
+		{container: "ta-attest", change: "attests another leaf", arg: "--acme-serving-cert-file=/other/cert.pem"},
+		{container: "ta-attest", change: "dials through a proxy", env: "HTTPS_PROXY=http://proxy.example"},
+	} {
+		sidecar, ok := findContainer(slices.Concat(pod.InitContainers, pod.Containers), tc.container)
+		if !ok {
+			t.Fatalf("launch-driven router lacks the %s sidecar", tc.container)
+		}
+		pin := pins[digestOf(sidecar.Image)]
+		launch := renderedLaunch(t, pod, sidecar, pin)
+		if tc.arg != "" {
+			launch.Argv = append(launch.Argv, tc.arg)
+		}
+		if tc.env != "" {
+			launch.Env = launchEnv(t, pod, sidecar, pin.imageEnv, tc.env)
+		}
+		if got := measured.RoleOf(launch); got != "" {
+			t.Errorf("the measured base grants %s the role %q when it %s, want none", tc.container, got, tc.change)
+		}
+	}
 }
 
 // The enforcer admits no container of a member pod until the pod's own mesh
@@ -4862,17 +4894,17 @@ func TestChartRouterPodStartsTheMeshEndpointFirst(t *testing.T) {
 	}
 }
 
-// measuredBaseAllowlist is the node image's measured base, with the digests
+// measuredBaseAllowlist is the node image's measured base, with the values
 // mkosi.sync substitutes at build time.
-func measuredBaseAllowlist(t *testing.T, digests map[string]string) *pkgallowlist.Allowlist {
+func measuredBaseAllowlist(t *testing.T, filled map[string]string) *pkgallowlist.Allowlist {
 	t.Helper()
 	body, err := os.ReadFile("../../images/node-guest/worker/image-policy.yaml.in")
 	if err != nil {
 		t.Fatalf("read the measured base: %v", err)
 	}
 	rendered := string(body)
-	for placeholder, digest := range digests {
-		rendered = strings.ReplaceAll(rendered, placeholder, digest)
+	for placeholder, value := range filled {
+		rendered = strings.ReplaceAll(rendered, placeholder, value)
 	}
 	var doc struct {
 		Allowlist struct {

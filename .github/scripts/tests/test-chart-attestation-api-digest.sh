@@ -52,4 +52,34 @@ expect_failure bash "$script" get "$copy"
 expect_failure bash "$script" set "$new" "$copy"
 tests=$((tests + 1))
 
+# The Kata image's attester stage is the same pin, read and written the same way.
+dockerfile="$repo_dir/cmd/ta-kata/Dockerfile"
+[[ "$(bash "$script" get "$dockerfile")" == "$pinned" ]] || fail "cmd/ta-kata/Dockerfile attester digest != manifest attestation_api_digest $pinned"
+cp "$dockerfile" "$fixture/Dockerfile"
+bash "$script" set "$new" "$fixture/Dockerfile"
+[[ "$(bash "$script" get "$fixture/Dockerfile")" == "$new" ]] || fail "set did not take in the Dockerfile"
+[[ "$(diff "$dockerfile" "$fixture/Dockerfile" | grep -c '^[<>]')" -eq 2 ]] || fail "set changed more than the attester line"
+grep -qF "attestation-api@$new AS attester" "$fixture/Dockerfile" || fail "set dropped the stage name"
+# Each file has its own shape: an unnamed stage is not the attester stage, and
+# a chart scalar carries nothing after the digest.
+sed 's/ AS attester$//' "$dockerfile" >"$fixture/Dockerfile"
+expect_failure bash "$script" get "$fixture/Dockerfile"
+expect_failure bash "$script" set "$new" "$fixture/Dockerfile"
+sed -E 's/^([[:space:]]*pinnedDigest: sha256:[0-9a-f]{64})$/\1 AS attester/' "$pins" >"$copy"
+expect_failure bash "$script" get "$copy"
+expect_failure bash "$script" set "$new" "$copy"
+tests=$((tests + 1))
+
+# Without a file, set writes both copies, as a hand bump needs.
+tree="$fixture/tree"
+mkdir -p "$tree/.github/scripts" "$tree/charts/lib/files" "$tree/cmd/ta-kata"
+cp "$script" "$tree/.github/scripts/"
+cp "$pins" "$tree/charts/lib/files/components.yaml"
+cp "$dockerfile" "$tree/cmd/ta-kata/Dockerfile"
+bash "$tree/.github/scripts/chart-attestation-api-digest.sh" set "$new"
+for f in charts/lib/files/components.yaml cmd/ta-kata/Dockerfile; do
+  [[ "$(bash "$script" get "$tree/$f")" == "$new" ]] || fail "set without a file left $f behind"
+done
+tests=$((tests + 1))
+
 echo "chart-attestation-api-digest: $tests tests passed"

@@ -56,12 +56,14 @@ func NewClient(cfg Config, pins armtls.Pins) (*http.Client, crypto.PublicKey, er
 	if err != nil {
 		return nil, nil, err
 	}
+	// The source ParsePins resolved, read again as the client runs.
+	current := func() (armtls.Pins, error) {
+		return cmdsutil.TAPins(workloadclaims.TAPinsPath, cmdsutil.ImagePolicySource{File: cfg.MeasurementsConfig, JSON: cfg.MeasurementsConfigJSON})
+	}
 	tlsCfg, _, err := armtls.NewClientTLSConfig(&armtls.ClientConfig{
 		Policy: pins.VerifyPolicy(cfg.AttestationApiURL),
-		// Read per handshake (the source ParsePins resolved), so a
-		// long-running sidecar follows a Trust Authority upgrade.
 		Current: func() (*armtls.VerifyPolicy, error) {
-			p, err := cmdsutil.TAPins(workloadclaims.TAPinsPath, cmdsutil.ImagePolicySource{File: cfg.MeasurementsConfig, JSON: cfg.MeasurementsConfigJSON})
+			p, err := current()
 			return p.VerifyPolicy(cfg.AttestationApiURL), err
 		},
 		CertProvider: provider,
@@ -69,9 +71,12 @@ func NewClient(cfg Config, pins armtls.Pins) (*http.Client, crypto.PublicKey, er
 	if err != nil {
 		return nil, nil, fmt.Errorf("build Trust Authority client: %w", err)
 	}
+	// Read per request, so a long-running sidecar follows a Trust Authority
+	// upgrade and leaves a connection made to a build since retired.
+	base := &http.Transport{TLSClientConfig: tlsCfg, IdleConnTimeout: 30 * time.Second}
 	client, err := cmdsutil.NodeCDSChain(&http.Client{
 		Timeout:   cfg.RequestTimeout,
-		Transport: &http.Transport{TLSClientConfig: tlsCfg},
+		Transport: armtls.NewRetiringTransport(base, current, cfg.AttestationApiURL),
 	}, workloadclaims.TAAddressPath)
 	return client, pub, err
 }

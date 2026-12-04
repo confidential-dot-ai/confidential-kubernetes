@@ -1,6 +1,7 @@
 package volume
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -30,8 +31,10 @@ type createConfig struct {
 	workDir   string
 	jobs      int
 	mutable   bool
-	dryRun    bool
-	gate      taconn.MeshCAGate
+	// unencrypted builds an immutable volume with no dm-crypt layer.
+	unencrypted bool
+	dryRun      bool
+	gate        taconn.MeshCAGate
 
 	// run executes the build tools. Not a flag: tests set it so the whole
 	// create flow is exercised without erofs-utils and cryptsetup installed.
@@ -39,11 +42,11 @@ type createConfig struct {
 }
 
 func newCreateCmd(o *options) *cobra.Command {
-	cfg := createConfig{gate: taconn.MeshCAGate{What: "volume key"}}
+	cfg := createConfig{gate: taconn.MeshCAGate{What: "volume key blob"}}
 	cmd := &cobra.Command{
 		Use:   "create",
-		Short: "Build an encrypted volume and store its key",
-		Long: `Build an encrypted image at --out and store its key at --path in the Trust Authority
+		Short: "Build a volume and store its key blob",
+		Long: `Build an image at --out and store its key blob at --path in the Trust Authority
 secret store.
 
 By default the volume is immutable: --source is packaged into an erofs image
@@ -54,8 +57,12 @@ With --mutable the volume is a writable ext4 of --size bytes, preloaded from
 --source when one is given. A mutable volume has no integrity protection: the
 host can flip bits or roll it back, and c8s cannot detect that.
 
-The image is written as ciphertext and can travel by any means, including
-through the untrusted host. Attach it to the node as a raw block device whose
+With --unencrypted an immutable volume is built without encryption, for public
+data such as open model weights: the host can read it, and every read is still
+checked against the root hash, which the Trust Authority holds in place of a key.
+
+An encrypted image is ciphertext, and an unencrypted one is public, so either
+can travel by any means, including through the untrusted host. Attach it to the node as a raw block device whose
 disk serial is c8s-vol-<name>. On QEMU/KVM, cold-plug virtio-blk at VM launch
 or hot-attach scsi-hd on a virtio-scsi controller provisioned at launch.
 'c8s volume attach' requires a Linux node with LIO support and is unsupported
@@ -63,7 +70,9 @@ on the c8s node image. See docs/volumes.md for attachment recipes.
 
 The key is generated here and exists in exactly two places: the Trust Authority process, and
 the escrow file. A Trust Authority restart empties the store, and without the escrow file
-the volume is unopenable — keep it somewhere durable and access-controlled.
+the volume is unopenable — keep it somewhere durable and access-controlled. An
+unencrypted volume's escrow file holds no key, but its root hash decides what
+pods read, so keep it where nobody can edit it.
 
 The write names the Trust Authority it trusts with --mesh-ca: the mesh CA Trust Authority serves must be
 one you pinned, or the key is refused. --force writes without that check.`,
@@ -80,6 +89,7 @@ one you pinned, or the key is refused. --force writes without that check.`,
 	f.StringVar(&cfg.escrowOut, "escrow-out", "", "where to write the key blob you must keep (required)")
 	f.StringVar(&cfg.node, "node", "", "node holding the device; emitted as a nodeSelector on the printed annotations")
 	f.BoolVar(&cfg.mutable, "mutable", false, "build a writable ext4 volume instead of an immutable, verified one")
+	f.BoolVar(&cfg.unencrypted, "unencrypted", false, "build an immutable volume without encryption, for data the host may read")
 	f.StringVar(&cfg.size, "size", "", "mutable filesystem size, e.g. 50Gi (default: inferred from --source; required without one)")
 	f.StringVar(&cfg.workDir, "work-dir", "", "directory for build intermediates (default: a temp dir); they are removed either way")
 	f.IntVar(&cfg.jobs, "jobs", 0, "goroutines encrypting the image (default 0: one per CPU, at most 16)")
@@ -119,30 +129,7 @@ func runCreate(cmd *cobra.Command, o *options, cfg createConfig) error {
 		}
 	}
 
-	key, err := GenerateKey()
-	if err != nil {
-		return err
-	}
-	var blob Blob
-	var size uint64
-	var verity Verity
-	if cfg.mutable {
-		size, err = BuildMutable(cmd.Context(), MutableBuildConfig{
-			Source: cfg.source, Out: cfg.out, Key: key, Size: cfg.sizeBytes, WorkDir: cfg.workDir, Run: cfg.run, Jobs: cfg.jobs,
-		})
-		if err != nil {
-			return err
-		}
-		blob, err = NewMutableBlob(cfg.name, key)
-	} else {
-		verity, err = Build(cmd.Context(), BuildConfig{
-			Source: cfg.source, Out: cfg.out, Key: key, WorkDir: cfg.workDir, Run: cfg.run, Jobs: cfg.jobs,
-		})
-		if err != nil {
-			return err
-		}
-		blob, err = NewBlob(cfg.name, key, verity)
-	}
+	blob, size, verity, err := buildVolume(cmd.Context(), cfg)
 	if err != nil {
 		return err
 	}
@@ -156,8 +143,8 @@ func runCreate(cmd *cobra.Command, o *options, cfg createConfig) error {
 
 	out := cmd.OutOrStdout()
 	if cfg.dryRun {
-		fmt.Fprintf(out, "built %s (%s); key escrowed to %s; Trust Authority not called\n",
-			cfg.out, buildSummary(cfg.mutable, size, verity), cfg.escrowOut)
+		fmt.Fprintf(out, "built %s (%s); key blob escrowed to %s; Trust Authority not called\n",
+			cfg.out, buildSummary(cfg, size, verity), cfg.escrowOut)
 		return nil
 	}
 
@@ -167,12 +154,49 @@ func runCreate(cmd *cobra.Command, o *options, cfg createConfig) error {
 		}
 		return notStored(err, cfg, path, "retry with")
 	}
-	if err := putBlob(cmd.Context(), hc, strings.TrimRight(o.URL, "/"), path, blob, signer); err != nil {
+	if err := putBlob(cmd.Context(), hc, strings.TrimRight(o.URL, "/"), path, blob, signer); errors.Is(err, errReplicaSet) {
+		return notStored(err, cfg, path, "run")
+	} else if err != nil {
 		return err
 	}
 
 	printResult(out, cfg, path, size, verity)
 	return nil
+}
+
+// buildVolume builds the image cfg describes and returns its blob, with the
+// size of a mutable volume or the tree of an immutable one.
+func buildVolume(ctx context.Context, cfg createConfig) (Blob, uint64, Verity, error) {
+	if cfg.unencrypted {
+		verity, err := BuildUnencrypted(ctx, UnencryptedBuildConfig{Source: cfg.source, Out: cfg.out, Run: cfg.run})
+		if err != nil {
+			return Blob{}, 0, Verity{}, err
+		}
+		blob, err := NewUnencryptedBlob(cfg.name, verity)
+		return blob, 0, verity, err
+	}
+	key, err := GenerateKey()
+	if err != nil {
+		return Blob{}, 0, Verity{}, err
+	}
+	if cfg.mutable {
+		size, err := BuildMutable(ctx, MutableBuildConfig{
+			Source: cfg.source, Out: cfg.out, Key: key, Size: cfg.sizeBytes, WorkDir: cfg.workDir, Run: cfg.run, Jobs: cfg.jobs,
+		})
+		if err != nil {
+			return Blob{}, 0, Verity{}, err
+		}
+		blob, err := NewMutableBlob(cfg.name, key)
+		return blob, size, Verity{}, err
+	}
+	verity, err := Build(ctx, BuildConfig{
+		Source: cfg.source, Out: cfg.out, Key: key, WorkDir: cfg.workDir, Run: cfg.run, Jobs: cfg.jobs,
+	})
+	if err != nil {
+		return Blob{}, 0, Verity{}, err
+	}
+	blob, err := NewBlob(cfg.name, key, verity)
+	return blob, 0, verity, err
 }
 
 // notStored explains a failure after the image and escrow exist but before the
@@ -189,10 +213,18 @@ func validateCreate(cfg *createConfig) (string, error) {
 	case cfg.out == "":
 		return "", fmt.Errorf("--out is required")
 	case cfg.escrowOut == "":
-		return "", fmt.Errorf("--escrow-out is required: it is the only copy of the key outside Trust Authority")
+		return "", fmt.Errorf("--escrow-out is required: it is the only copy of the key blob outside Trust Authority")
 	}
 	if cfg.jobs < 0 {
 		return "", fmt.Errorf("--jobs must not be negative")
+	}
+	if cfg.unencrypted {
+		switch {
+		case cfg.mutable:
+			return "", fmt.Errorf("--unencrypted is only valid for an immutable volume: a mutable one has no tree, so it would have no protection at all")
+		case cfg.jobs != 0, cfg.workDir != "":
+			return "", fmt.Errorf("--jobs and --work-dir are only valid for an encrypted volume: --unencrypted builds in place at --out")
+		}
 	}
 	if !cfg.mutable {
 		if cfg.source == "" {
@@ -254,21 +286,27 @@ func writeEscrow(dest string, blob Blob) error {
 }
 
 // buildSummary is the one-line description of what a build produced: a size
-// for mutable, a block count for immutable.
-func buildSummary(mutable bool, size uint64, v Verity) string {
-	if mutable {
+// for mutable, a block count for immutable, and whether the host can read it.
+func buildSummary(cfg createConfig, size uint64, v Verity) string {
+	if cfg.mutable {
 		return fmt.Sprintf("%s, mutable, read-write", resource.NewQuantity(int64(size), resource.BinarySI))
+	}
+	if cfg.unencrypted {
+		return fmt.Sprintf("%d data blocks, unencrypted", v.DataBlocks)
 	}
 	return fmt.Sprintf("%d data blocks", v.DataBlocks)
 }
 
 func printResult(w io.Writer, cfg createConfig, path string, size uint64, v Verity) {
-	fmt.Fprintf(w, "+ %s (%s)\n", cfg.out, buildSummary(cfg.mutable, size, v))
+	fmt.Fprintf(w, "+ %s (%s)\n", cfg.out, buildSummary(cfg, size, v))
 	if cfg.mutable {
 		fmt.Fprintf(w, "  mutable volumes have no integrity protection: the host can flip bits or roll back undetected\n")
 	}
-	fmt.Fprintf(w, "+ key stored at %s\n", path)
-	fmt.Fprintf(w, "+ key escrowed to %s — keep it; a Trust Authority restart needs it\n\n", cfg.escrowOut)
+	if cfg.unencrypted {
+		fmt.Fprintf(w, "  unencrypted: the host can read the contents; every read is still checked against the root hash\n")
+	}
+	fmt.Fprintf(w, "+ key blob stored at %s\n", path)
+	fmt.Fprintf(w, "+ key blob escrowed to %s — keep it; a Trust Authority restart needs it\n\n", cfg.escrowOut)
 
 	fmt.Fprintf(w, "Attach %s to the node as a raw block device with serial %s%s.\n\n", cfg.out, SerialPrefix, cfg.name)
 

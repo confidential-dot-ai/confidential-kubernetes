@@ -49,6 +49,8 @@ allowlist:
       # what the injector builds for that container over the image's
       # entrypoint (internal/webhook, TestComponentEntriesAdmitTheInjectedArgv).
       # An args or mounts policy is any only where the pod chooses them.
+      # An env policy names what containerd, the image and the kubelet set,
+      # so the pod adds no variable.
       c8s-mesh-endpoint:
         label: "armtls-mesh"
         containers:
@@ -311,9 +313,33 @@ allowlist:
             image: "@OPERATOR_REPO@@@OPERATOR_DIGEST@"
             role: "acme"
             command: {policy: exact, argv: ["/c8s", "acme"]}
-            # Per cluster: the domains it proves, the ACME directory it uses
-            # and the account it registers.
-            args: {policy: any}
+            # Its inputs are the node's launch files and the route manifest
+            # ta-attest publishes on pod loopback.
+            args:
+              policy: exact
+              argv:
+                - "--domains-file=/run/c8s-node/router/hostnames"
+                - "--acme-email-file=/run/c8s-node/router/acme-email"
+                - "--acme-directory-url-file=/run/c8s-node/router/acme-directory-url"
+                - "--standby-cert-dir=/etc/c8s/certs"
+                - "--challenge-port=8402"
+                - "--http-port=8080"
+                - "--route-publication-port=8800"
+                - "--ready-port=8403"
+            env:
+              policy: match
+              variables:
+                HOSTNAME: {present: true}
+                KUBERNETES_PORT: {present: true}
+                KUBERNETES_PORT_443_TCP: {present: true}
+                KUBERNETES_PORT_443_TCP_ADDR: {present: true}
+                KUBERNETES_PORT_443_TCP_PORT: {exact: "443"}
+                KUBERNETES_PORT_443_TCP_PROTO: {exact: "tcp"}
+                KUBERNETES_SERVICE_HOST: {present: true}
+                KUBERNETES_SERVICE_PORT: {exact: "443"}
+                KUBERNETES_SERVICE_PORT_HTTPS: {exact: "443"}
+                PATH: {exact: "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"}
+                SSL_CERT_FILE: {exact: "/etc/ssl/certs/ca-certificates.crt"}
             # Its own leaf's volumes, the member credential it stands by for
             # and the node's launch inputs: the ACME key is the one credential
             # this role mints for itself, and it is written apart from the
@@ -346,52 +372,42 @@ allowlist:
             image: "@OPERATOR_REPO@@@OPERATOR_DIGEST@"
             role: "upstream"
             command: {policy: exact, argv: ["/c8s", "ta-attest"]}
-            # Per cluster: the upstream it fronts and the leaf it binds.
-            args: {policy: any}
-            mounts:
+            # Its inputs are the node's launch files and the leaves the pod's
+            # volumes hold.
+            args:
               policy: exact
-              rules:
-                - destination: "/etc/c8s/certs"
-                  kind: "emptyDir"
-                  source: "c8s-certs"
-                - destination: "/run/nri-image-policy"
-                  kind: "host"
-                  source: "/run/nri-image-policy"
-                  readOnly: true
-                - destination: "/run/c8s-node"
-                  kind: "host"
-                  source: "/run/c8s-node"
-                  readOnly: true
-          # The webpki front door's attestation sidecar reads the Secret the
-          # front door serves.
-          - digest: "@OPERATOR_DIGEST@"
-            image: "@OPERATOR_REPO@@@OPERATOR_DIGEST@"
-            role: "upstream"
-            command: {policy: exact, argv: ["/c8s", "ta-attest"]}
-            args: {policy: any}
-            mounts:
-              policy: exact
-              rules:
-                - destination: "/etc/c8s/certs"
-                  kind: "emptyDir"
-                  source: "c8s-certs"
-                - destination: "/mnt/c8s-data/public-tls"
-                  kind: "data"
-                  source: "public-tls"
-                - destination: "/run/nri-image-policy"
-                  kind: "host"
-                  source: "/run/nri-image-policy"
-                  readOnly: true
-                - destination: "/run/c8s-node"
-                  kind: "host"
-                  source: "/run/c8s-node"
-                  readOnly: true
-          # The acme front door's attestation sidecar reads that leaf as well.
-          - digest: "@OPERATOR_DIGEST@"
-            image: "@OPERATOR_REPO@@@OPERATOR_DIGEST@"
-            role: "upstream"
-            command: {policy: exact, argv: ["/c8s", "ta-attest"]}
-            args: {policy: any}
+              argv:
+                - "--host=127.0.0.1"
+                - "--port=8800"
+                - "--platform=@PLATFORM@"
+                - "--generation=@GENERATION@"
+                - "--attestation-api-url=unix:///run/nri-image-policy/attestation-api.sock"
+                - "--front-door-mode-file=/run/c8s-node/router/front-door-mode"
+                - "--serving-cert-file=/etc/c8s/certs/tls.crt"
+                - "--acme-serving-cert-file=/etc/c8s-acme-tls/cert.pem"
+                - "--measured-policies-file=/run/nri-image-policy/measured-policies"
+                - "--image-policy-file=/run/c8s-node/ta.json"
+                - "--operator-keys-file=/run/c8s-node/operator-pubkey"
+                - "--routes-poll-interval=30s"
+                - "--routing-host=127.0.0.1"
+                - "--routing-port=8802"
+                - "--backend-timeout=1h"
+                - "--reserved-paths=/allowlist,/.well-known/c8s/,/.well-known/acme-challenge/,/v1/discovery,/.well-known/ta-cert.pem,/.well-known/mesh-ca.pem,/readyz,/healthz"
+                - "--publish-routes"
+            env:
+              policy: match
+              variables:
+                HOSTNAME: {present: true}
+                KUBERNETES_PORT: {present: true}
+                KUBERNETES_PORT_443_TCP: {present: true}
+                KUBERNETES_PORT_443_TCP_ADDR: {present: true}
+                KUBERNETES_PORT_443_TCP_PORT: {exact: "443"}
+                KUBERNETES_PORT_443_TCP_PROTO: {exact: "tcp"}
+                KUBERNETES_SERVICE_HOST: {present: true}
+                KUBERNETES_SERVICE_PORT: {exact: "443"}
+                KUBERNETES_SERVICE_PORT_HTTPS: {exact: "443"}
+                PATH: {exact: "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"}
+                SSL_CERT_FILE: {exact: "/etc/ssl/certs/ca-certificates.crt"}
             mounts:
               policy: exact
               rules:

@@ -24,11 +24,11 @@ import (
 	"github.com/confidential-dot-ai/attestation-go/refvalues"
 	"github.com/confidential-dot-ai/attestation-go/remote/mockapi"
 	"github.com/confidential-dot-ai/attestation-go/runtimemeasure"
-	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cdschain"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/taha"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/armtls"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/attestclient"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/cdschain"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/cdspin"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/workloadclaims"
 )
@@ -346,5 +346,40 @@ func TestPrepareCDSPinsKeepsTheInodePodsMount(t *testing.T) {
 	}
 	if string(seen) != string(want) || string(seen) == "pins of the previous run" {
 		t.Fatalf("a pod mounted before the restart reads %q", seen)
+	}
+}
+
+// The allowlist pull names the pinned chain on every request and takes only
+// an answer that names it back.
+func TestChainPullIsHeldToThePinnedChain(t *testing.T) {
+	pin := "0:" + strings.Repeat("ab", 32)
+	var sent atomic.Value
+	var silent atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sent.Store(r.Header.Get(cdspin.Header))
+		if !silent.Load() {
+			w.Header().Set(cdspin.Header, r.Header.Get(cdspin.Header))
+		}
+	}))
+	defer srv.Close()
+	c := &chainPins{raw: pin}
+	c.pull.Store(&http.Transport{})
+	pull := func() error {
+		req, err := http.NewRequest(http.MethodGet, srv.URL+"/allowlist", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := c.RoundTrip(req)
+		if err == nil {
+			_ = resp.Body.Close()
+		}
+		return err
+	}
+	if err := pull(); err != nil || sent.Load() != pin {
+		t.Fatalf("a pull from the pinned chain: sent %v, err %v", sent.Load(), err)
+	}
+	silent.Store(true)
+	if err := pull(); !errors.Is(err, cdspin.ErrOtherGenesis) {
+		t.Fatalf("an answer that names no chain: %v", err)
 	}
 }

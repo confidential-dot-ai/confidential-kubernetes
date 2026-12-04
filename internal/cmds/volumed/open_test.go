@@ -22,6 +22,9 @@ type fakeOps struct {
 
 	cryptOpen, verityOpen, mounted map[string]bool
 
+	// verityLower records the device each verity mapping was stacked on.
+	verityLower map[string]string
+
 	// cryptRO records the read-only flag each crypt mapping was opened with,
 	// and mounts the (fsType, readOnly) of each Mount call.
 	cryptRO map[string]bool
@@ -44,10 +47,11 @@ type mountCall struct {
 
 func newOps() *fakeOps {
 	return &fakeOps{
-		cryptOpen:  map[string]bool{},
-		verityOpen: map[string]bool{},
-		mounted:    map[string]bool{},
-		cryptRO:    map[string]bool{},
+		cryptOpen:   map[string]bool{},
+		verityOpen:  map[string]bool{},
+		verityLower: map[string]string{},
+		mounted:     map[string]bool{},
+		cryptRO:     map[string]bool{},
 	}
 }
 
@@ -107,7 +111,7 @@ func (f *fakeOps) CryptClose(ctx context.Context, mapper string) error {
 	return nil
 }
 
-func (f *fakeOps) VerityOpen(ctx context.Context, _, mapper string, _ volume.Verity) error {
+func (f *fakeOps) VerityOpen(ctx context.Context, lower, mapper string, _ volume.Verity) error {
 	if err := f.ctxErr(ctx); err != nil {
 		return err
 	}
@@ -117,6 +121,7 @@ func (f *fakeOps) VerityOpen(ctx context.Context, _, mapper string, _ volume.Ver
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.verityOpen[mapper] = true
+	f.verityLower[mapper] = lower
 	return nil
 }
 
@@ -1220,5 +1225,140 @@ func TestOpenRejectsAnotherVolumeBlob(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func testUnencryptedRequest(t *testing.T) Request {
+	t.Helper()
+	req := testRequest(t)
+	blob, err := volume.NewUnencryptedBlob("weights", *req.Blob.Verity)
+	if err != nil {
+		t.Fatalf("blob: %v", err)
+	}
+	req.Blob = blob
+	return req
+}
+
+func TestOpenUnencryptedStacksVerityOnTheDevice(t *testing.T) {
+	ops := newOps()
+	o := testOpener(t, ops)
+	req := testUnencryptedRequest(t)
+	if err := o.Open(t.Context(), req); err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	if got := ops.sequence(); got != "VerityOpen,MountRO" {
+		t.Fatalf("sequence = %q", got)
+	}
+	if lower := ops.verityLower["c8s-verity-"+testPodUID+"-weights"]; lower != req.Device {
+		t.Errorf("verity stacked on %q, want the volume's device", lower)
+	}
+	if m := ops.mounts[0]; m.fsType != fsTypeErofs || !m.readOnly || !strings.HasSuffix(m.source, "c8s-verity-"+testPodUID+"-weights") {
+		t.Errorf("mount = %+v, want the verity device read-only", m)
+	}
+
+	o.Close(t.Context(), testPodUID, "weights")
+	if got := ops.sequence(); got != "VerityOpen,MountRO,Unmount,VerityClose" {
+		t.Errorf("sequence = %q", got)
+	}
+	if c, v, m := ops.leaked(); c != 0 || v != 0 || m != 0 {
+		t.Errorf("leaked crypt=%d verity=%d mounts=%d", c, v, m)
+	}
+}
+
+func TestOpenUnencryptedUnwindsEveryCompletedStepOnFailure(t *testing.T) {
+	for _, tc := range []struct{ failOn, wantSeq string }{
+		{"VerityOpen", "VerityOpen"},
+		{"MountRO", "VerityOpen,MountRO,VerityClose"},
+	} {
+		ops := newOps()
+		ops.failOn = tc.failOn
+		o := testOpener(t, ops)
+		if err := o.Open(t.Context(), testUnencryptedRequest(t)); err == nil {
+			t.Fatalf("%s: open succeeded despite failure", tc.failOn)
+		}
+		if got := ops.sequence(); got != tc.wantSeq {
+			t.Errorf("%s: sequence = %q, want %q", tc.failOn, got, tc.wantSeq)
+		}
+		if c, v, m := ops.leaked(); c != 0 || v != 0 || m != 0 {
+			t.Errorf("%s: leaked crypt=%d verity=%d mounts=%d", tc.failOn, c, v, m)
+		}
+	}
+}
+
+// The verity mapping holds an unencrypted volume's device, so it is what a
+// close must confirm gone before the record goes.
+func TestCloseKeepsAnUnencryptedVolumeWhoseVerityRefusesToClose(t *testing.T) {
+	ops := newOps()
+	o := testOpener(t, ops)
+	o.Records = newRecords()
+	if err := o.Open(t.Context(), testUnencryptedRequest(t)); err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	ops.failOn = "VerityClose"
+	o.Close(t.Context(), testPodUID, "weights")
+	if o.Len() != 1 || len(o.Records.(*fakeRecords).all()) != 1 {
+		t.Fatal("a volume whose verity mapping is still open was forgotten")
+	}
+}
+
+// An encrypted and an unencrypted blob of one root hash are different volumes:
+// a pod holding one is not handed the other.
+func TestOpenRefusesAnEncryptionFlipOnAnOpenVolume(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		first, second func(*testing.T) Request
+	}{
+		{"encrypted then unencrypted", testRequest, testUnencryptedRequest},
+		{"unencrypted then encrypted", testUnencryptedRequest, testRequest},
+	} {
+		o := testOpener(t, newOps())
+		if err := o.Open(t.Context(), tc.first(t)); err != nil {
+			t.Fatalf("%s: first open: %v", tc.name, err)
+		}
+		if err := o.Open(t.Context(), tc.second(t)); !errors.Is(err, ErrNotAuthorized) {
+			t.Errorf("%s: got %v, want ErrNotAuthorized", tc.name, err)
+		}
+	}
+}
+
+func TestUnencryptedOpensShareADevice(t *testing.T) {
+	root, otherUID := conflictTree(t)
+	ops := newOps()
+	o := &Opener{Ops: ops, Targets: KubeletTargets{Root: root}}
+	first := testUnencryptedRequest(t)
+	second := testUnencryptedRequest(t)
+	second.Pod = testPod(otherUID)
+	if err := o.Open(t.Context(), first); err != nil {
+		t.Fatalf("first open: %v", err)
+	}
+	if err := o.Open(t.Context(), second); err != nil {
+		t.Fatalf("second reader of the device: %v", err)
+	}
+	if len(ops.verityOpen) != 2 {
+		t.Errorf("%d verity mappings, want one per pod", len(ops.verityOpen))
+	}
+}
+
+// A restarted volumed keeps an unencrypted volume whose pod is still there,
+// and closes it once the pod goes.
+func TestAdoptKeepsAnUnencryptedVolumeWhosePodIsStillThere(t *testing.T) {
+	ops := newOps()
+	o := testOpener(t, ops)
+	o.Records = newRecords()
+	if err := o.Open(t.Context(), testUnencryptedRequest(t)); err != nil {
+		t.Fatalf("open: %v", err)
+	}
+
+	next := restart(o, ops)
+	got := next.Adopt(t.Context(), livenessFor{live: map[string]bool{testPodUID: true}})
+	if got.Adopted != 1 || got.Closed != 0 || len(got.Stuck) != 0 {
+		t.Fatalf("reconciliation = %+v, want the volume adopted", got)
+	}
+	if _, v, m := ops.leaked(); v != 1 || m != 1 {
+		t.Fatalf("a live pod's volume was torn down: verity=%d mounts=%d", v, m)
+	}
+	next.Close(t.Context(), testPodUID, "weights")
+	if c, v, m := ops.leaked(); c != 0 || v != 0 || m != 0 {
+		t.Errorf("leaked crypt=%d verity=%d mounts=%d", c, v, m)
 	}
 }

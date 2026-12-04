@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/x509"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -18,6 +19,7 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/allowlistclient"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/armtls"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/attestclient"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/types"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/workloadclaims"
 )
 
@@ -30,7 +32,8 @@ import (
 //     certificate under the pod's bound key, or an allowlist policy other than
 //     the one the leaf is stamped with;
 //   - in a guest, a changed pod snapshot renews at once;
-//   - a generation that stops validating is withdrawn, even mid-request.
+//   - a generation that stops validating is withdrawn, even mid-request, and
+//     so is one the Trust Authority refuses to renew.
 func renewLoop(
 	ctx context.Context,
 	cfg config,
@@ -259,7 +262,7 @@ func (r *renewer) renew(ctx context.Context) error {
 		return err
 	}
 	if err != nil {
-		if withdrawalErr := r.creds.withdrawUnusable(time.Now()); withdrawalErr != nil {
+		if withdrawalErr := r.creds.withdrawAfterFailure(err, time.Now()); withdrawalErr != nil {
 			return withdrawalErr
 		}
 	}
@@ -291,7 +294,7 @@ func (r *renewer) scheduleAfterSuccess(previousExpiry time.Time) {
 func (r *renewer) retryWithoutCredentials(requestErr error) {
 	retry := r.unpublishedRetry.NextBackOff()
 	if r.refusals > 0 {
-		retry = refusedRetryInterval(r.cfg, r.refusals)
+		retry = refusedRetryInterval(r.cfg, r.refusals, requestErr)
 	}
 	slog.Error("certificate request failed, still nothing published", "error", requestErr, "retry_in", retry)
 	r.retryPending = true
@@ -300,7 +303,7 @@ func (r *renewer) retryWithoutCredentials(requestErr error) {
 
 func (r *renewer) retryRenewal(requestErr error) {
 	r.renewalFailures++
-	retry := renewalRetryInterval(r.cfg, r.creds.current, r.renewalFailures, r.refusals)
+	retry := renewalRetryInterval(r.cfg, r.creds.current, r.renewalFailures, r.refusals, requestErr)
 	slog.Error("certificate renewal failed, retrying", "error", requestErr, "retry_in", retry, "failures", r.renewalFailures, "published", r.hasPublished())
 	r.retryPending = true
 	r.scheduleRenewal(retry)
@@ -398,13 +401,14 @@ func unnamedPollInterval(cfg config, g *generation, unnamedRuns int) time.Durati
 
 // renewalRetryInterval is the delay after a failed renewal: exponential from
 // renewalRetryBase so a Trust Authority outage is not hammered, or refusedRetryInterval
-// after a refusal, but never slower than the ordinary pacing, which is itself
-// bounded by the published generation's remaining lifetime.
-func renewalRetryInterval(cfg config, g *generation, failures, refusals int) time.Duration {
+// after a refusal ending in requestErr, but never slower than the ordinary
+// pacing, which is itself bounded by the published generation's remaining
+// lifetime.
+func renewalRetryInterval(cfg config, g *generation, failures, refusals int, requestErr error) time.Duration {
 	expiry := generationExpiry(g)
 	ceiling := ordinaryRenewalInterval(cfg, expiry, expiry)
 	if refusals > 0 {
-		return min(refusedRetryInterval(cfg, refusals), ceiling)
+		return min(refusedRetryInterval(cfg, refusals, requestErr), ceiling)
 	}
 	delay := renewalRetryBase
 	for i := 1; i < failures && delay < ceiling; i++ {
@@ -426,6 +430,21 @@ func refused(err error) bool {
 	return errors.Is(err, workloadclaims.ErrSandboxRefused)
 }
 
+// refusedByTA reports a Trust Authority refusal that ends the published
+// generation: 403 measurement_denied, which the TA answers only after the
+// evidence verified, when the node or Pod image it measured is no longer
+// admitted. csr_denied cannot be told apart from a refusal given before the
+// requester is authenticated, or from an inventory the TA did not reach, so
+// it, like every other failure, keeps the generation and retries.
+func refusedByTA(err error) bool {
+	var status *attestclient.StatusError
+	if !errors.As(err, &status) || status.Status != http.StatusForbidden {
+		return false
+	}
+	var refusal types.ErrorResponse
+	return json.Unmarshal([]byte(status.Body), &refusal) == nil && refusal.Error == types.ErrorCodeMeasurementDenied
+}
+
 // consecutiveRefusals is the consecutive refusal count after a request that
 // ended in err.
 func consecutiveRefusals(refusals int, err error) int {
@@ -435,18 +454,28 @@ func consecutiveRefusals(refusals int, err error) int {
 	return 0
 }
 
-// refusedRetryInterval is the delay after the refusals-th refusal in a row:
-// --initial-retry-interval doubled per refusal up to maxRefusedRetryInterval,
-// less up to half of it at random so the refused pods of a node spread out.
-func refusedRetryInterval(cfg config, refusals int) time.Duration {
+// refusedRetryInterval is the delay after the refusals-th refusal in a row,
+// the last ending in requestErr: --initial-retry-interval doubled per refusal
+// up to maxRefusedRetryInterval, less up to half of it at random so the
+// refused pods of a node spread out. A refusal by the node's own inventory
+// caps at --unnamed-renew-interval instead: the inventory refuses a pod while
+// the node still refuses one of its containers, which lasts until the node
+// applies the allowlist write that admits it (the Trust Authority's
+// --allowlist-node-delay, 90s by default), and the pod should get its name
+// soon after.
+func refusedRetryInterval(cfg config, refusals int, requestErr error) time.Duration {
+	limit := maxRefusedRetryInterval
+	if errors.Is(requestErr, workloadclaims.ErrSandboxRefused) && cfg.UnnamedRenewInterval > 0 {
+		limit = min(limit, cfg.UnnamedRenewInterval)
+	}
 	delay := cfg.InitialRetryInterval
 	if delay <= 0 {
 		delay = defaultInitialRetryInterval
 	}
-	for i := 1; i < refusals && delay < maxRefusedRetryInterval; i++ {
+	for i := 1; i < refusals && delay < limit; i++ {
 		delay *= 2
 	}
-	delay = min(delay, maxRefusedRetryInterval)
+	delay = min(delay, limit)
 	return delay - time.Duration(mrand.Int64N(int64(delay)/2+1))
 }
 

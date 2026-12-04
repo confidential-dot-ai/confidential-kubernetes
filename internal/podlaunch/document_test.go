@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/registrymirror"
 )
 
 // Every refusal of the document's own fields, one row per check.
@@ -29,6 +31,9 @@ func TestValidateDocumentFields(t *testing.T) {
 		{"SNP registers", func(d *Document) { d.Image.Platform = "snp" }, "a sev-snp image pins no RTMRs"},
 		{"oversized key", func(d *Document) { d.PodOperatorPublicKey = strings.Repeat("k", maxLaunchKeySize+1) }, "launch public key is too large"},
 		{"Trust Authority chain pin", func(d *Document) { d.TA.Chain = "not-a-pin" }, "ta.chain"},
+		{"registry mirror", func(d *Document) {
+			d.RegistryMirrors = []registrymirror.Mirror{{Registry: "ghcr.io", Endpoint: "ftp://10.0.0.10:5000"}}
+		}, "registryMirrors[0].endpoint"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			doc, _, _ := testPodDocument(t, "tdx")

@@ -109,7 +109,7 @@ unix://{{ include "router.inventoryDir" . }}/attestation-api.sock
   (printf "--discovery-ta-cert-url=%s" (include "router.taCertPath" .))
   "--discovery-public-tls-mode=ta"
   (printf "--discovery-mesh-ca-url=%s" (include "router.meshCAPath" .))
-  "--ca-watch-interval=1m"
+  "--ca-watch-interval=10s"
   | toJson -}}
 {{- end -}}
 

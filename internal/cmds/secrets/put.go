@@ -4,12 +4,15 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 
 	"github.com/spf13/cobra"
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/taconn"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/taha"
 	intsecrets "github.com/confidential-dot-ai/confidential-kubernetes/internal/secrets"
 	pkgallowlist "github.com/confidential-dot-ai/confidential-kubernetes/pkg/allowlist"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/cdschain"
 )
 
 func newPutCmd(o *options) *cobra.Command {
@@ -46,6 +49,11 @@ reaches a running pod when that pod next restarts.`,
 			if err != nil {
 				return err
 			}
+			// The path travels in the request URL, where ? and # end it: the
+			// value would be written at a shorter path than the one named.
+			if strings.ContainsAny(path, "?#") {
+				return fmt.Errorf("secret path %q contains ? or #, which the request URL cannot carry", path)
+			}
 			value, err := readValue(cmd, fromFile)
 			if err != nil {
 				return err
@@ -77,6 +85,9 @@ reaches a running pod when that pod next restarts.`,
 			if err != nil {
 				return err
 			}
+			if res.Sealed != "" {
+				return putEntry(cmd, o, path, res.Sealed, overwrite, len(value))
+			}
 			if res.Created {
 				fmt.Fprintf(cmd.OutOrStdout(), "+ %s (new)\n", path)
 				fmt.Fprintf(cmd.OutOrStdout(), "wrote %d bytes to %s\n", len(value), path)
@@ -104,6 +115,26 @@ reaches a running pod when that pod next restarts.`,
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "print the intended change without calling Trust Authority")
 	gate.BindFlags(cmd.Flags())
 	return cmd
+}
+
+// putEntry names a value a replica set sealed in a secret entry: only then
+// do replicas release it.
+func putEntry(cmd *cobra.Command, o *options, path, sealed string, overwrite bool, n int) error {
+	h, err := cdschain.ParseHash(sealed)
+	if err != nil {
+		return fmt.Errorf("the replica answered no sealed value: %w", err)
+	}
+	handled, err := taha.WriteSecret(cmd.Context(), &o.Options, path, &h, overwrite)
+	if err != nil {
+		// The cause says whether the entry may have been applied; either way
+		// the sealed value stays in the store.
+		return fmt.Errorf("%w (the replica sealed the value: it is released only if a secret entry names it at %s)", err, path)
+	}
+	if !handled {
+		return fmt.Errorf("the replica sealed the value but answers no HA status at %s: no secret entry was written, so %s is unchanged", o.URL, path)
+	}
+	fmt.Fprintf(cmd.OutOrStdout(), "wrote %d bytes to %s\n", n, path)
+	return nil
 }
 
 // describe names a stored value by what put it there, for the line an operator

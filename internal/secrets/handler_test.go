@@ -85,9 +85,14 @@ type fakeInventory struct {
 	bySandbox    map[string][]workloadclaims.SandboxContainer
 	err          error
 	legacyMounts bool
+	// onKey runs when the inventory's key is asked for.
+	onKey func()
 }
 
 func (f *fakeInventory) InventoryKey(_ context.Context, host string) (*ecdsa.PublicKey, error) {
+	if f.onKey != nil {
+		f.onKey()
+	}
 	key, ok := f.keys[host]
 	if !ok {
 		return nil, fmt.Errorf("no inventory at %s", host)

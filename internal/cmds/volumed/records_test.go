@@ -58,11 +58,10 @@ func (f *fakeRecords) all() []Record {
 
 func testRecord() Record {
 	return recordFor(&mount{
-		pod:      testPod(testPodUID),
-		name:     "weights",
-		device:   "/dev/disk/by-id/virtio-c8s-vol-weights",
-		cryptDev: mapperName(cryptKind, testPodUID, "weights"),
-		target:   "/var/lib/kubelet/pods/" + testPodUID + "/volumes/kubernetes.io~empty-dir/c8s-volume-weights",
+		pod:    testPod(testPodUID),
+		name:   "weights",
+		device: "/dev/disk/by-id/virtio-c8s-vol-weights",
+		target: "/var/lib/kubelet/pods/" + testPodUID + "/volumes/kubernetes.io~empty-dir/c8s-volume-weights",
 	})
 }
 
@@ -179,12 +178,17 @@ func TestRecordRefusesWhatThisDaemonCouldNotHaveWritten(t *testing.T) {
 		"a mapper that is a path": func(r *Record) {
 			r.Mapper = "../../dev/mapper/" + mapperName(cryptKind, testPodUID, "weights")
 		},
-		"a pod uid that is not a uuid": func(r *Record) { r.Pod.UID = "pod" },
-		"a volume name with a slash":   func(r *Record) { r.Volume = "weights/../other" },
-		"no device":                    func(r *Record) { r.Device = "" },
-		"no target":                    func(r *Record) { r.Target = "" },
-		"a truncated commitment":       func(r *Record) { r.Commitment = "ab" },
-		"a commitment that is not hex": func(r *Record) { r.Commitment = strings.Repeat("zz", 32) },
+		"a pod uid that is not a uuid":             func(r *Record) { r.Pod.UID = "pod" },
+		"a volume name with a slash":               func(r *Record) { r.Volume = "weights/../other" },
+		"no device":                                func(r *Record) { r.Device = "" },
+		"no target":                                func(r *Record) { r.Target = "" },
+		"a truncated commitment":                   func(r *Record) { r.Commitment = "ab" },
+		"a commitment that is not hex":             func(r *Record) { r.Commitment = strings.Repeat("zz", 32) },
+		"an unencrypted volume on a crypt mapping": func(r *Record) { r.Unencrypted = true },
+		"a mutable unencrypted volume": func(r *Record) {
+			r.Unencrypted, r.Mutable = true, true
+			r.Mapper = mapperName(verityKind, testPodUID, "weights")
+		},
 	}
 	for name, mutate := range cases {
 		rec := testRecord()
@@ -207,6 +211,22 @@ func TestRecordRebuildsTheVolumeItDescribes(t *testing.T) {
 	}
 	if !m.mutable {
 		t.Error("a mutable volume was rebuilt as immutable, so teardown would unwind the wrong stack")
+	}
+	if recordFor(m) != rec {
+		t.Errorf("recording the rebuilt volume gives %+v, want %+v", recordFor(m), rec)
+	}
+}
+
+func TestRecordRebuildsAnUnencryptedVolumeOnItsVerityMapping(t *testing.T) {
+	rec := testRecord()
+	rec.Unencrypted = true
+	rec.Mapper = mapperName(verityKind, testPodUID, "weights")
+	m, err := rec.mount()
+	if err != nil {
+		t.Fatalf("mount: %v", err)
+	}
+	if !m.unencrypted || m.base() != rec.Mapper {
+		t.Errorf("rebuilt %+v, want the unencrypted volume held by its verity mapping", m)
 	}
 	if recordFor(m) != rec {
 		t.Errorf("recording the rebuilt volume gives %+v, want %+v", recordFor(m), rec)

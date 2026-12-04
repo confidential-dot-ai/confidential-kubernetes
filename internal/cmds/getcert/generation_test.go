@@ -842,3 +842,119 @@ func TestRecreatedPodBindsToTheReplacementCAKey(t *testing.T) {
 	}
 	assertReaderPaths(t, creds.volume, generation)
 }
+
+func TestClockSkewBounds(t *testing.T) {
+	t0 := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	cases := []struct {
+		name       string
+		notBefore  time.Time
+		t1         time.Time
+		lo, hi     time.Duration
+		wantSkewed bool
+	}{
+		{
+			name:      "in sync",
+			notBefore: t0,
+			t1:        t0.Add(500 * time.Millisecond),
+			lo:        -500 * time.Millisecond,
+			hi:        time.Second,
+		},
+		{
+			name:       "issuer behind",
+			notBefore:  t0.Add(-15 * time.Second),
+			t1:         t0.Add(time.Second),
+			lo:         -16 * time.Second,
+			hi:         -14 * time.Second,
+			wantSkewed: true,
+		},
+		{
+			name:       "issuer ahead",
+			notBefore:  t0.Add(4 * time.Second),
+			t1:         t0.Add(time.Second),
+			lo:         3 * time.Second,
+			hi:         5 * time.Second,
+			wantSkewed: true,
+		},
+		{
+			name:       "issuer behind, slow issuance",
+			notBefore:  t0.Add(-15 * time.Second),
+			t1:         t0.Add(30 * time.Second),
+			lo:         -45 * time.Second,
+			hi:         -14 * time.Second,
+			wantSkewed: true,
+		},
+		{
+			name:      "slow issuance hides skew within its round trip",
+			notBefore: t0.Add(10 * time.Second),
+			t1:        t0.Add(30 * time.Second),
+			lo:        -20 * time.Second,
+			hi:        11 * time.Second,
+		},
+		{
+			name:      "behind by the tolerance",
+			notBefore: t0.Add(-3 * time.Second),
+			t1:        t0,
+			lo:        -3 * time.Second,
+			hi:        -2 * time.Second,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			lo, hi := clockSkewBounds(tc.notBefore, t0, tc.t1)
+			if lo != tc.lo || hi != tc.hi {
+				t.Fatalf("bounds = [%v, %v], want [%v, %v]", lo, hi, tc.lo, tc.hi)
+			}
+			if got := clockSkewed(lo, hi); got != tc.wantSkewed {
+				t.Fatalf("skewed = %v, want %v", got, tc.wantSkewed)
+			}
+		})
+	}
+}
+
+// The issuance deadline ends a generation on the pod's monotonic clock, before
+// a NotAfter that lies further out, as it does on a wall clock held back.
+func TestIssuanceDeadlineEndsTheGeneration(t *testing.T) {
+	ca := newTestCA(t)
+	key, keyPEM := testKey(t)
+	bound, err := issuerKeyIDOf(ca.cert)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := testGeneration(t, ca, key, keyPEM, testInstanceID, time.Hour)
+	requested := time.Now()
+	g.deadline = requested.Add(10 * time.Minute)
+	if got := generationExpiryAt(g, requested); !got.Equal(g.deadline) {
+		t.Fatalf("expiry = %v, want the deadline %v", got, g.deadline)
+	}
+	if err := validateGeneration(g, testInstanceID, bound, requested.Add(9*time.Minute)); err != nil {
+		t.Fatalf("before the deadline: %v", err)
+	}
+	if err := validateGeneration(g, testInstanceID, bound, requested.Add(11*time.Minute)); !errors.Is(err, errGenerationExpired) {
+		t.Fatalf("past the deadline: err = %v, want errGenerationExpired", err)
+	}
+	g.deadline = requested.Add(2 * time.Hour)
+	if got := generationExpiryAt(g, requested); !got.Equal(g.Leaf.NotAfter) {
+		t.Fatalf("expiry = %v, want NotAfter %v, which comes first", got, g.Leaf.NotAfter)
+	}
+}
+
+// The deadline is the lifetime the leaf states, counted from the request,
+// whatever the Trust Authority's clock read when it signed.
+func TestIssuanceDeadlineIsTheStatedLifetime(t *testing.T) {
+	requested := time.Now()
+	ahead := &x509.Certificate{NotBefore: requested.Add(time.Hour), NotAfter: requested.Add(time.Hour + 10*time.Minute)}
+	if got := issuanceDeadline(requested, ahead).Sub(requested); got != 10*time.Minute {
+		t.Fatalf("deadline is %v after the request, want 10m", got)
+	}
+}
+
+// Renewal is paced on the deadline when it comes before NotAfter.
+func TestRenewalIntervalFollowsTheIssuanceDeadline(t *testing.T) {
+	ca := newTestCA(t)
+	key, keyPEM := testKey(t)
+	g := testGeneration(t, ca, key, keyPEM, testInstanceID, time.Hour)
+	g.deadline = time.Now().Add(10 * time.Minute)
+	if got := renewalInterval(config{RenewInterval: 2 * time.Hour}, g, 0, time.Time{}); got > 5*time.Minute {
+		t.Fatalf("renewal in %v, want at most half the 10m left to the deadline", got)
+	}
+}

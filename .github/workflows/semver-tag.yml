@@ -130,6 +130,7 @@ jobs:
         env:
           C8S: "false"
           TA: "false"
+          TA_KATA: "false"
           GET_CERT: "false"
           NRI_IMAGE_POLICY: "false"
           ARMTLS_MESH: "false"
@@ -226,6 +227,24 @@ jobs:
             echo "exists=false" >> "$GITHUB_OUTPUT"
           fi
 
+      # Checked before the staging tag exists, so a retry never reuses an
+      # image whose attester does not load. See docker.yml.
+      - name: Build the Kata image for its load check
+        if: matrix.binary == 'ta-kata' && steps.staging.outputs.exists != 'true'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          load: true
+          tags: ${{ matrix.image }}:load-check
+          cache-from: type=registry,ref=${{ matrix.image }}:main
+
+      - name: Load the attestation API in the Kata image
+        if: matrix.binary == 'ta-kata' && steps.staging.outputs.exists != 'true'
+        env:
+          IMAGE: ${{ matrix.image }}:load-check
+        run: docker run --rm --entrypoint /attestation-api "$IMAGE" --help >/dev/null
+
       - name: Build and push commit-scoped staging image
         id: build
         if: steps.staging.outputs.exists != 'true'
@@ -242,6 +261,14 @@ jobs:
           # The apt layers come from the :main image CI built and scanned;
           # see docker.yml.
           cache-from: type=registry,ref=${{ matrix.image }}:main
+
+      # The staged image itself, which a retry reuses without building.
+      - name: Load the attestation API in the staged Kata image
+        if: matrix.binary == 'ta-kata'
+        env:
+          IMAGE: ${{ matrix.image }}
+          DIGEST: ${{ steps.build.outputs.digest || steps.staging.outputs.digest }}
+        run: docker run --rm --entrypoint /attestation-api "$IMAGE@$DIGEST" --help >/dev/null
 
       # The chart job stamps the digest this leg pushed or reused.
       - name: Validate and record commit-scoped staging image
@@ -533,6 +560,7 @@ jobs:
       deployment: false
     outputs:
       chart-digest: ${{ steps.chart.outputs.digest }}
+      images: ${{ steps.preflight.outputs.images }}
     steps:
       - name: Checkout release scripts
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -546,6 +574,13 @@ jobs:
         with:
           name: c8s-release-chart-${{ inputs.target-sha }}
           path: dist
+
+      - name: Download release image digests
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-digest-*-${{ inputs.target-sha }}
+          path: ${{ runner.temp }}/release-digest
+          merge-multiple: true
 
       - name: Setup ORAS
         uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2.0.4
@@ -653,6 +688,13 @@ jobs:
             printf '%s\t%s\n' "$image" "$source_digest" \
               >> "$RUNNER_TEMP/release-image-digests"
           done < "$RUNNER_TEMP/release-images"
+          # Each staging tag still names the digest its image job built: the
+          # chart holds only the images it deploys to that.
+          cmp <(cat "$RUNNER_TEMP"/release-digest/*.tsv | LC_ALL=C sort) \
+            <(LC_ALL=C sort "$RUNNER_TEMP/release-image-digests")
+          # The sign job lists these digests in the statement.
+          images="$(jq -RcnS '[inputs | split("\t") | {(.[0]): .[1]}] | add' "$RUNNER_TEMP/release-image-digests")"
+          echo "images=$images" >> "$GITHUB_OUTPUT"
 
           mkdir -p "$RUNNER_TEMP/stamped"
           tar -xzf "dist/c8s-cloud-$VERSION.tgz" -C "$RUNNER_TEMP/stamped"
@@ -830,6 +872,7 @@ jobs:
       CHANNEL: ${{ needs.calculate.outputs.channel }}
       CHART_DIGEST: ${{ needs.publish.outputs.chart-digest }}
       GH_TOKEN: ${{ github.token }}
+      IMAGES: ${{ needs.publish.outputs.images }}
       RELEASE_TAG: ${{ needs.calculate.outputs.tag }}
       STATEMENT: release-statement.json
       TARGET_SHA: ${{ inputs.target-sha }}
@@ -918,6 +961,10 @@ jobs:
           test "$target_type" = commit
           test "$target_sha" = "$TARGET_SHA"
           [[ "$CHART_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          # Every component image the publish job promoted, by repository.
+          jq -e 'type == "object" and length > 0 and all(to_entries[];
+            (.key | test("^ghcr[.]io/[a-z0-9./-]+$")) and (.value | test("^sha256:[0-9a-f]{64}$")))' \
+            <<< "$IMAGES" > /dev/null
 
           # asset_map <dir> <prefix> <suffix> <platform>...: the JSON map of
           # each platform's asset <prefix><platform><suffix> in dir to its
@@ -953,7 +1000,8 @@ jobs:
             --argjson cli "$cli" \
             --argjson seeds "$seeds" \
             --argjson sets "$sets" \
-            '{repository: $repository, tag: $tag, commit: $commit, chart: $chart, cli: $cli, allowlistSeeds: $seeds, componentSets: $sets}' \
+            --argjson images "$IMAGES" \
+            '{repository: $repository, tag: $tag, commit: $commit, chart: $chart, cli: $cli, allowlistSeeds: $seeds, componentSets: $sets, images: $images}' \
             > "$STATEMENT"
           cat "$STATEMENT"
 

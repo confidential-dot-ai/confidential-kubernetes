@@ -19,10 +19,12 @@ import (
 	"github.com/confidential-dot-ai/attestation-go/attestation/teetypes"
 	"github.com/confidential-dot-ai/attestation-go/refvalues"
 	"github.com/confidential-dot-ai/attestation-go/runtimemeasure"
-	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cdschain"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/cmdsutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/podlaunch"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/registrymirror"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/cdschain"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/certutil"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/taidentity"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/workloadclaims"
 )
 
@@ -49,19 +51,21 @@ type Config struct {
 	TAImagePolicyFile string `json:"taImagePolicyFile"`
 	// CDSChain, "<seq>:<hash>", pins a Trust Authority replica set by an entry of its
 	// chain; every pod CVM's document carries it.
-	CDSChain                   string   `json:"cdsChain,omitempty"`
-	WorkloadsFile              string   `json:"workloadsFile"`
-	ClusterID                  string   `json:"clusterID"`
-	Size                       string   `json:"size"`
-	Location                   string   `json:"location"`
-	VCPUs                      int64    `json:"vCPUs"`
-	MemoryMiB                  int64    `json:"memoryMiB"`
-	ReservedMemoryMiB          int64    `json:"reservedMemoryMiB"`
-	MaxPods                    int64    `json:"maxPods"`
-	MeshPeers                  []string `json:"meshPeers,omitempty"`
-	PublicIP                   string   `json:"publicIP,omitempty"`
-	VerificationTimeoutSeconds int64    `json:"verificationTimeoutSeconds,omitempty"`
-	MaxDeletionGraceSeconds    int64    `json:"maxDeletionGraceSeconds,omitempty"`
+	CDSChain          string   `json:"cdsChain,omitempty"`
+	WorkloadsFile     string   `json:"workloadsFile"`
+	ClusterID         string   `json:"clusterID"`
+	Size              string   `json:"size"`
+	Location          string   `json:"location"`
+	VCPUs             int64    `json:"vCPUs"`
+	MemoryMiB         int64    `json:"memoryMiB"`
+	ReservedMemoryMiB int64    `json:"reservedMemoryMiB"`
+	MaxPods           int64    `json:"maxPods"`
+	MeshPeers         []string `json:"meshPeers,omitempty"`
+	// RegistryMirrors is carried into every pod CVM's launch document.
+	RegistryMirrors            []registrymirror.Mirror `json:"registryMirrors,omitempty"`
+	PublicIP                   string                  `json:"publicIP,omitempty"`
+	VerificationTimeoutSeconds int64                   `json:"verificationTimeoutSeconds,omitempty"`
+	MaxDeletionGraceSeconds    int64                   `json:"maxDeletionGraceSeconds,omitempty"`
 
 	token     string
 	key       *ecdsa.PrivateKey
@@ -114,6 +118,9 @@ func (c *Config) validate() error {
 	if c.MaxDeletionGraceSeconds < 1 || c.MaxDeletionGraceSeconds > 3600 {
 		return errors.New("maxDeletionGraceSeconds must be between 1 and 3600")
 	}
+	if err := registrymirror.Validate("registryMirrors", c.RegistryMirrors); err != nil {
+		return err
+	}
 	c.CloudURL = strings.TrimRight(c.CloudURL, "/")
 	// The ID names this provider's records, Node and Cloud instances; an empty
 	// one would claim objects that carry no provider label.
@@ -135,7 +142,7 @@ func (c *Config) validate() error {
 	if c.ReservedMemoryMiB == 0 {
 		c.ReservedMemoryMiB = 1024
 	}
-	if _, _, err := cmdsutil.SplitTAAddress(c.TAAddress); err != nil {
+	if _, _, err := taidentity.SplitAddress(c.TAAddress); err != nil {
 		return fmt.Errorf("taAddress %w", err)
 	}
 	if c.CDSChain != "" {

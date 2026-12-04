@@ -27,9 +27,10 @@ CVM mode is [overview.md](overview.md#cvm-modes-and-hardware-platforms).
 | allowlist | The operator policy of workload entries the Trust Authority (TA) serves and every node enforces. | [allowlist-and-capabilities.md](allowlist-and-capabilities.md) |
 | base allowlist | Entries the node plugin holds itself — measured in the image or chart-rendered — admitted without the TA. | [allowlist-and-capabilities.md](allowlist-and-capabilities.md#bootstrap) |
 | egress | A workload entry's egress entries: the CIDR and port pairs its pods may dial outside the mesh. | [allowlist-entries.md](allowlist-entries.md) |
+| fs-verity provenance | Mount evidence that a read-only file bind has a pinned kernel fs-verity digest, measured through the container's root at its start check. | [allowlist-entries.md](allowlist-entries.md) |
 | grant | The secret paths a workload entry may read or write. | [allowlist-entries.md](allowlist-entries.md) |
 | host privilege | Host namespaces, binds, devices, hooks, or sysctls; only measured node components may hold them. | [allowlist-and-capabilities.md](allowlist-and-capabilities.md#host-privilege) |
-| mount class | A mount rule's `kind`: `emptyDir`, `data`, `host`, or `nodeRootFile`; `platform` is the class the node assigns its own mounts, which no rule names. | [allowlist-entries.md](allowlist-entries.md) |
+| mount class | A mount rule's `kind`: `emptyDir`, `data`, `host`, `nodeRootFile`, or `fsVerityFile`; `platform` is the class the node assigns its own mounts, which no rule names. | [allowlist-entries.md](allowlist-entries.md) |
 | operator key | The EC keypair authorizing policy writes; TA pins its public half. | [allowlist-and-capabilities.md](allowlist-and-capabilities.md) |
 | operator write token | The write token of one policy write: an operator signature over that method, path, and body. | [allowlist-and-capabilities.md](allowlist-and-capabilities.md) |
 | platform role | An identity a measured base or a component set in force grants one C8s node-side invocation, such as the credentials role. | [allowlist-and-capabilities.md](allowlist-and-capabilities.md#host-privilege) |
@@ -55,8 +56,8 @@ CVM mode is [overview.md](overview.md#cvm-modes-and-hardware-platforms).
 | **Workload data** | | |
 | `c8s-secret` | Injected sidecar that fetches a pod's granted secrets and writes them to files. | [secrets.md](secrets.md) |
 | `c8s-volume` | Injected sidecar that fetches a pod's volume keys and has the node open them. | [volumes.md](volumes.md) |
-| encrypted volume | Host-stored disk opened inside the CVM; immutable by default, writable with `--mutable`. | [volumes.md](volumes.md) |
-| key blob | A volume's key, held in the TA and in the escrow file you keep. | [volumes.md](volumes.md) |
+| encrypted volume | Host-stored disk opened inside the CVM; immutable by default, writable with `--mutable`, or immutable and readable by the host with `--unencrypted`. | [volumes.md](volumes.md) |
+| key blob | A volume's key, none when unencrypted, and root hash, held in the TA and in the escrow file you keep. | [volumes.md](volumes.md) |
 | secret store | the TA's in-memory store of values, each addressed by a store path. | [secrets.md](secrets.md) |
 | volumed | Node agent that opens an entitled pod's encrypted volumes and mounts them in. | [volumes.md](volumes.md) |
 | **Ingress and routing** | | |

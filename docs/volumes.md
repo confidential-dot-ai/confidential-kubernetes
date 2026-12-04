@@ -2,7 +2,9 @@
 
 On a confidential node, a volume's plaintext exists only inside that node's CVM,
 and the Trust Authority (TA) releases its key only to a pod whose containers match an entitled
-allowlist entry; every pod on the node shares that boundary.
+allowlist entry; every pod on the node shares that boundary. An unencrypted
+volume, built for public data, is the exception: the host can read it, and the
+TEE still checks every read against its root hash.
 
 Guarantee: [Data stays in the TEE](guarantees.md#data-stays-in-the-tee),
 [Only allowlisted code runs](guarantees.md#only-allowlisted-code-runs).
@@ -21,13 +23,14 @@ key must also be in the store first: the fetcher only reads.
 
 ## The artifact
 
-`c8s volume create` builds an immutable image, or writable with `--mutable`.
+`c8s volume create` builds an immutable image, writable with `--mutable`, or
+immutable and unencrypted with `--unencrypted`.
 
-| | immutable (default) | mutable (`--mutable`) |
-|---|---|---|
-| filesystem | erofs, read-only by construction | ext4, read-write |
-| integrity | dm-verity, hash tree inside the encryption | none |
-| confidentiality | plain dm-crypt, `aes-xts-plain64`, 512-bit key, 512-byte sectors | same |
+| | immutable (default) | mutable (`--mutable`) | unencrypted (`--unencrypted`) |
+|---|---|---|---|
+| filesystem | erofs, read-only by construction | ext4, read-write | erofs, read-only by construction |
+| integrity | dm-verity, hash tree inside the encryption | none | dm-verity, hash tree after the filesystem |
+| confidentiality | plain dm-crypt, `aes-xts-plain64`, 512-bit key, 512-byte sectors | same | none: the host reads the contents |
 
 The pieces are the standard Linux ones: `dm-crypt` is the kernel's block-layer
 encryption and `aes-xts-plain64` its usual full-disk mode; `erofs` is a
@@ -37,6 +40,17 @@ against a root hash.
 A mutable volume trades integrity away: dm-verity cannot cover a writable
 device, so the host can flip bits or roll it back undetected. On an immutable
 volume both are detected, but lazily: a modified block surfaces as an I/O error.
+
+An unencrypted volume trades confidentiality away, for data that is public
+anyway, such as open model weights. Its integrity is the immutable volume's:
+the root hash comes from the TA, so the host cannot swap the contents. The host
+also sees which blocks are read, and with a public layout, which files: do not
+put data there whose access pattern is private. It is built in place at
+`--out` with no encryption pass, so `--jobs` and `--work-dir` are refused, as
+is `--mutable`. Its mount reports `verified` storage, which only a `data` rule
+admits ([The mount policy](#the-mount-policy)), and it needs this release on
+the TA, the node image and volumed
+([upgrade.md](upgrade.md#unencrypted-volumes-need-the-whole-release)).
 
 There is no LUKS header. Its on-disk metadata is protected only by a checksum
 the host can recompute, and the TEE would parse it with root privilege on every
@@ -57,6 +71,8 @@ and nothing else.
 The root hash rides here rather than in an annotation or the entry because it is
 the integrity anchor, and an anchor the host can edit anchors nothing. A mutable
 blob carries `"mutable": true` and no tree; one with both or neither is refused.
+An unencrypted blob carries `"unencrypted": true`, the tree and no key; one with
+a key, without a tree or marked mutable is refused.
 
 The required `name` is the name passed to `volume create --name`.
 `get-volume` and `volumed` require it to match the requested volume name before
@@ -67,7 +83,13 @@ for blobs sharing a name.
 ### Keep the escrow file
 
 `--escrow-out` is required, written `0600`, and refuses to overwrite. It is the
-only copy of the key outside the TA, which holds secrets in process memory, so a
+only copy of the key outside the TA. An unencrypted volume's escrow file holds
+no secret, but its root hash decides what pods read: keep it where nobody can
+edit it, and write it back the same way. A TA replica set keeps it sealed in its
+store ([ta-ha.md](ta-ha.md#secrets)): there, store it with `c8s secrets put`
+after `volume create`. The set loses it with the store's copy or with every
+replica, and the escrow file writes it back. A single TA holds secrets in
+process memory, so a
 TA restart makes every volume unopenable until its key is written back with
 `c8s secrets put <PATH> --from-file <ESCROW>` and that command's write flags —
 `--url`, a measurement pin, `--operator-key`, and the `--mesh-ca` bundle the TA
@@ -79,7 +101,8 @@ whole recovery, and what else a restart drops, is in
 
 ### The device
 
-The image is ciphertext, so it travels by any means, including through the host.
+The image is ciphertext, or public when unencrypted, so it travels by any
+means, including through the host.
 The node finds it as a raw block device whose disk serial is `c8s-vol-<name>`.
 That serial is a selector, not a trust input: the host chooses it, so the wrong
 device fails closed on the key or the root hash. A volume has to be a device
@@ -117,6 +140,12 @@ otherwise where `confidential.ai/c8s-volume-dir` points inside `/mnt/c8s-data/`,
 while a container that mounts nothing carries `deny`. Grant the exact path, not
 a subtree: the annotation naming which volume to open is host-written.
 
+The node reports an encrypted volume's mount as `encrypted` storage, and an
+unencrypted one's as `verified`: the mounted device is volumed's read-only
+dm-verity mapping, with nothing stacked above it. A `data` rule admits both, so
+the same entry serves either kind of volume; an `emptyDir` rule admits neither
+`verified` nor anything else the host can read.
+
 ## Opening a volume
 
 A pod names its volumes in `confidential.ai/c8s-volumes`, as `NAME=/store/path`
@@ -148,6 +177,12 @@ while another reader remains mounted. Each reader still has its own dm-verity
 mapping and its authorized key and root hash. Mutable opens omit `--shared`.
 The existing checks refuse any open that conflicts with a mutable holder.
 
+An unencrypted volume has no key, so each pod's dm-verity mapping sits
+straight on the device. Every verity open passes `--shared`, as the crypt open
+does, so readers share the device; that needs cryptsetup 2.7.4 or later, which
+the volumed image carries. With no key, a second request under the same pod
+must match the root hash alone.
+
 The kernel test in `test/readonly-volume-sharing.py` creates a new 32 MiB loop
 device with encrypted EROFS and dm-verity. It checks a second reader, reader
 replacement, read-only mappings and rejection of a wrong key. It removes its
@@ -157,6 +192,13 @@ test host with `cryptsetup`, `veritysetup`, `mkfs.erofs` and loop-device support
 ```sh
 sudo python3 test/readonly-volume-sharing.py
 ```
+
+`test/unencrypted-volume-sharing.py` does the same for an unencrypted image
+built in place, with veritysetup 2.7.4 or later. It checks that a second
+reader is refused without `--shared` and served with it, that a replacement
+reader opens while the other stays mounted, and that a wrong root hash fails.
+CI runs both, with volumed's arguments and its base image's cryptsetup, on any
+change to them (`.github/workflows/volume-kernel-tests.yml`).
 
 On the worker lane, volumed is a DaemonSet of the worker chart, applied with
 the rest of `c8s worker control-plane render`'s `cluster.yaml`, and admitted as
@@ -211,6 +253,11 @@ has that volume opened into its own directory. That holds only while the
 daemon's reach is one tenant's — the node is the confidential VM, and every pod
 on it shares that boundary, so a blob one of them can obtain is one they are all
 entitled to. Run volume workloads on single-tenant nodes.
+
+An unencrypted volume's blob holds no key, so any pod reaching the socket can
+open a volume disk with a root hash it supplies. `verified` mount storage says
+the mount reads through a read-only C8s verity mapping, not which root hash
+that mapping checks.
 
 ## Uninstalling, and what is left behind
 

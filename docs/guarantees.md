@@ -18,7 +18,9 @@ It covers what C8s itself holds: the secret store and the mesh CA of the Trust A
 and signs pod certificates, plus each pod's private key and volume plaintext,
 none of them a Kubernetes object. A volume's ciphertext does sit on host
 storage, so a key that leaks opens every copy of it the host kept, and a
-`--mutable` volume carries no integrity tree.
+`--mutable` volume carries no integrity tree. An `--unencrypted` volume is
+outside this guarantee by choice: it is for public data, and only its integrity
+is protected.
 
 - **Secret store**: values the TA holds in its own memory and releases only to a
   pod whose containers match a granting entry — [secrets.md](secrets.md).

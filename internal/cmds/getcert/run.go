@@ -388,21 +388,27 @@ func obtainCertWithRetry(ctx context.Context, cfg config, client attestclient.Cl
 	ctx, cancel := generationValidityContext(ctx, creds.current)
 	defer cancel()
 	defer func() {
-		err = errors.Join(err, creds.withdrawUnusable(time.Now()))
+		err = errors.Join(err, creds.withdrawAfterFailure(err, time.Now()))
 	}()
 	if cfg.InitialRetryTimeout <= 0 {
 		return obtainCertFn(ctx, cfg, client, creds)
 	}
 	var refusals int
+	var lastErr error
 	bo := retryPacer(func() time.Duration {
 		if refusals > 0 {
-			return refusedRetryInterval(cfg, refusals)
+			return refusedRetryInterval(cfg, refusals, lastErr)
 		}
 		return cfg.InitialRetryInterval
 	})
 	_, err = backoff.Retry(ctx, func() (struct{}, error) {
 		err := obtainCertFn(ctx, cfg, client, creds)
-		refusals = consecutiveRefusals(refusals, err)
+		if err != nil {
+			if withdrawalErr := creds.withdrawAfterFailure(err, time.Now()); withdrawalErr != nil {
+				return struct{}{}, backoff.Permanent(errors.Join(err, withdrawalErr))
+			}
+		}
+		refusals, lastErr = consecutiveRefusals(refusals, err), err
 		return struct{}{}, err
 	},
 		backoff.WithBackOff(bo),
@@ -470,7 +476,9 @@ func obtainCert(ctx context.Context, cfg config, client attestclient.Client, cre
 	}
 
 	slog.Info("requesting certificate from the Trust Authority", "ta_url", cfg.TAURL, "san", cfg.SAN, "instance_id", creds.instanceID)
+	t0 := time.Now()
 	result, err := client.ObtainCertificateWithSandboxContext(ctx, cfg.AttestationApiURL, string(csrPEM), challenge.Challenge, sandboxToken)
+	t1 := time.Now()
 	if err != nil {
 		return fmt.Errorf("attestation failed: %w", err)
 	}
@@ -480,6 +488,8 @@ func obtainCert(ctx context.Context, cfg config, client attestclient.Client, cre
 	if err != nil {
 		return err
 	}
+	creds.noteClockSkew(generation.Leaf, t0, t1)
+	generation.deadline = issuanceDeadline(t0, generation.Leaf)
 	if err := creds.publish(generation, time.Now()); err != nil {
 		return err
 	}

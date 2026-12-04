@@ -32,7 +32,7 @@ that admits it names the worker image it is bound to
 | `ta.measurements` | yes | One measurements JSON document ([measurements.md](measurements.md)), pinning the TA image to the launch file that VM boots with. Every entry must bind that file. |
 | `ta.chain` | no | `<seq>:<hash>` of one entry of the Trust Authority replica set's chain ([ta-ha.md](ta-ha.md#what-nodes-pin)): the worker's Trust Authority pins then follow the builds the chain accepts, and every Trust Authority answer must name this entry. |
 | `tlsSAN` | yes | The DNS name of the router's front-door certificate. The TA configuration `ta.measurements` binds must let a leaf carry it. |
-| `router.hostnames` | no | Up to 100 lowercase DNS names the router serves. A non-empty list puts the baked front door in ACME mode at boot. |
+| `router.hostnames` | no | Up to 100 lowercase DNS names the router serves. A non-empty list puts the baked front door in ACME mode at boot, and its certificate then also covers the hosts of the applied route manifest ([operator.md](operator.md#route-manifest)). |
 | `router.acmeEmail` | no | Bare email address for the ACME account. Requires `hostnames`. |
 | `router.acmeDirectoryURL` | no | An `https` ACME directory URL, for example a staging directory. Requires `hostnames`. |
 | `router.maxRequestBodyBytes` | no | Largest application request body the public listener accepts. Default 1048576. |
@@ -41,6 +41,7 @@ that admits it names the worker image it is bound to
 | `kubernetes.podCIDR` | yes | The pod range: IPv4, written as its network address and prefix length. |
 | `kubernetes.serviceCIDR` | yes | The Service range, under the same rules, and `/30` or wider. |
 | `kubernetes.clusterDNS` | yes | The cluster DNS Service's IPv4 address: inside `serviceCIDR`, and neither its network nor its broadcast address. |
+| `registryMirrors` | no | Up to 16 entries, each a `registry`, an `endpoint` and an optional `caCertificate`, for a site that cannot reach the registries its images name. `registry` is the `<host>[:<port>]` image references name, such as `ghcr.io`, at most once. `endpoint` is an `https` URL with an explicit `<host>:<port>` under the `kubernetes.apiServer` host rules, and no userinfo, query or fragment; plain `http` is refused. Its path, when present, replaces `/v2` as the registry API root. `caCertificate` holds PEM CA certificates, at most 16 KiB, that the mirror's serving certificate may chain to beside the system roots; certificate verification is never skipped. The mirror serves pulls by digest only and never resolves a tag. Image references keep naming the source registry and the NRI floor still admits images by digest, so a mirror can serve only the bytes the floor admits. containerd gives a mirror that asks for credentials the pull secret a pod holds for the source registry, so whoever runs a mirror is trusted with those secrets. |
 
 Neither range may reach into `0.0.0.0/8`, `127.0.0.0/8`, `169.254.0.0/16` or
 `224.0.0.0/4`, overlap the other, or overlap a node subnet (`nodeCIDRs`) of

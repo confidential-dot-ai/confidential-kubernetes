@@ -268,8 +268,11 @@ unaffected.
 
 ACME issuance covers the names the sidecar is configured with — a baked node's
 launch file `router.hostnames`
-([launch-configuration.md](launch-configuration.md)) — and never one outside
-that set. It keeps one certificate for those whose public challenge path
+([launch-configuration.md](launch-configuration.md)) — plus the hosts of the
+applied route manifest ([Route manifest](#route-manifest)), and never one
+outside that set. `router.hostnames` turns ACME on: with none the sidecar
+stands by, whatever the manifest holds.
+It keeps one certificate for those whose public challenge path
 reaches this router, probing each with a one-off token first, so an
 unreachable name blocks no other. The certificate is kept while it covers the
 reachable names, renewal fires at two thirds of its lifetime, and a covered name
@@ -294,6 +297,15 @@ detectable only by pinning the route digest or the operator keys.
   refuse, and when, is [routes-evidence.md](routes-evidence.md).
 - A request whose `Host` is not a manifest host, or whose path matches no route,
   gets 404. The router's own paths are never routed by the manifest.
+- On an `acme` front door every manifest host is also a certificate name: a new
+  public hostname is its DNS record and one signed manifest write, ordered
+  within about a minute of the router applying it. A pattern names a host
+  suffix, so it adds no certificate name. A covered host that stops reaching
+  this router holds back new names until it leaves the manifest or the
+  certificate's last sixth, and a host the CA refuses fails every order until
+  it leaves the manifest. The one certificate holds 100 names: the launch
+  hostnames first, then manifest hosts in name order, and the sidecar logs the
+  names it leaves out.
 - A workload backend is dialed as a mesh client: the peer must present a leaf
   chaining to the mesh CA, carrying that route's workload name, and that entry
   must be the same in the allowlist its leaf is stamped under as in the one
@@ -315,12 +327,19 @@ detectable only by pinning the route digest or the operator keys.
   get 503 `router_digest_changed`. Other requests are forwarded under the renewed
   digest, subject to the per-backend entry check.
 - An allowlist write takes effect on nodes `--allowlist-node-delay` (TA flag,
-  30s) after it is written. The TA issues certificates under it at once, and
-  router certificates (`--router-cert-ttl`, 20s) last less than that, so any
-  router still serving advertises it before it takes effect. A write replaced
-  before it takes effect never does. When its certificate expires the router
-  retires every backend pool and dials nothing until it renews.
-  After withdrawing expired credentials, get-cert retries issuance with jittered
+  90s) after the TA adopted it, timed on the TA's monotonic clock. The TA
+  issues certificates under it at once, and router certificates
+  (`--router-cert-ttl`, 1 min) last less than that, so any router still
+  serving advertises it before it takes effect. A write replaced before it
+  takes effect never does. After a TA restart nodes wait a full delay for any
+  allowlist. When its certificate expires the router
+  retires every backend pool and dials nothing until it renews. get-cert also
+  withdraws the router's credentials when the TA refuses to renew them because
+  the node image is no longer admitted (403 `measurement_denied`), and at
+  the end of their lifetime counted on the pod's monotonic clock, whatever the
+  wall clock says. The router's `--ca-watch-interval` is 10s, so its stamp
+  follows a write within seconds.
+  After withdrawing credentials, get-cert retries issuance with jittered
   exponential backoff from `--initial-retry-interval` (2s by default). A successful
   issuance resets that backoff; TA refusals use their separate backoff.
   Its nginx supervisor checks credentials every five seconds, stops nginx on
@@ -424,6 +443,15 @@ authenticated with the exact image/launch-file policy in
 pod, allowlist entries or mesh peers: the guest refuses a document that
 carries any of them. Re-signing it after an edit
 requires the Pod launch key.
+
+At a site that cannot reach the registries its images name, repeat
+`--registry-mirror <registry>=<url>`, for example
+`--registry-mirror ghcr.io=https://10.0.0.10:5000/v2/ghcr.io`, and add
+`--registry-mirror-ca ghcr.io=<pem file>` when the mirror's certificate chains
+to a private CA. The signed
+document's `registryMirrors` follow the worker document's
+[rules](launch-configuration.md#fields), and stage writes them as containerd
+host files before the guest's runtime starts.
 
 The guest starts only its attested status service: no container runtime,
 admission plugin or kubelet runs until a pod is assigned, so nothing can start a

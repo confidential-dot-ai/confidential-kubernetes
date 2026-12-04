@@ -80,14 +80,13 @@ hash. A measurement covers boot state, so runtime compromise inside a measured
 node is out of scope.
 
 A client checks its peer when a connection is made, and a connection it keeps
-is not checked again. `get-cert`, the allowlist proxy, the router, and the
-Trust Authority calling a node's inventory read their pins before every
-request (`armtls.RetiringTransport`). While the pins read the same, requests
+is not checked again. `get-cert`, the allowlist proxy, the router, the secrets
+sidecars, the Pod CVM secrets broker and the Trust Authority calling a node's
+inventory read their pins before every request (`armtls.RetiringTransport`). While the pins read the same, requests
 share one connection pool; every change starts a new pool, also a change back
 to an earlier set, so a request runs only on a connection checked against the
 pins in force when it started. A request whose pins cannot be read is not
-sent. The secrets sidecars and the Pod CVM secrets broker read their pins at
-every handshake instead. The node's allowlist pull reads its pins when its
+sent. The node's allowlist pull reads its pins when its
 client is built; a node following a replica set's chain builds it a new
 transport when the chain's pins change.
 
@@ -139,6 +138,39 @@ issuance response and afterwards accept only a bundle already trusted, a
 certificate renewed under a trusted CA's own key, or a CA certificate signed by
 one they already trust, so a tampered read injects no root.
 
+### Clock synchronization
+
+The TA stamps a leaf's `notBefore` and `notAfter` from its own clock. get-cert,
+the mesh sidecar and every mesh peer judge the leaf by their node's clock, and
+on this path they allow no skew on either end. So skew hurts in both
+directions:
+
+- TA behind the node by S: every leaf has S less life on every node. get-cert
+  renews at half of what is left, so a leaf of lifetime T fails once S nears
+  T − 3L, where L is the issuance round trip: the leaf expires before its
+  replacement arrives. A 6-hour leaf does not notice seconds; a short router
+  leaf does.
+- TA ahead of the node by more than the round trip, about a second: each new
+  leaf is not yet valid when it arrives, so get-cert refuses to publish it and
+  peers refuse it. That stops issuance for every pod, not just routers.
+
+The TA image therefore runs chrony with NTS against three pinned servers
+(`images/ta-guest/ta/mkosi.extra/etc/chrony/chrony.conf`) and takes no server
+from DHCP. chrony steps the clock only in its first three updates after boot,
+to correct the clock the host set, and afterwards only slews it, at most
+500 ppm. The TA does not wait for sync; chrony corrects the boot clock within
+seconds. NTS keeps the network from steering the clock. The host still sets the
+boot clock and can block sync: time checks in the TA VM do not defend against
+the host.
+
+get-cert measures the skew on each issuance. The TA stamps `notBefore` after
+the request leaves (t0) and before the response arrives (t1), at one-second
+resolution, so the TA's clock minus the node's lies in
+[`notBefore` − t1, `notBefore` + 1 s − t0]. get-cert warns once when that range
+lies wholly outside ±2 s, and logs again when it no longer does. The same t0
+starts the generation's issuance deadline (below). When it withdraws a
+generation it logs the expiry and the local time.
+
 ## get-cert and the mesh endpoint
 
 A member pod gets two injected containers for this: get-cert (the `c8s-cert`
@@ -147,11 +179,16 @@ containers on the first certificate) and the mesh endpoint (`c8s-mesh`).
 get-cert publishes the pod's leaf, key and CA set as one generation on a
 memory-backed volume at `/etc/c8s/certs`, renewing at the earlier of
 `--renew-interval` and half the generation's remaining lifetime — its leaf's or
-its CA's, whichever expires first. A 20-second router leaf arriving with four
+its CA's, whichever expires first. A one-minute router leaf arriving with four
 seconds of local validity left is due for renewal within two seconds. A failed
 request backs off. A replacement with the same expiry also keeps a retry delay
 so that a CA nearing expiry cannot drive ever more frequent requests. The mesh
-withdraws unusable credentials at expiry.
+withdraws unusable credentials at expiry. A generation also ends at the
+lifetime its leaf states, counted on the pod's monotonic clock from just before
+the request, so a wall clock set back does not extend it; a restarted get-cert
+has lost that reading and goes by NotAfter. get-cert withdraws a generation the
+TA refuses to renew because the node or Pod image it measured is no longer
+admitted (403 `measurement_denied`); any other failure keeps it and retries.
 
 Between renewals `--ca-watch-interval` polls
 the TA, so a renewed mesh CA or a stale stamped policy snapshot is picked up early.
@@ -363,7 +400,7 @@ keeps a route's backend inside its own allowlist by requiring the entry the
 backend's stamp names to be the same in both stamps' documents, checking the name alone while its own leaf carries no
 stamp and refusing every workload dial with 502 while its own stamp does not
 parse ([operator.md](operator.md#route-manifest)). A sandbox whose inventory
-reports a `router`-role container gets a leaf of `--router-cert-ttl` (20s),
+reports a `router`-role container gets a leaf of `--router-cert-ttl` (1 min),
 shorter than the delay before an allowlist write takes effect on nodes
 ([allowlist-and-capabilities.md](allowlist-and-capabilities.md#refresh-and-anti-rollback)).
 

@@ -50,9 +50,10 @@ input() { cat "$SYNC_INPUTS/$1" 2>/dev/null || true; }
 fail() { echo "worker sync: FATAL $*" >&2; exit 1; }
 
 PLATFORM=$(input platform)
+# GENERATION is the worker chart's router.attest.generation for the platform.
 case "$PLATFORM" in
-    tdx) LABEL_PLATFORM=tdx ;;
-    snp) LABEL_PLATFORM=sev-snp ;;
+    tdx) LABEL_PLATFORM=tdx GENERATION= ;;
+    snp) LABEL_PLATFORM=sev-snp GENERATION=genoa ;;
     *) fail "platform sync-input must be tdx or snp, got '$PLATFORM'" ;;
 esac
 C8S_REF=$(input c8s-ref)
@@ -297,6 +298,7 @@ ROUTER_IMAGE=$(cat "$RENDER/router-image.txt")
 case "$ROUTER_IMAGE" in *@sha256:*) ;; *) fail "the render's router image '$ROUTER_IMAGE' is not pinned by digest" ;; esac
 sed \
     -e "s|@PLATFORM@|$PLATFORM|g" \
+    -e "s|@GENERATION@|$GENERATION|g" \
     -e "s|@MESH_REPO@|$MESH_REPO|g" \
     -e "s|@MESH_DIGEST@|$MESH_DIGEST|g" \
     -e "s|@OPERATOR_REPO@|$OPERATOR_REPO|g" \
@@ -310,6 +312,7 @@ install -m 0644 "$TMP/floor-template.yaml" "$CACHE_DIR/floor-template.yaml"
 "$C8S" worker floor \
     --floor-template "$TMP/floor-template.yaml" \
     --static-pods "$STATIC_PODS" \
+    --image-root "$STAGE_DIR" \
     --out "$STAGE_DIR/usr/lib/c8s/image-policy.yaml"
 printf '{"schema":"c8s.allowlist/v1","workloads":{}}\n' > "$STAGE_DIR/usr/lib/c8s/allowlist-seed.json"
 install -D -m 0644 -t "$STAGE_DIR/usr/lib/c8s/router-nginx" "$RENDER"/router-nginx/*

@@ -30,7 +30,7 @@ gate.
 
 | Artifact | Where |
 |---|---|
-| Component images: `c8s-operator`, `trust-authority`, `get-cert`, `armtls-mesh`, `nri-image-policy`, `volumed` | `ghcr.io/confidential-dot-ai/<name>`, tagged `vX.Y.Z`, `X.Y.Z`, and the 7-character commit SHA |
+| Component images: `c8s-operator`, `trust-authority`, `trust-authority-kata`, `get-cert`, `armtls-mesh`, `nri-image-policy`, `volumed` | `ghcr.io/confidential-dot-ai/<name>`, tagged `vX.Y.Z`, `X.Y.Z`, and the 7-character commit SHA |
 | Helm chart | `ghcr.io/confidential-dot-ai/charts/c8s-cloud`, version `X.Y.Z`, carrying the release's component image digests, packaged byte-reproducibly from the release commit |
 | Guest images | `ghcr.io/confidential-dot-ai/guests/worker:vX.Y.Z-{tdx,sev-snp}[-kubevirt]` and `ghcr.io/confidential-dot-ai/guests/trust-authority:vX.Y.Z[-kubevirt]` |
 | GitHub release | `release-statement.json`, `release-statement.sigstore.json`, `guest-statement.json`, `guest-statement.sigstore.json`, the CLI as `c8s-linux-amd64` and `c8s-darwin-arm64`, and the allowlist seed and component set of each CPU TEE as `allowlist-seed-{tdx,sev-snp}.json` and `component-set-{tdx,sev-snp}.json` |
@@ -52,8 +52,8 @@ staging tag and promoted by digest; an exact release tag that already exists
 must resolve to that same digest. The chart's `values.yaml` names each
 component by the digest its image build pushed. The CLI ships inside the
 `c8s-operator` image and as a GitHub release asset for each platform above. The
-two are separate builds of the release commit, and only the release assets are
-listed in the statement and reproducible. A
+two are separate builds of the release commit: the statement lists the
+SHA-256 of the release assets only, and only they are reproducible. A
 released binary prints its tag with `c8s --version`. The release workflow
 stamps that tag; a plain `go build` of the same commit prints `dev`. A released
 `c8s install` reads the image digests from the chart of its own version; any
@@ -106,6 +106,9 @@ Each release from `v0.36.0` on has a GitHub release carrying
       "sha256": "<HEX>"
     }
   },
+  "images": {
+    "ghcr.io/confidential-dot-ai/<NAME>": "sha256:<DIGEST>"
+  },
   "repository": "confidential-dot-ai/confidential-kubernetes",
   "tag": "vX.Y.Z"
 }
@@ -118,11 +121,13 @@ covers its bytes, so the formatting above carries no meaning.
 `OCIRepository` can pin. `cli` names each CLI asset and its SHA-256, keyed by
 `<os>-<arch>`; `allowlistSeeds` and `componentSets` name each allowlist seed
 and component set asset and its SHA-256, keyed by CPU TEE, `tdx` or `sev-snp`.
-A statement without `cli`, `allowlistSeeds` or `componentSets` belongs to a
-release older than those assets; published statements do not change, so build
-that CLI from source, and render that seed and set as
+`images` names every component image of the release by repository and manifest
+digest, including `trust-authority-kata`, which the chart does not deploy.
+A statement without `cli`, `allowlistSeeds`, `componentSets` or `images`
+belongs to a release older than that field; published statements do not
+change, so build that CLI from source, render that seed and set as
 [allowlist-and-capabilities.md](allowlist-and-capabilities.md#bootstrap)
-describes.
+describes, and read the digests of the images the chart deploys from the chart.
 
 and `release-statement.sigstore.json`, a Sigstore bundle over those bytes,
 signed keyless through GitHub Actions OIDC, so there is no release key. A
@@ -137,8 +142,15 @@ with the tag:
 TAG=<RELEASE_TAG>
 ```
 
-`<RELEASE_TAG>` is the tag to check, for example `v0.75.1`. Download the
-statement and its bundle, then verify the signature:
+`<RELEASE_TAG>` is the tag to check, for example `v0.75.1`. Stable tags are
+signed from `main` and beta tags (`vX.Y.Z-beta.N`) from `beta`, so set the
+branch that signed it:
+
+```sh
+BRANCH=main  # beta for a vX.Y.Z-beta.N tag
+```
+
+Download the statement and its bundle, then verify the signature:
 
 ```sh
 gh release download "$TAG" \
@@ -147,7 +159,7 @@ gh release download "$TAG" \
   --pattern release-statement.sigstore.json
 cosign verify-blob \
   --bundle release-statement.sigstore.json \
-  --certificate-identity https://github.com/confidential-dot-ai/confidential-kubernetes/.github/workflows/semver-tag.yml@refs/heads/main \
+  --certificate-identity https://github.com/confidential-dot-ai/confidential-kubernetes/.github/workflows/semver-tag.yml@refs/heads/$BRANCH \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
   release-statement.json
 ```
@@ -163,8 +175,8 @@ commands as written, and put `confidential-dot-ai/C8s` in the
 `--certificate-identity` and in the `.repository` check below.
 
 The signature proves only that the statement came from `semver-tag.yml` on
-`main`. Check its fields against the tag, parsing them rather than comparing
-file bytes:
+that branch. Check its fields against the tag, parsing them rather than
+comparing file bytes:
 
 ```sh
 COMMIT=$(gh api "repos/confidential-dot-ai/confidential-kubernetes/commits/$TAG" --jq .sha)
@@ -215,6 +227,24 @@ cmp "rebuilt/c8s-$PLATFORM" "c8s-$PLATFORM"
 `cmp` prints nothing when the files are equal.
 [`release-cli.sh`](../.github/scripts/release-cli.sh) fixes every build input,
 so the same commit, tag, toolchain and platform give the same bytes on any host.
+
+### Verify a component image
+
+After the two release checks above, compare the digest the registry serves for
+the release tag with the one the statement lists, and deploy the image by that
+digest. With `crane`:
+
+```sh
+IMAGE=ghcr.io/confidential-dot-ai/trust-authority-kata
+WANT=$(jq -er --arg i "$IMAGE" '.images[$i]' release-statement.json) &&
+  test "$(crane digest "$IMAGE:$TAG")" = "$WANT" && echo OK
+```
+
+```text
+OK
+```
+
+An image the statement does not list fails this check.
 
 ### Verify an allowlist seed and component set
 
@@ -342,9 +372,8 @@ under version `X.Y.Z-beta.N`, the tag without its leading `v`. It never moves
 tags never change the stable baseline on `main`.
 
 A beta is signed under its own identity, so a verifier pinning the `main`
-identity does not accept one: verify it as above with
-`...semver-tag.yml@refs/heads/beta` as `--certificate-identity`. The signature
-proves that the `beta` workflow made the statement, so its value rests on the
+identity does not accept one: verify it as above with `BRANCH=beta`. The
+signature proves that the `beta` workflow made the statement, so its value rests on the
 branch rules below. To bring `main` into `beta`, merge a pull request from
 `main` with a merge commit.
 

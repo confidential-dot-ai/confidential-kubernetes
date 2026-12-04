@@ -42,6 +42,7 @@ func TestValidateConfig(t *testing.T) {
 		{"http port equals challenge port", func(c *config) { c.httpPort = c.challengePort }, "--http-port and --challenge-port must differ"},
 		{"ready port too large", func(c *config) { c.readyPort = 70000 }, "--ready-port"},
 		{"ready port collides with the challenge port", func(c *config) { c.readyPort = c.challengePort }, "--ready-port must differ"},
+		{"route publication port too large", func(c *config) { c.routePublicationPort = 70000 }, "--route-publication-port"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

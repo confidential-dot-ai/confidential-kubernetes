@@ -366,6 +366,25 @@ func TestWorkerChartRouterReadsLaunchFiles(t *testing.T) {
 	assertContainerMount(t, attest, "node-config", "/run/c8s-node")
 }
 
+// A route manifest host becomes a certificate name only while the acme sidecar
+// reads the port ta-attest publishes its applied manifest on.
+func TestWorkerChartRouterAcmeReadsTheRoutePublication(t *testing.T) {
+	t.Parallel()
+	out, err := helmTemplateWorker(t)
+	if err != nil {
+		t.Fatalf("helm template: %v\n%s", err, out)
+	}
+	attest := renderedDeploymentContainer(t, out, "c8s-router", "ta-attest")
+	assertContainerHasArg(t, "ta-attest", attest.Args, "--host=127.0.0.1")
+	assertContainerHasArg(t, "ta-attest", attest.Args, "--port=8800")
+	assertContainerHasArg(t, "ta-attest", attest.Args, "--publish-routes")
+	acme, ok := findContainer(renderedDeploymentInitContainers(t, out, "c8s-router"), "acme")
+	if !ok {
+		t.Fatal("launch-driven router lacks the acme sidecar")
+	}
+	assertContainerHasArg(t, "acme", acme.Args, "--route-publication-port=8800")
+}
+
 // A measured router must also provide the workload identity that clients pin.
 // Image admission alone does not put a matched-workload stamp in its mesh leaf.
 func TestWorkerChartRouterRequestsWorkloadIdentity(t *testing.T) {

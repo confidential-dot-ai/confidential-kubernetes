@@ -1,10 +1,12 @@
 package ta
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -17,10 +19,11 @@ import (
 
 	etcdyaml "go.etcd.io/etcd/client/v3/yaml"
 
+	agarmtls "github.com/confidential-dot-ai/attestation-go/armtls"
+	"github.com/confidential-dot-ai/attestation-go/attestation/teetypes"
 	"github.com/confidential-dot-ai/attestation-go/refvalues"
 	"github.com/confidential-dot-ai/attestation-go/remote"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/allowlist"
-	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cdschain"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/issuer"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/pendingattestation"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/sandboxledger"
@@ -29,6 +32,8 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/taha"
 	pkgallowlist "github.com/confidential-dot-ai/confidential-kubernetes/pkg/allowlist"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/armtls"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/attestclient"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/cdschain"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/cdspin"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/operatorauth"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/routes"
@@ -97,6 +102,7 @@ func startHA(ctx context.Context, cfg config, mesh *issuer.MeshCA, store *allowl
 		SelfCheck: func(_ context.Context, measurements string) (bool, error) {
 			return ownBuildPasses(serving, measurements, cfg.attestationApiURL)
 		},
+		Attest:         attestReportData(cfg.attestationApiURL),
 		StoreTimeout:   cfg.ha.storeTimeout,
 		InputConfigMap: cfg.measured.HA.InputConfigMap,
 		Validate:       func(b cdschain.Body) error { return validateEntry(b, cfg.measured.PodImages, mesh, store) },
@@ -157,19 +163,20 @@ func openChainStore(ctx context.Context, cfg config, replicas int) (taha.Store, 
 
 // chainPolicyServer serves each state's allowlist once (servePolicy). Nodes
 // get nothing until the first one is served: before it, the store holds only
-// what the replica started with.
+// what the replica started with. A version does not name a policy: the kept
+// branch of a fork can hold another one at the version the dropped branch had.
 func chainPolicyServer(store *allowlist.Store, seed *pkgallowlist.Allowlist) func(*cdschain.State) error {
 	store.HoldNodes()
-	served := ""
+	served, policy := "", []byte(nil)
 	return func(s *cdschain.State) error {
 		v := s.CurrentPolicyVersion()
-		if v == served {
+		if v == served && bytes.Equal(s.Policy, policy) {
 			return nil
 		}
 		if err := servePolicy(store, s, seed, served == ""); err != nil {
 			return err
 		}
-		served = v
+		served, policy = v, s.Policy
 		return nil
 	}
 }
@@ -370,7 +377,7 @@ func chainOperator(replica *taha.Replica, authorize taha.Authorizer) func(*http.
 	}
 }
 
-// secretsFollowChain binds a single replica's secrets routes to chainOperator.
+// secretsFollowChain binds a replica's secrets routes to chainOperator.
 func secretsFollowChain(replica *taha.Replica, authorize taha.Authorizer, write *secrets.OperatorHandler, explain *secrets.ExplainHandler) {
 	if write != nil {
 		write.Authorize = chainOperator(replica, authorize)
@@ -419,23 +426,46 @@ func haServing(replica *taha.Replica) func(context.Context) error {
 	}
 }
 
+// haSet reports a replica set of more than one replica.
+func haSet(ha *taconfig.HA) bool { return ha != nil && len(ha.Endpoints) > 1 }
+
 // haLedger is the sandbox ledger issuance records into: none for a replica
-// set of more than one replica, whose replicas could not share it.
+// set, whose replicas could not share it.
 func haLedger(ha *taconfig.HA, ledger *sandboxledger.Ledger) sandboxBinder {
-	if ha != nil && len(ha.Endpoints) > 1 {
+	if haSet(ha) {
 		return nil
 	}
 	return ledger
 }
 
-// A single replica can acquire its first node pins from the chain; secret
-// release still authorizes each request against the current node set.
+// haSecrets is secretsEnabled, except that a replica can acquire its first
+// node pins from the chain; secret release still authorizes each request
+// against the current node set.
 func haSecrets(ha *taconfig.HA, images []remote.ImagePin, hosts workloadclaims.CIDRHosts) (bool, string) {
-	if ha != nil && len(ha.Endpoints) > 1 {
-		return false, "a Trust Authority replica set of more than one replica holds no secrets"
-	}
-	if ha != nil && len(ha.Endpoints) == 1 && len(hosts) > 0 {
+	if ha != nil && len(hosts) > 0 {
 		return true, ""
 	}
 	return secretsEnabled(images, hosts)
+}
+
+// attestReportData returns this replica's evidence over report data from its
+// attestation API, as a platform-tagged evidence envelope.
+func attestReportData(attestationAPI string) func(context.Context, []byte) ([]byte, error) {
+	client := attestclient.NewClient("")
+	return func(ctx context.Context, reportData []byte) ([]byte, error) {
+		resp, err := client.GenerateEvidenceContext(ctx, attestationAPI, reportData)
+		if err != nil {
+			return nil, err
+		}
+		envelope := teetypes.AttestationEvidence{
+			Platform: teetypes.NormalizePlatform(string(resp.Platform)),
+			Evidence: resp.Evidence,
+		}
+		if envelope.Platform.Family() == teetypes.FamilyTDX && !envelope.Platform.HasVTPMQuote() {
+			// Without the event log, as in a certificate: the quote carries
+			// the registers.
+			return agarmtls.EvidenceForExtension(envelope)
+		}
+		return json.Marshal(envelope)
+	}
 }

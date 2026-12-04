@@ -57,6 +57,10 @@ func TestNewClientReturnsLeafKey(t *testing.T) {
 	if client == nil {
 		t.Fatal("no client returned")
 	}
+	// The transport that leaves its connections when the pins change.
+	if _, ok := client.Transport.(*armtls.RetiringTransport); !ok {
+		t.Fatalf("transport = %T, want the armTLS retiring transport", client.Transport)
+	}
 	got, ok := pub.(*ecdsa.PublicKey)
 	if !ok {
 		t.Fatalf("public key is %T, want *ecdsa.PublicKey", pub)

@@ -50,7 +50,6 @@ var commandImportRules = importRules{
 		"internal/cmds/ta imports internal/cmds/verify",
 	},
 	knownDebt: []string{
-		"internal/cdschain imports internal/cmds/cmdsutil",
 		"internal/taconfig imports internal/cmds/cmdsutil",
 		"internal/controller imports internal/cmds/cmdsutil",
 		"internal/podlaunch imports github.com/spf13/cobra",
@@ -66,6 +65,7 @@ var commandImportRules = importRules{
 		"internal/cmds/nri-image-policy imports internal/cmds/getcert",
 		"internal/cmds/nri-image-policy imports internal/cmds/volume",
 		"internal/cmds/routes imports internal/cmds/taha",
+		"internal/cmds/secrets imports internal/cmds/taha",
 		"internal/cmds/volumed imports internal/cmds/volume",
 		"internal/cmds/worker imports internal/cmds/nri-image-policy",
 	},

@@ -69,7 +69,7 @@ func TestWorkerFloorBuildsFromTheRenderedChart(t *testing.T) {
 		}
 		templates[entry.Name()] = data
 	}
-	floor, err := worker.Floor([]byte(nodeFloor), templates)
+	floor, err := worker.Floor([]byte(nodeFloor), templates, "")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,0 +1,11 @@
+# The attestation API's configuration in the trust-authority-kata image. It is
+# part of the image so that the digest an agent policy names covers it; do not
+# mount another over it.
+[server]
+bind = "127.0.0.1:8400"
+
+[server.tls]
+enabled = false
+
+[attestation]
+enabled = true

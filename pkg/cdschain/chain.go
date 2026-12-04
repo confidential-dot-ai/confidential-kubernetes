@@ -13,6 +13,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -24,10 +25,10 @@ import (
 	"github.com/confidential-dot-ai/attestation-go/refvalues"
 	"github.com/confidential-dot-ai/attestation-go/remote"
 	"github.com/confidential-dot-ai/attestation-go/runtimemeasure"
-	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/cmdsutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/strictjson"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/allowlist"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/operatorauth"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/taidentity"
 )
 
 // Version is the format version of every body, head and note.
@@ -84,6 +85,7 @@ const (
 	TypeRoutes       Type = "routes"
 	TypeAccepted     Type = "accepted"
 	TypeNodes        Type = "nodes"
+	TypeSecret       Type = "secret"
 )
 
 // Body is what a writer signs. Seq and Prev place it at one position of one
@@ -224,6 +226,13 @@ type Routes struct {
 	Token    string `json:"token"`
 }
 
+// Secret names the value of the operator secret at Path: the hash of the
+// value sealed by a replica (taha), or with none it deletes the secret.
+type Secret struct {
+	Path   string `json:"path"`
+	Sealed *Hash  `json:"sealed,omitempty"`
+}
+
 // State is what a verified chain decides.
 type State struct {
 	Cluster      string
@@ -240,8 +249,10 @@ type State struct {
 	PolicySeq uint64
 	// Nodes is the measurements document of the newest nodes entry: the node
 	// images the Trust Authority certifies. "" before one: the launch file's nodes.
-	Nodes   string
-	Routes  *Routes
+	Nodes  string
+	Routes *Routes
+	// Secrets is the sealed value hash of each operator secret by path.
+	Secrets map[string]Hash
 	Entries int
 	Bytes   int64
 }
@@ -263,7 +274,7 @@ func VerifyGenesis(e Entry) (*State, error) {
 	if err := DecodeStrict(b.Payload, &g); err != nil {
 		return nil, fmt.Errorf("genesis: %w", err)
 	}
-	if err := cmdsutil.ValidateCDSEndpoints(g.Endpoints); err != nil {
+	if err := taidentity.ValidateEndpoints(g.Endpoints); err != nil {
 		return nil, err
 	}
 	operatorKeys, err := parseKeys(g.OperatorKeys)
@@ -403,6 +414,12 @@ func (s *State) applyPayload(b Body) error {
 		}
 		s.Nodes = p.Nodes
 		return nil
+	case TypeSecret:
+		var p Secret
+		if err := DecodeStrict(b.Payload, &p); err != nil {
+			return err
+		}
+		return s.setSecret(p)
 	}
 	return fmt.Errorf("unknown entry type %q", b.Type)
 }
@@ -428,9 +445,30 @@ func (s *State) setMember(slot int, key string) error {
 	return nil
 }
 
+// setSecret applies a secret entry to a copy of the secrets, which earlier
+// states share.
+func (s *State) setSecret(p Secret) error {
+	if _, err := allowlist.CanonicalSecretPath(p.Path); err != nil {
+		return err
+	}
+	if _, ok := s.Secrets[p.Path]; !ok && p.Sealed == nil {
+		return fmt.Errorf("no secret at %s to delete", p.Path)
+	}
+	s.Secrets = maps.Clone(s.Secrets)
+	if p.Sealed == nil {
+		delete(s.Secrets, p.Path)
+		return nil
+	}
+	if s.Secrets == nil {
+		s.Secrets = map[string]Hash{}
+	}
+	s.Secrets[p.Path] = *p.Sealed
+	return nil
+}
+
 func (s *State) setAccepted(builds []Build) error {
 	if len(builds) == 0 {
-		return fmt.Errorf("%w: no accepted build pins an image", cmdsutil.ErrTAPinUnbound)
+		return fmt.Errorf("%w: no accepted build pins an image", taidentity.ErrPinUnbound)
 	}
 	seen := map[string]bool{}
 	var launchFile []byte
@@ -444,7 +482,7 @@ func (s *State) setAccepted(builds []Build) error {
 			return fmt.Errorf("build %s: %w", b.Version, err)
 		}
 		// The combined pin set retains only one family; validate before combining.
-		if err := cmdsutil.CheckCDSPins(values); err != nil {
+		if err := taidentity.CheckPins(values); err != nil {
 			return fmt.Errorf("build %s: %w", b.Version, err)
 		}
 		if family == "" {
@@ -457,7 +495,7 @@ func (s *State) setAccepted(builds []Build) error {
 			launchFile = file
 		}
 		if !bytes.Equal(file, launchFile) {
-			return fmt.Errorf("build %s: %w: binds another configuration, and one pin names one Trust Authority", b.Version, cmdsutil.ErrTAPinUnbound)
+			return fmt.Errorf("build %s: %w: binds another configuration, and one pin names one Trust Authority", b.Version, taidentity.ErrPinUnbound)
 		}
 		if seen[b.Measurements] {
 			return fmt.Errorf("build %s is listed twice", b.Version)

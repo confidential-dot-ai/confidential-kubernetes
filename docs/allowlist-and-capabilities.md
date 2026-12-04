@@ -118,13 +118,15 @@ digest its applied policy lists; missing evidence fails closed. To start using
 Mounts are classified by what the node can prove about the source, not by the
 destination alone: a `hostPath`, an `emptyDir`, and a ConfigMap can arrive at
 the same path with very different authority. The classes are `platform` (the
-node's own, admitted without a rule), `emptyDir`, `data`, `host`, and
+node's own, admitted without a rule), `emptyDir`, `data`, `host`,
 `nodeRootFile`, a read-only file the node proves came from the measured
-dm-verity root. The destination still participates: a platform mount is
+dm-verity root, and `fsVerityFile`, a read-only file whose kernel fs-verity
+digest the node measures through the container's root at its start check. The destination still participates: a platform mount is
 recognized by destination and source together, and a `data` rule only under
 `/mnt/c8s-data/`, where operator-supplied content must sit, on storage the node
 proves memory-backed or encrypted — which no persistent volume is
-([operator.md](operator.md)).
+([operator.md](operator.md)) — or verified, the read-only dm-verity mapping of
+an unencrypted volume ([volumes.md](volumes.md#the-mount-policy)).
 
 ## Host privilege
 
@@ -150,7 +152,8 @@ A host bind is set aside when an allowlist declaration hands it to that launch:
 one that pins the launch (command, args and mounts not `any`, the environment
 constrained), admits that launch whole, and names the bind in its `exact` mount
 policy — a `host` rule by source and access mode, a `nodeRootFile` rule also by
-node-root provenance. The base and a served document both grant, and one
+node-root provenance, an `fsVerityFile` rule also by the fs-verity digest the
+start check measures. The base and a served document both grant, and one
 declaration has to grant the bind on its own; `mounts: any` grants nothing.
 Only that bind is set aside: every other violation still denies the container,
 and a writable `host` rule grants write access to the node path it names.
@@ -440,11 +443,16 @@ seen can live.
 Nodes ask for the allowlist in effect (`?requester=node`). The node plugin
 sends it over attested TLS to the TA; anything else sending it just gets the
 allowlist in effect. An allowlist write takes effect on nodes
-`--allowlist-node-delay` (30s) after it is written. The TA issues certificates
-under it at once, and router certificates (`--router-cert-ttl`, 20s) last less
-than that, so any router still serving advertises it before it
-takes effect. A write replaced before it takes effect never does. The first
-allowlist takes effect at once. Requests in flight or queued when a write takes
+`--allowlist-node-delay` (90s) after the TA adopted it. The TA issues
+certificates under it at once, and router certificates (`--router-cert-ttl`,
+1 min) last less than that, so any router still serving advertises it before
+it takes effect. A write replaced before it takes effect never does. The delay
+runs on the TA's monotonic clock from when this process wrote the entry, or
+from when it started for an entry it found in its history, so a wall-clock
+step changes nothing; the `published_at` the history records plays no part.
+After a restart nodes therefore get no allowlist for a full delay; on a fresh
+store the first allowlist takes effect at once. A TA process never hands
+nodes an older allowlist than one it already handed them. Requests in flight or queued when a write takes
 effect can still reach the new code, and removals wait the delay too. A node image older than this change enforces a
 write at once.
 
@@ -479,6 +487,8 @@ time, so a restart recovers the membership with the containers. The one
 exception is a set a write removed while the node's enforcer was down: after
 the restart its containers hold no role. So a pod that was running before the
 restart is off its sets when no entry in force admits one of its containers.
+That check takes an `fsVerityFile` bind recorded with no measured digest on its
+source alone; the check of each running container judges the digest.
 This holds for the rest of the sandbox's life: a later write that revokes one
 container of such a pod ends the whole pod, where the recheck of any other pod
 stops that container alone. One set must admit them all: a component
@@ -616,10 +626,11 @@ before confirming it.
 
 `hostPrivilege` reports the host privilege the allowlist declared: an entry
 declares it with `hostPorts`, a container `capabilities`, or a `host` mount
-rule — a `nodeRootFile` rule names a measured node-image file and declares
-none. A `nodeService` mark is not counted: the host privilege a node service
-holds comes from its pod spec ([Host privilege](#host-privilege)), and the
-record shows its entry only where the entry also declares one of these.
+rule — a `nodeRootFile` rule names a measured node-image file and an
+`fsVerityFile` rule pins a file's bytes, so neither declares any. A
+`nodeService` mark is not counted: the host privilege a node service holds
+comes from its pod spec ([Host privilege](#host-privilege)), and the record
+shows its entry only where the entry also declares one of these.
 `declaredBySeed` is whether the measured seed this TA booted on
 declares any. `firstOperatorGrant` names, as `{"digest"}`, the document of the
 first operator write that served a declaration — in the `workloads` section or
