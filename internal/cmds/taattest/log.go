@@ -140,12 +140,16 @@ func (p *publication) refresh(ctx context.Context) {
 }
 
 // readChain reads the entries after the copy's. A page that does not follow
-// the copy is of another chain, which is read again from its genesis.
+// the copy, or an empty one whose head the copy does not hold, is of another
+// chain, which is read again from its genesis, once per refresh. A replica
+// that is only behind serves a head the copy holds, so the copy is kept; a
+// chain cut by a resolution is followed once its replica moves past the cut.
 func (p *publication) readChain(ctx context.Context) (*taha.Chain, error) {
 	var entries []cdschain.Entry
 	if p.chain != nil {
 		entries = p.chain.Entries
 	}
+	restarted := false
 	for range maxLogPages {
 		data, err := p.get(ctx, taha.ChainPath+"?from="+strconv.Itoa(len(entries)))
 		if err != nil {
@@ -155,20 +159,24 @@ func (p *publication) readChain(ctx context.Context) (*taha.Chain, error) {
 		if err := json.Unmarshal(data, &page); err != nil {
 			return nil, fmt.Errorf("a chain page: %w", err)
 		}
-		if len(page.Entries) == 0 {
-			// A replica cut by a resolution or re-rooted serves nothing at
-			// the copy's length: only its head shows the copy is not its chain.
-			if len(entries) > 0 && (page.Head.Seq != uint64(len(entries)-1) || page.Head.Hash != entries[len(entries)-1].Hash()) {
-				entries = nil
-				continue
-			}
-			return &taha.Chain{Entries: entries, Head: page.Head}, nil
+		other := false
+		switch {
+		case len(entries) == 0:
+		case len(page.Entries) == 0:
+			other = page.Head.Seq >= uint64(len(entries)) || entries[page.Head.Seq].Hash() != page.Head.Hash
+		default:
+			b, err := page.Entries[0].Decode()
+			other = err != nil || b.Prev != entries[len(entries)-1].Hash()
 		}
-		if len(entries) > 0 {
-			if b, err := page.Entries[0].Decode(); err != nil || b.Prev != entries[len(entries)-1].Hash() {
-				entries = nil
-				continue
+		if other {
+			if restarted {
+				return nil, errors.New("the Trust Authority's chain changed while it was read")
 			}
+			entries, restarted = nil, true
+			continue
+		}
+		if len(page.Entries) == 0 {
+			return &taha.Chain{Entries: entries, Head: page.Head}, nil
 		}
 		entries = append(entries[:len(entries):len(entries)], page.Entries...)
 	}

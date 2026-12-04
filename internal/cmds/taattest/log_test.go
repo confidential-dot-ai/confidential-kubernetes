@@ -210,17 +210,19 @@ func forkChain(t *testing.T, prefix []cdschain.Entry, n int) []cdschain.Entry {
 }
 
 // The copy follows a Trust Authority whose chain no longer extends it, as
-// after a fork resolution or a re-root, whatever the new chain's length.
+// after a fork resolution or a re-root, and is kept while the Trust Authority
+// serves a prefix of it, as a replica that is behind or only just cut does.
 func TestPublicationFollowsAChainThatDroppedEntries(t *testing.T) {
 	held := testChain(t, "lane", 6)
 	tests := []struct {
-		name  string
-		chain []cdschain.Entry
+		name      string
+		chain     []cdschain.Entry
+		wantChain []cdschain.Entry
 	}{
-		{name: "cut", chain: held[:3]},
+		{name: "behind_or_cut", chain: held[:3], wantChain: held},
 		{name: "cut_then_extended", chain: forkChain(t, held[:3], 1)},
 		{name: "cut_then_regrown_to_the_same_length", chain: forkChain(t, held[:3], 3)},
-		{name: "rerooted_shorter", chain: testChain(t, "lane", 2)},
+		{name: "rerooted_shorter", chain: forkChain(t, testChain(t, "lane-rerooted", 1), 1)},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -233,9 +235,13 @@ func TestPublicationFollowsAChainThatDroppedEntries(t *testing.T) {
 			ta.set(tt.chain, 0)
 			ta.answers = map[string]string{taha.CAEvidencePath: evidenceOf(t, tt.chain, head, 2)}
 			p.fetched = time.Time{}
+			want := tt.wantChain
+			if want == nil {
+				want = tt.chain
+			}
 			got, err := p.currentChain(t.Context())
-			if err != nil || !slices.EqualFunc(got.Entries, tt.chain, func(a, b cdschain.Entry) bool { return a.Hash() == b.Hash() }) {
-				t.Fatalf("currentChain() = %d entries, %v; want the Trust Authority's %d", len(got.Entries), err, len(tt.chain))
+			if err != nil || !slices.EqualFunc(got.Entries, want, func(a, b cdschain.Entry) bool { return a.Hash() == b.Hash() }) {
+				t.Fatalf("currentChain() = %d entries, %v; want %d", len(got.Entries), err, len(want))
 			}
 			evidence, err := p.currentEvidence(t.Context())
 			var e published.CAEvidence
@@ -243,6 +249,36 @@ func TestPublicationFollowsAChainThatDroppedEntries(t *testing.T) {
 				t.Errorf("currentEvidence() = %q, %v; want the evidence naming head %d", evidence, err, head)
 			}
 		})
+	}
+}
+
+// alternatingTA answers each request from the next of its replicas in turn.
+type alternatingTA struct {
+	replicas []*fakeTA
+	n        int
+}
+
+func (a *alternatingTA) Get(ctx context.Context, path string) (*http.Response, error) {
+	a.n++
+	return a.replicas[a.n%len(a.replicas)].Get(ctx, path)
+}
+
+// A refresh reads the chain again from its genesis at most once, so replicas
+// on different chains answering in turn cannot spin it; the copy is kept.
+func TestPublicationRestartsOncePerRefresh(t *testing.T) {
+	held := testChain(t, "lane", 6)
+	p := newPublication(&fakeTA{chain: held})
+	if _, err := p.currentChain(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	ta := &alternatingTA{replicas: []*fakeTA{{chain: testChain(t, "lane-a", 3)}, {chain: testChain(t, "lane-b", 3)}}}
+	p.src, p.fetched = ta, time.Time{}
+	got, err := p.currentChain(t.Context())
+	if err != nil || !slices.EqualFunc(got.Entries, held, func(a, b cdschain.Entry) bool { return a.Hash() == b.Hash() }) {
+		t.Errorf("currentChain() = %d entries, %v; want the %d held", len(got.Entries), err, len(held))
+	}
+	if ta.n > 4 {
+		t.Errorf("the refresh asked the Trust Authority %d times, want at most 4", ta.n)
 	}
 }
 

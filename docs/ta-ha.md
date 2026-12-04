@@ -173,8 +173,10 @@ The router's `ta-attest` sidecar serves a copy of both, refreshed from the
 replica on a request at most every 5 seconds, failed or not, so its clients'
 reads do not reach the Trust Authority. A refresh reads the evidence, then the
 chain, and keeps each read that succeeds, so a replica that cannot attest
-still has its chain published. A chain that no longer extends the copy,
-as after a fork resolution or a re-root, replaces it. Each copy is served however old while its
+still has its chain published. A chain that no longer extends the copy
+replaces it: after a re-root at once, after a fork resolution once its
+replica writes past the cut. A replica serving a prefix of the copy, as one
+behind, leaves it as it is. Each copy is served however old while its
 reads fail: a client judges the evidence's age itself. Without a copy, a path
 answers its own read's failure: 404 when the Trust Authority is no replica
 set, 503 with `Retry-After: 5` when it serves nothing yet, and 502 otherwise.
