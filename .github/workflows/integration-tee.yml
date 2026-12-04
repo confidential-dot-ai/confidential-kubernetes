@@ -32,10 +32,6 @@ jobs:
           - {tee: tdx, runner: cloud-tdx, device: /dev/tdx_guest}
           - {tee: sev-snp, runner: cloud-snp, device: /dev/sev-guest}
     timeout-minutes: 60
-    env:
-      # Temporary files a harness binds into a container must be at a path the
-      # guest has too: the runner shares its work folder with the guest, not /tmp.
-      TMPDIR: ${{ runner.temp }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -45,6 +41,11 @@ jobs:
         run: |
           [ -c "$DEVICE" ] || { echo "::error::no $DEVICE: this runner is not the TEE the job names"; exit 1; }
           uname -r
+
+      # A temporary file a harness binds into a container must be at a path the
+      # guest has too: the runner shares its work folder with the guest, not /tmp.
+      - name: Keep temporary files in the work folder
+        run: echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
 
       # The runner is the actions-runner image, which lacks what a hosted
       # runner brings. kubectl and Compose are pinned by sha256.
