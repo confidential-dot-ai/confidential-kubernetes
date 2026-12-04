@@ -433,7 +433,11 @@ write_token() {
         operator) key="$(operator_key)" || return ;;
         foreign) key="$(foreign_key)" || return ;;
         other-instance)
-            [ -n "$instance" ] || return $UNSUPPORTED
+            if [ -z "$instance" ]; then
+                # Unsupported only where the TA answered and named none.
+                [ "$(curl -sSk --max-time 30 -o /dev/null -w '%{http_code}' "$(ta_url)/operator-keys" || true)" != 000 ] || return 1
+                return $UNSUPPORTED
+            fi
             key="$(operator_key)" || return
             instance="other-$instance"
             ;;
