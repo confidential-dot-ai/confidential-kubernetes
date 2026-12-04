@@ -96,8 +96,8 @@ func TestPolicyEntriesNeedThePolicyKey(t *testing.T) {
 			if err != nil {
 				t.Fatalf("sign(%s) = %v", tt.typ, err)
 			}
-			if b, _ := e.Decode(); b.Manifest == nil {
-				t.Errorf("sign(%s) carries no manifest", tt.typ)
+			if next, err := state.Apply(e); err != nil || next.NewestPolicy == nil || next.NewestPolicy.Seq != next.Head.Seq {
+				t.Errorf("sign(%s) = an entry that applies as %v, want the newest policy entry", tt.typ, err)
 			}
 		})
 	}

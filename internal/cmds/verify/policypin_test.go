@@ -552,11 +552,11 @@ func TestShowLogListsEveryEntry(t *testing.T) {
 	if len(entries) != len(f.entries) {
 		t.Fatalf("logEntries() = %d entries, want %d", len(entries), len(f.entries))
 	}
-	if entries[0].Type != "genesis" || entries[0].Signer != "operator key (verified)" || entries[0].Manifest != nil {
+	if entries[0].Type != "genesis" || entries[0].Signer != "operator key (verified)" || entries[0].Documents != nil {
 		t.Errorf("entry 0 = %+v, want the genesis, its operator signature verified", entries[0])
 	}
-	if entries[4].Type != "policy" || entries[4].Signer != "policy key (verified)" || entries[4].Manifest == nil {
-		t.Errorf("entry 4 = %+v, want a policy entry with its manifest", entries[4])
+	if entries[4].Type != "policy" || entries[4].Signer != "policy key (verified)" || entries[4].Documents == nil {
+		t.Errorf("entry 4 = %+v, want a policy entry with the documents in force after it", entries[4])
 	}
 	var out bytes.Buffer
 	renderPolicyLog(&PolicyLogReport{Pin: f.pin.String(), Head: f.ref(4).String(), Floor: f.ref(4).String(), Entries: entries}, &out)

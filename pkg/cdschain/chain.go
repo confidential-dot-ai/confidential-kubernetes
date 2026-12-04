@@ -96,7 +96,7 @@ const (
 )
 
 // IsPolicy reports whether t is a policy entry: in a chain whose genesis
-// names policy keys, only a policy key signs it, and it carries a manifest.
+// names policy keys, only a policy key signs it.
 func (t Type) IsPolicy() bool {
 	switch t {
 	case TypePolicy, TypeRoutes, TypeAccepted, TypeNodes, TypePolicyKeys:
@@ -108,15 +108,12 @@ func (t Type) IsPolicy() bool {
 // Body is what a writer signs. Seq and Prev place it at one position of one
 // chain, so a signed body cannot be replayed elsewhere.
 type Body struct {
-	V       int    `json:"v"`
-	Cluster string `json:"cluster"`
-	Seq     uint64 `json:"seq"`
-	Prev    Hash   `json:"prev"`
-	Type    Type   `json:"type"`
-	// Manifest is the cluster manifest of a policy entry in a chain with
-	// policy keys, and absent on every other entry.
-	Manifest *Manifest       `json:"manifest,omitempty"`
-	Payload  json.RawMessage `json:"payload"`
+	V       int             `json:"v"`
+	Cluster string          `json:"cluster"`
+	Seq     uint64          `json:"seq"`
+	Prev    Hash            `json:"prev"`
+	Type    Type            `json:"type"`
+	Payload json.RawMessage `json:"payload"`
 }
 
 // Entry is a signed body as stored and sent, with the exact signed bytes.
@@ -145,13 +142,6 @@ func (e Entry) Decode() (Body, error) {
 	var b Body
 	if err := DecodeStrict(e.Body, &b); err != nil {
 		return b, fmt.Errorf("entry body: %w", err)
-	}
-	fields, err := members(e.Body, "manifest")
-	if err != nil {
-		return b, fmt.Errorf("entry body: %w", err)
-	}
-	if _, ok := fields["manifest"]; ok && b.Manifest == nil {
-		return b, errors.New("entry body: the manifest is null")
 	}
 	if b.V != Version {
 		return b, fmt.Errorf("entry format version %d, this build reads %d", b.V, Version)
@@ -325,9 +315,9 @@ type State struct {
 	Evidence []Evidence
 	// AcceptedBy names the entry that set Accepted.
 	AcceptedBy Ref
-	// Manifest is the newest policy entry of a chain with policy keys: the
-	// signed cluster manifest. nil before one.
-	Manifest *PolicyEntry
+	// NewestPolicy is the newest policy entry of a chain with policy keys,
+	// nil before one and in a chain without policy keys.
+	NewestPolicy *PolicyEntry
 }
 
 // VerifyGenesis checks entry 0 on its own: a chain's genesis is pinned by
@@ -342,9 +332,6 @@ func VerifyGenesis(e Entry) (*State, error) {
 	}
 	if len(validation.IsDNS1123Label(b.Cluster)) != 0 {
 		return nil, fmt.Errorf("cluster %q is not an RFC1123 label", b.Cluster)
-	}
-	if b.Manifest != nil {
-		return nil, errors.New("a genesis carries no manifest")
 	}
 	var g Genesis
 	if err := DecodeStrict(b.Payload, &g); err != nil {
@@ -473,7 +460,8 @@ func (s *State) Apply(e Entry) (*State, error) {
 		if err := next.applyPayload(b); err != nil {
 			return err
 		}
-		return next.applyManifest(e, b)
+		next.recordPolicy(e, b)
+		return nil
 	})
 	if err != nil {
 		return nil, fmt.Errorf("entry %d (%s): %w", b.Seq, b.Type, err)
@@ -500,37 +488,17 @@ func (s *State) signers(t Type) ([]*ecdsa.PublicKey, error) {
 	return s.OperatorKeys, nil
 }
 
-// applyManifest checks the manifest of entry e, whose payload s holds, and
-// records a policy entry as the newest.
-func (s *State) applyManifest(e Entry, b Body) error {
+// recordPolicy records policy entry e of a chain with policy keys as the
+// newest.
+func (s *State) recordPolicy(e Entry, b Body) {
 	if s.PolicyKeys == nil || !b.Type.IsPolicy() {
-		if b.Manifest != nil {
-			return errors.New("only a policy entry of a chain with policy keys carries a manifest")
-		}
-		return nil
+		return
 	}
-	if b.Manifest == nil {
-		return errors.New("a policy entry carries the manifest")
-	}
-	want := s.manifest(b)
-	if *b.Manifest != want {
-		return fmt.Errorf("manifest %+v, the chain yields %+v", *b.Manifest, want)
-	}
-	hash := Ref{Seq: b.Seq, Hash: e.Hash()}
+	ref := Ref{Seq: b.Seq, Hash: e.Hash()}
 	if b.Type == TypeAccepted {
-		s.AcceptedBy = hash
+		s.AcceptedBy = ref
 	}
-	s.Manifest = &PolicyEntry{Seq: b.Seq, Hash: hash.Hash, Type: string(b.Type), Manifest: want}
-	return nil
-}
-
-// manifest is the manifest of policy entry b after which s is in force.
-func (s *State) manifest(b Body) Manifest {
-	d := s.Documents()
-	if b.Type == TypeAccepted {
-		d.Accepted = Ref{Seq: b.Seq}
-	}
-	return d.Manifest()
+	s.NewestPolicy = &PolicyEntry{Seq: b.Seq, Hash: ref.Hash, Type: string(b.Type)}
 }
 
 // Documents returns the documents in force at s's head.
@@ -555,25 +523,13 @@ func (s *State) policyKeyDigest() [sha256.Size]byte {
 }
 
 // SignPolicy signs a policy entry of type t with payload as the entry after
-// s's head, with the manifest of the state after it. It checks the entry as
-// Apply would, so key must be a policy key in force.
+// s's head. It checks the entry as Apply would, so key must be a policy key
+// in force.
 func (s *State) SignPolicy(key *ecdsa.PrivateKey, t Type, payload json.RawMessage) (Entry, error) {
 	if s.PolicyKeys == nil || !t.IsPolicy() {
 		return Entry{}, fmt.Errorf("a %s entry is no policy entry of this chain", t)
 	}
-	b := Body{Cluster: s.Cluster, Seq: s.Head.Seq + 1, Prev: s.Head.Hash, Type: t, Payload: payload}
-	var m Manifest
-	if _, err := s.extend(Entry{}, b, func(next *State) error {
-		if err := next.applyPayload(b); err != nil {
-			return err
-		}
-		m = next.manifest(b)
-		return nil
-	}); err != nil {
-		return Entry{}, err
-	}
-	b.Manifest = &m
-	e, err := Sign(key, b)
+	e, err := Sign(key, Body{Cluster: s.Cluster, Seq: s.Head.Seq + 1, Prev: s.Head.Hash, Type: t, Payload: payload})
 	if err != nil {
 		return Entry{}, err
 	}

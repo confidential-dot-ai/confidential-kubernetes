@@ -8,7 +8,6 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -115,24 +114,32 @@ func TestAttest_NotBeforeIsReadBeforeTheServingCheck(t *testing.T) {
 // the launch seed's leaves keep being issued.
 func TestAttest_HeadStampRefusesAMovedAllowlist(t *testing.T) {
 	store := completeAPIStore(t)
-	snapshot := issueWithInventory(t, store, []string{wlDigestA}, containersView(wlDigestA), nil)
-	withManifest := func(allowlist string) *cdschain.State {
+	al, _, err := store.LoadAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	served, err := al.Canonical()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// PolicySeq 0 keeps the store's version, "1".
+	withPolicy := func(allowlist []byte) *cdschain.State {
 		s := servedState(t, true)
-		s.Manifest = &cdschain.PolicyEntry{Seq: 12, Hash: s.Head.Hash, Manifest: cdschain.Manifest{Allowlist: allowlist}}
+		s.Policy = allowlist
+		s.NewestPolicy = &cdschain.PolicyEntry{Seq: 12, Hash: s.Head.Hash}
 		return s
 	}
 	movedVersion := servedState(t, true)
 	movedVersion.Policy, movedVersion.PolicySeq = []byte("{}"), 11
-	other := sha256.Sum256([]byte("kept branch allowlist"))
 	tests := []struct {
 		name  string
 		state *cdschain.State
 		want  int
 	}{
-		{name: "same_allowlist", state: withManifest("sha256:" + hex.EncodeToString(snapshot.AllowlistDigest)), want: http.StatusOK},
-		{name: "seed_before_a_policy_entry", state: withManifest(""), want: http.StatusOK},
+		{name: "same_allowlist", state: withPolicy(served), want: http.StatusOK},
+		{name: "seed_before_a_policy_entry", state: withPolicy(nil), want: http.StatusOK},
 		{name: "moved_version", state: movedVersion, want: http.StatusServiceUnavailable},
-		{name: "same_version_other_allowlist", state: withManifest("sha256:" + hex.EncodeToString(other[:])), want: http.StatusServiceUnavailable},
+		{name: "same_version_other_allowlist", state: withPolicy([]byte("kept branch allowlist")), want: http.StatusServiceUnavailable},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
