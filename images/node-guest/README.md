@@ -112,12 +112,14 @@ Additional optional disks:
 
 ## Measured services and Kubernetes integration
 
-Host units are enabled at build time, and every one of them requires and
-follows `worker-stage.service`, the invariant gate's rule. The boot gates run
-before it: `scratch-enforce`, `apparmor-enforce`, `gpu-cc-enforce`,
-`c8s-modules-latch` and `models-disk`, each a oneshot containerd waits for.
-`containerd-data-disk` is a oneshot containerd requires too, but it follows
-staging, which publishes the document's `imageCacheDisk`. Kubernetes owns the core application services:
+Host units are enabled at build time. The runtime and node services require
+`worker-stage.service` and start after it. So do `containerd-data-disk.service`
+(which reads the document's `imageCacheDisk`) and `gpu-cc-enforce.service`
+(which reads `/run/c8s-node/nvidia-gpu-models.json` only after staging
+authenticates the worker document). The pod image masks this worker-only GPU
+drop-in and retains the CC and attestation checks. The remaining boot gates
+(`scratch-enforce`, `apparmor-enforce`, `c8s-modules-latch` and `models-disk`)
+can run alongside staging; containerd waits for them. Kubernetes owns the core application services:
 
 | Component | Lifecycle | Placement |
 |---|---|---|
