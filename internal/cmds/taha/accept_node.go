@@ -24,9 +24,9 @@ func newAcceptNodeCmd(o *options) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "accept-node",
 		Short: "Certify the workers launched with a worker document",
-		Long: `Write a nodes entry: the node images the chain certifies now (the launch
-file's before its first nodes entry) plus each --worker-image entry bound to the
-digest of --worker-document. The document must pin an entry of this chain
+		Long: `Write a nodes entry: the node images the chain certifies now (none
+before its first nodes entry) plus each --worker-image entry embedding
+--worker-document. The document must pin an entry of this chain
 (ta.chain) and an accepted Trust Authority build (ta.measurements). The command prints
 the facts every worker launched with the document joins with, and writes only
 once you confirm them on standard input.

@@ -389,6 +389,29 @@ func TestRefreshPolicyWithoutAPolicyWritesNothing(t *testing.T) {
 	}
 }
 
+// genesis and store-credential sign with --policy-key and refuse to run
+// without it.
+func TestCommandsNeedThePolicyKey(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	pinPath := filepath.Join(t.TempDir(), "ta-pin.json")
+	if err := os.WriteFile(pinPath, []byte(testutil.TAPinDocument(testutil.TestMeasurement, testutil.TALaunchFile)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"genesis", "--cluster", "lane", "--version", "v1.0.0", "--endpoints", "a:1", "--image-policy-file", pinPath},
+		{"store-credential", "--url", "https://a:1", "--image-policy-file", pinPath, "--file", pinPath},
+	} {
+		cmd := NewCmd()
+		cmd.SetArgs(args)
+		cmd.SetOut(io.Discard)
+		cmd.SetErr(io.Discard)
+		if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "pass --policy-key") {
+			t.Errorf("%s without --policy-key = %v, want a refusal naming --policy-key", args[0], err)
+		}
+	}
+}
+
 // A genesis names --policy-keys, or else the public half of --policy-key; a
 // missing --policy-keys file is refused.
 func TestGenesisPolicyKeys(t *testing.T) {
