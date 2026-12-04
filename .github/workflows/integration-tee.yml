@@ -62,12 +62,13 @@ jobs:
           sudo install -D "$RUNNER_TEMP/docker-compose" /usr/local/lib/docker/cli-plugins/docker-compose
           docker compose version
 
-      # Temporary, until the runner does this itself: the guest's Docker
-      # networks have a larger MTU than its network card, so a bridge
-      # container never receives a full-size packet. Clamp TCP's segment size.
-      - name: Clamp the segment size of bridge containers
+      # Temporary: which netfilter pieces the guest's kernel has.
+      - name: Show the kernel's netfilter options
+        continue-on-error: true
         run: |
-          docker run --rm --privileged --network host alpine:3.21 sh -c 'apk add -q iptables && iptables -t mangle -A FORWARD -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu'
+          docker run --rm --privileged --pid host alpine:3.21 nsenter -t 1 -m -- sh -c '
+            if [ -r /proc/config.gz ]; then zcat /proc/config.gz; else cat /boot/config-$(uname -r); fi' |
+            grep -E "CONFIG_(NFT_(SOCKET|FIB|FIB_INET|FIB_IPV4|REJECT|REJECT_INET|TPROXY)|IP_NF_TARGET_REJECT|NETFILTER_XT_TARGET_TCPMSS)[ =]" || echo "no kernel config readable"
 
       - uses: ./.github/actions/setup-go-c8s
 
