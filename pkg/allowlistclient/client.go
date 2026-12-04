@@ -260,18 +260,15 @@ func saysNotNow(err error) bool {
 // refusal comes back as a *operatorauth.StatusError with the answer's
 // Retry-After.
 func (c Client) send(ctx context.Context, method, path string, body []byte, ifMatch string, auth Authorizer) (string, error) {
-	req, err := operatorauth.NewRequest(ctx, method, c.baseURL+path, body, auth)
-	if err != nil {
-		return "", err
-	}
+	header := http.Header{}
 	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
+		header.Set("Content-Type", "application/json")
 	}
 	if ifMatch != "" {
-		req.Header.Set("If-Match", ifMatch)
+		header.Set("If-Match", ifMatch)
 	}
 
-	resp, err := c.httpClient.Do(req)
+	resp, err := operatorauth.Do(ctx, c.httpClient, method, c.baseURL+path, header, body, auth)
 	if err != nil {
 		return "", fmt.Errorf("request failed: %w", err)
 	}
