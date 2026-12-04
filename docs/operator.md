@@ -290,8 +290,8 @@ the operator keys, and routes by nothing else. A baked node takes those keys
 from the TA configuration its document pins; elsewhere they are Kubernetes
 configuration, so whoever controls that can sign routes of their own —
 detectable only by pinning the route digest or the operator keys. A baked node
-whose document pins a chain with policy keys verifies the manifest under those
-policy keys instead, and under no operator key
+whose document pins a chain verifies the manifest under the chain's policy
+keys instead, and under no operator key
 ([ta-ha.md](ta-ha.md#what-nodes-pin)).
 
 - Until a manifest is applied, application requests get 503; an applied manifest

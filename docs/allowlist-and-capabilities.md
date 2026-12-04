@@ -658,7 +658,7 @@ measure keeps enforcing the policy it holds — at startup, the base allowlist
 alone — and once it reaches the register's per-boot extend cap it takes no
 further policy until it reboots.
 
-On a node whose Trust Authority chain names policy keys, the plugin extends
+On a node whose document pins a Trust Authority chain, the plugin extends
 no allowlist digest. It extends one event per policy entry it adopts and takes
 the allowlist from the chain itself ([ta-ha.md](ta-ha.md#what-nodes-pin)).
 
