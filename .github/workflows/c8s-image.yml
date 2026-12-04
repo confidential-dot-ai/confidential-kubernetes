@@ -298,6 +298,10 @@ jobs:
           C8S_REF_INPUT: ${{ inputs.c8s_ref }}
         run: |
           set -euo pipefail
+          if [[ -n "$C8S_REF_INPUT" && ! "$C8S_REF_INPUT" =~ ^[0-9a-f]{7,40}$ ]]; then
+            echo '::error::c8s_ref must be a lowercase hex commit SHA'
+            exit 1
+          fi
           case "$PLATFORM" in
             snp) tee_name=sev-snp ;;
             tdx) tee_name=tdx ;;
