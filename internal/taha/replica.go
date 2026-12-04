@@ -27,6 +27,7 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/issuer"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/armtls"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/cdschain"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/published"
 )
 
 // Config is one replica's place in its set and the knobs of its rounds.
@@ -62,6 +63,9 @@ type Config struct {
 	OnState func(*cdschain.State) error
 	// Validate checks an entry's payload beyond the chain's rules.
 	Validate func(cdschain.Body) error
+	// Attest is this replica's TEE evidence over 48 bytes of report data;
+	// nil serves no mesh CA evidence.
+	Attest func(ctx context.Context, reportData []byte) ([]byte, error)
 }
 
 // Errors a write or a read maps to its HTTP status.
@@ -131,6 +135,8 @@ type Replica struct {
 	// by digest (Policy).
 	policies map[string][]byte
 	indexed  int
+	// caEvidence is the newest mesh CA evidence (attestCA).
+	caEvidence *published.CAEvidence
 }
 
 // New starts a pending replica with a fresh member key.

@@ -240,6 +240,7 @@ func (r *Replica) Run(ctx context.Context) {
 		_, _ = r.refresh(ctx)
 		r.checkBuild(ctx)
 		r.findChain(ctx)
+		r.attestCA(ctx)
 		select {
 		case <-ctx.Done():
 			return

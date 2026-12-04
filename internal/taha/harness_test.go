@@ -154,6 +154,8 @@ func (s *set) boot(slot int, b string) *node {
 				return false, errors.New("no answer")
 			}
 			return m == n.build, nil
+		}, Attest: func(_ context.Context, reportData []byte) ([]byte, error) {
+			return fakeEvidence(measurementOf(n.build), reportData), nil
 		},
 	}, s.store)
 	if err != nil {
