@@ -130,6 +130,8 @@ type config struct {
 	policyPin             string
 	policyKeyFile         string
 	policyCluster         string
+	taImages              string
+	taEvidenceMaxAge      time.Duration
 	logFloor              string
 	allowUnprovenPosition bool
 	showLog               bool
@@ -318,7 +320,7 @@ func run(ctx context.Context, cfg config, out, errOut io.Writer) int {
 		return exitUsage
 	}
 
-	if cfg.usesPolicyPin() {
+	if cfg.usesLog() {
 		return runPolicyPin(ctx, cfg, out, errOut)
 	}
 	if cfg.logFloor != "" || cfg.showLog || cfg.allowUnprovenPosition {

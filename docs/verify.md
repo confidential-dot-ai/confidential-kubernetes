@@ -302,6 +302,38 @@ c8s routes show --url https://<TA_ADDRESS> --image-policy-file ta-pin.json
 
 [releases.md](releases.md) shows which commit a release tag names.
 
+## Verify a cluster from its Trust Authority's evidence
+
+A client that holds no file from the operator can verify the router from the
+cluster's public log and its Trust Authority's evidence. It names the Trust
+Authority images it accepts, which a release publishes, and nothing of the
+deployment:
+
+```sh
+c8s measurements derive --tee sev-snp --out ta-images.json ta-guest
+c8s verify https://ROUTER_HOST --mode attest-lb --ta-images ta-images.json
+```
+
+Replace `ROUTER_HOST` with the router's public host name, and `ta-guest` with
+the directory holding the `manifest.json` of the release's `ta-guest` image
+(fetched as in [Derive the pins yourself](#derive-the-pins-yourself)).
+
+The run reads `/.well-known/c8s/log` and verifies every entry from the
+genesis under the rules replicas apply. It then reads
+`/.well-known/c8s/ca-evidence`, the Trust Authority's evidence over the
+genesis mesh CA key, and requires that evidence to verify against a build the
+log accepts whose image is in `--ta-images`, and to be at most
+`--ta-evidence-max-age` (30 minutes) old. The mesh CA is then the
+Trust Authority's, by its hardware evidence; the router's evidence is checked
+against it and against the node pins, allowlist and routes of the log. The
+verdict says which Trust Authority image holds the key, not who operates the
+cluster: pin the cluster's policy keys with `--policy-pin` too to require
+that.
+
+The router's leaf must carry the Trust Authority's head stamp, which a chain
+with policy keys provides ([ta-ha.md](ta-ha.md#policy-keys)); against a chain
+without, the run fails with `stamp_unknown`.
+
 ## Verify a cluster by its policy pin
 
 Every Trust Authority replica set publishes its policy log at

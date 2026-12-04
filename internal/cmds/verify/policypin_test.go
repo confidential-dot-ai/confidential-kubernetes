@@ -452,6 +452,10 @@ func TestPolicyPinFlagChecks(t *testing.T) {
 		{name: "show_log_without_pin", args: []string{"--show-log"}, wantErr: true},
 		{name: "floor_without_pin", args: []string{"--log-floor", "1:" + strings.Repeat("ab", 32)}, wantErr: true},
 		{name: "opt_in_without_pin", args: []string{"--allow-unproven-position"}, wantErr: true},
+		{name: "ta_images", args: []string{"--ta-images", "ta.json", "--show-log", "--ta-evidence-max-age", "10m"}},
+		{name: "ta_images_and_pin", args: []string{"--ta-images", "ta.json", "--policy-pin", pin}},
+		{name: "max_age_alone", args: []string{"--ta-evidence-max-age", "10m"}, wantErr: true},
+		{name: "ta_images_and_measurements", args: []string{"--ta-images", "ta.json", "--measurements", strings.Repeat("ab", 48)}, wantErr: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

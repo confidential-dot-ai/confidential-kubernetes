@@ -44,6 +44,7 @@ var policyPinFlags = map[string]bool{
 	"tdx-tcb-status": true, "tdx-collateral-profile": true, "tdx-offline": true,
 	"output": true, "show-evidence": true, "help": true,
 	"policy-pin": true, "policy-key": true, "cluster": true, "log-floor": true, "allow-unproven-position": true, "show-log": true,
+	"ta-images": true, "ta-evidence-max-age": true,
 }
 
 // bindPolicyPinFlags registers the flags of a run that trusts a cluster by
@@ -55,13 +56,15 @@ func bindPolicyPinFlags(f *pflag.FlagSet, cfg *config) {
 	f.StringVar(&cfg.logFloor, "log-floor", "", "with a policy pin: <seq>:<hash hex> of the position this client last accepted; a node at an older position, or a log without that entry, fails (below_floor). A verified run prints the new floor")
 	f.BoolVar(&cfg.allowUnprovenPosition, "allow-unproven-position", false, "with a policy pin: accept a node on a platform without a runtime register (SEV-SNP) at the position the Trust Authority stamped into the router leaf, which no register proves; refused without it (position_unproven)")
 	f.BoolVar(&cfg.showLog, "show-log", false, "with a policy pin: list every entry of the verified log (seq, type, signer role, manifest)")
+	f.StringVar(&cfg.taImages, "ta-images", "", "measurements config of the Trust Authority images you accept, as 'c8s measurements derive' writes it from a release's ta-guest manifest: verify the router against its public log with or without a policy pin. The Trust Authority's evidence over the log's genesis CA key (/.well-known/c8s/ca-evidence) must verify against a build the log accepts that runs one of these images")
+	f.DurationVar(&cfg.taEvidenceMaxAge, "ta-evidence-max-age", 30*time.Minute, "with --ta-images: refuse Trust Authority evidence taken longer ago than this")
 }
 
 // policyPinConflicts refuses, beside a policy pin, every flag set that the
 // pin does not take; an empty pin; and a pin-only flag without a pin.
 func policyPinConflicts(fs *pflag.FlagSet) error {
 	var pinned, pinOnly []string
-	for _, name := range []string{"policy-pin", "policy-key", "cluster"} {
+	for _, name := range []string{"policy-pin", "policy-key", "cluster", "ta-images"} {
 		if f := fs.Lookup(name); f.Changed {
 			if f.Value.String() == "" {
 				return fmt.Errorf("--%s is empty", name)
@@ -69,14 +72,14 @@ func policyPinConflicts(fs *pflag.FlagSet) error {
 			pinned = append(pinned, name)
 		}
 	}
-	for _, name := range []string{"log-floor", "allow-unproven-position", "show-log"} {
+	for _, name := range []string{"log-floor", "allow-unproven-position", "show-log", "ta-evidence-max-age"} {
 		if fs.Changed(name) {
 			pinOnly = append(pinOnly, "--"+name)
 		}
 	}
 	if len(pinned) == 0 {
 		if len(pinOnly) > 0 {
-			return fmt.Errorf("%s need a policy pin (--policy-pin, or --policy-key with --cluster)", strings.Join(pinOnly, ", "))
+			return fmt.Errorf("%s need a policy pin (--policy-pin, or --policy-key with --cluster) or --ta-images", strings.Join(pinOnly, ", "))
 		}
 		return nil
 	}
@@ -87,7 +90,7 @@ func policyPinConflicts(fs *pflag.FlagSet) error {
 		}
 	})
 	if len(refused) > 0 {
-		return fmt.Errorf("%s cannot be combined with a policy pin: the pin and the cluster's verified log are the only trust inputs", strings.Join(refused, ", "))
+		return fmt.Errorf("%s cannot be combined with a policy pin or --ta-images: they and the cluster's verified log are the only trust inputs", strings.Join(refused, ", "))
 	}
 	return nil
 }
@@ -96,6 +99,10 @@ func policyPinConflicts(fs *pflag.FlagSet) error {
 func (cfg config) usesPolicyPin() bool {
 	return cfg.policyPin != "" || cfg.policyKeyFile != "" || cfg.policyCluster != ""
 }
+
+// usesLog reports whether the run verifies the router against the cluster's
+// public log: by a policy pin, by the Trust Authority's evidence, or both.
+func (cfg config) usesLog() bool { return cfg.usesPolicyPin() || cfg.taImages != "" }
 
 // pin is the policy pin the flags name.
 func (cfg config) pin() (cdschain.Pin, error) {
@@ -142,6 +149,8 @@ type PolicyLogReport struct {
 	Floor    string           `json:"floor,omitempty"`
 	Code     string           `json:"code,omitempty"`
 	Entries  []LogEntryReport `json:"entries,omitempty"`
+	// TAEvidence is what the Trust Authority's evidence proved, with --ta-images.
+	TAEvidence string `json:"ta_evidence,omitempty"`
 }
 
 // LogEntryReport is one entry of the verified log, for --show-log.
@@ -175,8 +184,11 @@ func runPolicyPin(ctx context.Context, cfg config, out, errOut io.Writer) int {
 		fmt.Fprintf(errOut, "error: %v\n", err)
 		return exitUsage
 	}
-	logs := &logReader{client: insecureClient(cfg.server, cfg.timeout), base: base, verifier: cdschain.NewVerifier(pin)}
-	report := &PolicyLogReport{Pin: pin.String()}
+	verifier, report := cdschain.NewLogVerifier(), &PolicyLogReport{Pin: "none"}
+	if pin != nil {
+		verifier, report.Pin = cdschain.NewVerifier(*pin), pin.String()
+	}
+	logs := &logReader{client: insecureClient(cfg.server, cfg.timeout), base: base, verifier: verifier}
 	oc := Outcome{Backend: "attestation-go", Source: base + logPath, PolicyLog: report}
 	err = logs.read(ctx)
 	for attempt := 0; err == nil; attempt++ {
@@ -193,6 +205,11 @@ func runPolicyPin(ctx context.Context, cfg config, out, errOut io.Writer) int {
 		fmt.Fprintf(errOut, "error: could not obtain evidence: %v\n", err)
 		return exitNoEvidence
 	}
+	// A check that failed before the evidence was read leaves no outcome.
+	if oc.Source == "" {
+		oc.Backend, oc.Source = "attestation-go", base+logPath
+	}
+	oc.PolicyLog = report
 	if err != nil {
 		oc.Verified, oc.Partial = false, false
 		oc.Error = err.Error()
@@ -211,27 +228,39 @@ func runPolicyPin(ctx context.Context, cfg config, out, errOut io.Writer) int {
 	return verdictExitCode(oc)
 }
 
-func checkPolicyPinRun(cfg config) (cdschain.Pin, *cdschain.Ref, error) {
-	pin, err := cfg.pin()
-	if err != nil {
-		return pin, nil, err
+func checkPolicyPinRun(cfg config) (*cdschain.Pin, *cdschain.Ref, error) {
+	var pin *cdschain.Pin
+	if cfg.usesPolicyPin() {
+		p, err := cfg.pin()
+		if err != nil {
+			return nil, nil, err
+		}
+		pin = &p
+	}
+	if cfg.taImages != "" {
+		if _, err := loadTAImages(cfg.taImages); err != nil {
+			return nil, nil, err
+		}
+		if cfg.taEvidenceMaxAge <= 0 {
+			return nil, nil, errors.New("--ta-evidence-max-age must be positive")
+		}
 	}
 	floor, err := parseFloor(cfg.logFloor)
 	if err != nil {
-		return pin, nil, err
+		return nil, nil, err
 	}
 	switch {
 	case cfg.url == "":
-		return pin, nil, errors.New("no target: pass the router's URL")
+		return nil, nil, errors.New("no target: pass the router's URL")
 	case cfg.timeout <= 0:
-		return pin, nil, errors.New("a policy pin requires a positive --timeout")
+		return nil, nil, errors.New("verifying against the log requires a positive --timeout")
 	case cfg.kind != "" && cfg.kind != "auto" && cfg.kind != "lb":
-		return pin, nil, fmt.Errorf("a policy pin verifies a router: --kind %s is refused", cfg.kind)
+		return nil, nil, fmt.Errorf("verifying against the log verifies a router: --kind %s is refused", cfg.kind)
 	case policyPinMode(cfg) == "":
-		return pin, nil, fmt.Errorf("a policy pin verifies attest-pq or attest-lb evidence: --mode %s is refused", cfg.mode)
+		return nil, nil, fmt.Errorf("verifying against the log takes attest-pq or attest-lb evidence: --mode %s is refused", cfg.mode)
 	}
 	if _, err := cfg.acceptedTDXStatuses(); err != nil {
-		return pin, nil, err
+		return nil, nil, err
 	}
 	return pin, floor, nil
 }
@@ -308,6 +337,11 @@ func verifyAgainstLog(ctx context.Context, cfg config, logs *logReader, floor *c
 		return Outcome{}, err
 	}
 	report.Head = l.Head.String()
+	if cfg.taImages != "" {
+		if err := checkTAEvidence(ctx, cfg, logs, l, report, time.Now()); err != nil {
+			return Outcome{}, err
+		}
+	}
 	route, err := logRoutes(l)
 	if err != nil {
 		return Outcome{}, err
@@ -526,6 +560,7 @@ func renderPolicyLog(r *PolicyLogReport, out io.Writer) {
 	fmt.Fprintf(out, "  policy pin:   %s\n", r.Pin)
 	for _, f := range []struct{ name, value string }{
 		{"log head:     ", r.Head},
+		{"ta evidence:  ", r.TAEvidence},
 		{"head stamp:   ", r.Stamp},
 		{"position:     ", r.Position},
 		{"node image:   ", r.Image},

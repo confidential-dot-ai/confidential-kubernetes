@@ -40,15 +40,20 @@ func ParsePage(data []byte) (Page, error) {
 }
 
 // Verifier verifies a log page by page from its genesis, holding the genesis
-// to a pin. An error is final: every later call returns it.
+// to a pin when it has one. An error is final: every later call returns it.
 type Verifier struct {
-	pin Pin
+	pin *Pin
 	log *Log
 	err error
 }
 
 // NewVerifier returns a verifier of the log pin names.
-func NewVerifier(pin Pin) *Verifier { return &Verifier{pin: pin} }
+func NewVerifier(pin Pin) *Verifier { return &Verifier{pin: &pin} }
+
+// NewLogVerifier returns a verifier of a log no pin names: the first page
+// names the cluster. A caller learns who controls the log from elsewhere,
+// such as the Trust Authority's evidence over the genesis CA key.
+func NewLogVerifier() *Verifier { return &Verifier{} }
 
 // Next is the seq the next page starts at.
 func (v *Verifier) Next() uint64 {
@@ -72,8 +77,8 @@ func (v *Verifier) addPage(data []byte) error {
 	if err != nil {
 		return fail(CodeLogInvalid, "%v", err)
 	}
-	if p.Cluster != v.pin.Cluster {
-		return fail(CodeLogInvalid, "log page of cluster %q, not %q", p.Cluster, v.pin.Cluster)
+	if want := v.cluster(); want != "" && p.Cluster != want {
+		return fail(CodeLogInvalid, "log page of cluster %q, not %q", p.Cluster, want)
 	}
 	for _, e := range p.Entries {
 		if v.log != nil {
@@ -85,11 +90,25 @@ func (v *Verifier) addPage(data []byte) error {
 		if v.log, err = NewLog(e); err != nil {
 			return err
 		}
-		if err := v.log.CheckPin(v.pin); err != nil {
-			return err
+		if v.pin != nil {
+			if err := v.log.CheckPin(*v.pin); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
+}
+
+// cluster is the cluster the log must be of: the pin's, else the genesis's
+// once read.
+func (v *Verifier) cluster() string {
+	switch {
+	case v.pin != nil:
+		return v.pin.Cluster
+	case v.log != nil:
+		return v.log.Cluster
+	}
+	return ""
 }
 
 // Log returns the verified log. It refuses a log with no entry
@@ -192,6 +211,9 @@ func (l *Log) record(e Entry, t Type) {
 	l.types = append(l.types, t)
 	l.Head = Ref{Seq: uint64(len(l.hashes) - 1), Hash: h}
 }
+
+// State is the chain's state at the log's head.
+func (l *Log) State() *State { return l.state }
 
 // Next is the seq of the entry the log takes next: the from parameter of the
 // next page.
