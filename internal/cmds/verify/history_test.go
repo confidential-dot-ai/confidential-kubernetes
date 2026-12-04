@@ -7,6 +7,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/sha512"
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
@@ -724,6 +725,43 @@ func TestImagePolicyFileReplaysHistory(t *testing.T) {
 			}
 			if slices.ContainsFunc(oc.Warnings, func(w string) bool { return strings.Contains(w, "not replayed") }) {
 				t.Errorf("Warnings = %v, want no unreplayed-history warning", oc.Warnings)
+			}
+		})
+	}
+}
+
+// An --image-policy-file pinning a launch_file_digest, as a Trust Authority's
+// nodes document pins a worker, replays the node's history from that file's
+// seed.
+func TestImagePolicyFileReplaysHistoryFromLaunchFileDigest(t *testing.T) {
+	reg := hexBytes(t)
+	digest := sha512.Sum384([]byte("schemaVersion: c8s-worker/v1\n"))
+	policy := writeImagePolicy(t, "node.json", refvalues.ReferenceValues{
+		Family: teetypes.FamilyTDX,
+		Images: []remote.ImagePin{{Name: "node", Digest: reg(testMRTD), Registers: map[int][]byte{1: reg(testRTMR1), 2: reg(testRTMR2)}, LaunchFileDigest: digest[:]}},
+	})
+	cfg := config{measurementsConfig: policy, pinPolicies: []string{testPolicyP}}
+	plan := mustPlan(t, cfg)
+	seed := sha512.Sum384(append(make([]byte, sha512.Size384), digest[:]...))
+	measured := []string{testPolicyP, testPolicyQ}
+	for _, tc := range []struct {
+		name  string
+		rtmr3 [runtimemeasure.Size]byte
+		want  []string
+		ok    bool
+	}{
+		{"bare seed", seed, nil, true},
+		{"prefix", runtimemeasure.FromDigestsSeeded(seed, measured[:1]), measured[:1], true},
+		{"extend outside the list", runtimemeasure.FromDigestsSeeded(seed, []string{testPolicyR}), nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ev := &evidence{platform: "tdx", measured: measured}
+			oc := newOutcome(cfg, ev, tdxResult(testMRTD, rtmr3Claims(tc.rtmr3)), nil, plan)
+			if oc.Verified != tc.ok {
+				t.Fatalf("newOutcome verified = %v (%s), want %v", oc.Verified, oc.Error, tc.ok)
+			}
+			if !slices.Equal(oc.MeasuredPolicies, tc.want) {
+				t.Errorf("MeasuredPolicies = %v, want %v", oc.MeasuredPolicies, tc.want)
 			}
 		})
 	}

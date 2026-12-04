@@ -51,10 +51,10 @@ func checkHistoryFlags(cfg config, refValues refvalues.ReferenceValues) ([]*ecds
 	default:
 		return nil, nil
 	}
-	// Only TDX has the RTMR[3] an approver_key seeds.
+	// Only TDX has the RTMR[3] an approver_key or a launch file digest seeds.
 	replays := refValues.Family == teetypes.FamilyTDX && slices.ContainsFunc(refValues.Images, anchored)
 	if cfg.operatorPubkey == "" && !replays {
-		return nil, fmt.Errorf("%s requires --operator-pkey or a TDX --image-policy-file image pinning an approver_key: the node's policy history counts only as far as it replays against RTMR[3] after the operator-key seed", flag)
+		return nil, fmt.Errorf("%s requires --operator-pkey or a TDX --image-policy-file image pinning an approver_key or a launch_file_digest: the node's policy history counts only as far as it replays against RTMR[3] after that seed", flag)
 	}
 	if !cfg.trustOperator {
 		return nil, nil

@@ -211,6 +211,10 @@ type Config struct {
 	// /.well-known/c8s/routes (E4). Off, that path answers 404: the manifest
 	// names hosts and backends a private deployment may not want public.
 	PublishRoutes bool
+	// Log is the Trust Authority the chain and its mesh CA evidence are
+	// copied from; nil, those paths answer 404. The chain is relayed only
+	// with PublishRoutes, since it carries the route manifest.
+	Log LogSource
 	// SessionTTL is the idle TTL: a session unused for this long is dropped.
 	SessionTTL time.Duration
 	// SessionMaxAge is the absolute session lifetime from establishment,
@@ -255,6 +259,10 @@ type Server struct {
 	evictEvery time.Duration
 	idleAfter  time.Duration
 
+	// published is the copy of the Trust Authority's chain and mesh CA
+	// evidence the router serves; nil without cfg.Log.
+	published *publication
+
 	readyzMu     sync.Mutex
 	readyzAt     time.Time
 	readyzCode   int
@@ -295,6 +303,7 @@ func NewServer(cfg Config) *Server {
 		sessions:         make(map[string]establishedSession),
 		sessionsBy:       newHolders(),
 		bindings:         cfg.Bindings,
+		published:        newPublication(cfg.Log),
 	}
 }
 
@@ -365,6 +374,14 @@ func (s *Server) Handler() http.Handler {
 		s.perClient(issuer.RateLimitBy(s.sessionLimiter, s.tunnelKey, http.HandlerFunc(s.handleTunnel))))
 	if s.cfg.PublishRoutes {
 		r.Method(http.MethodGet, routes.PublicationPath, s.perClient(http.HandlerFunc(s.handleRoutePublication)))
+	}
+	if s.cfg.Log != nil {
+		r.Method(http.MethodGet, caEvidencePath, s.perClient(http.HandlerFunc(s.handleCAEvidence)))
+		// The chain carries the route manifest, so it is public only where
+		// the routes are.
+		if s.cfg.PublishRoutes {
+			r.Method(http.MethodGet, logPath, s.perClient(http.HandlerFunc(s.handleLog)))
+		}
 	}
 	return r
 }

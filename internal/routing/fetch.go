@@ -99,3 +99,13 @@ func (c *TAClient) OperatorKeys(ctx context.Context) ([]*ecdsa.PublicKey, error)
 	defer resp.Body.Close()
 	return operatorauth.ReadPublishedKeys(resp)
 }
+
+// Get sends GET path, with its query, to the Trust Authority. The caller
+// closes the response body.
+func (c *TAClient) Get(ctx context.Context, path string) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+path, nil)
+	if err != nil {
+		return nil, err
+	}
+	return c.http.Do(req)
+}

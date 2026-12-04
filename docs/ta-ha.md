@@ -156,6 +156,24 @@ entry takes an allowlist of about 750 KiB. A replica refuses a submitted
 entry its store cannot hold with HTTP 422, and the chain is unchanged; a
 genesis is not checked against the store, which a replica may not hold yet.
 
+### Public chain and mesh CA evidence
+
+The router serves its Trust Authority's mesh CA evidence with no
+authentication, and its chain too when route publication is on
+(`--publish-routes`; the worker chart and node image turn it on, the cloud
+chart's `router.routePublication.enabled` defaults off). The chain names the
+allowlist, the route manifest, the node pins, the replica endpoints and the
+paths and sealed-value hashes of operator secrets, so publishing the routes
+makes all of them public.
+
+- `GET /.well-known/c8s/log?from=N` answers the replica's `GET /ha/chain?from=N`: `{"entries":[{"body":"<base64>","sig":"<base64>"}],"head":{…}}`, at most 32 entries from seq `N` on (`from` defaults to 0). `head` is a hint; a client's verified head is the last entry it verified.
+- `GET /.well-known/c8s/ca-evidence` answers the replica's `GET /ha/ca-evidence`: `{"cluster":"…","ca_cert":"<PEM>","genesis":"<hex>","head":{"seq":n,"hash":"<hex>"},"issued_at":<unix seconds>,"evidence":"<base64>"}`, its TEE evidence over `SHA-384("c8s-mesh-ca/v1" || 0x00 || u8(len(cluster)) || cluster || SHA-256(SPKI DER of ca_cert's key) || genesis || u64be(head seq) || head hash || u64be(issued_at))`. `ca_cert` is the one mesh CA certificate in force. A replica takes it again every 10 minutes and whenever its head moves, and answers 503 until it holds a chain.
+
+The router's `ta-attest` sidecar serves a copy of both, refreshed from the
+replica on a request at most every 5 seconds, so its clients' reads do not
+reach the Trust Authority; it checks nothing, and serves the copy it holds
+while the replica does not answer. `c8s verify --ta-images` verifies them ([verify.md](verify.md#verify-with-nothing-but-the-routers-address)).
+
 ## Reads, writes and gossip
 
 **Read** (every issuance, `/allowlist`, `/routes`, `/ha/chain`):
