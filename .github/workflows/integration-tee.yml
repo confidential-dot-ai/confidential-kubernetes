@@ -1,0 +1,65 @@
+# Runs the integration harness of ci.yml inside a confidential VM, once on
+# Intel TDX and once on AMD SEV-SNP. Each job gets a fresh, attested VM as its
+# runner and the VM is deleted afterwards.
+#
+# The harness still uses mock attestation here: what this adds over ci.yml is
+# the kernel, the CPU and the memory encryption of a real TEE under compose.
+# It gates nothing yet.
+name: Integration (TEE)
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: ['.github/workflows/integration-tee.yml']
+
+concurrency:
+  group: integration-tee-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  integration:
+    name: Integration (${{ matrix.tee }})
+    # A fork's pull request never reaches these runners.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {tee: tdx, runner: cloud-tdx, device: /dev/tdx_guest}
+          - {tee: sev-snp, runner: cloud-snp, device: /dev/sev-guest}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Check the runner is a ${{ matrix.tee }} guest
+        env:
+          DEVICE: ${{ matrix.device }}
+        run: |
+          [ -c "$DEVICE" ] || { echo "::error::no $DEVICE: this runner is not the TEE the job names"; exit 1; }
+          uname -r
+
+      # The harness binds temporary files into containers, and those are the
+      # guest's containers: the runner shares its work folder with the guest,
+      # not /tmp.
+      - name: Keep temporary files in the work folder
+        run: echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
+
+      # The runner is the actions-runner image, which lacks what a hosted
+      # runner brings. Compose is pinned by sha256.
+      - name: Install the tools the harness needs
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends make gcc libc6-dev jq openssl curl ca-certificates
+          .github/scripts/fetch-release.sh docker/compose v5.8.1 docker-compose-linux-x86_64 "$RUNNER_TEMP/docker-compose"
+          echo "cf2713394ca63900da5d00e0be12045634cea93a504e1ab2f2ae24eed7f2d359  $RUNNER_TEMP/docker-compose" | sha256sum -c -
+          sudo install -D "$RUNNER_TEMP/docker-compose" /usr/local/lib/docker/cli-plugins/docker-compose
+
+      - uses: ./.github/actions/setup-go-c8s
+
+      - name: Run the integration harness
+        run: make test-integration
