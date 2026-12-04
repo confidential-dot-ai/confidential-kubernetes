@@ -30,7 +30,6 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/strictjson"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/allowlist"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/operatorauth"
-	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/policylog"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/taidentity"
 )
 
@@ -112,8 +111,8 @@ type Body struct {
 	Type    Type   `json:"type"`
 	// Manifest is the cluster manifest of a policy entry in a chain with
 	// policy keys, and absent on every other entry.
-	Manifest *policylog.Manifest `json:"manifest,omitempty"`
-	Payload  json.RawMessage     `json:"payload"`
+	Manifest *Manifest       `json:"manifest,omitempty"`
+	Payload  json.RawMessage `json:"payload"`
 }
 
 // Entry is a signed body as stored and sent, with the exact signed bytes.
@@ -321,10 +320,10 @@ type State struct {
 	// Evidence is the genesis evidence of each member slot.
 	Evidence []Evidence
 	// AcceptedBy names the entry that set Accepted.
-	AcceptedBy policylog.Ref
+	AcceptedBy Ref
 	// Manifest is the newest policy entry of a chain with policy keys: the
 	// signed cluster manifest. nil before one.
-	Manifest *policylog.PolicyEntry
+	Manifest *PolicyEntry
 }
 
 // VerifyGenesis checks entry 0 on its own: a chain's genesis is pinned by
@@ -378,7 +377,7 @@ func VerifyGenesis(e Entry) (*State, error) {
 	}
 	var caKey *ecdsa.PublicKey
 	if policyKeys != nil {
-		caKey, err = policylog.ParseCAKey([]byte(g.CAKey))
+		caKey, err = ParseCAKey([]byte(g.CAKey))
 	} else {
 		caKey, err = ParseKey(g.CAKey)
 	}
@@ -396,7 +395,7 @@ func VerifyGenesis(e Entry) (*State, error) {
 		CAKey:        caKey,
 		PolicyKeys:   policyKeys,
 		Evidence:     g.Evidence,
-		AcceptedBy:   policylog.Ref{Seq: 0, Hash: e.Hash()},
+		AcceptedBy:   Ref{Seq: 0, Hash: e.Hash()},
 	}
 	return empty.extend(e, b, func(s *State) error {
 		for slot, key := range g.Members {
@@ -419,7 +418,7 @@ func (g Genesis) policyKeys(fields map[string]json.RawMessage) ([]*ecdsa.PublicK
 		}
 		return nil, nil
 	}
-	keys, err := policylog.ParseKeys([]byte(g.PolicyKeys))
+	keys, err := ParseKeys([]byte(g.PolicyKeys))
 	if err != nil {
 		return nil, err
 	}
@@ -513,34 +512,41 @@ func (s *State) applyManifest(e Entry, b Body) error {
 	if *b.Manifest != want {
 		return fmt.Errorf("manifest %+v, the chain yields %+v", *b.Manifest, want)
 	}
-	hash := policylog.Ref{Seq: b.Seq, Hash: e.Hash()}
+	hash := Ref{Seq: b.Seq, Hash: e.Hash()}
 	if b.Type == TypeAccepted {
 		s.AcceptedBy = hash
 	}
-	s.Manifest = &policylog.PolicyEntry{Seq: b.Seq, Hash: hash.Hash, Type: string(b.Type), Manifest: want}
+	s.Manifest = &PolicyEntry{Seq: b.Seq, Hash: hash.Hash, Type: string(b.Type), Manifest: want}
 	return nil
 }
 
 // manifest is the manifest of policy entry b after which s is in force.
-func (s *State) manifest(b Body) policylog.Manifest {
-	d := policylog.Documents{
-		Allowlist:  s.Policy,
-		Nodes:      s.Nodes,
-		Accepted:   s.AcceptedBy,
-		PolicyKeys: s.policyKeyDigest(),
-	}
-	if s.Routes != nil {
-		d.Routes = s.Routes.Manifest
-	}
+func (s *State) manifest(b Body) Manifest {
+	d := s.Documents()
 	if b.Type == TypeAccepted {
-		d.Accepted = policylog.Ref{Seq: b.Seq}
+		d.Accepted = Ref{Seq: b.Seq}
 	}
 	return d.Manifest()
 }
 
+// Documents returns the documents in force at s's head.
+func (s *State) Documents() Documents {
+	d := Documents{
+		Allowlist:      s.Policy,
+		Nodes:          s.Nodes,
+		Accepted:       s.AcceptedBy,
+		AcceptedBuilds: s.Accepted,
+		PolicyKeys:     s.policyKeyDigest(),
+	}
+	if s.Routes != nil {
+		d.Routes = s.Routes.Manifest
+	}
+	return d
+}
+
 func (s *State) policyKeyDigest() [sha256.Size]byte {
 	// Keys reached the state through ParseKeys, which digests any of them.
-	d, _ := policylog.KeySetDigest(s.PolicyKeys)
+	d, _ := KeySetDigest(s.PolicyKeys)
 	return d
 }
 
@@ -552,7 +558,7 @@ func (s *State) SignPolicy(key *ecdsa.PrivateKey, t Type, payload json.RawMessag
 		return Entry{}, fmt.Errorf("a %s entry is no policy entry of this chain", t)
 	}
 	b := Body{Cluster: s.Cluster, Seq: s.Head.Seq + 1, Prev: s.Head.Hash, Type: t, Payload: payload}
-	var m policylog.Manifest
+	var m Manifest
 	if _, err := s.extend(Entry{}, b, func(next *State) error {
 		if err := next.applyPayload(b); err != nil {
 			return err
@@ -673,7 +679,7 @@ func (s *State) applyPayload(b Body) error {
 		if err := DecodeStrict(b.Payload, &p); err != nil {
 			return err
 		}
-		keys, err := policylog.ParseKeys([]byte(p.Keys))
+		keys, err := ParseKeys([]byte(p.Keys))
 		s.PolicyKeys = keys
 		return err
 	}

@@ -9,7 +9,7 @@
 // payload members the manifest digests. Replicas check the rest, except the
 // genesis evidence, which they do not verify yet. The golden vectors in
 // testdata are the reference for other implementations.
-package policylog
+package cdschain
 
 import (
 	"bytes"
@@ -35,8 +35,8 @@ type Pin struct {
 	Digest  [sha256.Size]byte
 }
 
-// ParsePin reads "<cluster>:<digest hex>".
-func ParsePin(s string) (Pin, error) {
+// ParsePolicyPin reads "<cluster>:<digest hex>".
+func ParsePolicyPin(s string) (Pin, error) {
 	cluster, digest, ok := strings.Cut(s, ":")
 	if !ok {
 		return Pin{}, fmt.Errorf("policy pin %q is not <cluster>:<digest>", s)
