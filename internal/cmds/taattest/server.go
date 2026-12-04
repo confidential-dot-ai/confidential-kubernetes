@@ -212,9 +212,7 @@ type Config struct {
 	// names hosts and backends a private deployment may not want public.
 	PublishRoutes bool
 	// Log is the Trust Authority the chain and its mesh CA evidence are
-	// copied from; nil, those paths answer 404. The
-	// chain carries the route manifest, so it is relayed only with
-	// PublishRoutes, or when its genesis names policy keys.
+	// copied from; nil, those paths answer 404.
 	Log LogSource
 	// SessionTTL is the idle TTL: a session unused for this long is dropped.
 	SessionTTL time.Duration

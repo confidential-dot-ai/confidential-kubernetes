@@ -56,8 +56,8 @@ type Status struct {
 	Serving      string          `json:"serving,omitempty"`
 }
 
-// Resolution is an operator's settlement of a fork at one replica. A chain
-// with policy keys also needs PolicySig (SignResolution).
+// Resolution is an operator's settlement of a fork at one replica, signed by
+// a policy key (PolicySig, SignResolution).
 type Resolution struct {
 	Cluster   string        `json:"cluster"`
 	Slot      int           `json:"slot"`
@@ -68,7 +68,7 @@ type Resolution struct {
 	PolicySig string        `json:"policy_sig,omitempty"`
 }
 
-// Authorizer checks an operator request's token for its exact body under keys.
+// Authorizer checks a write request's token for its exact body under keys.
 type Authorizer func(r *http.Request, body []byte, keys []*ecdsa.PublicKey) error
 
 // Status reports the replica; Serving is why it serves nothing, if so.
@@ -110,8 +110,8 @@ func (r *Replica) chainStatusLocked(s *Status) {
 	}
 }
 
-// Handler serves the HA API; authorize checks operator requests under the
-// held chain's operator keys, the launch file's before a chain.
+// Handler serves the HA API; authorize checks write requests under
+// RequestKeys.
 func (r *Replica) Handler(authorize Authorizer) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET "+StatusPath, func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, r.Status()) })
@@ -220,13 +220,14 @@ func (r *Replica) entries(from uint64, head cdschain.Head) []cdschain.Entry {
 	return r.chain[from:end]
 }
 
-// OperatorKeys are the keys an operator request is checked under: the held
-// chain's, and the launch file's until the replica holds one.
-func (r *Replica) OperatorKeys() []*ecdsa.PublicKey {
+// RequestKeys are the keys a write request's token is checked under: the
+// policy keys in force, and the launch file's keys until the replica holds a
+// chain.
+func (r *Replica) RequestKeys() []*ecdsa.PublicKey {
 	if state := r.State(); state != nil {
-		return state.OperatorKeys
+		return state.PolicyKeys
 	}
-	return r.cfg.OperatorKeys
+	return r.cfg.LaunchKeys
 }
 
 func (r *Replica) operator(w http.ResponseWriter, req *http.Request, authorize Authorizer, limit int64) ([]byte, bool) {
@@ -234,8 +235,8 @@ func (r *Replica) operator(w http.ResponseWriter, req *http.Request, authorize A
 	if !ok {
 		return nil, false
 	}
-	if err := authorize(req, body, r.OperatorKeys()); err != nil {
-		slog.Warn("HA operator request refused", "path", req.URL.Path, "remote", req.RemoteAddr, "reason", err)
+	if err := authorize(req, body, r.RequestKeys()); err != nil {
+		slog.Warn("HA write request refused", "path", req.URL.Path, "remote", req.RemoteAddr, "reason", err)
 		// A token minted within the clock skew of this replica's start is
 		// refused for now, not for good: a fresh one is taken later.
 		if errors.Is(err, operatorauth.ErrTokenBeforeStart) {

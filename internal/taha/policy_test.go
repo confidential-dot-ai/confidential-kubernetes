@@ -25,48 +25,10 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/operatorauth"
 )
 
-// policyGenesis signs a genesis with policy keys over the pending replicas,
-// with each slot's evidence as the replica serves it; edit changes it first.
+// policyGenesis signs a genesis accepting buildA; edit changes it first.
 func (s *set) policyGenesis(edit func(*cdschain.Genesis)) cdschain.Entry {
 	s.t.Helper()
-	s.policy = newKey(s.t)
-	policyPEM, _ := cdschain.PublicKeyPEM(&s.policy.PublicKey)
-	g := cdschain.Genesis{
-		Endpoints:    endpoints(len(s.nodes)),
-		OperatorKeys: s.opPEM,
-		Accepted:     []cdschain.Build{{Measurements: buildA, Version: "v1.0.0"}},
-		PolicyKeys:   policyPEM,
-	}
-	for slot := range s.nodes {
-		var p *Pending
-		s.waitFor(fmt.Sprintf("the genesis evidence of slot %d", slot), func() bool {
-			p, _ = s.node(slot).Pending(true)
-			return p != nil && p.Evidence != nil
-		})
-		g.Members = append(g.Members, p.Member)
-		g.Evidence = append(g.Evidence, cdschain.Evidence{Slot: slot, Evidence: p.Evidence})
-		if slot == 0 {
-			g.CAKey = p.CAKey
-		}
-	}
-	if edit != nil {
-		edit(&g)
-	}
-	payload, _ := json.Marshal(g)
-	return s.sign(cdschain.Body{Cluster: "lane", Type: cdschain.TypeGenesis, Payload: payload})
-}
-
-// bootstrapPolicy starts the set on a genesis with policy keys and waits
-// until every replica serves it.
-func (s *set) bootstrapPolicy() {
-	s.t.Helper()
-	s.genesis = s.policyGenesis(nil)
-	if err := s.node(0).Start(Handoff{Entries: []cdschain.Entry{s.genesis}}); err != nil {
-		s.t.Fatal(err)
-	}
-	for slot := range s.nodes {
-		s.waitServing(slot)
-	}
+	return s.genesisOf([]string{buildA}, edit)
 }
 
 // evidenceOf is test evidence of g's slot, bound to cluster and, with
@@ -139,7 +101,7 @@ const (
 	goldenWithoutCA = "e879a947e2282306935ebaffd225cd99399f63308fa2b2d304a21c203188d137b2864f0683b6b72cb732b8d82435893a"
 )
 
-// A replica starts a chain with policy keys only on genesis evidence of
+// A replica starts a chain only on genesis evidence of
 // every slot, from an accepted build, binding the genesis's cluster, slot and
 // member key, and the CA key in exactly one item.
 func TestPolicyGenesisEvidence(t *testing.T) {
@@ -208,7 +170,7 @@ func chainHead(t *testing.T, entries []cdschain.Entry) cdschain.Head {
 	return state.Head
 }
 
-// signedHandoff is what giver hands joiner of a chain with policy keys:
+// signedHandoff is what giver hands joiner:
 // giver's chain and CA key, signed with signer as the giver of slot from.
 func signedHandoff(t *testing.T, giver, joiner *node, signer *ecdsa.PrivateKey, from int) Handoff {
 	t.Helper()
@@ -232,7 +194,7 @@ func signedHandoff(t *testing.T, giver, joiner *node, signer *ecdsa.PrivateKey, 
 	return h
 }
 
-// A joiner of a chain with policy keys adopts a CA key only from a handoff
+// A joiner adopts a CA key only from a handoff
 // a member of another slot signed, and learns dropped entries only from
 // resolutions a policy key signed.
 func TestPolicyHandoff(t *testing.T) {
@@ -267,9 +229,9 @@ func TestPolicyHandoff(t *testing.T) {
 			},
 		},
 		{
-			name: "signed by an operator key",
+			name: "signed by a policy key",
 			handoff: func(t *testing.T, s *set) Handoff {
-				return signedHandoff(t, s.node(0), s.node(1), s.operator, 0)
+				return signedHandoff(t, s.node(0), s.node(1), s.policy, 0)
 			},
 		},
 		{
@@ -334,7 +296,6 @@ func TestPolicyHandoff(t *testing.T) {
 			handoff: func(t *testing.T, s *set) Handoff {
 				h := signedHandoff(t, s.node(0), s.node(1), s.node(0).member, 0)
 				h.Resolutions = []SignedResolution{resolution(t, s.policy, 1, cdschain.Hash{8})}
-				h.Dropped = map[cdschain.Hash]uint64{{9}: 1}
 				return h
 			},
 			ok: true,
@@ -349,10 +310,10 @@ func TestPolicyHandoff(t *testing.T) {
 			ok: true,
 		},
 		{
-			name: "with a resolution an operator key signed",
+			name: "with a resolution a key outside the policy keys signed",
 			handoff: func(t *testing.T, s *set) Handoff {
 				h := signedHandoff(t, s.node(0), s.node(1), s.node(0).member, 0)
-				h.Resolutions = []SignedResolution{resolution(t, s.operator, 1, cdschain.Hash{8})}
+				h.Resolutions = []SignedResolution{resolution(t, newKey(t), 1, cdschain.Hash{8})}
 				return h
 			},
 		},
@@ -391,9 +352,6 @@ func TestPolicyHandoff(t *testing.T) {
 					t.Errorf("the joiner did not drop %s", res.Drop)
 				}
 			}
-			if _, ok := n.dropped[cdschain.Hash{9}]; ok {
-				t.Error("the joiner dropped an entry no signed resolution names")
-			}
 			if !slices.Equal(n.resolutions, h.Resolutions) {
 				t.Errorf("the joiner keeps resolutions %+v, want %+v to hand on", n.resolutions, h.Resolutions)
 			}
@@ -401,12 +359,12 @@ func TestPolicyHandoff(t *testing.T) {
 	}
 }
 
-// A lone giver of a chain with policy keys hands the CA key to no joiner its
+// A lone giver hands the CA key to no joiner its
 // own member entry names until a majority confirmed that entry: a retry does
 // not skip the check because the entry is already in its chain.
 func TestPolicyLoneGiverHandsNoKeys(t *testing.T) {
 	s := newSet(t, 3)
-	s.bootstrapPolicy()
+	s.bootstrap()
 	var joins atomic.Int32
 	s.mu.Lock()
 	s.onAttested = func(req *http.Request) {
@@ -449,11 +407,11 @@ func (s *set) fork() (base cdschain.Head, keep, drop cdschain.Entry) {
 	return base, keep, drop
 }
 
-// In a chain with policy keys a replica takes a resolution only under a
+// A replica takes a resolution only under a
 // policy key's signature, and only while halted on that very fork.
 func TestPolicyResolveNeedsPolicySignature(t *testing.T) {
 	s := newSet(t, 3)
-	s.bootstrapPolicy()
+	s.bootstrap()
 	base, keep, drop := s.fork()
 	seq := base.Seq + 1
 	signed := func(key *ecdsa.PrivateKey, keep, drop cdschain.Hash) SignedResolution {
@@ -485,9 +443,9 @@ func TestPolicyResolveNeedsPolicySignature(t *testing.T) {
 			},
 		},
 		{
-			name: "signed by an operator key",
+			name: "signed by a key outside the policy keys",
 			slot: 2,
-			res:  signed(s.operator, keep.Hash(), drop.Hash()),
+			res:  signed(newKey(t), keep.Hash(), drop.Hash()),
 		},
 		{
 			name: "signed for another entry",
@@ -531,7 +489,7 @@ func TestPolicyResolveNeedsPolicySignature(t *testing.T) {
 // is not halted on a fork: here slot 1, which answered no write done.
 func TestPolicyResolveRefusesWithoutFork(t *testing.T) {
 	s := newSet(t, 3)
-	s.bootstrapPolicy()
+	s.bootstrap()
 	head := s.write(0)
 	sig, err := SignResolution(s.policy, "lane", head.Seq, cdschain.Hash{7}, head.Hash)
 	if err != nil {
@@ -552,11 +510,11 @@ func TestPolicyResolveRefusesWithoutFork(t *testing.T) {
 	}
 }
 
-// In a chain with policy keys a nodes entry names only node launch files that
+// A nodes entry names only node launch files that
 // pin ta.chain to an entry of this chain before it.
 func TestPolicyNodesPinThisChain(t *testing.T) {
 	s := newSet(t, 3)
-	s.bootstrapPolicy()
+	s.bootstrap()
 	nodes := func(pin string) cdschain.Nodes {
 		return cdschain.Nodes{Nodes: `{"schema_version":"2","tee":"sev-snp","measurements":[{"name":"n","measurement":"` + strings.Repeat("a1", 48) + `","launch_file":` + strconv.Quote(pin) + `}]}`}
 	}
@@ -675,7 +633,7 @@ func TestMayHand(t *testing.T) {
 // but clears no halt on another fork.
 func TestPolicyResolveKeepsAnotherHalt(t *testing.T) {
 	s := newSet(t, 3)
-	s.bootstrapPolicy()
+	s.bootstrap()
 	n := s.node(1)
 	head := n.State().Head
 	n.mu.Lock()

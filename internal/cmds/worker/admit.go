@@ -30,7 +30,7 @@ type AdmitInputs struct {
 	WorkerImage []byte
 	Nodes       []byte
 	// EmbedLaunchFile binds each added entry by the document's bytes
-	// (launch_file) instead of their digest, as a chain with policy keys
+	// (launch_file) instead of their digest, as a chain's nodes entry
 	// requires.
 	EmbedLaunchFile bool
 }

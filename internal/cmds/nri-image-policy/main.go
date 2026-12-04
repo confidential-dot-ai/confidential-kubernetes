@@ -375,19 +375,17 @@ func runConfigured(ctx context.Context, cfg *config, logger *slog.Logger, health
 }
 
 // startPolicy puts the node's first allowlist from the Trust Authority into
-// force. A node that pins a chain first follows it once, and takes the
-// allowlist the source its genesis fixes: the chain itself, returning the
-// loop that keeps it there, or the served pull, returning its ETag.
+// force. A node that pins a chain follows it once and takes its allowlist
+// from the chain, returning the loop that keeps it there; any other node
+// pulls the served allowlist, returning its ETag.
 func startPolicy(ctx context.Context, chain *chainPins, args pullArgs, interval time.Duration) (string, *logLoop, error) {
 	if chain != nil {
 		if err := awaitChain(ctx, chain, args.pluginErrCh, args.logger); err != nil {
 			return "", nil, err
 		}
-		if chain.mode() == modeLog {
-			loop := newLogLoop(chain, args.client, args.target, args.pull, interval, args.timeout, args.logger)
-			loop.start(ctx)
-			return "", loop, nil
-		}
+		loop := newLogLoop(chain, args.client, args.target, args.pull, interval, args.timeout, args.logger)
+		loop.start(ctx)
+		return "", loop, nil
 	}
 	etag, err := pullInitial(ctx, args)
 	return etag, nil, err

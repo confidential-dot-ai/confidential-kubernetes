@@ -156,15 +156,6 @@ type LogEntryReport struct {
 	Documents *cdschain.Digests `json:"documents,omitempty"`
 }
 
-// signerRoles names who signs each entry type. The client verifies every
-// signature, as replicas do; a policy entry's signer is the one the pin names.
-var signerRoles = map[cdschain.Type]string{
-	cdschain.TypeGenesis:      "operator key (verified)",
-	cdschain.TypeOperatorKeys: "operator key (verified)",
-	cdschain.TypeSecret:       "operator key (verified)",
-	cdschain.TypeMember:       "member key (verified)",
-}
-
 // runPolicyPin verifies the router at cfg.url against the policy log of the
 // cluster cfg's pin names, and renders the verdict.
 func runPolicyPin(ctx context.Context, cfg config, out, errOut io.Writer) int {
@@ -525,11 +516,15 @@ func logEntries(v *cdschain.Verifier) []LogEntryReport {
 	}
 	var entries []LogEntryReport
 	for _, e := range l.Entries() {
-		r := LogEntryReport{Seq: e.Seq, Hash: hex.EncodeToString(e.Hash[:]), Type: string(e.Type), Signer: signerRoles[e.Type]}
+		// The client verifies every signature, as replicas do.
+		r := LogEntryReport{Seq: e.Seq, Hash: hex.EncodeToString(e.Hash[:]), Type: string(e.Type), Signer: "policy key (verified)"}
+		if e.Type == cdschain.TypeMember {
+			r.Signer = "member key (verified)"
+		}
 		if policy[e.Seq] {
 			d, _ := l.Documents(e.Seq)
 			digests := d.Digests()
-			r.Signer, r.Documents = "policy key (verified)", &digests
+			r.Documents = &digests
 		}
 		entries = append(entries, r)
 	}

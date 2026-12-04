@@ -107,9 +107,9 @@ func TestVerifyPolicySuccessorWithoutConfirmation(t *testing.T) {
 			case "rotated key":
 				key := testKey(t)
 				pub, _ := cdschain.PublicKeyPEM(&key.PublicKey)
-				payload, _ := json.Marshal(cdschain.OperatorKeys{Keys: pub})
+				payload, _ := json.Marshal(cdschain.PolicyKeys{Keys: pub})
 				rotation := body
-				rotation.Type, rotation.Payload = cdschain.TypeOperatorKeys, payload
+				rotation.Type, rotation.Payload = cdschain.TypePolicyKeys, payload
 				entry, err := cdschain.Sign(f.key, rotation)
 				if err != nil {
 					t.Fatal(err)
@@ -183,10 +183,10 @@ func TestVerifyPolicyRejectsWithoutSuccess(t *testing.T) {
 				f.entry.Sig = "invalid"
 			case "retired signer":
 				pub, _ := cdschain.PublicKeyPEM(&testKey(t).PublicKey)
-				payload, _ := json.Marshal(cdschain.OperatorKeys{Keys: pub})
+				payload, _ := json.Marshal(cdschain.PolicyKeys{Keys: pub})
 				body, _ := f.entry.Decode()
 				rotation := body
-				rotation.Type, rotation.Payload = cdschain.TypeOperatorKeys, payload
+				rotation.Type, rotation.Payload = cdschain.TypePolicyKeys, payload
 				entry, _ := cdschain.Sign(f.key, rotation)
 				f.entries = append(f.entries, entry)
 				f.held(t)

@@ -15,42 +15,14 @@ import (
 
 type policyFixture struct {
 	fixture
-	policy, rotated *ecdsa.PrivateKey
-	policyPEM       string
-	rotatedPEM      string
-	genesis         Genesis
-}
-
-func evidenceFor(slots int) []Evidence {
-	items := make([]Evidence, slots)
-	for i := range items {
-		items[i] = Evidence{Slot: i, Evidence: []byte{byte(i), 0xee}}
-	}
-	return items
+	rotated    *ecdsa.PrivateKey
+	rotatedPEM string
 }
 
 func newPolicyFixture(t *testing.T) policyFixture {
 	t.Helper()
 	f := policyFixture{fixture: newFixture(t)}
-	f.policy, f.policyPEM = key(t)
 	f.rotated, f.rotatedPEM = key(t)
-	_, ca := key(t)
-	f.genesis = Genesis{
-		Endpoints:    []string{"a:1", "b:1", "c:1"},
-		Members:      f.members,
-		OperatorKeys: f.opPEM,
-		CAKey:        ca,
-		Accepted:     []Build{build},
-		PolicyKeys:   f.policyPEM,
-		Evidence:     evidenceFor(3),
-	}
-	g, err := Sign(f.op, Body{Cluster: "lane", Type: TypeGenesis, Payload: mustJSON(t, f.genesis)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if f.state, err = VerifyGenesis(g); err != nil {
-		t.Fatal(err)
-	}
 	return f
 }
 
@@ -86,20 +58,19 @@ func (f *policyFixture) signPolicy(t *testing.T, key *ecdsa.PrivateKey, typ Type
 }
 
 func TestPolicyGenesisRules(t *testing.T) {
-	op, opPEM := key(t)
-	_, policyPEM := key(t)
+	policy, policyPEM := key(t)
+	_, other := key(t)
 	_, m0 := key(t)
 	_, m1 := key(t)
 	_, m2 := key(t)
 	valid := func() Genesis {
 		return Genesis{
-			Endpoints:    []string{"a:1", "b:1", "c:1"},
-			Members:      []string{m0, m1, m2},
-			OperatorKeys: opPEM,
-			CAKey:        m0,
-			Accepted:     []Build{build},
-			PolicyKeys:   policyPEM,
-			Evidence:     evidenceFor(3),
+			Endpoints:  []string{"a:1", "b:1", "c:1"},
+			Members:    []string{m0, m1, m2},
+			CAKey:      m0,
+			Accepted:   []Build{build},
+			PolicyKeys: policyPEM,
+			Evidence:   evidenceFor(3),
 		}
 	}
 	for _, tc := range []struct {
@@ -161,8 +132,20 @@ func TestPolicyGenesisRules(t *testing.T) {
 			raw:  func(p string) string { return strings.Replace(p, `{"slot":0,`, `{`, 1) },
 		},
 		{
-			name: "evidence without policy keys",
-			edit: func(g *Genesis) { g.PolicyKeys = "" },
+			name: "no policy keys",
+			raw: func(p string) string {
+				return strings.Replace(p, `,"policy_keys":`+string(mustJSON(t, policyPEM)), ``, 1)
+			},
+		},
+		{
+			name: "operator keys",
+			raw: func(p string) string {
+				return strings.TrimSuffix(p, "}") + `,"operator_keys":` + string(mustJSON(t, other)) + `}`
+			},
+		},
+		{
+			name: "signed by a key outside the policy keys",
+			edit: func(g *Genesis) { g.PolicyKeys = other },
 		},
 		{
 			name: "member name in another case",
@@ -214,12 +197,12 @@ func TestPolicyGenesisRules(t *testing.T) {
 			if tc.raw != nil {
 				payload = json.RawMessage(tc.raw(string(payload)))
 			}
-			e, err := Sign(op, Body{Cluster: "lane", Type: TypeGenesis, Payload: payload})
+			e, err := Sign(policy, Body{Cluster: "lane", Type: TypeGenesis, Payload: payload})
 			if err != nil {
 				t.Fatal(err)
 			}
 			if tc.body != nil {
-				e = signRaw(t, op, []byte(tc.body(string(e.Body))))
+				e = signRaw(t, policy, []byte(tc.body(string(e.Body))))
 			}
 			if tc.sig != nil {
 				e.Sig = tc.sig(e.Sig)
@@ -235,7 +218,7 @@ func TestPolicyGenesisRules(t *testing.T) {
 	}
 }
 
-// TestPolicyAuthority is one row per signer rule of a chain with policy keys.
+// TestPolicyAuthority is one row per signer rule.
 func TestPolicyAuthority(t *testing.T) {
 	f := newPolicyFixture(t)
 	_, stranger := key(t)
@@ -256,28 +239,19 @@ func TestPolicyAuthority(t *testing.T) {
 			accept: true,
 		},
 		{
-			name: "operator key signs a policy",
-			key:  f.op,
+			name: "other key signs a policy",
+			key:  f.rotated,
 			body: stamp(TypePolicy, policy),
 		},
 		{
-			name: "operator key signs nodes",
-			key:  f.op,
-			body: stamp(TypeNodes, Nodes{Nodes: build.Measurements}),
+			name:   "policy key rotates the policy keys",
+			key:    f.policy,
+			body:   stamp(TypePolicyKeys, PolicyKeys{Keys: f.rotatedPEM}),
+			accept: true,
 		},
 		{
-			name: "operator key signs accepted builds",
-			key:  f.op,
-			body: stamp(TypeAccepted, Accepted{Accepted: []Build{build}}),
-		},
-		{
-			name: "operator key signs routes",
-			key:  f.op,
-			body: stamp(TypeRoutes, Routes{Manifest: []byte("{}")}),
-		},
-		{
-			name: "operator key rotates the policy keys",
-			key:  f.op,
+			name: "other key rotates the policy keys",
+			key:  f.rotated,
 			body: stamp(TypePolicyKeys, PolicyKeys{Keys: f.rotatedPEM}),
 		},
 		{
@@ -292,31 +266,30 @@ func TestPolicyAuthority(t *testing.T) {
 			accept: true,
 		},
 		{
-			name: "operator key names a member",
-			key:  f.op,
+			name: "policy key names a member",
+			key:  f.policy,
 			body: stamp(TypeMember, Member{Slot: 1, Key: stranger}),
 		},
 		{
-			name:   "operator key writes a secret",
-			key:    f.op,
+			name:   "policy key writes a secret",
+			key:    f.policy,
 			body:   stamp(TypeSecret, Secret{Path: "/app/db", Sealed: &Hash{1}}),
 			accept: true,
 		},
 		{
-			name: "policy key writes a secret",
-			key:  f.policy,
+			name: "other key writes a secret",
+			key:  f.rotated,
 			body: stamp(TypeSecret, Secret{Path: "/app/db", Sealed: &Hash{1}}),
 		},
 		{
-			name:   "operator key replaces the operator keys",
-			key:    f.op,
-			body:   stamp(TypeOperatorKeys, OperatorKeys{Keys: f.opPEM}),
-			accept: true,
+			name: "member key writes a secret",
+			key:  f.member,
+			body: stamp(TypeSecret, Secret{Path: "/app/db", Sealed: &Hash{1}}),
 		},
 		{
-			name: "policy key replaces the operator keys",
+			name: "operator-keys entry",
 			key:  f.policy,
-			body: stamp(TypeOperatorKeys, OperatorKeys{Keys: f.opPEM}),
+			body: stamp("operator-keys", PolicyKeys{Keys: f.rotatedPEM}),
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -350,7 +323,7 @@ func TestPolicyBodyMembers(t *testing.T) {
 		t.Fatal(err)
 	}
 	manifest := string(mustJSON(t, next.Documents().Digests()))
-	secret, err := Sign(f.op, Body{Cluster: "lane", Seq: 1, Prev: f.state.Head.Hash, Type: TypeSecret, Payload: mustJSON(t, Secret{Path: "/app/db", Sealed: &Hash{1}})})
+	secret, err := f.state.SignPolicy(f.policy, TypeSecret, mustJSON(t, Secret{Path: "/app/db", Sealed: &Hash{1}}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -361,7 +334,7 @@ func TestPolicyBodyMembers(t *testing.T) {
 	}{
 		{name: "manifest", key: f.policy, body: withManifest(good.Body, manifest)},
 		{name: "null manifest", key: f.policy, body: withManifest(good.Body, "null")},
-		{name: "manifest on a secret", key: f.op, body: withManifest(secret.Body, manifest)},
+		{name: "manifest on a secret", key: f.policy, body: withManifest(secret.Body, manifest)},
 		{name: "body member in another case", key: f.policy, body: []byte(strings.Replace(string(good.Body), `"cluster":`, `"Cluster":`, 1))},
 		{name: "payload member in another case", key: f.policy, body: []byte(strings.Replace(string(good.Body), `"allowlist":{`, `"Allowlist":{`, 1))},
 	} {
@@ -371,56 +344,6 @@ func TestPolicyBodyMembers(t *testing.T) {
 				t.Errorf("Apply(%s) accepted", e.Body)
 			}
 		})
-	}
-}
-
-// A chain without policy keys refuses everything only a chain with them
-// carries.
-func TestNoPolicyRole(t *testing.T) {
-	f := newFixture(t)
-	policyKey, policyPEM := key(t)
-	manifest := `{"accepted":"0:` + f.state.Genesis.String() + `"}`
-	keysEntry, err := Sign(f.op, Body{Cluster: "lane", Seq: 1, Prev: f.state.Head.Hash, Type: TypePolicyKeys, Payload: mustJSON(t, PolicyKeys{Keys: policyPEM})})
-	if err != nil {
-		t.Fatal(err)
-	}
-	nodes, err := Sign(f.op, Body{Cluster: "lane", Seq: 1, Prev: f.state.Head.Hash, Type: TypeNodes, Payload: mustJSON(t, Nodes{Nodes: build.Measurements})})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, tc := range []struct {
-		name string
-		body []byte
-	}{
-		{name: "policy keys entry", body: keysEntry.Body},
-		{name: "manifest", body: withManifest(nodes.Body, manifest)},
-		{name: "null manifest", body: withManifest(nodes.Body, "null")},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if _, err := f.state.Apply(signRaw(t, f.op, tc.body)); err == nil {
-				t.Errorf("Apply(%s) accepted", tc.body)
-			}
-		})
-	}
-	next, err := f.state.Apply(nodes)
-	if err != nil {
-		t.Fatalf("Apply(nodes) = %v", err)
-	}
-	if next.NewestPolicy != nil {
-		t.Errorf("Apply(nodes) newest policy entry = %+v, want none in a chain without policy keys", next.NewestPolicy)
-	}
-	if _, err := f.state.SignPolicy(policyKey, TypeNodes, mustJSON(t, Nodes{Nodes: build.Measurements})); err == nil {
-		t.Error("SignPolicy signed in a chain without policy keys")
-	}
-	op, opPEM := key(t)
-	e, err := Sign(op, Body{Cluster: "lane", Type: TypeGenesis, Payload: mustJSON(t, Genesis{
-		Endpoints: []string{"a:1"}, Members: f.members[:1], OperatorKeys: opPEM, CAKey: f.members[0], Accepted: []Build{build},
-	})})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := VerifyGenesis(signRaw(t, op, withManifest(e.Body, manifest))); err == nil {
-		t.Error("a genesis with a manifest verified")
 	}
 }
 
@@ -480,14 +403,14 @@ func TestSignPolicyRefuses(t *testing.T) {
 		payload json.RawMessage
 	}{
 		{
-			name:    "not a policy type",
+			name:    "member entry",
 			key:     f.policy,
-			typ:     TypeSecret,
-			payload: mustJSON(t, Secret{Path: "/app/db", Sealed: &Hash{1}}),
+			typ:     TypeMember,
+			payload: mustJSON(t, Member{Slot: 1, Key: f.members[1]}),
 		},
 		{
-			name:    "operator key",
-			key:     f.op,
+			name:    "key outside the policy keys",
+			key:     f.rotated,
 			typ:     TypeNodes,
 			payload: mustJSON(t, Nodes{Nodes: build.Measurements}),
 		},
@@ -506,8 +429,8 @@ func TestSignPolicyRefuses(t *testing.T) {
 	}
 }
 
-// In a chain with policy keys every node image embeds its launch file and
-// names no launch_file_field; other chains keep the general rule.
+// Every node image of a nodes entry embeds its launch file and names no
+// launch_file_field.
 func TestPolicyNodes(t *testing.T) {
 	register := strings.Repeat("b2", 48)
 	for _, tc := range []struct {
@@ -558,69 +481,13 @@ func TestFixesRTMR3(t *testing.T) {
 	}
 }
 
-// A chain without policy keys reads member names as before, except names
-// that only a chain with policy keys carries.
-func TestLegacyMemberNames(t *testing.T) {
-	f := newFixture(t)
-	keys := string(mustJSON(t, f.opPEM))
-	prefix := `{"v":1,"seq":1,"prev":"` + f.state.Head.Hash.String() + `","type":"operator-keys",`
-	for _, tc := range []struct {
-		name   string
-		body   string
-		accept bool
-	}{
-		{
-			name:   "body member in another case",
-			body:   prefix + `"Cluster":"lane","payload":{"keys":` + keys + `}}`,
-			accept: true,
-		},
-		{
-			name: "manifest in another case",
-			body: prefix + `"cluster":"lane","Manifest":null,"payload":{"keys":` + keys + `}}`,
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if _, err := f.state.Apply(signRaw(t, f.op, []byte(tc.body))); tc.accept != (err == nil) {
-				t.Errorf("Apply(%s) = %v, want accepted: %t", tc.body, err, tc.accept)
-			}
-		})
-	}
-	_, m := key(t)
-	payload := string(mustJSON(t, Genesis{Endpoints: []string{"a:1"}, Members: []string{m}, OperatorKeys: f.opPEM, CAKey: m, Accepted: []Build{build}}))
-	for _, tc := range []struct {
-		name   string
-		body   string
-		accept bool
-	}{
-		{
-			name:   "genesis body member in another case",
-			body:   `{"v":1,"Cluster":"lane","seq":0,"prev":"` + Hash{}.String() + `","type":"genesis","payload":` + payload + `}`,
-			accept: true,
-		},
-		{
-			name: "policy keys in another case",
-			body: `{"v":1,"cluster":"lane","seq":0,"prev":"` + Hash{}.String() + `","type":"genesis","payload":` + strings.TrimSuffix(payload, "}") + `,"Policy_keys":""}}`,
-		},
-		{
-			name: "evidence in another case",
-			body: `{"v":1,"cluster":"lane","seq":0,"prev":"` + Hash{}.String() + `","type":"genesis","payload":` + strings.TrimSuffix(payload, "}") + `,"Evidence":null}}`,
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if _, err := VerifyGenesis(signRaw(t, f.op, []byte(tc.body))); tc.accept != (err == nil) {
-				t.Errorf("VerifyGenesis(%s) = %v, want accepted: %t", tc.body, err, tc.accept)
-			}
-		})
-	}
-}
-
-// TestPolicyEncodings holds a chain with policy keys to the one encoding a
-// client verifier reads of every signature and of a route manifest.
+// TestPolicyEncodings holds a chain to the one encoding a client verifier
+// reads of every signature and of a route manifest.
 func TestPolicyEncodings(t *testing.T) {
 	f := newPolicyFixture(t)
 	routes := f.signPolicy(t, f.policy, TypeRoutes, Routes{Manifest: []byte("A")})
 	accepted := f.signPolicy(t, f.policy, TypeAccepted, Accepted{Accepted: []Build{build}})
-	secret, err := Sign(f.op, Body{Cluster: "lane", Seq: 1, Prev: f.state.Head.Hash, Type: TypeSecret, Payload: mustJSON(t, Secret{Path: "/app/db", Sealed: &Hash{1}})})
+	secret, err := Sign(f.policy, Body{Cluster: "lane", Seq: 1, Prev: f.state.Head.Hash, Type: TypeSecret, Payload: mustJSON(t, Secret{Path: "/app/db", Sealed: &Hash{1}})})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -651,7 +518,7 @@ func TestPolicyEncodings(t *testing.T) {
 		{name: "build member name in another case", entry: edit(accepted, `"version":`, `"Version":`)},
 		{name: "policy signature after a space", entry: spaced(routes)},
 		{name: "policy signature with a newline", entry: Entry{Body: routes.Body, Sig: routes.Sig + "\n"}},
-		{name: "operator signature after a space", entry: spaced(secret)},
+		{name: "secret signature after a space", entry: spaced(secret)},
 		{name: "member signature after a space", entry: spaced(member)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -659,32 +526,5 @@ func TestPolicyEncodings(t *testing.T) {
 				t.Errorf("Apply(%s, sig %q) = %v, want accepted: %t", tc.entry.Body, tc.entry.Sig, err, tc.accept)
 			}
 		})
-	}
-}
-
-// TestLegacyEncodings holds a chain without policy keys to the encodings it
-// has always accepted.
-func TestLegacyEncodings(t *testing.T) {
-	f := newFixture(t)
-	next := func(typ Type, payload string) Entry {
-		return signRaw(t, f.op, []byte(`{"v":1,"cluster":"lane","seq":1,"prev":"`+f.state.Head.Hash.String()+`","type":"`+string(typ)+`","payload":`+payload+`}`))
-	}
-	operatorKeys := next(TypeOperatorKeys, `{"keys":`+string(mustJSON(t, f.opPEM))+`}`)
-	operatorKeys.Sig = " " + operatorKeys.Sig
-	builds := strings.Replace(string(mustJSON(t, []Build{build})), `"version":`, `"Version":`, 1)
-	for name, e := range map[string]Entry{
-		"signature after a space":           operatorKeys,
-		"route manifest with padding bits":  next(TypeRoutes, `{"manifest":"QR==","token":""}`),
-		"build member name in another case": next(TypeAccepted, `{"accepted":`+builds+`}`),
-	} {
-		if _, err := f.state.Apply(e); err != nil {
-			t.Errorf("%s: Apply(%s) = %v", name, e.Body, err)
-		}
-	}
-	_, m := key(t)
-	g := Genesis{Endpoints: []string{"a:1"}, Members: []string{m}, OperatorKeys: f.opPEM, CAKey: "mesh CA\n" + m, Accepted: []Build{build}}
-	body := `{"v":1,"cluster":"lane","seq":0,"type":"genesis","payload":` + string(mustJSON(t, g)) + `}`
-	if _, err := VerifyGenesis(signRaw(t, f.op, []byte(body))); err != nil {
-		t.Errorf("VerifyGenesis(%s) = %v", body, err)
 	}
 }

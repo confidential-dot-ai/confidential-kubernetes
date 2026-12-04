@@ -57,7 +57,7 @@ The sandbox ID is on the pod's certificate; 'c8s verify' prints it.`,
 			if err := armtls.ValidateSandboxID(sandboxID); err != nil {
 				return fmt.Errorf("--sandbox: %w", err)
 			}
-			signer, err := o.Signer()
+			signer, err := o.WriteSigner()
 			if err != nil {
 				return err
 			}

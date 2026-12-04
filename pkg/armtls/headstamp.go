@@ -1,5 +1,5 @@
 // Head stamp: the Trust Authority's policy log head when it issued a named
-// leaf in a cluster with policy keys (docs/certificate-extensions.md, "Head
+// leaf in a cluster with a replica set (docs/certificate-extensions.md, "Head
 // stamp"). Like the other stamps, the mesh CA signature vouches for it, never
 // the hardware evidence.
 

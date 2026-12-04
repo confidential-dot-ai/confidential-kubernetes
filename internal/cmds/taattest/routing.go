@@ -337,10 +337,6 @@ func memberCredentials() (*routing.MeshIdentity, error) {
 // a node that pins a chain, the ones chainKeySource follows; else
 // launchKeySource's.
 func operatorKeySource(r routingConfig, ta *routing.TAClient, logger *slog.Logger) (routing.KeySource, error) {
-	launch, err := launchKeySource(r, ta, logger)
-	if err != nil {
-		return nil, err
-	}
 	if r.chainFile == "" {
 		r.chainFile = nodeChainFile
 	}
@@ -349,12 +345,12 @@ func operatorKeySource(r routingConfig, ta *routing.TAClient, logger *slog.Logge
 	}
 	switch _, err := os.Stat(r.chainFile); {
 	case errors.Is(err, os.ErrNotExist):
-		return launch, nil
+		return launchKeySource(r, ta, logger)
 	case err != nil:
 		return nil, fmt.Errorf("the node's chain pin: %w", err)
 	}
 	logger.Info("route manifest keys follow the node's Trust Authority chain", "policy_keys", r.policyKeysFile)
-	return chainKeySource{policyKeys: r.policyKeysFile, launch: launch}, nil
+	return chainKeySource{policyKeys: r.policyKeysFile}, nil
 }
 
 // launchKeySource implements W6: the node's signed launch configuration
@@ -387,22 +383,17 @@ func launchKeySource(r routingConfig, ta *routing.TAClient, logger *slog.Logger)
 
 // chainKeySource is the key source of a node that pins a chain, read at
 // every fetch from the file its NRI plugin writes once it has verified the
-// chain's genesis. A chain with policy keys has its manifests verify under
-// the policy keys in force and no operator key. An empty file, a chain
-// without policy keys, defers to launch. A missing file verifies nothing.
+// chain's genesis: its manifests verify under the policy keys in force. A
+// missing file verifies nothing.
 type chainKeySource struct {
 	policyKeys string
-	launch     routing.KeySource
 }
 
 // OperatorKeys implements routing.KeySource.
-func (s chainKeySource) OperatorKeys(ctx context.Context) ([]*ecdsa.PublicKey, error) {
+func (s chainKeySource) OperatorKeys(context.Context) ([]*ecdsa.PublicKey, error) {
 	data, err := os.ReadFile(s.policyKeys)
 	if err != nil {
 		return nil, fmt.Errorf("the node has not verified its Trust Authority chain yet: %w", err)
-	}
-	if len(data) == 0 {
-		return s.launch.OperatorKeys(ctx)
 	}
 	return cdschain.ParseKeys(data)
 }

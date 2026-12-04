@@ -164,7 +164,7 @@ func TestHugeStoreHeadDoesNotAllocate(t *testing.T) {
 	s.bootstrap()
 	prev := s.node(0).State().Head.Hash
 	for seq := uint64(1); seq <= maxWalk+10; seq++ {
-		body, _ := json.Marshal(cdschain.Body{V: 1, Cluster: "lane", Seq: seq, Prev: prev, Type: cdschain.TypeOperatorKeys, Payload: json.RawMessage(`{"keys":""}`)})
+		body, _ := json.Marshal(cdschain.Body{V: 1, Cluster: "lane", Seq: seq, Prev: prev, Type: cdschain.TypePolicyKeys, Payload: json.RawMessage(`{"keys":""}`)})
 		e := cdschain.Entry{Body: body, Sig: "x"}
 		data, _ := e.Encode()
 		_ = s.store.PutEntry(context.Background(), e.Hash(), data)
@@ -390,7 +390,10 @@ func TestResolveSettlesFork(t *testing.T) {
 		}
 	})
 	for slot := range 3 {
-		if err := s.node(slot).Resolve(base.Seq+1, keep.Hash(), drop.Hash()); err != nil {
+		if s.node(slot).halted() == nil {
+			continue
+		}
+		if err := s.resolve(s.node(slot), base.Seq+1, keep.Hash(), drop.Hash()); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -425,7 +428,7 @@ func TestACutReplicaServesOnlyOnceItHoldsTheKeptEntry(t *testing.T) {
 	}
 	s.waitFor("the dropped side to halt", func() bool { return s.node(2).halted() != nil })
 	s.fault(2, false, 0)
-	if err := s.node(2).Resolve(base.Seq+1, keep.Hash(), drop.Hash()); err != nil {
+	if err := s.resolve(s.node(2), base.Seq+1, keep.Hash(), drop.Hash()); err != nil {
 		t.Fatal(err)
 	}
 	if state, err := s.node(2).Current(context.Background()); err == nil && state.Head.Seq <= base.Seq {
@@ -496,18 +499,18 @@ func TestResolveRefusesDoneEntry(t *testing.T) {
 	s.node(0).mu.Lock()
 	s.node(0).haltLocked(Fork{Seq: head.Seq, Mine: head.Hash, Theirs: cdschain.Hash{7}})
 	s.node(0).mu.Unlock()
-	if err := s.node(0).Resolve(head.Seq, cdschain.Hash{7}, head.Hash); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "done") {
+	if err := s.resolve(s.node(0), head.Seq, cdschain.Hash{7}, head.Hash); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "done") {
 		t.Fatalf("dropped a done entry: %v", err)
 	}
 }
 
-// A resolution past the held chain naming the zero hash as dropped is taken
-// as by any replica behind the seq: nothing is cut.
+// A resolution of the seq after the held chain naming the zero hash as
+// dropped is taken as by any replica behind the seq: nothing is cut.
 func TestResolvePastTheChainCutsNothing(t *testing.T) {
 	s := newSet(t, 1)
 	s.bootstrap()
 	head := s.node(0).State().Head
-	if err := s.node(0).Resolve(head.Seq+5, cdschain.Hash{7}, cdschain.Hash{}); err != nil {
+	if err := s.resolve(s.node(0), head.Seq+1, cdschain.Hash{7}, cdschain.Hash{}); err != nil {
 		t.Fatal(err)
 	}
 	if got := s.node(0).State().Head; got != head {
@@ -523,7 +526,7 @@ func TestAfterAResolveReadsStartAtTheHead(t *testing.T) {
 	s.bootstrap()
 	n := s.node(0)
 	resolved := n.State().Head.Seq + 1
-	if err := n.Resolve(resolved, cdschain.Hash{7}, cdschain.Hash{8}); err != nil {
+	if err := s.resolve(n, resolved, cdschain.Hash{7}, cdschain.Hash{8}); err != nil {
 		t.Fatal(err)
 	}
 	for range 3 {
@@ -595,16 +598,16 @@ func TestChainSizeWarns(t *testing.T) {
 	}
 }
 
-// Operator requests are checked under the held chain's operator keys,
-// not the launch file's.
-func TestOperatorRequestsUseTheChainsKeys(t *testing.T) {
+// Write requests are checked under the policy keys in force, not the launch
+// file's keys.
+func TestRequestsUseThePolicyKeys(t *testing.T) {
 	s := newSet(t, 1)
 	s.bootstrap()
 	rotated := newKey(t)
 	pem, _ := cdschain.PublicKeyPEM(&rotated.PublicKey)
-	payload, _ := json.Marshal(cdschain.OperatorKeys{Keys: pem})
+	payload, _ := json.Marshal(cdschain.PolicyKeys{Keys: pem})
 	head := s.node(0).State().Head
-	if _, _, err := s.node(0).Submit(context.Background(), s.sign(cdschain.Body{Cluster: "lane", Seq: head.Seq + 1, Prev: head.Hash, Type: cdschain.TypeOperatorKeys, Payload: payload})); err != nil {
+	if _, _, err := s.node(0).Submit(context.Background(), s.sign(cdschain.Body{Cluster: "lane", Seq: head.Seq + 1, Prev: head.Hash, Type: cdschain.TypePolicyKeys, Payload: payload})); err != nil {
 		t.Fatal(err)
 	}
 	var got []*ecdsa.PublicKey
@@ -613,8 +616,8 @@ func TestOperatorRequestsUseTheChainsKeys(t *testing.T) {
 	if len(got) != 1 || !got[0].Equal(&rotated.PublicKey) {
 		t.Fatalf("the request was checked under %d keys, not the rotated one", len(got))
 	}
-	if keys := s.node(0).OperatorKeys(); len(keys) != 1 || !keys[0].Equal(&rotated.PublicKey) {
-		t.Fatalf("the replica names %d operator keys, not the rotated one", len(keys))
+	if keys := s.node(0).RequestKeys(); len(keys) != 1 || !keys[0].Equal(&rotated.PublicKey) {
+		t.Fatalf("the replica names %d request keys, not the rotated one", len(keys))
 	}
 	// A token minted right after the replica started is refused for now
 	// (503, retry), any other refusal for good (401).
@@ -792,18 +795,23 @@ func TestReadTakesTheStoreHeadFirst(t *testing.T) {
 	}
 }
 
-// Start refuses a genesis that no launch operator key signed, that does
-// not name this replica at its slot, or that names another CA key; and a
-// replica whose store holds a chain is no genesis. Each case breaks one rule.
+// Start refuses a genesis that no launch key signed, that does not name
+// this replica at its slot, or that names another CA key; and a replica
+// whose store holds a chain is no genesis. Each case breaks one rule.
 func TestStartRefusals(t *testing.T) {
 	s := newSet(t, 1)
-	p, _ := s.node(0).Pending(false)
+	var p *Pending
+	s.waitFor("the genesis evidence", func() bool {
+		p, _ = s.node(0).Pending(true)
+		return p != nil && p.Evidence != nil
+	})
 	stranger := newKey(t)
 	other, _ := cdschain.PublicKeyPEM(&newKey(t).PublicKey)
 	genesis := func(signer *ecdsa.PrivateKey, member, ca string) []cdschain.Entry {
-		opPEM, _ := cdschain.PublicKeyPEM(&signer.PublicKey)
-		payload, _ := json.Marshal(cdschain.Genesis{Endpoints: endpoints(1), Members: []string{member}, OperatorKeys: opPEM, CAKey: ca,
-			Accepted: []cdschain.Build{{Measurements: buildA, Version: "v1.0.0"}}})
+		signerPEM, _ := cdschain.PublicKeyPEM(&signer.PublicKey)
+		payload, _ := json.Marshal(cdschain.Genesis{Endpoints: endpoints(1), Members: []string{member}, PolicyKeys: signerPEM, CAKey: ca,
+			Accepted: []cdschain.Build{{Measurements: buildA, Version: "v1.0.0"}},
+			Evidence: []cdschain.Evidence{{Slot: 0, Evidence: p.Evidence}}})
 		e, err := cdschain.Sign(signer, cdschain.Body{Cluster: "lane", Type: cdschain.TypeGenesis, Payload: payload})
 		if err != nil {
 			t.Fatal(err)
@@ -811,9 +819,9 @@ func TestStartRefusals(t *testing.T) {
 		return []cdschain.Entry{e}
 	}
 	for name, chain := range map[string][]cdschain.Entry{
-		"another operator": genesis(stranger, p.Member, p.CAKey),
-		"another member":   genesis(s.operator, other, p.CAKey),
-		"another CA key":   genesis(s.operator, p.Member, other),
+		"not a launch key": genesis(stranger, p.Member, p.CAKey),
+		"another member":   genesis(s.policy, other, p.CAKey),
+		"another CA key":   genesis(s.policy, p.Member, other),
 	} {
 		if err := s.node(0).Start(Handoff{Entries: chain}); !errors.Is(err, ErrInvalid) {
 			t.Errorf("%s: %v", name, err)
@@ -822,13 +830,13 @@ func TestStartRefusals(t *testing.T) {
 	s.mu.Lock()
 	s.nodes[0].joining = true
 	s.mu.Unlock()
-	if err := s.node(0).Start(Handoff{Entries: genesis(s.operator, p.Member, p.CAKey)}); !errors.Is(err, ErrNotPending) {
+	if err := s.node(0).Start(Handoff{Entries: genesis(s.policy, p.Member, p.CAKey)}); !errors.Is(err, ErrNotPending) {
 		t.Errorf("a replica whose store holds a chain took a genesis: %v", err)
 	}
 	s.mu.Lock()
 	s.nodes[0].joining = false
 	s.mu.Unlock()
-	if err := s.node(0).Start(Handoff{Entries: genesis(s.operator, p.Member, p.CAKey)}); err != nil {
+	if err := s.node(0).Start(Handoff{Entries: genesis(s.policy, p.Member, p.CAKey)}); err != nil {
 		t.Fatalf("negative control: %v", err)
 	}
 }
@@ -916,21 +924,20 @@ func TestSlowStoreBlocksNoPendingAnswer(t *testing.T) {
 	}
 }
 
-// A replica still on the dropped branch, which never saw the kept entry, is
-// resolved too: it drops its entry rather than refusing, so the set
-// converges. One holding a third entry refuses.
-func TestResolveDropsAnUnseenFork(t *testing.T) {
+// A replica on the dropped branch drops its entry. One holding a third entry
+// refuses.
+func TestResolveDropsTheHeldEntry(t *testing.T) {
 	s := newSet(t, 1)
 	s.bootstrap()
 	head := s.write(0)
 	keep := cdschain.Hash{7}
-	if err := s.node(0).Resolve(head.Seq, keep, cdschain.Hash{8}); !errors.Is(err, ErrInvalid) {
+	if err := s.resolve(s.node(0), head.Seq, keep, cdschain.Hash{8}); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("a resolution naming neither held entry: %v", err)
 	}
 	s.node(0).mu.Lock()
 	s.node(0).done = nil
 	s.node(0).mu.Unlock()
-	if err := s.node(0).Resolve(head.Seq, keep, head.Hash); err != nil {
+	if err := s.dropHeld(s.node(0), head.Seq, head.Hash); err != nil {
 		t.Fatalf("dropping the held entry: %v", err)
 	}
 	if s.node(0).State().Head.Seq != head.Seq-1 {

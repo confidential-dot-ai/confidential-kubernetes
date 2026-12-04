@@ -88,10 +88,10 @@ func BindFlags(pf *pflag.FlagSet, o *Options) {
 	pf.BoolVar(&o.Insecure, "insecure", false, "dev/test only: allow a plaintext http:// Trust Authority URL, skipping armTLS attestation of Trust Authority")
 }
 
-// BindPolicyKeyFlag registers --policy-key, for the commands that write a
-// Trust Authority replica set's policy entries.
+// BindPolicyKeyFlag registers --policy-key, for the commands that write to a
+// Trust Authority replica set.
 func BindPolicyKeyFlag(pf *pflag.FlagSet, o *Options) {
-	pf.StringVar(&o.PolicyKey, "policy-key", "", "policy EC P-256 private key PEM file: signs the policy, routes, accepted, nodes and policy-keys entries of a replica set whose genesis names policy keys, in place of --operator-key")
+	pf.StringVar(&o.PolicyKey, "policy-key", "", "policy EC P-256 private key PEM file: signs every entry of a Trust Authority replica set, and the requests sent to it, in place of --operator-key")
 }
 
 // Validate checks the flags every subcommand needs.
@@ -329,8 +329,8 @@ func (o *Options) PolicyPrivateKey() (*ecdsa.PrivateKey, error) {
 }
 
 // WriteSigner is the signer of a write's authorization token: the policy key
-// when --policy-key is set, which a replica set with policy keys requires,
-// else the operator key.
+// when --policy-key is set, which a replica set requires, else the operator
+// key.
 func (o *Options) WriteSigner() (*operatorauth.Signer, error) {
 	key, err := o.PolicyPrivateKey()
 	switch {

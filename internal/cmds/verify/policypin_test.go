@@ -102,7 +102,7 @@ const pinTALaunchFile = "schemaVersion: c8s-ta/v1"
 // newRoutedPinFixture is newPinFixture with routes as the route manifest.
 func newRoutedPinFixture(t *testing.T, family teetypes.Family, routes []byte) *pinFixture {
 	t.Helper()
-	operator, policy := newKey(t, elliptic.P256()), newKey(t, elliptic.P256())
+	policy := newKey(t, elliptic.P256())
 	f := &pinFixture{
 		ca:         newKey(t, elliptic.P384()),
 		launchFile: []byte("schemaVersion: c8s-worker/v1\n"),
@@ -120,15 +120,14 @@ func newRoutedPinFixture(t *testing.T, family teetypes.Family, routes []byte) *p
 		t.Fatal(err)
 	}
 	payload, _ := json.Marshal(cdschain.Genesis{
-		Endpoints:    []string{"a:1"},
-		Members:      []string{keyPEM(t, operator)},
-		OperatorKeys: keyPEM(t, operator),
-		CAKey:        keyPEM(t, f.ca),
-		Accepted:     []cdschain.Build{{Measurements: testutil.TAPinDocument(testutil.TestMeasurement, pinTALaunchFile), Version: "v1.0.0"}},
-		PolicyKeys:   keyPEM(t, policy),
-		Evidence:     []cdschain.Evidence{{Slot: 0, Evidence: []byte("evidence")}},
+		Endpoints:  []string{"a:1"},
+		Members:    []string{keyPEM(t, newKey(t, elliptic.P256()))},
+		CAKey:      keyPEM(t, f.ca),
+		Accepted:   []cdschain.Build{{Measurements: testutil.TAPinDocument(testutil.TestMeasurement, pinTALaunchFile), Version: "v1.0.0"}},
+		PolicyKeys: keyPEM(t, policy),
+		Evidence:   []cdschain.Evidence{{Slot: 0, Evidence: []byte("evidence")}},
 	})
-	genesis, err := cdschain.Sign(operator, cdschain.Body{Cluster: "lane", Type: cdschain.TypeGenesis, Payload: payload})
+	genesis, err := cdschain.Sign(policy, cdschain.Body{Cluster: "lane", Type: cdschain.TypeGenesis, Payload: payload})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -554,8 +553,8 @@ func TestShowLogListsEveryEntry(t *testing.T) {
 	if len(entries) != len(f.entries) {
 		t.Fatalf("logEntries() = %d entries, want %d", len(entries), len(f.entries))
 	}
-	if entries[0].Type != "genesis" || entries[0].Signer != "operator key (verified)" || entries[0].Documents != nil {
-		t.Errorf("entry 0 = %+v, want the genesis, its operator signature verified", entries[0])
+	if entries[0].Type != "genesis" || entries[0].Signer != "policy key (verified)" || entries[0].Documents != nil {
+		t.Errorf("entry 0 = %+v, want the genesis, its policy key signature verified", entries[0])
 	}
 	if entries[4].Type != "policy" || entries[4].Signer != "policy key (verified)" || entries[4].Documents == nil {
 		t.Errorf("entry 4 = %+v, want a policy entry with the documents in force after it", entries[4])

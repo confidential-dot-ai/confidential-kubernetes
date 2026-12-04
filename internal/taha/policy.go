@@ -19,11 +19,11 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/operatorauth"
 )
 
-// The rules of this file hold in a chain whose genesis names policy keys
-// (docs/ta-ha.md, "Policy keys"): they make the operator unable to hold the
-// mesh CA key or to cut the chain on its own.
+// The rules of this file (docs/ta-ha.md, "Policy keys") make the operator,
+// unless it holds a policy key, unable to hold the mesh CA key or to cut the
+// chain on its own.
 
-// Domains of what a replica signs or attests in a chain with policy keys.
+// Domains of what a replica signs or attests.
 const (
 	genesisEvidenceDomain = "c8s-genesis-member/v1"
 	handoffSigDomain      = "c8s-cds-handoff-sig-v1"
@@ -95,10 +95,10 @@ func (r *Replica) attestGenesis(ctx context.Context) {
 
 // verifyGenesisEvidence holds the genesis evidence of every slot to the
 // genesis accepted builds and member keys, through this replica's
-// attestation API. A genesis without policy keys passes.
+// attestation API.
 func (r *Replica) verifyGenesisEvidence(ctx context.Context, genesis cdschain.Entry) error {
 	g, err := cdschain.VerifyGenesis(genesis)
-	if err != nil || g.PolicyKeys == nil {
+	if err != nil {
 		return err
 	}
 	if r.cfg.VerifyEvidence == nil {

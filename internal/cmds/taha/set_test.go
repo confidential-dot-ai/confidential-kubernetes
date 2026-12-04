@@ -36,7 +36,7 @@ import (
 )
 
 // liveReplica is one genesis-pending replica over a memory store, served over
-// plaintext HTTP, and the operator key file its launch file names.
+// plaintext HTTP, and the key file its launch file names, the policy key.
 type liveReplica struct {
 	replica  *haapi.Replica
 	store    *haapi.Memory
@@ -44,6 +44,8 @@ type liveReplica struct {
 	endpoint string
 	key      *ecdsa.PrivateKey
 	keyPath  string
+	// keys is the policy key set a genesis names: key's public half.
+	keys []byte
 }
 
 func newLiveReplica(t *testing.T) *liveReplica {
@@ -78,7 +80,7 @@ func newLiveReplica(t *testing.T) *liveReplica {
 		Cluster:      "lane",
 		Endpoints:    []string{endpoint},
 		Self:         0,
-		OperatorKeys: []*ecdsa.PublicKey{&key.PublicKey},
+		LaunchKeys:   []*ecdsa.PublicKey{&key.PublicKey},
 		Gossip:       200 * time.Millisecond,
 		PeerTimeout:  200 * time.Millisecond,
 		StoreTimeout: time.Second,
@@ -87,6 +89,13 @@ func newLiveReplica(t *testing.T) *liveReplica {
 		Peer:         srv.Client(),
 		Attested:     func(armtls.Pins) (*http.Client, error) { return srv.Client(), nil },
 		SelfCheck:    func(context.Context, string) (bool, error) { return true, nil },
+		Attest:       func(_ context.Context, reportData []byte) ([]byte, error) { return fakeEvidence(t, reportData), nil },
+		VerifyEvidence: func(_ context.Context, _ armtls.Pins, evidence, reportData []byte) error {
+			if !bytes.Equal(evidence, fakeEvidence(t, reportData)) {
+				return errors.New("report data mismatch")
+			}
+			return nil
+		},
 	}, store)
 	if err != nil {
 		t.Fatal(err)
@@ -97,12 +106,22 @@ func newLiveReplica(t *testing.T) *liveReplica {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	go replica.Run(ctx)
-	return &liveReplica{replica: replica, store: store, url: srv.URL, endpoint: endpoint, key: key, keyPath: keyPath}
+	// A genesis carries the evidence the replica attests once it runs.
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if p, err := replica.Pending(true); err == nil && p != nil && p.Evidence != nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the replica serves no genesis evidence")
+		}
+	}
+	public, _ := cdschain.PublicKeyPEM(&key.PublicKey)
+	return &liveReplica{replica: replica, store: store, url: srv.URL, endpoint: endpoint, key: key, keyPath: keyPath, keys: []byte(public)}
 }
 
 func (l *liveReplica) options() *options {
 	return &options{
-		Options:   taconn.Options{URL: l.url, Insecure: true, OperatorKey: l.keyPath, Timeout: 5 * time.Second},
+		Options:   taconn.Options{URL: l.url, Insecure: true, PolicyKey: l.keyPath, Timeout: 5 * time.Second, Verifier: reportDataVerifier()},
 		endpoints: []string{l.endpoint},
 	}
 }
@@ -138,9 +157,9 @@ func policyDocument(t *testing.T, label string) *pkgallowlist.Allowlist {
 func TestGenesisStartsThePendingReplicas(t *testing.T) {
 	l := newLiveReplica(t)
 	o := l.options()
-	pin := []byte(testutil.TAPinDocument(testutil.TestMeasurement, "schemaVersion: c8s-ta/v1"))
+	pin := []byte(testutil.TAPinDocument(testutil.TestMeasurement, testutil.TALaunchFile))
 	var out bytes.Buffer
-	if err := o.genesis(context.Background(), &out, []string{l.url}, "lane", "v1.0.0", pin, ""); err != nil {
+	if err := o.genesis(context.Background(), &out, []string{l.url}, "lane", "v1.0.0", pin, l.key, l.keys); err != nil {
 		t.Fatal(err)
 	}
 	state := l.waitServing(t)
@@ -154,10 +173,10 @@ func TestGenesisStartsThePendingReplicas(t *testing.T) {
 	if err != nil || rec == nil || rec.Genesis != state.Genesis {
 		t.Fatalf("record %+v %v, want the genesis", rec, err)
 	}
-	if err := o.genesis(context.Background(), &out, []string{l.url}, "lane", "v1.0.0", pin, ""); err == nil || !strings.Contains(err.Error(), "not a genesis-pending replica") {
+	if err := o.genesis(context.Background(), &out, []string{l.url}, "lane", "v1.0.0", pin, l.key, l.keys); err == nil || !strings.Contains(err.Error(), "not a genesis-pending replica") {
 		t.Fatalf("a second genesis: %v", err)
 	}
-	if err := o.genesis(context.Background(), &out, []string{l.url}, "other", "v1.0.0", pin, ""); err == nil {
+	if err := o.genesis(context.Background(), &out, []string{l.url}, "other", "v1.0.0", pin, l.key, l.keys); err == nil {
 		t.Fatal("a genesis for another cluster was posted")
 	}
 }
@@ -179,8 +198,8 @@ func TestGenesisWithALostAnswer(t *testing.T) {
 	}
 	front := httptest.NewServer(proxy)
 	defer front.Close()
-	pin := []byte(testutil.TAPinDocument(testutil.TestMeasurement, "schemaVersion: c8s-ta/v1"))
-	err = l.options().genesis(context.Background(), &bytes.Buffer{}, []string{front.URL}, "lane", "v1.0.0", pin, "")
+	pin := []byte(testutil.TAPinDocument(testutil.TestMeasurement, testutil.TALaunchFile))
+	err = l.options().genesis(context.Background(), &bytes.Buffer{}, []string{front.URL}, "lane", "v1.0.0", pin, l.key, l.keys)
 	state := l.waitServing(t)
 	if cmdsutil.ExitStatus(err) != cmdsutil.ExitNotConfirmed || !strings.Contains(err.Error(), "--genesis "+state.Genesis.String()) {
 		t.Fatalf("a genesis the replica took, answered with a lost answer: %v", err)
@@ -194,20 +213,20 @@ func forkedReplica(t *testing.T) (l *liveReplica, o *options, seq uint64, mine c
 	t.Helper()
 	l = newLiveReplica(t)
 	o = l.options()
-	pin := []byte(testutil.TAPinDocument(testutil.TestMeasurement, "schemaVersion: c8s-ta/v1"))
-	if err := o.genesis(context.Background(), &bytes.Buffer{}, []string{l.url}, "lane", "v1.0.0", pin, ""); err != nil {
+	pin := []byte(testutil.TAPinDocument(testutil.TestMeasurement, testutil.TALaunchFile))
+	if err := o.genesis(context.Background(), &bytes.Buffer{}, []string{l.url}, "lane", "v1.0.0", pin, l.key, l.keys); err != nil {
 		t.Fatal(err)
 	}
 	state := l.waitServing(t)
-	writeOpts := &taconn.Options{URL: l.url, Insecure: true, OperatorKey: l.keyPath, Timeout: 5 * time.Second}
+	writeOpts := &taconn.Options{URL: l.url, Insecure: true, PolicyKey: l.keyPath, Timeout: 5 * time.Second}
 	if handled, err := WritePolicy(context.Background(), writeOpts, policyDocument(t, "ghcr.io/x/w:v1"), state.CurrentPolicyVersion()); !handled || err != nil {
 		t.Fatalf("policy write: %v %v", handled, err)
 	}
 	state = l.waitServing(t)
 	keys, _ := cdschain.PublicKeyPEM(&l.key.PublicKey)
 	entryAt := func(variant string) cdschain.Entry {
-		payload, _ := json.Marshal(cdschain.OperatorKeys{Keys: keys + variant})
-		e, err := cdschain.Sign(l.key, cdschain.Body{Cluster: "lane", Seq: state.Head.Seq + 1, Prev: state.Head.Hash, Type: cdschain.TypeOperatorKeys, Payload: payload})
+		payload, _ := json.Marshal(cdschain.PolicyKeys{Keys: keys + variant})
+		e, err := cdschain.Sign(l.key, cdschain.Body{Cluster: "lane", Seq: state.Head.Seq + 1, Prev: state.Head.Hash, Type: cdschain.TypePolicyKeys, Payload: payload})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -313,7 +332,7 @@ func TestStoreCredentialReachesEveryReplica(t *testing.T) {
 	}))
 	defer srv.Close()
 	cmd := NewCmd()
-	cmd.SetArgs([]string{"store-credential", "--url", srv.URL, "--insecure", "--operator-key", keyPath, "--file", credPath})
+	cmd.SetArgs([]string{"store-credential", "--url", srv.URL, "--insecure", "--policy-key", keyPath, "--file", credPath})
 	cmd.SetOut(io.Discard)
 	cmd.SetErr(io.Discard)
 	if err := cmd.Execute(); err != nil || string(got) != "credential" || !authorized {
@@ -324,7 +343,7 @@ func TestStoreCredentialReachesEveryReplica(t *testing.T) {
 	}))
 	defer refusing.Close()
 	cmd = NewCmd()
-	cmd.SetArgs([]string{"store-credential", "--url", refusing.URL, "--insecure", "--operator-key", keyPath, "--file", credPath})
+	cmd.SetArgs([]string{"store-credential", "--url", refusing.URL, "--insecure", "--policy-key", keyPath, "--file", credPath})
 	cmd.SetOut(io.Discard)
 	cmd.SetErr(io.Discard)
 	if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), refusing.URL) {
@@ -370,24 +389,21 @@ func TestRefreshPolicyWithoutAPolicyWritesNothing(t *testing.T) {
 	}
 }
 
-// --operator-keys adds its keys to the genesis writers; a missing file is refused.
-func TestGenesisWritersAddTheOperatorKeysFile(t *testing.T) {
-	_, key := testChain(t, 1)
-	_, other := testChain(t, 1)
-	otherPEM, _ := cdschain.PublicKeyPEM(&other.PublicKey)
-	dir := t.TempDir()
-	good := filepath.Join(dir, "good.pem")
-	_ = os.WriteFile(good, []byte(otherPEM), 0o600)
-	writers, err := publicPEM(&key.PublicKey, good)
-	if err != nil {
-		t.Fatal(err)
+// A genesis names --policy-keys, or else the public half of --policy-key; a
+// missing --policy-keys file is refused.
+func TestGenesisPolicyKeys(t *testing.T) {
+	key := testKey(t)
+	public, _ := cdschain.PublicKeyPEM(&key.PublicKey)
+	if got, err := genesisPolicyKeys(key, ""); err != nil || string(got) != public {
+		t.Fatalf("genesisPolicyKeys(key, \"\") = %q, %v; want the key's public half", got, err)
 	}
-	keys, err := operatorauth.ParsePublicKeysPEM([]byte(writers))
-	if err != nil || len(keys) != 2 || !keys[0].Equal(&key.PublicKey) || !keys[1].Equal(&other.PublicKey) {
-		t.Fatalf("writers %d keys, %v", len(keys), err)
+	path := writeKeysPEM(t, testKey(t), key)
+	want, _ := os.ReadFile(path)
+	if got, err := genesisPolicyKeys(key, path); err != nil || string(got) != string(want) {
+		t.Fatalf("genesisPolicyKeys(key, %s) = %q, %v; want the file", path, got, err)
 	}
-	if _, err := publicPEM(&key.PublicKey, filepath.Join(dir, "missing.pem")); err == nil {
-		t.Fatal("a missing --operator-keys file was accepted")
+	if _, err := genesisPolicyKeys(key, filepath.Join(t.TempDir(), "missing.pem")); err == nil {
+		t.Fatal("a missing --policy-keys file was accepted")
 	}
 }
 
@@ -406,7 +422,7 @@ func TestWriteRoutesCarriesATokenForTheManifest(t *testing.T) {
 		t.Fatal(err)
 	}
 	manifest := []byte(`{"routes":[]}`)
-	opts := &taconn.Options{URL: srv.URL, Insecure: true, OperatorKey: writeOperatorKey(t, key), Timeout: 5 * time.Second}
+	opts := &taconn.Options{URL: srv.URL, Insecure: true, PolicyKey: writeOperatorKey(t, key), Timeout: 5 * time.Second}
 	if handled, err := WriteRoutes(context.Background(), opts, manifest, signer, ""); !handled || err != nil {
 		t.Fatalf("handled=%v %v", handled, err)
 	}
@@ -558,7 +574,7 @@ func TestWriteSecretIsASecretEntry(t *testing.T) {
 	replica := &racedReplica{entries: entries}
 	srv := httptest.NewServer(replica)
 	defer srv.Close()
-	opts := &taconn.Options{URL: srv.URL, Insecure: true, OperatorKey: writeOperatorKey(t, key), Timeout: 5 * time.Second}
+	opts := &taconn.Options{URL: srv.URL, Insecure: true, PolicyKey: writeOperatorKey(t, key), Timeout: 5 * time.Second}
 	ctx := context.Background()
 	secretsAt := func() map[string]cdschain.Hash {
 		replica.mu.Lock()
