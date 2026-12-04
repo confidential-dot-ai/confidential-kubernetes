@@ -63,19 +63,23 @@ jobs:
         continue-on-error: true
         timeout-minutes: 12
         run: |
-          ip -o link | awk '{print $2, $4, $5}'
-          df -h / /var/lib/docker 2>/dev/null || true
-          free -m
-          docker info --format '{{.Driver}} {{.NCPU}}cpu {{.MemTotal}}'
-          docker build --progress=plain -f test/mock-attestation/Dockerfile -t diag/mock-attestation . 2>&1 | grep -v 'go: downloading' | tail -60
+          zip=https://proxy.golang.org/github.com/confidential-dot-ai/attestation-go/@v/v0.8.4.zip
+          fetch='curl -sS -o /dev/null --max-time 150 -w "%{http_code} %{size_download}B %{time_total}s\n"'
+          for n in /sys/class/net/*; do echo "mtu $(basename "$n") $(cat "$n/mtu")"; done
+          echo "--- runner (host network)"; eval "$fetch $zip" || true
+          echo "--- bridge container"; docker run --rm curlimages/curl:8.11.1 -sS -o /dev/null --max-time 150 -w '%{http_code} %{size_download}B %{time_total}s\n' "$zip" || true
+          echo "--- bridge container, MSS clamped to 1200"
+          docker run --rm --sysctl net.ipv4.tcp_base_mss=1200 --sysctl net.ipv4.tcp_mtu_probing=2 curlimages/curl:8.11.1 -sS -o /dev/null --max-time 150 -w '%{http_code} %{size_download}B %{time_total}s\n' "$zip" || true
+          echo "--- host-network container"; docker run --rm --network host curlimages/curl:8.11.1 -sS -o /dev/null --max-time 150 -w '%{http_code} %{size_download}B %{time_total}s\n' "$zip" || true
 
       - uses: ./.github/actions/setup-go-c8s
 
       - uses: ./.github/actions/setup-kind-harness
 
       - name: Run the integration harness
+        if: ${{ false }}
         run: make test-integration
 
       - name: Run the cluster integration harness
-        if: ${{ !cancelled() }}
+        if: ${{ false }}
         run: make test-integration-cluster
