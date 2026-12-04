@@ -130,12 +130,13 @@ an unencrypted volume ([volumes.md](volumes.md#the-mount-policy)).
 
 The kubelet stages every pod volume under the pod's own directory, including a
 `hostPath` mounted with `subPath` and a `local` persistent volume, so a source's
-path does not prove the pod owns it. A volume directory is `data` only for a
-plugin the kubelet fills itself: a ConfigMap, Secret, projected, downward API
-or CSI volume. A `subPath` mount is `data` only when its backing mount, read from
-the node's mountinfo, lies inside one of those volumes or an `emptyDir` of the
-pod. Every other staged volume is `host`, and so is a `subPath` whose backing
-the node cannot read.
+path does not prove the pod owns it. A volume directory is `emptyDir` for an
+`emptyDir` volume, `data` for a C8s volume's placeholder and for a ConfigMap,
+Secret, projected, downward API or CSI volume. A `subPath` mount is `data` only
+when its backing mount, read from the node's mountinfo, lies inside one of those
+volumes of the pod. Every other staged volume, such as a `local` or NFS
+persistent volume, is `host`, and so is a `subPath` whose backing the node
+cannot read.
 
 ## Host privilege
 
