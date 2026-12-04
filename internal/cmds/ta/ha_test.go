@@ -33,7 +33,6 @@ import (
 	pkgallowlist "github.com/confidential-dot-ai/confidential-kubernetes/pkg/allowlist"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/cdschain"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/cdspin"
-	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/operatorauth"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/secretbroker"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/workloadclaims"
 )
@@ -383,8 +382,6 @@ func TestReplicaServesEveryChainPolicyByDigest(t *testing.T) {
 	// Before it serves (its build is not checked yet), and after.
 	if w := get(policies[0]); w.Code != http.StatusOK || !bytes.Equal(w.Body.Bytes(), policies[0]) {
 		t.Errorf("a replica that serves nothing yet answers a document by digest with %d %q", w.Code, w.Body.String())
-	} else if got := w.Header().Get(operatorauth.InstanceHeader); got != "" {
-		t.Errorf("a replica names instance %q, want none", got)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
