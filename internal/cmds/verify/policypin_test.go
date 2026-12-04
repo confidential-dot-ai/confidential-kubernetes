@@ -546,9 +546,37 @@ func TestShowLogListsEveryEntry(t *testing.T) {
 		t.Errorf("entry 4 = %+v, want a policy entry with its manifest", entries[4])
 	}
 	var out bytes.Buffer
-	renderPolicyLog(&PolicyLogReport{Pin: f.pin.String(), Entries: entries}, &out)
+	renderPolicyLog(&PolicyLogReport{Pin: f.pin.String(), Head: f.ref(4).String(), Floor: f.ref(4).String(), Entries: entries}, &out)
 	if got := strings.Count(out.String(), " signed by "); got != len(f.entries) {
 		t.Errorf("--show-log printed %d entries, want %d:\n%s", got, len(f.entries), out.String())
+	}
+	for _, line := range []string{"log head:     " + f.ref(4).String(), "new floor:    " + f.ref(4).String()} {
+		if !strings.Contains(out.String(), line) {
+			t.Errorf("the text report lacks %q:\n%s", line, out.String())
+		}
+	}
+	if strings.Contains(out.String(), "head stamp:") {
+		t.Errorf("the text report prints an unset field:\n%s", out.String())
+	}
+}
+
+func TestParseFloor(t *testing.T) {
+	hash := strings.Repeat("ab", 32)
+	want := &cdschain.Ref{Seq: 7, Hash: [32]byte(bytes.Repeat([]byte{0xab}, 32))}
+	if got, err := parseFloor("7:" + hash); err != nil || *got != *want {
+		t.Errorf("parseFloor(7:%s) = %v, %v; want %v", hash, got, err, want)
+	}
+	for _, s := range []string{
+		"7",
+		"x:" + hash,
+		"-1:" + hash,
+		"7:" + hash[2:],
+		"7:" + hash + "zz",
+		"7:" + strings.ToUpper(hash),
+	} {
+		if got, err := parseFloor(s); err == nil {
+			t.Errorf("parseFloor(%q) = %v, want an error", s, got)
+		}
 	}
 }
 
@@ -569,6 +597,7 @@ func TestPolicyPinUsage(t *testing.T) {
 		{name: "kind_ta", cfg: config{policyPin: pin, kind: "ta"}},
 		{name: "mode_discovery", cfg: config{policyPin: pin, mode: "discovery"}},
 		{name: "bad_floor", cfg: config{policyPin: pin, logFloor: "1:xyz"}},
+		{name: "bad_tdx_status", cfg: config{policyPin: pin, tdxTCBStatuses: []string{"Revoked"}}},
 		{name: "no_timeout", cfg: config{policyPin: pin}},
 	}
 	for _, tt := range tests {
@@ -618,8 +647,9 @@ type stampedProxy struct{ *routing.Proxy }
 func (stampedProxy) SyncRouterDigest(leaf string) (string, error) { return leaf, nil }
 
 // pinnedRouter is the production ta-attest handler on a node of f whose
-// journal lists lines, its leaf stamped at head stamp, relaying f's log.
-func pinnedRouter(t *testing.T, f *pinFixture, operator operatorSigner, source taattest.LogSource, stamp cdschain.Ref, lines []string) (string, *atomic.Int32) {
+// journal lists lines, its leaf stamped at head stamp, relaying f's log. It
+// counts the requests for the evidence of mode.
+func pinnedRouter(t *testing.T, f *pinFixture, operator operatorSigner, source taattest.LogSource, stamp cdschain.Ref, lines []string, mode string) (string, *atomic.Int32) {
 	t.Helper()
 	body, _ := operator.publish(t, 1)
 	var env routes.Envelope
@@ -655,7 +685,7 @@ func pinnedRouter(t *testing.T, f *pinFixture, operator operatorSigner, source t
 	}).Handler()
 	var attests atomic.Int32
 	ts := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, "/.well-known/c8s/attest") {
+		if r.URL.Path == "/.well-known/c8s/"+mode {
 			attests.Add(1)
 		}
 		handler.ServeHTTP(w, r)
@@ -695,7 +725,7 @@ func TestPolicyPinAgainstProductionRouter(t *testing.T) {
 				for _, seq := range tt.proven {
 					lines = append(lines, f.line(seq))
 				}
-				url, attests := pinnedRouter(t, f, operator, chainSource{f}, f.ref(4), lines)
+				url, attests := pinnedRouter(t, f, operator, chainSource{f}, f.ref(4), lines, mode)
 				stubVerifyLocally(t, func(context.Context, string, json.RawMessage, localverify.Params) (*teetypes.VerificationResult, *time.Time, error) {
 					return f.tdxNode(tt.proven...), nil, nil
 				})
@@ -719,6 +749,46 @@ func TestPolicyPinAgainstProductionRouter(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A pinned run refuses --tdx-tcb-status on SNP evidence, and verifies the
+// same node without it.
+func TestPolicyPinTDXStatusOnSNP(t *testing.T) {
+	operator := newOperatorSigner(t)
+	body, _ := operator.publish(t, 1)
+	var env routes.Envelope
+	if err := json.Unmarshal(body, &env); err != nil {
+		t.Fatal(err)
+	}
+	f := newRoutedPinFixture(t, teetypes.FamilySNP, env.Manifest)
+	hostData := runtimemeasure.HostData(f.launchFile)
+	stubVerifyLocally(t, func(context.Context, string, json.RawMessage, localverify.Params) (*teetypes.VerificationResult, *time.Time, error) {
+		return &teetypes.VerificationResult{
+			SignatureValid: true,
+			Platform:       teetypes.PlatformSNP,
+			Claims:         teetypes.Claims{LaunchDigest: testMRTD, InitData: hostData[:]},
+		}, nil, nil
+	})
+	for _, tt := range []struct {
+		name     string
+		statuses []string
+		wantExit int
+	}{
+		{name: "without the flag", wantExit: exitVerified},
+		{name: "with the flag", statuses: []string{"UpToDate"}, wantExit: exitFailed},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			url, _ := pinnedRouter(t, f, operator, chainSource{f}, f.ref(4), nil, "attest-pq")
+			var out, errOut bytes.Buffer
+			cfg := config{url: url, policyPin: f.pin.String(), timeout: 5 * time.Second, output: "json", allowUnprovenPosition: true, tdxTCBStatuses: tt.statuses}
+			if got := run(context.Background(), cfg, &out, &errOut); got != tt.wantExit {
+				t.Fatalf("run() = %d, want %d: %s %s", got, tt.wantExit, out.String(), errOut.String())
+			}
+			if tt.statuses != nil && !strings.Contains(out.String()+errOut.String(), "--tdx-tcb-status") {
+				t.Errorf("the refusal does not name --tdx-tcb-status: %s %s", out.String(), errOut.String())
+			}
+		})
 	}
 }
 
@@ -762,7 +832,7 @@ func TestPolicyPinRetryWaitsForTheRouterCopy(t *testing.T) {
 		{name: "wait", delay: logRetryDelay, wantExit: exitVerified},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			url, _ := pinnedRouter(t, f, operator, grownSource{chainSource{f}, time.Now()}, f.ref(4), lines)
+			url, _ := pinnedRouter(t, f, operator, grownSource{chainSource{f}, time.Now()}, f.ref(4), lines, "attest-pq")
 			var out, errOut bytes.Buffer
 			cfg := config{url: url, policyPin: f.pin.String(), timeout: 5 * time.Second, output: "json", tdxOffline: true, logRetryDelay: tt.delay}
 			if got := run(context.Background(), cfg, &out, &errOut); got != tt.wantExit {
