@@ -309,7 +309,7 @@ allowlist_set() {
 # ta_instance -> the TA instance a write token must name (X-C8s-TA-Instance);
 # empty when the TA names none.
 ta_instance() {
-    { curl -sSk -o /dev/null -D - "$(ta_url)/operator-keys" || true; } |
+    { curl -sSk --max-time 30 -o /dev/null -D - "$(ta_url)/operator-keys" || true; } |
         awk 'tolower($1) == "x-c8s-ta-instance:" {sub(/\r$/, "", $2); print $2}'
 }
 

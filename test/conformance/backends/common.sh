@@ -425,17 +425,6 @@ foreign_key() {
     echo "$key"
 }
 
-# The TA instance a write token names (X-C8s-TA-Instance), empty where the
-# TA names none.
-ta_instance() {
-    local url headers
-    url="$(ta_url)" || return
-    headers="$(mktemp)"
-    curl -sSk -o /dev/null -D "$headers" --max-time 30 "$url/operator-keys" || true
-    response_header "$headers" x-c8s-ta-instance
-    rm -f "$headers"
-}
-
 write_token() {
     local key bin instance
     local -a audience=()
