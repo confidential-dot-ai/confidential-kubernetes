@@ -36,18 +36,19 @@ fail() {
     exit 1
 }
 
-present=0
-for vendor in /sys/bus/pci/devices/*/vendor; do
-    [ -e "$vendor" ] || continue
-    if [ "$(cat "$vendor")" = "0x10de" ]; then
-        present=1
-        break
-    fi
-done
-if [ "$present" = 0 ]; then
-    echo "gpu-cc-enforce: no NVIDIA GPU present; nothing to enforce"
-    exit 0
-fi
+PCI_DEVICES=/sys/bus/pci/devices
+
+nvidia_present() {
+    for vendor in "$PCI_DEVICES"/*/vendor; do
+        [ -e "$vendor" ] || continue
+        if [ "$(cat "$vendor")" = "0x10de" ]; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+count_lines() { printf '%s\n' "$1" | grep -c . || true; }
 
 # Deadlines are checked before sleeping, so a zero timeout means one attempt.
 deadline() { echo $(( $(date +%s) + $1 )); }
@@ -57,41 +58,37 @@ expired() { [ "$(date +%s)" -ge "$1" ]; }
 # settling when persistenced reports started; nvidia-cc-ready used to absorb
 # that wait, but this unit now runs before it. A driver that never comes up
 # cannot vouch for anything, so that is fatal too.
-driver_deadline=$(deadline "$DRIVER_TIMEOUT")
-until status=$(nvidia-smi conf-compute -f 2>&1); do
-    expired "$driver_deadline" && fail "nvidia-smi conf-compute -f failed: $status"
-    sleep 2
-done
+wait_for_driver() {
+    driver_deadline=$(deadline "$DRIVER_TIMEOUT")
+    until status=$(nvidia-smi conf-compute -f 2>&1); do
+        expired "$driver_deadline" && fail "nvidia-smi conf-compute -f failed: $status"
+        sleep 2
+    done
+}
 
 # Driver 595 prints "CC status: ON"; older drivers "CC feature: ON". One line
 # per GPU with -i, one aggregate line without, so an aggregate check can miss
-# a single CC-off GPU among several. Query each index instead, and name the
-# offending index and uuid on failure.
-cc_gpu_list=$(nvidia-smi --query-gpu=index,uuid --format=csv,noheader 2>&1) \
-    || fail "nvidia-smi --query-gpu failed: $cc_gpu_list"
-[ -n "$cc_gpu_list" ] || fail "nvidia-smi enumerates no GPU despite CC mode on"
-while read -r cc_gpu_line; do
-    cc_gpu_index=${cc_gpu_line%%,*}
-    cc_gpu_uuid=${cc_gpu_line#*, }
-    cc_status=$(nvidia-smi conf-compute -f -i "$cc_gpu_index" 2>&1) \
-        || fail "nvidia-smi conf-compute -f -i $cc_gpu_index failed: $cc_status"
-    cc_line=$(printf '%s\n' "$cc_status" | grep -iE 'cc (feature|status)[[:space:]]*:' || true)
-    [ -n "$cc_line" ] || fail "cannot parse CC status for GPU $cc_gpu_index ($cc_gpu_uuid): $cc_status"
-    if printf '%s\n' "$cc_line" | grep -qviE ':[[:space:]]*(on|enabled)[[:space:]]*$'; then
-        fail "GPU $cc_gpu_index ($cc_gpu_uuid) not in CC mode ($cc_line). Enable GPU CC mode on the host (nvidia_gpu_tools.py --set-cc-mode=on)"
-    fi
-done <<EOF
-$cc_gpu_list
+# a single CC-off GPU among several. Query each GPU instead, and name the
+# offending one on failure.
+# require_cc_on_gpus ROWS — one "ID, UUID" row per GPU; ID is an index or PCI
+# bus id, as `nvidia-smi -i` accepts.
+require_cc_on_gpus() {
+    [ -n "$1" ] || fail "nvidia-smi enumerates no GPU despite CC mode on"
+    while read -r cc_gpu_line; do
+        cc_gpu_id=${cc_gpu_line%%,*}
+        cc_gpu_uuid=${cc_gpu_line#*, }
+        cc_status=$(nvidia-smi conf-compute -f -i "$cc_gpu_id" 2>&1) \
+            || fail "nvidia-smi conf-compute -f -i $cc_gpu_id failed: $cc_status"
+        cc_line=$(printf '%s\n' "$cc_status" | grep -iE 'cc (feature|status)[[:space:]]*:' || true)
+        [ -n "$cc_line" ] || fail "cannot parse CC status for GPU $cc_gpu_id ($cc_gpu_uuid): $cc_status"
+        if printf '%s\n' "$cc_line" | grep -qviE ':[[:space:]]*(on|enabled)[[:space:]]*$'; then
+            fail "GPU $cc_gpu_id ($cc_gpu_uuid) not in CC mode ($cc_line). Enable GPU CC mode on the host (nvidia_gpu_tools.py --set-cc-mode=on)"
+        fi
+    done <<EOF
+$1
 EOF
-echo "gpu-cc-enforce: all NVIDIA GPUs in CC mode"
-
-# Every GPU the driver enumerates must appear in the verified claims:
-# attestation-api tolerates a per-device collection failure (it only rejects
-# an empty bundle), so a count mismatch means a GPU slipped past NRAS.
-gpu_uuids=$(nvidia-smi --query-gpu=uuid --format=csv,noheader 2>&1) \
-    || fail "nvidia-smi --query-gpu failed: $gpu_uuids"
-gpu_count=$(printf '%s\n' "$gpu_uuids" | grep -c . || true)
-[ "$gpu_count" -gt 0 ] || fail "nvidia-smi enumerates no GPU despite CC mode on"
+    echo "gpu-cc-enforce: all NVIDIA GPUs in CC mode"
+}
 
 # post PATH JSON — POST to attestation-api; print the body on 200, else fail
 # with the status and body.
@@ -114,42 +111,69 @@ post() {
     cat "$body"; rm -f "$body"
 }
 
-api_deadline=$(deadline "$API_TIMEOUT")
-until curl -sf "$API/health" >/dev/null 2>&1; do
-    expired "$api_deadline" && fail "attestation-api not up at $API within ${API_TIMEOUT}s"
-    sleep 2
-done
+# attest_and_verify — set $platform, $attest and $verdict from one
+# /attest + /verify round trip under a fresh nonce.
+attest_and_verify() {
+    api_deadline=$(deadline "$API_TIMEOUT")
+    until curl -sf "$API/health" >/dev/null 2>&1; do
+        expired "$api_deadline" && fail "attestation-api not up at $API within ${API_TIMEOUT}s"
+        sleep 2
+    done
 
-platform_json=$(curl -sf "$API/platform") || fail "GET /platform failed"
-platform=$(printf '%s' "$platform_json" | jq -r '.platform // empty')
-[ -n "$platform" ] || fail "attestation-api detected no TEE platform"
+    platform_json=$(curl -sf "$API/platform") || fail "GET /platform failed"
+    platform=$(printf '%s' "$platform_json" | jq -r '.platform // empty')
+    [ -n "$platform" ] || fail "attestation-api detected no TEE platform"
 
-nonce=$(head -c 32 /dev/urandom | base64 -w0)
-attest=$(post /attest "$(jq -cn --arg p "$platform" --arg n "$nonce" \
-    '{platform: $p, report_data: $n, nvidia_gpu: true}')")
-printf '%s' "$attest" | jq -e '.nvidia_gpu != null' >/dev/null \
-    || fail "/attest returned no GPU evidence"
+    nonce=$(head -c 32 /dev/urandom | base64 -w0)
+    attest=$(post /attest "$(jq -cn --arg p "$platform" --arg n "$nonce" \
+        '{platform: $p, report_data: $n, nvidia_gpu: true}')")
+    printf '%s' "$attest" | jq -e '.nvidia_gpu != null' >/dev/null \
+        || fail "/attest returned no GPU evidence"
 
-verify_req=$(printf '%s' "$attest" | jq -c --arg n "$nonce" \
-    '{platform, evidence, nvidia_gpu, params: {expected_report_data: $n, nvidia_gpu_user_nonce: $n, nvidia_gpu_required: true}}')
-verdict=$(post /verify "$verify_req")
+    verify_req=$(printf '%s' "$attest" | jq -c --arg n "$nonce" \
+        '{platform, evidence, nvidia_gpu, params: {expected_report_data: $n, nvidia_gpu_user_nonce: $n, nvidia_gpu_required: true}}')
+    verdict=$(post /verify "$verify_req")
+}
 
-# attestation-api already errors (non-200) on a failed NRAS check or device
-# policy; the field checks below guard against a verdict that merely omits
-# the GPU section, and the count against a partially collected bundle.
-verified=$(printf '%s' "$verdict" | jq -r --argjson want "$gpu_count" '
-    .result as $r
-    | ($r.claims.nvidia_gpu // {}) as $g
-    | [$g.devices[]? | select(.arch != "LS10")] | length as $gpus
-    | if $r.signature_valid == true
-        and $r.report_data_match == true
-        and $g.overall_ok == true
-        and $g.nonce_binding_ok == true
-        and $gpus >= $want
-      then "ok \($gpus)"
-      else "bad signature_valid=\($r.signature_valid) report_data_match=\($r.report_data_match) overall_ok=\($g.overall_ok) nonce_binding_ok=\($g.nonce_binding_ok) gpus=\($gpus) want=\($want)"
-      end') || fail "cannot parse /verify response: $verdict"
-case "$verified" in
-ok\ *) echo "gpu-cc-enforce: ${verified#ok } NVIDIA GPU(s) attested (platform $platform)" ;;
-*) fail "GPU attestation rejected: ${verified#bad }" ;;
-esac
+# require_attested_gpus COUNT — attestation-api already errors (non-200) on a
+# failed NRAS check or device policy; the field checks guard against a
+# verdict that merely omits the GPU section, and the count against a
+# partially collected bundle.
+require_attested_gpus() {
+    verified=$(printf '%s' "$verdict" | jq -r --argjson want "$1" '
+        .result as $r
+        | ($r.claims.nvidia_gpu // {}) as $g
+        | [$g.devices[]? | select(.arch != "LS10")] | length as $gpus
+        | if $r.signature_valid == true
+            and $r.report_data_match == true
+            and $g.overall_ok == true
+            and $g.nonce_binding_ok == true
+            and $gpus >= $want
+          then "ok \($gpus)"
+          else "bad signature_valid=\($r.signature_valid) report_data_match=\($r.report_data_match) overall_ok=\($g.overall_ok) nonce_binding_ok=\($g.nonce_binding_ok) gpus=\($gpus) want=\($want)"
+          end') || fail "cannot parse /verify response: $verdict"
+    case "$verified" in
+    ok\ *) echo "gpu-cc-enforce: ${verified#ok } NVIDIA GPU(s) attested (platform $platform)" ;;
+    *) fail "GPU attestation rejected: ${verified#bad }" ;;
+    esac
+}
+
+require_cc_gpus() {
+    if ! nvidia_present; then
+        echo "gpu-cc-enforce: no NVIDIA GPU present; nothing to enforce"
+        return
+    fi
+    wait_for_driver
+    cc_gpu_list=$(nvidia-smi --query-gpu=index,uuid --format=csv,noheader 2>&1) \
+        || fail "nvidia-smi --query-gpu failed: $cc_gpu_list"
+    require_cc_on_gpus "$cc_gpu_list"
+    # Every GPU the driver enumerates must appear in the verified claims.
+    gpu_uuids=$(nvidia-smi --query-gpu=uuid --format=csv,noheader 2>&1) \
+        || fail "nvidia-smi --query-gpu failed: $gpu_uuids"
+    gpu_count=$(count_lines "$gpu_uuids")
+    [ "$gpu_count" -gt 0 ] || fail "nvidia-smi enumerates no GPU despite CC mode on"
+    attest_and_verify
+    require_attested_gpus "$gpu_count"
+}
+
+require_cc_gpus
