@@ -25,7 +25,6 @@ type LogSource interface {
 const (
 	logPath        = wellKnownPrefix + "/log"
 	caEvidencePath = wellKnownPrefix + "/ca-evidence"
-	manifestPath   = wellKnownPrefix + "/manifest"
 	// maxPublishedBytes bounds one answer of the Trust Authority: a chain page
 	// holds at most 32 entries of at most 2 MiB each, base64-encoded.
 	maxPublishedBytes = 32 << 22
@@ -167,34 +166,6 @@ func logPageFrom(entries []cdschain.Entry, from uint64) []cdschain.Entry {
 		}
 	}
 	return page
-}
-
-// manifest is the answer at manifestPath.
-type manifest struct {
-	V     int            `json:"v"`
-	Seq   uint64         `json:"seq"`
-	Entry cdschain.Entry `json:"entry"`
-}
-
-// handleManifest serves the chain's newest policy entry, for inspection: a
-// client verifies the chain instead. A chain without policy keys has none.
-func (s *Server) handleManifest(w http.ResponseWriter, r *http.Request) {
-	_, entries, _, err := s.published.current(r.Context())
-	if err != nil {
-		s.unpublished(w, err)
-		return
-	}
-	if !namesPolicyKeys(entries) {
-		http.Error(w, "this cluster's chain names no policy keys", http.StatusNotFound)
-		return
-	}
-	for seq := len(entries) - 1; seq > 0; seq-- {
-		if b, err := entries[seq].Decode(); err == nil && b.Manifest != nil {
-			s.servePublished(w, manifest{V: 1, Seq: uint64(seq), Entry: entries[seq]})
-			return
-		}
-	}
-	http.Error(w, "the chain holds no policy entry", http.StatusNotFound)
 }
 
 // namesPolicyKeys reports whether the genesis of entries names policy keys.

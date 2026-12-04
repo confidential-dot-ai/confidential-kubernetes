@@ -208,11 +208,9 @@ A replica recomputes the manifest and refuses an entry whose `manifest` differs.
 
 #### Public policy log
 
-A chain whose genesis names policy keys is public whether or not route publication is on: a client of such a cluster verifies from its policy pin and the chain alone. The router serves it at `/.well-known/c8s/log` as above, and its newest policy entry:
+A chain whose genesis names policy keys is public whether or not route publication is on: a client of such a cluster verifies from its policy pin and the chain alone. The router serves it at `/.well-known/c8s/log` as above.
 
-- `GET /.well-known/c8s/manifest` answers `{"v":1,"seq":n,"entry":{"body":"…","sig":"…"}}`: the newest policy entry of the router's copy. It is for inspection; a client that verifies reads the log. It answers 404 for a chain whose genesis names no policy keys and before the first policy entry.
-
-Without a copy, both answer as the mesh CA evidence does: 404 for a Trust Authority that is not a replica set, 503 while the replica serves nothing yet. The router checks only whether the genesis names policy keys: it is outside the trust a client places in the log, which verifies from its pin.
+Without a copy, the log answers as the mesh CA evidence does: 404 for a Trust Authority that is not a replica set, 503 while the replica serves nothing yet. The router checks only whether the genesis names policy keys: it is outside the trust a client places in the log, which verifies from its pin.
 
 ## Reads, writes and gossip
 
