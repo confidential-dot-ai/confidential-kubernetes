@@ -28,12 +28,15 @@ func (a *countingAuth) Authorization(string, string, []byte) (string, error) {
 }
 
 // statusSequence answers each write with the next status, then 204; it records
-// the Authorization and If-Match of every request.
+// the Authorization and If-Match of every write. It names no instance.
 func statusSequence(t *testing.T, retryAfter string, statuses ...int) (*httptest.Server, func() (tokens, ifMatch []string)) {
 	t.Helper()
 	var mu sync.Mutex
 	var tokens, ifMatch []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/operator-keys" {
+			return
+		}
 		mu.Lock()
 		defer mu.Unlock()
 		tokens = append(tokens, r.Header.Get("Authorization"))
