@@ -318,8 +318,8 @@ func run(ctx context.Context, cfg config) error {
 // also requires them to name this process by a random instance that a restart
 // or another Trust Authority does not share: it serves spent tokens back as
 // document signatures, and a restart forgets the spends and dates its start
-// by a clock the host sets. A replica set's tokens become chain entries that
-// other parties check later, so they name no process.
+// by a clock the host sets. A replica set refuses these routes or checks its
+// tokens under the chain's keys (haAuthorizer), so it names no instance.
 func operatorVerifier(keys []*ecdsa.PublicKey, skew time.Duration, replicaSet bool) operatorauth.Verifier {
 	v := operatorauth.Verifier{Keys: keys, ClockSkew: skew}
 	if !replicaSet {
