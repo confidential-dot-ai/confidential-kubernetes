@@ -127,10 +127,11 @@ func (p *publication) get(ctx context.Context, path string) ([]byte, error) {
 	return io.ReadAll(io.LimitReader(resp.Body, maxPublishedBytes))
 }
 
-// handleLog serves one page of the chain, from seq "from" (default 0), as a
-// replica serves it at /ha/chain. The chain carries the route manifest, so it
-// is public only with the routes, or when its genesis names policy keys: a
-// client of such a cluster verifies from the chain alone.
+// handleLog serves one page of the chain, from seq "from" (default 0), in
+// the public envelope, cdschain.Page; /ha/chain keeps its internal one. The
+// chain carries the route manifest, so it is public only with the routes, or
+// when its genesis names policy keys: a client of such a cluster verifies
+// from the chain alone.
 func (s *Server) handleLog(w http.ResponseWriter, r *http.Request) {
 	from := uint64(0)
 	if q := r.URL.Query().Get("from"); q != "" {
@@ -149,7 +150,12 @@ func (s *Server) handleLog(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "this router publishes no chain", http.StatusNotFound)
 		return
 	}
-	s.servePublished(w, taha.Chain{Entries: logPageFrom(entries, from), Head: head})
+	s.servePublished(w, cdschain.Page{
+		V:       cdschain.Version,
+		Cluster: head.Cluster,
+		Head:    cdschain.PageHead{Seq: head.Seq, Hash: head.Hash},
+		Entries: logPageFrom(entries, from),
+	})
 }
 
 // logPageFrom is the page of entries from seq from on.

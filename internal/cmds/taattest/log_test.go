@@ -85,8 +85,8 @@ func readLog(t *testing.T, base string, from int) []cdschain.Entry {
 	var all []cdschain.Entry
 	for {
 		resp, body := relayGet(t, base+logPath+"?from="+strconv.Itoa(from+len(all)))
-		var page taha.Chain
-		if err := json.Unmarshal([]byte(body), &page); resp.StatusCode != http.StatusOK || err != nil {
+		page, err := cdschain.ParsePage([]byte(body))
+		if resp.StatusCode != http.StatusOK || err != nil {
 			t.Fatalf("GET %s = %d %q", logPath, resp.StatusCode, body)
 		}
 		if len(page.Entries) == 0 {

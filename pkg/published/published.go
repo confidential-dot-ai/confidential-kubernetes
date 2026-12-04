@@ -182,12 +182,11 @@ type chainPages struct {
 func (p *chainPages) Next() uint64 { return uint64(len(p.hashes)) }
 
 func (p *chainPages) AddPage(data []byte) error {
-	var page cdschain.Page
-	if err := cdschain.DecodeStrict(data, &page); err != nil {
-		return fmt.Errorf("a log page: %w", err)
+	page, err := cdschain.ParsePage(data)
+	if err != nil {
+		return err
 	}
 	for _, entry := range page.Entries {
-		var err error
 		if p.state == nil {
 			p.state, err = cdschain.VerifyGenesis(entry)
 			p.genesis = entry
@@ -204,6 +203,9 @@ func (p *chainPages) AddPage(data []byte) error {
 		if p.state.Policy != nil && p.state.PolicySeq == p.state.Head.Seq {
 			p.policies = append(p.policies, PolicyDigest(p.state.Policy))
 		}
+	}
+	if p.state != nil && page.Cluster != p.state.Cluster {
+		return fmt.Errorf("a log page of cluster %q, the chain's is %q", page.Cluster, p.state.Cluster)
 	}
 	return nil
 }
