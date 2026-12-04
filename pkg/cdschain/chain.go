@@ -831,9 +831,12 @@ func (b Build) Values() (refvalues.ReferenceValues, error) {
 
 // Pins are the images of every accepted build, which an attested client of
 // this chain holds a replica to.
-func (s *State) Pins() refvalues.ReferenceValues {
+func (s *State) Pins() refvalues.ReferenceValues { return BuildPins(s.Accepted) }
+
+// BuildPins are the images of every build of accepted.
+func BuildPins(accepted []Build) refvalues.ReferenceValues {
 	var all refvalues.ReferenceValues
-	for _, b := range s.Accepted {
+	for _, b := range accepted {
 		values, _ := b.Values()
 		for _, img := range values.Images {
 			// Two builds' pins may name their images alike.

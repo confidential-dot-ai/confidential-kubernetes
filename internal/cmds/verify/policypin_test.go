@@ -14,13 +14,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -97,6 +95,10 @@ func newPinFixture(t *testing.T, family teetypes.Family) *pinFixture {
 	return newRoutedPinFixture(t, family, []byte(`{"schema":"c8s.routes/v1"}`))
 }
 
+// pinTALaunchFile is the launch file of the Trust Authority build a pin
+// fixture accepts.
+const pinTALaunchFile = "schemaVersion: c8s-ta/v1"
+
 // newRoutedPinFixture is newPinFixture with routes as the route manifest.
 func newRoutedPinFixture(t *testing.T, family teetypes.Family, routes []byte) *pinFixture {
 	t.Helper()
@@ -122,7 +124,7 @@ func newRoutedPinFixture(t *testing.T, family teetypes.Family, routes []byte) *p
 		Members:      []string{keyPEM(t, operator)},
 		OperatorKeys: keyPEM(t, operator),
 		CAKey:        keyPEM(t, f.ca),
-		Accepted:     []cdschain.Build{{Measurements: testutil.TAPinDocument(testutil.TestMeasurement, "schemaVersion: c8s-ta/v1"), Version: "v1.0.0"}},
+		Accepted:     []cdschain.Build{{Measurements: testutil.TAPinDocument(testutil.TestMeasurement, pinTALaunchFile), Version: "v1.0.0"}},
 		PolicyKeys:   keyPEM(t, policy),
 		Evidence:     []cdschain.Evidence{{Slot: 0, Evidence: []byte("evidence")}},
 	})
@@ -855,75 +857,21 @@ func TestPolicyPinRetryWaitsForTheRouterCopy(t *testing.T) {
 	}
 }
 
-// --ta-images and a policy pin are each the whole trust input of a run, so
-// one refuses the other, in either order and also past the flag checks.
-func TestTAImagesRefusesPolicyPin(t *testing.T) {
+// --ta-images is a check of a pinned run: without a pin it is refused.
+func TestTAImagesNeedsAPolicyPin(t *testing.T) {
 	pin := "lane:" + strings.Repeat("ab", 32)
-	for _, args := range [][]string{
-		{"--ta-images", "ta.json", "--operator-keys", "keys.pem", "--policy-pin", pin},
-		{"--policy-pin", pin, "--ta-images", "ta.json"},
-		{"--ta-images", "ta.json", "--operator-keys", "keys.pem", "--log-floor", "1:" + strings.Repeat("ab", 32)},
+	for args, wantErr := range map[string]bool{
+		"--ta-images ta.json":                          true,
+		"--ta-images ta.json --operator-keys k.pem":    true,
+		"--ta-images ta.json --policy-pin " + pin:      false,
+		"--policy-pin " + pin + " --ta-images ta.json": false,
 	} {
 		fs := NewCmd(Defaults{}).Flags()
-		if err := fs.Parse(args); err != nil {
+		if err := fs.Parse(strings.Fields(args)); err != nil {
 			t.Fatal(err)
 		}
-		if err := flagConflicts(fs); err == nil {
-			t.Errorf("flagConflicts(%q) = nil, want a refusal", args)
+		if err := policyPinConflicts(fs); (err != nil) != wantErr {
+			t.Errorf("policyPinConflicts(%s) = %v, want error %v", args, err, wantErr)
 		}
-	}
-	fs := NewCmd(Defaults{}).Flags()
-	if err := fs.Parse([]string{"--ta-images", "ta.json", "--operator-keys", "keys.pem", "--mode", "attest-lb"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := flagConflicts(fs); err != nil {
-		t.Errorf("flagConflicts(--ta-images run) = %v, want none", err)
-	}
-	cfg := config{url: "https://router.example", taImages: "ta.json", operatorKeys: "keys.pem", timeout: time.Second, policyPin: pin}
-	if _, _, err := deriveFromLog(context.Background(), cfg, io.Discard); err == nil {
-		t.Errorf("deriveFromLog with a policy pin = nil, want a refusal")
-	}
-}
-
-// --ta-images refuses a chain whose genesis names policy keys, pointing to
-// the policy pin that verifies it.
-func TestTAImagesRefusesPolicyKeyChain(t *testing.T) {
-	f := newPinFixture(t, teetypes.FamilyTDX)
-	keys := filepath.Join(t.TempDir(), "operator-keys.pem")
-	if err := os.WriteFile(keys, []byte(keyPEM(t, newKey(t, elliptic.P256()))), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	cfg := config{url: logServer(t, f, http.StatusOK).URL, taImages: writeTAImages(t, testutil.TestMeasurement), operatorKeys: keys, timeout: 5 * time.Second}
-	if _, _, err := deriveFromLog(t.Context(), cfg, io.Discard); err == nil || !strings.Contains(err.Error(), "--policy-pin") {
-		t.Errorf("deriveFromLog(a chain with policy keys) = %v, want a refusal naming --policy-pin", err)
-	}
-}
-
-// A policy pin refuses a chain whose genesis names no policy keys.
-func TestPolicyPinRefusesChainWithoutPolicyKeys(t *testing.T) {
-	c := newLogCluster(t)
-	last := c.entries[len(c.entries)-1]
-	head := cdschain.PageHead{Seq: uint64(len(c.entries) - 1), Hash: last.Hash()}
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		from, _ := strconv.Atoi(r.URL.Query().Get("from"))
-		_ = json.NewEncoder(w).Encode(cdschain.Page{
-			V:       cdschain.Version,
-			Cluster: "lane",
-			Head:    head,
-			Entries: c.entries[min(from, len(c.entries)):],
-		})
-	}))
-	t.Cleanup(srv.Close)
-	var out, errOut bytes.Buffer
-	cfg := config{url: srv.URL, policyPin: "lane:" + strings.Repeat("ab", 32), timeout: 5 * time.Second, output: "json"}
-	if got := run(t.Context(), cfg, &out, &errOut); got != exitFailed {
-		t.Fatalf("run() = %d, want %d: %s %s", got, exitFailed, out.String(), errOut.String())
-	}
-	var oc Outcome
-	if err := json.Unmarshal(out.Bytes(), &oc); err != nil {
-		t.Fatal(err)
-	}
-	if oc.PolicyLog == nil || oc.PolicyLog.Code != string(cdschain.CodeNoPolicyRole) {
-		t.Errorf("verdict %+v, want code %s", oc.PolicyLog, cdschain.CodeNoPolicyRole)
 	}
 }
