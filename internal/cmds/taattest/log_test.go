@@ -1,12 +1,14 @@
 package taattest
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
 	"encoding/json"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -382,6 +384,146 @@ func TestPublicationRefreshesEachDocument(t *testing.T) {
 			}
 			if e.Head.Seq >= uint64(tt.wantLog) || chain[e.Head.Seq].Hash() != e.Head.Hash {
 				t.Errorf("served evidence names head %d, the served chain holds %d entries", e.Head.Seq, tt.wantLog)
+			}
+		})
+	}
+}
+
+// readerLimit is the most c8s verify reads of one published document
+// (maxPolicyBytes in internal/cmds/verify).
+const readerLimit = 16 << 20
+
+// fillerChain is n signed entries, each following the one before, whose
+// payload is a JSON string of size bytes.
+func fillerChain(t *testing.T, n, size int) []cdschain.Entry {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	filler, _ := json.Marshal(string(bytes.Repeat([]byte("a"), size)))
+	var chain []cdschain.Entry
+	for i := range n {
+		body := cdschain.Body{Cluster: "lane", Seq: uint64(i), Type: cdschain.TypeRoutes, Payload: filler}
+		if i > 0 {
+			body.Prev = chain[i-1].Hash()
+		}
+		e, err := cdschain.Sign(key, body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		chain = append(chain, e)
+	}
+	return chain
+}
+
+// Every page of the published chain fits what c8s verify reads, holds at
+// least one entry until the chain ends, and the pages hold the whole chain.
+func TestLogPagesFitTheReader(t *testing.T) {
+	tests := []struct {
+		name    string
+		entries int
+		size    int
+		// wantFirst is how many entries the first page holds.
+		wantFirst int
+	}{
+		{
+			name:      "small_entries",
+			entries:   40,
+			size:      10,
+			wantFirst: 32,
+		},
+		{
+			// Each entry encodes to just under cdschain.MaxEntryBytes.
+			name:      "largest_entries",
+			entries:   12,
+			size:      cdschain.MaxEntryBytes*3/4 - 512,
+			wantFirst: 2,
+		},
+		{
+			// Each body is cdschain.MaxEntryBytes before base64, past what a
+			// replica takes: the relay checks no size.
+			name:      "oversized_entries",
+			entries:   3,
+			size:      cdschain.MaxEntryBytes,
+			wantFirst: 1,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			chain := fillerChain(t, tt.entries, tt.size)
+			ts := relayServer(t, &fakeTA{chain: chain, answers: map[string]string{taha.CAEvidencePath: `{}`}})
+			var all []cdschain.Entry
+			for {
+				resp, body := relayGet(t, ts.URL+logPath+"?from="+strconv.Itoa(len(all)))
+				var page taha.Chain
+				if err := json.Unmarshal([]byte(body), &page); resp.StatusCode != http.StatusOK || err != nil {
+					t.Fatalf("GET %s?from=%d = %d, %v", logPath, len(all), resp.StatusCode, err)
+				}
+				if len(body) > readerLimit {
+					t.Errorf("GET %s?from=%d = %d bytes, %d entries; want at most %d bytes", logPath, len(all), len(body), len(page.Entries), readerLimit)
+				}
+				if len(all) == 0 && len(page.Entries) != tt.wantFirst {
+					t.Errorf("GET %s?from=0 = %d entries, want %d", logPath, len(page.Entries), tt.wantFirst)
+				}
+				if len(page.Entries) == 0 {
+					break
+				}
+				all = append(all, page.Entries...)
+			}
+			if !slices.EqualFunc(all, chain, func(a, b cdschain.Entry) bool { return a.Hash() == b.Hash() }) {
+				t.Errorf("the pages hold %d entries, want the chain's %d", len(all), len(chain))
+			}
+		})
+	}
+}
+
+// The largest page the cap lets through encodes under readerLimit: the cap
+// counts each body base64-encoded, and a signature is base64 too, so what is
+// left is each entry's JSON framing and the head.
+func TestLogPageCapFitsTheReader(t *testing.T) {
+	sig := strings.Repeat("A", 96)
+	// bodyFor is the body length whose base64 form and sig take n bytes.
+	bodyFor := func(n int) int { return (n - len(sig)) / 4 * 3 }
+	tests := []struct {
+		name     string
+		entries  int
+		body     int
+		wantPage int
+	}{
+		{
+			name:     "full_page_at_the_cap",
+			entries:  logPage + 1,
+			body:     bodyFor(maxLogPageBytes / logPage),
+			wantPage: logPage,
+		},
+		{
+			name:     "entries_of_the_largest_encoded_size",
+			entries:  logPage,
+			body:     bodyFor(cdschain.MaxEntryBytes),
+			wantPage: maxLogPageBytes / cdschain.MaxEntryBytes,
+		},
+		{
+			name:     "one_entry_over_the_cap",
+			entries:  2,
+			body:     2 * cdschain.MaxEntryBytes,
+			wantPage: 1,
+		},
+	}
+	head := cdschain.Head{V: cdschain.Version, Cluster: strings.Repeat("c", 255), Seq: math.MaxUint64, Hash: cdschain.Hash{1}}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			entries := make([]cdschain.Entry, tt.entries)
+			for i := range entries {
+				entries[i] = cdschain.Entry{Body: make([]byte, tt.body), Sig: sig}
+			}
+			page := logPageFrom(entries, 0)
+			data, err := json.Marshal(taha.Chain{Entries: page, Head: head})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(page) != tt.wantPage || len(data) > readerLimit {
+				t.Errorf("logPageFrom(%d entries of %d bytes, 0) = %d entries, %d bytes encoded; want %d entries, at most %d bytes", tt.entries, tt.body, len(page), len(data), tt.wantPage, readerLimit)
 			}
 		})
 	}

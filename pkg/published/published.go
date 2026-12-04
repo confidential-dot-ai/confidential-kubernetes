@@ -46,7 +46,8 @@ const (
 	// far ahead of its clock.
 	MaxAge         = 30 * time.Minute
 	ClockAllowance = 5 * time.Minute
-	// maxPages bounds the pages a client reads; a page holds at most 32 entries.
+	// maxPages bounds the pages a client reads. A router's page holds at
+	// most 32 entries and 4 MiB of them, and at least one entry.
 	maxPages = 4096
 )
 

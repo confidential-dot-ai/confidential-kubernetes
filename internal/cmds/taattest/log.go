@@ -3,6 +3,7 @@ package taattest
 import (
 	"cmp"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -30,8 +31,10 @@ const (
 	// holds at most 32 entries of at most 2 MiB each, base64-encoded.
 	maxPublishedBytes = 32 << 22
 	// logPage is how many entries one page of the published chain holds, as
-	// a replica's /ha/chain pages do.
-	logPage = 32
+	// a replica's /ha/chain pages do. A page also holds at most
+	// maxLogPageBytes of entries, and at least one entry when any is held.
+	logPage         = 32
+	maxLogPageBytes = 4 << 20
 	// maxLogPages bounds the pages one refresh reads.
 	maxLogPages = 4096
 	// refreshAfter is how old the copy may grow before a request refreshes
@@ -206,12 +209,23 @@ func (s *Server) handleLog(w http.ResponseWriter, r *http.Request) {
 		s.unpublished(w, err)
 		return
 	}
-	entries := chain.Entries
-	page := []cdschain.Entry{}
-	if from < uint64(len(entries)) {
-		page = entries[from:min(from+logPage, uint64(len(entries)))]
+	s.servePublished(w, taha.Chain{Entries: logPageFrom(chain.Entries, from), Head: chain.Head})
+}
+
+// logPageFrom is the page of entries from seq from on.
+func logPageFrom(entries []cdschain.Entry, from uint64) []cdschain.Entry {
+	if from >= uint64(len(entries)) {
+		return []cdschain.Entry{}
 	}
-	s.servePublished(w, taha.Chain{Entries: page, Head: chain.Head})
+	page := entries[from:min(from+logPage, uint64(len(entries)))]
+	size := 0
+	for i, e := range page {
+		size += base64.StdEncoding.EncodedLen(len(e.Body)) + len(e.Sig)
+		if i > 0 && size > maxLogPageBytes {
+			return page[:i]
+		}
+	}
+	return page
 }
 
 // handleCAEvidence serves the Trust Authority's mesh CA evidence.
