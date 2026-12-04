@@ -18,12 +18,14 @@
 {{/* The files the cloud's nginx ConfigMap holds: c8s-lib's, read from one
      mount, with the settings a worker's node stages from its launch file
      beside them, less front-door-mode (ta-attest takes the mode as pinned
-     argv). */}}
+     argv). proxy-protocol.conf trusts no peer, and the chart publishes no
+     PROXY listener. */}}
 {{- define "router.cloudNginxFiles" -}}
 {{- $dir := include "router.configDir" . -}}
 {{- $files := include "c8s.routerNginxFiles" (dict "root" . "dir" $dir) | fromJson -}}
 {{- $_ := set $files "request-body.conf" "client_max_body_size 1048576;\n" -}}
 {{- $_ := set $files "tls.conf" (printf "include %s/tls-ta.conf;\n" $dir) -}}
+{{- $_ := set $files "proxy-protocol.conf" "geo $realip_remote_addr $trusted_proxy_peer {\n    default 0;\n}\n" -}}
 {{- $files | toJson -}}
 {{- end -}}
 

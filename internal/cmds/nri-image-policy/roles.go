@@ -24,12 +24,12 @@ const routerNamespace = workloadclaims.RouterNamespace
 // forwards outside the cluster is captured wherever its name resolves.
 //
 // INVARIANT: routerListeners are the container ports the chart's router pod
-// binds (the nginx HTTPS port, the HTTP-01 port and the acme sidecar's
-// readiness port), and acmeEgressPorts are the ports public certificate
+// binds (the nginx HTTPS port, the HTTP-01 port, their PROXY protocol twins
+// and the acme sidecar's readiness port), and acmeEgressPorts are the ports public certificate
 // issuance uses: the directory the sidecar orders from, and the plain HTTP
 // port each public name is checked on before validation.
 var (
-	routerListeners = []uint16{8443, 8080, 8403}
+	routerListeners = []uint16{8443, 8444, 8080, 8081, 8403}
 	acmeEgressPorts = []uint16{443, 80}
 )
 

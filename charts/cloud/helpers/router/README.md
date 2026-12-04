@@ -12,8 +12,10 @@ chart-managed Service DNS name when the list is empty. `router.validateSan` hold
 
 `router.configDir` names the directory nginx reads the files from, and
 `router.cloudNginxFiles` the file set the chart renders into one ConfigMap:
-c8s-lib's, with the request-body and TLS settings this lane fixes.
-`router.publicPorts` publishes nginx's HTTPS port on the node's port 443.
+c8s-lib's, with the request-body, TLS and PROXY protocol settings this lane
+fixes. The PROXY protocol file trusts no peer, so nginx refuses every
+connection on its PROXY ports, and `router.publicPorts` publishes only
+nginx's HTTPS port, on the node's port 443.
 
 `router.pluginReadyGate` mounts the node's inventory socket, which the plugin
 serves: the kubelet creates the router's sandbox only once that socket exists,

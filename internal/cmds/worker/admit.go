@@ -206,9 +206,13 @@ func (a Admission) Report(w io.Writer) error {
 	fact := func(name string, value any) {
 		fmt.Fprintf(&b, "  %-30s%v\n", name, value)
 	}
-	hostnames := "none"
-	if r := a.document.Router; r != nil && len(r.Hostnames) > 0 {
-		hostnames = strings.Join(r.Hostnames, ", ")
+	router := a.document.router()
+	hostnames, peers := "none", "none"
+	if len(router.Hostnames) > 0 {
+		hostnames = strings.Join(router.Hostnames, ", ")
+	}
+	if len(router.ProxyProtocolPeers) > 0 {
+		peers = strings.Join(router.ProxyProtocolPeers, ", ")
 	}
 	k := a.document.Kubernetes
 	b.WriteString("The worker document says:\n")
@@ -226,6 +230,7 @@ func (a Admission) Report(w io.Writer) error {
 	fact("Trust Authority chain", chain)
 	fact("router TLS SAN", a.document.TLSSAN)
 	fact("router hostnames", hostnames)
+	fact("router PROXY protocol peers", peers)
 	mirrors := "none"
 	if len(a.document.RegistryMirrors) > 0 {
 		var each []string

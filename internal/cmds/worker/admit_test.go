@@ -116,6 +116,8 @@ func TestAdmitAddsTheWorkerImageBoundToTheDocumentsBytes(t *testing.T) {
 
 func TestAdmitPrintsTheFactsTheDocumentCarries(t *testing.T) {
 	f := newAdmitFixture(t, teetypes.FamilySNP)
+	f.doc.Router.ProxyProtocolPeers = []string{"10.0.0.0/8", "2001:db8::/32"}
+	f.document = marshalDocument(t, f.doc)
 	var report strings.Builder
 	if err := admitted(t, f, f.document).Report(&report); err != nil {
 		t.Fatal(err)
@@ -134,6 +136,7 @@ func TestAdmitPrintsTheFactsTheDocumentCarries(t *testing.T) {
 		"Trust Authority chain         none\n",
 		"router TLS SAN                c8s.acme.example\n",
 		"router hostnames              api.acme.example\n",
+		"router PROXY protocol peers   10.0.0.0/8, 2001:db8::/32\n",
 		"registry mirrors              none\n",
 		"Signing certifies these node images:\n  server\n",
 		"  worker-" + hex.EncodeToString(independentDigest(f.family, f.document)[:6]) + "  bound to this document, launch_file_digest " + hex.EncodeToString(independentDigest(f.family, f.document)) + "\n",
@@ -141,6 +144,17 @@ func TestAdmitPrintsTheFactsTheDocumentCarries(t *testing.T) {
 		if !strings.Contains(stdout, fact) {
 			t.Errorf("stdout lacks %q:\n%s", fact, stdout)
 		}
+	}
+}
+
+func TestAdmitPrintsNoProxyProtocolPeersAsNone(t *testing.T) {
+	f := newAdmitFixture(t, teetypes.FamilySNP)
+	var report strings.Builder
+	if err := admitted(t, f, f.document).Report(&report); err != nil {
+		t.Fatal(err)
+	}
+	if want := "router PROXY protocol peers   none\n"; !strings.Contains(report.String(), want) {
+		t.Errorf("stdout lacks %q:\n%s", want, report.String())
 	}
 }
 

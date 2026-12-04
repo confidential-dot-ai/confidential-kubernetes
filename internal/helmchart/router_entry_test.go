@@ -381,13 +381,15 @@ func TestChartRouterEntryDeclaresItsHostPorts(t *testing.T) {
 	t.Parallel()
 	https := pkgallowlist.HostPort{Protocol: "TCP", HostPort: 443, ContainerPort: 8443}
 	http := pkgallowlist.HostPort{Protocol: "TCP", HostPort: 80, ContainerPort: 8080}
+	httpsProxy := pkgallowlist.HostPort{Protocol: "TCP", HostPort: 8444, ContainerPort: 8444}
+	httpProxy := pkgallowlist.HostPort{Protocol: "TCP", HostPort: 8081, ContainerPort: 8081}
 	for _, tc := range []struct {
 		name  string
 		chart chartRender
 		want  []pkgallowlist.HostPort
 	}{
 		{name: "the cloud front door's port", chart: chartRender{render: helmTemplate, args: digestArgs}, want: []pkgallowlist.HostPort{https}},
-		{name: "the worker front door's ports", chart: chartRender{render: helmTemplateWorker}, want: []pkgallowlist.HostPort{http, https}},
+		{name: "the worker front door's ports", chart: chartRender{render: helmTemplateWorker}, want: []pkgallowlist.HostPort{http, https, httpProxy, httpsProxy}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			out, err := tc.chart.render(t, tc.chart.args...)

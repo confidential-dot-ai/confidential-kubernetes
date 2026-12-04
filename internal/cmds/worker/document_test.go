@@ -237,6 +237,9 @@ func TestParseRefusesEachMalformedField(t *testing.T) {
 		}, "binds another configuration"},
 		{"Trust Authority pin binding something else", func(d *Document) { d.TA.Measurements = testTAPin(t, "kind: Pod\n") }, "schemaVersion"},
 		{"router", func(d *Document) { d.Router = &nodeservices.Router{ACMEEmail: "ops@acme.example"} }, "require router.hostnames"},
+		{"router PROXY peer trusting everyone", func(d *Document) {
+			d.Router = &nodeservices.Router{ProxyProtocolPeers: []string{"0.0.0.0/0"}}
+		}, "router.proxyProtocolPeers"},
 
 		{"api server with a scheme", func(d *Document) { d.Kubernetes.APIServer = "https://acme.k8s.example:443" }, "must not carry a scheme"},
 		{"api server with a path", func(d *Document) { d.Kubernetes.APIServer = "acme.k8s.example:443/healthz" }, "must not carry a path"},

@@ -5,11 +5,17 @@
 {{- define "router.configDir" -}}{{ include "c8s.routerWorkerConfigDir" . }}{{- end -}}
 
 {{/* nginx's ports: name, containerPort, and publicPort, the host port the
-     node publishes it on and the Service port that targets it. */}}
+     node publishes it on and the Service port that targets it. The PROXY
+     protocol twins of :443 and :80 keep their port number, so nginx's
+     $server_port names the listener a connection arrived on. */}}
 {{- define "router.publicPorts" -}}
+{{- $httpsProxy := include "router.nginxHTTPSProxyPort" . | int -}}
+{{- $httpProxy := include "router.acmeHTTPProxyPort" . | int -}}
 {{- list
   (dict "name" "https" "containerPort" (include "router.nginxHTTPSPort" . | int) "publicPort" 443)
   (dict "name" "http" "containerPort" (include "router.acmeHTTPPort" . | int) "publicPort" 80)
+  (dict "name" "https-proxy" "containerPort" $httpsProxy "publicPort" $httpsProxy)
+  (dict "name" "http-proxy" "containerPort" $httpProxy "publicPort" $httpProxy)
   | toJson -}}
 {{- end -}}
 

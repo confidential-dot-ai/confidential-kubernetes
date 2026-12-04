@@ -36,6 +36,7 @@ that admits it names the worker image it is bound to
 | `router.acmeEmail` | no | Bare email address for the ACME account. Requires `hostnames`. |
 | `router.acmeDirectoryURL` | no | An `https` ACME directory URL, for example a staging directory. Requires `hostnames`. |
 | `router.maxRequestBodyBytes` | no | Largest application request body the public listener accepts. Default 1048576. |
+| `router.proxyProtocolPeers` | no | Up to 64 CIDRs, IPv4 or IPv6, each in canonical form and narrower than `/0`: the L4 proxies whose PROXY protocol header the router's PROXY listeners take the client address from ([operator.md](operator.md#proxy-protocol)). Empty trusts none. |
 | `kubernetes.apiServer` | yes | The API server's `<host>:<port>`, the host a lowercase DNS name or a unicast IPv4 address (private ones included), the port 1..65535 without leading zeros. No scheme, path, user or brackets. |
 | `kubernetes.caCertificate` | yes | One PEM `CERTIFICATE` block without headers, holding a CA certificate, with nothing but whitespace before or after it. |
 | `kubernetes.podCIDR` | yes | The pod range: IPv4, written as its network address and prefix length. |
@@ -81,8 +82,9 @@ pins another chain or a Trust Authority build the chain does not accept, the set
 already admits the worker image with this document, or an entry would bind no
 launch. Otherwise the command prints, to standard error, the API server, the
 CA's subject and SHA-256 fingerprint, the pod and Service ranges, the cluster
-DNS address, the Trust Authority address and chain entry, the router's TLS SAN and
-hostnames, and the name of every node image it would certify. It writes only
+DNS address, the Trust Authority address and chain entry, the router's TLS SAN,
+hostnames and PROXY protocol peers, and the name of every node image it would
+certify. It writes only
 once you confirm them on standard input: any answer but `y` or `yes` (in any
 case), or none, writes nothing. Workers launched with the same document need
 no new entry; a changed document, such as one naming a new CA, is admitted

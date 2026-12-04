@@ -10,6 +10,9 @@ live in [the c8s-lib chart](../../lib/helpers/README.md).
 | [_node.tpl](../templates/_node.tpl) | The node directories, the attestation-api URL and the inventory socket group |
 | [cluster/_router.tpl](../templates/cluster/_router.tpl) | The worker front door's pod spec, its ACME sidecar, argv and mounts |
 
+`router.publicPorts` publishes nginx's HTTPS port on host port 443, the ACME
+HTTP-01 port on 80, and their PROXY protocol twins on 8444 and 8081.
+
 The router requires `confidential.ai/router-eligible=true`. Each worker publishes
 this label after matching fresh evidence against the TA node policy. An explicit
 mismatch removes eligibility and releases an unready router whose certificate

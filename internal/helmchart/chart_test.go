@@ -1431,7 +1431,7 @@ func TestChartRouterProbePortsAreUncaptured(t *testing.T) {
 		t.Fatalf("helm template: %v\n%s", err, out)
 	}
 	// internal/cmds/nri-image-policy's routerListeners.
-	uncaptured := []uint16{8443, 8080, 8403, uint16(workloadclaims.MeshHealthPort)}
+	uncaptured := []uint16{8443, 8444, 8080, 8081, 8403, uint16(workloadclaims.MeshHealthPort)}
 	pod := renderedDeployment(t, out, "c8s-router").Spec.Template.Spec
 	for _, container := range append(slices.Clone(pod.InitContainers), pod.Containers...) {
 		for kind, probe := range map[string]*corev1.Probe{
@@ -1612,7 +1612,7 @@ func TestChartRendersRouterAttestSidecar(t *testing.T) {
 	tunnel.assertDirective(t, "limit_conn_status", "503")
 	tunnel.assertDirective(t, "error_page", "503", "@tunnel_busy")
 	cfg.location(t, "named", "@tunnel_busy").assertDirective(t, "default_type", "application/json")
-	if got := cfg.http.directives["limit_conn_zone"]; len(got) != 1 || !slices.Equal(got[0], []string{"$binary_remote_addr", "zone=c8s_tunnel_per_client:10m"}) {
+	if got := cfg.http.directives["limit_conn_zone"]; len(got) != 1 || !slices.Equal(got[0], []string{"$client_limit_key", "zone=c8s_tunnel_per_client:10m"}) {
 		t.Fatalf("limit_conn_zone = %v, want only the per-client tunnel zone", got)
 	}
 	conf := renderedRouterNginxConf(t, out)
@@ -1838,7 +1838,7 @@ func TestRouterExposesAllowlistThroughTAByDefault(t *testing.T) {
 	cfg.http.assertDirective(t, "limit_req_zone", "$allowlist_write_total_key", "zone=allowlist_write_total:1m", "rate=8r/s")
 	cfg.http.assertDirective(t, "limit_req_zone", "$allowlist_read_rate_key", "zone=allowlist_read_per_client:10m", "rate=20r/s")
 	rateMap := cfg.mapBlock(t, "$request_method", "$allowlist_write_rate_key")
-	rateMap.assertDirective(t, "default", "$binary_remote_addr")
+	rateMap.assertDirective(t, "default", "$client_limit_key")
 	rateMap.assertDirective(t, "GET", `""`)
 	rateMap.assertDirective(t, "HEAD", `""`)
 	rateMap.assertDirective(t, "OPTIONS", `""`)
@@ -1849,8 +1849,8 @@ func TestRouterExposesAllowlistThroughTAByDefault(t *testing.T) {
 	totalMap.assertDirective(t, "default", `"all"`)
 	readMap := cfg.mapBlock(t, "$request_method", "$allowlist_read_rate_key")
 	readMap.assertDirective(t, "default", `""`)
-	readMap.assertDirective(t, "GET", "$binary_remote_addr")
-	readMap.assertDirective(t, "HEAD", "$binary_remote_addr")
+	readMap.assertDirective(t, "GET", "$client_limit_key")
+	readMap.assertDirective(t, "HEAD", "$client_limit_key")
 
 	for _, route := range []struct {
 		match string
@@ -5058,7 +5058,8 @@ func TestChartRouterIngressPolicyStaysReachableFromOffCluster(t *testing.T) {
 		t.Fatalf("the front-door rule names sources (%v); external clients would be refused", np.Spec.Ingress[0].From)
 	}
 
-	// The cloud runs no acme sidecar, so nginx's :80 server stays unpublished.
+	// The cloud runs no acme sidecar, so nginx's :80 server stays unpublished,
+	// and it trusts no PROXY peer, so neither PROXY listener is published.
 	if published := assertRouterFrontDoorPorts(t, out, renderedRouterNginxConf(t, out)); !slices.Equal(published, []int32{8443}) {
 		t.Errorf("the cloud router publishes %v, want only the HTTPS port 8443", published)
 	}
