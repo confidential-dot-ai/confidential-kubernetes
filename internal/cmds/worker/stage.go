@@ -2,6 +2,7 @@ package worker
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -158,7 +159,7 @@ func writeOutputs(
 	if err != nil {
 		return err
 	}
-	outputs, err := routerOutputs(doc)
+	outputs, err := publicOutputs(doc)
 	if err != nil {
 		return err
 	}
@@ -203,6 +204,25 @@ const (
 	tlsSANOutput       = "tls-san"
 )
 
+// nvidiaGPUModelsOutput is the GPU gate's model policy: the document's
+// nvidiaGPUModels as JSON, null when the document omits the key.
+const nvidiaGPUModelsOutput = "nvidia-gpu-models.json"
+
+// publicOutputs are the files stage publishes under /run/c8s-node beside the
+// Trust Authority pin: the router's and the GPU gate's.
+func publicOutputs(doc *Document) (map[string][]byte, error) {
+	outputs, err := routerOutputs(doc)
+	if err != nil {
+		return nil, err
+	}
+	models, err := json.Marshal(doc.NVIDIAGPUModels)
+	if err != nil {
+		return nil, fmt.Errorf("render nvidiaGPUModels: %w", err)
+	}
+	outputs[nvidiaGPUModelsOutput] = models
+	return outputs, nil
+}
+
 // routerOutputs are the files the router reads under /run/c8s-node: its
 // settings, the operator keys it verifies routes under and its front-door
 // name.
@@ -226,7 +246,13 @@ func stagedPublicNames() ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	return append(slices.Collect(maps.Keys(router)), nodeservices.TAOutput, operatorKeysOutput, tlsSANOutput), nil
+	return append(
+		slices.Collect(maps.Keys(router)),
+		nodeservices.TAOutput,
+		operatorKeysOutput,
+		tlsSANOutput,
+		nvidiaGPUModelsOutput,
+	), nil
 }
 
 func readDocument(path string) ([]byte, error) {

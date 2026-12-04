@@ -52,16 +52,18 @@ for unit in "${BAKED[@]}"; do
     if grep -qx 'Type=oneshot' "$UNITS/$unit"; then GATES+=("$unit"); else STAGED+=("$unit"); fi
 done
 
+worker_gpu_policy=etc/systemd/system/gpu-cc-enforce.service.d/20-worker-policy.conf
+install -D -m644 "$EXTRA/$worker_gpu_policy" "/$worker_gpu_policy"
 install -D -m644 "$EXTRA/$PRESET" "/$PRESET"
 for unit in "${BAKED[@]}"; do
     install -D -m644 "$UNITS/$unit" "/etc/systemd/system/$unit"
 done
 
-# The external attester and the stock AppArmor loader are the only units not
-# in this repository. Their test payloads wait indefinitely and carry systemd's
+# These units come from outside the worker profile. Their test payloads wait
+# indefinitely and carry systemd's
 # default dependencies, as the attester in the measured image does: it starts
 # after basic.target, which every service of this image starts after.
-for unit in attestation-api apparmor; do
+for unit in attestation-api apparmor nvidia-cc-ready; do
     install -D -m644 /dev/stdin "/etc/systemd/system/$unit.service" <<EOF
 [Unit]
 Description=test $unit payload
@@ -92,11 +94,8 @@ ExecStartPost=
 ExecStop=
 EOF
 done
-# A failing gate must block the runtime, not power off the test host.
 for unit in "${GATES[@]}"; do
     install -D -m644 /dev/stdin "/etc/systemd/system/$unit.d/90-test-payload.conf" <<EOF
-[Unit]
-FailureAction=none
 [Service]
 ExecStart=
 ExecStart=/bin/sh -c 'test ! -e /run/gate-fail-$unit'
@@ -124,10 +123,11 @@ done < <(grep -Ev '^[[:space:]]*(#|$)' "$EXTRA/$PRESET")
 CASE=staging-policy
 ok "staging powers the worker off on failure" \
     test "$(systemctl show -p FailureAction --value worker-stage.service)" = poweroff-force
-install -D -m644 /dev/stdin /etc/systemd/system/worker-stage.service.d/95-test-no-poweroff.conf <<'EOF'
-[Unit]
-FailureAction=none
-EOF
+ok "the GPU gate powers the worker off on failure" \
+    test "$(systemctl show -p FailureAction --value gpu-cc-enforce.service)" = poweroff-force
+for unit in worker-stage.service "${GATES[@]}"; do
+    printf '[Unit]\nFailureAction=none\n' > "/etc/systemd/system/$unit.d/95-test-no-poweroff.conf"
+done
 systemctl daemon-reload
 
 # The dependencies under test, as systemd parsed them.
@@ -140,14 +140,19 @@ not_active() { ! active "$1"; }
 # was rotated, which is where it reports one it had to break.
 no_ordering_cycle() { ! journalctl -b --no-pager | grep -qiF 'ordering cycle'; }
 
-boot() { systemctl start "${STAGED[@]}"; }
+boot() { systemctl start nvidia-cc-ready.service "${STAGED[@]}"; }
 scenario_reset() {
-    systemctl stop "${STAGED[@]}" worker-stage.service "${GATES[@]}" >/dev/null 2>&1 || true
+    systemctl stop "${STAGED[@]}" nvidia-cc-ready.service worker-stage.service "${GATES[@]}" >/dev/null 2>&1 || true
     systemctl reset-failed >/dev/null 2>&1 || true
     rm -f /run/worker-stage-fail /run/gate-fail-*
 }
 
 CASE=ordering
+gpu_requires_stage() { contains "$(systemctl show -p Requires --value gpu-cc-enforce.service)" worker-stage.service; }
+gpu_policy_env() { systemctl show -p Environment --value gpu-cc-enforce.service; }
+ok "the worker GPU gate requires staging" gpu_requires_stage
+ok "the worker GPU gate waits for staging" ordered_after gpu-cc-enforce.service worker-stage.service
+ok "the worker GPU gate reads the staged policy" contains "$(gpu_policy_env)" GPU_CC_POLICY_FILE=/run/c8s-node/nvidia-gpu-models.json
 for unit in "${STAGED[@]}"; do
     ok "$unit is ordered after staging" ordered_after "$unit" worker-stage.service
 done
@@ -158,6 +163,7 @@ done
 CASE=boot
 scenario_reset
 ok "the worker boots" boot
+ok "GPU Ready ran" active nvidia-cc-ready.service
 ok "staging is active" active worker-stage.service
 for unit in "${STAGED[@]}"; do ok "$unit active" active "$unit"; done
 for unit in "${GATES[@]}"; do
@@ -175,6 +181,8 @@ scenario_reset
 : > /run/worker-stage-fail
 ok "startup fails visibly" not boot
 ok "staging failed" systemctl is-failed --quiet worker-stage.service
+ok "the GPU gate stayed down" not_active gpu-cc-enforce.service
+ok "GPU Ready stayed down" not_active nvidia-cc-ready.service
 for unit in "${STAGED[@]}"; do ok "$unit stayed down" not_active "$unit"; done
 
 CASE=gate-failure
@@ -184,6 +192,14 @@ ok "startup fails visibly" not boot
 ok "the gate failed" systemctl is-failed --quiet scratch-enforce.service
 ok "the runtime stayed down" not_active containerd.service
 ok "the kubelet stayed down" not_active kubelet.service
+
+CASE=gpu-gate-failure
+scenario_reset
+: > /run/gate-fail-gpu-cc-enforce.service
+ok "startup fails visibly" not boot
+ok "the GPU gate failed" systemctl is-failed --quiet gpu-cc-enforce.service
+ok "GPU Ready stayed down" not_active nvidia-cc-ready.service
+ok "the runtime stayed down" not_active containerd.service
 
 # A unit this image orders against the boot's own targets can close a cycle the
 # manager then breaks by dropping a job of its choosing, so the worker stages by
@@ -201,4 +217,15 @@ ok "staging is active" active worker-stage.service
 for unit in "${STAGED[@]}"; do ok "$unit active" active "$unit"; done
 
 scenario_reset
+CASE=pod-gpu-gate
+install -D -m644 "$TESTS_DIR/../pod/mkosi.extra/$worker_gpu_policy" "/$worker_gpu_policy"
+systemctl daemon-reload
+ok "the pod GPU gate does not require worker staging" not gpu_requires_stage
+ok "the pod GPU gate does not wait for worker staging" not ordered_after gpu-cc-enforce.service worker-stage.service
+ok "the pod GPU gate has no worker policy input" test -z "$(gpu_policy_env)"
+: > /run/worker-stage-fail
+ok "GPU Ready can start on a pod CVM" systemctl start nvidia-cc-ready.service
+ok "the pod GPU gate ran" active gpu-cc-enforce.service
+ok "worker staging stayed down" not_active worker-stage.service
+
 summarize "worker host units behind authenticated staging"

@@ -449,3 +449,30 @@ func TestAdmitPrintsTheRegistryMirrors(t *testing.T) {
 		t.Fatalf("report lacks %q:\n%s", want, report.String())
 	}
 }
+
+// The person accepting a worker sees which GPU models it may boot with, each
+// quoted in ASCII so no byte of a model is hidden.
+func TestAdmitPrintsTheNVIDIAGPUModels(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		models *[]string
+		want   string
+	}{
+		{"omitted", nil, "not set: the image's GPU checks apply"},
+		{"empty", gpuModels(), "none: refuses any NVIDIA device"},
+		{"raw strings", gpuModels("GH100 A01 GSP BROM", "GB100\nA01 Ü\u202e"), `"GH100 A01 GSP BROM", "GB100\nA01 \u00dc\u202e"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newAdmitFixture(t, teetypes.FamilySNP)
+			f.doc.NVIDIAGPUModels = tc.models
+			f.document = marshalDocument(t, f.doc)
+			var report strings.Builder
+			if err := admitted(t, f, f.document).Report(&report); err != nil {
+				t.Fatal(err)
+			}
+			if want := "NVIDIA GPU models             " + tc.want + "\n"; !strings.Contains(report.String(), want) {
+				t.Fatalf("report lacks %q:\n%s", want, report.String())
+			}
+		})
+	}
+}

@@ -34,6 +34,8 @@ type draft struct {
 	caCertificatePath string
 	registryMirrors   []string
 	registryMirrorCAs []string
+	nvidiaGPUModels   []string
+	noNVIDIADevices   bool
 }
 
 // NewNewCmd returns `worker new`, run by whoever drafts a worker document.
@@ -78,6 +80,9 @@ parses it with, then written to --out, or to stdout without one.`,
 	f.StringVar(&d.kubernetes.ClusterDNS, "cluster-dns", "", "the cluster DNS Service's IPv4 address, inside --service-cidr")
 	f.StringArrayVar(&d.registryMirrors, "registry-mirror", nil, "<registry>=<url> sending that registry's pulls to a mirror, such as ghcr.io=https://10.0.0.10:5000/v2/ghcr.io; repeatable")
 	f.StringArrayVar(&d.registryMirrorCAs, "registry-mirror-ca", nil, "<registry>=<file> naming PEM CA certificates a --registry-mirror's serving certificate may chain to; repeatable")
+	f.StringArrayVar(&d.nvidiaGPUModels, "nvidia-gpu-model", nil, "raw NVIDIA hardware model, as GPU attestation reports it, that each of the worker's GPUs must attest as; repeatable")
+	f.BoolVar(&d.noNVIDIADevices, "no-nvidia-devices", false, "refuse a worker with any NVIDIA PCI device")
+	cmd.MarkFlagsMutuallyExclusive("nvidia-gpu-model", "no-nvidia-devices")
 	cmdsutil.RequireFlags(cmd,
 		"ta-address",
 		"ta-pin",
@@ -115,6 +120,7 @@ func (d draft) render() ([]byte, error) {
 	if doc.RegistryMirrors, err = registrymirror.ParseFlags(d.registryMirrors, d.registryMirrorCAs); err != nil {
 		return nil, fmt.Errorf("--registry-mirror: %w", err)
 	}
+	doc.NVIDIAGPUModels = d.nvidiaGPUModelPolicy()
 	data, err := yaml.Marshal(doc)
 	if err != nil {
 		return nil, fmt.Errorf("render worker document: %w", err)
@@ -123,6 +129,18 @@ func (d draft) render() ([]byte, error) {
 		return nil, err
 	}
 	return data, nil
+}
+
+// nvidiaGPUModelPolicy is the document's nvidiaGPUModels: nil when neither
+// flag is given, so the document omits the key.
+func (d draft) nvidiaGPUModelPolicy() *[]string {
+	if d.noNVIDIADevices {
+		return &[]string{}
+	}
+	if len(d.nvidiaGPUModels) == 0 {
+		return nil
+	}
+	return &d.nvidiaGPUModels
 }
 
 // NewFloorCmd returns `worker floor`, run when a worker image is built.

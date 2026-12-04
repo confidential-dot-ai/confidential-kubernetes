@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -135,5 +136,47 @@ func TestNewRefusesAnOutThatExists(t *testing.T) {
 	}
 	if data, _ := os.ReadFile(out); string(data) != "measured" {
 		t.Fatalf("--out now holds %q, want it untouched", data)
+	}
+}
+
+// newWithGPUModelFlags drafts a document to stdout with flags added.
+func newWithGPUModelFlags(t *testing.T, flags ...string) (string, error) {
+	t.Helper()
+	pinPath, caPath := newFiles(t, "192.168.0.0/16")
+	args := append([]string{"--ta-address", "ta.acme.example:8443", "--ta-pin", pinPath, "--tls-san", "c8s.acme.example"}, kubernetesFlags(caPath)...)
+	return runNew(t, append(args, flags...)...)
+}
+
+func TestNewDraftsTheNVIDIAGPUModelPolicyItsFlagsName(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		flags []string
+		want  *[]string
+	}{
+		{"no flag", nil, nil},
+		{"no NVIDIA devices", []string{"--no-nvidia-devices"}, gpuModels()},
+		{"raw models", []string{"--nvidia-gpu-model", "GH100 A01 GSP BROM", "--nvidia-gpu-model", "a,b \"c\""}, gpuModels("GH100 A01 GSP BROM", "a,b \"c\"")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stdout, err := newWithGPUModelFlags(t, tc.flags...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			doc, err := Parse([]byte(stdout))
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := doc.NVIDIAGPUModels
+			if (got == nil) != (tc.want == nil) || (got != nil && !slices.Equal(*got, *tc.want)) {
+				t.Fatalf("nvidiaGPUModels = %v, want %v:\n%s", got, tc.want, stdout)
+			}
+		})
+	}
+}
+
+func TestNewRefusesModelsWithNoNVIDIADevices(t *testing.T) {
+	_, err := newWithGPUModelFlags(t, "--no-nvidia-devices", "--nvidia-gpu-model", "GH100 A01 GSP BROM")
+	if err == nil || !strings.Contains(err.Error(), "none of the others can be") {
+		t.Fatalf("got %v, want the flags refused together", err)
 	}
 }
