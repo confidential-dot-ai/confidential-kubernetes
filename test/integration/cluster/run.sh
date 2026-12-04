@@ -322,11 +322,12 @@ log "Starting the mock Cloud and configuring the Pod CVM provider"
 cloud_start
 pod_cvm_secret
 # Every instance of the mock Cloud names a pod status endpoint in the
-# documentation range, where nothing answers. The node resets a connection to
-# it rather than leaving it to hang. The provider's attested request still
+# documentation range, where nothing answers. The node has no route to it,
+# so a connection fails at once rather than hanging: a route needs no
+# netfilter module, which a confidential VM's kernel may lack. The provider's attested request still
 # retries until its own timeout, so a reconcile of a pod with a running
 # instance takes tens of seconds here.
-node_exec iptables -I FORWARD -d 203.0.113.0/24 -p tcp -j REJECT --reject-with tcp-reset \
+node_exec ip route replace unreachable 203.0.113.0/24 \
     || fail "could not make the node refuse the mock Cloud's endpoint range"
 
 # --- Install ---
