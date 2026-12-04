@@ -17,8 +17,17 @@ const (
 	kubeletRoot               = "/var/lib/kubelet"
 	emptyDirPlugin            = "kubernetes.io~empty-dir"
 	projectedPlugin           = "kubernetes.io~projected"
+	csiPlugin                 = "kubernetes.io~csi"
 	serviceAccountDestination = "/var/run/secrets/kubernetes.io/serviceaccount"
 )
+
+// subpathPlugins are the kubelet-filled volume plugins that stage a volume
+// under the pod volume's own name.
+var subpathPlugins = []string{emptyDirPlugin, "kubernetes.io~configmap", "kubernetes.io~secret", projectedPlugin, "kubernetes.io~downward-api"}
+
+// dataPlugins are the volume plugins whose directory holds the pod's own data.
+// Any other plugin, such as a local PV, may bind a node path there.
+var dataPlugins = []string{"kubernetes.io~configmap", "kubernetes.io~secret", projectedPlugin, "kubernetes.io~downward-api", csiPlugin}
 
 var containerdRoots = []string{
 	"/var/lib/containerd",
@@ -29,11 +38,13 @@ var containerdRoots = []string{
 // being admitted. Handlers must compare these identifiers exactly; a path that
 // merely looks like kubelet or containerd state is untrusted.
 type MountContext struct {
-	PodUID         string
-	SandboxID      string
-	Pod            *api.PodSandbox
-	Container      *api.Container
-	Storage        mountStorageInspector
+	PodUID    string
+	SandboxID string
+	Pod       *api.PodSandbox
+	Container *api.Container
+	Storage   mountStorageInspector
+	// Origins proves what backs a kubelet subPath; nil proves nothing.
+	Origins        mountOriginInspector
 	EnforcerMounts enforcerMounts
 }
 
@@ -50,6 +61,7 @@ type mountHandler interface {
 type mountObserver struct {
 	handlers []mountHandler
 	storage  mountStorageInspector
+	origins  mountOriginInspector
 	own      enforcerMounts
 	// verity measures host file binds; nil measures none.
 	verity *verityCheck
@@ -58,6 +70,7 @@ type mountObserver struct {
 func newMountObserver(storage mountStorageInspector, own enforcerMounts) mountObserver {
 	return mountObserver{
 		storage: defaultStorage(storage),
+		origins: newMountOriginInspector(),
 		own:     own,
 		handlers: []mountHandler{
 			injectedNodeMountHandler{},
@@ -76,6 +89,7 @@ func (o mountObserver) Observe(pod *api.PodSandbox, ctr *api.Container) []allowl
 		Pod:            pod,
 		Container:      ctr,
 		Storage:        o.storage,
+		Origins:        o.origins,
 		EnforcerMounts: o.own,
 	}
 	out := make([]allowlist.ObservedMount, 0, len(ctr.GetMounts()))
@@ -215,7 +229,7 @@ type kubeletDataMountHandler struct{}
 
 func (kubeletDataMountHandler) Observe(ctx MountContext, m *api.Mount) (allowlist.ObservedMount, bool) {
 	plugin, volumePath, ok := currentPodVolume(ctx, m)
-	if !ok || plugin == emptyDirPlugin {
+	if !ok || !slices.Contains(dataPlugins, plugin) {
 		return allowlist.ObservedMount{}, false
 	}
 	mount := observed(m, allowlist.MountData, ctx.Storage.Inspect(m.GetSource()))
@@ -260,9 +274,27 @@ func (kubeletSubpathHandler) Observe(ctx MountContext, m *api.Mount) (allowlist.
 	if len(parts) != 3 || parts[0] == "" || parts[1] != ctx.Container.GetName() || parts[2] == "" {
 		return allowlist.ObservedMount{}, false
 	}
+	if !ownVolumeSubpath(ctx, src, parts[0]) {
+		return allowlist.ObservedMount{}, false
+	}
 	mount := observed(m, allowlist.MountData, ctx.Storage.Inspect(src))
 	mount.Volume = parts[0]
 	return mount, true
+}
+
+// ownVolumeSubpath reports whether the subPath bind at src comes out of one of
+// the pod's own volumes. The kubelet stages a hostPath subPath at the same
+// place as any other, so only the bind's backing mount proves ownership.
+func ownVolumeSubpath(ctx MountContext, src, volume string) bool {
+	if ctx.Origins == nil {
+		return false
+	}
+	origin, ok := ctx.Origins.Origin(src)
+	if !ok {
+		return false
+	}
+	volumes := ctx.Origins.VolumeOrigins(kubeletRoot+"/pods/"+ctx.PodUID+"/volumes", volume)
+	return slices.ContainsFunc(volumes, origin.within)
 }
 
 func cutTwoOrMore(s string) (string, string, bool) {

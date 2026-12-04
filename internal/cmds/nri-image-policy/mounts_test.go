@@ -83,7 +83,12 @@ func TestMountObserverNamesTheVolumeBehindAMount(t *testing.T) {
 		{Source: kubeletRoot + "/pods/pod-a/volumes/kubernetes.io~secret/public-tls", Destination: "/mnt/c8s-data/public-tls"},
 		{Source: kubeletRoot + "/pods/pod-a/volume-subpaths/cache/app/0", Destination: "/sub"},
 	}}
-	got := newMountObserver(fixedStorage(allowlist.MountMemory), enforcerMounts{}).Observe(pod, ctr)
+	observer := newMountObserver(fixedStorage(allowlist.MountMemory), enforcerMounts{})
+	observer.origins = fakeOrigins{
+		paths:   map[string]mountOrigin{kubeletRoot + "/pods/pod-a/volume-subpaths/cache/app/0": {"0:22", "/sub"}},
+		volumes: map[string][]mountOrigin{"cache": {{"0:22", "/"}}},
+	}
+	got := observer.Observe(pod, ctr)
 	want := []string{"acme-tls", "acme-key", "public-tls", "cache"}
 	for i := range want {
 		if got[i].Volume != want[i] {
@@ -131,7 +136,12 @@ func TestMountObserverBindsSubpathToPodAndContainer(t *testing.T) {
 		{Source: kubeletRoot + "/pods/pod-a/volume-subpaths/config/other/0", Destination: "/stolen"},
 		{Source: kubeletRoot + "/pods/pod-b/volume-subpaths/config/app/0", Destination: "/foreign"},
 	}}
-	got := newMountObserver(fixedStorage(allowlist.MountEncrypted), enforcerMounts{}).Observe(pod, ctr)
+	observer := newMountObserver(fixedStorage(allowlist.MountEncrypted), enforcerMounts{})
+	observer.origins = fakeOrigins{
+		paths:   map[string]mountOrigin{kubeletRoot + "/pods/pod-a/volume-subpaths/config/app/0": {"0:22", "/sub"}},
+		volumes: map[string][]mountOrigin{"config": {{"0:22", "/"}}},
+	}
+	got := observer.Observe(pod, ctr)
 	if got[0].Class != allowlist.MountData || got[0].Storage != allowlist.MountEncrypted {
 		t.Fatalf("current container subpath = %+v", got[0])
 	}
@@ -222,5 +232,142 @@ func TestMountObserverClassifiesItsOwnSocketDirAsPlatform(t *testing.T) {
 				t.Fatalf("platform socket mount = %+v, want read-only", got[0])
 			}
 		})
+	}
+}
+
+func TestMountOriginWithin(t *testing.T) {
+	volume := mountOrigin{"0:21", "/lib/kubelet/pods/p/volumes/kubernetes.io~empty-dir/c"}
+	for _, tc := range []struct {
+		name   string
+		o      mountOrigin
+		parent mountOrigin
+		want   bool
+	}{
+		{"same root", volume, volume, true},
+		{"below", mountOrigin{"0:21", volume.root + "/sub"}, volume, true},
+		{"lookalike sibling", mountOrigin{"0:21", volume.root + "x"}, volume, false},
+		{"parent", mountOrigin{"0:21", "/lib/kubelet/pods/p/volumes/kubernetes.io~empty-dir"}, volume, false},
+		{"other device", mountOrigin{"0:22", volume.root}, volume, false},
+		{"below a filesystem root", mountOrigin{"0:22", "/any"}, mountOrigin{"0:22", "/"}, true},
+		{"no device", mountOrigin{"", "/x"}, mountOrigin{"", "/"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.o.within(tc.parent); got != tc.want {
+				t.Fatalf("%+v.within(%+v) = %v, want %v", tc.o, tc.parent, got, tc.want)
+			}
+		})
+	}
+}
+
+// fakeOrigins answers origins from fixed maps: paths by path, volumes by name.
+type fakeOrigins struct {
+	paths   map[string]mountOrigin
+	volumes map[string][]mountOrigin
+}
+
+func (f fakeOrigins) Origin(path string) (mountOrigin, bool) {
+	o, ok := f.paths[path]
+	return o, ok
+}
+
+func (f fakeOrigins) VolumeOrigins(_, volume string) []mountOrigin {
+	return f.volumes[volume]
+}
+
+func subpathSource(volume string) string {
+	return kubeletRoot + "/pods/pod-a/volume-subpaths/" + volume + "/app/0"
+}
+
+// A subPath is the pod's data only when its bind comes out of one of the
+// pod's own volumes: the kubelet stages every subPath under the pod's
+// directory, a hostPath one included.
+func TestMountObserverClassifiesSubpathByItsBacking(t *testing.T) {
+	const diskEmptyDir = "/lib/kubelet/pods/pod-a/volumes/kubernetes.io~empty-dir/cache"
+	origins := fakeOrigins{
+		paths: map[string]mountOrigin{
+			subpathSource("host"):        {"0:30", "/containerd"},
+			subpathSource("elsewhere"):   {"0:30", "/containerd"},
+			subpathSource("memory"):      {"0:22", "/sub"},
+			subpathSource("disk"):        {"0:21", diskEmptyDir + "/sub"},
+			subpathSource("lookalike"):   {"0:21", diskEmptyDir + "x/sub"},
+			subpathSource("configmap"):   {"0:21", "/lib/kubelet/pods/pod-a/volumes/kubernetes.io~configmap/configmap/..2026_12_04/app.conf"},
+			subpathSource("projected"):   {"0:23", "/..2026_12_04/token"},
+			subpathSource("volumed"):     {"253:3", "/models"},
+			subpathSource("node-parent"): {"0:21", "/lib/kubelet/pods/pod-a/volumes"},
+		},
+		volumes: map[string][]mountOrigin{
+			"elsewhere":   {{"0:22", "/"}},
+			"memory":      {{"0:22", "/"}},
+			"disk":        {{"0:21", diskEmptyDir}},
+			"lookalike":   {{"0:21", diskEmptyDir}},
+			"configmap":   {{"0:21", "/lib/kubelet/pods/pod-a/volumes/kubernetes.io~configmap/configmap"}},
+			"projected":   {{"0:23", "/"}},
+			"volumed":     {{"253:3", "/"}},
+			"node-parent": {{"0:21", diskEmptyDir}},
+			"unreadable":  {{"0:22", "/"}},
+		},
+	}
+	for _, tc := range []struct {
+		volume string
+		class  allowlist.MountClass
+	}{
+		{"host", allowlist.MountHost},
+		{"elsewhere", allowlist.MountHost},
+		{"memory", allowlist.MountData},
+		{"disk", allowlist.MountData},
+		{"lookalike", allowlist.MountHost},
+		{"configmap", allowlist.MountData},
+		{"projected", allowlist.MountData},
+		{"volumed", allowlist.MountData},
+		{"node-parent", allowlist.MountHost},
+		{"unreadable", allowlist.MountHost},
+	} {
+		t.Run(tc.volume, func(t *testing.T) {
+			pod := &api.PodSandbox{Id: "sandbox-a", Uid: "pod-a"}
+			ctr := &api.Container{Name: "app", PodSandboxId: pod.Id, Mounts: []*api.Mount{
+				{Source: subpathSource(tc.volume), Destination: "/sub", Type: "bind", Options: []string{"rbind", "rw"}},
+			}}
+			observer := newMountObserver(fixedStorage(allowlist.MountMemory), enforcerMounts{})
+			observer.origins = origins
+			got := observer.Observe(pod, ctr)
+			if len(got) != 1 || got[0].Class != tc.class {
+				t.Fatalf("Observe(subPath of %s) = %+v, want class %s", tc.volume, got, tc.class)
+			}
+		})
+	}
+}
+
+// Only kubelet-filled plugins hold the pod's own data under its volumes
+// directory: a local PV's directory is a bind of a node path.
+func TestMountObserverClassifiesVolumesByPlugin(t *testing.T) {
+	pod := &api.PodSandbox{Id: "sandbox-a", Uid: "pod-a"}
+	for _, tc := range []struct {
+		volume string
+		class  allowlist.MountClass
+	}{
+		{"kubernetes.io~secret/tls", allowlist.MountData},
+		{"kubernetes.io~configmap/config", allowlist.MountData},
+		{"kubernetes.io~projected/bundle", allowlist.MountData},
+		{"kubernetes.io~downward-api/labels", allowlist.MountData},
+		{"kubernetes.io~csi/pv-1/mount", allowlist.MountData},
+		{"kubernetes.io~local-volume/pv-1", allowlist.MountHost},
+		{"kubernetes.io~nfs/pv-1", allowlist.MountHost},
+	} {
+		t.Run(tc.volume, func(t *testing.T) {
+			ctr := &api.Container{Name: "app", PodSandboxId: pod.Id, Mounts: []*api.Mount{
+				{Source: kubeletRoot + "/pods/pod-a/volumes/" + tc.volume, Destination: "/data", Type: "bind"},
+			}}
+			got := newMountObserver(fixedStorage(allowlist.MountMemory), enforcerMounts{}).Observe(pod, ctr)
+			if len(got) != 1 || got[0].Class != tc.class {
+				t.Fatalf("Observe(%s) = %+v, want class %s", tc.volume, got, tc.class)
+			}
+		})
+	}
+}
+
+func TestClassifyBundleMountTreatsASubpathAsHost(t *testing.T) {
+	m := &api.Mount{Source: subpathSource("cache"), Destination: "/sub", Type: "bind", Options: []string{"rbind", "rw"}}
+	if class, ok := ClassifyBundleMount("pod-a", "sandbox-a", "app", m); !ok || class != allowlist.MountHost {
+		t.Fatalf("ClassifyBundleMount(subPath) = %q, %v; want host", class, ok)
 	}
 }

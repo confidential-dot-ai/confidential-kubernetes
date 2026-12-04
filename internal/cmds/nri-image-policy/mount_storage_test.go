@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"golang.org/x/sys/unix"
@@ -454,5 +455,121 @@ func TestInspectClassifiesVerityMappings(t *testing.T) {
 				t.Fatalf("storage = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestOriginOfReadsTheContainingMount(t *testing.T) {
+	const base = "20 1 0:20 / / rw - ext4 /dev/root rw\n" +
+		"21 20 0:21 / /var rw - overlay overlay rw,upperdir=/scratch/upper\n" +
+		"22 21 0:22 / /var/lib/kubelet/pods/p/volumes/kubernetes.io~secret/s rw - tmpfs tmpfs rw\n" +
+		"23 21 0:21 /lib/kubelet/pods/p/volumes/kubernetes.io~empty-dir/c/sub /var/lib/kubelet/pods/p/volume-subpaths/c/app/0 rw - overlay overlay rw\n"
+	for _, tc := range []struct {
+		name, mountInfo, path string
+		want                  mountOrigin
+		ok                    bool
+	}{
+		{"root filesystem", base, "/etc/hosts", mountOrigin{"0:20", "/etc/hosts"}, true},
+		{"mountpoint itself", base, "/var", mountOrigin{"0:21", "/"}, true},
+		{"directory on an overlay", base, "/var/lib/kubelet/pods/p/volumes/kubernetes.io~empty-dir/c", mountOrigin{"0:21", "/lib/kubelet/pods/p/volumes/kubernetes.io~empty-dir/c"}, true},
+		{"tmpfs volume", base, "/var/lib/kubelet/pods/p/volumes/kubernetes.io~secret/s", mountOrigin{"0:22", "/"}, true},
+		{"bind of a subdirectory", base, "/var/lib/kubelet/pods/p/volume-subpaths/c/app/0", mountOrigin{"0:21", "/lib/kubelet/pods/p/volumes/kubernetes.io~empty-dir/c/sub"}, true},
+		{"below a bind", base, "/var/lib/kubelet/pods/p/volume-subpaths/c/app/0/x", mountOrigin{"0:21", "/lib/kubelet/pods/p/volumes/kubernetes.io~empty-dir/c/sub/x"}, true},
+		{"lookalike prefix", base, "/variable", mountOrigin{"0:20", "/variable"}, true},
+		{"stacked mount", base + "24 22 0:24 / /var/lib/kubelet/pods/p/volumes/kubernetes.io~secret/s rw - tmpfs tmpfs rw\n", "/var/lib/kubelet/pods/p/volumes/kubernetes.io~secret/s/key", mountOrigin{"0:24", "/key"}, true},
+		{"escaped paths", base + `25 20 0:25 /a\040b /mnt/x\040y rw - ext4 /dev/vdb rw` + "\n", "/mnt/x y/z", mountOrigin{"0:25", "/a b/z"}, true},
+		{"deleted source", base + "26 20 0:26 /gone//deleted /mnt/gone rw - ext4 /dev/vdb rw\n", "/mnt/gone", mountOrigin{}, false},
+		{"malformed line", base + "27 20\n", "/etc/hosts", mountOrigin{}, false},
+		{"no containing mount", "21 20 0:21 / /var rw - ext4 /dev/vdb rw\n", "/etc/hosts", mountOrigin{}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			file := filepath.Join(t.TempDir(), "mountinfo")
+			writeFixture(t, file, tc.mountInfo)
+			got, ok := originOf(file, tc.path)
+			if got != tc.want || ok != tc.ok {
+				t.Fatalf("originOf(%q) = %+v, %v; want %+v, %v", tc.path, got, ok, tc.want, tc.ok)
+			}
+		})
+	}
+	if _, ok := originOf(filepath.Join(t.TempDir(), "missing"), "/"); ok {
+		t.Fatal("originOf(unreadable mountinfo) succeeded, want failure")
+	}
+}
+
+// The origin of a path follows binds and symlinks to the filesystem behind it.
+func TestMountInfoOriginsFollowsABind(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("needs root to mount")
+	}
+	dir := t.TempDir()
+	volume, target := filepath.Join(dir, "volume"), filepath.Join(dir, "target")
+	for _, d := range []string{volume, target} {
+		if err := os.Mkdir(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := unix.Mount("tmpfs", volume, "tmpfs", 0, ""); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = unix.Unmount(volume, unix.MNT_DETACH) })
+	if err := os.Mkdir(filepath.Join(volume, "sub"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := unix.Mount(filepath.Join(volume, "sub"), target, "", unix.MS_BIND, ""); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = unix.Unmount(target, unix.MNT_DETACH) })
+	if err := os.Symlink(target, filepath.Join(dir, "link")); err != nil {
+		t.Fatal(err)
+	}
+	origins := newMountOriginInspector()
+	parent, ok := origins.Origin(volume)
+	if !ok || parent.root != "/" {
+		t.Fatalf("Origin(tmpfs) = %+v, %v; want its root", parent, ok)
+	}
+	got, ok := origins.Origin(target)
+	if !ok || got.device != parent.device || got.root != "/sub" || !got.within(parent) {
+		t.Fatalf("Origin(bind) = %+v, %v; want /sub on %s", got, ok, parent.device)
+	}
+	if got, ok := origins.Origin(filepath.Join(dir, "link")); ok {
+		t.Fatalf("Origin(symlink) = %+v, want none", got)
+	}
+}
+
+// VolumeOrigins reads the pod volume of the subPath's name under each
+// kubelet-filled plugin, and every CSI volume, whose directory is named after
+// its PV, never a symlink or another plugin's directory.
+func TestVolumeOriginsReadsThePodsOwnVolumes(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	volumes := filepath.Join(dir, "volumes")
+	for _, d := range []string{
+		"kubernetes.io~empty-dir/cache",
+		"kubernetes.io~secret/cache",
+		"kubernetes.io~empty-dir/other",
+		"kubernetes.io~local-volume/cache",
+		"kubernetes.io~configmap",
+		"kubernetes.io~csi/pv-1/mount",
+	} {
+		if err := os.MkdirAll(filepath.Join(volumes, d), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink("/", filepath.Join(volumes, "kubernetes.io~configmap", "cache")); err != nil {
+		t.Fatal(err)
+	}
+	mountInfo := filepath.Join(dir, "mountinfo")
+	writeFixture(t, mountInfo, "20 1 0:20 / / rw - ext4 /dev/root rw\n"+
+		"21 20 0:21 / "+volumes+"/kubernetes.io~secret/cache rw - tmpfs tmpfs rw\n"+
+		"22 20 253:3 / "+volumes+"/kubernetes.io~csi/pv-1/mount rw - ext4 /dev/dm-3 rw\n")
+	got := mountInfoOrigins(mountInfo).VolumeOrigins(volumes, "cache")
+	want := []mountOrigin{
+		{"0:20", volumes + "/kubernetes.io~empty-dir/cache"},
+		{"0:21", "/"},
+		{"253:3", "/"},
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("VolumeOrigins(cache) = %+v, want %+v", got, want)
 	}
 }
