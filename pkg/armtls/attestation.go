@@ -78,6 +78,9 @@ func WithRuntimeExtensions(att *Attestation, journal *Journal) *Attestation {
 	return &withList
 }
 
+// NodeAttestationAPIURL is the attester's address inside a measured node guest.
+const NodeAttestationAPIURL = "unix:///run/nri-image-policy/attestation-api.sock"
+
 // The measured-policy journal lists what a TDX guest extends into RTMR[3]: the
 // allowlist policies of a node, the admitted image digests of a pod CVM. Its
 // one writer per boot is nri-image-policy, which keeps it in the plugin's

@@ -120,8 +120,8 @@ refuses "a unit kind the staging rule does not cover" unit-kind \
     install -D -m 0644 /dev/null "$UNITS/models.mount"
 refuses "a path unit in the image" unit-kind \
     install -D -m 0644 /dev/null "$UNITS/models.path"
-refuses "an image without its attestation proxy" baked-units \
-    rm "$(baked etc/systemd/system/attest-proxy.service)"
+refuses "an image without its kubelet service" baked-units \
+    rm "$(baked etc/systemd/system/kubelet.service)"
 
 accepts "the restored profile"
 summarize "worker image invariants"

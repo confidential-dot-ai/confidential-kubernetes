@@ -20,6 +20,7 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/c8srunc"
 	nriimagepolicy "github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/nri-image-policy"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/armtls"
 )
 
 // lines are path's lines, without comments and blanks.
@@ -158,22 +159,31 @@ func tmpfilesDirs(t *testing.T, path string) map[string]bool {
 	return dirs
 }
 
-var proxySocketFlag = regexp.MustCompile(`--socket=(\S+)`)
-
-// The directory the admission plugin mounts into a workload's sidecar, where
-// the attestation proxy and the volumed DaemonSet serve their sockets, is one
-// this image's tmpfiles create.
-func TestTheNodesSocketDirectoryIsCreatedByTheTmpfiles(t *testing.T) {
-	unit, err := os.ReadFile(baked(t, "etc/systemd/system/attest-proxy.service"))
+func TestNodeAttestationSocket(t *testing.T) {
+	data, err := os.ReadFile("image-policy.yaml.in")
 	if err != nil {
 		t.Fatal(err)
 	}
-	named := proxySocketFlag.FindStringSubmatch(string(unit))
-	if named == nil {
-		t.Fatal("the attestation proxy's unit names no --socket")
+	var floor struct {
+		Allowlist struct {
+			Pull struct {
+				AttestationAPIURL string `json:"attestation_api_url"`
+			}
+		}
 	}
-	if dir := path.Dir(named[1]); !tmpfilesDirs(t, baked(t, "etc/tmpfiles.d/c8s-worker.conf"))[dir] {
-		t.Errorf("the proxy serves in %q, which the image's tmpfiles do not create", dir)
+	if err := yaml.Unmarshal(data, &floor); err != nil {
+		t.Fatal(err)
+	}
+	if got := floor.Allowlist.Pull.AttestationAPIURL; got != armtls.NodeAttestationAPIURL {
+		t.Errorf("NRI dials %q, want %q", got, armtls.NodeAttestationAPIURL)
+	}
+	bind := `bind = "` + armtls.NodeAttestationAPIURL + `"\`
+	if !slices.Contains(lines(t, "mkosi.finalize"), bind) {
+		t.Errorf("worker attestation-api must bind %q", armtls.NodeAttestationAPIURL)
+	}
+	dir := path.Dir(strings.TrimPrefix(armtls.NodeAttestationAPIURL, "unix://"))
+	if !tmpfilesDirs(t, baked(t, "etc/tmpfiles.d/c8s-worker.conf"))[dir] {
+		t.Errorf("the socket's parent directory %q must be created by tmpfiles", dir)
 	}
 }
 

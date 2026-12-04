@@ -6,8 +6,6 @@ set -euo pipefail
 
 TESTS_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 if [[ "${1:-}" != --inside ]]; then
-    # Every profile of the node-guest image narrows a composed attester, as
-    # the Trust Authority image does.
     FINALIZE_SCRIPTS=(/taguest/ta/mkosi.finalize)
     for finalize in "$TESTS_DIR"/../*/mkosi.finalize; do
         FINALIZE_SCRIPTS+=("/ngi/${finalize#"$TESTS_DIR/../"}")
@@ -28,6 +26,7 @@ fi
 [[ $(uname -s) == Linux ]] || { echo "--inside requires Linux" >&2; exit 2; }
 . "$TESTS_DIR/lib.sh"
 SCRIPT=${FINALIZE_SCRIPT:?FINALIZE_SCRIPT must name the finalize hook under test}
+CONFOS_DIR=${CONFOS_DIR:-/confos}
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 export BUILDROOT=$WORK/root
@@ -41,20 +40,31 @@ run_finalize() {
 
 for profile in attest attest-gpu; do
     CASE=$profile
-    source_config=/confos/mkosi/base/mkosi.profiles/$profile/mkosi.extra/etc/attestation-api/config.toml
+    source_config=$CONFOS_DIR/mkosi/base/mkosi.profiles/$profile/mkosi.extra/etc/attestation-api/config.toml
     cp "$source_config" "$CONFIG"
     run_finalize
     ok "finalization succeeds" test "$RC" -eq 0
     ok "exactly one bind setting remains" test "$(grep -c '^bind = ' "$CONFIG")" -eq 1
-    ok "bind is loopback only" grep -qx 'bind = "127.0.0.1:8400"' "$CONFIG"
-    # A bind-only edit must preserve every byte of the remaining selected
-    # profile, including GPU quote and collateral-cache settings.
+    case "$SCRIPT" in
+        */ta/mkosi.finalize)
+            ok "bind is loopback only" grep -Fxq 'bind = "127.0.0.1:8400"' "$CONFIG"
+            sed '/^bind = /d' "$CONFIG" > "$WORK/final-rest"
+            ;;
+        *)
+            ok "bind is the node-local socket" grep -Fxq 'bind = "unix:///run/nri-image-policy/attestation-api.sock"' "$CONFIG"
+            ok "socket is group-accessible" grep -Fxq 'socket_mode = "0660"' "$CONFIG"
+            ok "socket group is the inventory group" grep -Fxq 'socket_group = 65532' "$CONFIG"
+            ok "connections retain their limit" grep -Fxq 'max_connections = 256' "$CONFIG"
+            ok "socket settings each appear once" test "$(grep -Ec '^(socket_mode|socket_group|max_connections) = ' "$CONFIG")" -eq 3
+            sed '/^bind = /d; /^socket_mode = "0660"$/d; /^socket_group = 65532$/d; /^max_connections = 256$/d' "$CONFIG" > "$WORK/final-rest"
+            ;;
+    esac
+    # The listener edit must preserve GPU quote and collateral-cache settings.
     sed '/^bind = /d' "$source_config" > "$WORK/source-rest"
-    sed '/^bind = /d' "$CONFIG" > "$WORK/final-rest"
     ok "all other configuration is preserved" cmp -s "$WORK/source-rest" "$WORK/final-rest"
 done
 
-source_config=/confos/mkosi/base/mkosi.profiles/attest/mkosi.extra/etc/attestation-api/config.toml
+source_config=$CONFOS_DIR/mkosi/base/mkosi.profiles/attest/mkosi.extra/etc/attestation-api/config.toml
 for CASE in missing-bind changed-port already-loopback; do
     case "$CASE" in
         missing-bind) sed '/^bind = /d' "$source_config" > "$CONFIG" ;;
@@ -66,6 +76,17 @@ for CASE in missing-bind changed-port already-loopback; do
     ok "unexpected source configuration fails the build" test "$RC" -ne 0
     ok "rejected input is unchanged" cmp -s "$WORK/before" "$CONFIG"
 done
+
+if [[ "$SCRIPT" == */worker/mkosi.finalize ]]; then
+    for setting in 'socket_mode = "0600"' 'socket_group = 1' 'max_connections = 128'; do
+        CASE="existing $setting"
+        sed "/^bind = /a $setting" "$source_config" > "$CONFIG"
+        cp "$CONFIG" "$WORK/before"
+        run_finalize
+        ok "conflicting socket configuration fails the build" test "$RC" -ne 0
+        ok "rejected input is unchanged" cmp -s "$WORK/before" "$CONFIG"
+    done
+fi
 
 CASE=missing-config
 rm "$CONFIG"

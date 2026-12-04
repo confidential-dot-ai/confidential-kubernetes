@@ -156,7 +156,7 @@ test-node-guest-image-systemd:
 test-node-guest-image-containerd:
 	bash images/node-guest/tests/worker-containerd-test.sh
 
-# Each image's finalize hook narrows its attester to a loopback bind. Needs
+# Each image's finalize hook gives its attester a node-local bind. Needs
 # docker and a ./confos checkout (or CONFOS_DIR).
 .PHONY: test-node-guest-image-attester-finalize
 test-node-guest-image-attester-finalize:
