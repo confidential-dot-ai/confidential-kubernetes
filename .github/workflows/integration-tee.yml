@@ -32,6 +32,10 @@ jobs:
           - {tee: tdx, runner: cloud-tdx, device: /dev/tdx_guest}
           - {tee: sev-snp, runner: cloud-snp, device: /dev/sev-guest}
     timeout-minutes: 60
+    env:
+      # Temporary files a harness binds into a container must be at a path the
+      # guest has too: the runner shares its work folder with the guest, not /tmp.
+      TMPDIR: ${{ runner.temp }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -48,7 +52,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends make gcc libc6-dev jq openssl python3 curl ca-certificates
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends make gcc libc6-dev jq openssl python3 python3-yaml curl ca-certificates
           curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/kubectl" https://dl.k8s.io/release/v1.34.13/bin/linux/amd64/kubectl
           echo "b4bb494e9466a7a94bb851414548bc0d3e2f8da90757e6eccc3371e648648591  $RUNNER_TEMP/kubectl" | sha256sum -c -
           sudo install "$RUNNER_TEMP/kubectl" /usr/local/bin/kubectl
