@@ -34,6 +34,7 @@ type draft struct {
 	caCertificatePath string
 	registryMirrors   []string
 	registryMirrorCAs []string
+	imageCacheDisk    bool
 }
 
 // NewNewCmd returns `worker new`, run by whoever drafts a worker document.
@@ -78,6 +79,7 @@ parses it with, then written to --out, or to stdout without one.`,
 	f.StringVar(&d.kubernetes.ClusterDNS, "cluster-dns", "", "the cluster DNS Service's IPv4 address, inside --service-cidr")
 	f.StringArrayVar(&d.registryMirrors, "registry-mirror", nil, "<registry>=<url> sending that registry's pulls to a mirror, such as ghcr.io=https://10.0.0.10:5000/v2/ghcr.io; repeatable")
 	f.StringArrayVar(&d.registryMirrorCAs, "registry-mirror-ca", nil, "<registry>=<file> naming PEM CA certificates a --registry-mirror's serving certificate may chain to; repeatable")
+	f.BoolVar(&d.imageCacheDisk, "image-cache-disk", false, "put containerd's root on the host's confai-containerd disk, encrypted without integrity protection, instead of guest memory")
 	cmdsutil.RequireFlags(cmd,
 		"ta-address",
 		"ta-pin",
@@ -112,6 +114,7 @@ func (d draft) render() ([]byte, error) {
 		doc.Router = &d.router
 	}
 	doc.Kubernetes.CACertificate = string(ca)
+	doc.ImageCacheDisk = d.imageCacheDisk
 	if doc.RegistryMirrors, err = registrymirror.ParseFlags(d.registryMirrors, d.registryMirrorCAs); err != nil {
 		return nil, fmt.Errorf("--registry-mirror: %w", err)
 	}
