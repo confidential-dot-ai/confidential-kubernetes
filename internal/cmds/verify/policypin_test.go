@@ -539,8 +539,8 @@ func TestShowLogListsEveryEntry(t *testing.T) {
 	if len(entries) != len(f.entries) {
 		t.Fatalf("logEntries() = %d entries, want %d", len(entries), len(f.entries))
 	}
-	if entries[0].Type != "genesis" || !strings.Contains(entries[0].Signer, "not verified") || entries[0].Manifest != nil {
-		t.Errorf("entry 0 = %+v, want the genesis, its signer not verified", entries[0])
+	if entries[0].Type != "genesis" || entries[0].Signer != "operator key (verified)" || entries[0].Manifest != nil {
+		t.Errorf("entry 0 = %+v, want the genesis, its operator signature verified", entries[0])
 	}
 	if entries[4].Type != "policy" || entries[4].Signer != "policy key (verified)" || entries[4].Manifest == nil {
 		t.Errorf("entry 4 = %+v, want a policy entry with its manifest", entries[4])
