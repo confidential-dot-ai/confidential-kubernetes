@@ -3,6 +3,7 @@
 package profile
 
 import (
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -40,6 +41,21 @@ func presetted(t *testing.T) map[string]string {
 	return out
 }
 
+func unitFiles(t *testing.T, extra string) []string {
+	t.Helper()
+	var files []string
+	err := fs.WalkDir(os.DirFS(filepath.Join(extra, units)), ".", func(path string, entry fs.DirEntry, err error) error {
+		if err == nil && !entry.IsDir() {
+			files = append(files, path)
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return files
+}
+
 // A worker unit that needs the worker document would pull worker staging in,
 // and worker staging powers a pod CVM off: each one is replaced by this
 // profile or left off by its preset, and nothing this profile ships needs it.
@@ -48,12 +64,7 @@ func TestNothingStartsWorkerStaging(t *testing.T) {
 	if preset["worker-stage.service"] != "disable" {
 		t.Fatal("40-pod.preset must disable worker-stage.service")
 	}
-	worker, err := os.ReadDir(filepath.Join(workerExtra, units))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, entry := range worker {
-		name := entry.Name()
+	for _, name := range unitFiles(t, workerExtra) {
 		if name == "worker-stage.service" || !strings.Contains(read(t, filepath.Join(workerExtra, units, name)), "worker-stage.service") {
 			continue
 		}
@@ -64,18 +75,15 @@ func TestNothingStartsWorkerStaging(t *testing.T) {
 			}
 			continue
 		}
-		pathUnit := strings.TrimSuffix(name, ".service") + ".path"
-		if preset[name] != "disable" && preset[pathUnit] != "disable" {
+		owner, _, _ := strings.Cut(name, ".d/")
+		pathUnit := strings.TrimSuffix(owner, ".service") + ".path"
+		if preset[owner] != "disable" && preset[pathUnit] != "disable" {
 			t.Errorf("worker unit %s needs worker staging and 40-pod.preset leaves it on", name)
 		}
 	}
-	pod, err := os.ReadDir(filepath.Join(podExtra, units))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, entry := range pod {
-		if strings.Contains(read(t, filepath.Join(podExtra, units, entry.Name())), "worker-stage") {
-			t.Errorf("%s names worker staging", entry.Name())
+	for _, name := range unitFiles(t, podExtra) {
+		if strings.Contains(read(t, filepath.Join(podExtra, units, name)), "worker-stage") {
+			t.Errorf("%s names worker staging", name)
 		}
 	}
 }

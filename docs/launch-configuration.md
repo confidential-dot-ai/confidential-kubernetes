@@ -41,11 +41,44 @@ that admits it names the worker image it is bound to
 | `kubernetes.podCIDR` | yes | The pod range: IPv4, written as its network address and prefix length. |
 | `kubernetes.serviceCIDR` | yes | The Service range, under the same rules, and `/30` or wider. |
 | `kubernetes.clusterDNS` | yes | The cluster DNS Service's IPv4 address: inside `serviceCIDR`, and neither its network nor its broadcast address. |
+| `nvidiaGPUModels` | no | Permitted NVIDIA hardware model strings at boot. Omit for the usual GPU CC and attestation checks; `[]` requires a worker without NVIDIA PCI functions. See [GPU models](#gpu-models). |
 | `registryMirrors` | no | Up to 16 entries, each a `registry`, an `endpoint` and an optional `caCertificate`, for a site that cannot reach the registries its images name. `registry` is the `<host>[:<port>]` image references name, such as `ghcr.io`, at most once. `endpoint` is an `https` URL with an explicit `<host>:<port>` under the `kubernetes.apiServer` host rules, and no userinfo, query or fragment; plain `http` is refused. Its path, when present, replaces `/v2` as the registry API root. `caCertificate` holds PEM CA certificates, at most 16 KiB, that the mirror's serving certificate may chain to beside the system roots; certificate verification is never skipped. The mirror serves pulls by digest only and never resolves a tag. Image references keep naming the source registry and the NRI floor still admits images by digest, so a mirror can serve only the bytes the floor admits. containerd gives a mirror that asks for credentials the pull secret a pod holds for the source registry, so whoever runs a mirror is trusted with those secrets. |
 
 Neither range may reach into `0.0.0.0/8`, `127.0.0.0/8`, `169.254.0.0/16` or
 `224.0.0.0/4`, overlap the other, or overlap a node subnet (`nodeCIDRs`) of
 the TA configuration that `ta.measurements` binds.
+
+## GPU models
+
+Use `c8s worker new --nvidia-gpu-model 'GH100 A01 GSP BROM'` with the usual
+worker flags, repeating `--nvidia-gpu-model` for each allowed model. For a
+CPU-only worker use `--no-nvidia-devices` instead. Alternatively, edit the YAML
+**before admission**. On the intended hardware, take `hwmodel` only from GPU entries in the
+successful verifier response (`.result.claims.nvidia_gpu.devices[]` with
+`kind == "gpu"`). For example:
+
+```yaml
+nvidiaGPUModels:
+  - "GH100 A01 GSP BROM"
+  - "GB100 A01 GSP BROM"
+```
+
+A non-empty list requires at least one GPU. Every NVIDIA GPU visible to the
+guest must pass the CC and attestation checks and match a listed string
+exactly, including case, punctuation and spaces. Mixed listed models are
+allowed. Use distinct, non-empty strings; retail names, patterns and device
+IDs do not stand in for the verified string. NVSwitches must pass verification
+but do not count as GPUs.
+
+Use `nvidiaGPUModels: []` to refuse **any** guest-visible PCI function with
+vendor ID `0x10de`, even an unbound function or a non-GPU device. If the
+inventory cannot be read, the worker refuses startup. Only omitting the field
+leaves GPU presence and model unrestricted. These checks gate GPU Ready and
+workload startup locally; they do not publish a model claim to the cluster.
+
+Admit the finished document with the worker image that enforces it. To allow
+CPU-only and model-pinned workers in the same cluster, admit one document for
+each. A previously admitted unrestricted document still permits its own launches.
 
 ## Admitting a worker document
 
@@ -82,7 +115,7 @@ already admits the worker image with this document, or an entry would bind no
 launch. Otherwise the command prints, to standard error, the API server, the
 CA's subject and SHA-256 fingerprint, the pod and Service ranges, the cluster
 DNS address, the Trust Authority address and chain entry, the router's TLS SAN and
-hostnames, and the name of every node image it would certify. It writes only
+hostnames, the NVIDIA GPU policy, and the name of every node image it would certify. It writes only
 once you confirm them on standard input: any answer but `y` or `yes` (in any
 case), or none, writes nothing. Workers launched with the same document need
 no new entry; a changed document, such as one naming a new CA, is admitted

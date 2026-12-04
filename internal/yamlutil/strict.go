@@ -21,15 +21,23 @@ const maxDepth = 32
 // Decode checks data against the document rules and decodes it into out,
 // which must declare every field the document writes.
 func Decode(data []byte, out any) error {
-	if _, err := DecodeTree(data); err != nil {
-		return err
+	_, err := DecodeWithTree(data, out)
+	return err
+}
+
+// DecodeWithTree is Decode that also returns the checked node tree, which
+// tells a caller how a key was written; a decoded value does not.
+func DecodeWithTree(data []byte, out any) (*yaml.Node, error) {
+	tree, err := DecodeTree(data)
+	if err != nil {
+		return nil, err
 	}
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	dec.KnownFields(true)
 	if err := dec.Decode(out); err != nil {
-		return fmt.Errorf("decode configuration: %w", err)
+		return nil, fmt.Errorf("decode configuration: %w", err)
 	}
-	return nil
+	return tree, nil
 }
 
 // DecodeTree checks data against the document rules and returns its node

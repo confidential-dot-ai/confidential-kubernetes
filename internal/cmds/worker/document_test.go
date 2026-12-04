@@ -10,6 +10,7 @@ import (
 	"encoding/pem"
 	"fmt"
 	"math/big"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -358,6 +359,91 @@ func TestParseRefusesYAMLOutsideTheDocumentRules(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := Parse(tc.change(marshalDocument(t, testDocument(t))))
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("got %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func gpuModels(models ...string) *[]string { return &models }
+
+// The model list reaches a worker as the operator wrote it: omitted, empty or
+// each raw string byte for byte.
+func TestParseKeepsNVIDIAGPUModelsAsWritten(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		models *[]string
+	}{
+		{"omitted", nil},
+		{"empty", gpuModels()},
+		{"one", gpuModels("GH100 A01 GSP BROM")},
+		{"several raw strings", gpuModels(
+			"GH100 A01 GSP BROM",
+			"gh100 a01 gsp brom",
+			" GB100 A01 GSP BROM ",
+			`"quoted", [bracketed] & #hashed: <punct>`,
+			"line one\nline two",
+			"Grafikprozessor Ü 型号",
+			"null", "~", "123", "true", "- item",
+		)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doc := testDocument(t)
+			doc.NVIDIAGPUModels = tc.models
+			data := marshalDocument(t, doc)
+			if written := bytes.Contains(data, []byte("nvidiaGPUModels:")); written != (tc.models != nil) {
+				t.Fatalf("key written = %t, want %t:\n%s", written, tc.models != nil, data)
+			}
+			got, err := Parse(data)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if (got.NVIDIAGPUModels == nil) != (tc.models == nil) {
+				t.Fatalf("parsed %v, want %v", got.NVIDIAGPUModels, tc.models)
+			}
+			if tc.models != nil && !slices.Equal(*got.NVIDIAGPUModels, *tc.models) {
+				t.Fatalf("parsed %q, want %q", *got.NVIDIAGPUModels, *tc.models)
+			}
+		})
+	}
+}
+
+func TestParseReadsAnExplicitlyTaggedStringModel(t *testing.T) {
+	data := append(marshalDocument(t, testDocument(t)), "nvidiaGPUModels: [!!str 100]\n"...)
+	got, err := Parse(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.NVIDIAGPUModels == nil || !slices.Equal(*got.NVIDIAGPUModels, []string{"100"}) {
+		t.Fatalf("parsed %v, want [\"100\"]", got.NVIDIAGPUModels)
+	}
+}
+
+// Only omission turns the model check off, and every model is a string the
+// document spells: anything YAML would coerce or drop is refused.
+func TestParseRefusesNVIDIAGPUModelsThatAreNotDistinctStrings(t *testing.T) {
+	const decodeRefusal = "cannot unmarshal"
+	for name, tc := range map[string]struct{ field, want string }{
+		"null by absence":       {"nvidiaGPUModels:\n", "nvidiaGPUModels on line"},
+		"null":                  {"nvidiaGPUModels: null\n", "nvidiaGPUModels on line"},
+		"tilde":                 {"nvidiaGPUModels: ~\n", "nvidiaGPUModels on line"},
+		"a scalar":              {"nvidiaGPUModels: GH100 A01 GSP BROM\n", decodeRefusal},
+		"a mapping":             {"nvidiaGPUModels: {GH100: A01}\n", decodeRefusal},
+		"a set":                 {"nvidiaGPUModels: !!set {GH100: null}\n", decodeRefusal},
+		"a custom-tagged list":  {"nvidiaGPUModels: !models [GH100]\n", "must be a list of strings"},
+		"an integer":            {"nvidiaGPUModels: [100]\n", "must hold only non-empty strings"},
+		"a float":               {"nvidiaGPUModels: [1.0]\n", "must hold only non-empty strings"},
+		"a boolean":             {"nvidiaGPUModels: [true]\n", "must hold only non-empty strings"},
+		"a null element":        {"nvidiaGPUModels: [GH100, ~]\n", "must hold only non-empty strings"},
+		"an empty element":      {"nvidiaGPUModels: [\"\"]\n", "must hold only non-empty strings"},
+		"a nested list":         {"nvidiaGPUModels: [[GH100]]\n", decodeRefusal},
+		"a custom-tagged model": {"nvidiaGPUModels: [!model GH100]\n", "must hold only non-empty strings"},
+		"a binary model":        {"nvidiaGPUModels: [!!binary R0gxMDA=]\n", "must hold only non-empty strings"},
+		"a duplicate":           {"nvidiaGPUModels: [GH100 A01 GSP BROM, GB100 A01 GSP BROM, GH100 A01 GSP BROM]\n", "lists \"GH100 A01 GSP BROM\" twice"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			data := append(marshalDocument(t, testDocument(t)), tc.field...)
+			if _, err := Parse(data); err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("got %v, want %q", err, tc.want)
 			}
 		})

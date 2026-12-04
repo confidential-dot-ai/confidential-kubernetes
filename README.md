@@ -113,7 +113,9 @@ that satisfy its admission, image, and network policies.
   SEV-SNP and TDX hosts, with GPU CC mode. Before a node sets the GPU CC
   Ready state it attests every GPU through its baked attestation service
   (SPDM evidence verified via NRAS, nonce-bound to the CPU TEE evidence) and
-  powers off on any failure. That verdict stays inside the node; it is not
+  powers off on any failure. A [worker document](docs/launch-configuration.md#gpu-models)
+  can also exclude NVIDIA PCI functions or restrict NVIDIA GPUs to listed models.
+  That verdict stays inside the node; it is not
   wired into the C8s certificate flow, see
   [Known gaps](#known-gaps-and-open-items).
 

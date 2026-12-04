@@ -20,10 +20,8 @@ CONFOS_DIR=${CONFOS_DIR:-$(cd "$IMAGE_DIR/../.." && pwd)/confos}
 FRAGMENT=$IMAGE_DIR/kernel/c8s.config
 SNAPSHOT=$IMAGE_DIR/kernel/config-x86_64-c8s.snapshot
 
-# The boot gates that may run before the worker document is staged: each is a
-# oneshot containerd waits for, and each either powers the worker off or is a
-# no-op. Every other host unit the image bakes must wait for staging, so a new
-# exemption is an edit here.
+# Boot gates are oneshots that containerd waits for. The GPU gate also waits
+# for the staged model policy in the worker profile.
 BOOT_GATES=(apparmor-enforce.service c8s-modules-latch.service
             scratch-enforce.service gpu-cc-enforce.service
             containerd-data-disk.service models-disk.service)
@@ -86,8 +84,7 @@ grep -qx 'enable c8s-modules-latch.service' "$preset" \
     || fail modules-latch "${preset##*/} must enable c8s-modules-latch.service; an unenabled latch never runs"
 
 # gpu-cc-enforce.sh builds and reads attestation-api's JSON with jq. The
-# confos base does not carry it, and without it every GPU worker powers
-# itself off at boot while CPU workers, which skip the gate, still join.
+# confos base does not carry it.
 grep -qx '    jq' "$IMAGE_DIR/worker/mkosi.conf" \
     || fail gate-tools "worker/mkosi.conf must install jq: gpu-cc-enforce.sh needs it and the base image does not carry it"
 
@@ -138,13 +135,18 @@ for gate in "${BOOT_GATES[@]}"; do
   holds "$(sed -n 's/^Before=//p' "$units/$gate" | tr '\n' ' ')" containerd.service \
       || fail boot-gate "the boot gate $gate must order itself before containerd.service, the unit it gates"
   grep -qx 'Type=oneshot' "$units/$gate" \
-      || fail boot-gate "the boot gate $gate runs before staging, so it must be a oneshot"
+      || fail boot-gate "the boot gate $gate must be a oneshot"
 done
 baked_units=""
 for unit in "$units"/*; do
   name=${unit##*/}
   baked_units="$baked_units $name"
   case "$name" in
+    gpu-cc-enforce.service.d)
+      for dropin in "$unit"/*; do
+        [ "${dropin##*/}" = 20-worker-policy.conf ] || fail unit-kind "unexpected GPU gate drop-in $dropin"
+      done
+      continue ;;
     *.service) ;;
     *) fail unit-kind "the worker image bakes the $name unit, which this gate's staging rule does not cover" ;;
   esac
@@ -161,7 +163,7 @@ for unit in "$units"/*; do
     fail staging-dependency "$name must require and start after worker-stage.service"
   fi
 done
-for required in worker-stage.service containerd.service kubelet.service attest-proxy.service; do
+for required in worker-stage.service containerd.service kubelet.service attest-proxy.service gpu-cc-enforce.service.d; do
   holds "$baked_units" "$required" \
       || fail baked-units "the worker image must bake $required"
 done
