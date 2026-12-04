@@ -306,19 +306,31 @@ allowlist_set() {
     ta_write PUT /allowlist "$WORKDIR/allowlist-write.json"
 }
 
-# ta_write <method> <path> <body-file> -> http code; signed with the operator key.
-# A TA without persistence refuses tokens for --jwt-clock-skew after it
-# starts, so a 401 saying so is retried with a fresh token.
+# ta_instance -> the TA instance a write token must name (X-C8s-TA-Instance);
+# empty when the TA names none.
+ta_instance() {
+    { curl -sSk -o /dev/null -D - "$(ta_url)/operator-keys" || true; } |
+        awk 'tolower($1) == "x-c8s-ta-instance:" {sub(/\r$/, "", $2); print $2}'
+}
+
+# ta_write <method> <path> <body-file> -> http code; signed with the operator key
+# for the TA instance. A TA without persistence refuses tokens for
+# --jwt-clock-skew after it starts, and a TA that restarted since the instance
+# was read refuses the token, so a 401 saying either is retried with a fresh one.
 ta_write() {
-    local method="$1" path="$2" bodyfile="$3" token code
+    local method="$1" path="$2" bodyfile="$3" token code instance
+    local -a audience
     for _ in $(seq 1 30); do
-        token="$("$WORKDIR/optoken" "$WORKDIR/operator.key" "$method" "$path" "$bodyfile")"
+        audience=()
+        instance="$(ta_instance)"
+        [ -z "$instance" ] || audience=(-audience "$instance")
+        token="$("$WORKDIR/optoken" ${audience[@]+"${audience[@]}"} "$WORKDIR/operator.key" "$method" "$path" "$bodyfile")"
         # Always exit 0: curl prints 000 on transport failure, and callers
         # assert on the code itself.
         code="$(curl -sSk -o "$WORKDIR/ta-write.out" -w '%{http_code}' -X "$method" \
             -H "Authorization: $token" -H 'Content-Type: application/json' \
             --data-binary "@$bodyfile" "$(ta_url)$path" || true)"
-        if [ "$code" != 401 ] || ! grep -q 'issued too early' "$WORKDIR/ta-write.out"; then
+        if [ "$code" != 401 ] || ! grep -qE 'issued too early|not for this Trust Authority instance' "$WORKDIR/ta-write.out"; then
             break
         fi
         sleep 2

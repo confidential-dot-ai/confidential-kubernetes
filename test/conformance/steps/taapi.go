@@ -321,8 +321,9 @@ func operatorWritesAnyArgv(ctx context.Context, name, image string) error {
 
 // operatorHasWrittenAnyArgv is the write as a precondition, so it must take
 // effect. A Trust Authority without persistence refuses operator tokens issued too soon
-// after it started (allowlist_replace in backends/common.sh), so after a
-// restart the write is sent again, with a new token, while the Trust Authority answers 401.
+// after it started, and one signed for the instance it was before a restart
+// (allowlist_replace in backends/common.sh), so after a restart the write is
+// sent again, with a new token, while the Trust Authority answers 401.
 func operatorHasWrittenAnyArgv(ctx context.Context, name, image string) error {
 	w := getWorld(ctx)
 	for attempt := 0; ; attempt++ {

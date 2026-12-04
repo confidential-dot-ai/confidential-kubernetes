@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -96,6 +97,44 @@ func TestRunValidity(t *testing.T) {
 	}
 	if _, err := run([]string{"optoken", keyPath, "PUT", "/allowlist/workloads/x", bodyPath, "soon"}); err == nil {
 		t.Fatal("run accepted a validity that is not a duration")
+	}
+}
+
+// -audience binds the token to one Trust Authority instance: that instance
+// takes it, another refuses it.
+func TestRunAudience(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	keyPath := filepath.Join(dir, "operator.key")
+	if err := os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bodyPath := filepath.Join(dir, "body.json")
+	if err := os.WriteFile(bodyPath, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	header, err := run([]string{"optoken", "-audience", "ta-1", keyPath, "PUT", "/allowlist", bodyPath})
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	req, err := http.NewRequest(http.MethodPut, "https://ta/allowlist", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", header)
+	keys := []*ecdsa.PublicKey{&key.PublicKey}
+	if err := (operatorauth.Verifier{Keys: keys, Audience: "ta-1"}).Authorize(req, []byte("{}")); err != nil {
+		t.Fatalf("instance ta-1 refused a token for it: %v", err)
+	}
+	if err := (operatorauth.Verifier{Keys: keys, Audience: "ta-2"}).Authorize(req, []byte("{}")); !errors.Is(err, operatorauth.ErrTokenOtherInstance) {
+		t.Fatalf("instance ta-2 on a token for ta-1 = %v, want operatorauth.ErrTokenOtherInstance", err)
 	}
 }
 
