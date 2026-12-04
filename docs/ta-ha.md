@@ -165,10 +165,10 @@ The router serves its Trust Authority's mesh CA evidence with no
 authentication, and its chain too when route publication is on
 (`--publish-routes`; the worker chart and node image turn it on, the cloud
 chart's `router.routePublication.enabled` defaults off) or the chain's genesis
-names policy keys ([Public policy log](#public-policy-log)). The chain names the
-allowlist, the route manifest, the node pins, the replica endpoints and the
-paths and sealed-value hashes of operator secrets, so publishing it makes all
-of them public.
+names policy keys, whose clients verify from a [policy pin](#policy-keys) and
+the chain alone. The chain names the allowlist, the route manifest, the node
+pins, the replica endpoints and the paths and sealed-value hashes of operator
+secrets, so publishing it makes all of them public.
 
 - `GET /.well-known/c8s/log?from=N` answers the replica's `GET /ha/chain?from=N`: `{"entries":[{"body":"<base64>","sig":"<base64>"}],"head":{…}}`, at most 32 entries and 4 MiB of them from seq `N` on (`from` defaults to 0), and at least one entry when the chain holds one at or after `N`. `head` is the replica's head, `{"v":1,"cluster":"…","seq":n,"hash":"<hex>"}`, a hint; a client's verified head is the last entry it verified.
 - `GET /.well-known/c8s/ca-evidence` answers the replica's `GET /ha/ca-evidence`: `{"cluster":"…","ca_cert":"<PEM>","genesis":"<hex>","head":{"seq":n,"hash":"<hex>"},"issued_at":<unix seconds>,"evidence":"<base64>"}`, its TEE evidence over `SHA-384("c8s-mesh-ca/v1" || 0x00 || u8(len(cluster)) || cluster || SHA-256(SPKI DER of ca_cert's key) || genesis || u64be(head seq) || head hash || u64be(issued_at))`. `ca_cert` is the one mesh CA certificate in force. A replica takes it again every 10 minutes and whenever its head moves, and answers 503 until it holds a chain.
@@ -176,7 +176,17 @@ of them public.
 The router's `ta-attest` sidecar serves a copy of both, refreshed from the
 replica on a request at most every 5 seconds, so its clients' reads do not
 reach the Trust Authority; it checks nothing, and serves the copy it holds
-while the replica does not answer. `c8s verify --ta-images` verifies them ([verify.md](verify.md#verify-with-nothing-but-the-routers-address)).
+while the replica does not answer. Holding no copy, it answers 404 for a Trust
+Authority that is not a replica set and 503 while the replica serves nothing
+yet. To decide whether to serve the chain, it reads only whether the genesis
+names policy keys.
+
+A client verifies what the router serves under one of two trust roots, and the
+chain's genesis decides which: `c8s verify --ta-images` with the operator keys
+for a chain without policy keys
+([Verify with nothing but the router's address](verify.md#verify-with-nothing-but-the-routers-address)),
+and `c8s verify --policy-pin` for one with them
+([Verify a cluster by its policy pin](verify.md#verify-a-cluster-by-its-policy-pin)).
 
 ### Policy keys
 
@@ -205,12 +215,6 @@ Every policy entry carries `manifest`, the digests of the documents in force aft
 A replica of a chain with policy keys stamps every named leaf with its head ([head stamp](certificate-extensions.md#head-stamp-112)) and dates the leaf from a clock reading taken before its serving check. It serves nothing while `--router-cert-ttl` exceeds 1 minute (`cdschain.MaxRouterLeafSpan`), the longest router leaf a client of such a cluster accepts. Only the chain says whether it has policy keys, so a replica checks this when it adopts a state, not at process start.
 
 A replica recomputes the manifest and refuses an entry whose `manifest` differs. In a chain with policy keys the member names of every body, manifest and payload match exactly at every depth, not case-insensitively, and only an optional member may be absent or null. Every signature and route manifest is canonical base64, and the `ca_key` is one PEM `PUBLIC KEY` block with only whitespace around it. A client pins `<cluster>:<policy key set digest hex>` and verifies the chain with `pkg/cdschain`, under the rules replicas hold it to; its golden vectors are `pkg/cdschain/testdata/policy_log_vectors.json`.
-
-#### Public policy log
-
-A chain whose genesis names policy keys is public whether or not route publication is on: a client of such a cluster verifies from its policy pin and the chain alone. The router serves it at `/.well-known/c8s/log` as above.
-
-Without a copy, the log answers as the mesh CA evidence does: 404 for a Trust Authority that is not a replica set, 503 while the replica serves nothing yet. The router checks only whether the genesis names policy keys: it is outside the trust a client places in the log, which verifies from its pin.
 
 ## Reads, writes and gossip
 
