@@ -234,7 +234,7 @@ The member names of every body and payload match exactly at every depth, not cas
    - a majority of the set, counting itself, answered one of its pings sent within T.
 
 A replica answers `/ha/*`, `/healthz`, `/readyz`, `/metrics`, `/ca`, `/operator-keys`, `/measurements` and `GET` of an allowlist object or its signature whether or not it serves. `PUT /allowlist` and `PUT /routes` answer 409: a set takes writes as chain entries. Every other route answers 503 while the replica does not serve.
-`/operator-keys` serves the launch file's keys. A replica checks the token of a write request (`/ha/resolve`, `/ha/store-credential`, `PUT /secrets`) under the policy keys in force, and under the launch file's keys before it holds a chain.
+`/operator-keys` serves the launch file's keys. A replica checks the token of a write request (`/ha/resolve`, `/ha/store-credential`, `PUT /secrets`) under the policy keys in force, and under the launch file's keys before it holds a chain. A resolution's token is also taken under the policy keys in force at its seq-1, which sign the resolution, so a fork across a rotation stays resolvable.
 
 **Write** (`POST /ha/entries`):
 1. The replica reads the store head, as for a read, and refuses unless it serves.

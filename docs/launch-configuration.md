@@ -277,8 +277,8 @@ image was built from, for the CPU TEE the workers boot, `<TEE>` being `tdx` or
 `release-statement.json`
 ([releases.md](releases.md#verify-an-allowlist-seed-and-component-set)).
 `<TA_ADDRESS>` is the worker document's `ta.address`: the workers' Trust
-Authority. `ta-pin.json` is your TA pin and `operator.key` the operator private
-key. Until the write lands, a worker refuses every injected sidecar,
+Authority. `ta-pin.json` is your TA pin and `policy.key` a policy private key
+of the chain. Until the write lands, a worker refuses every injected sidecar,
 the router and volumed. Each API server reaches the operator at
 `--webhook-host`, so a control plane with several replicas runs an operator
 beside each. The control plane the workers join must also accept the bootstrap
