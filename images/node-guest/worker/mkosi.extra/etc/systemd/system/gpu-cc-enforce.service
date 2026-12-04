@@ -15,6 +15,7 @@ Description=Refuse to start the worker unless every NVIDIA GPU is in confidentia
 After=nvidia-persistenced.service attestation-api.service network-online.target time-sync.target
 Wants=nvidia-persistenced.service attestation-api.service network-online.target time-sync.target
 Before=nvidia-cc-ready.service containerd.service
+FailureAction=poweroff-force
 
 [Service]
 # Once per boot covers every GPU only while the guest kernel has PCI hotplug
@@ -25,9 +26,6 @@ ExecStart=/usr/local/bin/gpu-cc-enforce.sh
 # Driver wait (180s) + attestation-api wait (60s) + one attest/verify round
 # trip through NRAS, with headroom.
 TimeoutStartSec=420
-# Fail closed: a non-CC or unattested GPU powers the VM off rather than
-# leaving a node that schedules unprotected GPU memory.
-FailureAction=poweroff-force
 
 # vsock fence: only attestation-api may use AF_VSOCK (see kernel/gpu.config).
 # INET is for the loopback attestation-api endpoint.
