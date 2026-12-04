@@ -11,7 +11,10 @@
 // keys, re-hashes the body against pbh, matches htm/htu against the request,
 // and rejects any token whose exp−iat exceeds MaxTokenValidity — so a captured
 // token cannot be replayed against a different payload, verb, or path, and
-// cannot be minted long-lived regardless of client tooling. The algorithm must
+// cannot be minted long-lived regardless of client tooling. A single Trust
+// Authority also requires an aud claim naming its instance (InstanceHeader),
+// so a token it spent cannot be replayed after a restart, which forgets the
+// spend, or against another Trust Authority. The algorithm must
 // match the key's curve: ES256 for P-256, ES384 for P-384, ES512 for P-521.
 //
 // FUTURE IMPROVEMENT — a CA + operator certificates (chain carried in the JWT
@@ -93,9 +96,10 @@ func KeySetHash(keys []*ecdsa.PublicKey) (string, error) {
 // Signer mints operator authorization tokens from an EC private key. Construct
 // with NewSignerFromKeyPEM; the zero value is unusable.
 type Signer struct {
-	key    *ecdsa.PrivateKey
-	method jwt.SigningMethod
-	ttl    time.Duration
+	key      *ecdsa.PrivateKey
+	method   jwt.SigningMethod
+	ttl      time.Duration
+	audience string
 }
 
 // NewSignerFromKeyPEM builds a Signer from a PEM EC private key (PKCS#8 or SEC1).
@@ -125,6 +129,14 @@ func (s *Signer) WithTTL(ttl time.Duration) *Signer {
 	return &c
 }
 
+// WithAudience returns a copy of the Signer whose tokens carry audience as
+// their aud claim: the Trust Authority instance they are for.
+func (s *Signer) WithAudience(audience string) Authorizer {
+	c := *s
+	c.audience = audience
+	return &c
+}
+
 // Authorization returns the HTTP Authorization header value ("Bearer <jwt>")
 // for a token freshly bound to the request. It satisfies
 // allowlistclient.Authorizer; the caller must pass the exact method, URL path,
@@ -146,6 +158,9 @@ func (s *Signer) Authorization(method, path string, body []byte) (string, error)
 		claimHTTPPath:        path,
 		claimPayloadBodyHash: base64.RawURLEncoding.EncodeToString(sum[:]),
 	}
+	if s.audience != "" {
+		claims["aud"] = s.audience
+	}
 	signed, err := jwt.NewWithClaims(s.method, claims).SignedString(s.key)
 	if err != nil {
 		return "", fmt.Errorf("sign operator token: %w", err)
@@ -163,6 +178,10 @@ type Verifier struct {
 	Keys []*ecdsa.PublicKey
 	// ClockSkew is the leeway applied to exp/nbf/iat validation.
 	ClockSkew time.Duration
+	// Audience, when set, is the only aud claim a token may carry: the
+	// instance of the Trust Authority checking it. A token with no aud or
+	// another one is refused with ErrTokenOtherInstance.
+	Audience string
 }
 
 // Authorize returns nil when the request carries a valid, body-bound operator
@@ -179,7 +198,7 @@ func (v Verifier) AuthorizeIssuedAt(r *http.Request, body []byte) (time.Time, er
 	if !ok || tokenStr == "" {
 		return time.Time{}, fmt.Errorf("missing operator bearer token")
 	}
-	return verifyToken(v.Keys, tokenStr, r.Method, r.URL.Path, body,
+	return verifyToken(v.Keys, v.Audience, tokenStr, r.Method, r.URL.Path, body,
 		jwt.WithLeeway(v.ClockSkew), jwt.WithIssuedAt(), jwt.WithExpirationRequired())
 }
 
@@ -189,12 +208,13 @@ func (v Verifier) AuthorizeIssuedAt(r *http.Request, body []byte) (time.Time, er
 // read; the server that accepted the request enforced them. It still
 // requires exp−iat within MaxTokenValidity.
 func VerifyStored(keys []*ecdsa.PublicKey, token, method, path string, body []byte) error {
-	_, err := verifyToken(keys, token, method, path, body, jwt.WithoutClaimsValidation())
+	_, err := verifyToken(keys, "", token, method, path, body, jwt.WithoutClaimsValidation())
 	return err
 }
 
-// verifyToken returns the iat claim of a token it verified.
-func verifyToken(keys []*ecdsa.PublicKey, tokenStr, method, path string, body []byte, opts ...jwt.ParserOption) (time.Time, error) {
+// verifyToken returns the iat claim of a token it verified. A non-empty
+// audience must be the token's only aud.
+func verifyToken(keys []*ecdsa.PublicKey, audience, tokenStr, method, path string, body []byte, opts ...jwt.ParserOption) (time.Time, error) {
 	if len(keys) == 0 {
 		return time.Time{}, fmt.Errorf("no operator keys configured")
 	}
@@ -259,6 +279,12 @@ func verifyToken(keys []*ecdsa.PublicKey, tokenStr, method, path string, body []
 		want := base64.RawURLEncoding.EncodeToString(sum[:])
 		if subtle.ConstantTimeCompare([]byte(pbh), []byte(want)) != 1 {
 			return time.Time{}, fmt.Errorf("operator token %s does not match request body", claimPayloadBodyHash)
+		}
+		if audience != "" {
+			aud, _ := claims.GetAudience()
+			if len(aud) != 1 || subtle.ConstantTimeCompare([]byte(aud[0]), []byte(audience)) != 1 {
+				return time.Time{}, ErrTokenOtherInstance
+			}
 		}
 		return iat.Time, nil
 	}

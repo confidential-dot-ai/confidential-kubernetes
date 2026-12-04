@@ -13,3 +13,8 @@ var ErrTokenBeforeStart = errors.New("operator token issued too early: a Trust A
 // ErrTokenNotRecorded refuses a verified operator token that Trust Authority could not
 // record as spent. Trust Authority answers it with 503.
 var ErrTokenNotRecorded = errors.New("operator token could not be recorded as spent")
+
+// ErrTokenOtherInstance refuses an operator token whose aud claim does not
+// name the Trust Authority instance checking it. Trust Authority answers it
+// with 401 and names its instance in InstanceHeader.
+var ErrTokenOtherInstance = errors.New("operator token is not for this Trust Authority instance: sign it for the instance named in the " + InstanceHeader + " response header (a c8s CLI older than the Trust Authority does not)")
