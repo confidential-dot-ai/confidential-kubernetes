@@ -63,7 +63,7 @@ type Config struct {
 	// Validate checks an entry's payload beyond the chain's rules.
 	Validate func(cdschain.Body) error
 	// Attest is this replica's TEE evidence over 48 bytes of report data;
-	// nil serves no genesis evidence.
+	// nil serves no genesis or mesh CA evidence.
 	Attest func(ctx context.Context, reportData []byte) ([]byte, error)
 	// VerifyEvidence checks evidence Attest returned against pins and the
 	// report data. A chain with policy keys starts only with it.
@@ -142,6 +142,8 @@ type Replica struct {
 	indexed  int
 	// evidence is a pending replica's genesis evidence (attestGenesis).
 	evidence []byte
+	// caEvidence is the newest mesh CA evidence (attestCA).
+	caEvidence *CAEvidence
 	// resolutions are the signed resolutions of a chain with policy keys
 	// whose seq-1 the chain holds; they travel with a handoff.
 	resolutions []SignedResolution

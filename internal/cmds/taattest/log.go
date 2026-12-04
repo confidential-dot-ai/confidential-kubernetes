@@ -21,8 +21,11 @@ type LogSource interface {
 }
 
 const (
-	logPath      = wellKnownPrefix + "/log"
-	manifestPath = wellKnownPrefix + "/manifest"
+	logPath        = wellKnownPrefix + "/log"
+	manifestPath   = wellKnownPrefix + "/manifest"
+	caEvidencePath = wellKnownPrefix + "/ca-evidence"
+	// maxCAEvidenceBytes bounds a Trust Authority's mesh CA evidence answer.
+	maxCAEvidenceBytes = 256 << 10
 	// A log page holds at most maxLogEntries entries and maxLogPageBytes of
 	// them, and at least one entry when any is served.
 	maxLogEntries   = 32
@@ -80,6 +83,42 @@ func (s *Server) handleManifest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, m)
+}
+
+// handleCAEvidence relays the Trust Authority's mesh CA evidence. It checks
+// the shape only: a client verifies the evidence against the log's accepted
+// builds and requires it to bind the genesis CA key.
+func (s *Server) handleCAEvidence(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	e, err := s.readCAEvidence(r.Context())
+	if err != nil {
+		s.relayError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, e)
+}
+
+func (s *Server) readCAEvidence(ctx context.Context) (taha.CAEvidence, error) {
+	resp, err := s.cfg.Log.Get(ctx, taha.CAEvidencePath)
+	if err != nil {
+		return taha.CAEvidence{}, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return taha.CAEvidence{}, &upstreamError{status: resp.StatusCode}
+	}
+	var e taha.CAEvidence
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxCAEvidenceBytes+1))
+	if err == nil && len(data) > maxCAEvidenceBytes {
+		err = errors.New("the mesh CA evidence answer is too large")
+	}
+	if err == nil {
+		err = cdschain.DecodeStrict(data, &e)
+	}
+	if err == nil && (e.Cluster == "" || e.CAKey == "" || e.IssuedAt <= 0 || len(e.Evidence) == 0) {
+		err = errors.New("the mesh CA evidence answer is not mesh CA evidence")
+	}
+	return e, err
 }
 
 func (s *Server) relayError(w http.ResponseWriter, err error) {

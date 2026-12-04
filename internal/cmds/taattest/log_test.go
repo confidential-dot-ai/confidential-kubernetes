@@ -28,6 +28,7 @@ type fakeTA struct {
 	entries  []cdschain.Entry
 	status   int
 	manifest *taha.Manifest
+	evidence *taha.CAEvidence
 	reads    int
 }
 
@@ -53,6 +54,8 @@ func (f *fakeTA) Get(_ context.Context, path string) (*http.Response, error) {
 		_ = json.NewEncoder(rec).Encode(taha.Chain{Entries: page, Head: head})
 	case req.URL.Path == taha.ManifestPath && f.manifest != nil:
 		_ = json.NewEncoder(rec).Encode(f.manifest)
+	case req.URL.Path == taha.CAEvidencePath && f.evidence != nil:
+		_ = json.NewEncoder(rec).Encode(f.evidence)
 	default:
 		rec.WriteHeader(http.StatusNotFound)
 	}
@@ -267,16 +270,36 @@ func TestManifestRelay(t *testing.T) {
 	}
 }
 
+// The relay serves the replica's mesh CA evidence as it is, and refuses an
+// answer that is not evidence.
+func TestCAEvidenceRelay(t *testing.T) {
+	ta := largeChain(t, false, 1, 10)
+	ta.evidence = &taha.CAEvidence{Cluster: "lane", CAKey: "key", IssuedAt: 100, Evidence: []byte("quote")}
+	resp, body := getLog(t, logServer(t, ta).URL+caEvidencePath)
+	var got taha.CAEvidence
+	if err := cdschain.DecodeStrict(body, &got); resp.StatusCode != http.StatusOK || err != nil {
+		t.Fatalf("GET %s = %d %v", caEvidencePath, resp.StatusCode, err)
+	}
+	if got.CAKey != "key" || string(got.Evidence) != "quote" || got.IssuedAt != 100 || resp.Header.Get("Cache-Control") != "no-store" {
+		t.Errorf("GET %s = %+v, want the replica's evidence, no-store", caEvidencePath, got)
+	}
+	ta.evidence.Evidence = nil
+	if resp, _ := getLog(t, logServer(t, ta).URL+caEvidencePath); resp.StatusCode != http.StatusBadGateway {
+		t.Errorf("GET %s of an answer without evidence = %d, want 502", caEvidencePath, resp.StatusCode)
+	}
+}
+
 // A manifest route cannot shadow the relay.
 func TestLogPathsAreReserved(t *testing.T) {
 	m, err := routes.Parse([]byte(`{"schema":"c8s.routes/v1","revision":1,"notBefore":"2020-01-01T00:00:00Z","maxAgeSeconds":3600,"hosts":{"a.example":{"routes":[` +
 		`{"path":"/.well-known/c8s/log","match":"exact","backend":{"address":"10.0.0.1:80","workload":"w"}},` +
-		`{"path":"/.well-known/c8s/manifest","match":"prefix","backend":{"address":"10.0.0.1:80","workload":"w"}}]}}}`))
+		`{"path":"/.well-known/c8s/manifest","match":"prefix","backend":{"address":"10.0.0.1:80","workload":"w"}},` +
+		`{"path":"/.well-known/c8s/ca-evidence","match":"exact","backend":{"address":"10.0.0.1:80","workload":"w"}}]}}}`))
 	if err != nil {
 		t.Fatal(err)
 	}
 	table := routes.Compile(m, defaultReservedPaths)
-	for _, path := range []string{logPath, logPath + "?from=1", manifestPath} {
+	for _, path := range []string{logPath, logPath + "?from=1", manifestPath, caEvidencePath} {
 		req := httptest.NewRequest(http.MethodGet, "http://a.example"+path, nil)
 		if _, _, ok := table.Select(req); ok {
 			t.Errorf("a manifest route selects %s", path)

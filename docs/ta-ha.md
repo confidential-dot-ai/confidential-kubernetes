@@ -191,8 +191,9 @@ The router publishes the chain of every replica set, with or without policy keys
 
 - `GET /.well-known/c8s/log?from=N` answers `{"v":1,"cluster":"…","head":{"seq":n,"hash":"<hex>"},"entries":[{"body":"<base64>","sig":"<base64>"}]}`: the entries from seq `N` on (`from` defaults to 0), at most 32 and 4 MiB of them, and at least one when the chain holds one at or after `N`. `head` is a hint; a client's verified head is the last entry it verified.
 - `GET /.well-known/c8s/manifest` answers `{"v":1,"seq":n,"entry":{"body":"…","sig":"…"}}`: the newest policy entry. It is for inspection; a client that verifies reads the log.
+- `GET /.well-known/c8s/ca-evidence` answers `{"cluster":"…","ca_key":"<PEM>","issued_at":<unix seconds>,"evidence":"<base64>"}`: a replica's TEE evidence over `SHA-384("c8s-mesh-ca/v1" || 0x00 || u8(len(cluster)) || cluster || SHA-256(CA key SPKI DER) || u64be(issued_at))`. A replica takes it again every 10 minutes. It is an identity statement: a client verifies it against the accepted builds of the log, requires `ca_key` to be the genesis `ca_key`, and so learns the mesh CA from the Trust Authority's hardware evidence rather than from a file. It answers 503 until the replica holds its first evidence.
 
-Both answer 404 for a Trust Authority that is not a replica set, and the manifest before the first policy entry or in a chain without policy keys. They answer 503 while the replica serves no chain. The router's `ta-attest` sidecar relays them from the replica's `GET /ha/chain` and `GET /ha/manifest` and checks only their shape: the router is outside the trust a client places in the log, which verifies from its pin.
+Both answer 404 for a Trust Authority that is not a replica set, and the manifest before the first policy entry or in a chain without policy keys. They answer 503 while the replica serves no chain. The router's `ta-attest` sidecar relays them from the replica's `GET /ha/chain`, `GET /ha/manifest` and `GET /ha/ca-evidence` and checks only their shape: the router is outside the trust a client places in the log, which verifies from its pin.
 
 ## Reads, writes and gossip
 

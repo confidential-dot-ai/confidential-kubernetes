@@ -19,6 +19,7 @@ const (
 	EntriesPath         = "/ha/entries"
 	ChainPath           = "/ha/chain"
 	ManifestPath        = "/ha/manifest"
+	CAEvidencePath      = "/ha/ca-evidence"
 	StatusPath          = "/ha/status"
 	ResolvePath         = "/ha/resolve"
 	StoreCredentialPath = "/ha/store-credential"
@@ -184,6 +185,14 @@ func (r *Replica) Handler(authorize Authorizer) http.Handler {
 			}
 		}
 		writeJSON(w, http.StatusOK, Chain{Head: state.Head, Entries: r.entries(from, state.Head)})
+	})
+	mux.HandleFunc("GET "+CAEvidencePath, func(w http.ResponseWriter, _ *http.Request) {
+		e := r.CAEvidence()
+		if e == nil {
+			http.Error(w, "the replica holds no mesh CA evidence yet", http.StatusServiceUnavailable)
+			return
+		}
+		writeJSON(w, http.StatusOK, e)
 	})
 	mux.HandleFunc("GET "+ManifestPath, func(w http.ResponseWriter, req *http.Request) {
 		// Served while refusing, as the chain is.

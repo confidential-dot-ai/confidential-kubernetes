@@ -376,6 +376,7 @@ func (s *Server) Handler() http.Handler {
 	if s.cfg.Log != nil {
 		r.Method(http.MethodGet, logPath, s.perClient(s.relaying(http.HandlerFunc(s.handleLog))))
 		r.Method(http.MethodGet, manifestPath, s.perClient(s.relaying(http.HandlerFunc(s.handleManifest))))
+		r.Method(http.MethodGet, caEvidencePath, s.perClient(s.relaying(http.HandlerFunc(s.handleCAEvidence))))
 	}
 	return r
 }
