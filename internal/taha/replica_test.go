@@ -630,6 +630,36 @@ func TestRequestsUseThePolicyKeys(t *testing.T) {
 	}
 }
 
+// A resolution's token is also taken under the policy keys in force at its
+// seq-1, which sign the resolution: after a rotation at seq N, a fork at N
+// is resolved with a key of the set before it.
+func TestResolveTokenUnderTheKeysBeforeItsSeq(t *testing.T) {
+	s := newSet(t, 1)
+	s.bootstrap()
+	rotated := newKey(t)
+	pem, _ := cdschain.PublicKeyPEM(&rotated.PublicKey)
+	payload, _ := json.Marshal(cdschain.PolicyKeys{Keys: pem})
+	head := s.node(0).State().Head
+	if _, _, err := s.node(0).Submit(context.Background(), s.sign(cdschain.Body{Cluster: "lane", Seq: head.Seq + 1, Prev: head.Hash, Type: cdschain.TypePolicyKeys, Payload: payload})); err != nil {
+		t.Fatal(err)
+	}
+	// The authorizer takes only the genesis policy key.
+	h := s.node(0).Handler(func(_ *http.Request, _ []byte, keys []*ecdsa.PublicKey) error {
+		if slices.ContainsFunc(keys, func(k *ecdsa.PublicKey) bool { return k.Equal(&s.policy.PublicKey) }) {
+			return nil
+		}
+		return errors.New("no")
+	})
+	for seq, want := range map[uint64]int{head.Seq + 1: http.StatusUnprocessableEntity, head.Seq + 2: http.StatusUnauthorized} {
+		body, _ := json.Marshal(Resolution{Cluster: "lane", Slot: 0, Seq: seq, Keep: cdschain.Hash{7}, Drop: cdschain.Hash{8}})
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, ResolvePath, bytes.NewReader(body)))
+		if rec.Code != want {
+			t.Errorf("POST %s at seq %d under the genesis key: %d, want %d", ResolvePath, seq, rec.Code, want)
+		}
+	}
+}
+
 // A body that is not the JSON a route takes is refused with 400, one over
 // its cap with 413, and neither reaches the replica.
 func TestMalformedBodiesAreRefused(t *testing.T) {
