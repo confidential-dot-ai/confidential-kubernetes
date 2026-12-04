@@ -1,0 +1,65 @@
+# Runs the two integration harnesses of ci.yml inside a confidential VM, once
+# on Intel TDX and once on AMD SEV-SNP. Each job gets a fresh, attested VM as
+# its runner and the VM is deleted afterwards.
+#
+# The harnesses still use mock attestation here: what this adds over ci.yml is
+# the kernel, the CPU and the memory encryption of a real TEE under kind and
+# compose. It gates nothing yet.
+name: Integration (TEE)
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: ['.github/workflows/integration-tee.yml']
+
+concurrency:
+  group: integration-tee-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  integration:
+    name: Integration (${{ matrix.tee }})
+    # A fork's pull request never reaches these runners.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {tee: tdx, runner: cloud-tdx, device: /dev/tdx_guest}
+          - {tee: sev-snp, runner: cloud-snp, device: /dev/sev-guest}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Check the runner is a ${{ matrix.tee }} guest
+        env:
+          DEVICE: ${{ matrix.device }}
+        run: |
+          [ -c "$DEVICE" ] || { echo "::error::no $DEVICE: this runner is not the TEE the job names"; exit 1; }
+          uname -r
+
+      # The runner is the actions-runner image, which lacks what a hosted
+      # runner brings. kubectl is pinned by sha256.
+      - name: Install the tools the harnesses need
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends make gcc libc6-dev jq openssl python3 curl ca-certificates
+          curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/kubectl" https://dl.k8s.io/release/v1.34.13/bin/linux/amd64/kubectl
+          echo "b4bb494e9466a7a94bb851414548bc0d3e2f8da90757e6eccc3371e648648591  $RUNNER_TEMP/kubectl" | sha256sum -c -
+          sudo install "$RUNNER_TEMP/kubectl" /usr/local/bin/kubectl
+
+      - uses: ./.github/actions/setup-go-c8s
+
+      - uses: ./.github/actions/setup-kind-harness
+
+      - name: Run the integration harness
+        run: make test-integration
+
+      - name: Run the cluster integration harness
+        if: ${{ !cancelled() }}
+        run: make test-integration-cluster
