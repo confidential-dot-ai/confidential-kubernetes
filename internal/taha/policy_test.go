@@ -199,6 +199,15 @@ func TestPolicyGenesisEvidence(t *testing.T) {
 	}
 }
 
+func chainHead(t *testing.T, entries []cdschain.Entry) cdschain.Head {
+	t.Helper()
+	state, err := cdschain.Verify(entries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return state.Head
+}
+
 // signedHandoff is what giver hands joiner of a chain with policy keys:
 // giver's chain and CA key, signed with signer as the giver of slot from.
 func signedHandoff(t *testing.T, giver, joiner *node, signer *ecdsa.PrivateKey, from int) Handoff {
@@ -215,12 +224,8 @@ func signedHandoff(t *testing.T, giver, joiner *node, signer *ecdsa.PrivateKey, 
 	if h.CAKey, err = sealToMember(joiner.memberPEM, "lane", keyPEM); err != nil {
 		t.Fatal(err)
 	}
-	state, err := cdschain.Verify(h.Entries)
-	if err != nil {
-		t.Fatal(err)
-	}
 	if signer != nil {
-		if h.Sig, err = operatorauth.SignDetached(signer, handoffSigned("lane", state.Head, h.CAKey)); err != nil {
+		if h.Sig, err = operatorauth.SignDetached(signer, handoffSigned("lane", chainHead(t, h.Entries), h.CAKey)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -231,13 +236,13 @@ func signedHandoff(t *testing.T, giver, joiner *node, signer *ecdsa.PrivateKey, 
 // a member of another slot signed, and learns dropped entries only from
 // resolutions a policy key signed.
 func TestPolicyHandoff(t *testing.T) {
-	resolution := func(t *testing.T, key *ecdsa.PrivateKey, drop cdschain.Hash) SignedResolution {
-		sig, err := SignResolution(key, "lane", 1, cdschain.Hash{7}, drop)
+	resolution := func(t *testing.T, key *ecdsa.PrivateKey, seq uint64, drop cdschain.Hash) SignedResolution {
+		sig, err := SignResolution(key, "lane", seq, cdschain.Hash{7}, drop)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return SignedResolution{
-			Seq:       1,
+			Seq:       seq,
 			Keep:      cdschain.Hash{7},
 			Drop:      drop,
 			PolicySig: sig,
@@ -268,6 +273,29 @@ func TestPolicyHandoff(t *testing.T) {
 			},
 		},
 		{
+			name: "signed at another head",
+			handoff: func(t *testing.T, s *set) Handoff {
+				h := signedHandoff(t, s.node(0), s.node(1), nil, 0)
+				var err error
+				if h.Sig, err = operatorauth.SignDetached(s.node(0).member, handoffSigned("lane", chainHead(t, h.Entries[:1]), h.CAKey)); err != nil {
+					t.Fatal(err)
+				}
+				return h
+			},
+		},
+		{
+			name: "naming a giver slot past the members",
+			handoff: func(t *testing.T, s *set) Handoff {
+				return signedHandoff(t, s.node(0), s.node(1), s.node(0).member, 3)
+			},
+		},
+		{
+			name: "naming a negative giver slot",
+			handoff: func(t *testing.T, s *set) Handoff {
+				return signedHandoff(t, s.node(0), s.node(1), s.node(0).member, -1)
+			},
+		},
+		{
 			name: "signed by the joiner as its own giver",
 			handoff: func(t *testing.T, s *set) Handoff {
 				return signedHandoff(t, s.node(0), s.node(1), s.node(1).member, 1)
@@ -293,15 +321,29 @@ func TestPolicyHandoff(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				return Handoff{Entries: []cdschain.Entry{genesis}, CACert: certPEM, CAKey: sealed}
+				// The giver signs the chain it hands; the genesis evidence binds another CA key.
+				sig, err := operatorauth.SignDetached(s.node(0).member, handoffSigned("lane", chainHead(t, []cdschain.Entry{genesis}), sealed))
+				if err != nil {
+					t.Fatal(err)
+				}
+				return Handoff{Entries: []cdschain.Entry{genesis}, CACert: certPEM, CAKey: sealed, Sig: sig}
 			},
 		},
 		{
 			name: "with a signed resolution",
 			handoff: func(t *testing.T, s *set) Handoff {
 				h := signedHandoff(t, s.node(0), s.node(1), s.node(0).member, 0)
-				h.Resolutions = []SignedResolution{resolution(t, s.policy, cdschain.Hash{8})}
+				h.Resolutions = []SignedResolution{resolution(t, s.policy, 1, cdschain.Hash{8})}
 				h.Dropped = map[cdschain.Hash]uint64{{9}: 1}
+				return h
+			},
+			ok: true,
+		},
+		{
+			name: "with a signed resolution of the seq after the handed head",
+			handoff: func(t *testing.T, s *set) Handoff {
+				h := signedHandoff(t, s.node(0), s.node(1), s.node(0).member, 0)
+				h.Resolutions = []SignedResolution{resolution(t, s.policy, uint64(len(h.Entries)), cdschain.Hash{8})}
 				return h
 			},
 			ok: true,
@@ -310,7 +352,7 @@ func TestPolicyHandoff(t *testing.T) {
 			name: "with a resolution an operator key signed",
 			handoff: func(t *testing.T, s *set) Handoff {
 				h := signedHandoff(t, s.node(0), s.node(1), s.node(0).member, 0)
-				h.Resolutions = []SignedResolution{resolution(t, s.operator, cdschain.Hash{8})}
+				h.Resolutions = []SignedResolution{resolution(t, s.operator, 1, cdschain.Hash{8})}
 				return h
 			},
 		},
@@ -318,7 +360,7 @@ func TestPolicyHandoff(t *testing.T) {
 			name: "with a resolution dropping an entry the chain holds",
 			handoff: func(t *testing.T, s *set) Handoff {
 				h := signedHandoff(t, s.node(0), s.node(1), s.node(0).member, 0)
-				h.Resolutions = []SignedResolution{resolution(t, s.policy, h.Entries[1].Hash())}
+				h.Resolutions = []SignedResolution{resolution(t, s.policy, 1, h.Entries[1].Hash())}
 				return h
 			},
 		},
@@ -351,6 +393,9 @@ func TestPolicyHandoff(t *testing.T) {
 			}
 			if _, ok := n.dropped[cdschain.Hash{9}]; ok {
 				t.Error("the joiner dropped an entry no signed resolution names")
+			}
+			if !slices.Equal(n.resolutions, h.Resolutions) {
+				t.Errorf("the joiner keeps resolutions %+v, want %+v to hand on", n.resolutions, h.Resolutions)
 			}
 		})
 	}
@@ -561,6 +606,8 @@ func TestMayHand(t *testing.T) {
 		return s.sign(cdschain.Body{Cluster: "lane", Seq: seq, Prev: prev.Hash(), Type: cdschain.TypeMember, Payload: payload})
 	}
 	renamed := member(genesis, 1, other)
+	payload, _ := json.Marshal(cdschain.Member{Slot: 2, Key: other})
+	slot2 := s.sign(cdschain.Body{Cluster: "lane", Seq: 2, Prev: renamed.Hash(), Type: cdschain.TypeMember, Payload: payload})
 	back := member(renamed, 2, g.Members[1])
 	head := func(e cdschain.Entry, seq uint64) cdschain.Head {
 		return cdschain.Head{V: 1, Cluster: "lane", Seq: seq, Hash: e.Hash()}
@@ -597,6 +644,13 @@ func TestMayHand(t *testing.T) {
 		{
 			name:  "a member entry done",
 			chain: []cdschain.Entry{genesis, renamed},
+			done:  []cdschain.Head{head(renamed, 1)},
+			key:   other,
+			want:  true,
+		},
+		{
+			name:  "a member entry done, under a newer entry of another slot",
+			chain: []cdschain.Entry{genesis, renamed, slot2},
 			done:  []cdschain.Head{head(renamed, 1)},
 			key:   other,
 			want:  true,
