@@ -135,6 +135,8 @@ Entry types:
 | `secret` | a secret path and the hash of its sealed value, or none to delete it | an operator key |
 | `policy-keys` | the new policy keys; only in a chain with policy keys | a current policy key |
 
+In a chain with policy keys, policy entries and `member` entries have other signers: see [Policy keys](#policy-keys).
+
 Notes on the rules:
 - All accepted builds use the same TEE family and Trust Authority launch file. Each pin
   includes that family's required guest registers; TDX pins need RTMR[1] and
@@ -409,7 +411,8 @@ c8s ta ha submit-policy \
 ```
 
 Submission verifies the policy log, the recorded acknowledged-head floor and the
-entry's signature under the operator keys at its predecessor. It requires
+entry's signature under the keys in force at its predecessor: the policy keys
+in a chain with policy keys, the operator keys otherwise. It requires
 attested HTTPS and sends the file's exact bytes without rewriting or signing.
 It leaves the input file and verified-chain cache unchanged.
 Without a record for the cluster, submission is first use and checks no
