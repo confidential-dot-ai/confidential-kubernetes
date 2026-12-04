@@ -41,7 +41,7 @@ The Kubernetes store is the control plane the workers join, outside every TEE, a
 `c8s worker control-plane credentials` also writes `c8s-cds-store.kubeconfig`, a token of that account, which `c8s ta ha store-credential --file` posts to the replicas.
 Each replica must reach the API server it names.
 
-The credential is not measured. A replica verifies every entry it reads and moves the head by compare-and-swap, so a wrong or leaked credential can cost the set its availability and cannot forge an entry. `store-credential` posts under an operator signature, replaces a credential a replica already holds, and stops at the first replica that refuses: run it again until every replica takes it. Posting a new credential changes what the replicas use; the old token stays valid until it is revoked in Kubernetes.
+The credential is not measured. A replica verifies every entry it reads and moves the head by compare-and-swap, so a wrong or leaked credential can cost the set its availability and cannot forge an entry. `store-credential` posts under a `--policy-key` signature (a launch file key before the replica holds a chain), replaces a credential a replica already holds, and stops at the first replica that refuses: run it again until every replica takes it. Posting a new credential changes what the replicas use; the old token stays valid until it is revoked in Kubernetes.
 
 ### Signed policy input from Kubernetes
 
@@ -110,7 +110,7 @@ requires initial node pins.
 3. Create the worker document with that Trust Authority pin and the genesis entry in
    `ta.chain`. Run [`c8s ta ha accept-node`](launch-configuration.md#admitting-a-worker-document)
    with the document and worker image measurements. The signed entry admits
-   that image bound to the document's exact digest.
+   that image, embedding the document.
 4. Launch the worker with that document. Until its admission commits, Trust Authority
    refuses its node certificate and attested inventory callbacks. Changing the
    document requires another admission.

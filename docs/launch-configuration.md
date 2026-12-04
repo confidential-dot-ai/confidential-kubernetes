@@ -59,7 +59,7 @@ family. The command then creates the first nonempty set:
 ```sh
 c8s ta ha accept-node \
     --url https://ta-1.example.org:8443 \
-    --operator-key operator.key \
+    --policy-key policy.key \
     --image-policy-file ta-pin.json \
     --worker-document worker.yaml \
     --worker-image worker-image.json
@@ -70,11 +70,11 @@ c8s ta ha accept-node \
 | `--worker-document` | The worker document, read once. Its `ta.chain` must name an entry of the set's chain, and its `ta.measurements` must pin exactly a Trust Authority build the chain accepts. |
 | `--worker-image` | The worker image's measurements, as `c8s measurements derive` writes them: the TEE family of the set in force, and no launch binding. |
 
-The entry certifies, under `schema_version` `"2"`, every node image the chain
-certifies now (the TA configuration's `nodes` before the first `nodes`
-entry), unchanged, followed by each `--worker-image` entry with
-`launch_file_digest` set to the document's digest (SHA-256 on SEV-SNP, SHA-384
-on TDX) and the digest's first 12 hex digits appended to its name.
+The entry certifies, under `schema_version` `"2"`, every node image the
+chain's newest `nodes` entry names (none before the first one), unchanged,
+followed by each `--worker-image` entry embedding the document as its
+`launch_file`, with the first 12 hex digits of the document's digest
+(SHA-256 on SEV-SNP, SHA-384 on TDX) appended to its name.
 
 Nothing is written if a check fails: the document breaks the rules above,
 pins another chain or a Trust Authority build the chain does not accept, the set in force
@@ -267,9 +267,10 @@ set, which carries the entries of the injected sidecars, the router and volumed
 c8s allowlist components add component-set-<TEE>.json \
   --url https://<TA_ADDRESS> \
   --image-policy-file ta-pin.json \
-  --operator-key operator.key
+  --policy-key policy.key
 ```
 
+With a single Trust Authority, sign with `--operator-key` instead.
 `component-set-<TEE>.json` is the asset of the release the worker
 image was built from, for the CPU TEE the workers boot, `<TEE>` being `tdx` or
 `sev-snp`; verify it against the `componentSets` of that release's signed

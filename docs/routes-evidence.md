@@ -163,8 +163,12 @@ manifest that has gone stale — the
 `routes_stale` state above, where no poll has succeeded within `maxAgeSeconds` —
 is still the applied manifest, so it is still published and still routes.
 Publication is off by default because the manifest names hosts, backends and
-workload names; without it, clients pin the digest. A baked node always
-publishes, so keep private names out of its manifest.
+workload names; without it, clients pin the digest. It keeps the manifest
+private only with a single Trust Authority: a router fronting a replica set
+always publishes the set's chain, route manifest included, at
+`/.well-known/c8s/log` ([ta-ha.md](ta-ha.md#public-chain-and-mesh-ca-evidence)).
+A baked node always publishes, so keep private names out of its manifest, and
+out of a replica set's.
 
 An independent verifier checks the envelope in this order: the token is a JWS
 whose algorithm matches the operator key's curve; it carries `iat` and `exp`

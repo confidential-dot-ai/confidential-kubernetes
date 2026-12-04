@@ -50,7 +50,7 @@ C8s assigns them under its own Private Enterprise Number:
 | `…1.5` | A leaf whose attested container set matched exactly one allowlist entry, a Pod CVM's included ([armtls.md](armtls.md#pod-cvm-issuance)) | The matched entry name, and the allowlist snapshot the match was decided under | The router, before it writes a request to a workload backend; `c8s verify --workload` and `--allowlist` |
 | `…1.9` | A Pod CVM leaf whose verified Pod claims name a client document | SHA-256 of the client document the Pod's signed assignment carried | Mesh peers, through `armtls.Peer`; `c8s verify --client-document` |
 | `…1.11` | A leaf whose pod is on at least one component set in force ([armtls.md](armtls.md#sandbox-identity)) | The newest of those sets: its release version and the digest of its entries | `c8s verify`, which prints it |
-| `…1.12` | A leaf carrying `…1.5`, issued by a replica set whose chain has policy keys ([ta-ha.md](ta-ha.md#policy-keys)) | The replica's chain head when it issued the leaf | Clients that verify the cluster's policy log, through `armtls.HeadStampFromCert` |
+| `…1.12` | A leaf carrying `…1.5`, issued by a replica set ([ta-ha.md](ta-ha.md#policy-keys)) | The replica's chain head when it issued the leaf | Clients that verify the cluster's policy log, through `armtls.HeadStampFromCert` |
 
 A leaf is signed by the mesh CA, so `…1.2`, `…1.4`, `…1.5`, `…1.9`, `…1.11` and `…1.12` are statements by
 the TA: they are worth nothing on a certificate whose chain the reader has not
