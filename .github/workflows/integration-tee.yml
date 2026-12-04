@@ -77,9 +77,9 @@ jobs:
       - uses: ./.github/actions/setup-kind-harness
 
       - name: Run the integration harness
-        if: ${{ false }}
+        if: github.event_name == 'diagnosing'
         run: make test-integration
 
       - name: Run the cluster integration harness
-        if: ${{ false }}
+        if: github.event_name == 'diagnosing'
         run: make test-integration-cluster
