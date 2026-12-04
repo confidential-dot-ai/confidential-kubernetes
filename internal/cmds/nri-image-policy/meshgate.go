@@ -85,7 +85,7 @@ type protectedPod struct {
 	kubeNamespace   string
 	roleLaunches    []roleLaunch
 	// exitEntry is the allowlist entry whose exits the pod was granted, and
-	// exits those exits: fixed for the pod's life once granted.
+	// exits those exits: never changed once granted.
 	exitEntry string
 	exits     []exit
 	// guarded is set once an exit guard may be installed for the namespace,
@@ -502,6 +502,17 @@ func (g *meshGate) grantedExits(sandboxID string) []exit {
 	return nil
 }
 
+// heldExits is the entry whose exits a protected sandbox holds, and those
+// exits; "" when it holds none.
+func (g *meshGate) heldExits(sandboxID string) (string, []exit) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if state := g.pods[sandboxID]; state != nil && state.refusal == nil {
+		return state.exitEntry, state.exits
+	}
+	return "", nil
+}
+
 // lockStarts holds a protected sandbox's container starts one at a time,
 // from the exit decision to the inventory record. A sandbox off the record
 // needs no lock: it holds no exit, and the startup gate refuses it.
@@ -519,8 +530,8 @@ func (g *meshGate) lockStarts(pod *api.PodSandbox) func() {
 // bindEntry applies the exit decision for a workload container about to start
 // in a protected pod (decideExits): it refuses the container, grants the
 // entry's exits, or holds a pod with exits to the entry they came from. The
-// exits are fixed for the pod's life: an allowlist change applies to the next
-// pod.
+// exits are granted once and never widened: an allowlist change that no longer
+// grants them ends the pod (endPodsPastTheirExits).
 func (g *meshGate) bindEntry(pod *api.PodSandbox, decision exitDecision) error {
 	// A pod CVM's egress is its own ruleset's (ruleset.Policy.Pod): no entry's
 	// exits are granted there, and none hold a container back.

@@ -225,6 +225,14 @@ connection tracking records, such as kube-proxy in iptables or nftables mode.
 It does not cover a translation made in eBPF, such as Cilium's own Service load
 balancing, which never passes the node's netfilter hooks.
 
+A running pod keeps its exits only while the allowlist in force grants them.
+Under `fail-closed`, a write that removes the entry, drops or narrows an exit
+the pod holds, or lets another entry admit the pod's containers too ends the
+pod on each node within `--allowlist-node-delay` plus one refresh interval, and
+its controller replaces it under the exits in force. A write that keeps or
+widens the entry's exits leaves running pods as they are; the wider exits apply
+to the next pod.
+
 ## `hostPorts`
 
 The ports a pod this entry claims publishes on the node's own address. A
