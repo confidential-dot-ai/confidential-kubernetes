@@ -3,7 +3,6 @@ package cdschain
 import (
 	"crypto/ecdsa"
 	"crypto/sha256"
-	"encoding/hex"
 	"time"
 )
 
@@ -12,8 +11,9 @@ const eventDomain = "c8s-log-event/v1\x00"
 const (
 	// MaxRouterLeafSpan bounds the validity of a router leaf.
 	MaxRouterLeafSpan = time.Minute
-	// ClockAllowance bounds how far a leaf's notBefore may be ahead of the
-	// client's clock.
+	// ClockAllowance bounds how far a time a client checks, a router leaf's
+	// notBefore or the issue time of mesh CA evidence, may be ahead of its
+	// clock.
 	ClockAllowance = 5 * time.Minute
 )
 
@@ -25,8 +25,7 @@ func EventDigest(entryHash [sha256.Size]byte) [sha256.Size]byte {
 
 // EventLine is the journal line of EventDigest: "sha256:<hex>".
 func EventLine(entryHash [sha256.Size]byte) string {
-	d := EventDigest(entryHash)
-	return "sha256:" + hex.EncodeToString(d[:])
+	return sha256Name(EventDigest(entryHash))
 }
 
 // CheckLeaf bounds a router leaf's validity: at most MaxRouterLeafSpan long,
@@ -117,10 +116,10 @@ func (l *Log) CheckState(position uint64, stamp Ref, allowlist, routes [sha256.S
 	if err != nil {
 		return err
 	}
-	if want := "sha256:" + hex.EncodeToString(allowlist[:]); at.Manifest.Allowlist != want {
+	if want := sha256Name(allowlist); at.Manifest.Allowlist != want {
 		return fail(CodeStateMismatch, "allowlist %s is not the allowlist %q of entry %d at head stamp %s", want, at.Manifest.Allowlist, at.Seq, stamp)
 	}
-	wantRoutes := "sha256:" + hex.EncodeToString(routes[:])
+	wantRoutes := sha256Name(routes)
 	for _, e := range l.Policy {
 		if e.Seq >= position && e.Manifest.Routes == wantRoutes {
 			return nil

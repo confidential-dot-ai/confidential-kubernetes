@@ -42,10 +42,9 @@ const (
 const (
 	// RenewInterval is how often a replica attests its mesh CA key again.
 	RenewInterval = 10 * time.Minute
-	// MaxAge is the oldest evidence a client accepts, and ClockAllowance how
-	// far ahead of its clock.
-	MaxAge         = 30 * time.Minute
-	ClockAllowance = 5 * time.Minute
+	// MaxAge is the oldest evidence a client accepts; cdschain.ClockAllowance
+	// bounds how far ahead of its clock.
+	MaxAge = 30 * time.Minute
 	// maxPages bounds the pages a client reads; a page holds at most 32 entries.
 	maxPages = 4096
 )
@@ -281,7 +280,7 @@ func (e CAEvidence) Check(chain *Chain, now time.Time) (*x509.Certificate, []byt
 	switch age := now.Sub(time.Unix(e.IssuedAt, 0)); {
 	case age > MaxAge:
 		return nil, nil, fmt.Errorf("the Trust Authority's evidence was taken %s ago, more than %s", age.Round(time.Second), MaxAge)
-	case age < -ClockAllowance:
+	case age < -cdschain.ClockAllowance:
 		return nil, nil, fmt.Errorf("the Trust Authority's evidence is dated %s ahead of this clock", (-age).Round(time.Second))
 	}
 	reportData, err := ReportData(e.Cluster, key, e.Genesis, e.Head, e.IssuedAt)
