@@ -17,6 +17,8 @@ func RefuseOperatorToken(w http.ResponseWriter, err error) {
 		http.Error(w, operatorauth.ErrTokenReused.Error(), http.StatusConflict)
 	case errors.Is(err, operatorauth.ErrTokenBeforeStart):
 		http.Error(w, operatorauth.ErrTokenBeforeStart.Error(), http.StatusUnauthorized)
+	case errors.Is(err, operatorauth.ErrTokenOtherInstance):
+		http.Error(w, operatorauth.ErrTokenOtherInstance.Error(), http.StatusUnauthorized)
 	case errors.Is(err, operatorauth.ErrTokenNotRecorded):
 		http.Error(w, operatorauth.ErrTokenNotRecorded.Error(), http.StatusServiceUnavailable)
 	default:
