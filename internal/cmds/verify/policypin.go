@@ -153,13 +153,13 @@ type LogEntryReport struct {
 	Manifest *cdschain.Manifest `json:"manifest,omitempty"`
 }
 
-// signerRoles names who signs each entry type. Only a policy entry's
-// signature is the client's to verify.
-var signerRoles = map[string]string{
-	"genesis":       "operator key (not verified by the client)",
-	"operator-keys": "operator key (not verified by the client)",
-	"secret":        "operator key (not verified by the client)",
-	"member":        "member key (not verified by the client)",
+// signerRoles names who signs each entry type. The client verifies every
+// signature, as replicas do; a policy entry's signer is the one the pin names.
+var signerRoles = map[cdschain.Type]string{
+	cdschain.TypeGenesis:      "operator key (verified)",
+	cdschain.TypeOperatorKeys: "operator key (verified)",
+	cdschain.TypeSecret:       "operator key (verified)",
+	cdschain.TypeMember:       "member key (verified)",
 }
 
 // runPolicyPin verifies the router at cfg.url against the policy log of the
@@ -513,7 +513,7 @@ func logEntries(v *cdschain.Verifier) []LogEntryReport {
 	}
 	var entries []LogEntryReport
 	for _, e := range l.Entries() {
-		r := LogEntryReport{Seq: e.Seq, Hash: hex.EncodeToString(e.Hash[:]), Type: string(e.Type), Signer: signerRoles[string(e.Type)]}
+		r := LogEntryReport{Seq: e.Seq, Hash: hex.EncodeToString(e.Hash[:]), Type: string(e.Type), Signer: signerRoles[e.Type]}
 		if m, ok := manifests[e.Seq]; ok {
 			r.Signer, r.Manifest = "policy key (verified)", &m
 		}

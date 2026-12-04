@@ -36,19 +36,6 @@ const (
 	maxUpstreamPage = 32 * cdschain.MaxEntryBytes * 2
 )
 
-// logPage is the public log page.
-type logPage struct {
-	V       int              `json:"v"`
-	Cluster string           `json:"cluster"`
-	Head    logHead          `json:"head"`
-	Entries []cdschain.Entry `json:"entries"`
-}
-
-type logHead struct {
-	Seq  uint64        `json:"seq"`
-	Hash cdschain.Hash `json:"hash"`
-}
-
 // upstreamError is a Trust Authority answer other than 200.
 type upstreamError struct{ status int }
 
@@ -88,10 +75,10 @@ func (s *Server) handleLog(w http.ResponseWriter, r *http.Request) {
 	if entries == nil {
 		entries = []cdschain.Entry{}
 	}
-	writeJSON(w, http.StatusOK, logPage{
+	writeJSON(w, http.StatusOK, cdschain.Page{
 		V:       1,
 		Cluster: page.head.Cluster,
-		Head:    logHead{Seq: page.head.Seq, Hash: page.head.Hash},
+		Head:    cdschain.PageRef{Seq: page.head.Seq, Hash: page.head.Hash},
 		Entries: entries,
 	})
 }
