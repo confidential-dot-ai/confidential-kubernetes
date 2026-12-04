@@ -25,9 +25,9 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/routes"
 )
 
-// fakeTA answers the replica set API: chain two entries a page, the paths it
-// holds as they are, and status for the others. failing answers a path, query
-// aside, with its status.
+// fakeTA answers the replica set API: chain two entries a page under its
+// head, the paths it holds as they are, and status for the others. failing
+// answers a path, query aside, with its status.
 type fakeTA struct {
 	mu      sync.Mutex
 	chain   []cdschain.Entry
@@ -50,7 +50,11 @@ func (f *fakeTA) Get(_ context.Context, path string) (*http.Response, error) {
 		rec.WriteHeader(f.failing[route])
 	case isChain && f.chain != nil:
 		n, _ := strconv.Atoi(from)
-		_ = json.NewEncoder(rec).Encode(taha.Chain{Entries: f.chain[min(n, len(f.chain)):min(n+2, len(f.chain))]})
+		page := taha.Chain{Entries: f.chain[min(n, len(f.chain)):min(n+2, len(f.chain))]}
+		if len(f.chain) > 0 {
+			page.Head = cdschain.Head{Seq: uint64(len(f.chain) - 1), Hash: f.chain[len(f.chain)-1].Hash()}
+		}
+		_ = json.NewEncoder(rec).Encode(page)
 	case f.answers[path] != "":
 		_, _ = rec.WriteString(f.answers[path])
 	default:
@@ -181,6 +185,82 @@ func TestPublicationRefresh(t *testing.T) {
 	ta.set(other, http.StatusInternalServerError)
 	if got := read(); len(got) != 7 {
 		t.Errorf("with the Trust Authority failing: %d entries; want the 7 held", len(got))
+	}
+}
+
+// forkChain is prefix followed by n entries signed apart from the ones a
+// chain made by testChain holds at the same seqs.
+func forkChain(t *testing.T, prefix []cdschain.Entry, n int) []cdschain.Entry {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chain := slices.Clone(prefix)
+	for range n {
+		seq := len(chain)
+		body := cdschain.Body{Cluster: "lane", Seq: uint64(seq), Prev: chain[seq-1].Hash(), Type: cdschain.TypeRoutes, Payload: json.RawMessage(`{"fork":true}`)}
+		e, err := cdschain.Sign(key, body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		chain = append(chain, e)
+	}
+	return chain
+}
+
+// The copy follows a Trust Authority whose chain no longer extends it, as
+// after a fork resolution or a re-root, whatever the new chain's length.
+func TestPublicationFollowsAChainThatDroppedEntries(t *testing.T) {
+	held := testChain(t, "lane", 6)
+	tests := []struct {
+		name  string
+		chain []cdschain.Entry
+	}{
+		{name: "cut", chain: held[:3]},
+		{name: "cut_then_extended", chain: forkChain(t, held[:3], 1)},
+		{name: "cut_then_regrown_to_the_same_length", chain: forkChain(t, held[:3], 3)},
+		{name: "rerooted_shorter", chain: testChain(t, "lane", 2)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ta := &fakeTA{chain: held, answers: map[string]string{taha.CAEvidencePath: evidenceOf(t, held, 5, 1)}}
+			p := newPublication(ta)
+			if _, err := p.currentEvidence(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			head := len(tt.chain) - 1
+			ta.set(tt.chain, 0)
+			ta.answers = map[string]string{taha.CAEvidencePath: evidenceOf(t, tt.chain, head, 2)}
+			p.fetched = time.Time{}
+			got, err := p.currentChain(t.Context())
+			if err != nil || !slices.EqualFunc(got.Entries, tt.chain, func(a, b cdschain.Entry) bool { return a.Hash() == b.Hash() }) {
+				t.Fatalf("currentChain() = %d entries, %v; want the Trust Authority's %d", len(got.Entries), err, len(tt.chain))
+			}
+			evidence, err := p.currentEvidence(t.Context())
+			var e published.CAEvidence
+			if err != nil || json.Unmarshal(evidence, &e) != nil || e.IssuedAt != 2 {
+				t.Errorf("currentEvidence() = %q, %v; want the evidence naming head %d", evidence, err, head)
+			}
+		})
+	}
+}
+
+// A refresh of a chain that has not moved reads one empty page.
+func TestPublicationRefreshOfAnUnchangedChain(t *testing.T) {
+	chain := testChain(t, "lane", 6)
+	ta := &fakeTA{chain: chain, answers: map[string]string{taha.CAEvidencePath: evidenceOf(t, chain, 5, 1)}}
+	p := newPublication(ta)
+	if _, err := p.currentChain(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	ta.set(chain, 0)
+	p.fetched = time.Time{}
+	if _, err := p.currentChain(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{taha.CAEvidencePath, taha.ChainPath + "?from=6"}; !slices.Equal(ta.asked, want) {
+		t.Errorf("the Trust Authority was asked %v, want %v", ta.asked, want)
 	}
 }
 

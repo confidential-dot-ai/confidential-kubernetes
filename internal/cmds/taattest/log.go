@@ -156,6 +156,12 @@ func (p *publication) readChain(ctx context.Context) (*taha.Chain, error) {
 			return nil, fmt.Errorf("a chain page: %w", err)
 		}
 		if len(page.Entries) == 0 {
+			// A replica cut by a resolution or re-rooted serves nothing at
+			// the copy's length: only its head shows the copy is not its chain.
+			if len(entries) > 0 && (page.Head.Seq != uint64(len(entries)-1) || page.Head.Hash != entries[len(entries)-1].Hash()) {
+				entries = nil
+				continue
+			}
 			return &taha.Chain{Entries: entries, Head: page.Head}, nil
 		}
 		if len(entries) > 0 {
