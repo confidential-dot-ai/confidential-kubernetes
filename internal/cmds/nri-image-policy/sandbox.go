@@ -341,12 +341,12 @@ func hostBinds(pod *api.PodSandbox, ctr *api.Container, own enforcerMounts, moun
 	return out
 }
 
-// stagedVolume reports whether src is under the directories where the kubelet
-// stages the pod's volumes, which a node path can reach through a hostPath
-// subPath or a local PV.
+// stagedVolume reports whether src is at or under the directories where the
+// kubelet stages the pod's volumes, which a node path can reach through a
+// hostPath subPath or a local PV.
 func stagedVolume(pod *api.PodSandbox, src string) bool {
 	dir := kubeletRoot + "/pods/" + pod.GetUid() + "/"
-	return strings.HasPrefix(src, dir+"volumes/") || strings.HasPrefix(src, dir+"volume-subpaths/")
+	return strings.HasPrefix(src+"/", dir+"volumes/") || strings.HasPrefix(src+"/", dir+"volume-subpaths/")
 }
 
 // ownedVolumeBind reports whether mounts holds evidence for source at

@@ -1100,6 +1100,13 @@ func TestForeignBackedSubpathIsAHostBind(t *testing.T) {
 	if got := observeSandbox(sandboxedPod(), ctr, enforcerMounts{}, nil, noBindGrant{}, cdiExpansion{}).HostBinds; !slices.Contains(got, subpath) {
 		t.Fatalf("observeSandbox(no evidence).HostBinds = %v, want it to list %s", got, subpath)
 	}
+	// A bind of a whole staging directory carries every volume staged in it.
+	for _, dir := range []string{podDir + "/volumes", podDir + "/volume-subpaths"} {
+		ctr := container(&api.Mount{Type: "bind", Source: dir, Destination: "/mnt/c8s-data/all", Options: []string{"rbind", "rw"}})
+		if got := observeSandbox(sandboxedPod(), ctr, enforcerMounts{}, observe(ctr), noBindGrant{}, cdiExpansion{}).HostBinds; !slices.Equal(got, []string{dir}) {
+			t.Fatalf("observeSandbox(bind of %s).HostBinds = %v, want it listed", dir, got)
+		}
+	}
 	// A custom terminationMessagePath is class host but the pod's own file.
 	termination := &api.Mount{Type: "bind", Source: podDir + "/containers/app/abc", Destination: "/tmp/termination", Options: []string{"rbind", "rw"}}
 	ctr = container(termination)
