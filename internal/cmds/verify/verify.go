@@ -128,7 +128,8 @@ type config struct {
 	trustOperatorKeys  string
 	fetchAllowlists    string
 
-	tdxCollateralProfile string
+	tdxCollateralProfile  string
+	intelCollateralMirror string
 
 	output       string
 	showEvidence bool
@@ -166,8 +167,9 @@ bare report from AMD KDS (bounded by --timeout), so the machine running it needs
 outbound HTTPS to kdsintf.amd.com (no container runtime required). TDX evidence
 requires Intel's UpToDate TCB status by default, using fresh PCS collateral
 from api.trustedservices.intel.com and certificates.trustedservices.intel.com
-(bounded by --timeout). --tdx-collateral-profile verifies Intel collateral
-selected by a trusted site. --tdx-offline skips the Intel TCB status check.
+(bounded by --timeout), or from --intel-collateral-mirror when set.
+--tdx-collateral-profile verifies Intel collateral selected by a trusted site.
+--tdx-offline skips the Intel TCB status check.
 
 Evidence sources:
   https://host:port      GET the discovery endpoint (/v1/discovery — cert +
@@ -261,6 +263,7 @@ responder chose).`,
 	f.UintVar(&cfg.minTCBMicrocode, "min-tcb-microcode", 0, "minimum microcode TCB component"+tcbSNPOnly)
 	f.StringSliceVar(&cfg.tdxTCBStatuses, "tdx-tcb-status", nil, "accepted Intel TCB status(es), default UpToDate on TDX (repeatable / comma-separated; never Revoked; every component must match one, so keep UpToDate when adding a weaker status). Checks fresh Intel PCS collateral within --timeout, or the site's selection with --tdx-collateral-profile. Explicit values require TDX evidence; excludes --tdx-offline")
 	cmdsutil.BindTDXCollateralProfile(f, &cfg.tdxCollateralProfile)
+	f.StringVar(&cfg.intelCollateralMirror, "intel-collateral-mirror", "", "fetch live Intel PCS collateral from this http(s) base URL instead of Intel: https://H/P is read from <mirror>/H/P (env "+envIntelCollateralMirror+"). Intel's signatures and CRLs are still checked against Intel's root. Unused with --tdx-collateral-profile or --tdx-offline")
 	f.BoolVar(&cfg.tdxOffline, "tdx-offline", false, "verify TDX without fetching Intel PCS collateral or checking Intel TCB status (UNSAFE); excludes --tdx-tcb-status and --tdx-collateral-profile")
 	f.StringSliceVar(&cfg.pinPolicies, "pin-policy", nil, "accepted allowlist policy digest(s) sha256:<hex> (repeatable / comma-separated): every policy in the node's replayed history, and the policy the leaf was issued under, must be one of these. The leaf's stamp counts as proven only with --mesh-ca; without it the verdict stays partial. Requires --operator-pkey or a TDX --image-policy-file image pinning an approver_key; excludes --trust-operator")
 	f.BoolVar(&cfg.trustOperator, "trust-operator", false, "accept every policy in the node's replayed history, and the policy the leaf was issued under, only when it carries a valid operator signature: each one is fetched from <target>/allowlist/objects/sha256/<hex>, re-hashed, and its stored write token checked against --trust-operator-keys. Only a document uploaded whole with a signed PUT /allowlist carries a token; a per-workload edit yields an unsigned policy. The leaf's stamp counts as proven only with --mesh-ca; without it the verdict stays partial. Requires --operator-pkey or a TDX --image-policy-file image pinning an approver_key, and --trust-operator-keys")
