@@ -64,13 +64,14 @@ jobs:
         timeout-minutes: 12
         run: |
           zip=https://proxy.golang.org/github.com/confidential-dot-ai/attestation-go/@v/v0.8.4.zip
-          fetch='curl -sS -o /dev/null --max-time 150 -w "%{http_code} %{size_download}B %{time_total}s\n"'
           for n in /sys/class/net/*; do echo "mtu $(basename "$n") $(cat "$n/mtu")"; done
-          echo "--- runner (host network)"; eval "$fetch $zip" || true
-          echo "--- bridge container"; docker run --rm curlimages/curl:8.11.1 -sS -o /dev/null --max-time 150 -w '%{http_code} %{size_download}B %{time_total}s\n' "$zip" || true
-          echo "--- bridge container, MSS clamped to 1200"
-          docker run --rm --sysctl net.ipv4.tcp_base_mss=1200 --sysctl net.ipv4.tcp_mtu_probing=2 curlimages/curl:8.11.1 -sS -o /dev/null --max-time 150 -w '%{http_code} %{size_download}B %{time_total}s\n' "$zip" || true
-          echo "--- host-network container"; docker run --rm --network host curlimages/curl:8.11.1 -sS -o /dev/null --max-time 150 -w '%{http_code} %{size_download}B %{time_total}s\n' "$zip" || true
+          get() { docker run --rm "$@" curlimages/curl:8.11.1 -sS -o /dev/null --max-time 40 -w '%{http_code} %{size_download}B %{time_total}s\n' "$zip" || true; }
+          echo "--- bridge, before"; get
+          echo "--- clamp the MSS of forwarded connections to the path MTU"
+          docker run --rm --privileged --network host alpine:3.21 sh -c 'apk add -q iptables && iptables -t mangle -A FORWARD -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu && iptables -t mangle -S FORWARD'
+          echo "--- bridge, after"; get
+          docker network create diag >/dev/null
+          echo "--- user network ($(docker network inspect diag --format '{{index .Options "com.docker.network.driver.mtu"}}') mtu option), after"; get --network diag
 
       - uses: ./.github/actions/setup-go-c8s
 
