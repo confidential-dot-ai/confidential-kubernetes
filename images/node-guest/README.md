@@ -100,7 +100,12 @@ their existing credential lifetime. Router placement requires this label.
 Additional optional disks:
 
 - serial `confai-containerd` (or label `containerd`): backs containerd's
-  image cache (`containerd-data-disk.service`).
+  root, the image cache and every container's root filesystem
+  (`containerd-data-disk.service`), only when the worker document sets
+  `imageCacheDisk`. Without it the root is a 32G tmpfs in guest memory and the
+  disk is never opened. The worker encrypts the disk with a per-boot key but
+  without integrity protection: the host can alter or roll back the files
+  containers execute, and nothing detects it.
 - serial `confai-models`: a pre-populated, read-only weights disk mounted at
   `/var/lib/models`. It is unencrypted and host-writable; attach public
   weights whose digests the workload verifies (`models-disk.service`).
@@ -110,8 +115,9 @@ Additional optional disks:
 Host units are enabled at build time, and every one of them requires and
 follows `worker-stage.service`, the invariant gate's rule. The boot gates run
 before it: `scratch-enforce`, `apparmor-enforce`, `gpu-cc-enforce`,
-`c8s-modules-latch` and the two data-disk units, each a oneshot containerd
-waits for. Kubernetes owns the core application services:
+`c8s-modules-latch` and `models-disk`, each a oneshot containerd waits for.
+`containerd-data-disk` is a oneshot containerd requires too, but it follows
+staging, which publishes the document's `imageCacheDisk`. Kubernetes owns the core application services:
 
 | Component | Lifecycle | Placement |
 |---|---|---|
@@ -211,6 +217,9 @@ floor of its own, and changes what stages and starts them:
 - `scratch-enforce` keeps its crypt check but drops the 64G floor on an image
   that bakes `/usr/lib/c8s/pod-image`, and accepts memory-backed state there:
   a pod CVM runs one pod and is launched with a small scratch disk or none.
+- The pod's `containerd-data-disk.service` always backs containerd's root with
+  a tmpfs: the pod launch document has no `imageCacheDisk`, so an attached
+  `confai-containerd` disk is never opened.
 - The pod network uses the bridge, host-local and loopback CNI plugins the
   pod sync bakes into `/opt/cni/bin` from the CNI release the worker sync
   verified.
