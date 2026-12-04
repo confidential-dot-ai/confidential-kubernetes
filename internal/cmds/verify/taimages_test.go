@@ -117,7 +117,7 @@ func TestCheckTAEvidence(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			err = checkTAEvidence(t.Context(), config{timeout: 5 * time.Second}, caEvidenceServer(t, f, &e), f.log, images)
+			_, err = checkTAEvidence(t.Context(), config{timeout: 5 * time.Second}, caEvidenceServer(t, f, &e), f.log, images)
 			if tt.want == "" {
 				if err != nil {
 					t.Fatalf("checkTAEvidence() = %v", err)
@@ -176,9 +176,12 @@ func TestCheckTAEvidenceReadsTheLogOn(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			err = checkTAEvidence(t.Context(), config{timeout: 5 * time.Second}, logs, l, images)
+			got, err := checkTAEvidence(t.Context(), config{timeout: 5 * time.Second}, logs, l, images)
 			if tt.want == "" && err != nil || tt.want != "" && (err == nil || !strings.Contains(err.Error(), tt.want)) {
 				t.Fatalf("checkTAEvidence() = %v, want %q", err, tt.want)
+			}
+			if tt.want == "" && got.Head.Seq != e.Head.Seq {
+				t.Errorf("checkTAEvidence() checked against head %d, want the evidence's %d", got.Head.Seq, e.Head.Seq)
 			}
 		})
 	}
@@ -192,7 +195,7 @@ func TestCheckTAEvidenceUnpublished(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = checkTAEvidence(t.Context(), config{timeout: 5 * time.Second}, caEvidenceServer(t, f, nil), f.log, images)
+	_, err = checkTAEvidence(t.Context(), config{timeout: 5 * time.Second}, caEvidenceServer(t, f, nil), f.log, images)
 	if !isConnectError(err) {
 		t.Fatalf("checkTAEvidence() = %v, want a connect error", err)
 	}

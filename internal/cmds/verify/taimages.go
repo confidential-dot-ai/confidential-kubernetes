@@ -19,28 +19,29 @@ import (
 
 // checkTAEvidence holds the Trust Authority's mesh CA evidence, which the
 // router publishes, to the verified log l and to images, the Trust Authority
-// images the client accepts (--ta-images).
-func checkTAEvidence(ctx context.Context, cfg config, logs *logReader, l *cdschain.Log, images refvalues.ReferenceValues) error {
+// images the client accepts (--ta-images). It returns the log it checked
+// against: l, or l read on to a newer head the evidence names.
+func checkTAEvidence(ctx context.Context, cfg config, logs *logReader, l *cdschain.Log, images refvalues.ReferenceValues) (*cdschain.Log, error) {
 	e, err := published.ReadCAEvidence(ctx, logs.get, logs.base)
 	if err != nil {
-		return &connectError{err: fmt.Errorf("the Trust Authority's mesh CA evidence: %w", err)}
+		return l, &connectError{err: fmt.Errorf("the Trust Authority's mesh CA evidence: %w", err)}
 	}
 	if e.Head.Seq > l.Head.Seq {
 		// The Trust Authority attested a head written after the log was read.
 		if err := logs.read(ctx); err != nil {
-			return err
+			return l, err
 		}
 		if l, err = logs.verifier.Log(); err != nil {
-			return err
+			return l, err
 		}
 	}
 	if _, err := verifyTAEvidence(ctx, cfg, l, e, images); err != nil {
 		if isConnectError(err) {
-			return err
+			return l, err
 		}
-		return &cdschain.Error{Code: cdschain.CodeEvidenceInvalid, Err: err}
+		return l, &cdschain.Error{Code: cdschain.CodeEvidenceInvalid, Err: err}
 	}
-	return nil
+	return l, nil
 }
 
 // publishedGetter reads what the router publishes from any peer: a client

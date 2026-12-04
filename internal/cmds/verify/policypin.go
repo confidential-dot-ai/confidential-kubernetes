@@ -345,7 +345,9 @@ func verifyAgainstLog(ctx context.Context, cfg config, logs *logReader, floor *c
 		return oc, err
 	}
 	if images != nil {
-		if err := checkTAEvidence(ctx, cfg, logs, l, *images); err != nil {
+		l, err = checkTAEvidence(ctx, cfg, logs, l, *images)
+		report.Head = l.Head.String()
+		if err != nil {
 			// Only a verified run moves the client's floor.
 			report.Floor = ""
 			return oc, err
