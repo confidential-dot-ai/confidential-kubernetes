@@ -346,9 +346,10 @@ captured token cannot be replayed against another method, path, or body, and
 each token authorizes one request (the TA answers a replay with 409).
 A single TA also binds each token to its process: it names a random instance
 in the `X-C8s-TA-Instance` header of every response, and takes only tokens whose
-`aud` claim names that instance. A restarted TA, which has forgotten the tokens
-it spent, or another TA refuses the token with 401, so it cannot be replayed at
-all. The CLI reads the instance before each write and signs for it.
+`aud` claim names that instance. The same TA after a restart, which may have
+forgotten the tokens it spent, or another single TA refuses the token with 401.
+A replica set names no instance and checks no `aud`. The CLI reads the instance
+before each write and signs for it.
 
 `PUT /allowlist` is the one write: it carries the whole document, and the token
 that authorized it is that document's signature ([below](#allowlist-history)).
