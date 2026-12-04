@@ -21,6 +21,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -203,6 +204,44 @@ func TestDeriveFromLog(t *testing.T) {
 	}
 	if len(got.routeDigests) != 1 || got.routeDigests[0] != hex.EncodeToString(route[:]) || got.taImages != "" {
 		t.Errorf("route digests %v, ta images %q; want the chain's route digest and the derived run", got.routeDigests, got.taImages)
+	}
+}
+
+// A router that refreshes its copy between a client's reads serves evidence
+// naming a head past the chain read before it; the client reads the evidence
+// first, so the chain it reads next holds that head.
+func TestDeriveFromLogAcrossARefresh(t *testing.T) {
+	c := newLogCluster(t)
+	before := len(c.entries)
+	c.append(t, cdschain.TypeRoutes, cdschain.Routes{Manifest: c.routes})
+	stubTAEvidence(t, c, c.taLaunch)
+	var mu sync.Mutex
+	refreshed := false
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		entries := c.entries[:before]
+		if refreshed {
+			entries = c.entries
+		}
+		switch r.URL.Path {
+		case published.LogPath:
+			from, _ := strconv.Atoi(r.URL.Query().Get("from"))
+			_ = json.NewEncoder(w).Encode(taha.Chain{Entries: entries[min(from, len(entries)):min(from+2, len(entries))]})
+		case published.CAEvidencePath:
+			refreshed = true
+			_ = json.NewEncoder(w).Encode(c.evidence)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	_, cleanup, err := deriveFromLog(t.Context(), c.config(t, srv.URL, testutil.TestMeasurement), io.Discard)
+	if cleanup != nil {
+		defer cleanup()
+	}
+	if err != nil {
+		t.Errorf("deriveFromLog across a refresh = %v, want the chain read after the evidence to hold its head", err)
 	}
 }
 

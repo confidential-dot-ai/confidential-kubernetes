@@ -170,9 +170,18 @@ makes all of them public.
 - `GET /.well-known/c8s/ca-evidence` answers the replica's `GET /ha/ca-evidence`: `{"cluster":"…","ca_cert":"<PEM>","genesis":"<hex>","head":{"seq":n,"hash":"<hex>"},"issued_at":<unix seconds>,"evidence":"<base64>"}`, its TEE evidence over `SHA-384("c8s-mesh-ca/v1" || 0x00 || u8(len(cluster)) || cluster || SHA-256(SPKI DER of ca_cert's key) || genesis || u64be(head seq) || head hash || u64be(issued_at))`. `ca_cert` is the one mesh CA certificate in force. A replica takes it again every 10 minutes and whenever its head moves, and answers 503 until it holds a chain.
 
 The router's `ta-attest` sidecar serves a copy of both, refreshed from the
-replica on a request at most every 5 seconds, so its clients' reads do not
-reach the Trust Authority; it checks nothing, and serves the copy it holds
-while the replica does not answer. `c8s verify --ta-images` verifies them ([verify.md](verify.md#verify-with-nothing-but-the-routers-address)).
+replica on a request at most every 5 seconds, failed or not, so its clients'
+reads do not reach the Trust Authority. A refresh reads the evidence, then the
+chain, and keeps each read that succeeds, so a replica that cannot attest
+still has its chain published. Each copy is served however old while its
+reads fail: a client judges the evidence's age itself. Without a copy, a path
+answers its own read's failure: 404 when the Trust Authority is no replica
+set, 503 with `Retry-After: 5` when it serves nothing yet, and 502 otherwise.
+The router verifies nothing, but keeps its evidence copy naming a genesis and
+head its chain copy holds, as a client requires: other evidence, as from a
+replica ahead of the one that served the chain, is held back; while no evidence is held, the path answers the chain read's
+failure, or 502 when that read succeeded. A client reads the evidence before the
+chain, so the chain it reads holds that head too. `c8s verify --ta-images` verifies them ([verify.md](verify.md#verify-with-nothing-but-the-routers-address)).
 
 ## Reads, writes and gossip
 

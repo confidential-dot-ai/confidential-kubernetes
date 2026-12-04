@@ -19,16 +19,19 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/routing"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/taha"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/cdschain"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/published"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/routes"
 )
 
 // fakeTA answers the replica set API: chain two entries a page, the paths it
-// holds as they are, and status for the others.
+// holds as they are, and status for the others. failing answers a path, query
+// aside, with its status.
 type fakeTA struct {
 	mu      sync.Mutex
 	chain   []cdschain.Entry
 	answers map[string]string
 	status  int
+	failing map[string]int
 	asked   []string
 }
 
@@ -37,9 +40,12 @@ func (f *fakeTA) Get(_ context.Context, path string) (*http.Response, error) {
 	defer f.mu.Unlock()
 	f.asked = append(f.asked, path)
 	rec := httptest.NewRecorder()
+	route, _, _ := strings.Cut(path, "?")
 	switch from, isChain := strings.CutPrefix(path, taha.ChainPath+"?from="); {
 	case f.status != 0:
 		rec.WriteHeader(f.status)
+	case f.failing[route] != 0:
+		rec.WriteHeader(f.failing[route])
 	case isChain && f.chain != nil:
 		n, _ := strconv.Atoi(from)
 		_ = json.NewEncoder(rec).Encode(taha.Chain{Entries: f.chain[min(n, len(f.chain)):min(n+2, len(f.chain))]})
@@ -123,7 +129,8 @@ func relayGet(t *testing.T, url string) (*http.Response, string) {
 // The router serves its copy of the chain and the evidence, so however many
 // clients read, the Trust Authority is asked once per refresh.
 func TestPublicationServesACopy(t *testing.T) {
-	ta := &fakeTA{chain: testChain(t, "lane", 5), answers: map[string]string{taha.CAEvidencePath: `{"evidence":"e"}`}}
+	chain := testChain(t, "lane", 5)
+	ta := &fakeTA{chain: chain, answers: map[string]string{taha.CAEvidencePath: evidenceOf(t, chain, 4, 1)}}
 	ts := relayServer(t, ta)
 	for range 50 {
 		if got := readLog(t, ts.URL, 0); !slices.EqualFunc(got, ta.chain, func(a, b cdschain.Entry) bool { return a.Hash() == b.Hash() }) {
@@ -153,11 +160,11 @@ func TestPublicationRefresh(t *testing.T) {
 	read := func() []cdschain.Entry {
 		t.Helper()
 		p.fetched = time.Time{}
-		_, entries, _, err := p.current(t.Context())
+		chain, err := p.currentChain(t.Context())
 		if err != nil {
 			t.Fatal(err)
 		}
-		return entries
+		return chain.Entries
 	}
 	read()
 	ta.set(chain, 0)
@@ -175,10 +182,31 @@ func TestPublicationRefresh(t *testing.T) {
 	}
 }
 
+// A refresh runs at most once per refreshAfter while the Trust Authority
+// fails, but again on the next request when the client's request ended first.
+func TestPublicationRefreshRate(t *testing.T) {
+	ta := &fakeTA{status: http.StatusInternalServerError}
+	p := newPublication(ta)
+	ended, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := p.currentEvidence(ended); err == nil {
+		t.Fatal("currentEvidence with the Trust Authority failing = nil error")
+	}
+	for range 3 {
+		if _, err := p.currentChain(t.Context()); err == nil {
+			t.Fatal("currentChain with the Trust Authority failing = nil error")
+		}
+	}
+	if want := []string{taha.CAEvidencePath, taha.ChainPath + "?from=0"}; len(ta.asked) != 2*len(want) || !slices.Equal(ta.asked[2:], want) {
+		t.Errorf("the Trust Authority was asked %v; want the ended request's refresh, then one refresh %v", ta.asked, want)
+	}
+}
+
 // Without route publication the chain, which carries the route manifest, is
 // not relayed; the mesh CA evidence still is.
 func TestRelayPublishesTheChainOnlyWithTheRoutes(t *testing.T) {
-	ta := &fakeTA{answers: map[string]string{taha.ChainPath + "?from=0": `{}`, taha.CAEvidencePath: `{}`}}
+	chain := testChain(t, "lane", 2)
+	ta := &fakeTA{chain: chain, answers: map[string]string{taha.CAEvidencePath: evidenceOf(t, chain, 1, 1)}}
 	ts := relayServerPublishing(t, ta, false)
 	if resp, _ := relayGet(t, ts.URL+logPath); resp.StatusCode != http.StatusNotFound {
 		t.Errorf("GET %s without route publication = %d, want 404", logPath, resp.StatusCode)
@@ -216,5 +244,145 @@ func TestRelayPathsAreReserved(t *testing.T) {
 		if _, _, ok := table.Select(httptest.NewRequest(http.MethodGet, "http://a.example"+path, nil)); ok {
 			t.Errorf("a manifest route selects %s", path)
 		}
+	}
+}
+
+// evidenceOf is mesh CA evidence naming chain's genesis and the entry at head.
+func evidenceOf(t *testing.T, chain []cdschain.Entry, head int, issuedAt int64) string {
+	t.Helper()
+	data, err := json.Marshal(published.CAEvidence{
+		Cluster:  "lane",
+		Genesis:  chain[0].Hash(),
+		Head:     published.HeadRef{Seq: uint64(head), Hash: chain[head].Hash()},
+		IssuedAt: issuedAt,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+// The chain and the evidence are refreshed apart: a failed read of one keeps
+// neither copy stale, and the evidence served always names a head the chain
+// served holds.
+func TestPublicationRefreshesEachDocument(t *testing.T) {
+	chain := testChain(t, "lane", 5)
+	// taState is the Trust Authority's chain length, the head its evidence
+	// names and the path that fails.
+	type taState struct {
+		chain, head int
+		failing     string
+	}
+	tests := []struct {
+		name          string
+		before, after taState
+		failStatus    int
+		// wantLog is how many entries the log serves; wantIssuedAt is
+		// which refresh's evidence is served, 1 or 2.
+		wantLog            int
+		wantLogStatus      int
+		wantIssuedAt       int64
+		wantEvidenceStatus int
+	}{
+		{
+			name:         "evidence_down_chain_grows",
+			before:       taState{chain: 3, head: 2},
+			after:        taState{chain: 5, head: 4, failing: taha.CAEvidencePath},
+			failStatus:   http.StatusServiceUnavailable,
+			wantLog:      5,
+			wantIssuedAt: 1,
+		},
+		{
+			name:               "evidence_down_from_the_start",
+			before:             taState{chain: 3, failing: taha.CAEvidencePath},
+			after:              taState{chain: 5, failing: taha.CAEvidencePath},
+			failStatus:         http.StatusServiceUnavailable,
+			wantLog:            5,
+			wantEvidenceStatus: http.StatusServiceUnavailable,
+		},
+		{
+			name:         "chain_down_head_held",
+			before:       taState{chain: 3, head: 2},
+			after:        taState{chain: 3, head: 2, failing: taha.ChainPath},
+			failStatus:   http.StatusInternalServerError,
+			wantLog:      3,
+			wantIssuedAt: 2,
+		},
+		{
+			name:         "chain_down_head_ahead",
+			before:       taState{chain: 3, head: 2},
+			after:        taState{chain: 5, head: 4, failing: taha.ChainPath},
+			failStatus:   http.StatusInternalServerError,
+			wantLog:      3,
+			wantIssuedAt: 1,
+		},
+		{
+			name:         "chain_behind_the_evidence",
+			before:       taState{chain: 3, head: 2},
+			after:        taState{chain: 3, head: 4},
+			wantLog:      3,
+			wantIssuedAt: 1,
+		},
+		{
+			name:               "chain_behind_the_evidence_from_the_start",
+			before:             taState{chain: 3, head: 4},
+			after:              taState{chain: 3, head: 4},
+			wantLog:            3,
+			wantEvidenceStatus: http.StatusBadGateway,
+		},
+		{
+			name:               "chain_down_from_the_start",
+			before:             taState{chain: 3, failing: taha.ChainPath},
+			after:              taState{chain: 3, head: 2, failing: taha.ChainPath},
+			failStatus:         http.StatusInternalServerError,
+			wantLogStatus:      http.StatusBadGateway,
+			wantEvidenceStatus: http.StatusBadGateway,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ta := &fakeTA{}
+			set := func(s taState, issuedAt int64) {
+				ta.mu.Lock()
+				defer ta.mu.Unlock()
+				ta.chain = chain[:s.chain]
+				ta.answers = map[string]string{taha.CAEvidencePath: evidenceOf(t, chain, s.head, issuedAt)}
+				ta.failing = map[string]int{s.failing: tt.failStatus}
+			}
+			srv := NewServer(Config{Routes: testRouter{State: routing.NewState(routing.StateConfig{MeshCAs: noMeshCAs})}, Bindings: NewBindings(), Log: ta, PublishRoutes: true})
+			h := srv.Handler()
+			get := func(path string) (int, string) {
+				rec := httptest.NewRecorder()
+				h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+				return rec.Code, rec.Body.String()
+			}
+			set(tt.before, 1)
+			get(caEvidencePath)
+			set(tt.after, 2)
+			srv.published.fetched = time.Time{}
+
+			code, body := get(logPath)
+			var page taha.Chain
+			switch {
+			case tt.wantLogStatus != 0 && code != tt.wantLogStatus:
+				t.Errorf("GET %s = %d %q, want %d", logPath, code, body, tt.wantLogStatus)
+			case tt.wantLogStatus == 0 && (json.Unmarshal([]byte(body), &page) != nil || code != http.StatusOK || len(page.Entries) != tt.wantLog):
+				t.Errorf("GET %s = %d, %d entries; want 200, %d", logPath, code, len(page.Entries), tt.wantLog)
+			}
+			code, body = get(caEvidencePath)
+			if tt.wantEvidenceStatus != 0 {
+				if code != tt.wantEvidenceStatus {
+					t.Errorf("GET %s = %d %q, want %d", caEvidencePath, code, body, tt.wantEvidenceStatus)
+				}
+				return
+			}
+			var e published.CAEvidence
+			if err := json.Unmarshal([]byte(body), &e); err != nil || code != http.StatusOK || e.IssuedAt != tt.wantIssuedAt {
+				t.Fatalf("GET %s = %d %q; want 200, the evidence of refresh %d", caEvidencePath, code, body, tt.wantIssuedAt)
+			}
+			if e.Head.Seq >= uint64(tt.wantLog) || chain[e.Head.Seq].Hash() != e.Head.Hash {
+				t.Errorf("served evidence names head %d, the served chain holds %d entries", e.Head.Seq, tt.wantLog)
+			}
+		})
 	}
 }

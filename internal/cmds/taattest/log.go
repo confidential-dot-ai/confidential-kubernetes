@@ -1,6 +1,7 @@
 package taattest
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/taha"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/cdschain"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/published"
 )
 
 // LogSource reads the Trust Authority's replica set API. *routing.TAClient
@@ -39,16 +41,19 @@ const (
 )
 
 // publication is the router's copy of its Trust Authority's chain and mesh CA
-// evidence. A client verifies both, so the copy checks nothing; it only keeps
-// the clients' reads off the Trust Authority.
+// evidence. A client verifies both, so the copy checks only that the evidence
+// names a genesis and head the chain copy holds; it keeps the clients' reads off the Trust
+// Authority. Each copy is the newest read of its document kept, served however
+// old, and its error the last read's, answered while there is no copy.
 type publication struct {
 	src LogSource
 
-	mu       sync.Mutex
-	fetched  time.Time
-	evidence []byte
-	entries  []cdschain.Entry
-	head     cdschain.Head
+	mu          sync.Mutex
+	fetched     time.Time
+	evidence    []byte
+	evidenceErr error
+	chain       *taha.Chain
+	chainErr    error
 }
 
 func newPublication(src LogSource) *publication {
@@ -65,41 +70,90 @@ func (e *upstreamError) Error() string {
 	return "the Trust Authority answered " + strconv.Itoa(e.status)
 }
 
-// current returns the copy, refreshed first when older than refreshAfter. A
-// failed refresh keeps the copy held; without one it is the error. The
-// entries returned are never written again.
-func (p *publication) current(ctx context.Context) ([]byte, []cdschain.Entry, cdschain.Head, error) {
+// errEvidenceAhead is evidence naming a genesis or head the chain copy lacks.
+var errEvidenceAhead = errors.New("the Trust Authority's evidence names an entry its chain, as read, does not hold")
+
+// currentChain returns the chain copy, refreshed first when older than
+// refreshAfter. Its entries are never written again.
+func (p *publication) currentChain(ctx context.Context) (taha.Chain, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if time.Since(p.fetched) >= refreshAfter {
-		if err := p.refresh(ctx); err != nil && p.evidence == nil {
-			return nil, nil, cdschain.Head{}, err
-		}
+	p.refreshIfOld(ctx)
+	if p.chain == nil {
+		return taha.Chain{}, p.chainErr
 	}
-	return p.evidence, p.entries, p.head, nil
+	return *p.chain, nil
 }
 
-// refresh reads the evidence, then the entries after the copy's, so the copy
-// holds the head the evidence names. A page that does not follow the copy is
-// of another chain, which is read again from its genesis.
-func (p *publication) refresh(ctx context.Context) error {
-	evidence, err := p.get(ctx, taha.CAEvidencePath)
-	if err != nil {
-		return err
+// currentEvidence returns the evidence copy, refreshed first when older than
+// refreshAfter.
+func (p *publication) currentEvidence(ctx context.Context) ([]byte, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.refreshIfOld(ctx)
+	if p.evidence == nil {
+		return nil, p.evidenceErr
 	}
-	entries := p.entries
+	return p.evidence, nil
+}
+
+// refreshIfOld refreshes the copies at most once per refreshAfter, failed or
+// not, unless the request ended first: its errors are not the Trust
+// Authority's.
+func (p *publication) refreshIfOld(ctx context.Context) {
+	if time.Since(p.fetched) < refreshAfter {
+		return
+	}
+	p.refresh(ctx)
+	if ctx.Err() == nil {
+		p.fetched = time.Now()
+	}
+}
+
+// refresh reads the evidence, then the chain, and keeps each read that
+// succeeds. The evidence copy always names a genesis and head the chain copy
+// holds, as a client requires: other evidence is held back, as from a replica
+// ahead of the one that served the chain, and the copy held is dropped once
+// the chain copy no longer holds its head.
+func (p *publication) refresh(ctx context.Context) {
+	evidence, evidenceErr := p.get(ctx, taha.CAEvidencePath)
+	chain, chainErr := p.readChain(ctx)
+	if chainErr == nil {
+		p.chain = chain
+	}
+	p.chainErr = chainErr
+	switch {
+	case evidenceErr == nil && p.holds(evidence):
+		p.evidence, p.evidenceErr = evidence, nil
+		return
+	case evidenceErr == nil:
+		p.evidenceErr = cmp.Or(chainErr, errEvidenceAhead)
+	default:
+		p.evidenceErr = evidenceErr
+	}
+	if p.evidence != nil && !p.holds(p.evidence) {
+		p.evidence = nil
+	}
+}
+
+// readChain reads the entries after the copy's. A page that does not follow
+// the copy is of another chain, which is read again from its genesis.
+func (p *publication) readChain(ctx context.Context) (*taha.Chain, error) {
+	var entries []cdschain.Entry
+	if p.chain != nil {
+		entries = p.chain.Entries
+	}
 	for range maxLogPages {
 		data, err := p.get(ctx, taha.ChainPath+"?from="+strconv.Itoa(len(entries)))
 		if err != nil {
-			return err
+			return nil, err
 		}
 		var page taha.Chain
 		if err := json.Unmarshal(data, &page); err != nil {
-			return fmt.Errorf("a chain page: %w", err)
+			return nil, fmt.Errorf("a chain page: %w", err)
 		}
 		if len(page.Entries) == 0 {
-			p.evidence, p.entries, p.head, p.fetched = evidence, entries, page.Head, time.Now()
-			return nil
+			return &taha.Chain{Entries: entries, Head: page.Head}, nil
 		}
 		if len(entries) > 0 {
 			if b, err := page.Entries[0].Decode(); err != nil || b.Prev != entries[len(entries)-1].Hash() {
@@ -109,7 +163,19 @@ func (p *publication) refresh(ctx context.Context) error {
 		}
 		entries = append(entries[:len(entries):len(entries)], page.Entries...)
 	}
-	return fmt.Errorf("the chain runs past %d pages", maxLogPages)
+	return nil, fmt.Errorf("the chain runs past %d pages", maxLogPages)
+}
+
+// holds reports whether the chain copy holds the genesis and head evidence
+// names.
+func (p *publication) holds(evidence []byte) bool {
+	var e published.CAEvidence
+	if p.chain == nil || json.Unmarshal(evidence, &e) != nil {
+		return false
+	}
+	entries := p.chain.Entries
+	return len(entries) > 0 && entries[0].Hash() == e.Genesis &&
+		e.Head.Seq < uint64(len(entries)) && entries[e.Head.Seq].Hash() == e.Head.Hash
 }
 
 func (p *publication) get(ctx context.Context, path string) ([]byte, error) {
@@ -135,21 +201,22 @@ func (s *Server) handleLog(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	_, entries, head, err := s.published.current(r.Context())
+	chain, err := s.published.currentChain(r.Context())
 	if err != nil {
 		s.unpublished(w, err)
 		return
 	}
+	entries := chain.Entries
 	page := []cdschain.Entry{}
 	if from < uint64(len(entries)) {
 		page = entries[from:min(from+logPage, uint64(len(entries)))]
 	}
-	s.servePublished(w, taha.Chain{Entries: page, Head: head})
+	s.servePublished(w, taha.Chain{Entries: page, Head: chain.Head})
 }
 
 // handleCAEvidence serves the Trust Authority's mesh CA evidence.
 func (s *Server) handleCAEvidence(w http.ResponseWriter, r *http.Request) {
-	evidence, _, _, err := s.published.current(r.Context())
+	evidence, err := s.published.currentEvidence(r.Context())
 	if err != nil {
 		s.unpublished(w, err)
 		return
