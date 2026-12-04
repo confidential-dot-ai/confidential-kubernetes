@@ -26,6 +26,7 @@ func registerTAAPI(sc *godog.ScenarioContext) {
 	sc.Step(`^a workload entry in the served allowlist admits image "([^"]*)" under any argv$`, servedAdmitsAnyArgv)
 	sc.Step(`^a caller holds no write token$`, callerHoldsNoToken)
 	sc.Step(`^a caller holds a write token signed with a key that is not an operator key$`, callerHoldsForeignToken)
+	sc.Step(`^a caller holds a write token the operator signed for another Trust Authority instance$`, callerHoldsOtherInstanceToken)
 	sc.Step(`^that caller sends the Trust Authority a write of a workload entry "([^"]*)" admitting image "([^"]*)" under any argv$`, callerWrites)
 	sc.Step(`^the operator writes a workload entry "([^"]*)" admitting image "([^"]*)" under any argv$`, operatorWritesAnyArgv)
 	sc.Step(`^the operator has written a workload entry "([^"]*)" admitting image "([^"]*)" under any argv$`, operatorHasWrittenAnyArgv)
@@ -52,8 +53,9 @@ func registerTAAPI(sc *godog.ScenarioContext) {
 
 // Who a scenario's caller is, for the write it sends.
 const (
-	callerNone    = "none"
-	callerForeign = "foreign"
+	callerNone          = "none"
+	callerForeign       = "foreign"
+	callerOtherInstance = "other-instance"
 )
 
 // write is one request to the Trust Authority's write route; validity is the lifetime its
@@ -165,7 +167,8 @@ func withBodyFile(body []byte, fn func(path string) error) error {
 	return fn(f.Name())
 }
 
-// token mints the write token for wr: signer is "operator" or "foreign".
+// token mints the write token for wr: signer is "operator", "foreign" or
+// "other-instance".
 func (w *world) token(signer string, wr write) (string, error) {
 	var token string
 	err := withBodyFile(wr.body, func(path string) error {
@@ -286,6 +289,11 @@ func callerHoldsForeignToken(ctx context.Context) error {
 	return nil
 }
 
+func callerHoldsOtherInstanceToken(ctx context.Context) error {
+	getWorld(ctx).api.caller = callerOtherInstance
+	return nil
+}
+
 func callerWrites(ctx context.Context, name, image string) error {
 	w := getWorld(ctx)
 	wr, err := w.putAnyArgv(name, image)
@@ -300,8 +308,8 @@ func (w *world) sendAsCaller(wr write) error {
 	switch w.api.caller {
 	case callerNone:
 		return w.send(wr, "")
-	case callerForeign:
-		token, err := w.token("foreign", wr)
+	case callerForeign, callerOtherInstance:
+		token, err := w.token(w.api.caller, wr)
 		if err != nil {
 			return err
 		}
