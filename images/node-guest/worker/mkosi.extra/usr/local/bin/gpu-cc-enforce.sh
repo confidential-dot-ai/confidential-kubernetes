@@ -17,8 +17,12 @@
 # inside the same measured CVM, so it is a self-check: it gates Ready state
 # and node start but does not reach relying parties (README: known gaps).
 #
-# PCI presence (vendor 0x10de) decides whether this gate applies, so a GPU-less boot
-# of the same image is a clean no-op.
+# GPU_CC_POLICY_FILE, set on a worker, names the staged nvidiaGPUModels list
+# of the launch-bound worker document: JSON null when the document omits it,
+# else an array of raw NVIDIA hwmodel strings. Unset (pod CVMs) or null keeps
+# the checks above, applied only when PCI shows vendor 0x10de, so a GPU-less
+# boot is a clean no-op. [] refuses any NVIDIA PCI function. A non-empty list
+# also requires every PCI GPU to be attested, each under a listed model.
 #
 # Runs once per boot. That is enough only because the guest kernel has PCI
 # hotplug compiled out, so the host cannot add a GPU later; kernel/c8s.config
@@ -38,6 +42,17 @@ fail() {
 
 PCI_DEVICES=/sys/bus/pci/devices
 
+# policy_mode FILE — print omitted, cpu-only or models, or fail unless FILE
+# holds exactly one null or array of distinct non-empty strings.
+policy_mode() {
+    jq -rs '
+        if length == 1 and (.[0] | type == "null" or (type == "array"
+            and all(.[]; type == "string" and . != "")
+            and length == (unique | length)))
+        then .[0] | if . == null then "omitted" elif . == [] then "cpu-only" else "models" end
+        else error("not null or a list of distinct non-empty strings") end' "$1"
+}
+
 nvidia_present() {
     for vendor in "$PCI_DEVICES"/*/vendor; do
         [ -e "$vendor" ] || continue
@@ -48,6 +63,67 @@ nvidia_present() {
     return 1
 }
 
+# pci_devices — print the PCI device directories, one per line; fail unless
+# the inventory is readable. A readable empty inventory prints nothing.
+pci_devices() {
+    entries=$(ls -A "$PCI_DEVICES") || fail "cannot read the PCI inventory at $PCI_DEVICES"
+    [ -n "$entries" ] || return 0
+    for device in "$PCI_DEVICES"/*; do
+        printf '%s\n' "$device"
+    done
+}
+
+# pci_vendor DEVICE, pci_class DEVICE — print the id, failing unless it is
+# readable and well formed.
+pci_vendor() {
+    vendor=$(cat "$1/vendor") || fail "cannot read PCI vendor of ${1##*/}"
+    case "$vendor" in
+    0x[0-9a-f][0-9a-f][0-9a-f][0-9a-f]) printf '%s\n' "$vendor" ;;
+    *) fail "malformed PCI vendor of ${1##*/}" ;;
+    esac
+}
+pci_class() {
+    class=$(cat "$1/class") || fail "cannot read PCI class of ${1##*/}"
+    case "$class" in
+    0x[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) printf '%s\n' "$class" ;;
+    *) fail "malformed PCI class of ${1##*/}" ;;
+    esac
+}
+
+require_no_nvidia_function() {
+    devices=$(pci_devices)
+    for device in $devices; do
+        vendor=$(pci_vendor "$device")
+        [ "$vendor" != 0x10de ] \
+            || fail "NVIDIA PCI function ${device##*/} present, but this worker's nvidiaGPUModels is [] (CPU-only)"
+    done
+    echo "gpu-cc-enforce: no NVIDIA PCI function present, as this worker's CPU-only policy requires"
+}
+
+is_nvidia_gpu() { # is_nvidia_gpu VENDOR CLASS — base class 0x03 is a display controller.
+    [ "$1" = 0x10de ] && case "$2" in 0x03*) true ;; *) false ;; esac
+}
+
+# bus_address IDS — one per line, each as lowercase domain:bus:device.function
+# with the domain's leading zeros stripped, so sysfs (0000:0b:00.0) and
+# nvidia-smi (00000000:0B:00.0) spellings compare equal.
+bus_address() {
+    printf '%s\n' "$1" | tr 'A-F' 'a-f' | sed 's/^0*\([0-9a-f]\)/\1/'
+}
+
+pci_gpu_addresses() {
+    devices=$(pci_devices)
+    for device in $devices; do
+        vendor=$(pci_vendor "$device")
+        class=$(pci_class "$device")
+        if is_nvidia_gpu "$vendor" "$class"; then
+            bus_address "${device##*/}"
+        fi
+    done
+}
+
+sorted() { printf '%s\n' "$1" | sort; }
+one_line() { printf '%s' "$1" | tr '\n' ' '; }
 count_lines() { printf '%s\n' "$1" | grep -c . || true; }
 
 # Deadlines are checked before sleeping, so a zero timeout means one attempt.
@@ -69,10 +145,9 @@ wait_for_driver() {
 # Driver 595 prints "CC status: ON"; older drivers "CC feature: ON". One line
 # per GPU with -i, one aggregate line without, so an aggregate check can miss
 # a single CC-off GPU among several. Query each GPU instead, and name the
-# offending one on failure.
-# require_cc_on_gpus ROWS — one "ID, UUID" row per GPU; ID is an index or PCI
-# bus id, as `nvidia-smi -i` accepts.
-require_cc_on_gpus() {
+# offending one on failure. ROWS holds one "ID, UUID" line per GPU, where ID
+# is an index or PCI bus id as `nvidia-smi -i` accepts.
+require_cc_on_gpus() { # require_cc_on_gpus ROWS
     [ -n "$1" ] || fail "nvidia-smi enumerates no GPU despite CC mode on"
     while read -r cc_gpu_line; do
         cc_gpu_id=${cc_gpu_line%%,*}
@@ -158,6 +233,64 @@ require_attested_gpus() {
     esac
 }
 
+# require_evidence_per_gpu COUNT — the collector tolerates a failed GPU
+# collection when another device succeeds, so require one local GPU record
+# per GPU and no record of an unknown architecture.
+require_evidence_per_gpu() {
+    outcome=$(printf '%s' "$attest" | jq -rs --argjson want "$1" '
+        if length != 1 or (.[0].nvidia_gpu.devices | type) != "array"
+        then "not exactly one /attest response with a list of device evidence"
+        else
+            [.[0].nvidia_gpu.devices[].arch] as $arch
+            | [$arch[] | select(. == "HOPPER" or . == "BLACKWELL")] as $gpus
+            | [$arch[] | select(. != "HOPPER" and . != "BLACKWELL" and . != "LS10")] as $unknown
+            | [ (if ($gpus | length) != $want
+                 then "\($gpus | length) GPU evidence records for \($want) GPUs" else empty end),
+                (if ($unknown | length) > 0
+                 then "evidence of unknown architecture \($unknown | tojson)" else empty end)
+              ]
+            | if length == 0 then "ok" else join("; ") end
+        end') || fail "cannot parse /attest response"
+    [ "$outcome" = ok ] || fail "incomplete GPU evidence: $outcome"
+}
+
+evidence_record_count() { printf '%s' "$attest" | jq '[.nvidia_gpu.devices[]?] | length'; }
+
+# require_permitted_gpus POLICY COUNT RECORDS — every verdict check is true;
+# its devices match the RECORDS local evidence records one for one, each of
+# verified kind gpu or switch; exactly COUNT are GPUs, each with its own UEID
+# and a raw hwmodel listed in the POLICY file.
+require_permitted_gpus() {
+    outcome=$(printf '%s' "$verdict" | jq -rs --slurpfile policy "$1" --argjson want "$2" --argjson records "$3" '
+        if length != 1 or (.[0].result.claims.nvidia_gpu.devices | type) != "array"
+        then "not exactly one /verify verdict with a list of verified devices"
+        else
+            $policy[0] as $models
+            | .[0].result as $r
+            | $r.claims.nvidia_gpu as $g
+            | $g.devices as $devices
+            | [$devices[] | select(.kind == "gpu")] as $gpus
+            | [ ($r.signature_valid, $r.report_data_match, $g.overall_ok, $g.nonce_binding_ok
+                  | select(. != true) | "a verification check is \(tojson)"),
+                ($devices[] | select(.kind != "gpu" and .kind != "switch")
+                  | "a verified device of unknown kind \(.kind | tojson)"),
+                (if ($devices | length) != $records
+                 then "\($devices | length) verified devices for \($records) evidence records" else empty end),
+                (if ($gpus | length) != $want
+                 then "\($gpus | length) verified GPUs for \($want) GPUs" else empty end),
+                ($gpus[] | select(.ueid | type != "string" or . == "")
+                  | "a verified GPU without a UEID"),
+                (if ([$gpus[].ueid] | unique | length) != ($gpus | length)
+                 then "a repeated GPU UEID" else empty end),
+                ($gpus[] | select(.hwmodel as $m | any($models[]; . == $m) | not)
+                  | "GPU model \(.hwmodel | tojson) is not permitted")
+              ]
+            | if length == 0 then "ok" else join("; ") end
+        end') || fail "cannot parse /verify response"
+    [ "$outcome" = ok ] || fail "GPU attestation rejected under this worker's nvidiaGPUModels: $outcome"
+    echo "gpu-cc-enforce: $2 NVIDIA GPU(s) attested with permitted models (platform $platform)"
+}
+
 require_cc_gpus() {
     if ! nvidia_present; then
         echo "gpu-cc-enforce: no NVIDIA GPU present; nothing to enforce"
@@ -167,7 +300,9 @@ require_cc_gpus() {
     cc_gpu_list=$(nvidia-smi --query-gpu=index,uuid --format=csv,noheader 2>&1) \
         || fail "nvidia-smi --query-gpu failed: $cc_gpu_list"
     require_cc_on_gpus "$cc_gpu_list"
-    # Every GPU the driver enumerates must appear in the verified claims.
+    # Every GPU the driver enumerates must appear in the verified claims:
+    # attestation-api tolerates a per-device collection failure (it only rejects
+    # an empty bundle), so a count mismatch means a GPU slipped past NRAS.
     gpu_uuids=$(nvidia-smi --query-gpu=uuid --format=csv,noheader 2>&1) \
         || fail "nvidia-smi --query-gpu failed: $gpu_uuids"
     gpu_count=$(count_lines "$gpu_uuids")
@@ -176,4 +311,36 @@ require_cc_gpus() {
     require_attested_gpus "$gpu_count"
 }
 
-require_cc_gpus
+# require_cc_gpus_of_models POLICY — one driver inventory, keyed by PCI bus id,
+# must equal the PCI GPUs and drives the CC checks and the expected count.
+require_cc_gpus_of_models() {
+    pci_gpus=$(pci_gpu_addresses)
+    [ -n "$pci_gpus" ] || fail "no NVIDIA GPU on PCI, but this worker's nvidiaGPUModels requires one"
+    wait_for_driver
+    driver_gpus=$(nvidia-smi --query-gpu=pci.bus_id,uuid --format=csv,noheader 2>&1) \
+        || fail "nvidia-smi --query-gpu failed: $driver_gpus"
+    driver_addresses=$(bus_address "$(printf '%s\n' "$driver_gpus" | cut -d, -f1)")
+    [ "$(sorted "$driver_addresses")" = "$(sorted "$pci_gpus")" ] \
+        || fail "the NVIDIA driver enumerates GPUs at [$(one_line "$driver_addresses")] but PCI has [$(one_line "$pci_gpus")]"
+    require_cc_on_gpus "$driver_gpus"
+    gpu_count=$(count_lines "$driver_gpus")
+    attest_and_verify
+    require_evidence_per_gpu "$gpu_count"
+    require_permitted_gpus "$1" "$gpu_count" "$(evidence_record_count)"
+}
+
+mode=omitted
+if [ "${GPU_CC_POLICY_FILE+set}" = set ]; then
+    # One read of the staged file: every later check uses this copy.
+    policy=$(mktemp)
+    trap 'rm -f "$policy"' EXIT
+    cp "$GPU_CC_POLICY_FILE" "$policy" \
+        || fail "cannot read this worker's nvidiaGPUModels from '$GPU_CC_POLICY_FILE'"
+    mode=$(policy_mode "$policy") \
+        || fail "this worker's staged nvidiaGPUModels in '$GPU_CC_POLICY_FILE' is malformed"
+fi
+case "$mode" in
+omitted) require_cc_gpus ;;
+cpu-only) require_no_nvidia_function ;;
+models) require_cc_gpus_of_models "$policy" ;;
+esac

@@ -2,10 +2,13 @@
 # Unit test for gpu-cc-enforce.sh: a GPU-less boot is a no-op, every CC-on
 # wording passes, and any GPU with CC off (checked per device, so one CC-off
 # GPU among several still fails the gate), an unparseable status, a dead
-# driver, or a failed/partial attestation fails the gate. Root-free: fakes
-# the PCI sysfs tree under a temp root and shadows nvidia-smi and curl with
-# stubs on PATH (jq is the real one).
+# driver, or a failed/partial attestation fails the gate. A staged
+# nvidiaGPUModels list of [] refuses any NVIDIA PCI function; a non-empty one
+# also requires every PCI GPU to attest under a listed raw model. Root-free:
+# fakes the PCI sysfs tree under a temp root and shadows nvidia-smi and curl
+# with stubs on PATH (jq is the real one).
 set -u
+unset GPU_CC_POLICY_FILE
 
 TESTS_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$TESTS_DIR/lib.sh"
@@ -33,18 +36,23 @@ set_vendor() { # set_vendor HEXID
 # prints OUTPUT[N] (or OUTPUT[0] if N has no OUTPUT of its own, so a
 # SMI_GPUS override beyond the given OUTPUTs still reports CC on); both
 # `--query-gpu=index,uuid` and `--query-gpu=uuid` list $SMI_GPUS (default:
-# number of OUTPUTs) GPUs.
+# number of OUTPUTs) GPUs; `--query-gpu=pci.bus_id,uuid` lists the bus ids in
+# $WORK/smi-bus-ids, and `-i BUS_ID` selects the OUTPUT of that line's index.
 stub_smi() {
     local rc=$1; shift
     local n=$#
     {
         echo '#!/bin/sh'
+        echo 'echo "$*" >> "'"$WORK/smi-calls"'"'
         echo 'case "$1" in'
         echo '--query-gpu=index,uuid) i=0; while [ $i -lt '"${SMI_GPUS:-$n}"' ]; do echo "$i, GPU-$i"; i=$((i+1)); done; exit 0 ;;'
         echo '--query-gpu=uuid) i=0; while [ $i -lt '"${SMI_GPUS:-$n}"' ]; do echo "GPU-$i"; i=$((i+1)); done; exit 0 ;;'
+        echo '--query-gpu=pci.bus_id,uuid) i=0; while read -r b; do echo "$b, GPU-$i"; i=$((i+1)); done < "'"$WORK/smi-bus-ids"'"; exit 0 ;;'
         echo 'esac'
         echo 'if [ "$1 $2" = "conf-compute -f" ] && [ "$3" = "-i" ]; then'
-        echo '  case "$4" in'
+        echo '  id=$4'
+        echo '  case "$id" in *:*) id=$(grep -nxF "$id" "'"$WORK/smi-bus-ids"'" | cut -d: -f1); [ -n "$id" ] || { echo "No devices were found"; exit 6; }; id=$((id-1)) ;; esac'
+        echo '  case "$id" in'
         local i=0 out
         for out in "$@"; do
             printf '  %s) echo "%s" ;;\n' "$i" "$out"
@@ -207,5 +215,275 @@ ok "fails when fewer GPUs attested than enumerated" not run_enforce
 ok "names the cause" stderr_has "gpus=1 want=2"
 api verify 200 "$(verdict 2)"
 ok "passes once both attest (the NVSwitch does not count)" run_enforce
+
+# ---- nvidiaGPUModels staged by the worker document ----
+
+A="GH100 A01 GSP BROM"
+B="GB100 A01 GSP BROM"
+C="GH100 A02 GSP BROM"
+
+# run_policy JSON — run the gate with JSON staged as this worker's nvidiaGPUModels.
+run_policy() {
+    printf '%s' "$1" > "$WORK/policy.json"
+    (export GPU_CC_POLICY_FILE="$WORK/policy.json"; run_enforce)
+}
+policy_of() { jq -cn '$ARGS.positional' --args "$@"; }
+
+pci_reset() {
+    rm -rf "$WORK/sys/bus/pci/devices"
+    mkdir -p "$WORK/sys/bus/pci/devices"
+    : > "$WORK/smi-bus-ids"
+}
+pci_add() { # pci_add ADDRESS VENDOR CLASS
+    mkdir -p "$WORK/sys/bus/pci/devices/$1"
+    printf '%s\n' "$2" > "$WORK/sys/bus/pci/devices/$1/vendor"
+    printf '%s\n' "$3" > "$WORK/sys/bus/pci/devices/$1/class"
+}
+cpu_only_boot() {
+    pci_reset
+    pci_add 0000:00:02.0 0x1af4 0x020000
+    stub_smi 9 "NVIDIA-SMI has failed because it couldn't communicate with the NVIDIA driver"
+    rm -f "$WORK/api"/*
+}
+# model_verdict MODEL... — a passing /verify body: one verified GPU per raw
+# MODEL, each with its own UEID, plus one verified NVSwitch.
+model_verdict() {
+    jq -cn '{result: {signature_valid: true, platform: "tdx", report_data_match: true,
+        claims: {nvidia_gpu: {overall_ok: true, nonce_binding_ok: true,
+            devices: ([$ARGS.positional | to_entries[]
+                | {arch: "HOPPER", kind: "gpu", ueid: "ueid-\(.key)", hwmodel: .value, secboot: true}]
+                + [{arch: "LS10", kind: "switch", ueid: "ueid-switch", hwmodel: "LS_10 A01 FSP BROM"}])}}}}' \
+        --args "$@"
+}
+# gpu_boot MODEL... — a virtio NIC, an NVSwitch and one CC-on GPU per MODEL on
+# PCI and in the driver; /attest collects each, /verify passes with each GPU
+# verified under its raw MODEL.
+gpu_boot() {
+    pci_reset
+    pci_add 0000:00:02.0 0x1af4 0x020000
+    pci_add 0000:20:00.0 0x10de 0x068000
+    local i=0 _
+    for _ in "$@"; do
+        pci_add "0000:1$i:00.0" 0x10de 0x030200
+        printf '00000000:1%s:00.0\n' "$i" >> "$WORK/smi-bus-ids"
+        i=$((i+1))
+    done
+    SMI_GPUS=$# stub_smi 0 "CC status: ON"
+    rm -f "$WORK/api"/*
+    api health 200 ok
+    api platform 200 '{"platform":"tdx"}'
+    api attest 200 "$(jq -cn --argjson n $# '{platform: "tdx", evidence: {quote: "AAAA"},
+        nvidia_gpu: {binding: "sha256", devices: ([range($n) | {arch: "HOPPER"}] + [{arch: "LS10"}])}}')"
+    api verify 200 "$(model_verdict "$@")"
+}
+edit_api() { # edit_api ENDPOINT JQ — rewrite the served body with JQ.
+    jq -c "$2" "$WORK/api/$1.body" > "$WORK/api/$1.edit"
+    mv "$WORK/api/$1.edit" "$WORK/api/$1.body"
+}
+
+CASE="policy handoff"
+cpu_only_boot
+(export GPU_CC_POLICY_FILE="$WORK/absent"; run_enforce)
+ok "fails when the staged file is missing, even CPU-only" test $? -ne 0
+ok "names the cause" stderr_has "cannot read this worker's nvidiaGPUModels"
+for bad in '' '["A"' 'null null' '[] []' '"A"' '{}' 'true' '[1]' '[""]' '[null]' '[["A"]]' '["A","A"]'; do
+    ok "fails on staged value '$bad'" not run_policy "$bad"
+done
+ok "names the cause" stderr_has "staged nvidiaGPUModels in '$WORK/policy.json' is malformed"
+
+CASE="policy file unset or empty path"
+(export GPU_CC_POLICY_FILE=""; run_enforce)
+ok "an empty GPU_CC_POLICY_FILE fails rather than acting omitted" test $? -ne 0
+
+CASE="omitted (null)"
+cpu_only_boot
+ok "CPU-only boot passes without a driver or attestation" run_policy null
+set_vendor 0x10de
+stub_smi 0 "CC status: ON"
+all_up
+ok "a GPU passes on a verdict without kind or model, as before" run_policy null
+
+CASE="cpu-only ([])"
+cpu_only_boot
+pci_add 0000:00:03.0 0x15b3 0x020000
+ok "a virtio and a ConnectX NIC pass without a driver or attestation" run_policy '[]'
+pci_add 0000:0b:00.0 0x10de 0x030200
+ok "a GPU the driver does not report fails" not run_policy '[]'
+ok "names the function" stderr_has "NVIDIA PCI function 0000:0b:00.0 present"
+cpu_only_boot; pci_add 0000:0b:00.1 0x10de 0x040300
+ok "a lone NVIDIA audio function fails" not run_policy '[]'
+cpu_only_boot; pci_add 0000:20:00.0 0x10de 0x068000
+ok "a lone NVSwitch fails" not run_policy '[]'
+cpu_only_boot; mkdir -p "$WORK/sys/bus/pci/devices/0000:00:04.0"
+ok "an unreadable vendor id fails" not run_policy '[]'
+ok "names the cause" stderr_has "cannot read PCI vendor of 0000:00:04.0"
+cpu_only_boot; printf 'garbage\n' > "$WORK/sys/bus/pci/devices/0000:00:02.0/vendor"
+ok "a malformed vendor id fails" not run_policy '[]'
+ok "names the cause" stderr_has "malformed PCI vendor of 0000:00:02.0"
+: > "$WORK/sys/bus/pci/devices/0000:00:02.0/vendor"
+ok "an empty vendor id fails" not run_policy '[]'
+pci_reset
+ok "a readable empty PCI inventory passes" run_policy '[]'
+rm -rf "$WORK/sys/bus/pci/devices"
+ok "a missing PCI inventory fails" not run_policy '[]'
+ok "names the cause" stderr_has "cannot read the PCI inventory"
+if (( EUID != 0 )); then
+    pci_reset; pci_add 0000:00:02.0 0x1af4 0x020000
+    chmod 000 "$WORK/sys/bus/pci/devices"
+    ok "an inaccessible PCI inventory fails" not run_policy '[]'
+    chmod 755 "$WORK/sys/bus/pci/devices"
+fi
+
+CASE="models: no GPU"
+cpu_only_boot
+ok "a CPU-only boot fails" not run_policy "$(policy_of "$A")"
+ok "names the cause" stderr_has "no NVIDIA GPU on PCI"
+pci_add 0000:20:00.0 0x10de 0x068000
+ok "an NVSwitch alone fails" not run_policy "$(policy_of "$A")"
+
+CASE="models: permitted"
+gpu_boot "$A"
+ok "one matching GPU passes" run_policy "$(policy_of "$A")"
+ok "verify request still binds the attest nonce" \
+    bash -c 'n=$(jq -r .report_data "$1/attest.req"); jq -e --arg n "$n" ".params.expected_report_data == \$n and .params.nvidia_gpu_user_nonce == \$n and .params.nvidia_gpu_required == true" "$1/verify.req" >/dev/null' _ "$WORK/api"
+for gpus in "$A|$B" "$A|$A" "$B|$B" "$B|$A"; do
+    IFS='|' read -r g1 g2 <<<"$gpus"
+    gpu_boot "$g1" "$g2"
+    ok "[A,B] permits $g1 + $g2" run_policy "$(policy_of "$A" "$B")"
+done
+gpu_boot "Z9 Future GSP BROM"
+edit_api verify '.result.claims.nvidia_gpu.devices[0].arch = null'
+ok "a GPU model c8s does not recognize passes when listed" run_policy "$(policy_of "Z9 Future GSP BROM")"
+P1='say "hi"; $(false) * \'
+P2=$'line\nbreak'
+P3='GB100 Ä01 GSP BROM'
+gpu_boot "$P1" "$P2" "$P3"
+ok "punctuation, newline and non-ASCII models match byte for byte" run_policy "$(policy_of "$P1" "$P2" "$P3")"
+gpu_boot $'GB100 A\xcc\x8801 GSP BROM'
+ok "a canonically equivalent spelling does not match" not run_policy "$(policy_of "$P3")"
+gpu_boot "$A"
+ok "a policy beyond the argv size limit is read as data" \
+    run_policy "$(jq -cn --arg a "$A" '[range(20000) | "padding model \(.)"] + [$a]')"
+
+CASE="models: refused"
+for gpus in "$A|$C" "$C|$A"; do
+    IFS='|' read -r g1 g2 <<<"$gpus"
+    gpu_boot "$g1" "$g2"
+    ok "[A,B] refuses $g1 + $g2" not run_policy "$(policy_of "$A" "$B")"
+done
+ok "names the model" stderr_has "GPU model \"$C\" is not permitted"
+gpu_boot "$A" "$B"
+ok "[A] refuses A + B" not run_policy "$(policy_of "$A")"
+for edit in 'del(.hwmodel)' '.hwmodel = null' '.hwmodel = ""' '.hwmodel = 1' '.hwmodel = [$a]' \
+    '.hwmodel |= ascii_downcase' '.hwmodel += " "' '.hwmodel |= sub(" "; "  ")' \
+    '.hwmodel = "GH100"' '.hwmodel = "H100"'; do
+    gpu_boot "$A"
+    edit_api verify ".result.claims.nvidia_gpu.devices[0] |= (\"$A\" as \$a | $edit)"
+    ok "refuses a verified hwmodel after $edit" not run_policy "$(policy_of "$A")"
+done
+gpu_boot "$C"
+edit_api attest ".nvidia_gpu.devices[0].hwmodel = \"$A\""
+ok "a listed model in /attest does not override the verified one" not run_policy "$(policy_of "$A")"
+
+CASE="models: inventory"
+gpu_boot "$A" "$A"
+printf 'x\n' > "$WORK/sys/bus/pci/devices/0000:10:00.0/class"
+ok "a malformed PCI class fails" not run_policy "$(policy_of "$A")"
+ok "names the cause" stderr_has "malformed PCI class of 0000:10:00.0"
+gpu_boot "$A" "$A"
+sed -i 's|^--query-gpu=index,uuid) .*|--query-gpu=index,uuid) exit 15 ;;|; s|^--query-gpu=uuid) .*|--query-gpu=uuid) exit 15 ;;|' "$WORK/bin/nvidia-smi"
+ok "one bus-id inventory drives the CC checks and the count" run_policy "$(policy_of "$A")"
+ok "CC is checked by bus id" grep -q "conf-compute -f -i 00000000:11:00.0" "$WORK/smi-calls"
+gpu_boot "$A" "$A"
+SMI_GPUS=2 stub_smi 0 "CC status: ON" "CC status: OFF"
+ok "a CC-off GPU fails by its bus id" not run_policy "$(policy_of "$A")"
+ok "names the GPU" stderr_has "GPU 00000000:11:00.0 (GPU-1) not in CC mode"
+
+CASE="models: coverage"
+gpu_boot "$A" "$A"
+sed -i 1d "$WORK/smi-bus-ids"
+ok "a PCI GPU the driver misses fails" not run_policy "$(policy_of "$A")"
+ok "names the cause" stderr_has "the NVIDIA driver enumerates GPUs at"
+gpu_boot "$A"
+echo "00000000:30:00.0" >> "$WORK/smi-bus-ids"
+ok "a driver GPU missing from PCI fails" not run_policy "$(policy_of "$A")"
+gpu_boot "$A" "$A"
+edit_api attest '.nvidia_gpu.devices |= .[1:]'
+ok "one GPU evidence record short fails" not run_policy "$(policy_of "$A")"
+ok "names the cause" stderr_has "1 GPU evidence records for 2 GPUs"
+gpu_boot "$A"
+edit_api attest '.nvidia_gpu.devices += [{arch: "RUBIN"}]'
+edit_api verify '.result.claims.nvidia_gpu.devices += [{kind: "switch", ueid: "ueid-other"}]'
+ok "an evidence record of unknown architecture fails" not run_policy "$(policy_of "$A")"
+ok "names the cause" stderr_has 'evidence of unknown architecture \["RUBIN"\]'
+gpu_boot "$A" "$A"
+edit_api verify '.result.claims.nvidia_gpu.devices |= del(.[1])'
+ok "a short verdict fails" not run_policy "$(policy_of "$A")"
+gpu_boot "$A" "$A"
+edit_api verify '.result.claims.nvidia_gpu.devices += [.result.claims.nvidia_gpu.devices[0] | .ueid = "ueid-extra"]'
+ok "an extra verified GPU fails" not run_policy "$(policy_of "$A")"
+gpu_boot "$A" "$A"
+edit_api verify '.result.claims.nvidia_gpu.devices[1] = .result.claims.nvidia_gpu.devices[2]'
+ok "a verified switch in place of a GPU fails" not run_policy "$(policy_of "$A")"
+gpu_boot "$A" "$A"
+edit_api verify '.result.claims.nvidia_gpu.devices[1].kind = "switch"'
+ok "a GPU-architecture device verified as a switch does not count as a GPU" not run_policy "$(policy_of "$A")"
+gpu_boot "$A"
+edit_api verify '.result.claims.nvidia_gpu.devices |= map(.kind = "switch")'
+ok "only switches fails" not run_policy "$(policy_of "$A")"
+gpu_boot "$A"
+edit_api verify '.result.claims.nvidia_gpu.devices |= del(.[-1])'
+ok "a verdict dropping the switch fails" not run_policy "$(policy_of "$A")"
+ok "names the cause" stderr_has "1 verified devices for 2 evidence records"
+for edit in 'devices[0] |= del(.kind)' 'devices[0].kind = "nic"' 'devices[1] |= del(.kind)' 'devices[1].kind = null'; do
+    gpu_boot "$A"
+    edit_api verify ".result.claims.nvidia_gpu.$edit"
+    ok "refuses after $edit" not run_policy "$(policy_of "$A")"
+done
+gpu_boot "$A" "$A"
+edit_api verify '.result.claims.nvidia_gpu.devices[1].ueid = "ueid-0"'
+ok "a repeated GPU UEID fails" not run_policy "$(policy_of "$A")"
+ok "names the cause" stderr_has "a repeated GPU UEID"
+for edit in 'del(.ueid)' '.ueid = ""' '.ueid = 7'; do
+    gpu_boot "$A"
+    edit_api verify ".result.claims.nvidia_gpu.devices[0] |= ($edit)"
+    ok "refuses a GPU after $edit" not run_policy "$(policy_of "$A")"
+done
+
+CASE="models: earlier gates still refuse"
+gpu_boot "$A" "$A"
+stub_smi 0 "CC status: ON" "CC status: OFF"
+ok "one GPU with CC off fails" not run_policy "$(policy_of "$A")"
+for field in signature_valid report_data_match claims.nvidia_gpu.overall_ok claims.nvidia_gpu.nonce_binding_ok; do
+    gpu_boot "$A"
+    edit_api verify ".result.$field = false"
+    ok "$field=false fails" not run_policy "$(policy_of "$A")"
+done
+gpu_boot "$A"
+api verify 422 '{"error":"NVIDIA switch attestation: report nonce mismatch"}'
+ok "a rejected verification (device policy, switch) fails" not run_policy "$(policy_of "$A")"
+
+CASE="models: malformed responses"
+for body in '' ' ' 'null' '[]' '{}' '{"result":{}}'; do
+    gpu_boot "$A"
+    api verify 200 "$body"
+    ok "a 200 /verify body of '$body' fails" not run_policy "$(policy_of "$A")"
+done
+gpu_boot "$A"
+api verify 200 "$(cat "$WORK/api/verify.body")$(cat "$WORK/api/verify.body")"
+ok "two concatenated verdicts fail" not run_policy "$(policy_of "$A")"
+ok "names the cause" stderr_has "not exactly one /verify verdict"
+gpu_boot "$A"
+edit_api verify '.result.claims.nvidia_gpu.devices |= (to_entries | map({key: (.key | tostring), value}) | from_entries)'
+ok "verified devices as an object fail" not run_policy "$(policy_of "$A")"
+gpu_boot "$A"
+api attest 200 "$(cat "$WORK/api/attest.body")$(cat "$WORK/api/attest.body")"
+ok "two concatenated /attest responses fail" not run_policy "$(policy_of "$A")"
+gpu_boot "$A"
+edit_api attest '.nvidia_gpu.devices |= (to_entries | map({key: (.key | tostring), value}) | from_entries)'
+ok "device evidence as an object fails" not run_policy "$(policy_of "$A")"
+gpu_boot "$A"
+edit_api attest '.nvidia_gpu = {binding: "sha256"}'
+ok "a GPU bundle without device evidence fails" not run_policy "$(policy_of "$A")"
 
 summarize "gpu-cc-enforce"
