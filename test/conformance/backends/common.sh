@@ -70,11 +70,13 @@
 #                                    configuration sets, one per line
 #   operator_keys                    yes/no: the TA holds an operator key
 #   seed_declares <digest>           yes/no: the seed of the TA names digest
-#   write_token <operator|foreign> <method> <path> <body-file> [validity]
+#   write_token <operator|foreign|other-instance> <method> <path> <body-file> [validity]
 #                                    the Authorization header of a write token
 #                                    for the TA instance, signed with the
 #                                    operator's key or with one that is not an
-#                                    operator key
+#                                    operator key; other-instance is the
+#                                    operator's, for an instance the TA is
+#                                    not, unsupported where the TA names none
 #   allowlist_get <tag|-> <operator|node>
 #                                    read the allowlist as that requester,
 #                                    naming tag in If-None-Match unless it is
@@ -437,14 +439,19 @@ ta_instance() {
 write_token() {
     local key bin instance
     local -a audience=()
+    instance="$(ta_instance)" || return
     case "$1" in
         operator) key="$(operator_key)" || return ;;
         foreign) key="$(foreign_key)" || return ;;
+        other-instance)
+            [ -n "$instance" ] || return $UNSUPPORTED
+            key="$(operator_key)" || return
+            instance="other-$instance"
+            ;;
         *) echo "backend: write_token: no signer '$1'" >&2; return 2 ;;
     esac
     shift
     bin="$(optoken_bin)" || return
-    instance="$(ta_instance)" || return
     [ -z "$instance" ] || audience=(-audience "$instance")
     "$bin" ${audience[@]+"${audience[@]}"} "$key" "$@"
 }
