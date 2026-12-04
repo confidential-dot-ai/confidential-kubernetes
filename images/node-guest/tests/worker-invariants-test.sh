@@ -108,6 +108,8 @@ refuses "a baked program shellcheck refuses" baked-program-lint \
     sed -i '$aecho "unterminated' "$(baked usr/local/bin/worker-stage.sh)"
 refuses "a host unit unordered after staging" staging-dependency \
     sed -i '/^After=.*worker-stage.service/d' "$(baked etc/systemd/system/kubelet.service)"
+refuses "the image cache disk chosen before staging" staging-dependency \
+    sed -i '/^Requires=worker-stage.service$/d' "$(baked etc/systemd/system/containerd-data-disk.service)"
 refuses "staging that survives its own failure" staging-poweroff \
     sed -i '/^FailureAction=poweroff-force$/d' "$(baked etc/systemd/system/worker-stage.service)"
 refuses "a runtime that stops waiting for a boot gate" boot-gate \

@@ -24,9 +24,11 @@ SNAPSHOT=$IMAGE_DIR/kernel/config-x86_64-c8s.snapshot
 # oneshot containerd waits for, and each either powers the worker off or is a
 # no-op. Every other host unit the image bakes must wait for staging, so a new
 # exemption is an edit here.
+# containerd-data-disk.service is no gate: the staged document chooses its
+# backing.
 BOOT_GATES=(apparmor-enforce.service c8s-modules-latch.service
             scratch-enforce.service gpu-cc-enforce.service
-            containerd-data-disk.service models-disk.service)
+            models-disk.service)
 # The programs the image bakes: its own boot gates. The build stages the
 # pinned runtime binaries beside them.
 BAKED_PROGRAMS=(apparmor-enforce.sh containerd-data-disk.sh gpu-cc-enforce.sh

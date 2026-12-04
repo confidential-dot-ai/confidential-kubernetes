@@ -1,0 +1,15 @@
+# Replaces the worker's unit, which requires worker staging. A pod launch
+# document carries no image cache opt-in, so this unit names none and
+# containerd-data-disk.sh always backs containerd's root with a tmpfs.
+[Unit]
+Description=Back containerd's root with tmpfs
+Before=podcvm-containerd.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/containerd-data-disk.sh
+ExecStop=-/bin/umount /var/lib/containerd
+
+[Install]
+WantedBy=multi-user.target

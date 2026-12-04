@@ -18,6 +18,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/c8srunc"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/nodeservices"
 	nriimagepolicy "github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/nri-image-policy"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil"
 )
@@ -413,6 +414,32 @@ func TestOneContainerdLayout(t *testing.T) {
 	socket := cfg.Plugins["io.containerd.server.v1.grpc"].Address
 	if floor := floorSocket(t); socket != floor {
 		t.Errorf("containerd binds %s, and the NRI floor dials %s", socket, floor)
+	}
+}
+
+// containerd's root is backed once staging has published the worker
+// document's image cache choice, from the file staging publishes it in, and
+// containerd never starts on a root left unbacked.
+func TestTheImageCacheBackingReadsTheStagedDocument(t *testing.T) {
+	unit := baked(t, "etc/systemd/system/containerd-data-disk.service")
+	for _, key := range []string{"Requires", "After"} {
+		if !slices.Contains(strings.Fields(unitValue(t, unit, key)), "worker-stage.service") {
+			t.Errorf("containerd-data-disk.service %s= does not name worker-stage.service", key)
+		}
+	}
+	want := "IMAGE_CACHE_DISK_FILE=" + path.Join(nodeservices.PublicDir, nodeservices.ImageCacheDiskOutput)
+	var environment []string
+	for _, line := range lines(t, unit) {
+		if value, ok := strings.CutPrefix(line, "Environment="); ok {
+			environment = append(environment, value)
+		}
+	}
+	if !slices.Contains(environment, want) {
+		t.Errorf("containerd-data-disk.service sets %v, want %s, the file worker stage publishes", environment, want)
+	}
+	runtime := baked(t, "etc/systemd/system/containerd.service")
+	if !slices.Contains(strings.Fields(unitValue(t, runtime, "Requires")), "containerd-data-disk.service") {
+		t.Error("containerd.service does not require containerd-data-disk.service")
 	}
 }
 
