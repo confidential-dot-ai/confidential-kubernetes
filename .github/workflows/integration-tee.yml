@@ -57,30 +57,20 @@ jobs:
           sudo install -D "$RUNNER_TEMP/docker-compose" /usr/local/lib/docker/cli-plugins/docker-compose
           docker compose version
 
-      # Temporary: the mock-attestation image build fails silently after five
-      # minutes on these runners. Remove once the cause is known.
-      - name: Diagnose the image build
-        continue-on-error: true
-        timeout-minutes: 12
+      # Temporary, until the runner does this itself: the guest's Docker
+      # networks have a larger MTU than its network card, so a bridge
+      # container never receives a full-size packet. Clamp TCP's segment size.
+      - name: Clamp the segment size of bridge containers
         run: |
-          zip=https://proxy.golang.org/github.com/confidential-dot-ai/attestation-go/@v/v0.8.4.zip
-          for n in /sys/class/net/*; do echo "mtu $(basename "$n") $(cat "$n/mtu")"; done
-          get() { docker run --rm "$@" curlimages/curl:8.11.1 -sS -o /dev/null --max-time 40 -w '%{http_code} %{size_download}B %{time_total}s\n' "$zip" || true; }
-          echo "--- bridge, before"; get
-          echo "--- clamp the MSS of forwarded connections to the path MTU"
-          docker run --rm --privileged --network host alpine:3.21 sh -c 'apk add -q iptables && iptables -t mangle -A FORWARD -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu && iptables -t mangle -S FORWARD'
-          echo "--- bridge, after"; get
-          docker network create diag >/dev/null
-          echo "--- user network ($(docker network inspect diag --format '{{index .Options "com.docker.network.driver.mtu"}}') mtu option), after"; get --network diag
+          docker run --rm --privileged --network host alpine:3.21 sh -c 'apk add -q iptables && iptables -t mangle -A FORWARD -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu'
 
       - uses: ./.github/actions/setup-go-c8s
 
       - uses: ./.github/actions/setup-kind-harness
 
       - name: Run the integration harness
-        if: github.event_name == 'diagnosing'
         run: make test-integration
 
       - name: Run the cluster integration harness
-        if: github.event_name == 'diagnosing'
+        if: ${{ !cancelled() }}
         run: make test-integration-cluster
