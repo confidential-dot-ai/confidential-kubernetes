@@ -3,7 +3,10 @@ package verify
 import (
 	"bytes"
 	"context"
+	"crypto/sha512"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -334,45 +337,276 @@ func TestApplyInitDataNote(t *testing.T) {
 	if azUnpinned.InitData != "" || azUnpinned.InitDataNote != "" {
 		t.Errorf("an unpinned az verdict renders no init-data line, got %q / %q", azUnpinned.InitData, azUnpinned.InitDataNote)
 	}
+
+	for _, rawPlatform := range []string{"AZ-SNP", " AZ-TDX "} {
+		rawEv := &evidence{platform: rawPlatform, source: "test"}
+		rawRes := &teetypes.VerificationResult{
+			SignatureValid: true,
+			Claims:         teetypes.Claims{LaunchDigest: "ab" + strings.Repeat("00", 47), InitData: make([]byte, 32)},
+		}
+		gotPinned := finalOutcome(config{}, rawEv, rawRes, &verifyPlan{policy: &armtls.VerifyPolicy{}, initDataHash: make([]byte, 32)})
+		if gotPinned.InitData != "" || !strings.Contains(gotPinned.InitDataNote, "PCR[8]") {
+			t.Errorf("%q pinned: got %q / %q, want empty init-data and PCR[8] note", rawPlatform, gotPinned.InitData, gotPinned.InitDataNote)
+		}
+		gotUnpinned := finalOutcome(config{}, rawEv, rawRes, &verifyPlan{policy: &armtls.VerifyPolicy{}})
+		if gotUnpinned.InitData != "" || gotUnpinned.InitDataNote != "" {
+			t.Errorf("%q unpinned: got %q / %q, want empty fields", rawPlatform, gotUnpinned.InitData, gotUnpinned.InitDataNote)
+		}
+	}
 }
 
-// A Trust Authority pin binds HOST_DATA to the launch file the VM boots on, which is the
-// field this note reports: a launch-bound policy must not read as compared
-// against nothing. On TDX that field is MR_CONFIG_ID, which no launch-file pin
-// touches, so the note stays unpinned there.
-func TestApplyInitDataNoteLaunchFilePin(t *testing.T) {
-	cfg := config{measurementsConfig: testutil.TAPinFile(t)}
-	plan := mustPlan(t, cfg)
-	binding := runtimemeasure.HostData([]byte(testutil.TALaunchFile))
-	result := &teetypes.VerificationResult{
-		SignatureValid: true,
-		Platform:       teetypes.PlatformSNP,
-		Claims:         teetypes.Claims{LaunchDigest: testutil.TestMeasurement, InitData: binding[:]},
+func writePolicyFile(t *testing.T, body string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "policy.json")
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestApplyInitDataNoteImagePolicyBindings(t *testing.T) {
+	otherMeasurement := strings.Repeat("cd", 48)
+	launchDigest := runtimemeasure.HostData([]byte(testutil.TALaunchFile))
+	launchDigestHex := hex.EncodeToString(launchDigest[:])
+	wrongDigestHex := strings.Repeat("11", 32)
+	keyPEM := approverKey(t)
+	keyHostData := runtimemeasure.HostData(keyPEM)
+	keyJSON, err := json.Marshal(string(keyPEM))
+	if err != nil {
+		t.Fatal(err)
 	}
 
-	oc := finalOutcome(cfg, &evidence{platform: "snp", source: "test"}, result, plan)
-	if !oc.Verified {
-		t.Fatalf("the evidence satisfies the launch-bound pin: %s", oc.Error)
+	tdxLaunchDigest := sha512.Sum384([]byte(testutil.TALaunchFile))
+	tdxLaunchDigestHex := hex.EncodeToString(tdxLaunchDigest[:])
+	rtmr1 := strings.Repeat("11", 48)
+	rtmr2 := strings.Repeat("22", 48)
+
+	for _, tc := range []struct {
+		name         string
+		platform     teetypes.PlatformType
+		policyJSON   string
+		claims       teetypes.Claims
+		wantVerified bool
+		wantNote     string
+	}{
+		{
+			name:         "snp launch_file",
+			platform:     teetypes.PlatformSNP,
+			policyJSON:   testutil.TAPinDocument(testutil.TestMeasurement, testutil.TALaunchFile),
+			claims:       teetypes.Claims{LaunchDigest: testutil.TestMeasurement, InitData: launchDigest[:]},
+			wantVerified: true,
+			wantNote:     "verified: matches the launch file --image-policy-file pins (HOST_DATA)",
+		},
+		{
+			name:     "snp launch_file_digest",
+			platform: teetypes.PlatformSNP,
+			policyJSON: fmt.Sprintf(`{"schema_version":"2","tee":"sev-snp","measurements":[{"name":"w-smp4","measurement":%q,"launch_file_digest":%q}]}`,
+				testutil.TestMeasurement, launchDigestHex),
+			claims:       teetypes.Claims{LaunchDigest: testutil.TestMeasurement, InitData: launchDigest[:]},
+			wantVerified: true,
+			wantNote:     "verified: matches the launch file --image-policy-file pins (HOST_DATA)",
+		},
+		{
+			name:     "gcp-snp launch_file_digest",
+			platform: teetypes.PlatformGcpSNP,
+			policyJSON: fmt.Sprintf(`{"schema_version":"2","tee":"sev-snp","measurements":[{"name":"w-smp4","measurement":%q,"launch_file_digest":%q}]}`,
+				testutil.TestMeasurement, launchDigestHex),
+			claims:       teetypes.Claims{LaunchDigest: testutil.TestMeasurement, InitData: launchDigest[:]},
+			wantVerified: true,
+			wantNote:     "verified: matches the launch file --image-policy-file pins (HOST_DATA)",
+		},
+		{
+			name:     "snp approver_key",
+			platform: teetypes.PlatformSNP,
+			policyJSON: fmt.Sprintf(`{"schema_version":"1","tee":"sev-snp","measurements":[{"name":"w-smp4","measurement":%q,"approver_key":%s}]}`,
+				testutil.TestMeasurement, keyJSON),
+			claims:       teetypes.Claims{LaunchDigest: testutil.TestMeasurement, InitData: keyHostData[:]},
+			wantVerified: true,
+			wantNote:     "verified: matches the approver key --image-policy-file pins (HOST_DATA)",
+		},
+		{
+			name:     "snp mismatched launch_file_digest fails closed",
+			platform: teetypes.PlatformSNP,
+			policyJSON: fmt.Sprintf(`{"schema_version":"2","tee":"sev-snp","measurements":[{"name":"w-smp4","measurement":%q,"launch_file_digest":%q}]}`,
+				testutil.TestMeasurement, wrongDigestHex),
+			claims:       teetypes.Claims{LaunchDigest: testutil.TestMeasurement, InitData: launchDigest[:]},
+			wantVerified: false,
+			wantNote:     "",
+		},
+		{
+			name:     "snp bound and unbound entries both accept stays unpinned",
+			platform: teetypes.PlatformSNP,
+			policyJSON: fmt.Sprintf(`{"schema_version":"2","tee":"sev-snp","measurements":[
+				{"name":"bound","measurement":%q,"launch_file_digest":%q},
+				{"name":"unbound","measurement":%q}
+			]}`, testutil.TestMeasurement, launchDigestHex, testutil.TestMeasurement),
+			claims:       teetypes.Claims{LaunchDigest: testutil.TestMeasurement, InitData: launchDigest[:]},
+			wantVerified: true,
+			wantNote:     unpinnedInitDataNote,
+		},
+		{
+			name:     "snp bound accepting entry ignores non-matching unbound entry",
+			platform: teetypes.PlatformSNP,
+			policyJSON: fmt.Sprintf(`{"schema_version":"2","tee":"sev-snp","measurements":[
+				{"name":"bound","measurement":%q,"launch_file_digest":%q},
+				{"name":"other-unbound","measurement":%q}
+			]}`, testutil.TestMeasurement, launchDigestHex, otherMeasurement),
+			claims:       teetypes.Claims{LaunchDigest: testutil.TestMeasurement, InitData: launchDigest[:]},
+			wantVerified: true,
+			wantNote:     "verified: matches the launch file --image-policy-file pins (HOST_DATA)",
+		},
+		{
+			name:     "snp bound accepting entry ignores non-matching approver_key entry",
+			platform: teetypes.PlatformSNP,
+			policyJSON: fmt.Sprintf(`{"schema_version":"2","tee":"sev-snp","measurements":[
+				{"name":"bound","measurement":%q,"launch_file_digest":%q},
+				{"name":"other-anchor","measurement":%q,"approver_key":%s}
+			]}`, testutil.TestMeasurement, launchDigestHex, otherMeasurement, keyJSON),
+			claims:       teetypes.Claims{LaunchDigest: testutil.TestMeasurement, InitData: launchDigest[:]},
+			wantVerified: true,
+			wantNote:     "verified: matches the launch file --image-policy-file pins (HOST_DATA)",
+		},
+		{
+			name:     "tdx schema v3 launch_file_digest in MRCONFIGID",
+			platform: teetypes.PlatformTDX,
+			policyJSON: fmt.Sprintf(`{"schema_version":"3","tee":"tdx","measurements":[
+				{"name":"ta-tdx","mrtd":%q,"rtmr":[null,%q,%q,""],"launch_file_digest":%q,"launch_file_field":"init_data"}
+			]}`, testutil.TestMeasurement, rtmr1, rtmr2, tdxLaunchDigestHex),
+			claims: teetypes.Claims{
+				LaunchDigest: testutil.TestMeasurement,
+				InitData:     tdxLaunchDigest[:],
+				PlatformData: map[string]any{"rtmr_1": rtmr1, "rtmr_2": rtmr2, "rtmr_3": strings.Repeat("00", 48)},
+			},
+			wantVerified: true,
+			wantNote:     "verified: matches the launch file --image-policy-file pins (MRCONFIGID)",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := config{measurementsConfig: writePolicyFile(t, tc.policyJSON)}
+			plan := mustPlan(t, cfg)
+			result := &teetypes.VerificationResult{
+				SignatureValid: true,
+				Platform:       tc.platform,
+				Claims:         tc.claims,
+			}
+			oc := finalOutcome(cfg, &evidence{platform: string(tc.platform), source: "test"}, result, plan)
+			if oc.Verified != tc.wantVerified {
+				t.Fatalf("Verified = %v (err=%q), want %v", oc.Verified, oc.Error, tc.wantVerified)
+			}
+			if oc.InitDataNote != tc.wantNote {
+				t.Errorf("InitDataNote = %q, want %q", oc.InitDataNote, tc.wantNote)
+			}
+			if !tc.wantVerified && oc.InitData != "" {
+				t.Errorf("failed verdict must not set InitData, got %q", oc.InitData)
+			}
+		})
 	}
-	if !strings.Contains(oc.InitDataNote, "launch file") {
-		t.Errorf("init-data note = %q, want the enforced launch-file binding", oc.InitDataNote)
+}
+
+func TestInitDataNoteEdgeCases(t *testing.T) {
+	tdxInInitData := []remote.ImagePin{
+		{LaunchFile: []byte("x"), LaunchFileInInitData: true},
+		{LaunchFileDigest: []byte{1}, LaunchFileInInitData: true},
 	}
-	if launchBindingPinned(string(teetypes.PlatformTDX), plan.refValues.Images) {
-		t.Error("a launch-file pin binds RTMR[3] on TDX, not the reported MR_CONFIG_ID")
+	for _, tc := range []struct {
+		name      string
+		platform  teetypes.PlatformType
+		plan      *verifyPlan
+		accepting []remote.ImagePin
+		want      string
+	}{
+		{
+			name:      "explicit --init-data takes precedence",
+			platform:  teetypes.PlatformSNP,
+			plan:      &verifyPlan{initDataHash: make([]byte, 32)},
+			accepting: []remote.ImagePin{{LaunchFileDigest: []byte{1}}},
+			want:      "verified: matches --init-data",
+		},
+		{
+			name:      "tdx bare-metal MRCONFIGID entries verified",
+			platform:  teetypes.PlatformTDX,
+			plan:      &verifyPlan{},
+			accepting: tdxInInitData,
+			want:      "verified: matches the launch file --image-policy-file pins (MRCONFIGID)",
+		},
+		{
+			name:      "tdx mixed MRCONFIGID and RTMR3 stays unpinned",
+			platform:  teetypes.PlatformTDX,
+			plan:      &verifyPlan{},
+			accepting: append(append([]remote.ImagePin{}, tdxInInitData...), remote.ImagePin{LaunchFile: []byte("x")}),
+			want:      unpinnedTDXInitDataNote,
+		},
+		{
+			name:      "tdx anchor with LaunchFileInInitData stays unpinned",
+			platform:  teetypes.PlatformTDX,
+			plan:      &verifyPlan{},
+			accepting: []remote.ImagePin{{Anchor: []byte("k"), LaunchFileInInitData: true}},
+			want:      unpinnedTDXInitDataNote,
+		},
+		{
+			name:      "gcp-tdx does not claim MRCONFIGID verified",
+			platform:  teetypes.PlatformGcpTDX,
+			plan:      &verifyPlan{},
+			accepting: tdxInInitData,
+			want:      unpinnedTDXInitDataNote,
+		},
+		{
+			name:      "snp LaunchFile and LaunchFileDigest together say launch file",
+			platform:  teetypes.PlatformSNP,
+			plan:      &verifyPlan{},
+			accepting: []remote.ImagePin{{LaunchFile: []byte("x")}, {LaunchFileDigest: []byte{1}}},
+			want:      "verified: matches the launch file --image-policy-file pins (HOST_DATA)",
+		},
+		{
+			name:      "snp empty non-nil slices stay unpinned",
+			platform:  teetypes.PlatformSNP,
+			plan:      &verifyPlan{},
+			accepting: []remote.ImagePin{{LaunchFileDigest: []byte{}, Anchor: []byte{}}},
+			want:      unpinnedInitDataNote,
+		},
+		{
+			name:      "snp entry setting both LaunchFile and LaunchFileDigest stays unpinned",
+			platform:  teetypes.PlatformSNP,
+			plan:      &verifyPlan{},
+			accepting: []remote.ImagePin{{LaunchFile: []byte("x"), LaunchFileDigest: []byte{1}}},
+			want:      unpinnedInitDataNote,
+		},
+		{
+			name:      "tdx entry setting both LaunchFile and LaunchFileDigest stays unpinned",
+			platform:  teetypes.PlatformTDX,
+			plan:      &verifyPlan{},
+			accepting: []remote.ImagePin{{LaunchFile: []byte("x"), LaunchFileDigest: []byte{1}, LaunchFileInInitData: true}},
+			want:      unpinnedTDXInitDataNote,
+		},
+		{
+			name:      "snp entry setting both LaunchFileDigest and Anchor stays unpinned",
+			platform:  teetypes.PlatformSNP,
+			plan:      &verifyPlan{},
+			accepting: []remote.ImagePin{{LaunchFileDigest: []byte{1}, Anchor: []byte("k")}},
+			want:      unpinnedInitDataNote,
+		},
+		{
+			name:      "snp LaunchFileInInitData stays unpinned",
+			platform:  teetypes.PlatformSNP,
+			plan:      &verifyPlan{},
+			accepting: []remote.ImagePin{{LaunchFileDigest: []byte{1}, LaunchFileInInitData: true}},
+			want:      unpinnedInitDataNote,
+		},
+		{
+			name:      "unknown platform stays unpinned",
+			platform:  teetypes.PlatformType("unknown"),
+			plan:      &verifyPlan{},
+			accepting: []remote.ImagePin{{LaunchFileDigest: []byte{1}}},
+			want:      unpinnedInitDataNote,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := initDataNote(tc.platform, tc.plan, tc.accepting); got != tc.want {
+				t.Errorf("initDataNote(%q) = %q, want %q", tc.platform, got, tc.want)
+			}
+		})
 	}
-	// An entry that reads the file or its digest from MRCONFIGID does pin it.
-	tdx := string(teetypes.PlatformTDX)
-	fromField := []remote.ImagePin{{LaunchFile: []byte("x"), LaunchFileInInitData: true}, {LaunchFileDigest: []byte{1}, LaunchFileInInitData: true}}
-	if !launchBindingPinned(tdx, fromField) {
-		t.Error("entries that read MRCONFIGID were reported as leaving it unpinned")
-	}
-	if launchBindingPinned(tdx, append(fromField, remote.ImagePin{LaunchFile: []byte("x")})) {
-		t.Error("an entry that binds RTMR[3] was counted as pinning MRCONFIGID")
-	}
-	if note := initDataNote(tdx, &verifyPlan{}, fromField); !strings.Contains(note, "MRCONFIGID") || !strings.HasPrefix(note, "verified") {
-		t.Errorf("TDX note = %q", note)
-	}
-	if note := initDataNote(tdx, &verifyPlan{}, nil); strings.Contains(note, "--init-data") {
-		t.Errorf("the TDX note points at a flag that takes no MRCONFIGID digest: %q", note)
+	if strings.Contains(unpinnedTDXInitDataNote, "--init-data") {
+		t.Errorf("TDX unpinned note must not point at --init-data: %q", unpinnedTDXInitDataNote)
 	}
 }
