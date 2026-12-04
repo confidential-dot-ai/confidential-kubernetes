@@ -33,6 +33,12 @@ func TestManualPublicationSourceGuard(t *testing.T) {
 		{"wrong components", sha, sha, "bbbbbbb", false},
 		{"short expectation", sha[:7], sha, sha[:7], false},
 		{"ordinary manual build", "", sha, "bbbbbbb", true},
+		{"triggering commit", "", sha, "", true},
+		{"embedded newline", "", sha, "bbbbbbb\nTAG_REF=v1.2.3", false},
+		{"comma", "", sha, "bbbbbbb,v1.2.3", false},
+		{"eight characters", "", sha, "bbbbbbbb", false},
+		{"uppercase", "", sha, "BBBBBBB", false},
+		{"release tag", "", sha, "v0.110.0", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cmd := exec.CommandContext(t.Context(), "bash", "-c", guard.Run)
