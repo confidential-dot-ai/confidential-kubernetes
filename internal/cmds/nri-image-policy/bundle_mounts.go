@@ -9,7 +9,8 @@ import (
 // ClassifyBundleMount classifies one mount of a container's OCI bundle as
 // admission does, for the runtime wrapper, which sees the bundle but not the
 // NRI view. The pod and container come from the bundle's CRI annotations; a
-// source that does not match them is classified as a host mount. ok is false
+// source that does not match them is classified as a host mount, and so is a
+// subPath, whose backing mount it does not read. ok is false
 // for a mount that carries no host bytes, such as a kernel filesystem.
 func ClassifyBundleMount(podUID, sandboxID, containerName string, m *api.Mount) (class allowlist.MountClass, ok bool) {
 	if !carriesHostBytes(m) {
