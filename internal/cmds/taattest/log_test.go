@@ -210,18 +210,19 @@ func TestLogRelayPages(t *testing.T) {
 
 // A chain whose genesis names no policy keys stays unpublished, as before
 // the log existed.
-func TestLogRelayRefusesChainWithoutPolicyKeys(t *testing.T) {
-	ta := largeChain(t, false, 2, 10)
-	ts := logServer(t, ta)
+// A chain without policy keys is published too: a client verifies it from
+// the Trust Authority's evidence, not from a pin.
+func TestLogRelayPublishesChainWithoutPolicyKeys(t *testing.T) {
+	ts := logServer(t, largeChain(t, false, 2, 10))
 	for _, from := range []int{0, 1} {
-		if resp, _ := getLog(t, fmt.Sprintf("%s%s?from=%d", ts.URL, logPath, from)); resp.StatusCode != http.StatusNotFound {
-			t.Errorf("GET %s?from=%d without policy keys = %d, want 404", logPath, from, resp.StatusCode)
+		resp, body := getLog(t, fmt.Sprintf("%s%s?from=%d", ts.URL, logPath, from))
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s?from=%d without policy keys = %d, want 200", logPath, from, resp.StatusCode)
 		}
-	}
-	reads := ta.reads
-	getLog(t, ts.URL+logPath+"?from=1")
-	if ta.reads != reads+1 {
-		t.Errorf("a second read of the same cluster read the genesis again: %d reads, want %d", ta.reads, reads+1)
+		page, err := cdschain.ParsePage(body)
+		if err != nil || len(page.Entries) == 0 {
+			t.Fatalf("GET %s?from=%d = %d entries, %v; want a page from %d", logPath, from, len(page.Entries), err, from)
+		}
 	}
 }
 

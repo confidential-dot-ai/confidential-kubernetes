@@ -304,9 +304,10 @@ c8s routes show --url https://<TA_ADDRESS> --image-policy-file ta-pin.json
 
 ## Verify a cluster by its policy pin
 
-A Trust Authority replica set whose genesis names policy keys
-([ta-ha.md](ta-ha.md#policy-keys)) publishes its policy log at
-`/.well-known/c8s/log`. To trust such a cluster by its policy key holder's
+Every Trust Authority replica set publishes its policy log at
+`/.well-known/c8s/log` ([ta-ha.md](ta-ha.md#public-policy-log)). For one
+whose genesis names policy keys ([ta-ha.md](ta-ha.md#policy-keys)), you can
+verify by its policy pin. To trust such a cluster by its policy key holder's
 signatures alone, pass its policy pin instead of measurements, keys and
 digests:
 

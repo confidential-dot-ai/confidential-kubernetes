@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"strconv"
-	"sync"
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/taha"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/cdschain"
@@ -43,16 +42,8 @@ func (e *upstreamError) Error() string {
 	return fmt.Sprintf("the Trust Authority answered %d", e.status)
 }
 
-// policyLogGate remembers whether the genesis of the chain of one cluster
-// names policy keys: only such a chain is published.
-type policyLogGate struct {
-	mu         sync.Mutex
-	cluster    string
-	policyKeys bool
-}
-
-// handleLog relays one page of the Trust Authority's chain. It verifies
-// nothing but the shape: a client verifies the log from its pin.
+// handleLog relays one page of the Trust Authority's chain, with or without
+// policy keys. It verifies nothing but the shape: a client verifies the log.
 func (s *Server) handleLog(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	from := uint64(0)
@@ -64,9 +55,6 @@ func (s *Server) handleLog(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	page, err := s.readChain(r.Context(), from, maxLogEntries)
-	if err == nil {
-		err = s.requirePolicyKeys(r.Context(), page, from)
-	}
 	if err != nil {
 		s.relayError(w, err)
 		return
@@ -120,49 +108,6 @@ func (s *Server) relaying(next http.Handler) http.Handler {
 			http.Error(w, "too many log reads in flight", http.StatusServiceUnavailable)
 		}
 	})
-}
-
-// requirePolicyKeys answers 404 for a chain whose genesis names no policy
-// keys, reading the genesis once per cluster.
-func (s *Server) requirePolicyKeys(ctx context.Context, page chainPage, from uint64) error {
-	s.gate.mu.Lock()
-	known := s.gate.cluster == page.head.Cluster
-	policyKeys := s.gate.policyKeys
-	s.gate.mu.Unlock()
-	if !known {
-		genesis := page
-		if from != 0 || len(page.entries) == 0 {
-			var err error
-			if genesis, err = s.readChain(ctx, 0, 1); err != nil {
-				return err
-			}
-		}
-		if len(genesis.entries) == 0 || genesis.head.Cluster != page.head.Cluster {
-			return errors.New("the Trust Authority served no genesis of its cluster")
-		}
-		policyKeys = namesPolicyKeys(genesis.entries[0])
-		s.gate.mu.Lock()
-		s.gate.cluster, s.gate.policyKeys = page.head.Cluster, policyKeys
-		s.gate.mu.Unlock()
-	}
-	if !policyKeys {
-		return &upstreamError{status: http.StatusNotFound}
-	}
-	return nil
-}
-
-// namesPolicyKeys reports whether a genesis payload has policy_keys.
-func namesPolicyKeys(genesis cdschain.Entry) bool {
-	b, err := genesis.Decode()
-	if err != nil || b.Type != cdschain.TypeGenesis {
-		return false
-	}
-	var payload map[string]json.RawMessage
-	if json.Unmarshal(b.Payload, &payload) != nil {
-		return false
-	}
-	_, ok := payload["policy_keys"]
-	return ok
 }
 
 // chainPage is a trimmed page of the Trust Authority's chain.

@@ -187,12 +187,12 @@ A replica recomputes the manifest and refuses an entry whose `manifest` differs.
 
 #### Public policy log
 
-The router publishes the chain of a replica set with policy keys, with no authentication, `Cache-Control: no-store` and open CORS:
+The router publishes the chain of every replica set, with or without policy keys, with no authentication, `Cache-Control: no-store` and open CORS. The chain names the allowlist, the route manifest, the node pins and the replica endpoints, so all of them are public:
 
 - `GET /.well-known/c8s/log?from=N` answers `{"v":1,"cluster":"…","head":{"seq":n,"hash":"<hex>"},"entries":[{"body":"<base64>","sig":"<base64>"}]}`: the entries from seq `N` on (`from` defaults to 0), at most 32 and 4 MiB of them, and at least one when the chain holds one at or after `N`. `head` is a hint; a client's verified head is the last entry it verified.
 - `GET /.well-known/c8s/manifest` answers `{"v":1,"seq":n,"entry":{"body":"…","sig":"…"}}`: the newest policy entry. It is for inspection; a client that verifies reads the log.
 
-Both answer 404 for a chain whose genesis names no policy keys, for a Trust Authority that is not a replica set, and, for the manifest, before the first policy entry. They answer 503 while the replica serves no chain. The router's `ta-attest` sidecar relays them from the replica's `GET /ha/chain` and `GET /ha/manifest` and checks only their shape: the router is outside the trust a client places in the log, which verifies from its pin.
+Both answer 404 for a Trust Authority that is not a replica set, and the manifest before the first policy entry or in a chain without policy keys. They answer 503 while the replica serves no chain. The router's `ta-attest` sidecar relays them from the replica's `GET /ha/chain` and `GET /ha/manifest` and checks only their shape: the router is outside the trust a client places in the log, which verifies from its pin.
 
 ## Reads, writes and gossip
 

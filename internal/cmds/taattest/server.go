@@ -258,10 +258,8 @@ type Server struct {
 	evictEvery time.Duration
 	idleAfter  time.Duration
 
-	// relays bounds the policy log relays in flight; gate remembers whether
-	// the relayed chain has policy keys.
+	// relays bounds the policy log relays in flight.
 	relays chan struct{}
-	gate   policyLogGate
 
 	readyzMu     sync.Mutex
 	readyzAt     time.Time
