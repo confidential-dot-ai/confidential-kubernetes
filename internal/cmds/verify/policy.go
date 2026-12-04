@@ -158,61 +158,103 @@ func applyFinalNotes(oc *Outcome, ev *evidence, result *teetypes.VerificationRes
 	applyInitDataNote(oc, result, plan)
 }
 
-// applyInitDataNote records what the init-data digest was compared against.
-// On az-* the pin binds vTPM PCR[8], not result.Claims.InitData (the inner
-// report's HOST_DATA), so a pinned az verdict reports the enforced pin without
-// presenting that field.
+const (
+	unpinnedInitDataNote    = "not pinned: the digest the evidence commits, compared against nothing (pass --init-data to pin it)"
+	unpinnedTDXInitDataNote = "not pinned: no --image-policy-file entry that accepts the evidence reads MRCONFIGID, or one that does not also accepts it, so this verdict does not say the digest was compared"
+)
+
+// Azure vTPM pins --init-data in PCR[8], separate from the inner report's Claims.InitData.
 func applyInitDataNote(oc *Outcome, result *teetypes.VerificationResult, plan *verifyPlan) {
-	switch {
-	case oc.Platform == string(teetypes.PlatformAzSNP) || oc.Platform == string(teetypes.PlatformAzTDX):
-		if plan.initDataHash != nil {
+	p := teetypes.NormalizePlatform(oc.Platform)
+	switch p {
+	case teetypes.PlatformAzSNP, teetypes.PlatformAzTDX:
+		if len(plan.initDataHash) > 0 {
 			oc.InitDataNote = "verified: pinned via vTPM PCR[8] (matches --init-data)"
 		}
-	case len(result.Claims.InitData) > 0:
-		oc.InitData = hex.EncodeToString(result.Claims.InitData)
-		oc.InitDataNote = initDataNote(oc.Platform, plan, oc.acceptingImages)
+		return
 	}
+	if len(result.Claims.InitData) == 0 {
+		return
+	}
+	oc.InitData = hex.EncodeToString(result.Claims.InitData)
+	oc.InitDataNote = initDataNote(p, plan, oc.acceptingImages)
 }
 
-// initDataNote says what stands behind the init-data digest the evidence
-// commits: the --init-data pin, the launch file an image policy binds, or
-// nothing at all.
-func initDataNote(platform string, plan *verifyPlan, accepting []remote.ImagePin) string {
-	switch {
-	case plan.initDataHash != nil:
+func initDataNote(p teetypes.PlatformType, plan *verifyPlan, accepting []remote.ImagePin) string {
+	if len(plan.initDataHash) > 0 {
 		return "verified: matches --init-data"
-	case launchBindingPinned(platform, accepting) && isTDX(platform):
-		return "verified: matches the launch file --image-policy-file pins (MRCONFIGID)"
-	case launchBindingPinned(platform, accepting):
-		return "verified: matches the launch file --image-policy-file pins (HOST_DATA)"
-	case isTDX(platform):
-		return "not pinned: no --image-policy-file entry that accepts the evidence reads MRCONFIGID, or one that does not also accepts it, so this verdict does not say the digest was compared"
 	}
-	return "not pinned: the digest the evidence commits, compared against nothing (pass --init-data to pin it)"
+	switch p {
+	case teetypes.PlatformTDX:
+		if allPinMRCONFIGID(accepting) {
+			return "verified: matches the launch file --image-policy-file pins (MRCONFIGID)"
+		}
+		return unpinnedTDXInitDataNote
+	case teetypes.PlatformGcpTDX:
+		return unpinnedTDXInitDataNote
+	case teetypes.PlatformSNP, teetypes.PlatformGcpSNP:
+		return snpInitDataNote(accepting)
+	default:
+		return unpinnedInitDataNote
+	}
 }
 
-// launchBindingPinned reports whether a launch-file pin enforced the init-data
-// field this verdict reports. On SEV-SNP that field is HOST_DATA, which such a
-// pin compares whole. TDX reports MRCONFIGID there: a pin enforces it only
-// where the entry reads the launch file, or its digest, from that field, and
-// one that binds RTMR[3] says nothing about it. images are the entries that
-// accept the evidence, and every one must bind the field: the verdict stands on
-// any of them.
-func launchBindingPinned(platform string, images []remote.ImagePin) bool {
-	if len(images) == 0 {
+// Every accepting entry must bind the field because the verdict stands on any of them.
+func allPinMRCONFIGID(accepting []remote.ImagePin) bool {
+	if len(accepting) == 0 {
 		return false
 	}
-	for _, img := range images {
-		switch {
-		case isTDX(platform):
-			if !img.LaunchFileInInitData || len(img.LaunchFile) == 0 && len(img.LaunchFileDigest) == 0 {
-				return false
-			}
-		case len(img.LaunchFile) == 0:
+	for _, img := range accepting {
+		if !img.LaunchFileInInitData || !pinsSingleLaunchFile(img) {
 			return false
 		}
 	}
 	return true
+}
+
+func snpInitDataNote(accepting []remote.ImagePin) string {
+	switch {
+	case allPinSNPLaunchFile(accepting):
+		return "verified: matches the launch file --image-policy-file pins (HOST_DATA)"
+	case allPinSNPApproverKey(accepting):
+		return "verified: matches the approver key --image-policy-file pins (HOST_DATA)"
+	default:
+		return unpinnedInitDataNote
+	}
+}
+
+func allPinSNPLaunchFile(accepting []remote.ImagePin) bool {
+	if len(accepting) == 0 {
+		return false
+	}
+	for _, img := range accepting {
+		if img.LaunchFileInInitData || !pinsSingleLaunchFile(img) {
+			return false
+		}
+	}
+	return true
+}
+
+func allPinSNPApproverKey(accepting []remote.ImagePin) bool {
+	if len(accepting) == 0 {
+		return false
+	}
+	for _, img := range accepting {
+		if img.LaunchFileInInitData || !pinsSingleApproverKey(img) {
+			return false
+		}
+	}
+	return true
+}
+
+func pinsSingleLaunchFile(img remote.ImagePin) bool {
+	hasFile := len(img.LaunchFile) > 0
+	hasDigest := len(img.LaunchFileDigest) > 0
+	return hasFile != hasDigest && len(img.Anchor) == 0
+}
+
+func pinsSingleApproverKey(img remote.ImagePin) bool {
+	return len(img.Anchor) > 0 && len(img.LaunchFile) == 0 && len(img.LaunchFileDigest) == 0
 }
 
 // The notes applyFinalNotes recognises: the unverified ones survive a failed
