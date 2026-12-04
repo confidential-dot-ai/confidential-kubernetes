@@ -62,8 +62,8 @@ container the measured mesh policy covers holds more than the floor:
   ([allowlist-and-capabilities.md](allowlist-and-capabilities.md#host-privilege))
   and without `SETUID` and `SETGID` root cannot take a reserved socket identity;
 - a working directory that is not at or below a data or host mount (a
-  ConfigMap, Secret, projected or downward API volume, a PVC or CSI volume, or a
-  host path), resolved through the image's symlinks; an emptyDir, including the
+  ConfigMap, Secret, projected or downward API volume, a PVC or CSI volume, a
+  `subPath`, or a host path), resolved through the image's symlinks; an emptyDir, including the
   pod's shared memory, is allowed, since only the pod's own containers write it.
   The allowlist pins the command line, and an interpreter looks up its first
   module in the working directory.

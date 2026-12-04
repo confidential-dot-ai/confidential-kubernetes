@@ -128,6 +128,15 @@ proves memory-backed or encrypted — which no persistent volume is
 ([operator.md](operator.md)) — or verified, the read-only dm-verity mapping of
 an unencrypted volume ([volumes.md](volumes.md#the-mount-policy)).
 
+The kubelet stages every pod volume under the pod's own directory, including a
+`hostPath` mounted with `subPath` and a `local` persistent volume, so a source's
+path does not prove the pod owns it. A volume directory is `data` only for a
+plugin the kubelet fills itself: a ConfigMap, Secret, projected, downward API
+or CSI volume. A `subPath` mount is `data` only when its backing mount, read from
+the node's mountinfo, lies inside one of those volumes or an `emptyDir` of the
+pod. Every other staged volume is `host`, and so is a `subPath` whose backing
+the node cannot read.
+
 ## Host privilege
 
 The allowlist bounds which images run. It says nothing about what a container
@@ -138,7 +147,8 @@ plaintext, and the admission plugin itself.
 
 So the measured node image's plugin applies a second, fixed policy to every
 container at start. A container is denied when it holds a host ipc, network,
-pid, or uts namespace; a bind mount whose source the pod does not own; a device
+pid, or uts namespace; a bind mount whose source the pod does not own, which
+includes a staged volume classified `host`; a device
 node, a CDI device, or a host network device; an OCI hook; a container sysctl;
 or the marks of a privileged container, which are no cgroup namespace or a
 writable `sysfs` or `cgroupfs`. Privilege is inferred, not read: the runtime

@@ -116,7 +116,7 @@ needs at least one rule.
 | `kind` | Requires | Admits |
 |---|---|---|
 | `emptyDir` | no `readOnly` | one of this pod's `emptyDir` volumes on memory or encrypted storage |
-| `data` | a destination under `/mnt/c8s-data/` | any other volume of this pod, on memory or encrypted storage, or an unencrypted volume's read-only verity mapping |
+| `data` | a destination under `/mnt/c8s-data/` | a ConfigMap, Secret, projected, downward API or CSI volume of this pod, or a `subPath` backed by one of its volumes, on memory or encrypted storage, or an unencrypted volume's read-only verity mapping |
 | `host` | a clean absolute `source`; `readOnly` matched exactly | a host bind whose source commitment and access mode match |
 | `nodeRootFile` | the same `source`, plus `readOnly: true` | the same, and node-root provenance for the file |
 | `fsVerityFile` | the same, plus `verityDigest` | the same, and fs-verity provenance with that digest |
