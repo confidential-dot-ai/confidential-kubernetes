@@ -383,7 +383,9 @@ there is no fallback. Every other trust input (`--measurements`,
 `--image-policy-file`, `--operator-pkey`, `--operator-keys`, `--route-digest`,
 `--mesh-ca`, `--pin-policy`, `--trust-operator` and the rest) is refused beside
 the pin, and so is `--ta-images`: the pin and `--ta-images` with
-`--operator-keys` are two separate trust roots. With `--ta-images` the
+`--operator-keys` are two separate trust roots, and the chain's genesis decides
+which one verifies it: `--ta-images` refuses a chain whose genesis names policy
+keys, and a pin refuses one whose genesis names none (`no_policy_role`). With `--ta-images` the
 operator's signature on the genesis and the Trust Authority's evidence vouch
 for the chain; with the pin, the policy key holder's signatures do, and the
 pinned run does not read the mesh CA evidence.

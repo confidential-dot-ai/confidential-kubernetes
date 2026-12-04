@@ -104,6 +104,9 @@ func deriveFromLog(ctx context.Context, cfg config, status io.Writer) (config, f
 		return cfg, nil, fmt.Errorf("--operator-keys: %w", err)
 	}
 	chain, err := published.ReadChain(ctx, get, base)
+	if errors.Is(err, published.ErrPolicyKeys) {
+		return cfg, nil, fmt.Errorf("%w: verify this cluster with --policy-pin, the policy pin its operator published", err)
+	}
 	if err != nil {
 		return cfg, nil, err
 	}

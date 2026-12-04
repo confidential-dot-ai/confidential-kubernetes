@@ -129,6 +129,11 @@ func (c *Chain) SignedBy(keys []*ecdsa.PublicKey) error {
 	return nil
 }
 
+// ErrPolicyKeys is the error of ReadChain for a chain whose genesis names
+// policy keys: a client verifies such a chain from its policy pin, with
+// cdschain.Verifier.
+var ErrPolicyKeys = errors.New("the chain's genesis names policy keys")
+
 // ReadChain reads the chain at base page by page from its genesis and
 // verifies it under the rules replicas hold it to.
 func ReadChain(ctx context.Context, get Getter, base string) (*Chain, error) {
@@ -187,6 +192,9 @@ func (p *chainPages) AddPage(data []byte) error {
 		if p.state == nil {
 			p.state, err = cdschain.VerifyGenesis(entry)
 			p.genesis = entry
+			if err == nil && p.state.PolicyKeys != nil {
+				return ErrPolicyKeys
+			}
 		} else {
 			p.state, err = p.state.Apply(entry)
 		}
