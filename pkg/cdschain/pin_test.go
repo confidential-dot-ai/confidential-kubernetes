@@ -118,8 +118,15 @@ func TestParsePin(t *testing.T) {
 	if _, err := NewPin("lane", []byte(publicPEM(t, elliptic.P384()))); err == nil {
 		t.Error("NewPin pinned a P-384 key")
 	}
-	if _, err := NewPin("la_ne", []byte(bundle)); err == nil {
-		t.Error("NewPin pinned a cluster name that is no RFC 1123 label")
+	for _, cluster := range []string{"la_ne", "Lane", "lane-", strings.Repeat("a", 64)} {
+		if _, err := NewPin(cluster, []byte(bundle)); err == nil {
+			t.Errorf("NewPin(%q) pinned a cluster name that is no RFC 1123 label", cluster)
+		}
+	}
+	for _, cluster := range []string{"a", "z09-a", strings.Repeat("z", 63)} {
+		if _, err := NewPin(cluster, []byte(bundle)); err != nil {
+			t.Errorf("NewPin(%q) = %v; want a pin", cluster, err)
+		}
 	}
 }
 

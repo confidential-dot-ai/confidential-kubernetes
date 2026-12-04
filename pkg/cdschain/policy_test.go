@@ -615,6 +615,22 @@ func TestPolicyNodes(t *testing.T) {
 	}
 }
 
+func TestFixesRTMR3(t *testing.T) {
+	for _, tc := range []struct {
+		rtmr  string
+		fixes bool
+	}{
+		{rtmr: `[null,"a","b","c"]`, fixes: true},
+		{rtmr: `[null,"a","b",null]`},
+		{rtmr: `[null,"a","b"]`},
+		{rtmr: `[]`},
+	} {
+		if got, err := fixesRTMR3(json.RawMessage(tc.rtmr)); err != nil || got != tc.fixes {
+			t.Errorf("fixesRTMR3(%s) = %t, %v; want %t", tc.rtmr, got, err, tc.fixes)
+		}
+	}
+}
+
 // A chain without policy keys reads member names as before, except names
 // that only a chain with policy keys carries.
 func TestLegacyMemberNames(t *testing.T) {
