@@ -613,6 +613,7 @@ func TestPolicyPinUsage(t *testing.T) {
 		{name: "bad_floor", cfg: config{policyPin: pin, logFloor: "1:xyz"}},
 		{name: "bad_tdx_status", cfg: config{policyPin: pin, tdxTCBStatuses: []string{"Revoked"}}},
 		{name: "no_timeout", cfg: config{policyPin: pin}},
+		{name: "unreadable_ta_images", cfg: config{policyPin: pin, taImages: filepath.Join(t.TempDir(), "missing.json")}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -635,8 +636,12 @@ func TestPolicyPinUsage(t *testing.T) {
 }
 
 // chainSource serves a fixture's chain as a replica's /ha/chain does, and
-// mesh CA evidence the router copies with it but a pinned run never reads.
-type chainSource struct{ f *pinFixture }
+// evidence as its mesh CA evidence, which the router copies with it and a
+// pinned run reads with --ta-images; nil serves an empty object.
+type chainSource struct {
+	f        *pinFixture
+	evidence *published.CAEvidence
+}
 
 func (c chainSource) Get(_ context.Context, path string) (*http.Response, error) {
 	rec := httptest.NewRecorder()
@@ -647,7 +652,11 @@ func (c chainSource) Get(_ context.Context, path string) (*http.Response, error)
 		_, _ = fmt.Sscan(req.URL.Query().Get("from"), &from)
 		_, _ = rec.Write(c.f.chainPage(from))
 	case taha.CAEvidencePath:
-		_, _ = rec.WriteString(`{}`)
+		if c.evidence == nil {
+			_, _ = rec.WriteString(`{}`)
+			break
+		}
+		_ = json.NewEncoder(rec).Encode(c.evidence)
 	default:
 		rec.WriteHeader(http.StatusNotFound)
 	}
@@ -739,7 +748,7 @@ func TestPolicyPinAgainstProductionRouter(t *testing.T) {
 				for _, seq := range tt.proven {
 					lines = append(lines, f.line(seq))
 				}
-				url, attests := pinnedRouter(t, f, operator, chainSource{f}, f.ref(4), lines, mode)
+				url, attests := pinnedRouter(t, f, operator, chainSource{f: f}, f.ref(4), lines, mode)
 				stubVerifyLocally(t, func(context.Context, string, json.RawMessage, localverify.Params) (*teetypes.VerificationResult, *time.Time, error) {
 					return f.tdxNode(tt.proven...), nil, nil
 				})
@@ -763,6 +772,61 @@ func TestPolicyPinAgainstProductionRouter(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A pinned run with --ta-images also holds the Trust Authority's mesh CA
+// evidence to the log: it verifies when the evidence holds, and fails with
+// evidence_invalid and no new floor when it does not.
+func TestPolicyPinWithTAImages(t *testing.T) {
+	operator := newOperatorSigner(t)
+	body, _ := operator.publish(t, 1)
+	var env routes.Envelope
+	if err := json.Unmarshal(body, &env); err != nil {
+		t.Fatal(err)
+	}
+	f := newRoutedPinFixture(t, teetypes.FamilyTDX, env.Manifest)
+	lines := []string{f.line(2), f.line(3), f.line(4)}
+	for _, tt := range []struct {
+		name     string
+		edit     func(*published.CAEvidence)
+		wantExit int
+		wantCode cdschain.Code
+	}{
+		{name: "holds", wantExit: exitVerified},
+		{name: "other_genesis", edit: func(e *published.CAEvidence) { e.Genesis = cdschain.Hash{9} }, wantExit: exitFailed, wantCode: cdschain.CodeEvidenceInvalid},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			e := f.caEvidence()
+			if tt.edit != nil {
+				tt.edit(&e)
+			}
+			url, _ := pinnedRouter(t, f, operator, chainSource{f: f, evidence: &e}, f.ref(4), lines, "attest-pq")
+			taReportData, _ := published.ReportData("lane", &f.ca.PublicKey, e.Genesis, e.Head, e.IssuedAt)
+			hostData := runtimemeasure.HostData([]byte(pinTALaunchFile))
+			stubVerifyLocally(t, func(_ context.Context, _ string, _ json.RawMessage, params localverify.Params) (*teetypes.VerificationResult, *time.Time, error) {
+				if bytes.Equal(params.ExpectedReportData, taReportData) {
+					return &teetypes.VerificationResult{SignatureValid: true, Platform: teetypes.PlatformSNP, ReportDataMatch: teetypes.Ptr(true),
+						Claims: teetypes.Claims{LaunchDigest: testutil.TestMeasurement, InitData: hostData[:]}}, nil, nil
+				}
+				return f.tdxNode(2, 3, 4), nil, nil
+			})
+			var out, errOut bytes.Buffer
+			cfg := config{url: url, policyPin: f.pin.String(), taImages: writeTAImages(t, testutil.TestMeasurement), timeout: 5 * time.Second, output: "json", tdxOffline: true}
+			if got := run(context.Background(), cfg, &out, &errOut); got != tt.wantExit {
+				t.Fatalf("run() = %d, want %d: %s %s", got, tt.wantExit, out.String(), errOut.String())
+			}
+			var oc Outcome
+			if err := json.Unmarshal(out.Bytes(), &oc); err != nil {
+				t.Fatal(err)
+			}
+			if oc.PolicyLog == nil || oc.PolicyLog.Code != string(tt.wantCode) {
+				t.Fatalf("policy log report %+v, want code %q", oc.PolicyLog, tt.wantCode)
+			}
+			if verified := tt.wantCode == ""; (oc.PolicyLog.Floor != "") != verified {
+				t.Errorf("floor %q on a run verified %v", oc.PolicyLog.Floor, verified)
+			}
+		})
 	}
 }
 
@@ -793,7 +857,7 @@ func TestPolicyPinTDXStatusOnSNP(t *testing.T) {
 		{name: "with the flag", statuses: []string{"UpToDate"}, wantExit: exitFailed},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			url, _ := pinnedRouter(t, f, operator, chainSource{f}, f.ref(4), nil, "attest-pq")
+			url, _ := pinnedRouter(t, f, operator, chainSource{f: f}, f.ref(4), nil, "attest-pq")
 			var out, errOut bytes.Buffer
 			cfg := config{url: url, policyPin: f.pin.String(), timeout: 5 * time.Second, output: "json", allowUnprovenPosition: true, tdxTCBStatuses: tt.statuses}
 			if got := run(context.Background(), cfg, &out, &errOut); got != tt.wantExit {
@@ -819,7 +883,7 @@ func (g grownSource) Get(ctx context.Context, path string) (*http.Response, erro
 	}
 	short := *g.f
 	short.entries = short.entries[:len(short.entries)-1]
-	return chainSource{&short}.Get(ctx, path)
+	return chainSource{f: &short}.Get(ctx, path)
 }
 
 // The router serves a copy of the chain up to 5 s old, so a leaf can stamp a
@@ -846,7 +910,7 @@ func TestPolicyPinRetryWaitsForTheRouterCopy(t *testing.T) {
 		{name: "wait", delay: logRetryDelay, wantExit: exitVerified},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			url, _ := pinnedRouter(t, f, operator, grownSource{chainSource{f}, time.Now()}, f.ref(4), lines, "attest-pq")
+			url, _ := pinnedRouter(t, f, operator, grownSource{chainSource{f: f}, time.Now()}, f.ref(4), lines, "attest-pq")
 			var out, errOut bytes.Buffer
 			cfg := config{url: url, policyPin: f.pin.String(), timeout: 5 * time.Second, output: "json", tdxOffline: true, logRetryDelay: tt.delay}
 			if got := run(context.Background(), cfg, &out, &errOut); got != tt.wantExit {

@@ -5,6 +5,7 @@ import (
 	"crypto/ecdsa"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -49,18 +50,28 @@ func stubTAEvidence(t *testing.T, e *published.CAEvidence, ca *ecdsa.PublicKey, 
 	})
 }
 
-// caEvidenceServer publishes e.
-func caEvidenceServer(t *testing.T, e *published.CAEvidence) *logReader {
+// caEvidenceServer publishes f's log and e, nil for none, and returns a
+// reader that holds the whole log.
+func caEvidenceServer(t *testing.T, f *pinFixture, e *published.CAEvidence) *logReader {
 	t.Helper()
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != published.CAEvidencePath {
+		switch {
+		case r.URL.Path == published.CAEvidencePath && e != nil:
+			_ = json.NewEncoder(w).Encode(e)
+		case r.URL.Path == published.LogPath:
+			var from int
+			_, _ = fmt.Sscan(r.URL.Query().Get("from"), &from)
+			_, _ = w.Write(f.logPage(from))
+		default:
 			w.WriteHeader(http.StatusNotFound)
-			return
 		}
-		_ = json.NewEncoder(w).Encode(e)
 	}))
 	t.Cleanup(srv.Close)
-	return &logReader{get: publishedGetter(config{timeout: 5 * time.Second}), base: srv.URL}
+	logs := &logReader{get: publishedGetter(config{timeout: 5 * time.Second}), base: srv.URL, verifier: cdschain.NewVerifier(f.pin)}
+	if err := logs.read(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	return logs
 }
 
 // --ta-images holds the Trust Authority's mesh CA evidence to the verified
@@ -106,7 +117,7 @@ func TestCheckTAEvidence(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			err = checkTAEvidence(t.Context(), config{timeout: 5 * time.Second}, caEvidenceServer(t, &e), f.log, images)
+			err = checkTAEvidence(t.Context(), config{timeout: 5 * time.Second}, caEvidenceServer(t, f, &e), f.log, images)
 			if tt.want == "" {
 				if err != nil {
 					t.Fatalf("checkTAEvidence() = %v", err)
@@ -117,6 +128,73 @@ func TestCheckTAEvidence(t *testing.T) {
 				t.Fatalf("checkTAEvidence() = %v, want %s naming %q", err, cdschain.CodeEvidenceInvalid, tt.want)
 			}
 		})
+	}
+}
+
+// Evidence of a head written after the client read the log has the client
+// read the rest of the log; another hash at that head still fails.
+func TestCheckTAEvidenceReadsTheLogOn(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		edit func(*published.CAEvidence)
+		want string
+	}{
+		{name: "newer_head"},
+		{name: "newer_head_of_another_chain", edit: func(e *published.CAEvidence) { e.Head.Hash = cdschain.Hash{9} }, want: "does not hold the head"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newPinFixture(t, teetypes.FamilyTDX)
+			e := f.caEvidence()
+			if tt.edit != nil {
+				tt.edit(&e)
+			}
+			stubTAEvidence(t, &e, &f.ca.PublicKey, pinTALaunchFile)
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case published.CAEvidencePath:
+					_ = json.NewEncoder(w).Encode(e)
+				case published.LogPath:
+					var from int
+					_, _ = fmt.Sscan(r.URL.Query().Get("from"), &from)
+					_, _ = w.Write(f.logPage(from))
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			t.Cleanup(srv.Close)
+			// The client read the log up to seq 3; the evidence names seq 4.
+			read, _ := json.Marshal(cdschain.Page{V: cdschain.Version, Cluster: "lane", Head: cdschain.PageHead{Seq: 3, Hash: f.entries[3].Hash()}, Entries: f.entries[:4]})
+			logs := &logReader{get: publishedGetter(config{timeout: 5 * time.Second}), base: srv.URL, verifier: cdschain.NewVerifier(f.pin)}
+			if err := logs.verifier.AddPage(read); err != nil {
+				t.Fatal(err)
+			}
+			l, err := logs.verifier.Log()
+			if err != nil {
+				t.Fatal(err)
+			}
+			images, err := loadTAImages(writeTAImages(t, testutil.TestMeasurement))
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = checkTAEvidence(t.Context(), config{timeout: 5 * time.Second}, logs, l, images)
+			if tt.want == "" && err != nil || tt.want != "" && (err == nil || !strings.Contains(err.Error(), tt.want)) {
+				t.Fatalf("checkTAEvidence() = %v, want %q", err, tt.want)
+			}
+		})
+	}
+}
+
+// A router that publishes no mesh CA evidence fails the run as one that gave
+// no evidence.
+func TestCheckTAEvidenceUnpublished(t *testing.T) {
+	f := newPinFixture(t, teetypes.FamilyTDX)
+	images, err := loadTAImages(writeTAImages(t, testutil.TestMeasurement))
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = checkTAEvidence(t.Context(), config{timeout: 5 * time.Second}, caEvidenceServer(t, f, nil), f.log, images)
+	if !isConnectError(err) {
+		t.Fatalf("checkTAEvidence() = %v, want a connect error", err)
 	}
 }
 
