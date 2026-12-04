@@ -43,7 +43,7 @@ jobs:
           uname -r
 
       # The runner is the actions-runner image, which lacks what a hosted
-      # runner brings. kubectl is pinned by sha256.
+      # runner brings. kubectl and Compose are pinned by sha256.
       - name: Install the tools the harnesses need
         run: |
           set -euo pipefail
@@ -52,6 +52,22 @@ jobs:
           curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/kubectl" https://dl.k8s.io/release/v1.34.13/bin/linux/amd64/kubectl
           echo "b4bb494e9466a7a94bb851414548bc0d3e2f8da90757e6eccc3371e648648591  $RUNNER_TEMP/kubectl" | sha256sum -c -
           sudo install "$RUNNER_TEMP/kubectl" /usr/local/bin/kubectl
+          .github/scripts/fetch-release.sh docker/compose v5.8.1 docker-compose-linux-x86_64 "$RUNNER_TEMP/docker-compose"
+          echo "cf2713394ca63900da5d00e0be12045634cea93a504e1ab2f2ae24eed7f2d359  $RUNNER_TEMP/docker-compose" | sha256sum -c -
+          sudo install -D "$RUNNER_TEMP/docker-compose" /usr/local/lib/docker/cli-plugins/docker-compose
+          docker compose version
+
+      # Temporary: the mock-attestation image build fails silently after five
+      # minutes on these runners. Remove once the cause is known.
+      - name: Diagnose the image build
+        continue-on-error: true
+        timeout-minutes: 12
+        run: |
+          ip -o link | awk '{print $2, $4, $5}'
+          df -h / /var/lib/docker 2>/dev/null || true
+          free -m
+          docker info --format '{{.Driver}} {{.NCPU}}cpu {{.MemTotal}}'
+          docker build --progress=plain -f test/mock-attestation/Dockerfile -t diag/mock-attestation . 2>&1 | grep -v 'go: downloading' | tail -60
 
       - uses: ./.github/actions/setup-go-c8s
 
