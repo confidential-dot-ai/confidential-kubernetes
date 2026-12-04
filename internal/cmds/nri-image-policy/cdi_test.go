@@ -87,7 +87,9 @@ func gpuDriverBind() *api.Mount {
 func cdiViolations(t *testing.T, ctr *api.Container, dirs []string) []string {
 	t.Helper()
 	cdi, _ := expandCDI(ctr, dirs)
-	return observeSandbox(sandboxedPod(), ctr, enforcerMounts{}, nil, noBindGrant{}, cdi).violations(false)
+	pod := sandboxedPod()
+	mounts := newMountObserver(nil, enforcerMounts{}).Observe(pod, ctr)
+	return observeSandbox(pod, ctr, enforcerMounts{}, mounts, noBindGrant{}, cdi).violations(false)
 }
 
 func TestCDIExpansionSetsAsideExactlyTheRequestedDevices(t *testing.T) {
@@ -228,7 +230,7 @@ func TestCheckSandboxAdmitsTrustedCDIInjection(t *testing.T) {
 	pod := sandboxedPod()
 
 	ctr := cdiGPUContainer()
-	gpu := observedContainer{pod: pod, ctr: ctr, imageRef: "registry/repo:tag"}
+	gpu := observedContainer{pod: pod, ctr: ctr, imageRef: "registry/repo:tag", mounts: newMountObserver(nil, enforcerMounts{}).Observe(pod, ctr)}
 	if verdict, reason := p.checkSandbox(context.Background(), cfg, p.policy.current(), gpu); verdict != verdictAllow {
 		t.Fatalf("checkSandbox(GPU container) = %d %q, want allow", verdict, reason)
 	}
