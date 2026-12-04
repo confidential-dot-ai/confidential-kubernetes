@@ -3,38 +3,41 @@ package cdschain
 import (
 	"crypto/ecdsa"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"sort"
 )
 
-// Page is one page of the log a router serves at /.well-known/c8s/log: the
-// entries from one seq on. Head is the relay's newest entry, a hint only: a
-// client's verified head is the last entry it applied.
+// Page is one page of the log a router serves at /.well-known/c8s/log, in
+// the replica's /ha/chain answer: the entries from one seq on. Head is the
+// head of the whole log the relay holds, a hint only: a client's verified
+// head is the last entry it applied.
 type Page struct {
-	V       int     `json:"v"`
-	Cluster string  `json:"cluster"`
-	Head    PageRef `json:"head"`
 	Entries []Entry `json:"entries"`
+	Head    Head    `json:"head"`
 }
 
-// PageRef names one entry in a log page.
-type PageRef struct {
-	Seq  uint64 `json:"seq"`
-	Hash Hash   `json:"hash"`
-}
-
-// ParsePage reads a log page, refusing unknown members and other versions.
+// ParsePage reads a log page, refusing unknown members and a head of
+// another version.
 func ParsePage(data []byte) (Page, error) {
 	var p Page
 	if err := DecodeStrict(data, &p); err != nil {
 		return Page{}, fmt.Errorf("log page: %w", err)
 	}
+	// A replica answers a page past its head with "entries": null, which
+	// exactNames refuses as absent: check the names with an empty list.
+	names := data
+	if fields, err := members(data); err == nil && string(fields["entries"]) == "null" {
+		fields["entries"] = json.RawMessage("[]")
+		// A map of valid raw messages always marshals.
+		names, _ = json.Marshal(fields)
+	}
 	// The decoder matches member names regardless of case.
-	if err := exactNames(data, p); err != nil {
+	if err := exactNames(names, p); err != nil {
 		return Page{}, fmt.Errorf("log page: %w", err)
 	}
-	if p.V != 1 {
-		return Page{}, fmt.Errorf("log page version %d, want 1", p.V)
+	if p.Head.V != Version {
+		return Page{}, fmt.Errorf("log page head version %d, want %d", p.Head.V, Version)
 	}
 	return p, nil
 }
@@ -72,8 +75,8 @@ func (v *Verifier) addPage(data []byte) error {
 	if err != nil {
 		return fail(CodeLogInvalid, "%v", err)
 	}
-	if p.Cluster != v.pin.Cluster {
-		return fail(CodeLogInvalid, "log page of cluster %q, not %q", p.Cluster, v.pin.Cluster)
+	if p.Head.Cluster != v.pin.Cluster {
+		return fail(CodeLogInvalid, "log page of cluster %q, not %q", p.Head.Cluster, v.pin.Cluster)
 	}
 	for _, e := range p.Entries {
 		if v.log != nil {

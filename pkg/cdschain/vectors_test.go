@@ -228,7 +228,7 @@ func TestVectors(t *testing.T) {
 		t.Fatalf("format %q, want %q", v.Format, vectorsFormat)
 	}
 	if diff := cmp.Diff(errorCodes, v.ErrorCodes); diff != "" {
-		t.Errorf("error codes (-policylog +vectors):\n%s", diff)
+		t.Errorf("error codes (-cdschain +vectors):\n%s", diff)
 	}
 	check(t, v)
 }
@@ -386,7 +386,7 @@ func checkEntries(t *testing.T, v vectors, l *cdschain.Log) {
 		verified = append(verified, manifestVector{Seq: e.Seq, Hash: hex.EncodeToString(e.Hash[:]), Type: e.Type, Manifest: e.Manifest})
 	}
 	if diff := cmp.Diff(v.Manifests, verified); diff != "" {
-		t.Errorf("policylog manifests (-vectors +policylog):\n%s", diff)
+		t.Errorf("cdschain manifests (-vectors +cdschain):\n%s", diff)
 	}
 }
 
@@ -608,18 +608,27 @@ func signRaw(t *testing.T, key *ecdsa.PrivateKey, body string) cdschain.Entry {
 	return cdschain.Entry{Body: []byte(body), Sig: sig}
 }
 
+// page is a log of entries from seq 0 in one page.
 func page(t *testing.T, cluster string, entries []cdschain.Entry) string {
 	t.Helper()
-	head := ref{Hash: strings.Repeat("0", 64)}
-	if len(entries) > 0 {
-		head = ref{Seq: uint64(len(entries) - 1), Hash: entries[len(entries)-1].Hash().String()}
+	return pageAt(t, headOf(cluster, entries, len(entries)-1), entries)
+}
+
+// pageAt is a page of entries whose hint is head, as a router sends the head
+// of the whole log it holds on every page.
+func pageAt(t *testing.T, head cdschain.Head, entries []cdschain.Entry) string {
+	t.Helper()
+	return string(mustJSON(t, cdschain.Page{Entries: append([]cdschain.Entry{}, entries...), Head: head}))
+}
+
+// headOf is the head of a log of entries from seq 0 at seq, or the head of
+// an empty log when seq is negative.
+func headOf(cluster string, entries []cdschain.Entry, seq int) cdschain.Head {
+	head := cdschain.Head{V: cdschain.Version, Cluster: cluster}
+	if seq >= 0 {
+		head.Seq, head.Hash = uint64(seq), entries[seq].Hash()
 	}
-	return string(mustJSON(t, struct {
-		V       int              `json:"v"`
-		Cluster string           `json:"cluster"`
-		Head    ref              `json:"head"`
-		Entries []cdschain.Entry `json:"entries"`
-	}{V: 1, Cluster: cluster, Head: head, Entries: append([]cdschain.Entry{}, entries...)}))
+	return head
 }
 
 func canonical(t *testing.T, doc string) json.RawMessage {
@@ -704,15 +713,15 @@ func generate(t *testing.T) vectors {
 	}
 	all := b.entries
 	head := len(all) - 1
-	pages := []string{page(t, cluster, all[:5]), page(t, cluster, all[5:])}
-	// A page's head is a hint; the first page names the whole log's head.
-	pages[0] = strings.Replace(pages[0], `"head":`+string(mustJSON(t, ref{Seq: 4, Hash: all[4].Hash().String()})), `"head":`+string(mustJSON(t, ref{Seq: uint64(head), Hash: all[head].Hash().String()})), 1)
+	whole := headOf(cluster, all, head)
+	pages := []string{pageAt(t, whole, all[:5]), pageAt(t, whole, all[5:])}
 
 	v := vectors{
 		Format: vectorsFormat,
-		Description: "Policy log vectors for c8s pkg/policylog, written by TestVectors in pkg/policylog with " + writeVectors + "=1. " +
+		Description: "Policy log vectors for c8s pkg/cdschain, written by TestVectors in pkg/cdschain with " + writeVectors + "=1. " +
 			"Hashes and digests are lowercase hex, documents and launch files base64, times Unix seconds. A page is the exact JSON text a client parses. " +
-			"An accepted entry's manifest names its own seq with an all-zero hash.",
+			"An accepted entry's manifest names its own seq with an all-zero hash. " +
+			"A page's head is the head of the whole log the router holds, a hint: an invalid case with an empty error verifies.",
 		ErrorCodes:    errorCodes,
 		Cluster:       cluster,
 		PolicyKeysPEM: policyPEM,
@@ -1000,7 +1009,10 @@ func invalidCases(t *testing.T, in invalidInputs) []invalidVector {
 	start, end := strings.Index(text, `"manifest":`), strings.Index(text, `,"payload":`)
 	nullManifest := signRaw(t, in.policyKey, text[:start]+`"manifest":null`+text[end:])
 
+	// A router's copy of the log can lag the entries it serves no further.
+	stale := headOf(in.cluster, all, 4)
 	return []invalidVector{
+		{Name: "stale_head_hint", Pin: pin, Pages: []string{pageAt(t, stale, all[:5]), pageAt(t, stale, all[5:])}, ReplicaAccepts: true},
 		{Name: "wrong_pin", Pin: in.cluster + ":" + strings.Repeat("ab", 32), Pages: valid, Error: "wrong_pin", ReplicaAccepts: true},
 		{Name: "wrong_cluster", Pin: "other:" + pin[len(in.cluster)+1:], Pages: valid, Error: "log_invalid", ReplicaAccepts: true},
 		{Name: "no_policy_role", Pin: pin, Pages: log(legacyGenesis, legacyPolicy), Error: "no_policy_role", ReplicaAccepts: true},
