@@ -224,9 +224,11 @@ tmpfs. Any restart is a re-bootstrap:
   volume's key blob included — and the route manifest are gone; only the
   configuration's own workloads are served again, and each node keeps serving
   the policy it last applied
-  ([allowlist-and-capabilities.md](allowlist-and-capabilities.md)). For its
-  clock-skew window (30 seconds) it also refuses operator tokens, having
-  forgotten which were spent.
+  ([allowlist-and-capabilities.md](allowlist-and-capabilities.md)). The
+  replacement names a new instance, so it refuses every operator token minted
+  for the previous process, whose spends it has forgotten; the CLI signs for
+  the new instance. For its clock-skew window (30 seconds) it also refuses
+  operator tokens.
 
 Recovery re-applies all of it: the operator's workload entries with their
 `secrets` grants and mount rules (`c8s allowlist upload` of a saved
