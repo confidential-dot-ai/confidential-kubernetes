@@ -1,4 +1,4 @@
-package policylog
+package cdschain
 
 import (
 	"crypto/sha256"
@@ -47,12 +47,6 @@ func (m *Manifest) UnmarshalJSON(data []byte) error {
 		PolicyKeys: values[4],
 	}
 	return nil
-}
-
-// Build is one accepted Trust Authority build.
-type Build struct {
-	Measurements string `json:"measurements"`
-	Version      string `json:"version"`
 }
 
 // Documents are the documents in force at one position of a log. A nil or

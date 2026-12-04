@@ -1,4 +1,4 @@
-package policylog_test
+package cdschain_test
 
 import (
 	"bytes"
@@ -24,7 +24,6 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/cdschain"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/keyset"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/operatorauth"
-	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/policylog"
 )
 
 const (
@@ -41,16 +40,16 @@ type ref struct {
 	Hash string `json:"hash"`
 }
 
-func (r ref) parse(t *testing.T) policylog.Ref {
+func (r ref) parse(t *testing.T) cdschain.Ref {
 	t.Helper()
 	h, err := hex.DecodeString(r.Hash)
 	if err != nil || len(h) != sha256.Size {
 		t.Fatalf("hash %q: %v", r.Hash, err)
 	}
-	return policylog.Ref{Seq: r.Seq, Hash: [sha256.Size]byte(h)}
+	return cdschain.Ref{Seq: r.Seq, Hash: [sha256.Size]byte(h)}
 }
 
-func toRef(r policylog.Ref) ref { return ref{Seq: r.Seq, Hash: hex.EncodeToString(r.Hash[:])} }
+func toRef(r cdschain.Ref) ref { return ref{Seq: r.Seq, Hash: hex.EncodeToString(r.Hash[:])} }
 
 type vectors struct {
 	Format      string `json:"format"`
@@ -89,23 +88,23 @@ type entryVector struct {
 }
 
 type manifestVector struct {
-	Seq      uint64             `json:"seq"`
-	Hash     string             `json:"hash"`
-	Type     string             `json:"type"`
-	Manifest policylog.Manifest `json:"manifest"`
+	Seq      uint64            `json:"seq"`
+	Hash     string            `json:"hash"`
+	Type     string            `json:"type"`
+	Manifest cdschain.Manifest `json:"manifest"`
 }
 
 type documentsVector struct {
-	Seq            uint64            `json:"seq"`
-	Allowlist      string            `json:"allowlist"`
-	AllowlistB64   string            `json:"allowlist_b64"`
-	Routes         string            `json:"routes"`
-	RoutesB64      string            `json:"routes_b64"`
-	Nodes          string            `json:"nodes"`
-	NodesDocument  string            `json:"nodes_document"`
-	Accepted       string            `json:"accepted"`
-	AcceptedBuilds []policylog.Build `json:"accepted_builds"`
-	PolicyKeys     string            `json:"policy_keys"`
+	Seq            uint64           `json:"seq"`
+	Allowlist      string           `json:"allowlist"`
+	AllowlistB64   string           `json:"allowlist_b64"`
+	Routes         string           `json:"routes"`
+	RoutesB64      string           `json:"routes_b64"`
+	Nodes          string           `json:"nodes"`
+	NodesDocument  string           `json:"nodes_document"`
+	Accepted       string           `json:"accepted"`
+	AcceptedBuilds []cdschain.Build `json:"accepted_builds"`
+	PolicyKeys     string           `json:"policy_keys"`
 }
 
 type journalVector struct {
@@ -235,24 +234,24 @@ func TestVectors(t *testing.T) {
 }
 
 var errorCodes = []string{
-	string(policylog.CodeLogUnavailable),
-	string(policylog.CodeLogInvalid),
-	string(policylog.CodeNoPolicyRole),
-	string(policylog.CodeWrongPin),
-	string(policylog.CodeEvidenceInvalid),
-	string(policylog.CodeWrongCA),
-	string(policylog.CodeLeafInvalid),
-	string(policylog.CodeStampUnknown),
-	string(policylog.CodeJournalEmpty),
-	string(policylog.CodeJournalUnmapped),
-	string(policylog.CodeNodeImageDenied),
-	string(policylog.CodeNodeStale),
-	string(policylog.CodeStateMismatch),
-	string(policylog.CodeBelowFloor),
-	string(policylog.CodePositionUnproven),
+	string(cdschain.CodeLogUnavailable),
+	string(cdschain.CodeLogInvalid),
+	string(cdschain.CodeNoPolicyRole),
+	string(cdschain.CodeWrongPin),
+	string(cdschain.CodeEvidenceInvalid),
+	string(cdschain.CodeWrongCA),
+	string(cdschain.CodeLeafInvalid),
+	string(cdschain.CodeStampUnknown),
+	string(cdschain.CodeJournalEmpty),
+	string(cdschain.CodeJournalUnmapped),
+	string(cdschain.CodeNodeImageDenied),
+	string(cdschain.CodeNodeStale),
+	string(cdschain.CodeStateMismatch),
+	string(cdschain.CodeBelowFloor),
+	string(cdschain.CodePositionUnproven),
 }
 
-func code(err error) string { return string(policylog.CodeOf(err)) }
+func code(err error) string { return string(cdschain.CodeOf(err)) }
 
 // pageEntries reads the entries of pages leniently, as a test of the
 // replicas' rules needs them.
@@ -286,14 +285,14 @@ func replicaAccepts(entries []cdschain.Entry) bool {
 
 func check(t *testing.T, v vectors) {
 	t.Helper()
-	pin, err := policylog.ParsePin(v.Pin)
+	pin, err := cdschain.ParsePolicyPin(v.Pin)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fromKeys, err := policylog.NewPin(v.Cluster, []byte(v.PolicyKeysPEM)); err != nil || fromKeys != pin {
+	if fromKeys, err := cdschain.NewPin(v.Cluster, []byte(v.PolicyKeysPEM)); err != nil || fromKeys != pin {
 		t.Errorf("NewPin(%s, policy_keys_pem) = %v, %v; want %v", v.Cluster, fromKeys, err, pin)
 	}
-	l, err := policylog.Verify(pin, pagesOf(v.Pages)...)
+	l, err := cdschain.VerifyLog(pin, pagesOf(v.Pages)...)
 	if err != nil {
 		t.Fatalf("Verify(valid log) = %v", err)
 	}
@@ -318,11 +317,11 @@ func check(t *testing.T, v vectors) {
 
 	for _, tc := range v.Invalid {
 		t.Run("invalid/"+tc.Name, func(t *testing.T) {
-			pin, err := policylog.ParsePin(tc.Pin)
+			pin, err := cdschain.ParsePolicyPin(tc.Pin)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := policylog.Verify(pin, pagesOf(tc.Pages)...); code(err) != tc.Error {
+			if _, err := cdschain.VerifyLog(pin, pagesOf(tc.Pages)...); code(err) != tc.Error {
 				t.Errorf("Verify = %v, want %s", err, tc.Error)
 			}
 			if got := replicaAccepts(pageEntries(t, tc.Pages)); got != tc.ReplicaAccepts {
@@ -334,7 +333,7 @@ func check(t *testing.T, v vectors) {
 
 // checkEntries holds every entry to its vector, its signer and the state
 // cdschain folds.
-func checkEntries(t *testing.T, v vectors, l *policylog.Log) {
+func checkEntries(t *testing.T, v vectors, l *cdschain.Log) {
 	t.Helper()
 	entries := pageEntries(t, v.Pages)
 	if len(entries) != len(v.Entries) {
@@ -349,7 +348,7 @@ func checkEntries(t *testing.T, v vectors, l *policylog.Log) {
 			t.Fatal(err)
 		}
 		hash := e.Hash()
-		if want.Seq != b.Seq || want.Type != string(b.Type) || want.Hash != hash.String() || !l.Holds(policylog.Ref{Seq: b.Seq, Hash: hash}) {
+		if want.Seq != b.Seq || want.Type != string(b.Type) || want.Hash != hash.String() || !l.Holds(cdschain.Ref{Seq: b.Seq, Hash: hash}) {
 			t.Errorf("entry %d = %d %s %s, want %+v", i, b.Seq, b.Type, hash, want)
 		}
 		signer, err := cdschain.ParseKey(v.Signers[want.Signer])
@@ -359,8 +358,8 @@ func checkEntries(t *testing.T, v vectors, l *policylog.Log) {
 		if err := e.VerifySignature([]*ecdsa.PublicKey{signer}); err != nil {
 			t.Errorf("entry %d not signed by %s: %v", i, want.Signer, err)
 		}
-		if b.Type.IsPolicy() != (want.Event != "") || b.Type.IsPolicy() && want.Event != policylog.EventLine(hash) {
-			t.Errorf("entry %d event = %q, want %q", i, want.Event, policylog.EventLine(hash))
+		if b.Type.IsPolicy() != (want.Event != "") || b.Type.IsPolicy() && want.Event != cdschain.EventLine(hash) {
+			t.Errorf("entry %d event = %q, want %q", i, want.Event, cdschain.EventLine(hash))
 		}
 		if i == 0 {
 			state, err = cdschain.VerifyGenesis(e)
@@ -391,7 +390,7 @@ func checkEntries(t *testing.T, v vectors, l *policylog.Log) {
 	}
 }
 
-func documentsAt(t *testing.T, l *policylog.Log, seq uint64) documentsVector {
+func documentsAt(t *testing.T, l *cdschain.Log, seq uint64) documentsVector {
 	t.Helper()
 	d, ok := l.Documents(seq)
 	if !ok {
@@ -412,7 +411,7 @@ func documentsAt(t *testing.T, l *policylog.Log, seq uint64) documentsVector {
 	}
 }
 
-func checkDocuments(t *testing.T, v vectors, l *policylog.Log) {
+func checkDocuments(t *testing.T, v vectors, l *cdschain.Log) {
 	t.Helper()
 	for _, want := range v.Documents {
 		if diff := cmp.Diff(want, documentsAt(t, l, want.Seq)); diff != "" {
@@ -424,7 +423,7 @@ func checkDocuments(t *testing.T, v vectors, l *policylog.Log) {
 	}
 }
 
-func checkJournal(t *testing.T, v vectors, l *policylog.Log) {
+func checkJournal(t *testing.T, v vectors, l *cdschain.Log) {
 	t.Helper()
 	for _, tc := range v.Journal {
 		got, err := l.Position(tc.Lines)
@@ -455,13 +454,13 @@ func checkJournal(t *testing.T, v vectors, l *policylog.Log) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	i := slices.IndexFunc(images, func(image policylog.NodeImage) bool { return image.Name == r.Image })
+	i := slices.IndexFunc(images, func(image cdschain.NodeImage) bool { return image.Name == r.Image })
 	if i < 0 || hex.EncodeToString(images[i].Origin) != r.Seed || !bytes.Equal(images[i].LaunchFile, file) {
 		t.Errorf("rtmr3: image %q at %+v does not have origin %s", r.Image, r.Position, r.Seed)
 	}
 }
 
-func checkChecks(t *testing.T, v vectors, l *policylog.Log) {
+func checkChecks(t *testing.T, v vectors, l *cdschain.Log) {
 	t.Helper()
 	for _, tc := range v.Freshness {
 		if err := l.CheckFresh(tc.Position, tc.Stamp.parse(t)); code(err) != tc.Error {
@@ -484,7 +483,7 @@ func checkChecks(t *testing.T, v vectors, l *policylog.Log) {
 		}
 	}
 	for _, tc := range v.Leaf {
-		if err := policylog.CheckLeaf(time.Unix(tc.NotBefore, 0), time.Unix(tc.NotAfter, 0), time.Unix(tc.Now, 0)); code(err) != tc.Error {
+		if err := cdschain.CheckLeaf(time.Unix(tc.NotBefore, 0), time.Unix(tc.NotAfter, 0), time.Unix(tc.Now, 0)); code(err) != tc.Error {
 			t.Errorf("leaf %s: CheckLeaf = %v, want %q", tc.Name, err, tc.Error)
 		}
 	}
@@ -508,7 +507,7 @@ func checkChecks(t *testing.T, v vectors, l *policylog.Log) {
 		if err != nil {
 			t.Fatalf("node image in force %s: NodeImages = %v", tc.Name, err)
 		}
-		i := slices.IndexFunc(images, func(image policylog.NodeImage) bool { return image.Name == tc.Image })
+		i := slices.IndexFunc(images, func(image cdschain.NodeImage) bool { return image.Name == tc.Image })
 		if i < 0 {
 			t.Fatalf("node image in force %s: no image %q at %+v", tc.Name, tc.Image, tc.Stamp)
 		}
@@ -518,7 +517,7 @@ func checkChecks(t *testing.T, v vectors, l *policylog.Log) {
 	}
 }
 
-func nodeImageVectors(images []policylog.NodeImage) []nodeImageVector {
+func nodeImageVectors(images []cdschain.NodeImage) []nodeImageVector {
 	var out []nodeImageVector
 	for _, image := range images {
 		out = append(out, nodeImageVector{
@@ -699,7 +698,7 @@ func generate(t *testing.T) vectors {
 	b.policy(rotated, "rotated-policy", cdschain.TypeRoutes, cdschain.Routes{Manifest: routesB})
 	b.policy(rotated, "rotated-policy", cdschain.TypeNodes, cdschain.Nodes{Nodes: nodesV2})
 
-	pin, err := policylog.NewPin(cluster, []byte(policyPEM))
+	pin, err := cdschain.NewPin(cluster, []byte(policyPEM))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -735,12 +734,12 @@ func generate(t *testing.T) vectors {
 		}
 		ev := entryVector{Seq: body.Seq, Type: string(body.Type), Hash: e.Hash().String(), Signer: b.signers[i]}
 		if body.Type.IsPolicy() {
-			ev.Event = policylog.EventLine(hashOf(e))
+			ev.Event = cdschain.EventLine(hashOf(e))
 			v.Manifests = append(v.Manifests, manifestVector{Seq: body.Seq, Hash: ev.Hash, Type: ev.Type, Manifest: *body.Manifest})
 		}
 		v.Entries = append(v.Entries, ev)
 	}
-	l, err := policylog.Verify(pin, pagesOf(pages)...)
+	l, err := cdschain.VerifyLog(pin, pagesOf(pages)...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -748,7 +747,7 @@ func generate(t *testing.T) vectors {
 		v.Documents = append(v.Documents, documentsAt(t, l, seq))
 	}
 
-	event := func(seq int) string { return policylog.EventLine(hashOf(all[seq])) }
+	event := func(seq int) string { return cdschain.EventLine(hashOf(all[seq])) }
 	at := func(seq int) *ref { r := ref{Seq: uint64(seq), Hash: all[seq].Hash().String()}; return &r }
 	allowlistLine := sha256.Sum256(allowlistA)
 	v.Journal = []journalVector{
@@ -865,7 +864,7 @@ func generate(t *testing.T) vectors {
 
 type invalidInputs struct {
 	cluster             string
-	pin                 policylog.Pin
+	pin                 cdschain.Pin
 	all                 []cdschain.Entry
 	prefix, rotation    *cdschain.State
 	op, policyKey       *ecdsa.PrivateKey
@@ -925,18 +924,18 @@ func invalidCases(t *testing.T, in invalidInputs) []invalidVector {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p384Pin := policylog.Pin{Cluster: in.cluster, Digest: p384Digest}
-	rotatedKeys, err := policylog.ParseKeys([]byte(in.rotatedPEM))
+	p384Pin := cdschain.Pin{Cluster: in.cluster, Digest: p384Digest}
+	rotatedKeys, err := cdschain.ParseKeys([]byte(in.rotatedPEM))
 	if err != nil {
 		t.Fatal(err)
 	}
-	rotatedDigest, err := policylog.KeySetDigest(rotatedKeys)
+	rotatedDigest, err := cdschain.KeySetDigest(rotatedKeys)
 	if err != nil {
 		t.Fatal(err)
 	}
 	retired := sign(t, in.policyKey, cdschain.Body{
 		Cluster: in.cluster, Seq: in.rotation.Head.Seq + 1, Prev: in.rotation.Head.Hash, Type: cdschain.TypePolicy,
-		Manifest: func() *policylog.Manifest {
+		Manifest: func() *cdschain.Manifest {
 			m := in.rotation.Manifest.Manifest
 			m.Allowlist = "sha256:" + hex.EncodeToString(func() []byte { s := sha256.Sum256(in.allowlist); return s[:] }())
 			m.PolicyKeys = "sha256:" + hex.EncodeToString(rotatedDigest[:])
@@ -959,7 +958,7 @@ func invalidCases(t *testing.T, in invalidInputs) []invalidVector {
 	// the genesis alone decides whether the log verifies.
 	genesisLog := func(body string) []string {
 		g := signRaw(t, in.op, body)
-		m := policylog.Documents{Allowlist: in.allowlist, Accepted: policylog.Ref{Hash: hashOf(g)}, PolicyKeys: in.pin.Digest}.Manifest()
+		m := cdschain.Documents{Allowlist: in.allowlist, Accepted: cdschain.Ref{Hash: hashOf(g)}, PolicyKeys: in.pin.Digest}.Manifest()
 		return log(g, sign(t, in.policyKey, cdschain.Body{Cluster: in.cluster, Seq: 1, Prev: g.Hash(), Type: cdschain.TypePolicy, Manifest: &m, Payload: mustJSON(t, cdschain.Policy{Allowlist: in.allowlist})}))
 	}
 	genesisBody := func(g cdschain.Genesis) string {
@@ -967,7 +966,7 @@ func invalidCases(t *testing.T, in invalidInputs) []invalidVector {
 	}
 	if pages := genesisLog(genesisBody(in.genesis)); !replicaAccepts(pageEntries(t, pages)) {
 		t.Fatal("cdschain refuses the genesis log")
-	} else if _, err := policylog.Verify(in.pin, pagesOf(pages)...); err != nil {
+	} else if _, err := cdschain.VerifyLog(in.pin, pagesOf(pages)...); err != nil {
 		t.Fatalf("Verify(genesis log) = %v", err)
 	}
 	withCAKey := func(caKey string) []string {

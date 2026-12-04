@@ -10,7 +10,6 @@ import (
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/allowlist"
-	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/policylog"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/routes"
 )
 
@@ -229,7 +228,7 @@ func TestPolicyGenesisRules(t *testing.T) {
 			if tc.accept != (err == nil) {
 				t.Fatalf("VerifyGenesis(%s, sig %q) = %v, want accepted: %t", e.Body, e.Sig, err, tc.accept)
 			}
-			if tc.accept && (len(s.PolicyKeys) != 1 || len(s.Evidence) != 3 || s.AcceptedBy != (policylog.Ref{Hash: e.Hash()})) {
+			if tc.accept && (len(s.PolicyKeys) != 1 || len(s.Evidence) != 3 || s.AcceptedBy != (Ref{Hash: e.Hash()})) {
 				t.Errorf("VerifyGenesis(%s) = %+v, want one policy key, three evidence items, accepted by the genesis", payload, s)
 			}
 		})
@@ -357,7 +356,7 @@ func TestPolicyManifest(t *testing.T) {
 		t.Fatal(err)
 	}
 	manifest := *b.Manifest
-	edited := func(edit func(*policylog.Manifest)) *policylog.Manifest {
+	edited := func(edit func(*Manifest)) *Manifest {
 		m := manifest
 		edit(&m)
 		return &m
@@ -378,27 +377,27 @@ func TestPolicyManifest(t *testing.T) {
 		{
 			name: "allowlist digest",
 			key:  f.policy,
-			body: Body{Cluster: "lane", Seq: 1, Prev: b.Prev, Type: TypePolicy, Manifest: edited(func(m *policylog.Manifest) { m.Allowlist = "" }), Payload: policy},
+			body: Body{Cluster: "lane", Seq: 1, Prev: b.Prev, Type: TypePolicy, Manifest: edited(func(m *Manifest) { m.Allowlist = "" }), Payload: policy},
 		},
 		{
 			name: "routes digest",
 			key:  f.policy,
-			body: Body{Cluster: "lane", Seq: 1, Prev: b.Prev, Type: TypePolicy, Manifest: edited(func(m *policylog.Manifest) { m.Routes = m.Allowlist }), Payload: policy},
+			body: Body{Cluster: "lane", Seq: 1, Prev: b.Prev, Type: TypePolicy, Manifest: edited(func(m *Manifest) { m.Routes = m.Allowlist }), Payload: policy},
 		},
 		{
 			name: "nodes digest",
 			key:  f.policy,
-			body: Body{Cluster: "lane", Seq: 1, Prev: b.Prev, Type: TypePolicy, Manifest: edited(func(m *policylog.Manifest) { m.Nodes = m.Allowlist }), Payload: policy},
+			body: Body{Cluster: "lane", Seq: 1, Prev: b.Prev, Type: TypePolicy, Manifest: edited(func(m *Manifest) { m.Nodes = m.Allowlist }), Payload: policy},
 		},
 		{
 			name: "accepted pin",
 			key:  f.policy,
-			body: Body{Cluster: "lane", Seq: 1, Prev: b.Prev, Type: TypePolicy, Manifest: edited(func(m *policylog.Manifest) { m.Accepted = "0:" + strings.Repeat("0", 64) }), Payload: policy},
+			body: Body{Cluster: "lane", Seq: 1, Prev: b.Prev, Type: TypePolicy, Manifest: edited(func(m *Manifest) { m.Accepted = "0:" + strings.Repeat("0", 64) }), Payload: policy},
 		},
 		{
 			name: "policy keys digest",
 			key:  f.policy,
-			body: Body{Cluster: "lane", Seq: 1, Prev: b.Prev, Type: TypePolicy, Manifest: edited(func(m *policylog.Manifest) { m.PolicyKeys = m.Allowlist }), Payload: policy},
+			body: Body{Cluster: "lane", Seq: 1, Prev: b.Prev, Type: TypePolicy, Manifest: edited(func(m *Manifest) { m.PolicyKeys = m.Allowlist }), Payload: policy},
 		},
 		{
 			name: "manifest on a secret",
@@ -454,7 +453,7 @@ func TestPolicyManifest(t *testing.T) {
 func TestNoPolicyRole(t *testing.T) {
 	f := newFixture(t)
 	policyKey, policyPEM := key(t)
-	manifest := &policylog.Manifest{Accepted: "0:" + f.state.Genesis.String()}
+	manifest := &Manifest{Accepted: "0:" + f.state.Genesis.String()}
 	for _, tc := range []struct {
 		name string
 		body Body
@@ -518,16 +517,16 @@ func TestPolicyFold(t *testing.T) {
 	}
 	f.apply(t, f.signPolicy(t, f.rotated, TypePolicy, Policy{Allowlist: canonicalAllowlist(t, "b")}))
 
-	rotatedKeys, err := policylog.ParseKeys([]byte(f.rotatedPEM))
+	rotatedKeys, err := ParseKeys([]byte(f.rotatedPEM))
 	if err != nil {
 		t.Fatal(err)
 	}
-	rotated, err := policylog.KeySetDigest(rotatedKeys)
+	rotated, err := KeySetDigest(rotatedKeys)
 	if err != nil {
 		t.Fatal(err)
 	}
 	routeDigest := routes.Digest(route)
-	want := policylog.Manifest{
+	want := Manifest{
 		Allowlist:  sum(f.state.Policy),
 		Routes:     "sha256:" + hex.EncodeToString(routeDigest[:]),
 		Nodes:      sum([]byte(build.Measurements)),

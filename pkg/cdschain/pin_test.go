@@ -1,4 +1,4 @@
-package policylog
+package cdschain
 
 import (
 	"crypto/ecdsa"
@@ -99,8 +99,8 @@ func TestParsePin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, err := ParsePin(pin.String()); err != nil || got != pin {
-		t.Errorf("ParsePin(%q) = %v, %v; want %v", pin, got, err, pin)
+	if got, err := ParsePolicyPin(pin.String()); err != nil || got != pin {
+		t.Errorf("ParsePolicyPin(%q) = %v, %v; want %v", pin, got, err, pin)
 	}
 	digest := pin.String()[len("lane:"):]
 	for _, s := range []string{
@@ -111,8 +111,8 @@ func TestParsePin(t *testing.T) {
 		"-lane:" + digest,
 		":" + digest,
 	} {
-		if _, err := ParsePin(s); err == nil {
-			t.Errorf("ParsePin(%q) succeeded", s)
+		if _, err := ParsePolicyPin(s); err == nil {
+			t.Errorf("ParsePolicyPin(%q) succeeded", s)
 		}
 	}
 	if _, err := NewPin("lane", []byte(publicPEM(t, elliptic.P384()))); err == nil {
