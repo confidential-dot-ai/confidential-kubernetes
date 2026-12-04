@@ -2,6 +2,7 @@ package ta
 
 import (
 	"bytes"
+	"crypto/ecdsa"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
@@ -19,6 +20,8 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/attestation"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/issuer"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/certutil"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/operatorauth"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/routes"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/types"
 )
 
@@ -609,5 +612,77 @@ func TestHandleMeasurements(t *testing.T) {
 	}
 	if len(servedEmpty.Images) != 0 {
 		t.Errorf("empty set served %d entries", len(servedEmpty.Images))
+	}
+}
+
+// A whole-document write's token is served back, so a Trust Authority that
+// forgot spending it, after a restart or as a second one, must still refuse it:
+// it names another instance.
+func TestRouter_RefusesTokensForAnotherInstance(t *testing.T) {
+	signer, key := operatorSigner(t)
+	mesh := testMeshCA(t)
+	router := func(instance string) http.Handler {
+		store := inMemoryStore(t)
+		if err := store.StartJournal(); err != nil {
+			t.Fatal(err)
+		}
+		verifier := operatorauth.Verifier{Keys: []*ecdsa.PublicKey{key}, ClockSkew: 30 * time.Second, Audience: instance}
+		authorize := singleUse(verifier.AuthorizeIssuedAt, store, time.Time{}, 0)
+		return newRouter(dependencies{
+			Instance:         instance,
+			AttestHandler:    AttestHandler{CertTTL: time.Hour},
+			AllowlistHandler: allowlist.Handler{Store: store, WriteAuthorizer: authorize},
+			Routes:           routeHandler{Store: store, Authorize: authorize, MeshCA: mesh.Current().CA.Cert},
+			ReadyFn:          func() bool { return true },
+			MeshCA:           mesh,
+			RateLimiter:      newTestRateLimiter(t),
+			ChallengeLimiter: newTestRateLimiter(t),
+			MaxRequestSize:   65536,
+		})
+	}
+	first, second := router("first"), router("second")
+	allowlistDoc := []byte(`{"schema":"c8s.allowlist/v1","workloads":{}}`)
+	for _, write := range []struct {
+		path string
+		body []byte
+	}{
+		{"/allowlist", allowlistDoc},
+		{routes.Path, manifest(t, 1, "")},
+	} {
+		authorization, err := signer.WithAudience("first").Authorization(http.MethodPut, write.path, write.body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, step := range []struct {
+			name     string
+			router   http.Handler
+			instance string
+			want     int
+		}{
+			{"first instance", first, "first", http.StatusNoContent},
+			{"second instance", second, "second", http.StatusUnauthorized},
+		} {
+			req := httptest.NewRequest(http.MethodPut, write.path, bytes.NewReader(write.body))
+			req.Header.Set("Authorization", authorization)
+			w := httptest.NewRecorder()
+			step.router.ServeHTTP(w, req)
+			if w.Code != step.want {
+				t.Errorf("PUT %s, %s = %d (%s), want %d", write.path, step.name, w.Code, w.Body, step.want)
+			}
+			if got := w.Header().Get(operatorauth.InstanceHeader); got != step.instance {
+				t.Errorf("PUT %s, %s names instance %q, want %q", write.path, step.name, got, step.instance)
+			}
+		}
+	}
+	w := httptest.NewRecorder()
+	newStubRouter(t).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/operator-keys", nil))
+	if got := w.Header().Get(operatorauth.InstanceHeader); got != "" {
+		t.Errorf("a router with no instance names %q", got)
+	}
+}
+
+func TestOperatorVerifierNamesNoInstanceForAReplicaSet(t *testing.T) {
+	if v := operatorVerifier(nil, 0, true); v.Audience != "" {
+		t.Errorf("operatorVerifier(replica set).Audience = %q, want none", v.Audience)
 	}
 }

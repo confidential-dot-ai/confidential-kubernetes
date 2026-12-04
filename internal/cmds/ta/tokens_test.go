@@ -160,6 +160,45 @@ func TestSingleUseRefusesReplayAfterRestart(t *testing.T) {
 	}
 }
 
+// The host restarts Trust Authority with its clock set back before a spent
+// token's iat: the start floor no longer refuses the replay, the token's aud
+// does.
+func TestSingleUseRefusesReplayAfterRestartWithClockSetBack(t *testing.T) {
+	const skew = 30 * time.Second
+	signer, key := operatorSigner(t)
+	keys := []*ecdsa.PublicKey{key}
+	authorization, err := signer.WithAudience("first").Authorization(http.MethodPut, "/allowlist", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest(http.MethodPut, "/allowlist", nil)
+	r.Header.Set("Authorization", authorization)
+	iat, err := operatorauth.Verifier{Keys: keys, ClockSkew: skew}.AuthorizeIssuedAt(r, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	first, err := allowlist.OpenInMemory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Close()
+	verifier := operatorauth.Verifier{Keys: keys, ClockSkew: skew, Audience: "first"}
+	if err := singleUse(verifier.AuthorizeIssuedAt, &first, iat.Add(-time.Hour), skew)(r, nil); err != nil {
+		t.Fatalf("first use = %v", err)
+	}
+
+	restarted, err := allowlist.OpenInMemory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restarted.Close()
+	verifier.Audience = "restarted"
+	if err := singleUse(verifier.AuthorizeIssuedAt, &restarted, iat.Add(-2*skew), skew)(r, nil); !errors.Is(err, operatorauth.ErrTokenOtherInstance) {
+		t.Fatalf("replay after a restart with the clock set back = %v, want operatorauth.ErrTokenOtherInstance", err)
+	}
+}
+
 // A token Trust Authority cannot record as spent is refused as a store failure, not as a
 // bad credential.
 func TestSingleUseReportsStoreFailure(t *testing.T) {

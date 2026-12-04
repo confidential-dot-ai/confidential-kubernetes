@@ -3,6 +3,7 @@ package ta
 import (
 	"bytes"
 	"crypto/ecdsa"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -15,6 +16,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/golang-jwt/jwt/v5"
 
 	"github.com/confidential-dot-ai/attestation-go/remote/mockapi"
 	"github.com/confidential-dot-ai/attestation-go/runtimemeasure"
@@ -127,10 +130,22 @@ func TestRun_NonPersistentStoreRefusesEarlyTokensOnEveryOperatorRoute(t *testing
 				t.Fatal(err)
 			}
 			var beforeUp []string
-			for _, write := range writes {
-				beforeUp = append(beforeUp, sign(t, signer, write.method, write.path, write.body))
+			if tc.replica {
+				for _, write := range writes {
+					beforeUp = append(beforeUp, sign(t, signer, write.method, write.path, write.body))
+				}
 			}
+			issued := time.Now()
 			base, client := startRunServer(t, cfg)
+			var authorizer operatorauth.Authorizer = signer
+			if !tc.replica {
+				instance := taInstance(t, base, client)
+				authorizer = signer.WithAudience(instance)
+				// No token signed before start-up names the instance start-up draws.
+				for _, write := range writes {
+					beforeUp = append(beforeUp, signIssuedAt(t, key, instance, issued, write.method, write.path, write.body))
+				}
+			}
 			// Tokens carry whole seconds: one signed in start-up's second predates it.
 			time.Sleep(time.Until(time.Now().Truncate(time.Second).Add(time.Second)))
 			for i, write := range writes {
@@ -139,7 +154,7 @@ func TestRun_NonPersistentStoreRefusesEarlyTokensOnEveryOperatorRoute(t *testing
 					refused       bool
 				}{
 					{"before start-up", beforeUp[i], true},
-					{"after start-up", sign(t, signer, write.method, write.path, write.body), tc.refusedAfterUp},
+					{"after start-up", sign(t, authorizer, write.method, write.path, write.body), tc.refusedAfterUp},
 				} {
 					code, body := send(t, client, write.method, base+write.path, write.body, token.authz)
 					refused := code == write.refusal && strings.Contains(body, operatorauth.ErrTokenBeforeStart.Error())
@@ -334,6 +349,24 @@ func TestRun_ReplicaSecretsWritesFollowTheChainsOperatorKeys(t *testing.T) {
 			t.Errorf("PUT /secrets/a signed with the %s = %d, want %d", step.name, got, step.want)
 		}
 	}
+}
+
+// signIssuedAt mints an operator token for instance dated iat.
+func signIssuedAt(t *testing.T, key *ecdsa.PrivateKey, instance string, iat time.Time, method, path string, body []byte) string {
+	t.Helper()
+	sum := sha256.Sum256(body)
+	token, err := jwt.NewWithClaims(jwt.SigningMethodES256, jwt.MapClaims{
+		"aud": instance,
+		"iat": iat.Unix(),
+		"exp": iat.Add(time.Minute).Unix(),
+		"htm": method,
+		"htu": path,
+		"pbh": base64.RawURLEncoding.EncodeToString(sum[:]),
+	}).SignedString(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return "Bearer " + token
 }
 
 // routed reports whether the request reached a handler rather than chi's plain 404 or a 405.
