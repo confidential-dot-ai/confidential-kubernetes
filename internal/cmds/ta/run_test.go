@@ -504,6 +504,7 @@ func TestRun_AllowlistWriteAcceptsClockSkewedToken(t *testing.T) {
 	sum := sha256.Sum256(body)
 	issued := time.Now().Add(10 * time.Second) // inside the 30s leeway
 	token, err := jwt.NewWithClaims(jwt.SigningMethodES256, jwt.MapClaims{
+		"aud": taInstance(t, base, client),
 		"iat": issued.Unix(),
 		"exp": issued.Add(30 * time.Second).Unix(),
 		"htm": http.MethodPut,
@@ -541,6 +542,7 @@ func TestRun_NonPersistentStoreRefusesTokensAfterStart(t *testing.T) {
 	body := []byte(anySeed(map[string]string{"ta": digestA}))
 	sum := sha256.Sum256(body)
 	token, err := jwt.NewWithClaims(jwt.SigningMethodES256, jwt.MapClaims{
+		"aud": taInstance(t, base, client),
 		"iat": time.Now().Unix(),
 		"exp": time.Now().Add(time.Minute).Unix(),
 		"htm": http.MethodPut,
@@ -566,6 +568,88 @@ func TestRun_NonPersistentStoreRefusesTokensAfterStart(t *testing.T) {
 	}
 }
 
+// taInstance is the instance the Trust Authority at base names, which its
+// operator tokens must carry as aud.
+func taInstance(t *testing.T, base string, client *http.Client) string {
+	t.Helper()
+	resp, err := client.Get(base + "/operator-keys")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	instance := resp.Header.Get(operatorauth.InstanceHeader)
+	if instance == "" {
+		t.Fatalf("GET /operator-keys names no %s", operatorauth.InstanceHeader)
+	}
+	return instance
+}
+
+// A single Trust Authority refuses an operator token that names no instance or
+// another one, and two starts name different instances.
+func TestRun_SingleTrustAuthorityRefusesTokensForOtherInstances(t *testing.T) {
+	operatorKey, keysPEM := operatorKeyPair(t)
+	cfg := armTLSRunConfig(t)
+	cfg.measured = measuredConfig(t, cluster{operatorPEM: keysPEM, workloads: map[string]string{"ta": digestA}})
+	cfg.allowlistPersistent = true // a non-persistent store refuses tokens for --jwt-clock-skew after start
+	base, client := startRunServer(t, cfg)
+	instance := taInstance(t, base, client)
+
+	body := []byte(anySeed(map[string]string{"ta": digestA}))
+	sum := sha256.Sum256(body)
+	put := func(aud any) (int, string) {
+		claims := jwt.MapClaims{
+			"iat": time.Now().Unix(),
+			"exp": time.Now().Add(time.Minute).Unix(),
+			"htm": http.MethodPut,
+			"htu": "/allowlist",
+			"pbh": base64.RawURLEncoding.EncodeToString(sum[:]),
+		}
+		if aud != nil {
+			claims["aud"] = aud
+		}
+		token, err := jwt.NewWithClaims(jwt.SigningMethodES256, claims).SignedString(operatorKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req, err := http.NewRequest(http.MethodPut, base+"/allowlist", bytes.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		respBody, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if got := resp.Header.Get(operatorauth.InstanceHeader); got != instance {
+			t.Errorf("PUT /allowlist names instance %q, want %q", got, instance)
+		}
+		return resp.StatusCode, string(respBody)
+	}
+	for _, tc := range []struct {
+		name string
+		aud  any
+		want int
+	}{
+		{"no aud", nil, http.StatusUnauthorized},
+		{"other instance", instance + "x", http.StatusUnauthorized},
+		{"this instance", instance, http.StatusNoContent},
+	} {
+		code, reply := put(tc.aud)
+		if code != tc.want || code == http.StatusUnauthorized && !strings.Contains(reply, operatorauth.ErrTokenOtherInstance.Error()) {
+			t.Errorf("PUT /allowlist, %s = %d (%s), want %d", tc.name, code, reply, tc.want)
+		}
+	}
+
+	again := armTLSRunConfig(t)
+	again.measured = cfg.measured
+	againBase, againClient := startRunServer(t, again)
+	if other := taInstance(t, againBase, againClient); other == instance {
+		t.Errorf("two starts named the same instance %q", instance)
+	}
+}
+
 // A whole-document write stores its token as the document's signature, so the
 // token must not authorize a second write.
 func TestRun_AllowlistWriteTokenSignsOnce(t *testing.T) {
@@ -586,6 +670,7 @@ func TestRun_AllowlistWriteTokenSignsOnce(t *testing.T) {
 	sum := sha256.Sum256(body)
 	hexDigest := hex.EncodeToString(sum[:])
 	token, err := jwt.NewWithClaims(jwt.SigningMethodES256, jwt.MapClaims{
+		"aud": taInstance(t, base, client),
 		"iat": time.Now().Unix(),
 		"exp": time.Now().Add(time.Minute).Unix(),
 		"htm": http.MethodPut,
@@ -910,8 +995,9 @@ func TestRun_SecretsOperatorTokenSpendsOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	instance := signer.WithAudience(taInstance(t, base, client))
 	mint := func(method, path string, body []byte) string {
-		authz, err := signer.Authorization(method, path, body)
+		authz, err := instance.Authorization(method, path, body)
 		if err != nil {
 			t.Fatal(err)
 		}

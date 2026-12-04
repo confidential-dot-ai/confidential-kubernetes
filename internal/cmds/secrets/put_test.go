@@ -541,6 +541,9 @@ func TestPutFailsWhenASealedValueGetsNoEntry(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(intsecrets.PutResponse{Path: "/tenant-a/db", Sealed: sealed})
 			return
 		}
+		if r.URL.Path == "/operator-keys" {
+			return // the instance the token is signed for
+		}
 		mu.Lock()
 		asked = append(asked, r.URL.Path)
 		mu.Unlock()
