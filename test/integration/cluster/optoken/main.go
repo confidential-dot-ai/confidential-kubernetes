@@ -6,6 +6,7 @@
 package main
 
 import (
+	"flag"
 	"fmt"
 	"os"
 	"time"
@@ -25,15 +26,23 @@ func main() {
 // run is main, extracted for the test: args includes argv[0]. The optional
 // validity (a Go duration) replaces the signer's default token lifetime, so a
 // harness can mint a token the Trust Authority must refuse as too long-lived.
+// -audience names the Trust Authority instance the token is for, as that Trust
+// Authority names it in its operatorauth.InstanceHeader response header.
 func run(args []string) (string, error) {
-	if len(args) != 5 && len(args) != 6 {
-		return "", fmt.Errorf("usage: optoken <key.pem> <method> <path> <body-file> [validity]")
+	flags := flag.NewFlagSet("optoken", flag.ContinueOnError)
+	audience := flags.String("audience", "", "the Trust Authority instance the token is for")
+	if err := flags.Parse(args[1:]); err != nil {
+		return "", err
 	}
-	keyPEM, err := os.ReadFile(args[1])
+	args = flags.Args()
+	if len(args) != 4 && len(args) != 5 {
+		return "", fmt.Errorf("usage: optoken [-audience <instance>] <key.pem> <method> <path> <body-file> [validity]")
+	}
+	keyPEM, err := os.ReadFile(args[0])
 	if err != nil {
 		return "", err
 	}
-	body, err := os.ReadFile(args[4])
+	body, err := os.ReadFile(args[3])
 	if err != nil {
 		return "", err
 	}
@@ -41,12 +50,16 @@ func run(args []string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if len(args) == 6 {
-		ttl, err := time.ParseDuration(args[5])
+	if len(args) == 5 {
+		ttl, err := time.ParseDuration(args[4])
 		if err != nil {
-			return "", fmt.Errorf("validity %q: %w", args[5], err)
+			return "", fmt.Errorf("validity %q: %w", args[4], err)
 		}
 		signer = signer.WithTTL(ttl)
 	}
-	return signer.Authorization(args[2], args[3], body)
+	var auth operatorauth.Authorizer = signer
+	if *audience != "" {
+		auth = signer.WithAudience(*audience)
+	}
+	return auth.Authorization(args[1], args[2], body)
 }

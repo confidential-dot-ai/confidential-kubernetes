@@ -71,9 +71,10 @@
 #   operator_keys                    yes/no: the TA holds an operator key
 #   seed_declares <digest>           yes/no: the seed of the TA names digest
 #   write_token <operator|foreign> <method> <path> <body-file> [validity]
-#                                    the Authorization header of a write token,
-#                                    signed with the operator's key or with one
-#                                    that is not an operator key
+#                                    the Authorization header of a write token
+#                                    for the TA instance, signed with the
+#                                    operator's key or with one that is not an
+#                                    operator key
 #   allowlist_get <tag|-> <operator|node>
 #                                    read the allowlist as that requester,
 #                                    naming tag in If-None-Match unless it is
@@ -422,8 +423,20 @@ foreign_key() {
     echo "$key"
 }
 
+# The TA instance a write token names (X-C8s-TA-Instance), empty where the
+# TA names none.
+ta_instance() {
+    local url headers
+    url="$(ta_url)" || return
+    headers="$(mktemp)"
+    curl -sSk -o /dev/null -D "$headers" --max-time 30 "$url/operator-keys" || true
+    response_header "$headers" x-c8s-ta-instance
+    rm -f "$headers"
+}
+
 write_token() {
-    local key bin
+    local key bin instance
+    local -a audience=()
     case "$1" in
         operator) key="$(operator_key)" || return ;;
         foreign) key="$(foreign_key)" || return ;;
@@ -431,7 +444,9 @@ write_token() {
     esac
     shift
     bin="$(optoken_bin)" || return
-    "$bin" "$key" "$@"
+    instance="$(ta_instance)" || return
+    [ -z "$instance" ] || audience=(-audience "$instance")
+    "$bin" ${audience[@]+"${audience[@]}"} "$key" "$@"
 }
 
 # The TA's own account of a release decision for the pod's sandbox
@@ -466,11 +481,12 @@ allowlist_delete() { allowlist_replace "$1" ""; }
 # The harness is the only writer, so a 412 is a harness fault, not a race.
 #
 # A TA without persistence refuses operator tokens minted before it started
-# for jwtClockSkew after each start (internal/cmds/ta/backend.go TokenFloor,
-# #1206), so a write right after a TA restart gets a 401. Retry that one case,
+# for jwtClockSkew after each start (internal/cmds/ta/tokens.go singleUse),
+# and a TA refuses a token signed for the instance it was before a restart,
+# so a write right after a TA restart gets a 401. Retry those cases,
 # re-reading the served version each time since the restart drops it; the
-# integration harness retries it the same way (test/integration/cluster/lib.sh
-# ta_write). Any other non-204, and a 401 that is not the floor, fail at once.
+# integration harness retries them the same way (test/integration/cluster/lib.sh
+# ta_write). Any other non-204, and any other 401, fail at once.
 allowlist_replace() {
     local name="$1" entry="${2:-}" served version body token answer code reply
     body="$(scratch)/allowlist-write.json" || return
@@ -487,7 +503,7 @@ allowlist_replace() {
         answer="$(allowlist_request PUT /allowlist "$body" "$token" "" "" "If-Match: \"$version\"")" || return
         code="${answer%%$'\n'*}"
         reply="${answer#*$'\n'}"
-        if [ "$code" != 401 ] || ! grep -q 'issued too early' <<<"$reply"; then
+        if [ "$code" != 401 ] || ! grep -qE 'issued too early|not for this Trust Authority instance' <<<"$reply"; then
             break
         fi
         sleep 2
