@@ -280,6 +280,11 @@ func run(ctx context.Context, cfg config) error {
 		// Nothing resumed means nothing was revalidated: no set stays readable.
 		return errors.Join(err, withdrawGeneration(volume))
 	}
+	if cfg.ExpectedWorkload != "" {
+		if err := writeExpectedWorkload(volume, cfg.ExpectedWorkload); err != nil {
+			return err
+		}
+	}
 
 	if err := obtainCertWithRetry(ctx, cfg, client, creds); err != nil {
 		if cfg.RenewInterval <= 0 || !cfg.ContinueOnInitialError {
