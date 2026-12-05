@@ -170,7 +170,7 @@ the chain alone. The chain names the allowlist, the route manifest, the node
 pins, the replica endpoints and the paths and sealed-value hashes of operator
 secrets, so publishing it makes all of them public.
 
-- `GET /.well-known/c8s/log?from=N` answers the replica's `GET /ha/chain?from=N`: `{"entries":[{"body":"<base64>","sig":"<base64>"}],"head":{…}}`, at most 32 entries and 4 MiB of them from seq `N` on (`from` defaults to 0), and at least one entry when the chain holds one at or after `N`. `head` is the replica's head, `{"v":1,"cluster":"…","seq":n,"hash":"<hex>"}`, a hint; a client's verified head is the last entry it verified.
+- `GET /.well-known/c8s/log?from=N` answers one page of the chain from seq `N` on (`from` defaults to 0): at most 32 entries and 4 MiB of them, and at least one entry when the chain holds one at or after `N`. Its format is in [Log page](#log-page).
 - `GET /.well-known/c8s/ca-evidence` answers the replica's `GET /ha/ca-evidence`: `{"cluster":"…","ca_cert":"<PEM>","genesis":"<hex>","head":{"seq":n,"hash":"<hex>"},"issued_at":<unix seconds>,"evidence":"<base64>"}`, its TEE evidence over `SHA-384("c8s-mesh-ca/v1" || 0x00 || u8(len(cluster)) || cluster || SHA-256(SPKI DER of ca_cert's key) || genesis || u64be(head seq) || head hash || u64be(issued_at))`. `ca_cert` is the one mesh CA certificate in force. A replica takes it again every 10 minutes and whenever its head moves, and answers 503 until it holds a chain.
 
 The router's `ta-attest` sidecar serves a copy of both, refreshed from the
@@ -187,6 +187,21 @@ for a chain without policy keys
 ([Verify with nothing but the router's address](verify.md#verify-with-nothing-but-the-routers-address)),
 and `c8s verify --policy-pin` for one with them
 ([Verify a cluster by its policy pin](verify.md#verify-a-cluster-by-its-policy-pin)).
+
+#### Log page
+
+A page of `GET /.well-known/c8s/log` has these members, in this order:
+
+```json
+{"v":1,"cluster":"CLUSTER","head":{"seq":12,"hash":"HEX"},"entries":[{"body":"BASE64","sig":"BASE64"}]}
+```
+
+- `v` is the page format version. A reader refuses any version but 1.
+- `cluster` is the cluster the entries belong to. A reader requires it to equal the cluster of the entries it verified, and a pinned reader also the pin's.
+- `head` is the head of the whole chain the router holds, its `seq` and the entry `hash` in hex. It is a hint: a reader's verified head is the last entry it verified.
+- `entries` is always an array, `[]` on a page past the head. Each entry is its signed body and signature, both base64.
+
+A reader requires every member, with names in exactly this case, and refuses any other member. It reads from `from=0`, or from the seq after the entries it holds, and stops at a page that adds no entry. The replica's own `GET /ha/chain` keeps its internal page, `{"entries":[...],"head":{"v":1,"cluster":"CLUSTER","seq":12,"hash":"HEX"}}`, whose `entries` is `null` past the head; the router re-envelopes it.
 
 ### Policy keys
 

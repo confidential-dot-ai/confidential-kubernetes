@@ -146,7 +146,8 @@ not the name the endpoint serves, as through a port-forward.
 ## Verify with nothing but the router's address
 
 A router publishes what a client needs to verify its cluster: its Trust
-Authority's chain at `/.well-known/c8s/log` and the Trust Authority's evidence
+Authority's chain at `/.well-known/c8s/log`, in pages of the
+[log page](ta-ha.md#log-page) format, and the Trust Authority's evidence
 over its mesh CA key at `/.well-known/c8s/ca-evidence`. Name the Trust
 Authority images you accept, which a release publishes, and nothing of the
 deployment:

@@ -28,7 +28,6 @@ import (
 	"github.com/confidential-dot-ai/attestation-go/runtimemeasure"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/localverify"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/taconfig"
-	"github.com/confidential-dot-ai/confidential-kubernetes/internal/taha"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil"
 	pkgallowlist "github.com/confidential-dot-ai/confidential-kubernetes/pkg/allowlist"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/cdschain"
@@ -140,7 +139,7 @@ func (c *logCluster) serve(t *testing.T) *httptest.Server {
 		case published.LogPath:
 			from, _ := strconv.Atoi(r.URL.Query().Get("from"))
 			end := min(len(c.entries), from+2)
-			page := taha.Chain{Entries: []cdschain.Entry{}}
+			page := cdschain.Page{V: cdschain.Version, Cluster: "lane", Entries: []cdschain.Entry{}}
 			if from < end {
 				page.Entries = c.entries[from:end]
 			}
@@ -270,7 +269,7 @@ func TestChainExtend(t *testing.T) {
 	full := c.entries
 	get := func(_ context.Context, url string) ([]byte, error) {
 		from, _ := strconv.Atoi(url[strings.LastIndex(url, "=")+1:])
-		return json.Marshal(taha.Chain{Entries: c.entries[min(from, len(c.entries)):]})
+		return json.Marshal(cdschain.Page{V: cdschain.Version, Cluster: "lane", Entries: c.entries[min(from, len(c.entries)):]})
 	}
 	c.entries = full[:2]
 	chain, err := published.ReadChain(t.Context(), get, "")
@@ -287,6 +286,21 @@ func TestChainExtend(t *testing.T) {
 	}
 	if chain.State.Head.Seq != 3 || len(chain.Hashes) != 4 || len(chain.Policies) != 2 || string(chain.Allowlist) != string(c.policy) {
 		t.Errorf("extended chain: head %d, %d hashes, policies %v; want head 3, 4 hashes, the seed and the chain's policy", chain.State.Head.Seq, len(chain.Hashes), chain.Policies)
+	}
+}
+
+// ReadChain refuses a page that names another cluster than its entries, or
+// another envelope version.
+func TestReadChainRefusesPageEnvelope(t *testing.T) {
+	c := newLogCluster(t)
+	for _, page := range []cdschain.Page{
+		{V: cdschain.Version, Cluster: "other", Entries: c.entries},
+		{V: cdschain.Version + 1, Cluster: "lane", Entries: c.entries},
+	} {
+		get := func(context.Context, string) ([]byte, error) { return json.Marshal(page) }
+		if _, err := published.ReadChain(t.Context(), get, ""); err == nil {
+			t.Errorf("ReadChain(page v%d of cluster %q) succeeded, want an error", page.V, page.Cluster)
+		}
 	}
 }
 

@@ -611,24 +611,23 @@ func signRaw(t *testing.T, key *ecdsa.PrivateKey, body string) cdschain.Entry {
 // page is a log of entries from seq 0 in one page.
 func page(t *testing.T, cluster string, entries []cdschain.Entry) string {
 	t.Helper()
-	return pageAt(t, headOf(cluster, entries, len(entries)-1), entries)
+	return pageAt(t, cluster, headOf(entries, len(entries)-1), entries)
 }
 
 // pageAt is a page of entries whose hint is head, as a router sends the head
 // of the whole log it holds on every page.
-func pageAt(t *testing.T, head cdschain.Head, entries []cdschain.Entry) string {
+func pageAt(t *testing.T, cluster string, head cdschain.PageHead, entries []cdschain.Entry) string {
 	t.Helper()
-	return string(mustJSON(t, cdschain.Page{Entries: append([]cdschain.Entry{}, entries...), Head: head}))
+	return string(mustJSON(t, cdschain.Page{V: cdschain.Version, Cluster: cluster, Head: head, Entries: append([]cdschain.Entry{}, entries...)}))
 }
 
 // headOf is the head of a log of entries from seq 0 at seq, or the head of
 // an empty log when seq is negative.
-func headOf(cluster string, entries []cdschain.Entry, seq int) cdschain.Head {
-	head := cdschain.Head{V: cdschain.Version, Cluster: cluster}
-	if seq >= 0 {
-		head.Seq, head.Hash = uint64(seq), entries[seq].Hash()
+func headOf(entries []cdschain.Entry, seq int) cdschain.PageHead {
+	if seq < 0 {
+		return cdschain.PageHead{}
 	}
-	return head
+	return cdschain.PageHead{Seq: uint64(seq), Hash: entries[seq].Hash()}
 }
 
 func canonical(t *testing.T, doc string) json.RawMessage {
@@ -713,15 +712,15 @@ func generate(t *testing.T) vectors {
 	}
 	all := b.entries
 	head := len(all) - 1
-	whole := headOf(cluster, all, head)
-	pages := []string{pageAt(t, whole, all[:5]), pageAt(t, whole, all[5:])}
+	whole := headOf(all, head)
+	pages := []string{pageAt(t, cluster, whole, all[:5]), pageAt(t, cluster, whole, all[5:])}
 
 	v := vectors{
 		Format: vectorsFormat,
 		Description: "Policy log vectors for c8s pkg/cdschain, written by TestVectors in pkg/cdschain with " + writeVectors + "=1. " +
 			"Hashes and digests are lowercase hex, documents and launch files base64, times Unix seconds. A page is the exact JSON text a client parses. " +
 			"An accepted entry's manifest names its own seq with an all-zero hash. " +
-			"A page's head is the head of the whole log the router holds, a hint: an invalid case with an empty error verifies.",
+			"A page is {\"v\":1,\"cluster\":...,\"head\":{\"seq\":n,\"hash\":...},\"entries\":[...]}; its head is the head of the whole log the router holds, a hint: an invalid case with an empty error verifies.",
 		ErrorCodes:    errorCodes,
 		Cluster:       cluster,
 		PolicyKeysPEM: policyPEM,
@@ -1010,9 +1009,9 @@ func invalidCases(t *testing.T, in invalidInputs) []invalidVector {
 	nullManifest := signRaw(t, in.policyKey, text[:start]+`"manifest":null`+text[end:])
 
 	// A router's copy of the log can lag the entries it serves no further.
-	stale := headOf(in.cluster, all, 4)
+	stale := headOf(all, 4)
 	return []invalidVector{
-		{Name: "stale_head_hint", Pin: pin, Pages: []string{pageAt(t, stale, all[:5]), pageAt(t, stale, all[5:])}, ReplicaAccepts: true},
+		{Name: "stale_head_hint", Pin: pin, Pages: []string{pageAt(t, in.cluster, stale, all[:5]), pageAt(t, in.cluster, stale, all[5:])}, ReplicaAccepts: true},
 		{Name: "wrong_pin", Pin: in.cluster + ":" + strings.Repeat("ab", 32), Pages: valid, Error: "wrong_pin", ReplicaAccepts: true},
 		{Name: "wrong_cluster", Pin: "other:" + pin[len(in.cluster)+1:], Pages: valid, Error: "log_invalid", ReplicaAccepts: true},
 		{Name: "no_policy_role", Pin: pin, Pages: log(legacyGenesis, legacyPolicy), Error: "no_policy_role", ReplicaAccepts: true},
@@ -1047,5 +1046,9 @@ func invalidCases(t *testing.T, in invalidInputs) []invalidVector {
 		{Name: "page_trailing_data", Pin: pin, Pages: []string{valid[0] + "{}"}, Error: "log_invalid", ReplicaAccepts: true},
 		{Name: "page_duplicate_member", Pin: pin, Pages: []string{strings.Replace(valid[0], `"v":1,`, `"v":1,"v":1,`, 1)}, Error: "log_invalid", ReplicaAccepts: true},
 		{Name: "page_member_in_another_case", Pin: pin, Pages: []string{strings.Replace(valid[0], `"entries":`, `"Entries":`, 1)}, Error: "log_invalid", ReplicaAccepts: true},
+		{Name: "page_other_version", Pin: pin, Pages: []string{strings.Replace(valid[0], `"v":1,`, `"v":2,`, 1)}, Error: "log_invalid", ReplicaAccepts: true},
+		{Name: "page_of_another_cluster", Pin: pin, Pages: []string{page(t, "other", all)}, Error: "log_invalid", ReplicaAccepts: true},
+		{Name: "page_null_entries", Pin: pin, Pages: []string{valid[0], strings.Replace(pageAt(t, in.cluster, headOf(all, len(all)-1), nil), `"entries":[]`, `"entries":null`, 1)}, Error: "log_invalid", ReplicaAccepts: true},
+		{Name: "page_head_with_version_and_cluster", Pin: pin, Pages: []string{strings.Replace(valid[0], `"head":{`, `"head":{"v":1,"cluster":"`+in.cluster+`",`, 1)}, Error: "log_invalid", ReplicaAccepts: true},
 	}
 }
