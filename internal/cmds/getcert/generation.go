@@ -27,6 +27,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/credvolume"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/fileutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/armtls"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/certutil"
@@ -576,6 +577,22 @@ func loadIssuerRecord(v credentialVolume) (issuerKeyID, error) {
 		return "", fmt.Errorf("issuer record %s is not a CA key fingerprint", v.issuerPath())
 	}
 	return id, nil
+}
+
+// writeExpectedWorkload records --expected-workload in the volume, for the
+// mesh endpoint's readiness (credvolume.ExpectedWorkloadName).
+func writeExpectedWorkload(v credentialVolume, name string) error {
+	data := []byte(name + "\n")
+	var err error
+	if v.root != nil {
+		err = fileutil.WriteAtomicRoot(v.root, credvolume.ExpectedWorkloadName, data, 0o644)
+	} else {
+		err = fileutil.WriteAtomic(filepath.Join(v.dir, credvolume.ExpectedWorkloadName), data, 0o644)
+	}
+	if err != nil {
+		return fmt.Errorf("write expected workload: %w", err)
+	}
+	return nil
 }
 
 func writeIssuerRecord(v credentialVolume, id issuerKeyID) error {
