@@ -19,7 +19,9 @@ import (
 	"bytes"
 	"context"
 	"crypto"
+	"crypto/sha256"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -29,6 +31,7 @@ import (
 	"os"
 	"path"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -45,12 +48,23 @@ import (
 // is the digests route on the Trust Authority-facing network endpoint. POST SandboxPath
 // issues a signed sandbox token for the calling process (caller bound by kernel
 // peer credentials; see sandboxtoken.go). GET SandboxDigestsPrefix+<sandboxID>
-// lists the tracked container image digests of that sandbox.
+// lists the tracked container image digests of that sandbox. GET
+// SandboxContainersPath, on the local socket too, answers the calling
+// process's sandbox with SandboxContainersVersion.
 const (
-	SandboxPath          = "/sandbox"
-	SandboxDigestsPrefix = "/digests/"
-	IdentityPath         = "/identity"
+	SandboxPath           = "/sandbox"
+	SandboxContainersPath = "/sandbox/containers"
+	SandboxDigestsPrefix  = "/digests/"
+	IdentityPath          = "/identity"
 )
+
+// SandboxContainersVersion changes whenever the inventory admits another
+// container into the caller's sandbox. It carries a digest of the containers'
+// keys and nothing a caller could read its pod's images from, so get-cert can
+// renew as soon as its pod completes instead of waiting for its next poll.
+type SandboxContainersVersion struct {
+	Version string `json:"version"`
+}
 
 // InventoryIdentity is the IdentityPath answer: the inventory's sandbox-token
 // signing key, PKIX DER. Served on the same privileged-port listener as the
@@ -577,7 +591,73 @@ func serveTokenRoute(ctx context.Context, l net.Listener, resolver SandboxResolv
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(token)
 	})
+	mux.HandleFunc("GET "+SandboxContainersPath, func(w http.ResponseWriter, r *http.Request) {
+		peer := peerFromRequest(r)
+		defer peer.Close()
+		caller, err := resolver.SandboxForPeer(peer)
+		if err != nil {
+			http.Error(w, fmt.Sprintf("resolve caller sandbox: %v", err), http.StatusInternalServerError)
+			return
+		}
+		if caller.Refusal != nil {
+			http.Error(w, fmt.Sprintf("no answer for this caller: %v", caller.Refusal), http.StatusForbidden)
+			return
+		}
+		_, containers, _, err := resolver.DigestsForSandbox(caller.SandboxID)
+		if err != nil {
+			http.Error(w, fmt.Sprintf("resolve sandbox containers: %v", err), http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(SandboxContainersVersion{Version: containersVersion(containers)})
+	})
 	return serveUntil(ctx, l, mux)
+}
+
+// containersVersion digests the sorted keys of containers, so admitting a
+// container changes it and the order of admission does not.
+func containersVersion(containers []SandboxContainer) string {
+	keys := make([]string, len(containers))
+	for i, c := range containers {
+		keys[i] = c.Key()
+	}
+	slices.Sort(keys)
+	h := sha256.New()
+	for _, k := range keys {
+		fmt.Fprintf(h, "%d:%s", len(k), k)
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// FetchSandboxContainersVersion asks the inventory at endpoint, the node-CVM
+// unix socket, for the version of the calling process's sandbox containers.
+// An inventory without the route answers ErrSandboxUnsupported.
+func FetchSandboxContainersVersion(ctx context.Context, endpoint string, timeout time.Duration) (string, error) {
+	resp, err := inventoryDo(ctx, endpoint, http.MethodGet, SandboxContainersPath, nil, timeout)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	switch resp.StatusCode {
+	case http.StatusOK:
+	case http.StatusNotFound, http.StatusMethodNotAllowed:
+		return "", ErrSandboxUnsupported
+	default:
+		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+		return "", fmt.Errorf("workloadclaims: inventory returned %d: %s", resp.StatusCode, strings.TrimSpace(string(errBody)))
+	}
+	data, err := readutil.ReadAll(resp.Body, maxResponseBytes)
+	if err != nil {
+		return "", fmt.Errorf("workloadclaims: read inventory response: %w", err)
+	}
+	var out SandboxContainersVersion
+	if err := json.Unmarshal(data, &out); err != nil {
+		return "", fmt.Errorf("workloadclaims: decode inventory response: %w", err)
+	}
+	if out.Version == "" {
+		return "", errors.New("workloadclaims: inventory returned no containers version")
+	}
+	return out.Version, nil
 }
 
 // errCallerExited reports a caller that stopped being the live process.

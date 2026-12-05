@@ -412,7 +412,11 @@ and the 6-hour cap bounds how long the last named leaf outlives its match.
 Revoking a workload entry is a separate mechanism
 ([allowlist-and-capabilities.md](allowlist-and-capabilities.md)). get-cert polls
 faster while its leaf is unnamed, from 2s doubling toward
-`--unnamed-renew-interval`; a leaf stamped with any name other than
+`--unnamed-renew-interval`. On a node it also reads the inventory's version
+of its sandbox's containers every 2s while unnamed (`GET /sandbox/containers`
+on the token socket, answering for the caller's own sandbox) and renews at once
+when another container is admitted, so a main container that starts late names
+the pod within seconds; a leaf stamped with any name other than
 `--expected-workload` stays on that fast poll instead of settling, which is why
 the flag exists.
 
