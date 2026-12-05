@@ -240,19 +240,7 @@ func TestPolicyAuthority(t *testing.T) {
 	f := newPolicyFixture(t)
 	_, stranger := key(t)
 	stamp := func(typ Type, payload any) Body {
-		b := Body{Cluster: "lane", Seq: 1, Prev: f.state.Head.Hash, Type: typ, Payload: mustJSON(t, payload)}
-		if typ.IsPolicy() {
-			after, err := f.state.SignPolicy(f.policy, typ, b.Payload)
-			if err != nil {
-				t.Fatal(err)
-			}
-			decoded, err := after.Decode()
-			if err != nil {
-				t.Fatal(err)
-			}
-			b.Manifest = decoded.Manifest
-		}
-		return b
+		return Body{Cluster: "lane", Seq: 1, Prev: f.state.Head.Hash, Type: typ, Payload: mustJSON(t, payload)}
 	}
 	policy := Policy{Allowlist: canonicalAllowlist(t, "l")}
 	for _, tc := range []struct {
@@ -343,108 +331,46 @@ func TestPolicyAuthority(t *testing.T) {
 	}
 }
 
-// TestPolicyManifest is one row per manifest rule; each row must refuse.
-func TestPolicyManifest(t *testing.T) {
+// withManifest is body with a manifest member, which no body may carry.
+func withManifest(body []byte, manifest string) []byte {
+	return []byte(strings.Replace(string(body), `"payload":`, `"manifest":`+manifest+`,"payload":`, 1))
+}
+
+// TestPolicyBodyMembers is one row per body a policy key signs that a chain
+// with policy keys refuses.
+func TestPolicyBodyMembers(t *testing.T) {
 	f := newPolicyFixture(t)
 	policy := mustJSON(t, Policy{Allowlist: canonicalAllowlist(t, "l")})
 	good, err := f.state.SignPolicy(f.policy, TypePolicy, policy)
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := good.Decode()
+	next, err := f.state.Apply(good)
 	if err != nil {
 		t.Fatal(err)
 	}
-	manifest := *b.Manifest
-	edited := func(edit func(*Manifest)) *Manifest {
-		m := manifest
-		edit(&m)
-		return &m
+	manifest := string(mustJSON(t, next.Documents().Digests()))
+	secret, err := Sign(f.op, Body{Cluster: "lane", Seq: 1, Prev: f.state.Head.Hash, Type: TypeSecret, Payload: mustJSON(t, Secret{Path: "/app/db", Sealed: &Hash{1}})})
+	if err != nil {
+		t.Fatal(err)
 	}
-	prefix := `{"v":1,"cluster":"lane","seq":1,"prev":"` + f.state.Head.Hash.String() + `","type":`
-	secret := mustJSON(t, Secret{Path: "/app/db", Sealed: &Hash{1}})
 	for _, tc := range []struct {
 		name string
 		key  *ecdsa.PrivateKey
-		body Body
-		raw  string
+		body []byte
 	}{
-		{
-			name: "no manifest",
-			key:  f.policy,
-			body: Body{Cluster: "lane", Seq: 1, Prev: b.Prev, Type: TypePolicy, Payload: policy},
-		},
-		{
-			name: "allowlist digest",
-			key:  f.policy,
-			body: Body{Cluster: "lane", Seq: 1, Prev: b.Prev, Type: TypePolicy, Manifest: edited(func(m *Manifest) { m.Allowlist = "" }), Payload: policy},
-		},
-		{
-			name: "routes digest",
-			key:  f.policy,
-			body: Body{Cluster: "lane", Seq: 1, Prev: b.Prev, Type: TypePolicy, Manifest: edited(func(m *Manifest) { m.Routes = m.Allowlist }), Payload: policy},
-		},
-		{
-			name: "nodes digest",
-			key:  f.policy,
-			body: Body{Cluster: "lane", Seq: 1, Prev: b.Prev, Type: TypePolicy, Manifest: edited(func(m *Manifest) { m.Nodes = m.Allowlist }), Payload: policy},
-		},
-		{
-			name: "accepted pin",
-			key:  f.policy,
-			body: Body{Cluster: "lane", Seq: 1, Prev: b.Prev, Type: TypePolicy, Manifest: edited(func(m *Manifest) { m.Accepted = "0:" + strings.Repeat("0", 64) }), Payload: policy},
-		},
-		{
-			name: "policy keys digest",
-			key:  f.policy,
-			body: Body{Cluster: "lane", Seq: 1, Prev: b.Prev, Type: TypePolicy, Manifest: edited(func(m *Manifest) { m.PolicyKeys = m.Allowlist }), Payload: policy},
-		},
-		{
-			name: "manifest on a secret",
-			key:  f.op,
-			body: Body{Cluster: "lane", Seq: 1, Prev: b.Prev, Type: TypeSecret, Manifest: &manifest, Payload: secret},
-		},
-		{
-			name: "null manifest",
-			key:  f.policy,
-			raw:  prefix + `"policy","manifest":null,"payload":` + string(policy) + `}`,
-		},
-		{
-			name: "manifest member missing",
-			key:  f.policy,
-			raw:  prefix + `"policy","manifest":{"allowlist":"` + manifest.Allowlist + `"},"payload":` + string(policy) + `}`,
-		},
-		{
-			name: "manifest member in another case",
-			key:  f.policy,
-			raw:  strings.Replace(string(good.Body), `"policy_keys":`, `"Policy_keys":`, 1),
-		},
-		{
-			name: "body member in another case",
-			key:  f.policy,
-			raw:  strings.Replace(string(good.Body), `"cluster":`, `"Cluster":`, 1),
-		},
-		{
-			name: "payload member in another case",
-			key:  f.policy,
-			raw:  strings.Replace(string(good.Body), `"allowlist":{`, `"Allowlist":{`, 1),
-		},
+		{name: "manifest", key: f.policy, body: withManifest(good.Body, manifest)},
+		{name: "null manifest", key: f.policy, body: withManifest(good.Body, "null")},
+		{name: "manifest on a secret", key: f.op, body: withManifest(secret.Body, manifest)},
+		{name: "body member in another case", key: f.policy, body: []byte(strings.Replace(string(good.Body), `"cluster":`, `"Cluster":`, 1))},
+		{name: "payload member in another case", key: f.policy, body: []byte(strings.Replace(string(good.Body), `"allowlist":{`, `"Allowlist":{`, 1))},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			e, err := Sign(tc.key, tc.body)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if tc.raw != "" {
-				e = signRaw(t, tc.key, []byte(tc.raw))
-			}
+			e := signRaw(t, tc.key, tc.body)
 			if _, err := f.state.Apply(e); err == nil {
 				t.Errorf("Apply(%s) accepted", e.Body)
 			}
 		})
-	}
-	if _, err := f.state.Apply(good); err != nil {
-		t.Errorf("negative control: %v", err)
 	}
 }
 
@@ -453,51 +379,53 @@ func TestPolicyManifest(t *testing.T) {
 func TestNoPolicyRole(t *testing.T) {
 	f := newFixture(t)
 	policyKey, policyPEM := key(t)
-	manifest := &Manifest{Accepted: "0:" + f.state.Genesis.String()}
+	manifest := `{"accepted":"0:` + f.state.Genesis.String() + `"}`
+	keysEntry, err := Sign(f.op, Body{Cluster: "lane", Seq: 1, Prev: f.state.Head.Hash, Type: TypePolicyKeys, Payload: mustJSON(t, PolicyKeys{Keys: policyPEM})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	nodes, err := Sign(f.op, Body{Cluster: "lane", Seq: 1, Prev: f.state.Head.Hash, Type: TypeNodes, Payload: mustJSON(t, Nodes{Nodes: build.Measurements})})
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		name string
-		body Body
+		body []byte
 	}{
-		{
-			name: "policy keys entry",
-			body: Body{Cluster: "lane", Seq: 1, Prev: f.state.Head.Hash, Type: TypePolicyKeys, Payload: mustJSON(t, PolicyKeys{Keys: policyPEM})},
-		},
-		{
-			name: "manifest",
-			body: Body{Cluster: "lane", Seq: 1, Prev: f.state.Head.Hash, Type: TypeNodes, Manifest: manifest, Payload: mustJSON(t, Nodes{Nodes: build.Measurements})},
-		},
+		{name: "policy keys entry", body: keysEntry.Body},
+		{name: "manifest", body: withManifest(nodes.Body, manifest)},
+		{name: "null manifest", body: withManifest(nodes.Body, "null")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			e, err := Sign(f.op, tc.body)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := f.state.Apply(e); err == nil {
-				t.Errorf("Apply(%s) accepted", e.Body)
+			if _, err := f.state.Apply(signRaw(t, f.op, tc.body)); err == nil {
+				t.Errorf("Apply(%s) accepted", tc.body)
 			}
 		})
 	}
-	raw := signRaw(t, f.op, []byte(`{"v":1,"cluster":"lane","seq":1,"prev":"`+f.state.Head.Hash.String()+`","type":"operator-keys","manifest":null,"payload":{"keys":`+string(mustJSON(t, f.opPEM))+`}}`))
-	if _, err := f.state.Apply(raw); err == nil {
-		t.Error("a null manifest applied")
+	next, err := f.state.Apply(nodes)
+	if err != nil {
+		t.Fatalf("Apply(nodes) = %v", err)
+	}
+	if next.NewestPolicy != nil {
+		t.Errorf("Apply(nodes) newest policy entry = %+v, want none in a chain without policy keys", next.NewestPolicy)
 	}
 	if _, err := f.state.SignPolicy(policyKey, TypeNodes, mustJSON(t, Nodes{Nodes: build.Measurements})); err == nil {
 		t.Error("SignPolicy signed in a chain without policy keys")
 	}
 	op, opPEM := key(t)
-	e, err := Sign(op, Body{Cluster: "lane", Type: TypeGenesis, Manifest: manifest, Payload: mustJSON(t, Genesis{
+	e, err := Sign(op, Body{Cluster: "lane", Type: TypeGenesis, Payload: mustJSON(t, Genesis{
 		Endpoints: []string{"a:1"}, Members: f.members[:1], OperatorKeys: opPEM, CAKey: f.members[0], Accepted: []Build{build},
 	})})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := VerifyGenesis(e); err == nil {
+	if _, err := VerifyGenesis(signRaw(t, op, withManifest(e.Body, manifest))); err == nil {
 		t.Error("a genesis with a manifest verified")
 	}
 }
 
-// The manifest follows every document, a rotation retires the old keys, and
-// an accepted entry names itself by seq alone.
+// The documents follow every policy entry, a rotation retires the old keys,
+// and an accepted entry names itself as the setter of the accepted builds.
 func TestPolicyFold(t *testing.T) {
 	f := newPolicyFixture(t)
 	sum := func(b []byte) string {
@@ -510,7 +438,9 @@ func TestPolicyFold(t *testing.T) {
 	f.apply(t, f.signPolicy(t, f.policy, TypeNodes, Nodes{Nodes: build.Measurements}))
 	accepted := f.signPolicy(t, f.policy, TypeAccepted, Accepted{Accepted: []Build{build}})
 	f.apply(t, accepted)
-	selfPin := f.state.Manifest.Manifest.Accepted
+	if got, want := f.state.Documents().Accepted, (Ref{Seq: 4, Hash: accepted.Hash()}); got != want {
+		t.Errorf("accepted builds set by %s, want %s", got, want)
+	}
 	f.apply(t, f.signPolicy(t, f.policy, TypePolicyKeys, PolicyKeys{Keys: f.rotatedPEM}))
 	if _, err := f.state.SignPolicy(f.policy, TypePolicy, mustJSON(t, Policy{Allowlist: canonicalAllowlist(t, "b")})); err == nil {
 		t.Error("SignPolicy signed with a retired policy key")
@@ -526,21 +456,18 @@ func TestPolicyFold(t *testing.T) {
 		t.Fatal(err)
 	}
 	routeDigest := routes.Digest(route)
-	want := Manifest{
+	want := Digests{
 		Allowlist:  sum(f.state.Policy),
 		Routes:     "sha256:" + hex.EncodeToString(routeDigest[:]),
 		Nodes:      sum([]byte(build.Measurements)),
 		Accepted:   "4:" + accepted.Hash().String(),
 		PolicyKeys: "sha256:" + hex.EncodeToString(rotated[:]),
 	}
-	if got := f.state.Manifest.Manifest; got != want {
-		t.Errorf("manifest after the fold = %+v, want %+v", got, want)
+	if got := f.state.Documents().Digests(); got != want {
+		t.Errorf("documents after the fold = %+v, want %+v", got, want)
 	}
-	if f.state.Manifest.Seq != 6 || f.state.Manifest.Hash != f.state.Head.Hash {
-		t.Errorf("newest policy entry = %d:%x, want the head %d:%s", f.state.Manifest.Seq, f.state.Manifest.Hash, f.state.Head.Seq, f.state.Head.Hash)
-	}
-	if want := "4:" + strings.Repeat("0", 64); selfPin != want {
-		t.Errorf("accepted entry names its builds %q, want %q", selfPin, want)
+	if p := f.state.NewestPolicy; p == nil || p.Seq != 6 || p.Hash != f.state.Head.Hash {
+		t.Errorf("newest policy entry = %+v, want the head %d:%s", p, f.state.Head.Seq, f.state.Head.Hash)
 	}
 }
 

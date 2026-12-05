@@ -148,8 +148,8 @@ func extend(known *cdschain.State, entries []cdschain.Entry, pin *cdschain.Head)
 		if err != nil {
 			return nil, nil, err
 		}
-		if s.Manifest != nil && s.Manifest.Seq == s.Head.Seq {
-			policy = append(policy, *s.Manifest)
+		if p := s.NewestPolicy; p != nil && p.Seq == s.Head.Seq {
+			policy = append(policy, *p)
 		}
 		state = s
 	}

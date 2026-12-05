@@ -105,8 +105,8 @@ func (c *logChain) apply(e cdschain.Entry) {
 		c.t.Fatal(err)
 	}
 	line := ""
-	if s.Manifest != nil && s.Manifest.Seq == s.Head.Seq {
-		line = cdschain.EventLine(s.Manifest.Hash)
+	if s.NewestPolicy != nil && s.NewestPolicy.Seq == s.Head.Seq {
+		line = cdschain.EventLine(s.NewestPolicy.Hash)
 		c.events[line] = s.Head.Seq
 	}
 	c.states, c.lines = append(c.states, s), append(c.lines, line)
@@ -383,7 +383,7 @@ func TestAtTheCapTheNodeAdoptsNothing(t *testing.T) {
 
 // The node installs its position's allowlist itself, from the chain: at once
 // when it holds none from the chain, else the node delay after the extend,
-// each position on its own deadline. An empty manifest allowlist leaves only
+// each position on its own deadline. No allowlist in force leaves only
 // the base.
 func TestTheReplacedAllowlistLastsTheNodeDelay(t *testing.T) {
 	chain := newLogChain(t, true)
@@ -408,7 +408,7 @@ func TestTheReplacedAllowlistLastsTheNodeDelay(t *testing.T) {
 			t.Errorf("%s: allowlist in force = %q, want %q", name, got, want)
 		}
 	}
-	step("empty manifest allowlist", 1, 0, "")
+	step("no allowlist in force", 1, 0, "")
 	step("a extended", 2, 0, "")
 	step("just before the delay", 0, allowlist.DefaultNodeDelay-time.Nanosecond, "")
 	step("at the delay", 0, time.Nanosecond, "a")
@@ -455,7 +455,7 @@ func TestAStalePullLeavesNoOldAllowlist(t *testing.T) {
 			heads := []*cdschain.State{chain.at(1), chain.at(2)}
 			var policy [][]cdschain.PolicyEntry
 			for _, s := range heads {
-				policy = append(policy, []cdschain.PolicyEntry{*s.Manifest})
+				policy = append(policy, []cdschain.PolicyEntry{*s.NewestPolicy})
 			}
 			clock := &testClock{now: time.Now()}
 			target := newRecordingTarget()
@@ -587,9 +587,9 @@ func TestAStalledFollowDoesNotDelayTheInstall(t *testing.T) {
 		followPolicy: func(ctx context.Context, _ *cdschain.State) (*cdschain.State, []cdschain.PolicyEntry, error) {
 			switch follows.Add(1) {
 			case 1:
-				return chain.at(1), []cdschain.PolicyEntry{*chain.at(1).Manifest}, nil
+				return chain.at(1), []cdschain.PolicyEntry{*chain.at(1).NewestPolicy}, nil
 			case 2:
-				return chain.at(2), []cdschain.PolicyEntry{*chain.at(2).Manifest}, nil
+				return chain.at(2), []cdschain.PolicyEntry{*chain.at(2).NewestPolicy}, nil
 			}
 			<-ctx.Done()
 			return nil, nil, ctx.Err()
@@ -657,10 +657,10 @@ func TestStartPolicyWaitsForTheGenesis(t *testing.T) {
 					switch {
 					case tc.followFails:
 						return nil, nil, errors.New("503 store unreachable")
-					case head.Manifest == nil:
+					case head.NewestPolicy == nil:
 						return head, nil, nil
 					}
-					return head, []cdschain.PolicyEntry{*head.Manifest}, nil
+					return head, []cdschain.PolicyEntry{*head.NewestPolicy}, nil
 				},
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
@@ -733,10 +733,10 @@ func TestAStalledTimeReadDoesNotDelayTheInstall(t *testing.T) {
 		log:  l.logPolicy,
 		followPolicy: func(context.Context, *cdschain.State) (*cdschain.State, []cdschain.PolicyEntry, error) {
 			if follows.Add(1) == 1 {
-				return chain.at(1), []cdschain.PolicyEntry{*chain.at(1).Manifest}, nil
+				return chain.at(1), []cdschain.PolicyEntry{*chain.at(1).NewestPolicy}, nil
 			}
 			extended.CompareAndSwap(0, time.Now().UnixNano())
-			return chain.at(2), []cdschain.PolicyEntry{*chain.at(2).Manifest}, nil
+			return chain.at(2), []cdschain.PolicyEntry{*chain.at(2).NewestPolicy}, nil
 		},
 	}
 	if _, err := pins.refresh(context.Background()); err != nil {
@@ -799,7 +799,7 @@ func TestAFailedRefreshLeavesNoEventForAnotherBranch(t *testing.T) {
 			heads = heads[1:]
 			s := c.at(seq)
 			seq = 2
-			return s, []cdschain.PolicyEntry{*s.Manifest}, nil
+			return s, []cdschain.PolicyEntry{*s.NewestPolicy}, nil
 		},
 	}
 	if _, err := pins.refresh(context.Background()); err != nil {

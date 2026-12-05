@@ -375,8 +375,10 @@ evidence (`--mode attest-lb` for attest-lb) against it:
    be in force there. Only an image that embeds its launch file counts, and
    on TDX only one that pins MRTD, RTMR[1] and RTMR[2].
 4. The position is at or after the newest policy entry at the stamped head.
-5. The leaf's allowlist stamp is the allowlist of that entry, and the route
-   digest is a manifest's from the position on.
+5. The leaf's allowlist stamp is the allowlist in force at that entry, and
+   the route digest is that of a route manifest in force at a policy entry
+   from the position on. The client derives the documents in force from the
+   log.
 6. The position is at or after `--log-floor`, an entry the log holds.
 
 A stale stamp or position gets one retry with the rest of the log and fresh
@@ -400,5 +402,5 @@ accepts it at the position the Trust Authority stamped instead: the Trust
 Authority, not the register, then vouches for what the node enforces.
 
 `--show-log` lists every entry: its seq, type, hash and signer role, and the
-manifest of each policy entry. The client verifies every signature, under the
+digests of the documents in force after each policy entry. The client verifies every signature, under the
 rules replicas apply.

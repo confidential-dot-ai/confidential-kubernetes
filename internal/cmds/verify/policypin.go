@@ -54,7 +54,7 @@ func bindPolicyPinFlags(f *pflag.FlagSet, cfg *config) {
 	f.StringVar(&cfg.policyCluster, "cluster", "", "the cluster ID, with --policy-key")
 	f.StringVar(&cfg.logFloor, "log-floor", "", "with a policy pin: <seq>:<hash hex> of the position this client last accepted; a node at an older position, or a log without that entry, fails (below_floor). A verified run prints the new floor")
 	f.BoolVar(&cfg.allowUnprovenPosition, "allow-unproven-position", false, "with a policy pin: accept a node on a platform without a runtime register (SEV-SNP) at the position the Trust Authority stamped into the router leaf, which no register proves; refused without it (position_unproven)")
-	f.BoolVar(&cfg.showLog, "show-log", false, "with a policy pin: list every entry of the verified log (seq, type, signer role, manifest)")
+	f.BoolVar(&cfg.showLog, "show-log", false, "with a policy pin: list every entry of the verified log (seq, type, signer role, digests of the documents in force after each policy entry)")
 }
 
 // policyPinConflicts refuses, beside a policy pin, every flag set that the
@@ -155,11 +155,13 @@ type PolicyLogReport struct {
 
 // LogEntryReport is one entry of the verified log, for --show-log.
 type LogEntryReport struct {
-	Seq      uint64             `json:"seq"`
-	Hash     string             `json:"hash"`
-	Type     string             `json:"type"`
-	Signer   string             `json:"signer"`
-	Manifest *cdschain.Manifest `json:"manifest,omitempty"`
+	Seq    uint64 `json:"seq"`
+	Hash   string `json:"hash"`
+	Type   string `json:"type"`
+	Signer string `json:"signer"`
+	// Documents are the digests of the documents in force after a policy
+	// entry, which the log derives.
+	Documents *cdschain.Digests `json:"documents,omitempty"`
 }
 
 // signerRoles names who signs each entry type. The client verifies every
@@ -358,17 +360,21 @@ func verifyAgainstLog(ctx context.Context, cfg config, logs *logReader, floor *c
 	return oc, nil
 }
 
-// logRoutes is a route check that accepts the route digest of any manifest
-// in the log; the node's position then narrows it (Log.CheckState).
+// logRoutes is a route check that accepts the digest of any route manifest
+// in force at a policy entry of the log; the node's position then narrows it
+// (Log.CheckState).
 func logRoutes(l *cdschain.Log) (*boundRoute, error) {
 	var digests [][]byte
 	for _, e := range l.Policy {
-		d, ok := strings.CutPrefix(e.Manifest.Routes, "sha256:")
-		b, err := hex.DecodeString(d)
-		if !ok || err != nil || slices.ContainsFunc(digests, func(have []byte) bool { return string(have) == string(b) }) {
+		d, _ := l.Documents(e.Seq)
+		if len(d.Routes) == 0 {
 			continue
 		}
-		digests = append(digests, b)
+		sum := sha256.Sum256(d.Routes)
+		if slices.ContainsFunc(digests, func(have []byte) bool { return string(have) == string(sum[:]) }) {
+			continue
+		}
+		digests = append(digests, sum[:])
 	}
 	if len(digests) == 0 {
 		return nil, &cdschain.Error{Code: cdschain.CodeStateMismatch, Err: errors.New("the log names no route manifest")}
@@ -509,15 +515,17 @@ func logEntries(v *cdschain.Verifier) []LogEntryReport {
 	if err != nil {
 		return nil
 	}
-	manifests := map[uint64]cdschain.Manifest{}
+	policy := map[uint64]bool{}
 	for _, e := range l.Policy {
-		manifests[e.Seq] = e.Manifest
+		policy[e.Seq] = true
 	}
 	var entries []LogEntryReport
 	for _, e := range l.Entries() {
 		r := LogEntryReport{Seq: e.Seq, Hash: hex.EncodeToString(e.Hash[:]), Type: string(e.Type), Signer: signerRoles[e.Type]}
-		if m, ok := manifests[e.Seq]; ok {
-			r.Signer, r.Manifest = "policy key (verified)", &m
+		if policy[e.Seq] {
+			d, _ := l.Documents(e.Seq)
+			digests := d.Digests()
+			r.Signer, r.Documents = "policy key (verified)", &digests
 		}
 		entries = append(entries, r)
 	}
@@ -544,7 +552,7 @@ func renderPolicyLog(r *PolicyLogReport, out io.Writer) {
 	fmt.Fprintf(out, "  log:\n")
 	for _, e := range r.Entries {
 		fmt.Fprintf(out, "    %d %s %s  signed by %s\n", e.Seq, e.Type, e.Hash, e.Signer)
-		if m := e.Manifest; m != nil {
+		if m := e.Documents; m != nil {
 			fmt.Fprintf(out, "      allowlist=%q routes=%q nodes=%q accepted=%q policy_keys=%q\n", m.Allowlist, m.Routes, m.Nodes, m.Accepted, m.PolicyKeys)
 		}
 	}

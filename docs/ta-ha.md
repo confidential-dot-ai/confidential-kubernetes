@@ -117,7 +117,7 @@ requires initial node pins.
 
 ## The chain
 
-An entry is a signed body: `{v, cluster, seq, prev, type, payload}`, plus `manifest` on a policy entry of a chain with policy keys ([Policy keys](#policy-keys)).
+An entry is a signed body: `{v, cluster, seq, prev, type, payload}`. A body with any other member, such as `manifest`, is refused.
 - The body is signed with `operatorauth.SignDetached`.
 - An entry's hash is `SHA-256("c8s-cds-chain-entry-v1\x00" || body)`, where `\x00` is one zero byte and `body` is the exact signed body. The signature is excluded.
 
@@ -205,7 +205,7 @@ A reader requires every member, with names in exactly this case, and refuses any
 
 ### Policy keys
 
-A genesis may name `policy_keys`: a PEM bundle of one or more P-256 keys. It then also carries `evidence`, one `{slot, evidence}` item per member slot. The chain package checks only the shape of `evidence`; a replica verifies it before it starts ([Members and the CA key with policy keys](#members-and-the-ca-key-with-policy-keys)). A chain without `policy_keys` never gains them, and refuses `policy-keys` entries and `manifest` fields.
+A genesis may name `policy_keys`: a PEM bundle of one or more P-256 keys. It then also carries `evidence`, one `{slot, evidence}` item per member slot. The chain package checks only the shape of `evidence`; a replica verifies it before it starts ([Members and the CA key with policy keys](#members-and-the-ca-key-with-policy-keys)). A chain without `policy_keys` never gains them, and refuses `policy-keys` entries.
 
 In a chain with policy keys the signers change:
 
@@ -217,19 +217,19 @@ In a chain with policy keys the signers change:
 
 Every image of a `nodes` entry embeds its `launch_file` and names no `launch_file_field`. A replica holds a node to such an image by the digest of that file, as if it named `launch_file_digest`, so a measuring worker's runtime extensions over the file's binding replay; `/measurements` serves the images in that form. In a chain without policy keys an embedded `launch_file` still admits no runtime extension.
 
-Every policy entry carries `manifest`, the digests of the documents in force after it applies:
+The documents in force at a position are derived from the log: every party folds the entries up to that position, and each body's `prev` commits to all earlier entries, so no entry names them. A client compares them by digest:
 
-| member | value |
+| document | digest |
 |---|---|
-| `allowlist` | `sha256:<hex>` of the allowlist bytes exactly as the `policy` payload holds them, or `""` before the first `policy` entry |
-| `routes` | `sha256:<hex>` of the route manifest bytes (the route digest), or `""` before the first `routes` entry |
-| `nodes` | `sha256:<hex>` of the measurements document, or `""` before the first `nodes` entry |
-| `accepted` | `<seq>:<hash>` of the entry that set the accepted builds: the genesis or an `accepted` entry. An `accepted` entry names itself with its seq and an all-zero hash, since its hash covers its manifest. |
-| `policy_keys` | `sha256:<hex>` of the policy key set digest: `SHA-256("c8s-policy-key-set-v1\x00" \|\| F1 \|\| … \|\| Fn)`, each `Fi` the SHA-256 of one key's SubjectPublicKeyInfo DER, sorted, duplicates removed |
+| allowlist | `sha256:<hex>` of the allowlist bytes exactly as the newest `policy` payload holds them, or none before the first `policy` entry |
+| routes | `sha256:<hex>` of the route manifest bytes (the route digest), or none before the first `routes` entry |
+| nodes | `sha256:<hex>` of the measurements document, or none before the first `nodes` entry |
+| accepted builds | named by the `<seq>:<hash>` of the entry that set them: the genesis or an `accepted` entry |
+| policy keys | `sha256:<hex>` of the policy key set digest: `SHA-256("c8s-policy-key-set-v1\x00" \|\| F1 \|\| … \|\| Fn)`, each `Fi` the SHA-256 of one key's SubjectPublicKeyInfo DER, sorted, duplicates removed |
 
 A replica of a chain with policy keys stamps every named leaf with its head ([head stamp](certificate-extensions.md#head-stamp-112)) and dates the leaf from a clock reading taken before its serving check. It serves nothing while `--router-cert-ttl` exceeds 1 minute (`cdschain.MaxRouterLeafSpan`), the longest router leaf a client of such a cluster accepts. Only the chain says whether it has policy keys, so a replica checks this when it adopts a state, not at process start.
 
-A replica recomputes the manifest and refuses an entry whose `manifest` differs. In a chain with policy keys the member names of every body, manifest and payload match exactly at every depth, not case-insensitively, and only an optional member may be absent or null. Every signature and route manifest is canonical base64, and the `ca_key` is one PEM `PUBLIC KEY` block with only whitespace around it. A client pins `<cluster>:<policy key set digest hex>` and verifies the chain with `pkg/cdschain`, under the rules replicas hold it to; its golden vectors are `pkg/cdschain/testdata/policy_log_vectors.json`.
+In a chain with policy keys the member names of every body and payload match exactly at every depth, not case-insensitively, and only an optional member may be absent or null. Every signature and route manifest is canonical base64, and the `ca_key` is one PEM `PUBLIC KEY` block with only whitespace around it. A client pins `<cluster>:<policy key set digest hex>` and verifies the chain with `pkg/cdschain`, under the rules replicas hold it to; its golden vectors are `pkg/cdschain/testdata/policy_log_vectors.json`.
 
 ## Reads, writes and gossip
 
@@ -369,7 +369,7 @@ The genesis fixes for the boot where the node takes its allowlist from. Without 
 
 1. Its position is the newest policy entry whose event it extended into its runtime register. The event of entry E is the journal line `sha256:<hex>` of `SHA-256("c8s-log-event/v1\x00" || H)`, H being E's entry hash (`policylog.EventLine`).
 2. After each follow, when the newest policy entry at or before the confirmed head is newer than its position, the node extends that entry's event before it applies anything up to it: allowlist, pins or keys. It extends no event for a genesis, `member`, `secret` or `operator-keys` entry, and never an allowlist digest. At the journal cap it adopts nothing newer.
-3. It installs the allowlist the chain holds at its position, whose SHA-256 is that entry's `manifest.allowlist`; an empty one leaves only the base allowlist. The served `GET /allowlist` is read only for the Trust Authority's time and certificate lifetime. The node keeps the allowlist a newer position replaced for the node delay (`--allowlist-node-delay`'s default, 90s) on its own monotonic clock, then installs the new one; the first one of a process goes in at once.
+3. It installs the allowlist the chain holds at its position; none leaves only the base allowlist. The served `GET /allowlist` is read only for the Trust Authority's time and certificate lifetime. The node keeps the allowlist a newer position replaced for the node delay (`--allowlist-node-delay`'s default, 90s) on its own monotonic clock, then installs the new one; the first one of a process goes in at once.
 4. After a plugin restart in the same boot, it maps its journal onto the verified chain and takes its position from the last line. It refuses, and stays as it is, a journal line that names no policy entry, a chain that does not hold its position, and a head whose newest policy entry is below its position.
 5. On a worker, it writes the policy keys in force to `/run/c8s-node/policy-keys` once they are in force, and an empty file for a chain without policy keys. A router whose node pins a chain (`/run/c8s-node/ta-chain`) verifies route manifests under that file at every poll: under the policy keys alone, under the launch operator keys when it is empty, and under nothing while it is missing.
 

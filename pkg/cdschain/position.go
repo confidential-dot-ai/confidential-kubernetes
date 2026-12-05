@@ -68,11 +68,11 @@ func (l *Log) UnprovenPosition(stamp Ref, optedIn bool) (Ref, error) {
 	if !optedIn {
 		return Ref{}, fail(CodePositionUnproven, "the node has no runtime register to prove its position")
 	}
-	at, err := l.stamped(stamp)
+	i, err := l.stamped(stamp)
 	if err != nil {
 		return Ref{}, err
 	}
-	return at.Ref(), nil
+	return l.Policy[i].Ref(), nil
 }
 
 // CheckStamp requires stamp, the head a Trust Authority stamped into a leaf,
@@ -82,50 +82,52 @@ func (l *Log) CheckStamp(stamp Ref) error {
 	return err
 }
 
-// stamped returns the newest policy entry at or before stamp.
-func (l *Log) stamped(stamp Ref) (PolicyEntry, error) {
+// stamped returns the index in Policy of the newest policy entry at or
+// before stamp.
+func (l *Log) stamped(stamp Ref) (int, error) {
 	if !l.Holds(stamp) {
-		return PolicyEntry{}, fail(CodeStampUnknown, "head stamp %s is no entry of the log", stamp)
+		return 0, fail(CodeStampUnknown, "head stamp %s is no entry of the log", stamp)
 	}
 	i, ok := l.newestAt(stamp.Seq)
 	if !ok {
-		return PolicyEntry{}, fail(CodeStampUnknown, "head stamp %s is before the first policy entry", stamp)
+		return 0, fail(CodeStampUnknown, "head stamp %s is before the first policy entry", stamp)
 	}
-	return l.Policy[i], nil
+	return i, nil
 }
 
 // CheckFresh requires position to be at or after the newest policy entry at
 // or before stamp.
 func (l *Log) CheckFresh(position uint64, stamp Ref) error {
-	at, err := l.stamped(stamp)
+	i, err := l.stamped(stamp)
 	if err != nil {
 		return err
 	}
-	if position < at.Seq {
+	if at := l.Policy[i]; position < at.Seq {
 		return fail(CodeNodeStale, "position %d is before policy entry %d at head stamp %s", position, at.Seq, stamp)
 	}
 	return nil
 }
 
-// CheckState requires the leaf's allowlist stamp digest to equal the
-// manifest allowlist of the newest policy entry at or before stamp, under
-// which the Trust Authority issued the leaf, and the route digest to be in
-// the manifest of a policy entry from position to the head.
+// CheckState requires the leaf's allowlist stamp digest to equal the digest
+// of the allowlist in force at the newest policy entry at or before stamp,
+// under which the Trust Authority issued the leaf, and the route digest to
+// be that of the route manifest in force at a policy entry from position to
+// the head.
 func (l *Log) CheckState(position uint64, stamp Ref, allowlist, routes [sha256.Size]byte) error {
-	at, err := l.stamped(stamp)
+	i, err := l.stamped(stamp)
 	if err != nil {
 		return err
 	}
-	if want := sha256Name(allowlist); at.Manifest.Allowlist != want {
-		return fail(CodeStateMismatch, "allowlist %s is not the allowlist %q of entry %d at head stamp %s", want, at.Manifest.Allowlist, at.Seq, stamp)
+	if got, want := digest(l.documents[i].Allowlist), sha256Name(allowlist); got != want {
+		return fail(CodeStateMismatch, "allowlist %s is not the allowlist %q of entry %d at head stamp %s", want, got, l.Policy[i].Seq, stamp)
 	}
 	wantRoutes := sha256Name(routes)
-	for _, e := range l.Policy {
-		if e.Seq >= position && e.Manifest.Routes == wantRoutes {
+	for i, e := range l.Policy {
+		if e.Seq >= position && digest(l.documents[i].Routes) == wantRoutes {
 			return nil
 		}
 	}
-	return fail(CodeStateMismatch, "routes %s are in no manifest from entry %d on", wantRoutes, position)
+	return fail(CodeStateMismatch, "routes %s are in force at no policy entry from entry %d on", wantRoutes, position)
 }
 
 // CheckFloor requires position to be at or after floor, an entry the log

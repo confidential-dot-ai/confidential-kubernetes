@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto"
 	"crypto/ecdsa"
+	"crypto/sha256"
 	"crypto/sha512"
 	"encoding/base64"
 	"encoding/hex"
@@ -451,7 +452,7 @@ type policyStamp struct {
 // leaf's allowlist stamp must come from that head's policy, which a store
 // refresh during the check may have replaced. The digest decides it: the kept
 // branch of a fork can hold another allowlist at the same version. Before the
-// first policy entry the manifest names no allowlist, and the launch seed the
+// first policy entry the chain holds no allowlist, and the launch seed the
 // replica serves is held by the version alone.
 func headStamp(state *cdschain.State, checkedAt time.Time, matched *armtls.MatchedWorkload) (policyStamp, error) {
 	if state == nil || len(state.PolicyKeys) == 0 {
@@ -464,10 +465,9 @@ func headStamp(state *cdschain.State, checkedAt time.Time, matched *armtls.Match
 	if v := state.CurrentPolicyVersion(); matched.AllowlistVersion != v {
 		return policyStamp{}, fmt.Errorf("the allowlist moved from version %s to %s during issuance; retry", matched.AllowlistVersion, v)
 	}
-	if m := state.Manifest; m != nil && m.Manifest.Allowlist != "" {
-		got := "sha256:" + hex.EncodeToString(matched.AllowlistDigest)
-		if want := m.Manifest.Allowlist; got != want {
-			return policyStamp{}, fmt.Errorf("the allowlist changed from %s to %s during issuance; retry", got, want)
+	if state.Policy != nil {
+		if want := sha256.Sum256(state.Policy); !bytes.Equal(matched.AllowlistDigest, want[:]) {
+			return policyStamp{}, fmt.Errorf("the allowlist changed from sha256:%x to sha256:%x during issuance; retry", matched.AllowlistDigest, want)
 		}
 	}
 	stamp.head = &armtls.HeadStamp{Seq: state.Head.Seq, Hash: state.Head.Hash}
