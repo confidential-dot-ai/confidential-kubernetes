@@ -233,6 +233,8 @@ func (r *renewer) readContainersVersion(ctx context.Context) bool {
 		return false
 	}
 	if err != nil {
+		// A refused caller keeps polling: the token request it needs for
+		// issuance reports the refusal.
 		slog.Debug("reading the containers version failed", "error", err)
 		return false
 	}
@@ -319,8 +321,10 @@ func logPolicyChange(
 // renew requests the next generation and schedules the request after it.
 func (r *renewer) renew(ctx context.Context) error {
 	r.policyRenewalPending = false
-	// The version this issuance sees, so a container admitted after it renews.
-	r.readContainersVersion(ctx)
+	// Read before the request, so a container admitted while it runs changes
+	// the version the next poll compares against. A failed read keeps the
+	// previous version for that poll.
+	_ = r.readContainersVersion(ctx)
 	previousExpiry := generationExpiry(r.creds.current)
 	err := obtainCertFn(ctx, r.cfg, r.client, r.creds)
 	if errors.Is(err, errFailClosed) {

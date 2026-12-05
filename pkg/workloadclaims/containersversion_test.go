@@ -72,6 +72,9 @@ func TestSandboxContainersVersionRefusesAnUnverifiedCaller(t *testing.T) {
 	if status, _ := inventoryGetRaw(t, sock, SandboxContainersPath); status != http.StatusForbidden {
 		t.Fatalf("containers version for an unverified caller = %d, want 403", status)
 	}
+	if _, err := FetchSandboxContainersVersion(context.Background(), "unix://"+sock, 5*time.Second); !errors.Is(err, ErrSandboxRefused) {
+		t.Fatalf("a refused caller reads %v, want ErrSandboxRefused", err)
+	}
 }
 
 // An inventory from before the route answers 404, which the caller reads as
