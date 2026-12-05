@@ -57,11 +57,14 @@ al() {
 # The entry admits on a node only once the TA's node delay and the plugin's
 # next pull have passed, and the first scenario may write nothing more.
 setup() {
-    local ref digest wait pull
+    local ref digest doc wait pull
     ref="$(image_ref nginx)"
     digest="$(image_digest "$ref")"
     [ -n "$digest" ] || { echo "backend: no digest for $ref" >&2; return 1; }
-    if served_allowlist | grep -qF "$digest"; then
+    # `add` names its entry after the digest's first 12 hex digits, so this
+    # finds an entry of that name as well as one of that digest.
+    doc="$(served_allowlist)" || { echo "backend: the served allowlist could not be read" >&2; return 1; }
+    if grep -qF "${digest:7:12}" <<<"$doc"; then
         echo "backend: the served allowlist already names $digest; the suite needs a cluster where no entry does" >&2
         return 1
     fi
@@ -74,7 +77,8 @@ setup() {
 teardown_backend() {
     [ -s "$written" ] || return 0
     # shellcheck disable=SC2046  # one argument per entry
-    al delete $(sort -u "$written") >/dev/null || true
+    al delete $(sort -u "$written") >/dev/null ||
+        { echo "backend: the entries in $written are still served: delete them by hand" >&2; return 1; }
     rm -f "$written"
 }
 
