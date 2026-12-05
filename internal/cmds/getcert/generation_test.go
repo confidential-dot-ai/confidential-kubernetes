@@ -206,6 +206,7 @@ func TestCredentialVolumeForRejects(t *testing.T) {
 		"one name for two files":     {path("tls.crt"), path("tls.key"), path("tls.crt")},
 		"the pointer name":           {path("current"), path("tls.key"), path("ca.crt")},
 		"the issuer record name":     {path("tls.crt"), path("issuer"), path("ca.crt")},
+		"the expected-workload name": {path("tls.crt"), path("tls.key"), path("expected-workload")},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := credentialVolumeFor(paths[0], paths[1], paths[2]); err == nil {

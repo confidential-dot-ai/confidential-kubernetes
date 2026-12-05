@@ -112,7 +112,7 @@ func credentialVolumeFor(certPath, keyPath, caPath string) (credentialVolume, er
 // requireDistinctNames rejects a reader name that collides with another reader
 // path or with the volume's own entries.
 func requireDistinctNames(names []string) error {
-	taken := map[string]bool{generationsSubdir: true, pointerName: true, issuerRecordName: true}
+	taken := map[string]bool{generationsSubdir: true, pointerName: true, issuerRecordName: true, credvolume.ExpectedWorkloadName: true}
 	for _, name := range names {
 		if taken[name] {
 			return fmt.Errorf("%q is reserved by the credential volume or names two of --cert-path, --key-path and --ca-path", name)
