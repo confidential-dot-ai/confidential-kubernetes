@@ -77,7 +77,7 @@ a changed CA certificate only under the pod's bound issuer key.
 | `--renew-interval` | | `0` | Re-obtain the certificate at this interval; `0` runs once and exits |
 | `--renew-jitter-percent` | | `20` | Shorten each renewal delay by a random fraction of itself, up to this percent; `0` disables |
 | `--ca-watch-interval` | | `1m` | With `--renew-interval`, poll the TA at this interval. Renew at once when the TA serves a renewed CA certificate under the pod's bound CA key; with a workload identity assertion, also renew after a random delay of up to half the interval when the TA serves another allowlist policy than the one the leaf was stamped under. Replacing the CA key requires pod recreation. `0` disables; otherwise at least `1s` |
-| `--unnamed-renew-interval` | | `30s` | With `--renew-interval`, fast-poll renewal while the leaf carries no matched-workload stamp, starting at 2s and doubling up to this value; `0` disables |
+| `--unnamed-renew-interval` | | `30s` | With `--renew-interval`, fast-poll renewal while the leaf carries no matched-workload stamp, starting at 2s and doubling up to this value, then after 10 unnamed renewals up to 1m; `0` disables |
 | `--expected-workload` | | *(empty)* | Allowlist entry this pod should be stamped with; a leaf stamped otherwise stays on the fast poll. Requires `--renew-interval` and a workload identity assertion |
 | `--initial-retry-timeout` | | `2m` | Retry the first certificate request for up to this long before failing; `0` tries once |
 | `--initial-retry-interval` | | `2s` | Delay between those retries; a refusal (403) or rate limit (429) backs off from here, doubling with jitter up to 5m, or up to `--unnamed-renew-interval` when the node inventory refuses the pod |

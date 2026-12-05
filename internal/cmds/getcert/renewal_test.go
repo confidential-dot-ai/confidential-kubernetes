@@ -294,7 +294,8 @@ func TestRenewalIntervalTinyUnnamedIntervalDoesNotPanic(t *testing.T) {
 }
 
 // A permanently-unnamed pod must not attest every --unnamed-renew-interval for
-// its whole lifetime: the fast poll backs off toward --renew-interval.
+// its whole lifetime: the fast poll backs off, but only to
+// maxUnnamedPollInterval, so a container that starts late is named soon after.
 func TestRenewalIntervalUnnamedBacksOff(t *testing.T) {
 	cfg := config{
 		RenewInterval:        time.Hour,
@@ -311,11 +312,11 @@ func TestRenewalIntervalUnnamedBacksOff(t *testing.T) {
 	if steady > 38*time.Second {
 		t.Fatalf("delay before backoff = %v, want the fast poll", steady)
 	}
-	if got := renewalInterval(cfg, gen, unnamedBackoffAfter+4, time.Time{}); got < 8*steady {
-		t.Fatalf("delay after 4 backoff steps = %v, want at least 8x the fast poll", got)
+	if got := renewalInterval(cfg, gen, unnamedBackoffAfter+1, time.Time{}); got < time.Minute || got > maxUnnamedPollInterval*5/4 {
+		t.Fatalf("delay after a backoff step = %v, want [1m, 1m15s]", got)
 	}
-	if got := renewalInterval(cfg, gen, 1000, time.Time{}); got < 48*time.Minute || got > cfg.RenewInterval {
-		t.Fatalf("delay for a permanently unnamed pod = %v, want [48m, 1h]", got)
+	if got := renewalInterval(cfg, gen, 1000, time.Time{}); got < maxUnnamedPollInterval || got > maxUnnamedPollInterval*5/4 {
+		t.Fatalf("delay for a permanently unnamed pod = %v, want [%v, %v]", got, maxUnnamedPollInterval, maxUnnamedPollInterval*5/4)
 	}
 	// A leaf that gets named resets to the ordinary interval.
 	if got := renewalInterval(cfg, paced(pacing{
