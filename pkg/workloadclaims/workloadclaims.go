@@ -7,7 +7,8 @@
 //   - a node-local token route, where get-cert redeems its identity for a
 //     signed sandbox token naming its own sandbox — nothing the caller sends
 //     names the pod. On node-CVM that is a Unix socket, whose kernel peer
-//     credentials bind the caller;
+//     credentials bind the caller. The same socket answers the caller's own
+//     sandbox containers version, a digest that reveals no image;
 //   - a network endpoint over mutually-attested armTLS, where the Trust Authority asks which
 //     image digests a named sandbox is currently running.
 //
@@ -502,8 +503,10 @@ func PeerFromConn(c net.Conn) Peer { return peerFrom(c) }
 const maxSandboxRequestBytes = 64 << 10
 
 // ServeTokens runs the token route on l until ctx is done — a unix listener on
-// node-CVM. It serves POST SandboxPath only, and l must stay node-local: on the
-// socket the caller is bound by kernel peer credentials.
+// node-CVM. It serves POST SandboxPath and GET SandboxContainersPath, and l must
+// stay node-local: on the socket the caller is bound by kernel peer
+// credentials. The containers version needs no signer, so it is served while
+// tokens are not.
 // Errors from the resolver are returned as 500s — get-cert fails closed on them.
 func ServeTokens(ctx context.Context, l net.Listener, resolver SandboxResolver, signer *SandboxTokenSigner) error {
 	return serveTokenRoute(ctx, l, resolver, func() (*SandboxTokenSigner, int) {
@@ -631,7 +634,8 @@ func containersVersion(containers []SandboxContainer) string {
 
 // FetchSandboxContainersVersion asks the inventory at endpoint, the node-CVM
 // unix socket, for the version of the calling process's sandbox containers.
-// An inventory without the route answers ErrSandboxUnsupported.
+// An inventory without the route answers ErrSandboxUnsupported, and one that
+// refuses the caller ErrSandboxRefused, as FetchSandboxToken does.
 func FetchSandboxContainersVersion(ctx context.Context, endpoint string, timeout time.Duration) (string, error) {
 	resp, err := inventoryDo(ctx, endpoint, http.MethodGet, SandboxContainersPath, nil, timeout)
 	if err != nil {
@@ -644,6 +648,9 @@ func FetchSandboxContainersVersion(ctx context.Context, endpoint string, timeout
 		return "", ErrSandboxUnsupported
 	default:
 		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+		if resp.StatusCode == http.StatusForbidden {
+			return "", fmt.Errorf("%w: %s", ErrSandboxRefused, strings.TrimSpace(string(errBody)))
+		}
 		return "", fmt.Errorf("workloadclaims: inventory returned %d: %s", resp.StatusCode, strings.TrimSpace(string(errBody)))
 	}
 	data, err := readutil.ReadAll(resp.Body, maxResponseBytes)

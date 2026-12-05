@@ -322,6 +322,7 @@ and what enumerates cannot mint:
 | Surface | Route | Listener | Caller bound by |
 |---|---|---|---|
 | tokens | `POST /sandbox` | node-local Unix socket | kernel peer credentials |
+| containers version | `GET /sandbox/containers` | node-local Unix socket | kernel peer credentials; the caller's own sandbox only, served without a token signer |
 | identity, digests | `GET /identity`, `GET /digests/{id}` | port 1019, armTLS | the client leaf's measurement |
 
 Port 1019 is compiled in, not configured, and privileged. Answering on it at the
