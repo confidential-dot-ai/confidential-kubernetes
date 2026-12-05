@@ -20,6 +20,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -869,5 +870,43 @@ func TestTAImagesRefusesPolicyPin(t *testing.T) {
 	cfg := config{url: "https://router.example", taImages: "ta.json", operatorKeys: "keys.pem", timeout: time.Second, policyPin: pin}
 	if _, _, err := deriveFromLog(context.Background(), cfg, io.Discard); err == nil {
 		t.Errorf("deriveFromLog with a policy pin = nil, want a refusal")
+	}
+}
+
+// --ta-images refuses a chain whose genesis names policy keys, pointing to
+// the policy pin that verifies it.
+func TestTAImagesRefusesPolicyKeyChain(t *testing.T) {
+	f := newPinFixture(t, teetypes.FamilyTDX)
+	keys := filepath.Join(t.TempDir(), "operator-keys.pem")
+	if err := os.WriteFile(keys, []byte(keyPEM(t, newKey(t, elliptic.P256()))), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config{url: logServer(t, f, http.StatusOK).URL, taImages: writeTAImages(t, testutil.TestMeasurement), operatorKeys: keys, timeout: 5 * time.Second}
+	if _, _, err := deriveFromLog(t.Context(), cfg, io.Discard); err == nil || !strings.Contains(err.Error(), "--policy-pin") {
+		t.Errorf("deriveFromLog(a chain with policy keys) = %v, want a refusal naming --policy-pin", err)
+	}
+}
+
+// A policy pin refuses a chain whose genesis names no policy keys.
+func TestPolicyPinRefusesChainWithoutPolicyKeys(t *testing.T) {
+	c := newLogCluster(t)
+	last := c.entries[len(c.entries)-1]
+	head := cdschain.Head{V: cdschain.Version, Cluster: "lane", Seq: uint64(len(c.entries) - 1), Hash: last.Hash()}
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		from, _ := strconv.Atoi(r.URL.Query().Get("from"))
+		_ = json.NewEncoder(w).Encode(taha.Chain{Entries: c.entries[min(from, len(c.entries)):], Head: head})
+	}))
+	t.Cleanup(srv.Close)
+	var out, errOut bytes.Buffer
+	cfg := config{url: srv.URL, policyPin: "lane:" + strings.Repeat("ab", 32), timeout: 5 * time.Second, output: "json"}
+	if got := run(t.Context(), cfg, &out, &errOut); got != exitFailed {
+		t.Fatalf("run() = %d, want %d: %s %s", got, exitFailed, out.String(), errOut.String())
+	}
+	var oc Outcome
+	if err := json.Unmarshal(out.Bytes(), &oc); err != nil {
+		t.Fatal(err)
+	}
+	if oc.PolicyLog == nil || oc.PolicyLog.Code != string(cdschain.CodeNoPolicyRole) {
+		t.Errorf("verdict %+v, want code %s", oc.PolicyLog, cdschain.CodeNoPolicyRole)
 	}
 }

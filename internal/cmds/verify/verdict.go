@@ -2,7 +2,6 @@ package verify
 
 import (
 	"bytes"
-	"crypto/sha512"
 	"crypto/x509"
 	"encoding/hex"
 	"errors"
@@ -16,6 +15,7 @@ import (
 	"github.com/confidential-dot-ai/attestation-go/remote"
 	"github.com/confidential-dot-ai/attestation-go/runtimemeasure"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/armtls"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/cdschain"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/certutil"
 )
 
@@ -274,8 +274,7 @@ func seedOf(img remote.ImagePin) []byte {
 		seed := runtimemeasure.Seed(img.Anchor)
 		return seed[:]
 	}
-	seed := sha512.Sum384(append(make([]byte, sha512.Size384), img.LaunchFileDigest...))
-	return seed[:]
+	return cdschain.Origin(img.LaunchFileDigest)
 }
 
 // matchPrefix is how many of claimed RTMR[3] proves on top of img's seed.
