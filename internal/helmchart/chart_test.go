@@ -1330,6 +1330,19 @@ func TestWorkerChartRouterACMESidecar(t *testing.T) {
 	if acme.RestartPolicy == nil || *acme.RestartPolicy != corev1.ContainerRestartPolicyAlways {
 		t.Fatalf("acme must be a native sidecar (restartPolicy Always), got %v", acme.RestartPolicy)
 	}
+	// nginx starts on the placeholder, but the pod is Ready only once the
+	// front door serves the CA-issued leaf.
+	for kind, want := range map[string]struct {
+		probe *corev1.Probe
+		path  string
+	}{
+		"startup":   {acme.StartupProbe, "/readyz"},
+		"readiness": {acme.ReadinessProbe, "/servingz"},
+	} {
+		if want.probe == nil || want.probe.HTTPGet == nil || want.probe.HTTPGet.Path != want.path || want.probe.HTTPGet.Port.String() != "acme-ready" {
+			t.Fatalf("acme %s probe = %+v, want GET %s on acme-ready", kind, want.probe, want.path)
+		}
+	}
 	// It proves control of the public names, so it holds the acme role: the
 	// one identity of this pod the node lets out of the cluster in the clear.
 	// nginx, which forwards application requests, holds another.

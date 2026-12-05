@@ -244,6 +244,13 @@ func (m *manager) needsIssue() bool {
 	return time.Now().After(renewAt)
 }
 
+// servesIssued reports whether the disk certificate is CA-issued rather than
+// the self-signed bootstrap placeholder.
+func (m *manager) servesIssued() bool {
+	leaf, err := m.diskLeaf()
+	return err == nil && !bytes.Equal(leaf.RawIssuer, leaf.RawSubject)
+}
+
 // bootstrap writes a self-signed placeholder key + cert when no certificate
 // parses from disk, so nginx (whose config names both files) can start and
 // serve the :80 challenge proxy the first real issuance needs. The

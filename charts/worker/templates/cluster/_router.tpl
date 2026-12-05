@@ -200,8 +200,10 @@ securityContext:
 {{/* Issues one ACME leaf for the launch file's hostnames, answers HTTP-01
      behind nginx's :80 server, and stands by when it names none. An HTTP
      startup probe holds nginx until the leaf exists: the node denies every
-     runc exec it was not granted. The leaf also covers the hosts of the
-     route manifest ta-attest publishes. */}}
+     runc exec it was not granted. The readiness probe keeps the pod out
+     of Ready while nginx serves the self-signed placeholder, until the CA
+     has issued the leaf. The leaf also covers the hosts of the route
+     manifest ta-attest publishes. */}}
 {{- define "router.acmeContainer" -}}
 - name: acme
   image: {{ include "c8s.image" . }}
@@ -215,6 +217,11 @@ securityContext:
       port: acme-ready
     periodSeconds: 1
     failureThreshold: 60
+  readinessProbe:
+    httpGet:
+      path: /servingz
+      port: acme-ready
+    periodSeconds: 2
   ports:
     - name: acme-ready
       containerPort: {{ include "router.acmeReadyPort" . }}
