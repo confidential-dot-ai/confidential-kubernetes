@@ -74,7 +74,9 @@ certificate is renewed at 2/3 of its lifetime, and nginx reads it on the next
 TLS handshake after each install. On start, a
 self-signed placeholder is written when no certificate exists, so nginx —
 whose config names both files — can start and serve the challenge proxy the
-first issuance needs.
+first issuance needs. GET /servingz on --ready-port stays 503 until a
+CA-issued certificate replaces it, so the pod is not Ready while the front
+door serves the placeholder.
 
 The key's directory also holds the ACME account key. On a Memory-medium emptyDir the
 state is lost with the pod and re-issued on recreation; point
@@ -103,7 +105,7 @@ route manifest the router applied, re-read every minute.`,
 	f.StringVar(&cfg.email, "acme-email", "", "contact email registered with the ACME account")
 	f.IntVar(&cfg.challengePort, "challenge-port", 8402, "loopback port answering ACME HTTP-01 challenges (nginx's :80 server proxies /.well-known/acme-challenge/ to it)")
 	f.IntVar(&cfg.httpPort, "http-port", 8080, "loopback port of nginx's :80 server, probed round-trip before each order so no validation is sent at a listener that is still starting")
-	f.IntVar(&cfg.readyPort, "ready-port", 0, "port serving GET /healthz, and GET /readyz, 200 once the chain and its key are both written (0 disables it). nginx's startup probe uses it: a locked node image denies exec probes")
+	f.IntVar(&cfg.readyPort, "ready-port", 0, "port serving GET /healthz; GET /readyz, 200 once the chain and its key are both written; and GET /servingz, 200 once the written chain is CA-issued rather than the self-signed placeholder (0 disables it). nginx's startup probe uses /readyz and the pod's readiness /servingz: a locked node image denies exec probes")
 	f.IntVar(&cfg.routePublicationPort, "route-publication-port", 0, "loopback port the router publishes its applied route manifest on (ta-attest --publish-routes); the certificate also covers that manifest's hosts (0 covers the configured domains alone)")
 	f.StringVar(&cfg.logLevel, "log-level", "info", "log level: debug, info, warn, error")
 	f.StringVar(&cfg.domainsFile, "domains-file", "", "file with one domain per line, read at start instead of --domains; empty file means no ACME (see --standby-cert-dir)")
@@ -160,7 +162,7 @@ func runStandby(ctx context.Context, cfg config, logger *slog.Logger) error {
 	}
 	if cfg.readyPort != 0 {
 		addr := net.JoinHostPort("", strconv.Itoa(cfg.readyPort))
-		ready := readyHandler(filepath.Join(cfg.standbyCertDir, standbyCertFile), filepath.Join(cfg.standbyCertDir, standbyKeyFile))
+		ready := readyHandler(nil, filepath.Join(cfg.standbyCertDir, standbyCertFile), filepath.Join(cfg.standbyCertDir, standbyKeyFile))
 		if _, err := cmdsutil.ServeInBackground(ctx, addr, ready, logger); err != nil {
 			return fmt.Errorf("--ready-port: %w", err)
 		}
@@ -261,7 +263,7 @@ func runWith(ctx context.Context, cfg config, probe *http.Client) error {
 	}
 	if cfg.readyPort != 0 {
 		readyAddr := net.JoinHostPort("", strconv.Itoa(cfg.readyPort))
-		if _, err := cmdsutil.ServeInBackground(ctx, readyAddr, readyHandler(mgr.certPath(), mgr.keyPath()), logger); err != nil {
+		if _, err := cmdsutil.ServeInBackground(ctx, readyAddr, readyHandler(mgr.servesIssued, mgr.certPath(), mgr.keyPath()), logger); err != nil {
 			return fmt.Errorf("--ready-port: %w", err)
 		}
 	}
@@ -277,20 +279,37 @@ func runWith(ctx context.Context, cfg config, probe *http.Client) error {
 // placeholder. The kubelet cannot dial the loopback challenge listener, and a
 // locked node image denies the exec probe this replaces, so the check gets its
 // own listener on the pod IP. It exposes existence, never content.
-func readyHandler(paths ...string) http.Handler {
+//
+// /servingz is the pod's readiness: nginx serves the placeholder until the
+// first issuance, so the pod is Ready only once issued also holds. A nil
+// issued (standby, which serves the mesh leaf) adds nothing to /readyz.
+func readyHandler(issued func() bool, paths ...string) http.Handler {
+	written := func() bool {
+		for _, path := range paths {
+			if fi, err := os.Stat(path); err != nil || fi.Size() == 0 {
+				return false
+			}
+		}
+		return true
+	}
 	mux := http.NewServeMux()
 	// Liveness is the process answering; the same shape as the other sidecars.
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprintln(w, "ok")
 	})
 	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, _ *http.Request) {
-		for _, path := range paths {
-			if fi, err := os.Stat(path); err != nil || fi.Size() == 0 {
-				http.Error(w, "certificate not written yet", http.StatusServiceUnavailable)
-				return
-			}
+		if !written() {
+			http.Error(w, "certificate not written yet", http.StatusServiceUnavailable)
+			return
 		}
 		fmt.Fprintln(w, "ready")
+	})
+	mux.HandleFunc("GET /servingz", func(w http.ResponseWriter, _ *http.Request) {
+		if !written() || (issued != nil && !issued()) {
+			http.Error(w, "no CA-issued certificate yet", http.StatusServiceUnavailable)
+			return
+		}
+		fmt.Fprintln(w, "serving")
 	})
 	return mux
 }

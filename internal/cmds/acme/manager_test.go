@@ -167,10 +167,16 @@ func TestBootstrapWritesSelfSignedPlaceholder(t *testing.T) {
 	if !mgr.needsIssue() {
 		t.Fatal("self-signed bootstrap reported serviceable")
 	}
+	if mgr.servesIssued() {
+		t.Fatal("self-signed bootstrap reported as CA-issued")
+	}
 
 	// A CA-issued certificate is left alone.
 	key, chain := backdatedCert(t, ca, testDomains, -time.Hour, 24*time.Hour)
 	writeCertPair(t, mgr, key, chain)
+	if !mgr.servesIssued() {
+		t.Fatal("CA-issued certificate not reported as issued")
+	}
 	if err := mgr.bootstrap(); err != nil {
 		t.Fatal(err)
 	}
