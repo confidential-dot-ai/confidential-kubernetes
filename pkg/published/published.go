@@ -116,7 +116,10 @@ type Chain struct {
 	// Allowlist is the allowlist the cluster serves now: the newest policy
 	// entry's, or the seed before the first.
 	Allowlist []byte
-	genesis   cdschain.Entry
+	// Release is what Extend holds the chain's seed and every nodes and
+	// policy entry to.
+	Release Release
+	genesis cdschain.Entry
 }
 
 // SignedBy requires the chain's genesis to be signed by one of keys. A genesis
@@ -130,9 +133,10 @@ func (c *Chain) SignedBy(keys []*ecdsa.PublicKey) error {
 }
 
 // ReadChain reads the chain at base page by page from its genesis and
-// verifies it under the rules replicas hold it to.
-func ReadChain(ctx context.Context, get Getter, base string) (*Chain, error) {
-	c := &Chain{}
+// verifies it under the rules replicas hold it to, and holds its seed and
+// every nodes and policy entry to release.
+func ReadChain(ctx context.Context, get Getter, base string, release Release) (*Chain, error) {
+	c := &Chain{Release: release}
 	if err := c.Extend(ctx, get, base); err != nil {
 		return nil, err
 	}
@@ -143,6 +147,9 @@ func ReadChain(ctx context.Context, get Getter, base string) (*Chain, error) {
 // same rules. An entry that does not extend c's head, as on a fork, fails, and
 // a failure leaves c as it was.
 func (c *Chain) Extend(ctx context.Context, get Getter, base string) error {
+	if c.Release.images == nil {
+		return errors.New("no release to hold the chain to")
+	}
 	state, hashes, genesis := c.State, slices.Clone(c.Hashes), c.genesis
 	var policies []string
 	if len(c.Policies) > 0 {
@@ -172,14 +179,21 @@ func (c *Chain) Extend(ctx context.Context, get Getter, base string) error {
 			if err != nil {
 				return err
 			}
+			if err := c.Release.CheckAllowlist(seed); err != nil {
+				return fmt.Errorf("the Trust Authority's seed allowlist: %w", err)
+			}
 			current := state.Policy
 			if current == nil {
 				current = seed
 			}
-			*c = Chain{State: state, Hashes: hashes, Allowlist: current, Policies: append([]string{PolicyDigest(seed)}, policies...), genesis: genesis}
+			*c = Chain{State: state, Hashes: hashes, Allowlist: current, Policies: append([]string{PolicyDigest(seed)}, policies...), genesis: genesis, Release: c.Release}
 			return nil
 		}
 		for _, entry := range page.Entries {
+			var nodes string
+			if state != nil {
+				nodes = state.Nodes
+			}
 			if state == nil {
 				state, err = cdschain.VerifyGenesis(entry)
 				genesis = entry
@@ -190,7 +204,15 @@ func (c *Chain) Extend(ctx context.Context, get Getter, base string) error {
 				return fmt.Errorf("the published chain: %w", err)
 			}
 			hashes = append(hashes, entry.Hash())
+			if state.Nodes != nodes {
+				if err := c.Release.CheckNodes(state.Nodes); err != nil {
+					return fmt.Errorf("the published chain: entry %d: %w", state.Head.Seq, err)
+				}
+			}
 			if state.Policy != nil && state.PolicySeq == state.Head.Seq {
+				if err := c.Release.CheckAllowlist(state.Policy); err != nil {
+					return fmt.Errorf("the published chain: entry %d: %w", state.Head.Seq, err)
+				}
 				policies = append(policies, PolicyDigest(state.Policy))
 			}
 		}
