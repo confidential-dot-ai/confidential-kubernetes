@@ -14,8 +14,6 @@ const (
 	// CodeLogInvalid: a page or an entry fails the envelope, linkage or
 	// signature checks, or the log holds no policy entry.
 	CodeLogInvalid Code = "log_invalid"
-	// CodeNoPolicyRole: the genesis names no policy keys.
-	CodeNoPolicyRole Code = "no_policy_role"
 	// CodeWrongPin: the genesis policy keys are not the pinned set.
 	CodeWrongPin Code = "wrong_pin"
 	// CodeEvidenceInvalid: the evidence or the transcript fails

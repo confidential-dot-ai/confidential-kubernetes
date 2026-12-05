@@ -209,12 +209,11 @@ type Config struct {
 	Bindings *Bindings
 	// PublishRoutes serves the applied signed manifest at
 	// /.well-known/c8s/routes (E4). Off, that path answers 404: the manifest
-	// names hosts and backends a private deployment may not want public.
+	// names hosts and backends a private deployment may not want public. It
+	// does not cover the log, which carries a replica set's manifest.
 	PublishRoutes bool
 	// Log is the Trust Authority the chain and its mesh CA evidence are
-	// copied from; nil, those paths answer 404. The
-	// chain carries the route manifest, so it is relayed only with
-	// PublishRoutes, or when its genesis names policy keys.
+	// copied from; nil, those paths answer 404.
 	Log LogSource
 	// SessionTTL is the idle TTL: a session unused for this long is dropped.
 	SessionTTL time.Duration

@@ -49,9 +49,10 @@ The key is released to a pod when the images running in that pod's sandbox match
 an allowlist entry whose 'secrets' grant covers the key's path. 'create' prints
 the grant and the pod annotations to apply; it does not modify any workload.
 
-Writes are signed with an operator EC private key you supply via --operator-key
-(or C8S_OPERATOR_KEY), whose public half Trust Authority pins from its configuration
-('c8s ta config new --operator-keys').
+Writes to a single Trust Authority are signed with an operator EC private key you
+supply via --operator-key (or C8S_OPERATOR_KEY), whose public half Trust Authority pins
+from its configuration ('c8s ta config new --operator-keys'). Writes to a replica set
+are signed with --policy-key, a policy key in force on its chain.
 
 Keys live in the Trust Authority process and nowhere else, so a Trust Authority restart makes every
 volume in the cluster unopenable until its key is written again. Keep the escrow
@@ -59,6 +60,7 @@ file 'create' writes.`,
 		SilenceUsage: true,
 	}
 	taconn.BindFlags(cmd.PersistentFlags(), &o.Options)
+	taconn.BindPolicyKeyFlag(cmd.PersistentFlags(), &o.Options)
 	cmd.AddCommand(newCreateCmd(o))
 	attach, detach := newAttachCmd(Attacher{}), newDetachCmd(Attacher{})
 	cmdsutil.HideUnreadFlags(attach, cmd.PersistentFlags())

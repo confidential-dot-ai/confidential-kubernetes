@@ -101,9 +101,9 @@ func TestObservePolicyConfirmationAndCurrentPolicy(t *testing.T) {
 				typ := cdschain.TypePolicy
 				payload, _ := json.Marshal(cdschain.Policy{Allowlist: preparedPolicy(t, "new policy")})
 				if kind == "rotation" || kind == "concurrent higher floor" {
-					typ = cdschain.TypeOperatorKeys
+					typ = cdschain.TypePolicyKeys
 					pub, _ := cdschain.PublicKeyPEM(&testKey(t).PublicKey)
-					payload, _ = json.Marshal(cdschain.OperatorKeys{Keys: pub})
+					payload, _ = json.Marshal(cdschain.PolicyKeys{Keys: pub})
 				}
 				next, err := cdschain.Sign(f.key, cdschain.Body{
 					Cluster: f.target.cluster,

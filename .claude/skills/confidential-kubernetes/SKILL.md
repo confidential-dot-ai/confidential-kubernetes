@@ -159,8 +159,9 @@ Kubernetes mislead.
 8. **A TA outside a replica set keeps nothing across a restart.** Its state is
    in memory and on a tmpfs: a restart loses the mesh CA, the secrets,
    operator-written entries and the route manifest, and voids every leaf. A
-   replica set keeps its signed chain (allowlist, routes, accepted builds,
-   operator keys, members) in an external store (Kubernetes or etcd;
+   replica set keeps its chain (allowlist, routes, accepted builds, node
+   images, secrets, policy keys, members), signed by its policy keys, in an
+   external store (Kubernetes or etcd;
    `--ha-store-memory` keeps none), and a running replica hands the mesh CA key
    to one that joins. Once every replica is lost the key is gone, and the
    cluster is re-rooted under a new cluster ID with re-pinned node launch

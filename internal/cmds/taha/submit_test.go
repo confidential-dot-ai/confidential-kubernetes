@@ -132,12 +132,12 @@ func TestSubmitPolicyExactRetryAndFloor(t *testing.T) {
 			}
 			if name == "rotated with higher floor" {
 				pub, _ := cdschain.PublicKeyPEM(&testKey(t).PublicKey)
-				payload, _ := json.Marshal(cdschain.OperatorKeys{Keys: pub})
+				payload, _ := json.Marshal(cdschain.PolicyKeys{Keys: pub})
 				rotation, err := cdschain.Sign(f.key, cdschain.Body{
 					Cluster: f.target.cluster,
 					Seq:     f.head().Seq + 1,
 					Prev:    f.entry.Hash(),
-					Type:    cdschain.TypeOperatorKeys,
+					Type:    cdschain.TypePolicyKeys,
 					Payload: payload,
 				})
 				if err != nil {
@@ -145,7 +145,7 @@ func TestSubmitPolicyExactRetryAndFloor(t *testing.T) {
 				}
 				f.entries = append(f.entries, rotation)
 				state, err := cdschain.Verify(f.entries)
-				if err != nil || f.entry.VerifySignature(state.OperatorKeys) == nil {
+				if err != nil || f.entry.VerifySignature(state.PolicyKeys) == nil {
 					t.Fatal("fixture did not rotate away from the artifact's signer")
 				}
 				expected = state.Head
@@ -311,9 +311,9 @@ func TestSubmitPolicyTrust(t *testing.T) {
 	}
 	t.Setenv(taconn.EnvOperatorKey, "/missing/env-key")
 	o := &options{Options: taconn.Options{
-		URL:         "http://replica.invalid",
-		Insecure:    true,
-		OperatorKey: "/missing/flag-key",
+		URL:       "http://replica.invalid",
+		Insecure:  true,
+		PolicyKey: "/missing/flag-key",
 	}}
 	if connection, err := o.connection(context.Background()); err != nil || connection.key != nil {
 		t.Fatalf("keyless connection read an operator key: %v", err)

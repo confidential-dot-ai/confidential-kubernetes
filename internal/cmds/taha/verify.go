@@ -37,7 +37,7 @@ current_entries contains the latest held policy and routes bodies and signatures
 an absent type has no entry in the verified log. This is not confirmation.
 
 This check sends only GETs and changes no local record, cache or input file.
-It loads no operator key and never signs or submits the candidate. --insecure
+It loads no key and never signs or submits the candidate. --insecure
 is refused. An already-held entry is refused; use observe-policy for acceptance.
 
 Success describes the state checked, not a reserved position or proof of chain

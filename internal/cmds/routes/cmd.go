@@ -63,9 +63,9 @@ To sign writes, pass the operator key with --operator-key (or
 C8S_OPERATOR_KEY), as for 'c8s allowlist'. --operator-keys names the operator
 public keys you trust. 'show' verifies against them when given; 'add' and
 'rm' require them once the Trust Authority stores a manifest, since they re-sign the stored
-routes. A Trust Authority replica set whose genesis names policy keys takes
-the manifest only signed with a policy key: pass --policy-key, which also
-signs the write token, and its public key as --operator-keys.
+routes. A Trust Authority replica set takes the manifest only signed with a
+policy key: pass --policy-key, which also signs the write token, and its
+public key as --operator-keys.
 
 Point --url at Trust Authority itself, with no path, because the router does not relay
 /routes, and pin Trust Authority with --image-policy-file ta-pin.json, the pin

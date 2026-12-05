@@ -40,10 +40,10 @@ A value is released to a pod when the images running in that pod's sandbox match
 an allowlist entry whose 'secrets' grant covers the path. Write the grant with
 'c8s allowlist apply'; this command supplies the value.
 
-Writes are signed with an operator EC private key you supply via --operator-key
-(or C8S_OPERATOR_KEY), whose public half Trust Authority pins from its configuration
-('c8s ta config new --operator-keys'). A single-replica set that holds a chain checks them
-under the operator keys that chain names, from its genesis on.
+Writes to a single Trust Authority are signed with an operator EC private key you
+supply via --operator-key (or C8S_OPERATOR_KEY), whose public half Trust Authority pins
+from its configuration ('c8s ta config new --operator-keys'). Writes to a replica set
+are signed with --policy-key, a policy key in force on its chain.
 
 Values live in the Trust Authority process and nowhere else, so a Trust Authority restart clears the
 store and every workload holding a secret has to be rolled (see
@@ -53,6 +53,7 @@ by a secret entry this command writes (see docs/ta-ha.md).`,
 	}
 
 	taconn.BindFlags(cmd.PersistentFlags(), &o.Options)
+	taconn.BindPolicyKeyFlag(cmd.PersistentFlags(), &o.Options)
 	cmd.AddCommand(newPutCmd(o), newDeleteCmd(o), newExplainCmd(o))
 	return cmd
 }

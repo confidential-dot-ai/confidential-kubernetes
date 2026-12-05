@@ -25,8 +25,6 @@ type options struct {
 	retryFor  time.Duration
 	// genesisPin binds verified reads even when the cluster has a local record.
 	genesisPin string
-	// policyKeys is genesis --policy-keys, nil when unset.
-	policyKeys []byte
 	// persist replaces fileutil.WriteAtomicDurable in tests.
 	persist func(path string, data []byte, mode os.FileMode) error
 }
@@ -41,9 +39,9 @@ func NewCmd() *cobra.Command {
 accept or evict Trust Authority builds, prepare, verify, submit or observe a signed policy entry, hand it
 the store credential and settle a fork.
 
-In a set whose genesis names policy keys, --policy-key signs the policy,
-routes, accepted, nodes and policy-keys entries; --operator-key signs the
-others.
+--policy-key signs every entry and every request the commands send; a
+replica takes them under the policy keys in force, and under its launch
+file's keys before it holds a chain. --operator-key is refused.
 
 Each replica is reached over the attested connection the other operator
 commands use, pinned with --image-policy-file. --endpoints is the set's
@@ -51,9 +49,16 @@ commands use, pinned with --image-policy-file. --endpoints is the set's
 the genesis and the last confirmed head it acknowledged, and refuses a
 replica serving a chain without that head.`,
 		SilenceUsage: true,
+		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
+			if cmd.Flags().Changed("operator-key") {
+				return errors.New("--operator-key signs nothing in a replica set: pass --policy-key")
+			}
+			return nil
+		},
 	}
 	pf := cmd.PersistentFlags()
 	taconn.BindFlags(pf, &o.Options)
+	_ = pf.MarkHidden("operator-key")
 	pf.StringSliceVar(&o.endpoints, "endpoints", nil, "the replica set's <host>:<port> endpoints in slot order, in place of --url")
 	pf.StringVar(&o.stateDir, "state-dir", "", "directory of the per-cluster record (default c8s/ta-ha in the user config directory: $XDG_CONFIG_HOME on Linux)")
 	pf.DurationVar(&o.retryFor, "retry-for", time.Minute, "how long accept-image and raise-floor re-read and retry a write another write beat")

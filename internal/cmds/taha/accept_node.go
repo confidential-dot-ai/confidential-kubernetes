@@ -14,7 +14,6 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/cmdsutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/taconn"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/worker"
-	"github.com/confidential-dot-ai/confidential-kubernetes/internal/taconfig"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/cdschain"
 )
 
@@ -25,16 +24,15 @@ func newAcceptNodeCmd(o *options) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "accept-node",
 		Short: "Certify the workers launched with a worker document",
-		Long: `Write a nodes entry: the node images the chain certifies now (the launch
-file's before its first nodes entry) plus each --worker-image entry bound to the
-digest of --worker-document. The document must pin an entry of this chain
+		Long: `Write a nodes entry: the node images the chain certifies now (none
+before its first nodes entry) plus each --worker-image entry embedding
+--worker-document. The document must pin an entry of this chain
 (ta.chain) and an accepted Trust Authority build (ta.measurements). The command prints
 the facts every worker launched with the document joins with, and writes only
 once you confirm them on standard input.
 
-In a replica set whose genesis names policy keys, sign with --policy-key: each
-added entry embeds the document (launch_file), and before the chain's first
-nodes entry the set starts empty.`,
+Sign with --policy-key: each added entry embeds the document (launch_file),
+and before the chain's first nodes entry the set starts empty.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			document, err := os.ReadFile(documentPath)
@@ -105,7 +103,7 @@ func admitOnChain(c *verifiedChain, state *cdschain.State, document, image []byt
 	if err != nil {
 		return worker.Admission{}, err
 	}
-	in := worker.AdmitInputs{TAPin: taPin, WorkerImage: image, EmbedLaunchFile: state.PolicyKeys != nil}
+	in := worker.AdmitInputs{TAPin: taPin, WorkerImage: image, EmbedLaunchFile: true}
 	if in.Nodes, err = nodesInForce(state, image); err != nil {
 		return worker.Admission{}, err
 	}
@@ -131,28 +129,15 @@ func acceptedPin(state *cdschain.State, measurements string) ([]byte, error) {
 }
 
 // nodesInForce is the node image set the chain certifies: its newest nodes
-// entry, else the nodes of the launch file every accepted build binds. A
-// chain with policy keys certifies none before its first nodes entry, of the
-// family of the worker image: the launch file's nodes are no policy key's
-// word.
+// entry, else none, of the family of the worker image: the launch file's
+// nodes are no policy key's word.
 func nodesInForce(state *cdschain.State, image []byte) ([]byte, error) {
 	if state.Nodes != "" {
 		return []byte(state.Nodes), nil
 	}
-	if state.PolicyKeys != nil {
-		values, err := refvalues.Parse(image)
-		if err != nil {
-			return nil, fmt.Errorf("--worker-image: %w", err)
-		}
-		return refvalues.Render(refvalues.ReferenceValues{Family: values.Family})
-	}
-	launch, err := cmdsutil.TALaunchFile(state.Pins())
+	values, err := refvalues.Parse(image)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("--worker-image: %w", err)
 	}
-	config, err := taconfig.Parse(launch)
-	if err != nil {
-		return nil, fmt.Errorf("the accepted builds' Trust Authority configuration: %w", err)
-	}
-	return refvalues.Render(config.Nodes)
+	return refvalues.Render(refvalues.ReferenceValues{Family: values.Family})
 }

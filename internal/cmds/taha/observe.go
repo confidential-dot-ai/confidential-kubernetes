@@ -49,7 +49,7 @@ Confirmation records can be lost on replica restart: retry observation after
 the consumer or explicit manual submission confirms the entry again.
 An absent local record is treated as first use; retain --state-dir durably.
 
-This command sends only reads, never loads an operator key and refuses --insecure.
+This command sends only reads, never loads a key and refuses --insecure.
 It neither publishes nor submits an entry.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {

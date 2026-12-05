@@ -41,7 +41,7 @@ The Kubernetes store is the control plane the workers join, outside every TEE, a
 `c8s worker control-plane credentials` also writes `c8s-cds-store.kubeconfig`, a token of that account, which `c8s ta ha store-credential --file` posts to the replicas.
 Each replica must reach the API server it names.
 
-The credential is not measured. A replica verifies every entry it reads and moves the head by compare-and-swap, so a wrong or leaked credential can cost the set its availability and cannot forge an entry. `store-credential` posts under an operator signature, replaces a credential a replica already holds, and stops at the first replica that refuses: run it again until every replica takes it. Posting a new credential changes what the replicas use; the old token stays valid until it is revoked in Kubernetes.
+The credential is not measured. A replica verifies every entry it reads and moves the head by compare-and-swap, so a wrong or leaked credential can cost the set its availability and cannot forge an entry. `store-credential` posts under a `--policy-key` signature (a launch file key before the replica holds a chain), replaces a credential a replica already holds, and stops at the first replica that refuses: run it again until every replica takes it. Posting a new credential changes what the replicas use; the old token stays valid until it is revoked in Kubernetes.
 
 ### Signed policy input from Kubernetes
 
@@ -110,7 +110,7 @@ requires initial node pins.
 3. Create the worker document with that Trust Authority pin and the genesis entry in
    `ta.chain`. Run [`c8s ta ha accept-node`](launch-configuration.md#admitting-a-worker-document)
    with the document and worker image measurements. The signed entry admits
-   that image bound to the document's exact digest.
+   that image, embedding the document.
 4. Launch the worker with that document. Until its admission commits, Trust Authority
    refuses its node certificate and attested inventory callbacks. Changing the
    document requires another admission.
@@ -125,26 +125,25 @@ Entry types:
 
 | type | payload | signed by |
 |---|---|---|
-| `genesis` | endpoints, one member key per slot, operator keys, the mesh CA public key, the accepted builds | an operator key of the launch file |
-| `policy` | a whole canonical allowlist | an operator key |
-| `routes` | the route manifest in the router's envelope | an operator key |
-| `accepted` | the whole set of accepted Trust Authority builds (pin + version); every pin binds the one launch file | an operator key |
-| `operator-keys` | the new writer keys | a current operator key |
-| `member` | slot → member key | a current member key (written by a giver at handoff) or an operator key |
-| `nodes` | the whole set of node images the Trust Authority certifies (a measurements document); every entry binds a launch | an operator key |
-| `secret` | a secret path and the hash of its sealed value, or none to delete it | an operator key |
-| `policy-keys` | the new policy keys; only in a chain with policy keys | a current policy key |
+| `genesis` | endpoints, one member key per slot, the policy keys, the mesh CA public key, the accepted builds, each slot's genesis evidence | a key of its own policy keys that is also a key of the launch file |
+| `policy` | a whole canonical allowlist | a current policy key |
+| `routes` | the route manifest in the router's envelope | a current policy key |
+| `accepted` | the whole set of accepted Trust Authority builds (pin + version); every pin binds the one launch file | a current policy key |
+| `nodes` | the whole set of node images the Trust Authority certifies (a measurements document); every entry embeds its launch file | a current policy key |
+| `secret` | a secret path and the hash of its sealed value, or none to delete it | a current policy key |
+| `policy-keys` | the new policy keys | a current policy key |
+| `member` | slot → member key | a current member key (written by a giver at handoff) |
 
-In a chain with policy keys, policy entries and `member` entries have other signers: see [Policy keys](#policy-keys).
+The policy keys are the one key role of a chain: see [Policy keys](#policy-keys).
 
 Notes on the rules:
 - All accepted builds use the same TEE family and Trust Authority launch file. Each pin
   includes that family's required guest registers; TDX pins need RTMR[1] and
   RTMR[2] ([image pins](measurements.md)).
 - Raising the build floor means writing an `accepted` set without the old builds. `c8s ta ha raise-floor` does that.
-- Until the first `nodes` entry, a replica certifies the launch file's `nodes`. After one, `/attest`, the sandbox-digests callback and `/measurements` all follow the newest entry.
+- Until the first `nodes` entry, a replica certifies the launch file's `nodes`, which a client of the chain never accepts. After one, `/attest`, the sandbox-digests callback and `/measurements` all follow the newest entry.
 - A `nodes` entry replaces the whole set: removing an image means writing the set without it. The set must still name an image.
-- A measured Pod launch key is no node or operator authority ([armTLS](armtls.md)). A `nodes` or `operator-keys` entry naming one is refused when submitted, and a replica whose chain's node images name one certifies no node.
+- A measured Pod launch key is no node or policy authority ([armTLS](armtls.md)). A `nodes` or `policy-keys` entry naming one is refused when submitted, and a replica whose chain's node images name one certifies no node.
 - There is no log key. A head is vouched for by the replica that serves it over attested TLS.
 - Gossip is signed with member keys.
 
@@ -161,14 +160,11 @@ genesis is not checked against the store, which a replica may not hold yet.
 
 ### Public chain and mesh CA evidence
 
-The router serves its Trust Authority's mesh CA evidence with no
-authentication, and its chain too when route publication is on
-(`--publish-routes`; the worker chart and node image turn it on, the cloud
-chart's `router.routePublication.enabled` defaults off) or the chain's genesis
-names policy keys, whose clients verify from a [policy pin](#policy-keys) and
-the chain alone. The chain names the allowlist, the route manifest, the node
-pins, the replica endpoints and the paths and sealed-value hashes of operator
-secrets, so publishing it makes all of them public.
+The router serves its Trust Authority's chain and mesh CA evidence with no
+authentication: clients verify the cluster from a [policy pin](#policy-keys)
+and the chain alone. The chain names the allowlist, the route manifest, the
+node pins, the replica endpoints and the paths and sealed-value hashes of
+operator secrets, so all of them are public.
 
 - `GET /.well-known/c8s/log?from=N` answers one page of the chain from seq `N` on (`from` defaults to 0): at most 32 entries and 4 MiB of them, and at least one entry when the chain holds one at or after `N`. Its format is in [Log page](#log-page).
 - `GET /.well-known/c8s/ca-evidence` answers the replica's `GET /ha/ca-evidence`: `{"cluster":"…","ca_cert":"<PEM>","genesis":"<hex>","head":{"seq":n,"hash":"<hex>"},"issued_at":<unix seconds>,"evidence":"<base64>"}`, its TEE evidence over `SHA-384("c8s-mesh-ca/v1" || 0x00 || u8(len(cluster)) || cluster || SHA-256(SPKI DER of ca_cert's key) || genesis || u64be(head seq) || head hash || u64be(issued_at))`. `ca_cert` is the one mesh CA certificate in force. A replica takes it again every 10 minutes and whenever its head moves, and answers 503 until it holds a chain.
@@ -178,15 +174,12 @@ replica on a request at most every 5 seconds, so its clients' reads do not
 reach the Trust Authority; it checks nothing, and serves the copy it holds
 while the replica does not answer. Holding no copy, it answers 404 for a Trust
 Authority that is not a replica set and 503 while the replica serves nothing
-yet. To decide whether to serve the chain, it reads only whether the genesis
-names policy keys.
+yet.
 
-A client verifies what the router serves under one of two trust roots, and the
-chain's genesis decides which: `c8s verify --ta-images` with the operator keys
-for a chain without policy keys
-([Verify with nothing but the router's address](verify.md#verify-with-nothing-but-the-routers-address)),
-and `c8s verify --policy-pin` for one with them
-([Verify a cluster by its policy pin](verify.md#verify-a-cluster-by-its-policy-pin)).
+A client verifies what the router serves with `c8s verify --policy-pin`
+([Verify a cluster by its policy pin](verify.md#verify-a-cluster-by-its-policy-pin)),
+and adds `--ta-images` to hold the mesh CA evidence to the Trust Authority
+images it accepts.
 
 #### Log page
 
@@ -205,17 +198,13 @@ A reader requires every member, with names in exactly this case, and refuses any
 
 ### Policy keys
 
-A genesis may name `policy_keys`: a PEM bundle of one or more P-256 keys. It then also carries `evidence`, one `{slot, evidence}` item per member slot. The chain package checks only the shape of `evidence`; a replica verifies it before it starts ([Members and the CA key with policy keys](#members-and-the-ca-key-with-policy-keys)). A chain without `policy_keys` never gains them, and refuses `policy-keys` entries.
+Every genesis names `policy_keys`, a PEM bundle of one or more P-256 keys, and carries `evidence`, one `{slot, evidence}` item per member slot. The chain package checks only the shape of `evidence`; a replica verifies it before it starts ([Members and the CA key](#members-and-the-ca-key)). A key of `policy_keys` signs the genesis, and the policy keys in force sign every later entry but a `member` entry. A `policy-keys` entry rotates them. A genesis without `policy_keys`, a genesis with `operator_keys` and an `operator-keys` entry are refused.
 
-In a chain with policy keys the signers change:
+The policy key holder approves everything the cluster runs and serves. With an auditor, the auditor holds the policy keys. In a cluster with no auditor, the operator holds the policy key directly. The launch file's operator keys must include the key that signs the genesis: a replica starts only on a genesis one of them signed.
 
-| type | signed by |
-|---|---|
-| `policy`, `routes`, `accepted`, `nodes`, `policy-keys` (policy entries) | a current policy key, and no other key |
-| `member` | a current member key, not an operator key |
-| `genesis`, `operator-keys`, `secret` | an operator key, as in the table above |
+The policy entries are `policy`, `routes`, `accepted`, `nodes` and `policy-keys`: they change the documents a node is held to, and each moves a node's position. `secret` and `member` entries do not.
 
-Every image of a `nodes` entry embeds its `launch_file` and names no `launch_file_field`. A replica holds a node to such an image by the digest of that file, as if it named `launch_file_digest`, so a measuring worker's runtime extensions over the file's binding replay; `/measurements` serves the images in that form. In a chain without policy keys an embedded `launch_file` still admits no runtime extension.
+Every image of a `nodes` entry embeds its `launch_file` and names no `launch_file_field`. A replica holds a node to such an image by the digest of that file, as if it named `launch_file_digest`, so a measuring worker's runtime extensions over the file's binding replay; `/measurements` serves the images in that form.
 
 The documents in force at a position are derived from the log: every party folds the entries up to that position, and each body's `prev` commits to all earlier entries, so no entry names them. A client compares them by digest:
 
@@ -227,9 +216,9 @@ The documents in force at a position are derived from the log: every party folds
 | accepted builds | named by the `<seq>:<hash>` of the entry that set them: the genesis or an `accepted` entry |
 | policy keys | `sha256:<hex>` of the policy key set digest: `SHA-256("c8s-policy-key-set-v1\x00" \|\| F1 \|\| … \|\| Fn)`, each `Fi` the SHA-256 of one key's SubjectPublicKeyInfo DER, sorted, duplicates removed |
 
-A replica of a chain with policy keys stamps every named leaf with its head ([head stamp](certificate-extensions.md#head-stamp-112)) and dates the leaf from a clock reading taken before its serving check. It serves nothing while `--router-cert-ttl` exceeds 1 minute (`cdschain.MaxRouterLeafSpan`), the longest router leaf a client of such a cluster accepts. Only the chain says whether it has policy keys, so a replica checks this when it adopts a state, not at process start.
+A replica stamps every named leaf with its head ([head stamp](certificate-extensions.md#head-stamp-112)) and dates the leaf from a clock reading taken before its serving check. A replica refuses to start while `--router-cert-ttl` exceeds 1 minute (`cdschain.MaxRouterLeafSpan`), the longest router leaf a client accepts.
 
-In a chain with policy keys the member names of every body and payload match exactly at every depth, not case-insensitively, and only an optional member may be absent or null. Every signature and route manifest is canonical base64, and the `ca_key` is one PEM `PUBLIC KEY` block with only whitespace around it. A client pins `<cluster>:<policy key set digest hex>` and verifies the chain with `pkg/cdschain`, under the rules replicas hold it to; its golden vectors are `pkg/cdschain/testdata/policy_log_vectors.json`.
+The member names of every body and payload match exactly at every depth, not case-insensitively, and only an optional member may be absent or null. Every signature and route manifest is canonical base64, and the `ca_key` is one PEM `PUBLIC KEY` block with only whitespace around it. A client pins `<cluster>:<policy key set digest hex>` and verifies the chain with `pkg/cdschain`, under the rules replicas hold it to; its golden vectors are `pkg/cdschain/testdata/policy_log_vectors.json`.
 
 ## Reads, writes and gossip
 
@@ -245,7 +234,7 @@ In a chain with policy keys the member names of every body and payload match exa
    - a majority of the set, counting itself, answered one of its pings sent within T.
 
 A replica answers `/ha/*`, `/healthz`, `/readyz`, `/metrics`, `/ca`, `/operator-keys`, `/measurements` and `GET` of an allowlist object or its signature whether or not it serves. `PUT /allowlist` and `PUT /routes` answer 409: a set takes writes as chain entries. Every other route answers 503 while the replica does not serve.
-`/operator-keys` serves the launch file's keys, not the keys an `operator-keys` entry names; those are in the chain (`GET /ha/chain?from=0` is its first page).
+`/operator-keys` serves the launch file's keys. A replica checks the token of a write request (`/ha/resolve`, `/ha/store-credential`, `PUT /secrets`) under the policy keys in force, and under the launch file's keys before it holds a chain. A resolution's token is also taken under the policy keys in force at its seq-1, which sign the resolution, so a fork across a rotation stays resolvable.
 
 **Write** (`POST /ha/entries`):
 1. The replica reads the store head, as for a read, and refuses unless it serves.
@@ -289,7 +278,7 @@ Other answers:
 ## Genesis, joining, handoff
 
 1. A replica boots pending, with a fresh member key and a fresh CA key.
-2. `c8s ta ha genesis` collects every pending replica's member key and the first replica's CA key, signs entry 0 and posts it.
+2. `c8s ta ha genesis` collects every pending replica's member key and genesis evidence and the first replica's CA key, signs entry 0 with `--policy-key` and posts it.
 3. That replica writes entry 0 create-if-absent once the store answers.
 4. The other replicas join by handoff. A replica whose store already holds a chain is no genesis candidate.
 
@@ -297,13 +286,13 @@ A giver hands the keys to a replica that answers "pending" at a slot's endpoint:
 1. It checks the joiner's attestation against the builds accepted at its head.
 2. It writes the `member` entry, which must be done.
 3. It checks the joiner again, with a new attested connection, under the builds accepted at the new head.
-4. It sends the chain, the CA key, any dropped branches and the store credential.
+4. It sends the chain, the CA key, the signed resolutions it took and the store credential.
 
 A giver whose own build is no longer accepted still gives. A halted replica gives nothing.
 
-### Members and the CA key with policy keys
+### Members and the CA key
 
-In a chain with policy keys the operator can neither choose the mesh CA key nor hand it to an instance of its choice.
+Without a policy key, the operator can neither choose the mesh CA key nor hand it to an instance of its choice.
 
 **Genesis evidence.** A pending replica that knows its slot serves TEE evidence on `GET /ha/genesis` (`evidence`: a platform-tagged evidence envelope, as the attestation API returns it). Its report data is the 48 bytes
 
@@ -345,7 +334,7 @@ Once the set serves again (it waits up to `--settle-timeout`, 30 s), the command
 A node that pulled a dropped branch's allowlist then sees a higher version and fetches the kept one.
 If the kept chain has no policy entry, the command says so; write the allowlist with `c8s allowlist`.
 
-In a chain with policy keys the operator token alone settles nothing. Each resolution also carries `policy_sig`, a signature by a policy key in force at seq S-1, with the detached ECDSA profile of chain entries, over
+A request token alone settles nothing. Each resolution also carries `policy_sig`, a signature by a policy key in force at seq S-1, with the detached ECDSA profile of chain entries, over
 
 ```text
 "c8s-cds-resolve-v1" || 0x00 || u8(len(cluster)) || cluster || u64be(S) || keep hash || drop hash
@@ -365,13 +354,13 @@ A worker document names `ta.chain: "<seq>:<hash>"` ([launch-configuration.md](la
 
 nri-image-policy holds the chain in memory, so after a restart it reads the chain again from genesis. On a long chain the first follow can take a while. Each chain request has the pull timeout; the whole read has none. Until the first follow succeeds, the node uses its launch pins, installs no served allowlist, admits only its base allowlist and reports not ready; it retries with backoff. Checkpoints that let a node start from a later entry are follow-up work.
 
-The genesis fixes for the boot where the node takes its allowlist from. Without `policy_keys`, it pulls the served allowlist and measures its digest as described in [allowlist-and-capabilities.md](allowlist-and-capabilities.md#measured-policy-history). With `policy_keys`, the node takes its policy from the verified chain:
+A node that pins a chain takes its policy from the verified chain:
 
 1. Its position is the newest policy entry whose event it extended into its runtime register. The event of entry E is the journal line `sha256:<hex>` of `SHA-256("c8s-log-event/v1\x00" || H)`, H being E's entry hash (`policylog.EventLine`).
-2. After each follow, when the newest policy entry at or before the confirmed head is newer than its position, the node extends that entry's event before it applies anything up to it: allowlist, pins or keys. It extends no event for a genesis, `member`, `secret` or `operator-keys` entry, and never an allowlist digest. At the journal cap it adopts nothing newer.
+2. After each follow, when the newest policy entry at or before the confirmed head is newer than its position, the node extends that entry's event before it applies anything up to it: allowlist, pins or keys. It extends no event for a genesis, `member` or `secret` entry, and never an allowlist digest. At the journal cap it adopts nothing newer.
 3. It installs the allowlist the chain holds at its position; none leaves only the base allowlist. The served `GET /allowlist` is read only for the Trust Authority's time and certificate lifetime. The node keeps the allowlist a newer position replaced for the node delay (`--allowlist-node-delay`'s default, 90s) on its own monotonic clock, then installs the new one; the first one of a process goes in at once.
 4. After a plugin restart in the same boot, it maps its journal onto the verified chain and takes its position from the last line. It refuses, and stays as it is, a journal line that names no policy entry, a chain that does not hold its position, and a head whose newest policy entry is below its position.
-5. On a worker, it writes the policy keys in force to `/run/c8s-node/policy-keys` once they are in force, and an empty file for a chain without policy keys. A router whose node pins a chain (`/run/c8s-node/ta-chain`) verifies route manifests under that file at every poll: under the policy keys alone, under the launch operator keys when it is empty, and under nothing while it is missing.
+5. On a worker, it writes the policy keys in force to `/run/c8s-node/policy-keys` once they are in force. A router whose node pins a chain (`/run/c8s-node/ta-chain`) verifies route manifests under that file at every poll: under the policy keys alone, and under nothing while it is missing or holds no key.
 
 A follow that fails is logged as an error. The node keeps its position, and counts as behind the Trust Authority once its certificate lifetime passes without a successful follow.
 
@@ -383,28 +372,28 @@ The clients that do this: get-cert, the sidecars, allowlist-proxy, ta-attest and
 | command | does |
 |---|---|
 | `status` | every replica's status |
-| `genesis --cluster --version [--policy-keys]` | signs entry 0 (`--image-policy-file` pins the replicas and is the first accepted build); with `--policy-keys`, names those policy keys, collects every replica's genesis evidence and prints the policy pin |
+| `genesis --cluster --version [--policy-keys]` | signs entry 0 with `--policy-key` (`--image-policy-file` pins the replicas and is the first accepted build), naming `--policy-keys`, or else the public half of `--policy-key`, as the policy keys; collects every replica's genesis evidence and prints the policy pin |
 | `prepare-policy --cluster --genesis --expect-head --file --policy-sha256 --out` | signs a reviewed canonical policy into a new native entry file without submitting it |
 | `verify-policy --cluster --genesis --expect-head --file --policy-sha256` | checks a signed successor against the reviewed policy digest and current attested head without submitting it |
-| `submit-policy --cluster --genesis --expect-head --file` | submits a prepared policy entry unchanged, without an operator private key |
+| `submit-policy --cluster --genesis --expect-head --file` | submits a prepared policy entry unchanged, without a private key |
 | `observe-policy --cluster --genesis --expect-head --file` | verifies held policy confirmation and saves the confirmed head without submitting the entry |
 | `accept-image --new-pin --version [--floor] [--force]` | accepts a build, optionally evicting builds below a version |
 | `raise-floor --to [--force]` | evicts builds below a version |
-| `accept-node --worker-document --worker-image` | admits a worker document: writes a `nodes` entry adding the worker image bound to the document's digest, after you confirm the facts it prints |
+| `accept-node --worker-document --worker-image` | admits a worker document: writes a `nodes` entry adding the worker image, embedding the document, after you confirm the facts it prints |
 | `store-credential --file` | posts the store kubeconfig (one https server, inline CA, a token, a namespace) to every replica |
-| `resolve --seq --keep [--assume-lost --lost-head] [--settle-timeout] [--policy-key]` | settles a fork |
-| `policy-keys --keys` | replaces the policy keys of a set with policy keys, signed with `--policy-key` |
+| `resolve --seq --keep [--assume-lost --lost-head] [--settle-timeout]` | settles a fork |
+| `policy-keys --keys` | replaces the policy keys in force, signed with `--policy-key` |
 | `policy-pin --policy-keys --cluster` | prints the policy pin of a cluster and its genesis policy keys, from the files alone |
 
 Notes:
-- In a set whose genesis names policy keys, `--policy-key` signs the policy entries, and `--operator-key` is refused for them: `prepare-policy`, `accept-image`, `raise-floor`, `accept-node`, `policy-keys`, and the `c8s allowlist` and `c8s routes` writes. `c8s routes` then signs the write token with the policy key too. With `--policy-key` alone the CLI loads no operator key, and a cluster it has no record of needs `--genesis`. In a set without policy keys, `--policy-key` is refused. The other `c8s ta ha` commands, except `resolve`, do not take `--policy-key`.
-- `accept-node` in a set with policy keys embeds the worker document in each added entry (`launch_file`), and before the first `nodes` entry starts from an empty set: the launch file's nodes are no policy key's word. It refuses a worker image that `c8s verify --policy-pin` would not accept: on TDX, each entry pins MRTD, RTMR[1] and RTMR[2].
-- `genesis --policy-keys` refuses while any pending replica serves no genesis evidence. Before it posts the genesis it verifies every slot's evidence in-process against the `--image-policy-file` build, as a replica does before it starts ([Members and the CA key with policy keys](#members-and-the-ca-key-with-policy-keys)).
+- `--policy-key` signs every entry and every request: `genesis`, `prepare-policy`, `accept-image`, `raise-floor`, `accept-node`, `policy-keys`, `resolve`, `store-credential`, and the `c8s allowlist`, `c8s routes` and `c8s secrets` writes to a replica set. `--operator-key` is refused. The commands that send only reads do not take `--policy-key`.
+- `accept-node` embeds the worker document in each added entry (`launch_file`), and before the first `nodes` entry starts from an empty set: the launch file's nodes are no policy key's word. It refuses a worker image that `c8s verify --policy-pin` would not accept: on TDX, each entry pins MRTD, RTMR[1] and RTMR[2].
+- `genesis` refuses while any pending replica serves no genesis evidence. Before it posts the genesis it verifies every slot's evidence in-process against the `--image-policy-file` build, as a replica does before it starts ([Members and the CA key](#members-and-the-ca-key)).
 - Every command takes `--endpoints`; a write goes through the first replica that serves. `--url` names one replica instead.
 - A set that a majority of the members' running builds are not in is refused without `--force` (U2).
 - `accept-image` and `raise-floor` re-read the chain and retry a write another write beat (409) for up to `--retry-for` (default 1m).
-- `c8s allowlist` and `c8s routes` write to a replica set as chain entries. A replica answers the old `PUT /allowlist` and `PUT /routes` with 409. `c8s secrets put` and `c8s secrets delete` write `secret` entries (see Secrets); `PUT /secrets` is checked like its `/ha` requests under the operator keys its chain names, from the genesis on.
-- The CLI records, per cluster (`--state-dir`, default `c8s/ta-ha` in the user config directory), the genesis and its highest acknowledged confirmed head. It refuses a replica serving a chain without that head, or of another genesis. Without a record, writes require a genesis signed by `--operator-key` or explicitly pinned with `--genesis <hash>`.
+- `c8s allowlist` and `c8s routes` write to a replica set as chain entries. A replica answers the old `PUT /allowlist` and `PUT /routes` with 409. `c8s secrets put` and `c8s secrets delete` write `secret` entries (see Secrets); `PUT /secrets` is checked like its `/ha` requests, under the policy keys in force.
+- The CLI records, per cluster (`--state-dir`, default `c8s/ta-ha` in the user config directory), the genesis and its highest acknowledged confirmed head. It refuses a replica serving a chain without that head, or of another genesis. Without a record, writes require a genesis signed by `--policy-key` or explicitly pinned with `--genesis <hash>`.
 - A write that may have been applied exits 3, as does a `c8s allowlist` write to a single Trust Authority that no answer confirmed. A genesis no answer confirmed exits 3 too and names its hash: once `c8s ta ha status` shows the replicas hold it, pass that hash as `--genesis`. One applied write exits 1 instead: Trust Authority confirmed it, but the local record names another genesis, or another hash at the same seq. The error says so; check `c8s ta ha status` for a fork.
 - A successful CLI write syncs its acknowledged-head record, the state directory and that directory's parent before printing success. Before submitting a write, it creates the state directory if needed, creates and removes a file in it, and syncs it, so an unusable `--state-dir` refuses without submitting. Endpoint selection and genesis discovery can read replica status before this check. `genesis` also reads the cluster's record first and refuses one of another genesis. `resolve` durably saves its in-progress plan before sending a resolution. Concurrent commands retain the highest acknowledged head; retrying an equal or older head persists that record again. If Trust Authority accepts a write but the local record is not saved, the command exits 3 and names the accepted head. The new record may already be visible despite that error.
 - Keep `--state-dir` on persistent, trusted local storage that supports file and directory sync. Its path must remain stable during use. The CLI needs read and write access to the state directory and read access to every physical ancestor through the filesystem root. Each directory must support sync. On preparation and every record save, it syncs this directory chain even when it already exists, including directories left by an interrupted or failed attempt. Symlinks and their lexical parent directories must already be durable. The `.chain` cache remains best effort; it does not replace the acknowledged-head record.
@@ -419,12 +408,10 @@ predecessor independently too. Replace the uppercase placeholders:
 c8s ta ha prepare-policy \
   --url https://TA_HOST:PORT --image-policy-file ta-pin.json \
   --state-dir durable-state --cluster CLUSTER --genesis GENESIS_HASH \
-  --expect-head SEQ:HEAD_HASH --operator-key operator.pem \
+  --expect-head SEQ:HEAD_HASH --policy-key policy.pem \
   --file canonical-policy.json --policy-sha256 POLICY_SHA256 \
   --out policy.entry.json
 ```
-
-In a set whose genesis names policy keys, pass `--policy-key policy.pem` in place of `--operator-key`.
 
 The command requires attested HTTPS under the supplied Trust Authority pins and refuses
 `--insecure`. It checks the target, expected head and remembered acknowledged
@@ -469,7 +456,7 @@ their exact bodies and signatures. A missing type has no entry in the verified
 log; `{}` identifies a bootstrap log without either type. These entries describe
 the held predecessor and do not establish confirmation. An already-held candidate is refused;
 use observation for accepted history. Validation sends only GETs, loads no
-operator key and leaves the artifact, records and cache unchanged.
+key and leaves the artifact, records and cache unchanged.
 
 This does not confirm the predecessor or candidate, reserve a position, or prove
 Git review or application readiness. Deployment tooling must independently check
@@ -482,7 +469,7 @@ checks belong to publication. Any failed validation withholds JSON and exits 1.
 
 Transfer the reviewed entry file to the delivery machine. Supply the cluster,
 trusted genesis, Trust Authority image pins and original predecessor independently of that
-file. The delivery machine needs no operator private key:
+file. The delivery machine needs no private key:
 
 ```sh
 c8s ta ha submit-policy \
@@ -492,14 +479,13 @@ c8s ta ha submit-policy \
 ```
 
 Submission verifies the policy log, the recorded acknowledged-head floor and the
-entry's signature under the keys in force at its predecessor: the policy keys
-in a chain with policy keys, the operator keys otherwise. It requires
+entry's signature under the policy keys in force at its predecessor. It requires
 attested HTTPS and sends the file's exact bytes without rewriting or signing.
 It leaves the input file and verified-chain cache unchanged.
 Without a record for the cluster, submission is first use and checks no
 acknowledged-head floor.
 
-An exact retry is allowed after later policies or operator-key rotation. Keep
+An exact retry is allowed after later policies or a policy key rotation. Keep
 `--expect-head` at the artifact's original predecessor. Finding the entry in the
 log does not establish success: Trust Authority must freshly confirm that entry, and the CLI
 must persist its acknowledgement. A retry confirms the original entry; it does
@@ -522,7 +508,7 @@ c8s ta ha observe-policy \
 ```
 
 The independent pins and predecessor have the same meaning as for submission.
-Observation sends only reads and needs no operator key. It verifies exact body
+Observation sends only reads and needs no key. It verifies exact body
 and signature membership, then requires a fresh, serving replica to report a
 matching held head and recorded confirmation of the entry or a descendant.
 With `--endpoints`, it checks replicas in order until one supplies a verified
@@ -595,8 +581,8 @@ A set of more than one replica holds only operator-written secrets; a workload t
 - Secrets are bound to the set's CA key: losing every replica, or a re-root, loses them as it loses everything else. The sealed values are in the store alone, which no replica writes forward: a store that loses one loses that secret until `c8s secrets put --overwrite` writes it again.
 - A replica refuses a `secret` entry naming a value its store does not hold or that does not open for the path, so a path keeps the value it had.
 - A `put` seals the value before it writes the entry. If the entry is refused, the sealed value stays in the store, released by no entry: resolve the cause the error names, then run the command again (`--overwrite` only to replace the value a path holds). If the write may have been applied (exit 3), check `c8s ta ha status` first, as for any write. The store collects no sealed value, so each such attempt, each replaced value and each deleted one stays there.
-- A value is bounded by `--secrets-max-value-bytes`, and `PUT /secrets` is checked under the chain's operator keys.
-- The `--mesh-ca` check covers the request that carries the value. The `secret` entry carries the path and the hash only; it is written as any `c8s ta ha` entry is, signed by an operator key on a chain the CLI verified.
+- A value is bounded by `--secrets-max-value-bytes`, and `PUT /secrets` is checked under the policy keys in force: `c8s secrets put --policy-key` signs it.
+- The `--mesh-ca` check covers the request that carries the value. The `secret` entry carries the path and the hash only; it is written as any `c8s ta ha` entry is, signed by `--policy-key` on a chain the CLI verified.
 - A `secret` entry is checked for its path alone, not against a grant. A path no workload entry's grant covers is held and released to no one ([secrets.md](secrets.md#what-the-ta-checks)).
 - A replica or a worker built before `secret` entries refuses a chain that holds one. Write the first only once every replica and worker runs a build that reads them.
 - `c8s volume create` against a set builds the volume and escrows its key, then asks you to store the key with `c8s secrets put`.

@@ -175,16 +175,15 @@ func TestPublicationRefresh(t *testing.T) {
 	}
 }
 
-// Without route publication the chain, which carries the route manifest, is
-// not relayed; the mesh CA evidence still is.
-func TestRelayPublishesTheChainOnlyWithTheRoutes(t *testing.T) {
-	ta := &fakeTA{answers: map[string]string{taha.ChainPath + "?from=0": `{}`, taha.CAEvidencePath: `{}`}}
-	ts := relayServerPublishing(t, ta, false)
-	if resp, _ := relayGet(t, ts.URL+logPath); resp.StatusCode != http.StatusNotFound {
-		t.Errorf("GET %s without route publication = %d, want 404", logPath, resp.StatusCode)
-	}
-	if resp, _ := relayGet(t, ts.URL+caEvidencePath); resp.StatusCode != http.StatusOK {
-		t.Errorf("GET %s without route publication = %d, want 200", caEvidencePath, resp.StatusCode)
+// Without route publication the chain and the mesh CA evidence are still
+// relayed: a client verifies the cluster from them alone.
+func TestRelayPublishesTheChainWithoutTheRoutes(t *testing.T) {
+	ta := signedChain(t, 1, 10)
+	ts := relayServerPublishing(t, &fakeTA{chain: ta.entries, answers: map[string]string{taha.CAEvidencePath: `{}`}}, false)
+	for _, path := range []string{logPath, caEvidencePath} {
+		if resp, _ := relayGet(t, ts.URL+path); resp.StatusCode != http.StatusOK {
+			t.Errorf("GET %s without route publication = %d, want 200", path, resp.StatusCode)
+		}
 	}
 }
 

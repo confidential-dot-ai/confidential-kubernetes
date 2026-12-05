@@ -36,8 +36,9 @@ type Config struct {
 	Endpoints []string
 	// Self is this replica's slot; -1 learns it (Run, learnSlot).
 	Self int
-	// OperatorKeys are the launch file's: a genesis must be signed by one.
-	OperatorKeys []*ecdsa.PublicKey
+	// LaunchKeys are the launch file's: a genesis must be signed by one, and
+	// they authorize requests until the replica holds a chain.
+	LaunchKeys []*ecdsa.PublicKey
 	// Gossip is T: a replica refuses without answers from a majority to
 	// pings it sent within T.
 	Gossip       time.Duration
@@ -67,10 +68,10 @@ type Config struct {
 	// nil serves no genesis evidence and no mesh CA evidence.
 	Attest func(ctx context.Context, reportData []byte) ([]byte, error)
 	// VerifyEvidence checks evidence Attest returned against pins and the
-	// report data. A chain with policy keys starts only with it.
+	// report data. A chain starts only with it.
 	VerifyEvidence func(ctx context.Context, pins armtls.Pins, evidence, reportData []byte) error
 	// LaunchChain is the ta.chain pin ("<seq>:<hash>") of a node launch
-	// file. A chain with policy keys takes a nodes entry only with it.
+	// file. A chain takes a nodes entry only with it.
 	LaunchChain func(launchFile []byte) (string, error)
 }
 
@@ -145,8 +146,8 @@ type Replica struct {
 	caEvidence *published.CAEvidence
 	// evidence is a pending replica's genesis evidence (attestGenesis).
 	evidence []byte
-	// resolutions are the signed resolutions of a chain with policy keys
-	// whose seq-1 the chain holds; they travel with a handoff.
+	// resolutions are the signed resolutions whose seq-1 the chain holds;
+	// they travel with a handoff.
 	resolutions []SignedResolution
 }
 
@@ -729,7 +730,7 @@ func (r *Replica) swap(ctx context.Context, entry func(*cdschain.State) (cdschai
 				err = r.cfg.Validate(b)
 			}
 		}
-		if err == nil && next.PolicyKeys != nil && b.Type == cdschain.TypeNodes {
+		if err == nil && b.Type == cdschain.TypeNodes {
 			err = r.checkNodePins(b)
 		}
 		if err != nil {
@@ -817,18 +818,12 @@ func (r *Replica) commit(ctx context.Context, entry func(*cdschain.State) (cdsch
 	return next, confirmed, nil
 }
 
-// Resolve settles a fork at seq: a replica holding drop there drops its
-// entries from seq on; every replica (also one behind seq) then ignores
-// drop's branch and clears its halt. The caller (the operator CLI) has
-// checked that nothing dropped was answered done. A chain with policy keys
-// takes only a signed resolution (ResolveSigned).
-func (r *Replica) Resolve(seq uint64, keep, drop cdschain.Hash) error {
-	return r.ResolveSigned(SignedResolution{Seq: seq, Keep: keep, Drop: drop})
-}
-
-// ResolveSigned is Resolve, which in a chain with policy keys also needs
-// res signed by a policy key in force at seq-1, and a replica that holds an
-// entry at seq halted on the fork between keep and drop there.
+// ResolveSigned settles a fork at seq: a replica holding drop there drops
+// its entries from seq on; every replica (also one behind seq) then ignores
+// drop's branch and clears its halt. res must be signed by a policy key in
+// force at seq-1, and a replica that holds an entry at seq must be halted on
+// the fork between keep and drop there. The caller (the operator CLI) has
+// checked that nothing dropped was answered done.
 func (r *Replica) ResolveSigned(res SignedResolution) error {
 	seq, keep, drop := res.Seq, res.Keep, res.Drop
 	r.mu.Lock()
@@ -839,14 +834,11 @@ func (r *Replica) ResolveSigned(res SignedResolution) error {
 	if seq == 0 {
 		return fmt.Errorf("%w: the genesis cannot be dropped; re-root instead", ErrInvalid)
 	}
-	signed := r.state.PolicyKeys != nil
-	if signed {
-		if err := verifyResolution(r.cfg.Cluster, r.chain, res); err != nil {
-			return err
-		}
-		if uint64(len(r.chain)) > seq && !r.forkIsLocked(seq, keep, drop) {
-			return fmt.Errorf("%w: this replica holds an entry at seq %d and is not halted on the fork between %s and %s", ErrInvalid, seq, keep, drop)
-		}
+	if err := verifyResolution(r.cfg.Cluster, r.chain, res); err != nil {
+		return err
+	}
+	if uint64(len(r.chain)) > seq && !r.forkIsLocked(seq, keep, drop) {
+		return fmt.Errorf("%w: this replica holds an entry at seq %d and is not halted on the fork between %s and %s", ErrInvalid, seq, keep, drop)
 	}
 	// A replica holding the dropped entry drops it, whether or not it saw
 	// the kept one; one holding a third entry at seq refuses (an operator
@@ -876,10 +868,10 @@ func (r *Replica) ResolveSigned(res SignedResolution) error {
 	}
 	r.dropped[drop] = seq
 	// A signature names one fork: it clears no halt on another.
-	if !signed || r.forkIsLocked(seq, keep, drop) {
+	if r.forkIsLocked(seq, keep, drop) {
 		r.fork = nil
 	}
-	if signed && !slices.ContainsFunc(r.resolutions, func(s SignedResolution) bool {
+	if !slices.ContainsFunc(r.resolutions, func(s SignedResolution) bool {
 		return s.Seq == seq && s.Keep == keep && s.Drop == drop
 	}) {
 		r.resolutions = append(r.resolutions, res)

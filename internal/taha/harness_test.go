@@ -64,9 +64,11 @@ type set struct {
 	nodes        []*node // by slot; a replaced slot points at the new instance
 	store        *Memory
 	storeTimeout time.Duration
-	operator     *ecdsa.PrivateKey
-	opPEM        string
-	genesis      cdschain.Entry
+	// policy is the launch key, which signs the genesis and every entry but
+	// a member entry.
+	policy    *ecdsa.PrivateKey
+	policyPEM string
+	genesis   cdschain.Entry
 	// onAttested runs before each attested request.
 	onAttested func(*http.Request)
 	// replay answers every gossip call to a slot it names with the first
@@ -77,8 +79,6 @@ type set struct {
 	forge func(slot int, n *Note) *ecdsa.PrivateKey
 	// unslotted boots replicas that are not told their slot.
 	unslotted bool
-	// policy signs the policy entries of a chain with policy keys.
-	policy *ecdsa.PrivateKey
 }
 
 func endpoints(n int) []string {
@@ -97,8 +97,8 @@ func newSet(t *testing.T, n int, builds ...string) *set {
 func newSetWithStoreTimeout(t *testing.T, n int, timeout time.Duration, builds ...string) *set {
 	t.Helper()
 	s := &set{t: t, store: NewMemory(), storeTimeout: timeout}
-	s.operator = newKey(t)
-	s.opPEM, _ = cdschain.PublicKeyPEM(&s.operator.PublicKey)
+	s.policy = newKey(t)
+	s.policyPEM, _ = cdschain.PublicKeyPEM(&s.policy.PublicKey)
 	s.nodes = make([]*node, n)
 	for slot := range n {
 		b := buildA
@@ -132,8 +132,8 @@ func (s *set) boot(slot int, b string) *node {
 	}
 	n.Replica, err = New(Config{
 		Cluster: "lane", Endpoints: endpoints(len(s.nodes)), Self: self,
-		OperatorKeys: []*ecdsa.PublicKey{&s.operator.PublicKey},
-		Gossip:       T, PeerTimeout: T, StoreTimeout: s.storeTimeout, WarnEntries: 3,
+		LaunchKeys: []*ecdsa.PublicKey{&s.policy.PublicKey},
+		Gossip:     T, PeerTimeout: T, StoreTimeout: s.storeTimeout, WarnEntries: 3,
 		Mesh: mesh,
 		Peer: &http.Client{Transport: s.transport(n, nil)},
 		Attested: func(pins armtls.Pins) (*http.Client, error) {
@@ -289,47 +289,81 @@ func (s *set) start(builds ...string) []string {
 	if len(builds) == 0 {
 		builds = []string{buildA}
 	}
-	g := cdschain.Genesis{Endpoints: endpoints(len(s.nodes)), OperatorKeys: s.opPEM}
-	for _, n := range s.nodes {
-		p, err := n.Pending(true)
-		if err != nil || p == nil {
-			s.t.Fatalf("not pending: %v", err)
-		}
-		g.Members = append(g.Members, p.Member)
-		if g.CAKey == "" {
-			g.CAKey = p.CAKey
-		}
-	}
-	for i, b := range builds {
-		g.Accepted = append(g.Accepted, cdschain.Build{Measurements: b, Version: fmt.Sprintf("v1.%d.0", i)})
-	}
-	payload, _ := json.Marshal(g)
-	s.genesis = s.sign(cdschain.Body{Cluster: "lane", Type: cdschain.TypeGenesis, Payload: payload})
+	s.genesis = s.genesisOf(builds, nil)
 	if err := s.nodes[0].Start(Handoff{Entries: []cdschain.Entry{s.genesis}}); err != nil {
 		s.t.Fatal(err)
 	}
 	return builds
 }
 
+// genesisOf signs a genesis accepting builds over the pending replicas, with
+// each slot's evidence as the replica serves it; edit changes it first.
+func (s *set) genesisOf(builds []string, edit func(*cdschain.Genesis)) cdschain.Entry {
+	s.t.Helper()
+	g := cdschain.Genesis{Endpoints: endpoints(len(s.nodes)), PolicyKeys: s.policyPEM}
+	for i, b := range builds {
+		g.Accepted = append(g.Accepted, cdschain.Build{Measurements: b, Version: fmt.Sprintf("v1.%d.0", i)})
+	}
+	for slot := range s.nodes {
+		var p *Pending
+		s.waitFor(fmt.Sprintf("the genesis evidence of slot %d", slot), func() bool {
+			p, _ = s.node(slot).Pending(true)
+			return p != nil && p.Evidence != nil
+		})
+		g.Members = append(g.Members, p.Member)
+		g.Evidence = append(g.Evidence, cdschain.Evidence{Slot: slot, Evidence: p.Evidence})
+		if slot == 0 {
+			g.CAKey = p.CAKey
+		}
+	}
+	if edit != nil {
+		edit(&g)
+	}
+	payload, _ := json.Marshal(g)
+	return s.sign(cdschain.Body{Cluster: "lane", Type: cdschain.TypeGenesis, Payload: payload})
+}
+
 func (s *set) sign(b cdschain.Body) cdschain.Entry {
 	s.t.Helper()
-	e, err := cdschain.Sign(s.operator, b)
+	e, err := cdschain.Sign(s.policy, b)
 	if err != nil {
 		s.t.Fatal(err)
 	}
 	return e
 }
 
-// entry is an operator-keys entry after head; variants differ in content.
+// entry is a policy-keys entry after head naming the set's policy key;
+// variants differ in content.
 func (s *set) entry(after cdschain.Head, variant int) cdschain.Entry {
 	s.t.Helper()
-	extra := s.opPEM
+	keys := s.policyPEM
 	for range variant {
 		k, _ := cdschain.PublicKeyPEM(&newKey(s.t).PublicKey)
-		extra += k
+		keys += k
 	}
-	payload, _ := json.Marshal(cdschain.OperatorKeys{Keys: extra})
-	return s.sign(cdschain.Body{Cluster: "lane", Seq: after.Seq + 1, Prev: after.Hash, Type: cdschain.TypeOperatorKeys, Payload: payload})
+	payload, _ := json.Marshal(cdschain.PolicyKeys{Keys: keys})
+	return s.sign(cdschain.Body{Cluster: "lane", Seq: after.Seq + 1, Prev: after.Hash, Type: cdschain.TypePolicyKeys, Payload: payload})
+}
+
+// resolve has n settle the fork at seq under the set's policy key.
+func (s *set) resolve(n *node, seq uint64, keep, drop cdschain.Hash) error {
+	s.t.Helper()
+	sig, err := SignResolution(s.policy, "lane", seq, keep, drop)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	return n.ResolveSigned(SignedResolution{Seq: seq, Keep: keep, Drop: drop, PolicySig: sig})
+}
+
+// dropHeld halts n on a fork at seq between its entry mine and another, and
+// resolves it dropping mine: a replica takes a resolution of a seq it holds
+// only while halted on that fork.
+func (s *set) dropHeld(n *node, seq uint64, mine cdschain.Hash) error {
+	s.t.Helper()
+	n.mu.Lock()
+	n.haltLocked(Fork{Seq: seq, Mine: mine, Theirs: cdschain.Hash{7}})
+	n.mu.Unlock()
+	return s.resolve(n, seq, cdschain.Hash{7}, mine)
 }
 
 func (s *set) accepted(after cdschain.Head, builds ...string) cdschain.Entry {
