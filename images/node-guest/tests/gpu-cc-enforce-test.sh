@@ -1,7 +1,8 @@
 #!/bin/bash
 # Unit test for gpu-cc-enforce.sh: a GPU-less boot is a no-op, every CC-on
 # wording passes, and any GPU with CC off (checked per device, so one CC-off
-# GPU among several still fails the gate), an unparseable status, a dead
+# GPU among several still fails the gate), devtools mode, a multi-GPU guest
+# outside NVLE, an unparseable status, a dead
 # driver, or a failed/partial attestation fails the gate. A staged
 # nvidiaGPUModels list of [] refuses any NVIDIA PCI function; a non-empty one
 # also requires every PCI GPU to attest under a listed raw model. Root-free:
@@ -38,9 +39,12 @@ set_vendor() { # set_vendor HEXID
 # `--query-gpu=index,uuid` and `--query-gpu=uuid` list $SMI_GPUS (default:
 # number of OUTPUTs) GPUs; `--query-gpu=pci.bus_id,uuid` lists the bus ids in
 # $WORK/smi-bus-ids, and `-i BUS_ID` selects the OUTPUT of that line's index.
+# `conf-compute -d -i N` and `-mgm -i N` print devtools off and NVLE unless
+# smi_setting overrides them.
 stub_smi() {
     local rc=$1; shift
     local n=$#
+    rm -f "$WORK/smi-d" "$WORK/smi-mgm"
     {
         echo '#!/bin/sh'
         echo 'echo "$*" >> "'"$WORK/smi-calls"'"'
@@ -49,6 +53,13 @@ stub_smi() {
         echo '--query-gpu=uuid) i=0; while [ $i -lt '"${SMI_GPUS:-$n}"' ]; do echo "GPU-$i"; i=$((i+1)); done; exit 0 ;;'
         echo '--query-gpu=pci.bus_id,uuid) i=0; while read -r b; do echo "$b, GPU-$i"; i=$((i+1)); done < "'"$WORK/smi-bus-ids"'"; exit 0 ;;'
         echo 'esac'
+        echo 'if [ "$1" = conf-compute ] && [ "$3" = -i ] && { [ "$2" = -d ] || [ "$2" = -mgm ]; }; then'
+        echo '  id=$4'
+        echo '  case "$id" in *:*) id=$(grep -nxF "$id" "'"$WORK/smi-bus-ids"'" | cut -d: -f1); id=$((id-1)) ;; esac'
+        echo '  f="'"$WORK/smi"'$2"'
+        echo '  if [ -e "$f" ]; then line=$(sed -n "$((id+1))p" "$f"); [ -n "$line" ] || line=$(sed -n 1p "$f"); echo "$line"; exit 0; fi'
+        echo '  case "$2" in -d) echo "DevTools Mode: OFF" ;; -mgm) echo "Multi-GPU Mode: NVLE" ;; esac; exit 0'
+        echo 'fi'
         echo 'if [ "$1 $2" = "conf-compute -f" ] && [ "$3" = "-i" ]; then'
         echo '  id=$4'
         echo '  case "$id" in *:*) id=$(grep -nxF "$id" "'"$WORK/smi-bus-ids"'" | cut -d: -f1); [ -n "$id" ] || { echo "No devices were found"; exit 6; }; id=$((id-1)) ;; esac'
@@ -66,6 +77,13 @@ stub_smi() {
         echo "exit $rc"
     } > "$WORK/bin/nvidia-smi"
     chmod +x "$WORK/bin/nvidia-smi"
+}
+
+# smi_setting FLAG LINE... — `conf-compute FLAG -i N` prints LINE[N] (or
+# LINE[0] if N has no LINE of its own).
+smi_setting() {
+    local flag=$1; shift
+    printf '%s\n' "$@" > "$WORK/smi$flag"
 }
 
 # The curl stub serves $WORK/api/<endpoint>.{code,body}; a missing file is a
@@ -215,6 +233,42 @@ ok "fails when fewer GPUs attested than enumerated" not run_enforce
 ok "names the cause" stderr_has "gpus=1 want=2"
 api verify 200 "$(verdict 2)"
 ok "passes once both attest (the NVSwitch does not count)" run_enforce
+
+CASE="devtools mode"
+SMI_GPUS=1 stub_smi 0 "CC status: ON"
+all_up
+smi_setting -d "DevTools Mode: ON"
+ok "fails" not run_enforce
+ok "names the cause" stderr_has "GPU 0 (GPU-0) has DevTools Mode: ON, need off"
+
+CASE="one of two gpus in devtools mode"
+SMI_GPUS=2 stub_smi 0 "CC status: ON"
+SMI_GPUS=2 all_up
+smi_setting -d "DevTools Mode: OFF" "DevTools Mode: ON"
+ok "fails when any GPU is in devtools mode" not run_enforce
+ok "names the offending GPU" stderr_has "GPU 1 (GPU-1) has DevTools Mode: ON"
+
+CASE="unparseable devtools mode"
+SMI_GPUS=1 stub_smi 0 "CC status: ON"
+all_up
+smi_setting -d "Not Supported"
+ok "fails" not run_enforce
+ok "names the cause" stderr_has "cannot parse devtools mode"
+
+CASE="multi-gpu mode"
+SMI_GPUS=2 stub_smi 0 "CC status: ON"
+SMI_GPUS=2 all_up
+ok "two GPUs in NVLE pass" run_enforce
+ok "asks each GPU for its multi-GPU mode" grep -qx "conf-compute -mgm -i 1" "$WORK/smi-calls"
+for mode in "Protected PCIe" "None"; do
+    smi_setting -mgm "Multi-GPU Mode: NVLE" "Multi-GPU Mode: $mode"
+    ok "fails when one GPU is in $mode" not run_enforce
+    ok "names the offending GPU ($mode)" stderr_has "GPU 1 (GPU-1) has Multi-GPU Mode: $mode, need nvle"
+done
+SMI_GPUS=1 stub_smi 0 "CC status: ON"
+all_up
+smi_setting -mgm "Multi-GPU Mode: None"
+ok "a single GPU needs no NVLE" run_enforce
 
 # ---- nvidiaGPUModels staged by the worker document ----
 
