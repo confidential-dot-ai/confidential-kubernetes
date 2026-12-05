@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -234,6 +235,37 @@ func TestLoad(t *testing.T) {
 		if _, err := Load(dir, teetypes.FamilyTDX, trustedRoot); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: Load = %v, want an error containing %q", name, err, tc.want)
 		}
+	}
+}
+
+// LoadImages returns the images of an application release signed by a
+// workflow the identity matches, and refuses any other signer or edit.
+func TestLoadImages(t *testing.T) {
+	const identity = `^https://github\.com/confidential-dot-ai/confidential-inference/\.github/workflows/release-bundle\.yml@refs/tags/v[0-9.]+$`
+	dir := t.TempDir()
+	for _, name := range []string{"release-bundle.json", "release-bundle.sigstore.json"} {
+		raw, err := os.ReadFile(filepath.Join("testdata", "app-v0.20.3", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), raw, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path := filepath.Join(dir, "release-bundle.json")
+	digests, err := LoadImages(path, identity, trustedRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(digests) != 10 || !slices.Contains(digests, "sha256:abc1bfbbd9776dd821de097c3f1a243f616dea6f81141dcb23b8877bc1fb4491") {
+		t.Errorf("LoadImages = %v, want the release's 10 images, the gateway among them", digests)
+	}
+	if _, err := LoadImages(path, `^https://github\.com/example/`, trustedRoot); err == nil || !strings.Contains(err.Error(), "signature of") {
+		t.Errorf("LoadImages under another identity = %v, want the signature refused", err)
+	}
+	rewrite(t, path, "abc1bfbb", "abc1bfbc")
+	if _, err := LoadImages(path, identity, trustedRoot); err == nil || !strings.Contains(err.Error(), "signature of") {
+		t.Errorf("LoadImages of an edited release = %v, want the signature refused", err)
 	}
 }
 

@@ -1,0 +1,126 @@
+{
+  "c8s": {
+    "componentSet": {
+      "asset": "component-set-tdx.json",
+      "sha256": "sha256:507ab0bb9aed9216c77f5bac019d451ca328d41422cef9c2b42640407337b261",
+      "version": "0.124.3"
+    },
+    "coreImages": [
+      "ghcr.io/confidential-dot-ai/armtls-mesh@sha256:a3c59c1fddb2233f6174b3f7007b11ca1e01170f75fa2b6b9f501f4f4f9d64df",
+      "ghcr.io/confidential-dot-ai/c8s-operator@sha256:5daacd939d43c24981285befd6b2863f3dcf23653bd0094bcff67e321b93107c",
+      "ghcr.io/confidential-dot-ai/nri-image-policy@sha256:7f75285503414094ac8fad8ec064bc7288d197366280b394afa98e2b5b97afbf",
+      "ghcr.io/confidential-dot-ai/volumed@sha256:e67caffdbcf7723e28c7a96f2c0d312b9db9ee09bb3ad75b54d4b38cbd73fc12",
+      "nginx/nginx-unprivileged@sha256:8432c57ac86f178741af2b89948bd9087cb9df1c415bc1ab4d23735c4f0e3e61"
+    ],
+    "release": "v0.124.3",
+    "seedImages": [
+      "ghcr.io/confidential-dot-ai/armtls-mesh@sha256:a3c59c1fddb2233f6174b3f7007b11ca1e01170f75fa2b6b9f501f4f4f9d64df",
+      "ghcr.io/confidential-dot-ai/c8s-operator@sha256:5daacd939d43c24981285befd6b2863f3dcf23653bd0094bcff67e321b93107c",
+      "ghcr.io/confidential-dot-ai/volumed@sha256:e67caffdbcf7723e28c7a96f2c0d312b9db9ee09bb3ad75b54d4b38cbd73fc12",
+      "nginx/nginx-unprivileged@sha256:8432c57ac86f178741af2b89948bd9087cb9df1c415bc1ab4d23735c4f0e3e61"
+    ],
+    "sourceCommit": "4bcbc40b7489adc246aa5c634240bd8d2d049940"
+  },
+  "chart": {
+    "archiveSha256": "sha256:d06ccd2cab448445c6f645d9aeacad9f81eea0b0efec514450c9daa398f51fce",
+    "name": "confidential-inference",
+    "reference": "ghcr.io/confidential-dot-ai/confidential-inference/charts/confidential-inference:0.20.3",
+    "sha256": "sha256:87ae02c233147453706187130f008b6b8c154051817e97cefa8a17f506af6ab7",
+    "version": "0.20.3"
+  },
+  "confidentialSglang": {
+    "images": {
+      "engine": {
+        "buildDigests": [
+          "sha256:8d5c1b2aae5308679d7003c15fa9f4d0913926b50bc16561fb97791985d7eaa9",
+          "sha256:8d5c1b2aae5308679d7003c15fa9f4d0913926b50bc16561fb97791985d7eaa9"
+        ],
+        "reference": "ghcr.io/confidential-dot-ai/confidential-sglang/engine@sha256:8d5c1b2aae5308679d7003c15fa9f4d0913926b50bc16561fb97791985d7eaa9"
+      },
+      "router": {
+        "buildDigests": [
+          "sha256:5132b77a83a0d3aafc937ec8b1b5574df67d253a179ff6ad7317f7127ecafc14",
+          "sha256:5132b77a83a0d3aafc937ec8b1b5574df67d253a179ff6ad7317f7127ecafc14"
+        ],
+        "reference": "ghcr.io/confidential-dot-ai/confidential-sglang/router@sha256:5132b77a83a0d3aafc937ec8b1b5574df67d253a179ff6ad7317f7127ecafc14"
+      }
+    },
+    "layouts": {
+      "dsv41": "sha256:61337a9ba8160d640e002523bd5c3a3667ffbc4e3ef105fc2dcfb5159edaa25a",
+      "dsv41-1m": "sha256:a392d3e3cb36ac3e114583d62e580eab9981084ed6319ea95d4872701372233b",
+      "dsv41-1m-ced": "sha256:2834f0ec570d11d2bcea1fc6be91ecc8b5b377b44ffa5bacb2bc1882a942987e",
+      "dsv41-262k": "sha256:7cfd91c35446ebc762e158844c798ad54f45a066e5096339f17720f5f86ae420",
+      "dsv41-b200-1m": "sha256:15d9965668830f74ec2876d6a577c388fcfa4ebc3c25d73988abc742caade9c2",
+      "dsv41-b300-1m": "sha256:3d768dd9ed58ab463d889b7834f3b5ed68daf33cd22bdee4f032cf8be3a001d6",
+      "dsv41-b300-1m-ced": "sha256:cca28d0ff5ba95214251a75f35e949cdd0f63f7b7a8d8f209c226dbb603eb077",
+      "dsv41-b300-4x-ced": "sha256:01aac9c8cacefbe3219908aa053ddbee7a3f00b274625faaa10e04f7fff9af59"
+    },
+    "record": "images-b642a75963fb",
+    "recordAsset": "images-b642a75963fb.json",
+    "recordSha256": "sha256:4b9eb30d9735e07ffb1f81134b3661e07817225b75b882a81bd1ebf292438ee9",
+    "repository": "confidential-dot-ai/confidential-sglang",
+    "runId": 47399486255,
+    "sourceCommit": "b642a75963fbd629c4eb1ba528ce2c06030cf01a"
+  },
+  "imagePublication": {
+    "artifact": "image-publication-manifest.json",
+    "baseRef": "v0.20.2",
+    "baseRefCommit": "6d2014590dc032e4f3b8c8d40285eb650f4a1e6b",
+    "images": {
+      "ghcr.io/confidential-dot-ai/confidential-inference/gateway": "sha256:abc1bfbbd9776dd821de097c3f1a243f616dea6f81141dcb23b8877bc1fb4491",
+      "ghcr.io/confidential-dot-ai/confidential-inference/maintenance-gateway": "sha256:c72bd478d04f585c81df67ed7ed3a2300c7110558738806833d7dffba5f4957c"
+    },
+    "manifestSha256": "sha256:c5e3a8224c412d6705a12ab0ed16fdb0fd2b8c4ec1d14e60131aacd615070567",
+    "sourceCommit": "036a9a9cceddbe3a43a4997b53875053bd22de7f"
+  },
+  "images": {
+    "c8sOperator": "ghcr.io/confidential-dot-ai/c8s-operator@sha256:5daacd939d43c24981285befd6b2863f3dcf23653bd0094bcff67e321b93107c",
+    "confidentialSglangEngine": "ghcr.io/confidential-dot-ai/confidential-sglang/engine@sha256:8d5c1b2aae5308679d7003c15fa9f4d0913926b50bc16561fb97791985d7eaa9",
+    "confidentialSglangRouter": "ghcr.io/confidential-dot-ai/confidential-sglang/router@sha256:5132b77a83a0d3aafc937ec8b1b5574df67d253a179ff6ad7317f7127ecafc14",
+    "gateway": "ghcr.io/confidential-dot-ai/confidential-inference/gateway@sha256:abc1bfbbd9776dd821de097c3f1a243f616dea6f81141dcb23b8877bc1fb4491",
+    "kubeStateMetrics": "registry.k8s.io/kube-state-metrics/kube-state-metrics@sha256:44cfc22900bf545fb9a073adea2132b80558b7e9b6a6f687a8f23b4d7fc438c9",
+    "nodeExporter": "quay.io/prometheus/node-exporter@sha256:d00a542e409ee618a4edc67da14dd48c5da66726bbd5537ab2af9c1dfc442c8a",
+    "rolloutClient": "ghcr.io/confidential-dot-ai/confidential-inference/rollout-client@sha256:d83c79d4826ca0b5a5fd6522e2c4aa53f305d61e4c16847e3d9207ea9578beec",
+    "sglangConfidential": "ghcr.io/confidential-dot-ai/confidential-inference/sglang-confidential@sha256:54102b03b1c966f149da0448b40c2c74fd2999b0f569f52a0c454e87a43231c3",
+    "sglangRouter": "ghcr.io/confidential-dot-ai/confidential-inference/sglang-router@sha256:5c6838568c8bbe1b4c4993fe0f66de86e5989cd68d664c6edfa21bd502b0fe35",
+    "telemetryCollector": "docker.io/otel/opentelemetry-collector-contrib@sha256:7f22d2a6748110ffb6a59bc0df448bccbf501cdb667d610ede4c61d3863d5849"
+  },
+  "mrtd": "9309eaae9c151e766de0f97b1d1aaeb76b8c8c366080803943fb566521c8f0cf00a142d8b7b0683ed1d42c5a27198ba1",
+  "nodeImage": {
+    "manifestSha256": "sha256:de9f2d7ce47461758f8393deb14310c796459a466504f5150b05d189e886b31f",
+    "reference": "ghcr.io/confidential-dot-ai/guests/worker@sha256:988fe6ef97180e9158e58006f0f3a449bac22553d09b17fabdb17cdc2376048c"
+  },
+  "recipes": {
+    "file": "recipes.json",
+    "recipes": {
+      "deepseek-v41-flash-1m-4xb200": "sha256:78e2f0574aa2009f9b36e083c38141663cb3180fa86dcff0a19b44fa7c92c0c6",
+      "deepseek-v41-flash-1m-4xb300": "sha256:2d9f6cd08faf8d6d2eb036ee28dc2347e903e6798f6c2d57dae835e73b3383b3",
+      "deepseek-v41-flash-262k-4xb200": "sha256:6c5df7bfbb5b036aa01b9344c3dd869703de71ae8c01b9f90a289ab7ea4d032a",
+      "qwen35-0.8b-1xb200": "sha256:66fabe4ee4283fc906258efcc64c532f62b443c7a7ff36bec9ed2a9f3f142e3c"
+    },
+    "sha256": "sha256:fa7a7f958c6ca39723d4354b1b0fe123e825f60a2e130780343b90e937413265"
+  },
+  "release": {
+    "name": "v0.20.3"
+  },
+  "releaseTrust": {
+    "policyPath": "release/trust/release-signing-policy.json",
+    "policySha256": "sha256:8fac498dce2d17c44f191498a352556950c71b9f252e28bb6dbe421462f08a98",
+    "signatureType": "sigstore-keyless"
+  },
+  "rtmr1": "95d4a94f44f9ac42b9d27dcc903c562bb340aaa6a3ebfaec9743de1fb0b10b2750ff54e79f398ea9aad261e8d9ed1171",
+  "rtmr2": "5e3d7ae5b017bbeefd9ec42ca1d1b7f0ee996a9a87e19749cc983b23f928973fa0e3bf9d9b6643b91eed90d543233f1e",
+  "schema": "confidential.ai/release-manifest/v2",
+  "source": {
+    "commit": "036a9a9cceddbe3a43a4997b53875053bd22de7f",
+    "repository": "https://github.com/confidential-dot-ai/confidential-inference"
+  },
+  "sourceLock": {
+    "path": "release/inputs/c8s-source-lock.json",
+    "sha256": "sha256:e291f5b438372ae42c9a6e40ae57048c0069e755bdf918dd8aaf1e76b22bc7e6"
+  },
+  "taImage": {
+    "manifestSha256": "sha256:c7a392d42537eb34f315d06fd3ffda7a7dab0e83c8c876a7fb8bfc8143d8fcd3",
+    "reference": "ghcr.io/confidential-dot-ai/guests/trust-authority@sha256:f321069f0a766838b0b6799646e6394f87d09d1a2943ba0fa5073a031e080ee1"
+  }
+}

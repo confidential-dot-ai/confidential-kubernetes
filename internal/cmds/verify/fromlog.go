@@ -37,10 +37,13 @@ var fromLogRefused = []string{"mesh-ca", "measurements", "measurements-file", "i
 // derives.
 func fromLogConflicts(fs *pflag.FlagSet) error {
 	if !fs.Changed("ta-images") {
-		if fs.Changed("release") || fs.Changed("sigstore-trusted-root") {
-			return errors.New("--release and --sigstore-trusted-root are only valid with --ta-images")
+		if fs.Changed("release") || fs.Changed("sigstore-trusted-root") || fs.Changed("app-release") {
+			return errors.New("--release, --app-release and --sigstore-trusted-root are only valid with --ta-images")
 		}
 		return nil
+	}
+	if fs.Changed("app-release") != fs.Changed("app-release-identity") {
+		return errors.New("--app-release and --app-release-identity require each other")
 	}
 	var refused []string
 	for _, name := range fromLogRefused {
@@ -101,6 +104,13 @@ func deriveFromLog(ctx context.Context, cfg config, status io.Writer) (config, f
 			return cfg, nil, fmt.Errorf("--release %s: %w", dir, err)
 		}
 		trusted.Merge(r)
+	}
+	for _, path := range cfg.appReleases {
+		digests, err := release.LoadImages(path, cfg.appReleaseIdentity, cfg.sigstoreRoot)
+		if err != nil {
+			return cfg, nil, fmt.Errorf("--app-release: %w", err)
+		}
+		trusted.AddImages(digests...)
 	}
 	_, base, err := normalizeTarget(cfg.url, defaultPort(cfg))
 	if err != nil {

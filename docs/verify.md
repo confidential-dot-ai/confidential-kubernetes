@@ -178,6 +178,16 @@ caches at `~/.sigstore/root/tuf-repo-cdn.sigstore.dev/targets/trusted_root.json`
 the statements verify under it offline ([releases.md](releases.md#verify-a-release)). Repeat
 `--release` to accept two releases while a cluster moves between them.
 
+A cluster whose workloads run images of an application, not of C8s, also
+needs that application's signed release, which lists its images:
+`--app-release <file>` (repeatable) with `--app-release-identity <regexp>`.
+The file is JSON whose top-level `images` object maps names to
+`<repository>@sha256:<hex>` references, with its Sigstore bundle beside it as
+`<name>.sigstore.json`. The bundle must verify offline under the trusted root,
+signed through GitHub Actions by a workflow whose certificate identity matches
+the expression; anchor it (`^…$`) to the application's release workflow.
+Those images are then admitted beside the C8s releases'.
+
 The run verifies the chain from its genesis under the rules replicas apply,
 and requires one of `--operator-keys` to have signed the genesis: anyone can
 run an accepted Trust Authority image under a chain of their own, so only
