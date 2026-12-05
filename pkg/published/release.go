@@ -47,6 +47,15 @@ func NewRelease(images []string, seed, componentSet []byte, nodes refvalues.Refe
 	return r, nil
 }
 
+// AddImages admits more image digests (sha256:<hex>), such as those of a
+// signed application release.
+func (r *Release) AddImages(digests ...string) {
+	r.Merge(Release{})
+	for _, d := range digests {
+		r.images[d] = true
+	}
+}
+
 // Merge admits what o admits too, as when a cluster moves between releases.
 func (r *Release) Merge(o Release) {
 	if r.images == nil {

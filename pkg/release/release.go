@@ -162,6 +162,16 @@ func verifyStatement(raw []byte, repository, repositoryID, workflow, bundlePath,
 	if !slices.Contains(signerRepositories, repository) {
 		return fmt.Errorf("repository %q is not one of %s", repository, strings.Join(signerRepositories, ", "))
 	}
+	san, err := verify.NewSANMatcher("https://github.com/"+repository+"/.github/workflows/"+workflow+"@refs/heads/main", "")
+	if err != nil {
+		return err
+	}
+	return verifySigned(raw, bundlePath, trustedRoot, san, certificate.Extensions{SourceRepositoryIdentifier: repositoryID})
+}
+
+// verifySigned checks the bundle signs raw under a GitHub Actions certificate
+// whose SAN san matches and that carries extensions.
+func verifySigned(raw []byte, bundlePath, trustedRoot string, san verify.SubjectAlternativeNameMatcher, extensions certificate.Extensions) error {
 	tr, err := root.NewTrustedRootFromPath(trustedRoot)
 	if err != nil {
 		return fmt.Errorf("sigstore trusted root: %w", err)
@@ -177,15 +187,11 @@ func verifyStatement(raw []byte, repository, repositoryID, workflow, bundlePath,
 	if err != nil {
 		return err
 	}
-	san, err := verify.NewSANMatcher("https://github.com/"+repository+"/.github/workflows/"+workflow+"@refs/heads/main", "")
-	if err != nil {
-		return err
-	}
 	issuer, err := verify.NewIssuerMatcher(signerIssuer, "")
 	if err != nil {
 		return err
 	}
-	identity, err := verify.NewCertificateIdentity(san, issuer, certificate.Extensions{SourceRepositoryIdentifier: repositoryID})
+	identity, err := verify.NewCertificateIdentity(san, issuer, extensions)
 	if err != nil {
 		return err
 	}
@@ -193,6 +199,44 @@ func verifyStatement(raw []byte, repository, repositoryID, workflow, bundlePath,
 		return fmt.Errorf("signature of %s: %w", bundlePath, err)
 	}
 	return nil
+}
+
+// LoadImages verifies the document at path, an application release, and
+// returns the digests of its images: its top-level "images" object, whose
+// values are <repository>@sha256:<hex> references. Its Sigstore bundle sits
+// beside it as <name>.sigstore.json and must verify offline under
+// trustedRoot, signed through GitHub Actions by a workflow whose identity
+// (the certificate SAN) matches the regular expression identity.
+func LoadImages(path, identity, trustedRoot string) ([]string, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read application release: %w", err)
+	}
+	san, err := verify.NewSANMatcher("", identity)
+	if err != nil {
+		return nil, fmt.Errorf("identity: %w", err)
+	}
+	if err := verifySigned(raw, SeedPin{Statement: path}.Bundle(), trustedRoot, san, certificate.Extensions{}); err != nil {
+		return nil, fmt.Errorf("application release %s: %w", path, err)
+	}
+	var doc struct {
+		Images map[string]string `json:"images"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return nil, fmt.Errorf("application release %s: %w", path, err)
+	}
+	if len(doc.Images) == 0 {
+		return nil, fmt.Errorf("application release %s lists no images", path)
+	}
+	var digests []string
+	for name, ref := range doc.Images {
+		_, digest, ok := strings.Cut(ref, "@")
+		if !ok || !strings.HasPrefix(digest, "sha256:") || !hexSHA256.MatchString(strings.TrimPrefix(digest, "sha256:")) {
+			return nil, fmt.Errorf("application release %s: image %s is %q, not <repository>@sha256:<hex>", path, name, ref)
+		}
+		digests = append(digests, digest)
+	}
+	return digests, nil
 }
 
 // The statements Load reads from a release's directory, beside the assets
