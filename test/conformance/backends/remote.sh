@@ -442,7 +442,33 @@ image_env() {
 # Signed writes through the front door's route, as kind's are, not `apply`:
 # that lints against the live document and refuses an entry a broader one
 # shadows, which the TA accepts and scenarios write on purpose.
-allowlist_request() { local url; url="$(ta_url)" || return; http_request "$url" "$@"; }
+#
+# A TA replica set takes a write as a chain entry, which the CLI signs, and
+# answers the route's own write with 409. There the harness's writes go
+# through the CLI's whole-document upload (--force: a scenario's document
+# need not name every component; lint warnings stay warnings), and a
+# scenario's own request to write over the route is unsupported.
+ta_replica_set() {
+    [ "$(curl -sk -o /dev/null -w '%{http_code}' --max-time 15 "$(ta_vm_url)/ha/status")" = 200 ]
+}
+allowlist_request() {
+    local url
+    if [ "$1" != GET ] && ta_replica_set; then return "$UNSUPPORTED"; fi
+    url="$(ta_url)" || return
+    http_request "$url" "$@"
+}
+eval "route_$(declare -f allowlist_replace)"
+allowlist_replace() {
+    local name="$1" entry="${2:-}" doc
+    ta_replica_set || { route_allowlist_replace "$@"; return; }
+    doc="$(scratch)/allowlist-upload.json" || return
+    if [ -n "$entry" ]; then
+        served_allowlist | jq -c --arg n "$name" --slurpfile e "$entry" '.workloads[$n] = $e[0]' > "$doc" || return
+    else
+        served_allowlist | jq -c --arg n "$name" 'del(.workloads[$n])' > "$doc" || return
+    fi
+    al upload "$doc" --force >&2
+}
 
 # The base allowlist is measured into the node image and not readable without
 # a shell, so answer from what it was built from: the system images pinned in
