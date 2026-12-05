@@ -267,7 +267,7 @@ func (t *Transports) build(b routes.Backend, pinned bool) *http.Transport {
 		pool.AddCert(c)
 	}
 	transport.TLSClientConfig = &tls.Config{
-		MinVersion:           tls.VersionTLS12,
+		MinVersion:           tls.VersionTLS12, //nolint:forbidigo // an address backend is the operator's own server, which may speak only TLS 1.2
 		NextProtos:           []string{"http/1.1"},
 		GetClientCertificate: t.clientCertificate,
 		RootCAs:              pool,

@@ -2,6 +2,7 @@ version: "2"
 
 linters:
   enable:
+    - forbidigo
     - unused
   exclusions:
     presets:
@@ -13,7 +14,13 @@ linters:
       - path: '(.+)_test\.go'
         linters:
         - errcheck
+        # Tests stand up TLS 1.2 peers to check they are refused.
+        - forbidigo
   settings:
+    forbidigo:
+      forbid:
+        - pattern: '^tls\.Version(SSL30|TLS1[0-2])$'
+          msg: "use tls.VersionTLS13; a peer we do not run that needs TLS 1.2 takes a justified nolint"
     errcheck:
       exclude-functions:
         - fmt.Sscanf
