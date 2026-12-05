@@ -1,14 +1,3 @@
-// Package policylog verifies the public policy log of a Trust Authority
-// replica set whose genesis names policy keys (docs/ta-ha.md). A client pins
-// the cluster name and the digest of the genesis policy key set, verifies the
-// log from its genesis, and then checks a node's journal, a leaf's head stamp
-// and its own floor against the verified log.
-//
-// The package reads only what a client needs: the envelope and linkage of
-// every entry, the signature and manifest of every policy entry, and the
-// payload members the manifest digests. Replicas check the rest, except the
-// genesis evidence, which they do not verify yet. The golden vectors in
-// testdata are the reference for other implementations.
 package cdschain
 
 import (

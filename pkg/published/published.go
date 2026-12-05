@@ -153,7 +153,7 @@ func (c *Chain) Extend(ctx context.Context, get Getter, base string) error {
 		if state != nil {
 			next = state.Head.Seq + 1
 		}
-		data, err := get(ctx, base+LogPath+"?from="+strconv.FormatUint(next, 10))
+		data, err := get(ctx, PageURL(base, next))
 		if err != nil {
 			return err
 		}
@@ -196,6 +196,11 @@ func (c *Chain) Extend(ctx context.Context, get Getter, base string) error {
 		}
 	}
 	return fmt.Errorf("the chain runs past %d pages", maxPages)
+}
+
+// PageURL is the URL of the page of the chain at base from seq from on.
+func PageURL(base string, from uint64) string {
+	return base + LogPath + "?from=" + strconv.FormatUint(from, 10)
 }
 
 // ReadCAEvidence reads the Trust Authority's mesh CA evidence at base.

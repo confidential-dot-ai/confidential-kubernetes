@@ -126,6 +126,9 @@ type evidence struct {
 	// route is the route digest erd binds (attested modes only; nil
 	// otherwise).
 	route *boundRoute
+	// ca is the transcript-committed CA the leaf chains to (attested modes
+	// only; nil otherwise).
+	ca *x509.Certificate
 }
 
 // platformOrDefault returns p, or "snp" when p is empty (the historical default
@@ -498,6 +501,7 @@ func evidenceFromEndpointJSON(data, expectNonce, expectEK []byte, route *boundRo
 		workload:         workload,
 		workloadErr:      workloadErr,
 		route:            route,
+		ca:               ca,
 	}, nil
 }
 
