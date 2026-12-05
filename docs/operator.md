@@ -279,6 +279,9 @@ reachable names, renewal fires at two thirds of its lifetime, and a covered name
 that stops answering is dropped only in the last sixth — so moving a production
 hostname needs its challenge path on the new router while HTTPS still reaches
 the old one.
+An `acme` router pod is Ready only once the sidecar serves a CA-issued leaf, so
+delayed or failed issuance keeps it un-Ready rather than restarting it; the
+rollout wait in [upgrade.md](upgrade.md#5-run-the-upgrade) includes issuance.
 
 ### PROXY protocol
 
