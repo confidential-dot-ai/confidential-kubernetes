@@ -327,12 +327,17 @@ const (
 	maxRefusedRetryInterval = 5 * time.Minute
 
 	// unnamedBackoffAfter is how many consecutive unnamed renewals run at the
-	// fast poll before it doubles toward --renew-interval. A pod can be
+	// fast poll before it doubles toward maxUnnamedPollInterval. A pod can be
 	// permanently unnamed — a foreign admission, an inventory with no
 	// containers view, an ambiguous match, a main container that never comes
 	// up — and must not run a full attestation every --unnamed-renew-interval
 	// for its whole lifetime.
 	unnamedBackoffAfter = 10
+
+	// maxUnnamedPollInterval caps that backoff. A container that starts late,
+	// after an image pull that took an hour, completes the pod, and the router
+	// cannot reach the pod until its next renewal names it.
+	maxUnnamedPollInterval = time.Minute
 
 	// unnamedFirstPoll is the first delay while the installed leaf is
 	// unnamed; it doubles per unnamed renewal up to --unnamed-renew-interval.
@@ -384,12 +389,13 @@ func unnamedPollInterval(cfg config, g *generation, unnamedRuns int) time.Durati
 		iv *= 2
 	}
 	iv = min(iv, cfg.UnnamedRenewInterval)
-	// Doubling past unnamedBackoffAfter bounds a permanently-unnamed pod to a
-	// handful of fast polls; the caller's clamp lands it on --renew-interval.
-	// The loop cannot run away: it stops at the clamp, so at most log2 steps.
-	for i := 0; i < unnamedRuns-unnamedBackoffAfter && iv < cfg.RenewInterval; i++ {
+	// Doubling past unnamedBackoffAfter bounds the attestations of a
+	// permanently-unnamed pod, up to maxUnnamedPollInterval.
+	ceiling := max(cfg.UnnamedRenewInterval, maxUnnamedPollInterval)
+	for i := 0; i < unnamedRuns-unnamedBackoffAfter && iv < ceiling; i++ {
 		iv *= 2
 	}
+	iv = min(iv, ceiling)
 	// Jitter up to +25% so a fleet of unnamed pods does not renew in lockstep.
 	// Integer division makes the divisor zero for a sub-4ns interval, which
 	// mrand.Int64N panics on.
