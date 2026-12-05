@@ -114,6 +114,8 @@ type config struct {
 	allowlistFile      string
 	meshCA             string
 	taImages           string
+	releases           []string
+	sigstoreRoot       string
 	initDataHex        string
 	allowDebug         bool
 	minTCBBootloader   uint
@@ -250,7 +252,9 @@ responder chose).`,
 	f.StringVar(&cfg.clientDocument, "client-document", "", "file holding the exact client document the target Pod CVM was assigned; the leaf's client document digest must equal SHA-256 of these bytes. Requires --mesh-ca, since the Trust Authority's signature on the leaf is what vouches for the digest"+refusedWithKindTA)
 	f.StringVar(&cfg.workload, "workload", "", "expected matched-workload name on the target's leaf; requires --mesh-ca, since the Trust Authority's signature on the leaf is what vouches for the stamp (docs/armtls.md)"+refusedWithKindTA)
 	f.StringVar(&cfg.allowlistFile, "allowlist", "", "file holding the exact canonical allowlist bytes (as served by GET /allowlist); the leaf's stamped policy digest must equal SHA-256 of these bytes and the stamped name must resolve in the document. Requires --mesh-ca"+refusedWithKindTA)
-	f.StringVar(&cfg.taImages, "ta-images", "", "measurements config of the Trust Authority images you accept, as 'c8s measurements derive' writes it from a release's ta-guest manifest: derive every other input from the router, which publishes its Trust Authority's chain (/.well-known/c8s/log) and evidence over the mesh CA key (/.well-known/c8s/ca-evidence), then verify the router against them. Requires --operator-keys, which must have signed the chain's genesis; refuses the inputs it derives and the pins it would replace")
+	f.StringVar(&cfg.taImages, "ta-images", "", "measurements config of the Trust Authority images you accept, as 'c8s measurements derive' writes it from a release's ta-guest manifest: derive every other input from the router, which publishes its Trust Authority's chain (/.well-known/c8s/log) and evidence over the mesh CA key (/.well-known/c8s/ca-evidence), then verify the router against them. Requires --operator-keys, which must have signed the chain's genesis, and --release; refuses the inputs it derives and the pins it would replace")
+	f.StringArrayVar(&cfg.releases, "release", nil, "with --ta-images: directory of a C8s release whose code you accept (repeatable, as while a cluster moves between releases), holding its release and guest statements with their Sigstore bundles, the allowlist seed and component set of the cluster's CPU TEE, and the manifest.json of that TEE's worker guest as worker-<tdx|sev-snp>-manifest.json (docs/verify.md). Every node image and every allowlist the chain has held, and the Trust Authority's seed, must be of these releases: images by digest, component sets whole. The operator still chooses each workload's command, arguments, environment, mounts, grants and egress, and the routes")
+	f.StringVar(&cfg.sigstoreRoot, "sigstore-trusted-root", "", "Sigstore trusted_root.json the --release statements verify under, offline")
 	f.StringVar(&cfg.meshCA, "mesh-ca", "", "PEM bundle of the Trust Authority mesh CA; when set, the target's leaf must chain to it, which is what authenticates the reported sandbox ID. On attest-pq and attest-lb it is also what upgrades the chain anchor from responder-chosen (partial verdict) to verified"+refusedWithKindTA)
 	f.StringVar(&cfg.initDataHex, "init-data", "", "expected init-data digest: SHA-256 hex of the init-data document the target guest must carry. Verification fails unless the evidence commits exactly this digest")
 	f.BoolVar(&cfg.allowDebug, "allow-debug", false, "accept debug-enabled guests")
