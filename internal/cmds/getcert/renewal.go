@@ -31,7 +31,9 @@ import (
 //   - each --ca-watch-interval tick renews early when the Trust Authority serves a renewed CA
 //     certificate under the pod's bound key, or an allowlist policy other than
 //     the one the leaf is stamped with;
-//   - in a guest, a changed pod snapshot renews at once;
+//   - in a guest, a changed pod snapshot renews at once, and on a node a
+//     container the inventory admits into the pod renews an unnamed leaf at
+//     once;
 //   - a generation that stops validating is withdrawn, even mid-request, and
 //     so is one the Trust Authority refuses to renew.
 func renewLoop(
@@ -60,6 +62,13 @@ type renewer struct {
 	taTicker   *time.Ticker
 	renewTimer *time.Timer
 	renewDue   time.Time
+
+	// containerWatch and containerTicker are nil in a guest, without workload
+	// claims or the fast poll, and once the inventory turns out not to serve
+	// the containers version. containersVersion is the last one read.
+	containerWatch    <-chan time.Time
+	containerTicker   *time.Ticker
+	containersVersion string
 
 	unpublishedRetry *backoff.ExponentialBackOff
 	// unnamedRuns counts consecutive renewals that came back without a
@@ -102,6 +111,10 @@ func newRenewer(
 	r.renewTimer = time.NewTimer(first)
 	r.renewDue = time.Now().Add(first)
 
+	if cfg.guest == nil && !cfg.NoWorkloadClaims && cfg.UnnamedRenewInterval > 0 {
+		r.containerTicker = time.NewTicker(containersPollInterval)
+		r.containerWatch = r.containerTicker.C
+	}
 	if cfg.CAWatchInterval > 0 {
 		r.taTicker = time.NewTicker(cfg.CAWatchInterval)
 		r.taWatch = r.taTicker.C
@@ -130,6 +143,9 @@ func (r *renewer) takeFirstRequestDelay() time.Duration {
 
 func (r *renewer) stop() {
 	r.renewTimer.Stop()
+	if r.containerTicker != nil {
+		r.containerTicker.Stop()
+	}
 	if r.taTicker != nil {
 		r.taTicker.Stop()
 	}
@@ -170,6 +186,9 @@ func (r *renewer) handleNextEvent(ctx context.Context) error {
 	case <-r.taWatch:
 		r.renewIfTAChanged(requestCtx)
 		return nil
+	case <-r.containerWatch:
+		r.renewIfContainersChanged(requestCtx)
+		return nil
 	case <-r.renewTimer.C:
 		return r.renew(requestCtx)
 	}
@@ -181,6 +200,52 @@ func (r *renewer) renewOnPodChange() {
 	if !r.retryPending {
 		r.scheduleRenewal(0)
 	}
+}
+
+// renewIfContainersChanged renews an unnamed leaf at once when the inventory
+// has admitted another container into the pod since the last read: a main
+// container that started late completes the pod, and the next issuance names
+// it. A named leaf is left alone, and an inventory without the route stops
+// the watch, leaving the unnamed fast poll to name the pod.
+func (r *renewer) renewIfContainersChanged(ctx context.Context) {
+	if !r.hasPublished() || isNamedLeaf(r.cfg, r.creds.current) {
+		return
+	}
+	previous := r.containersVersion
+	if !r.readContainersVersion(ctx) || previous == "" || r.containersVersion == previous {
+		return
+	}
+	slog.Info("the inventory admitted another container into this unnamed pod, renewing now")
+	r.renewOnPodChange()
+}
+
+// readContainersVersion records the inventory's containers version and
+// reports whether it read one.
+func (r *renewer) readContainersVersion(ctx context.Context) bool {
+	if r.containerWatch == nil {
+		return false
+	}
+	version, err := fetchContainersVersionFn(ctx, r.cfg)
+	if errors.Is(err, workloadclaims.ErrSandboxUnsupported) {
+		slog.Info("the inventory serves no containers version; an unnamed leaf renews on the fast poll alone")
+		r.containerTicker.Stop()
+		r.containerWatch = nil
+		return false
+	}
+	if err != nil {
+		// A refused caller keeps polling: the token request it needs for
+		// issuance reports the refusal.
+		slog.Debug("reading the containers version failed", "error", err)
+		return false
+	}
+	r.containersVersion = version
+	return true
+}
+
+// fetchContainersVersionFn is a var so renewal tests can stand in for the
+// inventory.
+var fetchContainersVersionFn = func(ctx context.Context, cfg config) (string, error) {
+	return workloadclaims.FetchSandboxContainersVersion(ctx, nodeInventory.endpoint(), cfg.WorkloadClaimsTimeout)
 }
 
 // renewIfTAChanged renews when the Trust Authority serves a renewed CA certificate under the
@@ -256,6 +321,10 @@ func logPolicyChange(
 // renew requests the next generation and schedules the request after it.
 func (r *renewer) renew(ctx context.Context) error {
 	r.policyRenewalPending = false
+	// Read before the request, so a container admitted while it runs changes
+	// the version the next poll compares against. A failed read keeps the
+	// previous version for that poll.
+	_ = r.readContainersVersion(ctx)
 	previousExpiry := generationExpiry(r.creds.current)
 	err := obtainCertFn(ctx, r.cfg, r.client, r.creds)
 	if errors.Is(err, errFailClosed) {
@@ -333,6 +402,10 @@ const (
 	// up — and must not run a full attestation every --unnamed-renew-interval
 	// for its whole lifetime.
 	unnamedBackoffAfter = 10
+
+	// containersPollInterval paces the read of the inventory's containers
+	// version while the leaf is unnamed: a local request, no attestation.
+	containersPollInterval = 2 * time.Second
 
 	// unnamedFirstPoll is the first delay while the installed leaf is
 	// unnamed; it doubles per unnamed renewal up to --unnamed-renew-interval.
