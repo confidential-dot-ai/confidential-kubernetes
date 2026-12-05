@@ -1484,3 +1484,21 @@ func TestCertContainerSANArgs(t *testing.T) {
 		}
 	}
 }
+
+// A pod naming its workload has get-cert expect that name, so its mesh
+// endpoint stays unready until the leaf carries it; a pod without
+// confidential.ai/cw expects none and may stay unnamed.
+func TestCertContainerExpectsTheNamedWorkload(t *testing.T) {
+	pod := podWithApp()
+	mutatePod(pod, &injection{WorkloadID: "api", SAN: "api"}, secretsConfig())
+	if args := containerNamed(pod, reservedCertContainerName).Args; !hasArg(args, "--expected-workload=api") {
+		t.Fatalf("c8s-cert args %v do not expect the workload the pod names", args)
+	}
+	unnamed := podWithApp()
+	mutatePod(unnamed, &injection{}, secretsConfig())
+	for _, arg := range containerNamed(unnamed, reservedCertContainerName).Args {
+		if strings.HasPrefix(arg, "--expected-workload") {
+			t.Fatalf("c8s-cert of a pod naming no workload carries %q", arg)
+		}
+	}
+}

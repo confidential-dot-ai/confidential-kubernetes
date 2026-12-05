@@ -3,6 +3,7 @@
 package armtlsmesh
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -67,6 +68,9 @@ type leafSpec struct {
 	// armtlsExt is an armTLS attestation extension the leaf also carries, as
 	// Trust Authority copies the requester's onto it.
 	armtlsExt *pkix.Extension
+	// workload is the matched-workload name the leaf is stamped with; empty
+	// leaves it unnamed.
+	workload string
 }
 
 // issue returns the published set of a generation issued by this CA.
@@ -106,6 +110,17 @@ func (ca meshCA) issue(t *testing.T, spec leafSpec) credvolume.Set {
 	}
 	if spec.armtlsExt != nil {
 		tmpl.ExtraExtensions = append(tmpl.ExtraExtensions, *spec.armtlsExt)
+	}
+	if spec.workload != "" {
+		ext, err := armtls.MarshalMatchedWorkloadExtension(&armtls.MatchedWorkload{
+			Name:             spec.workload,
+			AllowlistVersion: "1",
+			AllowlistDigest:  bytes.Repeat([]byte{0x42}, 32),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		tmpl.ExtraExtensions = append(tmpl.ExtraExtensions, ext)
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, ca.cert, key.Public(), ca.key)
 	if err != nil {
