@@ -5,7 +5,7 @@
 [Unit]
 Description=containerd for the assigned pod
 ConditionPathExists=/run/confos/role-pod
-Requires=pod-stage.service apparmor-enforce.service c8s-modules-latch.service scratch-enforce.service gpu-cc-enforce.service
+Requires=pod-stage.service apparmor-enforce.service c8s-modules-latch.service scratch-enforce.service gpu-cc-enforce.service containerd-data-disk.service
 After=pod-stage.service apparmor-enforce.service c8s-modules-latch.service scratch-enforce.service gpu-cc-enforce.service containerd-data-disk.service models-disk.service local-fs.target
 Wants=nri-image-policy.service
 

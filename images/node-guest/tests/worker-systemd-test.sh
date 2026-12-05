@@ -41,15 +41,20 @@ EXTRA=$TESTS_DIR/../worker/mkosi.extra
 UNITS=$EXTRA/etc/systemd/system
 PRESET=usr/lib/systemd/system-preset/50-worker.preset
 
-# Staging is one unit; a oneshot is a boot gate that finishes before any pod
-# can start; everything else is a host service that must wait for staging.
-# worker-invariants.sh holds the image to that split.
+# Staging is one unit; a oneshot is a gate that finishes before any pod can
+# start; everything else is a host service that must wait for staging. A gate
+# that reads the staged document requires staging too. worker-invariants.sh
+# holds the image to that split.
 mapfile -t BAKED < <(cd "$UNITS" && printf '%s\n' *.service | sort)
 STAGED=()
 GATES=()
+STAGED_GATES=()
 for unit in "${BAKED[@]}"; do
     [[ $unit == worker-stage.service ]] && continue
     if grep -qx 'Type=oneshot' "$UNITS/$unit"; then GATES+=("$unit"); else STAGED+=("$unit"); fi
+    if grep -qx 'Type=oneshot' "$UNITS/$unit" && grep -qE '^Requires=.*worker-stage[.]service' "$UNITS/$unit"; then
+        STAGED_GATES+=("$unit")
+    fi
 done
 
 install -D -m644 "$EXTRA/$PRESET" "/$PRESET"
@@ -154,6 +159,11 @@ done
 for unit in "${GATES[@]}"; do
     ok "$unit is ordered before the runtime" ordered_after containerd.service "$unit"
 done
+for unit in "${STAGED_GATES[@]}"; do
+    ok "$unit is ordered after staging" ordered_after "$unit" worker-stage.service
+done
+ok "the image cache backing waits for staging" contains "${STAGED_GATES[*]}" containerd-data-disk.service
+ok "the runtime requires its root's backing" required_by_the_runtime containerd-data-disk.service
 
 CASE=boot
 scenario_reset
@@ -164,8 +174,8 @@ for unit in "${GATES[@]}"; do
     if required_by_the_runtime "$unit"; then
         ok "$unit active" active "$unit"
     else
-        # The disk mounts are only ordered before the runtime; at boot
-        # local-fs.target starts them.
+        # The models disk mount is only ordered before the runtime; at boot
+        # local-fs.target starts it.
         ok "$unit is not pulled in by the runtime" not_active "$unit"
     fi
 done
@@ -175,7 +185,7 @@ scenario_reset
 : > /run/worker-stage-fail
 ok "startup fails visibly" not boot
 ok "staging failed" systemctl is-failed --quiet worker-stage.service
-for unit in "${STAGED[@]}"; do ok "$unit stayed down" not_active "$unit"; done
+for unit in "${STAGED[@]}" "${STAGED_GATES[@]}"; do ok "$unit stayed down" not_active "$unit"; done
 
 CASE=gate-failure
 scenario_reset

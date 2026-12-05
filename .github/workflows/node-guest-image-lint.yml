@@ -254,6 +254,17 @@ jobs:
       - name: Run the scratch-enforce unit test
         run: make test-node-guest-image-scratch
 
+  containerd-data-disk:
+    name: containerd-data-disk logic
+    runs-on: ubuntu-latest
+    needs: changes
+    if: needs.changes.outputs.relevant == 'true'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Run the containerd-data-disk unit test
+        run: make test-node-guest-image-containerd-data-disk
+
   apparmor:
     name: AppArmor config and boot gate
     needs: [changes, lint]
@@ -282,7 +293,7 @@ jobs:
   result:
     name: node-guest-image lint result
     runs-on: ubuntu-latest
-    needs: [changes, lint, systemd, containerd, ta-image, immutable-root, cloud-init-disabled, gpu-cc, scratch, apparmor]
+    needs: [changes, lint, systemd, containerd, ta-image, immutable-root, cloud-init-disabled, gpu-cc, scratch, containerd-data-disk, apparmor]
     if: always()
     steps:
       # A job skipped by a failed dependency also reports skipped, so the changes job is read on its own.

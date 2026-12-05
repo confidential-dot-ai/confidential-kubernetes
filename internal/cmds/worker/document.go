@@ -41,6 +41,11 @@ type Document struct {
 	// RegistryMirrors sends named registries' pulls to mirrors, for a site
 	// that cannot reach them.
 	RegistryMirrors []registrymirror.Mirror `yaml:"registryMirrors,omitempty"`
+	// ImageCacheDisk puts containerd's root, which holds every image and
+	// container filesystem, on the host's confai-containerd disk. The worker
+	// encrypts that disk without integrity protection, so the host can alter
+	// those files unnoticed; false keeps them in guest memory.
+	ImageCacheDisk bool `yaml:"imageCacheDisk,omitempty"`
 }
 
 // Kubernetes holds the cluster facts a worker joins its control plane with.
