@@ -21,7 +21,17 @@ NGINX_IMAGE=nginxinc/nginx-unprivileged@sha256:56b8272e43a0525f67aed68d1e0794a71
 ta_measurement_args
 
 # Entries setup wrote, for teardown to delete.
-written="${SUITE_RESULTS:-${TMPDIR:-/tmp}}/metal-backend-entries"
+written="${SUITE_RESULTS:-${TMPDIR:-/tmp}}/remote-backend-entries"
+
+# The front door may be the TA itself, where no router answers at that address
+# and the endpoint pin is the TA's own, not a node's.
+front_door_is_ta() { [ "${C8S_ALLOWLIST_URL%/}" = "${C8S_TA_URL%/}" ]; }
+
+# seconds <duration>: a Go duration of minutes and seconds, in seconds.
+seconds() {
+    [[ "$1" =~ ^(([0-9]+)m)?(([0-9]+)s)?$ ]] || { echo "backend: $1 is not minutes and seconds" >&2; return 1; }
+    echo $((${BASH_REMATCH[2]:-0} * 60 + ${BASH_REMATCH[4]:-0}))
+}
 
 # shellcheck disable=SC2154  # measurement_args: set by ta_measurement_args above
 # The router admits one write a second per client (curl_paced): a 429 is
@@ -41,11 +51,24 @@ al() {
 
 # The served allowlist the scenarios assume. The base allowlist names neither
 # fixture image; "nginx" gets an any-argv entry by a signed write (`add`
-# prints the entry's name), "rogue" gets none.
+# prints the entry's name), "rogue" gets none. The cluster is not the
+# harness's own: an entry already naming the fixture's digest is someone
+# else's, which `add` would replace and teardown delete, so setup refuses it.
+# The entry admits on a node only once the TA's node delay and the plugin's
+# next pull have passed, and the first scenario may write nothing more.
 setup() {
-    local ref
+    local ref digest wait pull
     ref="$(image_ref nginx)"
-    al add "$(image_digest "$ref")" "$ref" | awk '$1 == "added" {print $2}' >> "$written"
+    digest="$(image_digest "$ref")"
+    [ -n "$digest" ] || { echo "backend: no digest for $ref" >&2; return 1; }
+    if served_allowlist | grep -qF "$digest"; then
+        echo "backend: the served allowlist already names $digest; the suite needs a cluster where no entry does" >&2
+        return 1
+    fi
+    al add "$digest" "$ref" | awk '$1 == "added" {print $2}' >> "$written"
+    [ -s "$written" ] || { echo "backend: the allowlist add of $ref named no entry" >&2; return 1; }
+    wait="$(seconds "$(allowlist_node_delay)")" && pull="$(seconds "$(pull_interval)")" || return
+    sleep $((wait + pull))
 }
 
 teardown_backend() {
@@ -106,7 +129,14 @@ ta_read() {
     path="$(ta_document_path "$1")" || return
     ta_request GET "$path"
 }
-router_url() { echo "${C8S_ALLOWLIST_URL%/}"; }
+# The router's public address: C8S_ROUTER_URL, else the front door where that
+# is the router. Where the front door is the TA and no router is named, what
+# asks the router is unsupported.
+router_url() {
+    if [ -n "${C8S_ROUTER_URL:-}" ]; then echo "${C8S_ROUTER_URL%/}"; return; fi
+    ! front_door_is_ta || return "$UNSUPPORTED"
+    echo "${C8S_ALLOWLIST_URL%/}"
+}
 # The leaf, the first certificate curl's %{certs} lists for the chain.
 ta_serving_cert() { local url; url="$(ta_vm_url)" || return; serving_cert "$url"; }
 # No node shell, so the plugin's health socket is out of reach.
@@ -136,10 +166,16 @@ ta_plain_url() { return "$UNSUPPORTED"; }
 # TA's default unless the run names the one its launch set.
 allowlist_node_delay() { echo "${C8S_ALLOWLIST_NODE_DELAY:-90s}"; }
 
-# The pins the lane started the TA with: a launch digest, or those of its
-# policy file.
+# The node launch digests the TA admits: those of C8S_NODE_MEASUREMENTS_CONFIG
+# when the run names one, else the endpoint pin where the front door is the
+# router, which runs on a node. Where the front door is the TA, the endpoint
+# pin is the TA's own launch digest and says nothing of a node.
 ta_pins() {
-    if [ -n "${C8S_MEASUREMENTS:-}" ]; then
+    if [ -n "${C8S_NODE_MEASUREMENTS_CONFIG:-}" ]; then
+        jq -r '.measurements[] | .measurement // .mrtd // empty' "$C8S_NODE_MEASUREMENTS_CONFIG"
+    elif front_door_is_ta; then
+        return "$UNSUPPORTED"
+    elif [ -n "${C8S_MEASUREMENTS:-}" ]; then
         printf '%s\n' "$C8S_MEASUREMENTS" | tr ',' '\n'
     elif [ -n "${C8S_MEASUREMENTS_CONFIG:-}" ]; then
         jq -r '.measurements[] | .measurement // .mrtd // empty' "$C8S_MEASUREMENTS_CONFIG"
@@ -399,10 +435,10 @@ image_env() {
     crane config "$1" | jq -r '.config | (.Env // [])[]'
 }
 
-# Signed writes through the route, as kind's are, not `apply`: that lints
-# against the live document and refuses an entry a broader one shadows,
-# which the TA accepts and scenarios write on purpose.
-allowlist_request() { router_request "$@"; }
+# Signed writes through the front door's route, as kind's are, not `apply`:
+# that lints against the live document and refuses an entry a broader one
+# shadows, which the TA accepts and scenarios write on purpose.
+allowlist_request() { local url; url="$(ta_url)" || return; http_request "$url" "$@"; }
 
 # The base allowlist is measured into the node image and not readable without
 # a shell, so answer from what it was built from: the system images pinned in
