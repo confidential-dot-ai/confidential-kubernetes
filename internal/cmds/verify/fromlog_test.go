@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/confidential-dot-ai/attestation-go/attestation/teetypes"
+	"github.com/confidential-dot-ai/attestation-go/refvalues"
 	"github.com/confidential-dot-ai/attestation-go/runtimemeasure"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/localverify"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/taconfig"
@@ -48,6 +49,7 @@ type logCluster struct {
 	policy   []byte
 	routes   []byte
 	operator *ecdsa.PrivateKey
+	release  published.Release
 }
 
 // config verifies the cluster's router with --ta-images naming images and
@@ -58,7 +60,26 @@ func (c *logCluster) config(t *testing.T, url, images string) config {
 	if err := os.WriteFile(keys, []byte(pubPEM(t, c.operator)), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return config{url: url, taImages: writeTAImages(t, images), operatorKeys: keys, timeout: 5 * time.Second}
+	prev := loadRelease
+	loadRelease = func(string, teetypes.Family, string) (published.Release, error) { return c.release, nil }
+	t.Cleanup(func() { loadRelease = prev })
+	return config{url: url, taImages: writeTAImages(t, images), operatorKeys: keys, timeout: 5 * time.Second,
+		releases: []string{"release"}, sigstoreRoot: "trusted_root.json"}
+}
+
+// newRelease is a release of no image whose worker has mrtd.
+func newRelease(t *testing.T, mrtd string) published.Release {
+	t.Helper()
+	nodes, err := refvalues.Parse([]byte(`{"schema_version":"2","tee":"tdx","measurements":[{"name":"worker","mrtd":"` + mrtd + `","rtmr":[null,"` + testRTMR1 + `","` + testRTMR2 + `",null],"launch_file_digest":"` + strings.Repeat("cd", 48) + `"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	empty := []byte(`{"schema":"c8s.allowlist/v1","workloads":{}}`)
+	r, err := published.NewRelease(nil, empty, empty, nodes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
 }
 
 // append signs an entry of typ onto the chain and points the evidence at it.
@@ -95,7 +116,7 @@ func newLogCluster(t *testing.T) *logCluster {
 func newLogClusterWithCA(t *testing.T, ca *ecdsa.PrivateKey) *logCluster {
 	t.Helper()
 	operator := mustKey(t, elliptic.P256())
-	c := &logCluster{ca: ca, operator: operator, routes: []byte(`{"schema":"c8s.routes/v1"}`), taLaunch: taLaunchFile(t, operator)}
+	c := &logCluster{ca: ca, operator: operator, routes: []byte(`{"schema":"c8s.routes/v1"}`), taLaunch: taLaunchFile(t, operator), release: newRelease(t, testMRTD)}
 	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "c8s Mesh CA"}, NotBefore: time.Now().Add(-time.Hour),
 		NotAfter: time.Now().Add(time.Hour), BasicConstraintsValid: true, IsCA: true, KeyUsage: x509.KeyUsageCertSign}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &c.ca.PublicKey, c.ca)
@@ -242,6 +263,11 @@ func TestDeriveFromLogRequiresOperatorKeys(t *testing.T) {
 	if _, cleanup, err := deriveFromLog(t.Context(), cfg, io.Discard); cleanup != nil || err == nil || !strings.Contains(err.Error(), "requires --operator-keys") {
 		t.Errorf("deriveFromLog without --operator-keys = %v, want it refused", err)
 	}
+	cfg = c.config(t, c.serve(t).URL, testutil.TestMeasurement)
+	cfg.releases = nil
+	if _, cleanup, err := deriveFromLog(t.Context(), cfg, io.Discard); cleanup != nil || err == nil || !strings.Contains(err.Error(), "requires --release") {
+		t.Errorf("deriveFromLog without --release = %v, want it refused", err)
+	}
 }
 
 // runFromLog hands the derived inputs to the verifier, which then needs the
@@ -273,7 +299,7 @@ func TestChainExtend(t *testing.T) {
 		return json.Marshal(taha.Chain{Entries: c.entries[min(from, len(c.entries)):]})
 	}
 	c.entries = full[:2]
-	chain, err := published.ReadChain(t.Context(), get, "")
+	chain, err := published.ReadChain(t.Context(), get, "", c.release)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -321,6 +347,19 @@ func TestDeriveFromLogRefuses(t *testing.T) {
 			c.append(t, cdschain.TypeRoutes, cdschain.Routes{Manifest: c.routes})
 		}, want: "no node's policy history"},
 		{name: "tampered_chain", edit: func(_ *testing.T, c *logCluster) { c.entries[2].Sig = c.entries[1].Sig }, want: "the published chain"},
+		{name: "unreleased_node_image", edit: func(t *testing.T, c *logCluster) { c.release = newRelease(t, strings.Repeat("ef", 48)) }, want: "not a node image of a release you trust"},
+		{name: "unreleased_workload_image", edit: func(t *testing.T, c *logCluster) {
+			digest := "sha256:" + strings.Repeat("ab", 32)
+			al, err := pkgallowlist.ParseJSON([]byte(`{"schema":"c8s.allowlist/v1","workloads":{"app":{"initContainers":[],"containers":[{"digest":"` + digest + `","image":"app@` + digest + `","command":{"policy":"exact","argv":["/app"]},"args":{"policy":"exact","argv":["--serve"]},"mounts":{"policy":"any"},"env":{"policy":"match","variables":{}}}]}}}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			doc, err := al.Canonical()
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.append(t, cdschain.TypePolicy, cdschain.Policy{Allowlist: doc})
+		}, want: "which no release you trust lists"},
 		{name: "no_nodes_entry", edit: func(_ *testing.T, c *logCluster) {
 			c.entries = c.entries[:1]
 			c.evidence.Head = published.HeadRef{Seq: 0, Hash: c.entries[0].Hash()}

@@ -148,17 +148,35 @@ not the name the endpoint serves, as through a port-forward.
 A router publishes what a client needs to verify its cluster: its Trust
 Authority's chain at `/.well-known/c8s/log` and the Trust Authority's evidence
 over its mesh CA key at `/.well-known/c8s/ca-evidence`. Name the Trust
-Authority images you accept, which a release publishes, and nothing of the
-deployment:
+Authority images you accept and the releases whose code you accept, which a
+release publishes, your operator's keys, and nothing else of the deployment:
 
 ```sh
 c8s measurements derive --tee tdx --out ta-images.json ta-guest
-c8s verify https://ROUTER_HOST --mode attest-lb --ta-images ta-images.json
+c8s verify https://ROUTER_HOST --mode attest-lb --ta-images ta-images.json \
+    --operator-keys operator-keys.pem \
+    --release <RELEASE_TAG> --sigstore-trusted-root trusted_root.json
 ```
 
 `ta-guest` is the directory holding the `manifest.json` of the release's
 Trust Authority image, fetched as in
-[Derive the pins yourself](#derive-the-pins-yourself).
+[Derive the pins yourself](#derive-the-pins-yourself). `<RELEASE_TAG>` is a
+directory holding the release's statements and the assets of the cluster's
+CPU TEE, and the `manifest.json` of its worker image fetched as in
+[Derive the pins yourself](#derive-the-pins-yourself), for TDX:
+
+```sh
+gh release download <RELEASE_TAG> --dir <RELEASE_TAG> \
+  --repo confidential-dot-ai/confidential-kubernetes \
+  --pattern 'release-statement*' --pattern 'guest-statement*' \
+  --pattern allowlist-seed-tdx.json --pattern component-set-tdx.json
+cp worker-tdx/manifest.json <RELEASE_TAG>/worker-tdx-manifest.json
+```
+
+`trusted_root.json` is the Sigstore public-good trusted root, which cosign
+caches at `~/.sigstore/root/tuf-repo-cdn.sigstore.dev/targets/trusted_root.json`;
+the statements verify under it offline ([releases.md](releases.md#verify-a-release)). Repeat
+`--release` to accept two releases while a cluster moves between them.
 
 The run verifies the chain from its genesis under the rules replicas apply,
 and requires one of `--operator-keys` to have signed the genesis: anyone can
@@ -173,6 +191,16 @@ place of `--mesh-ca`, `--image-policy-file`, `--allowlist` and
 `--route-digest`, which it refuses beside `--ta-images`. The verdict says the
 router is your operator's cluster's and runs code its Trust Authority, of an
 accepted image, admits.
+
+The operator key writes the chain, so it chooses the node images and
+allowlists; `--release` bounds that choice. Every nodes entry the chain has
+held must name a worker image of a release, and every allowlist it has held,
+and the Trust Authority's seed, may run only images of a release, with each
+component set exactly as its release publishes it. A chain that ever held
+anything else fails. The operator still chooses, within those images, each
+workload's command, arguments, environment, mounts, secret grants and egress,
+and the routes, so review those in the allowlist and route manifest the
+chain names.
 
 ## Require a current Intel TCB on TDX
 
