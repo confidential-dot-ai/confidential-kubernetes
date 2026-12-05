@@ -1,6 +1,7 @@
 #!/bin/sh
 # gpu-cc-enforce: refuse to bring up a node CVM unless every passed-through
-# NVIDIA GPU is in confidential-compute (CC) mode and its attestation
+# NVIDIA GPU is in confidential-compute (CC) mode, not in devtools mode, in
+# the NVLE multi-GPU mode when there is more than one, and its attestation
 # verifies.
 #
 # Runs before nvidia-cc-ready flips the CC Ready state, which is NVIDIA's
@@ -147,8 +148,14 @@ wait_for_driver() {
 # a single CC-off GPU among several. Query each GPU instead, and name the
 # offending one on failure. ROWS holds one "ID, UUID" line per GPU, where ID
 # is an index or PCI bus id as `nvidia-smi -i` accepts.
+#
+# CC on is not enough: devtools mode relaxes CC protections for debugging and
+# profiling, and GPUs that share NVLink protect that traffic only in the NVLE
+# multi-GPU mode. Each GPU must report devtools off, and with more than one
+# GPU, NVLE (the same rules as confos's general-purpose-gpu-check).
 require_cc_on_gpus() { # require_cc_on_gpus ROWS
     [ -n "$1" ] || fail "nvidia-smi enumerates no GPU despite CC mode on"
+    cc_gpus=$(count_lines "$1")
     while read -r cc_gpu_line; do
         cc_gpu_id=${cc_gpu_line%%,*}
         cc_gpu_uuid=${cc_gpu_line#*, }
@@ -159,10 +166,26 @@ require_cc_on_gpus() { # require_cc_on_gpus ROWS
         if printf '%s\n' "$cc_line" | grep -qviE ':[[:space:]]*(on|enabled)[[:space:]]*$'; then
             fail "GPU $cc_gpu_id ($cc_gpu_uuid) not in CC mode ($cc_line). Enable GPU CC mode on the host (nvidia_gpu_tools.py --set-cc-mode=on)"
         fi
+        require_cc_setting "$cc_gpu_id" "$cc_gpu_uuid" -d 'devtools mode' off
+        if [ "$cc_gpus" -gt 1 ]; then
+            require_cc_setting "$cc_gpu_id" "$cc_gpu_uuid" -mgm 'multi-gpu mode' nvle
+        fi
     done <<EOF
 $1
 EOF
-    echo "gpu-cc-enforce: all NVIDIA GPUs in CC mode"
+    echo "gpu-cc-enforce: all $cc_gpus NVIDIA GPU(s) in CC mode with devtools off (NVLE if more than one)"
+}
+
+# require_cc_setting ID UUID FLAG NAME VALUE — `nvidia-smi conf-compute FLAG
+# -i ID` must print exactly one "NAME: VALUE" line (case-insensitive).
+require_cc_setting() {
+    setting=$(nvidia-smi conf-compute "$3" -i "$1" 2>&1) \
+        || fail "nvidia-smi conf-compute $3 -i $1 failed: $setting"
+    setting_line=$(printf '%s\n' "$setting" | grep -iE "^[[:space:]]*$4[[:space:]]*:" || true)
+    [ "$(count_lines "$setting_line")" = 1 ] \
+        || fail "cannot parse $4 for GPU $1 ($2): $setting"
+    printf '%s\n' "$setting_line" | grep -qiE ":[[:space:]]*$5[[:space:]]*\$" \
+        || fail "GPU $1 ($2) has $setting_line, need $5"
 }
 
 # post PATH JSON — POST to attestation-api; print the body on 200, else fail
