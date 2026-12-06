@@ -28,6 +28,10 @@ operator:
     ## `c8s worker control-plane render --pod-cvm-provider` sets it.
     enabled: false
 
+router:
+  ## A surge pod needs a second eligible worker; with one it stays Pending.
+  rollingUpdate: false
+
 controlPlane:
   webhook:
     ## The operator serves its webhooks beside the workers' API server.

@@ -8,9 +8,17 @@ metadata:
 spec:
   replicas: 1
   strategy:
-    {{- /* Two pods on a node would collide on nginx's host ports; on a
-           single worker a surge pod could never schedule. */}}
+    {{- /* Two pods on a node would collide on nginx's host ports, so a surge
+           pod needs a second router-eligible worker. router.podSpec adds the
+           preStop sleeps the old pod drains with. */}}
+    {{- if .Values.router.rollingUpdate }}
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+    {{- else }}
     type: Recreate
+    {{- end }}
   selector:
     matchLabels:
       {{- include "router.selectorLabels" . | nindent 6 }}

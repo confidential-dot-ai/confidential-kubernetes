@@ -12,6 +12,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -49,14 +50,23 @@ func workerRenderConfig() nodeImageRenderConfig {
 	}
 }
 
+// workerControlPlaneTestConfig is control-plane render's default configuration
+// with the worker image build's render configuration.
+func workerControlPlaneTestConfig() workerControlPlaneConfig {
+	return workerControlPlaneConfig{
+		nodeImageRenderConfig: workerRenderConfig(),
+		webhookHost:           "127.0.0.1",
+	}
+}
+
 // renderTestWorkerCluster is worker control-plane render's cluster.yaml for
 // the worker image build's configuration on platform.
 func renderTestWorkerCluster(t *testing.T, platform string) map[string]unstructured.Unstructured {
 	t.Helper()
-	cfg := workerRenderConfig()
+	cfg := workerControlPlaneTestConfig()
 	cfg.platform = platform
 	doc := &worker.Document{Kubernetes: worker.Kubernetes{ClusterDNS: "10.53.0.10"}}
-	cluster, err := renderWorkerCluster(context.Background(), cfg, "127.0.0.1", false, doc)
+	cluster, err := renderWorkerCluster(context.Background(), cfg, doc)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,7 +143,9 @@ func TestWorkerClusterHoldsTheWorkerChartsClusterObjects(t *testing.T) {
 // --pod-cvm-provider adds the provider's grants, bound to the operator's user.
 func TestWorkerClusterGrantsThePodCVMProvider(t *testing.T) {
 	doc := &worker.Document{Kubernetes: worker.Kubernetes{ClusterDNS: "10.53.0.10"}}
-	cluster, err := renderWorkerCluster(context.Background(), workerRenderConfig(), "127.0.0.1", true, doc)
+	cfg := workerControlPlaneTestConfig()
+	cfg.podCVMProvider = true
+	cluster, err := renderWorkerCluster(context.Background(), cfg, doc)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -155,6 +167,52 @@ func TestWorkerClusterGrantsThePodCVMProvider(t *testing.T) {
 		if !strings.Contains(fmt.Sprint(rules), want) {
 			t.Fatalf("provider ClusterRole lacks %s: %v", want, rules)
 		}
+	}
+}
+
+// --router-rolling-update rolls the router with a surge pod whose regular
+// containers sleep before they stop. The allowlist entry the pod matches, its
+// containers' images and argv, and every other object stay as rendered.
+func TestWorkerClusterRouterRollingUpdate(t *testing.T) {
+	doc := &worker.Document{Kubernetes: worker.Kubernetes{ClusterDNS: "10.53.0.10"}}
+	cfg := workerControlPlaneTestConfig()
+	cfg.routerRollingUpdate = true
+	cluster, err := renderWorkerCluster(context.Background(), cfg, doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rolling := renderedObjects(t, cluster)
+	recreate := renderTestWorkerCluster(t, cfg.platform)
+	rolled, stock := routerDeployment(t, rolling), routerDeployment(t, recreate)
+
+	strategy := rolled.Spec.Strategy
+	if strategy.Type != appsv1.RollingUpdateDeploymentStrategyType || strategy.RollingUpdate == nil ||
+		strategy.RollingUpdate.MaxSurge.String() != "1" || strategy.RollingUpdate.MaxUnavailable.String() != "0" {
+		t.Fatalf("router strategy = %+v, want RollingUpdate with maxSurge 1 and maxUnavailable 0", strategy)
+	}
+	if got := stock.Spec.Strategy; got.Type != appsv1.RecreateDeploymentStrategyType || got.RollingUpdate != nil {
+		t.Fatalf("default router strategy = %+v, want Recreate", got)
+	}
+	if got, want := routerEntryName(t, rolling), routerEntryName(t, recreate); got != want {
+		t.Fatalf("router entry = %s, want %s", got, want)
+	}
+	grace := rolled.Spec.Template.Spec.TerminationGracePeriodSeconds
+	for i := range rolled.Spec.Template.Spec.Containers {
+		c := &rolled.Spec.Template.Spec.Containers[i]
+		if c.Lifecycle == nil || c.Lifecycle.PreStop == nil || c.Lifecycle.PreStop.Sleep == nil ||
+			grace == nil || c.Lifecycle.PreStop.Sleep.Seconds != 5 || c.Lifecycle.PreStop.Sleep.Seconds >= *grace {
+			t.Errorf("container %s lifecycle = %+v, want a 5s preStop sleep within the pod grace period", c.Name, c.Lifecycle)
+		}
+		c.Lifecycle = nil
+	}
+	rolled.Spec.Strategy = stock.Spec.Strategy
+	if !reflect.DeepEqual(rolled, stock) {
+		t.Error("the opt-in changed more than the router strategy and drain hooks")
+	}
+	delete(rolling, routerDeploymentKey)
+	delete(recreate, routerDeploymentKey)
+	if !reflect.DeepEqual(rolling, recreate) {
+		t.Error("the opt-in changed resources other than the router Deployment")
 	}
 }
 

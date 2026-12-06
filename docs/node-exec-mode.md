@@ -145,8 +145,9 @@ there, and an exec probe or a lifecycle exec hook cannot pass, granted
 commands aside, so C8s renders none. A component that needs a health signal
 serves it: a probe against a port it already listens on, or a small in-process
 endpoint when it otherwise listens only on a Unix socket, and it handles SIGTERM
-instead of carrying a `preStop` hook. A pod the `pod-injector` covers may carry
-only a plain-HTTP `httpGet` probe: both webhooks refuse `tcpSocket` and `grpc`
+instead of carrying an exec `preStop` hook. A `sleep` hook, which the router
+takes with `--router-rolling-update`, runs in the kubelet and starts no process.
+A pod the `pod-injector` covers may carry only a plain-HTTP `httpGet` probe: both webhooks refuse `tcpSocket` and `grpc`
 probes, which the mesh endpoint cannot forward.
 
 ## Granted execs

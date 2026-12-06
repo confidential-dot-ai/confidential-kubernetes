@@ -322,6 +322,7 @@ and what enumerates cannot mint:
 | Surface | Route | Listener | Caller bound by |
 |---|---|---|---|
 | tokens | `POST /sandbox` | node-local Unix socket | kernel peer credentials |
+| containers version | `GET /sandbox/containers` | node-local Unix socket | kernel peer credentials; the caller's own sandbox only, served without a token signer |
 | identity, digests | `GET /identity`, `GET /digests/{id}` | port 1019, armTLS | the client leaf's measurement |
 
 Port 1019 is compiled in, not configured, and privileged. Answering on it at the
@@ -413,8 +414,11 @@ Revoking a workload entry is a separate mechanism
 ([allowlist-and-capabilities.md](allowlist-and-capabilities.md)). get-cert polls
 faster while its leaf is unnamed, from 2s doubling toward
 `--unnamed-renew-interval`, and after 10 unnamed renewals toward 1 minute or
-that flag, whichever is larger, so a container that starts late is named within
-about a minute at the default; a leaf stamped with any name other than
+that flag, whichever is larger. On a node it also reads the inventory's version
+of its sandbox's containers every 2s while unnamed (`GET /sandbox/containers`
+on the token socket, answering for the caller's own sandbox) and renews at once
+when another container is admitted, so a main container that starts late names
+the pod within seconds; a leaf stamped with any name other than
 `--expected-workload` stays on that fast poll instead of settling, which is why
 the flag exists. The webhook sets it to the value of `confidential.ai/cw` on a
 pod carrying that annotation, and get-cert records it in the credential volume
