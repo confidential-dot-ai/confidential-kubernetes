@@ -3,7 +3,6 @@ package routing
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -22,12 +21,9 @@ func TestFailureStage(t *testing.T) {
 		want string
 	}{
 		{"client went away", fmt.Errorf("round trip: %w", context.Canceled), "cancelled"},
-		{"workload dial", fmt.Errorf("%w: %w", errBackendDial, dial), "dial"},
-		{"address backend dial", dial, "dial"},
-		{"workload handshake", fmt.Errorf("%w: %w", errBackendHandshake, errors.New("remote error: tls: bad certificate")), "handshake"},
+		{"dial", fmt.Errorf("%w: %w", errBackendDial, dial), "dial"},
+		{"handshake", fmt.Errorf("%w: %w", errBackendHandshake, errors.New("remote error: tls: bad certificate")), "handshake"},
 		{"handshake timeout", fmt.Errorf("%w: %w", errBackendHandshake, context.DeadlineExceeded), "handshake"},
-		{"address backend with a certificate the router refuses", &tls.CertificateVerificationError{Err: errors.New("x509: certificate signed by unknown authority")}, "handshake"},
-		{"alert from the backend", &net.OpError{Op: "remote error", Err: tls.AlertError(42)}, "handshake"},
 		{"router credential unreadable", fmt.Errorf("%w: %w", errRouterCredential, errors.New("routing: mesh credential: no leaf")), "credential"},
 		{"connection closed under the request", io.ErrUnexpectedEOF, "exchange"},
 		{"write on a pooled connection", &net.OpError{Op: "write", Net: "tcp", Err: errors.New("broken pipe")}, "exchange"},
@@ -59,6 +55,14 @@ func TestBackendFailureLogsItsStage(t *testing.T) {
 				testHost: {addressRoute("/", "prefix", b.addr(), "admin.ops.svc", caPEM(newCA(t, "another")))},
 			}}
 		}, "backend request failed: handshake"},
+		{"address backend gone", func(t *testing.T, _ *fixture) manifestSpec {
+			external := newCA(t, "external")
+			b := startBackend(t, "admin", issueLeaf(t, external, "", "admin.ops.svc"), webPKI)
+			b.ts.Close()
+			return manifestSpec{revision: 1, hosts: map[string][]route{
+				testHost: {addressRoute("/", "prefix", b.addr(), "admin.ops.svc", caPEM(external))},
+			}}
+		}, "backend request failed: dial"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t)

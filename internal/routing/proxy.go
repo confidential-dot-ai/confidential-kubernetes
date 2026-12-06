@@ -4,13 +4,11 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"crypto/tls"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
@@ -488,21 +486,16 @@ func (p *Proxy) backendFailure(err error, host, path, backend string) (int, stri
 // client went away, "credential" when the router could not read its own
 // credential for the dial, "dial" before a connection existed, "handshake" on
 // a new connection, and "exchange" once the request was on a connection, new
-// or pooled. An address backend's handshake is inside net/http, so it is
-// known by the error TLS gives: a certificate it refuses, or an alert.
+// or pooled. Both kinds of backend mark the first stages where they dial.
 func failureStage(err error) string {
-	var op *net.OpError
-	var verification *tls.CertificateVerificationError
-	var alert tls.AlertError
-	isOp := errors.As(err, &op)
 	switch {
 	case errors.Is(err, context.Canceled):
 		return "cancelled"
 	case errors.Is(err, errRouterCredential):
 		return "credential"
-	case errors.Is(err, errBackendHandshake), errors.As(err, &verification), errors.As(err, &alert), isOp && op.Op == "remote error":
+	case errors.Is(err, errBackendHandshake):
 		return "handshake"
-	case errors.Is(err, errBackendDial), isOp && op.Op == "dial":
+	case errors.Is(err, errBackendDial):
 		return "dial"
 	}
 	return "exchange"
