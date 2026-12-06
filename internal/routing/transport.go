@@ -105,9 +105,11 @@ const damagedRouterStamp = "damaged"
 // backend's.
 var errRouterStampDamaged = errors.New("routing: router stamp damaged")
 
-// errBackendDial and errBackendHandshake mark where a workload dial failed, for
-// the stage that backendFailure logs.
+// errRouterCredential, errBackendDial and errBackendHandshake mark where a
+// workload dial failed, for the stage that backendFailure logs: before any
+// connection, on the connection attempt, and in the mesh handshake.
 var (
+	errRouterCredential = errors.New("routing: router credential unavailable for the dial")
 	errBackendDial      = errors.New("routing: backend dial failed")
 	errBackendHandshake = errors.New("routing: backend mesh handshake failed")
 )
@@ -307,12 +309,12 @@ func (t *Transports) dialWorkload(
 		var stamped []byte
 		dialConfig, dialDigest, err := t.meshClientConfig(workload, agentLabel, &stamped)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("%w: %w", errRouterCredential, err)
 		}
 		digestChanged := string(dialDigest) != routerDigest
 		if digestChanged && (pinned || digestKnown) {
 			if err := t.syncRouterDigest(); err != nil {
-				return nil, err
+				return nil, fmt.Errorf("%w: %w", errRouterCredential, err)
 			}
 			if pinned {
 				return nil, errRouterRenewed
