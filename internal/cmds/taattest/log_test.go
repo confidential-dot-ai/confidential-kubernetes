@@ -1,12 +1,14 @@
 package taattest
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
 	"encoding/json"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -19,16 +21,19 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/routing"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/taha"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/cdschain"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/published"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/routes"
 )
 
-// fakeTA answers the replica set API: chain two entries a page, the paths it
-// holds as they are, and status for the others.
+// fakeTA answers the replica set API: chain two entries a page under its
+// head, the paths it holds as they are, and status for the others. failing
+// answers a path, query aside, with its status.
 type fakeTA struct {
 	mu      sync.Mutex
 	chain   []cdschain.Entry
 	answers map[string]string
 	status  int
+	failing map[string]int
 	asked   []string
 }
 
@@ -37,12 +42,19 @@ func (f *fakeTA) Get(_ context.Context, path string) (*http.Response, error) {
 	defer f.mu.Unlock()
 	f.asked = append(f.asked, path)
 	rec := httptest.NewRecorder()
+	route, _, _ := strings.Cut(path, "?")
 	switch from, isChain := strings.CutPrefix(path, taha.ChainPath+"?from="); {
 	case f.status != 0:
 		rec.WriteHeader(f.status)
+	case f.failing[route] != 0:
+		rec.WriteHeader(f.failing[route])
 	case isChain && f.chain != nil:
 		n, _ := strconv.Atoi(from)
-		_ = json.NewEncoder(rec).Encode(taha.Chain{Entries: f.chain[min(n, len(f.chain)):min(n+2, len(f.chain))]})
+		page := taha.Chain{Entries: f.chain[min(n, len(f.chain)):min(n+2, len(f.chain))]}
+		if len(f.chain) > 0 {
+			page.Head = cdschain.Head{Seq: uint64(len(f.chain) - 1), Hash: f.chain[len(f.chain)-1].Hash()}
+		}
+		_ = json.NewEncoder(rec).Encode(page)
 	case f.answers[path] != "":
 		_, _ = rec.WriteString(f.answers[path])
 	default:
@@ -123,7 +135,8 @@ func relayGet(t *testing.T, url string) (*http.Response, string) {
 // The router serves its copy of the chain and the evidence, so however many
 // clients read, the Trust Authority is asked once per refresh.
 func TestPublicationServesACopy(t *testing.T) {
-	ta := &fakeTA{chain: testChain(t, "lane", 5), answers: map[string]string{taha.CAEvidencePath: `{"evidence":"e"}`}}
+	chain := testChain(t, "lane", 5)
+	ta := &fakeTA{chain: chain, answers: map[string]string{taha.CAEvidencePath: evidenceOf(t, chain, 4, 1)}}
 	ts := relayServer(t, ta)
 	for range 50 {
 		if got := readLog(t, ts.URL, 0); !slices.EqualFunc(got, ta.chain, func(a, b cdschain.Entry) bool { return a.Hash() == b.Hash() }) {
@@ -153,11 +166,11 @@ func TestPublicationRefresh(t *testing.T) {
 	read := func() []cdschain.Entry {
 		t.Helper()
 		p.fetched = time.Time{}
-		_, entries, _, err := p.current(t.Context())
+		chain, err := p.currentChain(t.Context())
 		if err != nil {
 			t.Fatal(err)
 		}
-		return entries
+		return chain.Entries
 	}
 	read()
 	ta.set(chain, 0)
@@ -175,10 +188,143 @@ func TestPublicationRefresh(t *testing.T) {
 	}
 }
 
+// forkChain is prefix followed by n entries signed apart from the ones a
+// chain made by testChain holds at the same seqs.
+func forkChain(t *testing.T, prefix []cdschain.Entry, n int) []cdschain.Entry {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chain := slices.Clone(prefix)
+	for range n {
+		seq := len(chain)
+		body := cdschain.Body{Cluster: "lane", Seq: uint64(seq), Prev: chain[seq-1].Hash(), Type: cdschain.TypeRoutes, Payload: json.RawMessage(`{"fork":true}`)}
+		e, err := cdschain.Sign(key, body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		chain = append(chain, e)
+	}
+	return chain
+}
+
+// The copy follows a Trust Authority whose chain no longer extends it, as
+// after a fork resolution or a re-root, and is kept while the Trust Authority
+// serves a prefix of it, as a replica that is behind or only just cut does.
+func TestPublicationFollowsAChainThatDroppedEntries(t *testing.T) {
+	held := testChain(t, "lane", 6)
+	tests := []struct {
+		name      string
+		chain     []cdschain.Entry
+		wantChain []cdschain.Entry
+	}{
+		{name: "behind_or_cut", chain: held[:3], wantChain: held},
+		{name: "cut_then_extended", chain: forkChain(t, held[:3], 1)},
+		{name: "cut_then_regrown_to_the_same_length", chain: forkChain(t, held[:3], 3)},
+		{name: "rerooted_shorter", chain: forkChain(t, testChain(t, "lane-rerooted", 1), 1)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ta := &fakeTA{chain: held, answers: map[string]string{taha.CAEvidencePath: evidenceOf(t, held, 5, 1)}}
+			p := newPublication(ta)
+			if _, err := p.currentEvidence(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			head := len(tt.chain) - 1
+			ta.set(tt.chain, 0)
+			ta.answers = map[string]string{taha.CAEvidencePath: evidenceOf(t, tt.chain, head, 2)}
+			p.fetched = time.Time{}
+			want := tt.wantChain
+			if want == nil {
+				want = tt.chain
+			}
+			got, err := p.currentChain(t.Context())
+			if err != nil || !slices.EqualFunc(got.Entries, want, func(a, b cdschain.Entry) bool { return a.Hash() == b.Hash() }) {
+				t.Fatalf("currentChain() = %d entries, %v; want %d", len(got.Entries), err, len(want))
+			}
+			evidence, err := p.currentEvidence(t.Context())
+			var e published.CAEvidence
+			if err != nil || json.Unmarshal(evidence, &e) != nil || e.IssuedAt != 2 {
+				t.Errorf("currentEvidence() = %q, %v; want the evidence naming head %d", evidence, err, head)
+			}
+		})
+	}
+}
+
+// alternatingTA answers each request from the next of its replicas in turn.
+type alternatingTA struct {
+	replicas []*fakeTA
+	n        int
+}
+
+func (a *alternatingTA) Get(ctx context.Context, path string) (*http.Response, error) {
+	a.n++
+	return a.replicas[a.n%len(a.replicas)].Get(ctx, path)
+}
+
+// A refresh reads the chain again from its genesis at most once, so replicas
+// on different chains answering in turn cannot spin it; the copy is kept.
+func TestPublicationRestartsOncePerRefresh(t *testing.T) {
+	held := testChain(t, "lane", 6)
+	p := newPublication(&fakeTA{chain: held})
+	if _, err := p.currentChain(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	ta := &alternatingTA{replicas: []*fakeTA{{chain: testChain(t, "lane-a", 3)}, {chain: testChain(t, "lane-b", 3)}}}
+	p.src, p.fetched = ta, time.Time{}
+	got, err := p.currentChain(t.Context())
+	if err != nil || !slices.EqualFunc(got.Entries, held, func(a, b cdschain.Entry) bool { return a.Hash() == b.Hash() }) {
+		t.Errorf("currentChain() = %d entries, %v; want the %d held", len(got.Entries), err, len(held))
+	}
+	if ta.n > 4 {
+		t.Errorf("the refresh asked the Trust Authority %d times, want at most 4", ta.n)
+	}
+}
+
+// A refresh of a chain that has not moved reads one empty page.
+func TestPublicationRefreshOfAnUnchangedChain(t *testing.T) {
+	chain := testChain(t, "lane", 6)
+	ta := &fakeTA{chain: chain, answers: map[string]string{taha.CAEvidencePath: evidenceOf(t, chain, 5, 1)}}
+	p := newPublication(ta)
+	if _, err := p.currentChain(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	ta.set(chain, 0)
+	p.fetched = time.Time{}
+	if _, err := p.currentChain(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{taha.CAEvidencePath, taha.ChainPath + "?from=6"}; !slices.Equal(ta.asked, want) {
+		t.Errorf("the Trust Authority was asked %v, want %v", ta.asked, want)
+	}
+}
+
+// A refresh runs at most once per refreshAfter while the Trust Authority
+// fails, but again on the next request when the client's request ended first.
+func TestPublicationRefreshRate(t *testing.T) {
+	ta := &fakeTA{status: http.StatusInternalServerError}
+	p := newPublication(ta)
+	ended, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := p.currentEvidence(ended); err == nil {
+		t.Fatal("currentEvidence with the Trust Authority failing = nil error")
+	}
+	for range 3 {
+		if _, err := p.currentChain(t.Context()); err == nil {
+			t.Fatal("currentChain with the Trust Authority failing = nil error")
+		}
+	}
+	if want := []string{taha.CAEvidencePath, taha.ChainPath + "?from=0"}; len(ta.asked) != 2*len(want) || !slices.Equal(ta.asked[2:], want) {
+		t.Errorf("the Trust Authority was asked %v; want the ended request's refresh, then one refresh %v", ta.asked, want)
+	}
+}
+
 // Without route publication the chain, which carries the route manifest, is
 // not relayed; the mesh CA evidence still is.
 func TestRelayPublishesTheChainOnlyWithTheRoutes(t *testing.T) {
-	ta := &fakeTA{answers: map[string]string{taha.ChainPath + "?from=0": `{}`, taha.CAEvidencePath: `{}`}}
+	chain := testChain(t, "lane", 2)
+	ta := &fakeTA{chain: chain, answers: map[string]string{taha.CAEvidencePath: evidenceOf(t, chain, 1, 1)}}
 	ts := relayServerPublishing(t, ta, false)
 	if resp, _ := relayGet(t, ts.URL+logPath); resp.StatusCode != http.StatusNotFound {
 		t.Errorf("GET %s without route publication = %d, want 404", logPath, resp.StatusCode)
@@ -216,5 +362,285 @@ func TestRelayPathsAreReserved(t *testing.T) {
 		if _, _, ok := table.Select(httptest.NewRequest(http.MethodGet, "http://a.example"+path, nil)); ok {
 			t.Errorf("a manifest route selects %s", path)
 		}
+	}
+}
+
+// evidenceOf is mesh CA evidence naming chain's genesis and the entry at head.
+func evidenceOf(t *testing.T, chain []cdschain.Entry, head int, issuedAt int64) string {
+	t.Helper()
+	data, err := json.Marshal(published.CAEvidence{
+		Cluster:  "lane",
+		Genesis:  chain[0].Hash(),
+		Head:     published.HeadRef{Seq: uint64(head), Hash: chain[head].Hash()},
+		IssuedAt: issuedAt,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+// The chain and the evidence are refreshed apart: a failed read of one keeps
+// neither copy stale, and the evidence served always names a head the chain
+// served holds.
+func TestPublicationRefreshesEachDocument(t *testing.T) {
+	chain := testChain(t, "lane", 5)
+	// taState is the Trust Authority's chain length, the head its evidence
+	// names and the path that fails.
+	type taState struct {
+		chain, head int
+		failing     string
+	}
+	tests := []struct {
+		name          string
+		before, after taState
+		failStatus    int
+		// wantLog is how many entries the log serves; wantIssuedAt is
+		// which refresh's evidence is served, 1 or 2.
+		wantLog            int
+		wantLogStatus      int
+		wantIssuedAt       int64
+		wantEvidenceStatus int
+	}{
+		{
+			name:         "evidence_down_chain_grows",
+			before:       taState{chain: 3, head: 2},
+			after:        taState{chain: 5, head: 4, failing: taha.CAEvidencePath},
+			failStatus:   http.StatusServiceUnavailable,
+			wantLog:      5,
+			wantIssuedAt: 1,
+		},
+		{
+			name:               "evidence_down_from_the_start",
+			before:             taState{chain: 3, failing: taha.CAEvidencePath},
+			after:              taState{chain: 5, failing: taha.CAEvidencePath},
+			failStatus:         http.StatusServiceUnavailable,
+			wantLog:            5,
+			wantEvidenceStatus: http.StatusServiceUnavailable,
+		},
+		{
+			name:         "chain_down_head_held",
+			before:       taState{chain: 3, head: 2},
+			after:        taState{chain: 3, head: 2, failing: taha.ChainPath},
+			failStatus:   http.StatusInternalServerError,
+			wantLog:      3,
+			wantIssuedAt: 2,
+		},
+		{
+			name:         "chain_down_head_ahead",
+			before:       taState{chain: 3, head: 2},
+			after:        taState{chain: 5, head: 4, failing: taha.ChainPath},
+			failStatus:   http.StatusInternalServerError,
+			wantLog:      3,
+			wantIssuedAt: 1,
+		},
+		{
+			name:         "chain_behind_the_evidence",
+			before:       taState{chain: 3, head: 2},
+			after:        taState{chain: 3, head: 4},
+			wantLog:      3,
+			wantIssuedAt: 1,
+		},
+		{
+			name:               "chain_behind_the_evidence_from_the_start",
+			before:             taState{chain: 3, head: 4},
+			after:              taState{chain: 3, head: 4},
+			wantLog:            3,
+			wantEvidenceStatus: http.StatusBadGateway,
+		},
+		{
+			name:               "chain_down_from_the_start",
+			before:             taState{chain: 3, failing: taha.ChainPath},
+			after:              taState{chain: 3, head: 2, failing: taha.ChainPath},
+			failStatus:         http.StatusInternalServerError,
+			wantLogStatus:      http.StatusBadGateway,
+			wantEvidenceStatus: http.StatusBadGateway,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ta := &fakeTA{}
+			set := func(s taState, issuedAt int64) {
+				ta.mu.Lock()
+				defer ta.mu.Unlock()
+				ta.chain = chain[:s.chain]
+				ta.answers = map[string]string{taha.CAEvidencePath: evidenceOf(t, chain, s.head, issuedAt)}
+				ta.failing = map[string]int{s.failing: tt.failStatus}
+			}
+			srv := NewServer(Config{Routes: testRouter{State: routing.NewState(routing.StateConfig{MeshCAs: noMeshCAs})}, Bindings: NewBindings(), Log: ta, PublishRoutes: true})
+			h := srv.Handler()
+			get := func(path string) (int, string) {
+				rec := httptest.NewRecorder()
+				h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+				return rec.Code, rec.Body.String()
+			}
+			set(tt.before, 1)
+			get(caEvidencePath)
+			set(tt.after, 2)
+			srv.published.fetched = time.Time{}
+
+			code, body := get(logPath)
+			var page taha.Chain
+			switch {
+			case tt.wantLogStatus != 0 && code != tt.wantLogStatus:
+				t.Errorf("GET %s = %d %q, want %d", logPath, code, body, tt.wantLogStatus)
+			case tt.wantLogStatus == 0 && (json.Unmarshal([]byte(body), &page) != nil || code != http.StatusOK || len(page.Entries) != tt.wantLog):
+				t.Errorf("GET %s = %d, %d entries; want 200, %d", logPath, code, len(page.Entries), tt.wantLog)
+			}
+			code, body = get(caEvidencePath)
+			if tt.wantEvidenceStatus != 0 {
+				if code != tt.wantEvidenceStatus {
+					t.Errorf("GET %s = %d %q, want %d", caEvidencePath, code, body, tt.wantEvidenceStatus)
+				}
+				return
+			}
+			var e published.CAEvidence
+			if err := json.Unmarshal([]byte(body), &e); err != nil || code != http.StatusOK || e.IssuedAt != tt.wantIssuedAt {
+				t.Fatalf("GET %s = %d %q; want 200, the evidence of refresh %d", caEvidencePath, code, body, tt.wantIssuedAt)
+			}
+			if e.Head.Seq >= uint64(tt.wantLog) || chain[e.Head.Seq].Hash() != e.Head.Hash {
+				t.Errorf("served evidence names head %d, the served chain holds %d entries", e.Head.Seq, tt.wantLog)
+			}
+		})
+	}
+}
+
+// readerLimit is the most c8s verify reads of one published document
+// (maxPolicyBytes in internal/cmds/verify).
+const readerLimit = 16 << 20
+
+// fillerChain is n signed entries, each following the one before, whose
+// payload is a JSON string of size bytes.
+func fillerChain(t *testing.T, n, size int) []cdschain.Entry {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	filler, _ := json.Marshal(string(bytes.Repeat([]byte("a"), size)))
+	var chain []cdschain.Entry
+	for i := range n {
+		body := cdschain.Body{Cluster: "lane", Seq: uint64(i), Type: cdschain.TypeRoutes, Payload: filler}
+		if i > 0 {
+			body.Prev = chain[i-1].Hash()
+		}
+		e, err := cdschain.Sign(key, body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		chain = append(chain, e)
+	}
+	return chain
+}
+
+// Every page of the published chain fits what c8s verify reads, holds at
+// least one entry until the chain ends, and the pages hold the whole chain.
+func TestLogPagesFitTheReader(t *testing.T) {
+	tests := []struct {
+		name    string
+		entries int
+		size    int
+		// wantFirst is how many entries the first page holds.
+		wantFirst int
+	}{
+		{
+			name:      "small_entries",
+			entries:   40,
+			size:      10,
+			wantFirst: 32,
+		},
+		{
+			// Each entry encodes to just under cdschain.MaxEntryBytes.
+			name:      "largest_entries",
+			entries:   12,
+			size:      cdschain.MaxEntryBytes*3/4 - 512,
+			wantFirst: 2,
+		},
+		{
+			// Each body is cdschain.MaxEntryBytes before base64, past what a
+			// replica takes: the relay checks no size.
+			name:      "oversized_entries",
+			entries:   3,
+			size:      cdschain.MaxEntryBytes,
+			wantFirst: 1,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			chain := fillerChain(t, tt.entries, tt.size)
+			ts := relayServer(t, &fakeTA{chain: chain, answers: map[string]string{taha.CAEvidencePath: `{}`}})
+			var all []cdschain.Entry
+			for {
+				resp, body := relayGet(t, ts.URL+logPath+"?from="+strconv.Itoa(len(all)))
+				var page taha.Chain
+				if err := json.Unmarshal([]byte(body), &page); resp.StatusCode != http.StatusOK || err != nil {
+					t.Fatalf("GET %s?from=%d = %d, %v", logPath, len(all), resp.StatusCode, err)
+				}
+				if len(body) > readerLimit {
+					t.Errorf("GET %s?from=%d = %d bytes, %d entries; want at most %d bytes", logPath, len(all), len(body), len(page.Entries), readerLimit)
+				}
+				if len(all) == 0 && len(page.Entries) != tt.wantFirst {
+					t.Errorf("GET %s?from=0 = %d entries, want %d", logPath, len(page.Entries), tt.wantFirst)
+				}
+				if len(page.Entries) == 0 {
+					break
+				}
+				all = append(all, page.Entries...)
+			}
+			if !slices.EqualFunc(all, chain, func(a, b cdschain.Entry) bool { return a.Hash() == b.Hash() }) {
+				t.Errorf("the pages hold %d entries, want the chain's %d", len(all), len(chain))
+			}
+		})
+	}
+}
+
+// The largest page the cap lets through encodes under readerLimit: the cap
+// counts each body base64-encoded, and a signature is base64 too, so what is
+// left is each entry's JSON framing and the head.
+func TestLogPageCapFitsTheReader(t *testing.T) {
+	sig := strings.Repeat("A", 96)
+	// bodyFor is the body length whose base64 form and sig take n bytes.
+	bodyFor := func(n int) int { return (n - len(sig)) / 4 * 3 }
+	tests := []struct {
+		name     string
+		entries  int
+		body     int
+		wantPage int
+	}{
+		{
+			name:     "full_page_at_the_cap",
+			entries:  logPage + 1,
+			body:     bodyFor(maxLogPageBytes / logPage),
+			wantPage: logPage,
+		},
+		{
+			name:     "entries_of_the_largest_encoded_size",
+			entries:  logPage,
+			body:     bodyFor(cdschain.MaxEntryBytes),
+			wantPage: maxLogPageBytes / cdschain.MaxEntryBytes,
+		},
+		{
+			name:     "one_entry_over_the_cap",
+			entries:  2,
+			body:     2 * cdschain.MaxEntryBytes,
+			wantPage: 1,
+		},
+	}
+	head := cdschain.Head{V: cdschain.Version, Cluster: strings.Repeat("c", 255), Seq: math.MaxUint64, Hash: cdschain.Hash{1}}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			entries := make([]cdschain.Entry, tt.entries)
+			for i := range entries {
+				entries[i] = cdschain.Entry{Body: make([]byte, tt.body), Sig: sig}
+			}
+			page := logPageFrom(entries, 0)
+			data, err := json.Marshal(taha.Chain{Entries: page, Head: head})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(page) != tt.wantPage || len(data) > readerLimit {
+				t.Errorf("logPageFrom(%d entries of %d bytes, 0) = %d entries, %d bytes encoded; want %d entries, at most %d bytes", tt.entries, tt.body, len(page), len(data), tt.wantPage, readerLimit)
+			}
+		})
 	}
 }
