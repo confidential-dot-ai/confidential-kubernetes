@@ -84,7 +84,7 @@ func TestStalledBackendAndDepartedClientLogDifferentStages(t *testing.T) {
 			f.apply(t, simpleManifest(1, web.addr()))
 			var logs syncBuffer
 			f.proxy.log = slog.New(slog.NewTextHandler(&logs, nil))
-			f.proxy.timeout = 200 * time.Millisecond
+			f.proxy.timeout = time.Second // long enough for the dial and handshake on a loaded runner
 			ctx, leave := tc.client()
 			defer leave()
 			r := httptest.NewRequest(http.MethodGet, "/slow", nil).WithContext(ctx)
@@ -92,7 +92,15 @@ func TestStalledBackendAndDepartedClientLogDifferentStages(t *testing.T) {
 			w := httptest.NewRecorder()
 			done := make(chan struct{})
 			go func() { defer close(done); f.proxy.ServeHTTP(w, r) }()
-			<-web.entered
+			// The idle clock starts before the dial: a request that ends
+			// before the backend has it must fail the test, not hang it.
+			select {
+			case <-web.entered:
+			case <-done:
+				t.Fatalf("the request ended before the backend had it: %d, log %q", w.Code, logs.String())
+			case <-time.After(10 * time.Second):
+				t.Fatal("the backend never got the request")
+			}
 			if tc.want == "backend request failed: cancelled" {
 				leave()
 			}
