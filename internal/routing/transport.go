@@ -105,6 +105,13 @@ const damagedRouterStamp = "damaged"
 // backend's.
 var errRouterStampDamaged = errors.New("routing: router stamp damaged")
 
+// errBackendDial and errBackendHandshake mark where a workload dial failed, for
+// the stage that backendFailure logs.
+var (
+	errBackendDial      = errors.New("routing: backend dial failed")
+	errBackendHandshake = errors.New("routing: backend mesh handshake failed")
+)
+
 // errRouterRenewed refuses a pinned workload dial whose router leaf carries
 // another digest than its pool's tag.
 var errRouterRenewed = errors.New("routing: router leaf renewed under another allowlist digest")
@@ -313,14 +320,14 @@ func (t *Transports) dialWorkload(
 		}
 		conn, err := dialer.DialContext(ctx, network, addr)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("%w: %w", errBackendDial, err)
 		}
 		handshake, cancel := context.WithTimeout(ctx, handshakeTimeout)
 		defer cancel()
 		mesh := tls.Client(conn, dialConfig)
 		if err := mesh.HandshakeContext(handshake); err != nil {
 			conn.Close()
-			return nil, err
+			return nil, fmt.Errorf("%w: %w", errBackendHandshake, err)
 		}
 		if stamped != nil {
 			if err := t.entries.sameEntry(handshake, workload, stamped, dialDigest); err != nil {

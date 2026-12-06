@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
@@ -462,7 +463,10 @@ func decodeExpected(values []string) []byte {
 // backendFailure logs a failed backend exchange and returns the response it
 // gets. A digest mismatch is expected for a while after every allowlist
 // write, so it logs at Info; a damaged router stamp is logged at Error once
-// per leaf where it is parsed, so here it blames no backend.
+// per leaf where it is parsed, so here it blames no backend. Any other failure
+// is logged with its stage in the message: a log pipeline that keeps only the
+// message of a line still tells a refused connection from a failed handshake
+// and from an exchange that broke on a connection.
 func (p *Proxy) backendFailure(err error, host, path, backend string) (int, string) {
 	switch {
 	case errors.Is(err, errRouterRenewed):
@@ -474,9 +478,25 @@ func (p *Proxy) backendFailure(err error, host, path, backend string) (int, stri
 	case errors.Is(err, errRouterStampDamaged):
 		p.log.Debug("router stamp damaged", "host", host, "path", path, "error", err)
 	default:
-		p.log.Warn("backend request failed", "host", host, "path", path, "backend", backend, "error", err)
+		p.log.Warn("backend request failed: "+failureStage(err), "host", host, "path", path, "backend", backend, "error", err)
 	}
 	return http.StatusBadGateway, "backend unavailable"
+}
+
+// failureStage names where a backend exchange failed: "cancelled" when the
+// client went away, "dial" before a connection existed, "handshake" on a new
+// connection, and "exchange" once the request was on a connection, new or pooled.
+func failureStage(err error) string {
+	var op *net.OpError
+	switch {
+	case errors.Is(err, context.Canceled):
+		return "cancelled"
+	case errors.Is(err, errBackendHandshake):
+		return "handshake"
+	case errors.Is(err, errBackendDial), errors.As(err, &op) && op.Op == "dial":
+		return "dial"
+	}
+	return "exchange"
 }
 
 // clientAddressHeaders name the client's network address. A tunnelled request
