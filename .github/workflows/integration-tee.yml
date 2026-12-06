@@ -1,6 +1,9 @@
 # Runs the integration harness of ci.yml inside a confidential VM, once on
-# Intel TDX and once on AMD SEV-SNP. Each job gets a fresh, attested VM as its
-# runner and the VM is deleted afterwards.
+# Intel TDX and once on AMD SEV-SNP. Each job gets a fresh VM as its runner,
+# which the runners' controller attests against its image's measurements
+# before it hands the job over, and deletes afterwards. The job itself checks
+# only that the TEE's guest device is there. A job whose runner never comes
+# stays queued until GitHub drops it; nothing here watches the runners.
 #
 # The harness still uses mock attestation here: what this adds over ci.yml is
 # the kernel, the CPU and the memory encryption of a real TEE under compose.
@@ -8,12 +11,10 @@
 name: Integration (TEE)
 
 on:
+  # On request alone, as the other lanes on our own runners start: a pull
+  # request's code does not reach them, and ci.yml runs the harness for every
+  # change already.
   workflow_dispatch:
-  # Only a change to this file starts it on a pull request: each run boots two
-  # confidential VMs, and ci.yml already runs the harness for every other
-  # change. Widen the paths when the lane gates something.
-  pull_request:
-    paths: ['.github/workflows/integration-tee.yml']
 
 concurrency:
   group: integration-tee-${{ github.ref }}
@@ -25,8 +26,6 @@ permissions:
 jobs:
   integration:
     name: Integration (${{ matrix.tee }})
-    # A fork's pull request never reaches these runners.
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
