@@ -50,7 +50,8 @@ func TestFailureStageOfAnIdleTimeout(t *testing.T) {
 		err  error
 		want string
 	}{
-		{"backend stalled on the exchange", idle, context.Canceled, "exchange"},
+		{"backend stalled, step unknown", idle, context.Canceled, "idle"},
+		{"exchange broke as the idle timeout fired", idle, io.ErrUnexpectedEOF, "idle"},
 		{"backend stalled in the handshake", idle, fmt.Errorf("%w: %w", errBackendHandshake, context.Canceled), "handshake"},
 		{"backend stalled on the dial", idle, fmt.Errorf("%w: %w", errBackendDial, context.Canceled), "dial"},
 		{"client left during the handshake", left, fmt.Errorf("%w: %w", errBackendHandshake, context.Canceled), "cancelled"},
@@ -62,8 +63,8 @@ func TestFailureStageOfAnIdleTimeout(t *testing.T) {
 	}
 }
 
-// A backend that takes a request and then sends nothing fails the exchange at
-// the idle timeout; a client that leaves the same request is "cancelled".
+// A backend that takes a request and then sends nothing is "idle" at the idle
+// timeout; a client that leaves the same request is "cancelled".
 func TestStalledBackendAndDepartedClientLogDifferentStages(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -72,7 +73,7 @@ func TestStalledBackendAndDepartedClientLogDifferentStages(t *testing.T) {
 	}{
 		{"backend stalls past the idle timeout", func() (context.Context, context.CancelFunc) {
 			return context.Background(), func() {}
-		}, "backend request failed: exchange"},
+		}, "backend request failed: idle"},
 		{"client leaves", func() (context.Context, context.CancelFunc) {
 			return context.WithCancel(context.Background())
 		}, "backend request failed: cancelled"},
@@ -97,8 +98,10 @@ func TestStalledBackendAndDepartedClientLogDifferentStages(t *testing.T) {
 			select {
 			case <-web.entered:
 			case <-done:
+				go func() { <-web.entered }() // the handler may still arrive: let it through, so the server can close
 				t.Fatalf("the request ended before the backend had it: %d, log %q", w.Code, logs.String())
 			case <-time.After(10 * time.Second):
+				go func() { <-web.entered }()
 				t.Fatal("the backend never got the request")
 			}
 			if tc.want == "backend request failed: cancelled" {

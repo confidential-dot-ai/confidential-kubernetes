@@ -489,7 +489,10 @@ func (p *Proxy) backendFailure(ctx context.Context, err error, host, path, backe
 // or pooled. Both kinds of backend mark the first stages where they dial.
 // ctx is the request's: the idle timeout cancels it too, and net/http then
 // reports context.Canceled as it does for a client that left, so only the
-// cause tells a backend that stalled from a client that went away.
+// cause tells a backend that stalled from a client that went away. net/http
+// can return that cancellation before a dial in progress returns its own
+// error, so a stall with no marked stage is "idle": no data moved within the
+// timeout, in a step this does not know.
 func failureStage(ctx context.Context, err error) string {
 	idle := errors.Is(context.Cause(ctx), errIdle)
 	switch {
@@ -501,6 +504,8 @@ func failureStage(ctx context.Context, err error) string {
 		return "handshake"
 	case errors.Is(err, errBackendDial):
 		return "dial"
+	case idle:
+		return "idle"
 	}
 	return "exchange"
 }
