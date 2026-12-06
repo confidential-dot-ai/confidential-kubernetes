@@ -55,7 +55,7 @@ func NewPin(cluster string, keysPEM []byte) (Pin, error) {
 
 func (p Pin) String() string { return p.Cluster + ":" + hex.EncodeToString(p.Digest[:]) }
 
-// KeySetDigest is the digest a pin and a manifest name a policy key set by.
+// KeySetDigest is the digest a pin names a policy key set by.
 func KeySetDigest(keys []*ecdsa.PublicKey) ([sha256.Size]byte, error) {
 	return keyset.Digest(policyKeySetDomain, keys)
 }

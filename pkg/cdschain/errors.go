@@ -11,8 +11,8 @@ type Code string
 const (
 	// CodeLogUnavailable: the cluster serves no log.
 	CodeLogUnavailable Code = "log_unavailable"
-	// CodeLogInvalid: an entry fails the envelope, linkage, signature or
-	// manifest checks, or the log holds no policy entry.
+	// CodeLogInvalid: a page or an entry fails the envelope, linkage or
+	// signature checks, or the log holds no policy entry.
 	CodeLogInvalid Code = "log_invalid"
 	// CodeNoPolicyRole: the genesis names no policy keys.
 	CodeNoPolicyRole Code = "no_policy_role"
@@ -39,8 +39,8 @@ const (
 	CodeNodeImageDenied Code = "node_image_denied"
 	// CodeNodeStale: the node's position is older than the stamped head.
 	CodeNodeStale Code = "node_stale"
-	// CodeStateMismatch: a stamped digest is in no manifest from the
-	// position on.
+	// CodeStateMismatch: a stamped digest is not that of a document in
+	// force from the position on.
 	CodeStateMismatch Code = "state_mismatch"
 	// CodeBelowFloor: the position is below the client's floor, or the log
 	// does not hold the floor.

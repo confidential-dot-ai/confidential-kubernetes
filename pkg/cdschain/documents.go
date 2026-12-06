@@ -13,41 +13,8 @@ type Ref struct {
 	Hash [sha256.Size]byte
 }
 
-// String is the "<seq>:<hash hex>" form a manifest and a floor use.
+// String is the "<seq>:<hash hex>" form a floor uses.
 func (r Ref) String() string { return fmt.Sprintf("%d:%x", r.Seq, r.Hash) }
-
-// Manifest is the cluster manifest a policy entry carries: the digests of
-// the documents in force after the entry applies.
-type Manifest struct {
-	Allowlist  string `json:"allowlist"`
-	Routes     string `json:"routes"`
-	Nodes      string `json:"nodes"`
-	Accepted   string `json:"accepted"`
-	PolicyKeys string `json:"policy_keys"`
-}
-
-// UnmarshalJSON requires exactly the five members, by their exact names.
-func (m *Manifest) UnmarshalJSON(data []byte) error {
-	names := []string{"allowlist", "routes", "nodes", "accepted", "policy_keys"}
-	fields, err := object(data, names, nil)
-	if err != nil {
-		return fmt.Errorf("manifest: %w", err)
-	}
-	var values [5]string
-	for i, name := range names {
-		if values[i], err = str(fields[name]); err != nil {
-			return fmt.Errorf("manifest %s: %w", name, err)
-		}
-	}
-	*m = Manifest{
-		Allowlist:  values[0],
-		Routes:     values[1],
-		Nodes:      values[2],
-		Accepted:   values[3],
-		PolicyKeys: values[4],
-	}
-	return nil
-}
 
 // Documents are the documents in force at one position of a log. A nil or
 // empty document is none in force: an entry never sets an empty one.
@@ -67,11 +34,20 @@ type Documents struct {
 	PolicyKeys [sha256.Size]byte
 }
 
-// Manifest is the manifest of a policy entry after which d is in force.
-// INVARIANT: an accepted entry cannot name its own hash, which covers its
-// manifest; its manifest names its seq with an all-zero hash.
-func (d Documents) Manifest() Manifest {
-	return Manifest{
+// Digests are the digests of documents, as "sha256:<hex>", "" for a document
+// not in force.
+type Digests struct {
+	Allowlist  string `json:"allowlist"`
+	Routes     string `json:"routes"`
+	Nodes      string `json:"nodes"`
+	Accepted   string `json:"accepted"`
+	PolicyKeys string `json:"policy_keys"`
+}
+
+// Digests returns the digests of d. Accepted is the "<seq>:<hash hex>" of
+// the entry that set the accepted builds.
+func (d Documents) Digests() Digests {
+	return Digests{
 		Allowlist:  digest(d.Allowlist),
 		Routes:     digest(d.Routes),
 		Nodes:      digest([]byte(d.Nodes)),
@@ -92,12 +68,11 @@ func sha256Name(sum [sha256.Size]byte) string {
 	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
-// PolicyEntry is one verified policy entry and the manifest it signed.
+// PolicyEntry is one verified policy entry.
 type PolicyEntry struct {
-	Seq      uint64
-	Hash     [sha256.Size]byte
-	Type     string
-	Manifest Manifest
+	Seq  uint64
+	Hash [sha256.Size]byte
+	Type string
 }
 
 // Ref names the entry.
