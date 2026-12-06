@@ -140,7 +140,7 @@ one they already trust, so a tampered read injects no root.
 
 ### Clock synchronization
 
-The TA stamps a leaf's `notBefore` and `notAfter` from its own clock. get-cert,
+The TA stamps a leaf's `notBefore` and `notAfter` from its own clock. A replica whose chain has policy keys reads that clock before its serving check, which can include a store read, so its leaves start up to that check's duration before signing. get-cert,
 the mesh sidecar and every mesh peer judge the leaf by their node's clock, and
 on this path they allow no skew on either end. So skew hurts in both
 directions:
@@ -404,6 +404,10 @@ parse ([operator.md](operator.md#route-manifest)). A sandbox whose inventory
 reports a `router`-role container gets a leaf of `--router-cert-ttl` (1 min),
 shorter than the delay before an allowlist write takes effect on nodes
 ([allowlist-and-capabilities.md](allowlist-and-capabilities.md#refresh-and-anti-rollback)).
+In a replica set whose chain has policy keys, a named leaf also carries the
+replica's chain head, and its `notBefore` is read before the replica's serving
+check ([head stamp](certificate-extensions.md#head-stamp-112)); such a replica
+serves nothing while `--router-cert-ttl` exceeds 1 minute.
 
 A sandbox goes from unnamed to named at the first renewal after its pod is
 complete. There is no third state, and losing the match costs the pod its name
