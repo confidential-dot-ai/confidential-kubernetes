@@ -21,7 +21,7 @@ sentences needs no change in this repo.
 | Variable | Meaning |
 |---|---|
 | `CONFORMANCE_FEATURES` | the directory of `.feature` files to run |
-| `CONFORMANCE_BACKEND` | the backend, `kind` |
+| `CONFORMANCE_BACKEND` | the backend, `kind` or `remote` |
 
 godog's own flags are bound under `--godog.`: `--godog.format=cucumber:report.json`
 writes the report the runner records, `--godog.tags=@area:enforcement` selects.
@@ -83,7 +83,7 @@ backend down, reading:
 
 | Variable | Meaning |
 |---|---|
-| `CONFORMANCE_BACKEND` | the backend, `kind`, plus whatever it requires |
+| `CONFORMANCE_BACKEND` | the backend, `kind` or `remote`, plus whatever it requires |
 | `CONFORMANCE_FEATURES` | the directory of `.feature` files to run |
 | `CONFORMANCE_REPORT` | where to write the Cucumber JSON report |
 | `GODOG_TAGS` | optional tag expression, such as `@area:enforcement` |
@@ -212,6 +212,7 @@ rejects unknown names.
 | Backend | Environment | Requires |
 |---|---|---|
 | [`kind.sh`](backends/kind.sh) | the kept kind cluster of [`test/integration/cluster/run.sh`](../integration/cluster/run.sh) (`C8S_IT_KEEP=1 C8S_IT_SETUP_ONLY=1`); its TA is two containers on the kind network, so the backend starts and stops it with `docker`; mocked attestation, node shell via `docker exec`; the mock signs nothing and verifies only at the mock, so `evidence_signed` answers no and `relying_party` unsupported; the Pod CVM provider runs against the harness's mock Cloud | `C8S_IT_WORKDIR` |
+| [`remote.sh`](backends/remote.sh) | a cluster booted and attested on a real TEE, reached as its operator: no shell on a node or on the TA, and no pod exec, so commands reach a pod through an agent its manifest carries, and what needs a node answers unsupported | `KUBECONFIG`, `C8S_ALLOWLIST_URL`, `C8S_TA_URL`, `C8S_OPERATOR_KEY`, and `C8S_MEASUREMENTS_CONFIG` or `C8S_MEASUREMENTS`, as the scripts of [`test/e2e`](../e2e) read them; the `c8s` CLI of the cluster's release on `PATH`; `crane` for an image's entrypoint and environment; `C8S_ROUTER_URL` where the front door is the TA itself and the router answers elsewhere, and `C8S_NODE_MEASUREMENTS_CONFIG` for the node launch digests there: without them what asks the router or compares node digests is unsupported; `C8S_ALLOWLIST_NODE_DELAY` where the TA's launch sets one other than 90s; where the TA is a replica set, `C8S_TA_GENESIS`, its genesis hash, and the TA's own pin (`C8S_TA_PIN`, or `C8S_MEASUREMENTS_CONFIG` where the front door is the TA), since the harness writes the allowlist there as signed policy entries, and Go, for [`tools/allowlist-canonical`](tools/allowlist-canonical). Setup refuses a cluster whose allowlist already names the fixture image |
 
 The backends source the kind harness's `lib.sh`, render pods with
 `pod-fixture.py`, and name components (the NRI DaemonSet, its socket) that
