@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 
 	"github.com/spf13/cobra"
 
@@ -158,7 +159,7 @@ func writeOutputs(
 	if err != nil {
 		return err
 	}
-	outputs, err := routerOutputs(doc)
+	outputs, err := publicOutputs(doc)
 	if err != nil {
 		return err
 	}
@@ -203,10 +204,10 @@ const (
 	tlsSANOutput       = "tls-san"
 )
 
-// routerOutputs are the files the router reads under /run/c8s-node: its
-// settings, the operator keys it verifies routes under and its front-door
-// name.
-func routerOutputs(doc *Document) (map[string][]byte, error) {
+// publicOutputs are the files stage publishes under /run/c8s-node beside the
+// Trust Authority pin: the router's settings, the operator keys it verifies
+// routes under, its front-door name, and the image cache choice.
+func publicOutputs(doc *Document) (map[string][]byte, error) {
 	outputs, err := nodeservices.RouterOutputs(doc.router())
 	if err != nil {
 		return nil, err
@@ -217,6 +218,7 @@ func routerOutputs(doc *Document) (map[string][]byte, error) {
 	}
 	outputs[operatorKeysOutput] = keys
 	outputs[tlsSANOutput] = []byte(doc.TLSSAN + "\n")
+	outputs[nodeservices.ImageCacheDiskOutput] = []byte(strconv.FormatBool(doc.ImageCacheDisk) + "\n")
 	return outputs, nil
 }
 
@@ -226,7 +228,7 @@ func stagedPublicNames() ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	return append(slices.Collect(maps.Keys(router)), nodeservices.TAOutput, operatorKeysOutput, tlsSANOutput), nil
+	return append(slices.Collect(maps.Keys(router)), nodeservices.TAOutput, operatorKeysOutput, tlsSANOutput, nodeservices.ImageCacheDiskOutput), nil
 }
 
 func readDocument(path string) ([]byte, error) {
