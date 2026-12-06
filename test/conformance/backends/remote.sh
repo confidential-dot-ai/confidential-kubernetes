@@ -36,11 +36,16 @@ seconds() {
 # shellcheck disable=SC2154  # measurement_args: set by ta_measurement_args above
 # The router admits one write a second per client (curl_paced): a 429 is
 # waited out. Input comes from a file, never stdin, so a retry can resend it.
+# A replica set takes a write at the TA itself, under the TA's own pin.
 al() {
     local err rc _
+    local -a to=(--url "$C8S_ALLOWLIST_URL" "${measurement_args[@]}")
+    if ! front_door_is_ta && ta_replica_set; then
+        to=(--url "$(ta_vm_url)" --image-policy-file "$(ta_pin)")
+    fi
     err="$(mktemp)"
     for _ in $(seq 10); do
-        c8s allowlist "$@" --url "$C8S_ALLOWLIST_URL" "${measurement_args[@]}" 2>"$err" && rc=0 || rc=$?
+        c8s allowlist "$@" "${to[@]}" 2>"$err" && rc=0 || rc=$?
         if [ "$rc" -eq 0 ] || ! grep -q 'server returned 429' "$err"; then break; fi
         sleep 1
     done
@@ -458,8 +463,16 @@ image_env() {
 # policy entry on the held head (c8s ta ha prepare-policy, submit-policy),
 # which is the one write of the CLI that does not lint: upload and apply
 # refuse entries the TA accepts and scenarios write on purpose. It needs
-# C8S_TA_GENESIS, the replica set's genesis hash, and C8S_MEASUREMENTS_CONFIG.
+# C8S_TA_GENESIS, the replica set's genesis hash, and the TA's own pin:
+# C8S_TA_PIN, or C8S_MEASUREMENTS_CONFIG where the front door is the TA.
 # A scenario's own request to write over the route is unsupported.
+#
+# The document is read between two reads of the held head and signed only
+# if they agree, on that head, so an entry never drops another write's
+# change. The harness is the cluster's one writer; it reads the document as
+# the scenarios do, without a pin.
+ta_pin() { echo "${C8S_TA_PIN:-${C8S_MEASUREMENTS_CONFIG:?the pin of the TA: C8S_TA_PIN or C8S_MEASUREMENTS_CONFIG}}"; }
+held_head() { curl -sSfk --max-time 15 "$(ta_vm_url)/ha/status" | jq -er '.held | "\(.cluster) \(.seq):\(.hash)"'; }
 ta_replica_set() {
     [ "$(curl -sk -o /dev/null -w '%{http_code}' --max-time 15 "$(ta_vm_url)/ha/status")" = 200 ]
 }
@@ -471,27 +484,35 @@ router_request() {
 }
 eval "route_$(declare -f allowlist_replace)"
 allowlist_replace() {
-    local name="$1" entry="${2:-}" dir doc held cluster head out _
+    local name="$1" entry="${2:-}" dir doc held cluster head out pin rc _
     ta_replica_set || { route_allowlist_replace "$@"; return; }
     : "${C8S_TA_GENESIS:?the genesis hash of the replica set, which its chain entries are checked against}"
-    : "${C8S_MEASUREMENTS_CONFIG:?the image policy of the TA, which a chain entry is signed against}"
+    pin="$(ta_pin)" || return
     dir="$(mktemp -d "$(scratch)/policy-entry.XXXXXX")" || return
     doc="$dir/allowlist.json"
-    local -a ha=(--ta-url "$(ta_vm_url)" --ta-image-policy-file "$C8S_MEASUREMENTS_CONFIG"
+    local -a ha=(--ta-url "$(ta_vm_url)" --ta-image-policy-file "$pin"
         --genesis "$C8S_TA_GENESIS" --state-dir "$(scratch)/ta-ha")
-    # Another write may take the head first: read it again and sign anew.
     for _ in 1 2 3 4 5; do
+        held="$(held_head)" || return
         if [ -n "$entry" ]; then
             served_allowlist | jq -c --arg n "$name" --slurpfile e "$entry" '.workloads[$n] = $e[0]'
         else
             served_allowlist | jq -c --arg n "$name" 'del(.workloads[$n])'
         fi | (cd "$C8S_ROOT" && go run ./test/conformance/tools/allowlist-canonical) > "$doc" || return
-        held="$(curl -sSfk --max-time 15 "$(ta_vm_url)/ha/status" | jq -er '.held | "\(.cluster) \(.seq):\(.hash)"')" || return
+        [ "$(held_head)" = "$held" ] || continue
         cluster="${held%% *}" head="${held#* }" out="$dir/entry.$RANDOM"
         c8s ta ha prepare-policy "${ha[@]}" --operator-key "$C8S_OPERATOR_KEY" --cluster "$cluster" --expect-head "$head" \
-            --file "$doc" --policy-sha256 "$(sha256sum < "$doc" | cut -d' ' -f1)" --out "$out" >&2 &&
-            c8s ta ha submit-policy "${ha[@]}" --cluster "$cluster" --expect-head "$head" --file "$out" >&2 &&
-            { rm -rf "$dir"; return 0; }
+            --file "$doc" --policy-sha256 "$(sha256sum < "$doc" | cut -d' ' -f1)" --out "$out" >&2 || { sleep 1; continue; }
+        # Status 3 leaves the entry's fate unknown: the same signed entry is
+        # submitted again, never a new one in its place.
+        rc=3
+        for _ in 1 2 3 4 5; do
+            c8s ta ha submit-policy "${ha[@]}" --cluster "$cluster" --expect-head "$head" --file "$out" >&2 && rc=0 || rc=$?
+            [ "$rc" -eq 3 ] || break
+            sleep 2
+        done
+        [ "$rc" -ne 0 ] || { rm -rf "$dir"; return 0; }
+        [ "$rc" -ne 3 ] || break
         sleep 1
     done
     echo "backend: the policy entry for $name was not confirmed; see $dir" >&2
