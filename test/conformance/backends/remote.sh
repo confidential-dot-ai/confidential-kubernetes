@@ -453,11 +453,13 @@ image_env() {
 # that lints against the live document and refuses an entry a broader one
 # shadows, which the TA accepts and scenarios write on purpose.
 #
-# A TA replica set takes a write as a chain entry, which the CLI signs, and
-# answers the route's own write with 409. There the harness's writes go
-# through the CLI's whole-document upload (--force: a scenario's document
-# need not name every component; lint warnings stay warnings), and a
-# scenario's own request to write over the route is unsupported.
+# A TA replica set takes a write as a chain entry and answers the route's own
+# write with 409. There the harness writes the whole document as a signed
+# policy entry on the held head (c8s ta ha prepare-policy, submit-policy),
+# which is the one write of the CLI that does not lint: upload and apply
+# refuse entries the TA accepts and scenarios write on purpose. It needs
+# C8S_TA_GENESIS, the replica set's genesis hash, and C8S_MEASUREMENTS_CONFIG.
+# A scenario's own request to write over the route is unsupported.
 ta_replica_set() {
     [ "$(curl -sk -o /dev/null -w '%{http_code}' --max-time 15 "$(ta_vm_url)/ha/status")" = 200 ]
 }
@@ -469,15 +471,31 @@ router_request() {
 }
 eval "route_$(declare -f allowlist_replace)"
 allowlist_replace() {
-    local name="$1" entry="${2:-}" doc
+    local name="$1" entry="${2:-}" dir doc held cluster head out _
     ta_replica_set || { route_allowlist_replace "$@"; return; }
-    doc="$(scratch)/allowlist-upload.json" || return
-    if [ -n "$entry" ]; then
-        served_allowlist | jq -c --arg n "$name" --slurpfile e "$entry" '.workloads[$n] = $e[0]' > "$doc" || return
-    else
-        served_allowlist | jq -c --arg n "$name" 'del(.workloads[$n])' > "$doc" || return
-    fi
-    al upload "$doc" --force >&2
+    : "${C8S_TA_GENESIS:?the genesis hash of the replica set, which its chain entries are checked against}"
+    : "${C8S_MEASUREMENTS_CONFIG:?the image policy of the TA, which a chain entry is signed against}"
+    dir="$(mktemp -d "$(scratch)/policy-entry.XXXXXX")" || return
+    doc="$dir/allowlist.json"
+    local -a ha=(--ta-url "$(ta_vm_url)" --ta-image-policy-file "$C8S_MEASUREMENTS_CONFIG"
+        --genesis "$C8S_TA_GENESIS" --state-dir "$(scratch)/ta-ha")
+    # Another write may take the head first: read it again and sign anew.
+    for _ in 1 2 3 4 5; do
+        if [ -n "$entry" ]; then
+            served_allowlist | jq -c --arg n "$name" --slurpfile e "$entry" '.workloads[$n] = $e[0]'
+        else
+            served_allowlist | jq -c --arg n "$name" 'del(.workloads[$n])'
+        fi | (cd "$C8S_ROOT" && go run ./test/conformance/tools/allowlist-canonical) > "$doc" || return
+        held="$(curl -sSfk --max-time 15 "$(ta_vm_url)/ha/status" | jq -er '.held | "\(.cluster) \(.seq):\(.hash)"')" || return
+        cluster="${held%% *}" head="${held#* }" out="$dir/entry.$RANDOM"
+        c8s ta ha prepare-policy "${ha[@]}" --operator-key "$C8S_OPERATOR_KEY" --cluster "$cluster" --expect-head "$head" \
+            --file "$doc" --policy-sha256 "$(sha256sum < "$doc" | cut -d' ' -f1)" --out "$out" >&2 &&
+            c8s ta ha submit-policy "${ha[@]}" --cluster "$cluster" --expect-head "$head" --file "$out" >&2 &&
+            { rm -rf "$dir"; return 0; }
+        sleep 1
+    done
+    echo "backend: the policy entry for $name was not confirmed; see $dir" >&2
+    return 1
 }
 
 # The base allowlist is measured into the node image and not readable without
