@@ -369,7 +369,9 @@ node_reach() {
     local err
     # Not a pipeline: under pipefail the failed read would hide the match.
     err="$(kubectl -n "$1" logs "$2" -c "$3" --tail=1 2>&1 >/dev/null)" || true
-    grep -q ':10250/.*: dial ' <<<"$err" || return 0
+    # The API server's own words for a kubelet it could not dial, and no
+    # other error that happens to name the port.
+    grep -Eq '^Error from server: Get "https://[^"]+:10250/containerLogs/[^"]+": dial ' <<<"$err" || return 0
     echo "backend: the API server reaches no kubelet, so nothing is read from $1/$2" >&2
     return 1
 }
