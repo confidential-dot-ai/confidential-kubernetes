@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/ecdsa"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -219,20 +217,12 @@ func (l *logPolicy) schedule(p pendingPolicy) {
 }
 
 // policyAt is the allowlist in force at state's newest policy entry: the
-// chain's own bytes, held to the entry's manifest.
+// chain's own bytes, which State.Apply held to the entry's manifest.
 func policyAt(state *cdschain.State) (pendingPolicy, error) {
 	newest := state.Manifest
 	p := pendingPolicy{seq: newest.Seq, allowlist: &allowlist.Allowlist{}}
-	want := newest.Manifest.Allowlist
 	if state.Policy == nil {
-		if want != "" {
-			return pendingPolicy{}, fmt.Errorf("policy entry %d names allowlist %s, the chain holds none", newest.Seq, want)
-		}
 		return p, nil
-	}
-	sum := sha256.Sum256(state.Policy)
-	if got := "sha256:" + hex.EncodeToString(sum[:]); got != want {
-		return pendingPolicy{}, fmt.Errorf("policy entry %d names allowlist %s, the chain holds %s", newest.Seq, want, got)
 	}
 	a, err := allowlist.ParseServedJSON(state.Policy)
 	if err != nil {

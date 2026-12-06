@@ -27,10 +27,17 @@ type NodeImage struct {
 	// LaunchFileDigest is SHA-384 of LaunchFile on TDX and SHA-256, the
 	// HOST_DATA, on SEV-SNP.
 	LaunchFileDigest []byte
-	// Origin is the RTMR[3] value before a node's first runtime extension:
-	// SHA-384(48 zero bytes || LaunchFileDigest). Nil on SEV-SNP, which has
-	// no runtime register.
+	// Origin is the RTMR[3] value before a node's first runtime extension,
+	// Origin(LaunchFileDigest). Nil on SEV-SNP, which has no runtime register.
 	Origin []byte
+}
+
+// Origin is the RTMR[3] value of a TDX node launched on the launch file whose
+// SHA-384 is digest, before its first runtime extension: SHA-384(48 zero
+// bytes || digest).
+func Origin(digest []byte) []byte {
+	sum := sha512.Sum384(append(make([]byte, sha512.Size384), digest...))
+	return sum[:]
 }
 
 // NodeImages returns the node images eligible at stamp, the head a Trust
@@ -134,8 +141,7 @@ func nodeImage(tee string, item json.RawMessage) (NodeImage, bool, error) {
 			return image, false, err
 		}
 		d := sha512.Sum384(image.LaunchFile)
-		origin := sha512.Sum384(append(make([]byte, sha512.Size384), d[:]...))
-		image.LaunchFileDigest, image.Origin = d[:], origin[:]
+		image.LaunchFileDigest, image.Origin = d[:], Origin(d[:])
 	case "sev-snp":
 		if fields["measurement"] == nil {
 			return image, false, nil

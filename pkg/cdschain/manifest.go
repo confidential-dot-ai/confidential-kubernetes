@@ -76,7 +76,7 @@ func (d Documents) Manifest() Manifest {
 		Routes:     digest(d.Routes),
 		Nodes:      digest([]byte(d.Nodes)),
 		Accepted:   d.Accepted.String(),
-		PolicyKeys: "sha256:" + hex.EncodeToString(d.PolicyKeys[:]),
+		PolicyKeys: sha256Name(d.PolicyKeys),
 	}
 }
 
@@ -84,7 +84,11 @@ func digest(document []byte) string {
 	if len(document) == 0 {
 		return ""
 	}
-	sum := sha256.Sum256(document)
+	return sha256Name(sha256.Sum256(document))
+}
+
+// sha256Name is the "sha256:<hex>" name of a SHA-256 digest.
+func sha256Name(sum [sha256.Size]byte) string {
 	return "sha256:" + hex.EncodeToString(sum[:])
 }
 

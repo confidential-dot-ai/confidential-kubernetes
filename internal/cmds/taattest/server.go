@@ -211,8 +211,8 @@ type Config struct {
 	// /.well-known/c8s/routes (E4). Off, that path answers 404: the manifest
 	// names hosts and backends a private deployment may not want public.
 	PublishRoutes bool
-	// Log is the Trust Authority the chain, its newest policy entry and its
-	// mesh CA evidence are copied from; nil, those paths answer 404. The
+	// Log is the Trust Authority the chain and its mesh CA evidence are
+	// copied from; nil, those paths answer 404. The
 	// chain carries the route manifest, so it is relayed only with
 	// PublishRoutes, or when its genesis names policy keys.
 	Log LogSource
@@ -379,7 +379,6 @@ func (s *Server) Handler() http.Handler {
 	if s.cfg.Log != nil {
 		r.Method(http.MethodGet, caEvidencePath, s.perClient(http.HandlerFunc(s.handleCAEvidence)))
 		r.Method(http.MethodGet, logPath, s.perClient(http.HandlerFunc(s.handleLog)))
-		r.Method(http.MethodGet, manifestPath, s.perClient(http.HandlerFunc(s.handleManifest)))
 	}
 	return r
 }

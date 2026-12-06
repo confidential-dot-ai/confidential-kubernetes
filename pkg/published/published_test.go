@@ -2,9 +2,13 @@ package published
 
 import (
 	"bytes"
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"errors"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/confidential-dot-ai/attestation-go/attestation/teetypes"
@@ -96,5 +100,43 @@ func TestSameLaunch(t *testing.T) {
 		if got := sameLaunch(teetypes.FamilyTDX, build, tc.image); got != tc.want {
 			t.Errorf("%s: sameLaunch = %v, want %v", tc.name, got, tc.want)
 		}
+	}
+}
+
+// countPages takes pages of one entry each, the page from seq n holding
+// entry n, up to size entries.
+type countPages struct{ next, size uint64 }
+
+func (p *countPages) Next() uint64 { return p.next }
+
+func (p *countPages) AddPage(data []byte) error {
+	if string(data) == "entry" {
+		p.next++
+	}
+	return nil
+}
+
+func (p *countPages) get(_ context.Context, url string) ([]byte, error) {
+	from, err := strconv.ParseUint(url[strings.LastIndex(url, "=")+1:], 10, 64)
+	if err != nil || from != p.next {
+		return nil, errors.New("not the page from Next")
+	}
+	if from >= p.size {
+		return []byte("end"), nil
+	}
+	return []byte("entry"), nil
+}
+
+// ReadLog reads from Next until a page adds nothing, and refuses a log of
+// more pages than its limit.
+func TestReadLog(t *testing.T) {
+	pages := &countPages{next: 2, size: 5}
+	if err := ReadLog(t.Context(), pages.get, "https://router", pages, 4); err != nil || pages.next != 5 {
+		t.Errorf("ReadLog(from 2, 5 entries, limit 4) = %v, next %d; want nil, next 5", err, pages.next)
+	}
+	pages = &countPages{size: 5}
+	var limit *PageLimitError
+	if err := ReadLog(t.Context(), pages.get, "https://router", pages, 5); !errors.As(err, &limit) || limit.Pages != 5 {
+		t.Errorf("ReadLog(5 entries, limit 5) = %v, want a PageLimitError of 5 pages", err)
 	}
 }
