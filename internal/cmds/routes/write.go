@@ -35,7 +35,7 @@ them on the Trust Authority. Its revision must be greater than the stored one.`,
 				fmt.Fprintf(cmd.OutOrStdout(), "would store revision %d, digest %s\n", m.Revision, digestHex(manifest))
 				return nil
 			}
-			signer, err := o.Signer()
+			signer, err := o.WriteSigner()
 			if err != nil {
 				return err
 			}
@@ -264,7 +264,7 @@ func (o *options) edit(cmd *cobra.Command, dryRun bool, newMaxAge time.Duration,
 		}
 	} else {
 		// Before connecting, so a missing key fails before the attestation probe.
-		s, err := o.Signer()
+		s, err := o.WriteSigner()
 		if err != nil {
 			return err
 		}
