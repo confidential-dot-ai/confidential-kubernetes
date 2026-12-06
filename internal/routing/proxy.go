@@ -271,7 +271,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			hold.refuse(w, r, types.ErrorCodeRouterDigestChanged)
 			return
 		}
-		status, body := p.backendFailure(err, r.Host, target.RawPath, route.Backend.Address)
+		status, body := p.backendFailure(r.Context(), err, r.Host, target.RawPath, route.Backend.Address)
 		http.Error(w, body, status)
 	}).ServeHTTP(w, r)
 }
@@ -462,8 +462,11 @@ func decodeExpected(values []string) []byte {
 // backendFailure logs a failed backend exchange and returns the response it
 // gets. A digest mismatch is expected for a while after every allowlist
 // write, so it logs at Info; a damaged router stamp is logged at Error once
-// per leaf where it is parsed, so here it blames no backend.
-func (p *Proxy) backendFailure(err error, host, path, backend string) (int, string) {
+// per leaf where it is parsed, so here it blames no backend. Any other failure
+// is logged with its stage in the message: a log pipeline that keeps only the
+// message of a line still tells a refused connection from a failed handshake
+// and from an exchange that broke on a connection.
+func (p *Proxy) backendFailure(ctx context.Context, err error, host, path, backend string) (int, string) {
 	switch {
 	case errors.Is(err, errRouterRenewed):
 		p.log.Debug(types.ErrorCodeRouterDigestChanged, "host", host, "path", path, "error", err)
@@ -474,9 +477,37 @@ func (p *Proxy) backendFailure(err error, host, path, backend string) (int, stri
 	case errors.Is(err, errRouterStampDamaged):
 		p.log.Debug("router stamp damaged", "host", host, "path", path, "error", err)
 	default:
-		p.log.Warn("backend request failed", "host", host, "path", path, "backend", backend, "error", err)
+		p.log.Warn("backend request failed: "+failureStage(ctx, err), "host", host, "path", path, "backend", backend, "error", err)
 	}
 	return http.StatusBadGateway, "backend unavailable"
+}
+
+// failureStage names where a backend exchange failed: "cancelled" when the
+// client went away, "credential" when the router could not read its own
+// credential for the dial, "dial" before a connection existed, "handshake" on
+// a new connection, and "exchange" once the request was on a connection, new
+// or pooled. Both kinds of backend mark the first stages where they dial.
+// ctx is the request's: the idle timeout cancels it too, and net/http then
+// reports context.Canceled as it does for a client that left, so only the
+// cause tells a backend that stalled from a client that went away. net/http
+// can return that cancellation before a dial in progress returns its own
+// error, so a stall with no marked stage is "idle": no data moved within the
+// timeout, in a step this does not know.
+func failureStage(ctx context.Context, err error) string {
+	idle := errors.Is(context.Cause(ctx), errIdle)
+	switch {
+	case errors.Is(err, context.Canceled) && !idle:
+		return "cancelled"
+	case errors.Is(err, errRouterCredential):
+		return "credential"
+	case errors.Is(err, errBackendHandshake):
+		return "handshake"
+	case errors.Is(err, errBackendDial):
+		return "dial"
+	case idle:
+		return "idle"
+	}
+	return "exchange"
 }
 
 // clientAddressHeaders name the client's network address. A tunnelled request
@@ -601,7 +632,7 @@ func (p *Proxy) Forward(outer *http.Request, req types.TunnelRequest, bound Bind
 		return types.TunnelResponse{}, &BindingChangedError{Code: types.ErrorCodeRouterDigestChanged}
 	}
 	if errors.Is(backendErr, errBackendDigestMismatch) || errors.Is(backendErr, errRouterStampDamaged) {
-		status, msg := p.backendFailure(backendErr, in.Host, target.RawPath, route.Backend.Address)
+		status, msg := p.backendFailure(in.Context(), backendErr, in.Host, target.RawPath, route.Backend.Address)
 		return textResponse(status, msg), nil
 	}
 	if backendErr != nil {

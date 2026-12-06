@@ -105,6 +105,16 @@ const damagedRouterStamp = "damaged"
 // backend's.
 var errRouterStampDamaged = errors.New("routing: router stamp damaged")
 
+// errRouterCredential, errBackendDial and errBackendHandshake mark where a
+// workload dial failed, for the stage that backendFailure logs: before any
+// connection, on the connection attempt, and in the handshake. An address
+// backend's dial marks the last two the same way.
+var (
+	errRouterCredential = errors.New("routing: router credential unavailable for the dial")
+	errBackendDial      = errors.New("routing: backend dial failed")
+	errBackendHandshake = errors.New("routing: backend handshake failed")
+)
+
 // errRouterRenewed refuses a pinned workload dial whose router leaf carries
 // another digest than its pool's tag.
 var errRouterRenewed = errors.New("routing: router leaf renewed under another allowlist digest")
@@ -266,7 +276,7 @@ func (t *Transports) build(b routes.Backend, pinned bool) *http.Transport {
 	for _, c := range b.Anchors() {
 		pool.AddCert(c)
 	}
-	transport.TLSClientConfig = &tls.Config{
+	config := &tls.Config{
 		MinVersion:           tls.VersionTLS12,
 		NextProtos:           []string{"http/1.1"},
 		GetClientCertificate: t.clientCertificate,
@@ -275,7 +285,28 @@ func (t *Transports) build(b routes.Backend, pinned bool) *http.Transport {
 		VerifyConnection:     t.refuseMeshAnchor,
 		// No ClientSessionCache: a resumed session skips verification.
 	}
+	transport.DialTLSContext = dialAddress(config, dialer)
 	return transport
+}
+
+// dialAddress reaches an address backend under its route's own CA and name.
+// It does what net/http does with a TLSClientConfig, and marks a failed dial
+// and a failed handshake for the stage that backendFailure logs.
+func dialAddress(config *tls.Config, dialer *net.Dialer) func(context.Context, string, string) (net.Conn, error) {
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		conn, err := dialer.DialContext(ctx, network, addr)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %w", errBackendDial, err)
+		}
+		handshake, cancel := context.WithTimeout(ctx, handshakeTimeout)
+		defer cancel()
+		client := tls.Client(conn, config)
+		if err := client.HandshakeContext(handshake); err != nil {
+			conn.Close()
+			return nil, fmt.Errorf("%w: %w", errBackendHandshake, err)
+		}
+		return client, nil
+	}
 }
 
 // dialWorkload reaches a workload backend as a mesh client of the member
@@ -300,12 +331,12 @@ func (t *Transports) dialWorkload(
 		var stamped []byte
 		dialConfig, dialDigest, err := t.meshClientConfig(workload, agentLabel, &stamped)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("%w: %w", errRouterCredential, err)
 		}
 		digestChanged := string(dialDigest) != routerDigest
 		if digestChanged && (pinned || digestKnown) {
 			if err := t.syncRouterDigest(); err != nil {
-				return nil, err
+				return nil, fmt.Errorf("%w: %w", errRouterCredential, err)
 			}
 			if pinned {
 				return nil, errRouterRenewed
@@ -313,14 +344,14 @@ func (t *Transports) dialWorkload(
 		}
 		conn, err := dialer.DialContext(ctx, network, addr)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("%w: %w", errBackendDial, err)
 		}
 		handshake, cancel := context.WithTimeout(ctx, handshakeTimeout)
 		defer cancel()
 		mesh := tls.Client(conn, dialConfig)
 		if err := mesh.HandshakeContext(handshake); err != nil {
 			conn.Close()
-			return nil, err
+			return nil, fmt.Errorf("%w: %w", errBackendHandshake, err)
 		}
 		if stamped != nil {
 			if err := t.entries.sameEntry(handshake, workload, stamped, dialDigest); err != nil {
