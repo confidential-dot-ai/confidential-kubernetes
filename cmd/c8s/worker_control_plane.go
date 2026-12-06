@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+	"k8s.io/apimachinery/pkg/util/validation"
 	k8syaml "k8s.io/apimachinery/pkg/util/yaml"
 	"sigs.k8s.io/yaml"
 
@@ -66,6 +67,12 @@ var (
 	workerImageObjects = []string{
 		"ConfigMap/c8s-system/c8s-allowlist-seed",
 	}
+	// The router's NodePort Services, held only with --router-node-ports.
+	workerClusterRouterNodePortObjects = []string{
+		"Service/c8s-router/c8s-router-acme",
+		"Service/c8s-router/c8s-router-candidate",
+		"Service/c8s-router/c8s-router-https",
+	}
 	// The operator's Pod CVM provider grants, held only with --pod-cvm-provider.
 	workerClusterPodCVMProviderObjects = []string{
 		"ClusterRole//c8s-operator-pod-cvm",
@@ -83,10 +90,48 @@ type workerControlPlaneConfig struct {
 	podCVMProvider bool
 	// routerRollingUpdate rolls the router with a surge pod instead of Recreate.
 	routerRollingUpdate bool
+	// routerNodePorts, when set, publishes the router on NodePorts instead of
+	// host ports.
+	routerNodePorts *routerNodePorts
+}
+
+// routerNodePorts is the router's NodePorts and the revision label of the pods
+// its revision's Services select.
+type routerNodePorts struct {
+	revision               string
+	https, acme, candidate int
+}
+
+// The router's NodePorts when --router-node-ports names none.
+const (
+	defaultRouterHTTPSNodePort     = 30443
+	defaultRouterACMENodePort      = 30080
+	defaultRouterCandidateNodePort = 30444
+)
+
+func (p routerNodePorts) validate() error {
+	if p.revision == "" {
+		return fmt.Errorf("--router-node-ports requires --router-revision")
+	}
+	if errs := validation.IsDNS1123Label(p.revision); len(errs) != 0 {
+		return fmt.Errorf("--router-revision %q: %s", p.revision, strings.Join(errs, "; "))
+	}
+	ports := []int{p.https, p.acme, p.candidate}
+	for _, port := range ports {
+		if port < 1 || port > 65535 {
+			return fmt.Errorf("router NodePort %d is not a TCP port", port)
+		}
+	}
+	if len(slices.Compact(slices.Sorted(slices.Values(ports)))) != len(ports) {
+		return fmt.Errorf("the router's https, acme and candidate NodePorts %v must differ", ports)
+	}
+	return nil
 }
 
 func newWorkerControlPlaneCmd() *cobra.Command {
 	var cfg workerControlPlaneConfig
+	var nodePorts bool
+	var ports routerNodePorts
 	cmd := &cobra.Command{Use: "control-plane", Short: "Render what a control plane outside the workers holds"}
 	render := &cobra.Command{
 		Use:   "render",
@@ -101,10 +146,22 @@ grants the operator's Pod CVM provider needs (run the operator with
 --pod-cvm-provider-config); its records are Secrets in c8s-system.
 --router-rolling-update rolls the router onto another router-eligible worker
 before stopping the old pod, whose containers sleep 5s before they stop; with
-one such worker the roll never completes.`,
+one such worker the roll never completes.
+--router-node-ports publishes the router on NodePorts instead of host ports and
+rolls it as --router-rolling-update does, on a single router-eligible worker as
+well. c8s-router-https serves Ready routers; c8s-router-acme (HTTP) and
+c8s-router-candidate (HTTPS) serve the pods labelled --router-revision, Ready or
+not. A router pod is Ready only once its confidential.ai/router-verified
+condition is True, which nothing in c8s sets.`,
 		Args:         cobra.NoArgs,
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if nodePorts {
+				cfg.routerNodePorts = &ports
+			} else if f := cmd.Flags(); f.Changed("router-revision") || f.Changed("router-https-node-port") ||
+				f.Changed("router-acme-node-port") || f.Changed("router-candidate-node-port") {
+				return fmt.Errorf("--router-revision and the router NodePort flags need --router-node-ports")
+			}
 			return renderWorkerControlPlane(cmd.Context(), cfg)
 		},
 	}
@@ -123,6 +180,11 @@ one such worker the roll never completes.`,
 	f.StringVar(&cfg.outputDir, "output-dir", "", "directory for cluster.yaml (required)")
 	f.BoolVar(&cfg.podCVMProvider, "pod-cvm-provider", false, "grant the operator's Pod CVM provider its nodes, pods/status and c8s-system Secrets")
 	f.BoolVar(&cfg.routerRollingUpdate, "router-rolling-update", false, "roll the router with maxSurge 1 and maxUnavailable 0 instead of Recreate, its containers sleeping 5s before they stop; needs a second router-eligible worker")
+	f.BoolVar(&nodePorts, "router-node-ports", false, "publish the router on NodePorts instead of host ports and roll it with a surge pod, on one router-eligible worker as well")
+	f.StringVar(&ports.revision, "router-revision", "", "the router pods' revision label, new for each roll (required with --router-node-ports)")
+	f.IntVar(&ports.https, "router-https-node-port", defaultRouterHTTPSNodePort, "NodePort of the Ready routers' HTTPS")
+	f.IntVar(&ports.acme, "router-acme-node-port", defaultRouterACMENodePort, "NodePort of the revision's HTTP, for ACME HTTP-01 challenges")
+	f.IntVar(&ports.candidate, "router-candidate-node-port", defaultRouterCandidateNodePort, "NodePort of the revision's HTTPS, Ready or not")
 	cmd.AddCommand(render, newWorkerCredentialsCmd())
 	return cmd
 }
@@ -133,6 +195,11 @@ func renderWorkerControlPlane(ctx context.Context, cfg workerControlPlaneConfig)
 	}
 	if cfg.document == "" || cfg.webhookHost == "" {
 		return fmt.Errorf("--document and --webhook-host are required")
+	}
+	if cfg.routerNodePorts != nil {
+		if err := cfg.routerNodePorts.validate(); err != nil {
+			return err
+		}
 	}
 	data, err := os.ReadFile(cfg.document)
 	if err != nil {
@@ -173,6 +240,13 @@ func renderWorkerCluster(ctx context.Context, cfg workerControlPlaneConfig, doc 
 	}
 	if cfg.routerRollingUpdate {
 		args = append(args, "--set", "router.rollingUpdate=true")
+	}
+	if p := cfg.routerNodePorts; p != nil {
+		args = append(args,
+			"--set-string", "router.nodePorts.revision="+p.revision,
+			"--set", fmt.Sprintf("router.nodePorts.https=%d,router.nodePorts.acme=%d,router.nodePorts.candidate=%d", p.https, p.acme, p.candidate),
+		)
+		held = slices.Sorted(slices.Values(slices.Concat(held, workerClusterRouterNodePortObjects)))
 	}
 	rendered, err := templateWorkerChart(ctx, cfg.nodeImageRenderConfig, args...)
 	if err != nil {
