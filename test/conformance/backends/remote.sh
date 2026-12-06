@@ -20,8 +20,9 @@ NGINX_IMAGE=nginxinc/nginx-unprivileged@sha256:56b8272e43a0525f67aed68d1e0794a71
 . "$C8S_ROOT/test/e2e/lib.sh"  # ta_measurement_args
 ta_measurement_args
 
-# Entries setup wrote, for teardown to delete.
-written="${SUITE_RESULTS:-${TMPDIR:-/tmp}}/remote-backend-entries"
+# Entries setup wrote, for teardown to delete: a list per TA, so a list left
+# from another cluster is never deleted from this one.
+written="${SUITE_RESULTS:-${TMPDIR:-/tmp}}/remote-backend-entries-$(printf %s "${C8S_TA_URL%/}" | cksum | cut -d' ' -f1)"
 
 # The front door may be the TA itself, where no router answers at that address
 # and the endpoint pin is the TA's own, not a node's.
@@ -66,6 +67,8 @@ setup() {
     ref="$(image_ref nginx)"
     digest="$(image_digest "$ref")"
     [ -n "$digest" ] || { echo "backend: no digest for $ref" >&2; return 1; }
+    # A list an earlier teardown could not delete is this run's to clear first.
+    teardown_backend || return
     # `add` names its entry after the digest's first 12 hex digits, so this
     # finds an entry of that name as well as one of that digest.
     doc="$(served_allowlist)" || { echo "backend: the served allowlist could not be read" >&2; return 1; }
@@ -73,8 +76,11 @@ setup() {
         echo "backend: the served allowlist already names $digest; the suite needs a cluster where no entry does" >&2
         return 1
     fi
-    al add "$digest" "$ref" | awk '$1 == "added" {print $2}' >> "$written"
-    [ -s "$written" ] || { echo "backend: the allowlist add of $ref named no entry" >&2; return 1; }
+    local added
+    added="$(al add "$digest" "$ref")" || { echo "backend: the allowlist add of $ref failed" >&2; return 1; }
+    added="$(awk '$1 == "added" {print $2}' <<<"$added")"
+    [ -n "$added" ] || { echo "backend: the allowlist add of $ref named no entry" >&2; return 1; }
+    echo "$added" >> "$written"
     wait="$(seconds "$(allowlist_node_delay)")" && pull="$(seconds "$(pull_interval)")" || return
     sleep $((wait + pull))
 }
@@ -87,10 +93,11 @@ teardown_backend() {
     rm -f "$written"
 }
 
-# The lane's one node.
+# The lane's one node: the first the API lists as Ready.
 node_name() {
     case "$1" in
-        one) kubectl get nodes -o jsonpath='{.items[0].metadata.name}' ;;
+        one) kubectl get nodes -o json |
+            jq -er '[.items[] | select(any(.status.conditions[]?; .type == "Ready" and .status == "True"))][0].metadata.name' ;;
         *) return $UNSUPPORTED ;;
     esac
 }
