@@ -117,7 +117,7 @@ requires initial node pins.
 
 ## The chain
 
-An entry is a signed body: `{v, cluster, seq, prev, type, payload}`.
+An entry is a signed body: `{v, cluster, seq, prev, type, payload}`, plus `manifest` on a policy entry of a chain with policy keys ([Policy keys](#policy-keys)).
 - The body is signed with `operatorauth.SignDetached`.
 - An entry's hash is `SHA-256("c8s-cds-chain-entry-v1\x00" || body)`, where `\x00` is one zero byte and `body` is the exact signed body. The signature is excluded.
 
@@ -133,6 +133,9 @@ Entry types:
 | `member` | slot → member key | a current member key (written by a giver at handoff) or an operator key |
 | `nodes` | the whole set of node images the Trust Authority certifies (a measurements document); every entry binds a launch | an operator key |
 | `secret` | a secret path and the hash of its sealed value, or none to delete it | an operator key |
+| `policy-keys` | the new policy keys; only in a chain with policy keys | a current policy key |
+
+In a chain with policy keys, policy entries and `member` entries have other signers: see [Policy keys](#policy-keys).
 
 Notes on the rules:
 - All accepted builds use the same TEE family and Trust Authority launch file. Each pin
@@ -173,6 +176,32 @@ The router's `ta-attest` sidecar serves a copy of both, refreshed from the
 replica on a request at most every 5 seconds, so its clients' reads do not
 reach the Trust Authority; it checks nothing, and serves the copy it holds
 while the replica does not answer. `c8s verify --ta-images` verifies them ([verify.md](verify.md#verify-with-nothing-but-the-routers-address)).
+
+### Policy keys
+
+A genesis may name `policy_keys`: a PEM bundle of one or more P-256 keys. It then also carries `evidence`, one `{slot, evidence}` item per member slot. The chain package checks only the shape of `evidence`, and no replica verifies the evidence yet: a policy key holder must verify it before its first signature. A chain without `policy_keys` never gains them, and refuses `policy-keys` entries and `manifest` fields.
+
+In a chain with policy keys the signers change:
+
+| type | signed by |
+|---|---|
+| `policy`, `routes`, `accepted`, `nodes`, `policy-keys` (policy entries) | a current policy key, and no other key |
+| `member` | a current member key, not an operator key |
+| `genesis`, `operator-keys`, `secret` | an operator key, as in the table above |
+
+Every image of a `nodes` entry embeds its `launch_file` and names no `launch_file_field`.
+
+Every policy entry carries `manifest`, the digests of the documents in force after it applies:
+
+| member | value |
+|---|---|
+| `allowlist` | `sha256:<hex>` of the allowlist bytes exactly as the `policy` payload holds them, or `""` before the first `policy` entry |
+| `routes` | `sha256:<hex>` of the route manifest bytes (the route digest), or `""` before the first `routes` entry |
+| `nodes` | `sha256:<hex>` of the measurements document, or `""` before the first `nodes` entry |
+| `accepted` | `<seq>:<hash>` of the entry that set the accepted builds: the genesis or an `accepted` entry. An `accepted` entry names itself with its seq and an all-zero hash, since its hash covers its manifest. |
+| `policy_keys` | `sha256:<hex>` of the policy key set digest: `SHA-256("c8s-policy-key-set-v1\x00" \|\| F1 \|\| … \|\| Fn)`, each `Fi` the SHA-256 of one key's SubjectPublicKeyInfo DER, sorted, duplicates removed |
+
+A replica recomputes the manifest and refuses an entry whose `manifest` differs. In a chain with policy keys the member names of every body, manifest and payload match exactly at every depth, not case-insensitively, and only an optional member may be absent or null. Every signature and route manifest is canonical base64, and the `ca_key` is one PEM `PUBLIC KEY` block with only whitespace around it. A client pins `<cluster>:<policy key set digest hex>` and verifies the chain with `pkg/cdschain`, under the rules replicas hold it to; its golden vectors are `pkg/cdschain/testdata/policy_log_vectors.json`.
 
 ## Reads, writes and gossip
 
@@ -382,7 +411,8 @@ c8s ta ha submit-policy \
 ```
 
 Submission verifies the policy log, the recorded acknowledged-head floor and the
-entry's signature under the operator keys at its predecessor. It requires
+entry's signature under the keys in force at its predecessor: the policy keys
+in a chain with policy keys, the operator keys otherwise. It requires
 attested HTTPS and sends the file's exact bytes without rewriting or signing.
 It leaves the input file and verified-chain cache unchanged.
 Without a record for the cluster, submission is first use and checks no
