@@ -73,6 +73,7 @@ setup() {
         echo "backend: the served allowlist already names $digest; the suite needs a cluster where no entry does" >&2
         return 1
     fi
+    rm -f "$no_node_reach"
     al add "$digest" "$ref" | awk '$1 == "added" {print $2}' >> "$written"
     [ -s "$written" ] || { echo "backend: the allowlist add of $ref named no entry" >&2; return 1; }
     wait="$(seconds "$(allowlist_node_delay)")" && pull="$(seconds "$(pull_interval)")" || return
@@ -343,6 +344,23 @@ agent_wrap() {
         else . end'
 }
 
+# The agent and the reporter answer through the container log, which the API
+# server fetches from the node's kubelet. Where a cluster's API server reaches
+# no node, a log read fails at the dial and what reads from a pod is
+# unsupported. The verdict is the cluster's, so one failed dial settles the
+# run (setup clears it).
+no_node_reach="$(scratch)/remote-backend-no-node-reach"
+node_reach() {
+    [ ! -e "$no_node_reach" ] || return 1
+    local err
+    # Not a pipeline: under pipefail the failed read would hide the match.
+    err="$(kubectl -n "$1" logs "$2" -c "$3" --tail=1 2>&1 >/dev/null)" || true
+    grep -q ':10250/.*: dial ' <<<"$err" || return 0
+    echo "backend: the API server reaches no kubelet, so nothing is read from a pod" >&2
+    : > "$no_node_reach"
+    return 1
+}
+
 # agent_run <ns> <pod> <container> <script>: the sh script's combined output,
 # and its status as ours. The agent runs in the first container alone, so
 # another named container answers unsupported, as does a pod without the agent; 1 when
@@ -354,6 +372,7 @@ agent_run() {
     [ "$(jq -r --arg a "$AGENT" '.metadata.annotations[$a] // empty' <<<"$pod_json")" = yes ] || return "$UNSUPPORTED"
     container="$(jq -r '.spec.containers[0].name' <<<"$pod_json")"
     [ -z "$want" ] || [ "$want" = "$container" ] || return "$UNSUPPORTED"
+    node_reach "$ns" "$pod" "$container" || return "$UNSUPPORTED"
     seq="$(date +%s%N)"
     # Through a patch file: a request body makes the script larger than one
     # command-line argument may be (128 KiB on Linux).
@@ -368,6 +387,8 @@ agent_run() {
     # The log only grows; read no further back than the deadline reaches.
     until line="$(kubectl -n "$ns" logs "$pod" -c "$container" --since=100s 2>/dev/null | grep "^agent $seq " | tail -1)" && [ -n "$line" ]; do
         [ "$(date +%s)" -lt "$deadline" ] || { echo "backend: the agent in $ns/$pod did not answer within 90s" >&2; return 1; }
+        # A container that had not started when asked above shows the dial only now.
+        node_reach "$ns" "$pod" "$container" || return "$UNSUPPORTED"
         sleep 1
     done
     read -r _ _ rc out <<<"$line"
@@ -396,6 +417,7 @@ pod_read() {
     ' <<<"$spec" | paste -sd' ' -)
     [ "$image" = "$(image_ref model-server)" ] && [ "${argv0##*/}" = sleep ] && [ "$blocked" = 0 ] &&
         [ "$path" != "$CERT_VOLUME_PATH/tls.key" ] || return "$UNSUPPORTED"
+    node_reach "$ns" "$pod" "$container" || return "$UNSUPPORTED"
     line="$(kubectl -n "$ns" logs "$pod" -c "$container" 2>/dev/null | grep -F "c8s-report $kind $path " | tail -1)"
     [ -n "$line" ] || { echo "backend: the reporter in $ns/$pod has printed no $kind for $path" >&2; return 1; }
     echo "${line##* }"
