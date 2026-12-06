@@ -113,7 +113,7 @@ func pinServingKey(client *http.Client, want []byte) (*http.Client, error) {
 	}
 	tr := base.Clone()
 	if tr.TLSClientConfig == nil {
-		tr.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12}
+		tr.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS13}
 	}
 	verify := tr.TLSClientConfig.VerifyConnection
 	tr.TLSClientConfig.VerifyConnection = func(cs tls.ConnectionState) error {
