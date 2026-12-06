@@ -116,12 +116,18 @@ scratch_encrypted() { echo yes; }
 # the Go toolchain that built the CLI.
 ta_url() { echo "${C8S_ALLOWLIST_URL%/}"; }
 # A replica set takes allowlist writes as chain entries and answers the route's
-# own with 409, so a scenario's write over the route is unsupported there.
-ta_request() {
+# own with 409, so a scenario's write over the route is unsupported there,
+# whichever address it is sent to.
+route_takes_no_write() {
     case "$2" in
-        /allowlist | /allowlist/*)
-            if [ "$1" != GET ] && ta_replica_set; then return "$UNSUPPORTED"; fi
-            http_request "$(ta_url)" "$@" ;;
+        /allowlist | /allowlist/*) [ "$1" != GET ] && ta_replica_set ;;
+        *) return 1 ;;
+    esac
+}
+ta_request() {
+    if route_takes_no_write "$@"; then return "$UNSUPPORTED"; fi
+    case "$2" in
+        /allowlist | /allowlist/*) http_request "$(ta_url)" "$@" ;;
         *) ta_pod_request "$@" ;;
     esac
 }
@@ -456,6 +462,11 @@ ta_replica_set() {
     [ "$(curl -sk -o /dev/null -w '%{http_code}' --max-time 15 "$(ta_vm_url)/ha/status")" = 200 ]
 }
 allowlist_request() { ta_request "$@"; }
+eval "any_$(declare -f router_request)"
+router_request() {
+    if route_takes_no_write "$@"; then return "$UNSUPPORTED"; fi
+    any_router_request "$@"
+}
 eval "route_$(declare -f allowlist_replace)"
 allowlist_replace() {
     local name="$1" entry="${2:-}" doc
