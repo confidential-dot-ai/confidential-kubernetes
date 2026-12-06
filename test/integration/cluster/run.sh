@@ -572,7 +572,7 @@ pass "workload leaf issued with a sandbox-identity token and published as a gene
 APP_READY="" ; CERT_READY=""
 for _ in $(seq 1 120); do
     APP_READY="$(kubectl -n demo get pod "$POD" -o jsonpath='{range .status.containerStatuses[?(@.name=="app")]}{.ready}{end}')"
-    CERT_READY="$(kubectl -n demo get pod "$POD" -o jsonpath='{range .status.containerStatuses[?(@.name=="c8s-cert")]}{.ready}{end}')"
+    CERT_READY="$(kubectl -n demo get pod "$POD" -o jsonpath='{range .status.initContainerStatuses[?(@.name=="c8s-cert")]}{.ready}{end}')"
     [ "$APP_READY" = "true" ] && [ "$CERT_READY" = "true" ] && break
     sleep 2
 done
@@ -581,7 +581,7 @@ done
 if kubectl -n demo wait --for=condition=Ready "pod/$POD" --timeout=30s >/dev/null 2>&1; then
     fail "mesh endpoint reported ready on a leaf that does not name the pod's workload (B1)"
 fi
-MESH_READY="$(kubectl -n demo get pod "$POD" -o jsonpath='{range .status.containerStatuses[?(@.name=="c8s-mesh")]}{.ready}{end}')"
+MESH_READY="$(kubectl -n demo get pod "$POD" -o jsonpath='{range .status.initContainerStatuses[?(@.name=="c8s-mesh")]}{.ready}{end}')"
 [ "$MESH_READY" = "false" ] || fail "c8s-mesh not held unready by B1 (ready=$MESH_READY)"
 pass "mesh /readyz holds the cw pod unready until its leaf names its workload (B1)"
 
