@@ -8,10 +8,10 @@ metadata:
 spec:
   replicas: 1
   strategy:
-    {{- /* Two pods on a node would collide on nginx's host ports, so a surge
-           pod needs a second router-eligible worker. router.podSpec adds the
-           preStop sleeps the old pod drains with. */}}
-    {{- if .Values.router.rollingUpdate }}
+    {{- /* Two pods on a node would collide on nginx's host ports, so with
+           them a surge pod needs a second router-eligible worker.
+           router.podSpec adds the preStop sleeps the old pod drains with. */}}
+    {{- if include "router.rollingUpdate" . }}
     type: RollingUpdate
     rollingUpdate:
       maxSurge: 1
@@ -26,5 +26,22 @@ spec:
     metadata:
       labels:
         {{- include "router.selectorLabels" . | nindent 8 }}
+        {{- if .Values.router.nodePorts }}
+        {{- include "router.revisionLabel" . | nindent 8 }}
+        {{- end }}
     spec:
-{{- include "router.podSpec" . | nindent 6 }}
+{{- /* router.podSpec is the launch the release's router entry declares,
+       host ports included; on NodePorts the pod maps none of them and is
+       Ready only once a verifier outside the cluster sets the gate. */}}
+{{- $spec := include "router.podSpec" . }}
+{{- if .Values.router.nodePorts }}
+{{- $spec = $spec | fromYaml }}
+{{- range concat $spec.initContainers $spec.containers }}
+{{- range .ports }}
+{{- $_ := unset . "hostPort" }}
+{{- end }}
+{{- end }}
+{{- $_ := set $spec "readinessGates" (list (dict "conditionType" "confidential.ai/router-verified")) }}
+{{- $spec = toYaml $spec }}
+{{- end }}
+{{- $spec | nindent 6 }}

@@ -21,6 +21,17 @@
 
 {{- define "router.acmeReadyPort" -}}8403{{- end -}}
 
+{{/* "true" when the router rolls with a surge pod: router.rollingUpdate, or
+     router.nodePorts, whose pods map no host ports. */}}
+{{- define "router.rollingUpdate" -}}
+{{- if or .Values.router.rollingUpdate .Values.router.nodePorts }}true{{ end -}}
+{{- end -}}
+
+{{/* The router.nodePorts revision label, which the revision's Services select. */}}
+{{- define "router.revisionLabel" -}}
+confidential.ai/router-revision: {{ .Values.router.nodePorts.revision | quote }}
+{{- end -}}
+
 {{/* Below the pod's terminationGracePeriodSeconds. */}}
 {{- define "router.preStopSleepSeconds" -}}5{{- end -}}
 
@@ -58,7 +69,7 @@ initContainers:
     "settingsMounts" (include "router.nodeConfigMount" . | fromYamlArray)
   ) }}
 containers:
-{{- if .Values.router.rollingUpdate }}
+{{- if include "router.rollingUpdate" . }}
   {{- /* Keep every request handler running while Service endpoints converge. */}}
   {{- $containers = $containers | fromYamlArray }}
   {{- range $containers }}
