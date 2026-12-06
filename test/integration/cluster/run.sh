@@ -429,7 +429,7 @@ code="$(curl -sSk -o /dev/null -w '%{http_code}' -X PUT -H 'Content-Type: applic
 pass "unsigned allowlist write rejected (401)"
 
 openssl ecparam -genkey -name prime256v1 -noout -out "$WORKDIR/rogue.key" 2>/dev/null
-rogue_token="$("$WORKDIR/optoken" "$WORKDIR/rogue.key" PUT /allowlist "$WORKDIR/put.json")"
+rogue_token="$("$WORKDIR/optoken" -audience "$(ta_instance)" "$WORKDIR/rogue.key" PUT /allowlist "$WORKDIR/put.json")"
 code="$(curl -sSk -o /dev/null -w '%{http_code}' -X PUT -H "Authorization: $rogue_token" -H 'Content-Type: application/json' \
     --data-binary @"$WORKDIR/put.json" "$(ta_url)/allowlist" || true)"
 [ "$code" = "401" ] || fail "wrong-key allowlist write: want HTTP 401, got $code"
@@ -462,7 +462,7 @@ route_manifest 1 > "$WORKDIR/routes-1.json"
 code="$(curl -sSk -o /dev/null -w '%{http_code}' -X PUT -H 'Content-Type: application/json' \
     --data-binary @"$WORKDIR/routes-1.json" "$(ta_url)/routes" || true)"
 [ "$code" = "401" ] || fail "unsigned route write: want HTTP 401, got $code"
-rogue_token="$("$WORKDIR/optoken" "$WORKDIR/rogue.key" PUT /routes "$WORKDIR/routes-1.json")"
+rogue_token="$("$WORKDIR/optoken" -audience "$(ta_instance)" "$WORKDIR/rogue.key" PUT /routes "$WORKDIR/routes-1.json")"
 code="$(curl -sSk -o /dev/null -w '%{http_code}' -X PUT -H "Authorization: $rogue_token" -H 'Content-Type: application/json' \
     --data-binary @"$WORKDIR/routes-1.json" "$(ta_url)/routes" || true)"
 [ "$code" = "401" ] || fail "wrong-key route write: want HTTP 401, got $code"

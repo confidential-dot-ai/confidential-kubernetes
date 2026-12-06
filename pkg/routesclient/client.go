@@ -87,15 +87,11 @@ func (c Client) Get(ctx context.Context) (routes.Envelope, error) {
 // *operatorauth.StatusError carries the Trust Authority's refusal: 400, 401, 409, 412 or
 // 422 (C3).
 func (c Client) Put(ctx context.Context, manifest []byte, auth operatorauth.Authorizer, ifMatch string) error {
-	req, err := operatorauth.NewRequest(ctx, http.MethodPut, c.baseURL+routes.Path, manifest, auth)
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
+	header := http.Header{"Content-Type": {"application/json"}}
 	if ifMatch != "" {
-		req.Header.Set("If-Match", ifMatch)
+		header.Set("If-Match", ifMatch)
 	}
-	resp, err := c.httpClient.Do(req)
+	resp, err := operatorauth.Do(ctx, c.httpClient, http.MethodPut, c.baseURL+routes.Path, header, manifest, auth)
 	if err != nil {
 		return fmt.Errorf("write route manifest: %w", err)
 	}

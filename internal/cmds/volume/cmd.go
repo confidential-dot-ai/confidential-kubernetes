@@ -86,13 +86,8 @@ func putBlob(ctx context.Context, hc *http.Client, baseURL, path string, blob Bl
 		return err
 	}
 
-	req, err := operatorauth.NewRequest(ctx, http.MethodPut, baseURL+"/secrets"+path, body, auth)
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-
-	resp, err := hc.Do(req)
+	header := http.Header{"Content-Type": {"application/json"}}
+	resp, err := operatorauth.Do(ctx, hc, http.MethodPut, baseURL+"/secrets"+path, header, body, auth)
 	if err != nil {
 		return fmt.Errorf("request failed: %w", err)
 	}
