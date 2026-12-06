@@ -420,7 +420,12 @@ on the token socket, answering for the caller's own sandbox) and renews at once
 when another container is admitted, so a main container that starts late names
 the pod within seconds; a leaf stamped with any name other than
 `--expected-workload` stays on that fast poll instead of settling, which is why
-the flag exists.
+the flag exists. The webhook sets it to the value of `confidential.ai/cw` on a
+pod carrying that annotation, and get-cert records it in the credential volume
+(`expected-workload`). The pod's mesh endpoint then reports the pod unready
+until the published leaf names that workload, since the router refuses a
+backend whose leaf does not; a pod without the annotation may stay unnamed and
+Ready.
 
 The stamp has the sandbox ID's posture: CA-vouched, enforceable only where a
 chain was verified, so `c8s verify --workload` and `--allowlist` require

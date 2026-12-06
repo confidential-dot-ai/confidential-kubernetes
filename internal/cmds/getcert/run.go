@@ -158,7 +158,7 @@ consumers that read that volume.`,
 	flags.DurationVar(&cfg.WorkloadClaimsTimeout, "workload-claims-timeout", 5*time.Second, "Timeout for the admission inventory request")
 	flags.BoolVar(&cfg.NoWorkloadClaims, "no-workload-claims", false, "Request certificates without a workload identity assertion, for a pod whose node runs no admission inventory. The leaf then carries no workload instance, so nothing binds it to this pod's sandbox; injected workloads never set it")
 	flags.DurationVar(&cfg.UnnamedRenewInterval, "unnamed-renew-interval", 30*time.Second, "With --renew-interval, renew while the published leaf carries no matched-workload stamp at most this far apart (plus jitter), starting at 2s and doubling, so a pod picks up its name at the first post-completion renewal instead of waiting a full interval; settles to --renew-interval once named, and for a pod that stays unnamed backs off to 1m or this value, whichever is larger. Poll timing never changes the match decision. 0 disables the fast poll")
-	flags.StringVar(&cfg.ExpectedWorkload, "expected-workload", "", "The allowlist entry this pod should be stamped with; requires --renew-interval and a workload identity assertion. A leaf stamped with any other name stays on the --unnamed-renew-interval fast poll, logged once per name, instead of settling. Issuance never fails on a mismatch (empty = any stamp settles)")
+	flags.StringVar(&cfg.ExpectedWorkload, "expected-workload", "", "The allowlist entry this pod should be stamped with; requires --renew-interval and a workload identity assertion. A leaf stamped with any other name stays on the --unnamed-renew-interval fast poll, logged once per name, instead of settling. Issuance never fails on a mismatch (empty = any stamp settles). It is recorded as expected-workload in the credential volume, and the pod's mesh endpoint reports unready until the published leaf names it")
 
 	flags.StringVar(&cfg.MeasuredPoliciesFile, "measured-policies-file", workloadclaims.MeasuredPoliciesJournal, "The node's journal of allowlist policies extended into TDX RTMR[3], as mounted into this sidecar; a TDX CSR and attest request list it. Empty lists none")
 
@@ -279,6 +279,11 @@ func run(ctx context.Context, cfg config) error {
 	if err != nil {
 		// Nothing resumed means nothing was revalidated: no set stays readable.
 		return errors.Join(err, withdrawGeneration(volume))
+	}
+	if cfg.ExpectedWorkload != "" {
+		if err := writeExpectedWorkload(volume, cfg.ExpectedWorkload); err != nil {
+			return err
+		}
 	}
 
 	if err := obtainCertWithRetry(ctx, cfg, client, creds); err != nil {

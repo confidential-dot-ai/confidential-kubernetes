@@ -583,15 +583,25 @@ func (e *podEndpoint) handleStartup(w http.ResponseWriter, _ *http.Request) {
 }
 
 // handleReady reports that the endpoint can carry traffic: a usable generation
-// with the trust policy it was published with.
+// with the trust policy it was published with, whose leaf names the workload
+// get-cert expects when it recorded one. The router refuses a backend whose
+// leaf names no workload, so a pod for which get-cert recorded an expected
+// workload is not Ready while its leaf does not name it; a pod without a
+// record keeps the readiness it had.
 func (e *podEndpoint) handleReady(w http.ResponseWriter, _ *http.Request) {
 	if !e.initialized.Load() {
 		http.Error(w, "initializing", http.StatusServiceUnavailable)
 		return
 	}
-	if _, err := e.credentials.usable(time.Now()); err != nil {
+	g, err := e.credentials.usable(time.Now())
+	if err != nil {
 		e.logger.Debug("reporting unready", "error", err)
 		http.Error(w, "no usable credential generation", http.StatusServiceUnavailable)
+		return
+	}
+	if err := e.credentials.namesExpectedWorkload(g); err != nil {
+		e.logger.Debug("reporting unready", "error", err)
+		http.Error(w, "the published leaf does not name the pod's workload yet", http.StatusServiceUnavailable)
 		return
 	}
 	w.Write([]byte("ready\n"))

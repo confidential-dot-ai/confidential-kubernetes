@@ -15,6 +15,11 @@ import (
 // PointerName is the pointer get-cert flips onto a published generation.
 const PointerName = "current"
 
+// ExpectedWorkloadName is the file in which get-cert records the workload
+// entry its pod expects its leaf to be stamped with (--expected-workload). The
+// mesh endpoint reports the pod unready until the published leaf names it.
+const ExpectedWorkloadName = "expected-workload"
+
 // ErrMissingPointer reports a volume that publishes no generation, which is
 // how get-cert withdraws one.
 var ErrMissingPointer = errors.New("credential generation pointer is missing")
@@ -45,6 +50,19 @@ func For(chainPath, keyPath, caPath string) (Volume, error) {
 		keyName:   filepath.Base(keyPath),
 		caName:    filepath.Base(caPath),
 	}, nil
+}
+
+// ExpectedWorkload is the workload entry get-cert recorded for the pod, or ""
+// when it recorded none.
+func (v Volume) ExpectedWorkload() (string, error) {
+	data, err := os.ReadFile(filepath.Join(v.dir, ExpectedWorkloadName))
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return string(bytes.TrimSpace(data)), nil
 }
 
 // PointerPath is where the pointer at the published generation lives.
