@@ -131,6 +131,9 @@
               ]
             }
           }
+        },
+        "rollingUpdate": {
+          "type": "boolean"
         }
       }
     },

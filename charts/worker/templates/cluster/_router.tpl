@@ -21,6 +21,9 @@
 
 {{- define "router.acmeReadyPort" -}}8403{{- end -}}
 
+{{/* Below the pod's terminationGracePeriodSeconds. */}}
+{{- define "router.preStopSleepSeconds" -}}5{{- end -}}
+
 {{- define "router.podSpec" -}}
 {{- $inventoryURL := include "worker.attestationApiURL" (dict "dir" (include "worker.inventoryDir" .)) -}}
 # Keeps the env names fixed for the allowlist's env match (c8s.componentEnv).
@@ -42,8 +45,7 @@ initContainers:
     "sanFile" (printf "%s/tls-san" (include "c8s.nodeConfigDir" .))
   ) | nindent 2 }}
   {{- include "router.acmeContainer" . | nindent 2 }}
-containers:
-  {{- include "c8s.routerContainers" (dict
+{{- $containers := include "c8s.routerContainers" (dict
     "root" .
     "allowlistProxyMounts" (include "router.inventoryMount" .)
     "attestationApiMounts" (include "router.attestationApiMount" .)
@@ -54,7 +56,18 @@ containers:
     "config" (include "router.configDir" .)
     "ports" (include "router.publicPorts" . | fromJsonArray)
     "settingsMounts" (include "router.nodeConfigMount" . | fromYamlArray)
-  ) | nindent 2 }}
+  ) }}
+containers:
+{{- if .Values.router.rollingUpdate }}
+  {{- /* Keep every request handler running while Service endpoints converge. */}}
+  {{- $containers = $containers | fromYamlArray }}
+  {{- range $containers }}
+  {{- $_ := set . "lifecycle" (dict "preStop" (dict "sleep" (dict "seconds" (include "router.preStopSleepSeconds" $ | int)))) }}
+  {{- end }}
+  {{- toYaml $containers | nindent 2 }}
+{{- else }}
+  {{- $containers | nindent 2 }}
+{{- end }}
 volumes:
   {{- /* Public launch policy only; Directory requires verified staging to
          have completed. */}}
