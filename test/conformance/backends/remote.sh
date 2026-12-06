@@ -77,18 +77,25 @@ setup() {
         return 1
     fi
     local added
+    : >> "$written" || { echo "backend: $written cannot be written, so nothing is added" >&2; return 1; }
     added="$(al add "$digest" "$ref")" || { echo "backend: the allowlist add of $ref failed" >&2; return 1; }
     added="$(awk '$1 == "added" {print $2}' <<<"$added")"
     [ -n "$added" ] || { echo "backend: the allowlist add of $ref named no entry" >&2; return 1; }
-    echo "$added" >> "$written"
+    echo "$added" >> "$written" || { echo "backend: $added was added and not recorded: delete it by hand" >&2; return 1; }
     wait="$(seconds "$(allowlist_node_delay)")" && pull="$(seconds "$(pull_interval)")" || return
     sleep $((wait + pull))
 }
 
+# Only the listed entries still served are deleted: delete refuses an absent
+# one, and someone may have cleared a leftover list's entries by hand.
 teardown_backend() {
+    local served left
     [ -s "$written" ] || return 0
-    # shellcheck disable=SC2046  # one argument per entry
-    al delete $(sort -u "$written") >/dev/null ||
+    served="$(served_allowlist | jq -r '.workloads | keys[]')" ||
+        { echo "backend: the served allowlist could not be read, so $written stays" >&2; return 1; }
+    left="$(sort -u "$written" | grep -Fx -f <(echo "$served") || true)"
+    # shellcheck disable=SC2086  # one argument per entry
+    [ -z "$left" ] || al delete $left >/dev/null ||
         { echo "backend: the entries in $written are still served: delete them by hand" >&2; return 1; }
     rm -f "$written"
 }
