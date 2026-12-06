@@ -89,11 +89,13 @@ setup() {
 # Only the listed entries still served are deleted: delete refuses an absent
 # one, and someone may have cleared a leftover list's entries by hand.
 teardown_backend() {
-    local served left
+    local served listed left
     [ -s "$written" ] || return 0
+    listed="$(sort -u "$written")" || { echo "backend: $written could not be read" >&2; return 1; }
     served="$(served_allowlist | jq -r '.workloads | keys[]')" ||
         { echo "backend: the served allowlist could not be read, so $written stays" >&2; return 1; }
-    left="$(sort -u "$written" | grep -Fx -f <(echo "$served") || true)"
+    # grep answers 1 when none is left, which is no failure.
+    left="$(grep -Fx -f <(echo "$served") <<<"$listed" || [ $? = 1 ])" || return
     # shellcheck disable=SC2086  # one argument per entry
     [ -z "$left" ] || al delete $left >/dev/null ||
         { echo "backend: the entries in $written are still served: delete them by hand" >&2; return 1; }
