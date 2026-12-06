@@ -27,10 +27,9 @@ func publicKeyPEM(t *testing.T) (*ecdsa.PublicKey, []byte) {
 }
 
 // On a node that pins a chain the router verifies a route manifest only under
-// the keys the NRI plugin staged from the verified chain: the policy keys of
-// a chain that names them and never an operator key, the launch keys of a
-// chain that names none, and nothing before the plugin has verified the
-// genesis. A node that pins no chain keeps its launch keys.
+// the policy keys the NRI plugin staged from the verified chain, and nothing
+// before the plugin has verified the genesis. A node that pins no chain keeps
+// its launch keys.
 func TestRouteKeysFollowTheNodesChain(t *testing.T) {
 	operator, operatorPEM := publicKeyPEM(t)
 	policy, policyPEM := publicKeyPEM(t)
@@ -53,7 +52,7 @@ func TestRouteKeysFollowTheNodesChain(t *testing.T) {
 	}{
 		{name: "no_chain", chainFile: missing, policyKeys: policyPEM, want: operator},
 		{name: "chain_not_verified_yet", chainFile: chain},
-		{name: "chain_without_policy_keys", chainFile: chain, policyKeys: []byte{}, want: operator},
+		{name: "chain_with_an_empty_key_file", chainFile: chain, policyKeys: []byte{}},
 		{name: "chain_with_policy_keys", chainFile: chain, policyKeys: policyPEM, want: policy},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

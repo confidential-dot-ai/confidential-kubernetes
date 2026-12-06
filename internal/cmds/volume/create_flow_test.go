@@ -191,6 +191,24 @@ func TestRunCreateStoresBlobAndPrintsGuidance(t *testing.T) {
 	}
 }
 
+// With --policy-key alone, as for a replica set, the write is signed with the
+// policy key and no operator key is read.
+func TestRunCreateSignsWithThePolicyKey(t *testing.T) {
+	t.Setenv(taconn.EnvOperatorKey, "")
+	f := newFlowFixture(t)
+	var authorized bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		authorized = r.Header.Get("Authorization") != ""
+		w.WriteHeader(http.StatusCreated)
+	}))
+	defer srv.Close()
+	o := &options{Options: taconn.Options{URL: srv.URL, Insecure: true, PolicyKey: operatorKeyFile(t, f.dir)}}
+	cmd, _ := captureCmd()
+	if err := runCreate(cmd, o, f.config(newFake())); err != nil || !authorized {
+		t.Fatalf("create with --policy-key: %v, token sent %v", err, authorized)
+	}
+}
+
 // A Trust Authority refusal must not leave a half-finished volume looking successful.
 func TestRunCreateSurfacesTARefusal(t *testing.T) {
 	f := newFlowFixture(t)

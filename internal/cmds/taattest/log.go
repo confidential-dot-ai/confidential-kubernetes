@@ -128,10 +128,8 @@ func (p *publication) get(ctx context.Context, path string) ([]byte, error) {
 }
 
 // handleLog serves one page of the chain, from seq "from" (default 0), in
-// the public envelope, cdschain.Page; /ha/chain keeps its internal one. The
-// chain carries the route manifest, so it is public only with the routes, or
-// when its genesis names policy keys: a client of such a cluster verifies
-// from the chain alone.
+// the public envelope, cdschain.Page; /ha/chain keeps its internal one. A
+// client verifies the cluster from the chain alone, so it is public.
 func (s *Server) handleLog(w http.ResponseWriter, r *http.Request) {
 	from := uint64(0)
 	if q := r.URL.Query().Get("from"); q != "" {
@@ -144,10 +142,6 @@ func (s *Server) handleLog(w http.ResponseWriter, r *http.Request) {
 	_, entries, head, err := s.published.current(r.Context())
 	if err != nil {
 		s.unpublished(w, err)
-		return
-	}
-	if !s.cfg.PublishRoutes && !namesPolicyKeys(entries) {
-		http.Error(w, "this router publishes no chain", http.StatusNotFound)
 		return
 	}
 	s.servePublished(w, cdschain.Page{
@@ -172,22 +166,6 @@ func logPageFrom(entries []cdschain.Entry, from uint64) []cdschain.Entry {
 		}
 	}
 	return page
-}
-
-// namesPolicyKeys reports whether the genesis of entries names policy keys.
-// The router checks nothing else of the chain it serves.
-func namesPolicyKeys(entries []cdschain.Entry) bool {
-	if len(entries) == 0 {
-		return false
-	}
-	b, err := entries[0].Decode()
-	if err != nil || b.Type != cdschain.TypeGenesis {
-		return false
-	}
-	var genesis struct {
-		PolicyKeys string `json:"policy_keys"`
-	}
-	return json.Unmarshal(b.Payload, &genesis) == nil && genesis.PolicyKeys != ""
 }
 
 // handleCAEvidence serves the Trust Authority's mesh CA evidence.

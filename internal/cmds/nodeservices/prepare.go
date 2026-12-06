@@ -449,7 +449,7 @@ const (
 	ChainOutput = "ta-chain"
 	// PolicyKeysOutput is the file under PublicDir the NRI plugin of a node
 	// that pins a chain writes once it has verified the chain's genesis: the
-	// PEM policy keys in force, or empty for a chain without policy keys.
+	// PEM policy keys in force.
 	// Staging never writes or clears it.
 	PolicyKeysOutput = "policy-keys"
 )

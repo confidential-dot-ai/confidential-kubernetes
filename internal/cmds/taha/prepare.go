@@ -25,8 +25,7 @@ func newPreparePolicyCmd(o *options) *cobra.Command {
 		Long: `Check --cluster, --genesis and --expect-head against the attested policy
 log and the local acknowledged-head floor. Require --file to contain canonical
 allowlist bytes matching --policy-sha256, then sign the next policy entry with
---operator-key, or --policy-key in a set whose genesis names policy keys, and
-write its native body and signature to a new --out file.
+--policy-key and write its native body and signature to a new --out file.
 
 --image-policy-file is required; --insecure is refused. The supplied genesis
 remains binding even with an existing local record. Signing authorizes the

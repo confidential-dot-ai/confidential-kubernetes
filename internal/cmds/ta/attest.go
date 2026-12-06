@@ -58,7 +58,7 @@ type AttestHandler struct {
 	CertTTL           time.Duration
 
 	// Now decides which component sets are in force for a request and, in a
-	// cluster with policy keys, dates the leaf; nil reads the wall clock.
+	// replica set, dates the leaf; nil reads the wall clock.
 	Now func() time.Time
 
 	// RequestTimeout caps how long /attest may spend on attestation
@@ -439,8 +439,8 @@ func (h AttestHandler) leafTTL(decision workloadDecision) (time.Duration, error)
 	return ttl, nil
 }
 
-// policyStamp is what a cluster with policy keys adds to a leaf; the zero
-// value adds nothing.
+// policyStamp is what a replica set adds to a leaf; the zero value adds
+// nothing.
 type policyStamp struct {
 	notBefore time.Time
 	head      *armtls.HeadStamp
@@ -455,7 +455,7 @@ type policyStamp struct {
 // first policy entry the chain holds no allowlist, and the launch seed the
 // replica serves is held by the version alone.
 func headStamp(state *cdschain.State, checkedAt time.Time, matched *armtls.MatchedWorkload) (policyStamp, error) {
-	if state == nil || len(state.PolicyKeys) == 0 {
+	if state == nil {
 		return policyStamp{}, nil
 	}
 	stamp := policyStamp{notBefore: checkedAt}

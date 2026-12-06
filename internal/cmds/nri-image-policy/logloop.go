@@ -8,7 +8,7 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/allowlistclient"
 )
 
-// logLoop keeps a node of a chain with policy keys at the chain's head: each
+// logLoop keeps a node that pins a chain at the chain's head: each
 // tick follows the chain, whose adoption extends and schedules, and installs
 // what is due. It reads GET /allowlist only for the Trust Authority's time and
 // certificate lifetime, and never installs or measures the served document.

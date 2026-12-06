@@ -185,8 +185,9 @@ func testState(t *testing.T) *cdschain.State {
 	}
 	pub, _ := cdschain.PublicKeyPEM(&k.PublicKey)
 	payload, _ := json.Marshal(cdschain.Genesis{
-		Endpoints: []string{"a:1"}, Members: []string{pub}, OperatorKeys: pub, CAKey: pub,
+		Endpoints: []string{"a:1"}, Members: []string{pub}, PolicyKeys: pub, CAKey: pub,
 		Accepted: []cdschain.Build{{Measurements: testutil.TAPinDocument(testutil.TestMeasurement, "schemaVersion: c8s-ta/v1"), Version: "v1.0.0"}},
+		Evidence: []cdschain.Evidence{{Slot: 0, Evidence: []byte{0xee}}},
 	})
 	e, err := cdschain.Sign(k, cdschain.Body{Cluster: "lane", Type: cdschain.TypeGenesis, Payload: payload})
 	if err != nil {

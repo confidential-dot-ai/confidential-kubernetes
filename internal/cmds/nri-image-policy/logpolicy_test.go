@@ -33,11 +33,11 @@ import (
 // logChain builds a verified chain entry by entry, keeping the state after
 // each and the event line of every policy entry.
 type logChain struct {
-	t          *testing.T
-	op, policy *ecdsa.PrivateKey
-	states     []*cdschain.State
-	events     map[string]uint64
-	lines      []string // by seq; "" for an entry that is no policy entry
+	t      *testing.T
+	policy *ecdsa.PrivateKey
+	states []*cdschain.State
+	events map[string]uint64
+	lines  []string // by seq; "" for an entry that is no policy entry
 }
 
 func generateKey(t *testing.T) (*ecdsa.PrivateKey, string) {
@@ -62,27 +62,23 @@ func mustMarshal(t *testing.T, v any) json.RawMessage {
 	return b
 }
 
-// newLogChain starts a chain whose genesis names a policy key, or none.
-func newLogChain(t *testing.T, policyKeys bool) *logChain {
+// newLogChain starts a chain whose genesis names one policy key.
+func newLogChain(t *testing.T) *logChain {
 	t.Helper()
 	c := &logChain{t: t, events: map[string]uint64{}}
-	var opPEM, policyPEM string
-	c.op, opPEM = generateKey(t)
+	var policyPEM string
 	c.policy, policyPEM = generateKey(t)
 	_, member := generateKey(t)
 	_, ca := generateKey(t)
 	g := cdschain.Genesis{
-		Endpoints:    []string{"a:1"},
-		Members:      []string{member},
-		OperatorKeys: opPEM,
-		CAKey:        ca,
-		Accepted:     []cdschain.Build{{Measurements: testutil.TAPinDocument(testutil.TestMeasurement, "schemaVersion: c8s-ta/v1"), Version: "v1.0.0"}},
+		Endpoints:  []string{"a:1"},
+		Members:    []string{member},
+		CAKey:      ca,
+		Accepted:   []cdschain.Build{{Measurements: testutil.TAPinDocument(testutil.TestMeasurement, "schemaVersion: c8s-ta/v1"), Version: "v1.0.0"}},
+		PolicyKeys: policyPEM,
+		Evidence:   []cdschain.Evidence{{Slot: 0, Evidence: []byte{0xee}}},
 	}
-	if policyKeys {
-		g.PolicyKeys = policyPEM
-		g.Evidence = []cdschain.Evidence{{Slot: 0, Evidence: []byte{0xee}}}
-	}
-	e, err := cdschain.Sign(c.op, cdschain.Body{Cluster: "lane", Type: cdschain.TypeGenesis, Payload: mustMarshal(t, g)})
+	e, err := cdschain.Sign(c.policy, cdschain.Body{Cluster: "lane", Type: cdschain.TypeGenesis, Payload: mustMarshal(t, g)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,19 +132,10 @@ func (c *logChain) rotate() string {
 	return pem
 }
 
-// operatorEntry appends an operator-keys entry naming the same keys.
-func (c *logChain) operatorEntry() {
+// secret appends a secret entry, which is no policy entry.
+func (c *logChain) secret() {
 	c.t.Helper()
-	pem, err := cdschain.PublicKeyPEM(c.head().OperatorKeys[0])
-	if err != nil {
-		c.t.Fatal(err)
-	}
-	head := c.head().Head
-	e, err := cdschain.Sign(c.op, cdschain.Body{Cluster: "lane", Seq: head.Seq + 1, Prev: head.Hash, Type: cdschain.TypeOperatorKeys, Payload: mustMarshal(c.t, cdschain.OperatorKeys{Keys: pem})})
-	if err != nil {
-		c.t.Fatal(err)
-	}
-	c.apply(e)
+	c.signPolicy(cdschain.TypeSecret, cdschain.Secret{Path: "/app/db", Sealed: &cdschain.Hash{1}})
 }
 
 func labelled(t *testing.T, label string) json.RawMessage {
@@ -272,49 +259,29 @@ func pemOf(t *testing.T, keys []*ecdsa.PublicKey) string {
 	return b.String()
 }
 
-// The genesis fixes the boot's allowlist source. A chain without policy keys
-// leaves the node on the served pull: it extends nothing and stages an empty
-// key file, which sends the router to its launch keys. A chain with policy
-// keys takes the allowlist from the chain and stages the policy keys.
-func TestTheGenesisFixesTheAllowlistSource(t *testing.T) {
-	for _, tc := range []struct {
-		name       string
-		policyKeys bool
-		wantMode   chainMode
-	}{
-		{name: "without_policy_keys", wantMode: modeServed},
-		{name: "with_policy_keys", policyKeys: true, wantMode: modeLog},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			chain := newLogChain(t, tc.policyKeys)
-			l := newTestLog(t, newRecordingTarget(), &testClock{now: time.Now()})
-			if got := l.chainMode(); got != modeUnknown {
-				t.Fatalf("mode before a genesis = %v, want %v", got, modeUnknown)
-			}
-			if err := l.adopt(chain.head(), chain.events); err != nil {
-				t.Fatalf("adopt(genesis) = %v", err)
-			}
-			if got := l.chainMode(); got != tc.wantMode {
-				t.Errorf("mode = %v, want %v", got, tc.wantMode)
-			}
-			if got, want := l.stagedKeys(t), pemOf(t, chain.head().PolicyKeys); got != want {
-				t.Errorf("staged keys = %q, want %q", got, want)
-			}
-			if len(l.measured) != 0 {
-				t.Errorf("measured %v at the genesis, want nothing", l.measured)
-			}
-		})
+// Adopting the genesis stages its policy keys and extends nothing.
+func TestTheGenesisStagesThePolicyKeys(t *testing.T) {
+	chain := newLogChain(t)
+	l := newTestLog(t, newRecordingTarget(), &testClock{now: time.Now()})
+	if err := l.adopt(chain.head(), chain.events); err != nil {
+		t.Fatalf("adopt(genesis) = %v", err)
+	}
+	if got, want := l.stagedKeys(t), pemOf(t, chain.head().PolicyKeys); got != want {
+		t.Errorf("staged keys = %q, want %q", got, want)
+	}
+	if len(l.measured) != 0 {
+		t.Errorf("measured %v at the genesis, want nothing", l.measured)
 	}
 }
 
 // The node extends the event of the newest policy entry before it applies
-// anything up to it, and only for policy entries: an operator entry moves
-// no position, and a head past several policy entries extends only the
+// anything up to it, and only for policy entries: a secret entry moves no
+// position, and a head past several policy entries extends only the
 // newest. A key rotation reaches the router only after its event.
 func TestTheEventPrecedesWhatItCovers(t *testing.T) {
-	chain := newLogChain(t, true)
+	chain := newLogChain(t)
 	chain.allow("a")          // 1
-	chain.operatorEntry()     // 2
+	chain.secret()            // 2
 	rotated := chain.rotate() // 3
 	chain.allow("b")          // 4
 	target := newRecordingTarget()
@@ -352,7 +319,7 @@ func TestTheEventPrecedesWhatItCovers(t *testing.T) {
 // At the register's cap the node keeps its position, its allowlist and its
 // staged keys, and adopts nothing newer.
 func TestAtTheCapTheNodeAdoptsNothing(t *testing.T) {
-	chain := newLogChain(t, true)
+	chain := newLogChain(t)
 	chain.allow("a")
 	chain.rotate()
 	chain.allow("b")
@@ -386,7 +353,7 @@ func TestAtTheCapTheNodeAdoptsNothing(t *testing.T) {
 // each position on its own deadline. No allowlist in force leaves only
 // the base.
 func TestTheReplacedAllowlistLastsTheNodeDelay(t *testing.T) {
-	chain := newLogChain(t, true)
+	chain := newLogChain(t)
 	chain.rotate()   // 1: no allowlist yet
 	chain.allow("a") // 2
 	chain.allow("b") // 3
@@ -449,7 +416,7 @@ func TestAStalePullLeavesNoOldAllowlist(t *testing.T) {
 		{name: "stale", served: func(t *testing.T) []byte { return labelled(t, "stale") }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			chain := newLogChain(t, true)
+			chain := newLogChain(t)
 			chain.allow("a")
 			chain.allow("b")
 			heads := []*cdschain.State{chain.at(1), chain.at(2)}
@@ -497,7 +464,7 @@ func TestAStalePullLeavesNoOldAllowlist(t *testing.T) {
 // the journal: it extends no event twice and none below its position, and
 // refuses a journal it cannot map onto the verified chain.
 func TestARestartRecoversThePositionFromTheJournal(t *testing.T) {
-	chain := newLogChain(t, true)
+	chain := newLogChain(t)
 	chain.allow("a") // 1
 	chain.allow("b") // 2
 	chain.allow("c") // 3
@@ -573,7 +540,7 @@ func TestAwaitChainHoldsUntilTheChainIsFollowed(t *testing.T) {
 // A follow the host stalls does not hold the replaced allowlist past the
 // node delay: the loop cuts its reads off when an install falls due.
 func TestAStalledFollowDoesNotDelayTheInstall(t *testing.T) {
-	chain := newLogChain(t, true)
+	chain := newLogChain(t)
 	chain.allow("a")
 	chain.allow("b")
 	target := newRecordingTarget()
@@ -615,30 +582,24 @@ func TestAStalledFollowDoesNotDelayTheInstall(t *testing.T) {
 }
 
 // startPolicy admits nothing from the Trust Authority until the chain is
-// followed: no served allowlist is fetched, measured or installed. Once the
-// genesis names policy keys, the served document is never measured or
-// installed; without them the served pull runs as without a chain.
+// followed: no served allowlist is fetched, measured or installed. Once it
+// is followed, the served document is never measured or installed.
 func TestStartPolicyWaitsForTheGenesis(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	served := labelled(t, "served")
 	for _, tc := range []struct {
-		name         string
-		policyKeys   bool
-		followFails  bool
-		wantErr      error
-		wantInForce  string
-		wantFetched  bool
-		wantMeasured bool
+		name        string
+		followFails bool
+		wantErr     error
+		wantInForce string
+		wantFetched bool
 	}{
 		{name: "follow_fails", followFails: true, wantErr: context.DeadlineExceeded, wantInForce: "base only"},
-		{name: "with_policy_keys", policyKeys: true, wantInForce: "a", wantFetched: true},
-		{name: "without_policy_keys", wantInForce: "served", wantFetched: true, wantMeasured: true},
+		{name: "followed", wantInForce: "a", wantFetched: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			chain := newLogChain(t, tc.policyKeys)
-			if tc.policyKeys {
-				chain.allow("a")
-			}
+			chain := newLogChain(t)
+			chain.allow("a")
 			var fetched atomic.Int32
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				fetched.Add(1)
@@ -683,8 +644,8 @@ func TestStartPolicyWaitsForTheGenesis(t *testing.T) {
 				t.Errorf("fetched the served allowlist: %v, want %v", got, tc.wantFetched)
 			}
 			servedLine := "sha256:" + sha256Hex(served)
-			if got := slices.Contains(l.measured, servedLine); got != tc.wantMeasured {
-				t.Errorf("measured the served digest: %v, want %v (measured %v)", got, tc.wantMeasured, l.measured)
+			if slices.Contains(l.measured, servedLine) {
+				t.Errorf("measured the served digest (measured %v)", l.measured)
 			}
 		})
 	}
@@ -698,9 +659,9 @@ func sha256Hex(b []byte) string {
 // A chain read again from genesis that does not hold the node's position,
 // another branch, is not adopted, however far its head is.
 func TestAnotherBranchIsNotAdopted(t *testing.T) {
-	chain := newLogChain(t, true)
+	chain := newLogChain(t)
 	chain.allow("a")
-	other := newLogChain(t, true)
+	other := newLogChain(t)
 	other.allow("x")
 	other.allow("y")
 	l := newTestLog(t, newRecordingTarget(), &testClock{now: time.Now()})
@@ -719,7 +680,7 @@ func TestAnotherBranchIsNotAdopted(t *testing.T) {
 // the node delay: the loop cuts it off when an install falls due and
 // installs at once, not at the next tick.
 func TestAStalledTimeReadDoesNotDelayTheInstall(t *testing.T) {
-	chain := newLogChain(t, true)
+	chain := newLogChain(t)
 	chain.allow("a")
 	chain.allow("b")
 	target := newRecordingTarget()
@@ -775,11 +736,10 @@ func TestAStalledTimeReadDoesNotDelayTheInstall(t *testing.T) {
 // out of the node's events: a later chain from the same known head with
 // another entry at that seq does not hold the node's position.
 func TestAFailedRefreshLeavesNoEventForAnotherBranch(t *testing.T) {
-	chain := newLogChain(t, true)
+	chain := newLogChain(t)
 	chain.allow("a") // 1
 	other := &logChain{
 		t:      t,
-		op:     chain.op,
 		policy: chain.policy,
 		states: slices.Clone(chain.states),
 		events: maps.Clone(chain.events),

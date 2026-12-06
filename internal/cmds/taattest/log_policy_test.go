@@ -122,17 +122,13 @@ func TestLogRelayVerifiesFromPin(t *testing.T) {
 
 // signedChain is a chain whose genesis names policy keys when policyKeys,
 // followed by n entries of about size bytes. The relay checks no signature.
-func signedChain(t *testing.T, policyKeys bool, n, size int) *replicaTA {
+func signedChain(t *testing.T, n, size int) *replicaTA {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	genesis := map[string]any{"endpoints": []string{"r0:8443"}}
-	if policyKeys {
-		genesis["policy_keys"] = "keys"
-	}
-	payload, _ := json.Marshal(genesis)
+	payload, _ := json.Marshal(map[string]any{"endpoints": []string{"r0:8443"}, "policy_keys": "keys"})
 	sign := func(body cdschain.Body) cdschain.Entry {
 		e, err := cdschain.Sign(key, body)
 		if err != nil {
@@ -165,7 +161,7 @@ func TestLogRelayPages(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			ta := signedChain(t, true, tt.entries, tt.size)
+			ta := signedChain(t, tt.entries, tt.size)
 			resp, body := relayGet(t, fmt.Sprintf("%s%s?from=%d", policyLogServer(t, ta).URL, logPath, tt.from))
 			page, err := cdschain.ParsePage([]byte(body))
 			if resp.StatusCode != http.StatusOK || err != nil {
@@ -185,7 +181,7 @@ func TestLogRelayPages(t *testing.T) {
 // order, and answers past the head with an empty array where the replica
 // answers null.
 func TestLogRelayEnvelope(t *testing.T) {
-	ta := signedChain(t, true, 1, 10)
+	ta := signedChain(t, 1, 10)
 	ts := policyLogServer(t, ta)
 	head := `"head":{"seq":1,"hash":"` + ta.entries[1].Hash().String() + `"}`
 	tests := []struct {
@@ -212,22 +208,6 @@ func mustMarshal(t *testing.T, v any) []byte {
 		t.Fatal(err)
 	}
 	return data
-}
-
-// Without route publication a chain whose genesis names no policy keys stays
-// unpublished, and with it, it is published as before.
-func TestLogRelayWithoutPolicyKeys(t *testing.T) {
-	ta := signedChain(t, false, 2, 10)
-	for _, publish := range []bool{false, true} {
-		ts := relayServerPublishing(t, &fakeTA{chain: ta.entries, answers: map[string]string{taha.CAEvidencePath: `{}`}}, publish)
-		want := http.StatusNotFound
-		if publish {
-			want = http.StatusOK
-		}
-		if resp, _ := relayGet(t, ts.URL+logPath); resp.StatusCode != want {
-			t.Errorf("GET %s, publishing routes %v = %d, want %d", logPath, publish, resp.StatusCode, want)
-		}
-	}
 }
 
 // Holding no copy, the log answers as the evidence does.

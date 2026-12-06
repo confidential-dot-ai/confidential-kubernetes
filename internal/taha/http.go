@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/httputil"
@@ -56,8 +57,8 @@ type Status struct {
 	Serving      string          `json:"serving,omitempty"`
 }
 
-// Resolution is an operator's settlement of a fork at one replica. A chain
-// with policy keys also needs PolicySig (SignResolution).
+// Resolution is an operator's settlement of a fork at one replica, signed by
+// a policy key (PolicySig, SignResolution).
 type Resolution struct {
 	Cluster   string        `json:"cluster"`
 	Slot      int           `json:"slot"`
@@ -68,7 +69,7 @@ type Resolution struct {
 	PolicySig string        `json:"policy_sig,omitempty"`
 }
 
-// Authorizer checks an operator request's token for its exact body under keys.
+// Authorizer checks a write request's token for its exact body under keys.
 type Authorizer func(r *http.Request, body []byte, keys []*ecdsa.PublicKey) error
 
 // Status reports the replica; Serving is why it serves nothing, if so.
@@ -110,8 +111,8 @@ func (r *Replica) chainStatusLocked(s *Status) {
 	}
 }
 
-// Handler serves the HA API; authorize checks operator requests under the
-// held chain's operator keys, the launch file's before a chain.
+// Handler serves the HA API; authorize checks write requests under
+// RequestKeys.
 func (r *Replica) Handler(authorize Authorizer) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET "+StatusPath, func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, r.Status()) })
@@ -186,19 +187,34 @@ func (r *Replica) Handler(authorize Authorizer) http.Handler {
 		writeJSON(w, http.StatusOK, Chain{Head: state.Head, Entries: r.entries(from, state.Head)})
 	})
 	mux.HandleFunc("POST "+ResolvePath, func(w http.ResponseWriter, req *http.Request) {
-		var res Resolution
-		if body, ok := r.operator(w, req, authorize, 4096); ok {
-			if err := cdschain.DecodeStrict(body, &res); err != nil || res.Cluster != r.cfg.Cluster || res.Slot != r.slot() {
-				http.Error(w, "the resolution is not for this replica", http.StatusUnprocessableEntity)
-				return
-			}
-			reply(w, nil, r.ResolveSigned(SignedResolution{
-				Seq:       res.Seq,
-				Keep:      res.Keep,
-				Drop:      res.Drop,
-				PolicySig: res.PolicySig,
-			}))
+		body, ok := httputil.ReadCappedBody(w, req, 4096)
+		if !ok {
+			return
 		}
+		var res Resolution
+		decodeErr := cdschain.DecodeStrict(body, &res)
+		// A resolution is signed by a policy key in force at its seq-1: on a
+		// fork across a policy key rotation, the keys at the held head are
+		// not that set, and the token is checked under it too.
+		err := authorize(req, body, r.RequestKeys())
+		if err != nil && !errors.Is(err, operatorauth.ErrTokenBeforeStart) && decodeErr == nil {
+			if keys := r.keysBefore(res.Seq); keys != nil {
+				err = authorize(req, body, keys)
+			}
+		}
+		if !r.authorized(w, req, err) {
+			return
+		}
+		if decodeErr != nil || res.Cluster != r.cfg.Cluster || res.Slot != r.slot() {
+			http.Error(w, "the resolution is not for this replica", http.StatusUnprocessableEntity)
+			return
+		}
+		reply(w, nil, r.ResolveSigned(SignedResolution{
+			Seq:       res.Seq,
+			Keep:      res.Keep,
+			Drop:      res.Drop,
+			PolicySig: res.PolicySig,
+		}))
 	})
 	mux.HandleFunc("POST "+StoreCredentialPath, func(w http.ResponseWriter, req *http.Request) {
 		if body, ok := r.operator(w, req, authorize, 64<<10); ok {
@@ -220,13 +236,33 @@ func (r *Replica) entries(from uint64, head cdschain.Head) []cdschain.Entry {
 	return r.chain[from:end]
 }
 
-// OperatorKeys are the keys an operator request is checked under: the held
-// chain's, and the launch file's until the replica holds one.
-func (r *Replica) OperatorKeys() []*ecdsa.PublicKey {
+// RequestKeys are the keys a write request's token is checked under: the
+// policy keys in force, and the launch file's keys until the replica holds a
+// chain.
+func (r *Replica) RequestKeys() []*ecdsa.PublicKey {
 	if state := r.State(); state != nil {
-		return state.OperatorKeys
+		return state.PolicyKeys
 	}
-	return r.cfg.OperatorKeys
+	return r.cfg.LaunchKeys
+}
+
+// keysBefore are the policy keys in force at seq-1 of the held chain, nil
+// when the replica does not hold seq-1.
+func (r *Replica) keysBefore(seq uint64) []*ecdsa.PublicKey {
+	r.mu.Lock()
+	var chain []cdschain.Entry
+	if seq > 0 && uint64(len(r.chain)) >= seq {
+		chain = slices.Clone(r.chain[:seq])
+	}
+	r.mu.Unlock()
+	if chain == nil {
+		return nil
+	}
+	state, err := cdschain.Verify(chain)
+	if err != nil {
+		return nil
+	}
+	return state.PolicyKeys
 }
 
 func (r *Replica) operator(w http.ResponseWriter, req *http.Request, authorize Authorizer, limit int64) ([]byte, bool) {
@@ -234,18 +270,24 @@ func (r *Replica) operator(w http.ResponseWriter, req *http.Request, authorize A
 	if !ok {
 		return nil, false
 	}
-	if err := authorize(req, body, r.OperatorKeys()); err != nil {
-		slog.Warn("HA operator request refused", "path", req.URL.Path, "remote", req.RemoteAddr, "reason", err)
-		// A token minted within the clock skew of this replica's start is
-		// refused for now, not for good: a fresh one is taken later.
-		if errors.Is(err, operatorauth.ErrTokenBeforeStart) {
-			http.Error(w, err.Error(), http.StatusServiceUnavailable)
-			return nil, false
-		}
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return nil, false
+	return body, r.authorized(w, req, authorize(req, body, r.RequestKeys()))
+}
+
+// authorized answers a request whose token check failed with err, and
+// reports whether it passed.
+func (r *Replica) authorized(w http.ResponseWriter, req *http.Request, err error) bool {
+	if err == nil {
+		return true
 	}
-	return body, true
+	slog.Warn("HA write request refused", "path", req.URL.Path, "remote", req.RemoteAddr, "reason", err)
+	// A token minted within the clock skew of this replica's start is
+	// refused for now, not for good: a fresh one is taken later.
+	if errors.Is(err, operatorauth.ErrTokenBeforeStart) {
+		http.Error(w, err.Error(), http.StatusServiceUnavailable)
+		return false
+	}
+	http.Error(w, "unauthorized", http.StatusUnauthorized)
+	return false
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

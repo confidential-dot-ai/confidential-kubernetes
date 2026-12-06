@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"maps"
 	"net/http"
 	"slices"
 	"time"
@@ -341,19 +340,18 @@ func (r *Replica) Pending(genesis bool) (*Pending, error) {
 	return p, err
 }
 
-// Handoff is what a giver hands a joiner: the chain, the CA, the branches a
-// resolve dropped and the store credential. In a chain with policy keys the
-// giver of slot Giver signs it with its member key (handoffSigned) and sends
-// the signed resolutions, from which alone a joiner learns dropped entries.
+// Handoff is what a giver hands a joiner: the chain, the CA and the store
+// credential. The giver of slot Giver signs it with its member key
+// (handoffSigned) and sends the signed resolutions, from which alone a joiner
+// learns dropped entries.
 type Handoff struct {
-	Entries     []cdschain.Entry         `json:"entries"`
-	CACert      []byte                   `json:"ca_cert"`
-	CAKey       []byte                   `json:"ca_key"`
-	Dropped     map[cdschain.Hash]uint64 `json:"dropped,omitempty"`
-	Credential  []byte                   `json:"credential,omitempty"`
-	Giver       int                      `json:"giver,omitempty"`
-	Sig         string                   `json:"sig,omitempty"`
-	Resolutions []SignedResolution       `json:"resolutions,omitempty"`
+	Entries     []cdschain.Entry   `json:"entries"`
+	CACert      []byte             `json:"ca_cert"`
+	CAKey       []byte             `json:"ca_key"`
+	Credential  []byte             `json:"credential,omitempty"`
+	Giver       int                `json:"giver,omitempty"`
+	Sig         string             `json:"sig,omitempty"`
+	Resolutions []SignedResolution `json:"resolutions,omitempty"`
 }
 
 // handoff gives the keys to the pending replica at slot. Its attested
@@ -408,18 +406,15 @@ func (r *Replica) give(ctx context.Context, slot int, state *cdschain.State) err
 		}
 	}
 	r.mu.Lock()
-	h := Handoff{Entries: slices.Clone(r.chain), Dropped: maps.Clone(r.dropped), Credential: r.credential}
+	h := Handoff{Entries: slices.Clone(r.chain), Credential: r.credential}
 	state, halted := r.state, r.fork != nil
 	ahead := r.memberAheadSeqLocked(readSeq)
-	signed := state.PolicyKeys != nil
-	if signed {
-		h.Resolutions = slices.Clone(r.resolutions)
-		// Checked on every attempt: a member entry this giver wrote but no
-		// majority confirmed may name an instance the operator chose.
-		if !r.mayHandLocked(slot, p.Member) {
-			r.mu.Unlock()
-			return errors.New("the joiner is neither the genesis member of its slot nor named by a member entry answered done")
-		}
+	h.Resolutions = slices.Clone(r.resolutions)
+	// Checked on every attempt: a member entry this giver wrote but no
+	// majority confirmed may name an instance the operator chose.
+	if !r.mayHandLocked(slot, p.Member) {
+		r.mu.Unlock()
+		return errors.New("the joiner is neither the genesis member of its slot nor named by a member entry answered done")
 	}
 	r.mu.Unlock()
 	if ahead > 0 || read != state.Head {
@@ -445,11 +440,9 @@ func (r *Replica) give(ctx context.Context, slot int, state *cdschain.State) err
 		return err
 	}
 	h.CAKey = sealed
-	if signed {
-		h.Giver = r.slot()
-		if h.Sig, err = operatorauth.SignDetached(r.member, handoffSigned(r.cfg.Cluster, state.Head, sealed)); err != nil {
-			return err
-		}
+	h.Giver = r.slot()
+	if h.Sig, err = operatorauth.SignDetached(r.member, handoffSigned(r.cfg.Cluster, state.Head, sealed)); err != nil {
+		return err
 	}
 	if err := r.attestedCall(ctx, state, http.MethodPost, r.url(slot, HandoffPath), h, nil); err != nil {
 		return err
@@ -458,15 +451,11 @@ func (r *Replica) give(ctx context.Context, slot int, state *cdschain.State) err
 	return nil
 }
 
-// reconfirmMember, in a chain with policy keys, confirms again the member
-// entry naming key at slot that an earlier attempt wrote, so a giver hands
-// the keys only once a majority holds it; a genesis member needs none.
+// reconfirmMember confirms again the member entry naming key at slot that
+// an earlier attempt wrote, so a giver hands the keys only once a majority
+// holds it; a genesis member needs none.
 func (r *Replica) reconfirmMember(ctx context.Context, slot int, key string) error {
 	r.mu.Lock()
-	if r.state.PolicyKeys == nil {
-		r.mu.Unlock()
-		return nil
-	}
 	var entry cdschain.Entry
 	seq, named, written := memberEntry(r.chain, slot)
 	if written {
@@ -524,8 +513,8 @@ func (r *Replica) attestedCall(ctx context.Context, state *cdschain.State, metho
 
 // Start makes a pending replica a member: a genesis (no CA key: its own CA
 // must be the one entry 0 names) or a handoff. The chain must start at a
-// genesis signed by a launch operator key, for this cluster and endpoints,
-// and name this replica's member key at its slot.
+// genesis signed by a launch key, for this cluster and endpoints, and name
+// this replica's member key at its slot.
 func (r *Replica) Start(h Handoff) error {
 	if r.slot() < 0 {
 		return fmt.Errorf("%w: this replica has not learnt its slot yet", ErrUnavailable)
@@ -534,10 +523,9 @@ func (r *Replica) Start(h Handoff) error {
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrInvalid, err)
 	}
-	dropped := h.Dropped
 	switch {
-	case h.Entries[0].VerifySignature(r.cfg.OperatorKeys) != nil:
-		return fmt.Errorf("%w: the genesis is not signed by a launch operator key", ErrInvalid)
+	case h.Entries[0].VerifySignature(r.cfg.LaunchKeys) != nil:
+		return fmt.Errorf("%w: the genesis is not signed by a launch key", ErrInvalid)
 	case state.Cluster != r.cfg.Cluster || !slices.Equal(state.Endpoints, r.cfg.Endpoints):
 		return fmt.Errorf("%w: the chain is of another cluster or endpoint list", ErrInvalid)
 	case state.Members[r.slot()] != r.memberPEM:
@@ -545,14 +533,13 @@ func (r *Replica) Start(h Handoff) error {
 	case h.CAKey == nil && !state.CAKey.Equal(r.cfg.Mesh.Current().CA.Key.Public()):
 		return fmt.Errorf("%w: the genesis names another CA key", ErrInvalid)
 	}
-	if state.PolicyKeys != nil {
-		// Before the attestation calls, which a caller could repeat at will.
-		if r.State() != nil {
-			return ErrNotPending
-		}
-		if dropped, err = r.verifyPolicyStart(h, state); err != nil {
-			return err
-		}
+	// Before the attestation calls, which a caller could repeat at will.
+	if r.State() != nil {
+		return ErrNotPending
+	}
+	dropped, err := r.verifyStart(h, state)
+	if err != nil {
+		return err
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -569,8 +556,8 @@ func (r *Replica) Start(h Handoff) error {
 	for k, v := range dropped {
 		r.dropped[k] = v
 	}
-	if state.PolicyKeys != nil && h.CAKey != nil {
-		// verifyPolicyStart verified them.
+	if h.CAKey != nil {
+		// verifyStart verified them.
 		r.resolutions = h.Resolutions
 	}
 	if h.Credential != nil && r.store == nil {
@@ -583,10 +570,10 @@ func (r *Replica) Start(h Handoff) error {
 	return nil
 }
 
-// verifyPolicyStart holds a start on a chain with policy keys to the genesis
-// evidence and, with a CA key, to the giver's signature, and returns the
-// entries the handed signed resolutions drop.
-func (r *Replica) verifyPolicyStart(h Handoff, state *cdschain.State) (map[cdschain.Hash]uint64, error) {
+// verifyStart holds a start to the genesis evidence and, with a CA key, to
+// the giver's signature, and returns the entries the handed signed
+// resolutions drop.
+func (r *Replica) verifyStart(h Handoff, state *cdschain.State) (map[cdschain.Hash]uint64, error) {
 	// Start takes no context, which its callers and tests share; the
 	// attestation calls are bounded here instead.
 	ctx, cancel := context.WithTimeout(context.Background(), evidenceTimeout)

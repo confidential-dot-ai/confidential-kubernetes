@@ -80,7 +80,7 @@ func TestPolicyFollowsTheHeldChain(t *testing.T) {
 	n.mu.Lock()
 	n.haltLocked(Fork{Seq: base.Seq + 1, Mine: dropped.Hash(), Theirs: cdschain.Hash{7}})
 	n.mu.Unlock()
-	if err := n.Resolve(base.Seq+1, cdschain.Hash{7}, dropped.Hash()); err != nil {
+	if err := s.resolve(n, base.Seq+1, cdschain.Hash{7}, dropped.Hash()); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := n.Policy(digestOf(droppedRaw)); ok {

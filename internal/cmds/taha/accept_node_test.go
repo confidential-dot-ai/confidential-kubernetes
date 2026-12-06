@@ -7,7 +7,6 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
-	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/json"
@@ -42,11 +41,6 @@ type nodeFixture struct {
 
 func newNodeFixture(t *testing.T) nodeFixture {
 	t.Helper()
-	return newNodeFixtureWithNodes(t, nil)
-}
-
-func newNodeFixtureWithNodes(t *testing.T, nodes []byte) nodeFixture {
-	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -61,9 +55,7 @@ func newNodeFixtureWithNodes(t *testing.T, nodes []byte) nodeFixture {
 		t.Fatal(err)
 	}
 	launched := remote.ImagePin{Name: "node", Digest: bytes.Repeat([]byte{0x11}, refvalues.DigestSize), Anchor: []byte(pub)}
-	if nodes == nil {
-		nodes = mustFormat(t, refvalues.ReferenceValues{Family: teetypes.FamilySNP, Images: []remote.ImagePin{launched}})
-	}
+	nodes := mustFormat(t, refvalues.ReferenceValues{Family: teetypes.FamilySNP, Images: []remote.ImagePin{launched}})
 	config, err := taconfig.Format(taconfig.Document{
 		HA:        &taconfig.HA{Endpoints: []string{"a:1"}},
 		ClusterID: "lane", OperatorKeys: keys, Workloads: workloads, Nodes: nodes,
@@ -75,8 +67,9 @@ func newNodeFixtureWithNodes(t *testing.T, nodes []byte) nodeFixture {
 	pin := mustFormat(t, refvalues.ReferenceValues{Family: teetypes.FamilySNP, Images: []remote.ImagePin{
 		{Name: "ta", Digest: bytes.Repeat([]byte{0x50}, refvalues.DigestSize), LaunchFile: config},
 	}})
-	payload, _ := json.Marshal(cdschain.Genesis{Endpoints: []string{"a:1"}, Members: []string{pub}, OperatorKeys: pub, CAKey: pub,
-		Accepted: []cdschain.Build{{Measurements: string(pin), Version: "v1.0.0"}}})
+	payload, _ := json.Marshal(cdschain.Genesis{Endpoints: []string{"a:1"}, Members: []string{pub}, PolicyKeys: pub, CAKey: pub,
+		Accepted: []cdschain.Build{{Measurements: string(pin), Version: "v1.0.0"}},
+		Evidence: []cdschain.Evidence{{Slot: 0, Evidence: []byte{0xee}}}})
 	genesis, err := cdschain.Sign(key, cdschain.Body{Cluster: "lane", Type: cdschain.TypeGenesis, Payload: payload})
 	if err != nil {
 		t.Fatal(err)
@@ -140,9 +133,9 @@ func marshal(t *testing.T, doc worker.Document) []byte {
 }
 
 // A worker document that pins this chain and an accepted build is admitted
-// onto the set the chain certifies (the launch file's before a nodes entry,
-// the newest entry's after one), the worker image bound to its digest; the
-// chain takes the result.
+// onto the set the chain certifies (none before a nodes entry, the newest
+// entry's after one), the worker image embedding the document; the chain
+// takes the result.
 func TestAcceptNodeExtendsTheSetTheChainCertifies(t *testing.T) {
 	f := newNodeFixture(t)
 	document := marshal(t, f.doc)
@@ -154,12 +147,12 @@ func TestAcceptNodeExtendsTheSetTheChainCertifies(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	digest := sha256.Sum256(document)
-	if len(set.Images) != 2 || set.Images[0].Name != f.launched.Name || !bytes.Equal(set.Images[1].LaunchFileDigest, digest[:]) {
-		t.Fatalf("admitted set = %+v, want the launch file's node and the worker bound to the document", set.Images)
+	if len(set.Images) != 1 || !bytes.Equal(set.Images[0].LaunchFile, document) || set.Images[0].LaunchFileDigest != nil {
+		t.Fatalf("admitted set = %+v, want only the worker, embedding the document", set.Images)
 	}
-	if err := cdschain.CheckNodes(a.Nodes); err != nil {
-		t.Fatal(err)
+	payload, _ := json.Marshal(cdschain.Nodes{Nodes: string(a.Nodes)})
+	if _, err := f.state.SignPolicy(f.key, cdschain.TypeNodes, payload); err != nil {
+		t.Fatalf("the chain refuses the admission: %v", err)
 	}
 
 	// After a nodes entry, a second document extends that entry's set.
@@ -171,8 +164,8 @@ func TestAcceptNodeExtendsTheSetTheChainCertifies(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if set, _ := refvalues.Parse(b.Nodes); len(set.Images) != 3 {
-		t.Fatalf("second admission = %d images, want the entry's two and one more", len(set.Images))
+	if set, _ := refvalues.Parse(b.Nodes); len(set.Images) != 2 {
+		t.Fatalf("second admission = %d images, want the entry's one and one more", len(set.Images))
 	}
 }
 
@@ -198,46 +191,5 @@ func TestAcceptNodeRefusesADocumentForAnotherSet(t *testing.T) {
 	}
 	if _, err := admitOnChain(f.chain, f.state, marshal(t, f.doc), f.image); err != nil {
 		t.Fatalf("negative control: %v", err)
-	}
-}
-
-func TestAcceptFirstNodeFromEmptyLaunchSet(t *testing.T) {
-	empty, err := refvalues.Render(refvalues.ReferenceValues{Family: teetypes.FamilySNP})
-	if err != nil {
-		t.Fatal(err)
-	}
-	f := newNodeFixtureWithNodes(t, empty)
-	document := marshal(t, f.doc)
-	a, err := admitOnChain(f.chain, f.state, document, f.image)
-	if err != nil {
-		t.Fatal(err)
-	}
-	set, err := refvalues.Parse(a.Nodes)
-	digest := sha256.Sum256(document)
-	if err != nil || len(set.Images) != 1 || !bytes.Equal(set.Images[0].LaunchFileDigest, digest[:]) {
-		t.Fatalf("first admission = %+v, %v", set, err)
-	}
-	apply := func(nodes []byte) (*cdschain.State, error) {
-		payload, err := json.Marshal(cdschain.Nodes{Nodes: string(nodes)})
-		if err != nil {
-			t.Fatal(err)
-		}
-		entry, err := cdschain.Sign(f.key, cdschain.Body{
-			Cluster: f.state.Cluster,
-			Seq:     1,
-			Prev:    f.state.Head.Hash,
-			Type:    cdschain.TypeNodes,
-			Payload: payload,
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return f.state.Apply(entry)
-	}
-	if _, err := apply(empty); err == nil {
-		t.Fatal("chain accepted a signed empty nodes entry")
-	}
-	if next, err := apply(a.Nodes); err != nil || next.Nodes != string(a.Nodes) {
-		t.Fatalf("chain refused first signed admission: %v", err)
 	}
 }

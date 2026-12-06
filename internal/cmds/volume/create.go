@@ -116,7 +116,7 @@ func runCreate(cmd *cobra.Command, o *options, cfg createConfig) error {
 		if err := o.CheckEndpoint(); err != nil {
 			return err
 		}
-		s, err := o.Signer()
+		s, err := o.WriteSigner()
 		if err != nil {
 			return err
 		}

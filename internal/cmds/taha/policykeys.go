@@ -15,10 +15,10 @@ func newPolicyKeysCmd(o *options) *cobra.Command {
 	var keysPath string
 	cmd := &cobra.Command{
 		Use:   "policy-keys",
-		Short: "Replace the policy keys of a replica set with policy keys",
+		Short: "Replace the policy keys of a replica set",
 		Long: `Write a policy-keys entry: --keys replaces the policy keys in force, signed
-with --policy-key, a key in force now. Every later policy entry is signed by a
-key of the new set. Clients keep their pin: it names the genesis set, and they
+with --policy-key, a key in force now. Every later entry but a member entry is
+signed by a key of the new set. Clients keep their pin: it names the genesis set, and they
 follow the rotation through the log.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {

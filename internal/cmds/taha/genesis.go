@@ -23,24 +23,25 @@ import (
 )
 
 func newGenesisCmd(o *options) *cobra.Command {
-	var cluster, version, extraKeys, policyKeys string
+	var cluster, version, policyKeys string
 	cmd := &cobra.Command{
 		Use:   "genesis",
 		Short: "Sign a new replica set's entry 0",
-		Long: `Collect the member keys of every genesis-pending replica of --endpoints and
-the CA key of the first, sign entry 0 and post it there; the others join on
-their own. The --image-policy-file the replicas are verified with becomes
-the first accepted build, at --version. Entry 0 names --operator-key's public
-key, and any in --operator-keys, as the writers. The genesis hash is printed:
-node launch documents pin it.
+		Long: `Collect the member keys and genesis evidence of every genesis-pending replica
+of --endpoints and the CA key of the first, sign entry 0 with --policy-key and
+post it there; the others join on their own. The --image-policy-file the
+replicas are verified with becomes the first accepted build, at --version.
 
-With --policy-keys, only those keys sign the chain's policy entries for its
-whole life, and the genesis carries every replica's genesis evidence; the
-command also prints the policy pin clients verify the chain with. Before it
-posts the genesis it verifies each slot's evidence in-process against the
---image-policy-file build: exactly one slot binds the CA key the genesis
-names. A replica build that serves no genesis evidence cannot start such a
-chain.`,
+Entry 0 names the policy keys, --policy-keys or else the public half of
+--policy-key: they sign every later entry but a member entry. --policy-key
+must be one of them, and a key of the replicas' launch file. The command
+prints the genesis hash, which node launch documents pin, and the policy pin
+clients verify the chain with.
+
+Before it posts the genesis it verifies each slot's evidence in-process
+against the --image-policy-file build: exactly one slot binds the CA key the
+genesis names. A replica build that serves no genesis evidence cannot start
+a chain.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if len(o.endpoints) == 0 {
@@ -54,44 +55,52 @@ chain.`,
 			if err != nil {
 				return fmt.Errorf("--image-policy-file pins the replicas and becomes the first accepted build: %w", err)
 			}
-			if policyKeys != "" {
-				if o.policyKeys, err = os.ReadFile(policyKeys); err != nil {
-					return fmt.Errorf("--policy-keys: %w", err)
-				}
-				if _, err := cdschain.NewPin(cluster, o.policyKeys); err != nil {
-					return fmt.Errorf("--policy-keys: %w", err)
-				}
+			key, err := o.policyKey()
+			if err != nil {
+				return err
 			}
-			return o.genesis(cmd.Context(), cmd.OutOrStdout(), urls, cluster, version, pin, extraKeys)
+			keys, err := genesisPolicyKeys(key, policyKeys)
+			if err != nil {
+				return err
+			}
+			if _, err := cdschain.NewPin(cluster, keys); err != nil {
+				return fmt.Errorf("--policy-keys: %w", err)
+			}
+			return o.genesis(cmd.Context(), cmd.OutOrStdout(), urls, cluster, version, pin, key, keys)
 		},
 	}
 	f := cmd.Flags()
 	f.StringVar(&cluster, "cluster", "", "the cluster ID of the replicas' configuration")
 	f.StringVar(&version, "version", "", "release version of the Trust Authority build --image-policy-file pins, for example v1.4.0")
-	f.StringVar(&extraKeys, "operator-keys", "", "PEM file of further operator public keys that may write")
-	f.StringVar(&policyKeys, "policy-keys", "", "PEM file of the P-256 public keys that alone sign the chain's policy, routes, accepted, nodes and policy-keys entries")
+	taconn.BindPolicyKeyFlag(f, &o.Options)
+	f.StringVar(&policyKeys, "policy-keys", "", "PEM file of the P-256 public keys that sign every entry of the chain but a member entry (default: the public half of --policy-key)")
 	_ = cmd.MarkFlagRequired("cluster")
 	_ = cmd.MarkFlagRequired("version")
 	return cmd
 }
 
-// genesis signs entry 0 over the genesis-pending replicas at urls, accepting
-// pin at version, posts it to the first and records it. With o.policyKeys
-// it names those keys and collects every slot's genesis evidence.
-func (o *options) genesis(ctx context.Context, out io.Writer, urls []string, cluster, version string, pin []byte, extraKeys string) error {
-	policyKeys := o.policyKeys
-	key, err := o.OperatorPrivateKey()
-	if err != nil {
-		return err
+// genesisPolicyKeys is the policy key set of a genesis: the PEM file at path,
+// or the public half of key when path is "".
+func genesisPolicyKeys(key *ecdsa.PrivateKey, path string) ([]byte, error) {
+	if path == "" {
+		public, err := cdschain.PublicKeyPEM(&key.PublicKey)
+		return []byte(public), err
 	}
-	writers, err := publicPEM(&key.PublicKey, extraKeys)
+	keys, err := os.ReadFile(path)
 	if err != nil {
-		return err
+		return nil, fmt.Errorf("--policy-keys: %w", err)
 	}
+	return keys, nil
+}
+
+// genesis signs entry 0 with key over the genesis-pending replicas at urls,
+// naming policyKeys and accepting pin at version, posts it to the first and
+// records it.
+func (o *options) genesis(ctx context.Context, out io.Writer, urls []string, cluster, version string, pin []byte, key *ecdsa.PrivateKey, policyKeys []byte) error {
 	g := cdschain.Genesis{
-		Endpoints:    o.endpoints,
-		OperatorKeys: writers,
-		Accepted:     []cdschain.Build{{Measurements: string(pin), Version: version}},
+		Endpoints:  o.endpoints,
+		Accepted:   []cdschain.Build{{Measurements: string(pin), Version: version}},
+		PolicyKeys: string(policyKeys),
 	}
 	for slot, url := range urls {
 		s, err := o.status(ctx, url)
@@ -102,16 +111,12 @@ func (o *options) genesis(ctx context.Context, out io.Writer, urls []string, clu
 			return fmt.Errorf("slot %d (%s) is not a genesis-pending replica: it holds a chain, or its store does", slot, url)
 		}
 		g.Members = append(g.Members, s.Member)
-		if policyKeys == nil {
-			continue
-		}
 		evidence, err := o.genesisEvidence(ctx, url)
 		if err != nil {
 			return fmt.Errorf("slot %d (%s): %w", slot, url, err)
 		}
 		g.Evidence = append(g.Evidence, cdschain.Evidence{Slot: slot, Evidence: evidence})
 	}
-	g.PolicyKeys = string(policyKeys)
 	client, err := o.client(ctx, urls[0])
 	if err != nil {
 		return err
@@ -131,12 +136,10 @@ func (o *options) genesis(ctx context.Context, out io.Writer, urls []string, clu
 	}
 	state, err := cdschain.VerifyGenesis(e)
 	if err != nil {
-		return err
+		return fmt.Errorf("nothing was sent (is --policy-key one of the policy keys?): %w", err)
 	}
-	if policyKeys != nil {
-		if err := o.verifyGenesisEvidence(ctx, state); err != nil {
-			return fmt.Errorf("nothing was sent: %w", err)
-		}
+	if err := o.verifyGenesisEvidence(ctx, state); err != nil {
+		return fmt.Errorf("nothing was sent: %w", err)
 	}
 	if err := o.prepareStateDir(); err != nil {
 		return err
@@ -159,13 +162,11 @@ func (o *options) genesis(ctx context.Context, out io.Writer, urls []string, clu
 		return recordFailure(fmt.Sprintf("Trust Authority accepted genesis %s", head.Hash), err)
 	}
 	fmt.Fprintf(out, "genesis %s\n", head.Hash)
-	if policyKeys != nil {
-		policyPin, err := cdschain.NewPin(cluster, policyKeys)
-		if err != nil {
-			return err
-		}
-		fmt.Fprintf(out, "policy pin %s\n", policyPin)
+	policyPin, err := cdschain.NewPin(cluster, policyKeys)
+	if err != nil {
+		return err
 	}
+	fmt.Fprintf(out, "policy pin %s\n", policyPin)
 	return nil
 }
 
@@ -181,7 +182,7 @@ func (o *options) genesisEvidence(ctx context.Context, url string) ([]byte, erro
 		return nil, err
 	}
 	if len(pending.Evidence) == 0 {
-		return nil, errors.New("the replica serves no genesis evidence: its build cannot start a chain with policy keys")
+		return nil, errors.New("the replica serves no genesis evidence: its build cannot start a chain")
 	}
 	return pending.Evidence, nil
 }
@@ -207,19 +208,4 @@ func (o *options) verifyGenesisEvidence(ctx context.Context, g *cdschain.State) 
 		_, err := check.Verify(ctx, string(envelope.Platform), envelope.Evidence, params)
 		return err
 	})
-}
-
-func publicPEM(key *ecdsa.PublicKey, extraFile string) (string, error) {
-	writers, err := cdschain.PublicKeyPEM(key)
-	if err != nil || extraFile == "" {
-		return writers, err
-	}
-	extra, err := os.ReadFile(extraFile)
-	if err != nil {
-		return "", err
-	}
-	if _, err := operatorauth.ParseKeyBundle([]byte(writers + string(extra))); err != nil {
-		return "", fmt.Errorf("--operator-keys: %w", err)
-	}
-	return writers + string(extra), nil
 }

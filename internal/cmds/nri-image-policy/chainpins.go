@@ -165,15 +165,6 @@ func (c *chainPins) read(ctx context.Context, known *cdschain.State) (*cdschain.
 	return state, nil, err
 }
 
-// mode is where the node takes its allowlist from; modeUnknown without a
-// chain.
-func (c *chainPins) mode() chainMode {
-	if c == nil {
-		return modeUnknown
-	}
-	return c.log.chainMode()
-}
-
 // followed reports whether the chain has been followed once.
 func (c *chainPins) followed() bool {
 	c.mu.Lock()

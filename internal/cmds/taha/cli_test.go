@@ -151,7 +151,8 @@ func TestResolutionsSkipPendingReplicas(t *testing.T) {
 	}
 }
 
-// testChain is a genesis and n-1 operator-keys entries signed by key.
+// testChain is a genesis and n-1 policy-keys entries signed by key, its
+// policy key.
 func testChain(t *testing.T, n int) ([]cdschain.Entry, *ecdsa.PrivateKey) {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -159,16 +160,17 @@ func testChain(t *testing.T, n int) ([]cdschain.Entry, *ecdsa.PrivateKey) {
 		t.Fatal(err)
 	}
 	pub, _ := cdschain.PublicKeyPEM(&key.PublicKey)
-	payload, _ := json.Marshal(cdschain.Genesis{Endpoints: []string{"a:1"}, Members: []string{pub}, OperatorKeys: pub, CAKey: pub,
-		Accepted: []cdschain.Build{{Measurements: testutil.TAPinDocument(testutil.TestMeasurement, "schemaVersion: c8s-ta/v1"), Version: "v1.0.0"}}})
+	payload, _ := json.Marshal(cdschain.Genesis{Endpoints: []string{"a:1"}, Members: []string{pub}, PolicyKeys: pub, CAKey: pub,
+		Accepted: []cdschain.Build{{Measurements: testutil.TAPinDocument(testutil.TestMeasurement, "schemaVersion: c8s-ta/v1"), Version: "v1.0.0"}},
+		Evidence: []cdschain.Evidence{{Slot: 0, Evidence: []byte{0xee}}}})
 	e, err := cdschain.Sign(key, cdschain.Body{Cluster: "lane", Type: cdschain.TypeGenesis, Payload: payload})
 	if err != nil {
 		t.Fatal(err)
 	}
 	entries := []cdschain.Entry{e}
 	for seq := 1; seq < n; seq++ {
-		payload, _ := json.Marshal(cdschain.OperatorKeys{Keys: pub})
-		e, _ = cdschain.Sign(key, cdschain.Body{Cluster: "lane", Seq: uint64(seq), Prev: entries[seq-1].Hash(), Type: cdschain.TypeOperatorKeys, Payload: payload})
+		payload, _ := json.Marshal(cdschain.PolicyKeys{Keys: pub})
+		e, _ = cdschain.Sign(key, cdschain.Body{Cluster: "lane", Seq: uint64(seq), Prev: entries[seq-1].Hash(), Type: cdschain.TypePolicyKeys, Payload: payload})
 		entries = append(entries, e)
 	}
 	return entries, key
@@ -261,7 +263,7 @@ func TestWritePolicyLosingARaceIsRetried(t *testing.T) {
 	}, races: 1}
 	srv := httptest.NewServer(replica)
 	defer srv.Close()
-	opts := &taconn.Options{URL: srv.URL, Insecure: true, OperatorKey: keyPath, Timeout: 5 * time.Second}
+	opts := &taconn.Options{URL: srv.URL, Insecure: true, PolicyKey: keyPath, Timeout: 5 * time.Second}
 	head := func() *cdschain.State {
 		replica.mu.Lock()
 		defer replica.mu.Unlock()
@@ -297,13 +299,13 @@ func TestWriteBuildsRetriesALostRace(t *testing.T) {
 	}
 	replica := &racedReplica{entries: entries, races: 7, race: func(head *cdschain.State) cdschain.Entry {
 		pub, _ := cdschain.PublicKeyPEM(&key.PublicKey)
-		payload, _ := json.Marshal(cdschain.OperatorKeys{Keys: pub})
-		e, _ := cdschain.Sign(key, cdschain.Body{Cluster: head.Cluster, Seq: head.Head.Seq + 1, Prev: head.Head.Hash, Type: cdschain.TypeOperatorKeys, Payload: payload})
+		payload, _ := json.Marshal(cdschain.PolicyKeys{Keys: pub})
+		e, _ := cdschain.Sign(key, cdschain.Body{Cluster: head.Cluster, Seq: head.Head.Seq + 1, Prev: head.Head.Hash, Type: cdschain.TypePolicyKeys, Payload: payload})
 		return e
 	}}
 	srv := httptest.NewServer(replica)
 	defer srv.Close()
-	o := &options{Options: taconn.Options{URL: srv.URL, Insecure: true, OperatorKey: keyPath, Timeout: 5 * time.Second}, stateDir: t.TempDir(), retryFor: time.Minute}
+	o := &options{Options: taconn.Options{URL: srv.URL, Insecure: true, PolicyKey: keyPath, Timeout: 5 * time.Second}, stateDir: t.TempDir(), retryFor: time.Minute}
 	same := func(current []cdschain.Build) []cdschain.Build { return current }
 	if err := o.writeBuilds(context.Background(), io.Discard, true, same); err != nil {
 		t.Fatalf("a write beaten 7 times: %v", err)
@@ -367,7 +369,7 @@ func TestVerifiedRefusesAnotherGenesis(t *testing.T) {
 	if err := verified(&options{stateDir: t.TempDir()}, otherKey); err != nil {
 		t.Fatalf("negative control: %v", err)
 	}
-	if err := verified(&options{stateDir: t.TempDir()}, key); err == nil || !strings.Contains(err.Error(), "not signed by --operator-key") {
+	if err := verified(&options{stateDir: t.TempDir()}, key); err == nil || !strings.Contains(err.Error(), "not signed by --policy-key") {
 		t.Fatalf("no record, a genesis another key signed: %v", err)
 	}
 	state, err := cdschain.Verify(recorded)
@@ -509,7 +511,7 @@ func TestURLWithEndpointsIsRefused(t *testing.T) {
 	}
 	for _, args := range [][]string{{"genesis", "--cluster", "lane", "--version", "v1.0.0"}, {"resolve", "--seq", "1", "--keep", strings.Repeat("ab", 32)}} {
 		cmd := NewCmd()
-		cmd.SetArgs(append(args, "--url", "https://a:1", "--endpoints", "a:1", "--operator-key", keyPath, "--image-policy-file", pinPath))
+		cmd.SetArgs(append(args, "--url", "https://a:1", "--endpoints", "a:1", "--policy-key", keyPath, "--image-policy-file", pinPath))
 		cmd.SetOut(io.Discard)
 		cmd.SetErr(io.Discard)
 		if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "pass --url or --endpoints") {
@@ -536,7 +538,7 @@ func TestWritePolicyWriterErrorIsHandled(t *testing.T) {
 	}
 	replica := httptest.NewServer(&racedReplica{entries: entries})
 	defer replica.Close()
-	missing := &taconn.Options{URL: replica.URL, Insecure: true, OperatorKey: filepath.Join(t.TempDir(), "none.pem"), Timeout: 5 * time.Second}
+	missing := &taconn.Options{URL: replica.URL, Insecure: true, PolicyKey: filepath.Join(t.TempDir(), "none.pem"), Timeout: 5 * time.Second}
 	if handled, err := WritePolicy(context.Background(), missing, doc, "1"); !handled || err == nil {
 		t.Fatalf("a writer error: handled=%v %v, want handled with the error", handled, err)
 	}
@@ -567,7 +569,7 @@ func TestGenesisNamesWhyASlotDoesNotAnswer(t *testing.T) {
 	endpoint := strings.TrimPrefix(srv.URL, "http://")
 	srv.Close()
 	cmd := NewCmd()
-	cmd.SetArgs([]string{"genesis", "--cluster", "lane", "--version", "v1.0.0", "--endpoints", endpoint, "--operator-key", keyPath, "--image-policy-file", pinPath})
+	cmd.SetArgs([]string{"genesis", "--cluster", "lane", "--version", "v1.0.0", "--endpoints", endpoint, "--policy-key", keyPath, "--image-policy-file", pinPath})
 	cmd.SetOut(io.Discard)
 	cmd.SetErr(io.Discard)
 	if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "does not answer its status: ") {
@@ -594,7 +596,7 @@ func TestWriteCommandsTakeEndpoints(t *testing.T) {
 	endpoint := strings.TrimPrefix(srv.URL, "http://")
 	srv.Close()
 	cmd := NewCmd()
-	cmd.SetArgs([]string{"raise-floor", "--to", "v1.0.0", "--endpoints", endpoint + "," + endpoint, "--operator-key", keyPath, "--image-policy-file", pinPath})
+	cmd.SetArgs([]string{"raise-floor", "--to", "v1.0.0", "--endpoints", endpoint + "," + endpoint, "--policy-key", keyPath, "--image-policy-file", pinPath})
 	cmd.SetOut(io.Discard)
 	cmd.SetErr(io.Discard)
 	if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "no replica of --endpoints serves") {
@@ -648,7 +650,7 @@ func TestAppendHoldsTheAnswerToTheEntry(t *testing.T) {
 			t.Fatal(err)
 		}
 		pub, _ := cdschain.PublicKeyPEM(&key.PublicKey)
-		if _, err := w.append(context.Background(), state, cdschain.TypeOperatorKeys, cdschain.OperatorKeys{Keys: pub}); !errors.Is(err, ErrNotConfirmed) {
+		if _, err := w.append(context.Background(), state, cdschain.TypePolicyKeys, cdschain.PolicyKeys{Keys: pub}); !errors.Is(err, ErrNotConfirmed) {
 			t.Errorf("an answer naming another %s: %v", name, err)
 		}
 		if rec, _ := w.o.record("lane"); rec != nil && rec.Acknowledged.Seq != 0 {
@@ -672,7 +674,7 @@ func TestWriteRoutesIsConditional(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	opts := &taconn.Options{URL: srv.URL, Insecure: true, OperatorKey: writeOperatorKey(t, key), Timeout: 5 * time.Second}
+	opts := &taconn.Options{URL: srv.URL, Insecure: true, PolicyKey: writeOperatorKey(t, key), Timeout: 5 * time.Second}
 	first, second := []byte(`{"routes":[]}`), []byte(`{"routes":[{}]}`)
 	if _, err := WriteRoutes(context.Background(), opts, first, signer, routeDigest(first)); !errors.Is(err, ErrRoutesChanged) {
 		t.Fatalf("a conditional write with no manifest on the chain: %v", err)
@@ -767,7 +769,7 @@ func TestAfterResolveEndsOnTheInterrupt(t *testing.T) {
 		http.Error(w, "unconfirmed", http.StatusServiceUnavailable)
 	}))
 	defer srv.Close()
-	o := &options{Options: taconn.Options{URL: srv.URL, Insecure: true, OperatorKey: writeOperatorKey(t, key), Timeout: 5 * time.Second}, stateDir: t.TempDir()}
+	o := &options{Options: taconn.Options{URL: srv.URL, Insecure: true, PolicyKey: writeOperatorKey(t, key), Timeout: 5 * time.Second}, stateDir: t.TempDir()}
 	ctx, cancel := context.WithCancel(context.Background())
 	time.AfterFunc(200*time.Millisecond, cancel)
 	start := time.Now()
@@ -844,20 +846,20 @@ func TestACacheOfAnotherFormatIsReadAgain(t *testing.T) {
 	}
 }
 
-// Only the commands that sign with --policy-key take it, so a command that
-// would ignore it, genesis above all beside --policy-keys, refuses it.
+// Only the commands that sign with --policy-key take it, and every command
+// refuses --operator-key.
 func TestPolicyKeyFlagOnlyWhereRead(t *testing.T) {
-	signs := map[string]bool{"accept-image": true, "raise-floor": true, "accept-node": true, "resolve": true, "prepare-policy": true, "policy-keys": true}
+	signs := map[string]bool{"genesis": true, "store-credential": true, "accept-image": true, "raise-floor": true, "accept-node": true, "resolve": true, "prepare-policy": true, "policy-keys": true}
 	for _, c := range NewCmd().Commands() {
 		if got := c.Flag("policy-key") != nil; got != signs[c.Name()] {
 			t.Errorf("%s takes --policy-key: %t, want %t", c.Name(), got, signs[c.Name()])
 		}
 	}
 	cmd := NewCmd()
-	cmd.SetArgs([]string{"genesis", "--cluster", "lane", "--version", "v1.0.0", "--endpoints", "a:1", "--policy-key", "keys.pem"})
+	cmd.SetArgs([]string{"genesis", "--cluster", "lane", "--version", "v1.0.0", "--endpoints", "a:1", "--operator-key", "key.pem"})
 	cmd.SetOut(io.Discard)
 	cmd.SetErr(io.Discard)
-	if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "unknown flag: --policy-key") {
-		t.Fatalf("genesis --policy-key: %v, want unknown flag", err)
+	if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "--operator-key signs nothing") {
+		t.Fatalf("genesis --operator-key: %v, want a refusal", err)
 	}
 }

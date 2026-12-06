@@ -14,13 +14,13 @@ func newSubmitPolicyCmd(o *options) *cobra.Command {
 	var cluster, expected, file string
 	cmd := &cobra.Command{
 		Use:   "submit-policy",
-		Short: "Submit a prepared signed policy entry without an operator key",
+		Short: "Submit a prepared signed policy entry without a signing key",
 		Long: `Submit the exact native signed entry in --file after verifying the attested
 policy log against independently trusted --cluster, --genesis and --expect-head.
 --expect-head names the artifact's predecessor, even when retrying a held entry
-after newer entries or operator-key rotation.
+after newer entries or a policy key rotation.
 
---image-policy-file is required; --insecure is refused. No operator key is loaded.
+--image-policy-file is required; --insecure is refused. No key is loaded.
 Only an exact HTTP 200 confirmation and a durable local record report success.
 Keep the artifact unchanged after an uncertain result and retry this command;
 it never re-signs, rebases, or automatically retries the entry.`,

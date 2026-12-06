@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -59,12 +60,12 @@ func TestRetryAcceptedEntryPreservesState(t *testing.T) {
 				e, _ := s.policyEntry(original, "current")
 				if stage == "rotated" {
 					key, _ := cdschain.PublicKeyPEM(&newKey(t).PublicKey)
-					payload, _ := json.Marshal(cdschain.OperatorKeys{Keys: key})
+					payload, _ := json.Marshal(cdschain.PolicyKeys{Keys: key})
 					e = s.sign(cdschain.Body{
 						Cluster: "lane",
 						Seq:     original.Seq + 1,
 						Prev:    original.Hash,
-						Type:    cdschain.TypeOperatorKeys,
+						Type:    cdschain.TypePolicyKeys,
 						Payload: payload,
 					})
 				}
@@ -73,7 +74,7 @@ func TestRetryAcceptedEntryPreservesState(t *testing.T) {
 				}
 			}
 			state := n.State()
-			if stage == "rotated" && artifact.VerifySignature(state.OperatorKeys) == nil {
+			if stage == "rotated" && artifact.VerifySignature(state.PolicyKeys) == nil {
 				t.Fatal("the artifact's signer is still authorized")
 			}
 			writes, applies, validates := store.writes.Load(), applied.Load(), validated.Load()
@@ -93,7 +94,7 @@ func TestRetryAcceptedEntryPreservesState(t *testing.T) {
 			if len(n.Status().Confirmed) != confirmed {
 				t.Fatal("retry added duplicate or redundant confirmation records")
 			}
-			if err := n.Resolve(original.Seq, cdschain.Hash{7}, original.Hash); !errors.Is(err, ErrInvalid) {
+			if err := s.dropHeld(n, original.Seq, original.Hash); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "done") {
 				t.Fatalf("resolution dropped a confirmed prefix: %v", err)
 			}
 		})
@@ -287,7 +288,7 @@ func TestOverlappingRetryConfirmation(t *testing.T) {
 					n.haltLocked(Fork{Seq: n.state.Head.Seq, Mine: e.Hash(), Theirs: cdschain.Hash{7}})
 					n.mu.Unlock()
 				case "resolve":
-					if err := n.Resolve(n.State().Head.Seq, cdschain.Hash{7}, e.Hash()); err != nil {
+					if err := s.dropHeld(n, n.State().Head.Seq, e.Hash()); err != nil {
 						t.Fatal(err)
 					}
 				case "newer entry":
@@ -396,7 +397,7 @@ func TestRetryRechecksHeldEntryAfterRound(t *testing.T) {
 					Source: "test",
 				})
 				n.mu.Unlock()
-			} else if err := n.Resolve(original.Seq, cdschain.Hash{7}, original.Hash); err != nil {
+			} else if err := s.dropHeld(n, original.Seq, original.Hash); err != nil {
 				t.Fatal(err)
 			}
 			release <- struct{}{}

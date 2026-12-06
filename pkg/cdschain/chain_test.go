@@ -45,25 +45,40 @@ func p384PEM(t *testing.T) string {
 var build = Build{Measurements: testutil.TAPinDocument(strings.Repeat("a1", 48), "schemaVersion: c8s-ta/v1"), Version: "v1.0.0"}
 
 type fixture struct {
-	op, member *ecdsa.PrivateKey
-	opPEM      string
-	members    []string
-	state      *State
+	policy, member *ecdsa.PrivateKey
+	policyPEM      string
+	members        []string
+	genesis        Genesis
+	state          *State
+}
+
+func evidenceFor(slots int) []Evidence {
+	items := make([]Evidence, slots)
+	for i := range items {
+		items[i] = Evidence{Slot: i, Evidence: []byte{byte(i), 0xee}}
+	}
+	return items
 }
 
 func newFixture(t *testing.T) fixture {
 	t.Helper()
 	f := fixture{}
-	f.op, f.opPEM = key(t)
+	f.policy, f.policyPEM = key(t)
 	var mPEM string
 	f.member, mPEM = key(t)
 	_, m1 := key(t)
 	_, m2 := key(t)
 	_, ca := key(t)
 	f.members = []string{mPEM, m1, m2}
-	g, err := Sign(f.op, Body{Cluster: "lane", Type: TypeGenesis, Payload: mustJSON(t, Genesis{
-		Endpoints: []string{"a:1", "b:1", "c:1"}, Members: f.members, OperatorKeys: f.opPEM, CAKey: ca, Accepted: []Build{build},
-	})})
+	f.genesis = Genesis{
+		Endpoints:  []string{"a:1", "b:1", "c:1"},
+		Members:    f.members,
+		CAKey:      ca,
+		Accepted:   []Build{build},
+		PolicyKeys: f.policyPEM,
+		Evidence:   evidenceFor(3),
+	}
+	g, err := Sign(f.policy, Body{Cluster: "lane", Type: TypeGenesis, Payload: mustJSON(t, f.genesis)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +106,7 @@ func TestApply(t *testing.T) {
 	next := func(typ Type, payload any) Body {
 		return Body{Cluster: "lane", Seq: 1, Prev: f.state.Head.Hash, Type: typ, Payload: mustJSON(t, payload)}
 	}
-	ok := next(TypeOperatorKeys, OperatorKeys{Keys: f.opPEM})
+	ok := next(TypePolicyKeys, PolicyKeys{Keys: f.policyPEM})
 	// The same document twice: as the chain takes it, and with its two
 	// fields in the other order. Whitespace would not do: encoding the
 	// payload compacts it.
@@ -121,32 +136,34 @@ func TestApply(t *testing.T) {
 		body Body
 		raw  []byte
 	}{
-		{"wrong seq", f.op, func() Body { b := ok; b.Seq = 2; return b }(), nil},
-		{"wrong prev", f.op, func() Body { b := ok; b.Prev = Hash{1}; return b }(), nil},
-		{"other cluster", f.op, func() Body { b := ok; b.Cluster = "other"; return b }(), nil},
-		{"not an operator", strangerKey, ok, nil},
-		{"member signs a policy", f.member, next(TypeOperatorKeys, OperatorKeys{Keys: f.opPEM}), nil},
+		{"wrong seq", f.policy, func() Body { b := ok; b.Seq = 2; return b }(), nil},
+		{"wrong prev", f.policy, func() Body { b := ok; b.Prev = Hash{1}; return b }(), nil},
+		{"other cluster", f.policy, func() Body { b := ok; b.Cluster = "other"; return b }(), nil},
+		{"not a policy key", strangerKey, ok, nil},
+		{"member signs a policy", f.member, next(TypePolicyKeys, PolicyKeys{Keys: f.policyPEM}), nil},
 		{"member slot out of range", f.member, next(TypeMember, Member{Slot: 3, Key: stranger}), nil},
-		{"member key twice", f.op, next(TypeMember, Member{Slot: 1, Key: f.members[0]}), nil},
-		{"member key not P-256", f.op, next(TypeMember, Member{Slot: 1, Key: p384PEM(t)}), nil},
-		{"empty accepted set", f.op, next(TypeAccepted, Accepted{}), nil},
-		{"build binds no launch file", f.op, next(TypeAccepted, Accepted{Accepted: []Build{unbound}}), nil},
-		{"build twice", f.op, next(TypeAccepted, Accepted{Accepted: []Build{build, build}}), nil},
-		{"version not semver", f.op, next(TypeAccepted, Accepted{Accepted: []Build{{Measurements: build.Measurements, Version: "1.0"}}}), nil},
-		{"nodes bind no launch", f.op, next(TypeNodes, Nodes{Nodes: unbound.Measurements}), nil},
-		{"nodes name no image", f.op, next(TypeNodes, Nodes{Nodes: `{"schema_version":"2","tee":"sev-snp","measurements":[]}`}), nil},
-		{"nodes not a measurements document", f.op, next(TypeNodes, Nodes{Nodes: "{}"}), nil},
+		{"member key twice", f.member, next(TypeMember, Member{Slot: 1, Key: f.members[0]}), nil},
+		{"member key not P-256", f.member, next(TypeMember, Member{Slot: 1, Key: p384PEM(t)}), nil},
+		{"empty accepted set", f.policy, next(TypeAccepted, Accepted{}), nil},
+		{"build binds no launch file", f.policy, next(TypeAccepted, Accepted{Accepted: []Build{unbound}}), nil},
+		{"build twice", f.policy, next(TypeAccepted, Accepted{Accepted: []Build{build, build}}), nil},
+		{"version not semver", f.policy, next(TypeAccepted, Accepted{Accepted: []Build{{Measurements: build.Measurements, Version: "1.0"}}}), nil},
+		{"nodes bind no launch", f.policy, next(TypeNodes, Nodes{Nodes: unbound.Measurements}), nil},
+		{"nodes name no image", f.policy, next(TypeNodes, Nodes{Nodes: `{"schema_version":"2","tee":"sev-snp","measurements":[]}`}), nil},
+		{"nodes not a measurements document", f.policy, next(TypeNodes, Nodes{Nodes: "{}"}), nil},
+		{"policy key names a member", f.policy, next(TypeMember, Member{Slot: 1, Key: stranger}), nil},
 		{"member writes nodes", f.member, next(TypeNodes, Nodes{Nodes: build.Measurements}), nil},
-		{"secret path not canonical", f.op, next(TypeSecret, Secret{Path: "/app//db", Sealed: &Hash{1}}), nil},
-		{"delete of no secret", f.op, next(TypeSecret, Secret{Path: "/app/db"}), nil},
+		{"secret path not canonical", f.policy, next(TypeSecret, Secret{Path: "/app//db", Sealed: &Hash{1}}), nil},
+		{"delete of no secret", f.policy, next(TypeSecret, Secret{Path: "/app/db"}), nil},
 		{"member writes a secret", f.member, next(TypeSecret, Secret{Path: "/app/db", Sealed: &Hash{1}}), nil},
-		{"policy not canonical", f.op, next(TypePolicy, Policy{Allowlist: json.RawMessage(reordered)}), nil},
+		{"policy not canonical", f.policy, next(TypePolicy, Policy{Allowlist: json.RawMessage(reordered)}), nil},
 		{"member names no slot", f.member, Body{}, []byte(`{"v":1,"cluster":"lane","seq":1,"prev":"` + f.state.Head.Hash.String() + `","type":"member","payload":{"key":` + string(mustJSON(t, stranger)) + `}}`)},
 		{"member slot is null", f.member, Body{}, []byte(`{"v":1,"cluster":"lane","seq":1,"prev":"` + f.state.Head.Hash.String() + `","type":"member","payload":{"slot":null,"key":` + string(mustJSON(t, stranger)) + `}}`)},
-		{"unknown type", f.op, next("raise-floor", Accepted{}), nil},
-		{"second genesis", f.op, next(TypeGenesis, Genesis{}), nil},
-		{"unknown field", f.op, Body{}, []byte(`{"v":1,"cluster":"lane","seq":1,"prev":"` + f.state.Head.Hash.String() + `","type":"operator-keys","payload":{"keys":` + string(mustJSON(t, f.opPEM)) + `},"x":1}`)},
-		{"duplicate key", f.op, Body{}, []byte(`{"v":1,"v":1,"cluster":"lane","seq":1,"prev":"` + f.state.Head.Hash.String() + `","type":"operator-keys","payload":{"keys":` + string(mustJSON(t, f.opPEM)) + `}}`)},
+		{"unknown type", f.policy, next("raise-floor", Accepted{}), nil},
+		{"second genesis", f.policy, next(TypeGenesis, f.genesis), nil},
+		{"operator-keys entry", f.policy, Body{}, []byte(`{"v":1,"cluster":"lane","seq":1,"prev":"` + f.state.Head.Hash.String() + `","type":"operator-keys","payload":{"keys":` + string(mustJSON(t, f.policyPEM)) + `}}`)},
+		{"unknown field", f.policy, Body{}, []byte(`{"v":1,"cluster":"lane","seq":1,"prev":"` + f.state.Head.Hash.String() + `","type":"policy-keys","payload":{"keys":` + string(mustJSON(t, f.policyPEM)) + `},"x":1}`)},
+		{"duplicate key", f.policy, Body{}, []byte(`{"v":1,"v":1,"cluster":"lane","seq":1,"prev":"` + f.state.Head.Hash.String() + `","type":"policy-keys","payload":{"keys":` + string(mustJSON(t, f.policyPEM)) + `}}`)},
 	} {
 		e, err := Sign(tc.key, tc.body)
 		if err != nil {
@@ -159,19 +176,19 @@ func TestApply(t *testing.T) {
 			t.Errorf("%s: applied", tc.name)
 		}
 	}
-	e, _ := Sign(f.op, ok)
+	e, _ := Sign(f.policy, ok)
 	if _, err := f.state.Apply(e); err != nil {
 		t.Fatalf("negative control: %v", err)
 	}
-	raw := signRaw(t, f.op, []byte(`{"v":1,"cluster":"lane","seq":1,"prev":"`+f.state.Head.Hash.String()+`","type":"operator-keys","payload":{"keys":`+string(mustJSON(t, f.opPEM))+`}}`))
+	raw := signRaw(t, f.policy, []byte(`{"v":1,"cluster":"lane","seq":1,"prev":"`+f.state.Head.Hash.String()+`","type":"policy-keys","payload":{"keys":`+string(mustJSON(t, f.policyPEM))+`}}`))
 	if _, err := f.state.Apply(raw); err != nil {
 		t.Fatalf("negative control (raw): %v", err)
 	}
-	e, _ = Sign(f.op, next(TypeNodes, Nodes{Nodes: build.Measurements}))
+	e, _ = Sign(f.policy, next(TypeNodes, Nodes{Nodes: build.Measurements}))
 	if s, err := f.state.Apply(e); err != nil || s.Nodes != build.Measurements {
 		t.Fatalf("a nodes entry binding its launch: %v", err)
 	}
-	e, _ = Sign(f.op, next(TypePolicy, Policy{Allowlist: json.RawMessage(policy)}))
+	e, _ = Sign(f.policy, next(TypePolicy, Policy{Allowlist: json.RawMessage(policy)}))
 	if s, err := f.state.Apply(e); err != nil || string(s.Policy) != policy {
 		t.Fatalf("the canonical form of the refused policy: %v", err)
 	}
@@ -192,7 +209,7 @@ func TestSecretEntries(t *testing.T) {
 	s := f.state
 	apply := func(p Secret) *State {
 		t.Helper()
-		e, err := Sign(f.op, Body{Cluster: "lane", Seq: s.Head.Seq + 1, Prev: s.Head.Hash, Type: TypeSecret, Payload: mustJSON(t, p)})
+		e, err := Sign(f.policy, Body{Cluster: "lane", Seq: s.Head.Seq + 1, Prev: s.Head.Hash, Type: TypeSecret, Payload: mustJSON(t, p)})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -291,18 +308,14 @@ func TestAcceptedBuildsCheckTheirOwnFamily(t *testing.T) {
 				t.Run(string(typ), func(t *testing.T) {
 					body := Body{Cluster: f.state.Cluster, Type: typ}
 					if typ == TypeGenesis {
-						body.Payload = mustJSON(t, Genesis{
-							Endpoints:    f.state.Endpoints,
-							Members:      f.members,
-							OperatorKeys: f.opPEM,
-							CAKey:        f.opPEM,
-							Accepted:     tc.builds,
-						})
+						g := f.genesis
+						g.Accepted = tc.builds
+						body.Payload = mustJSON(t, g)
 					} else {
 						body.Seq, body.Prev = f.state.Head.Seq+1, f.state.Head.Hash
 						body.Payload = mustJSON(t, Accepted{Accepted: tc.builds})
 					}
-					entry, err := Sign(f.op, body)
+					entry, err := Sign(f.policy, body)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -338,33 +351,39 @@ func signRaw(t *testing.T, k *ecdsa.PrivateKey, body []byte) Entry {
 }
 
 func TestGenesisRules(t *testing.T) {
-	op, opPEM := key(t)
+	policy, policyPEM := key(t)
 	_, m := key(t)
 	p384 := p384PEM(t)
+	evidence := evidenceFor(1)
 	for name, g := range map[string]Genesis{
-		"member key not P-256": {Endpoints: []string{"a:1"}, Members: []string{p384}, OperatorKeys: opPEM, CAKey: m, Accepted: []Build{build}},
-		"two endpoints":        {Endpoints: []string{"a:1", "b:1"}, Members: []string{m, m}, OperatorKeys: opPEM, CAKey: m, Accepted: []Build{build}},
-		"members short":        {Endpoints: []string{"a:1"}, OperatorKeys: opPEM, CAKey: m, Accepted: []Build{build}},
-		"no accepted build":    {Endpoints: []string{"a:1"}, Members: []string{m}, OperatorKeys: opPEM, CAKey: m},
+		"member key not P-256": {Endpoints: []string{"a:1"}, Members: []string{p384}, CAKey: m, Accepted: []Build{build}, PolicyKeys: policyPEM, Evidence: evidence},
+		"two endpoints":        {Endpoints: []string{"a:1", "b:1"}, Members: []string{m, m}, CAKey: m, Accepted: []Build{build}, PolicyKeys: policyPEM, Evidence: evidenceFor(2)},
+		"members short":        {Endpoints: []string{"a:1"}, CAKey: m, Accepted: []Build{build}, PolicyKeys: policyPEM, Evidence: evidence},
+		"no accepted build":    {Endpoints: []string{"a:1"}, Members: []string{m}, CAKey: m, PolicyKeys: policyPEM, Evidence: evidence},
 	} {
-		e, _ := Sign(op, Body{Cluster: "lane", Type: TypeGenesis, Payload: mustJSON(t, g)})
+		e, _ := Sign(policy, Body{Cluster: "lane", Type: TypeGenesis, Payload: mustJSON(t, g)})
 		if _, err := VerifyGenesis(e); err == nil {
 			t.Errorf("%s: verified", name)
 		}
 	}
+	valid := Genesis{Endpoints: []string{"a:1"}, Members: []string{m}, CAKey: m, Accepted: []Build{build}, PolicyKeys: policyPEM, Evidence: evidence}
 	other, _ := key(t)
-	e, _ := Sign(other, Body{Cluster: "lane", Type: TypeGenesis, Payload: mustJSON(t, Genesis{Endpoints: []string{"a:1"}, Members: []string{m}, OperatorKeys: opPEM, CAKey: m, Accepted: []Build{build}})})
+	e, _ := Sign(other, Body{Cluster: "lane", Type: TypeGenesis, Payload: mustJSON(t, valid)})
 	if _, err := VerifyGenesis(e); err == nil {
-		t.Error("a genesis not signed by its own operator keys verified")
+		t.Error("a genesis not signed by its own policy keys verified")
+	}
+	e, _ = Sign(policy, Body{Cluster: "lane", Type: TypeGenesis, Payload: mustJSON(t, valid)})
+	if _, err := VerifyGenesis(e); err != nil {
+		t.Errorf("negative control: %v", err)
 	}
 }
 
 // The hash covers the body only: a second signature names the same entry.
 func TestHashIgnoresSignature(t *testing.T) {
 	f := newFixture(t)
-	b := Body{Cluster: "lane", Seq: 1, Prev: f.state.Head.Hash, Type: TypeOperatorKeys, Payload: mustJSON(t, OperatorKeys{Keys: f.opPEM})}
-	e1, _ := Sign(f.op, b)
-	e2, _ := Sign(f.op, b)
+	b := Body{Cluster: "lane", Seq: 1, Prev: f.state.Head.Hash, Type: TypePolicyKeys, Payload: mustJSON(t, PolicyKeys{Keys: f.policyPEM})}
+	e1, _ := Sign(f.policy, b)
+	e2, _ := Sign(f.policy, b)
 	if e1.Sig == e2.Sig || e1.Hash() != e2.Hash() {
 		t.Fatal("re-signing changed the entry's identity, or ECDSA is deterministic")
 	}
