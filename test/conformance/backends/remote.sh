@@ -40,7 +40,7 @@ seconds() {
 al() {
     local err rc _
     local -a to=(--url "$C8S_ALLOWLIST_URL" "${measurement_args[@]}")
-    if ! front_door_is_ta && ta_replica_set; then
+    if [ -n "${C8S_TA_PIN:-${C8S_MEASUREMENTS_CONFIG:-}}" ] && ta_replica_set; then
         to=(--url "$(ta_vm_url)" --image-policy-file "$(ta_pin)")
     fi
     err="$(mktemp)"
@@ -484,7 +484,7 @@ router_request() {
 }
 eval "route_$(declare -f allowlist_replace)"
 allowlist_replace() {
-    local name="$1" entry="${2:-}" dir doc held cluster head out pin rc _
+    local name="$1" entry="${2:-}" dir doc held cluster head out pin rc unknown _
     ta_replica_set || { route_allowlist_replace "$@"; return; }
     : "${C8S_TA_GENESIS:?the genesis hash of the replica set, which its chain entries are checked against}"
     pin="$(ta_pin)" || return
@@ -504,15 +504,16 @@ allowlist_replace() {
         c8s ta ha prepare-policy "${ha[@]}" --operator-key "$C8S_OPERATOR_KEY" --cluster "$cluster" --expect-head "$head" \
             --file "$doc" --policy-sha256 "$(sha256sum < "$doc" | cut -d' ' -f1)" --out "$out" >&2 || { sleep 1; continue; }
         # Status 3 leaves the entry's fate unknown: the same signed entry is
-        # submitted again, never a new one in its place.
-        rc=3
+        # submitted again, and no new one is ever signed in its place.
+        unknown=
         for _ in 1 2 3 4 5; do
             c8s ta ha submit-policy "${ha[@]}" --cluster "$cluster" --expect-head "$head" --file "$out" >&2 && rc=0 || rc=$?
             [ "$rc" -eq 3 ] || break
+            unknown=yes
             sleep 2
         done
         [ "$rc" -ne 0 ] || { rm -rf "$dir"; return 0; }
-        [ "$rc" -ne 3 ] || break
+        [ -z "$unknown" ] || break
         sleep 1
     done
     echo "backend: the policy entry for $name was not confirmed; see $dir" >&2
