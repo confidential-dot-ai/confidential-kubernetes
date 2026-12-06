@@ -73,7 +73,6 @@ setup() {
         echo "backend: the served allowlist already names $digest; the suite needs a cluster where no entry does" >&2
         return 1
     fi
-    rm -f "$no_node_reach"
     al add "$digest" "$ref" | awk '$1 == "added" {print $2}' >> "$written"
     [ -s "$written" ] || { echo "backend: the allowlist add of $ref named no entry" >&2; return 1; }
     wait="$(seconds "$(allowlist_node_delay)")" && pull="$(seconds "$(pull_interval)")" || return
@@ -239,8 +238,10 @@ evidence() {
     socket="$(attestation_socket)" || return
     body="$(mktemp)"
     jq -n --arg rd "$3" '{report_data: $rd}' >"$body"
-    out="$(requester_request "$1" "$2" POST http://localhost/attest "$body" "$socket")"
+    local rc=0
+    out="$(requester_request "$1" "$2" POST http://localhost/attest "$body" "$socket")" || rc=$?
     rm -f "$body"
+    [ "$rc" != "$UNSUPPORTED" ] || return "$UNSUPPORTED"
     [ "$(head -1 <<<"$out")" = 200 ] || { echo "backend: attestation service: $out" >&2; return 1; }
     tail -n +2 <<<"$out"
 }
@@ -347,17 +348,13 @@ agent_wrap() {
 # The agent and the reporter answer through the container log, which the API
 # server fetches from the node's kubelet. Where a cluster's API server reaches
 # no node, a log read fails at the dial and what reads from a pod is
-# unsupported. The verdict is the cluster's, so one failed dial settles the
-# run (setup clears it).
-no_node_reach="$(scratch)/remote-backend-no-node-reach"
+# unsupported. Asked on every read, so a dial that failed once skips one read.
 node_reach() {
-    [ ! -e "$no_node_reach" ] || return 1
     local err
     # Not a pipeline: under pipefail the failed read would hide the match.
     err="$(kubectl -n "$1" logs "$2" -c "$3" --tail=1 2>&1 >/dev/null)" || true
     grep -q ':10250/.*: dial ' <<<"$err" || return 0
-    echo "backend: the API server reaches no kubelet, so nothing is read from a pod" >&2
-    : > "$no_node_reach"
+    echo "backend: the API server reaches no kubelet, so nothing is read from $1/$2" >&2
     return 1
 }
 
