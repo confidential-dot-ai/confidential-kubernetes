@@ -259,6 +259,30 @@ CRD identity allocation and L7 policy settings.
 The image flags must be the worker image build's, so the router it renders is
 the launch the release's component set pins.
 
+The router Deployment defaults to `Recreate`. Use that strategy when only one
+worker is router-eligible: a surge pod cannot bind the same host ports, so a
+roll that waits for it stalls. With `Recreate`, expect a front-door outage
+while the replacement starts.
+
+With a second eligible worker, `--router-rolling-update` sets `maxSurge: 1`
+and `maxUnavailable: 0`. Send clients through a Service or load balancer that
+tracks Ready endpoints on both workers; a client pinned to the old worker's
+host port does not follow the new router. Ready means the router serves its
+certificate; verify its identity and test an application route as well.
+
+Each regular router container sleeps for 5 seconds before shutdown to let
+endpoint removal propagate. This uses half the existing 10-second grace
+period and runs no code in the container. On the **first roll** the existing
+pod has no hook: it can stop serving before clients learn it was removed. Later rolls can still drop requests
+if endpoint updates take longer than 5 seconds. Connections and attested
+sessions do not migrate between routers; clients may need to re-attest.
+
+In `acme` mode, only the pod requesting a certificate holds its HTTP-01
+challenge tokens. If validation cannot reach the new pod before it is Ready,
+keep `Recreate` ([operator.md](operator.md#the-router)). To switch back to
+`Recreate`, omit the flag and apply the render with the same field manager so
+`spec.strategy.rollingUpdate` is removed as well.
+
 The worker image's measured base admits its own static pods alone, so the
 cluster needs one signed write before its first pod: the release's component
 set, which carries the entries of the injected sidecars, the router and volumed
