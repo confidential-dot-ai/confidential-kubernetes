@@ -9,8 +9,11 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 func TestFailureStage(t *testing.T) {
@@ -28,10 +31,102 @@ func TestFailureStage(t *testing.T) {
 		{"connection closed under the request", io.ErrUnexpectedEOF, "exchange"},
 		{"write on a pooled connection", &net.OpError{Op: "write", Net: "tcp", Err: errors.New("broken pipe")}, "exchange"},
 	} {
-		if got := failureStage(tc.err); got != tc.want {
+		if got := failureStage(context.Background(), tc.err); got != tc.want {
 			t.Errorf("%s: failureStage = %q, want %q", tc.name, got, tc.want)
 		}
 	}
+}
+
+// The idle timeout cancels the request as a client that leaves does; the
+// stage must still blame the backend, at the step it stalled in.
+func TestFailureStageOfAnIdleTimeout(t *testing.T) {
+	idle, stop := context.WithCancelCause(context.Background())
+	stop(errIdle)
+	left, leave := context.WithCancel(context.Background())
+	leave()
+	for _, tc := range []struct {
+		name string
+		ctx  context.Context
+		err  error
+		want string
+	}{
+		{"backend stalled on the exchange", idle, context.Canceled, "exchange"},
+		{"backend stalled in the handshake", idle, fmt.Errorf("%w: %w", errBackendHandshake, context.Canceled), "handshake"},
+		{"backend stalled on the dial", idle, fmt.Errorf("%w: %w", errBackendDial, context.Canceled), "dial"},
+		{"client left during the handshake", left, fmt.Errorf("%w: %w", errBackendHandshake, context.Canceled), "cancelled"},
+		{"client left", left, context.Canceled, "cancelled"},
+	} {
+		if got := failureStage(tc.ctx, tc.err); got != tc.want {
+			t.Errorf("%s: failureStage = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+// A backend that takes a request and then sends nothing fails the exchange at
+// the idle timeout; a client that leaves the same request is "cancelled".
+func TestStalledBackendAndDepartedClientLogDifferentStages(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		client func() (context.Context, context.CancelFunc)
+		want   string
+	}{
+		{"backend stalls past the idle timeout", func() (context.Context, context.CancelFunc) {
+			return context.Background(), func() {}
+		}, "backend request failed: exchange"},
+		{"client leaves", func() (context.Context, context.CancelFunc) {
+			return context.WithCancel(context.Background())
+		}, "backend request failed: cancelled"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			web := startBackend(t, "web", issueLeaf(t, f.mesh, "web"))
+			defer close(web.release)
+			f.apply(t, simpleManifest(1, web.addr()))
+			var logs syncBuffer
+			f.proxy.log = slog.New(slog.NewTextHandler(&logs, nil))
+			f.proxy.timeout = 200 * time.Millisecond
+			ctx, leave := tc.client()
+			defer leave()
+			r := httptest.NewRequest(http.MethodGet, "/slow", nil).WithContext(ctx)
+			r.Host = testHost
+			w := httptest.NewRecorder()
+			done := make(chan struct{})
+			go func() { defer close(done); f.proxy.ServeHTTP(w, r) }()
+			<-web.entered
+			if tc.want == "backend request failed: cancelled" {
+				leave()
+			}
+			select {
+			case <-done:
+			case <-time.After(10 * time.Second):
+				t.Fatal("the request did not end")
+			}
+			if w.Code != http.StatusBadGateway {
+				t.Fatalf("GET /slow = %d, want 502", w.Code)
+			}
+			if !strings.Contains(logs.String(), `msg="`+tc.want+`"`) {
+				t.Fatalf("log = %q, want the message %q", logs.String(), tc.want)
+			}
+		})
+	}
+}
+
+// syncBuffer is a log sink that a handler goroutine and the test both touch.
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
 }
 
 // The stage is in the message, the one field every log pipeline keeps.
