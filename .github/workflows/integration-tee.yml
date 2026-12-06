@@ -9,6 +9,9 @@ name: Integration (TEE)
 
 on:
   workflow_dispatch:
+  # Only a change to this file starts it on a pull request: each run boots two
+  # confidential VMs, and ci.yml already runs the harness for every other
+  # change. Widen the paths when the lane gates something.
   pull_request:
     paths: ['.github/workflows/integration-tee.yml']
 
@@ -34,6 +37,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Check the runner is a ${{ matrix.tee }} guest
         env:
@@ -49,7 +54,9 @@ jobs:
         run: echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
 
       # The runner is the actions-runner image, which lacks what a hosted
-      # runner brings. Compose is pinned by sha256.
+      # runner brings. It does bring a running Docker daemon and a docker
+      # client that loads plugins from /usr/local/lib/docker/cli-plugins; the
+      # harness stops at its own check without them. Compose is pinned by sha256.
       - name: Install the tools the harness needs
         run: |
           set -euo pipefail
