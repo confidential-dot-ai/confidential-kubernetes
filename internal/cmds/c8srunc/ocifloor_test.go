@@ -986,6 +986,7 @@ func TestFloorRefusesAWorkingDirOnSuppliedContent(t *testing.T) {
 		{name: "a kernel filesystem", cwd: "/tmp", mount: specs.Mount{Destination: "/tmp", Type: "tmpfs", Source: "tmpfs"}},
 		{name: "a host mount", cwd: "/srv", mount: bind("/srv", "/srv/data"), wants: "mount at /srv"},
 		{name: "another pod's emptyDir", cwd: "/app/cache", mount: bind("/app/cache", "/var/lib/kubelet/pods/other/volumes/kubernetes.io~empty-dir/cache"), wants: "mount at /app/cache"},
+		{name: "a subPath", cwd: "/app/sub/pkg", mount: bind("/app/sub", "/var/lib/kubelet/pods/pod-uid/volume-subpaths/cache/main/0"), wants: "mount at /app/sub"},
 		{name: "a volume placeholder", cwd: "/app/vol", mount: bind("/app/vol", pod+"kubernetes.io~empty-dir/c8s-volume-app"), wants: "mount at /app/vol"},
 		{name: "an absolute link onto a host mount", cwd: "/var-run/x", mount: bind("/run/x", "/srv/x"), wants: "mount at /run/x"},
 		{name: "a host mount named through a link", cwd: "/run/x", mount: bind("/var-run/x", "/srv/x"), wants: "mount at /run/x"},

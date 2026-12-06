@@ -301,6 +301,11 @@ func nodeNetwork(pod *api.PodSandbox) bool {
 // containerd sandbox directory (resolv.conf, hostname and shm), so a source
 // under neither is a hostPath — or another pod's directory.
 //
+// The path alone does not prove a staged volume is the pod's: the kubelet
+// stages a hostPath subPath under volume-subpaths/ and a local PV under
+// volumes/. A source there is owned only when its mount evidence classifies
+// it and not as a host mount, which mounts.go decides from the backing mount.
+//
 // Ownership is a clean-path prefix, as in mounts.go: the control plane picks
 // the pod UID, so a UID appearing anywhere in the source proves nothing, and an
 // uncleaned source would let `<uid>/..` name the parent. A pod with neither
@@ -321,7 +326,8 @@ func hostBinds(pod *api.PodSandbox, ctr *api.Container, own enforcerMounts, moun
 		if !strings.HasPrefix(src, "/") {
 			continue
 		}
-		if cleanAbsolute(src) && slices.ContainsFunc(owned, func(dir string) bool { return strings.HasPrefix(src, dir) }) {
+		if cleanAbsolute(src) && slices.ContainsFunc(owned, func(dir string) bool { return strings.HasPrefix(src, dir) }) &&
+			(!stagedVolume(pod, src) || ownedVolumeBind(src, m.GetDestination(), mounts)) {
 			continue
 		}
 		if isInjectedNodeMount(pod, ctr, m, own) || cdi.mount(m) {
@@ -333,6 +339,30 @@ func hostBinds(pod *api.PodSandbox, ctr *api.Container, own enforcerMounts, moun
 		out = append(out, src)
 	}
 	return out
+}
+
+// stagedVolume reports whether src is at or under the directories where the
+// kubelet stages the pod's volumes, which a node path can reach through a
+// hostPath subPath or a local PV.
+func stagedVolume(pod *api.PodSandbox, src string) bool {
+	dir := kubeletRoot + "/pods/" + pod.GetUid() + "/"
+	return strings.HasPrefix(src+"/", dir+"volumes/") || strings.HasPrefix(src+"/", dir+"volume-subpaths/")
+}
+
+// ownedVolumeBind reports whether mounts holds evidence for source at
+// destination and none of it classifies the bind as a host mount.
+func ownedVolumeBind(source, destination string, mounts []allowlist.ObservedMount) bool {
+	found := false
+	for _, m := range mounts {
+		if m.Source != source || m.Destination != destination {
+			continue
+		}
+		if m.Class == allowlist.MountHost {
+			return false
+		}
+		found = true
+	}
+	return found
 }
 
 // grantsBind reports whether mounts holds evidence for source at destination
