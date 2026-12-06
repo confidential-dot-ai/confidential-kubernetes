@@ -2,6 +2,7 @@ package taattest
 
 import (
 	"context"
+	"crypto/ecdsa"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -22,6 +23,7 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/nodeservices"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/routing"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/armtls"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/cdschain"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/routes"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/workloadclaims"
 )
@@ -29,6 +31,13 @@ import (
 // nodeOperatorKeysFile is where a baked node's signed launch configuration
 // publishes the operator keys (W6, Allowlist O9).
 const nodeOperatorKeysFile = nodeservices.PublicDir + "/operator-pubkey"
+
+// Where a worker's staging publishes the chain pin its document names, and
+// where its NRI plugin stages the policy keys of that chain.
+const (
+	nodeChainFile      = nodeservices.PublicDir + "/" + nodeservices.ChainOutput
+	nodePolicyKeysFile = nodeservices.PublicDir + "/" + nodeservices.PolicyKeysOutput
+)
 
 // defaultReservedPaths are the router's protocol endpoints and built-in routes
 // at the chart's defaults. nginx serves them ahead of the routing listener;
@@ -48,6 +57,8 @@ type routingConfig struct {
 	taURL            string
 	imagePolicyFile  string
 	launchKeysFile   string // empty means nodeOperatorKeysFile; tests point it elsewhere
+	chainFile        string // empty means nodeChainFile; tests point it elsewhere
+	policyKeysFile   string // empty means nodePolicyKeysFile; tests point it elsewhere
 	operatorKeysFile string
 	pollInterval     time.Duration
 	host             string
@@ -322,10 +333,34 @@ func memberCredentials() (*routing.MeshIdentity, error) {
 	return identity, nil
 }
 
-// operatorKeySource implements W6: the node's signed launch configuration
+// operatorKeySource returns the keys a route manifest must verify under: on
+// a node that pins a chain, the ones chainKeySource follows; else
+// launchKeySource's.
+func operatorKeySource(r routingConfig, ta *routing.TAClient, logger *slog.Logger) (routing.KeySource, error) {
+	launch, err := launchKeySource(r, ta, logger)
+	if err != nil {
+		return nil, err
+	}
+	if r.chainFile == "" {
+		r.chainFile = nodeChainFile
+	}
+	if r.policyKeysFile == "" {
+		r.policyKeysFile = nodePolicyKeysFile
+	}
+	switch _, err := os.Stat(r.chainFile); {
+	case errors.Is(err, os.ErrNotExist):
+		return launch, nil
+	case err != nil:
+		return nil, fmt.Errorf("the node's chain pin: %w", err)
+	}
+	logger.Info("route manifest keys follow the node's Trust Authority chain", "policy_keys", r.policyKeysFile)
+	return chainKeySource{policyKeys: r.policyKeysFile, launch: launch}, nil
+}
+
+// launchKeySource implements W6: the node's signed launch configuration
 // when it carries the keys, else --operator-keys-file, else the verified Trust Authority.
 // A set --operator-keys-file must exist.
-func operatorKeySource(r routingConfig, ta *routing.TAClient, logger *slog.Logger) (routing.KeySource, error) {
+func launchKeySource(r routingConfig, ta *routing.TAClient, logger *slog.Logger) (routing.KeySource, error) {
 	if r.launchKeysFile == "" {
 		r.launchKeysFile = nodeOperatorKeysFile
 	}
@@ -348,6 +383,28 @@ func operatorKeySource(r routingConfig, ta *routing.TAClient, logger *slog.Logge
 	}
 	logger.Warn("route manifest operator keys from the Trust Authority (GET /operator-keys): control-plane configuration, so clients detect a substituted key but the router does not prevent it")
 	return ta, nil
+}
+
+// chainKeySource is the key source of a node that pins a chain, read at
+// every fetch from the file its NRI plugin writes once it has verified the
+// chain's genesis. A chain with policy keys has its manifests verify under
+// the policy keys in force and no operator key. An empty file, a chain
+// without policy keys, defers to launch. A missing file verifies nothing.
+type chainKeySource struct {
+	policyKeys string
+	launch     routing.KeySource
+}
+
+// OperatorKeys implements routing.KeySource.
+func (s chainKeySource) OperatorKeys(ctx context.Context) ([]*ecdsa.PublicKey, error) {
+	data, err := os.ReadFile(s.policyKeys)
+	if err != nil {
+		return nil, fmt.Errorf("the node has not verified its Trust Authority chain yet: %w", err)
+	}
+	if len(data) == 0 {
+		return s.launch.OperatorKeys(ctx)
+	}
+	return cdschain.ParseKeys(data)
 }
 
 // loadKeys checks at startup that path holds at least one operator key;

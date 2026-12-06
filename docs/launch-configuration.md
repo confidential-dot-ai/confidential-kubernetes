@@ -158,6 +158,7 @@ refused. It writes:
 | `/run/c8s-node/router/*` | The router settings `router.*` gives. |
 | `/run/c8s-node/operator-pubkey` | The operator keys of the TA configuration `ta.measurements` binds, which the router verifies route manifests under. |
 | `/run/c8s-node/tls-san` | `tlsSAN`. |
+| `/run/c8s-node/ta-chain` | `ta.chain`, when the document pins one. The router then verifies route manifests under the keys the NRI plugin stages from that chain ([ta-ha.md](ta-ha.md#what-nodes-pin)). |
 | `/etc/nri/conf.d/image-policy.yaml` | The image's NRI floor, pulling from `ta.address`, the credential role reaching the TA port, `podCIDR` and `serviceCIDR` as the mesh policy's cluster ranges, `clusterDNS` as its resolver, and its static-pod pins filled with this worker's values. Stage loads it as the NRI plugin will, and refuses one the plugin would refuse or that does not set `worker: true`. |
 | `/run/nri-image-policy/node-ip` | The host's primary IPv4, the address the NRI inventory advertises. |
 | `/run/kubernetes/bootstrap-kubelet.conf` | Mode 0600: `https://` and `kubernetes.apiServer`, verified against `kubernetes.caCertificate` alone, with the bootstrap token. |
