@@ -66,7 +66,20 @@ container the measured mesh policy covers holds more than the floor:
   host path), resolved through the image's symlinks; an emptyDir, including the
   pod's shared memory, is allowed, since only the pod's own containers write it.
   The allowlist pins the command line, and an interpreter looks up its first
-  module in the working directory.
+  module in the working directory;
+- everything the kubelet stages for the pod mounted `noexec`, `nosuid` and
+  `nodev`, recursively and with private propagation, so no mount beneath it
+  escapes them: its ConfigMap, Secret, projected (the service-account token
+  included), downward API, PVC and CSI volumes, its subPath binds, hosts file
+  and termination logs, and any host path into the pod's kubelet directory. The
+  node's admission plugin adds the options when the container is created, so a
+  pod does not ask for them, and a volume's `HostToContainer` propagation
+  becomes private. A file there cannot be executed, mapped executable, act
+  setuid or serve as a device, but an interpreter can still read a script from
+  it. An emptyDir keeps the options the runtime gives it, volumed mounts an
+  opened volume `noexec`, `nosuid` and `nodev` itself, and a volume that reaches
+  the container as a host bind outside the pod's directory, such as a PVC bound
+  to a `hostPath` volume, is left to the host-privilege rules.
 
 The bundle names a container's image, not the digest admission matched, so the
 plugin records what an entry declares for each launch it clears: the
@@ -74,7 +87,7 @@ capabilities beyond the node's default set, under `/run/nri-image-policy-caps`,
 and the node-service entry that admitted a container, under
 `/run/nri-image-policy-node-services`, both removed with the container. Of the
 rules above, the floor holds a container with a node-service grant to the
-working-directory rule alone; the attachability refusal below still applies, and
+working-directory and volume rules alone; the attachability refusal below still applies, and
 a node-service grant on a pod CVM, which runs no node service, is refused
 ([allowlist-and-capabilities.md](allowlist-and-capabilities.md#host-privilege)). It writes them at the check whose failure fails the
 create, so a container the plugin's start check never judges — the check the

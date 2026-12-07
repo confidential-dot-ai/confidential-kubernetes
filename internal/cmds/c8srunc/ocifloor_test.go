@@ -51,6 +51,8 @@ func workloadBundle() *specs.Spec {
 			annotationContainerType:    "container",
 			annotationSandboxID:        "sandbox-1",
 			annotationSandboxNamespace: "tenant",
+			annotationSandboxUID:       "pod-uid",
+			annotationContainerName:    "main",
 		},
 		Process: &specs.Process{
 			User: specs.User{
@@ -1002,7 +1004,7 @@ func TestFloorRefusesAWorkingDirOnSuppliedContent(t *testing.T) {
 				bundle.Root = nil
 			}
 			bundle.Process.Cwd = tc.cwd
-			bundle.Mounts = append(bundle.Mounts, bind("/mnt/c8s-data/config", pod+"kubernetes.io~configmap/config"))
+			bundle.Mounts = append(bundle.Mounts, confinedBind("/mnt/c8s-data/config", pod+"kubernetes.io~configmap/config"))
 			if tc.mount.Destination != "" {
 				bundle.Mounts = append(bundle.Mounts, tc.mount)
 			}
@@ -1022,4 +1024,83 @@ func TestFloorRefusesAWorkingDirOnSuppliedContent(t *testing.T) {
 
 func bind(destination, source string) specs.Mount {
 	return specs.Mount{Destination: destination, Type: "bind", Source: source, Options: []string{"rbind", "ro"}}
+}
+
+// confinedBind is a volume bind as the admission plugin leaves it.
+func confinedBind(destination, source string) specs.Mount {
+	return specs.Mount{Destination: destination, Type: "bind", Source: source, Options: []string{"rbind", "rprivate", "ro", "nosuid", "nodev", "noexec", "rnosuid", "rnodev", "rnoexec"}}
+}
+
+// A volume the control plane fills reaches a floored container only noexec,
+// nosuid and nodev; the pod's own emptyDir keeps its options.
+func TestFloorRefusesAnUnconfinedControlPlaneVolume(t *testing.T) {
+	const pod = "/var/lib/kubelet/pods/pod-uid/"
+	for _, tc := range []struct {
+		name    string
+		mount   specs.Mount
+		unnamed bool
+		wants   string
+	}{
+		{name: "a confined ConfigMap", mount: confinedBind("/cfg", pod+"volumes/kubernetes.io~configmap/cfg")},
+		{name: "a ConfigMap", mount: bind("/cfg", pod+"volumes/kubernetes.io~configmap/cfg"), wants: "volume at /cfg is not mounted noexec"},
+		{name: "the service-account token", mount: bind("/var/run/secrets/kubernetes.io/serviceaccount", pod+"volumes/kubernetes.io~projected/kube-api-access-x2k9"), wants: "volume at /var/run/secrets/kubernetes.io/serviceaccount"},
+		{name: "a CSI volume", mount: bind("/data", pod+"volumes/kubernetes.io~csi/pvc-1/mount"), wants: "volume at /data"},
+		{name: "a subPath", mount: bind("/cfg/app.conf", pod+"volume-subpaths/cfg/main/0"), wants: "volume at /cfg/app.conf"},
+		{name: "exec after the confinement", mount: withOptions(confinedBind("/cfg", pod+"volumes/kubernetes.io~secret/cfg"), "exec"), wants: "volume at /cfg"},
+		{name: "an unclean destination", mount: bind("/cfg/", pod+"volumes/kubernetes.io~configmap/cfg"), wants: "volume at /cfg/"},
+		{name: "confined at the mount alone", mount: specs.Mount{Destination: "/cfg", Type: "bind", Source: pod + "volumes/kubernetes.io~configmap/cfg", Options: []string{"rbind", "rprivate", "ro", "nosuid", "nodev", "noexec"}}, wants: "volume at /cfg"},
+		{name: "host-to-container propagation", mount: withOptions(confinedBind("/cfg", pod+"volumes/kubernetes.io~configmap/cfg"), "rslave"), wants: "volume at /cfg"},
+		{name: "a recursive rexec", mount: withOptions(confinedBind("/cfg", pod+"volumes/kubernetes.io~secret/cfg"), "rexec"), wants: "volume at /cfg"},
+		{name: "an emptyDir", mount: bind("/cache", pod+"volumes/kubernetes.io~empty-dir/cache")},
+		{name: "a volume placeholder", mount: bind("/mnt/c8s-data/c8s-volumes/app", pod+"volumes/kubernetes.io~empty-dir/c8s-volume-app")},
+		{name: "an emptyDir's subPath, whose volume the node cannot tell", mount: bind("/cache/app", pod+"volume-subpaths/cache/main/1"), wants: "volume at /cache/app"},
+		{name: "a host path to the pod's volumes", mount: bind("/pod", pod+"volumes"), wants: "volume at /pod"},
+		{name: "a host path that cleans into the pod's volumes", mount: bind("/pod", pod+"volumes/kubernetes.io~empty-dir/cache/../../kubernetes.io~secret/s"), wants: "volume at /pod"},
+		{name: "a bundle that names no pod", unnamed: true, mount: bind("/cache", pod+"volumes/kubernetes.io~empty-dir/cache"), wants: "does not name the pod"},
+		{name: "another pod's ConfigMap", mount: bind("/cfg", "/var/lib/kubelet/pods/other/volumes/kubernetes.io~configmap/cfg")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bundle := workloadBundle()
+			bundle.Root.Path = t.TempDir()
+			bundle.Mounts = append(bundle.Mounts, tc.mount)
+			if tc.unnamed {
+				delete(bundle.Annotations, annotationSandboxUID)
+			}
+			err := requireFloor(floorCreate{Spec: bundle, ContainerID: "ctr", Floor: testFloor()})
+			if tc.wants == "" {
+				if err != nil {
+					t.Fatalf("refused: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wants) {
+				t.Fatalf("got %v, want an error containing %q", err, tc.wants)
+			}
+		})
+	}
+}
+
+// A node-service grant does not excuse an unconfined volume; an exempt
+// namespace does.
+func TestFloorConfinesANodeServiceVolumeButNotAnExemptOne(t *testing.T) {
+	const id = "5f1c4e4f1e3a4b5c6d7e8f901a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d"
+	configMap := bind("/cfg", "/var/lib/kubelet/pods/pod-uid/volumes/kubernetes.io~configmap/cfg")
+	service := privilegedBundle()
+	service.Root.Path = t.TempDir()
+	service.Mounts = append(service.Mounts, configMap)
+	err := requireFloor(floorCreate{Spec: service, ContainerID: id, Floor: testFloor(), NodeServiceGrantDir: nodeServiceGrantDir(t, id)})
+	if err == nil || !strings.Contains(err.Error(), "volume at /cfg") {
+		t.Fatalf("node service: got %v, want the volume refused", err)
+	}
+	exempt := workloadBundle()
+	exempt.Annotations[annotationSandboxNamespace] = "kube-system"
+	exempt.Mounts = append(exempt.Mounts, configMap)
+	if err := requireFloor(floorCreate{Spec: exempt, ContainerID: "ctr", Floor: testFloor()}); err != nil {
+		t.Fatalf("exempt namespace refused: %v", err)
+	}
+}
+
+func withOptions(m specs.Mount, options ...string) specs.Mount {
+	m.Options = append(slices.Clone(m.Options), options...)
+	return m
 }

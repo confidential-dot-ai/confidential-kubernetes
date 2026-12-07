@@ -23,7 +23,8 @@ import (
 const (
 	dialTimeout      = 5 * time.Second
 	handshakeTimeout = 10 * time.Second
-	idleConnTimeout  = 90 * time.Second
+	// INVARIANT: shorter than any backend's keep-alive timeout (gunicorn's is 2 s).
+	idleConnTimeout = time.Second
 )
 
 // TransportConfig configures Transports.

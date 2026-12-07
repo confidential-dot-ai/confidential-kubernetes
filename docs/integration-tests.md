@@ -8,7 +8,11 @@ here proves a confidential property. Two harnesses:
 - **kind**: a whole cluster.
 
 CI runs them as the Integration and Integration (cluster) jobs. For main,
-both run in its merge queue rather than on pull requests. Terms are defined
+both run in its merge queue rather than on pull requests. Integration (TEE)
+runs the docker-compose harness inside an Intel TDX and an AMD SEV-SNP guest,
+still with mock attestation, on request alone; it gates nothing. Its Compose
+plugin is pinned by version and SHA-256 in
+`.github/workflows/integration-tee.yml`. Terms are defined
 in [glossary.md](glossary.md).
 
 Prerequisites:

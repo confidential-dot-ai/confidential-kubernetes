@@ -17,7 +17,7 @@ spec:
     seccompProfile: {type: Unconfined}
   initContainers:
   - name: mount-cgroup
-    image: quay.io/cilium/cilium:v1.19.6@sha256:0df5b2750b64c49843aba1d649e9eaf61467cb0645ad3171db6f6962c095ac92
+    image: quay.io/cilium/cilium:v1.19.11@sha256:645cc6f3bca651f48255c08aa235581ff39129c158c4d12af5f656e19995ca63
     command:
     - bash
     - -ec
@@ -39,7 +39,7 @@ spec:
     - {name: hostproc, mountPath: /hostproc}
     - {name: cni-path, mountPath: /hostbin}
   - name: apply-sysctl-overwrites
-    image: quay.io/cilium/cilium:v1.19.6@sha256:0df5b2750b64c49843aba1d649e9eaf61467cb0645ad3171db6f6962c095ac92
+    image: quay.io/cilium/cilium:v1.19.11@sha256:645cc6f3bca651f48255c08aa235581ff39129c158c4d12af5f656e19995ca63
     command:
     - bash
     - -ec
@@ -60,7 +60,7 @@ spec:
     - {name: hostproc, mountPath: /hostproc}
     - {name: cni-path, mountPath: /hostbin}
   - name: mount-bpf-fs
-    image: quay.io/cilium/cilium:v1.19.6@sha256:0df5b2750b64c49843aba1d649e9eaf61467cb0645ad3171db6f6962c095ac92
+    image: quay.io/cilium/cilium:v1.19.11@sha256:645cc6f3bca651f48255c08aa235581ff39129c158c4d12af5f656e19995ca63
     command: [/bin/bash, -c, --]
     args: [mount | grep "/sys/fs/bpf type bpf" || mount -t bpf bpf /sys/fs/bpf]
     env:
@@ -71,7 +71,7 @@ spec:
     volumeMounts:
     - {name: bpf-maps, mountPath: /sys/fs/bpf, mountPropagation: Bidirectional}
   - name: install-cni-binaries
-    image: quay.io/cilium/cilium:v1.19.6@sha256:0df5b2750b64c49843aba1d649e9eaf61467cb0645ad3171db6f6962c095ac92
+    image: quay.io/cilium/cilium:v1.19.11@sha256:645cc6f3bca651f48255c08aa235581ff39129c158c4d12af5f656e19995ca63
     command: [/install-plugin.sh]
     env:
     - {name: PATH, value: '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'}
@@ -84,7 +84,7 @@ spec:
     - {name: cni-path, mountPath: /host/opt/cni/bin}
   containers:
   - name: cilium-agent
-    image: quay.io/cilium/cilium:v1.19.6@sha256:0df5b2750b64c49843aba1d649e9eaf61467cb0645ad3171db6f6962c095ac92
+    image: quay.io/cilium/cilium:v1.19.11@sha256:645cc6f3bca651f48255c08aa235581ff39129c158c4d12af5f656e19995ca63
     command: [cilium-agent]
     args: [--config=/etc/cilium/config.yaml]
     env:
