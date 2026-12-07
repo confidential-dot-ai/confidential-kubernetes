@@ -102,31 +102,31 @@ A policy constrains the bind mounts in the final OCI specification.
 | `exact` | platform mounts, plus a non-platform set equal to `rules` |
 
 Platform mounts are the node's own, admitted without a rule: `/etc/hosts`,
-`/etc/hostname`, `/etc/resolv.conf`, `/dev/shm`, `/dev/termination-log`, a
-projected volume named `kube-api-access-…` at
-`/var/run/secrets/kubernetes.io/serviceaccount` (the one the kubelet's
-service-account admission adds), the read-only binds the node adds to an
-injected pod's credential clients, and the NVIDIA CDI spec's read-only bind of
-the node's `/dev/null` at `/var/run/nvidia-container-devices/void`. Each counts
-only at its destination from its expected source (this pod's or sandbox's
-directory, or the node's null device): a matching destination proves nothing.
+`/etc/hostname`, `/etc/resolv.conf`, `/dev/shm`, `/dev/termination-log`, the
+read-only binds the node adds to an injected pod's credential clients, and the
+NVIDIA CDI spec's read-only bind of the node's `/dev/null` at
+`/var/run/nvidia-container-devices/void`. Each counts only at its destination
+from its expected source (this pod's or sandbox's directory, or the node's null
+device): a matching destination proves nothing.
 
-`"serviceAccount": true` on a `deny` or `exact` policy also admits a read-only
-volume of the pod other than an `emptyDir`, in memory, at
-`/var/run/secrets/kubernetes.io/serviceaccount`; an `emptyDir` there needs an
-`emptyDir` rule, as anywhere else.
-It is admitted, not required, and `any` takes no `serviceAccount`. On this
-release a `kube-api-access-…` projected volume there is a platform mount either
-way, so for it the member changes nothing yet; a later release admits it only
-under the member ([upgrade.md](upgrade.md#the-service-account-declaration)).
-Any other read-only, in-memory pod volume at that path, such as a projected
-volume under another name or a Secret volume, already needs the member: without
-it, `deny` and `exact` refuse it. The member means the same in a component-set
-entry, a `nodeService` entry included; the release's own sets carry none.
-Write the member only once the TA, every worker image and every `c8s` CLI run
-this release: an older one refuses it, and an older worker staging a TA
-configuration that carries it powers off
-([upgrade.md](upgrade.md#the-service-account-declaration)).
+`"serviceAccount": true` on a `deny` or `exact` policy also admits the pod's
+service-account volume: a read-only volume of the pod other than an `emptyDir`,
+in memory, at `/var/run/secrets/kubernetes.io/serviceaccount`, where the kubelet
+mounts its projected token, CA bundle and namespace; an `emptyDir` there needs
+an `emptyDir` rule, as anywhere else. The node does not tell the kubelet's
+volume from another such volume the pod spec names, such as a projected or
+Secret volume: the control plane chooses which volume it is and its files, so
+declare it only for a container that uses the Kubernetes API. The volume is
+admitted, not required: a declaring entry also admits a container without it.
+Without the member, a `deny` or `exact` container that receives the volume,
+as every container of a pod that leaves `automountServiceAccountToken` on does,
+is refused; a pod that does not need the volume turns automount off. `any`
+takes no `serviceAccount`. The member means the same in a component-set entry,
+including a `nodeService` entry. Write the member only once the TA, every
+worker image and every `c8s` CLI run a release that reads it: an older one
+refuses it, and an older worker staging a TA configuration that carries it
+powers off
+([upgrade.md](upgrade.md#the-service-account-volume-needs-a-declaration)).
 
 A rule has a `destination` (a clean absolute path, unique within the
 container), a `kind`, and for host kinds a `source` and `readOnly`; `exact`
@@ -195,7 +195,8 @@ Mixed versions: an enforcer that predates a kind refuses the served document
 that carries it, so publish `nodeRootFile` or `fsVerityFile` rules only once
 every node enforcer supports them. An upgraded node keeps working with an older
 TA: the TA decodes the node's inventory leniently and drops the provenance and
-digest, which none of its rules asks for.
+digest, which none of its rules asks for. `serviceAccount` has its own order:
+[upgrade.md](upgrade.md#the-service-account-volume-needs-a-declaration).
 
 ## `capabilities`
 
@@ -424,7 +425,8 @@ Reads are unauthenticated; writes are signed with the operator key from
 `deny`), `--label`, and `--secret-read`. A policy file maps container names to
 policies and must cover every init and main container the entry declares.
 `derive` reads an unset command or args from the image config with `crane`, and
-drops the containers C8s injects. For a pod that sets
+drops the containers C8s injects. It does not add `serviceAccount` for a pod
+that leaves automount on: give it in `--mounts-file`, or turn automount off. For a pod that sets
 `confidential.ai/c8s-secrets`, it adds the secrets mount the webhook injects to
 each `deny` or `exact` policy: an `emptyDir` rule at `/run/c8s/secrets`, or
 wherever the container already mounts the volume (`data` for a `subPath`

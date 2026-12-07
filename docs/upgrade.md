@@ -76,23 +76,60 @@ opens one. Stop the pods holding one before rolling volumed back: an older
 volumed cannot adopt the mapping, so it drops the record, and the mapping stays
 open, reported stuck, until the node reboots.
 
-## The service-account declaration
+## The service-account volume needs a declaration
 
-This release reads the `serviceAccount` member of a mounts policy
-([allowlist-entries.md](allowlist-entries.md#mounts)). The entries its chart
-and `c8s install` generate carry no member; a `bootstrapAllowlist.workloads`
-entry you supply reaches the seed as written. A release before this one
-refuses the member wherever it parses strictly: the TA, the `c8s` CLI, and a worker
-staging a document whose TA configuration carries it, which then powers off.
-So add the member to an entry only once the TA, every worker image and every
-CLI run this release or later, and keep it out of any TA configuration
-(`c8s ta config new`) a worker older than this release reads. A rollback below
-this release needs entries and a TA configuration without it.
+From this release, a node admits a container that receives its pod's
+service-account volume only when the container's entry declares it with
+`"serviceAccount": true` on a `deny` or `exact` mounts policy
+([allowlist-entries.md](allowlist-entries.md#mounts)). The release's seed and
+component set declare it for C8s's own components, and the router mounts its
+token into `ta-attest` alone.
 
-Before a release that admits the kubelet's volume only under the member, find
-the running containers that mount it. The listing covers only pods that exist
-now; check the templates of workloads with no running pod, such as one scaled
-to zero or a CronJob, too:
+The seed, the component set and the TA configuration of this release carry the
+member, which a release before the one that first reads it refuses wherever it
+parses strictly. A worker on such a release powers off when it stages a
+document whose TA configuration carries the member. So before the TA runs
+this release's configuration, and before step 3:
+
+1. Run the TA, every worker and every `c8s` CLI on a release that reads the
+   `serviceAccount` member; a measured worker runs it once its VM is relaunched
+   on that release's image. From a release that does not read it, upgrade to
+   one that does first, as its own notes describe.
+2. Add the member to each of your entries whose pods mount the volume under a
+   `deny` or `exact` policy. A pod that does not use the Kubernetes API can
+   instead set `automountServiceAccountToken: false` and mount no token of its
+   own at that path. An entry with `any` mounts needs nothing. `c8s allowlist
+   derive` takes the member only from `--mounts-file`. `c8s install
+   --workload-ref` on this release writes it into an adopted entry whose pod
+   template leaves automount on; that entry reaches a running TA only through a
+   write you publish, as step 3 publishes the seed, not through install.
+
+On a cluster of workers, this release's router must run before any worker is
+relaunched on its image, which [step 3](#3-publish-the-ta-seed-and-the-component-set)
+orders. The previous router pod mounts the token into every container, which a
+worker on this image refuses. The new one mounts it into `ta-attest` alone,
+which a worker on the reader release counts as a platform mount and admits.
+
+`ta-attest` uses the token only to read pods for agent discovery, which
+resolves pattern routes. A node that refuses `ta-attest` at start keeps the
+whole router pod from serving (`CreateContainerError`). If `ta-attest` runs
+without the token file, it exits at start; if the API refuses its token, every
+pattern route answers 404 and the other routes serve.
+
+A node enforces the declaration once it runs this release: a worker when it is
+relaunched on the new image, a cloud node when step 5 upgrades its plugin.
+Until then it admits the volume without one. A rollback to a release that
+reads the member works one node at a time, and the rolled-back node again
+admits the volume without a declaration. On a cluster of workers, keep this
+release's router, and its component set in force, while you relaunch workers
+on the earlier image. Apply the earlier router only once no worker it can run
+on still runs this release's image, and while the earlier release's set is in
+force: before its `--retire` deadline, or after `components unretire`
+([step 3](#3-publish-the-ta-seed-and-the-component-set)).
+
+Before rolling enforcing nodes, find the running containers that mount the
+volume. The listing covers only pods that exist now; check the templates of
+workloads with no running pod, such as one scaled to zero or a CronJob, too:
 
 ```sh
 kubectl get pods -A -o json | jq -r '.items[] | . as $p
@@ -201,8 +238,17 @@ So on a cluster of workers, keep this order:
 1. Run both writes of this step: the seed `apply`, then `components add`. A
    worker on the new image admits the components this release changed only
    from the new set.
-2. Relaunch each worker on the new release's image.
-3. Let the deadline pass only after the last relaunch, and after the last time
+2. Apply this release's router while every worker still runs the previous
+   image: render `cluster.yaml` with this release's
+   `c8s worker control-plane render`
+   ([launch-configuration.md](launch-configuration.md#a-workers-control-plane)),
+   apply it, and wait until the router pod is Ready, with
+   `kubectl -n c8s-router wait --for=condition=Ready pod --all --timeout=5m`.
+   A worker on the new image refuses the previous router pod, which stays in
+   `CreateContainerError` there
+   ([why](#the-service-account-volume-needs-a-declaration)).
+3. Relaunch each worker on the new release's image.
+4. Let the deadline pass only after the last relaunch, and after the last time
    you might roll back to the previous release.
 
 To roll back after the deadline, first put the previous set, which the document

@@ -224,3 +224,50 @@ func TestMountObserverClassifiesItsOwnSocketDirAsPlatform(t *testing.T) {
 		})
 	}
 }
+
+// The service-account path holds whatever volume the pod spec puts there, so
+// a container receives it only where its entry declares it.
+func TestServiceAccountVolumeNeedsADeclaration(t *testing.T) {
+	serviceAccount := &api.Mount{
+		Source:      kubeletRoot + "/pods/pod-a/volumes/kubernetes.io~projected/kube-api-access-chosen-by-the-pod",
+		Destination: allowlist.ServiceAccountDestination,
+		Options:     []string{"rbind", "ro"},
+	}
+	config := &api.Mount{
+		Source:      kubeletRoot + "/pods/pod-a/volumes/kubernetes.io~configmap/config",
+		Destination: "/mnt/c8s-data/config",
+		Options:     []string{"rbind", "ro"},
+	}
+	for _, tc := range []struct {
+		mounts   string
+		observed []*api.Mount
+		admitted bool
+	}{
+		{`{"policy": "deny"}`, []*api.Mount{serviceAccount}, false},
+		{`{"policy": "deny", "serviceAccount": true}`, []*api.Mount{serviceAccount}, true},
+		{`{"policy": "exact", "rules": [{"destination": "/mnt/c8s-data/config", "kind": "data"}]}`, []*api.Mount{serviceAccount, config}, false},
+		{`{"policy": "exact", "rules": [{"destination": "/mnt/c8s-data/config", "kind": "data"}], "serviceAccount": true}`, []*api.Mount{serviceAccount, config}, true},
+	} {
+		if got := appEntry(t, tc.mounts).Diff(observedApp(tc.observed...)).Describes(); got != tc.admitted {
+			t.Errorf("mounts %s admit %d mounts with the service-account volume = %v, want %v", tc.mounts, len(tc.observed), got, tc.admitted)
+		}
+	}
+}
+
+// observedApp is a running container of testDigest with mounts as the node observes them.
+func observedApp(mounts ...*api.Mount) []allowlist.RunningContainer {
+	pod := &api.PodSandbox{Id: "sandbox-a", Uid: "pod-a"}
+	app := &api.Container{Name: "app", PodSandboxId: pod.Id, Mounts: mounts}
+	observed := newMountObserver(fixedStorage(allowlist.MountMemory), enforcerMounts{}).Observe(pod, app)
+	return []allowlist.RunningContainer{{Digest: testDigest, Argv: []string{}, Mounts: observed}}
+}
+
+// appEntry is an entry admitting testDigest under any argv and the given mounts policy.
+func appEntry(t *testing.T, mounts string) *allowlist.Workload {
+	t.Helper()
+	entry, err := allowlist.ParseWorkloadJSON([]byte(`{"containers": [{"digest": "` + testDigest + `", "command": {"policy": "any"}, "args": {"policy": "any"}, "mounts": ` + mounts + `}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return entry
+}

@@ -40,6 +40,7 @@ confidential.ai/router-revision: {{ .Values.router.nodePorts.revision | quote }}
 # Keeps the env names fixed for the allowlist's env match (c8s.componentEnv).
 enableServiceLinks: false
 serviceAccountName: {{ include "router.fullname" . }}
+automountServiceAccountToken: false
 nodeSelector:
   confidential.ai/router-eligible: "true"
 terminationGracePeriodSeconds: {{ include "router.terminationGracePeriodSeconds" . }}
@@ -130,6 +131,7 @@ volumes:
     hostPath:
       path: {{ include "worker.runtimeDir" . }}
       type: Directory
+  {{- include "router.serviceAccountVolume" . | nindent 2 }}
 securityContext:
   runAsNonRoot: true
   fsGroup: {{ include "c8s.certFsGroup" "" }}

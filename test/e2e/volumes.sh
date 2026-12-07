@@ -188,6 +188,7 @@ consumer_pod() {
   "spec": {
     "nodeSelector": { "kubernetes.io/hostname": "$E2E_VOL_NODE" },
     "restartPolicy": "Never",
+    "automountServiceAccountToken": false,
     "securityContext": {
       "runAsNonRoot": true,
       "runAsUser": $VOL_UID,

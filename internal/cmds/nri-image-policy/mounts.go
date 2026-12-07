@@ -12,12 +12,10 @@ import (
 )
 
 const (
-	nullDevicePath            = "/dev/null"
-	nvidiaVoidDestination     = "/var/run/nvidia-container-devices/void"
-	kubeletRoot               = "/var/lib/kubelet"
-	emptyDirPlugin            = "kubernetes.io~empty-dir"
-	projectedPlugin           = "kubernetes.io~projected"
-	serviceAccountDestination = "/var/run/secrets/kubernetes.io/serviceaccount"
+	nullDevicePath        = "/dev/null"
+	nvidiaVoidDestination = "/var/run/nvidia-container-devices/void"
+	kubeletRoot           = "/var/lib/kubelet"
+	emptyDirPlugin        = "kubernetes.io~empty-dir"
 )
 
 var containerdRoots = []string{
@@ -161,9 +159,6 @@ func (platformMountHandler) Observe(ctx MountContext, m *api.Mount) (allowlist.O
 			leaf = "shm"
 		}
 		valid = containerdSandboxSource(src, ctx.SandboxID, leaf)
-	case serviceAccountDestination:
-		prefix := kubeletRoot + "/pods/" + ctx.PodUID + "/volumes/" + projectedPlugin + "/kube-api-access-"
-		valid = strings.HasPrefix(src, prefix) && !strings.Contains(strings.TrimPrefix(src, prefix), "/")
 	case nvidiaVoidDestination:
 		valid = nvidiaVoidBind(m)
 	}

@@ -443,7 +443,7 @@ func TestAppendResolvedWorkloadImageArgsExec(t *testing.T) {
 									"command": map[string]any{"policy": "any"},
 									"args":    map[string]any{"policy": "any"},
 									"env":     map[string]any{"policy": "any"},
-									"mounts":  map[string]any{"policy": "deny"},
+									"mounts":  map[string]any{"policy": "deny", "serviceAccount": true},
 								},
 							},
 						},
