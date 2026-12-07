@@ -157,7 +157,8 @@ nothing. A container with no record, or whose record directory is missing, unrea
 or others can write, does not start. The one exception is the pod sandbox's pause
 process, which the runtime never sends to validation: it starts with no record
 when its persisted sandbox annotations name it a sandbox with its own container
-ID, and create admission refuses any NRI plugin's edit of those annotations. `run` is
+ID; create admission refuses any NRI plugin's edit of the CRI annotations the
+wrapper reads. `run` is
 refused for every container, since it creates and starts with no boundary
 between.
 

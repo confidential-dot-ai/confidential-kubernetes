@@ -140,10 +140,17 @@ func (p *plugin) noteCapabilityGrant(ctx context.Context, cfg *config, snap *pol
 	}
 }
 
-// wrapperReadAnnotations are the annotations c8s-runc reads from the bundle:
-// the kubelet's static pod mark, and the runtime's sandbox marks that exempt
-// the pause process from the start record.
-var wrapperReadAnnotations = []string{configSourceAnnotation, "io.kubernetes.cri.container-type", "io.kubernetes.cri.sandbox-id"}
+// wrapperReadAnnotations are the annotations c8s-runc reads from the bundle
+// (internal/cmds/c8srunc/ocifloor.go): the kubelet's static pod mark and the
+// runtime's CRI identity of the container.
+var wrapperReadAnnotations = []string{
+	configSourceAnnotation,
+	"io.kubernetes.cri.sandbox-namespace",
+	"io.kubernetes.cri.sandbox-id",
+	"io.kubernetes.cri.sandbox-uid",
+	"io.kubernetes.cri.container-name",
+	"io.kubernetes.cri.container-type",
+}
 
 // refuseSourceEdit refuses an NRI edit setting or removing an annotation
 // c8s-runc reads from the bundle.
