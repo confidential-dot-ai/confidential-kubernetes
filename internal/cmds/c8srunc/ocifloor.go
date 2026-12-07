@@ -464,10 +464,6 @@ func requireNoStdin(stdin *os.File) error {
 	return nil
 }
 
-// createVerbs start a container from a bundle: the floor reads that bundle's
-// OCI configuration before either verb reaches the real runtime.
-var createVerbs = []string{"create", "run"}
-
 // restoreVerb starts a container from a checkpoint instead, whose privileges
 // no bundle describes, so no mode accepts it.
 const restoreVerb = "restore"

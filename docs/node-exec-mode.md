@@ -30,7 +30,8 @@ front of runc and points containerd's runc handler at it. The image is built in
 locked exec mode: the wrapper denies the `exec` verb without reaching the real
 runtime, except for a granted command ([below](#granted-execs)); every other
 verb is handed to the real runc unchanged, by absolute path, and a `restore` is denied, because what it starts lives in a checkpoint no
-bundle describes. A denial is written to the log file runc was told to use, so
+bundle describes. `create`, `start` and `run` are gated as the following sections
+describe. A denial is written to the log file runc was told to use, so
 the pod event names it instead of an empty runtime error.
 
 Both layers are the measured node image's; the chart installs neither on its
@@ -45,7 +46,7 @@ which the runtime skips when the plugin does not answer. The wrapper then
 refuses the start ([Start records](#start-records)), but the floor holds at
 create, before any start check
 ([allowlist-and-capabilities.md](allowlist-and-capabilities.md#host-privilege)).
-On `create` and `run` it reads the bundle and refuses the create when a
+On `create` it reads the bundle and refuses the create when a
 container the measured mesh policy covers holds more than the floor:
 
 - in none of the five capability sets, a capability outside the node's default

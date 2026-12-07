@@ -7,11 +7,12 @@
 // process in a running container passes through: `kubectl exec`, `kubectl cp`,
 // CRI Exec and ExecSync, exec probes and lifecycle exec hooks all converge on
 // `runc exec`. In a locked build the wrapper denies that verb, except for the
-// commands admission granted the container (grantedexec.go); every other verb
-// is handed to the real runc unchanged. Creation enforces the measured
-// privilege floor; a start, the pause sandbox's aside, consumes the start
-// record admission released for the created process, and Pod starts also
-// consume a process-bound admission permission. See docs/node-exec-mode.md.
+// commands admission granted the container (grantedexec.go); `restore` and
+// `run` are denied, and every other verb is handed to the real runc. Creation
+// enforces the measured privilege floor; a start, the pause sandbox's aside,
+// consumes the start record admission released for the created process, and
+// Pod starts also consume a process-bound admission permission. See
+// docs/node-exec-mode.md.
 package c8srunc
 
 import (
@@ -169,7 +170,7 @@ func (w Wrapper) Run(argv []string) int {
 	}
 	// The privilege floor holds in every mode: the exec posture is about
 	// reaching a running container, this is about what one may hold.
-	if slices.Contains(createVerbs, g.verb) {
+	if g.verb == "create" {
 		if err := w.checkFloor(g.rest); err != nil {
 			return w.deny(g, fmt.Sprintf("%s: %v", programName, err))
 		}
