@@ -107,6 +107,12 @@ and apply it. The previous router pod mounts the token into every container,
 which a worker on this image refuses. The new one mounts it into `ta-attest`
 alone, which a worker on the reader release admits too.
 
+`ta-attest` uses the token only to read pods for agent discovery, which
+resolves pattern routes. A node that refuses `ta-attest` at start keeps the
+whole router pod from serving (`CreateContainerError`). If `ta-attest` runs
+without the token file, it exits at start; if the API refuses its token, every
+pattern route answers 404 and the other routes serve.
+
 A node enforces the declaration once it runs this release: a worker when it is
 relaunched on the new image, a cloud node when step 5 upgrades its plugin.
 Until then it admits the volume without one. A rollback to a release that

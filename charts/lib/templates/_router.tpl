@@ -231,8 +231,12 @@ The router pod's nginx, ta-attest and allowlist-proxy containers. Takes:
 {{- list "allowlist-proxy" "--host=127.0.0.1" (printf "--port=%s" (include "router.allowlistProxyPort" .root)) (printf "--attestation-api-url=%s" .attestationApiURL) | toJson -}}
 {{- end -}}
 
-{{/* The volume the kubelet would project for the router's ServiceAccount.
-     The router pod turns automount off: only ta-attest mounts it. */}}
+{{/* The router's ServiceAccount volume, with the sources the ServiceAccount
+     admission projects: keep it in step with that projection. The pod turns
+     automount off, so only ta-attest mounts it, for the agent discovery that
+     resolves pattern routes (internal/cmds/taattest kubeClient). Without the
+     token file ta-attest exits at start; with a token the API refuses, a
+     pattern route finds no agent and answers 404 while other routes serve. */}}
 {{- define "router.serviceAccountVolume" -}}
 - name: kube-api-access-router
   projected:
