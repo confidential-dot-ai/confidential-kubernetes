@@ -11,7 +11,6 @@ profile="$image/ta"
 unit="$profile/mkosi.extra/etc/systemd/system/ta.service"
 preset="$profile/mkosi.extra/usr/lib/systemd/system-preset/50-ta.preset"
 finalize="$profile/mkosi.finalize"
-worker_finalize=images/node-guest/worker/mkosi.finalize
 staged=/run/confai/operator-pubkey
 
 # The composition is confos's base + attest and this profile, in that order.
@@ -116,11 +115,12 @@ if grep -q -- '--cloud-init' "$build"; then
 fi
 
 # A host-reachable arbitrary-REPORTDATA API would let the host borrow this
-# VM's attestation for its own keys. confos copies each profile dir into its
-# own tree, which rejects a link out of it, so both images carry the same
-# finalize hook rather than sharing one file.
-if [ ! -x "$finalize" ] || ! cmp -s "$finalize" "$worker_finalize"; then
-  echo "::error::$finalize must be executable and byte-identical to $worker_finalize, whose content the worker gate checks"
+# VM's attestation for its own keys. The hook ends by asserting the loopback
+# bind, so the build fails rather than ship a wider one; the attester-finalize
+# test runs it against both confos profiles.
+# shellcheck disable=SC2016 # Literal line of the hook, not an expansion.
+if [ ! -x "$finalize" ] || [ "$(tail -n 1 "$finalize")" != 'grep -qx '\''bind = "127.0.0.1:8400"'\'' "$config"' ]; then
+  echo "::error::$finalize must be executable and end by asserting the loopback bind 127.0.0.1:8400"
   exit 1
 fi
 if ! grep -qF -- '--attestation-api-url=http://127.0.0.1:8400' "$unit"; then
