@@ -102,12 +102,31 @@ A policy constrains the bind mounts in the final OCI specification.
 | `exact` | platform mounts, plus a non-platform set equal to `rules` |
 
 Platform mounts are the node's own, admitted without a rule: `/etc/hosts`,
-`/etc/hostname`, `/etc/resolv.conf`, `/dev/shm`, `/dev/termination-log`, the
-service-account projected volume, the read-only binds the node adds to an
+`/etc/hostname`, `/etc/resolv.conf`, `/dev/shm`, `/dev/termination-log`, a
+projected volume named `kube-api-access-…` at
+`/var/run/secrets/kubernetes.io/serviceaccount` (the one the kubelet's
+service-account admission adds), the read-only binds the node adds to an
 injected pod's credential clients, and the NVIDIA CDI spec's read-only bind of
 the node's `/dev/null` at `/var/run/nvidia-container-devices/void`. Each counts
 only at its destination from its expected source (this pod's or sandbox's
 directory, or the node's null device): a matching destination proves nothing.
+
+`"serviceAccount": true` on a `deny` or `exact` policy also admits a read-only
+volume of the pod other than an `emptyDir`, in memory, at
+`/var/run/secrets/kubernetes.io/serviceaccount`; an `emptyDir` there needs an
+`emptyDir` rule, as anywhere else.
+It is admitted, not required, and `any` takes no `serviceAccount`. On this
+release a `kube-api-access-…` projected volume there is a platform mount either
+way, so for it the member changes nothing yet; a later release admits it only
+under the member ([upgrade.md](upgrade.md#the-service-account-declaration)).
+Any other read-only, in-memory pod volume at that path, such as a projected
+volume under another name or a Secret volume, already needs the member: without
+it, `deny` and `exact` refuse it. The member means the same in a component-set
+entry, a `nodeService` entry included; the release's own sets carry none.
+Write the member only once the TA, every worker image and every `c8s` CLI run
+this release: an older one refuses it, and an older worker staging a TA
+configuration that carries it powers off
+([upgrade.md](upgrade.md#the-service-account-declaration)).
 
 A rule has a `destination` (a clean absolute path, unique within the
 container), a `kind`, and for host kinds a `source` and `readOnly`; `exact`
@@ -420,7 +439,8 @@ Lint errors are documents that cannot work — a component executable with
 `args`, `mounts`, or `env` left open, a loader variable left to the host, a
 pinned `PATH`, `LD_LIBRARY_PATH`, `PYTHONPATH`, or `NODE_PATH` whose search
 path overlaps a `data` or `host` mount, two entries no running set can tell
-apart, and an entry another entry shadows. Warnings are judgements: an entry
+apart, and an entry another entry shadows, which an entry declaring
+`serviceAccount` does to the same entry without it. Warnings are judgements: an entry
 with no containers, a `command: deny` container, a shared digest widened to
 `any`, a tag-form label, a root-subtree grant, a grant whose containers pin no
 environment value, and a stale chart shape `--seed` names.

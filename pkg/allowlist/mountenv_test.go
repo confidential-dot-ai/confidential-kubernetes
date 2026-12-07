@@ -216,6 +216,7 @@ func TestMountAndEnvPolicyValidation(t *testing.T) {
 		{"platform rule", Container{Mounts: MountPolicy{Policy: PolicyExact, Rules: []MountRule{{Destination: "/x", Kind: MountPlatform}}}}},
 		{"data outside prefix", Container{Mounts: MountPolicy{Policy: PolicyExact, Rules: []MountRule{{Destination: "/config", Kind: MountData}}}}},
 		{"unknown mount policy", Container{Mounts: MountPolicy{Policy: "sometimes"}}},
+		{"any mounts declaring the service-account volume", Container{Mounts: MountPolicy{Policy: PolicyAny, ServiceAccount: true}}},
 		{"exact env with no values", Container{Env: EnvPolicy{Policy: PolicyExact}}},
 		{"any env carrying values", Container{Env: EnvPolicy{Policy: PolicyAny, Values: map[string]string{"PATH": "/bin"}}}},
 		{"name containing =", Container{Env: EnvPolicy{Policy: PolicyExact, Values: map[string]string{"PATH=/bin": ""}}}},
@@ -405,5 +406,48 @@ func TestDataRuleBindsTheVolumeOfAVerifiedMount(t *testing.T) {
 	m.Volume = "c8s-volume-other"
 	if rule.admits(m) {
 		t.Error("a verified mount out of another volume satisfied the binding")
+	}
+}
+
+// The service-account volume holds what the control plane puts there, so deny
+// and exact admit it only where the policy declares it, and only as the
+// kubelet mounts it: a read-only pod volume in memory at its path.
+func TestServiceAccountVolumeNeedsADeclaration(t *testing.T) {
+	digest := "sha256:" + strings.Repeat("a", 64)
+	volume := ObservedMount{Destination: ServiceAccountDestination, Class: MountData, Storage: MountMemory, ReadOnly: true}
+	scratch := ObservedMount{Destination: "/scratch", Class: MountEmptyDir, Storage: MountMemory}
+	exact := MountPolicy{Policy: PolicyExact, Rules: emptyDirRules("/scratch")}
+	declaredExact := MountPolicy{Policy: PolicyExact, Rules: emptyDirRules("/scratch"), ServiceAccount: true}
+	declaredDeny := MountPolicy{Policy: PolicyDeny, ServiceAccount: true}
+	with := func(edit func(*ObservedMount)) ObservedMount {
+		m := volume
+		edit(&m)
+		return m
+	}
+	for _, tc := range []struct {
+		name   string
+		policy MountPolicy
+		mounts []ObservedMount
+		want   bool
+	}{
+		{"deny, undeclared", MountPolicy{Policy: PolicyDeny}, []ObservedMount{volume}, false},
+		{"exact, undeclared", exact, []ObservedMount{scratch, volume}, false},
+		{"deny, declared", declaredDeny, []ObservedMount{volume}, true},
+		{"exact, declared", declaredExact, []ObservedMount{scratch, volume}, true},
+		{"deny, declared, no volume", declaredDeny, []ObservedMount{}, true},
+		{"exact, declared, no volume", declaredExact, []ObservedMount{scratch}, true},
+		{"declared, writable", declaredDeny, []ObservedMount{with(func(m *ObservedMount) { m.ReadOnly = false })}, false},
+		{"declared, on unknown storage", declaredDeny, []ObservedMount{with(func(m *ObservedMount) { m.Storage = MountUnknown })}, false},
+		{"declared, on encrypted storage", declaredDeny, []ObservedMount{with(func(m *ObservedMount) { m.Storage = MountEncrypted })}, false},
+		{"declared, below the path", declaredDeny, []ObservedMount{with(func(m *ObservedMount) { m.Destination = ServiceAccountDestination + "/token" })}, false},
+		{"declared, a host bind", declaredDeny, []ObservedMount{with(func(m *ObservedMount) { m.Class = MountHost })}, false},
+		{"declared, an emptyDir", declaredDeny, []ObservedMount{with(func(m *ObservedMount) { m.Class = MountEmptyDir })}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := containerWith(t, tc.policy, EnvPolicy{Policy: PolicyAny})
+			if got := c.admits(RunningContainer{Digest: digest, Mounts: tc.mounts}); got != tc.want {
+				t.Errorf("admits = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }

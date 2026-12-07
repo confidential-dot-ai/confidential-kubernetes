@@ -383,7 +383,7 @@ func subsumes(wide, narrow pkgallowlist.Container) bool {
 	if !wide.AnyArgv() && !argvPrefixSubsumes(wide, narrow) && !reflect.DeepEqual(processOf(wide), processOf(narrow)) {
 		return false
 	}
-	if wide.Mounts.Policy != pkgallowlist.PolicyAny && !reflect.DeepEqual(wide.Mounts, narrow.Mounts) {
+	if !mountsSubsume(wide.Mounts, narrow.Mounts) {
 		return false
 	}
 	if shadowRestricted(wide) && !shadowRestricted(narrow) && declaresMountOverExecutable(narrow) {
@@ -393,6 +393,19 @@ func subsumes(wide, narrow pkgallowlist.Container) bool {
 		return false
 	}
 	return true
+}
+
+// mountsSubsume reports whether every mount set narrow admits, wide admits
+// too: wide leaves mounts to the host, or both pin the same policy and rules
+// and wide admits the service-account volume wherever narrow does. The
+// declaration admits that volume without requiring it, so a declaring policy
+// covers the same policy without it, and not the other way round.
+func mountsSubsume(wide, narrow pkgallowlist.MountPolicy) bool {
+	if wide.Policy == pkgallowlist.PolicyAny {
+		return true
+	}
+	samePins := wide.Policy == narrow.Policy && slices.Equal(wide.Rules, narrow.Rules)
+	return samePins && (wide.ServiceAccount || !narrow.ServiceAccount)
 }
 
 // shadowRestricted mirrors admission: an exact command under `mounts: any`

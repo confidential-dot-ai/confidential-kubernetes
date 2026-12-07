@@ -76,6 +76,41 @@ opens one. Stop the pods holding one before rolling volumed back: an older
 volumed cannot adopt the mapping, so it drops the record, and the mapping stays
 open, reported stuck, until the node reboots.
 
+## The service-account declaration
+
+This release reads the `serviceAccount` member of a mounts policy
+([allowlist-entries.md](allowlist-entries.md#mounts)). The entries its chart
+and `c8s install` generate carry no member; a `bootstrapAllowlist.workloads`
+entry you supply reaches the seed as written. A release before this one
+refuses the member wherever it parses strictly: the TA, the `c8s` CLI, and a worker
+staging a document whose TA configuration carries it, which then powers off.
+So add the member to an entry only once the TA, every worker image and every
+CLI run this release or later, and keep it out of any TA configuration
+(`c8s ta config new`) a worker older than this release reads. A rollback below
+this release needs entries and a TA configuration without it.
+
+Before a release that admits the kubelet's volume only under the member, find
+the running containers that mount it. The listing covers only pods that exist
+now; check the templates of workloads with no running pod, such as one scaled
+to zero or a CronJob, too:
+
+```sh
+kubectl get pods -A -o json | jq -r '.items[] | . as $p
+  | (.spec.initContainers // []) + .spec.containers | .[]
+  | select(any(.volumeMounts[]?; .mountPath == "/var/run/secrets/kubernetes.io/serviceaccount"))
+  | "\($p.metadata.namespace)/\($p.metadata.name) \(.name)"'
+```
+
+For each container whose entry has a `deny` or `exact` mounts policy without
+the member, either set `automountServiceAccountToken: false` on a pod that does
+not call the Kubernetes API, or add the member once the readers above allow it.
+On a node that enforces the member, a container that lacks it is refused when
+it starts: the pod stays in `CreateContainerError`, and `kubectl describe pod`
+shows that the closest entry differs in `mounts`. Where the mounts a node
+reports for a pod match no entry, the TA issues the pod's next certificate
+without a workload name, so it gets no secret; a certificate issued before is
+not revoked.
+
 ## 1. Render the new release's TA seed
 
 Render from the values the upgrade will apply, or the entries you publish are
