@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -871,9 +872,17 @@ func verifyPeerCallback(policy *VerifyPolicy, peerPurpose x509.ExtKeyUsage) func
 }
 
 // MeshALPN is the application protocol a mesh endpoint negotiates in both
-// roles. A peer that offers no other protocol fails the handshake before any
-// application byte moves (docs/armtls.md, "The mesh endpoint profile").
+// roles unless a client requires a port, which takes [MeshPortALPN] instead.
+// A peer that negotiates neither fails the handshake before any application
+// byte moves (docs/armtls.md, "The mesh endpoint profile").
 const MeshALPN = "c8s-mesh/1"
+
+// MeshPortALPN is the mesh protocol for port: a server that negotiates it
+// states it delivers the connection's bytes to TCP port on one of its pod's
+// own addresses. Both sides compare it whole; nothing parses it.
+func MeshPortALPN(port uint16) string {
+	return MeshALPN + ":" + strconv.FormatUint(uint64(port), 10)
+}
 
 // MeshConfig configures a mesh endpoint: it presents its pod's Trust Authority-issued leaf
 // and authenticates peers on the chain path alone.
@@ -888,6 +897,11 @@ type MeshConfig struct {
 	// in both roles. It runs after that verification and before any
 	// application byte moves; an error fails the handshake.
 	AcceptPeer func(Peer) error
+
+	// RequirePort, when non-zero, has a mesh client offer only
+	// MeshPortALPN(RequirePort) and refuse a server that does not select it.
+	// A mesh server takes its port from [MeshServerConfigForPort] instead.
+	RequirePort uint16
 
 	// Logger, when set, receives structured log messages for certificate
 	// provisioning, rotation, and errors.
@@ -919,6 +933,9 @@ type Peer struct {
 // NewMeshServerTLSConfig creates the mesh endpoint's server configuration: it
 // requires a client certificate and authenticates it as a mesh client.
 func NewMeshServerTLSConfig(cfg *MeshConfig) (*tls.Config, *CertManager, error) {
+	if cfg != nil && cfg.RequirePort != 0 {
+		return nil, nil, errors.New("armtls: RequirePort is a mesh client setting; build a server's port offer with MeshServerConfigForPort")
+	}
 	tlsCfg, mgr, err := newCertificateIdentityVerifiedTLSConfig(cfg, x509.ExtKeyUsageClientAuth)
 	if err != nil {
 		return nil, nil, err
@@ -930,12 +947,37 @@ func NewMeshServerTLSConfig(cfg *MeshConfig) (*tls.Config, *CertManager, error) 
 	return tlsCfg, mgr, nil
 }
 
+// MeshServerConfigForPort returns a copy of the mesh server configuration
+// base for one connection delivered to port. It prefers MeshPortALPN(port),
+// still serves a client that offers only MeshALPN, and refuses any other
+// protocol. A nil base or port 0 is refused.
+func MeshServerConfigForPort(base *tls.Config, port uint16) (*tls.Config, error) {
+	if base == nil {
+		return nil, errors.New("armtls: a mesh server needs a base configuration")
+	}
+	if port == 0 {
+		return nil, errors.New("armtls: a mesh server cannot offer delivery to port 0")
+	}
+	cfg := base.Clone()
+	cfg.NextProtos = []string{MeshPortALPN(port), MeshALPN}
+	// Replaces the base's ALPN check, the only VerifyConnection a mesh
+	// constructor installs.
+	cfg.VerifyConnection = requireNegotiated(cfg.NextProtos)
+	return cfg, nil
+}
+
 // NewMeshClientTLSConfig creates the mesh endpoint's client configuration: it
-// presents the pod's leaf and authenticates the peer as a mesh server.
+// presents the pod's leaf and authenticates the peer as a mesh server. With
+// cfg.RequirePort set, it also requires the server to prove delivery to that
+// port.
 func NewMeshClientTLSConfig(cfg *MeshConfig) (*tls.Config, *CertManager, error) {
 	tlsCfg, mgr, err := newCertificateIdentityVerifiedTLSConfig(cfg, x509.ExtKeyUsageServerAuth)
 	if err != nil {
 		return nil, nil, err
+	}
+	if cfg.RequirePort != 0 {
+		tlsCfg.NextProtos = []string{MeshPortALPN(cfg.RequirePort)}
+		tlsCfg.VerifyConnection = requireNegotiated(tlsCfg.NextProtos)
 	}
 	tlsCfg.GetClientCertificate = func(info *tls.CertificateRequestInfo) (*tls.Certificate, error) {
 		return mgr.state.getOrProvision(info.Context())
@@ -955,7 +997,7 @@ func newCertificateIdentityVerifiedTLSConfig(cfg *MeshConfig, peerPurpose x509.E
 		NextProtos:            []string{MeshALPN},
 		InsecureSkipVerify:    true,
 		VerifyPeerCertificate: chainVerifyPeerCallback(cfg.MeshCA, peerPurpose, cfg.AcceptPeer),
-		VerifyConnection:      requireMeshALPN,
+		VerifyConnection:      requireNegotiated([]string{MeshALPN}),
 	}
 	refuseResumption(tlsCfg)
 	state := &certState{
@@ -1013,14 +1055,21 @@ func chainVerifyPeerCallback(meshCA *x509.Certificate, peerPurpose x509.ExtKeyUs
 	}
 }
 
-// requireMeshALPN refuses a connection that negotiated anything but the mesh
-// protocol. crypto/tls completes a handshake with no protocol at all when the
+// requireNegotiated refuses a connection that negotiated no protocol of
+// accepted. crypto/tls completes a handshake with no protocol at all when the
 // peer offers no ALPN extension, so the negotiated value is checked here.
-func requireMeshALPN(cs tls.ConnectionState) error {
-	if cs.NegotiatedProtocol != MeshALPN {
-		return fmt.Errorf("armtls: peer negotiated protocol %q, want %q", cs.NegotiatedProtocol, MeshALPN)
+func requireNegotiated(accepted []string) func(tls.ConnectionState) error {
+	accepted = slices.Clone(accepted)
+	want := fmt.Sprintf("%q", accepted)
+	if len(accepted) == 1 {
+		want = strconv.Quote(accepted[0])
 	}
-	return nil
+	return func(cs tls.ConnectionState) error {
+		if slices.Contains(accepted, cs.NegotiatedProtocol) {
+			return nil
+		}
+		return fmt.Errorf("armtls: peer negotiated protocol %q, want %s", cs.NegotiatedProtocol, want)
+	}
 }
 
 // refuseResumption switches TLS session resumption off in both roles — see

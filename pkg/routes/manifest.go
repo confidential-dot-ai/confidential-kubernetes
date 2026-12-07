@@ -69,7 +69,8 @@ type Manifest struct {
 type Pattern struct {
 	HostSuffix string
 	Workload   string
-	// Port is the application port the agent serves on.
+	// Port is the application port the agent serves on. The agent's mesh
+	// endpoint proves it in the handshake.
 	Port uint16
 }
 
