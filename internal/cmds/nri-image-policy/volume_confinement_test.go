@@ -14,7 +14,7 @@ import (
 // pod's own emptyDirs, the node's binds and other pods' paths are left alone.
 func TestCreateConfinesControlPlaneVolumes(t *testing.T) {
 	const volumes = "/var/lib/kubelet/pods/pod-uid/volumes/"
-	confined := []string{"rbind", "rprivate", "ro", "nosuid", "nodev", "noexec", "rnosuid", "rnodev", "rnoexec"}
+	confined := []string{"rbind", "rprivate", "ro", "nodev", "noexec", "nosuid", "rnodev", "rnoexec", "rnosuid"}
 	for _, tc := range []struct {
 		name      string
 		namespace string
@@ -25,8 +25,8 @@ func TestCreateConfinesControlPlaneVolumes(t *testing.T) {
 		{name: "the service-account token", mount: volumeMount("/var/run/secrets/kubernetes.io/serviceaccount", volumes+"kubernetes.io~projected/kube-api-access-x2k9"), want: confined},
 		{name: "a subPath", mount: volumeMount("/cfg/app.conf", "/var/lib/kubelet/pods/pod-uid/volume-subpaths/cfg/app/0"), want: confined},
 		{name: "an unclean destination", mount: volumeMount("/cfg/", volumes+"kubernetes.io~configmap/cfg"), want: confined},
-		{name: "a host-to-container volume", mount: &api.Mount{Destination: "/cfg", Type: "bind", Source: volumes + "kubernetes.io~secret/cfg", Options: []string{"rbind", "rslave", "ro"}}, want: []string{"rbind", "ro", "nosuid", "nodev", "noexec", "rnosuid", "rnodev", "rnoexec", "rprivate"}},
-		{name: "options that undo the confinement", mount: &api.Mount{Destination: "/cfg", Type: "bind", Source: volumes + "kubernetes.io~secret/cfg", Options: []string{"rbind", "exec", "rsuid", "dev"}}, want: []string{"rbind", "nosuid", "nodev", "noexec", "rnosuid", "rnodev", "rnoexec", "rprivate"}},
+		{name: "a host-to-container volume", mount: &api.Mount{Destination: "/cfg", Type: "bind", Source: volumes + "kubernetes.io~secret/cfg", Options: []string{"rbind", "rslave", "ro"}}, want: []string{"rbind", "ro", "nodev", "noexec", "nosuid", "rnodev", "rnoexec", "rnosuid", "rprivate"}},
+		{name: "options that undo the confinement", mount: &api.Mount{Destination: "/cfg", Type: "bind", Source: volumes + "kubernetes.io~secret/cfg", Options: []string{"rbind", "exec", "rsuid", "dev"}}, want: []string{"rbind", "nodev", "noexec", "nosuid", "rnodev", "rnoexec", "rnosuid", "rprivate"}},
 		{name: "an already confined volume", mount: &api.Mount{Destination: "/cfg", Type: "bind", Source: volumes + "kubernetes.io~secret/cfg", Options: confined}},
 		{name: "an emptyDir", mount: volumeMount("/cache", volumes+"kubernetes.io~empty-dir/cache")},
 		{name: "the pod's hosts file", mount: volumeMount("/etc/hosts", "/var/lib/kubelet/pods/pod-uid/etc-hosts"), want: confined},

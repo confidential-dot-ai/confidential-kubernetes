@@ -17,10 +17,29 @@ import (
 
 // confinementOptions hold the volume, and every mount beneath it now or later,
 // to noexec, nosuid and nodev.
-var confinementOptions = []string{"nosuid", "nodev", "noexec", "rnosuid", "rnodev", "rnoexec", "rprivate"}
+var confinementOptions = []string{
+	"nodev",
+	"noexec",
+	"nosuid",
+	"rnodev",
+	"rnoexec",
+	"rnosuid",
+	"rprivate",
+}
 
 // confinementReversals are the options that undo confinementOptions.
-var confinementReversals = []string{"suid", "dev", "exec", "rsuid", "rdev", "rexec", "shared", "rshared", "slave", "rslave"}
+var confinementReversals = []string{
+	"dev",
+	"exec",
+	"rdev",
+	"rexec",
+	"rshared",
+	"rslave",
+	"rsuid",
+	"shared",
+	"slave",
+	"suid",
+}
 
 // ControlPlaneVolume reports a mount of something the kubelet staged for the
 // pod and container a bundle's CRI annotations name, other than an emptyDir.
