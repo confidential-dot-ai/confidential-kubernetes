@@ -179,7 +179,7 @@ while the replica does not answer. `c8s verify --ta-images` verifies them ([veri
 
 ### Policy keys
 
-A genesis may name `policy_keys`: a PEM bundle of one or more P-256 keys. It then also carries `evidence`, one `{slot, evidence}` item per member slot. The chain package checks only the shape of `evidence`, and no replica verifies the evidence yet: a policy key holder must verify it before its first signature. A chain without `policy_keys` never gains them, and refuses `policy-keys` entries and `manifest` fields.
+A genesis may name `policy_keys`: a PEM bundle of one or more P-256 keys. It then also carries `evidence`, one `{slot, evidence}` item per member slot. The chain package checks only the shape of `evidence`; a replica verifies it before it starts ([Members and the CA key with policy keys](#members-and-the-ca-key-with-policy-keys)). A chain without `policy_keys` never gains them, and refuses `policy-keys` entries and `manifest` fields.
 
 In a chain with policy keys the signers change:
 
@@ -275,6 +275,34 @@ A giver hands the keys to a replica that answers "pending" at a slot's endpoint:
 
 A giver whose own build is no longer accepted still gives. A halted replica gives nothing.
 
+### Members and the CA key with policy keys
+
+In a chain with policy keys the operator can neither choose the mesh CA key nor hand it to an instance of its choice.
+
+**Genesis evidence.** A pending replica that knows its slot serves TEE evidence on `GET /ha/genesis` (`evidence`: a platform-tagged evidence envelope, as the attestation API returns it). Its report data is the 48 bytes
+
+```text
+SHA-384("c8s-genesis-member/v1" || 0x00 || u8(len(cluster)) || cluster || u32be(slot) || SHA-256(member key SPKI DER) || C)
+```
+
+zero-padded to the platform's report data size. `C` is the SHA-256 of the mesh CA key's SPKI DER on the replica at slot 0, which binds the CA key it generated itself, and 32 zero bytes at every other slot. A genesis names slot 0's CA key, as `c8s ta ha genesis` reads it, and carries each slot's evidence in `evidence`.
+
+Before it starts on a genesis, from `POST /ha/genesis` or a handoff, a replica verifies every item through its attestation API under the builds the genesis accepts, for the cluster, slot and member key the genesis names. Exactly one item must bind the genesis `ca_key`. It refuses (422) a genesis with a missing, foreign or mismatched item.
+
+The genesis evidence proves that a replica of an accepted build generated the CA key the genesis names before the chain existed. Once a replica holds the chain it also serves the [mesh CA evidence](#public-chain-and-mesh-ca-evidence), which binds the key in force to the chain's genesis and head and to a time; both come from the same attestation call, under distinct report data domains.
+
+**Signed handoff.** A replica adopts a CA key only from a handoff signed by the member key of another slot at the handed head: a genesis member, whose evidence it verified, or a key a verified `member` entry names. The giver signs, with its member key and the detached ECDSA profile of chain entries,
+
+```text
+"c8s-cds-handoff-sig-v1" || 0x00 || u8(len(cluster)) || cluster || u64be(head seq) || head hash || SHA-256(sealed CA key)
+```
+
+and sends its slot as `giver` and the signature as `sig`.
+
+**Giving the CA key.** A giver hands the keys only to a joiner the genesis names for its slot, or one whose `member` entry the giver answered done, and checks this on every attempt. A giver that wrote the joiner's `member` entry but heard no majority confirm it confirms that same entry again before a later attempt, so a giver cut off from the set hands nothing.
+
+**Nodes entries.** A replica takes a `nodes` entry only when the launch file of every image is a worker document whose `ta.chain` names an entry of this chain before it. This is checked on `POST /ha/entries`, beside the other payload checks. A replica does not check it on an entry it adopts from the store or a peer, which a policy key signed.
+
 ## Fork recovery
 
 Two entries at one seq halt the replicas that see both. `c8s ta ha resolve --seq S --keep H --endpoints ...`:
@@ -290,6 +318,14 @@ A replica reports a fork at the first seq where it found two entries, which can 
 Once the set serves again (it waits up to `--settle-timeout`, 30 s), the command writes the kept chain's allowlist again as a policy entry, above every head a replica held before the resolve and above `--lost-head`.
 A node that pulled a dropped branch's allowlist then sees a higher version and fetches the kept one.
 If the kept chain has no policy entry, the command says so; write the allowlist with `c8s allowlist`.
+
+In a chain with policy keys the operator token alone settles nothing. Each resolution also carries `policy_sig`, a signature by a policy key in force at seq S-1, with the detached ECDSA profile of chain entries, over
+
+```text
+"c8s-cds-resolve-v1" || 0x00 || u8(len(cluster)) || cluster || u64be(S) || keep hash || drop hash
+```
+
+`c8s ta ha resolve --policy-key FILE` signs it, and the allowlist refresh with it. A replica refuses (422) a resolution without that signature. It also refuses one while it holds an entry at S unless it is halted on the fork between the two named entries, and answers 503 while it does not hold S-1. The command therefore skips a replica that holds S without the fork, and one that does not hold S-1 yet, which catches up from the others. A replica keeps the resolutions it took and hands them to a joiner, which verifies each and learns a dropped entry only from them.
 
 Every done write prints `confirmed head N (hash)`: Trust Authority confirmed the entry at N. A `submit-policy` retry can confirm an entry that later entries already follow, so N is not always the chain's newest head; `status` shows that.
 
@@ -320,7 +356,7 @@ The clients that do this: get-cert, the sidecars, allowlist-proxy, ta-attest and
 | `raise-floor --to [--force]` | evicts builds below a version |
 | `accept-node --worker-document --worker-image` | admits a worker document: writes a `nodes` entry adding the worker image bound to the document's digest, after you confirm the facts it prints |
 | `store-credential --file` | posts the store kubeconfig (one https server, inline CA, a token, a namespace) to every replica |
-| `resolve --seq --keep [--assume-lost --lost-head] [--settle-timeout]` | settles a fork |
+| `resolve --seq --keep [--assume-lost --lost-head] [--settle-timeout] [--policy-key]` | settles a fork |
 
 Notes:
 - Every command takes `--endpoints`; a write goes through the first replica that serves. `--url` names one replica instead.
