@@ -162,6 +162,7 @@ func run(ctx context.Context, cfg config) error {
 		Routes:               engine.proxy,
 		Bindings:             bindings,
 		PublishRoutes:        cfg.routing.publish,
+		Log:                  engine.ta,
 		SessionTTL:           cfg.sessionTTL,
 		SessionMaxAge:        cfg.sessionMaxAge,
 		TunnelIOTimeout:      cfg.tunnelIOTimeout,

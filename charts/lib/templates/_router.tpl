@@ -65,10 +65,12 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{/* Ports and paths the files name; c8s.routerContainers and each chart's
      ta-attest argv must match them. */}}
 {{- define "router.nginxHTTPSPort" -}}8443{{- end -}}
+{{- define "router.nginxHTTPSProxyPort" -}}8444{{- end -}}
 {{- define "router.attestPort" -}}8800{{- end -}}
 {{- define "router.allowlistProxyPort" -}}8801{{- end -}}
 {{- define "router.routingPort" -}}8802{{- end -}}
 {{- define "router.acmeHTTPPort" -}}8080{{- end -}}
+{{- define "router.acmeHTTPProxyPort" -}}8081{{- end -}}
 {{- define "router.acmeChallengePort" -}}8402{{- end -}}
 {{- define "router.backendTimeout" -}}1h{{- end -}}
 {{- define "router.tunnelBodyDir" -}}/var/lib/c8s-tunnel-body{{- end -}}
@@ -178,6 +180,9 @@ The router pod's nginx, ta-attest and allowlist-proxy containers. Takes:
     - name: c8s-certs
       mountPath: {{ include "c8s.certDir" $root }}
       readOnly: true
+    - name: kube-api-access-router
+      mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+      readOnly: true
     {{- .attestationApiMounts | nindent 4 }}
     {{- with .taAttestMounts }}
     {{- toYaml . | nindent 4 }}
@@ -224,6 +229,30 @@ The router pod's nginx, ta-attest and allowlist-proxy containers. Takes:
      Takes root and attestationApiURL. */}}
 {{- define "router.allowlistProxyArgs" -}}
 {{- list "allowlist-proxy" "--host=127.0.0.1" (printf "--port=%s" (include "router.allowlistProxyPort" .root)) (printf "--attestation-api-url=%s" .attestationApiURL) | toJson -}}
+{{- end -}}
+
+{{/* The router's ServiceAccount volume, with the sources the ServiceAccount
+     admission projects: keep it in step with that projection. The pod turns
+     automount off, so only ta-attest mounts it, for the agent discovery that
+     resolves pattern routes (internal/cmds/taattest kubeClient). Without the
+     token file ta-attest exits at start; with a token the API refuses, a
+     pattern route finds no agent and answers 404 while other routes serve. */}}
+{{- define "router.serviceAccountVolume" -}}
+- name: kube-api-access-router
+  projected:
+    sources:
+      - serviceAccountToken:
+          path: token
+      - configMap:
+          name: kube-root-ca.crt
+          items:
+            - key: ca.crt
+              path: ca.crt
+      - downwardAPI:
+          items:
+            - path: namespace
+              fieldRef:
+                fieldPath: metadata.namespace
 {{- end -}}
 
 {{/* The router's ServiceAccount and its pod reader. The router resolves the

@@ -5,21 +5,42 @@
 {{- define "router.configDir" -}}{{ include "c8s.routerWorkerConfigDir" . }}{{- end -}}
 
 {{/* nginx's ports: name, containerPort, and publicPort, the host port the
-     node publishes it on and the Service port that targets it. */}}
+     node publishes it on and the Service port that targets it. The PROXY
+     protocol twins of :443 and :80 keep their port number, so nginx's
+     $server_port names the listener a connection arrived on. */}}
 {{- define "router.publicPorts" -}}
+{{- $httpsProxy := include "router.nginxHTTPSProxyPort" . | int -}}
+{{- $httpProxy := include "router.acmeHTTPProxyPort" . | int -}}
 {{- list
   (dict "name" "https" "containerPort" (include "router.nginxHTTPSPort" . | int) "publicPort" 443)
   (dict "name" "http" "containerPort" (include "router.acmeHTTPPort" . | int) "publicPort" 80)
+  (dict "name" "https-proxy" "containerPort" $httpsProxy "publicPort" $httpsProxy)
+  (dict "name" "http-proxy" "containerPort" $httpProxy "publicPort" $httpProxy)
   | toJson -}}
 {{- end -}}
 
 {{- define "router.acmeReadyPort" -}}8403{{- end -}}
+
+{{/* "true" when the router rolls with a surge pod: router.rollingUpdate, or
+     router.nodePorts, whose pods map no host ports. */}}
+{{- define "router.rollingUpdate" -}}
+{{- if or .Values.router.rollingUpdate .Values.router.nodePorts }}true{{ end -}}
+{{- end -}}
+
+{{/* The router.nodePorts revision label, which the revision's Services select. */}}
+{{- define "router.revisionLabel" -}}
+confidential.ai/router-revision: {{ .Values.router.nodePorts.revision | quote }}
+{{- end -}}
+
+{{/* Below the pod's terminationGracePeriodSeconds. */}}
+{{- define "router.preStopSleepSeconds" -}}5{{- end -}}
 
 {{- define "router.podSpec" -}}
 {{- $inventoryURL := include "worker.attestationApiURL" (dict "dir" (include "worker.inventoryDir" .)) -}}
 # Keeps the env names fixed for the allowlist's env match (c8s.componentEnv).
 enableServiceLinks: false
 serviceAccountName: {{ include "router.fullname" . }}
+automountServiceAccountToken: false
 nodeSelector:
   confidential.ai/router-eligible: "true"
 terminationGracePeriodSeconds: {{ include "router.terminationGracePeriodSeconds" . }}
@@ -36,8 +57,7 @@ initContainers:
     "sanFile" (printf "%s/tls-san" (include "c8s.nodeConfigDir" .))
   ) | nindent 2 }}
   {{- include "router.acmeContainer" . | nindent 2 }}
-containers:
-  {{- include "c8s.routerContainers" (dict
+{{- $containers := include "c8s.routerContainers" (dict
     "root" .
     "allowlistProxyMounts" (include "router.inventoryMount" .)
     "attestationApiMounts" (include "router.attestationApiMount" .)
@@ -48,7 +68,18 @@ containers:
     "config" (include "router.configDir" .)
     "ports" (include "router.publicPorts" . | fromJsonArray)
     "settingsMounts" (include "router.nodeConfigMount" . | fromYamlArray)
-  ) | nindent 2 }}
+  ) }}
+containers:
+{{- if include "router.rollingUpdate" . }}
+  {{- /* Keep every request handler running while Service endpoints converge. */}}
+  {{- $containers = $containers | fromYamlArray }}
+  {{- range $containers }}
+  {{- $_ := set . "lifecycle" (dict "preStop" (dict "sleep" (dict "seconds" (include "router.preStopSleepSeconds" $ | int)))) }}
+  {{- end }}
+  {{- toYaml $containers | nindent 2 }}
+{{- else }}
+  {{- $containers | nindent 2 }}
+{{- end }}
 volumes:
   {{- /* Public launch policy only; Directory requires verified staging to
          have completed. */}}
@@ -100,6 +131,7 @@ volumes:
     hostPath:
       path: {{ include "worker.runtimeDir" . }}
       type: Directory
+  {{- include "router.serviceAccountVolume" . | nindent 2 }}
 securityContext:
   runAsNonRoot: true
   fsGroup: {{ include "c8s.certFsGroup" "" }}
@@ -194,8 +226,10 @@ securityContext:
 {{/* Issues one ACME leaf for the launch file's hostnames, answers HTTP-01
      behind nginx's :80 server, and stands by when it names none. An HTTP
      startup probe holds nginx until the leaf exists: the node denies every
-     runc exec it was not granted. The leaf also covers the hosts of the
-     route manifest ta-attest publishes. */}}
+     runc exec it was not granted. The readiness probe keeps the pod out
+     of Ready while nginx serves the self-signed placeholder, until the CA
+     has issued the leaf. The leaf also covers the hosts of the route
+     manifest ta-attest publishes. */}}
 {{- define "router.acmeContainer" -}}
 - name: acme
   image: {{ include "c8s.image" . }}
@@ -209,6 +243,11 @@ securityContext:
       port: acme-ready
     periodSeconds: 1
     failureThreshold: 60
+  readinessProbe:
+    httpGet:
+      path: /servingz
+      port: acme-ready
+    periodSeconds: 2
   ports:
     - name: acme-ready
       containerPort: {{ include "router.acmeReadyPort" . }}

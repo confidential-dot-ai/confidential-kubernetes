@@ -9,8 +9,8 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cdschain"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/secrets"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/cdschain"
 )
 
 // A replica set keeps operator secrets: a secret entry names the hash of a

@@ -327,11 +327,49 @@ func (p *plugin) KillRevoked(ctx context.Context) {
 }
 
 // recheckRunning applies the policy just put in force to what already runs:
-// the whole of every pod whose component sets have ended, then every single
-// container the policy no longer admits.
+// the whole of every pod whose component sets have ended or whose exits it no
+// longer grants, then every single container the policy no longer admits.
 func (p *plugin) recheckRunning(ctx context.Context) {
 	p.endPodsOnEndedSets(ctx)
+	p.endPodsPastTheirExits(ctx)
 	p.KillRevoked(ctx)
+}
+
+// endPodsPastTheirExits ends each running pod holding exits the policy in
+// force no longer grants it. A grant is never narrowed in place: its rules
+// and the connections already open through them stay until the pod ends, and
+// its controller replaces it under the exits in force.
+func (p *plugin) endPodsPastTheirExits(ctx context.Context) {
+	if !p.cfg.allowlistRevokesRunning() {
+		return
+	}
+	for _, running := range p.runningPods() {
+		pod := running[0].pod
+		if p.cfg.isExemptNamespace(pod.GetNamespace()) {
+			continue
+		}
+		cause := p.exitsRevoked(pod)
+		if cause == nil {
+			continue
+		}
+		ended := endedPod{pod: pod, cause: cause}
+		for _, c := range running {
+			ended.ctrs = append(ended.ctrs, c.ctr)
+		}
+		p.endPod(ctx, ended)
+	}
+}
+
+// exitsRevoked judges a pod's held exits under its start lock, so a start
+// that decided on the previous policy has recorded its grant first.
+func (p *plugin) exitsRevoked(pod *api.PodSandbox) error {
+	unlock := p.mesh.lockStarts(pod)
+	defer unlock()
+	entry, held := p.mesh.heldExits(pod.GetId())
+	if entry == "" {
+		return nil
+	}
+	return p.heldExitsRevoked(pod.GetId(), entry, held)
 }
 
 // endPodsOnEndedSets stops every container of each pod whose component sets
@@ -348,8 +386,8 @@ func (p *plugin) endPodsOnEndedSets(ctx context.Context) {
 	}
 }
 
-// endedPod is a pod whose component sets have ended, with the containers of it
-// that still run and why they may not.
+// endedPod is a pod the policy in force no longer admits whole, with the
+// containers of it that still run and why they may not.
 type endedPod struct {
 	pod   *api.PodSandbox
 	ctrs  []*api.Container
@@ -393,7 +431,7 @@ func (p *plugin) runningPods() map[string][]runningContainer {
 
 // endPod stops the pod's containers and has the Pod deleted.
 func (p *plugin) endPod(ctx context.Context, ended endedPod) {
-	p.logger.Warn("ending a pod whose component sets have ended",
+	p.logger.Warn("ending a pod the policy in force no longer admits whole",
 		"namespace", ended.pod.GetNamespace(),
 		"pod", ended.pod.GetName(),
 		"containers", len(ended.ctrs),
@@ -420,7 +458,7 @@ func (p *plugin) stopRunning(ctx context.Context, pod *api.PodSandbox, ctr *api.
 // answers.
 func (p *plugin) deleteEndedPod(pod *api.PodSandbox, cause error) {
 	if !p.holdsNodeIdentity() {
-		p.logger.Warn("a pod whose component sets have ended keeps its Pod object; delete the pod to let a replacement run on a set in force",
+		p.logger.Warn("an ended pod keeps its Pod object; delete the pod to let a replacement run under the policy in force",
 			"namespace", pod.GetNamespace(),
 			"pod", pod.GetName(),
 			"pod_uid", pod.GetUid(),
@@ -429,7 +467,7 @@ func (p *plugin) deleteEndedPod(pod *api.PodSandbox, cause error) {
 	}
 	go func() {
 		if err := p.deletePod(context.Background(), pod); !refusedPodGone(err) {
-			p.logger.Error("cannot delete a pod whose component sets have ended; delete the pod to let a replacement run on a set in force",
+			p.logger.Error("cannot delete an ended pod; delete the pod to let a replacement run under the policy in force",
 				"namespace", pod.GetNamespace(),
 				"pod", pod.GetName(),
 				"pod_uid", pod.GetUid(),

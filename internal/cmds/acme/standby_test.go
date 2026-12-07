@@ -131,6 +131,15 @@ func TestRunStandbyReportsReadyOnceTheLeafExists(t *testing.T) {
 	if got := status(); got != http.StatusOK {
 		t.Fatalf("GET /readyz with the leaf = %d, want %d", got, http.StatusOK)
 	}
+	// The mesh leaf is what nginx serves in standby, so it is also ready.
+	resp, err := http.Get(fmt.Sprintf("http://127.0.0.1:%d/servingz", port))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /servingz with the leaf = %d, want %d", resp.StatusCode, http.StatusOK)
+	}
 	cancel()
 	if err := <-done; err != nil {
 		t.Fatalf("runStandby() = %v", err)

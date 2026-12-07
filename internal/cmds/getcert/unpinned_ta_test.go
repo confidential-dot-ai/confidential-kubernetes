@@ -4,8 +4,8 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/cmdsutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/taidentity"
 )
 
 // testTAPin is the identity these tests hold Trust Authority to: one image bound to the
@@ -19,8 +19,8 @@ func TestUnpinnedTARefused(t *testing.T) {
 		AttestationApiURL: "http://attestation-api:8400",
 		SAN:               "host.example.com",
 	}
-	if _, err := taHTTPClient(cfg); !errors.Is(err, cmdsutil.ErrTAPinUnbound) {
-		t.Fatalf("err = %v, want errors.Is cmdsutil.ErrTAPinUnbound", err)
+	if _, err := taHTTPClient(cfg); !errors.Is(err, taidentity.ErrPinUnbound) {
+		t.Fatalf("err = %v, want errors.Is taidentity.ErrPinUnbound", err)
 	}
 }
 

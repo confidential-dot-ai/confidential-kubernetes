@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -471,5 +472,83 @@ func TestBindEntryGrantsNoExitInAPodCVM(t *testing.T) {
 	}
 	if state.exitEntry != "" || len(*extended) != 0 || len(gate.grantedExits(pod.GetId())) != 0 {
 		t.Fatalf("pod holds %q after %d extensions, want nothing", state.exitEntry, len(*extended))
+	}
+}
+
+// A running pod holds its exits only while the allowlist in force grants them:
+// a document that narrows or removes its entry, or lets another entry admit
+// its containers too, ends the pod through the node's recheck, so its
+// controller replaces it under the exits in force. A document that keeps or
+// widens the entry's exits leaves it running.
+func TestAnAppliedDocumentEndsAPodPastItsExits(t *testing.T) {
+	pinned := `{"digest":"` + collectorDigest + `","command":{"policy":"exact","argv":["/run"]},"args":{"policy":"deny"},"env":{"policy":"deny"}}`
+	for _, tc := range []struct {
+		name  string
+		doc   string
+		ended string
+	}{
+		{name: "the same exits", doc: `"collector":{"containers":[COLLECTOR],"egress":[{"cidr":"203.0.113.7/32","port":443}]}`},
+		{name: "widened", doc: `"collector":{"containers":[COLLECTOR],"egress":[{"cidr":"203.0.113.0/24","port":443},{"cidr":"198.51.100.7/32","port":443}]}`},
+		{name: "narrowed to another address", doc: `"collector":{"containers":[COLLECTOR],"egress":[{"cidr":"198.51.100.7/32","port":443}]}`, ended: "no longer declares exit(s) [{203.0.113.7/32 443}]"},
+		{name: "another port", doc: `"collector":{"containers":[COLLECTOR],"egress":[{"cidr":"203.0.113.7/32","port":8443}]}`, ended: "no longer declares"},
+		{name: "exits dropped", doc: `"collector":{"containers":[COLLECTOR]}`, ended: "no longer declares"},
+		{name: "entry removed while another admits its container", doc: `"plain":{"containers":[COLLECTOR]}`, ended: `removed entry "collector"`},
+		{name: "another entry also admits it", doc: `"collector":{"containers":[COLLECTOR],"egress":[{"cidr":"203.0.113.7/32","port":443}]},"shadow":{"containers":[COLLECTOR]}`, ended: `no longer matches entry "collector" alone`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, _ := newCachedPlugin(&config{Policy: enforcing}, exitsAllowlist(t, ""))
+			p.SetReady()
+			p.inventory = newAdmissionInventory(t.TempDir())
+			var killed []string
+			p.containerd = &fakeContainerd{stop: func(_ context.Context, id string) error {
+				killed = append(killed, id)
+				return nil
+			}}
+			deleted := make(chan *api.PodSandbox, 1)
+			p.deletePod = func(_ context.Context, pod *api.PodSandbox) error {
+				deleted <- pod
+				return nil
+			}
+			logs := &loggedRecords{}
+			p.logger = slog.New(logs)
+			pod := meshPod("default", "collector", testNetNS)
+			p.inventory.recordSandbox(pod.GetId())
+			p.mesh.pods[pod.GetId()] = &protectedPod{netns: testNamespace(), kubeNamespace: "default"}
+			p.mesh.extend = func(podNamespace, meshPolicy, string, []exit) error { return nil }
+			p.mesh.nodeAddress = func() (netip.Addr, error) { return netip.MustParseAddr("10.0.2.15"), nil }
+			ctr := makeCtrWithImageArgs(pod.GetId(), "collector", "registry/repo@"+collectorDigest, []string{"/run"})
+			if err := p.StartContainer(t.Context(), pod, ctr); err != nil {
+				t.Fatal(err)
+			}
+			if entry, _ := p.mesh.heldExits(pod.GetId()); entry != "collector" {
+				t.Fatalf("the pod holds the exits of %q, want collector's", entry)
+			}
+
+			doc, err := allowlist.ParseServedJSON([]byte(`{"schema":"c8s.allowlist/v1","workloads":{` + strings.ReplaceAll(tc.doc, "COLLECTOR", pinned) + `}}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			target := nodeTarget{store: p.policy, recheckRunning: p.recheckRunning}
+			if err := target.replace(t.Context(), doc, 2); err != nil {
+				t.Fatal(err)
+			}
+
+			if tc.ended == "" {
+				if len(killed) != 0 || !p.running.contains(ctr.GetId()) {
+					t.Fatalf("killed %v, want the pod left running", killed)
+				}
+				return
+			}
+			if !slices.Equal(killed, []string{ctr.GetId()}) {
+				t.Fatalf("killed %v, want the pod's one container", killed)
+			}
+			if ended := <-deleted; ended != pod {
+				t.Fatalf("deleted %s/%s, want the pod past its exits", ended.GetNamespace(), ended.GetName())
+			}
+			attrs, ok := logs.attrs("ending a pod the policy in force no longer admits whole")
+			if !ok || !strings.Contains(attrs["error"], tc.ended) {
+				t.Fatalf("ended with %q, want a cause naming %q", attrs["error"], tc.ended)
+			}
+		})
 	}
 }

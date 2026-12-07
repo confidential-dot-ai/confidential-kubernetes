@@ -206,6 +206,18 @@ func TestPrepareWritesRouterInputs(t *testing.T) {
 			"acme-directory-url": "",
 			"front-door-mode":    "ta\n",
 			"request-body.conf":  "client_max_body_size 1048576;\n",
+			"proxy-protocol.conf": "geo $realip_remote_addr $trusted_proxy_peer {\n" +
+				"    default 0;\n" +
+				"}\n",
+		}},
+		{"proxy protocol peers", Router{ProxyProtocolPeers: []string{"10.0.0.0/8", "2001:db8::/32"}}, map[string]string{
+			"proxy-protocol.conf": "set_real_ip_from 10.0.0.0/8;\n" +
+				"set_real_ip_from 2001:db8::/32;\n" +
+				"geo $realip_remote_addr $trusted_proxy_peer {\n" +
+				"    default 0;\n" +
+				"    10.0.0.0/8 1;\n" +
+				"    2001:db8::/32 1;\n" +
+				"}\n",
 		}},
 		{"body limit", Router{MaxRequestBodyBytes: 64 << 20}, map[string]string{
 			"front-door-mode":   "ta\n",

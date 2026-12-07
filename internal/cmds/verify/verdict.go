@@ -2,6 +2,7 @@ package verify
 
 import (
 	"bytes"
+	"crypto/sha512"
 	"crypto/x509"
 	"encoding/hex"
 	"errors"
@@ -260,8 +261,30 @@ func checkMeasuredList(measured []string) error {
 	return nil
 }
 
-// anchored reports whether img pins a launch anchor.
-func anchored(img remote.ImagePin) bool { return img.Anchor != nil }
+// anchored reports whether img binds RTMR[3] to a seed a node extends with
+// the policies it applies: an approver key's, or a launch file digest's the
+// guest's initrd extended (not one read from MRCONFIGID).
+func anchored(img remote.ImagePin) bool {
+	return img.Anchor != nil || (img.LaunchFileDigest != nil && !img.LaunchFileInInitData)
+}
+
+// seedOf is the RTMR[3] value an anchored image starts from.
+func seedOf(img remote.ImagePin) []byte {
+	if img.Anchor != nil {
+		seed := runtimemeasure.Seed(img.Anchor)
+		return seed[:]
+	}
+	seed := sha512.Sum384(append(make([]byte, sha512.Size384), img.LaunchFileDigest...))
+	return seed[:]
+}
+
+// matchPrefix is how many of claimed RTMR[3] proves on top of img's seed.
+func matchPrefix(img remote.ImagePin, result *teetypes.VerificationResult, claimed []string) (int, error) {
+	if img.Anchor != nil {
+		return runtimemeasure.MatchBindingPrefix(result, img.Anchor, claimed)
+	}
+	return runtimemeasure.MatchLaunchFileDigestPrefix(result, img.LaunchFileDigest, claimed)
+}
 
 // replayedBy returns the part of the unauthenticated measured list img
 // replays: none for an unanchored image or a register still at its seed, so
@@ -272,8 +295,7 @@ func replayedBy(img remote.ImagePin, result *teetypes.VerificationResult, measur
 	}
 	// Evidence without RTMR[3] (SNP, or a report missing it) replays nothing
 	// either; the anchor check then fails closed on its own.
-	seed := runtimemeasure.Seed(img.Anchor)
-	if got, err := result.Claims.RTMR(3); err != nil || bytes.Equal(got, seed[:]) {
+	if got, err := result.Claims.RTMR(3); err != nil || bytes.Equal(got, seedOf(img)) {
 		return nil
 	}
 	return measured
@@ -290,6 +312,9 @@ func enforceEachImage(response remote.VerifyResponse, images []remote.ImagePin, 
 	for _, img := range images {
 		bare := img
 		bare.Anchor = nil
+		if anchored(img) {
+			bare.LaunchFileDigest = nil
+		}
 		err := armtls.EnforceImages(response, []remote.ImagePin{bare}, platform, nil)
 		if errors.Is(err, remote.ErrMeasurementNotAllowed) {
 			if lastErr == nil {
@@ -318,7 +343,7 @@ func replayedHistory(response remote.VerifyResponse, images []remote.ImagePin, p
 		if !anchored(img) || armtls.EnforceImages(response, []remote.ImagePin{img}, platform, replayed) != nil {
 			continue
 		}
-		k, err := runtimemeasure.MatchBindingPrefix(&response.Result, img.Anchor, replayed)
+		k, err := matchPrefix(img, &response.Result, replayed)
 		if err != nil {
 			continue
 		}

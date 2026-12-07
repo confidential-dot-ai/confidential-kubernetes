@@ -554,8 +554,9 @@ func TestBuildWorkloadImageArgsWritesOneEntryPerWorkload(t *testing.T) {
 		{
 			workloadAdoption: workloadAdoption{cwID: "infer", ref: workloadRef{kind: "deployment", name: "vllm", namespace: "ws"}},
 			template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{
-				Volumes:        []corev1.Volume{{Name: "scratch", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory}}}},
-				InitContainers: []corev1.Container{{Name: "init", Image: "busybox@" + dC}},
+				AutomountServiceAccountToken: new(false),
+				Volumes:                      []corev1.Volume{{Name: "scratch", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory}}}},
+				InitContainers:               []corev1.Container{{Name: "init", Image: "busybox@" + dC}},
 				// Two tags of one image are one container.
 				Containers: []corev1.Container{
 					{Name: "router", Image: "ghcr.io/acme/router:v1"},
@@ -674,6 +675,50 @@ func TestBuildWorkloadImageArgsKeepsRoles(t *testing.T) {
 	}
 }
 
+// TestBuildWorkloadImageArgsDeclaresTheServiceAccountVolume: an adopted
+// entry admits the service-account volume exactly when the pod mounts it.
+func TestBuildWorkloadImageArgsDeclaresTheServiceAccountVolume(t *testing.T) {
+	always := corev1.ContainerRestartPolicyAlways
+	for _, automount := range []*bool{nil, new(true), new(false)} {
+		tmpl := templateRunning("busybox@sha256:" + strings.Repeat("b", 64))
+		tmpl.Spec.InitContainers = []corev1.Container{
+			{Name: "prep", Image: "prep@sha256:" + strings.Repeat("c", 64)},
+			{Name: "proxy", Image: "proxy@sha256:" + strings.Repeat("e", 64), RestartPolicy: &always},
+		}
+		tmpl.Spec.AutomountServiceAccountToken = automount
+		workloadAllowlist, err := buildWorkloadImageValues([]adoptedWorkload{{workloadAdoption: workloadAdoption{cwID: "web"}, template: tmpl}}, "", io.Discard, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e := workloadAllowlist.entries["web"]
+		want := automount == nil || *automount
+		setting := "absent"
+		if automount != nil {
+			setting = fmt.Sprint(*automount)
+		}
+		for _, c := range slices.Concat(e.workload.Containers, e.workload.InitContainers) {
+			if got := c.Mounts.ServiceAccount; got != want {
+				t.Errorf("automountServiceAccountToken %s: %s declares the service-account volume = %v, want %v", setting, c.Digest, got, want)
+			}
+		}
+		if len(e.pod) != 2 {
+			t.Fatalf("automountServiceAccountToken %s: pod = %+v, want app and the proxy sidecar", setting, e.pod)
+		}
+		if !e.workload.Diff(e.pod).Describes() {
+			t.Errorf("automountServiceAccountToken %s: entry %+v does not describe its pod %+v", setting, e.workload, e.pod)
+		}
+		if !want {
+			for i := range e.pod {
+				pod := slices.Clone(e.pod)
+				pod[i] = withServiceAccountVolume(pod[i])
+				if e.workload.Diff(pod).Describes() {
+					t.Errorf("automountServiceAccountToken false: entry describes its pod with the service-account volume in %s", pod[i].Digest)
+				}
+			}
+		}
+	}
+}
+
 // templateRunning is a pod template with one container running image.
 func templateRunning(image string) corev1.PodTemplateSpec {
 	return corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "app", Image: image}}}}
@@ -780,8 +825,8 @@ func TestAdoptMeFixtureGetsAnEntry(t *testing.T) {
 	workloads, _ := nestedMap(got, "nriImagePolicy", "bootstrapAllowlist", "workloads")
 	web, _ := nestedMap(workloads, "web")
 	container, _ := web["containers"].([]any)[0].(map[string]any)
-	if !reflect.DeepEqual(container["mounts"], map[string]any{"policy": "deny"}) {
-		t.Fatalf("adopt-me entry = %#v, want empty mounts", got)
+	if !reflect.DeepEqual(container["mounts"], map[string]any{"policy": "deny", "serviceAccount": true}) {
+		t.Fatalf("adopt-me entry = %#v, want no mounts but the service-account volume", got)
 	}
 	// The NRI plugin's tests match this entry against the mounts it observes
 	// on the injected container.

@@ -20,10 +20,10 @@ import (
 	"time"
 
 	"github.com/confidential-dot-ai/attestation-go/remote"
-	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cdschain"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/issuer"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/armtls"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/cdschain"
 )
 
 // T is the gossip interval of every test set.
@@ -154,6 +154,8 @@ func (s *set) boot(slot int, b string) *node {
 				return false, errors.New("no answer")
 			}
 			return m == n.build, nil
+		}, Attest: func(_ context.Context, reportData []byte) ([]byte, error) {
+			return fakeEvidence(measurementOf(n.build), reportData), nil
 		},
 	}, s.store)
 	if err != nil {

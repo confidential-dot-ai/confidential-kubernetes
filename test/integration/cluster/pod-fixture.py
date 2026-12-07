@@ -100,6 +100,8 @@ def main():
         "metadata": {"name": args.name, "namespace": args.namespace},
         "spec": {
             "restartPolicy": "Never",
+            # No fixture calls the Kubernetes API.
+            "automountServiceAccountToken": False,
             "securityContext": {
                 "runAsNonRoot": True,
                 "runAsUser": 1000,

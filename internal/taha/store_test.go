@@ -14,7 +14,7 @@ import (
 	clientv3 "go.etcd.io/etcd/client/v3"
 	"k8s.io/client-go/kubernetes/fake"
 
-	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cdschain"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/cdschain"
 )
 
 // TestStoreContract runs the four calls' contract on every backend; etcd

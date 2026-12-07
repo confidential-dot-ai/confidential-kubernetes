@@ -65,7 +65,16 @@ func (p *plugin) sandboxContainer(launch allowlist.RunningContainer) workloadcla
 // current served allowlist.
 func (p *plugin) exitDecision(sandboxID string, starting workloadclaims.SandboxContainer) exitDecision {
 	snap := p.policy.current()
-	if p.inventory == nil || snap == nil || snap.pulled == nil {
+	if snap == nil || snap.pulled == nil {
+		return exitDecision{undecided: errors.New("no served allowlist or inventory on this node yet")}
+	}
+	return p.decideRecorded(snap, sandboxID, starting)
+}
+
+// decideRecorded decides on snap from the sandbox's workload containers the
+// inventory records, and those starting.
+func (p *plugin) decideRecorded(snap *policySnapshot, sandboxID string, starting ...workloadclaims.SandboxContainer) exitDecision {
+	if p.inventory == nil {
 		return exitDecision{undecided: errors.New("no served allowlist or inventory on this node yet")}
 	}
 	_, reported, known, err := p.inventory.DigestsForSandbox(sandboxID)
@@ -75,9 +84,53 @@ func (p *plugin) exitDecision(sandboxID string, starting workloadclaims.SandboxC
 	if !known {
 		return exitDecision{undecided: fmt.Errorf("the inventory does not know sandbox %s", sandboxID), version: snap.version}
 	}
-	decision := decideExits(snap.pulled, secrets.WorkloadContainers(append(reported, starting)))
+	decision := decideExits(snap.pulled, secrets.WorkloadContainers(append(reported, starting...)))
 	decision.version = snap.version
 	return decision
+}
+
+// heldExitsRevoked says why the allowlist in force no longer grants a pod the
+// exits it holds from entry, or nil while it does. The document alone answers
+// for a removed or narrowed entry; the recorded containers answer whether the
+// pod still matches that entry alone, and a record that cannot be read leaves
+// a grant the document still covers in place.
+func (p *plugin) heldExitsRevoked(sandboxID, entry string, held []exit) error {
+	snap := p.policy.current()
+	if snap == nil || snap.pulled == nil {
+		return nil
+	}
+	declared, ok := snap.pulled.Workloads[entry]
+	if !ok {
+		return fmt.Errorf("allowlist version %d removed entry %q, whose exits the pod holds", snap.version, entry)
+	}
+	if outside := exitsOutside(held, declared.Egress); len(outside) > 0 {
+		return fmt.Errorf("allowlist version %d narrowed entry %q, which no longer declares exit(s) %v the pod holds", snap.version, entry, outside)
+	}
+	decision := p.decideRecorded(snap, sandboxID)
+	switch {
+	case decision.undecided != nil:
+		p.logger.Warn("kept a pod's exits its entry still declares: whether it still matches that entry alone cannot be read",
+			"sandbox", sandboxID, "entry", entry, "allowlist_version", snap.version, "error", decision.undecided)
+		return nil
+	case decision.refusal != nil:
+		return fmt.Errorf("allowlist version %d: %w", snap.version, decision.refusal)
+	case decision.entry != entry:
+		return fmt.Errorf("under allowlist version %d the pod no longer matches entry %q alone, whose exits it holds", snap.version, entry)
+	}
+	return nil
+}
+
+// exitsOutside are the held exits no declared egress covers.
+func exitsOutside(held []exit, declared []allowlist.Egress) []exit {
+	var outside []exit
+	for _, h := range held {
+		if !slices.ContainsFunc(declared, func(e allowlist.Egress) bool {
+			return e.Port == h.Port && e.CIDR.Bits() <= h.Range.Bits() && e.CIDR.Contains(h.Range.Addr())
+		}) {
+			outside = append(outside, h)
+		}
+	}
+	return outside
 }
 
 // recoveredExitDecision decides a running sandbox's exits from the containers

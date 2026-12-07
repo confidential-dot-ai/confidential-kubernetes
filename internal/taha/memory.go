@@ -5,7 +5,7 @@ import (
 	"context"
 	"sync"
 
-	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cdschain"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/cdschain"
 )
 
 // Memory is a Store in this process: tests, and a single replica.

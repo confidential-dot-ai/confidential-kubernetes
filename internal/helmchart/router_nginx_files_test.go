@@ -28,7 +28,7 @@ func TestCloudRouterNginxFilesAreTheWorkerImages(t *testing.T) {
 			t.Errorf("the cloud's %s is not c8s-lib's with %s in place of the worker's directories", name, routerConfigDir)
 		}
 	}
-	want := append(slices.Collect(maps.Keys(lib)), "request-body.conf", "tls.conf")
+	want := append(slices.Collect(maps.Keys(lib)), "proxy-protocol.conf", "request-body.conf", "tls.conf")
 	slices.Sort(want)
 	if got := slices.Sorted(maps.Keys(cloud)); !slices.Equal(got, want) {
 		t.Errorf("the cloud ConfigMap holds %v, want c8s-lib's files and its settings %v", got, want)

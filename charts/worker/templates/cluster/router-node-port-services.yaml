@@ -1,0 +1,33 @@
+{{- with .Values.router.nodePorts }}
+{{- /* The front door's NodePorts. Ready routers serve the stable HTTPS port;
+       the revision's pods serve ACME's HTTP-01 challenges and its candidate
+       HTTPS before they are Ready. */}}
+{{- $root := $ }}
+{{- range list
+  (dict "suffix" "https" "port" 443 "target" "https" "nodePort" .https "revision" false)
+  (dict "suffix" "acme" "port" 80 "target" "http" "nodePort" .acme "revision" true)
+  (dict "suffix" "candidate" "port" 443 "target" "https" "nodePort" .candidate "revision" true) }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "router.fullname" $root }}-{{ .suffix }}
+  namespace: {{ include "c8s.routerMeshNamespace" $root }}
+  labels:
+    {{- include "router.labels" $root | nindent 4 }}
+spec:
+  type: NodePort
+  publishNotReadyAddresses: {{ .revision }}
+  ports:
+    - port: {{ .port }}
+      targetPort: {{ .target }}
+      nodePort: {{ .nodePort }}
+      protocol: TCP
+      name: {{ .target }}
+  selector:
+    {{- include "router.selectorLabels" $root | nindent 4 }}
+    {{- if .revision }}
+    {{- include "router.revisionLabel" $root | nindent 4 }}
+    {{- end }}
+{{- end }}
+{{- end }}

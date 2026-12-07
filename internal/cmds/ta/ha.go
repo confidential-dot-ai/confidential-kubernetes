@@ -6,6 +6,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -18,10 +19,11 @@ import (
 
 	etcdyaml "go.etcd.io/etcd/client/v3/yaml"
 
+	agarmtls "github.com/confidential-dot-ai/attestation-go/armtls"
+	"github.com/confidential-dot-ai/attestation-go/attestation/teetypes"
 	"github.com/confidential-dot-ai/attestation-go/refvalues"
 	"github.com/confidential-dot-ai/attestation-go/remote"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/allowlist"
-	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cdschain"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/issuer"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/pendingattestation"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/sandboxledger"
@@ -30,6 +32,8 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/taha"
 	pkgallowlist "github.com/confidential-dot-ai/confidential-kubernetes/pkg/allowlist"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/armtls"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/attestclient"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/cdschain"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/cdspin"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/operatorauth"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/routes"
@@ -98,6 +102,7 @@ func startHA(ctx context.Context, cfg config, mesh *issuer.MeshCA, store *allowl
 		SelfCheck: func(_ context.Context, measurements string) (bool, error) {
 			return ownBuildPasses(serving, measurements, cfg.attestationApiURL)
 		},
+		Attest:         attestReportData(cfg.attestationApiURL),
 		StoreTimeout:   cfg.ha.storeTimeout,
 		InputConfigMap: cfg.measured.HA.InputConfigMap,
 		Validate:       func(b cdschain.Body) error { return validateEntry(b, cfg.measured.PodImages, mesh, store) },
@@ -441,4 +446,26 @@ func haSecrets(ha *taconfig.HA, images []remote.ImagePin, hosts workloadclaims.C
 		return true, ""
 	}
 	return secretsEnabled(images, hosts)
+}
+
+// attestReportData returns this replica's evidence over report data from its
+// attestation API, as a platform-tagged evidence envelope.
+func attestReportData(attestationAPI string) func(context.Context, []byte) ([]byte, error) {
+	client := attestclient.NewClient("")
+	return func(ctx context.Context, reportData []byte) ([]byte, error) {
+		resp, err := client.GenerateEvidenceContext(ctx, attestationAPI, reportData)
+		if err != nil {
+			return nil, err
+		}
+		envelope := teetypes.AttestationEvidence{
+			Platform: teetypes.NormalizePlatform(string(resp.Platform)),
+			Evidence: resp.Evidence,
+		}
+		if envelope.Platform.Family() == teetypes.FamilyTDX && !envelope.Platform.HasVTPMQuote() {
+			// Without the event log, as in a certificate: the quote carries
+			// the registers.
+			return agarmtls.EvidenceForExtension(envelope)
+		}
+		return json.Marshal(envelope)
+	}
 }

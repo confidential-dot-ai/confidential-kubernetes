@@ -143,6 +143,37 @@ c8s ta verify https://<TA_ADDRESS> --image-policy-file ta-pin.json
 "Check the routes" below. Add `--server-name <HOST>` when the name you dial is
 not the name the endpoint serves, as through a port-forward.
 
+## Verify with nothing but the router's address
+
+A router publishes what a client needs to verify its cluster: its Trust
+Authority's chain at `/.well-known/c8s/log` and the Trust Authority's evidence
+over its mesh CA key at `/.well-known/c8s/ca-evidence`. Name the Trust
+Authority images you accept, which a release publishes, and nothing of the
+deployment:
+
+```sh
+c8s measurements derive --tee tdx --out ta-images.json ta-guest
+c8s verify https://ROUTER_HOST --mode attest-lb --ta-images ta-images.json
+```
+
+`ta-guest` is the directory holding the `manifest.json` of the release's
+Trust Authority image, fetched as in
+[Derive the pins yourself](#derive-the-pins-yourself).
+
+The run verifies the chain from its genesis under the rules replicas apply,
+and requires one of `--operator-keys` to have signed the genesis: anyone can
+run an accepted Trust Authority image under a chain of their own, so only
+the operator's signature makes the chain your cluster's. It then requires the evidence to name that genesis and a head the chain holds,
+to carry exactly one CA certificate, of the genesis CA key, to verify against
+a build the chain accepts whose image `--ta-images` names, and to be at most
+30 minutes old. A router serves the chain only with route publication on
+([ta-ha.md](ta-ha.md#public-chain-and-mesh-ca-evidence)). It then runs the router check above
+with the mesh CA, node image pins, allowlist and route digest of the chain in
+place of `--mesh-ca`, `--image-policy-file`, `--allowlist` and
+`--route-digest`, which it refuses beside `--ta-images`. The verdict says the
+router is your operator's cluster's and runs code its Trust Authority, of an
+accepted image, admits.
+
 ## Require a current Intel TCB on TDX
 
 `c8s verify` requires Intel to rate each TDX VM `UpToDate` by default.

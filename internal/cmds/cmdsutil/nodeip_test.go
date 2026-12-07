@@ -6,6 +6,8 @@ import (
 	"net"
 	"testing"
 	"time"
+
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/taidentity"
 )
 
 // A component restarts once the node address it dials is replaced, but not on
@@ -77,7 +79,7 @@ func TestPrimaryIPv4FollowsTheHostRoute(t *testing.T) {
 	}{
 		{name: "the host's route", chosen: "192.0.2.9", want: "192.0.2.9"},
 		{name: "no default route", chooseErr: errors.New("no default route"), wantErr: nil},
-		{name: "an IPv6 route", chosen: "2001:db8::1", wantErr: ErrNotIPv4},
+		{name: "an IPv6 route", chosen: "2001:db8::1", wantErr: taidentity.ErrNotIPv4},
 		{name: "a loopback route", chosen: "127.0.0.1", wantErr: ErrNotRoutableIPv4},
 		{name: "the unspecified address", chosen: "0.0.0.0", wantErr: ErrNotRoutableIPv4},
 	} {

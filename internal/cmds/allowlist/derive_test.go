@@ -608,6 +608,12 @@ func TestDeriveAddsInjectedMounts(t *testing.T) {
 			want:       exact(config, secrets),
 		},
 		{
+			name:       "file declares the service-account volume",
+			object:     annotatedDeployJSON(withSecrets),
+			mountsFile: `{"policy":"deny","serviceAccount":true}`,
+			want:       pkgallowlist.MountPolicy{Policy: pkgallowlist.PolicyExact, Rules: []pkgallowlist.MountRule{secrets}, ServiceAccount: true},
+		},
+		{
 			name:       "file already lists the secrets mount",
 			object:     annotatedDeployJSON(withSecrets),
 			mountsFile: `{"policy":"exact","rules":[{"destination":"/run/c8s/secrets","kind":"emptyDir"}]}`,

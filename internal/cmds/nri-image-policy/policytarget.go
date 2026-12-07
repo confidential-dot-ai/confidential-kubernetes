@@ -32,8 +32,9 @@ func policyTargetFor(cfg *config, plugin *plugin) policyTarget {
 // running containers to the plugin's deferred startup check.
 type nodeTarget struct {
 	store *policyStore
-	// recheckRunning ends the pods whose component sets have ended and kills
-	// the single containers the policy no longer admits.
+	// recheckRunning ends the pods whose component sets have ended or whose
+	// exits the policy no longer grants, and kills the single containers it
+	// no longer admits.
 	recheckRunning func(context.Context)
 }
 

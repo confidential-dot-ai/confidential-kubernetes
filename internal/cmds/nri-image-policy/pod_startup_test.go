@@ -386,7 +386,7 @@ func podBootstrapContainer(pod *api.PodSandbox, id, name, digest string) *api.Co
 	ctr.User = &api.User{Uid: workloadclaims.CredentialsUID}
 	ctr.Annotations = map[string]string{annotationImageName: "image@" + digest}
 	ctr.Mounts = slices.DeleteFunc(ctr.Mounts, func(m *api.Mount) bool {
-		return m.Destination == serviceAccountDestination
+		return m.Destination == allowlist.ServiceAccountDestination
 	})
 	for _, m := range ctr.Mounts {
 		m.Source = strings.ReplaceAll(m.Source, testPodUID, pod.Uid)

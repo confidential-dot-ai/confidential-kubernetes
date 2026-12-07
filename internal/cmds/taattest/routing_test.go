@@ -28,7 +28,6 @@ import (
 
 	"github.com/fxamacker/cbor/v2"
 
-	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/cmdsutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/credvolume"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/issuer"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/routing"
@@ -38,6 +37,7 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/operatorauth"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/overenc"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/routes"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/taidentity"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/types"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/workloadclaims"
 )
@@ -644,8 +644,8 @@ func TestW6OperatorKeySource(t *testing.T) {
 func TestRoutingRefusesAnUnpinnedTA(t *testing.T) {
 	cfg := routedRunConfig(t, freePort(t))
 	cfg.routing.imagePolicyFile = ""
-	if _, err := newRoutingEngine(cfg, NewBindings(), slog.New(slog.DiscardHandler)); !errors.Is(err, cmdsutil.ErrTAPinUnbound) {
-		t.Fatalf("newRoutingEngine() = %v, want errors.Is cmdsutil.ErrTAPinUnbound", err)
+	if _, err := newRoutingEngine(cfg, NewBindings(), slog.New(slog.DiscardHandler)); !errors.Is(err, taidentity.ErrPinUnbound) {
+		t.Fatalf("newRoutingEngine() = %v, want errors.Is taidentity.ErrPinUnbound", err)
 	}
 }
 

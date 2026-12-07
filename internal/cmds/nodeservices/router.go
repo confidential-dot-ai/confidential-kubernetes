@@ -3,12 +3,14 @@ package nodeservices
 import (
 	"fmt"
 	"net/mail"
+	"net/netip"
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/spf13/pflag"
 
-	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/cmdsutil"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/dnsname"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/types"
 )
 
@@ -22,6 +24,10 @@ type Router struct {
 	// MaxRequestBodyBytes caps an application request body on the public
 	// listener; 0 keeps DefaultMaxRequestBodyBytes.
 	MaxRequestBodyBytes uint64 `yaml:"maxRequestBodyBytes,omitempty" json:"max_request_body_bytes,omitempty"`
+	// ProxyProtocolPeers are the CIDRs of the L4 proxies whose PROXY header
+	// nginx takes the client address from; empty trusts none. The address
+	// feeds only rate limits and forwarded headers.
+	ProxyProtocolPeers []string `yaml:"proxyProtocolPeers,omitempty" json:"proxy_protocol_peers,omitempty"`
 }
 
 // DefaultMaxRequestBodyBytes is the router's application request body cap
@@ -38,17 +44,22 @@ func (r Router) RequestBodyLimit() uint64 {
 
 // Empty reports whether the block sets no field.
 func (r Router) Empty() bool {
-	return len(r.Hostnames) == 0 && r.ACMEEmail == "" && r.ACMEDirectoryURL == "" && r.MaxRequestBodyBytes == 0
+	return len(r.Hostnames) == 0 && r.ACMEEmail == "" && r.ACMEDirectoryURL == "" && r.MaxRequestBodyBytes == 0 &&
+		len(r.ProxyProtocolPeers) == 0
 }
 
 // maxStagedHostnames bounds the hostnames file staging writes, and with it
 // the names one certificate is ordered for.
 const maxStagedHostnames = 100
 
+// maxProxyProtocolPeers bounds the trusted PROXY peers.
+const maxProxyProtocolPeers = 64
+
 // ValidRouter is a router block staging can publish: every field has been
 // checked by Validate, which is the only way to hold one.
 type ValidRouter struct {
 	router Router
+	peers  []netip.Prefix
 }
 
 // Validate accepts a router block the baked router can serve.
@@ -57,7 +68,7 @@ func (r Router) Validate() (ValidRouter, error) {
 		return ValidRouter{}, fmt.Errorf("router.hostnames lists more than %d names", maxStagedHostnames)
 	}
 	for _, name := range r.Hostnames {
-		if err := cmdsutil.ValidateHostname(name); err != nil {
+		if err := dnsname.Validate(name); err != nil {
 			return ValidRouter{}, fmt.Errorf("router.hostnames: %w", err)
 		}
 	}
@@ -79,7 +90,40 @@ func (r Router) Validate() (ValidRouter, error) {
 			return ValidRouter{}, fmt.Errorf("router.acmeDirectoryURL %w", err)
 		}
 	}
-	return ValidRouter{router: r}, nil
+	peers, err := parseProxyProtocolPeers(r.ProxyProtocolPeers)
+	if err != nil {
+		return ValidRouter{}, fmt.Errorf("router.proxyProtocolPeers: %w", err)
+	}
+	return ValidRouter{router: r, peers: peers}, nil
+}
+
+// parseProxyProtocolPeers accepts distinct IPv4 or IPv6 CIDRs, each written
+// in its canonical form, none covering every address.
+func parseProxyProtocolPeers(peers []string) ([]netip.Prefix, error) {
+	if len(peers) > maxProxyProtocolPeers {
+		return nil, fmt.Errorf("lists more than %d CIDRs", maxProxyProtocolPeers)
+	}
+	parsed := make([]netip.Prefix, 0, len(peers))
+	for _, raw := range peers {
+		p, err := netip.ParsePrefix(raw)
+		if err != nil {
+			return nil, err
+		}
+		if p.Addr().Is4In6() {
+			return nil, fmt.Errorf("%q is IPv4-mapped, which no IPv4 peer matches; write it as IPv4", raw)
+		}
+		if canonical := p.Masked(); canonical != p || canonical.String() != raw {
+			return nil, fmt.Errorf("%q is not canonical, write %q", raw, canonical.String())
+		}
+		if p.Bits() == 0 {
+			return nil, fmt.Errorf("%q trusts every address", raw)
+		}
+		if slices.Contains(parsed, p) {
+			return nil, fmt.Errorf("lists %q twice", raw)
+		}
+		parsed = append(parsed, p)
+	}
+	return parsed, nil
 }
 
 // bareEmail reports whether s is one address and nothing else: no display
@@ -117,6 +161,7 @@ func BindRouterFlags(f *pflag.FlagSet, router *Router) {
 	f.StringVar(&router.ACMEEmail, "acme-email", "", "contact email for the router's ACME account (requires --router-hostname)")
 	f.StringVar(&router.ACMEDirectoryURL, "acme-directory-url", "", "ACME directory URL, e.g. a staging directory for tests (requires --router-hostname; default Let's Encrypt)")
 	f.Uint64Var(&router.MaxRequestBodyBytes, "router-max-request-body-bytes", 0, "largest application request body the router accepts, in bytes (default 1048576)")
+	f.StringArrayVar(&router.ProxyProtocolPeers, "router-proxy-protocol-peer", nil, "CIDR of an L4 proxy whose PROXY header the router's PROXY listeners trust for the client address; repeatable")
 }
 
 // RouterTLSSnippetDir is where the node image installs tls-ta.conf and
@@ -141,6 +186,7 @@ const (
 	routerACMEDirectoryOutput = "router/acme-directory-url"
 	routerModeOutput          = "router/front-door-mode"
 	routerRequestBodyOutput   = "router/request-body.conf"
+	routerProxyProtocolOutput = "router/proxy-protocol.conf"
 )
 
 // routerOutputNames are those files, the set both RouterOutputs writes and
@@ -152,6 +198,7 @@ var routerOutputNames = []string{
 	routerACMEDirectoryOutput,
 	routerModeOutput,
 	routerRequestBodyOutput,
+	routerProxyProtocolOutput,
 }
 
 // RouterOutputs are the router's public inputs from router, a document's
@@ -185,5 +232,24 @@ func (v ValidRouter) outputs() map[string][]byte {
 		routerModeOutput:          []byte(string(mode) + "\n"),
 		// nginx includes this in its application location.
 		routerRequestBodyOutput: []byte(fmt.Sprintf("client_max_body_size %d;\n", router.RequestBodyLimit())),
+		// nginx includes this at http level.
+		routerProxyProtocolOutput: proxyProtocolConf(v.peers),
 	}
+}
+
+// proxyProtocolConf is proxy-protocol.conf for peers: nginx takes the client
+// address from the PROXY header of a TCP peer inside one of them, and sets
+// $trusted_proxy_peer to 1 for such a peer. Every line is netip output, so
+// no peer can carry nginx syntax.
+func proxyProtocolConf(peers []netip.Prefix) []byte {
+	var b strings.Builder
+	for _, p := range peers {
+		fmt.Fprintf(&b, "set_real_ip_from %s;\n", p)
+	}
+	b.WriteString("geo $realip_remote_addr $trusted_proxy_peer {\n    default 0;\n")
+	for _, p := range peers {
+		fmt.Fprintf(&b, "    %s 1;\n", p)
+	}
+	b.WriteString("}\n")
+	return []byte(b.String())
 }

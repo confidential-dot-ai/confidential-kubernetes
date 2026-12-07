@@ -23,7 +23,7 @@ const (
 const testSetVersion = "0.43.0"
 
 // routerHostPorts are the router entry's host ports, as the chart seeds them.
-const routerHostPorts = `"hostPorts":[{"protocol":"TCP","hostPort":443,"containerPort":8443},{"protocol":"TCP","hostPort":80,"containerPort":8080}]`
+const routerHostPorts = `"hostPorts":[{"protocol":"TCP","hostPort":443,"containerPort":8443},{"protocol":"TCP","hostPort":80,"containerPort":8080},{"protocol":"TCP","hostPort":8444,"containerPort":8444},{"protocol":"TCP","hostPort":8081,"containerPort":8081}]`
 
 // volumedContainer is the volumed DaemonSet's container, as the chart seeds
 // it: one launch pinned whole, its environment matched by name.
@@ -105,8 +105,8 @@ func TestComponentSetFileCarriesTheTemplateAndTheRouter(t *testing.T) {
 	if !reflect.DeepEqual(set.Entries[testRouterEntry], router.Workloads[testRouterEntry]) {
 		t.Errorf("router entry =\n%+v\nwant the seed's\n%+v", set.Entries[testRouterEntry], router.Workloads[testRouterEntry])
 	}
-	if len(set.Entries[testRouterEntry].HostPorts) != 2 {
-		t.Errorf("router host ports = %v, want the seed's two", set.Entries[testRouterEntry].HostPorts)
+	if len(set.Entries[testRouterEntry].HostPorts) != 4 {
+		t.Errorf("router host ports = %v, want the seed's four", set.Entries[testRouterEntry].HostPorts)
 	}
 }
 

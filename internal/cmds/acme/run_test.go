@@ -3,6 +3,7 @@ package acme
 import (
 	"context"
 	"net"
+	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
@@ -48,6 +49,7 @@ func TestRunIssuesAndInstalls(t *testing.T) {
 	publication := newRoutePublication(t)
 	publication.apply(t, "route.example")
 
+	readyPort := freePort(t)
 	credentials := t.TempDir()
 	certDir := filepath.Join(credentials, "tls")
 	keyDir := filepath.Join(credentials, "key")
@@ -57,6 +59,7 @@ func TestRunIssuesAndInstalls(t *testing.T) {
 		email:         "ops@example.com",
 		challengePort: port,
 		httpPort:      serverPort(t, frontDoor.URL),
+		readyPort:     readyPort,
 		certDir:       certDir,
 		keyDir:        keyDir,
 		logLevel:      "debug",
@@ -91,6 +94,15 @@ func TestRunIssuesAndInstalls(t *testing.T) {
 	if info.Mode().Perm() != keyMode {
 		t.Fatalf("key mode = %v, want %v", info.Mode().Perm(), os.FileMode(keyMode))
 	}
+	// The issued leaf makes the pod Ready.
+	resp, err := http.Get("http://127.0.0.1:" + strconv.Itoa(readyPort) + "/servingz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /servingz with the issued leaf = %d, want %d", resp.StatusCode, http.StatusOK)
+	}
 
 	stop()
 	select {
@@ -109,5 +121,60 @@ func TestRunValidatesConfig(t *testing.T) {
 	cfg.domains = []string{"-bad-"}
 	if err := run(t.Context(), cfg); err == nil {
 		t.Fatal("run accepted an invalid domain")
+	}
+}
+
+// The pod is not Ready while the front door serves the bootstrap placeholder:
+// with no issuance, /readyz lets nginx start but /servingz stays 503.
+func TestRunServingzWaitsForIssuance(t *testing.T) {
+	port := freePort(t)
+	readyPort := freePort(t)
+	frontDoor := httptest.NewServer(httputil.NewSingleHostReverseProxy(&url.URL{
+		Scheme: "http",
+		Host:   "127.0.0.1:" + strconv.Itoa(port),
+	}))
+	t.Cleanup(frontDoor.Close)
+	directory := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "down", http.StatusInternalServerError)
+	}))
+	t.Cleanup(directory.Close)
+
+	credentials := t.TempDir()
+	cfg := config{
+		domains:       []string{"lb.example.com"},
+		directoryURL:  directory.URL,
+		challengePort: port,
+		httpPort:      serverPort(t, frontDoor.URL),
+		readyPort:     readyPort,
+		certDir:       filepath.Join(credentials, "tls"),
+		keyDir:        filepath.Join(credentials, "key"),
+		logLevel:      "debug",
+	}
+	ctx, stop := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- runWith(ctx, cfg, testPublicProbeClient(t, frontDoor.URL)) }()
+
+	status := func(path string) int {
+		resp, err := http.Get("http://127.0.0.1:" + strconv.Itoa(readyPort) + path)
+		if err != nil {
+			return 0
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for status("/readyz") != http.StatusOK {
+		if time.Now().After(deadline) {
+			t.Fatal("/readyz never reported the placeholder written")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if got := status("/servingz"); got != http.StatusServiceUnavailable {
+		t.Fatalf("GET /servingz with the placeholder = %d, want %d", got, http.StatusServiceUnavailable)
+	}
+
+	stop()
+	if err := <-done; err != nil {
+		t.Fatalf("run: %v", err)
 	}
 }

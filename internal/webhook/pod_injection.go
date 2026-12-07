@@ -40,6 +40,12 @@ func certContainer(inj *injection, cfg Config) corev1.Container {
 		"--renew-interval=" + inj.Cert.RenewInterval.String(),
 		"--continue-on-initial-error",
 	}
+	if inj.WorkloadID != "" {
+		// The leaf must name the workload before the router can reach the
+		// pod: get-cert keeps polling until it does, and the mesh endpoint
+		// reports the pod unready meanwhile.
+		args = append(args, "--expected-workload="+inj.WorkloadID)
+	}
 	args = append(args, discoveryArgs(inj.Discovery)...)
 	if inj.Verbose {
 		args = append(args, "--verbose")

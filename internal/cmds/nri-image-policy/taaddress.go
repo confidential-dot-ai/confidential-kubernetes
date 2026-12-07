@@ -9,6 +9,7 @@ import (
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/cmdsutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/allowlist"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/taidentity"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/workloadclaims"
 )
 
@@ -75,7 +76,7 @@ func bindCredentialRole(cfg *config) error {
 		// role; one that injects none needs no binding (prepareTAAddress).
 		return nil
 	}
-	_, port, err := cmdsutil.SplitTAAddress(cfg.taAddress)
+	_, port, err := taidentity.SplitAddress(cfg.taAddress)
 	if err != nil {
 		return err
 	}

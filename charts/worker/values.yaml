@@ -28,6 +28,16 @@ operator:
     ## `c8s worker control-plane render --pod-cvm-provider` sets it.
     enabled: false
 
+router:
+  ## A surge pod needs a second eligible worker; with one it stays Pending.
+  rollingUpdate: false
+  ## nodePorts publishes the router on NodePorts instead of host ports, which
+  ## rolls it as rollingUpdate does, on one eligible worker as well:
+  ##   revision: the pod template's revision label, new for each roll
+  ##   https, acme, candidate: the NodePorts of the Ready routers' HTTPS, and
+  ##     of the revision's HTTP and HTTPS whether Ready or not
+  ## `c8s worker control-plane render --router-node-ports` sets it.
+
 controlPlane:
   webhook:
     ## The operator serves its webhooks beside the workers' API server.

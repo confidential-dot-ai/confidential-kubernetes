@@ -15,12 +15,13 @@ import (
 	"github.com/confidential-dot-ai/attestation-go/attestation/teetypes"
 	"github.com/confidential-dot-ai/attestation-go/refvalues"
 	"github.com/confidential-dot-ai/attestation-go/remote"
-	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cdschain"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/cmdsutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/initdata"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/yamlutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/allowlist"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/cdschain"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/operatorauth"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/taidentity"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/workloadclaims"
 )
 
@@ -60,7 +61,7 @@ func (h *HA) validate(cluster string) error {
 	if h == nil {
 		return nil
 	}
-	if err := cmdsutil.ValidateCDSEndpoints(h.Endpoints); err != nil {
+	if err := taidentity.ValidateEndpoints(h.Endpoints); err != nil {
 		return fmt.Errorf("ha.endpoints: %w", err)
 	}
 	if h.InputConfigMap != "" && (len(validation.IsDNS1123Subdomain(h.InputConfigMap)) != 0 || strings.HasPrefix(h.InputConfigMap, "cds-"+cluster+"-")) {
