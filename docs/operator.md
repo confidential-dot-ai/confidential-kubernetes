@@ -103,7 +103,11 @@ cannot register the plugin with. It also refuses nodes reporting a containerd
 below 2.3, the first release that passes a container's user to NRI plugins:
 without it the admission plugin reads every container as uid 0, which holds no
 mesh role, and refuses the router and every confidential pod. GKE ships
-containerd 2.3 from 1.37.1-gke.1552000 on. Both checks read what the nodes
+containerd 2.3 from 1.37.1-gke.1552000 on. Install warns about, but does not
+refuse, nodes running containerd 2.3 before 2.3.8 or 2.4 before 2.4.3. That
+containerd ignores the plugin's NRI failure policy, so a container whose start
+check times out still starts there, and the plugin stops it only when it next
+synchronizes ([guarantees.md](guarantees.md)). These checks read what the nodes
 report while install runs, so a node joining a cluster later shows up as
 refused pods instead.
 

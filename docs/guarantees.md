@@ -60,7 +60,12 @@ policy keeps host namespaces away from tenant pods
   plugin does not answer it in time. On the measured node image, `c8s-runc`
   then refuses the start
   ([node-exec-mode.md](node-exec-mode.md#start-records)). On `aks` and `gke`,
-  that start runs on the create-time verdict.
+  that start runs on the create-time verdict, and the plugin stops the
+  container when it next synchronizes with the runtime. A plugin the runtime
+  dropped reconnects there only at the next containerd restart, so the
+  container runs until then. containerd 2.3.8, 2.4.3, and later refuse a start
+  the plugin does not answer in time, but not one sent while it is
+  disconnected.
 - **Base allowlist**: the entries the plugin holds in its own boot config, so a
   node admits the platform before the TA is reachable.
 - **Host privilege**: the measured node image refuses host namespaces, binds,
