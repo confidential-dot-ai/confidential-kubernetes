@@ -191,6 +191,18 @@ func writeStartRecord(t *testing.T, dir, pid string) {
 	}
 }
 
+// writeOtherStartRecord writes a released record for a container other than
+// startRecordID, so dir exists with no entry for startRecordID.
+func writeOtherStartRecord(t *testing.T, dir string) {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, strings.Repeat("d", 64)), []byte(`{"verityStart":[["1234"]]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // A node container starts only on the start check's admission of its created
 // process, once; a start the plugin missed, and a container create admission
 // never validated, are refused.
@@ -208,6 +220,7 @@ func TestStartRecordNeedsTheStartCheck(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := filepath.Join(t.TempDir(), "starts")
+			writeOtherStartRecord(t, dir)
 			if tc.record != "" {
 				writeStartRecord(t, dir, tc.record)
 			}
@@ -227,8 +240,9 @@ func TestStartRecordNeedsTheStartCheck(t *testing.T) {
 	}
 }
 
-// A record another user could have written, a runtime that cannot identify
-// the created process, and a create-and-start in one step are refused.
+// A record another user could have written, a record directory that is
+// missing or cannot be read, and a runtime that cannot identify the created
+// process are refused.
 func TestStartRecordRefusals(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -261,6 +275,23 @@ func TestStartRecordRefusals(t *testing.T) {
 			if err := os.Chmod(dir, 0o777); err != nil {
 				t.Fatal(err)
 			}
+		}, []string{"start", startRecordID}},
+		{"record directory a file", func(t *testing.T, _ *Wrapper, dir string) {
+			if err := os.RemoveAll(dir); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(dir, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}, []string{"start", startRecordID}},
+		{"record directory unreadable", func(t *testing.T, _ *Wrapper, dir string) {
+			if os.Geteuid() == 0 {
+				t.Skip("root reads a directory whatever its mode")
+			}
+			if err := os.Chmod(dir, 0); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
 		}, []string{"start", startRecordID}},
 		{"no single container ID", func(*testing.T, *Wrapper, string) {}, []string{"start", startRecordID, startRecordID}},
 	} {
@@ -369,6 +400,7 @@ func TestPodStartNeedsGrantAndStartRecord(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := filepath.Join(t.TempDir(), "starts")
+			writeOtherStartRecord(t, dir)
 			if tc.record != "" {
 				writeStartRecord(t, dir, tc.record)
 			}
