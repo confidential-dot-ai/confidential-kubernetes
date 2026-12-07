@@ -168,6 +168,23 @@ func TestParseRefusesAnUndeclaredField(t *testing.T) {
 	}
 }
 
+// Every reader of a launch file (the Trust Authority, a worker's stage, the
+// CLIs) parses its workloads strictly, so this release reads a configuration
+// whose entries declare the service-account volume.
+func TestParseReadsAServiceAccountDeclaration(t *testing.T) {
+	_, operatorPEM := testKey(t)
+	_, anchorPEM := testKey(t)
+	document := testDocument(t, operatorPEM, anchorPEM)
+	document.Workloads = strings.Replace(testWorkloads, `"}]}}}`, `","mounts":{"policy":"deny","serviceAccount":true}}]}}}`, 1)
+	cfg, err := Parse(render(t, document))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Workloads.Workloads["c8s-router"].Containers[0].Mounts.ServiceAccount {
+		t.Fatalf("workloads = %+v, want the declaration", cfg.Workloads.Workloads)
+	}
+}
+
 // A replica set's launch file pins only node images that bind their launch,
 // the rule every nodes entry of its chain follows; a single Trust Authority keeps its
 // unbound pins.

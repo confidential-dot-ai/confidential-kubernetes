@@ -109,6 +109,14 @@ the node's `/dev/null` at `/var/run/nvidia-container-devices/void`. Each counts
 only at its destination from its expected source (this pod's or sandbox's
 directory, or the node's null device): a matching destination proves nothing.
 
+`"serviceAccount": true` on a `deny` or `exact` policy also admits a read-only
+volume of the pod, in memory, at `/var/run/secrets/kubernetes.io/serviceaccount`.
+It is admitted, not required, and `any` takes no `serviceAccount`. A node of
+this release still counts the kubelet's own service-account volume as a
+platform mount, so the member changes nothing for that volume yet; a later
+release admits it only under the member
+([upgrade.md](upgrade.md#the-service-account-declaration)).
+
 A rule has a `destination` (a clean absolute path, unique within the
 container), a `kind`, and for host kinds a `source` and `readOnly`; `exact`
 needs at least one rule.

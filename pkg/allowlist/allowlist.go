@@ -228,6 +228,10 @@ type ArgvPolicy struct {
 type MountPolicy struct {
 	Policy string      `json:"policy" yaml:"policy"`
 	Rules  []MountRule `json:"rules,omitempty" yaml:"rules,omitempty"`
+	// ServiceAccount lets Deny and Exact also admit the pod's service-account
+	// volume (isServiceAccountVolume), whose files the control plane chooses.
+	// It does not require one.
+	ServiceAccount bool `json:"serviceAccount,omitempty" yaml:"serviceAccount,omitempty"`
 }
 
 // MountRule pins one non-platform mount by destination and source kind.
@@ -289,6 +293,10 @@ const (
 
 // DataMountPrefix is reserved for operator-supplied data.
 const DataMountPrefix = "/mnt/c8s-data/"
+
+// ServiceAccountDestination is where the kubelet mounts a pod's
+// service-account volume.
+const ServiceAccountDestination = "/var/run/secrets/kubernetes.io/serviceaccount"
 
 // EnvPolicy constrains the complete OCI launch environment. An absent policy means Any.
 type EnvPolicy struct {
@@ -1244,6 +1252,9 @@ func normalizeMounts(p *MountPolicy) error {
 	case PolicyAny, PolicyDeny, "":
 		if len(p.Rules) != 0 {
 			return fmt.Errorf("%s policy takes no rules", p.Policy)
+		}
+		if p.Policy == PolicyAny && p.ServiceAccount {
+			return fmt.Errorf("any policy takes no serviceAccount: it admits every mount")
 		}
 		if p.Policy == "" {
 			p.Policy = PolicyDeny

@@ -76,6 +76,19 @@ opens one. Stop the pods holding one before rolling volumed back: an older
 volumed cannot adopt the mapping, so it drops the record, and the mapping stays
 open, reported stuck, until the node reboots.
 
+## The service-account declaration
+
+This release reads the `serviceAccount` member of a mounts policy
+([allowlist-entries.md](allowlist-entries.md#mounts)). The entries its chart
+and `c8s install` generate carry no member; a `bootstrapAllowlist.workloads`
+entry you supply reaches the seed as written. A release before this one
+refuses the member wherever it parses strictly: the TA, the `c8s` CLI, and a worker
+staging a document whose TA configuration carries it, which then powers off.
+So add the member to an entry only once the TA, every worker image and every
+CLI run this release or later, and keep it out of any TA configuration
+(`c8s ta config new`) a worker older than this release reads. A rollback below
+this release needs entries and a TA configuration without it.
+
 ## 1. Render the new release's TA seed
 
 Render from the values the upgrade will apply, or the entries you publish are
