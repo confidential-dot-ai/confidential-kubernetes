@@ -41,7 +41,7 @@ other lanes, which keep the ordinary exec path.
 The same wrapper bounds the privileges of a member pod's containers, because the
 node's admission plugin cannot see the privileged flag, `no_new_privs`, or
 user-namespace mappings. The plugin reads capabilities at the start check,
-which the runtime skips when the plugin does not answer. The wrapper then
+which the runtime skips while the plugin is disconnected. The wrapper then
 refuses the start ([Start records](#start-records)), but the floor holds at
 create, before any start check
 ([allowlist-and-capabilities.md](allowlist-and-capabilities.md#host-privilege)).
@@ -144,14 +144,15 @@ The node role keeps its existing admission path.
 ## Start records
 
 On every role, a container starts only once the start check admitted it. The
-runtime skips that check when the plugin times out or disconnects, so the
-wrapper enforces it. Adjustment validation, whose refusal always fails the
+runtime refuses a start the plugin does not answer in time, which also
+disconnects the plugin until it registers again. While it is disconnected the
+runtime skips the check, so the wrapper enforces it. Adjustment validation, whose refusal always fails the
 create, records every container it admits under
 `/run/nri-image-policy-verity-starts`. The start check, once it admitted the
 start, records the created PID there. A start check whose runtime call has
 already ended records nothing. On `start` the wrapper reads the persisted runc
 state and refuses unless the record names that PID, then removes the record.
-A start the runtime sends while the plugin does not answer therefore runs
+A start the runtime sends while the plugin is disconnected therefore runs
 nothing. `run` is refused for a recorded container. The record is removed with
 the container, or when the plugin next synchronizes and the runtime no longer
 lists the container. A record swept while the runtime reported its container

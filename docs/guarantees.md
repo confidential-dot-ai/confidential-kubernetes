@@ -56,11 +56,13 @@ policy keeps host namespaces away from tenant pods
   creation, adjustment validation, and start, and the runtime creates no
   container while it is disconnected: on the measured node image from boot, on
   `aks` from boot once an install has staged the node, and on `gke` once the
-  installer has run on that boot. The runtime skips the start check when the
-  plugin does not answer it in time. On the measured node image, `c8s-runc`
-  then refuses the start
+  installer has run on that boot. The runtime skips the start check while the
+  plugin is disconnected, and, if it predates the NRI failure policy, when the
+  plugin does not answer in time. On the measured node image, the runtime
+  refuses a start the plugin does not answer in time, and `c8s-runc` refuses a
+  start whose check was skipped
   ([node-exec-mode.md](node-exec-mode.md#start-records)). On `aks` and `gke`,
-  that start runs on the create-time verdict.
+  a skipped start runs on the create-time verdict.
 - **Base allowlist**: the entries the plugin holds in its own boot config, so a
   node admits the platform before the TA is reachable.
 - **Host privilege**: the measured node image refuses host namespaces, binds,

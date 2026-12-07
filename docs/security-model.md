@@ -49,9 +49,10 @@ object in the cluster.
 - **Admit a pod running other code**: admission runs in the node CVM below the
   API server, keyed on image digest, at container creation, adjustment
   validation, and start, with the plugin a required validator so nothing is
-  created while it is disconnected. A start the plugin does not answer in time
-  skips the start check: on the measured node image `c8s-runc` refuses it, and
-  on installed enforcement it runs on the create-time verdict
+  created while it is disconnected. On the measured node image, the runtime
+  refuses a start the plugin does not answer in time, and `c8s-runc` refuses a
+  start sent while the plugin is disconnected. On installed enforcement, a start
+  the plugin does not answer runs on the create-time verdict
   ([node-exec-mode.md](node-exec-mode.md#start-records)). A pull applies only at or above the version last
   applied, so withholding one restores no laxer policy while that plugin lives
   ([allowlist-and-capabilities.md](allowlist-and-capabilities.md#where-and-when-it-is-checked));
