@@ -440,6 +440,7 @@ func TestServiceAccountVolumeNeedsADeclaration(t *testing.T) {
 		{"declared, on unknown storage", declaredDeny, []ObservedMount{with(func(m *ObservedMount) { m.Storage = MountUnknown })}, false},
 		{"declared, below the path", declaredDeny, []ObservedMount{with(func(m *ObservedMount) { m.Destination = ServiceAccountDestination + "/token" })}, false},
 		{"declared, a host bind", declaredDeny, []ObservedMount{with(func(m *ObservedMount) { m.Class = MountHost })}, false},
+		{"declared, an emptyDir", declaredDeny, []ObservedMount{with(func(m *ObservedMount) { m.Class = MountEmptyDir })}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := containerWith(t, tc.policy, EnvPolicy{Policy: PolicyAny})

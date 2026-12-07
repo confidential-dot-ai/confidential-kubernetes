@@ -112,7 +112,9 @@ only at its destination from its expected source (this pod's or sandbox's
 directory, or the node's null device): a matching destination proves nothing.
 
 `"serviceAccount": true` on a `deny` or `exact` policy also admits a read-only
-volume of the pod, in memory, at `/var/run/secrets/kubernetes.io/serviceaccount`.
+volume of the pod other than an `emptyDir`, in memory, at
+`/var/run/secrets/kubernetes.io/serviceaccount`; an `emptyDir` there needs an
+`emptyDir` rule, as anywhere else.
 It is admitted, not required, and `any` takes no `serviceAccount`. On this
 release a `kube-api-access-…` projected volume there is a platform mount either
 way, so for it the member changes nothing yet; a later release admits it only
@@ -433,7 +435,8 @@ Lint errors are documents that cannot work — a component executable with
 `args`, `mounts`, or `env` left open, a loader variable left to the host, a
 pinned `PATH`, `LD_LIBRARY_PATH`, `PYTHONPATH`, or `NODE_PATH` whose search
 path overlaps a `data` or `host` mount, two entries no running set can tell
-apart, and an entry another entry shadows. Warnings are judgements: an entry
+apart, and an entry another entry shadows, which an entry declaring
+`serviceAccount` does to the same entry without it. Warnings are judgements: an entry
 with no containers, a `command: deny` container, a shared digest widened to
 `any`, a tag-form label, a root-subtree grant, a grant whose containers pin no
 environment value, and a stale chart shape `--seed` names.
