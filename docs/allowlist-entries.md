@@ -102,8 +102,10 @@ A policy constrains the bind mounts in the final OCI specification.
 | `exact` | platform mounts, plus a non-platform set equal to `rules` |
 
 Platform mounts are the node's own, admitted without a rule: `/etc/hosts`,
-`/etc/hostname`, `/etc/resolv.conf`, `/dev/shm`, `/dev/termination-log`, the
-service-account projected volume, the read-only binds the node adds to an
+`/etc/hostname`, `/etc/resolv.conf`, `/dev/shm`, `/dev/termination-log`, a
+projected volume named `kube-api-access-…` at
+`/var/run/secrets/kubernetes.io/serviceaccount` (the one the kubelet's
+service-account admission adds), the read-only binds the node adds to an
 injected pod's credential clients, and the NVIDIA CDI spec's read-only bind of
 the node's `/dev/null` at `/var/run/nvidia-container-devices/void`. Each counts
 only at its destination from its expected source (this pod's or sandbox's
@@ -111,11 +113,14 @@ directory, or the node's null device): a matching destination proves nothing.
 
 `"serviceAccount": true` on a `deny` or `exact` policy also admits a read-only
 volume of the pod, in memory, at `/var/run/secrets/kubernetes.io/serviceaccount`.
-It is admitted, not required, and `any` takes no `serviceAccount`. A node of
-this release still counts the kubelet's own service-account volume as a
-platform mount, so the member changes nothing for that volume yet; a later
-release admits it only under the member
-([upgrade.md](upgrade.md#the-service-account-declaration)).
+It is admitted, not required, and `any` takes no `serviceAccount`. On this
+release a `kube-api-access-…` projected volume there is a platform mount either
+way, so for it the member changes nothing yet; a later release admits it only
+under the member ([upgrade.md](upgrade.md#the-service-account-declaration)).
+Any other read-only, in-memory pod volume at that path, such as a projected
+volume under another name or a Secret volume, already needs the member: without
+it, `deny` and `exact` refuse it. The member means the same in a component-set
+entry, a `nodeService` entry included; the release's own sets carry none.
 
 A rule has a `destination` (a clean absolute path, unique within the
 container), a `kind`, and for host kinds a `source` and `readOnly`; `exact`
