@@ -55,6 +55,7 @@ func (p *plugin) Synchronize(ctx context.Context, pods []*api.PodSandbox, ctrs [
 		return nil, err
 	}
 	p.trackRunning(pods, ctrs)
+	p.stopUnchecked(ctx, cfg, pods, ctrs)
 	p.cvm().noteRegistration(freshRegistration)
 
 	// If not ready yet, defer recovery and the startup check until the Trust Authority init
@@ -110,6 +111,35 @@ func (p *plugin) trackRunning(pods []*api.PodSandbox, ctrs []*api.Container) {
 			continue
 		}
 		p.running.add(pod, ctr)
+	}
+}
+
+// stopUnchecked stops each running container whose start record no start
+// check released: the runtime started it without one, on a timed-out or
+// disconnected start check where no runtime wrapper refuses that start, or
+// around the wrapper. The record is evidence of its own, so the stop waits
+// for no allowlist. The gates are checkExisting's.
+func (p *plugin) stopUnchecked(ctx context.Context, cfg *config, pods []*api.PodSandbox, ctrs []*api.Container) {
+	podByID := podsByID(pods)
+	for _, ctr := range ctrs {
+		pod := podByID[ctr.GetPodSandboxId()]
+		if pod == nil || ctr.GetState() != api.ContainerState_CONTAINER_RUNNING {
+			continue
+		}
+		unchecked, err := p.startUnchecked(ctr)
+		if !unchecked {
+			continue
+		}
+		log := p.logger.With("namespace", pod.GetNamespace(), "pod", pod.GetName(), "container", ctr.GetName())
+		if err != nil {
+			log.Error("cannot read a running container's start record; treating its start as unchecked", "error", err)
+		}
+		if cfg.isExemptNamespace(pod.GetNamespace()) || !cfg.allowlistRevokesRunning() {
+			log.Warn("leaving a running container that started without a completed start check",
+				"exempt_namespace", cfg.isExemptNamespace(pod.GetNamespace()), "enforcing", cfg.allowlistRevokesRunning())
+			continue
+		}
+		p.stopRunning(ctx, pod, ctr, "started without a completed start check")
 	}
 }
 
@@ -276,6 +306,11 @@ func (p *plugin) checkExisting(ctx context.Context, cfg *config, pods []*api.Pod
 		// nothing about what it did. Does not return.
 		if p.escalateOnRestart() {
 			p.boot.fatalExisting(pod, ctr)
+		}
+		// Off the running set since the snapshot: stopUnchecked stopped it, or
+		// it exited.
+		if ctr.GetState() == api.ContainerState_CONTAINER_RUNNING && !p.running.contains(ctr.GetId()) {
+			continue
 		}
 		if p.stopRunning(ctx, pod, ctr, denial) {
 			killed++

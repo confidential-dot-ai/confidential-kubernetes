@@ -258,3 +258,97 @@ func TestSynchronizeSweepsStartRecords(t *testing.T) {
 		}
 	}
 }
+
+// Synchronize stops a running container whose start record no start check
+// released, under checkExisting's gates, and leaves every other container.
+func TestSynchronizeStopsUncheckedRunning(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		state   api.ContainerState
+		record  string // "" for none
+		policy  func(*policyConfig)
+		unsafe  bool // record writable by others
+		denied  bool // the allowlist denies it too
+		stopped bool
+	}{
+		{name: "pending", record: "0", stopped: true},
+		{name: "unreadable", record: "42", unsafe: true, stopped: true},
+		{name: "pending_audit", record: "0", policy: func(c *policyConfig) { c.Mode = ModeAudit }},
+		{name: "pending_enforce_existing_off", record: "0", policy: func(c *policyConfig) { c.EnforceExisting = false }},
+		{name: "pending_exempt_namespace", record: "0", policy: func(c *policyConfig) { c.ExemptNamespaces = []string{"default"} }},
+		{name: "released", record: "42"},
+		{name: "released_denied", record: "42", denied: true, stopped: true},
+		{name: "pending_denied", record: "0", denied: true, stopped: true},
+		{name: "no_record"},
+		{name: "created_pending", state: api.ContainerState_CONTAINER_CREATED, record: "0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, dir, pod, app := startRecordPlugin(t)
+			app.State = api.ContainerState_CONTAINER_RUNNING
+			if tc.state != api.ContainerState_CONTAINER_UNKNOWN {
+				app.State = tc.state
+			}
+			p.startRecords.remove(app.Id)
+			if tc.record != "" {
+				if err := p.startRecords.note(app.Id, [][]string{{tc.record}}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.unsafe {
+				if err := os.Chmod(filepath.Join(dir, app.Id), 0o666); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.policy != nil {
+				tc.policy(&p.cfg.Policy)
+			}
+			if tc.denied {
+				app.Args = []string{"/bin/other"}
+			}
+			var killed []string
+			p.containerd = &fakeContainerd{stop: func(_ context.Context, id string) error {
+				killed = append(killed, id)
+				return nil
+			}}
+			if _, err := p.Synchronize(t.Context(), []*api.PodSandbox{pod}, []*api.Container{app}); err != nil {
+				t.Fatalf("Synchronize(%s) = %v", tc.name, err)
+			}
+			want := []string(nil)
+			if tc.stopped {
+				want = []string{app.Id}
+			}
+			if !slices.Equal(killed, want) {
+				t.Errorf("Synchronize(%s) stopped %v, want %v", tc.name, killed, want)
+			}
+			wantTracked := tc.state != api.ContainerState_CONTAINER_CREATED && !tc.stopped
+			if got := p.running.contains(app.Id); got != wantTracked {
+				t.Errorf("running.contains after Synchronize(%s) = %t, want %t", tc.name, got, wantTracked)
+			}
+		})
+	}
+}
+
+// A start the runtime abandoned keeps its record unreleased, so the plugin
+// that registers next stops the container if the runtime started it anyway.
+func TestAbandonedStartIsStoppedAtNextSynchronize(t *testing.T) {
+	p, dir, pod, app := startRecordPlugin(t)
+	expired, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := p.StartContainer(expired, pod, app); err == nil {
+		t.Fatal("StartContainer(abandoned) = nil, want refused")
+	}
+	next, _, _, _ := startRecordPlugin(t)
+	next.startRecords = newStartRecords(dir)
+	var killed []string
+	next.containerd = &fakeContainerd{stop: func(_ context.Context, id string) error {
+		killed = append(killed, id)
+		return nil
+	}}
+	app.State = api.ContainerState_CONTAINER_RUNNING
+	if _, err := next.Synchronize(t.Context(), []*api.PodSandbox{pod}, []*api.Container{app}); err != nil {
+		t.Fatalf("Synchronize = %v", err)
+	}
+	if !slices.Equal(killed, []string{app.Id}) {
+		t.Errorf("Synchronize after an abandoned start stopped %v, want [%s]", killed, app.Id)
+	}
+}

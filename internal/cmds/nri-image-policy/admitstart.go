@@ -65,8 +65,9 @@ func (p *plugin) CreateContainer(ctx context.Context, pod *api.PodSandbox, ctr *
 // StartContainer tracks the container as running ahead of its admission, so a
 // KillRevoked that follows an allowlist newer than the one admitStart read
 // still sees it. A refusal the runtime received leaves the running set. One
-// it abandoned does not: the runtime may have started the container anyway,
-// and only the runtime wrapper's start record stops that (startrecords.go).
+// it abandoned does not: the runtime may have started the container anyway.
+// The runtime wrapper refuses that start on its unreleased start record, and
+// where no wrapper runs the next Synchronize stops it (stopUnchecked).
 func (p *plugin) StartContainer(ctx context.Context, pod *api.PodSandbox, ctr *api.Container) error {
 	p.running.add(pod, ctr)
 	if err := p.admitStart(ctx, pod, ctr); err != nil {
