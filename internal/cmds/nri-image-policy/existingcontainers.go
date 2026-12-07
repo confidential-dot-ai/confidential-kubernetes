@@ -25,6 +25,9 @@ func (p *plugin) Synchronize(ctx context.Context, pods []*api.PodSandbox, ctrs [
 	if err := p.cvm().refuseLapsedRuntime(); err != nil {
 		return nil, err
 	}
+	if err := p.sweepStartRecords(ctrs); err != nil {
+		p.logger.Warn("cannot remove the start records of containers the runtime no longer lists", "error", err)
+	}
 	// Seed the inventory's sandbox set now, even when the container check is
 	// deferred: sandbox existence needs no allowlist.
 	if p.inventory != nil {

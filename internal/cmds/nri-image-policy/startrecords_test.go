@@ -3,6 +3,7 @@ package nriimagepolicy
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -207,5 +208,53 @@ func TestPodAbandonedStartLeavesNoGrant(t *testing.T) {
 	}
 	if _, ok := p.inventory.containers[ctr.Id]; !ok {
 		t.Error("inventory after an abandoned start lacks the container")
+	}
+}
+
+// Synchronize removes the records of containers the runtime no longer lists
+// and nothing else in the directory: not a record others could have written,
+// and no entry but a regular file.
+func TestSynchronizeSweepsStartRecords(t *testing.T) {
+	p, dir, pod, created := startRecordPlugin(t)
+	created.State = api.ContainerState_CONTAINER_CREATED
+	released := makeCtrWithImageArgs(pod.Id, "released", "registry/repo@"+pushDigestB, []string{"/bin/app"})
+	released.Id = strings.Repeat("a", 64)
+	released.State = api.ContainerState_CONTAINER_RUNNING
+	stale, foreign := strings.Repeat("b", 64), strings.Repeat("f", 64)
+	for id, pid := range map[string]string{released.Id: "7", stale: "0", foreign: "0"} {
+		if err := p.startRecords.note(id, [][]string{{pid}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Chmod(filepath.Join(dir, foreign), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(t.TempDir(), "target")
+	if err := os.WriteFile(target, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link, subdir := filepath.Join(dir, strings.Repeat("1", 64)), filepath.Join(dir, strings.Repeat("2", 64))
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(subdir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Synchronize(t.Context(), []*api.PodSandbox{pod}, []*api.Container{created, released}); err != nil {
+		t.Fatalf("Synchronize = %v", err)
+	}
+	if StartRecorded(dir, stale) {
+		t.Error("Synchronize kept the record of an unlisted container")
+	}
+	if got := startRecord(t, dir, created.Id); !slices.Equal(got, []string{"0"}) {
+		t.Errorf("record of a listed created container after Synchronize = %v, want [0]", got)
+	}
+	if got := startRecord(t, dir, released.Id); !slices.Equal(got, []string{"7"}) {
+		t.Errorf("released record of a listed container after Synchronize = %v, want [7]", got)
+	}
+	for _, path := range []string{link, subdir, target, filepath.Join(dir, foreign)} {
+		if _, err := os.Lstat(path); err != nil {
+			t.Errorf("Synchronize removed %s: %v", path, err)
+		}
 	}
 }

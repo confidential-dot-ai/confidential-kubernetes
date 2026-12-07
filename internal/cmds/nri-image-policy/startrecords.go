@@ -3,6 +3,7 @@ package nriimagepolicy
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -42,6 +43,47 @@ func (p *plugin) releaseStart(ctr *api.Container) error {
 		return errors.New("the start check admitted a container with no created process")
 	}
 	return p.startRecords.note(ctr.GetId(), [][]string{{strconv.FormatUint(uint64(ctr.GetPid()), 10)}})
+}
+
+// sweepStartRecords removes the records of containers the runtime does not
+// list: removed while this plugin was disconnected, or exited or unknown,
+// which containerd's CRI never starts again. Removal grants no start the
+// record withheld.
+func (p *plugin) sweepStartRecords(ctrs []*api.Container) error {
+	if p.startRecords == nil {
+		return nil
+	}
+	dir := p.startRecords.dir
+	if err := requireOwnerOnly(dir, true); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	listed := make(map[string]bool, len(ctrs))
+	for _, ctr := range ctrs {
+		listed[ctr.GetId()] = true
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, entry := range entries {
+		id := entry.Name()
+		if listed[id] || !validContainerID(id) || !entry.Type().IsRegular() {
+			continue
+		}
+		path := filepath.Join(dir, id)
+		if err := requireOwnerOnly(path, false); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // StartRecorded reports whether containerID starts only on a start check's
