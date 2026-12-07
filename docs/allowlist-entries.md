@@ -103,11 +103,20 @@ A policy constrains the bind mounts in the final OCI specification.
 
 Platform mounts are the node's own, admitted without a rule: `/etc/hosts`,
 `/etc/hostname`, `/etc/resolv.conf`, `/dev/shm`, `/dev/termination-log`, the
-service-account projected volume, the read-only binds the node adds to an
-injected pod's credential clients, and the NVIDIA CDI spec's read-only bind of
-the node's `/dev/null` at `/var/run/nvidia-container-devices/void`. Each counts
-only at its destination from its expected source (this pod's or sandbox's
-directory, or the node's null device): a matching destination proves nothing.
+read-only binds the node adds to an injected pod's credential clients, and the
+NVIDIA CDI spec's read-only bind of the node's `/dev/null` at
+`/var/run/nvidia-container-devices/void`. Each counts only at its destination
+from its expected source (this pod's or sandbox's directory, or the node's null
+device): a matching destination proves nothing.
+
+`"serviceAccount": true` on a `deny` or `exact` policy also admits the pod's
+service-account volume: a read-only volume of the pod, in memory, at
+`/var/run/secrets/kubernetes.io/serviceaccount`, where the kubelet mounts its
+projected token, CA bundle and namespace. The control plane chooses that
+volume's files, so declare it only for a container that uses the Kubernetes
+API. It is admitted, not required. Without it, a container that receives the
+volume is refused: a pod that does not need it sets
+`automountServiceAccountToken: false`. `any` takes no `serviceAccount`.
 
 A rule has a `destination` (a clean absolute path, unique within the
 container), a `kind`, and for host kinds a `source` and `readOnly`; `exact`
@@ -176,7 +185,8 @@ Mixed versions: an enforcer that predates a kind refuses the served document
 that carries it, so publish `nodeRootFile` or `fsVerityFile` rules only once
 every node enforcer supports them. An upgraded node keeps working with an older
 TA: the TA decodes the node's inventory leniently and drops the provenance and
-digest, which none of its rules asks for.
+digest, which none of its rules asks for. `serviceAccount` has its own order:
+[upgrade.md](upgrade.md#the-service-account-volume-needs-a-declaration).
 
 ## `capabilities`
 

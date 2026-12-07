@@ -106,7 +106,11 @@ allowlist container:
   memory or encrypted storage, so the component templates use memory
   `emptyDir`s and project their ConfigMaps, which puts them on tmpfs. A `subPath`, an unclean path or another volume source
   fails the render, as does a hostPath under `/var/run`: containerd resolves
-  symlinks in the source, and `/var/run` is `/run` on some nodes only.
+  symlinks in the source, and `/var/run` is `/run` on some nodes only. A
+  container without volume mounts is `deny`. Unless its pod sets
+  `automountServiceAccountToken: false`, the policy also declares the
+  service-account volume (`c8s.mountPolicy`), which the kubelet mounts into
+  every container of the pod.
 - `env` is `match` over every variable the container launches with
   (`c8s.componentEnv`), so a pod cannot add a loader variable such as
   `LD_PRELOAD` or `BASH_ENV`, nor move `PATH`: containerd's `HOSTNAME`

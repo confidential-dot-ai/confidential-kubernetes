@@ -424,9 +424,14 @@ func buildWorkloadImageValues(workloads []adoptedWorkload, upstream string, warn
 				return adoptedAllowlist{}, err
 			}
 			declared := adoptedContainer(digest, ref, mounts[i], exact)
+			declared.Mounts.ServiceAccount = declared.Mounts.Policy != pkgallowlist.PolicyAny && automountsServiceAccount(w.template)
 			init := i >= mains
 			if !init || c.RestartPolicy != nil && *c.RestartPolicy == corev1.ContainerRestartPolicyAlways {
-				e.pod = append(e.pod, observedContainer(digest, mounts[i]))
+				observed := observedContainer(digest, mounts[i])
+				if declared.Mounts.ServiceAccount {
+					observed = withServiceAccountVolume(observed)
+				}
+				e.pod = append(e.pod, observed)
 			}
 			same := func(o pkgallowlist.Container) bool {
 				return o.Digest == declared.Digest && slices.Equal(o.Mounts.Rules, declared.Mounts.Rules)
@@ -488,6 +493,13 @@ func adoptedContainer(digest types.Digest, ref string, dests []string, exact boo
 	return c
 }
 
+// automountsServiceAccount reports whether the kubelet mounts the pod's
+// service-account volume into its containers: unless the template turns it off.
+func automountsServiceAccount(template corev1.PodTemplateSpec) bool {
+	automount := template.Spec.AutomountServiceAccountToken
+	return automount == nil || *automount
+}
+
 // observedContainer is digest running with the memory-backed emptyDirs at
 // dests, as the node reports it. Its argv is unknown to install.
 func observedContainer(digest types.Digest, dests []string) pkgallowlist.RunningContainer {
@@ -496,6 +508,13 @@ func observedContainer(digest types.Digest, dests []string) pkgallowlist.Running
 		mounts = append(mounts, pkgallowlist.ObservedMount{Destination: dest, Class: pkgallowlist.MountEmptyDir, Storage: pkgallowlist.MountMemory})
 	}
 	return pkgallowlist.RunningContainer{Digest: digest.String(), Argv: []string{}, Mounts: mounts}
+}
+
+// withServiceAccountVolume is r also running with the kubelet's service-account volume.
+func withServiceAccountVolume(r pkgallowlist.RunningContainer) pkgallowlist.RunningContainer {
+	volume := pkgallowlist.ObservedMount{Destination: pkgallowlist.ServiceAccountDestination, Class: pkgallowlist.MountData, Storage: pkgallowlist.MountMemory, ReadOnly: true}
+	r.Mounts = append(r.Mounts, volume)
+	return r
 }
 
 func containerValues(c pkgallowlist.Container) map[string]any {
@@ -514,6 +533,9 @@ func containerValues(c pkgallowlist.Container) map[string]any {
 				rules = append(rules, map[string]any{"destination": r.Destination, "kind": string(r.Kind)})
 			}
 			mounts["rules"] = rules
+		}
+		if c.Mounts.ServiceAccount {
+			mounts["serviceAccount"] = true
 		}
 		values["mounts"] = mounts
 	}

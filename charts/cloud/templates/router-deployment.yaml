@@ -3,6 +3,7 @@
 # Keeps the env names fixed for the allowlist's env match (c8s.componentEnv).
 enableServiceLinks: false
 serviceAccountName: {{ include "router.fullname" . }}
+automountServiceAccountToken: false
 terminationGracePeriodSeconds: {{ include "router.terminationGracePeriodSeconds" . }}
 {{- include "c8s.imagePullSecrets" . | nindent 0 }}
 nodeSelector:
@@ -85,6 +86,7 @@ volumes:
       path: {{ include "nri-image-policy.workloadClaimsSocket" . }}
       type: Socket
   {{- include "c8s.attestationApiSocketVolume" . | nindent 2 }}
+  {{- include "router.serviceAccountVolume" . | nindent 2 }}
 securityContext:
   runAsNonRoot: true
   fsGroup: {{ include "c8s.certFsGroup" "" }}

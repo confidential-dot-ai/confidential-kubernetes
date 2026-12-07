@@ -273,16 +273,14 @@ func (p MountPolicy) admitsLaunch(r RunningContainer) bool {
 		return false
 	}
 	if p.Policy == PolicyDeny || p.Policy == "" {
-		return !slices.ContainsFunc(mounts, func(m ObservedMount) bool {
-			return m.Class != MountPlatform
-		})
+		return !slices.ContainsFunc(mounts, p.needsRule)
 	}
 	if p.Policy != PolicyExact {
 		return false
 	}
 	seen := make(map[string]bool, len(p.Rules))
 	for _, mount := range mounts {
-		if mount.Class == MountPlatform {
+		if p.admitsWithoutRule(mount) {
 			continue
 		}
 		if seen[mount.Destination] || !p.admitsMount(mount, slices.Contains(r.verityDeferred, mount.Destination)) {
@@ -291,6 +289,23 @@ func (p MountPolicy) admitsLaunch(r RunningContainer) bool {
 		seen[mount.Destination] = true
 	}
 	return len(seen) == len(p.Rules)
+}
+
+func (p MountPolicy) needsRule(m ObservedMount) bool {
+	return !p.admitsWithoutRule(m)
+}
+
+// admitsWithoutRule reports whether m passes deny and exact without a rule:
+// a platform mount, or the service-account volume the policy declares.
+func (p MountPolicy) admitsWithoutRule(m ObservedMount) bool {
+	return m.Class == MountPlatform || p.ServiceAccount && isServiceAccountVolume(m)
+}
+
+// isServiceAccountVolume reports whether m is a read-only pod volume in
+// memory at the service-account path, as the kubelet mounts its projected
+// service-account volume.
+func isServiceAccountVolume(m ObservedMount) bool {
+	return m.Class == MountData && m.Storage == MountMemory && m.ReadOnly && m.Destination == ServiceAccountDestination
 }
 
 func (p MountPolicy) admitsMount(mount ObservedMount, verityDeferred bool) bool {

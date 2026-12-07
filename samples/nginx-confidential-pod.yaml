@@ -25,6 +25,8 @@ spec:
           type: RuntimeDefault
       # Fixes the variables the kubelet adds to those nginx-env-policy.json names.
       enableServiceLinks: false
+      # nginx does not call the Kubernetes API.
+      automountServiceAccountToken: false
       containers:
         - name: nginx
           # Confidential workloads reference images by digest: the guest pulls

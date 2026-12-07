@@ -266,6 +266,7 @@ nriImagePolicy:
                         rules:
                             - destination: /scratch
                               kind: emptyDir
+                        serviceAccount: true
                 label: ws/deployment/vllm
     image:
         digest: sha256:abababababababababababababababababababababababababababababababab

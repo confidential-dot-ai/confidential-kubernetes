@@ -136,7 +136,8 @@ func launchEnv(t *testing.T, spec corev1.PodSpec, c corev1.Container, imageEnv m
 // entries must admit: tmpfs-backed volumes (memory emptyDirs, Secrets,
 // projected and downward-API volumes) are memory, ConfigMaps, PVCs and disk
 // emptyDirs are of unknown storage, and a hostPath is a host mount of its
-// source. The kubelet and containerd add their platform mounts too.
+// source. The kubelet and containerd add their platform mounts too, and the
+// kubelet the service-account volume unless the pod turns it off.
 func observedMounts(t *testing.T, spec corev1.PodSpec, c corev1.Container) []pkgallowlist.ObservedMount {
 	t.Helper()
 	volumes := map[string]corev1.Volume{}
@@ -144,8 +145,11 @@ func observedMounts(t *testing.T, spec corev1.PodSpec, c corev1.Container) []pkg
 		volumes[v.Name] = v
 	}
 	var out []pkgallowlist.ObservedMount
-	for _, destination := range []string{"/etc/hosts", "/etc/hostname", "/etc/resolv.conf", "/dev/shm", "/dev/termination-log", "/var/run/secrets/kubernetes.io/serviceaccount"} {
+	for _, destination := range []string{"/etc/hosts", "/etc/hostname", "/etc/resolv.conf", "/dev/shm", "/dev/termination-log"} {
 		out = append(out, pkgallowlist.ObservedMount{Destination: destination, Class: pkgallowlist.MountPlatform})
+	}
+	if automountsServiceAccount(spec) {
+		out = append(out, serviceAccountVolume)
 	}
 	for _, m := range c.VolumeMounts {
 		v, ok := volumes[m.Name]
@@ -154,7 +158,7 @@ func observedMounts(t *testing.T, spec corev1.PodSpec, c corev1.Container) []pkg
 		}
 		// The kubelet's host source for a pod volume ends in the volume's
 		// name, which is what an exact rule binds (pkg/allowlist).
-		mount := pkgallowlist.ObservedMount{Destination: m.MountPath, Source: podVolumeSource(m.Name), Volume: m.Name, Class: pkgallowlist.MountData, Storage: pkgallowlist.MountUnknown}
+		mount := pkgallowlist.ObservedMount{Destination: m.MountPath, Source: podVolumeSource(m.Name), Volume: m.Name, Class: pkgallowlist.MountData, Storage: pkgallowlist.MountUnknown, ReadOnly: m.ReadOnly}
 		switch {
 		case v.HostPath != nil:
 			digest, err := pkgallowlist.HostSourceDigest(v.HostPath.Path)
@@ -176,6 +180,20 @@ func observedMounts(t *testing.T, spec corev1.PodSpec, c corev1.Container) []pkg
 		out = append(out, mount)
 	}
 	return out
+}
+
+// serviceAccountVolume is the kubelet's projected service-account volume as the node observes it.
+var serviceAccountVolume = pkgallowlist.ObservedMount{
+	Destination: pkgallowlist.ServiceAccountDestination,
+	Source:      podVolumeSource("kube-api-access-x7k2p"),
+	Volume:      "kube-api-access-x7k2p",
+	Class:       pkgallowlist.MountData,
+	Storage:     pkgallowlist.MountMemory,
+	ReadOnly:    true,
+}
+
+func automountsServiceAccount(spec corev1.PodSpec) bool {
+	return spec.AutomountServiceAccountToken == nil || *spec.AutomountServiceAccountToken
 }
 
 // componentPin is what values.yaml declares for one component image: the
@@ -406,7 +424,7 @@ func checkExactShape(t *testing.T, what string, index *pkgallowlist.Index, diges
 		t.Errorf("%s: admitted with an extra mount", what)
 	}
 	for i, m := range mounts {
-		if m.Class == pkgallowlist.MountPlatform {
+		if m.Class == pkgallowlist.MountPlatform || m.Destination == pkgallowlist.ServiceAccountDestination {
 			continue
 		}
 		if admits(argv, slices.Delete(slices.Clone(mounts), i, i+1)) {

@@ -76,6 +76,24 @@ opens one. Stop the pods holding one before rolling volumed back: an older
 volumed cannot adopt the mapping, so it drops the record, and the mapping stays
 open, reported stuck, until the node reboots.
 
+## The service-account volume needs a declaration
+
+From this release, a node admits a container that receives its pod's
+service-account volume only when the container's entry declares it with
+`"serviceAccount": true` on a `deny` or `exact` mounts policy
+([allowlist-entries.md](allowlist-entries.md#mounts)). The release's seed and
+component set declare it for C8s's own components. Before step 3, add it to
+each entry of yours whose pods mount the volume, or set
+`automountServiceAccountToken: false` on pods that do not use the Kubernetes
+API. An entry with `any` mounts needs nothing.
+
+Upgrade the TA first. An older TA refuses a write that carries the
+declaration, and it names no entry for a pod an upgraded node reports with the
+volume, so that pod gets no workload name and no secret. An older node ignores
+the declaration in workload entries and admits the volume as before. It drops
+a component set that carries the declaration, so keep the previous release's
+set in force until the last node runs the new release, as step 3 says.
+
 ## 1. Render the new release's TA seed
 
 Render from the values the upgrade will apply, or the entries you publish are

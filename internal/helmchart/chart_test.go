@@ -233,6 +233,9 @@ func TestChartNriInstallerRendersSinglePullDaemonSet(t *testing.T) {
 	if got, want := worker.Spec.Template.Labels["app.kubernetes.io/component"], "nri-installer-worker"; got != want {
 		t.Errorf("worker installer pod component label = %q, want %q", got, want)
 	}
+	if automount := worker.Spec.Template.Spec.AutomountServiceAccountToken; automount == nil || *automount {
+		t.Error("worker installer pod mounts the service-account volume, which its plugin-ready entry does not declare")
+	}
 }
 
 // Both admission paths enforce host isolation and Pod security defaults.

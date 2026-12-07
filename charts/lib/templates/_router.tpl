@@ -180,6 +180,9 @@ The router pod's nginx, ta-attest and allowlist-proxy containers. Takes:
     - name: c8s-certs
       mountPath: {{ include "c8s.certDir" $root }}
       readOnly: true
+    - name: kube-api-access-router
+      mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+      readOnly: true
     {{- .attestationApiMounts | nindent 4 }}
     {{- with .taAttestMounts }}
     {{- toYaml . | nindent 4 }}
@@ -226,6 +229,26 @@ The router pod's nginx, ta-attest and allowlist-proxy containers. Takes:
      Takes root and attestationApiURL. */}}
 {{- define "router.allowlistProxyArgs" -}}
 {{- list "allowlist-proxy" "--host=127.0.0.1" (printf "--port=%s" (include "router.allowlistProxyPort" .root)) (printf "--attestation-api-url=%s" .attestationApiURL) | toJson -}}
+{{- end -}}
+
+{{/* The volume the kubelet would project for the router's ServiceAccount.
+     The router pod turns automount off: only ta-attest mounts it. */}}
+{{- define "router.serviceAccountVolume" -}}
+- name: kube-api-access-router
+  projected:
+    sources:
+      - serviceAccountToken:
+          path: token
+      - configMap:
+          name: kube-root-ca.crt
+          items:
+            - key: ca.crt
+              path: ca.crt
+      - downwardAPI:
+          items:
+            - path: namespace
+              fieldRef:
+                fieldPath: metadata.namespace
 {{- end -}}
 
 {{/* The router's ServiceAccount and its pod reader. The router resolves the

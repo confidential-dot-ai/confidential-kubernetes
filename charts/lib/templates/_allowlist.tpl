@@ -142,10 +142,8 @@
 {{- end -}}
 {{- $argsPolicy := dict "policy" "deny" -}}
 {{- if $rest -}}{{- $argsPolicy = dict "policy" "exact" "argv" $rest -}}{{- end -}}
-{{- $mounts := include "c8s.mountRules" (dict "mounts" (default list $c.volumeMounts) "volumes" $volumes "where" $where) | fromJsonArray -}}
 {{- $env := include "c8s.componentEnv" (dict "imageEnv" (get $.envs $digest) "container" $c "where" $where) | fromJson -}}
-{{- $mountPolicy := dict "policy" "deny" -}}
-{{- if $mounts -}}{{- $mountPolicy = dict "policy" "exact" "rules" $mounts -}}{{- end -}}
+{{- $mountPolicy := include "c8s.mountPolicy" (dict "spec" $.spec "container" $c "volumes" $volumes "where" $where) | fromJson -}}
 {{- $shape := dict "digest" $digest "image" (get $.refs $digest) "command" $commandPolicy "args" $argsPolicy "mounts" $mountPolicy "env" $env -}}
 {{- if not (has $shape $out) -}}{{- $out = append $out $shape -}}{{- end -}}
 {{- end -}}
@@ -228,6 +226,30 @@
 {{- end -}}
 {{- end -}}
 {{ dict "policy" "match" "variables" $variables | toJson }}
+{{- end -}}
+
+{{/* The mounts policy of one container of a pod: exact at the rules of its
+     volume mounts (c8s.mountRules), deny without any. It also declares the
+     service-account volume where the container mounts one at
+     /var/run/secrets/kubernetes.io/serviceaccount, or the kubelet mounts it
+     because the pod leaves automountServiceAccountToken on. Takes spec,
+     container, volumes and where, and bind for c8s.mountRules. */ -}}
+{{- define "c8s.mountPolicy" -}}
+{{- $serviceAccountPath := "/var/run/secrets/kubernetes.io/serviceaccount" -}}
+{{- $serviceAccount := ne (toString (dig "automountServiceAccountToken" true .spec)) "false" -}}
+{{- $mounts := list -}}
+{{- range $m := (default list .container.volumeMounts) -}}
+{{- if eq (toString $m.mountPath) $serviceAccountPath -}}
+{{- $serviceAccount = true -}}
+{{- else -}}
+{{- $mounts = append $mounts $m -}}
+{{- end -}}
+{{- end -}}
+{{- $rules := include "c8s.mountRules" (dict "mounts" $mounts "volumes" .volumes "where" .where "bind" .bind) | fromJsonArray -}}
+{{- $policy := dict "policy" "deny" -}}
+{{- if $rules -}}{{- $policy = dict "policy" "exact" "rules" $rules -}}{{- end -}}
+{{- if $serviceAccount -}}{{- $_ := set $policy "serviceAccount" true -}}{{- end -}}
+{{ $policy | toJson }}
 {{- end -}}
 
 {{/* The exact mount rules for one container. containerd resolves symlinks
@@ -670,7 +692,7 @@ null
        declaration that pins its mounts, so the rendered pod's own mount set
        is named beside the open floor entry. */ -}}
 {{- with include "c8s.routerContainerMounts" (dict "root" $root "container" (get $a "container")) -}}
-{{- $pinned := list (dict "digest" $digest "image" $image "role" (get $a "role") "command" (dict "policy" "exact" "argv" (get $a "argv")) "args" (dict "policy" "any") "mounts" (dict "policy" "exact" "rules" (. | fromJsonArray))) -}}
+{{- $pinned := list (dict "digest" $digest "image" $image "role" (get $a "role") "command" (dict "policy" "exact" "argv" (get $a "argv")) "args" (dict "policy" "any") "mounts" (. | fromJson)) -}}
 {{- $_ := set $entries (printf "%s-pinned" $name) (dict "label" $image "initContainers" list "containers" $pinned) -}}
 {{- end -}}
 {{- end -}}
@@ -679,7 +701,7 @@ null
 {{ $entries | toJson }}
 {{- end -}}
 
-{{/* The exact mount rules of one container of the rendered router pod, as
+{{/* The mounts policy of one container of the rendered router pod, as
      JSON, or "" where the router renders no such container. Takes root and
      the container name. */ -}}
 {{- define "c8s.routerContainerMounts" -}}
@@ -693,7 +715,7 @@ null
 {{- end -}}
 {{- range $c := concat (default list $spec.initContainers) (default list $spec.containers) -}}
 {{- if eq (toString $c.name) $name -}}
-{{- include "c8s.mountRules" (dict "mounts" (default list $c.volumeMounts) "volumes" $volumes "where" (printf "router container %s" $name) "bind" true) -}}
+{{- include "c8s.mountPolicy" (dict "spec" $spec "container" $c "volumes" $volumes "where" (printf "router container %s" $name) "bind" true) -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
@@ -799,7 +821,6 @@ null
 {{- end -}}
 {{- end -}}
 {{- $spec := include "router.podSpec" . | fromYaml -}}
-{{- $volumes := default list $spec.volumes -}}
 {{- /* The host ports this pod publishes, which the node holds a pod of this
        entry to (docs/allowlist-and-capabilities.md). */ -}}
 {{- $mappings := list -}}
@@ -814,7 +835,8 @@ null
 {{- $mains := list -}}
 {{- range $init := list true false -}}
 {{- range $c := ternary (default list $spec.initContainers) (default list $spec.containers) $init -}}
-{{- $shapes := include "c8s.podShapes" (dict "name" "router" "spec" (dict "volumes" $volumes "containers" (list $c)) "pins" $pins "envs" $envs "refs" $refs) | fromJsonArray -}}
+{{- $containerSpec := set (omit $spec "initContainers") "containers" (list $c) -}}
+{{- $shapes := include "c8s.podShapes" (dict "name" "router" "spec" $containerSpec "pins" $pins "envs" $envs "refs" $refs) | fromJsonArray -}}
 {{- /* The platform clients of every member pod are dropped before matching
        (internal/secrets.WorkloadContainers), so the entry declares the
        containers this pod runs for its own purpose. */ -}}
