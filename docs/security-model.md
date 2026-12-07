@@ -52,7 +52,8 @@ object in the cluster.
   created while it is disconnected. On the measured node image, the runtime
   refuses a start the plugin does not answer in time, and `c8s-runc` refuses a
   start sent while the plugin is disconnected. On installed enforcement, a start
-  the plugin does not answer runs on the create-time verdict
+  sent while the plugin is disconnected, or one it does not answer in time on a
+  runtime that predates the NRI failure policy, runs on the create-time verdict
   ([node-exec-mode.md](node-exec-mode.md#start-records)). A pull applies only at or above the version last
   applied, so withholding one restores no laxer policy while that plugin lives
   ([allowlist-and-capabilities.md](allowlist-and-capabilities.md#where-and-when-it-is-checked));
