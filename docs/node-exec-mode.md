@@ -136,8 +136,8 @@ start, and NRI disconnection, identity loss, container removal and plugin
 shutdown invalidate those pending.
 
 The sandbox pause process is exempt only when its persisted sandbox annotation
-matches its own container ID. `run` is refused, since it creates and starts with
-no boundary between, and so are OCI hooks at creation, the sandbox's included. A
+matches its own container ID. OCI hooks at creation are refused, the sandbox's
+included. A
 plugin restart means replacing the pod CVM: old permissions are not restored.
 The node role keeps its existing admission path.
 
@@ -152,16 +152,22 @@ start, records the created PID there. A start check whose runtime call has
 already ended records nothing. On `start` the wrapper reads the persisted runc
 state and refuses unless the record names that PID, then removes the record.
 A start the runtime sends while the plugin does not answer therefore runs
-nothing. `run` is refused for a recorded container. The record is removed with
-the container, or when the plugin next synchronizes and the runtime no longer
-lists the container. A record swept while the runtime reported its container
-as unknown does not come back: if a later containerd restart reports that
-container as created, its start runs on the start check alone.
+nothing. A container with no record, or whose record directory is missing or
+others can write, does not start. The one exception is the pod sandbox's pause
+process, which the runtime never sends to validation: it starts with no record
+when its persisted sandbox annotation matches its own container ID. `run` is
+refused for every container, since it creates and starts with no boundary
+between.
+
+The record is removed with the container, or when the plugin next synchronizes
+and the runtime no longer lists the container. Records live under `/run`, so a
+plugin restart keeps them. A record swept while the runtime reported its
+container as unknown does not come back: if a later containerd restart reports
+that container as created, the wrapper refuses its start, and the kubelet
+creates the container again.
 
 The start check also measures the files of an `fsVerityFile` bind, which create
-admission judges on its source alone. A container with no record starts, which
-covers the pod sandbox's pause process: the runtime never sends it to
-validation.
+admission judges on its source alone.
 
 ## What this means for debugging a workload
 
