@@ -692,11 +692,12 @@ func TestNewPluginFailsUnansweredRequests(t *testing.T) {
 }
 
 // The worker image's containerd must vendor NRI v0.12.4 or later, which
-// refuses a request the plugin does not answer; the 2.3 line reaches it at
-// 2.3.8. Its v0.12.5 lets an unanswered create through unvalidated unless the
-// plugin registered FailRequest.
+// refuses a request the plugin does not answer. Its v0.12.5 lets an unanswered
+// create through unvalidated unless the plugin registered FailRequest.
 func TestTheWorkerRuntimeHonoursTheFailurePolicy(t *testing.T) {
-	const firstHonouring = "v2.3.8"
+	// The first release of each containerd line whose go.mod pins NRI
+	// v0.12.4 or later. A new line needs its own entry, read from its go.mod.
+	firstHonouring := map[string]string{"v2.3": "v2.3.8"}
 	sync, err := os.ReadFile(testutil.RepoPath("images", "node-guest", "worker", "mkosi.sync"))
 	if err != nil {
 		t.Fatal(err)
@@ -709,8 +710,12 @@ func TestTheWorkerRuntimeHonoursTheFailurePolicy(t *testing.T) {
 	if !semver.IsValid(pinned) {
 		t.Fatalf("mkosi.sync CONTAINERD_VERSION = %q, want a release version", m[1])
 	}
-	if semver.Compare(pinned, firstHonouring) < 0 {
-		t.Errorf("the worker image pins containerd %s, want %s or later: an older runtime ignores the plugin's failure policy", pinned, firstHonouring)
+	first, ok := firstHonouring[semver.MajorMinor(pinned)]
+	if !ok {
+		t.Fatalf("the worker image pins containerd %s, a line with no known release that honours the plugin's failure policy", pinned)
+	}
+	if semver.Compare(pinned, first) < 0 {
+		t.Errorf("the worker image pins containerd %s, want %s or later: an older runtime ignores the plugin's failure policy", pinned, first)
 	}
 	setUnitEnv(t)
 	if !failsUnansweredRequests(t, &config{Policy: policyConfig{Mode: ModeFailClosed}, Mesh: meshRoles()}) {
