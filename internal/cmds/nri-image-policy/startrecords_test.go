@@ -258,3 +258,27 @@ func TestSynchronizeSweepsStartRecords(t *testing.T) {
 		}
 	}
 }
+
+// A container whose record Synchronize swept while the runtime did not list
+// it, and which a containerd restart then reports created again, does not
+// start: the start check finds no record to release, and the wrapper refuses
+// a start with none.
+func TestSweptRecordRefusesTheStart(t *testing.T) {
+	p, dir, pod, app := startRecordPlugin(t)
+	if _, err := p.Synchronize(t.Context(), []*api.PodSandbox{pod}, nil); err != nil {
+		t.Fatalf("Synchronize without the container = %v", err)
+	}
+	app.State = api.ContainerState_CONTAINER_CREATED
+	if _, err := p.Synchronize(t.Context(), []*api.PodSandbox{pod}, []*api.Container{app}); err != nil {
+		t.Fatalf("Synchronize with the container created = %v", err)
+	}
+	if err := p.StartContainer(t.Context(), pod, app); err != nil {
+		t.Fatalf("StartContainer = %v, want admitted", err)
+	}
+	if StartRecorded(dir, app.Id) {
+		t.Error("the start check recreated a swept record")
+	}
+	if err := ConsumeStartRecord(dir, app.Id, app.Pid); err == nil {
+		t.Error("ConsumeStartRecord of a swept record = nil, want refused")
+	}
+}
