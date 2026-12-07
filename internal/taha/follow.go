@@ -22,51 +22,59 @@ var ErrNotExtending = errors.New("the replica serves a chain that does not exten
 // is confirmed over attested(pins at that head), so an entry that lost its
 // compare-and-swap, or a tail only the host serves, is never taken.
 func Follow(ctx context.Context, url string, pin *cdschain.Head, known *cdschain.State, plain *http.Client, attested func(armtls.Pins) (*http.Client, error)) (*cdschain.State, error) {
+	state, _, err := FollowPolicy(ctx, url, pin, known, plain, attested)
+	return state, err
+}
+
+// FollowPolicy is Follow that also returns the policy entries of a chain with
+// policy keys it verified after known, up to the confirmed head, by
+// increasing seq.
+func FollowPolicy(ctx context.Context, url string, pin *cdschain.Head, known *cdschain.State, plain *http.Client, attested func(armtls.Pins) (*http.Client, error)) (*cdschain.State, []cdschain.PolicyEntry, error) {
 	var got []cdschain.Entry
 	fetch := true
 	for range 4 {
 		if fetch {
 			more, err := ReadChain(ctx, plain, url, next(known)+uint64(len(got)))
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			got = append(got, more...)
 		}
-		state, err := extend(known, got, pin)
+		state, policy, err := extend(known, got, pin)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		client, err := attested(armtls.Pins(state.Pins().Policy()))
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		var status Status
 		err = Call(ctx, client, http.MethodGet, url+StatusPath, nil, &status)
 		client.CloseIdleConnections()
 		switch {
 		case err != nil:
-			return nil, err
+			return nil, nil, err
 		case status.Serving != "" || status.Held == nil:
-			return nil, fmt.Errorf("the replica serves nothing: %s", status.Serving)
+			return nil, nil, fmt.Errorf("the replica serves nothing: %s", status.Serving)
 		case status.Held.Seq > state.Head.Seq:
 			fetch = true
 			continue
 		}
 		cut := int(status.Held.Seq - next(known) + 1)
 		if known != nil && status.Held.Seq < known.Head.Seq {
-			return nil, ErrNotExtending
+			return nil, nil, ErrNotExtending
 		}
 		if !holdsHeadAt(known, got, cut, *status.Held) {
-			return nil, fmt.Errorf("%w: the confirmed head %d is not in it", ErrNotExtending, status.Held.Seq)
+			return nil, nil, fmt.Errorf("%w: the confirmed head %d is not in it", ErrNotExtending, status.Held.Seq)
 		}
 		if cut == len(got) {
-			return state, nil
+			return state, policy, nil
 		}
 		// The confirmed head is older than the chain read: cut the tail
 		// and confirm again under the pins of the cut state.
 		got, fetch = got[:cut], false
 	}
-	return nil, errors.New("the replica set's head kept moving; try again")
+	return nil, nil, errors.New("the replica set's head kept moving; try again")
 }
 
 // holdsHeadAt reports whether head is the last of the first cut entries
@@ -117,33 +125,38 @@ func ReadChain(ctx context.Context, client *http.Client, url string, from uint64
 	return all, nil
 }
 
-// extend verifies entries after known, holding a new chain to pin.
-func extend(known *cdschain.State, entries []cdschain.Entry, pin *cdschain.Head) (*cdschain.State, error) {
+// extend verifies entries after known, holding a new chain to pin, and
+// returns the policy entries among them.
+func extend(known *cdschain.State, entries []cdschain.Entry, pin *cdschain.Head) (*cdschain.State, []cdschain.PolicyEntry, error) {
 	state, rest := known, entries
 	if known == nil {
 		if len(entries) == 0 {
-			return nil, errors.New("the replica served no genesis")
+			return nil, nil, errors.New("the replica served no genesis")
 		}
 		var err error
 		if state, err = cdschain.VerifyGenesis(entries[0]); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		rest = entries[1:]
 	}
+	var policy []cdschain.PolicyEntry
 	for i, e := range rest {
 		s, err := state.Apply(e)
 		if i == 0 && known != nil && errors.Is(err, cdschain.ErrNotNext) {
-			return nil, ErrNotExtending
+			return nil, nil, ErrNotExtending
 		}
 		if err != nil {
-			return nil, err
+			return nil, nil, err
+		}
+		if s.Manifest != nil && s.Manifest.Seq == s.Head.Seq {
+			policy = append(policy, *s.Manifest)
 		}
 		state = s
 	}
 	if known == nil && pin != nil && !holdsPin(entries, *pin) {
-		return nil, fmt.Errorf("the chain does not hold the pinned entry %d (%s)", pin.Seq, pin.Hash)
+		return nil, nil, fmt.Errorf("the chain does not hold the pinned entry %d (%s)", pin.Seq, pin.Hash)
 	}
-	return state, nil
+	return state, policy, nil
 }
 
 // holdsPin reports whether a chain read from genesis holds the pinned entry.

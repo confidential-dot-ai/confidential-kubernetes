@@ -23,6 +23,7 @@ import (
 	"github.com/confidential-dot-ai/attestation-go/attestation/teetypes"
 	"github.com/confidential-dot-ai/attestation-go/refvalues"
 	"github.com/confidential-dot-ai/attestation-go/remote"
+	"github.com/confidential-dot-ai/attestation-go/runtimemeasure"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/allowlist"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/issuer"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/pendingattestation"
@@ -90,7 +91,7 @@ func startHA(ctx context.Context, cfg config, mesh *issuer.MeshCA, store *allowl
 			if err := policy(s); err != nil {
 				return fmt.Errorf("serving the chain's allowlist (version %s): %w", s.CurrentPolicyVersion(), err)
 			}
-			if err := nodes.serve(s.Nodes); err != nil {
+			if err := nodes.serve(s.Nodes, s.PolicyKeys != nil); err != nil {
 				return fmt.Errorf("certifying the chain's node images: %w", err)
 			}
 			if err := serveRoutes(store, s); err != nil {
@@ -228,23 +229,32 @@ type chainNodes struct {
 	launch refvalues.ReferenceValues
 	pods   []remote.ImagePin
 	retire func()
-	served string
+	// served and servedPolicyKeys are what the last serve set: at start,
+	// the launch file's set of a chain without policy keys.
+	served           string
+	servedPolicyKeys bool
 }
 
 // serve makes measurements, a state's nodes entry ("" for none), the set
-// this Trust Authority certifies, when it changed.
-func (c *chainNodes) serve(measurements string) error {
-	if measurements == c.served {
+// this Trust Authority certifies, when it changed. policyKeys says whether
+// the chain names policy keys.
+func (c *chainNodes) serve(measurements string, policyKeys bool) error {
+	if measurements == c.served && policyKeys == c.servedPolicyKeys {
 		return nil
 	}
 	values, err := c.values(measurements)
 	if err != nil {
 		return err
 	}
+	if policyKeys {
+		if values.Images, err = replayLaunchFiles(values.Family, values.Images); err != nil {
+			return err
+		}
+	}
 	if err := c.set.set(values); err != nil {
 		return err
 	}
-	c.served = measurements
+	c.served, c.servedPolicyKeys = measurements, policyKeys
 	c.retire()
 	return nil
 }
@@ -265,6 +275,27 @@ func (c *chainNodes) values(measurements string) (refvalues.ReferenceValues, err
 	}
 	slog.Info("Trust Authority certifies the chain's node images", "images", len(values.Images))
 	return values, nil
+}
+
+// replayLaunchFiles pins each image that embeds its launch file by the
+// digest of that file instead. A chain with policy keys makes every node
+// image embed its launch file, and a measuring worker extends its runtime
+// register over that file's binding: as an embedded file the pin would
+// refuse the worker after its first extension, as a digest it replays them
+// (armtls.EnforceImages).
+func replayLaunchFiles(family teetypes.Family, images []remote.ImagePin) ([]remote.ImagePin, error) {
+	out := slices.Clone(images)
+	for i, image := range out {
+		if image.LaunchFile == nil || image.LaunchFileInInitData {
+			continue
+		}
+		digest, err := runtimemeasure.LaunchFileDigest(family, image.LaunchFile)
+		if err != nil {
+			return nil, fmt.Errorf("node image %q: %w", image.Name, err)
+		}
+		out[i].LaunchFile, out[i].LaunchFileDigest = nil, digest
+	}
+	return out, nil
 }
 
 // validateEntry checks an entry's payload beyond the chain's own rules

@@ -16,6 +16,7 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/issuer"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/secrets"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/taconfig"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/allowlist"
 )
 
 const (
@@ -52,7 +53,7 @@ func NewCmd() *cobra.Command {
 	flags.DurationVar(&cfg.certTTL, "cert-ttl", 24*time.Hour, "TTL of an issued mesh leaf, capped at 24h; a named leaf is further capped by --named-cert-ttl")
 	flags.DurationVar(&cfg.namedCertTTL, "named-cert-ttl", issuer.MaxNamedLeafTTL, "upper bound on the TTL of a leaf carrying a matched-workload stamp — the documented stale-identity bound for a named leaf (never applied to membership-only leaves). Must be positive and may only shorten the built-in ceiling, never raise it")
 	flags.DurationVar(&cfg.routerCertTTL, "router-cert-ttl", time.Minute, "TTL of a leaf issued to a router sandbox; must be shorter than --allowlist-node-delay, so every router advertises an allowlist write before it takes effect, and at most 1m in a replica set whose chain has policy keys")
-	flags.DurationVar(&cfg.allowlistNodeDelay, "allowlist-node-delay", 90*time.Second, "how long after this Trust Authority adopted it an allowlist write takes effect on nodes, timed on its monotonic clock; a write replaced before then never does, and after a restart nodes wait this long for any")
+	flags.DurationVar(&cfg.allowlistNodeDelay, "allowlist-node-delay", allowlist.DefaultNodeDelay, "how long after this Trust Authority adopted it an allowlist write takes effect on nodes, timed on its monotonic clock; a write replaced before then never does, and after a restart nodes wait this long for any")
 	flags.DurationVar(&cfg.challengeTTL, "challenge-ttl", 60*time.Second, "how long an attestation nonce Trust Authority hands out stays redeemable")
 	flags.DurationVar(&cfg.requestTimeout, "request-timeout", 5*time.Second, "per-request /attest timeout (0 disables)")
 	flags.Int64Var(&cfg.maxRequestSize, "max-request-size", 65536, "max request body bytes on /attest, /authenticate and the workload secret routes")

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/netip"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"slices"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/confidential-dot-ai/attestation-go/refvalues"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/pendingattestation"
@@ -27,8 +29,15 @@ import (
 type chainPins struct {
 	raw   string
 	known *cdschain.State
-	// follow reads and verifies the chain after known.
-	follow func(ctx context.Context, known *cdschain.State) (*cdschain.State, error)
+	// followPolicy reads and verifies the chain after known, returning the
+	// policy entries it verified; when nil, follow does without them.
+	followPolicy func(ctx context.Context, known *cdschain.State) (*cdschain.State, []cdschain.PolicyEntry, error)
+	follow       func(ctx context.Context, known *cdschain.State) (*cdschain.State, error)
+	// log adopts every followed state before anything of it is applied; nil
+	// adopts none.
+	log *logPolicy
+	// events maps the event line of every policy entry followed to its seq.
+	events map[string]uint64
 	// path is the pins document this node's own Trust Authority clients load; podPins,
 	// once set, the copy injected pods mount and read per handshake.
 	path, podPins string
@@ -68,8 +77,8 @@ func newChainPins(cfg pullConfig, url string, clusterDNS netip.Addr) (*chainPins
 		raw:            cfg.CDSChain,
 		attestationAPI: cfg.AttestationApiURL,
 		path:           path,
-		follow: func(ctx context.Context, known *cdschain.State) (*cdschain.State, error) {
-			return taha.Follow(ctx, url, &pin, known, cdspin.Client(&http.Client{Transport: plain, Timeout: cfg.Timeout}, cfg.CDSChain), attested)
+		followPolicy: func(ctx context.Context, known *cdschain.State) (*cdschain.State, []cdschain.PolicyEntry, error) {
+			return taha.FollowPolicy(ctx, url, &pin, known, cdspin.Client(&http.Client{Transport: plain, Timeout: cfg.Timeout}, cfg.CDSChain), attested)
 		},
 		pullTransport: func() (*http.Transport, error) {
 			client, err := allowlistPullHTTPClient(pullCfg, clusterDNS)
@@ -81,16 +90,16 @@ func newChainPins(cfg pullConfig, url string, clusterDNS netip.Addr) (*chainPins
 	}, nil
 }
 
-// refresh follows the chain and, when the accepted builds changed, rewrites
-// the pins documents in place and moves the pull and the digests listener to
-// them; it reports whether they changed. The chain counts as followed only
-// once all of that is done, so any failed step is retried.
+// refresh follows the chain, has log adopt it, and, when the accepted builds
+// changed, rewrites the pins documents in place and moves the pull and the
+// digests listener to them; it reports whether they changed. The chain counts
+// as followed only once all of that is done, so any failed step is retried.
 func (c *chainPins) refresh(ctx context.Context) (bool, error) {
 	c.mu.Lock()
 	known := c.known
 	c.mu.Unlock()
 	// The follow reads the chain over the network, so it runs unlocked.
-	state, err := c.follow(ctx, known)
+	state, policy, err := c.read(ctx, known)
 	if err != nil {
 		return false, err
 	}
@@ -100,8 +109,23 @@ func (c *chainPins) refresh(ctx context.Context) (bool, error) {
 		// Another refresh applied a chain meanwhile, which state may predate.
 		return false, nil
 	}
+	// events joins c.events only with state: a failed step leaves no event of
+	// an unadopted chain to vouch for a position on another branch.
+	events := map[string]uint64{}
+	if known != nil {
+		// A read from genesis may be of another branch.
+		maps.Copy(events, c.events)
+	}
+	for _, e := range policy {
+		events[cdschain.EventLine(e.Hash)] = e.Seq
+	}
+	if c.log != nil {
+		if err := c.log.adopt(state, events); err != nil {
+			return false, err
+		}
+	}
 	if known != nil && slices.Equal(known.Accepted, state.Accepted) {
-		c.known = state
+		c.known, c.events = state, events
 		return false, nil
 	}
 	document, err := refvalues.Format(state.Pins())
@@ -127,10 +151,34 @@ func (c *chainPins) refresh(ctx context.Context) (bool, error) {
 		}
 		c.pull.Store(pull)
 	}
-	c.known = state
+	c.known, c.events = state, events
 	c.pushDigestsLocked()
 	slog.Info("Trust Authority pins follow the replica set's chain", "head", state.Head.Seq, "builds", len(state.Accepted))
 	return true, nil
+}
+
+func (c *chainPins) read(ctx context.Context, known *cdschain.State) (*cdschain.State, []cdschain.PolicyEntry, error) {
+	if c.followPolicy != nil {
+		return c.followPolicy(ctx, known)
+	}
+	state, err := c.follow(ctx, known)
+	return state, nil, err
+}
+
+// mode is where the node takes its allowlist from; modeUnknown without a
+// chain.
+func (c *chainPins) mode() chainMode {
+	if c == nil {
+		return modeUnknown
+	}
+	return c.log.chainMode()
+}
+
+// followed reports whether the chain has been followed once.
+func (c *chainPins) followed() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.known != nil
 }
 
 // pinsPath is the pins document a Trust Authority client of this node loads: the chain's
@@ -178,19 +226,20 @@ func (c *chainPins) RoundTrip(r *http.Request) (*http.Response, error) {
 	return cdspin.Client(&http.Client{Transport: pull}, c.raw).Transport.RoundTrip(r)
 }
 
-// followChainAtStart follows the chain once before the plugin serves. It
-// never fails on the Trust Authority: a node whose Trust Authority cannot answer yet (the server
-// node, whose store is the API server it is about to start) serves the base
-// allowlist on its launch pins and keeps following in the pull loop.
+// followChainAtStart follows the chain once before the plugin serves, with
+// the node's one policy measurer. It never fails on the Trust Authority: a node whose
+// Trust Authority cannot answer yet admits only its base allowlist, on its launch pins,
+// until awaitChain follows the chain.
 func followChainAtStart(cfg *config, logger *slog.Logger) (*chainPins, error) {
 	chain, err := newChainPins(cfg.Allowlist.Pull, cfg.pullURL(), cfg.Mesh.Resolver)
 	if err != nil {
 		return nil, err
 	}
+	chain.log = newLogPolicy(cfg, policyMeasurer(cfg, logger), logger)
 	ctx, cancel := context.WithTimeout(context.Background(), cfg.Allowlist.Pull.Timeout)
 	defer cancel()
 	if _, err := chain.refresh(ctx); err != nil {
-		logger.Warn("Trust Authority chain not followed yet; serving the base allowlist and retrying in the background", "error", err)
+		logger.Warn("Trust Authority chain not followed yet; admitting the base allowlist alone and retrying", "error", err)
 	} else {
 		cfg.Allowlist.Pull.TAMeasurementsConfig = chain.path
 	}
@@ -209,4 +258,26 @@ func (c *chainPins) createRefreshFn() func(context.Context) {
 			slog.Warn("Trust Authority chain follow failed; keeping the pins verified before", "error", err)
 		}
 	}
+}
+
+// awaitChain follows the chain until it has been followed once, retrying
+// with backoff: until then the node knows neither its allowlist source nor
+// its pins, and admits only its base allowlist. It returns early on a plugin
+// death (errPluginDied) or ctx's end.
+func awaitChain(ctx context.Context, chain *chainPins, pluginErrCh <-chan error, logger *slog.Logger) error {
+	delay := nodeRetryMinDelay
+	for !chain.followed() {
+		select {
+		case err := <-pluginErrCh:
+			return fmt.Errorf("%w: %w", errPluginDied, err)
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(delay):
+		}
+		if _, err := chain.refresh(ctx); err != nil {
+			logger.Error("Trust Authority chain not followed: this node admits only its base allowlist until it is", "error", err, "retry_in", delay)
+		}
+		delay = min(2*delay, nodeRetryMaxDelay)
+	}
+	return nil
 }
