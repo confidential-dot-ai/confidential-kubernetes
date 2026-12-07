@@ -255,7 +255,7 @@ func requireNotAttachable(spec *specs.Spec, stdin *os.File) error {
 // The kubelet's static pod mark reaches a bundle only where the node's
 // containerd config passes it through (pod_annotations), as a worker's does.
 func floorApplies(spec *specs.Spec, containerID string, floor nriimagepolicy.MeshFloor) bool {
-	if isPodSandbox(spec, containerID) {
+	if isPodSandbox(spec.Annotations, containerID) {
 		return false
 	}
 	// A pod CVM's kubelet runs its one assigned pod as a static pod, and that
@@ -270,9 +270,9 @@ func floorApplies(spec *specs.Spec, containerID string, floor nriimagepolicy.Mes
 // itself, which keeps the privileges the runtime gives it. The claimed type
 // alone would be forgeable; a sandbox is also the container whose own id is
 // the sandbox's, which no other bundle can say of itself.
-func isPodSandbox(spec *specs.Spec, containerID string) bool {
-	sandboxID := spec.Annotations[annotationSandboxID]
-	return spec.Annotations[annotationContainerType] == containerTypeSandbox &&
+func isPodSandbox(annotations map[string]string, containerID string) bool {
+	sandboxID := annotations[annotationSandboxID]
+	return annotations[annotationContainerType] == containerTypeSandbox &&
 		sandboxID != "" && sandboxID == containerID
 }
 

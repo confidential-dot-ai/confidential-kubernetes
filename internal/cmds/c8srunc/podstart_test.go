@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -37,19 +38,23 @@ func podWrapper(rec *recorder, stderr *bytes.Buffer) Wrapper {
 func TestPodStartConsumesCreatedProcessOnce(t *testing.T) {
 	rec, stderr := &recorder{}, &bytes.Buffer{}
 	w := podWrapper(rec, stderr)
+	w.StartRecordDir = filepath.Join(t.TempDir(), "starts")
+	writeStartRecord(t, w.StartRecordDir, "1234")
 	prefix := []string{"--root", "/run/private-runc", "--systemd-cgroup"}
 	w.State = func(ctx context.Context, runtime string, args []string) (specs.State, error) {
-		if want := append(append([]string{}, prefix...), "state", "ctr"); runtime != w.RealRunc || !reflect.DeepEqual(args, want) {
+		if want := append(append([]string{}, prefix...), "state", startRecordID); runtime != w.RealRunc || !reflect.DeepEqual(args, want) {
 			t.Fatalf("state query %s %q", runtime, args)
 		}
 		if _, ok := ctx.Deadline(); !ok {
 			t.Fatal("state query has no deadline")
 		}
-		return createdPodState(), nil
+		state := createdPodState()
+		state.ID = startRecordID
+		return state, nil
 	}
 	available := true
 	w.ConsumeStart = func(ctx context.Context, socket string, request podstart.Request) error {
-		want := podstart.Request{ContainerID: "ctr", SandboxID: "sandbox", PID: 1234}
+		want := podstart.Request{ContainerID: startRecordID, SandboxID: "sandbox", PID: 1234}
 		if request != want || socket != podstart.SocketPath {
 			t.Fatalf("permission request = %+v at %s", request, socket)
 		}
@@ -62,7 +67,7 @@ func TestPodStartConsumesCreatedProcessOnce(t *testing.T) {
 		available = false
 		return nil
 	}
-	argv := append(append([]string{"c8s-runc"}, prefix...), "start", "--", "ctr")
+	argv := append(append([]string{"c8s-runc"}, prefix...), "start", "--", startRecordID)
 	w.Run(argv)
 	if !rec.called {
 		t.Fatalf("admitted start refused: %s", stderr)
@@ -71,6 +76,7 @@ func TestPodStartConsumesCreatedProcessOnce(t *testing.T) {
 		t.Fatal("start arguments changed")
 	}
 	rec.called = false
+	writeStartRecord(t, w.StartRecordDir, "1234")
 	if code := w.Run(argv); code != exitDenied || rec.called {
 		t.Fatal("replayed permission reached runtime")
 	}
@@ -185,19 +191,20 @@ func writeStartRecord(t *testing.T, dir, pid string) {
 	}
 }
 
-// A node container create admission validated, fs-verity bind or not, starts
-// only on the start check's admission of its created process, once; a start
-// the plugin missed is refused.
+// A node container starts only on the start check's admission of its created
+// process, once; a start the plugin missed, and a container create admission
+// never validated, are refused.
 func TestStartRecordNeedsTheStartCheck(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		record  string
 		started bool
+		refusal string
 	}{
-		{"no record", "", true},
-		{"start check missed", "0", false},
-		{"another process admitted", "4321", false},
-		{"this process admitted", "1234", true},
+		{name: "no record", refusal: "has no start record"},
+		{name: "start check missed", record: "0", refusal: "no start check admitted this process"},
+		{name: "another process admitted", record: "4321", refusal: "no start check admitted this process"},
+		{name: "this process admitted", record: "1234", started: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := filepath.Join(t.TempDir(), "starts")
@@ -210,7 +217,7 @@ func TestStartRecordNeedsTheStartCheck(t *testing.T) {
 			if rec.called != tc.started {
 				t.Fatalf("start with record %q reached runtime = %t, want %t: %s", tc.record, rec.called, tc.started, stderr)
 			}
-			if !tc.started && !strings.Contains(stderr.String(), "no start check admitted this process") {
+			if !tc.started && !strings.Contains(stderr.String(), tc.refusal) {
 				t.Fatalf("start with record %q refused for another reason: %s", tc.record, stderr)
 			}
 			if _, err := os.Stat(filepath.Join(dir, startRecordID)); tc.started && tc.record != "" && !os.IsNotExist(err) {
@@ -245,6 +252,17 @@ func TestStartRecordRefusals(t *testing.T) {
 				return state, nil
 			}
 		}, []string{"start", startRecordID}},
+		{"record directory missing", func(t *testing.T, _ *Wrapper, dir string) {
+			if err := os.RemoveAll(dir); err != nil {
+				t.Fatal(err)
+			}
+		}, []string{"start", startRecordID}},
+		{"record directory others can write", func(t *testing.T, _ *Wrapper, dir string) {
+			if err := os.Chmod(dir, 0o777); err != nil {
+				t.Fatal(err)
+			}
+		}, []string{"start", startRecordID}},
+		{"no single container ID", func(*testing.T, *Wrapper, string) {}, []string{"start", startRecordID, startRecordID}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := filepath.Join(t.TempDir(), "starts")
@@ -259,19 +277,68 @@ func TestStartRecordRefusals(t *testing.T) {
 	}
 }
 
-// A single run never reaches the start check, so a container held to it
-// needs separate create and start.
+// A single run never reaches the start check, so every container needs
+// separate create and start, recorded or not.
 func TestStartRecordRefusesRun(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "starts")
-	writeStartRecord(t, dir, "0")
-	rec, stderr := &recorder{}, &bytes.Buffer{}
-	w := startRecordWrapper(rec, stderr, dir)
-	bundle := bundleDirWith(t, workloadBundle())
-	if code := w.Run([]string{"c8s-runc", "run", "--bundle", bundle, startRecordID}); code != exitDenied || rec.called {
-		t.Fatalf("run of a container held to the start check reached runtime: code=%d stderr=%s", code, stderr)
+	for _, record := range []string{"", "0", "1234"} {
+		dir := filepath.Join(t.TempDir(), "starts")
+		if record != "" {
+			writeStartRecord(t, dir, record)
+		}
+		rec, stderr := &recorder{}, &bytes.Buffer{}
+		w := startRecordWrapper(rec, stderr, dir)
+		bundle := bundleDirWith(t, workloadBundle())
+		if code := w.Run([]string{"c8s-runc", "run", "--bundle", bundle, startRecordID}); code != exitDenied || rec.called {
+			t.Fatalf("run with record %q reached runtime: code=%d stderr=%s", record, code, stderr)
+		}
+		if !strings.Contains(stderr.String(), "separate create and admitted start") {
+			t.Fatalf("run with record %q refused for another reason: %s", record, stderr)
+		}
 	}
-	if !strings.Contains(stderr.String(), "separate create and start") {
-		t.Fatalf("run refused for another reason: %s", stderr)
+}
+
+// The pause sandbox, which the runtime never sends to admission, starts with
+// no record on the runtime's persisted sandbox annotations alone; a container
+// that carries only part of them is refused.
+func TestSandboxStartsWithoutRecord(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		annotations map[string]string
+		started     bool
+	}{
+		{
+			name:        "pause sandbox",
+			annotations: map[string]string{annotationContainerType: containerTypeSandbox, annotationSandboxID: startRecordID},
+			started:     true,
+		},
+		{
+			name:        "sandbox type of another sandbox",
+			annotations: map[string]string{annotationContainerType: containerTypeSandbox, annotationSandboxID: "sandbox"},
+		},
+		{
+			name:        "own sandbox ID as a container",
+			annotations: map[string]string{annotationContainerType: "container", annotationSandboxID: startRecordID},
+		},
+		{
+			name:        "sandbox type with no sandbox ID",
+			annotations: map[string]string{annotationContainerType: containerTypeSandbox},
+		},
+	} {
+		for _, podRole := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/pod_role=%t", tc.name, podRole), func(t *testing.T) {
+				rec, stderr := &recorder{}, &bytes.Buffer{}
+				w := startRecordWrapper(rec, stderr, filepath.Join(t.TempDir(), "starts"))
+				w.Floor.PodRole = podRole
+				w.ConsumeStart = func(context.Context, string, podstart.Request) error { return nil }
+				w.State = func(context.Context, string, []string) (specs.State, error) {
+					return specs.State{ID: startRecordID, Status: specs.StateCreated, Pid: 1234, Annotations: tc.annotations}, nil
+				}
+				w.Run([]string{"c8s-runc", "start", startRecordID})
+				if rec.called != tc.started {
+					t.Fatalf("start of %v with no record reached runtime = %t, want %t: %s", tc.annotations, rec.called, tc.started, stderr)
+				}
+			})
+		}
 	}
 }
 
@@ -284,13 +351,16 @@ func TestPodStartNeedsGrantAndStartRecord(t *testing.T) {
 		granted bool
 		started bool
 	}{
+		{name: "no record", granted: true},
 		{name: "start check missed", record: "0", granted: true},
 		{name: "no grant", record: "1234"},
 		{name: "granted and released", record: "1234", granted: true, started: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := filepath.Join(t.TempDir(), "starts")
-			writeStartRecord(t, dir, tc.record)
+			if tc.record != "" {
+				writeStartRecord(t, dir, tc.record)
+			}
 			rec, stderr := &recorder{}, &bytes.Buffer{}
 			w := podWrapper(rec, stderr)
 			w.StartRecordDir = dir
@@ -306,7 +376,11 @@ func TestPodStartNeedsGrantAndStartRecord(t *testing.T) {
 			if rec.called != tc.started {
 				t.Fatalf("pod start with record %q, granted %t reached runtime = %t, want %t: %s", tc.record, tc.granted, rec.called, tc.started, stderr)
 			}
-			if tc.granted && !tc.started && !strings.Contains(stderr.String(), "no start check admitted this process") {
+			refusal := "no start check admitted this process"
+			if tc.record == "" {
+				refusal = "has no start record"
+			}
+			if tc.granted && !tc.started && !strings.Contains(stderr.String(), refusal) {
 				t.Fatalf("pod start with record %q refused for another reason: %s", tc.record, stderr)
 			}
 		})
