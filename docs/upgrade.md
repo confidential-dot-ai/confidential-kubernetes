@@ -92,7 +92,8 @@ document whose TA configuration carries the member. So before the TA runs
 this release's configuration, and before step 3:
 
 1. Run the TA, every worker image and every `c8s` CLI on a release that reads
-   the `serviceAccount` member.
+   the `serviceAccount` member. From a release that does not read it, upgrade
+   to one that does first, as its own notes describe.
 2. Add the member to each of your entries whose pods mount the volume under a
    `deny` or `exact` policy. A pod that does not use the Kubernetes API can
    instead set `automountServiceAccountToken: false` and mount no token of its
@@ -263,6 +264,11 @@ relaunch its VM instead; it stages the new policy at boot. Repeat step 2 until
 every node reports a version at or above this one.
 
 ## 5. Run the upgrade
+
+On a cluster of workers, apply this release's router before relaunching any
+worker on its image
+([The service-account volume needs a declaration](#the-service-account-volume-needs-a-declaration)):
+a worker on this image refuses the previous router pod.
 
 Run the `c8s install` command you installed with, from the new release's CLI. It
 runs `helm upgrade --install` and, with `--wait` on by default, returns once the

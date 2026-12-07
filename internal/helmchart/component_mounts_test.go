@@ -399,7 +399,8 @@ func TestWorkerChartNginxRefusesConfigMapConfig(t *testing.T) {
 
 // checkExactShape fails unless index admits the container as rendered and
 // refuses it with an extra argument, without any one of its own mounts, with
-// one mount more, or with LD_PRELOAD set or PATH pointed elsewhere. launch
+// one mount more, with the service-account volume its pod does not mount, or
+// with LD_PRELOAD set or PATH pointed elsewhere. launch
 // returns its launch environment with the given variables set over it.
 func checkExactShape(t *testing.T, what string, index *pkgallowlist.Index, digest string, argv []string, mounts []pkgallowlist.ObservedMount, pinnedArgs bool, launch func(...string) *pkgallowlist.EnvObservation) {
 	t.Helper()
@@ -422,6 +423,12 @@ func checkExactShape(t *testing.T, what string, index *pkgallowlist.Index, diges
 	extra := pkgallowlist.ObservedMount{Destination: "/extra", Class: pkgallowlist.MountEmptyDir, Storage: pkgallowlist.MountMemory}
 	if admits(argv, append(slices.Clone(mounts), extra)) {
 		t.Errorf("%s: admitted with an extra mount", what)
+	}
+	receivesServiceAccount := slices.ContainsFunc(mounts, func(m pkgallowlist.ObservedMount) bool {
+		return m.Destination == pkgallowlist.ServiceAccountDestination
+	})
+	if !receivesServiceAccount && admits(argv, append(slices.Clone(mounts), serviceAccountVolume)) {
+		t.Errorf("%s: admitted with the service-account volume, which its pod does not mount", what)
 	}
 	for i, m := range mounts {
 		if m.Class == pkgallowlist.MountPlatform || m.Destination == pkgallowlist.ServiceAccountDestination {

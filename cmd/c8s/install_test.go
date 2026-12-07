@@ -678,8 +678,13 @@ func TestBuildWorkloadImageArgsKeepsRoles(t *testing.T) {
 // TestBuildWorkloadImageArgsDeclaresTheServiceAccountVolume: an adopted
 // entry admits the service-account volume exactly when the pod mounts it.
 func TestBuildWorkloadImageArgsDeclaresTheServiceAccountVolume(t *testing.T) {
+	always := corev1.ContainerRestartPolicyAlways
 	for _, automount := range []*bool{nil, new(true), new(false)} {
 		tmpl := templateRunning("busybox@sha256:" + strings.Repeat("b", 64))
+		tmpl.Spec.InitContainers = []corev1.Container{
+			{Name: "prep", Image: "prep@sha256:" + strings.Repeat("c", 64)},
+			{Name: "proxy", Image: "proxy@sha256:" + strings.Repeat("e", 64), RestartPolicy: &always},
+		}
 		tmpl.Spec.AutomountServiceAccountToken = automount
 		workloadAllowlist, err := buildWorkloadImageValues([]adoptedWorkload{{workloadAdoption: workloadAdoption{cwID: "web"}, template: tmpl}}, "", io.Discard, nil)
 		if err != nil {
@@ -687,11 +692,29 @@ func TestBuildWorkloadImageArgsDeclaresTheServiceAccountVolume(t *testing.T) {
 		}
 		e := workloadAllowlist.entries["web"]
 		want := automount == nil || *automount
-		if got := e.workload.Containers[0].Mounts.ServiceAccount; got != want {
-			t.Errorf("automountServiceAccountToken %v: entry declares the service-account volume = %v, want %v", automount, got, want)
+		setting := "absent"
+		if automount != nil {
+			setting = fmt.Sprint(*automount)
+		}
+		for _, c := range slices.Concat(e.workload.Containers, e.workload.InitContainers) {
+			if got := c.Mounts.ServiceAccount; got != want {
+				t.Errorf("automountServiceAccountToken %s: %s declares the service-account volume = %v, want %v", setting, c.Digest, got, want)
+			}
+		}
+		if len(e.pod) != 2 {
+			t.Fatalf("automountServiceAccountToken %s: pod = %+v, want app and the proxy sidecar", setting, e.pod)
 		}
 		if !e.workload.Diff(e.pod).Describes() {
-			t.Errorf("automountServiceAccountToken %v: entry %+v does not describe its pod %+v", automount, e.workload, e.pod)
+			t.Errorf("automountServiceAccountToken %s: entry %+v does not describe its pod %+v", setting, e.workload, e.pod)
+		}
+		if !want {
+			for i := range e.pod {
+				pod := slices.Clone(e.pod)
+				pod[i] = withServiceAccountVolume(pod[i])
+				if e.workload.Diff(pod).Describes() {
+					t.Errorf("automountServiceAccountToken false: entry describes its pod with the service-account volume in %s", pod[i].Digest)
+				}
+			}
 		}
 	}
 }
