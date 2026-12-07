@@ -40,8 +40,10 @@ other lanes, which keep the ordinary exec path.
 
 The same wrapper bounds the privileges of a member pod's containers, because the
 node's admission plugin cannot see the privileged flag, `no_new_privs`, or
-user-namespace mappings, and the start check where it reads capabilities is one
-the runtime skips when the plugin does not answer
+user-namespace mappings. The plugin reads capabilities at the start check,
+which the runtime skips when the plugin does not answer. The wrapper then
+refuses the start ([Start records](#start-records)), but the floor holds at
+create, before any start check
 ([allowlist-and-capabilities.md](allowlist-and-capabilities.md#host-privilege)).
 On `create` and `run` it reads the bundle and refuses the create when a
 container the measured mesh policy covers holds more than the floor:
@@ -90,8 +92,8 @@ rules above, the floor holds a container with a node-service grant to the
 working-directory and volume rules alone; the attachability refusal below still applies, and
 a node-service grant on a pod CVM, which runs no node service, is refused
 ([allowlist-and-capabilities.md](allowlist-and-capabilities.md#host-privilege)). It writes them at the check whose failure fails the
-create, so a container the plugin's start check never judges — the check the
-runtime skips when the plugin does not answer — holds the default set alone.
+create, so a container whose start check never completes holds the default
+set alone.
 
 A measured policy that cannot be read, or that carries no `mesh` policy, denies
 the create, and denies `start` too, on every node, before the wrapper decides
@@ -139,17 +141,24 @@ no boundary between, and so are OCI hooks at creation, the sandbox's included. A
 plugin restart means replacing the pod CVM: old permissions are not restored.
 The node role keeps its existing admission path.
 
-## fs-verity starts
+## Start records
 
-On every role, a container with a bind an `fsVerityFile` rule names starts only
-once the start check measured its files. Create admission judges that bind on
-its source alone and records the container under
-`/run/nri-image-policy-verity-starts`; the start check, once it admitted the
-start, records the created PID there. On `start` the wrapper reads the persisted
-runc state and refuses unless the record names that PID, then removes the
-record, so a start the runtime sends while the plugin does not answer runs
-nothing. `run` is refused for such a container. The record is removed with the
-container.
+On every role, a container starts only once the start check admitted it. The
+runtime skips that check when the plugin times out or disconnects, so the
+wrapper enforces it. Adjustment validation, whose refusal always fails the
+create, records every container it admits under
+`/run/nri-image-policy-verity-starts`. The start check, once it admitted the
+start, records the created PID there. A start check whose runtime call has
+already ended records nothing. On `start` the wrapper reads the persisted runc
+state and refuses unless the record names that PID, then removes the record.
+A start the runtime sends while the plugin does not answer therefore runs
+nothing. `run` is refused for a recorded container. The record is removed with
+the container.
+
+The start check also measures the files of an `fsVerityFile` bind, which create
+admission judges on its source alone. A container with no record starts, which
+covers the pod sandbox's pause process: the runtime never sends it to
+validation.
 
 ## What this means for debugging a workload
 
