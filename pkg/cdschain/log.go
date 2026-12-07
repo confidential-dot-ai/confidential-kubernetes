@@ -178,9 +178,9 @@ func (l *Log) Add(e Entry) error {
 		return fail(CodeLogInvalid, "%v", err)
 	}
 	l.state = next
-	if next.Manifest != nil && next.Manifest.Seq == next.Head.Seq {
-		l.events[EventLine(next.Manifest.Hash)] = len(l.Policy)
-		l.Policy = append(l.Policy, *next.Manifest)
+	if p := next.NewestPolicy; p != nil && p.Seq == next.Head.Seq {
+		l.events[EventLine(p.Hash)] = len(l.Policy)
+		l.Policy = append(l.Policy, *p)
 		l.documents = append(l.documents, next.Documents())
 	}
 	l.record(e, b.Type)

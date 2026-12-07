@@ -171,7 +171,7 @@ func (l *logPolicy) recover(events map[string]uint64) error {
 // than the position, and schedules its allowlist. events are those of the
 // chain state ends.
 func (l *logPolicy) advance(state *cdschain.State, events map[string]uint64) error {
-	newest := state.Manifest
+	newest := state.NewestPolicy
 	if seq, ok := events[l.line]; l.positioned && (!ok || seq != l.position) {
 		return fmt.Errorf("the verified chain does not hold this node's position %d", l.position)
 	}
@@ -202,7 +202,7 @@ func (l *logPolicy) advance(state *cdschain.State, events map[string]uint64) err
 	}
 	l.positioned, l.position, l.line = true, newest.Seq, cdschain.EventLine(newest.Hash)
 	l.schedule(p)
-	l.logger.Info("this node's position moved", "seq", newest.Seq, "type", newest.Type, "allowlist", newest.Manifest.Allowlist)
+	l.logger.Info("this node's position moved", "seq", newest.Seq, "type", newest.Type, "allowlist", state.Documents().Digests().Allowlist)
 	return nil
 }
 
@@ -217,9 +217,9 @@ func (l *logPolicy) schedule(p pendingPolicy) {
 }
 
 // policyAt is the allowlist in force at state's newest policy entry: the
-// chain's own bytes, which State.Apply held to the entry's manifest.
+// chain's own bytes.
 func policyAt(state *cdschain.State) (pendingPolicy, error) {
-	newest := state.Manifest
+	newest := state.NewestPolicy
 	p := pendingPolicy{seq: newest.Seq, allowlist: &allowlist.Allowlist{}}
 	if state.Policy == nil {
 		return p, nil

@@ -64,7 +64,6 @@ type vectors struct {
 	Pages         []string            `json:"pages"`
 	Head          ref                 `json:"head"`
 	Entries       []entryVector       `json:"entries"`
-	Manifests     []manifestVector    `json:"manifests"`
 	Documents     []documentsVector   `json:"documents"`
 	Journal       []journalVector     `json:"journal"`
 	RTMR3         rtmr3Vector         `json:"rtmr3"`
@@ -85,13 +84,6 @@ type entryVector struct {
 	Signer string `json:"signer"`
 	// Event is the journal line of a policy entry, "" for any other entry.
 	Event string `json:"event"`
-}
-
-type manifestVector struct {
-	Seq      uint64            `json:"seq"`
-	Hash     string            `json:"hash"`
-	Type     string            `json:"type"`
-	Manifest cdschain.Manifest `json:"manifest"`
 }
 
 type documentsVector struct {
@@ -340,7 +332,7 @@ func checkEntries(t *testing.T, v vectors, l *cdschain.Log) {
 		t.Fatalf("%d entries in the pages, %d vectors", len(entries), len(v.Entries))
 	}
 	var state *cdschain.State
-	var manifests []manifestVector
+	var policy []uint64
 	for i, e := range entries {
 		want := v.Entries[i]
 		b, err := e.Decode()
@@ -369,24 +361,19 @@ func checkEntries(t *testing.T, v vectors, l *cdschain.Log) {
 		if err != nil {
 			t.Fatalf("cdschain refuses entry %d: %v", i, err)
 		}
+		if p := state.NewestPolicy; b.Type.IsPolicy() != (p != nil && p.Seq == b.Seq && p.Hash == hash) {
+			t.Errorf("entry %d (%s): newest policy entry %+v", i, b.Type, p)
+		}
 		if b.Type.IsPolicy() {
-			manifests = append(manifests, manifestVector{
-				Seq:      state.Manifest.Seq,
-				Hash:     hex.EncodeToString(state.Manifest.Hash[:]),
-				Type:     state.Manifest.Type,
-				Manifest: state.Manifest.Manifest,
-			})
+			policy = append(policy, b.Seq)
 		}
 	}
-	if diff := cmp.Diff(v.Manifests, manifests); diff != "" {
-		t.Errorf("cdschain manifests (-vectors +cdschain):\n%s", diff)
-	}
-	var verified []manifestVector
+	var verified []uint64
 	for _, e := range l.Policy {
-		verified = append(verified, manifestVector{Seq: e.Seq, Hash: hex.EncodeToString(e.Hash[:]), Type: e.Type, Manifest: e.Manifest})
+		verified = append(verified, e.Seq)
 	}
-	if diff := cmp.Diff(v.Manifests, verified); diff != "" {
-		t.Errorf("cdschain manifests (-vectors +cdschain):\n%s", diff)
+	if diff := cmp.Diff(policy, verified); diff != "" {
+		t.Errorf("Log.Policy seqs (-entries +cdschain):\n%s", diff)
 	}
 }
 
@@ -396,7 +383,7 @@ func documentsAt(t *testing.T, l *cdschain.Log, seq uint64) documentsVector {
 	if !ok {
 		t.Fatalf("Documents(%d) past the head", seq)
 	}
-	m := d.Manifest()
+	m := d.Digests()
 	return documentsVector{
 		Seq:            seq,
 		Allowlist:      m.Allowlist,
@@ -719,8 +706,8 @@ func generate(t *testing.T) vectors {
 		Format: vectorsFormat,
 		Description: "Policy log vectors for c8s pkg/cdschain, written by TestVectors in pkg/cdschain with " + writeVectors + "=1. " +
 			"Hashes and digests are lowercase hex, documents and launch files base64, times Unix seconds. A page is the exact JSON text a client parses. " +
-			"An accepted entry's manifest names its own seq with an all-zero hash. " +
-			"A page is {\"v\":1,\"cluster\":...,\"head\":{\"seq\":n,\"hash\":...},\"entries\":[...]}; its head is the head of the whole log the router holds, a hint: an invalid case with an empty error verifies.",
+			"A page is {\"v\":1,\"cluster\":...,\"head\":{\"seq\":n,\"hash\":...},\"entries\":[...]}; its head is the head of the whole log the router holds, a hint: an invalid case with an empty error verifies. " +
+			"documents holds the documents in force at every seq, which a client derives from the log; accepted is the <seq>:<hash> of the entry that set the accepted builds, an accepted entry's own at its seq.",
 		ErrorCodes:    errorCodes,
 		Cluster:       cluster,
 		PolicyKeysPEM: policyPEM,
@@ -743,7 +730,6 @@ func generate(t *testing.T) vectors {
 		ev := entryVector{Seq: body.Seq, Type: string(body.Type), Hash: e.Hash().String(), Signer: b.signers[i]}
 		if body.Type.IsPolicy() {
 			ev.Event = cdschain.EventLine(hashOf(e))
-			v.Manifests = append(v.Manifests, manifestVector{Seq: body.Seq, Hash: ev.Hash, Type: ev.Type, Manifest: *body.Manifest})
 		}
 		v.Entries = append(v.Entries, ev)
 	}
@@ -751,7 +737,7 @@ func generate(t *testing.T) vectors {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, seq := range []uint64{0, 1, 2, 5, 6, 7, 9, 10, 11} {
+	for seq := range uint64(len(all)) {
 		v.Documents = append(v.Documents, documentsAt(t, l, seq))
 	}
 
@@ -853,33 +839,32 @@ func generate(t *testing.T) vectors {
 	}
 
 	v.Invalid = invalidCases(t, invalidInputs{
-		cluster:    cluster,
-		pin:        pin,
-		all:        all,
-		prefix:     prefix,
-		rotation:   rotation,
-		op:         op,
-		opPEM:      opPEM,
-		policyKey:  policyKey,
-		policyPEM:  policyPEM,
-		rotatedPEM: rotatedPEM,
-		p384PEM:    p384PEM,
-		genesis:    genesis,
-		allowlist:  allowlistA,
+		cluster:   cluster,
+		pin:       pin,
+		all:       all,
+		prefix:    prefix,
+		rotation:  rotation,
+		op:        op,
+		opPEM:     opPEM,
+		policyKey: policyKey,
+		policyPEM: policyPEM,
+		p384PEM:   p384PEM,
+		genesis:   genesis,
+		allowlist: allowlistA,
 	})
 	return v
 }
 
 type invalidInputs struct {
-	cluster             string
-	pin                 cdschain.Pin
-	all                 []cdschain.Entry
-	prefix, rotation    *cdschain.State
-	op, policyKey       *ecdsa.PrivateKey
-	opPEM, policyPEM    string
-	rotatedPEM, p384PEM string
-	genesis             cdschain.Genesis
-	allowlist           json.RawMessage
+	cluster          string
+	pin              cdschain.Pin
+	all              []cdschain.Entry
+	prefix, rotation *cdschain.State
+	op, policyKey    *ecdsa.PrivateKey
+	opPEM, policyPEM string
+	p384PEM          string
+	genesis          cdschain.Genesis
+	allowlist        json.RawMessage
 }
 
 func invalidCases(t *testing.T, in invalidInputs) []invalidVector {
@@ -902,8 +887,6 @@ func invalidCases(t *testing.T, in invalidInputs) []invalidVector {
 	}
 	edit := func(change func(*cdschain.Body)) cdschain.Body {
 		c := body
-		m := *c.Manifest
-		c.Manifest = &m
 		change(&c)
 		return c
 	}
@@ -933,41 +916,27 @@ func invalidCases(t *testing.T, in invalidInputs) []invalidVector {
 		t.Fatal(err)
 	}
 	p384Pin := cdschain.Pin{Cluster: in.cluster, Digest: p384Digest}
-	rotatedKeys, err := cdschain.ParseKeys([]byte(in.rotatedPEM))
-	if err != nil {
-		t.Fatal(err)
-	}
-	rotatedDigest, err := cdschain.KeySetDigest(rotatedKeys)
-	if err != nil {
-		t.Fatal(err)
-	}
 	retired := sign(t, in.policyKey, cdschain.Body{
 		Cluster: in.cluster, Seq: in.rotation.Head.Seq + 1, Prev: in.rotation.Head.Hash, Type: cdschain.TypePolicy,
-		Manifest: func() *cdschain.Manifest {
-			m := in.rotation.Manifest.Manifest
-			m.Allowlist = "sha256:" + hex.EncodeToString(func() []byte { s := sha256.Sum256(in.allowlist); return s[:] }())
-			m.PolicyKeys = "sha256:" + hex.EncodeToString(rotatedDigest[:])
-			return &m
-		}(),
 		Payload: mustJSON(t, cdschain.Policy{Allowlist: in.allowlist}),
 	})
 	accepted, err := in.prefix.SignPolicy(in.policyKey, cdschain.TypeAccepted, mustJSON(t, cdschain.Accepted{Accepted: in.genesis.Accepted}))
 	if err != nil {
 		t.Fatal(err)
 	}
-	acceptedBody, err := accepted.Decode()
+	afterPolicy, err := in.prefix.Apply(policy)
 	if err != nil {
 		t.Fatal(err)
 	}
-	acceptedBody.Manifest.Accepted = "0:" + all[0].Hash().String()
-	secret := sign(t, in.op, cdschain.Body{Cluster: in.cluster, Seq: 2, Prev: all[1].Hash(), Type: cdschain.TypeSecret, Manifest: body.Manifest, Payload: mustJSON(t, cdschain.Secret{Path: "/app/db", Sealed: &cdschain.Hash{1}})})
+	// manifest is a manifest member of the digests in force, which no body
+	// may carry.
+	manifest := `"manifest":` + string(mustJSON(t, afterPolicy.Documents().Digests())) + `,"payload":`
 	valid := []string{page(t, in.cluster, all)}
 	// genesisLog is a genesis with body and a valid policy entry after it, so
 	// the genesis alone decides whether the log verifies.
 	genesisLog := func(body string) []string {
 		g := signRaw(t, in.op, body)
-		m := cdschain.Documents{Allowlist: in.allowlist, Accepted: cdschain.Ref{Hash: hashOf(g)}, PolicyKeys: in.pin.Digest}.Manifest()
-		return log(g, sign(t, in.policyKey, cdschain.Body{Cluster: in.cluster, Seq: 1, Prev: g.Hash(), Type: cdschain.TypePolicy, Manifest: &m, Payload: mustJSON(t, cdschain.Policy{Allowlist: in.allowlist})}))
+		return log(g, sign(t, in.policyKey, cdschain.Body{Cluster: in.cluster, Seq: 1, Prev: g.Hash(), Type: cdschain.TypePolicy, Payload: mustJSON(t, cdschain.Policy{Allowlist: in.allowlist})}))
 	}
 	genesisBody := func(g cdschain.Genesis) string {
 		return string(mustJSON(t, cdschain.Body{V: 1, Cluster: in.cluster, Type: cdschain.TypeGenesis, Payload: mustJSON(t, g)}))
@@ -1004,9 +973,6 @@ func invalidCases(t *testing.T, in invalidInputs) []invalidVector {
 	}
 	spacedOperatorEntry := slices.Clone(all)
 	spacedOperatorEntry[3] = spaced(all[3])
-	text := string(policy.Body)
-	start, end := strings.Index(text, `"manifest":`), strings.Index(text, `,"payload":`)
-	nullManifest := signRaw(t, in.policyKey, text[:start]+`"manifest":null`+text[end:])
 
 	// A router's copy of the log can lag the entries it serves no further.
 	stale := headOf(all, 4)
@@ -1021,15 +987,10 @@ func invalidCases(t *testing.T, in invalidInputs) []invalidVector {
 		{Name: "seq_skipped", Pin: pin, Pages: after(in.prefix, sign(t, in.policyKey, edit(func(b *cdschain.Body) { b.Seq = 3 }))), Error: "log_invalid"},
 		{Name: "policy_signed_by_operator_key", Pin: pin, Pages: after(in.prefix, sign(t, in.op, body)), Error: "log_invalid"},
 		{Name: "policy_signed_by_retired_policy_key", Pin: pin, Pages: after(in.rotation, retired), Error: "log_invalid"},
-		{Name: "manifest_mismatch", Pin: pin, Pages: after(in.prefix, sign(t, in.policyKey, edit(func(b *cdschain.Body) { b.Manifest.Routes = b.Manifest.Allowlist }))), Error: "log_invalid"},
-		{Name: "accepted_entry_names_older_builds", Pin: pin, Pages: after(in.prefix, sign(t, in.policyKey, acceptedBody)), Error: "log_invalid"},
-		{Name: "missing_manifest", Pin: pin, Pages: after(in.prefix, sign(t, in.policyKey, edit(func(b *cdschain.Body) { b.Manifest = nil }))), Error: "log_invalid"},
-		{Name: "null_manifest", Pin: pin, Pages: after(in.prefix, nullManifest), Error: "log_invalid"},
-		{Name: "manifest_on_operator_entry", Pin: pin, Pages: after(in.prefix, secret), Error: "log_invalid"},
 		{Name: "unknown_type", Pin: pin, Pages: after(in.prefix, sign(t, in.policyKey, edit(func(b *cdschain.Body) { b.Type = "raise-floor" }))), Error: "log_invalid"},
 		{Name: "unknown_body_field", Pin: pin, Pages: after(in.prefix, raw(`"payload":`, `"x":1,"payload":`)), Error: "log_invalid"},
+		{Name: "body_with_manifest_member", Pin: pin, Pages: after(in.prefix, raw(`"payload":`, manifest)), Error: "log_invalid"},
 		{Name: "body_member_in_another_case", Pin: pin, Pages: after(in.prefix, raw(`"cluster":`, `"Cluster":`)), Error: "log_invalid"},
-		{Name: "manifest_member_in_another_case", Pin: pin, Pages: after(in.prefix, raw(`"policy_keys":`, `"Policy_keys":`)), Error: "log_invalid"},
 		{Name: "duplicate_body_member", Pin: pin, Pages: after(in.prefix, raw(`"v":1,`, `"v":1,"v":1,`)), Error: "log_invalid"},
 		{Name: "p384_policy_key", Pin: p384Pin.String(), Pages: log(sign(t, in.op, cdschain.Body{Cluster: in.cluster, Type: cdschain.TypeGenesis, Payload: mustJSON(t, p384Genesis)})), Error: "log_invalid"},
 		{Name: "policy_sig_after_a_space", Pin: pin, Pages: after(in.prefix, spaced(policy)), Error: "log_invalid"},
