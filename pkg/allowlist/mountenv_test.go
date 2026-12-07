@@ -414,7 +414,7 @@ func TestDataRuleBindsTheVolumeOfAVerifiedMount(t *testing.T) {
 // kubelet mounts it: a read-only pod volume in memory at its path.
 func TestServiceAccountVolumeNeedsADeclaration(t *testing.T) {
 	digest := "sha256:" + strings.Repeat("a", 64)
-	volume := ObservedMount{Destination: ServiceAccountDestination, Volume: "kube-api-access-x7k2p", Class: MountData, Storage: MountMemory, ReadOnly: true}
+	volume := ObservedMount{Destination: ServiceAccountDestination, Class: MountData, Storage: MountMemory, ReadOnly: true}
 	scratch := ObservedMount{Destination: "/scratch", Class: MountEmptyDir, Storage: MountMemory}
 	exact := MountPolicy{Policy: PolicyExact, Rules: emptyDirRules("/scratch")}
 	declaredExact := MountPolicy{Policy: PolicyExact, Rules: emptyDirRules("/scratch"), ServiceAccount: true}

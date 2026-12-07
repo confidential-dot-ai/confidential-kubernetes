@@ -82,17 +82,35 @@ From this release, a node admits a container that receives its pod's
 service-account volume only when the container's entry declares it with
 `"serviceAccount": true` on a `deny` or `exact` mounts policy
 ([allowlist-entries.md](allowlist-entries.md#mounts)). The release's seed and
-component set declare it for C8s's own components. Before step 3, add it to
-each entry of yours whose pods mount the volume, or set
-`automountServiceAccountToken: false` on pods that do not use the Kubernetes
-API. An entry with `any` mounts needs nothing.
+component set declare it for C8s's own components, and the router mounts its
+token into `ta-attest` alone.
 
-Upgrade the TA first. An older TA refuses a write that carries the
-declaration, and it names no entry for a pod an upgraded node reports with the
-volume, so that pod gets no workload name and no secret. An older node ignores
-the declaration in workload entries and admits the volume as before. It drops
-a component set that carries the declaration, so keep the previous release's
-set in force until the last node runs the new release, as step 3 says.
+The seed, the component set and the TA configuration of this release carry the
+member, which a release before the one that first reads it refuses wherever it
+parses strictly. A worker on such a release powers off when it stages a
+document whose TA configuration carries the member. So before the TA runs
+this release's configuration, and before step 3:
+
+1. Run the TA, every worker image and every `c8s` CLI on a release that reads
+   the `serviceAccount` member.
+2. Add the member to each of your entries whose pods mount the volume under a
+   `deny` or `exact` policy. A pod that does not use the Kubernetes API can
+   instead set `automountServiceAccountToken: false` and mount no token of its
+   own at that path. An entry with `any` mounts needs nothing.
+
+On a cluster of workers, apply this release's router before relaunching any
+worker on its image: render `cluster.yaml` with this release's
+`c8s worker control-plane render`
+([launch-configuration.md](launch-configuration.md#a-workers-control-plane))
+and apply it. The previous router pod mounts the token into every container,
+which a worker on this image refuses. The new one mounts it into `ta-attest`
+alone, which a worker on the reader release admits too.
+
+A node enforces the declaration once it runs this release: a worker when it is
+relaunched on the new image, a cloud node when step 5 upgrades its plugin.
+Until then it admits the volume without one. A rollback to a release that
+reads the member works one node at a time, and the rolled-back node again
+admits the volume without a declaration.
 
 ## 1. Render the new release's TA seed
 

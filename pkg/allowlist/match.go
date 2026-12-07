@@ -273,7 +273,12 @@ func (p MountPolicy) admitsLaunch(r RunningContainer) bool {
 		return false
 	}
 	if p.Policy == PolicyDeny || p.Policy == "" {
-		return !slices.ContainsFunc(mounts, p.needsRule)
+		for _, mount := range mounts {
+			if !p.admitsWithoutRule(mount) {
+				return false
+			}
+		}
+		return true
 	}
 	if p.Policy != PolicyExact {
 		return false
@@ -291,14 +296,10 @@ func (p MountPolicy) admitsLaunch(r RunningContainer) bool {
 	return len(seen) == len(p.Rules)
 }
 
-func (p MountPolicy) needsRule(m ObservedMount) bool {
-	return !p.admitsWithoutRule(m)
-}
-
 // admitsWithoutRule reports whether m passes deny and exact without a rule:
 // a platform mount, or the service-account volume the policy declares.
 func (p MountPolicy) admitsWithoutRule(m ObservedMount) bool {
-	return m.Class == MountPlatform || p.ServiceAccount && isServiceAccountVolume(m)
+	return m.Class == MountPlatform || (p.ServiceAccount && isServiceAccountVolume(m))
 }
 
 // isServiceAccountVolume reports whether m is a read-only pod volume in
