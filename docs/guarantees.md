@@ -60,10 +60,10 @@ policy keeps host namespaces away from tenant pods
   plugin does not answer it in time. On the measured node image, `c8s-runc`
   then refuses the start
   ([node-exec-mode.md](node-exec-mode.md#start-records)). On `aks` and `gke`,
-  that start runs on the create-time verdict, and the plugin stops the
-  container when it next synchronizes with the runtime. A plugin the runtime
-  dropped reconnects there only at the next containerd restart, so the
-  container runs until then. A containerd from 2.3.8 on the 2.3 line, or from
+  that start runs on the create-time verdict until the plugin stops the
+  container. After a timeout the plugin stops it before it exits. A start the
+  runtime sends while the plugin is disconnected runs until the plugin next
+  synchronizes, which there is the next containerd restart. A containerd from 2.3.8 on the 2.3 line, or from
   2.4.3 on, refuses a start the plugin does not answer in time, but not one
   sent while the plugin is disconnected.
 - **Base allowlist**: the entries the plugin holds in its own boot config, so a

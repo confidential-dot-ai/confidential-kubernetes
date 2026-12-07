@@ -3,6 +3,7 @@ package nriimagepolicy
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/containerd/nri/pkg/api"
 
@@ -65,19 +66,30 @@ func (p *plugin) CreateContainer(ctx context.Context, pod *api.PodSandbox, ctr *
 // StartContainer tracks the container as running ahead of its admission, so a
 // KillRevoked that follows an allowlist newer than the one admitStart read
 // still sees it. A refusal the runtime received leaves the running set. One
-// it abandoned does not: the runtime may have started the container anyway.
-// The runtime wrapper refuses that start on its unreleased start record, and
-// where no wrapper runs the next Synchronize stops it (stopUnchecked).
+// it abandoned may still start, where no runtime wrapper refuses it on its
+// unreleased start record, so it is stopped. The runtime drops this plugin
+// with the call, so Run waits for that stop.
 func (p *plugin) StartContainer(ctx context.Context, pod *api.PodSandbox, ctr *api.Container) error {
+	p.startCalls.Add(1)
+	defer p.startCalls.Done()
 	p.running.add(pod, ctr)
-	if err := p.admitStart(ctx, pod, ctr); err != nil {
-		if ctx.Err() == nil {
-			p.running.remove(ctr.GetId())
-		}
+	err := p.admitStart(ctx, pod, ctr)
+	if err == nil {
+		return nil
+	}
+	if ctx.Err() == nil {
+		p.running.remove(ctr.GetId())
 		return err
 	}
-	return nil
+	stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), abandonedStopTimeout)
+	defer cancel()
+	p.stopUncheckedStart(stopCtx, p.cfg, pod, ctr)
+	return err
 }
+
+// abandonedStopTimeout bounds the stop of an abandoned start, and with it how
+// long Run holds the exit of a dropped plugin.
+const abandonedStopTimeout = 10 * time.Second
 
 // admitStart runs before task.Start/execve. Its environment is the final
 // persisted OCI spec, unlike CreateContainer (or adjustment validation), which

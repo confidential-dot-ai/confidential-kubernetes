@@ -118,7 +118,7 @@ func (p *plugin) trackRunning(pods []*api.PodSandbox, ctrs []*api.Container) {
 // check released: the runtime started it without one, on a timed-out or
 // disconnected start check where no runtime wrapper refuses that start, or
 // around the wrapper. The record is evidence of its own, so the stop waits
-// for no allowlist. The gates are checkExisting's.
+// for no allowlist.
 func (p *plugin) stopUnchecked(ctx context.Context, cfg *config, pods []*api.PodSandbox, ctrs []*api.Container) {
 	podByID := podsByID(pods)
 	for _, ctr := range ctrs {
@@ -130,18 +130,26 @@ func (p *plugin) stopUnchecked(ctx context.Context, cfg *config, pods []*api.Pod
 		if !unchecked {
 			continue
 		}
-		log := p.logger.With("namespace", pod.GetNamespace(), "pod", pod.GetName(), "container", ctr.GetName())
 		if err != nil {
-			log.Error("cannot read a running container's start record; treating its start as unchecked", "error", err)
+			p.logger.Error("cannot read a running container's start record; treating its start as unchecked",
+				"namespace", pod.GetNamespace(), "pod", pod.GetName(), "container", ctr.GetName(), "error", err)
 		}
-		if cfg.isExemptNamespace(pod.GetNamespace()) || !cfg.allowlistRevokesRunning() {
-			log.Warn("leaving a running container that started without a completed start check",
-				"exempt_namespace", cfg.isExemptNamespace(pod.GetNamespace()), "enforcing", cfg.allowlistRevokesRunning())
-			continue
-		}
-		if !p.stopRunning(ctx, pod, ctr, uncheckedStart) {
-			p.running.markUnchecked(ctr.GetId())
-		}
+		p.stopUncheckedStart(ctx, cfg, pod, ctr)
+	}
+}
+
+// stopUncheckedStart stops a container that may run without a completed start
+// check, under checkExisting's gates, and leaves it marked for every recheck
+// if the stop fails.
+func (p *plugin) stopUncheckedStart(ctx context.Context, cfg *config, pod *api.PodSandbox, ctr *api.Container) {
+	if cfg.isExemptNamespace(pod.GetNamespace()) || !cfg.allowlistRevokesRunning() {
+		p.logger.Warn("leaving a running container that started without a completed start check",
+			"namespace", pod.GetNamespace(), "pod", pod.GetName(), "container", ctr.GetName(),
+			"exempt_namespace", cfg.isExemptNamespace(pod.GetNamespace()), "enforcing", cfg.allowlistRevokesRunning())
+		return
+	}
+	if !p.stopRunning(ctx, pod, ctr, uncheckedStart) {
+		p.running.markUnchecked(ctr.GetId())
 	}
 }
 

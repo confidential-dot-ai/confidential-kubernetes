@@ -65,7 +65,8 @@ skips the start check when the plugin does not answer it in time. On the
 measured node image, `c8s-runc` then refuses the start
 ([node-exec-mode.md](node-exec-mode.md#start-records)). Installed enforcement
 has no such wrapper, so there that start runs on the create-time verdict until
-the plugin next synchronizes and stops the container.
+the plugin stops the container: at once after a timeout, and at its next
+synchronization for a start sent while it was disconnected.
 Before the first
 pull lands only the base allowlist admits — the entries the plugin carries in
 its own boot config ([Bootstrap](#bootstrap)); `nriImagePolicy.policy.mode:

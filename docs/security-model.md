@@ -52,8 +52,8 @@ object in the cluster.
   created while it is disconnected. A start the plugin does not answer in time
   skips the start check: on the measured node image `c8s-runc` refuses it, and
   on installed enforcement it runs on the create-time verdict until the plugin
-  next synchronizes and stops it, which after a dropped connection is the next
-  containerd restart
+  stops it: at once after a timeout, and at the next containerd restart for a
+  start sent while the plugin is disconnected
   ([node-exec-mode.md](node-exec-mode.md#start-records)). A pull applies only at or above the version last
   applied, so withholding one restores no laxer policy while that plugin lives
   ([allowlist-and-capabilities.md](allowlist-and-capabilities.md#where-and-when-it-is-checked));
