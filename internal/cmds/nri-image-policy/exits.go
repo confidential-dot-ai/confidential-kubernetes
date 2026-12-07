@@ -35,7 +35,9 @@ type exitDecision struct {
 
 // bindExits runs before a container of a member pod starts, under the pod's
 // start lock (meshGate.lockStarts) until that container is on the inventory's
-// record. A platform client role changes no match, so it is not weighed.
+// record. A platform client role changes no match, so it is not weighed; it
+// starts only while the sandbox's held exits are still granted, as the recheck
+// judges them.
 func (p *plugin) bindExits(ctx context.Context, pod *api.PodSandbox, ctr *api.Container, imageRef string) error {
 	if !p.mesh.hosts(pod) {
 		return nil
@@ -43,6 +45,9 @@ func (p *plugin) bindExits(ctx context.Context, pod *api.PodSandbox, ctr *api.Co
 	launch := p.observedLaunch(ctx, p.observeContainer(ctx, pod, ctr, imageRef))
 	starting := p.sandboxContainer(launch)
 	if len(secrets.WorkloadContainers([]workloadclaims.SandboxContainer{starting})) == 0 {
+		if entry, held := p.mesh.heldExits(pod.GetId()); entry != "" {
+			return p.heldExitsRevoked(pod.GetId(), entry, held)
+		}
 		return nil
 	}
 	return p.mesh.bindEntry(pod, p.exitDecision(pod.GetId(), starting))
