@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/containerd/nri/pkg/api"
 )
@@ -447,5 +448,33 @@ func TestUncheckedStopIsRetried(t *testing.T) {
 	p.KillRevoked(t.Context())
 	if want := []string{app.Id, app.Id}; !slices.Equal(*stopped, want) {
 		t.Errorf("stops after Synchronize and KillRevoked = %v, want %v", *stopped, want)
+	}
+}
+
+// The runtime drops the plugin with the start it abandoned, so Run returns
+// only once that start's stop is delivered.
+func TestRunWaitsForAbandonedStartStop(t *testing.T) {
+	p, _, pod, app := startRecordPlugin(t)
+	p.stub = &fakeStub{}
+	stopping, release := make(chan struct{}), make(chan struct{})
+	p.containerd = &fakeContainerd{stop: func(context.Context, string) error {
+		close(stopping)
+		<-release
+		return nil
+	}}
+	expired, cancel := context.WithCancel(t.Context())
+	cancel()
+	go func() { _ = p.StartContainer(expired, pod, app) }()
+	<-stopping
+	ran := make(chan error, 1)
+	go func() { ran <- p.Run(expired) }()
+	select {
+	case err := <-ran:
+		t.Fatalf("Run = %v before the abandoned start's stop returned", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(release)
+	if err := <-ran; !errors.Is(err, context.Canceled) {
+		t.Fatalf("Run = %v, want %v", err, context.Canceled)
 	}
 }
