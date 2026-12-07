@@ -185,7 +185,12 @@ func newPlugin(
 	// Check if running as pre-installed plugin (containerd sets these env vars)
 	isPreInstalled := os.Getenv("NRI_PLUGIN_NAME") != ""
 
-	var opts []stub.Option
+	// A request this plugin does not answer fails instead of proceeding
+	// unchecked; containerd ignores the policy before NRI v0.12.4.
+	// KeepConnected stays off: a timed-out plugin is dropped, exits and
+	// reconnects, so its next Synchronize rechecks what ran meanwhile and the
+	// Pod role revokes pending starts on close.
+	opts := []stub.Option{stub.WithFailurePolicy(&api.FailurePolicy{FailRequest: true})}
 	if cfg.podRole() {
 		opts = append(opts, stub.WithOnClose(p.disconnectPodStarts))
 	}
