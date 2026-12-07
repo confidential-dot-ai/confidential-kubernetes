@@ -99,13 +99,11 @@ this release's configuration, and before step 3:
    instead set `automountServiceAccountToken: false` and mount no token of its
    own at that path. An entry with `any` mounts needs nothing.
 
-On a cluster of workers, apply this release's router before relaunching any
-worker on its image: render `cluster.yaml` with this release's
-`c8s worker control-plane render`
-([launch-configuration.md](launch-configuration.md#a-workers-control-plane))
-and apply it. The previous router pod mounts the token into every container,
-which a worker on this image refuses. The new one mounts it into `ta-attest`
-alone, which a worker on the reader release admits too.
+On a cluster of workers, this release's router must run before any worker is
+relaunched on its image, which [step 3](#3-publish-the-ta-seed-and-the-component-set)
+orders. The previous router pod mounts the token into every container, which a
+worker on this image refuses. The new one mounts it into `ta-attest` alone,
+which a worker on the reader release counts as a platform mount and admits.
 
 `ta-attest` uses the token only to read pods for agent discovery, which
 resolves pattern routes. A node that refuses `ta-attest` at start keeps the
@@ -119,9 +117,9 @@ Until then it admits the volume without one. A rollback to a release that
 reads the member works one node at a time, and the rolled-back node again
 admits the volume without a declaration.
 
-Before rolling enforcing nodes, find the running containers that mount the volume. The listing covers only pods that exist
-now; check the templates of workloads with no running pod, such as one scaled
-to zero or a CronJob, too:
+Before rolling enforcing nodes, find the running containers that mount the
+volume. The listing covers only pods that exist now; check the templates of
+workloads with no running pod, such as one scaled to zero or a CronJob, too:
 
 ```sh
 kubectl get pods -A -o json | jq -r '.items[] | . as $p
@@ -230,8 +228,16 @@ So on a cluster of workers, keep this order:
 1. Run both writes of this step: the seed `apply`, then `components add`. A
    worker on the new image admits the components this release changed only
    from the new set.
-2. Relaunch each worker on the new release's image.
-3. Let the deadline pass only after the last relaunch, and after the last time
+2. Apply this release's router while every worker still runs the previous
+   image: render `cluster.yaml` with this release's
+   `c8s worker control-plane render`
+   ([launch-configuration.md](launch-configuration.md#a-workers-control-plane)),
+   apply it, and wait until the router pod is Ready, with
+   `kubectl -n c8s-router wait --for=condition=Ready pod --all --timeout=5m`.
+   A worker on the new image refuses the previous router pod
+   ([why](#the-service-account-volume-needs-a-declaration)).
+3. Relaunch each worker on the new release's image.
+4. Let the deadline pass only after the last relaunch, and after the last time
    you might roll back to the previous release.
 
 To roll back after the deadline, first put the previous set, which the document
@@ -270,11 +276,6 @@ relaunch its VM instead; it stages the new policy at boot. Repeat step 2 until
 every node reports a version at or above this one.
 
 ## 5. Run the upgrade
-
-On a cluster of workers, apply this release's router before relaunching any
-worker on its image
-([The service-account volume needs a declaration](#the-service-account-volume-needs-a-declaration)):
-a worker on this image refuses the previous router pod.
 
 Run the `c8s install` command you installed with, from the new release's CLI. It
 runs `helm upgrade --install` and, with `--wait` on by default, returns once the
