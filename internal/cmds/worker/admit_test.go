@@ -463,3 +463,31 @@ func TestAdmitPrintsTheRegistryMirrors(t *testing.T) {
 		t.Fatalf("report lacks %q:\n%s", want, report.String())
 	}
 }
+
+// With policy keys, a worker entry must be one policy log clients accept: on
+// TDX it pins RTMR[1] and RTMR[2] beside MRTD. Without, MRTD alone admits.
+func TestAdmitEmbeddingNeedsAnEligibleImage(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		family    teetypes.Family
+		registers map[int][]byte
+		embed     bool
+		wantErr   bool
+	}{
+		{"tdx guest registers", teetypes.FamilyTDX, workerRTMRs, true, false},
+		{"tdx rtmr1 only", teetypes.FamilyTDX, map[int][]byte{1: workerRTMRs[1]}, true, true},
+		{"tdx mrtd only", teetypes.FamilyTDX, nil, true, true},
+		{"tdx mrtd only without policy keys", teetypes.FamilyTDX, nil, false, false},
+		{"sev-snp", teetypes.FamilySNP, nil, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newAdmitFixture(t, tc.family)
+			f.in.WorkerImage = formatPins(t, tc.family, remote.ImagePin{Name: "worker", Digest: workerDigest, Registers: tc.registers})
+			f.in.EmbedLaunchFile = tc.embed
+			_, err := Admit(bytes.NewReader(f.document), f.in)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("Admit() = %v, want error %t", err, tc.wantErr)
+			}
+		})
+	}
+}

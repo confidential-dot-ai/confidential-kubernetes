@@ -171,6 +171,7 @@ func evidenceFromAttestLBJSON(data, nonce, servingLeaf []byte, fresh bool, route
 		workload:          workload,
 		workloadErr:       workloadErr,
 		route:             route,
+		ca:                ca,
 	}, nil
 }
 

@@ -83,7 +83,7 @@ func evidenceOf(t *testing.T, g *cdschain.Genesis, build, cluster string, slot i
 			t.Fatal(err)
 		}
 	}
-	data, err := genesisReportData(cluster, slot, member, ca)
+	data, err := GenesisReportData(cluster, slot, member, ca)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,14 +121,14 @@ func TestGenesisReportData(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := genesisReportData("lane", 2, &member.PublicKey, tc.ca)
+			got, err := GenesisReportData("lane", 2, &member.PublicKey, tc.ca)
 			if err != nil {
 				t.Fatal(err)
 			}
 			in := slices.Concat([]byte("c8s-genesis-member/v1\x00\x04lane\x00\x00\x00\x02"), m[:], tc.c)
 			want := sha512.Sum384(in)
 			if !bytes.Equal(got, want[:]) || hex.EncodeToString(got) != tc.golden {
-				t.Fatalf("genesisReportData = %x, want %x (golden %s)", got, want, tc.golden)
+				t.Fatalf("GenesisReportData = %x, want %x (golden %s)", got, want, tc.golden)
 			}
 		})
 	}

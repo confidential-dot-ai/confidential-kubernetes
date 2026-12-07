@@ -843,3 +843,21 @@ func TestACacheOfAnotherFormatIsReadAgain(t *testing.T) {
 		t.Fatalf("after a cache of another format, the read was sent %d entries, want the whole chain of %d", got, n)
 	}
 }
+
+// Only the commands that sign with --policy-key take it, so a command that
+// would ignore it, genesis above all beside --policy-keys, refuses it.
+func TestPolicyKeyFlagOnlyWhereRead(t *testing.T) {
+	signs := map[string]bool{"accept-image": true, "raise-floor": true, "accept-node": true, "resolve": true, "prepare-policy": true, "policy-keys": true}
+	for _, c := range NewCmd().Commands() {
+		if got := c.Flag("policy-key") != nil; got != signs[c.Name()] {
+			t.Errorf("%s takes --policy-key: %t, want %t", c.Name(), got, signs[c.Name()])
+		}
+	}
+	cmd := NewCmd()
+	cmd.SetArgs([]string{"genesis", "--cluster", "lane", "--version", "v1.0.0", "--endpoints", "a:1", "--policy-key", "keys.pem"})
+	cmd.SetOut(io.Discard)
+	cmd.SetErr(io.Discard)
+	if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "unknown flag: --policy-key") {
+		t.Fatalf("genesis --policy-key: %v, want unknown flag", err)
+	}
+}

@@ -49,28 +49,38 @@ func recordFailure(applied string, err error) error {
 	return fmt.Errorf("%s, but its local record was not saved (%w): %w", applied, err, errRecordNotSaved)
 }
 
-// writer appends operator-signed entries through one replica.
+// writer appends signed entries through one replica: operator entries
+// with key, and the policy entries of a chain with policy keys with
+// policyKey. Either may be nil.
 type writer struct {
-	o      *options
-	url    string
-	client *http.Client
-	key    *ecdsa.PrivateKey
+	o         *options
+	url       string
+	client    *http.Client
+	key       *ecdsa.PrivateKey
+	policyKey *ecdsa.PrivateKey
 	// chain is the chain the last verified read verified.
 	chain *verifiedChain
 }
 
-// writer writes with --operator-key through the replica of --url, or the
-// first replica of --endpoints that serves.
+// writer writes with --operator-key and --policy-key through the replica of
+// --url, or the first replica of --endpoints that serves. With --policy-key
+// alone it loads no operator key.
 func (o *options) writer(ctx context.Context) (*writer, error) {
-	key, err := o.OperatorPrivateKey()
+	policyKey, err := o.PolicyPrivateKey()
 	if err != nil {
 		return nil, err
+	}
+	var key *ecdsa.PrivateKey
+	if policyKey == nil || o.HasOperatorKey() {
+		if key, err = o.OperatorPrivateKey(); err != nil {
+			return nil, err
+		}
 	}
 	w, err := o.connection(ctx)
 	if err != nil {
 		return nil, err
 	}
-	w.key = key
+	w.key, w.policyKey = key, policyKey
 	return w, nil
 }
 
@@ -165,6 +175,8 @@ func (w *writer) startRecord(c *verifiedChain, pinned bool) (*record, error) {
 		if err := w.o.acknowledge(head.Hash, head); err != nil {
 			return nil, err
 		}
+	case w.key == nil:
+		return nil, errors.New("no genesis is recorded for this cluster: pass --genesis with the hash 'c8s ta ha genesis' printed")
 	case c.Genesis.VerifySignature([]*ecdsa.PublicKey{&w.key.PublicKey}) != nil:
 		return nil, errors.New("the replica's genesis is not signed by --operator-key and no genesis is recorded: pass --genesis with the hash 'c8s ta ha genesis' printed, or copy the record of the operator who signed it")
 	}
@@ -178,7 +190,7 @@ func (w *writer) startRecord(c *verifiedChain, pinned bool) (*record, error) {
 // cacheFormat names what a cached State holds. A CLI built before a State
 // field rewrites the cache without that field and without this number, so a
 // cache of another format is read again from the replica.
-const cacheFormat = 2
+const cacheFormat = 3
 
 type verifiedChain struct {
 	Format  int             `json:"format"`
@@ -192,6 +204,7 @@ type verifiedChain struct {
 type cachedState struct {
 	cdschain.State
 	OperatorKeys []string
+	PolicyKeys   []string
 	CAKey        string
 }
 
@@ -255,6 +268,13 @@ func (c *verifiedChain) restore() error {
 		}
 		s.OperatorKeys = append(s.OperatorKeys, key)
 	}
+	for _, k := range c.State.PolicyKeys {
+		key, err := cdschain.ParseKey(k)
+		if err != nil {
+			return err
+		}
+		s.PolicyKeys = append(s.PolicyKeys, key)
+	}
 	var err error
 	if s.CAKey, err = cdschain.ParseKey(c.State.CAKey); err != nil {
 		return err
@@ -282,6 +302,13 @@ func (o *options) cache(c *verifiedChain) {
 		}
 		c.State.OperatorKeys = append(c.State.OperatorKeys, p)
 	}
+	for _, k := range c.state.PolicyKeys {
+		p, err := cdschain.PublicKeyPEM(k)
+		if err != nil {
+			return
+		}
+		c.State.PolicyKeys = append(c.State.PolicyKeys, p)
+	}
 	if c.State.CAKey, err = cdschain.PublicKeyPEM(c.state.CAKey); err != nil {
 		return
 	}
@@ -291,11 +318,30 @@ func (o *options) cache(c *verifiedChain) {
 	}
 }
 
+// errSigner marks a write that no key the command holds may sign on this
+// chain: retrying it changes nothing.
+var errSigner = errors.New("wrong signing key")
+
 // sign validates the candidate without advancing the accepted state or cache.
 func (w *writer) sign(state *cdschain.State, typ cdschain.Type, payload any) (cdschain.Entry, error) {
 	data, err := json.Marshal(payload)
 	if err != nil {
 		return cdschain.Entry{}, err
+	}
+	policyEntry := state.PolicyKeys != nil && typ.IsPolicy()
+	switch {
+	case state.PolicyKeys == nil && w.policyKey != nil:
+		return cdschain.Entry{}, fmt.Errorf("%w: the genesis of cluster %s names no policy keys: --policy-key signs nothing there", errSigner, state.Cluster)
+	case policyEntry && w.policyKey == nil:
+		return cdschain.Entry{}, fmt.Errorf("%w: cluster %s gives its policy keys sole authority over %s entries: sign with --policy-key, not --operator-key", errSigner, state.Cluster, typ)
+	case policyEntry:
+		e, err := state.SignPolicy(w.policyKey, typ, data)
+		if err != nil {
+			return cdschain.Entry{}, fmt.Errorf("the entry does not verify against the chain (is --policy-key a policy key in force?): %w", err)
+		}
+		return e, nil
+	case w.key == nil:
+		return cdschain.Entry{}, fmt.Errorf("%w: a %s entry is signed by an operator key: pass --operator-key", errSigner, typ)
 	}
 	e, err := cdschain.Sign(w.key, cdschain.Body{Cluster: state.Cluster, Seq: state.Head.Seq + 1, Prev: state.Head.Hash, Type: typ, Payload: data})
 	if err != nil {
@@ -465,6 +511,9 @@ func writeEntry(ctx context.Context, opts *taconn.Options, typ cdschain.Type, pa
 	// Every replica answers its status, naming its member key.
 	var se *operatorauth.StatusError
 	if errors.As(err, &se) || (err == nil && status.Member == "") {
+		if opts.PolicyKey != "" {
+			return true, errors.New("--policy-key signs the entries of a Trust Authority replica set, and this Trust Authority is not one")
+		}
 		return false, nil
 	}
 	if err != nil {

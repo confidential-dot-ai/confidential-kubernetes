@@ -12,6 +12,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/cmdsutil"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/taconn"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/fileutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/cdschain"
 )
@@ -24,7 +25,8 @@ func newPreparePolicyCmd(o *options) *cobra.Command {
 		Long: `Check --cluster, --genesis and --expect-head against the attested policy
 log and the local acknowledged-head floor. Require --file to contain canonical
 allowlist bytes matching --policy-sha256, then sign the next policy entry with
---operator-key and write its native body and signature to a new --out file.
+--operator-key, or --policy-key in a set whose genesis names policy keys, and
+write its native body and signature to a new --out file.
 
 --image-policy-file is required; --insecure is refused. The supplied genesis
 remains binding even with an existing local record. Signing authorizes the
@@ -49,6 +51,7 @@ entry at this position, but does not commit it or reserve the position.`,
 			return w.preparePolicy(cmd.Context(), cmd.OutOrStdout(), target, policy, output)
 		},
 	}
+	taconn.BindPolicyKeyFlag(cmd.Flags(), &o.Options)
 	f := cmd.Flags()
 	f.StringVar(&cluster, "cluster", "", "the intended cluster ID")
 	f.StringVar(&expected, "expect-head", "", "the required predecessor as <seq>:<hash>")

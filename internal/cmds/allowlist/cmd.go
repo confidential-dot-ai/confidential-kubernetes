@@ -79,6 +79,7 @@ allowlist").`,
 
 	pf := cmd.PersistentFlags()
 	taconn.BindFlags(pf, &o.Options)
+	taconn.BindPolicyKeyFlag(pf, &o.Options)
 	pf.StringVarP(&o.output, "output", "o", "text", "output format: text or json")
 
 	derive := newDeriveCmd(o)
@@ -126,9 +127,10 @@ func (o *options) client(ctx context.Context) (allowlistclient.Client, error) {
 	return allowlistclient.NewClientWithHTTP(o.URL, hc), nil
 }
 
-// signer builds the operator credential. Required only for write subcommands.
+// signer builds the write credential: --policy-key or --operator-key.
+// Required only for write subcommands.
 func (o *options) signer() (allowlistclient.Authorizer, error) {
-	s, err := o.Signer()
+	s, err := o.WriteSigner()
 	return chainSigner{s, &o.Options}, err
 }
 

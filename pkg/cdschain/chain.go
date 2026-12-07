@@ -1,6 +1,10 @@
 // Package cdschain is the Trust Authority policy log: a hash chain of signed entries
 // (docs/ta-ha.md). Every input comes from an untrusted store or peer and is
-// verified, never trusted.
+// verified, never trusted. A client verifies the public log with the same
+// rules (Log), pinning the cluster name and the digest of the genesis policy
+// key set, then checks a node's journal, a leaf's head stamp and its own
+// floor against it. The golden vectors in testdata are the reference for
+// other implementations.
 package cdschain
 
 import (
