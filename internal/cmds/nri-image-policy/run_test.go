@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -22,10 +23,12 @@ import (
 
 	"github.com/containerd/nri/pkg/api"
 	"github.com/containerd/nri/pkg/stub"
+	"golang.org/x/mod/semver"
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/audit"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/cmdsutil"
 	ctrdresolver "github.com/confidential-dot-ai/confidential-kubernetes/internal/containerd"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/allowlist"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/allowlistclient"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/taidentity"
@@ -664,21 +667,76 @@ func TestNewPlugin_WorkloadClaimsWiring(t *testing.T) {
 }
 
 // A runtime that honours failure policies fails a request this plugin does not
-// answer. The stub keeps the policy unexported, hence the reflection.
+// answer, on both roles, launched as the images' units launch it.
 func TestNewPluginFailsUnansweredRequests(t *testing.T) {
-	t.Setenv("NRI_PLUGIN_NAME", "")
-	cfg := &config{Policy: policyConfig{Mode: ModeFailClosed}, Mesh: meshRoles()}
+	for _, tc := range []struct {
+		name string
+		unit bool
+		pod  *podConfig
+	}{
+		{name: "external"},
+		{name: "node unit", unit: true},
+		{name: "pod unit", unit: true, pod: &podConfig{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("NRI_PLUGIN_NAME", "")
+			if tc.unit {
+				setUnitEnv(t)
+			}
+			cfg := &config{Policy: policyConfig{Mode: ModeFailClosed}, Mesh: meshRoles(), Pod: tc.pod}
+			if !failsUnansweredRequests(t, cfg) {
+				t.Fatal("newPlugin NRI failure policy FailRequest = false, want true")
+			}
+		})
+	}
+}
+
+// The worker image's containerd must vendor NRI v0.12.4 or later, which
+// refuses a request the plugin does not answer; the 2.3 line reaches it at
+// 2.3.8. Its v0.12.5 lets an unanswered create through unvalidated unless the
+// plugin registered FailRequest.
+func TestTheWorkerRuntimeHonoursTheFailurePolicy(t *testing.T) {
+	const firstHonouring = "v2.3.8"
+	sync, err := os.ReadFile(testutil.RepoPath("images", "node-guest", "worker", "mkosi.sync"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`(?m)^CONTAINERD_VERSION="([^"]*)"$`).FindSubmatch(sync)
+	if m == nil {
+		t.Fatal("mkosi.sync pins no CONTAINERD_VERSION")
+	}
+	pinned := "v" + string(m[1])
+	if !semver.IsValid(pinned) {
+		t.Fatalf("mkosi.sync CONTAINERD_VERSION = %q, want a release version", m[1])
+	}
+	if semver.Compare(pinned, firstHonouring) < 0 {
+		t.Errorf("the worker image pins containerd %s, want %s or later: an older runtime ignores the plugin's failure policy", pinned, firstHonouring)
+	}
+	setUnitEnv(t)
+	if !failsUnansweredRequests(t, &config{Policy: policyConfig{Mode: ModeFailClosed}, Mesh: meshRoles()}) {
+		t.Errorf("the worker image pins containerd %s, and the plugin registers no FailRequest: an unanswered create skips validation", pinned)
+	}
+}
+
+// setUnitEnv sets what both images' nri-image-policy.service sets.
+func setUnitEnv(t *testing.T) {
+	t.Setenv("NRI_PLUGIN_NAME", "nri-image-policy")
+	t.Setenv("NRI_PLUGIN_IDX", "10")
+}
+
+// failsUnansweredRequests reports whether newPlugin registers FailRequest. The
+// stub keeps the policy unexported, hence the reflection.
+func failsUnansweredRequests(t *testing.T, cfg *config) bool {
+	t.Helper()
 	p, err := newPlugin(cfg, &fakeContainerd{}, newPolicyStore(nil, localClock()), audit.NewLogger(), discardLogger())
 	if err != nil {
 		t.Fatalf("newPlugin: %v", err)
 	}
 	policy := reflect.ValueOf(p.stub).Elem().FieldByName("failurePolicy")
-	if !policy.IsValid() || policy.IsNil() {
-		t.Fatal("newPlugin set no NRI failure policy")
+	if !policy.IsValid() {
+		t.Fatal("the NRI stub has no failurePolicy field")
 	}
-	if !policy.Elem().FieldByName("FailRequest").Bool() {
-		t.Fatal("NRI failure policy FailRequest = false, want true")
-	}
+	return !policy.IsNil() && policy.Elem().FieldByName("FailRequest").Bool()
 }
 
 // --- checkExisting: enforcement accounting -----------------------------------
