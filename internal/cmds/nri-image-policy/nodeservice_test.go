@@ -531,7 +531,8 @@ func TestAPodCVMAdmitsNoNodeService(t *testing.T) {
 // The node-service rules are host-privilege rules: under audit mode or an
 // audited sandbox policy a refused create is admitted with no grant, and with
 // the sandbox policy off they do not refuse at all. That holds before the
-// enforcer has recorded the node service already running, as after.
+// enforcer has recorded the node service already running, as after. A refused
+// create leaves no start record.
 func TestNodeServiceRefusalFollowsThePolicyModes(t *testing.T) {
 	running := nodeServicePod(testSandboxID, testPodUID)
 	recorded := func(t *testing.T, p *plugin) {
@@ -565,6 +566,7 @@ func TestNodeServiceRefusalFollowsThePolicyModes(t *testing.T) {
 		} {
 			t.Run(tc.name+"/"+holder.name, func(t *testing.T) {
 				p := nodeServicePlugin(t, nil)
+				p.startRecords = newStartRecords(filepath.Join(t.TempDir(), "starts"))
 				holder.setUp(t, p)
 				p.cfg.Policy.Mode = tc.mode
 				p.cfg.Policy.Sandbox = tc.sandbox
@@ -578,6 +580,9 @@ func TestNodeServiceRefusalFollowsThePolicyModes(t *testing.T) {
 				}
 				if grant, err := ReadNodeServiceGrant(p.nodeServiceGrants.dir, ctr.GetId()); err != nil || grant.Granted() {
 					t.Fatalf("ReadNodeServiceGrant = %+v, %v, want no grant", grant, err)
+				}
+				if got := StartRecorded(p.startRecords.dir, ctr.GetId()); got == tc.refused {
+					t.Fatalf("StartRecorded = %t, want %t", got, !tc.refused)
 				}
 			})
 		}
