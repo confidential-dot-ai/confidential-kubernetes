@@ -191,6 +191,29 @@ func (w *world) restrictsMounts(ref string) bool {
 	return false
 }
 
+// workloadOf is the workload a pod carrying a workload ID says it belongs to:
+// the one entry the scenario described that declares its first container's
+// image as a main container, under the name the Trust Authority serves. The
+// requester renews until its leaf names that workload, and the pod is not
+// Ready before it does, so a pod an entry matches must name that entry. A pod
+// no described entry, or more than one, declares names itself; its leaf then
+// never names it, and it stays unready.
+func (w *world) workloadOf(p *pod) string {
+	var declaring []string
+	for name, e := range w.entries {
+		for _, c := range e.Containers {
+			if c.Image == p.containers[0].ref {
+				declaring = append(declaring, name)
+				break
+			}
+		}
+	}
+	if len(declaring) != 1 {
+		return p.name
+	}
+	return w.writtenName(declaring[0])
+}
+
 // deployOnNode applies the pod. The entries the scenario described must have
 // reached the plugin first, which only the applied sentence promises.
 func deployOnNode(ctx context.Context, name, node string) error {
@@ -227,7 +250,7 @@ func deployOnNode(ctx context.Context, name, node string) error {
 		if w.secrets.active {
 			renewal = secretsRenewal
 		}
-		args = append(args, "--annotation", annotationCW+"="+p.name, "--annotation", annotationRenewal+"="+renewal)
+		args = append(args, "--annotation", annotationCW+"="+w.workloadOf(p), "--annotation", annotationRenewal+"="+renewal)
 	}
 	if !p.containers[0].stated && !w.pinsLaunch(p.containers[0].ref) {
 		// The backend may run more beside an argv the harness chose, unless
@@ -424,6 +447,16 @@ func denials(st []containerStatus) string {
 		}
 	}
 	return strings.Join(texts, "; ")
+}
+
+// allRunning reports whether the pod has containers and each is running.
+func allRunning(st []containerStatus) bool {
+	for _, s := range st {
+		if !s.running {
+			return false
+		}
+	}
+	return len(st) > 0
 }
 
 // decided: the runtime has created or denied a container.

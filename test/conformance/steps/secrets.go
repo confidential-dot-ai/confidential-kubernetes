@@ -854,7 +854,7 @@ func obtainedSandboxLeaf(ctx context.Context, name string) error {
 	if p.init != nil {
 		return nil
 	}
-	if err := w.awaitReady(p); err != nil {
+	if err := w.awaitAdmitted(p); err != nil {
 		return err
 	}
 	_, err = poll(45*time.Second, func() (bool, error) {
@@ -892,28 +892,34 @@ func stillHoldsLeaf(ctx context.Context, name string) error {
 
 // --- The requester ---
 
-// awaitReady waits once for the pod's Ready condition, which the injected mesh
-// sidecar's readiness probe gates, so a step that uses the leaf does not race
-// it. It returns the moment a container is denied (a CreateContainerError the
-// runtime retries for the pod's life) rather than sitting out the whole budget
-// on a pod that will never be Ready: a mispinned image the image policy refuses
-// would otherwise cost `observe` on every scenario whose Background deploys it.
-func (w *world) awaitReady(p *pod) error {
-	if p.ready {
+// awaitAdmitted waits once for every workload container of the pod to be
+// running, so a step that asks as the pod does not race their admission. It
+// does not wait for the pod's Ready condition: the mesh endpoint withholds
+// that from a pod whose leaf does not name its workload, which is the pod of
+// every scenario about a sandbox no entry matches. It returns the moment a
+// container is denied (a CreateContainerError the runtime retries for the
+// pod's life) rather than sitting out the whole budget: a mispinned image the
+// image policy refuses would otherwise cost `observe` on every scenario whose
+// Background deploys it.
+func (w *world) awaitAdmitted(p *pod) error {
+	if p.admitted {
 		return nil
 	}
-	for deadline := time.Now().Add(observe); ; {
-		if d := denials(w.statuses(p)); d != "" {
-			return fmt.Errorf("%q did not become Ready; denials: %s", p.name, d)
+	ok, err := poll(observe, func() (bool, error) {
+		st := w.statuses(p)
+		if d := denials(st); d != "" {
+			return false, fmt.Errorf("the containers of %q are not all running; denials: %s", p.name, d)
 		}
-		if _, err := kubectl(nil, "-n", p.namespace, "wait", "--for=condition=Ready", "pod/"+p.name, "--timeout=5s"); err == nil {
-			p.ready = true
-			return nil
-		}
-		if !time.Now().Before(deadline) {
-			return fmt.Errorf("%q did not become Ready within %s", p.name, observe)
-		}
+		return allRunning(st), nil
+	})
+	if err != nil {
+		return err
 	}
+	if !ok {
+		return fmt.Errorf("the containers of %q were not all running within %s", p.name, observe)
+	}
+	p.admitted = true
+	return nil
 }
 
 // certPaths is where a pod carrying a workload ID holds its leaf and key.
@@ -939,11 +945,11 @@ func (w *world) probe(p *pod, args ...string) (string, error) {
 	// admitted the inventory reports no workload containers, so the Trust Authority
 	// denies by design; the real client retries through that window
 	// (internal/cmds/sidecar Retry). The probe makes one request, so it
-	// waits for the pod to be Ready once instead. A pod the scenario gave
+	// waits for those containers once instead. A pod the scenario gave
 	// an init container asks while that container runs, which is the point
 	// of its scenario, so it is not waited for.
 	if p.init == nil {
-		if err := w.awaitReady(p); err != nil {
+		if err := w.awaitAdmitted(p); err != nil {
 			return "", err
 		}
 	}
