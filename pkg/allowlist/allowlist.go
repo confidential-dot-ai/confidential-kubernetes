@@ -229,8 +229,9 @@ type MountPolicy struct {
 	Policy string      `json:"policy" yaml:"policy"`
 	Rules  []MountRule `json:"rules,omitempty" yaml:"rules,omitempty"`
 	// ServiceAccount lets Deny and Exact also admit the pod's service-account
-	// volume (isServiceAccountVolume), whose files the control plane chooses.
-	// It does not require one.
+	// volume, whose files the control plane chooses: a read-only MountData
+	// mount on MountMemory storage at ServiceAccountDestination. It does not
+	// require one.
 	ServiceAccount bool `json:"serviceAccount,omitempty" yaml:"serviceAccount,omitempty"`
 }
 

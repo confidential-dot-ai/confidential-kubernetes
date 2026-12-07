@@ -123,6 +123,10 @@ Any other read-only, in-memory pod volume at that path, such as a projected
 volume under another name or a Secret volume, already needs the member: without
 it, `deny` and `exact` refuse it. The member means the same in a component-set
 entry, a `nodeService` entry included; the release's own sets carry none.
+Write the member only once the TA, every worker image and every `c8s` CLI run
+this release: an older one refuses it, and an older worker staging a TA
+configuration that carries it powers off
+([upgrade.md](upgrade.md#the-service-account-declaration)).
 
 A rule has a `destination` (a clean absolute path, unique within the
 container), a `kind`, and for host kinds a `source` and `readOnly`; `exact`

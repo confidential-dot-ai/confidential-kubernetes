@@ -438,6 +438,7 @@ func TestServiceAccountVolumeNeedsADeclaration(t *testing.T) {
 		{"exact, declared, no volume", declaredExact, []ObservedMount{scratch}, true},
 		{"declared, writable", declaredDeny, []ObservedMount{with(func(m *ObservedMount) { m.ReadOnly = false })}, false},
 		{"declared, on unknown storage", declaredDeny, []ObservedMount{with(func(m *ObservedMount) { m.Storage = MountUnknown })}, false},
+		{"declared, on encrypted storage", declaredDeny, []ObservedMount{with(func(m *ObservedMount) { m.Storage = MountEncrypted })}, false},
 		{"declared, below the path", declaredDeny, []ObservedMount{with(func(m *ObservedMount) { m.Destination = ServiceAccountDestination + "/token" })}, false},
 		{"declared, a host bind", declaredDeny, []ObservedMount{with(func(m *ObservedMount) { m.Class = MountHost })}, false},
 		{"declared, an emptyDir", declaredDeny, []ObservedMount{with(func(m *ObservedMount) { m.Class = MountEmptyDir })}, false},
