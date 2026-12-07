@@ -153,10 +153,11 @@ start, records the created PID there. A start check whose runtime call has
 already ended records nothing. On `start` the wrapper reads the persisted runc
 state and refuses unless the record names that PID, then removes the record.
 A start the runtime sends while the plugin does not answer therefore runs
-nothing. A container with no record, or whose record directory is missing or
-others can write, does not start. The one exception is the pod sandbox's pause
+nothing. A container with no record, or whose record directory is missing, unreadable
+or others can write, does not start. The one exception is the pod sandbox's pause
 process, which the runtime never sends to validation: it starts with no record
-when its persisted sandbox annotation matches its own container ID. `run` is
+when its persisted sandbox annotations name it a sandbox with its own container
+ID, and create admission refuses any NRI plugin's edit of those annotations. `run` is
 refused for every container, since it creates and starts with no boundary
 between.
 
