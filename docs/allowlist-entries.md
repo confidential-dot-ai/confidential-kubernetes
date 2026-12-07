@@ -116,7 +116,8 @@ projected token, CA bundle and namespace. The control plane chooses that
 volume's files, so declare it only for a container that uses the Kubernetes
 API. It is admitted, not required. Without it, a container that receives the
 volume is refused: a pod that does not need it sets
-`automountServiceAccountToken: false`. `any` takes no `serviceAccount`.
+`automountServiceAccountToken: false`. `any` takes no `serviceAccount`. The
+member means the same in a component-set entry, including a `nodeService` entry.
 
 A rule has a `destination` (a clean absolute path, unique within the
 container), a `kind`, and for host kinds a `source` and `readOnly`; `exact`

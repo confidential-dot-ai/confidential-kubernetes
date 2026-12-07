@@ -112,6 +112,27 @@ Until then it admits the volume without one. A rollback to a release that
 reads the member works one node at a time, and the rolled-back node again
 admits the volume without a declaration.
 
+Before rolling enforcing nodes, find the running containers that mount the volume. The listing covers only pods that exist
+now; check the templates of workloads with no running pod, such as one scaled
+to zero or a CronJob, too:
+
+```sh
+kubectl get pods -A -o json | jq -r '.items[] | . as $p
+  | (.spec.initContainers // []) + .spec.containers | .[]
+  | select(any(.volumeMounts[]?; .mountPath == "/var/run/secrets/kubernetes.io/serviceaccount"))
+  | "\($p.metadata.namespace)/\($p.metadata.name) \(.name)"'
+```
+
+For each container whose entry has a `deny` or `exact` mounts policy without
+the member, either set `automountServiceAccountToken: false` on a pod that does
+not call the Kubernetes API, or add the member once the readers above allow it.
+On a node that enforces the member, a container that lacks it is refused when
+it starts: the pod stays in `CreateContainerError`, and `kubectl describe pod`
+shows that the closest entry differs in `mounts`. Where the mounts a node
+reports for a pod match no entry, the TA issues the pod's next certificate
+without a workload name, so it gets no secret; a certificate issued before is
+not revoked.
+
 ## 1. Render the new release's TA seed
 
 Render from the values the upgrade will apply, or the entries you publish are

@@ -844,3 +844,45 @@ func TestShadowRespectsExecutableShadowing(t *testing.T) {
 		})
 	}
 }
+
+// A declared service-account volume is admitted, not required: a policy that
+// declares it admits every mount set the same policy without it does, and not
+// the other way round. Rules still have to be the same.
+func TestShadowByServiceAccountDeclaration(t *testing.T) {
+	container := func(mounts string) string {
+		return `[{"digest":"` + digA + `","command":{"policy":"exact","argv":["/app"]},"args":{"policy":"deny"},"mounts":` + mounts + `}]`
+	}
+	const (
+		deny          = `{"policy":"deny"}`
+		denyDeclared  = `{"policy":"deny","serviceAccount":true}`
+		exactCache    = `{"policy":"exact","rules":[{"destination":"/cache","kind":"emptyDir"}]}`
+		exactDeclared = `{"policy":"exact","rules":[{"destination":"/cache","kind":"emptyDir"}],"serviceAccount":true}`
+		exactScratch  = `{"policy":"exact","rules":[{"destination":"/scratch","kind":"emptyDir"}]}`
+	)
+	// collides: apply refuses an incoming entry that shadows a live one or
+	// that a live one shadows.
+	for _, tc := range []struct {
+		name, wide, narrow string
+		shadowed, collides bool
+	}{
+		{"deny: declared covers undeclared", denyDeclared, deny, true, true},
+		{"deny: undeclared does not cover declared", deny, denyDeclared, false, true},
+		{"exact: declared covers undeclared", exactDeclared, exactCache, true, true},
+		{"exact: undeclared does not cover declared", exactCache, exactDeclared, false, true},
+		{"exact: declared does not cover other rules", exactDeclared, exactScratch, false, false},
+		{"declared deny does not cover declared exact", denyDeclared, exactDeclared, false, false},
+		{"declared covers declared", exactDeclared, exactDeclared, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			al := entryPair(t, container(tc.wide), container(tc.narrow))
+			if got := shadows(al.Workloads["alpha"], al.Workloads["beta"]); got != tc.shadowed {
+				t.Fatalf("shadow = %v, want %v", got, tc.shadowed)
+			}
+			incoming := map[string]pkgallowlist.Workload{"beta": al.Workloads["beta"]}
+			live := &pkgallowlist.Allowlist{Schema: pkgallowlist.Schema, Workloads: map[string]pkgallowlist.Workload{"alpha": al.Workloads["alpha"]}}
+			if got := countErrors(collisionsWithLive(incoming, live)) != 0; got != tc.collides {
+				t.Fatalf("apply collision = %v, want %v", got, tc.collides)
+			}
+		})
+	}
+}
