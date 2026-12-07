@@ -17,6 +17,7 @@ import (
 	"github.com/containerd/nri/pkg/api"
 	"github.com/containerd/nri/pkg/stub"
 	validator "github.com/containerd/nri/plugins/default-validator"
+	"github.com/containerd/ttrpc"
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/audit"
 )
@@ -33,6 +34,7 @@ var errRefuseAll = errors.New("this validator refuses every container")
 type unanswering struct {
 	*plugin
 	stall     api.Event
+	stalled   chan struct{}
 	release   chan struct{}
 	validated atomic.Bool
 }
@@ -63,6 +65,7 @@ func (u *unanswering) StartContainer(_ context.Context, _ *api.PodSandbox, _ *ap
 // races the runtime's own deadline for the same instant.
 func (u *unanswering) wait(event api.Event) {
 	if event == u.stall {
+		close(u.stalled)
 		<-u.release
 	}
 }
@@ -132,6 +135,7 @@ type outcome string
 const (
 	proceeded     outcome = "proceeded"
 	timedOut      outcome = "refused on the request timeout"
+	lostPlugin    outcome = "refused on the lost connection"
 	missingPlugin outcome = "refused by required_plugins"
 	otherError    outcome = "refused for another reason"
 )
@@ -142,6 +146,8 @@ func outcomeOf(err error) outcome {
 		return proceeded
 	case errors.Is(err, context.DeadlineExceeded):
 		return timedOut
+	case errors.Is(err, ttrpc.ErrClosed):
+		return lostPlugin
 	// The builtin validator's verdict reaches the runtime as text only.
 	case strings.Contains(err.Error(), fmt.Sprintf("required plugin %q not present", workerPluginName)):
 		return missingPlugin
@@ -161,8 +167,10 @@ func TestUnansweredRequests(t *testing.T) {
 		noPolicy   bool
 		stall      api.Event
 		disconnect bool
-		request    api.Event
-		want       outcome
+		// hangUp closes the plugin's connection while it holds the request.
+		hangUp  bool
+		request api.Event
+		want    outcome
 	}{
 		// Residual: the runtime lists the plugin for the validator before it
 		// sends the request, so required_plugins passes, the dropped plugin
@@ -183,10 +191,15 @@ func TestUnansweredRequests(t *testing.T) {
 		// required_plugins refuses a create while the plugin is not registered.
 		{name: "disconnected_create_no_policy", noPolicy: true, disconnect: true, request: api.Event_CREATE_CONTAINER, want: missingPlugin},
 		{name: "disconnected_create", disconnect: true, request: api.Event_CREATE_CONTAINER, want: missingPlugin},
+		// Residual: as for a stalled create, the dropped plugin never validates.
+		{name: "hung_up_create_no_policy", noPolicy: true, stall: api.Event_CREATE_CONTAINER, hangUp: true, request: api.Event_CREATE_CONTAINER, want: proceeded},
+		{name: "hung_up_create", stall: api.Event_CREATE_CONTAINER, hangUp: true, request: api.Event_CREATE_CONTAINER, want: lostPlugin},
+		{name: "hung_up_start_no_policy", noPolicy: true, stall: api.Event_START_CONTAINER, hangUp: true, request: api.Event_START_CONTAINER, want: proceeded},
+		{name: "hung_up_start", stall: api.Event_START_CONTAINER, hangUp: true, request: api.Event_START_CONTAINER, want: lostPlugin},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			handler := &unanswering{stall: tt.stall, release: make(chan struct{})}
+			handler := &unanswering{stall: tt.stall, stalled: make(chan struct{}), release: make(chan struct{})}
 			var extra []stub.Option
 			if tt.noPolicy {
 				extra = noPolicy
@@ -203,19 +216,30 @@ func TestUnansweredRequests(t *testing.T) {
 				_, _ = runtime.StopContainer(ctx, &api.StopContainerRequest{Pod: pod, Container: ctr})
 			}
 
+			result := make(chan error, 1)
+			go func() {
+				switch tt.request {
+				case api.Event_CREATE_CONTAINER:
+					response, err := runtime.CreateContainer(ctx, &api.CreateContainerRequest{Pod: pod, Container: ctr})
+					if err == nil && len(response.GetAdjust().GetAnnotations()) != 0 {
+						t.Errorf("CreateContainer(%s) adjustment = %v, want none from a plugin that did not answer", tt.name, response.GetAdjust())
+					}
+					if err == nil && handler.validated.Load() {
+						t.Errorf("CreateContainer(%s) ran the plugin's validator, yet the create proceeded", tt.name)
+					}
+					result <- err
+				case api.Event_START_CONTAINER:
+					result <- runtime.StartContainer(ctx, &api.StartContainerRequest{Pod: pod, Container: ctr})
+				}
+			}()
 			var err error
-			switch tt.request {
-			case api.Event_CREATE_CONTAINER:
-				var response *api.CreateContainerResponse
-				response, err = runtime.CreateContainer(ctx, &api.CreateContainerRequest{Pod: pod, Container: ctr})
-				if err == nil && len(response.GetAdjust().GetAnnotations()) != 0 {
-					t.Errorf("CreateContainer(%s) adjustment = %v, want none from a plugin that did not answer", tt.name, response.GetAdjust())
+			select {
+			case <-handler.stalled:
+				if tt.hangUp {
+					plugin.Stop()
 				}
-				if err == nil && handler.validated.Load() {
-					t.Errorf("CreateContainer(%s) ran the plugin's validator, yet the create proceeded", tt.name)
-				}
-			case api.Event_START_CONTAINER:
-				err = runtime.StartContainer(ctx, &api.StartContainerRequest{Pod: pod, Container: ctr})
+				err = <-result
+			case err = <-result:
 			}
 			if got := outcomeOf(err); got != tt.want {
 				t.Errorf("%v(%s) = %v (%v), want %v", tt.request, tt.name, got, err, tt.want)
