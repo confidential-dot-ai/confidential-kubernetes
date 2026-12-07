@@ -311,7 +311,9 @@ when the task lacks `CAP_MAC_OVERRIDE` (Linux 6.18.60, upstream
 `08c2f7c8d4b1`). runc has dropped the pod's capabilities by then, so every
 RuntimeDefault container would run as `cri-containerd.apparmor.d//&unconfined`.
 containerd's `signal` and `ptrace` rules name that stacked label as a peer only
-from 2.3.8; before, they no longer matched a container's own processes. The restriction
+from 2.3.8 ([containerd#14590](https://github.com/containerd/containerd/pull/14590));
+before, they did not match a container's own processes. The image keeps the
+setting off so containers run under the plain profile the runtime names. The restriction
 stops an unconfined, unprivileged task from switching into a more permissive
 loaded profile; this image has none to switch into, and container tasks are
 confined by a profile with no `change_profile` rule, so turning it off removes
