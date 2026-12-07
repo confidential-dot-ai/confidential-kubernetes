@@ -590,7 +590,7 @@ was built with:
 c8s node-image render \
     --output-dir seed \
     --hardware-platform sev-snp \
-    --kube-version v1.36.6 \
+    --kube-version v1.36.7 \
     --image-digest sha256:<operator/get-cert digest> \
     --armtls-mesh-image-digest sha256:<armTLS mesh digest> \
     --volumed-image-digest sha256:<volumed digest>

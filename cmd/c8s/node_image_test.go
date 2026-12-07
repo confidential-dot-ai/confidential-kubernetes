@@ -73,7 +73,7 @@ func TestNodeImageRender(t *testing.T) {
 			out := t.TempDir()
 			cmd := newNodeImageCmd()
 			cmd.SetArgs([]string{
-				"render", "--hardware-platform", platform, "--kube-version", "v1.36.6",
+				"render", "--hardware-platform", platform, "--kube-version", "v1.36.7",
 				"--image-digest", testDigest, "--image-repository", "registry.example.com/c8s-operator",
 				"--armtls-mesh-image-digest", nodeImageTestMeshDigest, "--armtls-mesh-image-repository", "registry.example.com/armtls-mesh",
 				"--volumed-image-digest", nodeImageTestVolumedDigest, "--volumed-image-repository", "registry.example.com/volumed",
@@ -247,7 +247,7 @@ func TestNodeImageRenderPublishesNoSetForADevBuild(t *testing.T) {
 			var log bytes.Buffer
 			cmd.SetErr(&log)
 			cmd.SetArgs([]string{
-				"render", "--hardware-platform", "tdx", "--kube-version", "v1.36.6",
+				"render", "--hardware-platform", "tdx", "--kube-version", "v1.36.7",
 				"--image-digest", testDigest, "--armtls-mesh-image-digest", nodeImageTestMeshDigest,
 				"--volumed-image-digest", nodeImageTestVolumedDigest,
 				"--output-dir", out,
