@@ -170,3 +170,42 @@ func TestPodStartRecordFollowsTheStartCheck(t *testing.T) {
 		})
 	}
 }
+
+// lateContext expires from the first time expired reports true: a deadline
+// that passes partway through a call.
+type lateContext struct {
+	context.Context
+	expired func() bool
+	passed  bool
+}
+
+func (c *lateContext) Err() error {
+	c.passed = c.passed || c.expired()
+	if c.passed {
+		return context.DeadlineExceeded
+	}
+	return nil
+}
+
+// A Pod start check the runtime abandons after issuing its grant leaves no
+// grant to consume and the record at "0", and keeps the container on record
+// since the runtime may have started it.
+func TestPodAbandonedStartLeavesNoGrant(t *testing.T) {
+	p, dir, pod, ctr := podStartRecordFixture(t, true)
+	ctx := &lateContext{Context: t.Context(), expired: func() bool { return len(p.podStarts) > 0 }}
+	if err := p.StartContainer(ctx, pod, ctr); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("StartContainer(%s) = %v, want %v", ctr.Name, err, context.DeadlineExceeded)
+	}
+	if err := p.consumePodStart(t.Context(), podStartRequest(pod, ctr)); err == nil {
+		t.Error("consumePodStart after an abandoned start = nil, want refused")
+	}
+	if got := startRecord(t, dir, ctr.Id); !slices.Equal(got, []string{"0"}) {
+		t.Errorf("record after an abandoned start = %v, want [0]", got)
+	}
+	if !p.running.contains(ctr.Id) {
+		t.Error("running.contains after an abandoned start = false, want true")
+	}
+	if _, ok := p.inventory.containers[ctr.Id]; !ok {
+		t.Error("inventory after an abandoned start lacks the container")
+	}
+}

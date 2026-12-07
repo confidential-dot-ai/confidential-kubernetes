@@ -81,7 +81,9 @@ func (p *plugin) StartContainer(ctx context.Context, pod *api.PodSandbox, ctr *a
 // admitStart runs before task.Start/execve. Its environment is the final
 // persisted OCI spec, unlike CreateContainer (or adjustment validation), which
 // precedes other plugins and runtime CDI injection. Start updates cannot edit
-// argv/env. Failed checks leave no admitted-container evidence. It is the
+// argv/env. Failed checks leave no admitted-container evidence. A call the
+// runtime abandoned after the checks passed leaves the inventory record and
+// mesh note, but no start grant and no released start record. It is the
 // first check with a container root, so it measures fs-verity digests.
 func (p *plugin) admitStart(ctx context.Context, pod *api.PodSandbox, ctr *api.Container) error {
 	defer p.cvm().lockAdmission()()
@@ -124,12 +126,16 @@ func (p *plugin) admitStart(ctx context.Context, pod *api.PodSandbox, ctr *api.C
 	if err := p.cvm().finishStart(ctx, pod, ctr, credentialSource); err != nil {
 		return err
 	}
-	// A call the runtime abandoned grants nothing: it may have started the
-	// container without this answer.
-	if err := ctx.Err(); err != nil {
-		return err
+	// A call the runtime abandoned grants nothing. It keeps the inventory
+	// record and mesh note: the runtime may have started the container anyway.
+	err = ctx.Err()
+	if err == nil {
+		err = p.releaseStart(ctr)
 	}
-	return p.releaseStart(ctr)
+	if err != nil {
+		delete(p.podStarts, ctr.GetId())
+	}
+	return err
 }
 
 // admitContainer refuses a start the image policy denies.
