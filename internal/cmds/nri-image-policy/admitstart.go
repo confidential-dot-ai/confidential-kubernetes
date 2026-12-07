@@ -32,7 +32,8 @@ func (p *plugin) admitWhileInitializing(ctx context.Context, cfg *config, pod *a
 	return nil
 }
 
-// CreateContainer supplies the socket mount and checks digest/argv early.
+// CreateContainer supplies the socket mount, confines the volumes the control
+// plane supplies, and checks digest/argv early.
 // Final admission is at StartContainer, where containerd reports the persisted
 // OCI spec after all NRI/CDI edits.
 // Nothing is added to the admission history until that final check.
@@ -58,7 +59,7 @@ func (p *plugin) CreateContainer(ctx context.Context, pod *api.PodSandbox, ctr *
 	if err != nil && p.cfg.Policy.Mode != ModeAudit {
 		return nil, nil, p.denyContainerCreation(pod.GetId(), ctr.GetName(), err)
 	}
-	return adjustment, nil, nil
+	return withConfinedVolumes(adjustment, p.confinedVolumes(pod, ctr)), nil, nil
 }
 
 // StartContainer tracks the container as running ahead of its admission, so a
