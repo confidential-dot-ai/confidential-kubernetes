@@ -143,42 +143,6 @@ c8s ta verify https://<TA_ADDRESS> --image-policy-file ta-pin.json
 "Check the routes" below. Add `--server-name <HOST>` when the name you dial is
 not the name the endpoint serves, as through a port-forward.
 
-## Verify with nothing but the router's address
-
-A router publishes what a client needs to verify its cluster: its Trust
-Authority's chain at `/.well-known/c8s/log`, in pages of the
-[log page](ta-ha.md#log-page) format, and the Trust Authority's evidence
-over its mesh CA key at `/.well-known/c8s/ca-evidence`. Name the Trust
-Authority images you accept, which a release publishes, and nothing of the
-deployment:
-
-```sh
-c8s measurements derive --tee tdx --out ta-images.json ta-guest
-c8s verify https://ROUTER_HOST --mode attest-lb --ta-images ta-images.json
-```
-
-`ta-guest` is the directory holding the `manifest.json` of the release's
-Trust Authority image, fetched as in
-[Derive the pins yourself](#derive-the-pins-yourself).
-
-The run verifies the chain from its genesis under the rules replicas apply,
-and requires one of `--operator-keys` to have signed the genesis: anyone can
-run an accepted Trust Authority image under a chain of their own, so only
-the operator's signature makes the chain your cluster's. It then requires the evidence to name that genesis and a head the chain holds,
-to carry exactly one CA certificate, of the genesis CA key, to verify against
-a build the chain accepts whose image `--ta-images` names, and to be at most
-30 minutes old. It then runs the router check above
-with the mesh CA, node image pins, allowlist and route digest of the chain in
-place of `--mesh-ca`, `--image-policy-file`, `--allowlist` and
-`--route-digest`, which it refuses beside `--ta-images`. The verdict says the
-router is your operator's cluster's and runs code its Trust Authority, of an
-accepted image, admits.
-
-A router serves a chain without policy keys only with route publication on
-([ta-ha.md](ta-ha.md#public-chain-and-mesh-ca-evidence)). `--ta-images`
-refuses a chain whose genesis names policy keys: verify that cluster by its
-policy pin instead.
-
 ## Require a current Intel TCB on TDX
 
 `c8s verify` requires Intel to rate each TDX VM `UpToDate` by default.
@@ -340,13 +304,12 @@ c8s routes show --url https://<TA_ADDRESS> --image-policy-file ta-pin.json
 
 ## Verify a cluster by its policy pin
 
-A Trust Authority replica set whose genesis names policy keys
-([ta-ha.md](ta-ha.md#policy-keys)) has its router publish its chain, the
-policy log, at `/.well-known/c8s/log` as in
-[Verify with nothing but the router's address](#verify-with-nothing-but-the-routers-address),
-whether or not route publication is on. To trust such a cluster by its policy
-key holder's signatures alone, pass its policy pin instead of measurements,
-keys and digests:
+A cluster with a Trust Authority replica set has its router publish the set's
+chain, the policy log, at `/.well-known/c8s/log`, in pages of the
+[log page](ta-ha.md#log-page) format, and the Trust Authority's evidence over
+its mesh CA key at `/.well-known/c8s/ca-evidence`. To trust such a cluster by
+its policy key holder's signatures alone ([ta-ha.md](ta-ha.md#policy-keys)),
+pass its policy pin instead of measurements, keys and digests:
 
 ```sh
 c8s verify https://ROUTER_HOST --policy-pin CLUSTER:DIGEST --log-floor SEQ:HASH
@@ -385,16 +348,28 @@ A stale stamp or position gets one retry with the rest of the log and fresh
 evidence, after 5 seconds: the router refreshes its copy of the chain, and a
 node reads the log, at most that often. A failure names its code, such as `node_stale`, `journal_unmapped`
 or `below_floor`. A cluster that publishes no log fails with `log_unavailable`;
-there is no fallback. Every other trust input (`--measurements`,
-`--image-policy-file`, `--operator-pkey`, `--operator-keys`, `--route-digest`,
-`--mesh-ca`, `--pin-policy`, `--trust-operator` and the rest) is refused beside
-the pin, and so is `--ta-images`: the pin and `--ta-images` with
-`--operator-keys` are two separate trust roots, and the chain's genesis decides
-which one verifies it: a pin refuses a chain whose genesis names no policy keys
-(`no_policy_role`). With `--ta-images` the
-operator's signature on the genesis and the Trust Authority's evidence vouch
-for the chain; with the pin, the policy key holder's signatures do, and the
-pinned run does not read the mesh CA evidence.
+there is no fallback. A log whose genesis names no policy keys, names operator
+keys, or that holds an `operator-keys` entry fails with `log_invalid`. Every
+other trust input (`--measurements`, `--image-policy-file`, `--operator-pkey`,
+`--operator-keys`, `--route-digest`, `--mesh-ca`, `--pin-policy`,
+`--trust-operator` and the rest) is refused beside the pin.
+
+To also hold the Trust Authority to the images you accept, which a release
+publishes, add `--ta-images`:
+
+```sh
+c8s measurements derive --tee tdx --out ta-images.json ta-guest
+c8s verify https://ROUTER_HOST --policy-pin CLUSTER:DIGEST --ta-images ta-images.json
+```
+
+`ta-guest` is the directory holding the `manifest.json` of the release's
+Trust Authority image, fetched as in
+[Derive the pins yourself](#derive-the-pins-yourself). The run then also
+requires the mesh CA evidence to name the log's genesis and a head the log
+holds, to carry exactly one CA certificate, of the genesis CA key, to verify
+against a build the log accepts at its head whose image `--ta-images` names,
+and to be at most 30 minutes old; else it fails with `evidence_invalid`.
+`--ta-images` needs a policy pin.
 
 A node on a platform without a runtime register, such as SEV-SNP, cannot prove
 its position, and fails with `position_unproven`. `--allow-unproven-position`

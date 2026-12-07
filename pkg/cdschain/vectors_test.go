@@ -228,7 +228,6 @@ func TestVectors(t *testing.T) {
 var errorCodes = []string{
 	string(cdschain.CodeLogUnavailable),
 	string(cdschain.CodeLogInvalid),
-	string(cdschain.CodeNoPolicyRole),
 	string(cdschain.CodeWrongPin),
 	string(cdschain.CodeEvidenceInvalid),
 	string(cdschain.CodeWrongCA),
@@ -636,7 +635,6 @@ func hashOf(e cdschain.Entry) [sha256.Size]byte { return [sha256.Size]byte(e.Has
 // entry, and the cases a verifier must answer about it.
 func generate(t *testing.T) vectors {
 	const cluster = "lane"
-	op, opPEM := newKey(t, elliptic.P256())
 	member, memberPEM := newKey(t, elliptic.P256())
 	_, m1 := newKey(t, elliptic.P256())
 	_, m2 := newKey(t, elliptic.P256())
@@ -644,7 +642,7 @@ func generate(t *testing.T) vectors {
 	_, caPEM := newKey(t, elliptic.P384())
 	policyKey, policyPEM := newKey(t, elliptic.P256())
 	rotated, rotatedPEM := newKey(t, elliptic.P256())
-	_, p384PEM := newKey(t, elliptic.P384())
+	p384, p384PEM := newKey(t, elliptic.P384())
 
 	taBuild := cdschain.Build{Measurements: testutil.TAPinDocument(testutil.TestMeasurement, testutil.TALaunchFile), Version: "v1.0.0"}
 	nextBuild := cdschain.Build{Measurements: testutil.TAPinDocument(testutil.NextTAImage, testutil.TALaunchFile), Version: "v1.1.0"}
@@ -665,12 +663,11 @@ func generate(t *testing.T) vectors {
 	routesB := []byte(`{"revision":2,"routes":[]}`)
 
 	genesis := cdschain.Genesis{
-		Endpoints:    []string{"a:1", "b:1", "c:1"},
-		Members:      []string{memberPEM, m1, m2},
-		OperatorKeys: opPEM,
-		CAKey:        caPEM,
-		Accepted:     []cdschain.Build{taBuild},
-		PolicyKeys:   policyPEM,
+		Endpoints:  []string{"a:1", "b:1", "c:1"},
+		Members:    []string{memberPEM, m1, m2},
+		CAKey:      caPEM,
+		Accepted:   []cdschain.Build{taBuild},
+		PolicyKeys: policyPEM,
 		Evidence: []cdschain.Evidence{
 			{Slot: 0, Evidence: []byte("opaque evidence of slot 0")},
 			{Slot: 1, Evidence: []byte("opaque evidence of slot 1")},
@@ -678,18 +675,18 @@ func generate(t *testing.T) vectors {
 		},
 	}
 	b := &builder{t: t}
-	b.add(sign(t, op, cdschain.Body{Cluster: cluster, Type: cdschain.TypeGenesis, Payload: mustJSON(t, genesis)}), "operator")
+	b.add(sign(t, policyKey, cdschain.Body{Cluster: cluster, Type: cdschain.TypeGenesis, Payload: mustJSON(t, genesis)}), "policy")
 	b.add(sign(t, member, b.next(cdschain.TypeMember, cdschain.Member{Slot: 1, Key: joiner})), "member")
 	prefix := b.state
 	b.policy(policyKey, "policy", cdschain.TypePolicy, cdschain.Policy{Allowlist: allowlistA})
-	b.add(sign(t, op, b.next(cdschain.TypeSecret, cdschain.Secret{Path: "/app/db", Sealed: &cdschain.Hash{1}})), "operator")
+	b.policy(policyKey, "policy", cdschain.TypeSecret, cdschain.Secret{Path: "/app/db", Sealed: &cdschain.Hash{1}})
 	b.policy(policyKey, "policy", cdschain.TypeRoutes, cdschain.Routes{Manifest: routesA})
 	b.policy(policyKey, "policy", cdschain.TypeNodes, cdschain.Nodes{Nodes: nodes})
 	b.policy(policyKey, "policy", cdschain.TypeAccepted, cdschain.Accepted{Accepted: []cdschain.Build{taBuild, nextBuild}})
 	b.policy(policyKey, "policy", cdschain.TypePolicyKeys, cdschain.PolicyKeys{Keys: rotatedPEM})
 	rotation := b.state
 	b.policy(rotated, "rotated-policy", cdschain.TypePolicy, cdschain.Policy{Allowlist: allowlistB})
-	b.add(sign(t, op, b.next(cdschain.TypeOperatorKeys, cdschain.OperatorKeys{Keys: opPEM})), "operator")
+	b.policy(rotated, "rotated-policy", cdschain.TypeSecret, cdschain.Secret{Path: "/app/db"})
 	b.policy(rotated, "rotated-policy", cdschain.TypeRoutes, cdschain.Routes{Manifest: routesB})
 	b.policy(rotated, "rotated-policy", cdschain.TypeNodes, cdschain.Nodes{Nodes: nodesV2})
 
@@ -714,7 +711,6 @@ func generate(t *testing.T) vectors {
 		Pin:           pin.String(),
 		CAKeyPEM:      caPEM,
 		Signers: map[string]string{
-			"operator":       opPEM,
 			"member":         memberPEM,
 			"policy":         policyPEM,
 			"rotated-policy": rotatedPEM,
@@ -750,7 +746,7 @@ func generate(t *testing.T) vectors {
 		{Name: "every_policy_entry", Lines: []string{event(2), event(4), event(5), event(6), event(7), event(8), event(10), event(11)}, Position: at(11)},
 		{Name: "not_increasing", Lines: []string{event(5), event(2)}, Error: "journal_unmapped"},
 		{Name: "repeated", Lines: []string{event(5), event(5)}, Error: "journal_unmapped"},
-		{Name: "operator_entry", Lines: []string{event(2), event(3)}, Error: "journal_unmapped"},
+		{Name: "secret_entry", Lines: []string{event(2), event(3)}, Error: "journal_unmapped"},
 		{Name: "genesis", Lines: []string{event(0)}, Error: "journal_unmapped"},
 		{Name: "allowlist_digest", Lines: []string{"sha256:" + hex.EncodeToString(allowlistLine[:])}, Error: "journal_unmapped"},
 		{Name: "entry_hash_not_event", Lines: []string{"sha256:" + all[2].Hash().String()}, Error: "journal_unmapped"},
@@ -844,10 +840,10 @@ func generate(t *testing.T) vectors {
 		all:       all,
 		prefix:    prefix,
 		rotation:  rotation,
-		op:        op,
-		opPEM:     opPEM,
+		member:    member,
 		policyKey: policyKey,
 		policyPEM: policyPEM,
+		p384:      p384,
 		p384PEM:   p384PEM,
 		genesis:   genesis,
 		allowlist: allowlistA,
@@ -856,15 +852,16 @@ func generate(t *testing.T) vectors {
 }
 
 type invalidInputs struct {
-	cluster          string
-	pin              cdschain.Pin
-	all              []cdschain.Entry
-	prefix, rotation *cdschain.State
-	op, policyKey    *ecdsa.PrivateKey
-	opPEM, policyPEM string
-	p384PEM          string
-	genesis          cdschain.Genesis
-	allowlist        json.RawMessage
+	cluster           string
+	pin               cdschain.Pin
+	all               []cdschain.Entry
+	prefix, rotation  *cdschain.State
+	member, policyKey *ecdsa.PrivateKey
+	policyPEM         string
+	p384              *ecdsa.PrivateKey
+	p384PEM           string
+	genesis           cdschain.Genesis
+	allowlist         json.RawMessage
 }
 
 func invalidCases(t *testing.T, in invalidInputs) []invalidVector {
@@ -897,14 +894,6 @@ func invalidCases(t *testing.T, in invalidInputs) []invalidVector {
 		}
 		return signRaw(t, in.policyKey, edited)
 	}
-	legacy := in.genesis
-	legacy.PolicyKeys, legacy.Evidence = "", nil
-	legacyGenesis := sign(t, in.op, cdschain.Body{Cluster: in.cluster, Type: cdschain.TypeGenesis, Payload: mustJSON(t, legacy)})
-	legacyState, err := cdschain.VerifyGenesis(legacyGenesis)
-	if err != nil {
-		t.Fatal(err)
-	}
-	legacyPolicy := sign(t, in.op, cdschain.Body{Cluster: in.cluster, Seq: 1, Prev: legacyState.Head.Hash, Type: cdschain.TypePolicy, Payload: mustJSON(t, cdschain.Policy{Allowlist: in.allowlist})})
 	p384Genesis := in.genesis
 	p384Genesis.PolicyKeys = in.p384PEM
 	p384Keys, err := operatorauth.ParsePublicKeysPEM([]byte(in.p384PEM))
@@ -934,14 +923,14 @@ func invalidCases(t *testing.T, in invalidInputs) []invalidVector {
 	valid := []string{page(t, in.cluster, all)}
 	// genesisLog is a genesis with body and a valid policy entry after it, so
 	// the genesis alone decides whether the log verifies.
-	genesisLog := func(body string) []string {
-		g := signRaw(t, in.op, body)
+	genesisLog := func(key *ecdsa.PrivateKey, body string) []string {
+		g := signRaw(t, key, body)
 		return log(g, sign(t, in.policyKey, cdschain.Body{Cluster: in.cluster, Seq: 1, Prev: g.Hash(), Type: cdschain.TypePolicy, Payload: mustJSON(t, cdschain.Policy{Allowlist: in.allowlist})}))
 	}
 	genesisBody := func(g cdschain.Genesis) string {
 		return string(mustJSON(t, cdschain.Body{V: 1, Cluster: in.cluster, Type: cdschain.TypeGenesis, Payload: mustJSON(t, g)}))
 	}
-	if pages := genesisLog(genesisBody(in.genesis)); !replicaAccepts(pageEntries(t, pages)) {
+	if pages := genesisLog(in.policyKey, genesisBody(in.genesis)); !replicaAccepts(pageEntries(t, pages)) {
 		t.Fatal("cdschain refuses the genesis log")
 	} else if _, err := cdschain.VerifyLog(in.pin, pagesOf(pages)...); err != nil {
 		t.Fatalf("Verify(genesis log) = %v", err)
@@ -949,7 +938,7 @@ func invalidCases(t *testing.T, in invalidInputs) []invalidVector {
 	withCAKey := func(caKey string) []string {
 		g := in.genesis
 		g.CAKey = caKey
-		return genesisLog(genesisBody(g))
+		return genesisLog(in.policyKey, genesisBody(g))
 	}
 	zeroPrev := `"prev":"` + strings.Repeat("0", 64) + `"`
 	genesisEdit := func(old, replacement string) []string {
@@ -957,8 +946,30 @@ func invalidCases(t *testing.T, in invalidInputs) []invalidVector {
 		if !strings.Contains(body, old) {
 			t.Fatalf("%q is not in the genesis body", old)
 		}
-		return genesisLog(strings.Replace(body, old, replacement, 1))
+		return genesisLog(in.policyKey, strings.Replace(body, old, replacement, 1))
 	}
+	// refused holds the replicas' refusal of pages to its cause, so a port
+	// that refuses them for another reason does not pass the case.
+	refused := func(pages []string, cause string) []string {
+		if _, err := cdschain.Verify(pageEntries(t, pages)); err == nil || !strings.Contains(err.Error(), cause) {
+			t.Fatalf("cdschain.Verify = %v, want a refusal for %q", err, cause)
+		}
+		return pages
+	}
+	// The policy key, a member key and an unknown type are each accepted in
+	// the case that refuses another of them.
+	secret, err := in.prefix.SignPolicy(in.policyKey, cdschain.TypeSecret, mustJSON(t, cdschain.Secret{Path: "/app/key", Sealed: &cdschain.Hash{2}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	secretBody, err := secret.Decode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	operatorKeys := secretBody
+	operatorKeys.Type, operatorKeys.Payload = "operator-keys", mustJSON(t, cdschain.PolicyKeys{Keys: in.policyPEM})
+	withoutPolicyKeys := strings.Replace(genesisBody(in.genesis), `,"policy_keys":`+string(mustJSON(t, in.policyPEM)), ``, 1)
+	withOperatorKeys := strings.Replace(genesisBody(in.genesis), `"policy_keys":`, `"operator_keys":`+string(mustJSON(t, in.policyPEM))+`,"policy_keys":`, 1)
 	spaced := func(e cdschain.Entry) cdschain.Entry { e.Sig = " " + e.Sig; return e }
 	routes, err := in.prefix.SignPolicy(in.policyKey, cdschain.TypeRoutes, mustJSON(t, cdschain.Routes{Manifest: []byte("A")}))
 	if err != nil {
@@ -971,8 +982,8 @@ func invalidCases(t *testing.T, in invalidInputs) []invalidVector {
 		}
 		return signRaw(t, in.policyKey, edited)
 	}
-	spacedOperatorEntry := slices.Clone(all)
-	spacedOperatorEntry[3] = spaced(all[3])
+	spacedSecret := slices.Clone(all)
+	spacedSecret[3] = spaced(all[3])
 
 	// A router's copy of the log can lag the entries it serves no further.
 	stale := headOf(all, 4)
@@ -980,21 +991,25 @@ func invalidCases(t *testing.T, in invalidInputs) []invalidVector {
 		{Name: "stale_head_hint", Pin: pin, Pages: []string{pageAt(t, in.cluster, stale, all[:5]), pageAt(t, in.cluster, stale, all[5:])}, ReplicaAccepts: true},
 		{Name: "wrong_pin", Pin: in.cluster + ":" + strings.Repeat("ab", 32), Pages: valid, Error: "wrong_pin", ReplicaAccepts: true},
 		{Name: "wrong_cluster", Pin: "other:" + pin[len(in.cluster)+1:], Pages: valid, Error: "log_invalid", ReplicaAccepts: true},
-		{Name: "no_policy_role", Pin: pin, Pages: log(legacyGenesis, legacyPolicy), Error: "no_policy_role", ReplicaAccepts: true},
+		{Name: "genesis_without_policy_keys", Pin: pin, Pages: refused(genesisLog(in.policyKey, withoutPolicyKeys), `member "policy_keys" is absent`), Error: "log_invalid"},
+		{Name: "genesis_with_operator_keys", Pin: pin, Pages: refused(genesisLog(in.policyKey, withOperatorKeys), `unknown field "operator_keys"`), Error: "log_invalid"},
+		{Name: "genesis_signed_by_non_policy_key", Pin: pin, Pages: refused(genesisLog(in.member, genesisBody(in.genesis)), "does not verify"), Error: "log_invalid"},
+		{Name: "operator_keys_entry", Pin: pin, Pages: refused(after(in.prefix, sign(t, in.policyKey, operatorKeys)), `unknown entry type "operator-keys"`), Error: "log_invalid"},
+		{Name: "secret_signed_by_non_policy_key", Pin: pin, Pages: refused(after(in.prefix, sign(t, in.member, secretBody)), "does not verify"), Error: "log_invalid"},
 		{Name: "no_policy_entry", Pin: pin, Pages: log(all[0], all[1]), Error: "log_invalid", ReplicaAccepts: true},
 		{Name: "empty_log", Pin: pin, Pages: log(), Error: "log_unavailable"},
 		{Name: "broken_prev", Pin: pin, Pages: after(in.prefix, sign(t, in.policyKey, edit(func(b *cdschain.Body) { b.Prev = all[0].Hash() }))), Error: "log_invalid"},
 		{Name: "seq_skipped", Pin: pin, Pages: after(in.prefix, sign(t, in.policyKey, edit(func(b *cdschain.Body) { b.Seq = 3 }))), Error: "log_invalid"},
-		{Name: "policy_signed_by_operator_key", Pin: pin, Pages: after(in.prefix, sign(t, in.op, body)), Error: "log_invalid"},
+		{Name: "policy_signed_by_member_key", Pin: pin, Pages: refused(after(in.prefix, sign(t, in.member, body)), "does not verify"), Error: "log_invalid"},
 		{Name: "policy_signed_by_retired_policy_key", Pin: pin, Pages: after(in.rotation, retired), Error: "log_invalid"},
 		{Name: "unknown_type", Pin: pin, Pages: after(in.prefix, sign(t, in.policyKey, edit(func(b *cdschain.Body) { b.Type = "raise-floor" }))), Error: "log_invalid"},
 		{Name: "unknown_body_field", Pin: pin, Pages: after(in.prefix, raw(`"payload":`, `"x":1,"payload":`)), Error: "log_invalid"},
 		{Name: "body_with_manifest_member", Pin: pin, Pages: after(in.prefix, raw(`"payload":`, manifest)), Error: "log_invalid"},
 		{Name: "body_member_in_another_case", Pin: pin, Pages: after(in.prefix, raw(`"cluster":`, `"Cluster":`)), Error: "log_invalid"},
 		{Name: "duplicate_body_member", Pin: pin, Pages: after(in.prefix, raw(`"v":1,`, `"v":1,"v":1,`)), Error: "log_invalid"},
-		{Name: "p384_policy_key", Pin: p384Pin.String(), Pages: log(sign(t, in.op, cdschain.Body{Cluster: in.cluster, Type: cdschain.TypeGenesis, Payload: mustJSON(t, p384Genesis)})), Error: "log_invalid"},
+		{Name: "p384_policy_key", Pin: p384Pin.String(), Pages: log(sign(t, in.p384, cdschain.Body{Cluster: in.cluster, Type: cdschain.TypeGenesis, Payload: mustJSON(t, p384Genesis)})), Error: "log_invalid"},
 		{Name: "policy_sig_after_a_space", Pin: pin, Pages: after(in.prefix, spaced(policy)), Error: "log_invalid"},
-		{Name: "operator_sig_after_a_space", Pin: pin, Pages: log(spacedOperatorEntry...), Error: "log_invalid"},
+		{Name: "secret_sig_after_a_space", Pin: pin, Pages: log(spacedSecret...), Error: "log_invalid"},
 		{Name: "genesis_sig_after_a_space", Pin: pin, Pages: log(append([]cdschain.Entry{spaced(all[0])}, all[1:3]...)...), Error: "log_invalid"},
 		{Name: "route_manifest_padding_bits", Pin: pin, Pages: after(in.prefix, resign(routes, `"QQ=="`, `"QR=="`)), Error: "log_invalid"},
 		{Name: "build_member_in_another_case", Pin: pin, Pages: after(in.prefix, resign(accepted, `"version":`, `"Version":`)), Error: "log_invalid"},

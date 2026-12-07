@@ -121,7 +121,7 @@ func TestAppendRecordFailureIsPossiblyApplied(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	head, err := w.append(context.Background(), state, cdschain.TypeOperatorKeys, cdschain.OperatorKeys{Keys: pub})
+	head, err := w.append(context.Background(), state, cdschain.TypePolicyKeys, cdschain.PolicyKeys{Keys: pub})
 	if !errors.Is(err, errRecordNotSaved) || cmdsutil.ExitStatus(err) != cmdsutil.ExitNotConfirmed {
 		t.Fatalf("accepted write with failed record: %v", err)
 	}
@@ -155,9 +155,10 @@ func TestGenesisRecordFailurePreservesHash(t *testing.T) {
 		"v1.0.0",
 		[]byte(testutil.TAPinDocument(
 			testutil.TestMeasurement,
-			"schemaVersion: c8s-ta/v1",
+			testutil.TALaunchFile,
 		)),
-		"",
+		l.key,
+		l.keys,
 	)
 	if !errors.Is(err, errRecordNotSaved) || cmdsutil.ExitStatus(err) != cmdsutil.ExitNotConfirmed {
 		t.Fatalf("accepted genesis with failed record: %v", err)
@@ -228,8 +229,8 @@ func TestGenesisChecksTheRecordBeforeSending(t *testing.T) {
 	l := newLiveReplica(t)
 	o := l.options()
 	run := func() error {
-		pins := []byte(testutil.TAPinDocument(testutil.TestMeasurement, "schemaVersion: c8s-ta/v1"))
-		return o.genesis(context.Background(), io.Discard, []string{l.url}, "lane", "v1.0.0", pins, "")
+		pins := []byte(testutil.TAPinDocument(testutil.TestMeasurement, testutil.TALaunchFile))
+		return o.genesis(context.Background(), io.Discard, []string{l.url}, "lane", "v1.0.0", pins, l.key, l.keys)
 	}
 	o.stateDir = blockedRecordDir(t)
 	if err := run(); !errors.Is(err, errStateDir) {

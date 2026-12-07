@@ -40,9 +40,9 @@ func ValidatePodNodeAuthorities(pods, nodes []remote.ImagePin) error {
 	return distinctPodAuthorities(pods, authorities)
 }
 
-// ValidatePodOperatorAuthorities refuses operator keys that name a Pod launch
-// key: a replica set's operator-keys entry is held to the launch file's rule.
-func ValidatePodOperatorAuthorities(pods []remote.ImagePin, keys []*ecdsa.PublicKey) error {
+// ValidatePodPolicyAuthorities refuses policy keys that name a Pod launch
+// key: a replica set's policy-keys entry is held to the launch file's rule.
+func ValidatePodPolicyAuthorities(pods []remote.ImagePin, keys []*ecdsa.PublicKey) error {
 	return distinctPodAuthorities(pods, keys)
 }
 

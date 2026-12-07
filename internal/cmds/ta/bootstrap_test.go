@@ -28,7 +28,6 @@ import (
 // Mocked attestation verdicts exercise runtime wiring and launch binding, not
 // hardware verification. Workload secret release still needs a real inventory.
 func TestRunFreshChainBootstrap(t *testing.T) {
-	const workerLaunch = "schemaVersion: c8s-worker/v1\nclusterID: lane\n"
 	cfg := armTLSRunConfig(t)
 	operator, keysPEM := operatorKeyPair(t)
 	endpoint := fmt.Sprintf("127.0.0.1:%d", cfg.port)
@@ -54,7 +53,7 @@ func TestRunFreshChainBootstrap(t *testing.T) {
 	// Only the spent-token database persists; the fresh HA chain stays in memory.
 	cfg.allowlistPersistent = true
 	stub := newStubAttestationApi(t, testLaunchDigest)
-	cfg.attestationApiURL = stub.URL()
+	cfg.attestationApiURL = reportDataAPI(t, stub)
 	verdict := mockapi.PassingVerdict(testLaunchDigest)
 	launchedWith := func(file []byte) {
 		binding := runtimemeasure.HostData(file)
@@ -101,18 +100,22 @@ func TestRunFreshChainBootstrap(t *testing.T) {
 	request(http.MethodPost, "/authenticate", nil, "", http.StatusServiceUnavailable)
 	var pending taha.Pending
 	fetchJSON(t, client, base+taha.GenesisPath, &pending)
+	if len(pending.Evidence) == 0 {
+		t.Fatalf("GET %s served no genesis evidence", taha.GenesisPath)
+	}
 	genesis, err := cdschain.Sign(operator, cdschain.Body{
 		Cluster: "lane",
 		Type:    cdschain.TypeGenesis,
 		Payload: encode(cdschain.Genesis{
-			Endpoints:    []string{endpoint},
-			Members:      []string{pending.Member},
-			OperatorKeys: string(keysPEM),
-			CAKey:        pending.CAKey,
+			Endpoints: []string{endpoint},
+			Members:   []string{pending.Member},
+			CAKey:     pending.CAKey,
 			Accepted: []cdschain.Build{{
 				Measurements: testutil.TAPinDocument(testLaunchDigest, string(document)),
 				Version:      "v1.0.0",
 			}},
+			PolicyKeys: string(keysPEM),
+			Evidence:   []cdschain.Evidence{{Slot: 0, Evidence: pending.Evidence}},
 		}),
 	})
 	if err != nil {
@@ -131,6 +134,8 @@ func TestRunFreshChainBootstrap(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+	// A nodes entry names only workers whose document pins this chain.
+	workerLaunch := "schemaVersion: c8s-worker/v1\nclusterID: lane\nta:\n  chain: \"0:" + genesis.Hash().String() + "\"\n"
 	launchedWith([]byte(workerLaunch))
 
 	csr, _ := generateCSR(t)
@@ -200,8 +205,13 @@ func TestRunFreshChainBootstrap(t *testing.T) {
 		t.Fatal(err)
 	}
 	request(http.MethodPost, taha.EntriesPath, encode(entry), "", http.StatusOK)
+	// The replica serves an embedded launch file by its digest.
+	launchDigest, err := runtimemeasure.LaunchFileDigest(teetypes.FamilySNP, []byte(workerLaunch))
+	if err != nil {
+		t.Fatal(err)
+	}
 	measurements, err = refvalues.ParseRendered(fetch(t, client, base+"/measurements"))
-	if err != nil || len(measurements.Images) != 1 || !bytes.Equal(measurements.Images[0].LaunchFile, []byte(workerLaunch)) {
+	if err != nil || len(measurements.Images) != 1 || !bytes.Equal(measurements.Images[0].LaunchFileDigest, launchDigest) {
 		t.Fatalf("admitted measurements = %+v, %v", measurements, err)
 	}
 	issued := issue(http.StatusOK)

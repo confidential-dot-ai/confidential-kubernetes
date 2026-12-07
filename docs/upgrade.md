@@ -76,17 +76,32 @@ opens one. Stop the pods holding one before rolling volumed back: an older
 volumed cannot adopt the mapping, so it drops the record, and the mapping stays
 open, reported stuck, until the node reboots.
 
+## Replica sets need a new genesis
+
+From this release, a Trust Authority replica set's chain has one key role:
+the policy keys its genesis names sign every entry but a member entry
+([ta-ha.md](ta-ha.md#policy-keys)). In a cluster with no auditor, the
+operator holds the policy key. Replicas, nodes and `c8s verify` refuse a chain
+whose genesis names operator keys or no policy keys, and any `operator-keys`
+entry. To move such a cluster, start a new chain:
+
+1. Generate a P-256 policy key with `c8s keys new`, and put its public half in
+   the Trust Authority launch file's operator keys.
+2. Boot fresh replicas and run `c8s ta ha genesis --policy-key`. The new
+   genesis has a new hash and a new mesh CA key.
+3. Re-pin every worker document's `ta.chain` and admit it with
+   `c8s ta ha accept-node`, then write the allowlist, routes and secrets again.
+4. Give clients the policy pin the genesis printed.
+
 ## Chain-pinned workers wait for their first chain read
 
-From this release, a worker whose document pins a Trust Authority chain
-(`ta.chain`) reads that chain before anything else, also in a cluster whose
-genesis names no policy keys: only the genesis says which kind the cluster is.
-Until its first chain read succeeds, the node pulls no served allowlist,
-measures nothing, admits only its base allowlist and reports not ready, and
-its router verifies no route manifest. With a replica set that is down or
-slow to answer, a new or restarted worker therefore stays not ready longer
-than before. Nothing changes once the read succeeds
-([ta-ha.md](ta-ha.md#what-nodes-pin)).
+A worker whose document pins a Trust Authority chain (`ta.chain`) reads that
+chain before anything else. Until its first chain read succeeds, the node
+pulls no served allowlist, measures nothing, admits only its base allowlist
+and reports not ready, and its router verifies no route manifest. With a
+replica set that is down or slow to answer, a new or restarted worker
+therefore stays not ready longer than before. Nothing changes once the read
+succeeds ([ta-ha.md](ta-ha.md#what-nodes-pin)).
 
 ## 1. Render the new release's TA seed
 

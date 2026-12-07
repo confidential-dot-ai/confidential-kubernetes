@@ -26,21 +26,20 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/cdschain"
 )
 
-// policyChain is a genesis naming policyKey, signed by key.
-func policyChain(t *testing.T, key, policyKey *ecdsa.PrivateKey) []cdschain.Entry {
+// policyChain is a genesis naming policyKey, signed by it.
+func policyChain(t *testing.T, policyKey *ecdsa.PrivateKey) []cdschain.Entry {
 	t.Helper()
-	pub, _ := cdschain.PublicKeyPEM(&key.PublicKey)
+	member, _ := cdschain.PublicKeyPEM(&testKey(t).PublicKey)
 	policyPub, _ := cdschain.PublicKeyPEM(&policyKey.PublicKey)
 	payload, _ := json.Marshal(cdschain.Genesis{
-		Endpoints:    []string{"a:1"},
-		Members:      []string{pub},
-		OperatorKeys: pub,
-		CAKey:        pub,
-		Accepted:     []cdschain.Build{{Measurements: testutil.TAPinDocument(testutil.TestMeasurement, "schemaVersion: c8s-ta/v1"), Version: "v1.0.0"}},
-		PolicyKeys:   policyPub,
-		Evidence:     []cdschain.Evidence{{Slot: 0, Evidence: []byte("evidence")}},
+		Endpoints:  []string{"a:1"},
+		Members:    []string{member},
+		CAKey:      member,
+		Accepted:   []cdschain.Build{{Measurements: testutil.TAPinDocument(testutil.TestMeasurement, "schemaVersion: c8s-ta/v1"), Version: "v1.0.0"}},
+		PolicyKeys: policyPub,
+		Evidence:   []cdschain.Evidence{{Slot: 0, Evidence: []byte("evidence")}},
 	})
-	e, err := cdschain.Sign(key, cdschain.Body{Cluster: "lane", Type: cdschain.TypeGenesis, Payload: payload})
+	e, err := cdschain.Sign(policyKey, cdschain.Body{Cluster: "lane", Type: cdschain.TypeGenesis, Payload: payload})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,65 +60,53 @@ func writeKeysPEM(t *testing.T, keys ...*ecdsa.PrivateKey) string {
 	return path
 }
 
-// In a chain with policy keys only --policy-key signs a policy entry, and
-// --policy-key signs nothing in a chain without them.
-func TestPolicyEntriesNeedThePolicyKey(t *testing.T) {
-	operator, policy := testKey(t), testKey(t)
+// --policy-key signs every entry but a member entry, and only while it is a
+// policy key in force.
+func TestEntriesNeedThePolicyKey(t *testing.T) {
+	policy := testKey(t)
 	allowlist := cdschain.Policy{Allowlist: json.RawMessage(`{"schema":"c8s.allowlist/v1","workloads":{}}`)}
 	tests := []struct {
-		name      string
-		key       *ecdsa.PrivateKey
-		policyKey *ecdsa.PrivateKey
-		typ       cdschain.Type
-		payload   any
-		wantErr   string
+		name    string
+		key     *ecdsa.PrivateKey
+		typ     cdschain.Type
+		payload any
+		wantErr string
 	}{
-		{name: "operator_key_refused", key: operator, typ: cdschain.TypePolicy, payload: allowlist, wantErr: "--policy-key"},
-		{name: "policy_key_signs", policyKey: policy, typ: cdschain.TypePolicy, payload: allowlist},
-		{name: "foreign_policy_key", policyKey: testKey(t), typ: cdschain.TypePolicy, payload: allowlist, wantErr: "policy key in force"},
-		{name: "operator_entry_needs_operator_key", policyKey: policy, typ: cdschain.TypeOperatorKeys, payload: cdschain.OperatorKeys{Keys: "k"}, wantErr: "--operator-key"},
+		{name: "policy_key_signs", key: policy, typ: cdschain.TypePolicy, payload: allowlist},
+		{name: "policy_key_signs_a_secret", key: policy, typ: cdschain.TypeSecret, payload: cdschain.Secret{Path: "/app/db", Sealed: &cdschain.Hash{1}}},
+		{name: "foreign_policy_key", key: testKey(t), typ: cdschain.TypePolicy, payload: allowlist, wantErr: "no policy key of cluster lane in force"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			state, err := cdschain.Verify(policyChain(t, operator, policy))
+			state, err := cdschain.Verify(policyChain(t, policy))
 			if err != nil {
 				t.Fatal(err)
 			}
-			w := &writer{key: tt.key, policyKey: tt.policyKey}
+			w := &writer{key: tt.key}
 			e, err := w.sign(state, tt.typ, tt.payload)
 			if tt.wantErr != "" {
-				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
-					t.Errorf("sign(%s) = %v, want an error naming %s", tt.typ, err, tt.wantErr)
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) || !errors.Is(err, errSigner) {
+					t.Errorf("sign(%s) = %v, want errSigner naming %q", tt.typ, err, tt.wantErr)
 				}
 				return
 			}
 			if err != nil {
 				t.Fatalf("sign(%s) = %v", tt.typ, err)
 			}
-			if next, err := state.Apply(e); err != nil || next.NewestPolicy == nil || next.NewestPolicy.Seq != next.Head.Seq {
-				t.Errorf("sign(%s) = an entry that applies as %v, want the newest policy entry", tt.typ, err)
+			if _, err := state.Apply(e); err != nil {
+				t.Errorf("sign(%s) = an entry that applies as %v", tt.typ, err)
 			}
 		})
 	}
-
-	entries, key := testChain(t, 1)
-	state, err := cdschain.Verify(entries)
-	if err != nil {
-		t.Fatal(err)
-	}
-	w := &writer{key: key, policyKey: policy}
-	if _, err := w.sign(state, cdschain.TypePolicy, allowlist); err == nil || !strings.Contains(err.Error(), "names no policy keys") {
-		t.Errorf("sign with --policy-key in a chain without policy keys = %v, want a refusal", err)
-	}
 }
 
-// A write signed with --policy-key alone needs no operator key, and lands.
+// A write signed with --policy-key needs no operator key, and lands.
 func TestPolicyKeyWriterNeedsNoOperatorKey(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv(taconn.EnvOperatorKey, "")
-	operator, policy := testKey(t), testKey(t)
-	replica := &racedReplica{entries: policyChain(t, operator, policy)}
+	policy := testKey(t)
+	replica := &racedReplica{entries: policyChain(t, policy)}
 	srv := httptest.NewServer(replica)
 	defer srv.Close()
 	o := &options{
@@ -154,8 +141,8 @@ func TestPolicyKeyWriterNeedsNoOperatorKey(t *testing.T) {
 // The second read must come from the cache: the replica sends what follows
 // the cached head, never the whole chain again.
 func TestPolicyKeyCacheRoundTrip(t *testing.T) {
-	operator, policy := testKey(t), testKey(t)
-	entries := policyChain(t, operator, policy)
+	policy := testKey(t)
+	entries := policyChain(t, policy)
 	state, err := cdschain.Verify(entries)
 	if err != nil {
 		t.Fatal(err)
@@ -223,13 +210,13 @@ func reportDataVerifier() testutil.VerifierStub {
 	}
 }
 
-// genesis --policy-keys posts a genesis only when every slot serves evidence
-// that verifies against the accepted build and binds the CA key it names; it
-// then names the keys and the evidence and prints the policy pin.
+// genesis posts a genesis only when every slot serves evidence that
+// verifies against the accepted build and binds the CA key it names; it then
+// names the keys and the evidence and prints the policy pin.
 func TestGenesisWithPolicyKeys(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	operator, policy, memberKey, caKey := testKey(t), testKey(t), testKey(t), testKey(t)
+	policy, memberKey, caKey := testKey(t), testKey(t), testKey(t)
 	member, _ := cdschain.PublicKeyPEM(&memberKey.PublicKey)
 	ca, _ := cdschain.PublicKeyPEM(&caKey.PublicKey)
 	keys, err := os.ReadFile(writeKeysPEM(t, policy))
@@ -263,13 +250,12 @@ func TestGenesisWithPolicyKeys(t *testing.T) {
 			srv := httptest.NewServer(replica)
 			defer srv.Close()
 			o := &options{
-				Options:    taconn.Options{URL: srv.URL, Insecure: true, OperatorKey: writeOperatorKey(t, operator), Timeout: 5 * time.Second, Verifier: reportDataVerifier()},
-				endpoints:  []string{"a:1"},
-				stateDir:   t.TempDir(),
-				policyKeys: keys,
+				Options:   taconn.Options{URL: srv.URL, Insecure: true, Timeout: 5 * time.Second, Verifier: reportDataVerifier()},
+				endpoints: []string{"a:1"},
+				stateDir:  t.TempDir(),
 			}
 			var out bytes.Buffer
-			err := o.genesis(context.Background(), &out, []string{srv.URL}, "lane", "v1.0.0", pin, "")
+			err := o.genesis(context.Background(), &out, []string{srv.URL}, "lane", "v1.0.0", pin, policy, keys)
 			if tc.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 					t.Fatalf("genesis --policy-keys = %v, want an error containing %q", err, tc.wantErr)
@@ -320,8 +306,8 @@ func TestPolicyKeysRotation(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv(taconn.EnvOperatorKey, "")
-	operator, oldKey, newKey := testKey(t), testKey(t), testKey(t)
-	replica := &racedReplica{entries: policyChain(t, operator, oldKey)}
+	oldKey, newKey := testKey(t), testKey(t)
+	replica := &racedReplica{entries: policyChain(t, oldKey)}
 	srv := httptest.NewServer(replica)
 	defer srv.Close()
 	run := func(key *ecdsa.PrivateKey, args ...string) error {
@@ -343,15 +329,14 @@ func TestPolicyKeysRotation(t *testing.T) {
 	}
 }
 
-// After a resolve, the allowlist refresh of a chain with policy keys is
-// signed with --policy-key: every read restores the policy keys from the
-// chain cache, and a replica takes no operator-signed policy entry there.
+// After a resolve, the allowlist refresh is signed with --policy-key: every
+// read restores the policy keys from the chain cache.
 func TestAfterResolveRefreshesWithThePolicyKey(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv(taconn.EnvOperatorKey, "")
-	operator, policy := testKey(t), testKey(t)
-	entries := policyChain(t, operator, policy)
+	policy := testKey(t)
+	entries := policyChain(t, policy)
 	state, err := cdschain.Verify(entries)
 	if err != nil {
 		t.Fatal(err)
@@ -372,7 +357,7 @@ func TestAfterResolveRefreshesWithThePolicyKey(t *testing.T) {
 	o := &options{
 		Options: taconn.Options{
 			URL: srv.URL, Insecure: true, Timeout: 5 * time.Second,
-			OperatorKey: writeOperatorKey(t, operator), PolicyKey: writeOperatorKey(t, policy),
+			PolicyKey: writeOperatorKey(t, policy),
 		},
 		stateDir: t.TempDir(),
 	}
@@ -391,8 +376,8 @@ func TestAfterResolveRefreshesWithThePolicyKey(t *testing.T) {
 	}
 }
 
-// A refresh no key the command holds may sign fails at once, not at the
-// settle timeout.
+// A refresh --policy-key may not sign fails at once, not at the settle
+// timeout.
 func TestAfterResolveStopsOnTheWrongSigner(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
@@ -411,13 +396,14 @@ func TestAfterResolveStopsOnTheWrongSigner(t *testing.T) {
 	o := &options{
 		Options: taconn.Options{
 			URL: srv.URL, Insecure: true, Timeout: 5 * time.Second,
-			OperatorKey: writeOperatorKey(t, key), PolicyKey: writeOperatorKey(t, testKey(t)),
+			PolicyKey: writeOperatorKey(t, testKey(t)),
 		},
-		stateDir: t.TempDir(),
+		stateDir:   t.TempDir(),
+		genesisPin: entries[0].Hash().String(),
 	}
 	start := time.Now()
 	err = o.afterResolve(context.Background(), []string{srv.URL}, 3, time.Minute)
 	if !errors.Is(err, errSigner) || time.Since(start) > 10*time.Second {
-		t.Fatalf("afterResolve with --policy-key on a chain without policy keys = %v after %s, want errSigner at once", err, time.Since(start))
+		t.Fatalf("afterResolve with a --policy-key not in force = %v after %s, want errSigner at once", err, time.Since(start))
 	}
 }

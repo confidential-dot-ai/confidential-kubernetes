@@ -8,6 +8,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/taconn"
 	haapi "github.com/confidential-dot-ai/confidential-kubernetes/internal/taha"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/operatorauth"
 )
@@ -31,21 +32,26 @@ their giver.`,
 				return err
 			}
 			for _, url := range urls {
-				if err := o.operatorPost(cmd.Context(), url, haapi.StoreCredentialPath, body); err != nil {
+				if err := o.post(cmd.Context(), url, haapi.StoreCredentialPath, body); err != nil {
 					return fmt.Errorf("%s: %w", url, err)
 				}
 			}
 			return nil
 		},
 	}
+	taconn.BindPolicyKeyFlag(cmd.Flags(), &o.Options)
 	cmd.Flags().StringVar(&file, "file", "", "the kubeconfig carrying the cds-store token")
 	_ = cmd.MarkFlagRequired("file")
 	return cmd
 }
 
-// operatorPost sends body with an operator token bound to it.
-func (o *options) operatorPost(ctx context.Context, url, path string, body []byte) error {
-	signer, err := o.Signer()
+// post sends body with a --policy-key token bound to it.
+func (o *options) post(ctx context.Context, url, path string, body []byte) error {
+	key, err := o.policyKey()
+	if err != nil {
+		return err
+	}
+	signer, err := operatorauth.NewSigner(key)
 	if err != nil {
 		return err
 	}

@@ -44,6 +44,7 @@ var policyPinFlags = map[string]bool{
 	"tdx-tcb-status": true, "tdx-collateral-profile": true, "tdx-offline": true,
 	"output": true, "show-evidence": true, "help": true,
 	"policy-pin": true, "policy-key": true, "cluster": true, "log-floor": true, "allow-unproven-position": true, "show-log": true,
+	"ta-images": true,
 }
 
 // bindPolicyPinFlags registers the flags of a run that trusts a cluster by
@@ -69,7 +70,7 @@ func policyPinConflicts(fs *pflag.FlagSet) error {
 			pinned = append(pinned, name)
 		}
 	}
-	for _, name := range []string{"log-floor", "allow-unproven-position", "show-log"} {
+	for _, name := range []string{"log-floor", "allow-unproven-position", "show-log", "ta-images"} {
 		if fs.Changed(name) {
 			pinOnly = append(pinOnly, "--"+name)
 		}
@@ -90,15 +91,6 @@ func policyPinConflicts(fs *pflag.FlagSet) error {
 		return fmt.Errorf("%s cannot be combined with a policy pin: the pin and the cluster's verified log are the only trust inputs", strings.Join(refused, ", "))
 	}
 	return nil
-}
-
-// flagConflicts refuses the flags a run cannot combine: those a policy pin
-// does not take, --ta-images among them, then those --ta-images derives.
-func flagConflicts(fs *pflag.FlagSet) error {
-	if err := policyPinConflicts(fs); err != nil {
-		return err
-	}
-	return fromLogConflicts(fs)
 }
 
 // usesPolicyPin reports whether the run trusts the cluster by its policy pin.
@@ -164,19 +156,10 @@ type LogEntryReport struct {
 	Documents *cdschain.Digests `json:"documents,omitempty"`
 }
 
-// signerRoles names who signs each entry type. The client verifies every
-// signature, as replicas do; a policy entry's signer is the one the pin names.
-var signerRoles = map[cdschain.Type]string{
-	cdschain.TypeGenesis:      "operator key (verified)",
-	cdschain.TypeOperatorKeys: "operator key (verified)",
-	cdschain.TypeSecret:       "operator key (verified)",
-	cdschain.TypeMember:       "member key (verified)",
-}
-
 // runPolicyPin verifies the router at cfg.url against the policy log of the
 // cluster cfg's pin names, and renders the verdict.
 func runPolicyPin(ctx context.Context, cfg config, out, errOut io.Writer) int {
-	pin, floor, err := checkPolicyPinRun(cfg)
+	pin, floor, images, err := checkPolicyPinRun(cfg)
 	if err != nil {
 		fmt.Fprintf(errOut, "error: %v\n", err)
 		return exitUsage
@@ -191,7 +174,7 @@ func runPolicyPin(ctx context.Context, cfg config, out, errOut io.Writer) int {
 	oc := Outcome{Backend: "attestation-go", Source: base + published.LogPath, PolicyLog: report}
 	err = logs.read(ctx)
 	for attempt := 0; err == nil; attempt++ {
-		oc, err = verifyAgainstLog(ctx, cfg, logs, floor, report)
+		oc, err = verifyAgainstLog(ctx, cfg, logs, floor, images, report)
 		code := cdschain.CodeOf(err)
 		if attempt > 0 || code != cdschain.CodeStampUnknown && code != cdschain.CodeNodeStale {
 			break
@@ -225,29 +208,35 @@ func runPolicyPin(ctx context.Context, cfg config, out, errOut io.Writer) int {
 	return verdictExitCode(oc)
 }
 
-func checkPolicyPinRun(cfg config) (cdschain.Pin, *cdschain.Ref, error) {
+// checkPolicyPinRun reads the pin, the floor and the --ta-images of a pinned
+// run, nil images when it names none.
+func checkPolicyPinRun(cfg config) (cdschain.Pin, *cdschain.Ref, *refvalues.ReferenceValues, error) {
 	pin, err := cfg.pin()
 	if err != nil {
-		return pin, nil, err
+		return pin, nil, nil, err
 	}
 	floor, err := parseFloor(cfg.logFloor)
 	if err != nil {
-		return pin, nil, err
+		return pin, nil, nil, err
 	}
 	switch {
 	case cfg.url == "":
-		return pin, nil, errors.New("no target: pass the router's URL")
+		return pin, nil, nil, errors.New("no target: pass the router's URL")
 	case cfg.timeout <= 0:
-		return pin, nil, errors.New("a policy pin requires a positive --timeout")
+		return pin, nil, nil, errors.New("a policy pin requires a positive --timeout")
 	case cfg.kind != "" && cfg.kind != "auto" && cfg.kind != "lb":
-		return pin, nil, fmt.Errorf("a policy pin verifies a router: --kind %s is refused", cfg.kind)
+		return pin, nil, nil, fmt.Errorf("a policy pin verifies a router: --kind %s is refused", cfg.kind)
 	case policyPinMode(cfg) == "":
-		return pin, nil, fmt.Errorf("a policy pin verifies attest-pq or attest-lb evidence: --mode %s is refused", cfg.mode)
+		return pin, nil, nil, fmt.Errorf("a policy pin verifies attest-pq or attest-lb evidence: --mode %s is refused", cfg.mode)
 	}
 	if _, err := cfg.acceptedTDXStatuses(); err != nil {
-		return pin, nil, err
+		return pin, nil, nil, err
 	}
-	return pin, floor, nil
+	if cfg.taImages == "" {
+		return pin, floor, nil, nil
+	}
+	images, err := loadTAImages(cfg.taImages)
+	return pin, floor, &images, err
 }
 
 // policyPinMode is the evidence mode of a pinned run: attest-pq unless
@@ -305,8 +294,9 @@ func sleep(ctx context.Context, d time.Duration) error {
 }
 
 // verifyAgainstLog fetches the router's evidence and verifies it, and the
-// node it runs on, against the verified log.
-func verifyAgainstLog(ctx context.Context, cfg config, logs *logReader, floor *cdschain.Ref, report *PolicyLogReport) (Outcome, error) {
+// node it runs on, against the verified log; with images, also the evidence
+// of the Trust Authority holding the mesh CA key.
+func verifyAgainstLog(ctx context.Context, cfg config, logs *logReader, floor *cdschain.Ref, images *refvalues.ReferenceValues, report *PolicyLogReport) (Outcome, error) {
 	l, err := logs.verifier.Log()
 	if err != nil {
 		return Outcome{}, err
@@ -353,6 +343,15 @@ func verifyAgainstLog(ctx context.Context, cfg config, logs *logReader, floor *c
 	}
 	if err := checkNodeAgainstLog(l, cfg, ev, result, floor, report, time.Now()); err != nil {
 		return oc, err
+	}
+	if images != nil {
+		l, err = checkTAEvidence(ctx, cfg, logs, l, *images)
+		report.Head = l.Head.String()
+		if err != nil {
+			// Only a verified run moves the client's floor.
+			report.Floor = ""
+			return oc, err
+		}
 	}
 	oc.Verified = true
 	oc.MeasuredPolicies = nil
@@ -521,11 +520,15 @@ func logEntries(v *cdschain.Verifier) []LogEntryReport {
 	}
 	var entries []LogEntryReport
 	for _, e := range l.Entries() {
-		r := LogEntryReport{Seq: e.Seq, Hash: hex.EncodeToString(e.Hash[:]), Type: string(e.Type), Signer: signerRoles[e.Type]}
+		// The client verifies every signature, as replicas do.
+		r := LogEntryReport{Seq: e.Seq, Hash: hex.EncodeToString(e.Hash[:]), Type: string(e.Type), Signer: "policy key (verified)"}
+		if e.Type == cdschain.TypeMember {
+			r.Signer = "member key (verified)"
+		}
 		if policy[e.Seq] {
 			d, _ := l.Documents(e.Seq)
 			digests := d.Digests()
-			r.Signer, r.Documents = "policy key (verified)", &digests
+			r.Documents = &digests
 		}
 		entries = append(entries, r)
 	}

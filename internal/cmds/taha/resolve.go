@@ -31,8 +31,8 @@ func newResolveCmd(o *options) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "resolve",
 		Short: "Settle a fork: keep one of the two entries the replicas hold at a seq",
-		Long: `Read every replica's status (--endpoints), and send each an operator-signed
-request to keep --keep at --seq and drop the other entry. It refuses when a
+		Long: `Read every replica's status (--endpoints), and send each a request signed
+by --policy-key to keep --keep at --seq and drop the other entry. It refuses when a
 replica on the dropped side answered a write done at or after --seq, when
 the dropped entry is this CLI's acknowledged head, or when a replica does not
 answer; name a replica lost or restarted since the fork with --assume-lost.
@@ -44,12 +44,11 @@ replica named by --assume-lost may have held a longer dropped branch than any
 replica that answers: --lost-head then names the highest seq it may have
 held. A replica still halted names the next seq to resolve.
 
-In a set whose genesis names policy keys, a replica takes a resolution only
-under the signature of --policy-key, a policy key in force at --seq minus 1,
-and only while it is halted on this fork or holds no entry at --seq; a
-replica holding an entry at --seq without the fork, or not yet holding
---seq minus 1, is skipped. --policy-key
-also signs the allowlist refresh.`,
+A replica takes a resolution only under the signature of --policy-key, a
+policy key in force at --seq minus 1, and only while it is halted on this
+fork or holds no entry at --seq; a replica holding an entry at --seq without
+the fork, or not yet holding --seq minus 1, is skipped. --policy-key also
+signs the allowlist refresh.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			kept, err := cdschain.ParseHash(keep)
@@ -132,7 +131,7 @@ func (o *options) resolve(ctx context.Context, out io.Writer, urls []string, seq
 		}
 		plan = &resolvePlan{Seq: seq, Keep: kept, Drop: drop, Held: held}
 	}
-	policyKey, err := o.PolicyPrivateKey()
+	policyKey, err := o.policyKey()
 	if err != nil {
 		return err
 	}
@@ -142,15 +141,13 @@ func (o *options) resolve(ctx context.Context, out io.Writer, urls []string, seq
 	if err := o.savePlan(cluster, plan); err != nil {
 		return err
 	}
-	reqs := resolutions(statuses, cluster, seq, kept, plan.Drop)
-	if policyKey != nil {
-		if reqs, err = signResolutions(reqs, statuses, policyKey); err != nil {
-			return err
-		}
+	reqs, err := signResolutions(resolutions(statuses, cluster, seq, kept, plan.Drop), statuses, policyKey)
+	if err != nil {
+		return err
 	}
 	for _, slot := range slices.Sorted(maps.Keys(reqs)) {
 		body, _ := json.Marshal(reqs[slot])
-		if err := o.operatorPost(ctx, urls[slot], haapi.ResolvePath, body); err != nil {
+		if err := o.post(ctx, urls[slot], haapi.ResolvePath, body); err != nil {
 			return fmt.Errorf("slot %d: %w; run the resolve again", slot, err)
 		}
 		fmt.Fprintf(out, "slot %d: resolved, keeping %s at seq %d\n", slot, kept, seq)
@@ -161,9 +158,9 @@ func (o *options) resolve(ctx context.Context, out io.Writer, urls []string, seq
 	return o.savePlan(cluster, nil)
 }
 
-// signResolutions signs reqs with a policy key and keeps those a replica of a
-// chain with policy keys takes: one halted on the fork, or holding seq-1 and
-// nothing at seq. A replica further behind catches up from the others.
+// signResolutions signs reqs with a policy key and keeps those a replica
+// takes: one halted on the fork, or holding seq-1 and nothing at seq. A
+// replica further behind catches up from the others.
 func signResolutions(reqs map[int]haapi.Resolution, statuses []*haapi.Status, key *ecdsa.PrivateKey) (map[int]haapi.Resolution, error) {
 	out := map[int]haapi.Resolution{}
 	for slot, req := range reqs {
@@ -338,11 +335,7 @@ func refreshAbove(statuses []*haapi.Status, assumeLost []int, lostHead uint64, l
 // (refreshPolicy), for at most settle. A replica still halted on a fork
 // ends it: the resolve settled a fork above the one the chains split at.
 func (o *options) afterResolve(ctx context.Context, urls []string, held uint64, settle time.Duration) error {
-	key, err := o.OperatorPrivateKey()
-	if err != nil {
-		return err
-	}
-	policyKey, err := o.PolicyPrivateKey()
+	key, err := o.policyKey()
 	if err != nil {
 		return err
 	}
@@ -361,7 +354,7 @@ func (o *options) afterResolve(ctx context.Context, urls []string, held uint64, 
 				err = cerr
 				continue
 			}
-			if err = (&writer{o: o, url: url, client: client, key: key, policyKey: policyKey}).refreshPolicy(ctx, held); err == nil {
+			if err = (&writer{o: o, url: url, client: client, key: key}).refreshPolicy(ctx, held); err == nil {
 				return nil
 			}
 			// Local failures: another replica or another second changes nothing.

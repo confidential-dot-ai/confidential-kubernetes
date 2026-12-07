@@ -84,14 +84,11 @@ func startHA(ctx context.Context, cfg config, mesh *issuer.MeshCA, store *allowl
 		Gossip:    cfg.ha.gossip,
 		Mesh:      mesh,
 		OnState: func(s *cdschain.State) error {
-			if err := checkRouterLeafSpan(s, cfg.routerCertTTL); err != nil {
-				return err
-			}
 			meshPeers.UpdateClientCA(mesh.Current().CA.Cert)
 			if err := policy(s); err != nil {
 				return fmt.Errorf("serving the chain's allowlist (version %s): %w", s.CurrentPolicyVersion(), err)
 			}
-			if err := nodes.serve(s.Nodes, s.PolicyKeys != nil); err != nil {
+			if err := nodes.serve(s.Nodes); err != nil {
 				return fmt.Errorf("certifying the chain's node images: %w", err)
 			}
 			if err := serveRoutes(store, s); err != nil {
@@ -99,7 +96,7 @@ func startHA(ctx context.Context, cfg config, mesh *issuer.MeshCA, store *allowl
 			}
 			return nil
 		},
-		OperatorKeys: cfg.measured.OperatorKeys.Keys(),
+		LaunchKeys: cfg.measured.OperatorKeys.Keys(),
 		// Gossip is authenticated by member signatures, not by the channel.
 		Peer:        &http.Client{Transport: &http.Transport{TLSClientConfig: pendingattestation.TLSConfig("")}},
 		PeerTimeout: cfg.ha.peerTimeout,
@@ -123,17 +120,6 @@ func startHA(ctx context.Context, cfg config, mesh *issuer.MeshCA, store *allowl
 	return replica, nil
 }
 
-// checkRouterLeafSpan refuses a chain with policy keys while router leaves
-// may outlive cdschain.MaxRouterLeafSpan, the span a client of such a
-// cluster accepts. Only the chain says whether it has policy keys, so a
-// replica checks each state it adopts, and serves nothing while this fails.
-func checkRouterLeafSpan(s *cdschain.State, routerCertTTL time.Duration) error {
-	if len(s.PolicyKeys) > 0 && routerCertTTL > cdschain.MaxRouterLeafSpan {
-		return fmt.Errorf("--router-cert-ttl (%v) must be at most %v in a cluster with policy keys", routerCertTTL, cdschain.MaxRouterLeafSpan)
-	}
-	return nil
-}
-
 // validateHAConfig holds the replica flags to values a replica can run with,
 // and refuses them on a Trust Authority whose configuration has no ha block.
 func validateHAConfig(cfg config) error {
@@ -151,6 +137,9 @@ func validateHAConfig(cfg config) error {
 		return fmt.Errorf("--ha-peer-timeout (%v) must be positive and at most --ha-gossip-interval (%v)", ha.peerTimeout, ha.gossip)
 	case ha.storeTimeout <= 0:
 		return fmt.Errorf("--ha-store-timeout (%v) must be positive", ha.storeTimeout)
+	case cfg.routerCertTTL > cdschain.MaxRouterLeafSpan:
+		// A client refuses a router leaf valid for longer.
+		return fmt.Errorf("--router-cert-ttl (%v) must be at most %v in a replica set", cfg.routerCertTTL, cdschain.MaxRouterLeafSpan)
 	}
 	return nil
 }
@@ -229,32 +218,28 @@ type chainNodes struct {
 	launch refvalues.ReferenceValues
 	pods   []remote.ImagePin
 	retire func()
-	// served and servedPolicyKeys are what the last serve set: at start,
-	// the launch file's set of a chain without policy keys.
-	served           string
-	servedPolicyKeys bool
+	// served is what the last serve set, nil before the first: at start,
+	// the launch file's set as the launch file pins it.
+	served *string
 }
 
 // serve makes measurements, a state's nodes entry ("" for none), the set
-// this Trust Authority certifies, when it changed. policyKeys says whether
-// the chain names policy keys.
-func (c *chainNodes) serve(measurements string, policyKeys bool) error {
-	if measurements == c.served && policyKeys == c.servedPolicyKeys {
+// this Trust Authority certifies, when it changed.
+func (c *chainNodes) serve(measurements string) error {
+	if c.served != nil && measurements == *c.served {
 		return nil
 	}
 	values, err := c.values(measurements)
 	if err != nil {
 		return err
 	}
-	if policyKeys {
-		if values.Images, err = replayLaunchFiles(values.Family, values.Images); err != nil {
-			return err
-		}
+	if values.Images, err = replayLaunchFiles(values.Family, values.Images); err != nil {
+		return err
 	}
 	if err := c.set.set(values); err != nil {
 		return err
 	}
-	c.served, c.servedPolicyKeys = measurements, policyKeys
+	c.served = &measurements
 	c.retire()
 	return nil
 }
@@ -278,8 +263,8 @@ func (c *chainNodes) values(measurements string) (refvalues.ReferenceValues, err
 }
 
 // replayLaunchFiles pins each image that embeds its launch file by the
-// digest of that file instead. A chain with policy keys makes every node
-// image embed its launch file, and a measuring worker extends its runtime
+// digest of that file instead. A nodes entry makes every node image embed
+// its launch file, and a measuring worker extends its runtime
 // register over that file's binding: as an embedded file the pin would
 // refuse the worker after its first extension, as a digest it replays them
 // (armtls.EnforceImages).
@@ -307,8 +292,8 @@ func validateEntry(b cdschain.Body, pods []remote.ImagePin, mesh *issuer.MeshCA,
 	return validateRoutes(b, mesh, store)
 }
 
-// validatePodAuthorities refuses a nodes or operator-keys entry naming a Pod
-// launch key of the launch file as a node or operator authority.
+// validatePodAuthorities refuses a nodes or policy-keys entry naming a Pod
+// launch key of the launch file as a node or policy authority.
 func validatePodAuthorities(b cdschain.Body, pods []remote.ImagePin) error {
 	switch b.Type {
 	case cdschain.TypeNodes:
@@ -321,16 +306,16 @@ func validatePodAuthorities(b cdschain.Body, pods []remote.ImagePin) error {
 			return err
 		}
 		return taconfig.ValidatePodNodeAuthorities(pods, values.Images)
-	case cdschain.TypeOperatorKeys:
-		var p cdschain.OperatorKeys
+	case cdschain.TypePolicyKeys:
+		var p cdschain.PolicyKeys
 		if err := cdschain.DecodeStrict(b.Payload, &p); err != nil {
 			return err
 		}
-		keys, err := operatorauth.ParsePublicKeysPEM([]byte(p.Keys))
+		keys, err := cdschain.ParseKeys([]byte(p.Keys))
 		if err != nil {
 			return err
 		}
-		return taconfig.ValidatePodOperatorAuthorities(pods, keys)
+		return taconfig.ValidatePodPolicyAuthorities(pods, keys)
 	}
 	return nil
 }
@@ -457,8 +442,8 @@ func ownBuildPasses(serving *tls.Config, measurements, attestationAPI string) (b
 	return false, err
 }
 
-// haAuthorizer checks an HA operator request under the keys the replica
-// names, with the single-use token rule of every other operator write.
+// haAuthorizer checks an HA write request under the keys the replica names,
+// with the single-use token rule of every other write.
 func haAuthorizer(store *allowlist.Store, started time.Time, skew time.Duration) taha.Authorizer {
 	return func(r *http.Request, body []byte, keys []*ecdsa.PublicKey) error {
 		v := operatorauth.Verifier{Keys: keys, ClockSkew: skew}
@@ -466,11 +451,11 @@ func haAuthorizer(store *allowlist.Store, started time.Time, skew time.Duration)
 	}
 }
 
-// chainOperator checks an operator request to a replica's other routes under
-// the same keys as its HA requests, so a key the chain dropped writes nothing.
+// chainOperator checks a write request to a replica's other routes under the
+// same keys as its HA requests, so a key the chain retired writes nothing.
 func chainOperator(replica *taha.Replica, authorize taha.Authorizer) func(*http.Request, []byte) error {
 	return func(r *http.Request, body []byte) error {
-		return authorize(r, body, replica.OperatorKeys())
+		return authorize(r, body, replica.RequestKeys())
 	}
 }
 

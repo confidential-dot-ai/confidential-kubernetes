@@ -228,7 +228,9 @@ router:
   # operator keys and checks that the attest-pq or attest-lb evidence binds its
   # route digest (`c8s verify --operator-keys`). Off by default, and the path
   # answers 404: the manifest names hosts, backend addresses and workload
-  # names. See docs/routes-evidence.md.
+  # names. This setting covers this path only: a router fronting a Trust
+  # Authority replica set always publishes the set's chain, route manifest
+  # included, at /.well-known/c8s/log. See docs/routes-evidence.md.
   routePublication:
     enabled: false
 

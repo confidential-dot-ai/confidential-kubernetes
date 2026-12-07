@@ -23,6 +23,6 @@ const NodeQuery = "requester=node"
 
 // DefaultNodeDelay is how long after the Trust Authority adopts an allowlist
 // write it takes effect on nodes, unless the Trust Authority is configured
-// otherwise. In a chain with policy keys it is the longest a node keeps
+// otherwise. On a node that pins a chain it is the longest the node keeps
 // enforcing the allowlist a newer position replaced.
 const DefaultNodeDelay = 90 * time.Second

@@ -72,7 +72,7 @@ reaches a running pod when that pod next restarts.`,
 				return err
 			}
 
-			signer, err := o.Signer()
+			signer, err := o.WriteSigner()
 			if err != nil {
 				return err
 			}

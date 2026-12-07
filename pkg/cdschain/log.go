@@ -156,11 +156,6 @@ func (l *Log) CheckPin(pin Pin) error {
 	if l.Cluster != pin.Cluster {
 		return fail(CodeLogInvalid, "a log of cluster %q, the pin names %q", l.Cluster, pin.Cluster)
 	}
-	// The role is fixed at genesis: a chain created without policy keys never
-	// gains them.
-	if l.state.PolicyKeys == nil {
-		return fail(CodeNoPolicyRole, "the genesis names no policy keys")
-	}
 	if l.genesis.PolicyKeys != pin.Digest {
 		return fail(CodeWrongPin, "the genesis policy keys digest to %x, the pin names %x", l.genesis.PolicyKeys, pin.Digest)
 	}

@@ -17,8 +17,8 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/cdschain"
 )
 
-// policyChain is a chain with policy keys: a policy entry, an operator-keys
-// entry and another policy entry after the genesis.
+// policyChain is a chain of a policy entry, a secret entry and another
+// policy entry after the genesis.
 func policyChain(t *testing.T) []cdschain.Entry {
 	t.Helper()
 	newKey := func() (*ecdsa.PrivateKey, string) {
@@ -39,17 +39,15 @@ func policyChain(t *testing.T) []cdschain.Entry {
 		}
 		return b
 	}
-	op, opPEM := newKey()
 	policy, policyPEM := newKey()
 	_, member := newKey()
-	g, err := cdschain.Sign(op, cdschain.Body{Cluster: "lane", Type: cdschain.TypeGenesis, Payload: marshal(cdschain.Genesis{
-		Endpoints:    []string{"a:1"},
-		Members:      []string{member},
-		OperatorKeys: opPEM,
-		CAKey:        member,
-		Accepted:     []cdschain.Build{{Measurements: testutil.TAPinDocument(testutil.TestMeasurement, "schemaVersion: c8s-ta/v1"), Version: "v1.0.0"}},
-		PolicyKeys:   policyPEM,
-		Evidence:     []cdschain.Evidence{{Slot: 0, Evidence: []byte{0xee}}},
+	g, err := cdschain.Sign(policy, cdschain.Body{Cluster: "lane", Type: cdschain.TypeGenesis, Payload: marshal(cdschain.Genesis{
+		Endpoints:  []string{"a:1"},
+		Members:    []string{member},
+		CAKey:      member,
+		Accepted:   []cdschain.Build{{Measurements: testutil.TAPinDocument(testutil.TestMeasurement, "schemaVersion: c8s-ta/v1"), Version: "v1.0.0"}},
+		PolicyKeys: policyPEM,
+		Evidence:   []cdschain.Evidence{{Slot: 0, Evidence: []byte{0xee}}},
 	})})
 	if err != nil {
 		t.Fatal(err)
@@ -81,7 +79,7 @@ func policyChain(t *testing.T) []cdschain.Entry {
 		add(state.SignPolicy(policy, cdschain.TypePolicy, marshal(cdschain.Policy{Allowlist: canonical})))
 	}
 	allow()
-	add(cdschain.Sign(op, cdschain.Body{Cluster: "lane", Seq: 2, Prev: state.Head.Hash, Type: cdschain.TypeOperatorKeys, Payload: marshal(cdschain.OperatorKeys{Keys: opPEM})}))
+	add(state.SignPolicy(policy, cdschain.TypeSecret, marshal(cdschain.Secret{Path: "/app/db", Sealed: &cdschain.Hash{1}})))
 	allow()
 	return entries
 }

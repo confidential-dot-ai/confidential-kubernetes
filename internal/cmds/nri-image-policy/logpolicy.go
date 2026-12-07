@@ -22,22 +22,7 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/cdschain"
 )
 
-// chainMode is where a node that pins a chain takes its allowlist from. The
-// chain's genesis fixes it for the boot.
-type chainMode int
-
-const (
-	// modeUnknown: no genesis verified yet; only the base allowlist admits.
-	modeUnknown chainMode = iota
-	// modeServed: the genesis names no policy keys; the node pulls, measures
-	// and installs the served allowlist as without policy keys.
-	modeServed
-	// modeLog: the genesis names policy keys; the node takes its allowlist
-	// from the verified chain at its position.
-	modeLog
-)
-
-// logPolicy puts the allowlist of a chain with policy keys into force. Its
+// logPolicy puts the allowlist of the chain a node pins into force. Its
 // position is the newest policy entry whose event it extended. Before it
 // applies anything up to a newer policy entry it extends that entry's event,
 // and it then enforces the entry's allowlist itself, keeping the one it
@@ -58,7 +43,6 @@ type logPolicy struct {
 	mu sync.Mutex
 	// target is set before the first installDue.
 	target     policyTarget
-	mode       chainMode
 	recovered  bool
 	positioned bool
 	position   uint64
@@ -95,15 +79,6 @@ func newLogPolicy(cfg *config, measure func(string) error, logger *slog.Logger) 
 	return l
 }
 
-func (l *logPolicy) chainMode() chainMode {
-	if l == nil {
-		return modeUnknown
-	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.mode
-}
-
 func (l *logPolicy) setTarget(target policyTarget) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -116,17 +91,6 @@ func (l *logPolicy) setTarget(target policyTarget) {
 func (l *logPolicy) adopt(state *cdschain.State, events map[string]uint64) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.mode == modeUnknown {
-		mode := modeServed
-		if state.PolicyKeys != nil {
-			mode = modeLog
-		}
-		l.mode = mode
-		l.logger.Info("the Trust Authority chain fixes this boot's allowlist source", "policy_keys", mode == modeLog)
-	}
-	if l.mode == modeServed {
-		return l.stageKeys(nil)
-	}
 	if !l.recovered {
 		if err := l.recover(events); err != nil {
 			return err
@@ -233,7 +197,7 @@ func policyAt(state *cdschain.State) (pendingPolicy, error) {
 }
 
 // stageKeys writes keys, as the router's route keys, when the file holds
-// anything else; no keys write an empty file.
+// anything else.
 func (l *logPolicy) stageKeys(keys []*ecdsa.PublicKey) error {
 	if l.keysFile == "" {
 		return nil

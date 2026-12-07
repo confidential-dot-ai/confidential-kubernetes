@@ -321,8 +321,8 @@ func TestReplicaServesEveryChainPolicyByDigest(t *testing.T) {
 	serve := chainPolicyServer(&store, seed)
 	replica, err := taha.New(taha.Config{
 		Cluster: "lane", Endpoints: []string{"a:1"},
-		OperatorKeys: []*ecdsa.PublicKey{&operator.PublicKey},
-		Gossip:       100 * time.Millisecond, PeerTimeout: time.Second, StoreTimeout: time.Second,
+		LaunchKeys: []*ecdsa.PublicKey{&operator.PublicKey}, VerifyEvidence: verifyReportData,
+		Gossip: 100 * time.Millisecond, PeerTimeout: time.Second, StoreTimeout: time.Second,
 		Mesh:      mesh,
 		SelfCheck: func(context.Context, string) (bool, error) { return true, nil },
 		OnState:   serve,
@@ -336,7 +336,7 @@ func TestReplicaServesEveryChainPolicyByDigest(t *testing.T) {
 	}
 	opPEM, _ := cdschain.PublicKeyPEM(&operator.PublicKey)
 	genesis, _ := json.Marshal(cdschain.Genesis{
-		Endpoints: []string{"a:1"}, Members: []string{pending.Member}, OperatorKeys: opPEM, CAKey: pending.CAKey,
+		Endpoints: []string{"a:1"}, Members: []string{pending.Member}, PolicyKeys: opPEM, CAKey: pending.CAKey, Evidence: genesisEvidence(t, pending),
 		Accepted: []cdschain.Build{{Measurements: testutil.TAPinDocument(strings.Repeat("a1", 48), "schemaVersion: c8s-ta/v1"), Version: "v1.0.0"}},
 	})
 	chain := []cdschain.Entry{}
@@ -431,16 +431,16 @@ func TestReplicaCertifiesTheChainsNodeImages(t *testing.T) {
 	}
 	retired := 0
 	served := &chainNodes{set: nodes, launch: launch, retire: func() { retired++ }}
-	if err := served.serve(string(worker), false); err != nil {
+	if err := served.serve(string(worker)); err != nil {
 		t.Fatal(err)
 	}
 	if code := attest(); code != http.StatusOK {
 		t.Fatalf("a node the chain's nodes entry names: status %d", code)
 	}
-	if err := served.serve(string(worker), false); err != nil || retired != 1 {
+	if err := served.serve(string(worker)); err != nil || retired != 1 {
 		t.Fatalf("the same nodes entry again: %v, inventory connections retired %d times, want once", err, retired)
 	}
-	if err := served.serve("", false); err != nil {
+	if err := served.serve(""); err != nil {
 		t.Fatal(err)
 	}
 	if code := attest(); code == http.StatusOK {
@@ -487,8 +487,8 @@ func TestAPodLaunchKeyIsNoNodeOrOperatorAuthorityOnTheChain(t *testing.T) {
 	}{
 		{"nodes naming the Pod launch key", body(cdschain.TypeNodes, cdschain.Nodes{Nodes: nodesDoc(podKey)}), true},
 		{"nodes naming another key", body(cdschain.TypeNodes, cdschain.Nodes{Nodes: nodesDoc(otherKey)}), false},
-		{"operator keys naming the Pod launch key", body(cdschain.TypeOperatorKeys, cdschain.OperatorKeys{Keys: otherKey + podKey}), true},
-		{"operator keys naming other keys", body(cdschain.TypeOperatorKeys, cdschain.OperatorKeys{Keys: otherKey}), false},
+		{"policy keys naming the Pod launch key", body(cdschain.TypePolicyKeys, cdschain.PolicyKeys{Keys: otherKey + podKey}), true},
+		{"policy keys naming other keys", body(cdschain.TypePolicyKeys, cdschain.PolicyKeys{Keys: otherKey}), false},
 	} {
 		if err := validateEntry(tc.body, pods, nil, nil); (err != nil) != tc.refused {
 			t.Errorf("%s: %v, refused want %v", tc.name, err, tc.refused)
@@ -500,7 +500,7 @@ func TestAPodLaunchKeyIsNoNodeOrOperatorAuthorityOnTheChain(t *testing.T) {
 	}
 	for anchor, certified := range map[string]int{podKey: 0, otherKey: 1} {
 		served := &chainNodes{set: nodes, pods: pods, retire: func() {}}
-		if err := served.serve(nodesDoc(anchor), false); err != nil {
+		if err := served.serve(nodesDoc(anchor)); err != nil {
 			t.Fatal(err)
 		}
 		if got := len(nodes.images()); got != certified {
@@ -522,22 +522,23 @@ func TestValidateHAConfig(t *testing.T) {
 	}
 	for name, tc := range map[string]struct {
 		measured *taconfig.Config
-		edit     func(*haConfig)
+		edit     func(*config)
 	}{
-		"zero gossip interval":                  {set, func(h *haConfig) { h.gossip = 0 }},
-		"gossip interval without a half":        {set, func(h *haConfig) { h.gossip = time.Nanosecond; h.peerTimeout = time.Nanosecond }},
-		"negative gossip interval":              {set, func(h *haConfig) { h.gossip = -time.Second }},
-		"zero peer timeout":                     {set, func(h *haConfig) { h.peerTimeout = 0 }},
-		"peer timeout above the interval":       {set, func(h *haConfig) { h.peerTimeout = 3 * time.Second }},
-		"zero store timeout":                    {set, func(h *haConfig) { h.storeTimeout = 0 }},
-		"negative store timeout":                {set, func(h *haConfig) { h.storeTimeout = -time.Second }},
-		"--ha-self without an ha block":         {&taconfig.Config{}, func(h *haConfig) { h.self = "a:1" }},
-		"--ha-store-etcd without an ha block":   {&taconfig.Config{}, func(h *haConfig) { h.storeEtcd = "etcd.yaml" }},
-		"--ha-store-memory without an ha block": {&taconfig.Config{}, func(h *haConfig) { h.storeMemory = true }},
+		"zero gossip interval":                  {set, func(c *config) { c.ha.gossip = 0 }},
+		"gossip interval without a half":        {set, func(c *config) { c.ha.gossip = time.Nanosecond; c.ha.peerTimeout = time.Nanosecond }},
+		"negative gossip interval":              {set, func(c *config) { c.ha.gossip = -time.Second }},
+		"zero peer timeout":                     {set, func(c *config) { c.ha.peerTimeout = 0 }},
+		"peer timeout above the interval":       {set, func(c *config) { c.ha.peerTimeout = 3 * time.Second }},
+		"zero store timeout":                    {set, func(c *config) { c.ha.storeTimeout = 0 }},
+		"negative store timeout":                {set, func(c *config) { c.ha.storeTimeout = -time.Second }},
+		"--ha-self without an ha block":         {&taconfig.Config{}, func(c *config) { c.ha.self = "a:1" }},
+		"--ha-store-etcd without an ha block":   {&taconfig.Config{}, func(c *config) { c.ha.storeEtcd = "etcd.yaml" }},
+		"--ha-store-memory without an ha block": {&taconfig.Config{}, func(c *config) { c.ha.storeMemory = true }},
+		"router leaves past the client span":    {set, func(c *config) { c.routerCertTTL = cdschain.MaxRouterLeafSpan + time.Second }},
 	} {
-		ha := valid
-		tc.edit(&ha)
-		if err := validateHAConfig(config{measured: tc.measured, ha: ha}); err == nil {
+		c := config{measured: tc.measured, ha: valid}
+		tc.edit(&c)
+		if err := validateHAConfig(c); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
 	}
@@ -675,8 +676,8 @@ func TestReadyzFailsDuringAStoreOutage(t *testing.T) {
 	st := &failingStore{Store: taha.NewMemory()}
 	replica, err := taha.New(taha.Config{
 		Cluster: "lane", Endpoints: []string{"a:1"},
-		OperatorKeys: []*ecdsa.PublicKey{&operator.PublicKey},
-		Gossip:       100 * time.Millisecond, PeerTimeout: 100 * time.Millisecond, StoreTimeout: time.Second,
+		LaunchKeys: []*ecdsa.PublicKey{&operator.PublicKey}, VerifyEvidence: verifyReportData,
+		Gossip: 100 * time.Millisecond, PeerTimeout: 100 * time.Millisecond, StoreTimeout: time.Second,
 		Mesh:      mesh,
 		SelfCheck: func(context.Context, string) (bool, error) { return true, nil },
 	}, st)
@@ -689,7 +690,7 @@ func TestReadyzFailsDuringAStoreOutage(t *testing.T) {
 	}
 	opPEM, _ := cdschain.PublicKeyPEM(&operator.PublicKey)
 	genesis, _ := json.Marshal(cdschain.Genesis{
-		Endpoints: []string{"a:1"}, Members: []string{pending.Member}, OperatorKeys: opPEM, CAKey: pending.CAKey,
+		Endpoints: []string{"a:1"}, Members: []string{pending.Member}, PolicyKeys: opPEM, CAKey: pending.CAKey, Evidence: genesisEvidence(t, pending),
 		Accepted: []cdschain.Build{{Measurements: testutil.TAPinDocument(strings.Repeat("a1", 48), "schemaVersion: c8s-ta/v1"), Version: "v1.0.0"}},
 	})
 	entry, err := cdschain.Sign(operator, cdschain.Body{Cluster: "lane", Type: cdschain.TypeGenesis, Payload: genesis})
@@ -745,7 +746,7 @@ func TestChainOperatorUsesTheReplicasKeys(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	replica, err := taha.New(taha.Config{Cluster: "lane", Endpoints: []string{"a:1"}, Mesh: mesh, OperatorKeys: []*ecdsa.PublicKey{&key.PublicKey}}, nil)
+	replica, err := taha.New(taha.Config{Cluster: "lane", Endpoints: []string{"a:1"}, Mesh: mesh, LaunchKeys: []*ecdsa.PublicKey{&key.PublicKey}}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -779,8 +780,8 @@ func TestPinnedClientThroughTheGate(t *testing.T) {
 	}
 	replica, err := taha.New(taha.Config{
 		Cluster: "lane", Endpoints: []string{"a:1"},
-		OperatorKeys: []*ecdsa.PublicKey{&operator.PublicKey},
-		Gossip:       100 * time.Millisecond, PeerTimeout: 100 * time.Millisecond, StoreTimeout: time.Second,
+		LaunchKeys: []*ecdsa.PublicKey{&operator.PublicKey}, VerifyEvidence: verifyReportData,
+		Gossip: 100 * time.Millisecond, PeerTimeout: 100 * time.Millisecond, StoreTimeout: time.Second,
 		Mesh:      mesh,
 		SelfCheck: func(context.Context, string) (bool, error) { return true, nil },
 	}, taha.NewMemory())
@@ -806,7 +807,7 @@ func TestPinnedClientThroughTheGate(t *testing.T) {
 	}
 	opPEM, _ := cdschain.PublicKeyPEM(&operator.PublicKey)
 	genesis, _ := json.Marshal(cdschain.Genesis{
-		Endpoints: []string{"a:1"}, Members: []string{pending.Member}, OperatorKeys: opPEM, CAKey: pending.CAKey,
+		Endpoints: []string{"a:1"}, Members: []string{pending.Member}, PolicyKeys: opPEM, CAKey: pending.CAKey, Evidence: genesisEvidence(t, pending),
 		Accepted: []cdschain.Build{{Measurements: testutil.TAPinDocument(strings.Repeat("a1", 48), "schemaVersion: c8s-ta/v1"), Version: "v1.0.0"}},
 	})
 	entry, err := cdschain.Sign(operator, cdschain.Body{Cluster: "lane", Type: cdschain.TypeGenesis, Payload: genesis})
@@ -827,9 +828,9 @@ func TestPinnedClientThroughTheGate(t *testing.T) {
 	}
 }
 
-// After the chain names other operator keys than the launch file, a single
-// replica's secrets routes are checked under the chain's keys only.
-func TestSecretsRoutesFollowAnOperatorKeyChange(t *testing.T) {
+// After the chain rotates its policy keys, a single replica's secrets routes
+// are checked under the policy keys in force only.
+func TestSecretsRoutesFollowAPolicyKeyRotation(t *testing.T) {
 	launch, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -844,8 +845,8 @@ func TestSecretsRoutesFollowAnOperatorKeyChange(t *testing.T) {
 	}
 	replica, err := taha.New(taha.Config{
 		Cluster: "lane", Endpoints: []string{"a:1"},
-		OperatorKeys: []*ecdsa.PublicKey{&launch.PublicKey},
-		Gossip:       100 * time.Millisecond, PeerTimeout: 100 * time.Millisecond, StoreTimeout: time.Second,
+		LaunchKeys: []*ecdsa.PublicKey{&launch.PublicKey}, VerifyEvidence: verifyReportData,
+		Gossip: 100 * time.Millisecond, PeerTimeout: 100 * time.Millisecond, StoreTimeout: time.Second,
 		Mesh:      mesh,
 		SelfCheck: func(context.Context, string) (bool, error) { return true, nil },
 	}, taha.NewMemory())
@@ -859,7 +860,7 @@ func TestSecretsRoutesFollowAnOperatorKeyChange(t *testing.T) {
 	launchPEM, _ := cdschain.PublicKeyPEM(&launch.PublicKey)
 	nextPEM, _ := cdschain.PublicKeyPEM(&next.PublicKey)
 	payload, _ := json.Marshal(cdschain.Genesis{
-		Endpoints: []string{"a:1"}, Members: []string{pending.Member}, OperatorKeys: launchPEM, CAKey: pending.CAKey,
+		Endpoints: []string{"a:1"}, Members: []string{pending.Member}, PolicyKeys: launchPEM, CAKey: pending.CAKey, Evidence: genesisEvidence(t, pending),
 		Accepted: []cdschain.Build{{Measurements: testutil.TAPinDocument(strings.Repeat("a1", 48), "schemaVersion: c8s-ta/v1"), Version: "v1.0.0"}},
 	})
 	genesis, err := cdschain.Sign(launch, cdschain.Body{Cluster: "lane", Type: cdschain.TypeGenesis, Payload: payload})
@@ -889,8 +890,8 @@ func TestSecretsRoutesFollowAnOperatorKeyChange(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go replica.Run(ctx)
-	rotate, _ := json.Marshal(cdschain.OperatorKeys{Keys: nextPEM})
-	entry, err := cdschain.Sign(launch, cdschain.Body{Cluster: "lane", Seq: 1, Prev: genesis.Hash(), Type: cdschain.TypeOperatorKeys, Payload: rotate})
+	rotate, _ := json.Marshal(cdschain.PolicyKeys{Keys: nextPEM})
+	entry, err := cdschain.Sign(launch, cdschain.Body{Cluster: "lane", Seq: 1, Prev: genesis.Hash(), Type: cdschain.TypePolicyKeys, Payload: rotate})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -901,18 +902,17 @@ func TestSecretsRoutesFollowAnOperatorKeyChange(t *testing.T) {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("the operator-keys entry was not written: %v", err)
+			t.Fatalf("the policy-keys entry was not written: %v", err)
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
 	checkedUnder(&next.PublicKey)
 }
 
-// A chain with policy keys makes node images embed their launch file. A
-// measuring TDX worker extends its runtime register over that file's binding,
-// so there the Trust Authority admits it with the extensions it replays;
-// without policy keys an embedded launch file still admits no extension.
-func TestAPolicyKeyChainAdmitsAWorkerThatExtended(t *testing.T) {
+// A nodes entry makes node images embed their launch file. A measuring TDX
+// worker extends its runtime register over that file's binding, so the Trust
+// Authority admits it with the extensions it replays.
+func TestAChainAdmitsAWorkerThatExtended(t *testing.T) {
 	launchFile := []byte("schemaVersion: c8s-worker/v1\nta:\n  chain: \"0:" + strings.Repeat("ab", 32) + "\"\n")
 	mrtd, rtmr1, rtmr2 := bytes.Repeat([]byte{0x21}, refvalues.DigestSize), bytes.Repeat([]byte{0x22}, refvalues.DigestSize), bytes.Repeat([]byte{0x23}, refvalues.DigestSize)
 	document, err := refvalues.Format(refvalues.ReferenceValues{Family: teetypes.FamilyTDX, Images: []remote.ImagePin{{
@@ -936,14 +936,10 @@ func TestAPolicyKeyChainAdmitsAWorkerThatExtended(t *testing.T) {
 	extended := []string{"sha256:" + strings.Repeat("a", 64)}
 	for _, tc := range []struct {
 		name       string
-		policyKeys bool
 		extensions []string
-		admitted   bool
 	}{
-		{name: "policy_keys_fresh", policyKeys: true, admitted: true},
-		{name: "policy_keys_extended", policyKeys: true, extensions: extended, admitted: true},
-		{name: "no_policy_keys_fresh", admitted: true},
-		{name: "no_policy_keys_extended", extensions: extended},
+		{name: "fresh"},
+		{name: "extended", extensions: extended},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			nodes, err := newNodeSet(refvalues.ReferenceValues{Family: teetypes.FamilyTDX})
@@ -951,13 +947,38 @@ func TestAPolicyKeyChainAdmitsAWorkerThatExtended(t *testing.T) {
 				t.Fatal(err)
 			}
 			served := &chainNodes{set: nodes, retire: func() {}}
-			if err := served.serve(string(document), tc.policyKeys); err != nil {
+			if err := served.serve(string(document)); err != nil {
 				t.Fatal(err)
 			}
-			err = armtls.EnforceImages(evidence(tc.extensions), nodes.images(), teetypes.PlatformTDX, tc.extensions)
-			if (err == nil) != tc.admitted {
-				t.Errorf("EnforceImages(%d extensions) = %v, admitted want %v", len(tc.extensions), err, tc.admitted)
+			if err := armtls.EnforceImages(evidence(tc.extensions), nodes.images(), teetypes.PlatformTDX, tc.extensions); err != nil {
+				t.Errorf("EnforceImages(%d extensions) = %v", len(tc.extensions), err)
 			}
 		})
 	}
+}
+
+// genesisEvidence is the genesis evidence of the pending replica of slot 0 that
+// verifyReportData takes: its report data itself.
+func genesisEvidence(t *testing.T, p *taha.Pending) []cdschain.Evidence {
+	t.Helper()
+	member, err := cdschain.ParseKey(p.Member)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca, err := cdschain.ParseKey(p.CAKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := taha.GenesisReportData("lane", 0, member, ca)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return []cdschain.Evidence{{Slot: 0, Evidence: data}}
+}
+
+func verifyReportData(_ context.Context, _ armtls.Pins, evidence, reportData []byte) error {
+	if !bytes.Equal(evidence, reportData) {
+		return errors.New("the evidence binds other report data")
+	}
+	return nil
 }
