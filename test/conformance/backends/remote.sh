@@ -20,8 +20,9 @@ NGINX_IMAGE=nginxinc/nginx-unprivileged@sha256:56b8272e43a0525f67aed68d1e0794a71
 . "$C8S_ROOT/test/e2e/lib.sh"  # ta_measurement_args
 ta_measurement_args
 
-# Entries setup wrote, for teardown to delete.
-written="${SUITE_RESULTS:-${TMPDIR:-/tmp}}/remote-backend-entries"
+# Entries setup wrote, for teardown to delete: a list per TA, so a list left
+# from another cluster is never deleted from this one.
+written="${SUITE_RESULTS:-${TMPDIR:-/tmp}}/remote-backend-entries-$(printf %s "${C8S_TA_URL%/}" | cksum | cut -d' ' -f1)"
 
 # The front door may be the TA itself, where no router answers at that address
 # and the endpoint pin is the TA's own, not a node's.
@@ -66,6 +67,8 @@ setup() {
     ref="$(image_ref nginx)"
     digest="$(image_digest "$ref")"
     [ -n "$digest" ] || { echo "backend: no digest for $ref" >&2; return 1; }
+    # A list an earlier teardown could not delete is this run's to clear first.
+    teardown_backend || return
     # `add` names its entry after the digest's first 12 hex digits, so this
     # finds an entry of that name as well as one of that digest.
     doc="$(served_allowlist)" || { echo "backend: the served allowlist could not be read" >&2; return 1; }
@@ -73,24 +76,37 @@ setup() {
         echo "backend: the served allowlist already names $digest; the suite needs a cluster where no entry does" >&2
         return 1
     fi
-    al add "$digest" "$ref" | awk '$1 == "added" {print $2}' >> "$written"
-    [ -s "$written" ] || { echo "backend: the allowlist add of $ref named no entry" >&2; return 1; }
+    local added
+    : >> "$written" || { echo "backend: $written cannot be written, so nothing is added" >&2; return 1; }
+    added="$(al add "$digest" "$ref")" || { echo "backend: the allowlist add of $ref failed" >&2; return 1; }
+    added="$(awk '$1 == "added" {print $2}' <<<"$added")"
+    [ -n "$added" ] || { echo "backend: the allowlist add of $ref named no entry" >&2; return 1; }
+    echo "$added" >> "$written" || { echo "backend: $added was added and not recorded: delete it by hand" >&2; return 1; }
     wait="$(seconds "$(allowlist_node_delay)")" && pull="$(seconds "$(pull_interval)")" || return
     sleep $((wait + pull))
 }
 
+# Only the listed entries still served are deleted: delete refuses an absent
+# one, and someone may have cleared a leftover list's entries by hand.
 teardown_backend() {
+    local served listed left
     [ -s "$written" ] || return 0
-    # shellcheck disable=SC2046  # one argument per entry
-    al delete $(sort -u "$written") >/dev/null ||
+    listed="$(sort -u "$written")" || { echo "backend: $written could not be read" >&2; return 1; }
+    served="$(served_allowlist | jq -r '.workloads | keys[]')" ||
+        { echo "backend: the served allowlist could not be read, so $written stays" >&2; return 1; }
+    # grep answers 1 when none is left, which is no failure.
+    left="$(grep -Fx -f <(echo "$served") <<<"$listed" || [ $? = 1 ])" || return
+    # shellcheck disable=SC2086  # one argument per entry
+    [ -z "$left" ] || al delete $left >/dev/null ||
         { echo "backend: the entries in $written are still served: delete them by hand" >&2; return 1; }
     rm -f "$written"
 }
 
-# The lane's one node.
+# The lane's one node: the first the API lists as Ready.
 node_name() {
     case "$1" in
-        one) kubectl get nodes -o jsonpath='{.items[0].metadata.name}' ;;
+        one) kubectl get nodes -o json |
+            jq -er '[.items[] | select(any(.status.conditions[]?; .type == "Ready" and .status == "True"))][0].metadata.name' ;;
         *) return $UNSUPPORTED ;;
     esac
 }
@@ -238,8 +254,10 @@ evidence() {
     socket="$(attestation_socket)" || return
     body="$(mktemp)"
     jq -n --arg rd "$3" '{report_data: $rd}' >"$body"
-    out="$(requester_request "$1" "$2" POST http://localhost/attest "$body" "$socket")"
+    local rc=0
+    out="$(requester_request "$1" "$2" POST http://localhost/attest "$body" "$socket")" || rc=$?
     rm -f "$body"
+    [ "$rc" != "$UNSUPPORTED" ] || return "$UNSUPPORTED"
     [ "$(head -1 <<<"$out")" = 200 ] || { echo "backend: attestation service: $out" >&2; return 1; }
     tail -n +2 <<<"$out"
 }
@@ -343,6 +361,21 @@ agent_wrap() {
         else . end'
 }
 
+# The agent and the reporter answer through the container log, which the API
+# server fetches from the node's kubelet. Where a cluster's API server reaches
+# no node, a log read fails at the dial and what reads from a pod is
+# unsupported. Asked on every read, so a dial that failed once skips one read.
+node_reach() {
+    local err
+    # Not a pipeline: under pipefail the failed read would hide the match.
+    err="$(kubectl -n "$1" logs "$2" -c "$3" --tail=1 2>&1 >/dev/null)" || true
+    # The API server's own words for a kubelet it could not dial, and no
+    # other error that happens to name the port.
+    grep -Eq '^Error from server: Get "https://[^"]+:10250/containerLogs/[^"]+": dial ' <<<"$err" || return 0
+    echo "backend: the API server reaches no kubelet, so nothing is read from $1/$2" >&2
+    return 1
+}
+
 # agent_run <ns> <pod> <container> <script>: the sh script's combined output,
 # and its status as ours. The agent runs in the first container alone, so
 # another named container answers unsupported, as does a pod without the agent; 1 when
@@ -354,6 +387,7 @@ agent_run() {
     [ "$(jq -r --arg a "$AGENT" '.metadata.annotations[$a] // empty' <<<"$pod_json")" = yes ] || return "$UNSUPPORTED"
     container="$(jq -r '.spec.containers[0].name' <<<"$pod_json")"
     [ -z "$want" ] || [ "$want" = "$container" ] || return "$UNSUPPORTED"
+    node_reach "$ns" "$pod" "$container" || return "$UNSUPPORTED"
     seq="$(date +%s%N)"
     # Through a patch file: a request body makes the script larger than one
     # command-line argument may be (128 KiB on Linux).
@@ -368,6 +402,8 @@ agent_run() {
     # The log only grows; read no further back than the deadline reaches.
     until line="$(kubectl -n "$ns" logs "$pod" -c "$container" --since=100s 2>/dev/null | grep "^agent $seq " | tail -1)" && [ -n "$line" ]; do
         [ "$(date +%s)" -lt "$deadline" ] || { echo "backend: the agent in $ns/$pod did not answer within 90s" >&2; return 1; }
+        # A container that had not started when asked above shows the dial only now.
+        node_reach "$ns" "$pod" "$container" || return "$UNSUPPORTED"
         sleep 1
     done
     read -r _ _ rc out <<<"$line"
@@ -396,6 +432,7 @@ pod_read() {
     ' <<<"$spec" | paste -sd' ' -)
     [ "$image" = "$(image_ref model-server)" ] && [ "${argv0##*/}" = sleep ] && [ "$blocked" = 0 ] &&
         [ "$path" != "$CERT_VOLUME_PATH/tls.key" ] || return "$UNSUPPORTED"
+    node_reach "$ns" "$pod" "$container" || return "$UNSUPPORTED"
     line="$(kubectl -n "$ns" logs "$pod" -c "$container" 2>/dev/null | grep -F "c8s-report $kind $path " | tail -1)"
     [ -n "$line" ] || { echo "backend: the reporter in $ns/$pod has printed no $kind for $path" >&2; return 1; }
     echo "${line##* }"
