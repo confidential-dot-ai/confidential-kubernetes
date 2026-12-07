@@ -346,7 +346,7 @@ func TestSandboxStartsWithoutRecord(t *testing.T) {
 				}
 				w.Run([]string{"c8s-runc", "start", startRecordID})
 				if rec.called != tc.started {
-					t.Fatalf("start of %v with no record reached runtime = %t, want %t: %s", tc.annotations, rec.called, tc.started, stderr)
+					t.Fatalf("start of %v with record %q reached runtime = %t, want %t: %s", tc.annotations, tc.record, rec.called, tc.started, stderr)
 				}
 			})
 		}
