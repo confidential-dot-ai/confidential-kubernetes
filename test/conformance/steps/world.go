@@ -85,7 +85,7 @@ type pod struct {
 	init     *container
 	initLast bool
 	secret   *secretReq
-	ready    bool // seen Ready once, so every main container has been admitted
+	admitted bool // every main container was seen running once
 }
 
 type container struct {
