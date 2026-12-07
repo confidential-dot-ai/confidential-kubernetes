@@ -182,6 +182,17 @@ func newPlugin(
 	p.nodeServiceGrants = newNodeServiceGrantRecords(NodeServiceGrantDir)
 	p.startRecords = newStartRecords(StartRecordDir)
 
+	s, err := stub.New(p, p.stubOptions(cfg)...)
+	if err != nil {
+		return nil, fmt.Errorf("create NRI stub: %w", err)
+	}
+	p.stub = s
+
+	return p, nil
+}
+
+// stubOptions are the NRI stub options newPlugin registers with.
+func (p *plugin) stubOptions(cfg *config) []stub.Option {
 	// Check if running as pre-installed plugin (containerd sets these env vars)
 	isPreInstalled := os.Getenv("NRI_PLUGIN_NAME") != ""
 
@@ -199,20 +210,13 @@ func newPlugin(
 			stub.WithPluginIdx(pluginIdx),
 		)
 	} else {
-		logger.Info("running as pre-installed plugin",
+		p.logger.Info("running as pre-installed plugin",
 			"NRI_PLUGIN_NAME", os.Getenv("NRI_PLUGIN_NAME"),
 			"NRI_PLUGIN_IDX", os.Getenv("NRI_PLUGIN_IDX"),
 			"NRI_PLUGIN_SOCKET", os.Getenv(api.PluginSocketEnvVar),
 		)
 	}
-
-	s, err := stub.New(p, opts...)
-	if err != nil {
-		return nil, fmt.Errorf("create NRI stub: %w", err)
-	}
-	p.stub = s
-
-	return p, nil
+	return opts
 }
 
 // Ready returns true when the plugin has a allowlist loaded and is serving.
