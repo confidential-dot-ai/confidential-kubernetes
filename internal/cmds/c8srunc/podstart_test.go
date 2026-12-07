@@ -330,13 +330,14 @@ func TestStartRecordRefusesRun(t *testing.T) {
 
 // The pause sandbox, which the runtime never sends to admission, starts with
 // no record on the runtime's persisted sandbox annotations alone; a container
-// that carries only part of them is refused, and a record, if any, still
-// binds.
+// that carries only part of them is refused, and a record, or a record
+// directory that cannot be read, still binds.
 func TestSandboxStartsWithoutRecord(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
 		annotations map[string]string
 		record      string
+		dirFile     bool
 		started     bool
 	}{
 		{
@@ -361,6 +362,11 @@ func TestSandboxStartsWithoutRecord(t *testing.T) {
 			annotations: map[string]string{annotationContainerType: containerTypeSandbox, annotationSandboxID: startRecordID},
 			record:      "0",
 		},
+		{
+			name:        "pause sandbox with a record directory that is a file",
+			annotations: map[string]string{annotationContainerType: containerTypeSandbox, annotationSandboxID: startRecordID},
+			dirFile:     true,
+		},
 	} {
 		for _, podRole := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/pod_role=%t", tc.name, podRole), func(t *testing.T) {
@@ -368,6 +374,11 @@ func TestSandboxStartsWithoutRecord(t *testing.T) {
 				dir := filepath.Join(t.TempDir(), "starts")
 				if tc.record != "" {
 					writeStartRecord(t, dir, tc.record)
+				}
+				if tc.dirFile {
+					if err := os.WriteFile(dir, nil, 0o600); err != nil {
+						t.Fatal(err)
+					}
 				}
 				w := startRecordWrapper(rec, stderr, dir)
 				w.Floor.PodRole = podRole
