@@ -137,3 +137,36 @@ func TestRefusedStartTracking(t *testing.T) {
 		})
 	}
 }
+
+// podStartRecordFixture is podStartFixture with its records under dir and ctr
+// validated, so it holds record "0".
+func podStartRecordFixture(t *testing.T, ready bool) (p *plugin, dir string, pod *api.PodSandbox, ctr *api.Container) {
+	t.Helper()
+	p, pod, ctr, _ = podStartFixture(t, ready)
+	dir = filepath.Join(t.TempDir(), "starts")
+	p.startRecords = newStartRecords(dir)
+	ctr.Id = strings.Repeat("d", 64)
+	if err := p.ValidateContainerAdjustment(t.Context(), &api.ValidateContainerAdjustmentRequest{Pod: pod, Container: ctr}); err != nil {
+		t.Fatalf("ValidateContainerAdjustment(%s) = %v, want admitted", ctr.Name, err)
+	}
+	return p, dir, pod, ctr
+}
+
+// On the Pod role too, validation holds a container to the start check, and
+// a start check that admits it on either ready path releases the record.
+func TestPodStartRecordFollowsTheStartCheck(t *testing.T) {
+	for _, ready := range []bool{false, true} {
+		t.Run(map[bool]string{false: "initializing", true: "ready"}[ready], func(t *testing.T) {
+			p, dir, pod, ctr := podStartRecordFixture(t, ready)
+			if got := startRecord(t, dir, ctr.Id); !slices.Equal(got, []string{"0"}) {
+				t.Fatalf("record after validation = %v, want [0]", got)
+			}
+			if err := p.StartContainer(t.Context(), pod, ctr); err != nil {
+				t.Fatalf("StartContainer(%s) = %v, want admitted", ctr.Name, err)
+			}
+			if got := startRecord(t, dir, ctr.Id); !slices.Equal(got, []string{"1234"}) {
+				t.Fatalf("record after StartContainer(%s) = %v, want [1234]", ctr.Name, got)
+			}
+		})
+	}
+}

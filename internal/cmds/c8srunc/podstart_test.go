@@ -274,3 +274,41 @@ func TestStartRecordRefusesRun(t *testing.T) {
 		t.Fatalf("run refused for another reason: %s", stderr)
 	}
 }
+
+// A pod CVM container starts only with both the pod start grant and a start
+// record released for its created process.
+func TestPodStartNeedsGrantAndStartRecord(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		record  string
+		granted bool
+		started bool
+	}{
+		{name: "start check missed", record: "0", granted: true},
+		{name: "no grant", record: "1234"},
+		{name: "granted and released", record: "1234", granted: true, started: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "starts")
+			writeStartRecord(t, dir, tc.record)
+			rec, stderr := &recorder{}, &bytes.Buffer{}
+			w := podWrapper(rec, stderr)
+			w.StartRecordDir = dir
+			w.State = func(context.Context, string, []string) (specs.State, error) {
+				state := createdPodState()
+				state.ID = startRecordID
+				return state, nil
+			}
+			if tc.granted {
+				w.ConsumeStart = func(context.Context, string, podstart.Request) error { return nil }
+			}
+			w.Run([]string{"c8s-runc", "start", startRecordID})
+			if rec.called != tc.started {
+				t.Fatalf("pod start with record %q, granted %t reached runtime = %t, want %t: %s", tc.record, tc.granted, rec.called, tc.started, stderr)
+			}
+			if tc.granted && !tc.started && !strings.Contains(stderr.String(), "no start check admitted this process") {
+				t.Fatalf("pod start with record %q refused for another reason: %s", tc.record, stderr)
+			}
+		})
+	}
+}
