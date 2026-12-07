@@ -154,7 +154,9 @@ state and refuses unless the record names that PID, then removes the record.
 A start the runtime sends while the plugin does not answer therefore runs
 nothing. `run` is refused for a recorded container. The record is removed with
 the container, or when the plugin next synchronizes and the runtime no longer
-lists the container.
+lists the container. A record swept while the runtime reported its container
+as unknown does not come back: if a later containerd restart reports that
+container as created, its start runs on the start check alone.
 
 The start check also measures the files of an `fsVerityFile` bind, which create
 admission judges on its source alone. A container with no record starts, which

@@ -82,9 +82,9 @@ func (p *plugin) StartContainer(ctx context.Context, pod *api.PodSandbox, ctr *a
 // persisted OCI spec, unlike CreateContainer (or adjustment validation), which
 // precedes other plugins and runtime CDI injection. Start updates cannot edit
 // argv/env. Failed checks leave no admitted-container evidence. A call the
-// runtime abandoned after the checks passed leaves what they recorded (the
-// inventory record, the mesh exits and note, the Pod's credentials) but no
-// start grant and no released start record. It is the
+// runtime abandoned after the checks passed leaves what they recorded, such as
+// the inventory record and the mesh exits and note, but no start grant and no
+// released start record. It is the
 // first check with a container root, so it measures fs-verity digests.
 func (p *plugin) admitStart(ctx context.Context, pod *api.PodSandbox, ctr *api.Container) error {
 	defer p.cvm().lockAdmission()()
