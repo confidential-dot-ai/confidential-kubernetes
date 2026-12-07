@@ -46,9 +46,10 @@ func (p *plugin) releaseStart(ctr *api.Container) error {
 }
 
 // sweepStartRecords removes the records of containers the runtime does not
-// list: removed while this plugin was disconnected, or exited or unknown,
-// which containerd's CRI never starts again. Removal grants no start the
-// record withheld.
+// list: removed while this plugin was disconnected, exited, which containerd's
+// CRI never starts again, or unknown. An unknown container is not started
+// while unknown, but a containerd restart can report it created again, and
+// its start then has no wrapper backstop.
 func (p *plugin) sweepStartRecords(ctrs []*api.Container) error {
 	if p.startRecords == nil {
 		return nil

@@ -153,7 +153,8 @@ already ended records nothing. On `start` the wrapper reads the persisted runc
 state and refuses unless the record names that PID, then removes the record.
 A start the runtime sends while the plugin does not answer therefore runs
 nothing. `run` is refused for a recorded container. The record is removed with
-the container.
+the container, or when the plugin next synchronizes and the runtime no longer
+lists the container.
 
 The start check also measures the files of an `fsVerityFile` bind, which create
 admission judges on its source alone. A container with no record starts, which
