@@ -1052,6 +1052,38 @@ func TestNodesWithoutNRIUser(t *testing.T) {
 	}
 }
 
+// Each containerd line gains the NRI failure policy at its own patch release,
+// so the verdict is per line. A node the container-user check refuses, or one
+// reporting no runtime version, is not named again.
+func TestNodesWithoutNRIFailurePolicy(t *testing.T) {
+	for _, tc := range []struct {
+		runtime string
+		warned  bool
+	}{
+		{runtime: "containerd://2.3.4", warned: true},
+		{runtime: "containerd://2.3.7", warned: true},
+		{runtime: "containerd://2.3.7+azure", warned: true},
+		{runtime: "containerd://2.3.8"},
+		{runtime: "containerd://2.3.9+azure"},
+		{runtime: "containerd://2.4.0-rc.0", warned: true},
+		{runtime: "containerd://2.4.2", warned: true},
+		{runtime: "containerd://2.4.3"},
+		{runtime: "containerd://2.5.0"},
+		{runtime: "containerd://2.2.7"},
+		{runtime: "cri-o://1.33.0"},
+		{runtime: ""},
+	} {
+		line := "node-a\t" + tc.runtime
+		var want []string
+		if tc.warned {
+			want = []string{"node-a (" + tc.runtime + ")"}
+		}
+		if got := nodesWithoutNRIFailurePolicy([]string{line}); !slices.Equal(got, want) {
+			t.Errorf("nodesWithoutNRIFailurePolicy(%q) = %v, want %v", line, got, want)
+		}
+	}
+}
+
 func TestHostPortConflict(t *testing.T) {
 	pod := func(ns, name, node string, port int32) corev1.Pod {
 		return corev1.Pod{

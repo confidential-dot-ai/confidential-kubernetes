@@ -680,8 +680,10 @@ func preflightCluster(
 	if err := preflightUpstreamContainerd(ctx, nodeSelector); err != nil {
 		return installPlan{}, err
 	}
-	if err := preflightContainerdVersion(ctx, nodeSelector); err != nil {
+	if warn, err := preflightContainerdVersion(ctx, nodeSelector); err != nil {
 		return installPlan{}, err
+	} else if warn != "" {
+		fmt.Fprintln(os.Stderr, "warning: "+warn)
 	}
 	return plan, nil
 }
