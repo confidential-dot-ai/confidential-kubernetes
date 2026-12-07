@@ -87,7 +87,7 @@ func (b *stateOutput) Write(p []byte) (int, error) {
 }
 
 // requireStartRecord holds a container create admission recorded to the start
-// check: the runtime skips that check when the plugin does not answer, and
+// check: the runtime skips that check while the plugin is disconnected, and
 // the create's grants were written already. Every node role, pod CVM or not.
 func (w Wrapper) requireStartRecord(g globals) error {
 	id, ok := startedContainer(g.rest)
