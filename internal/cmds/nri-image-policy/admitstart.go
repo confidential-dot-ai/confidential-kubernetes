@@ -120,7 +120,7 @@ func (p *plugin) admitStart(ctx context.Context, pod *api.PodSandbox, ctr *api.C
 	if err := p.cvm().finishStart(ctx, pod, ctr, credentialSource); err != nil {
 		return err
 	}
-	return p.releaseVerityStart(ctr)
+	return p.releaseStart(ctr)
 }
 
 // admitContainer refuses a start the image policy denies.

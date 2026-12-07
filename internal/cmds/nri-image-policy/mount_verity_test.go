@@ -268,31 +268,31 @@ func TestFSVerityStartWaitsOnTheStartCheck(t *testing.T) {
 			p.SetReady()
 			p.inventory = newAdmissionInventory(t.TempDir())
 			dir := filepath.Join(t.TempDir(), "starts")
-			p.verityStarts = newVerityStartRecords(dir)
+			p.startRecords = newStartRecords(dir)
 			pod := makePod("default", "pod")
 			ctr := verityCtr(pod, api.ContainerState_CONTAINER_CREATED, 0)
 			ctr.Id = strings.Repeat("d", 64)
 			if err := p.ValidateContainerAdjustment(t.Context(), &api.ValidateContainerAdjustmentRequest{Pod: pod, Container: ctr}); err != nil {
 				t.Fatalf("ValidateContainerAdjustment = %v, want the source alone admitted", err)
 			}
-			if !VerityStartRecorded(dir, ctr.Id) {
+			if !StartRecorded(dir, ctr.Id) {
 				t.Fatal("validation admitted an fsVerityFile bind without holding the start to its check")
 			}
 			ctr.Pid = 42
 			if tc.startHook {
 				_ = p.StartContainer(t.Context(), pod, ctr)
 			}
-			err := ConsumeVerityStart(dir, ctr.Id, 42)
+			err := ConsumeStartRecord(dir, ctr.Id, 42)
 			if (err == nil) != tc.started {
-				t.Fatalf("ConsumeVerityStart(%s) = %v, want started %t", tc.name, err, tc.started)
+				t.Fatalf("ConsumeStartRecord(%s) = %v, want started %t", tc.name, err, tc.started)
 			}
-			if tc.started && ConsumeVerityStart(dir, ctr.Id, 42) != nil {
+			if tc.started && ConsumeStartRecord(dir, ctr.Id, 42) != nil {
 				t.Fatal("a consumed start record still refuses the start")
 			}
 			if err := p.RemoveContainer(t.Context(), pod, ctr); err != nil {
 				t.Fatal(err)
 			}
-			if VerityStartRecorded(dir, ctr.Id) {
+			if StartRecorded(dir, ctr.Id) {
 				t.Fatal("RemoveContainer left the fs-verity start record")
 			}
 		})
@@ -304,7 +304,7 @@ func TestStartWithoutFSVerityRecordsNothing(t *testing.T) {
 	p, _ := newCachedPlugin(&config{Policy: enforcing, Allowlist: allowlistConfig{Pull: pullConfig{URL: "https://cds"}}}, workloadAllowlist(t, pushDigestA, pushDigestB, []string{"/bin/app"}))
 	p.SetReady()
 	dir := filepath.Join(t.TempDir(), "starts")
-	p.verityStarts = newVerityStartRecords(dir)
+	p.startRecords = newStartRecords(dir)
 	pod := makePod("default", "pod")
 	ctr := makeCtrWithImage(pod.Id, "app", "registry/repo@"+pushDigestB)
 	ctr.Id = strings.Repeat("e", 64)
@@ -312,7 +312,7 @@ func TestStartWithoutFSVerityRecordsNothing(t *testing.T) {
 	if err := p.ValidateContainerAdjustment(t.Context(), &api.ValidateContainerAdjustmentRequest{Pod: pod, Container: ctr}); err != nil {
 		t.Fatal(err)
 	}
-	if VerityStartRecorded(dir, ctr.Id) {
+	if StartRecorded(dir, ctr.Id) {
 		t.Fatal("a container with no fsVerityFile bind is held to the start check")
 	}
 }

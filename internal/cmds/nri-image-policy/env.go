@@ -21,7 +21,7 @@ import (
 // The container has no root to measure yet, so an fsVerityFile rule is judged
 // on its source and read-only mode alone; the start check decides the digest,
 // and the runtime wrapper starts the container only once that check admitted
-// it (veritystarts.go).
+// it (startrecords.go).
 func (p *plugin) ValidateContainerAdjustment(ctx context.Context, req *api.ValidateContainerAdjustmentRequest) error {
 	defer p.cvm().lockAdmission()()
 	if err := p.cvm().refuseLapsedRuntime(); err != nil {
@@ -71,8 +71,8 @@ func (p *plugin) ValidateContainerAdjustment(ctx context.Context, req *api.Valid
 	if verdict == verdictDeny && p.cfg.Policy.Mode != ModeAudit {
 		return p.denyContainerCreation(req.GetPod().GetId(), ctr.GetName(), fmt.Errorf("%s", reason))
 	}
-	if err := p.awaitVerityStart(ctr); err != nil {
-		return p.denyContainerCreation(req.GetPod().GetId(), ctr.GetName(), fmt.Errorf("record that the start waits on its fs-verity measurement: %w", err))
+	if err := p.holdStart(ctr); err != nil {
+		return p.denyContainerCreation(req.GetPod().GetId(), ctr.GetName(), fmt.Errorf("record that the start waits on the start check: %w", err))
 	}
 	if err := p.noteNodeService(ctx, p.cfg, snap, observed); err != nil {
 		// Transient: the kubelet retries the create once recovery has run.
