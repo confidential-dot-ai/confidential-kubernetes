@@ -209,7 +209,7 @@ func preflightContainerdVersion(ctx context.Context, selector string) (warn stri
 	if len(without) == 0 {
 		return "", nil
 	}
-	return fmt.Sprintf("these nodes run a containerd that ignores the NRI failure policy (2.3 before 2.3.8, 2.4 before 2.4.3): %s. On them a container whose start check times out still starts, and the admission plugin stops it only once it reconnects, at the next containerd restart. Upgrade containerd to have that start refused", strings.Join(without, ", ")), nil
+	return fmt.Sprintf("these nodes run a containerd that ignores the NRI failure policy (2.3 before 2.3.8, 2.4 before 2.4.3): %s. On them a container whose start check times out still starts, and the admission plugin stops it after the fact. Upgrade containerd to have that start refused", strings.Join(without, ", ")), nil
 }
 
 // nodesWithoutNRIUser returns "name (runtime)" for each

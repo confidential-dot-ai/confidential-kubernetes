@@ -722,6 +722,45 @@ func TestInstallRefusesContainerdWithoutTheContainerUser(t *testing.T) {
 	mustNotContainPrefix(t, s.f.calls(t), "helm upgrade")
 }
 
+// A node whose containerd ignores the NRI failure policy is named in a
+// warning, and the install goes on. A refused node is not warned about.
+func TestInstallWarnsAboutContainerdWithoutTheFailurePolicy(t *testing.T) {
+	const warning = "ignores the NRI failure policy"
+	for _, tc := range []struct {
+		name    string
+		nodes   string
+		warned  string // node named in the warning, "" for none
+		refused bool
+	}{
+		{name: "without policy", nodes: `node-a\tcontainerd://2.3.4\n`, warned: "node-a (containerd://2.3.4)"},
+		{name: "with policy", nodes: `node-a\tcontainerd://2.3.8\n`},
+		{name: "refused node", nodes: `node-a\tcontainerd://2.2.7\nnode-b\tcontainerd://2.3.4\n`, refused: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var s *installStubs
+			var err error
+			stderr := captureStderr(t, func() {
+				s = newInstallStubs(t, "", false)
+				s.f.tool(t, "kubectl", clusterKubectl(t, s.applied, `*containerRuntimeVersion*) /usr/bin/printf '`+tc.nodes+`' ;;
+`))
+				err = runInstall(t, "--platform=aks-snp", "--wait=false", "--force")
+			})
+			if (err != nil) != tc.refused {
+				t.Fatalf("install(%s) = %v, want refused %t\nstderr:\n%s", tc.name, err, tc.refused, stderr)
+			}
+			line := ""
+			for l := range strings.Lines(stderr) {
+				if strings.Contains(l, warning) {
+					line = l
+				}
+			}
+			if got := line != ""; got != (tc.warned != "") || !strings.Contains(line, tc.warned) {
+				t.Errorf("install(%s) warning = %q, want one naming %q", tc.name, line, tc.warned)
+			}
+		})
+	}
+}
+
 // A node running a Kubernetes distribution's own containerd is refused: the
 // installer would write a config file that containerd never reads, leaving the
 // node's pods admitted by nothing.
