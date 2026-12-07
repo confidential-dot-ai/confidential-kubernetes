@@ -32,6 +32,7 @@ func TestWorkloadOf(t *testing.T) {
 }
 
 func TestAllRunning(t *testing.T) {
+	p := &pod{containers: []*container{{}, {}}}
 	for _, tc := range []struct {
 		name string
 		st   []containerStatus
@@ -40,9 +41,10 @@ func TestAllRunning(t *testing.T) {
 		{name: "no container reported yet", want: false},
 		{name: "every container running", st: []containerStatus{{running: true}, {running: true}}, want: true},
 		{name: "one container not running", st: []containerStatus{{running: true}, {}}, want: false},
+		{name: "one container not reported", st: []containerStatus{{running: true}}, want: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := allRunning(tc.st); got != tc.want {
+			if got := p.allRunning(tc.st); got != tc.want {
 				t.Fatalf("allRunning = %v, want %v", got, tc.want)
 			}
 		})

@@ -449,14 +449,17 @@ func denials(st []containerStatus) string {
 	return strings.Join(texts, "; ")
 }
 
-// allRunning reports whether the pod has containers and each is running.
-func allRunning(st []containerStatus) bool {
+// allRunning reports whether every container of the pod is running.
+func (p *pod) allRunning(st []containerStatus) bool {
+	if len(st) != len(p.containers) {
+		return false
+	}
 	for _, s := range st {
 		if !s.running {
 			return false
 		}
 	}
-	return len(st) > 0
+	return true
 }
 
 // decided: the runtime has created or denied a container.

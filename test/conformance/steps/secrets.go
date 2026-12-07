@@ -910,7 +910,7 @@ func (w *world) awaitAdmitted(p *pod) error {
 		if d := denials(st); d != "" {
 			return false, fmt.Errorf("the containers of %q are not all running; denials: %s", p.name, d)
 		}
-		return allRunning(st), nil
+		return p.allRunning(st), nil
 	})
 	if err != nil {
 		return err
