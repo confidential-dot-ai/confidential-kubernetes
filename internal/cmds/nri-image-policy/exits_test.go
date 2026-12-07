@@ -552,3 +552,78 @@ func TestAnAppliedDocumentEndsAPodPastItsExits(t *testing.T) {
 		})
 	}
 }
+
+// A container starting again in the sandbox of a pod holding exits is admitted
+// only while its entry still declares every one of them, whether or not the
+// pod was deleted after the narrowing that ended it.
+func TestARestartInPlaceNeedsTheExitsItsEntryStillDeclares(t *testing.T) {
+	const pinned = `{"digest":"` + collectorDigest + `","command":{"policy":"exact","argv":["/run"]},"args":{"policy":"deny"},"env":{"policy":"deny"}}`
+	collector := func(egress string) *allowlist.Allowlist {
+		t.Helper()
+		doc, err := allowlist.ParseServedJSON([]byte(`{"schema":"c8s.allowlist/v1","workloads":{"collector":{"containers":[` + pinned + `],"egress":[` + egress + `]}}}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return doc
+	}
+	const (
+		host    = `{"cidr":"203.0.113.7/32","port":443}`
+		subnet  = `{"cidr":"203.0.113.0/24","port":443}`
+		another = `{"cidr":"198.51.100.7/32","port":443}`
+	)
+	for _, tc := range []struct {
+		name     string
+		granted  string
+		applied  string
+		refusing string
+	}{
+		{name: "the same exits", granted: host, applied: host},
+		{name: "widened", granted: host, applied: subnet + "," + another},
+		{name: "narrowed to another address", granted: host, applied: another, refusing: "[{203.0.113.7/32 443}]"},
+		{name: "another port", granted: host, applied: `{"cidr":"203.0.113.7/32","port":8443}`, refusing: "[{203.0.113.7/32 443}]"},
+		{name: "a held range narrowed to one address", granted: subnet, applied: host, refusing: "[{203.0.113.0/24 443}]"},
+		{name: "one of two exits dropped", granted: host + "," + another, applied: host, refusing: "[{198.51.100.7/32 443}]"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, _ := newCachedPlugin(&config{Policy: enforcing}, collector(tc.granted))
+			p.SetReady()
+			p.inventory = newAdmissionInventory(t.TempDir())
+			p.containerd = &fakeContainerd{stop: func(context.Context, string) error { return nil }}
+			ignored := make(chan struct{}, 1)
+			p.deletePod = func(context.Context, *api.PodSandbox) error {
+				ignored <- struct{}{}
+				return nil
+			}
+			pod := meshPod("default", "collector", testNetNS)
+			p.inventory.recordSandbox(pod.GetId())
+			p.mesh.pods[pod.GetId()] = &protectedPod{netns: testNamespace(), kubeNamespace: "default"}
+			p.mesh.extend = func(podNamespace, meshPolicy, string, []exit) error { return nil }
+			p.mesh.nodeAddress = func() (netip.Addr, error) { return netip.MustParseAddr("10.0.2.15"), nil }
+			first := makeCtrWithImageArgs(pod.GetId(), "collector", "registry/repo@"+collectorDigest, []string{"/run"})
+			if err := p.StartContainer(t.Context(), pod, first); err != nil {
+				t.Fatal(err)
+			}
+
+			target := nodeTarget{store: p.policy, recheckRunning: p.recheckRunning}
+			if err := target.replace(t.Context(), collector(tc.applied), 2); err != nil {
+				t.Fatal(err)
+			}
+			if tc.refusing != "" {
+				<-ignored
+			}
+
+			restarted := makeCtrWithImageArgs(pod.GetId(), "collector", "registry/repo@"+collectorDigest, []string{"/run"})
+			restarted.Id = "collector-restarted-id"
+			err := p.StartContainer(t.Context(), pod, restarted)
+			if tc.refusing == "" {
+				if err != nil {
+					t.Fatalf("StartContainer = %v, want the restart admitted", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), "no longer declares") || !strings.Contains(err.Error(), tc.refusing) {
+				t.Fatalf("StartContainer = %v, want a refusal naming %s", err, tc.refusing)
+			}
+		})
+	}
+}

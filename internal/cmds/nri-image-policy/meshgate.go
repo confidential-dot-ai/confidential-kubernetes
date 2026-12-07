@@ -529,9 +529,10 @@ func (g *meshGate) lockStarts(pod *api.PodSandbox) func() {
 
 // bindEntry applies the exit decision for a workload container about to start
 // in a protected pod (decideExits): it refuses the container, grants the
-// entry's exits, or holds a pod with exits to the entry they came from. The
-// exits are granted once and never widened: an allowlist change that no longer
-// grants them ends the pod (endPodsPastTheirExits).
+// entry's exits, or holds a pod with exits to the entry they came from and to
+// that entry still declaring them. The exits are granted once and never
+// widened: an allowlist change that no longer grants them ends the pod
+// (endPodsPastTheirExits), and refuses every later start in its sandbox.
 func (g *meshGate) bindEntry(pod *api.PodSandbox, decision exitDecision) error {
 	// A pod CVM's egress is its own ruleset's (ruleset.Policy.Pod): no entry's
 	// exits are granted there, and none hold a container back.
@@ -560,6 +561,9 @@ func (g *meshGate) bindEntry(pod *api.PodSandbox, decision exitDecision) error {
 	if state.exitEntry != "" {
 		if decision.entry != state.exitEntry {
 			return fmt.Errorf("the pod holds the exits of allowlist entry %q, and with this container it no longer matches that entry", state.exitEntry)
+		}
+		if outside := exitsOutside(state.exits, decision.exits); len(outside) > 0 {
+			return fmt.Errorf("the pod holds exit(s) %v that allowlist entry %q no longer declares", outside, state.exitEntry)
 		}
 		return nil
 	}

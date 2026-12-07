@@ -229,7 +229,10 @@ A running pod keeps its exits only while the allowlist in force grants them.
 Under `fail-closed`, a write that removes the entry, drops or narrows an exit
 the pod holds, or lets another entry admit the pod's containers too ends the
 pod on each node within `--allowlist-node-delay` plus one refresh interval, and
-its controller replaces it under the exits in force. A write that keeps or
+its controller replaces it under the exits in force. Whatever the policy mode,
+a container starting again in that pod's sandbox is refused while its entry no
+longer declares an exit the pod holds, so a pod the control plane does not
+delete cannot regain its revoked exits in place. A write that keeps or
 widens the entry's exits leaves running pods as they are; the wider exits apply
 to the next pod.
 

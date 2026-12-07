@@ -103,7 +103,7 @@ func (p *plugin) heldExitsRevoked(sandboxID, entry string, held []exit) error {
 	if !ok {
 		return fmt.Errorf("allowlist version %d removed entry %q, whose exits the pod holds", snap.version, entry)
 	}
-	if outside := exitsOutside(held, declared.Egress); len(outside) > 0 {
+	if outside := exitsOutside(held, exitsOf(declared.Egress)); len(outside) > 0 {
 		return fmt.Errorf("allowlist version %d narrowed entry %q, which no longer declares exit(s) %v the pod holds", snap.version, entry, outside)
 	}
 	decision := p.decideRecorded(snap, sandboxID)
@@ -120,12 +120,12 @@ func (p *plugin) heldExitsRevoked(sandboxID, entry string, held []exit) error {
 	return nil
 }
 
-// exitsOutside are the held exits no declared egress covers.
-func exitsOutside(held []exit, declared []allowlist.Egress) []exit {
+// exitsOutside are the held exits no declared exit covers.
+func exitsOutside(held, declared []exit) []exit {
 	var outside []exit
 	for _, h := range held {
-		if !slices.ContainsFunc(declared, func(e allowlist.Egress) bool {
-			return e.Port == h.Port && e.CIDR.Bits() <= h.Range.Bits() && e.CIDR.Contains(h.Range.Addr())
+		if !slices.ContainsFunc(declared, func(e exit) bool {
+			return e.Port == h.Port && e.Range.Bits() <= h.Range.Bits() && e.Range.Contains(h.Range.Addr())
 		}) {
 			outside = append(outside, h)
 		}
@@ -193,11 +193,16 @@ func decideExits(served *allowlist.Allowlist, running []allowlist.RunningContain
 	if foreign := len(running) - len(admittedBy(entry, running)); foreign > 0 {
 		return exitDecision{refusal: fmt.Errorf("the pod runs allowlist entry %q, which declares exits, and %d container(s) that entry does not declare; a pod holding exits runs its entry alone", name, foreign)}
 	}
-	exits := make([]exit, 0, len(entry.Egress))
-	for _, e := range entry.Egress {
+	return exitDecision{entry: name, exits: exitsOf(entry.Egress)}
+}
+
+// exitsOf are the exits an entry's egress declares.
+func exitsOf(egress []allowlist.Egress) []exit {
+	exits := make([]exit, 0, len(egress))
+	for _, e := range egress {
 		exits = append(exits, exit{Range: e.CIDR, Port: e.Port})
 	}
-	return exitDecision{entry: name, exits: exits}
+	return exits
 }
 
 // admittedBy are the running containers one of entry's declared containers
