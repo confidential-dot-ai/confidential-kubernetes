@@ -116,10 +116,15 @@ mounts its projected token, CA bundle and namespace; an `emptyDir` there needs
 an `emptyDir` rule, as anywhere else. The node does not tell the kubelet's
 volume from another such volume the pod spec names, such as a projected or
 Secret volume: the control plane chooses which volume it is and its files, so
-declare it only for a container that uses the Kubernetes API. It is admitted, not required. Without it, a container that receives the
-volume is refused: a pod that does not need it sets
-`automountServiceAccountToken: false`. `any` takes no `serviceAccount`. The
-member means the same in a component-set entry, including a `nodeService` entry.
+declare it only for a container that uses the Kubernetes API. It is admitted,
+not required. Without it, a container that receives the volume is refused: a
+pod that does not need it sets `automountServiceAccountToken: false`. `any`
+takes no `serviceAccount`. The member means the same in a component-set entry,
+including a `nodeService` entry. Write the member only once the TA, every
+worker image and every `c8s` CLI run a release that reads it: an older one
+refuses it, and an older worker staging a TA configuration that carries it
+powers off
+([upgrade.md](upgrade.md#the-service-account-volume-needs-a-declaration)).
 
 A rule has a `destination` (a clean absolute path, unique within the
 container), a `kind`, and for host kinds a `source` and `readOnly`; `exact`
