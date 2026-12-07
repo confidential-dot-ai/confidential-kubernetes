@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/routing"
@@ -20,7 +21,8 @@ import (
 )
 
 // replicaTA serves a chain at /ha/chain as a replica does, up to 32 entries a
-// page under the replica's head, and mesh CA evidence.
+// page under the replica's head and null entries past it, and mesh CA
+// evidence.
 type replicaTA struct {
 	cluster string
 	entries []cdschain.Entry
@@ -36,6 +38,9 @@ func (f *replicaTA) Get(_ context.Context, path string) (*http.Response, error) 
 			return nil, err
 		}
 		page := f.entries[min(from, uint64(len(f.entries))):min(from+32, uint64(len(f.entries)))]
+		if len(page) == 0 {
+			page = nil
+		}
 		last := f.entries[len(f.entries)-1]
 		head := cdschain.Head{V: cdschain.Version, Cluster: f.cluster, Seq: uint64(len(f.entries) - 1), Hash: last.Hash()}
 		_ = json.NewEncoder(rec).Encode(taha.Chain{Entries: page, Head: head})
@@ -69,8 +74,8 @@ func policyLogVectors(t *testing.T) (*replicaTA, cdschain.Pin) {
 	}
 	ta := &replicaTA{cluster: v.Cluster}
 	for _, raw := range v.Pages {
-		var page taha.Chain
-		if err := json.Unmarshal([]byte(raw), &page); err != nil {
+		page, err := cdschain.ParsePage([]byte(raw))
+		if err != nil {
 			t.Fatal(err)
 		}
 		ta.entries = append(ta.entries, page.Entries...)
@@ -162,21 +167,51 @@ func TestLogRelayPages(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			ta := signedChain(t, true, tt.entries, tt.size)
 			resp, body := relayGet(t, fmt.Sprintf("%s%s?from=%d", policyLogServer(t, ta).URL, logPath, tt.from))
-			var page struct {
-				Entries []json.RawMessage `json:"entries"`
-				Head    cdschain.Head     `json:"head"`
-			}
-			if err := json.Unmarshal([]byte(body), &page); resp.StatusCode != http.StatusOK || err != nil {
+			page, err := cdschain.ParsePage([]byte(body))
+			if resp.StatusCode != http.StatusOK || err != nil {
 				t.Fatalf("GET %s = %d %v", logPath, resp.StatusCode, err)
 			}
-			if len(page.Entries) != tt.wantEntries || page.Entries == nil || page.Head.Cluster != "lane" {
-				t.Errorf("GET %s?from=%d = %d entries, head cluster %q; want %d, lane", logPath, tt.from, len(page.Entries), page.Head.Cluster, tt.wantEntries)
+			if len(page.Entries) != tt.wantEntries || page.Cluster != "lane" {
+				t.Errorf("GET %s?from=%d = %d entries, cluster %q; want %d, lane", logPath, tt.from, len(page.Entries), page.Cluster, tt.wantEntries)
 			}
 			if len(body) > maxLogPageBytes+64<<10 && tt.wantEntries > 1 {
 				t.Errorf("page is %d bytes, over the cap", len(body))
 			}
 		})
 	}
+}
+
+// The public page puts v and cluster beside a head of seq and hash, in that
+// order, and answers past the head with an empty array where the replica
+// answers null.
+func TestLogRelayEnvelope(t *testing.T) {
+	ta := signedChain(t, true, 1, 10)
+	ts := policyLogServer(t, ta)
+	head := `"head":{"seq":1,"hash":"` + ta.entries[1].Hash().String() + `"}`
+	tests := []struct {
+		name string
+		from int
+		want string
+	}{
+		{name: "entries", from: 1, want: `{"v":1,"cluster":"lane",` + head + `,"entries":[` + string(mustMarshal(t, ta.entries[1])) + `]}`},
+		{name: "past_the_head", from: 2, want: `{"v":1,"cluster":"lane",` + head + `,"entries":[]}`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if _, body := relayGet(t, fmt.Sprintf("%s%s?from=%d", ts.URL, logPath, tt.from)); strings.TrimSpace(body) != tt.want {
+				t.Errorf("GET %s?from=%d = %s, want %s", logPath, tt.from, body, tt.want)
+			}
+		})
+	}
+}
+
+func mustMarshal(t *testing.T, v any) []byte {
+	t.Helper()
+	data, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
 }
 
 // Without route publication a chain whose genesis names no policy keys stays

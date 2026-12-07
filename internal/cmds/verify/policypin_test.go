@@ -175,6 +175,18 @@ func newRoutedPinFixture(t *testing.T, family teetypes.Family, routes []byte) *p
 
 // logPage is the public log page of the entries from seq from on.
 func (f *pinFixture) logPage(from int) []byte {
+	head := f.head()
+	page, _ := json.Marshal(cdschain.Page{
+		V:       cdschain.Version,
+		Cluster: head.Cluster,
+		Head:    cdschain.PageHead{Seq: head.Seq, Hash: head.Hash},
+		Entries: f.entries[min(from, len(f.entries)):],
+	})
+	return page
+}
+
+// chainPage is the replica's /ha/chain page of the entries from seq from on.
+func (f *pinFixture) chainPage(from int) []byte {
 	page, _ := json.Marshal(taha.Chain{Entries: f.entries[min(from, len(f.entries)):], Head: f.head()})
 	return page
 }
@@ -632,7 +644,7 @@ func (c chainSource) Get(_ context.Context, path string) (*http.Response, error)
 	case taha.ChainPath:
 		var from int
 		_, _ = fmt.Sscan(req.URL.Query().Get("from"), &from)
-		_, _ = rec.Write(c.f.logPage(from))
+		_, _ = rec.Write(c.f.chainPage(from))
 	case taha.CAEvidencePath:
 		_, _ = rec.WriteString(`{}`)
 	default:
@@ -891,10 +903,15 @@ func TestTAImagesRefusesPolicyKeyChain(t *testing.T) {
 func TestPolicyPinRefusesChainWithoutPolicyKeys(t *testing.T) {
 	c := newLogCluster(t)
 	last := c.entries[len(c.entries)-1]
-	head := cdschain.Head{V: cdschain.Version, Cluster: "lane", Seq: uint64(len(c.entries) - 1), Hash: last.Hash()}
+	head := cdschain.PageHead{Seq: uint64(len(c.entries) - 1), Hash: last.Hash()}
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		from, _ := strconv.Atoi(r.URL.Query().Get("from"))
-		_ = json.NewEncoder(w).Encode(taha.Chain{Entries: c.entries[min(from, len(c.entries)):], Head: head})
+		_ = json.NewEncoder(w).Encode(cdschain.Page{
+			V:       cdschain.Version,
+			Cluster: "lane",
+			Head:    head,
+			Entries: c.entries[min(from, len(c.entries)):],
+		})
 	}))
 	t.Cleanup(srv.Close)
 	var out, errOut bytes.Buffer

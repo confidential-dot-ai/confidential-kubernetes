@@ -7,22 +7,27 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/cdschain"
 )
 
-// A replica answers a page past its head with null entries, which reads as
-// an empty page; every other departure from the envelope is refused.
+// A page is the public envelope exactly: every member present, entries an
+// array, names in their case, version 1.
 func TestParsePage(t *testing.T) {
-	head := `"head":{"v":1,"cluster":"lane","seq":0,"hash":"` + strings.Repeat("00", 32) + `"}`
+	head := `"head":{"seq":0,"hash":"` + strings.Repeat("00", 32) + `"}`
+	oldHead := `"head":{"v":1,"cluster":"lane","seq":0,"hash":"` + strings.Repeat("00", 32) + `"}`
 	tests := []struct {
 		name    string
 		page    string
 		wantErr bool
 	}{
-		{name: "empty", page: `{"entries":[],` + head + `}`},
-		{name: "null_entries", page: `{"entries":null,` + head + `}`},
-		{name: "no_entries", page: `{` + head + `}`, wantErr: true},
-		{name: "null_entries_in_another_case", page: `{"Entries":null,` + head + `}`, wantErr: true},
-		{name: "null_head", page: `{"entries":null,"head":null}`, wantErr: true},
-		{name: "unknown_member", page: `{"entries":null,"x":1,` + head + `}`, wantErr: true},
-		{name: "other_head_version", page: `{"entries":[],` + strings.Replace(head, `"v":1`, `"v":2`, 1) + `}`, wantErr: true},
+		{name: "empty", page: `{"v":1,"cluster":"lane",` + head + `,"entries":[]}`},
+		{name: "null_entries", page: `{"v":1,"cluster":"lane",` + head + `,"entries":null}`, wantErr: true},
+		{name: "no_entries", page: `{"v":1,"cluster":"lane",` + head + `}`, wantErr: true},
+		{name: "no_version", page: `{"cluster":"lane",` + head + `,"entries":[]}`, wantErr: true},
+		{name: "other_version", page: `{"v":2,"cluster":"lane",` + head + `,"entries":[]}`, wantErr: true},
+		{name: "no_cluster", page: `{"v":1,` + head + `,"entries":[]}`, wantErr: true},
+		{name: "null_head", page: `{"v":1,"cluster":"lane","head":null,"entries":[]}`, wantErr: true},
+		{name: "member_in_another_case", page: `{"v":1,"Cluster":"lane",` + head + `,"entries":[]}`, wantErr: true},
+		{name: "unknown_member", page: `{"v":1,"cluster":"lane",` + head + `,"entries":[],"x":1}`, wantErr: true},
+		{name: "version_and_cluster_in_head", page: `{"v":1,"cluster":"lane",` + oldHead + `,"entries":[]}`, wantErr: true},
+		{name: "replica_envelope", page: `{"entries":[],` + oldHead + `}`, wantErr: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -30,8 +35,8 @@ func TestParsePage(t *testing.T) {
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("ParsePage(%s) = %v, want error %v", tt.page, err, tt.wantErr)
 			}
-			if err == nil && len(p.Entries) != 0 {
-				t.Errorf("ParsePage(%s) = %d entries, want 0", tt.page, len(p.Entries))
+			if err == nil && (len(p.Entries) != 0 || p.Cluster != "lane") {
+				t.Errorf("ParsePage(%s) = %d entries of cluster %q, want 0 of lane", tt.page, len(p.Entries), p.Cluster)
 			}
 		})
 	}
