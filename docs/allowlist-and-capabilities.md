@@ -248,9 +248,9 @@ pod when it runs in its own network namespace; one whose pod asks for the host
 network is not a mesh member, as a static pod is not.
 
 The enforcer grants the exemption only while the container is the only one its
-pod has started and no other pod on the node has started it; a launch the entry
-admits in any other pod is refused, naming the rule. The rules and how they
-follow the sets in force are in
+pod has started and no other pod on the node has started a node service; a
+launch the entry admits in any other pod is refused, naming the rule. The rules
+and how they follow the sets in force are in
 [allowlist-entries.md](allowlist-entries.md#component-sets). Where each part is
 enforced:
 

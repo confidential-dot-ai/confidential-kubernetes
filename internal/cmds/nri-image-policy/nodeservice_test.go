@@ -310,6 +310,72 @@ func TestNodeServiceRunsInOnePodOnTheNode(t *testing.T) {
 	}
 }
 
+// One pod on the node runs a node service whatever its entry is named: a
+// release that renames the entry, as one naming it by its content does, still
+// waits for the previous release's pod to go.
+func TestOnePodOnTheNodeRunsANodeServiceWhateverItsEntryIsNamed(t *testing.T) {
+	const retiring, current = "0.43.0", "0.44.0"
+	// releases is a document with a retiring set and a current one, whose
+	// node-service entries are named oldName and newName and pin the launch
+	// under pushDigestB and pushDigestC.
+	releases := func(t *testing.T, oldName, newName string) *allowlist.Allowlist {
+		t.Helper()
+		entry := func(digest string) allowlist.Workload {
+			c := nodeServiceContainer(t)
+			c.Digest = mustDigest(t, digest)
+			return allowlist.Workload{NodeService: true, Containers: []allowlist.Container{c}}
+		}
+		document := anyAllowlist(map[string]string{pushDigestA: "sidecar"})
+		document.Components = map[string]allowlist.ComponentSet{
+			retiring: {
+				Retire:  &allowlist.Retirement{Deadline: allowlist.Deadline{Time: time.Now().Add(time.Hour).UTC().Truncate(time.Second)}},
+				Entries: map[string]allowlist.Workload{oldName: entry(pushDigestB)},
+			},
+			current: {Entries: map[string]allowlist.Workload{newName: entry(pushDigestC)}},
+		}
+		parsed, err := allowlist.ParseJSON(canonicalBody(t, document))
+		if err != nil {
+			t.Fatalf("node service document: %v", err)
+		}
+		return parsed
+	}
+	launch := func(pod *api.PodSandbox, digest string) *api.Container {
+		ctr := nodeServiceLaunch(pod)
+		ctr.Id = digest[len(digest)-1:] + nodeServiceContainerID[1:]
+		ctr.Annotations = map[string]string{annotationImageName: "registry/repo@" + digest}
+		return ctr
+	}
+	const renamedOld, renamedNew = "c8s-volumed-0a0a0a", "c8s-volumed-1b1b1b"
+	for _, tc := range []struct {
+		name             string
+		oldName, newName string
+		first, second    string
+	}{
+		{name: "the previous release first, under another name", oldName: renamedOld, newName: renamedNew, first: pushDigestB, second: pushDigestC},
+		{name: "the next release first, under another name", oldName: renamedOld, newName: renamedNew, first: pushDigestC, second: pushDigestB},
+		{name: "both releases under one name", oldName: "volumed", newName: "volumed", first: pushDigestB, second: pushDigestC},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := nodeServicePluginWith(t, releases(t, tc.oldName, tc.newName))
+			running := nodeServicePod(testSandboxID, testPodUID)
+			if verdict, reason := admitNodeService(t, p, running, launch(running, tc.first)); verdict != verdictAllow {
+				t.Fatalf("the node's one node service was refused: %d %q", verdict, reason)
+			}
+			replacement := nodeServicePod("def456sandbox", "66666666-7777-8888-9999-000000000000")
+			verdict, reason := admitNodeService(t, p, replacement, launch(replacement, tc.second))
+			if verdict != verdictDeny || !strings.Contains(reason, "one pod on the node") {
+				t.Fatalf("verdict = %d %q, want a refusal naming the rule", verdict, reason)
+			}
+			if err := p.RemovePodSandbox(t.Context(), running); err != nil {
+				t.Fatal(err)
+			}
+			if verdict, reason := admitNodeService(t, p, replacement, launch(replacement, tc.second)); verdict != verdictAllow {
+				t.Fatalf("the replacement was refused once the first pod was gone: %d %q", verdict, reason)
+			}
+		})
+	}
+}
+
 // The node-service rules refuse what the inventory cannot answer for, naming
 // what they could not judge: a pod with a container recorded without a
 // resolved digest, or a node that keeps no inventory. Another pod's unreadable
