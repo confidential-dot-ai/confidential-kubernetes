@@ -166,14 +166,17 @@ run an accepted Trust Authority image under a chain of their own, so only
 the operator's signature makes the chain your cluster's. It then requires the evidence to name that genesis and a head the chain holds,
 to carry exactly one CA certificate, of the genesis CA key, to verify against
 a build the chain accepts whose image `--ta-images` names, and to be at most
-30 minutes old. A router serves the chain only with route publication on, or
-when its genesis names policy keys
-([ta-ha.md](ta-ha.md#public-chain-and-mesh-ca-evidence)). It then runs the router check above
+30 minutes old. It then runs the router check above
 with the mesh CA, node image pins, allowlist and route digest of the chain in
 place of `--mesh-ca`, `--image-policy-file`, `--allowlist` and
 `--route-digest`, which it refuses beside `--ta-images`. The verdict says the
 router is your operator's cluster's and runs code its Trust Authority, of an
 accepted image, admits.
+
+A router serves a chain without policy keys only with route publication on
+([ta-ha.md](ta-ha.md#public-chain-and-mesh-ca-evidence)). `--ta-images`
+refuses a chain whose genesis names policy keys: verify that cluster by its
+policy pin instead.
 
 ## Require a current Intel TCB on TDX
 
@@ -383,7 +386,9 @@ there is no fallback. Every other trust input (`--measurements`,
 `--image-policy-file`, `--operator-pkey`, `--operator-keys`, `--route-digest`,
 `--mesh-ca`, `--pin-policy`, `--trust-operator` and the rest) is refused beside
 the pin, and so is `--ta-images`: the pin and `--ta-images` with
-`--operator-keys` are two separate trust roots. With `--ta-images` the
+`--operator-keys` are two separate trust roots, and the chain's genesis decides
+which one verifies it: a pin refuses a chain whose genesis names no policy keys
+(`no_policy_role`). With `--ta-images` the
 operator's signature on the genesis and the Trust Authority's evidence vouch
 for the chain; with the pin, the policy key holder's signatures do, and the
 pinned run does not read the mesh CA evidence.

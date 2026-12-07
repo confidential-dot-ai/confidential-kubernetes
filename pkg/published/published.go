@@ -42,10 +42,9 @@ const (
 const (
 	// RenewInterval is how often a replica attests its mesh CA key again.
 	RenewInterval = 10 * time.Minute
-	// MaxAge is the oldest evidence a client accepts, and ClockAllowance how
-	// far ahead of its clock.
-	MaxAge         = 30 * time.Minute
-	ClockAllowance = 5 * time.Minute
+	// MaxAge is the oldest evidence a client accepts; cdschain.ClockAllowance
+	// bounds how far ahead of its clock.
+	MaxAge = 30 * time.Minute
 	// maxPages bounds the pages a client reads; a page holds at most 32 entries.
 	maxPages = 4096
 )
@@ -129,6 +128,11 @@ func (c *Chain) SignedBy(keys []*ecdsa.PublicKey) error {
 	return nil
 }
 
+// ErrPolicyKeys is the error of ReadChain for a chain whose genesis names
+// policy keys: a client verifies such a chain from its policy pin, with
+// cdschain.Verifier.
+var ErrPolicyKeys = errors.New("the chain's genesis names policy keys")
+
 // ReadChain reads the chain at base page by page from its genesis and
 // verifies it under the rules replicas hold it to.
 func ReadChain(ctx context.Context, get Getter, base string) (*Chain, error) {
@@ -143,64 +147,99 @@ func ReadChain(ctx context.Context, get Getter, base string) (*Chain, error) {
 // same rules. An entry that does not extend c's head, as on a fork, fails, and
 // a failure leaves c as it was.
 func (c *Chain) Extend(ctx context.Context, get Getter, base string) error {
-	state, hashes, genesis := c.State, slices.Clone(c.Hashes), c.genesis
-	var policies []string
+	pages := &chainPages{state: c.State, hashes: slices.Clone(c.Hashes), genesis: c.genesis}
 	if len(c.Policies) > 0 {
-		policies = slices.Clone(c.Policies[1:])
+		pages.policies = slices.Clone(c.Policies[1:])
 	}
-	for range maxPages {
-		next := uint64(0)
-		if state != nil {
-			next = state.Head.Seq + 1
+	if err := ReadLog(ctx, get, base, pages, maxPages); err != nil {
+		return err
+	}
+	state := pages.state
+	if state == nil {
+		return errors.New("the router publishes an empty chain")
+	}
+	seed, err := seedAllowlist(state)
+	if err != nil {
+		return err
+	}
+	current := state.Policy
+	if current == nil {
+		current = seed
+	}
+	*c = Chain{State: state, Hashes: pages.hashes, Allowlist: current, Policies: append([]string{PolicyDigest(seed)}, pages.policies...), genesis: pages.genesis}
+	return nil
+}
+
+// chainPages folds log pages into a chain's state under the rules replicas
+// hold it to, recording what Chain keeps of each entry.
+type chainPages struct {
+	state    *cdschain.State
+	hashes   []cdschain.Hash
+	policies []string
+	genesis  cdschain.Entry
+}
+
+func (p *chainPages) Next() uint64 { return uint64(len(p.hashes)) }
+
+func (p *chainPages) AddPage(data []byte) error {
+	var page cdschain.Page
+	if err := cdschain.DecodeStrict(data, &page); err != nil {
+		return fmt.Errorf("a log page: %w", err)
+	}
+	for _, entry := range page.Entries {
+		var err error
+		if p.state == nil {
+			p.state, err = cdschain.VerifyGenesis(entry)
+			p.genesis = entry
+			if err == nil && p.state.PolicyKeys != nil {
+				return ErrPolicyKeys
+			}
+		} else {
+			p.state, err = p.state.Apply(entry)
 		}
-		data, err := get(ctx, PageURL(base, next))
+		if err != nil {
+			return fmt.Errorf("the published chain: %w", err)
+		}
+		p.hashes = append(p.hashes, entry.Hash())
+		if p.state.Policy != nil && p.state.PolicySeq == p.state.Head.Seq {
+			p.policies = append(p.policies, PolicyDigest(p.state.Policy))
+		}
+	}
+	return nil
+}
+
+// Pages takes a log one page at a time. *cdschain.Verifier is one.
+type Pages interface {
+	// Next is the seq the next page starts at.
+	Next() uint64
+	// AddPage takes the page from Next on.
+	AddPage(data []byte) error
+}
+
+// PageLimitError is the error of ReadLog for a log longer than its page limit.
+type PageLimitError struct{ Pages int }
+
+func (e *PageLimitError) Error() string {
+	return fmt.Sprintf("the log runs past %d pages", e.Pages)
+}
+
+// ReadLog reads the log at base into pages, from pages.Next() up to a page
+// that adds no entry, and at most maxPages pages.
+func ReadLog(ctx context.Context, get Getter, base string, pages Pages, maxPages int) error {
+	for range maxPages {
+		from := pages.Next()
+		data, err := get(ctx, base+LogPath+"?from="+strconv.FormatUint(from, 10))
 		if err != nil {
 			return err
 		}
-		var page struct {
-			Entries []cdschain.Entry `json:"entries"`
-			Head    cdschain.Head    `json:"head"`
+		if err := pages.AddPage(data); err != nil {
+			return err
 		}
-		if err := cdschain.DecodeStrict(data, &page); err != nil {
-			return fmt.Errorf("a log page: %w", err)
-		}
-		if len(page.Entries) == 0 {
-			if state == nil {
-				return errors.New("the router publishes an empty chain")
-			}
-			seed, err := seedAllowlist(state)
-			if err != nil {
-				return err
-			}
-			current := state.Policy
-			if current == nil {
-				current = seed
-			}
-			*c = Chain{State: state, Hashes: hashes, Allowlist: current, Policies: append([]string{PolicyDigest(seed)}, policies...), genesis: genesis}
+		if pages.Next() == from {
 			return nil
 		}
-		for _, entry := range page.Entries {
-			if state == nil {
-				state, err = cdschain.VerifyGenesis(entry)
-				genesis = entry
-			} else {
-				state, err = state.Apply(entry)
-			}
-			if err != nil {
-				return fmt.Errorf("the published chain: %w", err)
-			}
-			hashes = append(hashes, entry.Hash())
-			if state.Policy != nil && state.PolicySeq == state.Head.Seq {
-				policies = append(policies, PolicyDigest(state.Policy))
-			}
-		}
 	}
-	return fmt.Errorf("the chain runs past %d pages", maxPages)
-}
-
-// PageURL is the URL of the page of the chain at base from seq from on.
-func PageURL(base string, from uint64) string {
-	return base + LogPath + "?from=" + strconv.FormatUint(from, 10)
+	return &PageLimitError{Pages: maxPages}
 }
 
 // ReadCAEvidence reads the Trust Authority's mesh CA evidence at base.
@@ -241,7 +280,7 @@ func (e CAEvidence) Check(chain *Chain, now time.Time) (*x509.Certificate, []byt
 	switch age := now.Sub(time.Unix(e.IssuedAt, 0)); {
 	case age > MaxAge:
 		return nil, nil, fmt.Errorf("the Trust Authority's evidence was taken %s ago, more than %s", age.Round(time.Second), MaxAge)
-	case age < -ClockAllowance:
+	case age < -cdschain.ClockAllowance:
 		return nil, nil, fmt.Errorf("the Trust Authority's evidence is dated %s ahead of this clock", (-age).Round(time.Second))
 	}
 	reportData, err := ReportData(e.Cluster, key, e.Genesis, e.Head, e.IssuedAt)

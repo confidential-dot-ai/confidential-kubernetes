@@ -269,24 +269,16 @@ type logReader struct {
 
 // read reads and verifies the log from the verifier's next seq to the end.
 func (r *logReader) read(ctx context.Context) error {
-	for range maxLogPages {
-		from := r.verifier.Next()
-		page, err := r.page(ctx, from)
-		if err != nil {
-			return err
-		}
-		if err := r.verifier.AddPage(page); err != nil {
-			return err
-		}
-		if r.verifier.Next() == from {
-			return nil
-		}
+	err := published.ReadLog(ctx, r.page, r.base, r.verifier, maxLogPages)
+	if _, ok := errors.AsType[*published.PageLimitError](err); ok {
+		return &cdschain.Error{Code: cdschain.CodeLogInvalid, Err: err}
 	}
-	return &cdschain.Error{Code: cdschain.CodeLogInvalid, Err: fmt.Errorf("the log runs past %d pages", maxLogPages)}
+	return err
 }
 
-func (r *logReader) page(ctx context.Context, from uint64) ([]byte, error) {
-	url := published.PageURL(r.base, from)
+// page reads one log page, telling a log the router does not publish from a
+// router that answered none.
+func (r *logReader) page(ctx context.Context, url string) ([]byte, error) {
 	data, err := r.get(ctx, url)
 	switch {
 	case errors.Is(err, errNotFound):
