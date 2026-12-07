@@ -10,12 +10,12 @@ import (
 	"github.com/containerd/nri/pkg/api"
 )
 
-// StartRecordDir holds one record per container create admission holds to
-// the start check. The record names pid 0 until the start check admitted the
-// start, and then the created process it admitted. The runtime wrapper starts
-// such a container only on a record naming its created process, and consumes
-// it, so a start check the runtime skips when this plugin does not answer
-// starts nothing (internal/cmds/c8srunc).
+// StartRecordDir holds one record per container create admission validated.
+// The record names pid 0 until the start check admitted the start, and then
+// the created process it admitted. The runtime wrapper starts such a
+// container only on a record naming its created process, and consumes it, so
+// a start check the runtime skips when this plugin does not answer starts
+// nothing (internal/cmds/c8srunc).
 //
 // INVARIANT: not under workload_claims.socket_dir, which pods mount, and no
 // declaration binds it. The path and the JSON key predate records for
@@ -27,16 +27,9 @@ func newStartRecords(dir string) *grantRecords {
 	return &grantRecords{dir: dir, jsonKey: "verityStart"}
 }
 
-// holdStart records that ctr starts only once the start check admits it, when
-// an fsVerityFile rule names one of its binds.
+// holdStart records that ctr starts only once the start check admits it.
 func (p *plugin) holdStart(ctr *api.Container) error {
-	for _, m := range ctr.GetMounts() {
-		if p.policy.declaresFSVerityFile(m.GetSource(), m.GetDestination()) {
-			return p.startRecords.note(ctr.GetId(), [][]string{{"0"}})
-		}
-	}
-	p.startRecords.remove(ctr.GetId())
-	return nil
+	return p.startRecords.note(ctr.GetId(), [][]string{{"0"}})
 }
 
 // releaseStart lets the runtime start the process the start check just

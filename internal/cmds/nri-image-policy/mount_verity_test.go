@@ -299,24 +299,6 @@ func TestFSVerityStartWaitsOnTheStartCheck(t *testing.T) {
 	}
 }
 
-// A container with no fsVerityFile bind starts as before, with no record.
-func TestStartWithoutFSVerityRecordsNothing(t *testing.T) {
-	p, _ := newCachedPlugin(&config{Policy: enforcing, Allowlist: allowlistConfig{Pull: pullConfig{URL: "https://cds"}}}, workloadAllowlist(t, pushDigestA, pushDigestB, []string{"/bin/app"}))
-	p.SetReady()
-	dir := filepath.Join(t.TempDir(), "starts")
-	p.startRecords = newStartRecords(dir)
-	pod := makePod("default", "pod")
-	ctr := makeCtrWithImage(pod.Id, "app", "registry/repo@"+pushDigestB)
-	ctr.Id = strings.Repeat("e", 64)
-	ctr.Args = []string{"/bin/app"}
-	if err := p.ValidateContainerAdjustment(t.Context(), &api.ValidateContainerAdjustmentRequest{Pod: pod, Container: ctr}); err != nil {
-		t.Fatal(err)
-	}
-	if StartRecorded(dir, ctr.Id) {
-		t.Fatal("a container with no fsVerityFile bind is held to the start check")
-	}
-}
-
 // Mounts observed outside a check that measures carry no fs-verity evidence,
 // whatever process the runtime reports.
 func TestObservedMountsMeasureOnlyInACheck(t *testing.T) {

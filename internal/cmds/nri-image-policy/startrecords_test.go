@@ -1,0 +1,123 @@
+package nriimagepolicy
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/containerd/nri/pkg/api"
+)
+
+// startRecordPlugin is a ready node whose records live under dir, with app, a
+// validated container the start check admits once it runs as pid 42.
+func startRecordPlugin(t *testing.T) (p *plugin, dir string, pod *api.PodSandbox, app *api.Container) {
+	t.Helper()
+	p, _ = newCachedPlugin(&config{Policy: enforcing, Allowlist: allowlistConfig{Pull: pullConfig{URL: "https://cds"}}}, workloadAllowlist(t, pushDigestA, pushDigestB, []string{"/bin/app"}))
+	p.SetReady()
+	p.inventory = newAdmissionInventory(t.TempDir())
+	dir = filepath.Join(t.TempDir(), "starts")
+	p.startRecords = newStartRecords(dir)
+	pod = makePod("default", "pod")
+	app = makeCtrWithImageArgs(pod.Id, "app", "registry/repo@"+pushDigestB, []string{"/bin/app"})
+	app.Id = strings.Repeat("e", 64)
+	if err := p.ValidateContainerAdjustment(t.Context(), &api.ValidateContainerAdjustmentRequest{Pod: pod, Container: app}); err != nil {
+		t.Fatalf("ValidateContainerAdjustment(app) = %v, want admitted", err)
+	}
+	app.Pid = 42
+	return p, dir, pod, app
+}
+
+func startRecord(t *testing.T, dir, containerID string) []string {
+	t.Helper()
+	if !StartRecorded(dir, containerID) {
+		return nil
+	}
+	record, err := newStartRecords(dir).read(containerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return slices.Concat(record...)
+}
+
+// Validation holds every container to the start check, fs-verity bind or not;
+// only a start check that completed for a live runtime call releases it.
+func TestStartRecordFollowsTheStartCheck(t *testing.T) {
+	expired, cancel := context.WithCancel(context.Background())
+	cancel()
+	for _, tc := range []struct {
+		name    string
+		ctx     context.Context
+		argv    []string
+		refused bool
+		cause   error
+		want    []string
+	}{
+		{"start check admits", context.Background(), []string{"/bin/app"}, false, nil, []string{"42"}},
+		{"start check refuses", context.Background(), []string{"/bin/other"}, true, nil, []string{"0"}},
+		{"runtime abandoned the call", expired, []string{"/bin/app"}, true, context.Canceled, []string{"0"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, dir, pod, app := startRecordPlugin(t)
+			if got := startRecord(t, dir, app.Id); !slices.Equal(got, []string{"0"}) {
+				t.Fatalf("record after validation = %v, want [0]", got)
+			}
+			app.Args = tc.argv
+			err := p.StartContainer(tc.ctx, pod, app)
+			if (err != nil) != tc.refused || (tc.cause != nil && !errors.Is(err, tc.cause)) {
+				t.Fatalf("StartContainer(%s) = %v, want refused %t (cause %v)", tc.name, err, tc.refused, tc.cause)
+			}
+			if got := startRecord(t, dir, app.Id); !slices.Equal(got, tc.want) {
+				t.Fatalf("record after StartContainer(%s) = %v, want %v", tc.name, got, tc.want)
+			}
+			if err := p.RemoveContainer(t.Context(), pod, app); err != nil {
+				t.Fatal(err)
+			}
+			if StartRecorded(dir, app.Id) {
+				t.Fatal("RemoveContainer left the start record")
+			}
+		})
+	}
+}
+
+// A create validation refuses leaves no record behind.
+func TestRefusedCreateLeavesNoStartRecord(t *testing.T) {
+	p, dir, pod, _ := startRecordPlugin(t)
+	denied := makeCtrWithImageArgs(pod.Id, "denied", "registry/repo@"+pushDigestB, []string{"/bin/other"})
+	denied.Id = strings.Repeat("f", 64)
+	if err := p.ValidateContainerAdjustment(t.Context(), &api.ValidateContainerAdjustmentRequest{Pod: pod, Container: denied}); err == nil {
+		t.Fatal("ValidateContainerAdjustment(denied) = nil, want refused")
+	}
+	if StartRecorded(dir, denied.Id) {
+		t.Fatal("a refused create left a start record")
+	}
+}
+
+// A refusal the runtime received takes the container off the running set. One
+// it abandoned keeps it there for KillRevoked, since the runtime may have
+// started it.
+func TestRefusedStartTracking(t *testing.T) {
+	expired, cancel := context.WithCancel(context.Background())
+	cancel()
+	for _, tc := range []struct {
+		name    string
+		ctx     context.Context
+		tracked bool
+	}{
+		{"runtime received the refusal", context.Background(), false},
+		{"runtime abandoned the call", expired, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, _, pod, app := startRecordPlugin(t)
+			app.Args = []string{"/bin/other"}
+			if err := p.StartContainer(tc.ctx, pod, app); err == nil {
+				t.Fatalf("StartContainer(%s) = nil, want refused", tc.name)
+			}
+			if got := p.running.contains(app.Id); got != tc.tracked {
+				t.Fatalf("running.contains after StartContainer(%s) = %t, want %t", tc.name, got, tc.tracked)
+			}
+		})
+	}
+}

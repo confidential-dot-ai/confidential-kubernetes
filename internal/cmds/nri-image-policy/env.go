@@ -19,9 +19,10 @@ import (
 // plugin disconnect between creation and start from bypassing launch admission.
 //
 // The container has no root to measure yet, so an fsVerityFile rule is judged
-// on its source and read-only mode alone; the start check decides the digest,
-// and the runtime wrapper starts the container only once that check admitted
-// it (startrecords.go).
+// on its source and read-only mode alone; the start check decides the digest.
+// The runtime skips that check when this plugin does not answer it, so the
+// runtime wrapper starts every container validated here only once that check
+// admitted it (startrecords.go).
 func (p *plugin) ValidateContainerAdjustment(ctx context.Context, req *api.ValidateContainerAdjustmentRequest) error {
 	defer p.cvm().lockAdmission()()
 	if err := p.cvm().refuseLapsedRuntime(); err != nil {
@@ -71,15 +72,17 @@ func (p *plugin) ValidateContainerAdjustment(ctx context.Context, req *api.Valid
 	if verdict == verdictDeny && p.cfg.Policy.Mode != ModeAudit {
 		return p.denyContainerCreation(req.GetPod().GetId(), ctr.GetName(), fmt.Errorf("%s", reason))
 	}
-	if err := p.holdStart(ctr); err != nil {
-		return p.denyContainerCreation(req.GetPod().GetId(), ctr.GetName(), fmt.Errorf("record that the start waits on the start check: %w", err))
-	}
 	if err := p.noteNodeService(ctx, p.cfg, snap, observed); err != nil {
 		// Transient: the kubelet retries the create once recovery has run.
 		if errors.Is(err, errNodeServiceAwaitsRecovery) {
 			return err
 		}
 		return p.denyContainerCreation(req.GetPod().GetId(), ctr.GetName(), err)
+	}
+	// INVARIANT: the last check that can refuse, so a refused create leaves
+	// no record.
+	if err := p.holdStart(ctr); err != nil {
+		return p.denyContainerCreation(req.GetPod().GetId(), ctr.GetName(), fmt.Errorf("record that the start waits on the start check: %w", err))
 	}
 	p.noteCapabilityGrant(ctx, p.cfg, snap, observed)
 	// No inventory record here: later validators can still reject creation, and

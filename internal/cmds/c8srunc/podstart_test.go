@@ -185,16 +185,16 @@ func writeStartRecord(t *testing.T, dir, pid string) {
 	}
 }
 
-// A container whose create admission left an fs-verity digest to the start
-// check starts only on that check's admission of its created process, once;
-// a node start the plugin missed is refused.
+// A node container create admission validated, fs-verity bind or not, starts
+// only on the start check's admission of its created process, once; a start
+// the plugin missed is refused.
 func TestStartRecordNeedsTheStartCheck(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		record  string
 		started bool
 	}{
-		{"no fs-verity bind", "", true},
+		{"no record", "", true},
 		{"start check missed", "0", false},
 		{"another process admitted", "4321", false},
 		{"this process admitted", "1234", true},
@@ -209,6 +209,9 @@ func TestStartRecordNeedsTheStartCheck(t *testing.T) {
 			w.Run([]string{"c8s-runc", "start", startRecordID})
 			if rec.called != tc.started {
 				t.Fatalf("start with record %q reached runtime = %t, want %t: %s", tc.record, rec.called, tc.started, stderr)
+			}
+			if !tc.started && !strings.Contains(stderr.String(), "no start check admitted this process") {
+				t.Fatalf("start with record %q refused for another reason: %s", tc.record, stderr)
 			}
 			if _, err := os.Stat(filepath.Join(dir, startRecordID)); tc.started && tc.record != "" && !os.IsNotExist(err) {
 				t.Fatalf("admitted start left its record: %v", err)
