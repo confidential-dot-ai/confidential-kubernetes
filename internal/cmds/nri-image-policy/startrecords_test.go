@@ -95,6 +95,22 @@ func TestRefusedCreateLeavesNoStartRecord(t *testing.T) {
 	}
 }
 
+// A create that fails after validation leaves no record: the runtime undoes it
+// with a stop and a removal of the created container.
+func TestUndoneCreateLeavesNoStartRecord(t *testing.T) {
+	p, dir, pod, app := startRecordPlugin(t)
+	app.State = api.ContainerState_CONTAINER_CREATED
+	if _, err := p.StopContainer(t.Context(), pod, app); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.RemoveContainer(t.Context(), pod, app); err != nil {
+		t.Fatal(err)
+	}
+	if StartRecorded(dir, app.Id) {
+		t.Fatal("an undone create left a start record")
+	}
+}
+
 // A refusal the runtime received takes the container off the running set. One
 // it abandoned keeps it there for KillRevoked, since the runtime may have
 // started it.
