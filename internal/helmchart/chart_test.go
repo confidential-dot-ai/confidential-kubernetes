@@ -1643,6 +1643,7 @@ func TestChartRendersRouterAttestSidecar(t *testing.T) {
 			t.Fatalf("access_log %v set below the http level, want it set once there", got)
 		}
 	}
+	cfg.http.assertDirective(t, "server_tokens", "off")
 	if strings.Contains(conf, "log_format") {
 		t.Fatal("router nginx.conf declares a log_format, want no access log")
 	}
