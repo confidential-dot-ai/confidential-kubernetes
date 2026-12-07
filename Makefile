@@ -96,6 +96,12 @@ test-podmesh-netns:
 	@runner="env C8S_REQUIRE_NFT=1"; [ "$$(id -u)" = 0 ] || runner="sudo -n $$runner"; \
 		go test -race -count=1 -exec "$$runner" -run InTheNamespace ./internal/podmesh/ruleset ./internal/cmds/nri-image-policy
 
+# The router's nginx.conf under the pinned nginx image, with PROXY protocol
+# peers. make test skips it without a docker daemon; this target fails instead.
+.PHONY: test-router-nginx
+test-router-nginx:
+	C8S_REQUIRE_DOCKER=1 go test -count=1 -run '^TestRouterNginxProxyProtocol$$' ./internal/helmchart
+
 test-integration:
 	./test/integration/run.sh
 

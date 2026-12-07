@@ -98,12 +98,70 @@ func TestRouterValidateRefusesABlockTheRouterCannotServe(t *testing.T) {
 	}
 }
 
+// A trusted PROXY peer renders into nginx text, so only a distinct canonical
+// CIDR narrower than everything passes.
+func TestRouterValidateProxyProtocolPeers(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		peers []string
+		want  string // empty: accepted
+	}{
+		{name: "none", peers: nil},
+		{name: "ipv4", peers: []string{"10.0.0.0/8", "192.0.2.7/32"}},
+		{name: "ipv6", peers: []string{"2001:db8::/32", "2001:db8:1::5/128"}},
+		{name: "as many as allowed", peers: proxyPeers(maxProxyProtocolPeers)},
+		{name: "too many", peers: proxyPeers(maxProxyProtocolPeers + 1), want: "more than 64"},
+		{name: "host bits set", peers: []string{"10.1.2.3/8"}, want: `write "10.0.0.0/8"`},
+		{name: "ipv6 not compressed", peers: []string{"2001:0db8::/32"}, want: `write "2001:db8::/32"`},
+		{name: "ipv6 upper case", peers: []string{"2001:DB8::/32"}, want: `write "2001:db8::/32"`},
+		{name: "bare address", peers: []string{"10.0.0.1"}, want: "router.proxyProtocolPeers"},
+		{name: "every ipv4 address", peers: []string{"0.0.0.0/0"}, want: "every address"},
+		{name: "every ipv6 address", peers: []string{"::/0"}, want: "every address"},
+		{name: "listed twice", peers: []string{"10.0.0.0/8", "10.0.0.0/8"}, want: "twice"},
+		{name: "garbage", peers: []string{"proxy.example.com"}, want: "router.proxyProtocolPeers"},
+		{name: "empty", peers: []string{""}, want: "router.proxyProtocolPeers"},
+		{name: "include injection", peers: []string{"10.0.0.0/8; include /etc/passwd"}, want: "router.proxyProtocolPeers"},
+		{name: "block injection", peers: []string{"10.0.0.0/8 1; } server { listen 9000; "}, want: "router.proxyProtocolPeers"},
+		{name: "newline injection", peers: []string{"10.0.0.0/8\nset_real_ip_from 0.0.0.0/0"}, want: "router.proxyProtocolPeers"},
+		{name: "ipv4-mapped", peers: []string{"::ffff:10.0.0.0/104"}, want: "IPv4-mapped"},
+		{name: "ipv4-mapped in hex", peers: []string{"::ffff:a00:0/104"}, want: "IPv4-mapped"},
+		{name: "zone", peers: []string{"fe80::/64%eth0"}, want: "router.proxyProtocolPeers"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			router := Router{ProxyProtocolPeers: tc.peers}
+			_, err := router.Validate()
+			if tc.want == "" {
+				if err != nil {
+					t.Fatalf("Validate(%q) = %v, want nil", tc.peers, err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("Validate(%q) = %v, want an error containing %q", tc.peers, err, tc.want)
+			}
+			if _, err := RouterOutputs(router); err == nil {
+				t.Fatal("a refused block produced router inputs")
+			}
+		})
+	}
+}
+
+// proxyPeers are n distinct /32 CIDRs.
+func proxyPeers(n int) []string {
+	peers := make([]string, n)
+	for i := range peers {
+		peers[i] = "192.0.2." + strconv.Itoa(i) + "/32"
+	}
+	return peers
+}
+
 // The blocks a document may carry: none at all, body limit only, and the full
 // ACME front door.
 func TestRouterValidateTakesTheBlocksADocumentCarries(t *testing.T) {
 	for _, router := range []Router{
 		{},
 		{MaxRequestBodyBytes: 64 << 20},
+		{ProxyProtocolPeers: []string{"10.0.0.0/8"}},
 		{
 			Hostnames:        []string{"candidate.api.example.com", "api.example.com"},
 			ACMEEmail:        "ops@example.com",

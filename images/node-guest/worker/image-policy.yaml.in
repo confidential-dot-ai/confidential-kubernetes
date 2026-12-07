@@ -425,6 +425,7 @@ allowlist:
                   kind: "host"
                   source: "/run/c8s-node"
                   readOnly: true
+              serviceAccount: true
       c8s-allowlist-proxy:
         label: "c8s allowlist-proxy"
         containers:

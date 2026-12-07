@@ -93,7 +93,7 @@ func TestReadyHandler(t *testing.T) {
 	dir := t.TempDir()
 	cert := filepath.Join(dir, "cert.pem")
 	key := filepath.Join(dir, "key.pem")
-	handler := readyHandler(cert, key)
+	handler := readyHandler(nil, cert, key)
 
 	get := func() int {
 		rec := httptest.NewRecorder()
@@ -126,5 +126,41 @@ func TestReadyHandler(t *testing.T) {
 	}
 	if got := get(); got != http.StatusOK {
 		t.Errorf("GET /readyz with both files = %d, want %d", got, http.StatusOK)
+	}
+}
+
+// /servingz is the pod's readiness: nginx serves the self-signed placeholder
+// until the first issuance, so written files alone are not ready.
+func TestServingzWaitsForIssuedCertificate(t *testing.T) {
+	dir := t.TempDir()
+	cert := filepath.Join(dir, "cert.pem")
+	key := filepath.Join(dir, "key.pem")
+	var issued bool
+	handler := readyHandler(func() bool { return issued }, cert, key)
+	get := func(path string) int {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		return rec.Code
+	}
+
+	issued = true
+	if got := get("/servingz"); got != http.StatusServiceUnavailable {
+		t.Errorf("GET /servingz with no files = %d, want %d", got, http.StatusServiceUnavailable)
+	}
+	issued = false
+	for _, path := range []string{cert, key} {
+		if err := os.WriteFile(path, []byte("pem"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := get("/readyz"); got != http.StatusOK {
+		t.Errorf("GET /readyz with the placeholder = %d, want %d", got, http.StatusOK)
+	}
+	if got := get("/servingz"); got != http.StatusServiceUnavailable {
+		t.Errorf("GET /servingz with the placeholder = %d, want %d", got, http.StatusServiceUnavailable)
+	}
+	issued = true
+	if got := get("/servingz"); got != http.StatusOK {
+		t.Errorf("GET /servingz with an issued certificate = %d, want %d", got, http.StatusOK)
 	}
 }

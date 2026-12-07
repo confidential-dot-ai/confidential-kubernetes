@@ -28,7 +28,7 @@ func TestWorkerFloorBuildsFromTheRenderedChart(t *testing.T) {
 	out := t.TempDir()
 	cmd := newNodeImageCmd()
 	cmd.SetArgs([]string{
-		"render", "--hardware-platform", "sev-snp", "--kube-version", "v1.36.6",
+		"render", "--hardware-platform", "sev-snp", "--kube-version", "v1.36.7",
 		"--chart-dir", workerChartDir,
 		"--image-digest", testDigest, "--image-repository", "registry.example.com/c8s-operator",
 		"--armtls-mesh-image-digest", nodeImageTestMeshDigest, "--armtls-mesh-image-repository", "registry.example.com/armtls-mesh",
@@ -111,7 +111,7 @@ func TestWorkerFloorBuildsFromTheRenderedChart(t *testing.T) {
 			mapped[p.HostPort] = p.ContainerPort
 		}
 	}
-	if len(router) != 2 || mapped[443] != 8443 || mapped[80] != 8080 {
-		t.Fatalf("the set's router entry declares the host ports %+v, want TCP 443 from 8443 and 80 from 8080", router)
+	if len(router) != 4 || mapped[443] != 8443 || mapped[80] != 8080 || mapped[8444] != 8444 || mapped[8081] != 8081 {
+		t.Fatalf("the set's router entry declares the host ports %+v, want TCP 443 from 8443, 80 from 8080, 8444 from 8444 and 8081 from 8081", router)
 	}
 }

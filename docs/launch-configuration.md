@@ -36,6 +36,7 @@ that admits it names the worker image it is bound to
 | `router.acmeEmail` | no | Bare email address for the ACME account. Requires `hostnames`. |
 | `router.acmeDirectoryURL` | no | An `https` ACME directory URL, for example a staging directory. Requires `hostnames`. |
 | `router.maxRequestBodyBytes` | no | Largest application request body the public listener accepts. Default 1048576. |
+| `router.proxyProtocolPeers` | no | Up to 64 CIDRs, IPv4 or IPv6, each in canonical form and narrower than `/0`: the L4 proxies whose PROXY protocol header the router's PROXY listeners take the client address from ([operator.md](operator.md#proxy-protocol)). Empty trusts none. |
 | `kubernetes.apiServer` | yes | The API server's `<host>:<port>`, the host a lowercase DNS name or a unicast IPv4 address (private ones included), the port 1..65535 without leading zeros. No scheme, path, user or brackets. |
 | `kubernetes.caCertificate` | yes | One PEM `CERTIFICATE` block without headers, holding a CA certificate, with nothing but whitespace before or after it. |
 | `kubernetes.podCIDR` | yes | The pod range: IPv4, written as its network address and prefix length. |
@@ -81,8 +82,9 @@ pins another chain or a Trust Authority build the chain does not accept, the set
 already admits the worker image with this document, or an entry would bind no
 launch. Otherwise the command prints, to standard error, the API server, the
 CA's subject and SHA-256 fingerprint, the pod and Service ranges, the cluster
-DNS address, the Trust Authority address and chain entry, the router's TLS SAN and
-hostnames, and the name of every node image it would certify. It writes only
+DNS address, the Trust Authority address and chain entry, the router's TLS SAN,
+hostnames and PROXY protocol peers, and the name of every node image it would
+certify. It writes only
 once you confirm them on standard input: any answer but `y` or `yes` (in any
 case), or none, writes nothing. Workers launched with the same document need
 no new entry; a changed document, such as one naming a new CA, is admitted
@@ -256,6 +258,97 @@ CRD identity allocation and L7 policy settings.
 
 The image flags must be the worker image build's, so the router it renders is
 the launch the release's component set pins.
+
+The router Deployment defaults to `Recreate`. Use that strategy, or
+`--router-node-ports` below, when only one worker is router-eligible: a surge
+pod cannot bind the same host ports, so a roll that waits for it stalls. With `Recreate`, expect a front-door outage
+while the replacement starts.
+
+With a second eligible worker, `--router-rolling-update` sets `maxSurge: 1`
+and `maxUnavailable: 0`. Send clients through a Service or load balancer that
+tracks Ready endpoints on both workers; a client pinned to the old worker's
+host port does not follow the new router. Ready means the router serves its
+certificate; verify its identity and test an application route as well.
+
+Each regular router container sleeps for 5 seconds before shutdown to let
+endpoint removal propagate. This uses half the existing 10-second grace
+period and runs no code in the container. On the **first roll** the existing
+pod has no hook: it can stop serving before clients learn it was removed.
+Later rolls can still drop requests if endpoint updates take longer than 5
+seconds. Connections and attested
+sessions do not migrate between routers; clients may need to re-attest.
+
+In `acme` mode, only the pod requesting a certificate holds its HTTP-01
+challenge tokens. If validation cannot reach the new pod before it is Ready,
+keep `Recreate` ([operator.md](operator.md#the-router)). To switch back to
+`Recreate`, omit the flag and apply the render with the same field manager so
+`spec.strategy.rollingUpdate` is removed as well.
+
+### Router on NodePorts
+
+`--router-node-ports --router-revision <id>` publishes the router on
+NodePorts instead of host ports, including the PROXY protocol listeners,
+which the node then does not publish. With no host port, a surge pod fits
+beside the old one on one worker; the strategy and drain sleeps are those of
+`--router-rolling-update`. The containers are the default's, so the release's
+router entry admits them unchanged.
+
+| Service in `c8s-router` | Port | NodePort flag (default) | Selects |
+|---|---|---|---|
+| `c8s-router-https` | 443 | `--router-https-node-port` (30443) | Ready router pods |
+| `c8s-router-acme` | 80 | `--router-acme-node-port` (30080) | the revision's pods, Ready or not |
+| `c8s-router-candidate` | 443 | `--router-candidate-node-port` (30444) | the revision's pods, Ready or not |
+
+Each router pod carries the label `confidential.ai/router-revision: <id>` and
+the readiness gate `confidential.ai/router-verified`. Nothing in C8s sets that
+condition: your rollout tooling verifies the pod through the candidate port,
+then sets it with `kubectl patch pod --subresource=status`. The candidate port
+selects a revision, not a pod: verify while the revision has exactly one pod,
+none of them terminating, and patch only that pod's UID, for example with a
+JSON patch whose first operation tests `/metadata/uid`. Until then the pod
+is not Ready and the stable port does not route to it. With `maxSurge: 1` and
+`maxUnavailable: 0`, the old pod keeps serving the stable port until the new
+one is Ready.
+
+A pod that replaces a lost pod, for example after an eviction or a node
+restart, also waits for the condition. If it was the only router pod, the
+stable port has no endpoint until your tooling verifies the replacement.
+
+Keep the candidate port off the public network: it serves a router nobody has
+verified yet. Send it only verification requests, never client credentials or
+tenant data.
+
+The gate controls availability, not trust. The host and control plane can set
+the condition, and they control DNS and port 80, so they can also obtain a
+WebPKI certificate for a key of their own. A client that needs to know it
+reached the router must check its attestation on the same TLS connection it
+sends requests on, for example with `c8s verify --mode attest-lb`; a valid
+WebPKI certificate alone does not prove it.
+
+Pass a new revision for each attempt: it changes the pod template, so the same
+images roll again. The ACME HTTP-01 port reaches only the revision's pods. The
+outgoing router therefore cannot complete a challenge during a roll. Each new
+pod requests a new certificate, which counts against the CA's duplicate
+certificate limit. NodePort traffic is source-NATed, so the router sees a node
+address, not the client's: its per-client rate and connection limits then
+apply to every client entering through that node together.
+
+To adopt the mode from host ports:
+
+1. Apply the three Services alone. `c8s-router-https` routes to the current
+   pod at once. Route public port 443 to it and public port 80 to the ACME
+   NodePort; the router redirects plain HTTP to port 443. The ACME NodePort
+   has no endpoint until the new revision's pod exists, so the current pod
+   cannot renew through it.
+2. Apply the router Deployment. The current pod serves until the new pod is
+   Ready, but it has no drain hook, so requests can drop as it stops.
+
+To roll back an attempt, apply the previous render's Deployment and Services.
+To roll back the first adoption, apply the host-port render, route public
+ports 443 and 80 back to the host ports, then delete the three Services.
+To return to host ports later, apply the default render, which recreates the
+router with an outage as above. Move clients back to ports 443 and 80, then
+delete the three Services, which the default render does not hold.
 
 The worker image's measured base admits its own static pods alone, so the
 cluster needs one signed write before its first pod: the release's component

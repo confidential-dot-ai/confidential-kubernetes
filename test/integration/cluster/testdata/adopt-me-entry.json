@@ -12,7 +12,8 @@
         "policy": "any"
       },
       "mounts": {
-        "policy": "deny"
+        "policy": "deny",
+        "serviceAccount": true
       },
       "env": {
         "policy": "any"

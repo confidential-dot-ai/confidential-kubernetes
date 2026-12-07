@@ -8,7 +8,11 @@ here proves a confidential property. Two harnesses:
 - **kind**: a whole cluster.
 
 CI runs them as the Integration and Integration (cluster) jobs. For main,
-both run in its merge queue rather than on pull requests. Terms are defined
+both run in its merge queue rather than on pull requests. Integration (TEE)
+runs the docker-compose harness inside an Intel TDX and an AMD SEV-SNP guest,
+still with mock attestation, on request alone; it gates nothing. Its Compose
+plugin is pinned by version and SHA-256 in
+`.github/workflows/integration-tee.yml`. Terms are defined
 in [glossary.md](glossary.md).
 
 Prerequisites:
@@ -116,3 +120,11 @@ Cloud with `docker rm -f c8s-it-ta c8s-it-ta-attestation c8s-it-cloud`.
   from the install-time allowlist, which the harness writes from the node's
   image store before install. Pre-pull the image in the
   `node_exec ctr -n k8s.io images pull` block near the top of `run.sh`.
+
+## Test the router's nginx
+
+`make test-router-nginx` runs the router's `nginx.conf` under the pinned nginx
+image, with a stub backend, and checks the PROXY protocol listeners: which
+peers nginx trusts, the client address it forwards, and the per-client limits.
+It needs a docker daemon on Linux. `make test` runs the same test and skips it
+without one.

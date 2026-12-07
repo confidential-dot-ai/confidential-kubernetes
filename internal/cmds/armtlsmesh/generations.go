@@ -181,6 +181,27 @@ func (c *credentials) usable(now time.Time) (*generation, error) {
 	return g, nil
 }
 
+// namesExpectedWorkload holds that g's leaf is stamped with the workload get-cert
+// recorded for the pod. A pod for which get-cert recorded none, as for one
+// without confidential.ai/cw, may stay unnamed.
+func (c *credentials) namesExpectedWorkload(g *generation) error {
+	want, err := c.volume.ExpectedWorkload()
+	if err != nil {
+		return fmt.Errorf("read the expected workload: %w", err)
+	}
+	if want == "" {
+		return nil
+	}
+	stamp, err := armtls.MatchedWorkloadFromCert(g.cert.Leaf)
+	if err != nil {
+		return fmt.Errorf("published leaf workload stamp: %w", err)
+	}
+	if stamp == nil || stamp.Name != want {
+		return fmt.Errorf("published leaf does not name workload %q", want)
+	}
+	return nil
+}
+
 // watchGenerations adopts each published generation for the connections opened
 // after it. It returns when ctx is cancelled.
 func (c *credentials) watchGenerations(ctx context.Context) {

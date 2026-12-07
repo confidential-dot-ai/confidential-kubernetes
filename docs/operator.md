@@ -279,6 +279,34 @@ reachable names, renewal fires at two thirds of its lifetime, and a covered name
 that stops answering is dropped only in the last sixth — so moving a production
 hostname needs its challenge path on the new router while HTTPS still reaches
 the old one.
+An `acme` router pod is Ready only once the sidecar serves a CA-issued leaf, so
+delayed or failed issuance keeps it un-Ready rather than restarting it; the
+rollout wait in [upgrade.md](upgrade.md#5-run-the-upgrade) includes issuance.
+
+### PROXY protocol
+
+A baked node's router also listens on two PROXY protocol ports, published on
+the same host ports: `8444` serves the HTTPS front door and `8081` the `:80`
+server (HTTP-01 and the redirect). Direct clients keep using `443` and `80`.
+To put an L4 proxy in front, have it send PROXY protocol v1 or v2 to these
+ports, for example HAProxy's `server router NODE_ADDRESS:8444 send-proxy-v2`,
+where `NODE_ADDRESS` is the worker's address. Then list the proxy's addresses
+in the launch file's `router.proxyProtocolPeers`
+([launch-configuration.md](launch-configuration.md)). `c8s ta ha accept-node`
+prints the list for the customer to approve.
+
+nginx relays no request from a TCP peer outside that list: it closes the
+connection without a response. A request it cannot parse still gets nginx's
+error status, as on the direct ports. For a trusted peer, the header's
+source address becomes the client address: the per-client rate and connection
+limits then apply to each real client rather than to the proxy (an IPv6
+client by its /64, as `ta-attest` meters it), and `ta-attest` and
+application backends see it in `X-Real-IP` and
+`X-Forwarded-For`.
+
+The trusted proxy is host-operated, so it can set any client address. The
+router uses that address only for limits and forwarded headers. It plays no
+part in authentication, attestation, certificates or the connection binding.
 
 ### Route manifest
 
@@ -615,7 +643,8 @@ refuses, so write that entry yourself
 
 The chart ships one ingress policy per component it installs, each admitting
 only the ports that pod answers on: 9443, 8081 and 8080 for the operator pod,
-8443 for the router plus the ACME HTTP-01 port `8080` on a baked node, and
+8443 for the router plus, on a baked node, the ACME HTTP-01 port `8080` and
+the PROXY protocol ports `8444` and `8081`, and
 nothing at all for attestation-api and volumed, which serve their APIs
 on node-local sockets. None of them carries a `from`, so each
 narrows which port answers, not who may connect: the router is public and the

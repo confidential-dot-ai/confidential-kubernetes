@@ -323,6 +323,8 @@ func chartRouterContainer(t *testing.T, pod *api.PodSandbox, spec corev1.PodSpec
 			source = volume.HostPath.Path
 		case volume.EmptyDir != nil && volume.EmptyDir.Medium == corev1.StorageMediumMemory:
 			source = kubeletRoot + "/pods/" + pod.Uid + "/volumes/" + emptyDirPlugin + "/" + volume.Name
+		case volume.Projected != nil:
+			source = kubeletRoot + "/pods/" + pod.Uid + "/volumes/kubernetes.io~projected/" + volume.Name
 		default:
 			t.Fatalf("unsupported chart volume: %+v", volume)
 		}

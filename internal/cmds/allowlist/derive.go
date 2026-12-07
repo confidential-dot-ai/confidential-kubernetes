@@ -220,7 +220,7 @@ func withInjectedMounts(p allowlist.MountPolicy, annotations map[string]string, 
 	if err != nil {
 		return p, err
 	}
-	out := allowlist.MountPolicy{Policy: allowlist.PolicyExact, Rules: slices.Clone(p.Rules)}
+	out := allowlist.MountPolicy{Policy: allowlist.PolicyExact, Rules: slices.Clone(p.Rules), ServiceAccount: p.ServiceAccount}
 	for _, r := range rules {
 		i := slices.IndexFunc(out.Rules, func(have allowlist.MountRule) bool { return have.Destination == r.Destination })
 		switch {

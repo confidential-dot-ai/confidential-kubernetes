@@ -15,14 +15,19 @@ func ClassifyBundleMount(podUID, sandboxID, containerName string, m *api.Mount) 
 	if !carriesHostBytes(m) {
 		return "", false
 	}
-	ctx := MountContext{
+	ctx := bundleMountContext(podUID, sandboxID, containerName)
+	return newMountObserver(ctx.Storage, enforcerMounts{}).observeMount(ctx, m).Class, true
+}
+
+// bundleMountContext is the mount context the bundle's CRI annotations name.
+func bundleMountContext(podUID, sandboxID, containerName string) MountContext {
+	return MountContext{
 		PodUID:    podUID,
 		SandboxID: sandboxID,
 		Pod:       &api.PodSandbox{Id: sandboxID, Uid: podUID},
 		Container: &api.Container{Name: containerName, PodSandboxId: sandboxID},
 		Storage:   noStorage{},
 	}
-	return newMountObserver(ctx.Storage, enforcerMounts{}).observeMount(ctx, m).Class, true
 }
 
 // noStorage answers no storage evidence: classification does not need it.

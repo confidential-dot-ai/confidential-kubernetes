@@ -67,6 +67,9 @@ func requireFloor(create floorCreate) error {
 	if err := requireWorkingDirOnImage(spec); err != nil {
 		return fmt.Errorf("the measured privilege floor refuses this container: %w", err)
 	}
+	if err := requireConfinedVolumes(spec); err != nil {
+		return fmt.Errorf("the measured privilege floor refuses this container: %w", err)
+	}
 	grant, err := nriimagepolicy.ReadNodeServiceGrant(create.NodeServiceGrantDir, create.ContainerID)
 	if err != nil {
 		return fmt.Errorf("the container's node-service grant is not one admission wrote: %w", err)
@@ -159,6 +162,35 @@ func suppliedContent(spec *specs.Spec, mount specs.Mount) bool {
 		&api.Mount{Destination: mount.Destination, Source: mount.Source, Type: mount.Type, Options: mount.Options},
 	)
 	return ok && (class == allowlist.MountData || class == allowlist.MountHost)
+}
+
+// requireConfinedVolumes refuses a volume whose content the control plane
+// supplies mounted without the options the admission plugin confines it with.
+func requireConfinedVolumes(spec *specs.Spec) error {
+	if !namesItsPodAndContainer(spec) {
+		return errors.New("the bundle does not name the pod and container whose volumes it mounts")
+	}
+	for _, mount := range spec.Mounts {
+		if controlPlaneVolume(spec, mount) && !nriimagepolicy.ConfinedVolumeOptions(mount.Options) {
+			return fmt.Errorf("the volume at %s is not mounted noexec, nosuid and nodev, recursively and with private propagation", mount.Destination)
+		}
+	}
+	return nil
+}
+
+func namesItsPodAndContainer(spec *specs.Spec) bool {
+	return spec.Annotations[annotationSandboxUID] != "" &&
+		spec.Annotations[annotationSandboxID] != "" &&
+		spec.Annotations[annotationContainerName] != ""
+}
+
+func controlPlaneVolume(spec *specs.Spec, mount specs.Mount) bool {
+	return nriimagepolicy.ControlPlaneVolume(
+		spec.Annotations[annotationSandboxUID],
+		spec.Annotations[annotationSandboxID],
+		spec.Annotations[annotationContainerName],
+		&api.Mount{Destination: mount.Destination, Source: mount.Source, Type: mount.Type, Options: mount.Options},
+	)
 }
 
 // resolveInRoot resolves path inside the root filesystem at root, following

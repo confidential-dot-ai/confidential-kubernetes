@@ -231,7 +231,8 @@ func hostSweepDaemonSet(release, namespace string, cfg hostUninstallConfig) *app
 					// private-mirror clusters too (chart-wide values).
 					ImagePullSecrets: pullSecrets,
 					// Sweep control-plane and otherwise-tainted nodes too.
-					Tolerations: []corev1.Toleration{{Operator: corev1.TolerationOpExists}},
+					Tolerations:                  []corev1.Toleration{{Operator: corev1.TolerationOpExists}},
+					AutomountServiceAccountToken: new(false),
 					InitContainers: []corev1.Container{{
 						Name:            sweepContainerName,
 						Image:           cfg.SweepImage,

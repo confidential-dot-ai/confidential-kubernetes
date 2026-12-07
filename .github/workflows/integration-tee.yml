@@ -1,0 +1,71 @@
+# Runs the integration harness of ci.yml inside a confidential VM, once on
+# Intel TDX and once on AMD SEV-SNP. Each job gets a fresh VM as its runner,
+# which the runners' controller attests against its image's measurements
+# before it hands the job over, and deletes afterwards. The job itself checks
+# only that the TEE's guest device is there. A job whose runner never comes
+# stays queued until GitHub drops it; nothing here watches the runners.
+#
+# The harness still uses mock attestation here: what this adds over ci.yml is
+# the kernel, the CPU and the memory encryption of a real TEE under compose.
+# It gates nothing yet.
+name: Integration (TEE)
+
+on:
+  # On request alone, as the other lanes on our own runners start: a pull
+  # request's code does not reach them, and ci.yml runs the harness for every
+  # change already.
+  workflow_dispatch:
+
+concurrency:
+  group: integration-tee-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  integration:
+    name: Integration (${{ matrix.tee }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {tee: tdx, runner: cloud-tdx, device: /dev/tdx_guest}
+          - {tee: sev-snp, runner: cloud-snp, device: /dev/sev-guest}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check the runner is a ${{ matrix.tee }} guest
+        env:
+          DEVICE: ${{ matrix.device }}
+        run: |
+          [ -c "$DEVICE" ] || { echo "::error::no $DEVICE: this runner is not the TEE the job names"; exit 1; }
+          uname -r
+
+      # The harness binds temporary files into containers, and those are the
+      # guest's containers: the runner shares its work folder with the guest,
+      # not /tmp.
+      - name: Keep temporary files in the work folder
+        run: echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
+
+      # The runner is the actions-runner image, which lacks what a hosted
+      # runner brings. It does bring a running Docker daemon and a docker
+      # client that loads plugins from /usr/local/lib/docker/cli-plugins; the
+      # harness stops at its own check without them. Compose is pinned by sha256.
+      - name: Install the tools the harness needs
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends make gcc libc6-dev jq openssl curl ca-certificates
+          .github/scripts/fetch-release.sh docker/compose v5.8.1 docker-compose-linux-x86_64 "$RUNNER_TEMP/docker-compose"
+          echo "cf2713394ca63900da5d00e0be12045634cea93a504e1ab2f2ae24eed7f2d359  $RUNNER_TEMP/docker-compose" | sha256sum -c -
+          sudo install -D "$RUNNER_TEMP/docker-compose" /usr/local/lib/docker/cli-plugins/docker-compose
+
+      - uses: ./.github/actions/setup-go-c8s
+
+      - name: Run the integration harness
+        run: make test-integration

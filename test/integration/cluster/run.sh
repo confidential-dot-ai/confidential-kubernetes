@@ -559,9 +559,31 @@ echo "$CERTLOG" | grep -q "workload instance asserted" || fail "get-cert issued 
 echo "$CERTLOG" | grep -q "credential generation published" || fail "get-cert published no credential generation: $CERTLOG"
 pass "workload leaf issued with a sandbox-identity token and published as a generation"
 
-kubectl -n demo wait --for=condition=Ready "pod/$POD" --timeout=240s \
-    || fail "workload pod never became Ready"
-pass "workload pod Running behind the full injection + admission path"
+# B1 (fix(mesh): keep a pod that names its workload unready until its leaf
+# does): the mesh endpoint reports /readyz 503 until the published leaf names
+# the pod's workload. This self-opt-in pod declares confidential.ai/cw=vllm,
+# but the harness defines no "vllm" workload entry — its image is admitted only
+# under the digest-named floor entry — so Trust Authority stamps the leaf with
+# that entry's name, never "vllm", and get-cert renews for the expected name
+# without settling. The pod therefore stays out of mesh rotation, the same
+# backend internal/routing (acceptWorkload) refuses. The adopted, named
+# workload below is the one whose leaf TA names, and so the one that clears
+# this gate (its rollout waits on Ready).
+APP_READY="" ; CERT_READY=""
+for _ in $(seq 1 120); do
+    APP_READY="$(kubectl -n demo get pod "$POD" -o jsonpath='{range .status.containerStatuses[?(@.name=="app")]}{.ready}{end}')"
+    CERT_READY="$(kubectl -n demo get pod "$POD" -o jsonpath='{range .status.initContainerStatuses[?(@.name=="c8s-cert")]}{.ready}{end}')"
+    [ "$APP_READY" = "true" ] && [ "$CERT_READY" = "true" ] && break
+    sleep 2
+done
+[ "$APP_READY" = "true" ] && [ "$CERT_READY" = "true" ] \
+    || fail "app and cert sidecar never became ready (app=$APP_READY cert=$CERT_READY)"
+if kubectl -n demo wait --for=condition=Ready "pod/$POD" --timeout=30s >/dev/null 2>&1; then
+    fail "mesh endpoint reported ready on a leaf that does not name the pod's workload (B1)"
+fi
+MESH_READY="$(kubectl -n demo get pod "$POD" -o jsonpath='{range .status.initContainerStatuses[?(@.name=="c8s-mesh")]}{.ready}{end}')"
+[ "$MESH_READY" = "false" ] || fail "c8s-mesh not held unready by B1 (ready=$MESH_READY)"
+pass "mesh /readyz holds the cw pod unready until its leaf names its workload (B1)"
 
 # The issued leaf is bound to the workload's in-cluster DNS identity. The
 # workload cannot read it (the credential volume is the platform containers'),
