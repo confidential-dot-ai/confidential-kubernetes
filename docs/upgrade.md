@@ -244,7 +244,8 @@ So on a cluster of workers, keep this order:
    ([launch-configuration.md](launch-configuration.md#a-workers-control-plane)),
    apply it, and wait until the router pod is Ready, with
    `kubectl -n c8s-router wait --for=condition=Ready pod --all --timeout=5m`.
-   A worker on the new image refuses the previous router pod
+   A worker on the new image refuses the previous router pod, which stays in
+   `CreateContainerError` there
    ([why](#the-service-account-volume-needs-a-declaration)).
 3. Relaunch each worker on the new release's image.
 4. Let the deadline pass only after the last relaunch, and after the last time

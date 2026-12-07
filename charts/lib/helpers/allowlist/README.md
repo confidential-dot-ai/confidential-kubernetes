@@ -110,7 +110,11 @@ allowlist container:
   container without volume mounts is `deny`. Unless its pod sets
   `automountServiceAccountToken: false`, the policy also declares the
   service-account volume (`c8s.mountPolicy`), which the kubelet mounts into
-  every container of the pod.
+  every container of the pod. A volume mount at
+  `/var/run/secrets/kubernetes.io/serviceaccount` becomes no rule: it sets that
+  declaration instead, even in a pod that turns automount off, as the router's
+  `ta-attest` mounts its own `kube-api-access-router` volume there. Every other
+  destination follows the rules above.
 - `env` is `match` over every variable the container launches with
   (`c8s.componentEnv`), so a pod cannot add a loader variable such as
   `LD_PRELOAD` or `BASH_ENV`, nor move `PATH`: containerd's `HOSTNAME`
