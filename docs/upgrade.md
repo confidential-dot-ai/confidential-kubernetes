@@ -91,13 +91,18 @@ parses strictly. A worker on such a release powers off when it stages a
 document whose TA configuration carries the member. So before the TA runs
 this release's configuration, and before step 3:
 
-1. Run the TA, every worker image and every `c8s` CLI on a release that reads
-   the `serviceAccount` member. From a release that does not read it, upgrade
-   to one that does first, as its own notes describe.
+1. Run the TA, every worker and every `c8s` CLI on a release that reads the
+   `serviceAccount` member; a measured worker runs it once its VM is relaunched
+   on that release's image. From a release that does not read it, upgrade to
+   one that does first, as its own notes describe.
 2. Add the member to each of your entries whose pods mount the volume under a
    `deny` or `exact` policy. A pod that does not use the Kubernetes API can
    instead set `automountServiceAccountToken: false` and mount no token of its
-   own at that path. An entry with `any` mounts needs nothing.
+   own at that path. An entry with `any` mounts needs nothing. `c8s allowlist
+   derive` takes the member only from `--mounts-file`. `c8s install
+   --workload-ref` on this release writes it into an adopted entry whose pod
+   template leaves automount on; that entry reaches a running TA only through a
+   write you publish, as step 3 publishes the seed, not through install.
 
 On a cluster of workers, this release's router must run before any worker is
 relaunched on its image, which [step 3](#3-publish-the-ta-seed-and-the-component-set)
@@ -115,7 +120,12 @@ A node enforces the declaration once it runs this release: a worker when it is
 relaunched on the new image, a cloud node when step 5 upgrades its plugin.
 Until then it admits the volume without one. A rollback to a release that
 reads the member works one node at a time, and the rolled-back node again
-admits the volume without a declaration.
+admits the volume without a declaration. On a cluster of workers, keep this
+release's router, and its component set in force, while you relaunch workers
+on the earlier image. Apply the earlier router only once no worker it can run
+on still runs this release's image, and while the earlier release's set is in
+force: before its `--retire` deadline, or after `components unretire`
+([step 3](#3-publish-the-ta-seed-and-the-component-set)).
 
 Before rolling enforcing nodes, find the running containers that mount the
 volume. The listing covers only pods that exist now; check the templates of

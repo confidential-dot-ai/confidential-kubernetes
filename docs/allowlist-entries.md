@@ -116,9 +116,11 @@ mounts its projected token, CA bundle and namespace; an `emptyDir` there needs
 an `emptyDir` rule, as anywhere else. The node does not tell the kubelet's
 volume from another such volume the pod spec names, such as a projected or
 Secret volume: the control plane chooses which volume it is and its files, so
-declare it only for a container that uses the Kubernetes API. It is admitted,
-not required. Without it, a container that receives the volume is refused: a
-pod that does not need it sets `automountServiceAccountToken: false`. `any`
+declare it only for a container that uses the Kubernetes API. The volume is
+admitted, not required: a declaring entry also admits a container without it.
+Without the member, a `deny` or `exact` container that receives the volume,
+as every container of a pod that leaves `automountServiceAccountToken` on does,
+is refused; a pod that does not need the volume turns automount off. `any`
 takes no `serviceAccount`. The member means the same in a component-set entry,
 including a `nodeService` entry. Write the member only once the TA, every
 worker image and every `c8s` CLI run a release that reads it: an older one
@@ -423,7 +425,8 @@ Reads are unauthenticated; writes are signed with the operator key from
 `deny`), `--label`, and `--secret-read`. A policy file maps container names to
 policies and must cover every init and main container the entry declares.
 `derive` reads an unset command or args from the image config with `crane`, and
-drops the containers C8s injects. For a pod that sets
+drops the containers C8s injects. It does not add `serviceAccount` for a pod
+that leaves automount on: give it in `--mounts-file`, or turn automount off. For a pod that sets
 `confidential.ai/c8s-secrets`, it adds the secrets mount the webhook injects to
 each `deny` or `exact` policy: an `emptyDir` rule at `/run/c8s/secrets`, or
 wherever the container already mounts the volume (`data` for a `subPath`
