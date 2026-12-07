@@ -352,3 +352,25 @@ func TestAbandonedStartIsStoppedAtNextSynchronize(t *testing.T) {
 		t.Errorf("Synchronize after an abandoned start stopped %v, want [%s]", killed, app.Id)
 	}
 }
+
+// A stop Synchronize could not deliver is retried at the next recheck, though
+// the allowlist admits the container.
+func TestUncheckedStopIsRetried(t *testing.T) {
+	p, _, pod, app := startRecordPlugin(t)
+	app.State = api.ContainerState_CONTAINER_RUNNING
+	var attempts []string
+	p.containerd = &fakeContainerd{stop: func(_ context.Context, id string) error {
+		attempts = append(attempts, id)
+		if len(attempts) == 1 {
+			return errors.New("kill not delivered")
+		}
+		return nil
+	}}
+	if _, err := p.Synchronize(t.Context(), []*api.PodSandbox{pod}, []*api.Container{app}); err != nil {
+		t.Fatalf("Synchronize = %v", err)
+	}
+	p.KillRevoked(t.Context())
+	if want := []string{app.Id, app.Id}; !slices.Equal(attempts, want) {
+		t.Errorf("stops after Synchronize and KillRevoked = %v, want %v", attempts, want)
+	}
+}

@@ -16,6 +16,9 @@ type runningContainers struct {
 type runningContainer struct {
 	pod *api.PodSandbox
 	ctr *api.Container
+	// unchecked marks a container that started without a completed start
+	// check and survived its stop, so every recheck stops it.
+	unchecked bool
 }
 
 func (r *runningContainers) add(pod *api.PodSandbox, ctr *api.Container) {
@@ -25,6 +28,17 @@ func (r *runningContainers) add(pod *api.PodSandbox, ctr *api.Container) {
 		r.byID = map[string]runningContainer{}
 	}
 	r.byID[ctr.GetId()] = runningContainer{pod: pod, ctr: ctr}
+}
+
+// markUnchecked marks a tracked container as started without a completed
+// start check.
+func (r *runningContainers) markUnchecked(containerID string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if c, ok := r.byID[containerID]; ok {
+		c.unchecked = true
+		r.byID[containerID] = c
+	}
 }
 
 func (r *runningContainers) remove(containerID string) {

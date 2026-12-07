@@ -139,9 +139,13 @@ func (p *plugin) stopUnchecked(ctx context.Context, cfg *config, pods []*api.Pod
 				"exempt_namespace", cfg.isExemptNamespace(pod.GetNamespace()), "enforcing", cfg.allowlistRevokesRunning())
 			continue
 		}
-		p.stopRunning(ctx, pod, ctr, "started without a completed start check")
+		if !p.stopRunning(ctx, pod, ctr, uncheckedStart) {
+			p.running.markUnchecked(ctr.GetId())
+		}
 	}
 }
+
+const uncheckedStart = "started without a completed start check"
 
 // recoverExisting takes every sandbox running when this enforcer connected
 // back under the mesh gate, or refuses it for its life.
@@ -345,7 +349,9 @@ func (p *plugin) KillRevoked(ctx context.Context) {
 		imageRef, err := p.cvm().imageOf(c.pod, c.ctr)
 		verdict := verdictDeny
 		denial := ""
-		if err == nil {
+		if c.unchecked {
+			denial = uncheckedStart
+		} else if err == nil {
 			verdict, denial = p.checkContainer(ctx, cfg, c.pod, c.ctr, imageRef)
 		} else {
 			denial = err.Error()
