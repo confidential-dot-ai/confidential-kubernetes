@@ -108,8 +108,9 @@ refuse, nodes running containerd 2.3 before 2.3.8 or 2.4 before 2.4.3. That
 containerd ignores the plugin's NRI failure policy, so a container whose start
 check times out still starts there, and the plugin stops it only when it next
 synchronizes ([guarantees.md](guarantees.md)). These checks read what the nodes
-report while install runs, so a node joining a cluster later shows up as
-refused pods instead.
+report while install runs. A node joining a cluster later on a containerd these
+checks refuse shows up as refused pods instead, and one on a containerd that ignores the
+failure policy gets no warning.
 
 Images in a registry that needs authentication need a
 `kubernetes.io/dockerconfigjson` Secret in the release namespace, named with
