@@ -7,10 +7,12 @@
 // process in a running container passes through: `kubectl exec`, `kubectl cp`,
 // CRI Exec and ExecSync, exec probes and lifecycle exec hooks all converge on
 // `runc exec`. In a locked build the wrapper denies that verb, except for the
-// commands admission granted the container (grantedexec.go); every other verb
-// is handed to the real runc unchanged. Creation enforces the measured
-// privilege floor; Pod starts also consume a process-bound admission
-// permission. See docs/node-exec-mode.md.
+// commands admission granted the container (grantedexec.go); `restore` and
+// `run` are denied, and every other verb is handed to the real runc. Creation
+// enforces the measured privilege floor; a start, the pause sandbox's aside,
+// consumes the start record admission released for the created process, and
+// Pod starts also consume a process-bound admission permission. See
+// docs/node-exec-mode.md.
 package c8srunc
 
 import (
@@ -163,18 +165,13 @@ func (w Wrapper) Run(argv []string) int {
 	if g.verb == restoreVerb {
 		return w.deny(g, fmt.Sprintf("%s: %s is denied on this node: what it starts is in a checkpoint, not in the bundle the floor reads", programName, g.verb))
 	}
-	if g.verb == "run" && w.Floor.PodRole {
-		return w.deny(g, programName+": Pod containers require separate create and admitted start")
+	if g.verb == "run" {
+		return w.deny(g, programName+": a container needs separate create and admitted start")
 	}
 	// The privilege floor holds in every mode: the exec posture is about
 	// reaching a running container, this is about what one may hold.
-	if slices.Contains(createVerbs, g.verb) {
+	if g.verb == "create" {
 		if err := w.checkFloor(g.rest); err != nil {
-			return w.deny(g, fmt.Sprintf("%s: %v", programName, err))
-		}
-	}
-	if g.verb == "run" {
-		if err := w.refuseUncheckedRun(g.rest); err != nil {
 			return w.deny(g, fmt.Sprintf("%s: %v", programName, err))
 		}
 	}
@@ -182,10 +179,7 @@ func (w Wrapper) Run(argv []string) int {
 		return w.deny(g, fmt.Sprintf("%s: real runtime path %q is not absolute", programName, w.RealRunc))
 	}
 	if g.verb == "start" {
-		if err := w.requirePodStart(g); err != nil {
-			return w.deny(g, fmt.Sprintf("%s: %v", programName, err))
-		}
-		if err := w.requireStartRecord(g); err != nil {
+		if err := w.requireAdmittedStart(g); err != nil {
 			return w.deny(g, fmt.Sprintf("%s: %v", programName, err))
 		}
 	}

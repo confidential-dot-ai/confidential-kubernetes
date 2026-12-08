@@ -286,8 +286,8 @@ func TestFSVerityStartWaitsOnTheStartCheck(t *testing.T) {
 			if (err == nil) != tc.started {
 				t.Fatalf("ConsumeStartRecord(%s) = %v, want started %t", tc.name, err, tc.started)
 			}
-			if tc.started && ConsumeStartRecord(dir, ctr.Id, 42) != nil {
-				t.Fatal("a consumed start record still refuses the start")
+			if tc.started && ConsumeStartRecord(dir, ctr.Id, 42) == nil {
+				t.Fatal("a consumed start record allows a second start")
 			}
 			if err := p.RemoveContainer(t.Context(), pod, ctr); err != nil {
 				t.Fatal(err)

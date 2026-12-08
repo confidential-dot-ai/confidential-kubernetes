@@ -416,7 +416,7 @@ func TestWorkerStaticPodKeepsItsCapabilities(t *testing.T) {
 // c8s-runc's floor leaves a static pod to its template, so on a worker the
 // validator, whose refusal always stops the create, refuses a static pod's
 // container whose launch no base entry pins; and on any node it refuses an
-// NRI edit of the kubelet's mark.
+// NRI edit of the kubelet's mark or of the runtime's CRI identity annotations.
 func TestValidationHoldsTheStaticPodMark(t *testing.T) {
 	static := map[string]string{configSourceAnnotation: staticPodSource}
 	for _, tc := range []struct {
@@ -434,6 +434,13 @@ func TestValidationHoldsTheStaticPodMark(t *testing.T) {
 		{name: "a plugin setting the mark", argv: "/app", adjust: map[string]string{configSourceAnnotation: staticPodSource}, want: "edits the " + configSourceAnnotation},
 		{name: "a plugin removing the mark", argv: "/app", adjust: map[string]string{api.MarkForRemoval(configSourceAnnotation): ""}, want: "edits the " + configSourceAnnotation},
 		{name: "a server's plugin setting the mark", server: true, argv: "/app", adjust: map[string]string{configSourceAnnotation: staticPodSource}, want: "edits the " + configSourceAnnotation},
+		{name: "a plugin marking the container a sandbox", argv: "/app", adjust: map[string]string{"io.kubernetes.cri.container-type": "sandbox"}, want: "edits the io.kubernetes.cri.container-type"},
+		{name: "a plugin naming the container its own sandbox", argv: "/app", adjust: map[string]string{"io.kubernetes.cri.sandbox-id": "ctr"}, want: "edits the io.kubernetes.cri.sandbox-id"},
+		{name: "a plugin removing the sandbox ID", argv: "/app", adjust: map[string]string{api.MarkForRemoval("io.kubernetes.cri.sandbox-id"): ""}, want: "edits the io.kubernetes.cri.sandbox-id"},
+		{name: "a plugin moving the container to another namespace", argv: "/app", adjust: map[string]string{"io.kubernetes.cri.sandbox-namespace": "kube-system"}, want: "edits the io.kubernetes.cri.sandbox-namespace"},
+		{name: "a plugin moving the container to another pod", argv: "/app", adjust: map[string]string{"io.kubernetes.cri.sandbox-uid": "other"}, want: "edits the io.kubernetes.cri.sandbox-uid"},
+		{name: "a plugin renaming the container", argv: "/app", adjust: map[string]string{"io.kubernetes.cri.container-name": "other"}, want: "edits the io.kubernetes.cri.container-name"},
+		{name: "a plugin setting an unrelated annotation", argv: "/app", adjust: map[string]string{"example.com/note": "x"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := capabilityPlugin(t, SandboxEnforce)
