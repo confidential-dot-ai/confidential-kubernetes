@@ -114,6 +114,8 @@ type config struct {
 	allowlistFile      string
 	meshCA             string
 	taImages           string
+	clusterPin         string
+	logFloor           string
 	initDataHex        string
 	allowDebug         bool
 	minTCBBootloader   uint
@@ -241,7 +243,7 @@ responder chose).`,
 	f.StringVar(&cfg.operatorPubkey, "operator-pkey", "", "path to the launch PUBLIC key PEM (the verbatim file bytes the guest initrd hashed, as written by 'openssl ec -pubout') — derives and pins RTMR[3] as the bare launch-key seed, SHA-384(0x00*48 ‖ SHA-384(pubkey)), so the register need not be computed by hand. Mutually exclusive with --expected-rtmr3, and like it a deployment property, NOT a cluster identity, so it requires --image-manifest. A node that measures its allowlist policies reports the seed followed by them: verify then replays the list the evidence carries (an attest-pq or attest-lb bundle's measured_policies, or a TDX certificate's or discovery document's runtime extensions) and reports the longest prefix that matches as the node's policy history, which --pin-policy and --trust-operator check; without either, a non-empty history leaves the verdict partial. TDX evidence only — with SNP evidence this is a policy error")
 	f.StringSliceVar(&cfg.rtmrs, "rtmr", nil, "expected TDX runtime measurement register(s) as <index>=<sha384-hex> (repeatable). RTMR[1] pins the guest kernel and RTMR[2] the kernel command line carrying the dm-verity root hash: these ARE the image, so pinning them by hand cannot be combined with --image-manifest, which pins the same two plus the MRTD from one provenanced build. RTMR[3] is the operator-key/workload chain extended inside whatever image the host booted, so --rtmr 3= REQUIRES --image-manifest — alone it would read as proof of identity while proving none. RTMR[0] is not pinnable. TDX evidence only — with SNP evidence any pin here is a policy error")
 	cmdsutil.BindImagePolicyFlags(f, &cfg.measurementsConfig, nil, "pins complete target identities; required for kind=ta, where every entry must bind the launch file that Trust Authority runs on; excludes --measurements, --measurements-file and --image-manifest")
-	f.StringVar(&cfg.operatorKeys, "operator-keys", "", "PEM bundle of expected operator public keys. kind=ta: verification fails unless the key set the attested target serves at /operator-keys matches it. --mode attest-pq/attest-lb: the manifest the router publishes at /.well-known/c8s/routes must verify under these keys, and its digest must be the one the evidence binds; refused with --kind ta. With --ta-images: one of them must have signed the published chain's genesis")
+	f.StringVar(&cfg.operatorKeys, "operator-keys", "", "PEM bundle of expected operator public keys. kind=ta: verification fails unless the key set the attested target serves at /operator-keys matches it. --mode attest-pq/attest-lb: the manifest the router publishes at /.well-known/c8s/routes must verify under these keys, and its digest must be the one the evidence binds; refused with --kind ta. With --ta-images: one of them must have signed the published chain's genesis (mutually exclusive with --cluster-pin)")
 	f.StringVar(&cfg.routesFloor, "routes-floor", "", "with --operator-keys in attest-pq/attest-lb: <revision>:<route digest hex> last accepted; a published manifest with a lower revision, or the same revision and another digest, fails (rollback)")
 	f.StringSliceVar(&cfg.routeDigests, "route-digest", nil, "expected route digest(s) (repeatable / comma-separated), the hex SHA-256 of the route manifest bytes as 'c8s routes show' prints it; attest-pq and attest-lb evidence binds one, so evidence binding any other digest fails verification. These modes require this or --operator-keys")
 	f.StringVar(&cfg.servedPolicyFile, "served-policy-file", "", "path to a complete JSON image policy naming the exact set the target must serve and enforce at /measurements (kind=ta targets): the node identities a Trust Authority admits, which are not its own. It asks for the served-set equality check; --image-policy-file pins the target's own identity. For a singleton Trust Authority this is the file given to 'c8s ta config new --node-pins'")
@@ -250,7 +252,9 @@ responder chose).`,
 	f.StringVar(&cfg.clientDocument, "client-document", "", "file holding the exact client document the target Pod CVM was assigned; the leaf's client document digest must equal SHA-256 of these bytes. Requires --mesh-ca, since the Trust Authority's signature on the leaf is what vouches for the digest"+refusedWithKindTA)
 	f.StringVar(&cfg.workload, "workload", "", "expected matched-workload name on the target's leaf; requires --mesh-ca, since the Trust Authority's signature on the leaf is what vouches for the stamp (docs/armtls.md)"+refusedWithKindTA)
 	f.StringVar(&cfg.allowlistFile, "allowlist", "", "file holding the exact canonical allowlist bytes (as served by GET /allowlist); the leaf's stamped policy digest must equal SHA-256 of these bytes and the stamped name must resolve in the document. Requires --mesh-ca"+refusedWithKindTA)
-	f.StringVar(&cfg.taImages, "ta-images", "", "measurements config of the Trust Authority images you accept, as 'c8s measurements derive' writes it from a release's ta-guest manifest: derive every other input from the router, which publishes its Trust Authority's chain (/.well-known/c8s/log) and evidence over the mesh CA key (/.well-known/c8s/ca-evidence), then verify the router against them. Requires --operator-keys, which must have signed the chain's genesis; refuses the inputs it derives and the pins it would replace")
+	f.StringVar(&cfg.taImages, "ta-images", "", "measurements config of the Trust Authority images you accept, as 'c8s measurements derive' writes it from a release's ta-guest manifest: derive every other input from the router, which publishes its Trust Authority's chain (/.well-known/c8s/log) and evidence over the mesh CA key (/.well-known/c8s/ca-evidence), then verify the router against them. Requires --operator-keys or --cluster-pin to identify the cluster; refuses the inputs it derives and the pins it would replace")
+	f.StringVar(&cfg.clusterPin, "cluster-pin", "", "with --ta-images: cluster identity pin as <cluster>:<genesis-hash-hex>, used instead of --operator-keys; requires the published chain's cluster name and genesis hash to match; mutually exclusive with --operator-keys, --pin-policy and --trust-operator")
+	f.StringVar(&cfg.logFloor, "log-floor", "", "with --ta-images: monotonic chain floor as <seq>:<hash-hex>; requires the Trust Authority's attested head to be at or past <seq> and the verified chain to hold <hash> at <seq> (prevents rollback or fork)")
 	f.StringVar(&cfg.meshCA, "mesh-ca", "", "PEM bundle of the Trust Authority mesh CA; when set, the target's leaf must chain to it, which is what authenticates the reported sandbox ID. On attest-pq and attest-lb it is also what upgrades the chain anchor from responder-chosen (partial verdict) to verified"+refusedWithKindTA)
 	f.StringVar(&cfg.initDataHex, "init-data", "", "expected init-data digest: SHA-256 hex of the init-data document the target guest must carry. Verification fails unless the evidence commits exactly this digest")
 	f.BoolVar(&cfg.allowDebug, "allow-debug", false, "accept debug-enabled guests")
@@ -302,6 +306,14 @@ func run(ctx context.Context, cfg config, out, errOut io.Writer) int {
 	case "", "text", "json":
 	default:
 		fmt.Fprintf(errOut, "error: unknown --output %q (valid formats: text, json)\n", cfg.output)
+		return exitUsage
+	}
+	if cfg.clusterPin != "" {
+		fmt.Fprintf(errOut, "error: --cluster-pin requires --ta-images\n")
+		return exitUsage
+	}
+	if cfg.logFloor != "" {
+		fmt.Fprintf(errOut, "error: --log-floor requires --ta-images\n")
 		return exitUsage
 	}
 
