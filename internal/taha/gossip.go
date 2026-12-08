@@ -651,13 +651,12 @@ func (r *Replica) verifyGenesisEvidence(ctx context.Context, genesis *cdschain.S
 			}
 			continue
 		}
-		if err := r.cfg.VerifyEvidence(ctx, pins, item.Evidence, second); err == nil {
-			if !tryCAFirst {
-				caSlots++
-			}
-			continue
-		} else {
+		err = r.cfg.VerifyEvidence(ctx, pins, item.Evidence, second)
+		if err != nil {
 			return fmt.Errorf("%w: genesis evidence for slot %d failed verification: %w", ErrInvalid, item.Slot, err)
+		}
+		if !tryCAFirst {
+			caSlots++
 		}
 	}
 	if caSlots != 1 {
