@@ -39,6 +39,9 @@ type fakeOps struct {
 	afterCryptClose func()
 }
 
+// errMappingExists is device-mapper refusing a second mapping of one name.
+var errMappingExists = errors.New("device already exists")
+
 // mountCall records what one Mount was asked to do.
 type mountCall struct {
 	source, fsType string
@@ -86,9 +89,15 @@ func (f *fakeOps) CryptOpen(ctx context.Context, _, mapper string, key []byte, r
 		return err
 	}
 	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.cryptOpen[mapper] = true
-	f.cryptRO[mapper] = readOnly
+	exists := f.cryptOpen[mapper]
+	if !exists {
+		f.cryptOpen[mapper] = true
+		f.cryptRO[mapper] = readOnly
+	}
+	f.mu.Unlock()
+	if exists {
+		return errMappingExists
+	}
 	if f.afterCryptOpen != nil {
 		f.afterCryptOpen()
 	}
@@ -120,6 +129,9 @@ func (f *fakeOps) VerityOpen(ctx context.Context, lower, mapper string, _ volume
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.verityOpen[mapper] {
+		return errMappingExists
+	}
 	f.verityOpen[mapper] = true
 	f.verityLower[mapper] = lower
 	return nil
@@ -537,6 +549,125 @@ func TestMutableOpensOnDistinctDevicesCoexist(t *testing.T) {
 	}
 }
 
+// An open in flight holds its device from before its first privileged step, so
+// an open arriving meanwhile is judged as it would be against a landed mount.
+func TestAnOpenInFlightHoldsItsDevice(t *testing.T) {
+	tests := []struct {
+		name     string
+		inFlight func(*testing.T) Request
+		arriving func(*testing.T) Request
+		wantErr  error
+	}{
+		{
+			name:     "a mutable open under an immutable one",
+			inFlight: testRequest,
+			arriving: testMutableRequest,
+			wantErr:  ErrVolumeInUse,
+		},
+		{
+			name:     "an immutable open under a mutable one",
+			inFlight: testMutableRequest,
+			arriving: testRequest,
+			wantErr:  ErrVolumeInUse,
+		},
+		{
+			name:     "a mutable open under a mutable one",
+			inFlight: testMutableRequest,
+			arriving: testMutableRequest,
+			wantErr:  ErrVolumeInUse,
+		},
+		{
+			name:     "an immutable open under an immutable one",
+			inFlight: testRequest,
+			arriving: testRequest,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			root, otherUID := conflictTree(t)
+			ops := newOps()
+			o := &Opener{Ops: ops, Targets: KubeletTargets{Root: root}}
+			inFlight := tc.inFlight(t)
+			arriving := tc.arriving(t)
+			arriving.Pod = testPod(otherUID)
+			arriving.Device = inFlight.Device
+
+			arrived := errors.New("no open arrived while the first was in flight")
+			arriveWhileInFlight := func() {
+				ops.afterCryptOpen = nil
+				arrived = o.Open(t.Context(), arriving)
+			}
+			ops.afterCryptOpen = arriveWhileInFlight
+			if err := o.Open(t.Context(), inFlight); err != nil {
+				t.Fatalf("open in flight: %v", err)
+			}
+			if !errors.Is(arrived, tc.wantErr) {
+				t.Fatalf("arriving open: got %v, want %v", arrived, tc.wantErr)
+			}
+		})
+	}
+}
+
+// The device stays held while an open that will not land unwinds: its mapping
+// is on the device until the unwind has closed it.
+func TestAnOpenHoldsItsDeviceWhileItUnwinds(t *testing.T) {
+	tests := []struct {
+		name    string
+		arrange func(ops *fakeOps, o *Opener, cancel context.CancelFunc)
+	}{
+		{
+			name: "a step failed",
+			arrange: func(ops *fakeOps, _ *Opener, _ context.CancelFunc) {
+				ops.failOn = "MountRW"
+			},
+		},
+		{
+			name: "the caller was cancelled",
+			arrange: func(ops *fakeOps, _ *Opener, cancel context.CancelFunc) {
+				ops.afterCryptOpen = cancel
+			},
+		},
+		{
+			name: "the mount could not be recorded",
+			arrange: func(_ *fakeOps, o *Opener, _ context.CancelFunc) {
+				recs := newRecords()
+				recs.putErr = errors.New("state directory is read-only")
+				o.Records = recs
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			root, otherUID := conflictTree(t)
+			ops := newOps()
+			o := &Opener{Ops: ops, Targets: KubeletTargets{Root: root}}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			tc.arrange(ops, o, cancel)
+			unwinding := testMutableRequest(t)
+			arriving := testRequest(t)
+			arriving.Pod = testPod(otherUID)
+			arriving.Device = unwinding.Device
+
+			arrived := errors.New("no open arrived during the unwind")
+			arriveAsTheUnwindClosesTheMapping := func() {
+				ops.afterCryptClose = nil
+				arrived = o.Open(t.Context(), arriving)
+				if o.Len() != 0 || len(o.Pods()) != 0 {
+					t.Errorf("an open in flight is counted as held: %d mounts, pods %v", o.Len(), o.Pods())
+				}
+			}
+			ops.afterCryptClose = arriveAsTheUnwindClosesTheMapping
+			if err := o.Open(ctx, unwinding); err == nil {
+				t.Fatal("the open landed")
+			}
+			if !errors.Is(arrived, ErrVolumeInUse) {
+				t.Fatalf("open arriving during the unwind: got %v, want ErrVolumeInUse", arrived)
+			}
+		})
+	}
+}
+
 // The root hash is half the commitment: same key, different integrity anchor is
 // a different volume.
 func TestOpenRefusesADifferentRootHashForAnOpenVolume(t *testing.T) {
@@ -574,6 +705,46 @@ func TestOpenCapsLiveMounts(t *testing.T) {
 	other.Pod = testPod("99999999-8888-7777-6666-555555555555")
 	if err := o.Open(t.Context(), other); !errors.Is(err, ErrTooManyMounts) {
 		t.Fatalf("got %v, want ErrTooManyMounts", err)
+	}
+}
+
+// The answer to an open of a held volume does not depend on the cap, and a
+// node at its cap says so before it looks at the device.
+func TestOpenJudgesARepeatThenTheCapThenTheDevice(t *testing.T) {
+	root, otherUID := conflictTree(t)
+	o := &Opener{Ops: newOps(), Targets: KubeletTargets{Root: root}, MaxMounts: 1}
+	req := testMutableRequest(t)
+	if err := o.Open(t.Context(), req); err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	otherPodSameDevice := testMutableRequest(t)
+	otherPodSameDevice.Pod = testPod(otherUID)
+	otherPodSameDevice.Device = req.Device
+
+	tests := []struct {
+		name    string
+		atCap   Request
+		wantErr error
+	}{
+		{
+			name:  "a repeat of the held volume's open",
+			atCap: req,
+		},
+		{
+			name:    "another key for the held volume",
+			atCap:   wrongKeyFor(t, req),
+			wantErr: ErrNotAuthorized,
+		},
+		{
+			name:    "another pod's open of the held device",
+			atCap:   otherPodSameDevice,
+			wantErr: ErrTooManyMounts,
+		},
+	}
+	for _, tc := range tests {
+		if err := o.Open(t.Context(), tc.atCap); !errors.Is(err, tc.wantErr) {
+			t.Errorf("%s, at the cap: got %v, want %v", tc.name, err, tc.wantErr)
+		}
 	}
 }
 
@@ -925,6 +1096,46 @@ func TestAdoptRemovesARecordNoMappingCovers(t *testing.T) {
 	}
 }
 
+// A record file copied inside the state directory records its volume twice.
+// The volume is still held once, so closing it tears its mapping down once.
+func TestAdoptHoldsOnceAVolumeRecordedTwice(t *testing.T) {
+	ops := newOps()
+	first := testOpener(t, ops)
+	recs := FileRecords{Dir: t.TempDir()}
+	first.Records = recs
+	req := testRequest(t)
+	if err := first.Open(t.Context(), req); err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	recordFileName, err := recordFile(req.Pod.UID, req.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record, err := os.ReadFile(filepath.Join(recs.Dir, recordFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(recs.Dir, "copy-of-"+recordFileName), record, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	restarted := restart(first, ops)
+	restarted.Adopt(t.Context(), livenessFor{live: map[string]bool{req.Pod.UID: true}})
+
+	if restarted.Len() != 1 {
+		t.Fatalf("opener holds %d mounts of a volume recorded twice, want 1", restarted.Len())
+	}
+	if n := restarted.ClosePod(t.Context(), req.Pod.UID); n != 1 {
+		t.Fatalf("closed %d volumes, want the 1 the pod holds", n)
+	}
+	if got := strings.Count(ops.sequence(), "CryptClose"); got != 1 {
+		t.Fatalf("the mapping was closed %d times, want once", got)
+	}
+	if restarted.Len() != 0 {
+		t.Fatalf("opener holds %d mounts after the close", restarted.Len())
+	}
+}
+
 // A pod whose liveness cannot be answered is left alone, because a volume torn
 // down under a running workload does not come back; the reaper asks again.
 func TestAdoptKeepsAVolumeWhosePodLivenessIsUnknown(t *testing.T) {
@@ -1109,6 +1320,30 @@ func TestOpenDoesNotLandForACancelledCaller(t *testing.T) {
 	}
 }
 
+// A close that arrives while the volume's open is in flight has nothing to
+// close: the open has published no mount, and lands.
+func TestCloseDoesNotTakeAnOpenInFlight(t *testing.T) {
+	ops := newOps()
+	o := testOpener(t, ops)
+	req := testRequest(t)
+
+	closed := -1
+	closeWhileInFlight := func() { closed = o.ClosePod(t.Context(), req.Pod.UID) }
+	ops.afterCryptOpen = closeWhileInFlight
+	if err := o.Open(t.Context(), req); err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	if closed != 0 {
+		t.Fatalf("the close took %d volumes from an open in flight, want 0", closed)
+	}
+	if o.Len() != 1 {
+		t.Fatalf("opener holds %d mounts, want the one that landed", o.Len())
+	}
+	if c, v, m := ops.leaked(); c != 1 || v != 1 || m != 1 {
+		t.Fatalf("the landed volume is crypt=%d verity=%d mounts=%d, want all held", c, v, m)
+	}
+}
+
 // A mapping that refuses to close keeps its record, so the device stays marked
 // in use and the next close retries the teardown.
 func TestCloseKeepsTheRecordOfAStuckMapping(t *testing.T) {
@@ -1132,6 +1367,31 @@ func TestCloseKeepsTheRecordOfAStuckMapping(t *testing.T) {
 	}
 	if o.Len() != 0 {
 		t.Fatalf("opener holds %d mounts, want 0", o.Len())
+	}
+}
+
+// A mapping that refuses to close still has the device, so it refuses a
+// conflicting open, and its pod stays listed for the reaper to retry.
+func TestAMappingThatRefusesToCloseStillHoldsItsDevice(t *testing.T) {
+	root, otherUID := conflictTree(t)
+	ops := newOps()
+	o := &Opener{Ops: ops, Targets: KubeletTargets{Root: root}}
+	req := testMutableRequest(t)
+	if err := o.Open(t.Context(), req); err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	ops.failOn = "CryptClose"
+	o.Close(t.Context(), req.Pod.UID, req.Name)
+	ops.failOn = ""
+
+	other := testRequest(t)
+	other.Pod = testPod(otherUID)
+	other.Device = req.Device
+	if err := o.Open(t.Context(), other); !errors.Is(err, ErrVolumeInUse) {
+		t.Fatalf("open over a mutable mapping that refused to close: got %v, want ErrVolumeInUse", err)
+	}
+	if pods := o.Pods(); len(pods) != 1 || pods[0].UID != testPodUID {
+		t.Fatalf("pods = %v, want the pod whose mapping refused to close", pods)
 	}
 }
 
@@ -1197,6 +1457,67 @@ func TestConcurrentClosesTearDownOnce(t *testing.T) {
 	}
 	if o.Len() != 0 {
 		t.Fatalf("opener holds %d mounts after the closes", o.Len())
+	}
+}
+
+// The same, in the order that is hardest on the second closer: it arrives
+// while the first is mid-teardown, and finds no volume to close or count.
+func TestACloseDuringATeardownClosesNothing(t *testing.T) {
+	ops := newOps()
+	o := testOpener(t, ops)
+	req := testRequest(t)
+	if err := o.Open(t.Context(), req); err != nil {
+		t.Fatalf("open: %v", err)
+	}
+
+	closeAgainDuringTheTeardown := func() {
+		ops.afterCryptClose = nil
+		o.Close(t.Context(), req.Pod.UID, req.Name)
+		if n := o.ClosePod(t.Context(), req.Pod.UID); n != 0 {
+			t.Errorf("a close during the teardown closed %d volumes, want 0", n)
+		}
+		if o.Len() != 0 || len(o.Pods()) != 0 {
+			t.Errorf("a volume being closed is counted as held: %d mounts, pods %v", o.Len(), o.Pods())
+		}
+	}
+	ops.afterCryptClose = closeAgainDuringTheTeardown
+	o.Close(t.Context(), req.Pod.UID, req.Name)
+
+	if got := ops.sequence(); got != "CryptOpen,VerityOpen,MountRO,Unmount,VerityClose,CryptClose" {
+		t.Fatalf("steps = %q, want one teardown", got)
+	}
+}
+
+// Device-mapper gives a mapping's name to one open. Of two opens of one pod's
+// volume in flight together, the later fails at its first step and unwinds
+// nothing of the earlier one's.
+func TestTheLaterOfTwoOpensInFlightOfOneVolumeLeavesTheEarlierIntact(t *testing.T) {
+	ops := newOps()
+	recs := newRecords()
+	o := testOpener(t, ops)
+	o.Records = recs
+	req := testRequest(t)
+
+	var later error
+	openAgainWhileInFlight := func() {
+		ops.afterCryptOpen = nil
+		later = o.Open(t.Context(), req)
+	}
+	ops.afterCryptOpen = openAgainWhileInFlight
+	if err := o.Open(t.Context(), req); err != nil {
+		t.Fatalf("earlier open: %v", err)
+	}
+	if !errors.Is(later, errMappingExists) {
+		t.Fatalf("later open: got %v, want its mapping's name refused", later)
+	}
+	if c, v, m := ops.leaked(); c != 1 || v != 1 || m != 1 {
+		t.Fatalf("the earlier volume is crypt=%d verity=%d mounts=%d, want all held", c, v, m)
+	}
+	if o.Len() != 1 {
+		t.Fatalf("opener holds %d mounts, want the earlier open's", o.Len())
+	}
+	if left := recs.all(); len(left) != 1 {
+		t.Fatalf("records = %+v, want the one for the earlier open", left)
 	}
 }
 
