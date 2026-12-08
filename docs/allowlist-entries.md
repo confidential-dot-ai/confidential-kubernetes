@@ -180,8 +180,9 @@ created process, which `c8s-runc` requires on the measured node image
 enforcer does not answer runs nothing. Installed enforcement has no such
 wrapper, and there a start the runtime sends while the enforcer is disconnected,
 or one the enforcer does not answer in time on a runtime that predates the NRI
-failure policy, runs on the create-time judgement. A node-root file matches no `fsVerityFile`
-rule. Nothing is kept between checks: after an enforcer restart, and at each
+failure policy, runs on the create-time judgement until the enforcer stops the
+container: at once after a timeout, and at its next synchronization for a start
+sent while it was disconnected. A node-root file matches no `fsVerityFile` rule. Nothing is kept between checks: after an enforcer restart, and at each
 allowlist apply, the check of existing containers measures each running
 container again and, where `enforce_existing` applies, stops one whose file no
 longer qualifies. A file that check cannot measure, because the container has
