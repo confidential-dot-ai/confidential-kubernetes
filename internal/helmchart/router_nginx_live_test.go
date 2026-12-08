@@ -21,6 +21,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -126,6 +127,30 @@ func TestRouterNginxProxyProtocol(t *testing.T) {
 			resp := router.get(t, viaOther, port, nil, path, "")
 			if resp.err != nil || resp.status != http.StatusMovedPermanently || resp.location != path+"/" {
 				t.Errorf("GET %s via %d = %d, Location %q, %v, want 301 to %s/", path, port, resp.status, resp.location, resp.err, path)
+			}
+		}
+	})
+
+	t.Run("HTTPS responses carry HSTS", func(t *testing.T) {
+		// A proxied route, locations with their own headers, and nginx's own redirect.
+		const hsts = "Strict-Transport-Security"
+		for _, path := range []string{"/echo", "/allowlist", "/v1/discovery", "/.well-known/mesh-ca.pem", "/.well-known/c8s"} {
+			if resp := router.get(t, viaOther, 8443, nil, path, ""); resp.err != nil || resp.header.Get(hsts) != "max-age=31536000" {
+				t.Errorf("GET %s via 8443 = %d, %s %q, %v, want max-age=31536000", path, resp.status, hsts, resp.header.Values(hsts), resp.err)
+			}
+		}
+		if resp := router.get(t, viaOther, 8080, nil, "/", ""); resp.err != nil || len(resp.header.Values(hsts)) != 0 {
+			t.Errorf("GET / via 8080 = %d, %s %q, %v, want none over plain HTTP", resp.status, hsts, resp.header.Values(hsts), resp.err)
+		}
+		if resp := router.get(t, viaOther, 8443, nil, "/own-hsts", ""); resp.err != nil || !slices.Equal(resp.header.Values(hsts), []string{"max-age=60; includeSubDomains"}) {
+			t.Errorf("GET /own-hsts via 8443 = %d, %s %q, %v, want the backend's policy alone", resp.status, hsts, resp.header.Values(hsts), resp.err)
+		}
+		// A browser refuses a preflight that names the allowed origin twice.
+		for _, path := range []string{"/allowlist", "/v1/discovery", "/.well-known/c8s/attest-lb"} {
+			resp := router.do(t, http.MethodOptions, viaOther, 8443, nil, path, "")
+			origins := resp.header.Values("Access-Control-Allow-Origin")
+			if resp.err != nil || resp.status != http.StatusNoContent || len(origins) != 1 || resp.header.Get(hsts) != "max-age=31536000" {
+				t.Errorf("OPTIONS %s via 8443 = %d, Access-Control-Allow-Origin %q, %s %q, %v, want 204 with one origin and max-age=31536000", path, resp.status, origins, hsts, resp.header.Values(hsts), resp.err)
 			}
 		}
 	})
@@ -410,6 +435,10 @@ http {
         listen 127.0.0.1:8801;
         listen 127.0.0.1:8802;
         listen 127.0.0.1:8402;
+        location = /own-hsts {
+            add_header Strict-Transport-Security "max-age=60; includeSubDomains";
+            return 200;
+        }
         location / {
             default_type text/plain;
             return 200 "x-real-ip=$http_x_real_ip\nx-forwarded-for=$http_x_forwarded_for\n";
@@ -479,13 +508,20 @@ func startRouter(t *testing.T, image string, certs routerCerts, peers []string, 
 type liveResponse struct {
 	status   int
 	location string
+	header   http.Header
 	body     string
 	err      error
 }
 
-// get sends one request on a fresh connection to addr:port, first writing
-// header (a PROXY header, or nil) and then speaking TLS on 8443 and 8444.
+// get sends one GET request with do.
 func (r *liveRouter) get(t *testing.T, addr netip.Addr, port uint16, header []byte, path, forwardedFor string) liveResponse {
+	t.Helper()
+	return r.do(t, http.MethodGet, addr, port, header, path, forwardedFor)
+}
+
+// do sends one request on a fresh connection to addr:port, first writing
+// header (a PROXY header, or nil) and then speaking TLS on 8443 and 8444.
+func (r *liveRouter) do(t *testing.T, method string, addr netip.Addr, port uint16, header []byte, path, forwardedFor string) liveResponse {
 	t.Helper()
 	dial := func(ctx context.Context, _, _ string) (net.Conn, error) {
 		var d net.Dialer
@@ -521,7 +557,7 @@ func (r *liveRouter) get(t *testing.T, addr netip.Addr, port uint16, header []by
 		Timeout:       10 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
-	req, err := http.NewRequest(http.MethodGet, scheme+"://router.test"+path, nil)
+	req, err := http.NewRequest(method, scheme+"://router.test"+path, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -534,7 +570,7 @@ func (r *liveRouter) get(t *testing.T, addr netip.Addr, port uint16, header []by
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(resp.Body)
-	return liveResponse{status: resp.StatusCode, location: resp.Header.Get("Location"), body: string(body), err: err}
+	return liveResponse{status: resp.StatusCode, location: resp.Header.Get("Location"), header: resp.Header, body: string(body), err: err}
 }
 
 // dial opens a connection to addr:port, writes header (a PROXY header, or
