@@ -75,9 +75,25 @@ type Request struct {
 	Blob   volume.Blob
 }
 
-// mount is a live volume. The commitment is what a second caller must reproduce
-// to be handed the same mapping. The device and mode are kept so an open that
-// would mount the same device unsafely is refused (see ErrVolumeInUse).
+// mountStage is where a volume is between the start of its open and the end of
+// its close. Opener.mounts holds it for that time: it leaves when its open
+// does not land or its teardown succeeds.
+//
+//	opening -> published -> closing -> stuck -> closing ...
+type mountStage uint8
+
+const (
+	mountOpening mountStage = iota
+	mountPublished
+	mountClosing
+	// Its teardown failed, and a later close retries it.
+	mountStuck
+)
+
+// mount is a volume from the start of its open to the end of its close. The
+// commitment is what a second caller must reproduce to be handed the same
+// mapping. The device and mode are kept so an open that would mount the same
+// device unsafely is refused (see ErrVolumeInUse).
 type mount struct {
 	pod         PodCgroup
 	name        string
@@ -85,11 +101,21 @@ type mount struct {
 	device      string
 	mutable     bool
 	unencrypted bool
-	target      string
+
+	// Opener.mu guards the writes of stage and target.
+	stage mountStage
+	// target is empty until the open has mounted the volume.
+	target string
 }
 
 // base is the mapping holding the volume's device.
 func (m *mount) base() string { return baseMapper(m.unencrypted, m.pod.UID, m.name) }
+
+// held reports whether the pod has the volume, which no close is tearing down.
+func (m *mount) held() bool { return m.stage == mountPublished || m.stage == mountStuck }
+
+// claimsDevice reports whether m counts against another open of its device.
+func (m *mount) claimsDevice() bool { return m.stage == mountOpening || m.held() }
 
 // Opener opens volumes and remembers what it has open.
 type Opener struct {
@@ -102,17 +128,9 @@ type Opener struct {
 	// keeps no records, and nothing then survives a restart.
 	Records MountRecords
 
-	mu     sync.Mutex
-	mounts map[string]*mount
-	// opening holds every open in flight, so a concurrent open is judged
-	// against one that has not landed in mounts yet.
-	opening map[*inFlightOpen]struct{}
-}
-
-// inFlightOpen is the device an open is building its mapping on.
-type inFlightOpen struct {
-	device  string
-	mutable bool
+	mu sync.Mutex
+	// INVARIANT: at most one mount of a pod's volume is held.
+	mounts []*mount
 }
 
 // DefaultMaxMounts bounds live volumes when MaxMounts is unset.
@@ -148,15 +166,14 @@ func (o *Opener) Open(ctx context.Context, req Request) error {
 	commitment := commitmentFor(key, req.Blob)
 
 	o.mu.Lock()
-	o.ensureMaps()
-	if existing, ok := o.mounts[mountKey(req.Pod.UID, req.Name)]; ok {
+	if existing := o.heldMount(req.Pod.UID, req.Name); existing != nil {
 		o.mu.Unlock()
 		if subtle.ConstantTimeCompare(existing.commitment[:], commitment[:]) != 1 {
 			return ErrNotAuthorized
 		}
 		return nil
 	}
-	if len(o.mounts) >= o.maxMounts() {
+	if o.heldCount() >= o.maxMounts() {
 		o.mu.Unlock()
 		return ErrTooManyMounts
 	}
@@ -164,22 +181,28 @@ func (o *Opener) Open(ctx context.Context, req Request) error {
 		o.mu.Unlock()
 		return ErrVolumeInUse
 	}
-	// Reserve the device for the open's duration, so a conflicting open racing
-	// this one is judged against it rather than against a mounts map it has
-	// not landed in yet.
-	inFlight := &inFlightOpen{device: req.Device, mutable: req.Blob.Mutable}
-	o.opening[inFlight] = struct{}{}
+	// The opening mount claims the device for the open's duration, so a
+	// conflicting open racing this one is judged against it.
+	m := &mount{
+		stage:       mountOpening,
+		pod:         req.Pod,
+		name:        req.Name,
+		commitment:  commitment,
+		device:      req.Device,
+		mutable:     req.Blob.Mutable,
+		unencrypted: req.Blob.Unencrypted,
+	}
+	o.mounts = append(o.mounts, m)
 	o.mu.Unlock()
-	defer func() {
-		o.mu.Lock()
-		delete(o.opening, inFlight)
-		o.mu.Unlock()
-	}()
+	defer o.removeIfStillOpening(m)
 
-	m, err := o.open(ctx, req, key, commitment)
+	target, err := o.open(ctx, req, key)
 	if err != nil {
 		return err
 	}
+	o.mu.Lock()
+	m.target = target
+	o.mu.Unlock()
 
 	// A cancelled caller is one that has already posted its close (the sidecar
 	// cancels the open before it does), so a mapping landing now would outlive
@@ -215,8 +238,7 @@ func (o *Opener) Open(ctx context.Context, req Request) error {
 func (o *Opener) publish(m *mount) (*mount, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	key := mountKey(m.pod.UID, m.name)
-	if existing, ok := o.mounts[key]; ok {
+	if existing := o.heldMount(m.pod.UID, m.name); existing != nil {
 		return existing, nil
 	}
 	if o.Records != nil {
@@ -224,52 +246,76 @@ func (o *Opener) publish(m *mount) (*mount, error) {
 			return nil, err
 		}
 	}
-	o.mounts[key] = m
+	m.stage = mountPublished
 	return nil, nil
 }
 
-// Caller holds mu.
-func (o *Opener) ensureMaps() {
-	if o.mounts == nil {
-		o.mounts = map[string]*mount{}
-		o.opening = map[*inFlightOpen]struct{}{}
+// A mount still opening when its open returns was not published.
+func (o *Opener) removeIfStillOpening(m *mount) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if m.stage == mountOpening {
+		o.removeMount(m)
 	}
 }
 
-// deviceConflict reports whether opening device in mode mutable conflicts with
-// a live mount or an in-flight open. Caller holds mu.
-func (o *Opener) deviceConflict(device string, mutable bool) bool {
-	for inFlight := range o.opening {
-		if inFlight.device == device && (inFlight.mutable || mutable) {
-			return true
+// Caller holds mu.
+func (o *Opener) removeMount(m *mount) {
+	o.mounts = slices.DeleteFunc(o.mounts, func(other *mount) bool { return other == m })
+}
+
+// heldMount returns the mount the pod holds of the named volume, or nil.
+// Caller holds mu.
+func (o *Opener) heldMount(podUID, name string) *mount {
+	for _, m := range o.mounts {
+		if m.held() && m.pod.UID == podUID && m.name == name {
+			return m
 		}
 	}
+	return nil
+}
+
+// Caller holds mu.
+func (o *Opener) heldCount() int {
+	held := 0
 	for _, m := range o.mounts {
-		if m.device == device && (m.mutable || mutable) {
+		if m.held() {
+			held++
+		}
+	}
+	return held
+}
+
+// deviceConflict reports whether opening device in mode mutable conflicts with
+// a held mount or an in-flight open. Caller holds mu.
+func (o *Opener) deviceConflict(device string, mutable bool) bool {
+	for _, m := range o.mounts {
+		if m.claimsDevice() && m.device == device && (m.mutable || mutable) {
 			return true
 		}
 	}
 	return false
 }
 
-// open runs the privileged steps, undoing everything it completed if a later
-// step fails. A half-open volume leaves a device-mapper target holding the key
-// in kernel memory with nothing owning it.
-func (o *Opener) open(ctx context.Context, req Request, key []byte, commitment [sha256.Size]byte) (*mount, error) {
+// open runs the privileged steps and returns where it mounted the volume,
+// undoing everything it completed if a later step fails. A half-open volume
+// leaves a device-mapper target holding the key in kernel memory with nothing
+// owning it.
+func (o *Opener) open(ctx context.Context, req Request, key []byte) (string, error) {
 	target, err := o.Targets.Dir(req.Pod.UID, KubeVolumeName(req.Name))
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	defer target.Close()
 
 	var undo []func(context.Context)
-	fail := func(err error) (*mount, error) {
+	fail := func(err error) (string, error) {
 		cleanup, cancel := cleanupContext(ctx)
 		defer cancel()
 		for _, u := range slices.Backward(undo) {
 			u(cleanup)
 		}
-		return nil, err
+		return "", err
 	}
 
 	lower := req.Device
@@ -288,35 +334,29 @@ func (o *Opener) open(ctx context.Context, req Request, key []byte, commitment [
 	}
 	undo = append(undo, func(ctx context.Context) { _ = mode.close(ctx, o.Ops, req.Pod.UID, req.Name, target.Name()) })
 
-	return &mount{
-		pod:         req.Pod,
-		name:        req.Name,
-		commitment:  commitment,
-		device:      req.Device,
-		mutable:     req.Blob.Mutable,
-		unencrypted: req.Blob.Unencrypted,
-		target:      target.Name(),
-	}, nil
+	return target.Name(), nil
 }
 
 // Close tears down one volume. Idempotent: a volume already gone is not an
 // error, because teardown races kubelet removing the pod directory.
 func (o *Opener) Close(ctx context.Context, podUID, name string) {
-	o.closeVolume(ctx, mountKey(podUID, name))
+	o.closeVolume(ctx, podUID, name)
 }
 
-// closeVolume takes the volume at key and tears it down, reporting whether it
-// closed. Taking it is one critical section, so two closers of one volume
-// cannot both run its teardown.
-func (o *Opener) closeVolume(ctx context.Context, key string) bool {
+// closeVolume takes the volume the pod holds and tears it down, reporting
+// whether it closed. Taking it is one critical section, so two closers of one
+// volume cannot both run its teardown.
+func (o *Opener) closeVolume(ctx context.Context, podUID, name string) bool {
 	o.mu.Lock()
-	m, ok := o.mounts[key]
-	delete(o.mounts, key)
+	m := o.heldMount(podUID, name)
+	if m != nil {
+		m.stage = mountClosing
+	}
 	o.mu.Unlock()
-	if !ok {
+	if m == nil {
 		return false
 	}
-	return o.closeMount(ctx, key, m)
+	return o.finishClose(ctx, m)
 }
 
 // ClosePod tears down every volume a pod holds — the sidecar's termination
@@ -327,43 +367,46 @@ func (o *Opener) ClosePod(ctx context.Context, podUID string) int {
 		return 0
 	}
 	o.mu.Lock()
-	doomed := map[string]*mount{}
-	for k, m := range o.mounts {
-		if m.pod.UID == podUID {
-			doomed[k] = m
-			delete(o.mounts, k)
+	var doomed []*mount
+	for _, m := range o.mounts {
+		if m.held() && m.pod.UID == podUID {
+			m.stage = mountClosing
+			doomed = append(doomed, m)
 		}
 	}
 	o.mu.Unlock()
 	closed := 0
-	for k, m := range doomed {
-		if o.closeMount(ctx, k, m) {
+	for _, m := range doomed {
+		if o.finishClose(ctx, m) {
 			closed++
 		}
 	}
 	return closed
 }
 
-// closeMount tears m down and reports success. A mapping that refuses to close
-// keeps its record: it still holds the key and the device, so it must stay
-// visible to deviceConflict and to the reaper, which retries it each sweep.
+// finishClose tears down a closing mount and reports success. A mapping that
+// refuses to close keeps its record: it still holds the key and the device, so
+// it must stay visible to deviceConflict and to the reaper, which retries it
+// each sweep.
 //
 // INVARIANT: a published mount has a record. An Open of the same pod and
-// volume racing this teardown publishes its own mapping under key, with the
-// record this one must not then remove.
-func (o *Opener) closeMount(ctx context.Context, key string, m *mount) bool {
+// volume racing this teardown publishes its own mapping, with the record this
+// one must not then remove.
+func (o *Opener) finishClose(ctx context.Context, m *mount) bool {
 	closed := o.teardown(ctx, m)
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if _, taken := o.mounts[key]; taken {
-		return closed
+	reopened := o.heldMount(m.pod.UID, m.name) != nil
+	switch {
+	case reopened:
+		o.removeMount(m)
+	case closed:
+		o.removeRecord(m.pod.UID, m.name)
+		o.removeMount(m)
+	default:
+		m.stage = mountStuck
 	}
-	if !closed {
-		o.mounts[key] = m
-		return false
-	}
-	o.removeRecord(m.pod.UID, m.name)
-	return true
+	return closed
 }
 
 // teardown unwinds in reverse and does not stop at the first failure: the
@@ -417,7 +460,7 @@ func (o *Opener) Adopt(ctx context.Context, live PodLiveness) Reconciliation {
 	out.Adopted = len(taken.held)
 	// Closing an adopted volume is the same teardown a pod that goes now gets.
 	for _, m := range taken.gone {
-		if !o.closeVolume(ctx, mountKey(m.pod.UID, m.name)) {
+		if !o.closeVolume(ctx, m.pod.UID, m.name) {
 			out.Stuck = append(out.Stuck, m.base())
 			continue
 		}
@@ -505,8 +548,11 @@ func (o *Opener) closeMapping(ctx context.Context, kind, mapper string) error {
 func (o *Opener) adopt(m *mount) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	o.ensureMaps()
-	o.mounts[mountKey(m.pod.UID, m.name)] = m
+	if recordedTwice := o.heldMount(m.pod.UID, m.name); recordedTwice != nil {
+		o.removeMount(recordedTwice)
+	}
+	m.stage = mountPublished
+	o.mounts = append(o.mounts, m)
 }
 
 func (o *Opener) listRecords() ([]Record, error) {
@@ -533,6 +579,9 @@ func (o *Opener) Pods() []PodCgroup {
 	seen := map[string]struct{}{}
 	var out []PodCgroup
 	for _, m := range o.mounts {
+		if !m.held() {
+			continue
+		}
 		if _, dup := seen[m.pod.UID]; dup {
 			continue
 		}
@@ -546,7 +595,7 @@ func (o *Opener) Pods() []PodCgroup {
 func (o *Opener) Len() int {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	return len(o.mounts)
+	return o.heldCount()
 }
 
 func (o *Opener) maxMounts() int {
@@ -578,8 +627,6 @@ func commitmentFor(key []byte, b volume.Blob) [sha256.Size]byte {
 	copy(out[:], h.Sum(nil))
 	return out
 }
-
-func mountKey(podUID, name string) string { return podUID + "/" + name }
 
 // The layers of a volume's device stack, and the mapper-name prefixes Adopt
 // matches on: crypt unless unencrypted, and verity above it when immutable.
