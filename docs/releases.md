@@ -33,7 +33,7 @@ gate.
 | Component images: `c8s-operator`, `trust-authority`, `trust-authority-kata`, `get-cert`, `armtls-mesh`, `nri-image-policy`, `volumed` | `ghcr.io/confidential-dot-ai/<name>`, tagged `vX.Y.Z`, `X.Y.Z`, and the 7-character commit SHA |
 | Helm chart | `ghcr.io/confidential-dot-ai/charts/c8s-cloud`, version `X.Y.Z`, carrying the release's component image digests, packaged byte-reproducibly from the release commit |
 | Guest images | `ghcr.io/confidential-dot-ai/guests/worker:vX.Y.Z-{tdx,sev-snp}[-kubevirt]` and `ghcr.io/confidential-dot-ai/guests/trust-authority:vX.Y.Z[-kubevirt]` |
-| GitHub release | `release-statement.json`, `release-statement.sigstore.json`, `guest-statement.json`, `guest-statement.sigstore.json`, the CLI as `c8s-linux-amd64` and `c8s-darwin-arm64`, and the allowlist seed and component set of each CPU TEE as `allowlist-seed-{tdx,sev-snp}.json` and `component-set-{tdx,sev-snp}.json` |
+| GitHub release | `release-statement.json`, `release-statement.sigstore.json`, `guest-statement.json`, `guest-statement.sigstore.json`, the guest measurement manifests `ta-manifest.json`, `worker-tdx-manifest.json`, and `worker-sev-snp-manifest.json`, the CLI as `c8s-linux-amd64` and `c8s-darwin-arm64`, and the allowlist seed and component set of each CPU TEE as `allowlist-seed-{tdx,sev-snp}.json` and `component-set-{tdx,sev-snp}.json` |
 
 A release also moves the `X.Y` image alias when it is the newest patch of that
 series, and `latest` when it is the newest stable release across all series. It
@@ -355,6 +355,32 @@ Verified OK
 true
 ```
 
+The release also carries the `manifest.json` measurement manifests of each raw
+guest artifact as `ta-manifest.json`, `worker-tdx-manifest.json`, and
+`worker-sev-snp-manifest.json`. Download them and verify each against the
+`manifestJson` digest in the signed `guest-statement.json`:
+
+```sh
+gh release download "$TAG" \
+  --repo confidential-dot-ai/confidential-kubernetes \
+  --pattern ta-manifest.json \
+  --pattern worker-tdx-manifest.json \
+  --pattern worker-sev-snp-manifest.json
+jq -r '
+  [
+    [(.guests.ta.manifestJson | ltrimstr("sha256:")), "ta-manifest.json"],
+    [(.guests.worker.tdx.manifestJson | ltrimstr("sha256:")), "worker-tdx-manifest.json"],
+    [(.guests.worker["sev-snp"].manifestJson | ltrimstr("sha256:")), "worker-sev-snp-manifest.json"]
+  ][] | "\(.[0])  \(.[1])"
+' guest-statement.json | sha256sum -c -
+```
+
+```text
+ta-manifest.json: OK
+worker-tdx-manifest.json: OK
+worker-sev-snp-manifest.json: OK
+```
+
 Pull guests by the listed digest, never by tag. A release without
 `guest-statement.json` has no signed guest images.
 
@@ -415,13 +441,15 @@ the draft release and re-run. Neither workflow moves a Git tag,
 overwrites an exact image tag whose digest differs, or rolls `X.Y` or `latest`
 backward.
 
-To repair guest-image aliases and the guest statement, re-run the failed jobs
+To repair guest-image aliases, the guest statement, and the guest measurement
+manifests, re-run the failed jobs
 of the **c8s-image** run within 30 days, while the digests its build legs
-recorded are kept. Missing aliases are created from those digests and matching
+recorded are kept. Missing aliases and missing guest manifest assets are
+created from those digests and matching
 ones verified. A new **c8s-image** run, from a full re-run or a Docker re-run,
 builds images whose digests differ, so it refuses. A `guest-statement.json`
 without its bundle, or the reverse, stops the job until a maintainer deletes
-it. Anyone who can push a guest-image alias or upload a release asset first can
+it; any existing guest manifest asset whose bytes differ also stops the job. Anyone who can push a guest-image alias or upload a release asset first can
 block a release this way, but cannot make it sign other images. A re-run
 keeps the workflow's commit, so a failure that needs a change to the script or
 the workflow leaves that release without a guest statement: the next release
