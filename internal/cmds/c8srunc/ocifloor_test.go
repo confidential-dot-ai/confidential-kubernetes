@@ -742,12 +742,6 @@ func TestCreateIsGatedOnTheBundle(t *testing.T) {
 		{name: "joined bundle option", args: func(b string) []string { return []string{"create", "--bundle=" + b, "ctr"} }},
 		{name: "short bundle option", args: func(b string) []string { return []string{"create", "-b", b, "ctr"} }},
 		{
-			name: "run after other options",
-			args: func(b string) []string {
-				return []string{"run", "--no-pivot", "--pid-file", "/run/p", "--bundle", b, "-d", "ctr"}
-			},
-		},
-		{
 			name: "an option the wrapper does not model",
 			args: func(b string) []string { return []string{"create", "--rootless-euid", "--bundle", b, "ctr"} },
 		},

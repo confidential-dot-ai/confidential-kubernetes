@@ -141,12 +141,24 @@ func (p *plugin) noteCapabilityGrant(ctx context.Context, cfg *config, snap *pol
 	}
 }
 
-// refuseSourceEdit refuses an NRI edit setting or removing the kubelet's
-// static pod mark, which c8s-runc's floor reads from the bundle.
+// wrapperReadAnnotations are the annotations c8s-runc reads from the bundle
+// (internal/cmds/c8srunc/ocifloor.go): the kubelet's static pod mark and the
+// runtime's CRI identity of the container.
+var wrapperReadAnnotations = []string{
+	configSourceAnnotation,
+	"io.kubernetes.cri.sandbox-namespace",
+	"io.kubernetes.cri.sandbox-id",
+	"io.kubernetes.cri.sandbox-uid",
+	"io.kubernetes.cri.container-name",
+	"io.kubernetes.cri.container-type",
+}
+
+// refuseSourceEdit refuses an NRI edit setting or removing an annotation
+// c8s-runc reads from the bundle.
 func refuseSourceEdit(adjust *api.ContainerAdjustment) error {
 	for key := range adjust.GetAnnotations() {
-		if name, _ := api.IsMarkedForRemoval(key); name == configSourceAnnotation {
-			return fmt.Errorf("an NRI plugin edits the %s annotation", configSourceAnnotation)
+		if name, _ := api.IsMarkedForRemoval(key); slices.Contains(wrapperReadAnnotations, name) {
+			return fmt.Errorf("an NRI plugin edits the %s annotation", name)
 		}
 	}
 	return nil
