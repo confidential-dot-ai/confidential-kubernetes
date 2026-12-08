@@ -382,7 +382,11 @@ worker-sev-snp-manifest.json: OK
 ```
 
 Pull guests by the listed digest, never by tag. A release without
-`guest-statement.json` has no signed guest images.
+`guest-statement.json` has no signed guest images. Releases published before
+the guest measurement manifest assets were added carry only
+`guest-statement.json` and its bundle; for those releases, pull each
+`manifest.json` blob directly by digest with `oras blob fetch` (see "Derive
+the pins yourself" in `docs/verify.md`).
 
 ## Beta releases
 
