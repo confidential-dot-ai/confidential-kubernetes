@@ -15,8 +15,8 @@ import (
 // The record names pid 0 until the start check admitted the start, and then
 // the created process it admitted. The runtime wrapper starts a container,
 // the pod sandbox aside, only on a record naming its created process, and
-// consumes it, so a start check the runtime skips when this plugin does not
-// answer starts nothing (internal/cmds/c8srunc).
+// consumes it, so a start check the runtime skips while this plugin is
+// disconnected starts nothing (internal/cmds/c8srunc).
 //
 // INVARIANT: not under workload_claims.socket_dir, which pods mount, and no
 // declaration binds it. The path and the JSON key predate records for

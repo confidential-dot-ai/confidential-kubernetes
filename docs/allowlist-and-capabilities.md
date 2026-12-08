@@ -61,10 +61,12 @@ sees every container three times:
 Validation is the hook whose refusal always rejects creation, and the node image
 registers the plugin as a required validator of the container runtime, so the
 runtime creates no container while the plugin is disconnected. The runtime
-skips the start check when the plugin does not answer it in time. On the
-measured node image, `c8s-runc` then refuses the start
+skips the start check while the plugin is disconnected, and, if it predates the
+NRI failure policy, when the plugin does not answer in time. On the measured
+node image, the runtime refuses a start the plugin does not answer in time,
+and `c8s-runc` refuses a start whose check was skipped
 ([node-exec-mode.md](node-exec-mode.md#start-records)). Installed enforcement
-has no such wrapper, so there that start runs on the create-time verdict.
+has no such wrapper, so there a skipped start runs on the create-time verdict.
 Before the first
 pull lands only the base allowlist admits — the entries the plugin carries in
 its own boot config ([Bootstrap](#bootstrap)); `nriImagePolicy.policy.mode:

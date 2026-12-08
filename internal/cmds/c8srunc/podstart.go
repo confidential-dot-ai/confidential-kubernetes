@@ -21,7 +21,7 @@ import (
 // requireAdmittedStart starts only a created process create admission
 // validated and the start check then admitted, or a pod's pause sandbox,
 // which the runtime never sends to admission. The runtime skips the start
-// check when the plugin does not answer, so the start record is what holds a
+// check while the plugin is disconnected, so the start record is what holds a
 // start to it; a pod CVM's start also spends the plugin's permission.
 func (w Wrapper) requireAdmittedStart(g globals) error {
 	if w.FloorError != nil {

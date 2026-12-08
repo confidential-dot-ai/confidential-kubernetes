@@ -20,9 +20,10 @@ import (
 //
 // The container has no root to measure yet, so an fsVerityFile rule is judged
 // on its source and read-only mode alone; the start check decides the digest.
-// The runtime skips that check when this plugin does not answer it, so the
-// runtime wrapper starts every container validated here only once that check
-// admitted it (startrecords.go).
+// The runtime skips that check while this plugin is disconnected, and a
+// runtime that predates the NRI failure policy also skips it when this plugin
+// does not answer in time, so the runtime wrapper starts every container
+// validated here only once that check admitted it (startrecords.go).
 func (p *plugin) ValidateContainerAdjustment(ctx context.Context, req *api.ValidateContainerAdjustmentRequest) error {
 	defer p.cvm().lockAdmission()()
 	if err := p.cvm().refuseLapsedRuntime(); err != nil {
