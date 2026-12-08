@@ -121,6 +121,15 @@ func TestRouterNginxProxyProtocol(t *testing.T) {
 		router.assertBackendNeverSaw(t, "headerless")
 	})
 
+	t.Run("a directory redirect names no port", func(t *testing.T) {
+		for port, path := range map[uint16]string{8443: "/.well-known/c8s", 8080: "/.well-known/acme-challenge"} {
+			resp := router.get(t, viaOther, port, nil, path, "")
+			if resp.err != nil || resp.status != http.StatusMovedPermanently || resp.location != path+"/" {
+				t.Errorf("GET %s via %d = %d, Location %q, %v, want 301 to %s/", path, port, resp.status, resp.location, resp.err, path)
+			}
+		}
+	})
+
 	t.Run("a direct listener ignores the trusted CIDRs", func(t *testing.T) {
 		for addr, gateway := range map[netip.Addr]netip.Addr{viaTrusted: trusted.gateway, viaOther: other.gateway} {
 			resp := router.get(t, addr, 8443, nil, "/echo", "")
@@ -468,9 +477,10 @@ func startRouter(t *testing.T, image string, certs routerCerts, peers []string, 
 }
 
 type liveResponse struct {
-	status int
-	body   string
-	err    error
+	status   int
+	location string
+	body     string
+	err      error
 }
 
 // get sends one request on a fresh connection to addr:port, first writing
@@ -524,7 +534,7 @@ func (r *liveRouter) get(t *testing.T, addr netip.Addr, port uint16, header []by
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(resp.Body)
-	return liveResponse{status: resp.StatusCode, body: string(body), err: err}
+	return liveResponse{status: resp.StatusCode, location: resp.Header.Get("Location"), body: string(body), err: err}
 }
 
 // dial opens a connection to addr:port, writes header (a PROXY header, or
