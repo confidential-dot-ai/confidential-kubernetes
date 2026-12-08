@@ -86,17 +86,16 @@ func (b *stateOutput) Write(p []byte) (int, error) {
 	return b.buffer.Write(p)
 }
 
-// requireVerityStart holds a container whose create admission judged an
-// fsVerityFile bind without its digest to the start check that measures it:
-// the runtime skips that check when the plugin does not answer, and the
-// create's grants were written already. Every node role, pod CVM or not.
-func (w Wrapper) requireVerityStart(g globals) error {
+// requireStartRecord holds a container create admission recorded to the start
+// check: the runtime skips that check when the plugin does not answer, and
+// the create's grants were written already. Every node role, pod CVM or not.
+func (w Wrapper) requireStartRecord(g globals) error {
 	id, ok := startedContainer(g.rest)
-	if !ok || !nriimagepolicy.VerityStartRecorded(w.VerityStartDir, id) {
+	if !ok || !nriimagepolicy.StartRecorded(w.StartRecordDir, id) {
 		return nil
 	}
 	if w.State == nil {
-		return errors.New("the runtime state needed to check the fs-verity start is unavailable")
+		return errors.New("the runtime state needed to check the start record is unavailable")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), podstart.Timeout)
 	defer cancel()
@@ -107,7 +106,7 @@ func (w Wrapper) requireVerityStart(g globals) error {
 	if state.ID != id || state.Status != specs.StateCreated || state.Pid <= 0 || int64(state.Pid) > math.MaxUint32 {
 		return errors.New("runtime state does not identify the requested created process")
 	}
-	return nriimagepolicy.ConsumeVerityStart(w.VerityStartDir, id, uint32(state.Pid))
+	return nriimagepolicy.ConsumeStartRecord(w.StartRecordDir, id, uint32(state.Pid))
 }
 
 // refuseUncheckedRun refuses a create-and-start of a container whose start
@@ -117,8 +116,8 @@ func (w Wrapper) refuseUncheckedRun(args []string) error {
 	if err != nil {
 		return err
 	}
-	if nriimagepolicy.VerityStartRecorded(w.VerityStartDir, id) {
-		return errors.New("a container whose fs-verity files the start check measures needs separate create and start")
+	if nriimagepolicy.StartRecorded(w.StartRecordDir, id) {
+		return errors.New("a container held to the start check needs separate create and start")
 	}
 	return nil
 }

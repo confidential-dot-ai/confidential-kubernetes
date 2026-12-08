@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -659,6 +660,24 @@ func TestNewPlugin_WorkloadClaimsWiring(t *testing.T) {
 				t.Fatalf("procRoot = %q, want %q", p.inventory.procRoot, tc.wantProcRoot)
 			}
 		})
+	}
+}
+
+// A runtime that honours failure policies fails a request this plugin does not
+// answer. The stub keeps the policy unexported, hence the reflection.
+func TestNewPluginFailsUnansweredRequests(t *testing.T) {
+	t.Setenv("NRI_PLUGIN_NAME", "")
+	cfg := &config{Policy: policyConfig{Mode: ModeFailClosed}, Mesh: meshRoles()}
+	p, err := newPlugin(cfg, &fakeContainerd{}, newPolicyStore(nil, localClock()), audit.NewLogger(), discardLogger())
+	if err != nil {
+		t.Fatalf("newPlugin: %v", err)
+	}
+	policy := reflect.ValueOf(p.stub).Elem().FieldByName("failurePolicy")
+	if !policy.IsValid() || policy.IsNil() {
+		t.Fatal("newPlugin set no NRI failure policy")
+	}
+	if !policy.Elem().FieldByName("FailRequest").Bool() {
+		t.Fatal("NRI failure policy FailRequest = false, want true")
 	}
 }
 

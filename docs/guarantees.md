@@ -53,10 +53,14 @@ policy keeps host namespaces away from tenant pods
 ([overview.md](overview.md#cvm-modes-and-hardware-platforms)).
 
 - **Admission plugin** (`nri-image-policy`): checks every container at
-  creation, adjustment validation, and start, and the runtime starts no
+  creation, adjustment validation, and start, and the runtime creates no
   container while it is disconnected: on the measured node image from boot, on
   `aks` from boot once an install has staged the node, and on `gke` once the
-  installer has run on that boot.
+  installer has run on that boot. The runtime skips the start check when the
+  plugin does not answer it in time. On the measured node image, `c8s-runc`
+  then refuses the start
+  ([node-exec-mode.md](node-exec-mode.md#start-records)). On `aks` and `gke`,
+  that start runs on the create-time verdict.
 - **Base allowlist**: the entries the plugin holds in its own boot config, so a
   node admits the platform before the TA is reachable.
 - **Host privilege**: the measured node image refuses host namespaces, binds,

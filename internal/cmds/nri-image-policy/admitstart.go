@@ -64,11 +64,15 @@ func (p *plugin) CreateContainer(ctx context.Context, pod *api.PodSandbox, ctr *
 
 // StartContainer tracks the container as running ahead of its admission, so a
 // KillRevoked that follows an allowlist newer than the one admitStart read
-// still sees it. A refused start never runs and leaves the running set.
+// still sees it. A refusal the runtime received leaves the running set. One
+// it abandoned does not: the runtime may have started the container anyway,
+// and only the runtime wrapper's start record stops that (startrecords.go).
 func (p *plugin) StartContainer(ctx context.Context, pod *api.PodSandbox, ctr *api.Container) error {
 	p.running.add(pod, ctr)
 	if err := p.admitStart(ctx, pod, ctr); err != nil {
-		p.running.remove(ctr.GetId())
+		if ctx.Err() == nil {
+			p.running.remove(ctr.GetId())
+		}
 		return err
 	}
 	return nil
@@ -77,7 +81,10 @@ func (p *plugin) StartContainer(ctx context.Context, pod *api.PodSandbox, ctr *a
 // admitStart runs before task.Start/execve. Its environment is the final
 // persisted OCI spec, unlike CreateContainer (or adjustment validation), which
 // precedes other plugins and runtime CDI injection. Start updates cannot edit
-// argv/env. Failed checks leave no admitted-container evidence. It is the
+// argv/env. Failed checks leave no admitted-container evidence. A call the
+// runtime abandoned after the checks passed leaves what they recorded, such as
+// the inventory record and the mesh exits and note, but no start grant and no
+// released start record. It is the
 // first check with a container root, so it measures fs-verity digests.
 func (p *plugin) admitStart(ctx context.Context, pod *api.PodSandbox, ctr *api.Container) error {
 	defer p.cvm().lockAdmission()()
@@ -120,7 +127,16 @@ func (p *plugin) admitStart(ctx context.Context, pod *api.PodSandbox, ctr *api.C
 	if err := p.cvm().finishStart(ctx, pod, ctr, credentialSource); err != nil {
 		return err
 	}
-	return p.releaseVerityStart(ctr)
+	// A call the runtime abandoned grants nothing. It keeps what the checks
+	// recorded: the runtime may have started the container anyway.
+	err = ctx.Err()
+	if err == nil {
+		err = p.releaseStart(ctr)
+	}
+	if err != nil {
+		delete(p.podStarts, ctr.GetId())
+	}
+	return err
 }
 
 // admitContainer refuses a start the image policy denies.

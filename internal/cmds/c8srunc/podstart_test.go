@@ -158,43 +158,43 @@ func TestRuntimeStateIsBounded(t *testing.T) {
 	}
 }
 
-var verityStartID = strings.Repeat("c", 64)
+var startRecordID = strings.Repeat("c", 64)
 
-// verityStartWrapper is a node's locked wrapper whose runtime reports
-// verityStartID created as pid 1234, with admission's records under dir.
-func verityStartWrapper(rec *recorder, stderr *bytes.Buffer, dir string) Wrapper {
+// startRecordWrapper is a node's locked wrapper whose runtime reports
+// startRecordID created as pid 1234, with admission's records under dir.
+func startRecordWrapper(rec *recorder, stderr *bytes.Buffer, dir string) Wrapper {
 	w := lockedWrapper(rec, stderr)
-	w.VerityStartDir = dir
+	w.StartRecordDir = dir
 	w.State = func(context.Context, string, []string) (specs.State, error) {
 		state := createdPodState()
-		state.ID = verityStartID
+		state.ID = startRecordID
 		return state, nil
 	}
 	return w
 }
 
-// writeVerityStart writes the record admission keeps for verityStartID,
+// writeStartRecord writes the record admission keeps for startRecordID,
 // naming pid.
-func writeVerityStart(t *testing.T, dir, pid string) {
+func writeStartRecord(t *testing.T, dir, pid string) {
 	t.Helper()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, verityStartID), []byte(`{"verityStart":[["`+pid+`"]]}`), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, startRecordID), []byte(`{"verityStart":[["`+pid+`"]]}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 }
 
-// A container whose create admission left an fs-verity digest to the start
-// check starts only on that check's admission of its created process, once;
-// a node start the plugin missed is refused.
-func TestVerityStartNeedsTheStartCheck(t *testing.T) {
+// A node container create admission validated, fs-verity bind or not, starts
+// only on the start check's admission of its created process, once; a start
+// the plugin missed is refused.
+func TestStartRecordNeedsTheStartCheck(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		record  string
 		started bool
 	}{
-		{"no fs-verity bind", "", true},
+		{"no record", "", true},
 		{"start check missed", "0", false},
 		{"another process admitted", "4321", false},
 		{"this process admitted", "1234", true},
@@ -202,15 +202,18 @@ func TestVerityStartNeedsTheStartCheck(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := filepath.Join(t.TempDir(), "starts")
 			if tc.record != "" {
-				writeVerityStart(t, dir, tc.record)
+				writeStartRecord(t, dir, tc.record)
 			}
 			rec, stderr := &recorder{}, &bytes.Buffer{}
-			w := verityStartWrapper(rec, stderr, dir)
-			w.Run([]string{"c8s-runc", "start", verityStartID})
+			w := startRecordWrapper(rec, stderr, dir)
+			w.Run([]string{"c8s-runc", "start", startRecordID})
 			if rec.called != tc.started {
 				t.Fatalf("start with record %q reached runtime = %t, want %t: %s", tc.record, rec.called, tc.started, stderr)
 			}
-			if _, err := os.Stat(filepath.Join(dir, verityStartID)); tc.started && tc.record != "" && !os.IsNotExist(err) {
+			if !tc.started && !strings.Contains(stderr.String(), "no start check admitted this process") {
+				t.Fatalf("start with record %q refused for another reason: %s", tc.record, stderr)
+			}
+			if _, err := os.Stat(filepath.Join(dir, startRecordID)); tc.started && tc.record != "" && !os.IsNotExist(err) {
 				t.Fatalf("admitted start left its record: %v", err)
 			}
 		})
@@ -219,35 +222,35 @@ func TestVerityStartNeedsTheStartCheck(t *testing.T) {
 
 // A record another user could have written, a runtime that cannot identify
 // the created process, and a create-and-start in one step are refused.
-func TestVerityStartRefusals(t *testing.T) {
+func TestStartRecordRefusals(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		change func(t *testing.T, w *Wrapper, dir string)
 		args   []string
 	}{
 		{"record others can write", func(t *testing.T, _ *Wrapper, dir string) {
-			if err := os.Chmod(filepath.Join(dir, verityStartID), 0o666); err != nil {
+			if err := os.Chmod(filepath.Join(dir, startRecordID), 0o666); err != nil {
 				t.Fatal(err)
 			}
-		}, []string{"start", verityStartID}},
+		}, []string{"start", startRecordID}},
 		{"failed state query", func(_ *testing.T, w *Wrapper, _ string) {
 			w.State = func(context.Context, string, []string) (specs.State, error) {
 				return specs.State{}, errors.New("state unavailable")
 			}
-		}, []string{"start", verityStartID}},
+		}, []string{"start", startRecordID}},
 		{"process already running", func(_ *testing.T, w *Wrapper, _ string) {
 			w.State = func(context.Context, string, []string) (specs.State, error) {
 				state := createdPodState()
-				state.ID, state.Status = verityStartID, specs.StateRunning
+				state.ID, state.Status = startRecordID, specs.StateRunning
 				return state, nil
 			}
-		}, []string{"start", verityStartID}},
+		}, []string{"start", startRecordID}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := filepath.Join(t.TempDir(), "starts")
-			writeVerityStart(t, dir, "1234")
+			writeStartRecord(t, dir, "1234")
 			rec, stderr := &recorder{}, &bytes.Buffer{}
-			w := verityStartWrapper(rec, stderr, dir)
+			w := startRecordWrapper(rec, stderr, dir)
 			tc.change(t, &w, dir)
 			if code := w.Run(append([]string{"c8s-runc"}, tc.args...)); code != exitDenied || rec.called {
 				t.Fatalf("refusal reached runtime: code=%d stderr=%s", code, stderr)
@@ -258,16 +261,54 @@ func TestVerityStartRefusals(t *testing.T) {
 
 // A single run never reaches the start check, so a container held to it
 // needs separate create and start.
-func TestVerityStartRefusesRun(t *testing.T) {
+func TestStartRecordRefusesRun(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "starts")
-	writeVerityStart(t, dir, "0")
+	writeStartRecord(t, dir, "0")
 	rec, stderr := &recorder{}, &bytes.Buffer{}
-	w := verityStartWrapper(rec, stderr, dir)
+	w := startRecordWrapper(rec, stderr, dir)
 	bundle := bundleDirWith(t, workloadBundle())
-	if code := w.Run([]string{"c8s-runc", "run", "--bundle", bundle, verityStartID}); code != exitDenied || rec.called {
+	if code := w.Run([]string{"c8s-runc", "run", "--bundle", bundle, startRecordID}); code != exitDenied || rec.called {
 		t.Fatalf("run of a container held to the start check reached runtime: code=%d stderr=%s", code, stderr)
 	}
 	if !strings.Contains(stderr.String(), "separate create and start") {
 		t.Fatalf("run refused for another reason: %s", stderr)
+	}
+}
+
+// A pod CVM container starts only with both the pod start grant and a start
+// record released for its created process.
+func TestPodStartNeedsGrantAndStartRecord(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		record  string
+		granted bool
+		started bool
+	}{
+		{name: "start check missed", record: "0", granted: true},
+		{name: "no grant", record: "1234"},
+		{name: "granted and released", record: "1234", granted: true, started: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "starts")
+			writeStartRecord(t, dir, tc.record)
+			rec, stderr := &recorder{}, &bytes.Buffer{}
+			w := podWrapper(rec, stderr)
+			w.StartRecordDir = dir
+			w.State = func(context.Context, string, []string) (specs.State, error) {
+				state := createdPodState()
+				state.ID = startRecordID
+				return state, nil
+			}
+			if tc.granted {
+				w.ConsumeStart = func(context.Context, string, podstart.Request) error { return nil }
+			}
+			w.Run([]string{"c8s-runc", "start", startRecordID})
+			if rec.called != tc.started {
+				t.Fatalf("pod start with record %q, granted %t reached runtime = %t, want %t: %s", tc.record, tc.granted, rec.called, tc.started, stderr)
+			}
+			if tc.granted && !tc.started && !strings.Contains(stderr.String(), "no start check admitted this process") {
+				t.Fatalf("pod start with record %q refused for another reason: %s", tc.record, stderr)
+			}
+		})
 	}
 }

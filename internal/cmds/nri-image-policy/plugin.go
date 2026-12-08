@@ -69,9 +69,9 @@ type plugin struct {
 	// nodeServiceGrants records the containers admission admitted as a node
 	// service, for the runtime wrapper (nodeservicegrants.go).
 	nodeServiceGrants *grantRecords
-	// verityStarts records the containers whose start waits on the start
-	// check's fs-verity measurement (veritystarts.go).
-	verityStarts *grantRecords
+	// startRecords records the containers whose start waits on the start
+	// check (startrecords.go).
+	startRecords *grantRecords
 
 	// mesh is the mesh gate (meshgate.go), under the mesh policy the measured
 	// config carries.
@@ -180,12 +180,14 @@ func newPlugin(
 	// records are kept whatever the base declares.
 	p.capGrants = newCapabilityGrantRecords(CapabilityGrantDir)
 	p.nodeServiceGrants = newNodeServiceGrantRecords(NodeServiceGrantDir)
-	p.verityStarts = newVerityStartRecords(VerityStartDir)
+	p.startRecords = newStartRecords(StartRecordDir)
 
 	// Check if running as pre-installed plugin (containerd sets these env vars)
 	isPreInstalled := os.Getenv("NRI_PLUGIN_NAME") != ""
 
-	var opts []stub.Option
+	// A request this plugin does not answer fails (NRI v0.12.4+ runtimes).
+	// KeepConnected stays off: a dropped plugin exits and resynchronizes.
+	opts := []stub.Option{stub.WithFailurePolicy(&api.FailurePolicy{FailRequest: true})}
 	if cfg.podRole() {
 		opts = append(opts, stub.WithOnClose(p.disconnectPodStarts))
 	}
@@ -294,7 +296,7 @@ func (p *plugin) RemoveContainer(ctx context.Context, pod *api.PodSandbox, ctr *
 	p.execGrants.remove(ctr.GetId())
 	p.capGrants.remove(ctr.GetId())
 	p.nodeServiceGrants.remove(ctr.GetId())
-	p.verityStarts.remove(ctr.GetId())
+	p.startRecords.remove(ctr.GetId())
 	if p.inventory != nil {
 		p.inventory.remove(ctr.GetId())
 	}

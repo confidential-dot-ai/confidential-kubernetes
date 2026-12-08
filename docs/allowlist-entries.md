@@ -176,10 +176,10 @@ That judgement is never evidence: the inventory, admission history and the TA
 only ever see a measured digest. It is not a start either: a container with a
 bind an `fsVerityFile` rule names starts only once the start check admitted its
 created process, which `c8s-runc` requires on the measured node image
-([node-exec-mode.md](node-exec-mode.md#fs-verity-starts)), so a start the
+([node-exec-mode.md](node-exec-mode.md#start-records)), so a start the
 enforcer does not answer runs nothing. Installed enforcement has no such
 wrapper, and there a start the runtime sends while the enforcer is disconnected
-runs on the create-time judgement. A node-root file matches no `fsVerityFile`
+or timed out runs on the create-time judgement. A node-root file matches no `fsVerityFile`
 rule. Nothing is kept between checks: after an enforcer restart, and at each
 allowlist apply, the check of existing containers measures each running
 container again and, where `enforce_existing` applies, stops one whose file no

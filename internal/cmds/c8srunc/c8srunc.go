@@ -94,10 +94,9 @@ type Wrapper struct {
 	// NodeServiceGrantDir is where admission records the containers it
 	// admitted as a node service (nriimagepolicy.NodeServiceGrantDir).
 	NodeServiceGrantDir string
-	// VerityStartDir is where admission records the containers whose start
-	// waits on the start check's fs-verity measurement
-	// (nriimagepolicy.VerityStartDir).
-	VerityStartDir string
+	// StartRecordDir is where admission records the containers whose start
+	// waits on the start check (nriimagepolicy.StartRecordDir).
+	StartRecordDir string
 	// CopyDir is where the checked process of an allowed exec is copied, on a
 	// filesystem every node has writable.
 	CopyDir string
@@ -125,7 +124,7 @@ func New(stderr io.Writer) Wrapper {
 		ExecGrantDir:        nriimagepolicy.ExecGrantDir,
 		CapGrantDir:         nriimagepolicy.CapabilityGrantDir,
 		NodeServiceGrantDir: nriimagepolicy.NodeServiceGrantDir,
-		VerityStartDir:      nriimagepolicy.VerityStartDir,
+		StartRecordDir:      nriimagepolicy.StartRecordDir,
 		CopyDir:             "/run",
 		Stdin:               os.Stdin,
 		Exec:                syscall.Exec,
@@ -186,7 +185,7 @@ func (w Wrapper) Run(argv []string) int {
 		if err := w.requirePodStart(g); err != nil {
 			return w.deny(g, fmt.Sprintf("%s: %v", programName, err))
 		}
-		if err := w.requireVerityStart(g); err != nil {
+		if err := w.requireStartRecord(g); err != nil {
 			return w.deny(g, fmt.Sprintf("%s: %v", programName, err))
 		}
 	}
