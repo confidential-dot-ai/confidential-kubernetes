@@ -566,30 +566,27 @@ func verifyIdentityProof(proof *types.MeshIdentityProof, leaf *x509.Certificate,
 }
 
 // verifyCommittedChain requires the committed mesh leaf to be a currently
-// valid certificate issued by the committed CA (§5 step 5) — that CA chain is
-// what authenticates the leaf's body fields. Validity on both certificates
-// uses the same bounded NotBefore skew as every other cert-sourced path
-// (certutil.AuthenticateLeafBody). The CA here is transcript-derived, not
-// operator-pinned; --mesh-ca additionally pins it via the standard chain
+// valid router leaf issued by the committed CA (§5 step 5) — that CA chain is
+// what authenticates the leaf's body fields. The leaf is checked with
+// certutil.CheckRouterLeafValidity (bounded NotBefore skew, no NotAfter
+// allowance, and validity span <= certutil.MaxRouterLeafSpan); the CA uses the
+// shared certutil.AuthenticateLeafBody check. The CA here is transcript-derived,
+// not operator-pinned; --mesh-ca additionally pins it via the standard chain
 // check downstream.
 func verifyCommittedChain(leaf, ca *x509.Certificate) error {
 	if err := leaf.CheckSignatureFrom(ca); err != nil {
 		return fmt.Errorf("mesh leaf is not signed by the transcript-committed CA: %w", err)
 	}
 	now := time.Now()
-	for _, c := range []struct {
-		role string
-		cert *x509.Certificate
-	}{{"leaf", leaf}, {"CA", ca}} {
-		// The classification is deliberately unused on this path: the
-		// CheckSignatureFrom above already authenticated the leaf body against
-		// the CA, and the CA's own DER is hashed into the identity transcript
-		// the hardware evidence is bound to, so neither body rests on a
-		// self-signature. AuthenticateLeafBody is called here purely for the
-		// shared validity rule.
-		if _, err := certutil.AuthenticateLeafBody(c.cert, now); err != nil {
-			return fmt.Errorf("committed mesh %s: %w", c.role, err)
-		}
+	if err := certutil.CheckRouterLeafValidity(leaf, now); err != nil {
+		return fmt.Errorf("committed mesh leaf: %w", err)
+	}
+	// The classification is deliberately unused on this path: the CA's own DER
+	// is hashed into the identity transcript the hardware evidence is bound to.
+	// AuthenticateLeafBody is called here for the shared validity rule and
+	// self-signature check.
+	if _, err := certutil.AuthenticateLeafBody(ca, now); err != nil {
+		return fmt.Errorf("committed mesh CA: %w", err)
 	}
 	return nil
 }

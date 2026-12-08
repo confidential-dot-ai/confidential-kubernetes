@@ -491,6 +491,9 @@ func validateConfig(cfg config) error {
 	if cfg.routerCertTTL <= 0 || cfg.routerCertTTL >= cfg.allowlistNodeDelay {
 		return fmt.Errorf("--router-cert-ttl (%v) must be positive and shorter than --allowlist-node-delay (%v)", cfg.routerCertTTL, cfg.allowlistNodeDelay)
 	}
+	if cfg.routerCertTTL > certutil.MaxRouterLeafSpan {
+		return fmt.Errorf("--router-cert-ttl (%v) must not exceed %v (certutil.MaxRouterLeafSpan, the maximum router leaf validity span verifiers accept)", cfg.routerCertTTL, certutil.MaxRouterLeafSpan)
+	}
 	if cfg.maxRequestSize <= 0 {
 		return fmt.Errorf("--max-request-size must be positive")
 	}
