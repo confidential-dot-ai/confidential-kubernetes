@@ -189,7 +189,7 @@ on GKE ([guarantees](docs/guarantees.md#only-allowlisted-code-runs)).
   GKE it runs on SEV-SNP or TDX hardware you hold, beside the cluster
   ([a cloud cluster's TA](docs/cloud-ta.md)).
 - Helm 3, `kubectl`, and `crane` on PATH.
-- Go 1.27.3 or later to build the CLI (or automatic Go toolchain selection).
+- Go 1.27.4 or later to build the CLI (or automatic Go toolchain selection).
 
 ### Install
 
@@ -394,7 +394,7 @@ test/              Integration tests: docker-compose get-cert flow
 
 ## Build
 
-Requires Go 1.27.3 or later (or automatic Go toolchain selection).
+Requires Go 1.27.4 or later (or automatic Go toolchain selection).
 
 ```bash
 # Build the c8s binary for the host platform

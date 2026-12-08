@@ -1,8 +1,8 @@
 # The conformance image mesh-dialer: the mesh peer (tools/armtls-dial) on
 # PATH, so the steps run it in a pod that takes no file from the harness.
 # Build from the repository root so the tool's local module replacement resolves.
-# Bump: crane digest golang:1.27.3
-FROM golang:1.27.3@sha256:f24164268fc1e741bbdc0066dbadcf1c8426c5a8489f0729c02c3905a53032fd AS builder
+# Bump: crane digest golang:1.27.4
+FROM golang:1.27.4@sha256:6c84d962396dfb090cedb41e7ec9e9f979888641bb159a317a2bcb11c4f99bd5 AS builder
 
 WORKDIR /src
 COPY go.mod go.sum ./

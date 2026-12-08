@@ -242,7 +242,7 @@ exempt namespaces), which is one reason it is not the production shape.
 `AGENTS.md` and `docs/engineering-standards.md` own the rules. This section
 covers what they leave to discovery.
 
-**Checks.** Go 1.27.3. At the repository root run `make build`, `make test`
+**Checks.** Go 1.27.4. At the repository root run `make build`, `make test`
 (race, every module in `go.work`) and `make lint` (gofmt and vet), then
 `golangci-lint run` (CI pins 2.14.0; no make target runs it) and
 `make check-crd-chart`. The slim node build must compile too:
