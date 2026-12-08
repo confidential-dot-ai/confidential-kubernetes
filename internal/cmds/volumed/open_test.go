@@ -32,10 +32,11 @@ type fakeOps struct {
 
 	// honorCtx makes every op fail once its context is done.
 	honorCtx bool
-	// afterCryptOpen fires once the first privileged step has landed, and
-	// afterCryptClose once a teardown has removed the key, so an open can be
-	// raced against either.
+	// afterCryptOpen fires once the first privileged step has landed,
+	// beforeUnmount as a teardown starts and afterCryptClose once it has
+	// removed the key, so an open can be raced against each.
 	afterCryptOpen  func()
+	beforeUnmount   func()
 	afterCryptClose func()
 }
 
@@ -199,6 +200,9 @@ func (f *fakeOps) mount(ctx context.Context, op, source string, target *os.File,
 }
 
 func (f *fakeOps) Unmount(ctx context.Context, target string) error {
+	if f.beforeUnmount != nil {
+		f.beforeUnmount()
+	}
 	if err := f.ctxErr(ctx); err != nil {
 		return err
 	}
@@ -1424,6 +1428,38 @@ func TestAMappingThatRefusesToCloseStillHoldsItsDevice(t *testing.T) {
 	}
 	if pods := o.Pods(); len(pods) != 1 || pods[0].UID != testPodUID {
 		t.Fatalf("pods = %v, want the pod whose mapping refused to close", pods)
+	}
+}
+
+// A volume being closed has its mapping on the device until the teardown has
+// removed it, and keeps it when the teardown fails, so a conflicting open
+// arriving meanwhile is refused.
+func TestAVolumeBeingClosedStillHoldsItsDevice(t *testing.T) {
+	root, otherUID := conflictTree(t)
+	ops := newOps()
+	o := &Opener{Ops: ops, Targets: KubeletTargets{Root: root}}
+	closing := testMutableRequest(t)
+	if err := o.Open(t.Context(), closing); err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	arriving := testRequest(t)
+	arriving.Pod = testPod(otherUID)
+	arriving.Device = closing.Device
+
+	arrived := errors.New("no open arrived during the close")
+	arriveAsTheTeardownStarts := func() {
+		ops.beforeUnmount = nil
+		arrived = o.Open(t.Context(), arriving)
+	}
+	ops.beforeUnmount = arriveAsTheTeardownStarts
+	ops.failOn = "CryptClose"
+	o.Close(t.Context(), closing.Pod.UID, closing.Name)
+
+	if !errors.Is(arrived, ErrVolumeInUse) {
+		t.Fatalf("immutable open under a mutable volume being closed: got %v, want ErrVolumeInUse", arrived)
+	}
+	if o.Len() != 1 {
+		t.Fatalf("opener holds %d mounts, want only the mapping that refused to close", o.Len())
 	}
 }
 
