@@ -1157,6 +1157,8 @@ func TestChartRendersRouterTLSAndDiscovery(t *testing.T) {
 	// The cloud's tls.conf names the mesh leaf, which ta-attest's pinned
 	// --front-door-mode=ta attests.
 	server.assertDirective(t, "include", "/mnt/c8s-data/nginx/tls.conf")
+	server.assertDirective(t, "add_header_inherit", "merge")
+	server.assertDirective(t, "add_header", "Strict-Transport-Security", "$hsts", "always")
 	cfg.http.assertDirective(t, "absolute_redirect", "off")
 	files := renderedConfigMap(t, out, "c8s-router-nginx").Data
 	if got := files["tls.conf"]; got != "include /mnt/c8s-data/nginx/tls-ta.conf;\n" {
