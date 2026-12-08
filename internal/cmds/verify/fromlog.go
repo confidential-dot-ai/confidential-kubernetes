@@ -238,9 +238,24 @@ func verifyTAEvidence(ctx context.Context, cfg config, chain *published.Chain, e
 	return caCert, nil
 }
 
-// loadTAImages reads --ta-images.
+// loadTAImages reads --ta-images, accepting either a measurements config
+// (from 'c8s measurements derive') or a release's image manifest
+// (ta-manifest.json) directly.
 func loadTAImages(path string) (refvalues.ReferenceValues, error) {
-	images, err := cmdsutil.ImagePolicySource{File: path}.Values()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return refvalues.ReferenceValues{}, fmt.Errorf("--ta-images: %w", err)
+	}
+	var probe struct {
+		SchemaVersion string `json:"schema_version"`
+		Version       int    `json:"version"`
+	}
+	var images refvalues.ReferenceValues
+	if json.Unmarshal(data, &probe) == nil && probe.SchemaVersion == "" && probe.Version > 0 {
+		images, err = published.LoadTAImagesFromManifest(path, "", teetypes.FamilyUnknown)
+	} else {
+		images, err = cmdsutil.ImagePolicySource{File: path}.Values()
+	}
 	if err == nil && images.Empty() {
 		err = errors.New("it names no image")
 	}

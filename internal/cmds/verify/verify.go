@@ -199,6 +199,13 @@ manifest the router applied. Check it with exactly one of:
                          to bind its digest; add
                          --routes-floor REV:HEX to refuse a rollback.
 
+With --ta-images FILE (a measurements config or release ta-manifest.json), the
+router's published chain (/.well-known/c8s/log) and Trust Authority mesh CA
+evidence (/.well-known/c8s/ca-evidence) supply the mesh CA, node image pins,
+allowlist, policy pins and route digest. Identify the cluster with either
+--operator-keys FILE or --cluster-pin CLUSTER:GENESIS_HASH (mutually exclusive),
+and optionally pass --log-floor SEQ:HASH to refuse rollback or forks.
+
 Exit codes: 0 verified · 1 usage · 2 verification/policy failed · 3 evidence
 or collateral unavailable (unreachable / unparseable; AMD KDS or Intel PCS
 unreachable) · 4 partially verified (the evidence
@@ -252,9 +259,9 @@ responder chose).`,
 	f.StringVar(&cfg.clientDocument, "client-document", "", "file holding the exact client document the target Pod CVM was assigned; the leaf's client document digest must equal SHA-256 of these bytes. Requires --mesh-ca, since the Trust Authority's signature on the leaf is what vouches for the digest"+refusedWithKindTA)
 	f.StringVar(&cfg.workload, "workload", "", "expected matched-workload name on the target's leaf; requires --mesh-ca, since the Trust Authority's signature on the leaf is what vouches for the stamp (docs/armtls.md)"+refusedWithKindTA)
 	f.StringVar(&cfg.allowlistFile, "allowlist", "", "file holding the exact canonical allowlist bytes (as served by GET /allowlist); the leaf's stamped policy digest must equal SHA-256 of these bytes and the stamped name must resolve in the document. Requires --mesh-ca"+refusedWithKindTA)
-	f.StringVar(&cfg.taImages, "ta-images", "", "measurements config of the Trust Authority images you accept, as 'c8s measurements derive' writes it from a release's ta-guest manifest: derive every other input from the router, which publishes its Trust Authority's chain (/.well-known/c8s/log) and evidence over the mesh CA key (/.well-known/c8s/ca-evidence), then verify the router against them. Requires --operator-keys or --cluster-pin to identify the cluster; refuses the inputs it derives and the pins it would replace")
-	f.StringVar(&cfg.clusterPin, "cluster-pin", "", "with --ta-images: cluster identity pin as <cluster>:<genesis-hash-hex>, used instead of --operator-keys; requires the published chain's cluster name and genesis hash to match; mutually exclusive with --operator-keys, --pin-policy and --trust-operator")
-	f.StringVar(&cfg.logFloor, "log-floor", "", "with --ta-images: monotonic chain floor as <seq>:<hash-hex>; requires the Trust Authority's attested head to be at or past <seq> and the verified chain to hold <hash> at <seq> (prevents rollback or fork)")
+	f.StringVar(&cfg.taImages, "ta-images", "", "Trust Authority images you accept — either a measurements config (as 'c8s measurements derive' writes) or a release's ta-manifest.json directly: derive every other input from the router, which publishes its Trust Authority's chain (/.well-known/c8s/log) and evidence over the mesh CA key (/.well-known/c8s/ca-evidence), then verify the router against them. Requires --operator-keys or --cluster-pin to identify the cluster; refuses the inputs it derives and the pins it replaces (--mesh-ca, --image-policy-file, --allowlist, --route-digest, --pin-policy, --trust-operator)")
+	f.StringVar(&cfg.clusterPin, "cluster-pin", "", "requires --ta-images: cluster identity pin as <cluster>:<genesis-hash-hex>, used instead of --operator-keys; requires the published chain's cluster name and genesis hash to match (mutually exclusive with --operator-keys)")
+	f.StringVar(&cfg.logFloor, "log-floor", "", "requires --ta-images: monotonic chain floor as <seq>:<hash-hex>; requires the Trust Authority's attested head to be at or past <seq> and the verified chain to hold <hash> at <seq> (prevents rollback or fork)")
 	f.StringVar(&cfg.meshCA, "mesh-ca", "", "PEM bundle of the Trust Authority mesh CA; when set, the target's leaf must chain to it, which is what authenticates the reported sandbox ID. On attest-pq and attest-lb it is also what upgrades the chain anchor from responder-chosen (partial verdict) to verified"+refusedWithKindTA)
 	f.StringVar(&cfg.initDataHex, "init-data", "", "expected init-data digest: SHA-256 hex of the init-data document the target guest must carry. Verification fails unless the evidence commits exactly this digest")
 	f.BoolVar(&cfg.allowDebug, "allow-debug", false, "accept debug-enabled guests")

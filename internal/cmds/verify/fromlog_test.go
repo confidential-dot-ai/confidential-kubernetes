@@ -381,6 +381,54 @@ func TestDeriveFromLogFloor(t *testing.T) {
 	}
 }
 
+// --ta-images accepts a release ta-manifest.json directly through runFromLog
+// without requiring a separate 'c8s measurements derive' step.
+func TestRunFromLogWithTAManifest(t *testing.T) {
+	const snpSMP2Digest = "e7df3a8f1dbe619607154ce994c1f4d7299c539b120b5560e137f7787e4ece304f270c1444b47c863fde54bc863291d7"
+	c := newLogCluster(t)
+	// Rebuild genesis accepting the SMP2 launch digest from confos-snp-manifest.json.
+	payload, _ := json.Marshal(cdschain.Genesis{
+		Endpoints: []string{"ta.example:8443"}, Members: []string{pubPEM(t, c.operator)}, OperatorKeys: pubPEM(t, c.operator),
+		CAKey:    pubPEM(t, c.ca),
+		Accepted: []cdschain.Build{{Measurements: testutil.TAPinDocument(snpSMP2Digest, c.taLaunch), Version: "v1.0.0"}},
+	})
+	genesis, err := cdschain.Sign(c.operator, cdschain.Body{Cluster: "lane", Type: cdschain.TypeGenesis, Payload: payload})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.entries = []cdschain.Entry{genesis}
+	c.append(t, cdschain.TypeNodes, cdschain.Nodes{Nodes: c.nodes})
+	c.append(t, cdschain.TypePolicy, cdschain.Policy{Allowlist: c.policy})
+	c.append(t, cdschain.TypeRoutes, cdschain.Routes{Manifest: c.routes})
+	c.evidence.Genesis = genesis.Hash()
+
+	stubVerifyLocally(t, func(_ context.Context, _ string, _ json.RawMessage, params localverify.Params) (*teetypes.VerificationResult, *time.Time, error) {
+		want, _ := published.ReportData("lane", &c.ca.PublicKey, c.evidence.Genesis, c.evidence.Head, c.evidence.IssuedAt)
+		if string(params.ExpectedReportData) != string(want) {
+			return nil, nil, errors.New("the evidence binds other report data")
+		}
+		hostData := runtimemeasure.HostData([]byte(c.taLaunch))
+		return &teetypes.VerificationResult{SignatureValid: true, Platform: teetypes.PlatformSNP, ReportDataMatch: teetypes.Ptr(true),
+			Claims: teetypes.Claims{LaunchDigest: snpSMP2Digest, InitData: hostData[:]}}, nil, nil
+	})
+
+	srv := c.serve(t)
+	manifestPath := filepath.Join("..", "measurements", "testdata", "confos-snp-manifest.json")
+	pin := "lane:" + genesis.Hash().String()
+	cfg := config{
+		url:        srv.URL,
+		taImages:   manifestPath,
+		clusterPin: pin,
+		mode:       "attest-lb",
+		output:     "text",
+		timeout:    5 * time.Second,
+	}
+	var out, errOut bytes.Buffer
+	if code := runFromLog(t.Context(), cfg, &out, &errOut); code != exitNoEvidence || !strings.Contains(errOut.String(), "pin "+pin) {
+		t.Errorf("runFromLog(ta-manifest.json) = %d, %q; want %d with %q", code, errOut.String(), exitNoEvidence, "pin "+pin)
+	}
+}
+
 // Extend applies only the entries after the chain's head, and leaves the chain
 // as it was when the router serves a fork.
 func TestChainExtend(t *testing.T) {

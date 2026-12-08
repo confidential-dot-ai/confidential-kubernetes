@@ -152,14 +152,13 @@ Authority images you accept, which a release publishes, and nothing of the
 deployment:
 
 ```sh
-c8s measurements derive --tee tdx --out ta-images.json ta-guest
-c8s verify https://ROUTER_HOST --mode attest-lb --ta-images ta-images.json \
+c8s verify https://ROUTER_HOST --mode attest-lb --ta-images ta-manifest.json \
     --operator-keys operator-keys.pem
 ```
 
-`ta-guest` is the directory holding the `manifest.json` of the release's
-Trust Authority image, fetched as in
-[Derive the pins yourself](#derive-the-pins-yourself).
+`--ta-images` accepts a release's Trust Authority `manifest.json` directly
+(fetched as in [Derive the pins yourself](#derive-the-pins-yourself)), or a
+measurements config written by `c8s measurements derive --tee tdx --out ta-images.json ta-guest`.
 
 The run verifies the chain from its genesis under the rules replicas apply,
 and requires either `--operator-keys` or `--cluster-pin` to tie the chain to
@@ -168,33 +167,36 @@ their own):
 
 - `--operator-keys FILE` requires one of those operator keys to have signed the
   chain's genesis.
-- `--cluster-pin <cluster>:<genesis-hash-hex>` pins the cluster by its name and
-  the SHA-256 hash of its genesis entry directly, with no operator key file
-  needed. It is mutually exclusive with `--operator-keys`, `--pin-policy` and
-  `--trust-operator`. Every successful `--ta-images` run prints `pin <cluster>:<genesis-hash>`
-  on stderr so you can record and reuse it on subsequent checks:
+- `--cluster-pin <cluster>:<genesis-hash-hex>` (requires `--ta-images`, mutually
+  exclusive with `--operator-keys`) pins the cluster by its name and the SHA-256
+  hash of its genesis entry directly, with no operator key file needed. On first
+  use, obtain the initial pin from an initial verification with
+  `--operator-keys` or out-of-band from the cluster's genesis record. Once the
+  chain and Trust Authority evidence are verified (before the router verdict
+  runs), every `--ta-images` run prints `pin <cluster>:<genesis-hash>` on stderr
+  so you can record and reuse it on subsequent checks:
 
 ```sh
-c8s verify https://ROUTER_HOST --mode attest-lb --ta-images ta-images.json \
+c8s verify https://ROUTER_HOST --mode attest-lb --ta-images ta-manifest.json \
     --cluster-pin my-cluster:<GENESIS_HASH_HEX>
 ```
 
 To prevent a router from rolling back to an older attested head or serving a
 forked chain that drops an entry you already saw, add `--log-floor <seq>:<hash-hex>`
-(with either `--cluster-pin` or `--operator-keys`). The verifier requires the
-Trust Authority's attested head to be at or past `<seq>` and the verified chain
-to hold `<hash-hex>` at `<seq>`.
+(requires `--ta-images`, works with either `--cluster-pin` or `--operator-keys`).
+The verifier requires the Trust Authority's attested head to be at or past
+`<seq>` and the verified chain to hold `<hash-hex>` at `<seq>`.
 
 The run then requires the evidence to name that genesis and a head the chain holds,
 to carry exactly one CA certificate, of the genesis CA key, to verify against
 a build the chain accepts whose image `--ta-images` names, and to be at most
 30 minutes old. A router serves the chain only with route publication on
 ([ta-ha.md](ta-ha.md#public-chain-and-mesh-ca-evidence)). It then runs the router check above
-with the mesh CA, node image pins, allowlist and route digest of the chain in
-place of `--mesh-ca`, `--image-policy-file`, `--allowlist` and
-`--route-digest`, which it refuses beside `--ta-images`. The verdict says the
-router is your cluster's and runs code its Trust Authority, of an accepted
-image, admits.
+with the mesh CA, node image pins, allowlist, policy pins and route digest of
+the chain in place of `--mesh-ca`, `--image-policy-file`, `--allowlist`,
+`--route-digest`, `--pin-policy` and `--trust-operator`, all of which
+`--ta-images` refuses beside it. The verdict says the router is your cluster's
+and runs code its Trust Authority, of an accepted image, admits.
 
 ## Require a current Intel TCB on TDX
 
