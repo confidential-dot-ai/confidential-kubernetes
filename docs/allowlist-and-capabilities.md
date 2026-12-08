@@ -66,7 +66,9 @@ NRI failure policy, when the plugin does not answer in time. On the measured
 node image, the runtime refuses a start the plugin does not answer in time,
 and `c8s-runc` refuses a start whose check was skipped
 ([node-exec-mode.md](node-exec-mode.md#start-records)). Installed enforcement
-has no such wrapper, so there a skipped start runs on the create-time verdict.
+has no such wrapper, so there a skipped start runs on the create-time verdict
+until the plugin stops the container: at once after a timeout, and at its next
+synchronization for a start sent while it was disconnected.
 Before the first
 pull lands only the base allowlist admits — the entries the plugin carries in
 its own boot config ([Bootstrap](#bootstrap)); `nriImagePolicy.policy.mode:

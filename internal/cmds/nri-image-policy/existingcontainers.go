@@ -55,6 +55,7 @@ func (p *plugin) Synchronize(ctx context.Context, pods []*api.PodSandbox, ctrs [
 		return nil, err
 	}
 	p.trackRunning(pods, ctrs)
+	p.stopUnchecked(ctx, cfg, pods, ctrs)
 	p.cvm().noteRegistration(freshRegistration)
 
 	// If not ready yet, defer recovery and the startup check until the Trust Authority init
@@ -112,6 +113,48 @@ func (p *plugin) trackRunning(pods []*api.PodSandbox, ctrs []*api.Container) {
 		p.running.add(pod, ctr)
 	}
 }
+
+// stopUnchecked stops each running container whose start record no start
+// check released: the runtime started it without one where no runtime wrapper
+// refuses that start, while this plugin was disconnected or, on a runtime that
+// predates the NRI failure policy, timed out; or it started around the
+// wrapper. The record is evidence of its own, so the stop waits for no
+// allowlist.
+func (p *plugin) stopUnchecked(ctx context.Context, cfg *config, pods []*api.PodSandbox, ctrs []*api.Container) {
+	podByID := podsByID(pods)
+	for _, ctr := range ctrs {
+		pod := podByID[ctr.GetPodSandboxId()]
+		if pod == nil || ctr.GetState() != api.ContainerState_CONTAINER_RUNNING {
+			continue
+		}
+		unchecked, err := p.startUnchecked(ctr)
+		if !unchecked {
+			continue
+		}
+		if err != nil {
+			p.logger.Error("cannot read a running container's start record; treating its start as unchecked",
+				"namespace", pod.GetNamespace(), "pod", pod.GetName(), "container", ctr.GetName(), "error", err)
+		}
+		p.stopUncheckedStart(ctx, cfg, pod, ctr)
+	}
+}
+
+// stopUncheckedStart stops a container that may run without a completed start
+// check, under checkExisting's gates, and leaves it marked for every recheck
+// if the stop fails.
+func (p *plugin) stopUncheckedStart(ctx context.Context, cfg *config, pod *api.PodSandbox, ctr *api.Container) {
+	if cfg.isExemptNamespace(pod.GetNamespace()) || !cfg.allowlistRevokesRunning() {
+		p.logger.Warn("leaving a running container that started without a completed start check",
+			"namespace", pod.GetNamespace(), "pod", pod.GetName(), "container", ctr.GetName(),
+			"exempt_namespace", cfg.isExemptNamespace(pod.GetNamespace()), "enforcing", cfg.allowlistRevokesRunning())
+		return
+	}
+	if !p.stopRunning(ctx, pod, ctr, uncheckedStart) {
+		p.running.markUnchecked(ctr.GetId())
+	}
+}
+
+const uncheckedStart = "started without a completed start check"
 
 // recoverExisting takes every sandbox running when this enforcer connected
 // back under the mesh gate, or refuses it for its life.
@@ -277,6 +320,11 @@ func (p *plugin) checkExisting(ctx context.Context, cfg *config, pods []*api.Pod
 		if p.escalateOnRestart() {
 			p.boot.fatalExisting(pod, ctr)
 		}
+		// Off the running set since the snapshot: stopUnchecked stopped it, or
+		// it exited.
+		if ctr.GetState() == api.ContainerState_CONTAINER_RUNNING && !p.running.contains(ctr.GetId()) {
+			continue
+		}
 		if p.stopRunning(ctx, pod, ctr, denial) {
 			killed++
 		} else {
@@ -310,7 +358,9 @@ func (p *plugin) KillRevoked(ctx context.Context) {
 		imageRef, err := p.cvm().imageOf(c.pod, c.ctr)
 		verdict := verdictDeny
 		denial := ""
-		if err == nil {
+		if c.unchecked {
+			denial = uncheckedStart
+		} else if err == nil {
 			verdict, denial = p.checkContainer(ctx, cfg, c.pod, c.ctr, imageRef)
 		} else {
 			denial = err.Error()

@@ -147,8 +147,8 @@ The node role keeps its existing admission path.
 On every role, a container starts only once the start check admitted it. The
 runtime refuses a start the plugin does not answer in time, which also
 disconnects the plugin until it registers again. While it is disconnected the
-runtime skips the check, so the wrapper enforces it. Adjustment validation, whose refusal always fails the
-create, records every container it admits under
+runtime skips the check, so the wrapper enforces it. Adjustment validation,
+whose refusal always fails the create, records every container it admits under
 `/run/nri-image-policy-verity-starts`. The start check, once it admitted the
 start, records the created PID there. A start check whose runtime call has
 already ended records nothing. On `start` the wrapper reads the persisted runc
@@ -168,6 +168,20 @@ plugin restart keeps them. A record swept while the runtime reported its
 container as unknown does not come back: if a later containerd restart reports
 that container as created, the wrapper refuses its start, and the kubelet
 creates the container again.
+
+Where no wrapper runs, as on `aks` and `gke`, nothing consumes a record. When
+the plugin synchronizes, it stops each running container whose record names no
+PID: that container started without a completed start check. On the measured
+node image the wrapper removes the record of each start it lets through, so
+such a container started around the wrapper and is stopped too. A running
+container with a released record, or with none, keeps running. The stop
+follows the startup check's rules: it needs `policy.enforce_existing`, only logs
+in audit mode, and spares exempt namespaces. It waits for no allowlist. A start
+check the runtime abandons on a timeout stops its container the same way at
+once, before the dropped plugin exits; a runtime that honours the NRI failure
+policy refuses that start as well. A plugin the runtime dropped synchronizes
+again once systemd restarts it on the measured node image, and only at the next
+containerd restart on `aks` and `gke`.
 
 The start check also measures the files of an `fsVerityFile` bind, which create
 admission judges on its source alone.

@@ -1,13 +1,17 @@
 package nriimagepolicy
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/containerd/nri/pkg/api"
 )
@@ -65,6 +69,7 @@ func TestStartRecordFollowsTheStartCheck(t *testing.T) {
 			if got := startRecord(t, dir, app.Id); !slices.Equal(got, []string{"0"}) {
 				t.Fatalf("record after validation = %v, want [0]", got)
 			}
+			recordingStops(p, false)
 			app.Args = tc.argv
 			err := p.StartContainer(tc.ctx, pod, app)
 			if (err != nil) != tc.refused || (tc.cause != nil && !errors.Is(err, tc.cause)) {
@@ -113,8 +118,8 @@ func TestUndoneCreateLeavesNoStartRecord(t *testing.T) {
 }
 
 // A refusal the runtime received takes the container off the running set. One
-// it abandoned keeps it there for KillRevoked, since the runtime may have
-// started it.
+// it abandoned, whose stop fails, stays there for KillRevoked, since the
+// runtime may have started it.
 func TestRefusedStartTracking(t *testing.T) {
 	expired, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -128,6 +133,7 @@ func TestRefusedStartTracking(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p, _, pod, app := startRecordPlugin(t)
+			recordingStops(p, true)
 			app.Args = []string{"/bin/other"}
 			if err := p.StartContainer(tc.ctx, pod, app); err == nil {
 				t.Fatalf("StartContainer(%s) = nil, want refused", tc.name)
@@ -256,6 +262,220 @@ func TestSynchronizeSweepsStartRecords(t *testing.T) {
 		if _, err := os.Lstat(path); err != nil {
 			t.Errorf("Synchronize removed %s: %v", path, err)
 		}
+	}
+}
+
+// writeStartRecord writes record as containerID's start record, in any shape.
+func writeStartRecord(t *testing.T, p *plugin, containerID string, record [][]string) {
+	t.Helper()
+	data, err := json.Marshal(map[string][][]string{p.startRecords.jsonKey: record})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(p.startRecords.dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(p.startRecords.dir, containerID), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func recordingStops(p *plugin, fail bool) *[]string {
+	var stopped []string
+	p.containerd = &fakeContainerd{stop: func(_ context.Context, id string) error {
+		stopped = append(stopped, id)
+		if fail {
+			return errors.New("kill not delivered")
+		}
+		return nil
+	}}
+	return &stopped
+}
+
+const leftUnchecked = "leaving a running container that started without a completed start check"
+
+// Synchronize stops a running container whose start record no start check
+// released, under checkExisting's gates, and leaves every other container.
+func TestSynchronizeStopsUncheckedRunning(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		state   api.ContainerState
+		record  [][]string // nil for none
+		policy  func(*policyConfig)
+		unsafe  bool // record writable by others
+		denied  bool // the allowlist denies it too
+		stopped bool
+		left    bool // logged as left running
+	}{
+		{name: "pending", record: [][]string{{"0"}}, stopped: true},
+		{name: "unreadable", record: [][]string{{"42"}}, unsafe: true, stopped: true},
+		{name: "empty", record: [][]string{}, stopped: true},
+		{name: "two_entries", record: [][]string{{"42"}, {"42"}}, stopped: true},
+		{name: "two_fields", record: [][]string{{"42", "42"}}, stopped: true},
+		{name: "not_a_pid", record: [][]string{{"x"}}, stopped: true},
+		{name: "pid_out_of_range", record: [][]string{{"4294967296"}}, stopped: true},
+		{name: "pending_audit", record: [][]string{{"0"}}, policy: func(c *policyConfig) { c.Mode = ModeAudit }, left: true},
+		{name: "pending_enforce_existing_off", record: [][]string{{"0"}}, policy: func(c *policyConfig) { c.EnforceExisting = false }, left: true},
+		{name: "pending_exempt_namespace", record: [][]string{{"0"}}, policy: func(c *policyConfig) { c.ExemptNamespaces = []string{"default"} }, left: true},
+		{name: "released", record: [][]string{{"42"}}},
+		{name: "released_denied", record: [][]string{{"42"}}, denied: true, stopped: true},
+		{name: "pending_denied", record: [][]string{{"0"}}, denied: true, stopped: true},
+		{name: "no_record"},
+		{name: "created_pending", state: api.ContainerState_CONTAINER_CREATED, record: [][]string{{"0"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, dir, pod, app := startRecordPlugin(t)
+			var logs bytes.Buffer
+			p.logger = slog.New(slog.NewTextHandler(&logs, nil))
+			app.State = api.ContainerState_CONTAINER_RUNNING
+			if tc.state != api.ContainerState_CONTAINER_UNKNOWN {
+				app.State = tc.state
+			}
+			p.startRecords.remove(app.Id)
+			if tc.record != nil {
+				writeStartRecord(t, p, app.Id, tc.record)
+			}
+			if tc.unsafe {
+				if err := os.Chmod(filepath.Join(dir, app.Id), 0o666); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.policy != nil {
+				tc.policy(&p.cfg.Policy)
+			}
+			if tc.denied {
+				app.Args = []string{"/bin/other"}
+			}
+			stopped := recordingStops(p, false)
+			if _, err := p.Synchronize(t.Context(), []*api.PodSandbox{pod}, []*api.Container{app}); err != nil {
+				t.Fatalf("Synchronize(%s) = %v", tc.name, err)
+			}
+			want := []string(nil)
+			if tc.stopped {
+				want = []string{app.Id}
+			}
+			if !slices.Equal(*stopped, want) {
+				t.Errorf("Synchronize(%s) stopped %v, want %v", tc.name, *stopped, want)
+			}
+			wantTracked := tc.state != api.ContainerState_CONTAINER_CREATED && !tc.stopped
+			if got := p.running.contains(app.Id); got != wantTracked {
+				t.Errorf("running.contains after Synchronize(%s) = %t, want %t", tc.name, got, wantTracked)
+			}
+			if got := strings.Contains(logs.String(), leftUnchecked); got != tc.left {
+				t.Errorf("Synchronize(%s) logged %q = %t, want %t", tc.name, leftUnchecked, got, tc.left)
+			}
+		})
+	}
+}
+
+// A start the runtime abandoned may still run where no wrapper refuses it, so
+// the plugin stops it at once, under checkExisting's gates. A stop that fails
+// leaves it marked for every recheck.
+func TestAbandonedStartIsStopped(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		policy   func(*policyConfig)
+		failStop bool
+		stopped  bool
+	}{
+		{name: "enforce", stopped: true},
+		{name: "stop_fails", failStop: true},
+		{name: "audit", policy: func(c *policyConfig) { c.Mode = ModeAudit }},
+		{name: "enforce_existing_off", policy: func(c *policyConfig) { c.EnforceExisting = false }},
+		{name: "exempt_namespace", policy: func(c *policyConfig) { c.ExemptNamespaces = []string{"default"} }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, _, pod, app := startRecordPlugin(t)
+			if tc.policy != nil {
+				tc.policy(&p.cfg.Policy)
+			}
+			stopped := recordingStops(p, tc.failStop)
+			expired, cancel := context.WithCancel(t.Context())
+			cancel()
+			_ = p.StartContainer(expired, pod, app)
+			wantAttempts := []string(nil)
+			if tc.stopped || tc.failStop {
+				wantAttempts = []string{app.Id}
+			}
+			if !slices.Equal(*stopped, wantAttempts) {
+				t.Errorf("StartContainer(%s, abandoned) stopped %v, want %v", tc.name, *stopped, wantAttempts)
+			}
+			if got := p.running.contains(app.Id); got == tc.stopped {
+				t.Errorf("running.contains after StartContainer(%s, abandoned) = %t, want %t", tc.name, got, !tc.stopped)
+			}
+			if !tc.failStop {
+				return
+			}
+			p.KillRevoked(t.Context())
+			if want := []string{app.Id, app.Id}; !slices.Equal(*stopped, want) {
+				t.Errorf("stops after a failed stop and KillRevoked = %v, want %v", *stopped, want)
+			}
+		})
+	}
+}
+
+// A start the runtime abandoned keeps its record unreleased, so the plugin
+// that registers next stops the container if this one could not.
+func TestAbandonedStartIsStoppedAtNextSynchronize(t *testing.T) {
+	p, dir, pod, app := startRecordPlugin(t)
+	recordingStops(p, true)
+	expired, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := p.StartContainer(expired, pod, app); err == nil {
+		t.Fatal("StartContainer(abandoned) = nil, want refused")
+	}
+	next, _, _, _ := startRecordPlugin(t)
+	next.startRecords = newStartRecords(dir)
+	stopped := recordingStops(next, false)
+	app.State = api.ContainerState_CONTAINER_RUNNING
+	if _, err := next.Synchronize(t.Context(), []*api.PodSandbox{pod}, []*api.Container{app}); err != nil {
+		t.Fatalf("Synchronize = %v", err)
+	}
+	if !slices.Equal(*stopped, []string{app.Id}) {
+		t.Errorf("Synchronize after an abandoned start stopped %v, want [%s]", *stopped, app.Id)
+	}
+}
+
+// A stop Synchronize could not deliver is retried at the next recheck, though
+// the allowlist admits the container.
+func TestUncheckedStopIsRetried(t *testing.T) {
+	p, _, pod, app := startRecordPlugin(t)
+	app.State = api.ContainerState_CONTAINER_RUNNING
+	stopped := recordingStops(p, true)
+	if _, err := p.Synchronize(t.Context(), []*api.PodSandbox{pod}, []*api.Container{app}); err != nil {
+		t.Fatalf("Synchronize = %v", err)
+	}
+	p.KillRevoked(t.Context())
+	if want := []string{app.Id, app.Id}; !slices.Equal(*stopped, want) {
+		t.Errorf("stops after Synchronize and KillRevoked = %v, want %v", *stopped, want)
+	}
+}
+
+// The runtime drops the plugin with the start it abandoned, so Run returns
+// only once that start's stop is delivered.
+func TestRunWaitsForAbandonedStartStop(t *testing.T) {
+	p, _, pod, app := startRecordPlugin(t)
+	p.stub = &fakeStub{}
+	stopping, release := make(chan struct{}), make(chan struct{})
+	p.containerd = &fakeContainerd{stop: func(context.Context, string) error {
+		close(stopping)
+		<-release
+		return nil
+	}}
+	expired, cancel := context.WithCancel(t.Context())
+	cancel()
+	go func() { _ = p.StartContainer(expired, pod, app) }()
+	<-stopping
+	ran := make(chan error, 1)
+	go func() { ran <- p.Run(expired) }()
+	select {
+	case err := <-ran:
+		t.Fatalf("Run = %v before the abandoned start's stop returned", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(release)
+	if err := <-ran; !errors.Is(err, context.Canceled) {
+		t.Fatalf("Run = %v, want %v", err, context.Canceled)
 	}
 }
 

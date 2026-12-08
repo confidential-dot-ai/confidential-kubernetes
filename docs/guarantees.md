@@ -62,7 +62,11 @@ policy keeps host namespaces away from tenant pods
   refuses a start the plugin does not answer in time, and `c8s-runc` refuses a
   start whose check was skipped
   ([node-exec-mode.md](node-exec-mode.md#start-records)). On `aks` and `gke`,
-  a skipped start runs on the create-time verdict.
+  a skipped start runs on the create-time verdict until the plugin stops the
+  container: after a timeout, before the plugin exits; after a start sent while
+  the plugin is disconnected, when it next synchronizes, which there is the
+  next containerd restart. containerd honours the NRI failure policy from 2.3.8
+  on the 2.3 line and from 2.4.3 on.
 - **Base allowlist**: the entries the plugin holds in its own boot config, so a
   node admits the platform before the TA is reachable.
 - **Host privilege**: the measured node image refuses host namespaces, binds,

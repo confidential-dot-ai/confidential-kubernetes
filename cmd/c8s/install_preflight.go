@@ -193,18 +193,23 @@ var containerdNRIUserVersion = k8sversion.MustParseGeneric("2.3")
 
 // preflightContainerdVersion refuses an install whose confidential nodes
 // report a container runtime that gives the admission plugin no container
-// user, which it needs to admit any container it gates.
-func preflightContainerdVersion(ctx context.Context, selector string) error {
+// user, which it needs to admit any container it gates. It warns about nodes
+// whose containerd ignores the plugin's NRI failure policy.
+func preflightContainerdVersion(ctx context.Context, selector string) (warn string, err error) {
 	out, err := exec.CommandContext(ctx, "kubectl", "get", "nodes", "-l", selector,
 		"-o", `jsonpath={range .items[*]}{.metadata.name}{"\t"}{.status.nodeInfo.containerRuntimeVersion}{"\n"}{end}`).Output()
 	if err != nil {
-		return fmt.Errorf("kubectl get nodes -l %s: %w", selector, withStderr(err))
+		return "", fmt.Errorf("kubectl get nodes -l %s: %w", selector, withStderr(err))
 	}
-	without := nodesWithoutNRIUser(strings.Split(strings.TrimSpace(string(out)), "\n"))
+	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	if without := nodesWithoutNRIUser(lines); len(without) > 0 {
+		return "", fmt.Errorf("these nodes report no containerd %s or later, the first that gives NRI plugins a container's user: %s. Without that user the admission plugin reads every container as uid 0, and refuses the router and every confidential pod", containerdNRIUserVersion, strings.Join(without, ", "))
+	}
+	without := nodesWithoutNRIFailurePolicy(lines)
 	if len(without) == 0 {
-		return nil
+		return "", nil
 	}
-	return fmt.Errorf("these nodes report no containerd %s or later, the first that gives NRI plugins a container's user: %s. Without that user the admission plugin reads every container as uid 0, and refuses the router and every confidential pod", containerdNRIUserVersion, strings.Join(without, ", "))
+	return fmt.Sprintf("these nodes run a containerd that ignores the NRI failure policy (2.3 before 2.3.8, 2.4 before 2.4.3): %s. On them a container whose start check times out still starts, and the admission plugin stops it after the fact. Upgrade containerd to have that start refused", strings.Join(without, ", ")), nil
 }
 
 // nodesWithoutNRIUser returns "name (runtime)" for each
@@ -235,6 +240,46 @@ func runsContainerdWithNRIUser(runtimeVersion string) bool {
 	}
 	parsed, err := k8sversion.ParseGeneric(number)
 	return err == nil && parsed.AtLeast(containerdNRIUserVersion)
+}
+
+// containerdFailurePolicyFrom holds, for each containerd minor line, the
+// first release that vendors NRI v0.12.4 or later, which fails a request the
+// plugin does not answer when the plugin asks it to (each tag's go.mod). A
+// later line has it from its first release.
+var containerdFailurePolicyFrom = []*k8sversion.Version{
+	k8sversion.MustParseGeneric("2.3.8"),
+	k8sversion.MustParseGeneric("2.4.3"),
+}
+
+// nodesWithoutNRIFailurePolicy returns "name (runtime)" for each
+// "name\tcontainerRuntimeVersion" line whose containerd gives NRI plugins a
+// container user but ignores their failure policy. Other lines are
+// nodesWithoutNRIUser's.
+func nodesWithoutNRIFailurePolicy(lines []string) []string {
+	var nodes []string
+	for _, l := range lines {
+		name, runtimeVersion, _ := strings.Cut(l, "\t")
+		if name == "" || !runsContainerdWithNRIUser(runtimeVersion) {
+			continue
+		}
+		if !honoursNRIFailurePolicy(strings.TrimPrefix(runtimeVersion, "containerd://")) {
+			nodes = append(nodes, fmt.Sprintf("%s (%s)", name, runtimeVersion))
+		}
+	}
+	return nodes
+}
+
+func honoursNRIFailurePolicy(containerdVersion string) bool {
+	parsed, err := k8sversion.ParseGeneric(containerdVersion)
+	if err != nil {
+		return false
+	}
+	for _, first := range containerdFailurePolicyFrom {
+		if parsed.Major() == first.Major() && parsed.Minor() == first.Minor() {
+			return parsed.AtLeast(first)
+		}
+	}
+	return parsed.AtLeast(containerdFailurePolicyFrom[len(containerdFailurePolicyFrom)-1])
 }
 
 // preflightImagePullSecret reads the Secret --image-pull-secret names (absent

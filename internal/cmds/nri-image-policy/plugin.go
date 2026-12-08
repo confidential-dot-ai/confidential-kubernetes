@@ -121,6 +121,8 @@ type plugin struct {
 
 	// running is what KillRevoked rechecks after each applied allowlist.
 	running runningContainers
+	// startCalls counts StartContainer calls in flight, which Run waits for.
+	startCalls sync.WaitGroup
 
 	// Deferred check: pods/containers observed during Synchronize before
 	// the plugin is ready, replayed once the cache has a allowlist.
@@ -246,7 +248,9 @@ func (p *plugin) Run(ctx context.Context) error {
 		p.stub.Stop()
 	}()
 
-	return p.stub.Run(ctx)
+	err := p.stub.Run(ctx)
+	p.startCalls.Wait()
+	return err
 }
 
 // Configure is called when the plugin is registered with the runtime.

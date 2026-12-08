@@ -45,6 +45,23 @@ func (p *plugin) releaseStart(ctr *api.Container) error {
 	return p.startRecords.note(ctr.GetId(), [][]string{{strconv.FormatUint(uint64(ctr.GetPid()), 10)}})
 }
 
+// startUnchecked reports whether ctr has a start record no start check
+// released. A record this plugin cannot read counts as unreleased.
+func (p *plugin) startUnchecked(ctr *api.Container) (bool, error) {
+	if p.startRecords == nil || !StartRecorded(p.startRecords.dir, ctr.GetId()) {
+		return false, nil
+	}
+	record, err := p.startRecords.read(ctr.GetId())
+	if err != nil {
+		return true, err
+	}
+	if len(record) != 1 || len(record[0]) != 1 {
+		return true, nil
+	}
+	pid, err := strconv.ParseUint(record[0][0], 10, 32)
+	return err != nil || pid == 0, nil
+}
+
 // sweepStartRecords removes the records of containers the runtime does not
 // list: removed while this plugin was disconnected, exited, which containerd's
 // CRI never starts again, or unknown. A containerd restart can report an
