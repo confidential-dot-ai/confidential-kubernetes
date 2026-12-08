@@ -66,9 +66,10 @@ func (p *plugin) CreateContainer(ctx context.Context, pod *api.PodSandbox, ctr *
 // StartContainer tracks the container as running ahead of its admission, so a
 // KillRevoked that follows an allowlist newer than the one admitStart read
 // still sees it. A refusal the runtime received leaves the running set. One
-// it abandoned may still start, where no runtime wrapper refuses it on its
-// unreleased start record, so it is stopped. The runtime drops this plugin
-// with the call, so Run waits for that stop.
+// it abandoned may still start on a runtime that predates the NRI failure
+// policy, where no runtime wrapper refuses it on its unreleased start record,
+// so it is stopped. The runtime drops this plugin with the call, so Run waits
+// for that stop.
 func (p *plugin) StartContainer(ctx context.Context, pod *api.PodSandbox, ctr *api.Container) error {
 	p.startCalls.Add(1)
 	defer p.startCalls.Done()

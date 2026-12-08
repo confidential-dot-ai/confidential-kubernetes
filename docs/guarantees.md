@@ -56,16 +56,17 @@ policy keeps host namespaces away from tenant pods
   creation, adjustment validation, and start, and the runtime creates no
   container while it is disconnected: on the measured node image from boot, on
   `aks` from boot once an install has staged the node, and on `gke` once the
-  installer has run on that boot. The runtime skips the start check when the
-  plugin does not answer it in time. On the measured node image, `c8s-runc`
-  then refuses the start
+  installer has run on that boot. The runtime skips the start check while the
+  plugin is disconnected, and, if it predates the NRI failure policy, when the
+  plugin does not answer in time. On the measured node image, the runtime
+  refuses a start the plugin does not answer in time, and `c8s-runc` refuses a
+  start whose check was skipped
   ([node-exec-mode.md](node-exec-mode.md#start-records)). On `aks` and `gke`,
-  that start runs on the create-time verdict until the plugin stops the
-  container. After a timeout the plugin stops it before it exits. A start the
-  runtime sends while the plugin is disconnected runs until the plugin next
-  synchronizes, which there is the next containerd restart. A containerd from 2.3.8 on the 2.3 line, or from
-  2.4.3 on, refuses a start the plugin does not answer in time, but not one
-  sent while the plugin is disconnected.
+  a skipped start runs on the create-time verdict until the plugin stops the
+  container: after a timeout, before the plugin exits; after a start sent while
+  the plugin is disconnected, when it next synchronizes, which there is the
+  next containerd restart. containerd honours the NRI failure policy from 2.3.8
+  on the 2.3 line and from 2.4.3 on.
 - **Base allowlist**: the entries the plugin holds in its own boot config, so a
   node admits the platform before the TA is reachable.
 - **Host privilege**: the measured node image refuses host namespaces, binds,

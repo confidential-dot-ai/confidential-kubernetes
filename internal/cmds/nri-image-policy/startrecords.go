@@ -13,10 +13,10 @@ import (
 
 // StartRecordDir holds one record per container create admission validated.
 // The record names pid 0 until the start check admitted the start, and then
-// the created process it admitted. The runtime wrapper starts such a
-// container only on a record naming its created process, and consumes it, so
-// a start check the runtime skips when this plugin does not answer starts
-// nothing (internal/cmds/c8srunc).
+// the created process it admitted. The runtime wrapper starts a container,
+// the pod sandbox aside, only on a record naming its created process, and
+// consumes it, so a start check the runtime skips while this plugin is
+// disconnected starts nothing (internal/cmds/c8srunc).
 //
 // INVARIANT: not under workload_claims.socket_dir, which pods mount, and no
 // declaration binds it. The path and the JSON key predate records for
@@ -64,9 +64,9 @@ func (p *plugin) startUnchecked(ctr *api.Container) (bool, error) {
 
 // sweepStartRecords removes the records of containers the runtime does not
 // list: removed while this plugin was disconnected, exited, which containerd's
-// CRI never starts again, or unknown. An unknown container is not started
-// while unknown, but a containerd restart can report it created again, and
-// its start then has no wrapper backstop.
+// CRI never starts again, or unknown. A containerd restart can report an
+// unknown container created again; the wrapper then refuses its start, and
+// the kubelet creates the container anew.
 func (p *plugin) sweepStartRecords(ctrs []*api.Container) error {
 	if p.startRecords == nil {
 		return nil
@@ -104,8 +104,8 @@ func (p *plugin) sweepStartRecords(ctrs []*api.Container) error {
 	return errors.Join(errs...)
 }
 
-// StartRecorded reports whether containerID starts only on a start check's
-// admission.
+// StartRecorded reports whether dir holds, or may hold, a start record for
+// containerID: any entry but a missing one counts.
 func StartRecorded(dir, containerID string) bool {
 	if !validContainerID(containerID) {
 		return false
@@ -115,12 +115,11 @@ func StartRecorded(dir, containerID string) bool {
 }
 
 // ConsumeStartRecord allows the one start of containerID's created process
-// pid that the start check admitted, and nil for a container create admission
-// did not hold to that check. An error refuses the start: no admission for
-// this process, or a record this plugin did not write.
+// pid that the start check admitted. An error refuses the start: no record,
+// no admission for this process, or a record this plugin did not write.
 func ConsumeStartRecord(dir, containerID string, pid uint32) error {
 	if !StartRecorded(dir, containerID) {
-		return nil
+		return errors.New("the container has no start record: create admission did not validate it")
 	}
 	admitted, err := newStartRecords(dir).read(containerID)
 	if err != nil {

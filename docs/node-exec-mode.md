@@ -30,7 +30,8 @@ front of runc and points containerd's runc handler at it. The image is built in
 locked exec mode: the wrapper denies the `exec` verb without reaching the real
 runtime, except for a granted command ([below](#granted-execs)); every other
 verb is handed to the real runc unchanged, by absolute path, and a `restore` is denied, because what it starts lives in a checkpoint no
-bundle describes. A denial is written to the log file runc was told to use, so
+bundle describes. `create`, `start` and `run` are gated as the following sections
+describe. A denial is written to the log file runc was told to use, so
 the pod event names it instead of an empty runtime error.
 
 Both layers are the measured node image's; the chart installs neither on its
@@ -41,11 +42,11 @@ other lanes, which keep the ordinary exec path.
 The same wrapper bounds the privileges of a member pod's containers, because the
 node's admission plugin cannot see the privileged flag, `no_new_privs`, or
 user-namespace mappings. The plugin reads capabilities at the start check,
-which the runtime skips when the plugin does not answer. The wrapper then
+which the runtime skips while the plugin is disconnected. The wrapper then
 refuses the start ([Start records](#start-records)), but the floor holds at
 create, before any start check
 ([allowlist-and-capabilities.md](allowlist-and-capabilities.md#host-privilege)).
-On `create` and `run` it reads the bundle and refuses the create when a
+On `create` it reads the bundle and refuses the create when a
 container the measured mesh policy covers holds more than the floor:
 
 - in none of the five capability sets, a capability outside the node's default
@@ -136,27 +137,37 @@ start, and NRI disconnection, identity loss, container removal and plugin
 shutdown invalidate those pending.
 
 The sandbox pause process is exempt only when its persisted sandbox annotation
-matches its own container ID. `run` is refused, since it creates and starts with
-no boundary between, and so are OCI hooks at creation, the sandbox's included. A
+matches its own container ID. OCI hooks at creation are refused, the sandbox's
+included. A
 plugin restart means replacing the pod CVM: old permissions are not restored.
 The node role keeps its existing admission path.
 
 ## Start records
 
 On every role, a container starts only once the start check admitted it. The
-runtime skips that check when the plugin times out or disconnects, so the
-wrapper enforces it. Adjustment validation, whose refusal always fails the
-create, records every container it admits under
+runtime refuses a start the plugin does not answer in time, which also
+disconnects the plugin until it registers again. While it is disconnected the
+runtime skips the check, so the wrapper enforces it. Adjustment validation,
+whose refusal always fails the create, records every container it admits under
 `/run/nri-image-policy-verity-starts`. The start check, once it admitted the
 start, records the created PID there. A start check whose runtime call has
 already ended records nothing. On `start` the wrapper reads the persisted runc
 state and refuses unless the record names that PID, then removes the record.
-A start the runtime sends while the plugin does not answer therefore runs
-nothing. `run` is refused for a recorded container. The record is removed with
-the container, or when the plugin next synchronizes and the runtime no longer
-lists the container. A record swept while the runtime reported its container
-as unknown does not come back: if a later containerd restart reports that
-container as created, its start runs on the start check alone.
+A start the runtime sends while the plugin is disconnected therefore runs
+nothing. A container with no record, or whose record directory is missing,
+unreadable or others can write, does not start. The one exception is the pod
+sandbox's pause process, which the runtime never sends to validation: it starts
+with no record when its persisted sandbox annotations name it a sandbox with its
+own container ID; create admission refuses any NRI plugin's edit of the CRI
+annotations the wrapper reads. `run` is refused for every container, since it
+creates and starts with no boundary between.
+
+The record is removed with the container, or when the plugin next synchronizes
+and the runtime no longer lists the container. Records live under `/run`, so a
+plugin restart keeps them. A record swept while the runtime reported its
+container as unknown does not come back: if a later containerd restart reports
+that container as created, the wrapper refuses its start, and the kubelet
+creates the container again.
 
 Where no wrapper runs, as on `aks` and `gke`, nothing consumes a record. When
 the plugin synchronizes, it stops each running container whose record names no
@@ -167,13 +178,13 @@ container with a released record, or with none, keeps running. The stop
 follows the startup check's rules: it needs `policy.enforce_existing`, only logs
 in audit mode, and spares exempt namespaces. It waits for no allowlist. A start
 check the runtime abandons on a timeout stops its container the same way at
-once, before the dropped plugin exits. A plugin the runtime dropped synchronizes again once systemd restarts it on the measured
-node image, and only at the next containerd restart on `aks` and `gke`.
+once, before the dropped plugin exits; a runtime that honours the NRI failure
+policy refuses that start as well. A plugin the runtime dropped synchronizes
+again once systemd restarts it on the measured node image, and only at the next
+containerd restart on `aks` and `gke`.
 
 The start check also measures the files of an `fsVerityFile` bind, which create
-admission judges on its source alone. A container with no record starts, which
-covers the pod sandbox's pause process: the runtime never sends it to
-validation.
+admission judges on its source alone.
 
 ## What this means for debugging a workload
 

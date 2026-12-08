@@ -20,9 +20,10 @@ import (
 //
 // The container has no root to measure yet, so an fsVerityFile rule is judged
 // on its source and read-only mode alone; the start check decides the digest.
-// The runtime skips that check when this plugin does not answer it, so the
-// runtime wrapper starts every container validated here only once that check
-// admitted it (startrecords.go).
+// The runtime skips that check while this plugin is disconnected, and a
+// runtime that predates the NRI failure policy also skips it when this plugin
+// does not answer in time, so the runtime wrapper starts every container
+// validated here only once that check admitted it (startrecords.go).
 func (p *plugin) ValidateContainerAdjustment(ctx context.Context, req *api.ValidateContainerAdjustmentRequest) error {
 	defer p.cvm().lockAdmission()()
 	if err := p.cvm().refuseLapsedRuntime(); err != nil {
@@ -140,12 +141,24 @@ func (p *plugin) noteCapabilityGrant(ctx context.Context, cfg *config, snap *pol
 	}
 }
 
-// refuseSourceEdit refuses an NRI edit setting or removing the kubelet's
-// static pod mark, which c8s-runc's floor reads from the bundle.
+// wrapperReadAnnotations are the annotations c8s-runc reads from the bundle
+// (internal/cmds/c8srunc/ocifloor.go): the kubelet's static pod mark and the
+// runtime's CRI identity of the container.
+var wrapperReadAnnotations = []string{
+	configSourceAnnotation,
+	"io.kubernetes.cri.sandbox-namespace",
+	"io.kubernetes.cri.sandbox-id",
+	"io.kubernetes.cri.sandbox-uid",
+	"io.kubernetes.cri.container-name",
+	"io.kubernetes.cri.container-type",
+}
+
+// refuseSourceEdit refuses an NRI edit setting or removing an annotation
+// c8s-runc reads from the bundle.
 func refuseSourceEdit(adjust *api.ContainerAdjustment) error {
 	for key := range adjust.GetAnnotations() {
-		if name, _ := api.IsMarkedForRemoval(key); name == configSourceAnnotation {
-			return fmt.Errorf("an NRI plugin edits the %s annotation", configSourceAnnotation)
+		if name, _ := api.IsMarkedForRemoval(key); slices.Contains(wrapperReadAnnotations, name) {
+			return fmt.Errorf("an NRI plugin edits the %s annotation", name)
 		}
 	}
 	return nil

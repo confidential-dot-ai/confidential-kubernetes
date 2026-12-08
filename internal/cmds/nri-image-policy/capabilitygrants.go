@@ -7,7 +7,7 @@ import "os"
 // (allowlist.Container.Capabilities), named by container ID and listing what
 // each of those entries declares. Only this plugin writes it; the runtime
 // wrapper reads it at the low-level runtime's create, so the start check the
-// runtime skips when this plugin does not answer is not the only capability
+// runtime skips while this plugin is disconnected is not the only capability
 // bound (internal/cmds/c8srunc).
 //
 // INVARIANT: not under workload_claims.socket_dir, which pods mount, and no

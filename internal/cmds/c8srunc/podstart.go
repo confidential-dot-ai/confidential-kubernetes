@@ -18,40 +18,44 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/podstart"
 )
 
-func (w Wrapper) requirePodStart(g globals) error {
+// requireAdmittedStart starts only a created process create admission
+// validated and the start check then admitted, or a pod's pause sandbox,
+// which the runtime never sends to admission. The runtime skips the start
+// check while the plugin is disconnected, so the start record is what holds a
+// start to it; a pod CVM's start also spends the plugin's permission.
+func (w Wrapper) requireAdmittedStart(g globals) error {
 	if w.FloorError != nil {
 		return fmt.Errorf("read measured runtime policy: %w", w.FloorError)
 	}
-	if !w.Floor.PodRole {
-		return nil
+	id, ok := startedContainer(g.rest)
+	if !ok {
+		return errors.New("start requires exactly one container ID")
 	}
-	args := g.rest
-	if len(args) > 0 && args[0] == "--" {
-		args = args[1:]
-	}
-	if len(args) != 1 || isFlag(args[0]) || args[0] == "" {
-		return errors.New("pod start requires exactly one container ID")
-	}
-	if w.State == nil || w.ConsumeStart == nil {
-		return errors.New("pod runtime admission gate is unavailable")
+	if w.State == nil || (w.Floor.PodRole && w.ConsumeStart == nil) {
+		return errors.New("the runtime admission gate is unavailable")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), podstart.Timeout)
 	defer cancel()
-	stateArgs := append(slices.Clone(g.options), "state", args[0])
-	state, err := w.State(ctx, w.RealRunc, stateArgs)
+	state, err := w.State(ctx, w.RealRunc, append(slices.Clone(g.options), "state", id))
 	if err != nil {
-		return fmt.Errorf("read created Pod process: %w", err)
+		return fmt.Errorf("read created process: %w", err)
 	}
-	if state.ID != args[0] || state.Status != specs.StateCreated || state.Pid <= 0 || int64(state.Pid) > math.MaxUint32 {
+	if state.ID != id || state.Status != specs.StateCreated || state.Pid <= 0 || int64(state.Pid) > math.MaxUint32 {
 		return errors.New("runtime state does not identify the requested created process")
 	}
 	// Only the runtime's persisted sandbox record can exempt its pause process.
-	if state.Annotations[annotationContainerType] == containerTypeSandbox && state.Annotations[annotationSandboxID] == state.ID {
+	if isPodSandbox(state.Annotations, state.ID) && !nriimagepolicy.StartRecorded(w.StartRecordDir, id) {
 		return ctx.Err()
 	}
-	return w.ConsumeStart(ctx, podstart.SocketPath, podstart.Request{
-		ContainerID: state.ID, SandboxID: state.Annotations[annotationSandboxID], PID: uint32(state.Pid),
-	})
+	if w.Floor.PodRole {
+		err := w.ConsumeStart(ctx, podstart.SocketPath, podstart.Request{
+			ContainerID: state.ID, SandboxID: state.Annotations[annotationSandboxID], PID: uint32(state.Pid),
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return nriimagepolicy.ConsumeStartRecord(w.StartRecordDir, id, uint32(state.Pid))
 }
 
 // runtimeState queries the same runc state root the eventual start will use.
@@ -84,42 +88,6 @@ func (b *stateOutput) Write(p []byte) (int, error) {
 	}
 	b.remaining -= len(p)
 	return b.buffer.Write(p)
-}
-
-// requireStartRecord holds a container create admission recorded to the start
-// check: the runtime skips that check when the plugin does not answer, and
-// the create's grants were written already. Every node role, pod CVM or not.
-func (w Wrapper) requireStartRecord(g globals) error {
-	id, ok := startedContainer(g.rest)
-	if !ok || !nriimagepolicy.StartRecorded(w.StartRecordDir, id) {
-		return nil
-	}
-	if w.State == nil {
-		return errors.New("the runtime state needed to check the start record is unavailable")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), podstart.Timeout)
-	defer cancel()
-	state, err := w.State(ctx, w.RealRunc, append(slices.Clone(g.options), "state", id))
-	if err != nil {
-		return fmt.Errorf("read created process: %w", err)
-	}
-	if state.ID != id || state.Status != specs.StateCreated || state.Pid <= 0 || int64(state.Pid) > math.MaxUint32 {
-		return errors.New("runtime state does not identify the requested created process")
-	}
-	return nriimagepolicy.ConsumeStartRecord(w.StartRecordDir, id, uint32(state.Pid))
-}
-
-// refuseUncheckedRun refuses a create-and-start of a container whose start
-// waits on the start check, which a single run never reaches.
-func (w Wrapper) refuseUncheckedRun(args []string) error {
-	_, id, err := readBundle(args)
-	if err != nil {
-		return err
-	}
-	if nriimagepolicy.StartRecorded(w.StartRecordDir, id) {
-		return errors.New("a container held to the start check needs separate create and start")
-	}
-	return nil
 }
 
 // startedContainer is the one container ID a start names.

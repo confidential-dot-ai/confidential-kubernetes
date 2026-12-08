@@ -115,10 +115,11 @@ func (p *plugin) trackRunning(pods []*api.PodSandbox, ctrs []*api.Container) {
 }
 
 // stopUnchecked stops each running container whose start record no start
-// check released: the runtime started it without one, on a timed-out or
-// disconnected start check where no runtime wrapper refuses that start, or
-// around the wrapper. The record is evidence of its own, so the stop waits
-// for no allowlist.
+// check released: the runtime started it without one where no runtime wrapper
+// refuses that start, while this plugin was disconnected or, on a runtime that
+// predates the NRI failure policy, timed out; or it started around the
+// wrapper. The record is evidence of its own, so the stop waits for no
+// allowlist.
 func (p *plugin) stopUnchecked(ctx context.Context, cfg *config, pods []*api.PodSandbox, ctrs []*api.Container) {
 	podByID := podsByID(pods)
 	for _, ctr := range ctrs {
