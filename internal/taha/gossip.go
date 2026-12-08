@@ -3,9 +3,12 @@ package taha
 import (
 	"bytes"
 	"context"
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/hpke"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -289,13 +292,14 @@ func (r *Replica) judge(measurements string, ok bool) {
 	r.own[measurements] = ok
 }
 
-// Pending is what a replica that holds no chain publishes: its member key
-// and the CA key a genesis would name.
+// Pending is what a replica that holds no chain publishes: its member key,
+// the CA key a genesis would name, and optional TEE evidence for genesis.
 type Pending struct {
 	Cluster   string   `json:"cluster"`
 	Endpoints []string `json:"endpoints"`
 	CAKey     string   `json:"ca_key"`
 	Member    string   `json:"member"`
+	Evidence  []byte   `json:"evidence,omitempty"`
 }
 
 // findChain records whether the store of a replica that holds no chain
@@ -334,14 +338,45 @@ func (r *Replica) Pending(genesis bool) (*Pending, error) {
 	}, err
 }
 
-// Handoff is what a giver hands a joiner: the chain, the CA, the branches a
-// resolve dropped and the store credential.
+// PendingGenesis returns the pending genesis descriptor, including TEE
+// evidence binding this replica's slot, member key, and (when withCA is true)
+// its mesh CA key when Attest is configured.
+func (r *Replica) PendingGenesis(ctx context.Context, withCA bool) (*Pending, error) {
+	p, err := r.Pending(true)
+	if err != nil || p == nil || r.cfg.Attest == nil {
+		return p, err
+	}
+	slot := r.slot()
+	if slot < 0 {
+		return nil, fmt.Errorf("%w: this replica has not learnt its slot yet", ErrUnavailable)
+	}
+	var caPub crypto.PublicKey
+	if withCA {
+		caPub = r.cfg.Mesh.Current().CA.Key.Public()
+	}
+	reportData, err := cdschain.GenesisMemberReportData(r.cfg.Cluster, slot, &r.member.PublicKey, caPub)
+	if err != nil {
+		return nil, err
+	}
+	evidence, err := r.cfg.Attest(ctx, reportData)
+	if err != nil {
+		return nil, err
+	}
+	p.Evidence = evidence
+	return p, nil
+}
+
+// Handoff is what a giver hands a joiner: the chain, its head, the CA, the
+// branches a resolve dropped, the store credential, and the giver's member
+// signature over the handoff.
 type Handoff struct {
 	Entries    []cdschain.Entry         `json:"entries"`
+	Head       *cdschain.Head           `json:"head,omitempty"`
 	CACert     []byte                   `json:"ca_cert"`
 	CAKey      []byte                   `json:"ca_key"`
 	Dropped    map[cdschain.Hash]uint64 `json:"dropped,omitempty"`
 	Credential []byte                   `json:"credential,omitempty"`
+	Sig        string                   `json:"sig,omitempty"`
 }
 
 // handoff gives the keys to the pending replica at slot. Its attested
@@ -368,6 +403,20 @@ func (r *Replica) handoff(ctx context.Context, slot int) {
 // errMemberWritten: the joiner is already the member of its slot.
 var errMemberWritten = errors.New("the joiner is already the member")
 
+// memberCompletedLocked reports whether key is the current member of slot and
+// was either listed in genesis for that slot or has a majority-confirmed
+// member entry.
+func (r *Replica) memberCompletedLocked(slot int, key string) bool {
+	if r.state == nil || slot < 0 || slot >= len(r.state.Members) || r.state.Members[slot] != key {
+		return false
+	}
+	seq := r.state.MemberSeq[slot]
+	if seq == 0 {
+		return true
+	}
+	return len(r.done) > 0 && r.done[len(r.done)-1].Seq >= seq
+}
+
 func (r *Replica) give(ctx context.Context, slot int, state *cdschain.State) error {
 	var p Pending
 	if err := r.attestedCall(ctx, state, http.MethodGet, r.url(slot, JoinPath), nil, &p); err != nil {
@@ -376,7 +425,10 @@ func (r *Replica) give(ctx context.Context, slot int, state *cdschain.State) err
 	if p.Cluster != r.cfg.Cluster {
 		return fmt.Errorf("the joiner is of cluster %q", p.Cluster)
 	}
-	if state.Members[slot] != p.Member {
+	r.mu.Lock()
+	completed := r.memberCompletedLocked(slot, p.Member)
+	r.mu.Unlock()
+	if !completed {
 		if err := r.writeMember(ctx, slot, p.Member, state.Accepted); err != nil {
 			return err
 		}
@@ -397,15 +449,17 @@ func (r *Replica) give(ctx context.Context, slot int, state *cdschain.State) err
 	h := Handoff{Entries: slices.Clone(r.chain), Dropped: maps.Clone(r.dropped), Credential: r.credential}
 	state, halted := r.state, r.fork != nil
 	ahead := r.memberAheadSeqLocked(readSeq)
+	completed = r.memberCompletedLocked(slot, p.Member)
 	r.mu.Unlock()
 	if ahead > 0 || read != state.Head {
 		// The store may withhold from this replica: the joiner would be
 		// judged by builds the set may no longer accept.
 		return fmt.Errorf("the keys do not leave at head %d: the store held %d when read and a member gossiped %d", state.Head.Seq, readSeq, ahead)
 	}
-	// A halted replica hands nothing over.
-	if halted || state.Members[slot] != p.Member {
-		return errors.New("the joiner is not the member at the head the keys would leave at")
+	// A halted replica hands nothing over, and the joiner must be either
+	// listed in genesis for its slot or have a completed member entry.
+	if halted || !completed {
+		return errors.New("the joiner is not a confirmed member at the head the keys would leave at")
 	}
 	certPEM, keyPEM, err := r.cfg.Mesh.Current().CA.PEM()
 	if err != nil {
@@ -420,7 +474,14 @@ func (r *Replica) give(ctx context.Context, slot int, state *cdschain.State) err
 	if err != nil {
 		return err
 	}
+	head := state.Head
+	sig, err := signHandoff(r.member, r.cfg.Cluster, head, sealed)
+	if err != nil {
+		return err
+	}
+	h.Head = &head
 	h.CAKey = sealed
+	h.Sig = sig
 	if err := r.attestedCall(ctx, state, http.MethodPost, r.url(slot, HandoffPath), h, nil); err != nil {
 		return err
 	}
@@ -436,6 +497,20 @@ func (r *Replica) writeMember(ctx context.Context, slot int, key string, atteste
 	member := func(at *cdschain.State) (cdschain.Entry, error) {
 		switch {
 		case at.Members[slot] == key:
+			seq := at.MemberSeq[slot]
+			if seq == 0 {
+				return cdschain.Entry{}, errMemberWritten
+			}
+			r.mu.Lock()
+			var existing cdschain.Entry
+			ok := seq < uint64(len(r.chain))
+			if ok {
+				existing = r.chain[seq]
+			}
+			r.mu.Unlock()
+			if ok {
+				return existing, nil
+			}
 			return cdschain.Entry{}, errMemberWritten
 		case !slices.Equal(at.Accepted, attested):
 			return cdschain.Entry{}, fmt.Errorf("%w: the accepted builds changed after the join was attested", ErrConflict)
@@ -468,6 +543,11 @@ func (r *Replica) attestedCall(ctx context.Context, state *cdschain.State, metho
 // genesis signed by a launch operator key, for this cluster and endpoints,
 // and name this replica's member key at its slot.
 func (r *Replica) Start(h Handoff) error {
+	return r.StartContext(context.Background(), h)
+}
+
+// StartContext is Start with a context for verifying genesis evidence.
+func (r *Replica) StartContext(ctx context.Context, h Handoff) error {
 	if r.slot() < 0 {
 		return fmt.Errorf("%w: this replica has not learnt its slot yet", ErrUnavailable)
 	}
@@ -484,6 +564,34 @@ func (r *Replica) Start(h Handoff) error {
 		return fmt.Errorf("%w: the chain does not name this replica the member of slot %d", ErrInvalid, r.slot())
 	case h.CAKey == nil && !state.CAKey.Equal(r.cfg.Mesh.Current().CA.Key.Public()):
 		return fmt.Errorf("%w: the genesis names another CA key", ErrInvalid)
+	}
+	r.mu.Lock()
+	notPending := r.state != nil || (h.CAKey == nil && r.joining)
+	r.mu.Unlock()
+	if notPending {
+		return ErrNotPending
+	}
+	// Verify genesis TEE evidence only at genesis start (h.CAKey == nil).
+	// Joiners receiving a handoff rely on the giver's member signature and do
+	// not re-verify aged genesis collateral.
+	if h.CAKey == nil && len(state.GenesisEvidence) > 0 {
+		genesisState := state
+		if len(h.Entries) > 1 {
+			if genesisState, err = cdschain.VerifyGenesis(h.Entries[0]); err != nil {
+				return fmt.Errorf("%w: %w", ErrInvalid, err)
+			}
+		}
+		if err := r.verifyGenesisEvidence(ctx, genesisState); err != nil {
+			return err
+		}
+	}
+	if h.CAKey != nil {
+		if h.Head == nil || *h.Head != state.Head {
+			return fmt.Errorf("%w: handoff head does not match chain head %d (%s)", ErrInvalid, state.Head.Seq, state.Head.Hash)
+		}
+		if err := verifyHandoffSig(r.cfg.Cluster, state, h.CAKey, h.Sig); err != nil {
+			return fmt.Errorf("%w: handoff signature: %w", ErrInvalid, err)
+		}
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -508,6 +616,99 @@ func (r *Replica) Start(h Handoff) error {
 	r.adoptedLocked()
 	slog.Info("Trust Authority replica holds the chain", "audit", true, "head", state.Head.Seq, "genesis", state.Genesis)
 	return nil
+}
+
+// verifyGenesisEvidence verifies every member evidence item in genesis against
+// the genesis accepted builds, requiring every slot to be covered and exactly
+// one slot to bind the genesis CA key.
+func (r *Replica) verifyGenesisEvidence(ctx context.Context, genesis *cdschain.State) error {
+	if r.cfg.VerifyEvidence == nil {
+		return fmt.Errorf("%w: genesis carries evidence but no evidence verifier is configured", ErrInvalid)
+	}
+	pins := armtls.Pins(genesis.Pins().Policy())
+	caSlots := 0
+	for _, item := range genesis.GenesisEvidence {
+		memberPub, err := cdschain.ParseKey(genesis.Members[item.Slot])
+		if err != nil {
+			return fmt.Errorf("%w: genesis member %d: %w", ErrInvalid, item.Slot, err)
+		}
+		rdWithCA, err := cdschain.GenesisMemberReportData(genesis.Cluster, item.Slot, memberPub, genesis.CAKey)
+		if err != nil {
+			return fmt.Errorf("%w: genesis evidence slot %d: %w", ErrInvalid, item.Slot, err)
+		}
+		rdNoCA, err := cdschain.GenesisMemberReportData(genesis.Cluster, item.Slot, memberPub, nil)
+		if err != nil {
+			return fmt.Errorf("%w: genesis evidence slot %d: %w", ErrInvalid, item.Slot, err)
+		}
+		tryCAFirst := item.Slot == r.slot()
+		first, second := rdNoCA, rdWithCA
+		if tryCAFirst {
+			first, second = rdWithCA, rdNoCA
+		}
+		if err := r.cfg.VerifyEvidence(ctx, pins, item.Evidence, first); err == nil {
+			if tryCAFirst {
+				caSlots++
+			}
+			continue
+		}
+		if err := r.cfg.VerifyEvidence(ctx, pins, item.Evidence, second); err == nil {
+			if !tryCAFirst {
+				caSlots++
+			}
+			continue
+		} else {
+			return fmt.Errorf("%w: genesis evidence for slot %d failed verification: %w", ErrInvalid, item.Slot, err)
+		}
+	}
+	if caSlots != 1 {
+		return fmt.Errorf("%w: genesis evidence must bind the CA key on exactly one slot, got %d", ErrInvalid, caSlots)
+	}
+	return nil
+}
+
+// handoffSigDomain separates handoff signatures from chain and gossip signatures.
+const handoffSigDomain = "c8s-cds-handoff-sig-v1\x00"
+
+// handoffSigData is the signed payload for a key handoff:
+// "c8s-cds-handoff-sig-v1\0" || u8(len(cluster)) || cluster ||
+// u64be(seq) || hash || SHA-256(sealed_key).
+func handoffSigData(cluster string, head cdschain.Head, sealedKey []byte) ([]byte, error) {
+	if len(cluster) > 255 {
+		return nil, fmt.Errorf("cluster %q exceeds 255 bytes", cluster)
+	}
+	keyHash := sha256.Sum256(sealedKey)
+	buf := make([]byte, 0, len(handoffSigDomain)+1+len(cluster)+8+len(head.Hash)+len(keyHash))
+	buf = append(buf, handoffSigDomain...)
+	buf = append(buf, byte(len(cluster)))
+	buf = append(buf, cluster...)
+	buf = binary.BigEndian.AppendUint64(buf, head.Seq)
+	buf = append(buf, head.Hash[:]...)
+	buf = append(buf, keyHash[:]...)
+	return buf, nil
+}
+
+func signHandoff(key *ecdsa.PrivateKey, cluster string, head cdschain.Head, sealedKey []byte) (string, error) {
+	msg, err := handoffSigData(cluster, head, sealedKey)
+	if err != nil {
+		return "", err
+	}
+	return operatorauth.SignDetached(key, msg)
+}
+
+func verifyHandoffSig(cluster string, state *cdschain.State, sealedKey []byte, sig string) error {
+	msg, err := handoffSigData(cluster, state.Head, sealedKey)
+	if err != nil {
+		return err
+	}
+	members := make([]*ecdsa.PublicKey, 0, len(state.Members))
+	for _, pemKey := range state.Members {
+		pub, err := cdschain.ParseKey(pemKey)
+		if err != nil {
+			return err
+		}
+		members = append(members, pub)
+	}
+	return operatorauth.VerifyDetached(members, msg, sig)
 }
 
 // handoffSealLabel binds a sealed CA key to the handoff of one cluster (the

@@ -66,6 +66,9 @@ type Config struct {
 	// Attest is this replica's TEE evidence over 48 bytes of report data;
 	// nil serves no mesh CA evidence.
 	Attest func(ctx context.Context, reportData []byte) ([]byte, error)
+	// VerifyEvidence verifies TEE evidence against pins and expected 48-byte
+	// report data (used to verify genesis evidence at genesis start).
+	VerifyEvidence func(ctx context.Context, pins armtls.Pins, evidence, reportData []byte) error
 }
 
 // Errors a write or a read maps to its HTTP status.
