@@ -440,6 +440,35 @@ func TestRotationRequestBeforeRetryTimeStartsNone(t *testing.T) {
 	})
 }
 
+// A request for the current certificate starts no rotation before its refresh
+// deadline, whatever the handshake judged a moment earlier.
+func TestRotationRequestBeforeRefreshDeadlineStartsNone(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		provider := &issuingProvider{
+			cert: generateSimpleCert(t),
+			ttl:  time.Hour,
+		}
+		s := &certState{
+			cert:     generateSimpleCert(t),
+			rotateAt: time.Now().Add(time.Minute),
+			provider: provider,
+		}
+
+		s.requestRotation(s.revision)
+		synctest.Wait()
+		if provider.calls.Load() != 0 {
+			t.Fatal("a request before the refresh deadline started a rotation")
+		}
+
+		time.Sleep(time.Minute)
+		s.requestRotation(s.revision)
+		synctest.Wait()
+		if provider.calls.Load() != 1 {
+			t.Fatalf("provision calls = %d, want one rotation at the refresh deadline", provider.calls.Load())
+		}
+	})
+}
+
 // Handshakes during a rotation are served the cached certificate and start no
 // second one.
 func TestHandshakeDuringRotationStartsNoSecond(t *testing.T) {
