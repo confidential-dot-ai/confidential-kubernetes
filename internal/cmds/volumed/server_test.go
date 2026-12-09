@@ -381,6 +381,32 @@ func TestServerClosesTheCallingPodsVolumes(t *testing.T) {
 	}
 }
 
+// A close is not refused for the opens it is there to stop.
+func TestServerClosesAPodWhoseOpensFillItsRequestBudget(t *testing.T) {
+	f := newServerFixture(t, resolvedIdentity())
+	for range maxInFlightPerPod {
+		if _, ok := f.srv.acquire(testPodUID); !ok {
+			t.Fatal("the pod's request budget refused a slot below its cap")
+		}
+	}
+	if got := f.postClose(t).StatusCode; got != http.StatusNoContent {
+		t.Fatalf("close: status %d, want %d", got, http.StatusNoContent)
+	}
+}
+
+// An open that its pod's close stopped is a conflict, not a failure of the node.
+func TestServerReportsAnOpenItsPodClosedMeanwhile(t *testing.T) {
+	f := newServerFixture(t, resolvedIdentity())
+	closeWhileOpening := func() {
+		f.ops.afterCryptOpen = nil
+		closeFromWithinTheOpen(f.opener, testPodUID)
+	}
+	f.ops.afterCryptOpen = closeWhileOpening
+	if got := f.post(t, openBody(t)).StatusCode; got != http.StatusConflict {
+		t.Fatalf("open: status %d, want %d", got, http.StatusConflict)
+	}
+}
+
 // Closing with nothing open is success: teardown races pod deletion by design.
 func TestServerCloseWithNothingOpenIsANoOp(t *testing.T) {
 	f := newServerFixture(t, resolvedIdentity())

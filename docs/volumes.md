@@ -256,6 +256,8 @@ Releasing the volumes is the sidecar's last act: the kubelet stops sidecars only
 after the workload's containers exit, so the close lands while nothing holds the
 mount and before the kubelet's `emptyDir` cleanup could delete files through a
 live read-write mount. A cgroup reaper collects after pods that die without it.
+A close that arrives while a volume is still being opened stops that open: the
+open tears down what it built and fails, and the close is answered after that.
 
 A mapping that refuses to close stays with volumed as stuck, and so does one
 an open made and could not undo. It keeps its device, and the next close or

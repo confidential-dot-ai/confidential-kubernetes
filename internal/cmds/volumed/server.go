@@ -163,6 +163,9 @@ func (s *Server) handleOpen(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "too many open volumes on this node", http.StatusInsufficientStorage)
 	case errors.Is(err, ErrVolumeInUse):
 		http.Error(w, "volume device is already in use", http.StatusConflict)
+	case errors.Is(err, errClosedWhileOpening):
+		s.logger().Info("volume open stopped by its pod's close", "pod", pod.UID, "name", req.Name)
+		http.Error(w, "the volume was closed while it was opening", http.StatusConflict)
 	default:
 		// Forward the underlying cause, not just a generic 500: the caller is
 		// the in-pod get-volume sidecar over a node-local socket, same tenant
@@ -178,7 +181,8 @@ func (s *Server) handleOpen(w http.ResponseWriter, r *http.Request) {
 // handleClose releases every volume the calling pod holds. The caller is
 // resolved from kernel peer credentials, so a pod can only ever close its own
 // volumes; closing what is not open is a no-op, because teardown races pod
-// deletion by design.
+// deletion by design. A close takes no slot of the pod's request budget: it
+// must not be refused for the opens it is there to stop.
 func (s *Server) handleClose(w http.ResponseWriter, r *http.Request) {
 	conn, _ := r.Context().Value(connKey{}).(net.Conn)
 	peer := workloadclaims.PeerFromConn(conn)
@@ -190,12 +194,6 @@ func (s *Server) handleClose(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "caller could not be resolved", http.StatusForbidden)
 		return
 	}
-	release, ok := s.acquire(pod.UID)
-	if !ok {
-		http.Error(w, "too many concurrent requests", http.StatusTooManyRequests)
-		return
-	}
-	defer release()
 	if n := s.Opener.ClosePod(r.Context(), pod.UID); n > 0 {
 		s.logger().Info("volumes closed", "pod", pod.UID, "volumes", n)
 	}

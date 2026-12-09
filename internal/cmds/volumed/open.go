@@ -77,6 +77,10 @@ var ErrTooManyMounts = errors.New("volumed: too many open volumes on this node")
 // opening or closing is refused the same way.
 var ErrVolumeInUse = errors.New("volumed: volume device is already in use")
 
+// errClosedWhileOpening reports an open whose pod closed the volume before the
+// open could publish it.
+var errClosedWhileOpening = errors.New("volumed: the volume was closed while it was opening")
+
 // Request is one open, after the caller has been resolved.
 type Request struct {
 	// Pod is the calling pod, as the kernel placed it. Its cgroup path is held
@@ -136,12 +140,23 @@ func (m *mount) top() string {
 // held reports whether the pod has the volume, which no close is tearing down.
 func (m *mount) held() bool { return m.stage == mountPublished || m.stage == mountStuck }
 
+// opening is one Open in flight. A close of its pod asks it to stop and waits
+// for it to end.
+type opening struct {
+	podUID string
+	// Opener.mu guards stop.
+	stop bool
+	// ended is closed when the Open has returned.
+	ended chan struct{}
+}
+
 // Opener opens volumes and remembers what it has open.
 type Opener struct {
 	Ops DeviceOps
 	// Targets resolves the volume mount within kubelet's pod directory.
 	Targets Targets
-	// MaxMounts caps live volumes; zero means DefaultMaxMounts.
+	// MaxMounts caps the volumes at any stage, opens in flight included; zero
+	// means DefaultMaxMounts.
 	MaxMounts int
 	// Records persists what is open across this daemon's own restart; nil
 	// keeps no records, and nothing then survives a restart.
@@ -150,6 +165,7 @@ type Opener struct {
 	mu sync.Mutex
 	// INVARIANT: a pod has at most one mount of a volume, at any stage.
 	mounts []*mount
+	opens  []*opening
 }
 
 // DefaultMaxMounts bounds live volumes when MaxMounts is unset.
@@ -184,16 +200,23 @@ func (o *Opener) Open(ctx context.Context, req Request) error {
 
 	commitment := commitmentFor(key, req.Blob)
 
+	attempt := o.begin(req.Pod.UID)
+	defer o.end(attempt)
+
 	if err := o.retryStuck(ctx, req.Pod.UID, req.Name); err != nil {
 		return err
 	}
 	o.mu.Lock()
+	if attempt.stop {
+		o.mu.Unlock()
+		return errClosedWhileOpening
+	}
 	if existing := o.mountOf(req.Pod.UID, req.Name); existing != nil {
 		answer := answerFor(existing, commitment)
 		o.mu.Unlock()
 		return answer
 	}
-	if o.heldCount() >= o.maxMounts() {
+	if len(o.mounts) >= o.maxMounts() {
 		o.mu.Unlock()
 		return ErrTooManyMounts
 	}
@@ -232,11 +255,34 @@ func (o *Opener) Open(ctx context.Context, req Request) error {
 		o.finishClose(ctx, m)
 		return err
 	}
-	if err := o.publish(m); err != nil {
+	if err := o.publish(m, attempt); err != nil {
 		o.finishClose(ctx, m)
 		return err
 	}
 	return nil
+}
+
+// begin registers an Open in flight for the pod.
+func (o *Opener) begin(podUID string) *opening {
+	attempt := &opening{
+		podUID: podUID,
+		ended:  make(chan struct{}),
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.opens = append(o.opens, attempt)
+	return attempt
+}
+
+// end forgets an Open that is returning, and lets a close that waits for it go
+// on.
+func (o *Opener) end(attempt *opening) {
+	o.mu.Lock()
+	o.opens = slices.DeleteFunc(o.opens, func(other *opening) bool {
+		return other == attempt
+	})
+	o.mu.Unlock()
+	close(attempt.ended)
 }
 
 // retryStuck runs the teardown a stuck mount of the pod's volume is waiting
@@ -284,11 +330,16 @@ func (o *Opener) closeWhatIsLeft(ctx context.Context, m *mount) {
 // publish takes ownership of a completed mount. Recording and publishing
 // happen under one lock, so a close cannot land between them.
 //
-// A mount that cannot be recorded is not published: the next volumed would
-// find it without its commitment, and could not answer its pod's repeated open.
-func (o *Opener) publish(m *mount) error {
+// A mount whose open was asked to stop by its pod's close is not published.
+// A mount that cannot be recorded is not published either: the next volumed
+// would find it without its commitment, and could not answer its pod's
+// repeated open.
+func (o *Opener) publish(m *mount, attempt *opening) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	if attempt.stop {
+		return errClosedWhileOpening
+	}
 	if o.Records != nil {
 		if err := o.Records.Put(recordFor(m)); err != nil {
 			return err
@@ -419,12 +470,36 @@ func (o *Opener) closeVolume(ctx context.Context, podUID, name string) bool {
 
 // ClosePod tears down every volume a pod holds — the sidecar's termination
 // close, and the reaper's collection of a dead pod — and reports how many it
-// closed.
+// closed. It asks the pod's opens in flight to stop, which they do by tearing
+// down what they built, and does not count those.
+//
+// INVARIANT: it returns once none of the pod's opens is in flight, so nothing
+// of the pod is mounted afterwards, unless the caller stops waiting first.
 func (o *Opener) ClosePod(ctx context.Context, podUID string) int {
 	if podUID == "" {
 		return 0
 	}
+	doomed, stopped := o.takePod(podUID)
+	closed := 0
+	for _, m := range doomed {
+		if o.finishClose(ctx, m) {
+			closed++
+		}
+	}
+	for _, attempt := range stopped {
+		select {
+		case <-attempt.ended:
+		case <-ctx.Done():
+		}
+	}
+	return closed
+}
+
+// takePod takes the volumes the pod holds, for the caller to tear down, and
+// asks the pod's opens in flight to stop.
+func (o *Opener) takePod(podUID string) ([]*mount, []*opening) {
 	o.mu.Lock()
+	defer o.mu.Unlock()
 	var doomed []*mount
 	for _, m := range o.mounts {
 		if m.held() && m.pod.UID == podUID {
@@ -432,14 +507,14 @@ func (o *Opener) ClosePod(ctx context.Context, podUID string) int {
 			doomed = append(doomed, m)
 		}
 	}
-	o.mu.Unlock()
-	closed := 0
-	for _, m := range doomed {
-		if o.finishClose(ctx, m) {
-			closed++
+	var stopped []*opening
+	for _, attempt := range o.opens {
+		if attempt.podUID == podUID {
+			attempt.stop = true
+			stopped = append(stopped, attempt)
 		}
 	}
-	return closed
+	return doomed, stopped
 }
 
 // finishClose tears down a mount no pod is to keep, one being closed or one
