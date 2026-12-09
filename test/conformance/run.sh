@@ -10,6 +10,7 @@
 #   CONFORMANCE_FEATURES   the directory of .feature files to run
 #   CONFORMANCE_REPORT     where to write the Cucumber JSON report
 #   GODOG_TAGS             optional tag expression, e.g. @area:enforcement
+#   CONFORMANCE_TIMEOUT    optional limit of the run, a Go duration (120m)
 #
 # Exits with godog's status: non-zero when a step failed. Undefined and pending
 # steps are the judge's backlog, not a failure.
@@ -33,7 +34,9 @@ echo "conformance: $(be subject)" >&2
 be setup
 cd "$here/steps"
 # A full run on kind takes about 76 minutes; a run that reaches the timeout
-# writes no report at all, so the limit leaves room for the suite to grow.
-go test -count=1 -timeout 120m . \
+# writes no report at all, so the limit leaves room for the suite to grow. A
+# backend that cannot ask a node what it applied waits out the node delay
+# after every allowlist write and takes several times as long.
+go test -count=1 -timeout "${CONFORMANCE_TIMEOUT:-120m}" . \
     --godog.format="progress,cucumber:$report" \
     ${GODOG_TAGS:+--godog.tags="$GODOG_TAGS"}

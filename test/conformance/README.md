@@ -88,6 +88,7 @@ backend down, reading:
 | `CONFORMANCE_FEATURES` | the directory of `.feature` files to run |
 | `CONFORMANCE_REPORT` | where to write the Cucumber JSON report |
 | `GODOG_TAGS` | optional tag expression, such as `@area:enforcement` |
+| `CONFORMANCE_TIMEOUT` | optional limit of the run, a Go duration; `120m` when unset |
 
 It exits with godog's status, so a failed step fails the command; undefined
 and pending steps are the judge's backlog and do not. A failed step carries,
