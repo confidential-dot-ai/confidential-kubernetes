@@ -21,6 +21,8 @@ func newRecords() *fakeRecords {
 	return &fakeRecords{records: map[string]Record{}}
 }
 
+func mountKey(podUID, name string) string { return podUID + "/" + name }
+
 func (f *fakeRecords) Put(rec Record) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()

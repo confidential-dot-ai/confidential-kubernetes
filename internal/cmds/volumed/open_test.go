@@ -1520,6 +1520,87 @@ func TestACloseDuringATeardownClosesNothing(t *testing.T) {
 	}
 }
 
+// Opener.mounts holds a volume from the start of its open to the end of its
+// close, so once nothing is in flight it holds the held volumes and no others.
+func TestMountsHoldsOnlyHeldVolumesOnceNothingIsInFlight(t *testing.T) {
+	tests := []struct {
+		name string
+		run  func(t *testing.T, ops *fakeOps, o *Opener)
+	}{
+		{
+			name: "an open that fails a step",
+			run: func(t *testing.T, ops *fakeOps, o *Opener) {
+				ops.failOn = "VerityOpen"
+				_ = o.Open(t.Context(), testRequest(t))
+			},
+		},
+		{
+			name: "an open whose caller is cancelled",
+			run: func(t *testing.T, ops *fakeOps, o *Opener) {
+				ctx, cancel := context.WithCancel(t.Context())
+				ops.afterCryptOpen = cancel
+				_ = o.Open(ctx, testRequest(t))
+			},
+		},
+		{
+			name: "an open that cannot be recorded",
+			run: func(t *testing.T, _ *fakeOps, o *Opener) {
+				o.Records.(*fakeRecords).putErr = errors.New("state directory is read-only")
+				_ = o.Open(t.Context(), testRequest(t))
+			},
+		},
+		{
+			name: "the later of two opens in flight of one volume",
+			run: func(t *testing.T, ops *fakeOps, o *Opener) {
+				ops.afterCryptOpen = func() {
+					ops.afterCryptOpen = nil
+					_ = o.Open(t.Context(), testRequest(t))
+				}
+				_ = o.Open(t.Context(), testRequest(t))
+			},
+		},
+		{
+			name: "a volume opened and closed",
+			run: func(t *testing.T, _ *fakeOps, o *Opener) {
+				_ = o.Open(t.Context(), testRequest(t))
+				o.Close(t.Context(), testPodUID, "weights")
+			},
+		},
+		{
+			name: "a volume reopened under its close",
+			run: func(t *testing.T, ops *fakeOps, o *Opener) {
+				_ = o.Open(t.Context(), testRequest(t))
+				ops.afterCryptClose = func() {
+					ops.afterCryptClose = nil
+					_ = o.Open(t.Context(), testRequest(t))
+				}
+				o.Close(t.Context(), testPodUID, "weights")
+			},
+		},
+		{
+			name: "a mapping that refuses to close",
+			run: func(t *testing.T, ops *fakeOps, o *Opener) {
+				_ = o.Open(t.Context(), testRequest(t))
+				ops.failOn = "CryptClose"
+				o.Close(t.Context(), testPodUID, "weights")
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ops := newOps()
+			o := testOpener(t, ops)
+			o.Records = newRecords()
+
+			tc.run(t, ops, o)
+
+			if len(o.mounts) != o.Len() {
+				t.Fatalf("mounts holds %d volumes, of which %d are held", len(o.mounts), o.Len())
+			}
+		})
+	}
+}
+
 // Device-mapper gives a mapping's name to one open. Of two opens of one pod's
 // volume in flight together, the later fails at its first step and unwinds
 // nothing of the earlier one's.
