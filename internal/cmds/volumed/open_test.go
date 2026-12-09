@@ -23,8 +23,10 @@ type fakeOps struct {
 	// alsoFailOn fails these steps too, so a step and its undo can fail
 	// together.
 	alsoFailOn []string
-	// kernelErr is what asking the kernel about a mapping returns.
-	kernelErr error
+	// kernelErr is what asking the kernel about a mapping returns, and
+	// mountedErr what looking at a mount target returns.
+	kernelErr  error
+	mountedErr error
 
 	cryptOpen, verityOpen, mounted map[string]bool
 
@@ -188,6 +190,15 @@ func (f *fakeOps) MappingActive(_ context.Context, mapper string) (bool, error) 
 		return false, f.kernelErr
 	}
 	return f.cryptOpen[mapper] || f.verityOpen[mapper], nil
+}
+
+func (f *fakeOps) Mounted(_ context.Context, target string) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.mountedErr != nil {
+		return false, f.mountedErr
+	}
+	return f.mounted[target], nil
 }
 
 func (f *fakeOps) MountRO(ctx context.Context, source string, target *os.File, fsType string) error {
@@ -1776,6 +1787,50 @@ func TestACloseThatFailsStaysStuckWhenTheKernelCannotBeAsked(t *testing.T) {
 
 	if o.Len() != 1 {
 		t.Fatalf("opener holds %d mounts, want the volume kept as stuck", o.Len())
+	}
+}
+
+// A volume whose close got as far as the unmount is not mounted when the next
+// volumed adopts its record. It is held as stuck, so an open of it finishes
+// the close and mounts it again.
+func TestAdoptHoldsAsStuckARecordedVolumeThatIsNoLongerMounted(t *testing.T) {
+	ops := newOps()
+	first := testOpener(t, ops)
+	first.Records = newRecords()
+	req := testRequest(t)
+	leaveStuck(t, ops, first, req)
+
+	restarted := restart(first, ops)
+	restarted.Adopt(t.Context(), livenessFor{live: map[string]bool{req.Pod.UID: true}})
+
+	if err := restarted.Open(t.Context(), req); err != nil {
+		t.Fatalf("open after the restart: %v", err)
+	}
+	if c, v, m := ops.leaked(); c != 1 || v != 1 || m != 1 {
+		t.Fatalf("the volume is crypt=%d verity=%d mounts=%d, want it mounted again", c, v, m)
+	}
+}
+
+// A target that cannot be looked at is not taken to be unmounted: the volume
+// may be one a workload is using, and an open would then tear it down.
+func TestAdoptKeepsAsOpenARecordedVolumeItCannotLookAt(t *testing.T) {
+	ops := newOps()
+	first := testOpener(t, ops)
+	first.Records = newRecords()
+	req := testRequest(t)
+	if err := first.Open(t.Context(), req); err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	ops.mountedErr = errors.New("the target cannot be read")
+
+	restarted := restart(first, ops)
+	restarted.Adopt(t.Context(), livenessFor{live: map[string]bool{req.Pod.UID: true}})
+
+	if err := restarted.Open(t.Context(), req); err != nil {
+		t.Fatalf("open after the restart: %v", err)
+	}
+	if steps := ops.sequence(); strings.Contains(steps, "Unmount") {
+		t.Fatalf("steps = %q, want the adopted volume left mounted", steps)
 	}
 }
 
