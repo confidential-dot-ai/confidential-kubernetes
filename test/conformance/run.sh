@@ -24,7 +24,7 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # Refused here, before setup writes to the cluster, not by go test after it.
 timeout="${CONFORMANCE_TIMEOUT:-120m}"
-[[ "$timeout" =~ ^([0-9]+h)?([0-9]+m)?$ && -n "$timeout" ]] ||
+[[ "$timeout" =~ ^([0-9]{1,3}h)?([0-9]{1,4}m)?$ && -n "$timeout" ]] ||
     { echo "conformance: CONFORMANCE_TIMEOUT is $timeout, not hours and minutes such as 120m or 5h" >&2; exit 2; }
 
 be() { bash "$here/backends/$CONFORMANCE_BACKEND.sh" "$@"; }
