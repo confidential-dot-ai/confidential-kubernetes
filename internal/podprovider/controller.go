@@ -81,7 +81,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 	if rec != nil {
 		// Existing cleanup authority does not depend on a healthy virtual node.
-		if rec.TerminalStatus != nil || rec.DeleteRequested || rec.Deleted {
+		if rec.destructionDecided() {
 			return r.finish(ctx, pod, rec, secret)
 		}
 		// A launched pod whose opt-in was removed past admission still owns an
@@ -120,7 +120,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			return r.unavailable(ctx, pod, "LaunchRefused", err)
 		}
 	}
-	if rec.TerminalStatus != nil || rec.DeleteRequested || rec.Deleted {
+	if rec.destructionDecided() {
 		return r.finish(ctx, pod, rec, secret)
 	}
 	if err := ctx.Err(); err != nil {
@@ -353,7 +353,7 @@ const defaultMaxDeletionGraceSeconds = 300
 // so the guest runs no containers, or when the instance's destruction was
 // already decided. The caller ends the wait at the verification deadline.
 func (r *Reconciler) graceEnd(pod *corev1.Pod, rec *record) (time.Time, bool) {
-	if len(rec.Assignment) == 0 || rec.AssignmentUnsent || rec.DeleteRequested || rec.Deleted || rec.TerminalStatus != nil {
+	if !rec.guestMayHoldPod() || rec.destructionDecided() {
 		return time.Time{}, false
 	}
 	end := pod.DeletionTimestamp.Time

@@ -28,11 +28,6 @@ func validVerificationTimeout(seconds int64) bool {
 	return seconds >= 30 && seconds <= 86400
 }
 
-func (r *Reconciler) beginVerification(rec *record) {
-	deadline := r.now().Add(time.Duration(rec.VerificationTimeoutSeconds) * time.Second)
-	rec.VerificationDeadline = &deadline
-}
-
 func (r *Reconciler) verificationExpired(rec *record) bool {
 	return rec.VerificationDeadline != nil && !r.now().Before(*rec.VerificationDeadline)
 }
@@ -84,7 +79,7 @@ func (r *Reconciler) unverified(ctx context.Context, pod *corev1.Pod, rec *recor
 		return r.unavailable(ctx, pod, reason, cause)
 	}
 	if rec.VerificationDeadline == nil {
-		r.beginVerification(rec)
+		rec.beginVerification(r.now())
 		if err := r.save(ctx, rec, secret); err != nil {
 			return r.unavailable(ctx, pod, reason, err)
 		}
