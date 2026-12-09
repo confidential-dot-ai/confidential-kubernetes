@@ -141,7 +141,15 @@ func (r Record) mount() (*mount, error) {
 	if r.Unencrypted && r.Mutable {
 		return nil, fmt.Errorf("volumed: record for %s is mutable and unencrypted", r.Volume)
 	}
-	if r.Mapper != baseMapper(r.Unencrypted, r.Pod.UID, r.Volume) {
+	m := &mount{
+		pod:         r.Pod,
+		name:        r.Volume,
+		device:      r.Device,
+		mutable:     r.Mutable,
+		unencrypted: r.Unencrypted,
+		target:      r.Target,
+	}
+	if r.Mapper != m.base() {
 		return nil, fmt.Errorf("volumed: record mapper %q is not %s's mapping", r.Mapper, r.Volume)
 	}
 	if r.Device == "" || r.Target == "" {
@@ -151,14 +159,7 @@ func (r Record) mount() (*mount, error) {
 	if err != nil || len(commitment) != sha256.Size {
 		return nil, fmt.Errorf("volumed: record for %s has no usable commitment", r.Volume)
 	}
-	m := &mount{
-		pod:         r.Pod,
-		name:        r.Volume,
-		device:      r.Device,
-		mutable:     r.Mutable,
-		unencrypted: r.Unencrypted,
-		target:      r.Target,
-	}
+	m.built = len(m.layers())
 	copy(m.commitment[:], commitment)
 	return m, nil
 }

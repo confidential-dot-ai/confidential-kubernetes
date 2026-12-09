@@ -411,6 +411,85 @@ func TestOpenUnwindsEveryCompletedStepOnFailure(t *testing.T) {
 	}
 }
 
+// A volume's stack is the crypt mapping unless it is unencrypted, then the
+// verity mapping unless it is mutable.
+func TestAVolumesLayersAreItsCryptMappingThenItsVerityMapping(t *testing.T) {
+	crypt := mapperName(cryptKind, testPodUID, "weights")
+	verity := mapperName(verityKind, testPodUID, "weights")
+	for _, tc := range []struct {
+		name                 string
+		mutable, unencrypted bool
+		want                 []string
+	}{
+		{
+			name: "immutable",
+			want: []string{crypt, verity},
+		},
+		{
+			name:    "mutable",
+			mutable: true,
+			want:    []string{crypt},
+		},
+		{
+			name:        "unencrypted",
+			unencrypted: true,
+			want:        []string{verity},
+		},
+	} {
+		m := &mount{
+			pod:         testPod(testPodUID),
+			name:        "weights",
+			mutable:     tc.mutable,
+			unencrypted: tc.unencrypted,
+		}
+		var got []string
+		for _, l := range m.layers() {
+			got = append(got, l.mapper())
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%s: layers = %v, want %v, the device's first", tc.name, got, tc.want)
+		}
+	}
+}
+
+// closeLayers tries every layer, top first, and reports the base layer's close.
+func TestClosingLayersGoesTopFirstAndReportsWhetherTheBaseClosed(t *testing.T) {
+	stack := []layer{
+		cryptMapping{name: mapperName(cryptKind, testPodUID, "weights")},
+		verityMapping{name: mapperName(verityKind, testPodUID, "weights")},
+	}
+	for _, tc := range []struct {
+		name   string
+		failOn string
+		want   bool
+	}{
+		{
+			name: "both close",
+			want: true,
+		},
+		{
+			name:   "the top refuses",
+			failOn: "VerityClose",
+			want:   true,
+		},
+		{
+			name:   "the base refuses",
+			failOn: "CryptClose",
+			want:   false,
+		},
+	} {
+		ops := newOps()
+		ops.failOn = tc.failOn
+		o := &Opener{Ops: ops}
+		if got := o.closeLayers(t.Context(), stack); got != tc.want {
+			t.Errorf("%s: closeLayers = %v, want %v", tc.name, got, tc.want)
+		}
+		if got, want := ops.sequence(), "VerityClose,CryptClose"; got != want {
+			t.Errorf("%s: steps = %q, want %q", tc.name, got, want)
+		}
+	}
+}
+
 // kubelet restarts a native sidecar for the pod's life, so it re-sends its
 // request; an identical one must not open a second mapping.
 func TestOpenIsIdempotentForAnIdenticalRequest(t *testing.T) {
@@ -642,6 +721,48 @@ func TestMutableOpensOnDistinctDevicesCoexist(t *testing.T) {
 	if o.Len() != 2 {
 		t.Fatalf("opener holds %d mounts, want 2", o.Len())
 	}
+}
+
+// Closing one volume leaves the pod's other volumes open.
+func TestClosingOneVolumeLeavesThePodsOtherVolumesOpen(t *testing.T) {
+	root, _ := conflictTree(t)
+	ops := newOps()
+	o := &Opener{
+		Ops:     ops,
+		Targets: KubeletTargets{Root: root},
+	}
+	first := testMutableRequest(t)
+	second := testMutableRequest(t)
+	second.Name = "datasets"
+	second.Blob.Name = "datasets"
+	second.Device = "/dev/disk/by-id/virtio-c8s-vol-datasets"
+	for _, req := range []Request{first, second} {
+		if err := o.Open(t.Context(), req); err != nil {
+			t.Fatalf("open %s: %v", req.Name, err)
+		}
+	}
+
+	o.Close(t.Context(), first.Pod.UID, first.Name)
+
+	if o.Len() != 1 {
+		t.Fatalf("opener holds %d mounts, want the other volume still open", o.Len())
+	}
+	if isMapped(ops, first) || isMounted(o, ops, first) {
+		t.Errorf("volume %s is still mapped or mounted, want the closed volume gone", first.Name)
+	}
+	if !isMapped(ops, second) || !isMounted(o, ops, second) {
+		t.Errorf("volume %s is unmapped or unmounted, want the pod's other volume left open", second.Name)
+	}
+}
+
+// isMapped reports whether the fake kernel has the crypt mapping of the request's volume.
+func isMapped(ops *fakeOps, req Request) bool {
+	return ops.cryptOpen[mapperName(cryptKind, req.Pod.UID, req.Name)]
+}
+
+// isMounted reports whether the fake kernel has the request's volume mounted.
+func isMounted(o *Opener, ops *fakeOps, req Request) bool {
+	return ops.mounted[o.Targets.Path(req.Pod.UID, KubeVolumeName(req.Name))]
 }
 
 // An open in flight holds its device from before its first privileged step, so

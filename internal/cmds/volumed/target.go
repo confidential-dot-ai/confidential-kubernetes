@@ -29,15 +29,9 @@ var (
 	volumeNameRE = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
 )
 
-// Targets resolves the directory a volume must be mounted at, where kubelet
-// owns the pod's emptyDir.
-type Targets interface {
-	Dir(podUID, volumeName string) (*os.File, error)
-	// Path is where Dir resolves to, for a volume already mounted there.
-	Path(podUID, volumeName string) string
-}
-
-// KubeletTargets resolves under kubelet's per-pod directory on node-CVM.
+// KubeletTargets resolves the directory a volume must be mounted at, under
+// kubelet's per-pod directory on node-CVM, where kubelet owns the pod's
+// emptyDir.
 type KubeletTargets struct {
 	// Root is kubelet's root directory; empty means DefaultKubeletRoot.
 	Root string
@@ -58,6 +52,7 @@ func (k KubeletTargets) Dir(podUID, volumeName string) (*os.File, error) {
 	return resolveBeneath(k.emptyDirs(podUID), volumeName, unix.RESOLVE_NO_XDEV)
 }
 
+// Path is where Dir resolves to, for a volume already mounted there.
 func (k KubeletTargets) Path(podUID, volumeName string) string {
 	return filepath.Join(k.emptyDirs(podUID), volumeName)
 }
