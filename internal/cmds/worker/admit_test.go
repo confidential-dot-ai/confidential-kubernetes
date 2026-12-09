@@ -463,3 +463,25 @@ func TestAdmitPrintsTheRegistryMirrors(t *testing.T) {
 		t.Fatalf("report lacks %q:\n%s", want, report.String())
 	}
 }
+
+// The person accepting a worker sees where its image cache lives.
+func TestAdmitPrintsTheImageCache(t *testing.T) {
+	for _, tc := range []struct {
+		disk bool
+		want string
+	}{
+		{false, "image cache                   guest memory\n"},
+		{true, "image cache                   host disk, encrypted without integrity protection\n"},
+	} {
+		f := newAdmitFixture(t, teetypes.FamilyTDX)
+		f.doc.ImageCacheDisk = tc.disk
+		f.document = marshalDocument(t, f.doc)
+		var report bytes.Buffer
+		if err := admitted(t, f, f.document).Report(&report); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(report.String(), tc.want) {
+			t.Errorf("imageCacheDisk %v: report lacks %q:\n%s", tc.disk, tc.want, report.String())
+		}
+	}
+}

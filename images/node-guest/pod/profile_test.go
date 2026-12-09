@@ -137,3 +137,23 @@ func TestScratchGateKnowsThePodImage(t *testing.T) {
 		t.Fatal("scratch-enforce.sh does not key the pod exemption on /usr/lib/c8s/pod-image")
 	}
 }
+
+// A pod launch document carries no image cache opt-in: this profile's backing
+// unit names no opt-in file, so containerd's root is always memory-backed, and
+// the pod's runtime never starts on a root left unbacked.
+func TestThePodsContainerdRootIsMemoryBacked(t *testing.T) {
+	unit := read(t, filepath.Join(podExtra, units, "containerd-data-disk.service"))
+	if strings.Contains(unit, "IMAGE_CACHE_DISK_FILE") {
+		t.Error("the pod's containerd-data-disk.service names an image cache opt-in")
+	}
+	if !strings.Contains(unit, "ExecStart=/usr/local/bin/containerd-data-disk.sh\n") {
+		t.Error("the pod's containerd-data-disk.service does not run the worker's script")
+	}
+	runtime := read(t, filepath.Join(podExtra, units, "podcvm-containerd.service"))
+	for _, line := range strings.Split(runtime, "\n") {
+		if value, ok := strings.CutPrefix(line, "Requires="); ok && slices.Contains(strings.Fields(value), "containerd-data-disk.service") {
+			return
+		}
+	}
+	t.Error("podcvm-containerd.service does not require containerd-data-disk.service")
+}

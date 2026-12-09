@@ -40,6 +40,15 @@ of its own.
   the TA, so the same holds; a `--mutable` volume has no tree, so keep such
   data immutable ([volumes.md](volumes.md));
   [Data stays in the TEE](guarantees.md#data-stays-in-the-tee).
+- **Edit the files a container runs**: on the measured node image,
+  containerd's root, which holds every pulled image and container filesystem,
+  is a tmpfs in the node's encrypted memory, and the node opens no host disk
+  for it. A worker document that sets
+  `imageCacheDisk` moves it to a host disk encrypted without integrity
+  protection, where the host can alter or roll back those files after
+  admission checked their digest and nothing detects it
+  ([launch-configuration.md](launch-configuration.md#fields));
+  [Only allowlisted code runs](guarantees.md#only-allowlisted-code-runs).
 
 ## The Kubernetes control plane and the cluster administrator
 

@@ -439,10 +439,14 @@ func appendCredentialRole(policy map[string]any, port uint16) error {
 // publicOutputNames are every file Prepare may publish under PublicDir. It
 // removes each one it does not publish, so no output outlives the staging
 // that wrote it.
-var publicOutputNames = append([]string{TAOutput, "operator-pubkey", "tls-san"}, routerOutputNames...)
+var publicOutputNames = append([]string{TAOutput, "operator-pubkey", "tls-san", ImageCacheDiskOutput}, routerOutputNames...)
 
 // TAOutput is the Trust Authority pin Prepare publishes under PublicDir.
 const TAOutput = "ta.json"
+
+// ImageCacheDiskOutput is the worker document's imageCacheDisk, "true" or
+// "false", which decides what backs containerd's root.
+const ImageCacheDiskOutput = "image-cache-disk"
 
 // removeOutputs removes the named outputs from the public directory, trying
 // every one.

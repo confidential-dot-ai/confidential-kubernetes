@@ -52,6 +52,13 @@ policy is off, and only the chart's `<release>-deny-host-namespaces` cluster
 policy keeps host namespaces away from tenant pods
 ([overview.md](overview.md#cvm-modes-and-hardware-platforms)).
 
+On the measured node image, the files a container runs stay the bytes
+admission checked: containerd keeps them in the node's encrypted memory. A
+worker document that sets `imageCacheDisk` moves them to a host disk without
+integrity protection, where the host can change them after admission and
+nothing detects it, so that worker gives up this guarantee
+([launch-configuration.md](launch-configuration.md#fields)).
+
 - **Admission plugin** (`nri-image-policy`): checks every container at
   creation, adjustment validation, and start, and the runtime creates no
   container while it is disconnected: on the measured node image from boot, on

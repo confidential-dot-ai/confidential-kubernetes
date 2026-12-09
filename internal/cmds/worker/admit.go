@@ -240,6 +240,11 @@ func (a Admission) Report(w io.Writer) error {
 		mirrors = strings.Join(each, "; ")
 	}
 	fact("registry mirrors", mirrors)
+	imageCache := "guest memory"
+	if a.document.ImageCacheDisk {
+		imageCache = "host disk, encrypted without integrity protection"
+	}
+	fact("image cache", imageCache)
 	set, err := refvalues.Parse(a.Nodes)
 	if err != nil {
 		return err

@@ -3,26 +3,27 @@
 # before containerd starts. Run by containerd-data-disk.service. See that unit
 # for the why.
 #
-# A LABEL=containerd block device → ephemeral encrypted ext4 (random per-boot key,
-# never persisted). No such device, or any failure on the encrypted path → tmpfs
-# (the historical RAM-backed default). Either way the dir ends up on a filesystem
-# containerd's overlay snapshotter can use as an upperdir.
+# The root is a tmpfs unless the staged worker document opts into the image
+# cache disk (imageCacheDisk), published at $IMAGE_CACHE_DISK_FILE. Only the
+# worker's unit names that file, so a pod CVM always gets the tmpfs. With the
+# opt-in, a confai-containerd (or LABEL=containerd) block device becomes
+# ephemeral encrypted ext4 (random per-boot key, never persisted); no such
+# device, or any failure on the encrypted path, still gives the tmpfs. Either
+# way the dir ends up on a filesystem containerd's overlay snapshotter can use
+# as an upperdir.
 #
 # THREAT MODEL: the host (L0) is untrusted and can read/write the backing block
 # device. The aes-xts-plain64 encryption gives CONFIDENTIALITY only — the host
 # cannot read which image layers are cached or their content. It does NOT give
-# integrity: plain-mode dm-crypt has no MAC, so the host can tamper with
-# ciphertext and the guest will decrypt attacker-chosen plaintext silently.
-# Image-content integrity instead rests on containerd's content-addressed store:
-# layer blobs are sha256-verified on pull/unpack, so a tampered cached blob fails
-# its digest check before use. (Caveat: an already-EXTRACTED snapshot rootfs is
-# not re-verified per read — out of scope here; the cache is ephemeral and
-# re-pullable.) Mirrors the initrd's confai-scratch overlay, same plain-mode
-# stance.
+# integrity: plain-mode dm-crypt has no MAC, so the host can alter or roll back
+# any sector, and the guest reads the result silently. containerd verifies a
+# layer blob's digest at pull and unpack only; the extracted snapshots, the
+# container upperdirs and the bolt metadata on this disk are never verified
+# again, so the host can change the files containers execute. That is why the
+# disk is an opt-in the measured document carries, not a default.
 #
-# This unit is Before=local-fs.target, so it must NEVER hang or hard-fail: every
-# risky step is wrapped in `timeout`, and the function always returns. The final
-# guarantee (ensure_tmpfs) makes the dir usable even if the disk path fell over.
+# Every risky step is wrapped in `timeout`, and the script always ends by
+# ensuring the dir is mounted (ensure_tmpfs) even if the disk path fell over.
 set -u
 
 DIR=/var/lib/containerd
@@ -34,6 +35,10 @@ SIZE_TMPFS=32G
 # sends — the real defense is the fast mkfs below, which removes the only step
 # observed to hang; this bound is the backstop.)
 STEP_TIMEOUT=30
+DEV_ROOT=${DEV_ROOT:-/dev}
+SYS_BLOCK_ROOT=${SYS_BLOCK_ROOT:-/sys/block}
+KEY=${KEY_FILE:-/run/containerd-data.key}
+IMAGE_CACHE_DISK_FILE=${IMAGE_CACHE_DISK_FILE:-}
 
 mkdir -p "$DIR"
 
@@ -47,6 +52,13 @@ ensure_tmpfs() {
 if mountpoint -q "$DIR"; then
     echo "containerd-data-disk: $DIR already mounted"
     exit 0
+fi
+
+# No host device is probed without the opt-in.
+if [ -z "$IMAGE_CACHE_DISK_FILE" ] || [ "$(cat "$IMAGE_CACHE_DISK_FILE" 2>/dev/null || true)" != true ]; then
+    echo "containerd-data-disk: the worker document does not opt into the image cache disk"
+    ensure_tmpfs
+    exit $?
 fi
 
 # Find the containerd data disk. vda is the verity rootfs. Prefer the SCSI bus
@@ -70,20 +82,20 @@ for _ in $(seq 1 20); do
     # /dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_<serial>, NOT in
     # /sys/block/<dev>/serial (empty on SCSI). This is the confai path
     # (--containerd-disk-gi attaches a scsi disk serial=confai-containerd).
-    for l in /dev/disk/by-id/*confai-containerd*; do
+    for l in "$DEV_ROOT"/disk/by-id/*confai-containerd*; do
         [ -e "$l" ] || continue
         DEV="$(readlink -f "$l")"; break
     done
     [ -n "$DEV" ] && break
-    for d in /dev/sd? /dev/vd?; do
+    for d in "$DEV_ROOT"/sd? "$DEV_ROOT"/vd?; do
         [ -b "$d" ] || continue
         # virtio-blk surfaces the serial in sysfs (SCSI does not — see above).
         # Checked first: a sysfs read cannot wedge, a device probe can.
-        if [ "$(cat "/sys/block/$(basename "$d")/serial" 2>/dev/null || true)" = "confai-containerd" ]; then
+        if [ "$(cat "$SYS_BLOCK_ROOT/$(basename "$d")/serial" 2>/dev/null || true)" = "confai-containerd" ]; then
             DEV="$d"; break
         fi
         # host-prepared disk with a real filesystem LABEL. The probe reads the
-        # device itself, so timeout-bound it: this unit is Before=local-fs.target
+        # device itself, so timeout-bound it: containerd waits for this unit
         # and must not hang on a wedged disk (SEV-SNP virtio-blk reads have
         # gone D-state before; the bound is best-effort, D-state ignores it).
         if [ "$(timeout 5 blkid -p -s LABEL -o value "$d" 2>/dev/null || true)" = "containerd" ]; then
@@ -102,7 +114,6 @@ fi
 
 echo "containerd-data-disk: found LABEL=containerd at $DEV — encrypted ephemeral overlay backing"
 # Random per-boot key, kept only in (TEE-encrypted) RAM, never persisted.
-KEY=/run/containerd-data.key
 ( umask 077; head -c 64 /dev/urandom > "$KEY" )
 
 # Encrypted path, fully guarded: every step is `timeout`-wrapped (incl. mount —
