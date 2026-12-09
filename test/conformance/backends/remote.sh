@@ -136,12 +136,12 @@ scratch_encrypted() { echo yes; }
 # operator key; the token minter is built from the checkout on first use, with
 # the Go toolchain that built the CLI.
 ta_url() { echo "${C8S_ALLOWLIST_URL%/}"; }
-# A replica set takes allowlist writes as chain entries and answers the route's
-# own with 409, so a scenario's write over the route is unsupported there,
-# whichever address it is sent to.
+# A replica set takes allowlist and route manifest writes as chain entries and
+# answers the route's own with 409, so a scenario's write over the route is
+# unsupported there, whichever address it is sent to.
 route_takes_no_write() {
     case "$2" in
-        /allowlist | /allowlist/*) [ "$1" != GET ] && ta_replica_set ;;
+        /allowlist | /allowlist/* | /routes) [ "$1" != GET ] && ta_replica_set ;;
         *) return 1 ;;
     esac
 }

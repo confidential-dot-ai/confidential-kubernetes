@@ -133,7 +133,9 @@ func (w *world) routeHost(logical string) string {
 // and the clock, so that a manifest an earlier run left never outranks it.
 // The scenario's first read is the manifest its undo writes back: under a
 // revision past whatever the scenario stored, or as an empty manifest when
-// none was stored, since the Trust Authority has no removal.
+// none was stored, since the Trust Authority has no removal. A scenario that
+// stored none, one the backend's Trust Authority takes no write from among
+// them, has nothing to write back.
 func (w *world) readRoutes() (r routesRead, err error) {
 	a, err := w.taRequest(http.MethodGet, routes.Path, nil, "", "", "")
 	if err != nil {
@@ -168,6 +170,9 @@ func (w *world) restoreRoutes(before routesRead) error {
 	now, err := w.readRoutes()
 	if err != nil {
 		return err
+	}
+	if now.found == before.found && now.stored == before.stored {
+		return nil
 	}
 	body := mustJSON(manifest(now.next, map[string]any{}))
 	if before.found {
