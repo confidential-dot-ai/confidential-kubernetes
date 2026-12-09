@@ -1,6 +1,6 @@
 module github.com/confidential-dot-ai/confidential-kubernetes/test/mock-attestation
 
-go 1.27.3
+go 1.27.4
 
 require (
 	github.com/confidential-dot-ai/attestation-go v0.8.4

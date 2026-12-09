@@ -1,6 +1,6 @@
 module github.com/confidential-dot-ai/confidential-kubernetes/test/mock-inventory
 
-go 1.27.3
+go 1.27.4
 
 require github.com/confidential-dot-ai/confidential-kubernetes v0.0.0
 
