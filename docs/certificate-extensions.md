@@ -21,6 +21,7 @@ C8s assigns them under its own Private Enterprise Number:
 1.3.6.1.4.1.66378.1.9  client document digest
 1.3.6.1.4.1.66378.1.10 Trust Authority (TA) broker (an extended key usage, not an extension)
 1.3.6.1.4.1.66378.1.11 component set
+1.3.6.1.4.1.66378.1.12 head stamp
 ```
 
 `.6` and `.7` were used on Trust Authority replica peer certificates by an earlier build. No certificate carries them now, and they are not reused.
@@ -49,8 +50,9 @@ C8s assigns them under its own Private Enterprise Number:
 | `…1.5` | A leaf whose attested container set matched exactly one allowlist entry, a Pod CVM's included ([armtls.md](armtls.md#pod-cvm-issuance)) | The matched entry name, and the allowlist snapshot the match was decided under | The router, before it writes a request to a workload backend; `c8s verify --workload` and `--allowlist` |
 | `…1.9` | A Pod CVM leaf whose verified Pod claims name a client document | SHA-256 of the client document the Pod's signed assignment carried | Mesh peers, through `armtls.Peer`; `c8s verify --client-document` |
 | `…1.11` | A leaf whose pod is on at least one component set in force ([armtls.md](armtls.md#sandbox-identity)) | The newest of those sets: its release version and the digest of its entries | `c8s verify`, which prints it |
+| `…1.12` | A leaf carrying `…1.5`, issued by a replica set whose chain has policy keys ([ta-ha.md](ta-ha.md#policy-keys)) | The replica's chain head when it issued the leaf | Clients that verify the cluster's policy log, through `armtls.HeadStampFromCert` |
 
-A leaf is signed by the mesh CA, so `…1.2`, `…1.4`, `…1.5`, `…1.9` and `…1.11` are statements by
+A leaf is signed by the mesh CA, so `…1.2`, `…1.4`, `…1.5`, `…1.9`, `…1.11` and `…1.12` are statements by
 the TA: they are worth nothing on a certificate whose chain the reader has not
 verified against the mesh CA. `…1.1` is the one extension the hardware vouches
 for, and it covers the public key alone.
@@ -170,6 +172,31 @@ runs — the newest when more than one does
 component containers no set admits carries none. Canonical DER only: trailing
 bytes, a non-minimal encoding or a version other than a set's key fail closed,
 and a certificate carrying two of them is an error, never read as absence.
+
+The mesh CA's signature vouches for this stamp, never the hardware evidence.
+
+## Head stamp (`…1.12`)
+
+```text
+HeadStamp ::= SEQUENCE {
+    seq  INTEGER,            -- 0..2^64-1
+    hash OCTET STRING (32)   -- the chain entry hash at seq
+}
+```
+
+The head of the replica's chain ([ta-ha.md](ta-ha.md#the-chain)) when it last
+confirmed it serves before signing. Canonical DER only: trailing bytes, a
+non-minimal encoding, a `seq` outside the range or another hash length fail
+closed. The extension is non-critical, and a reader refuses one marked
+critical. A certificate carrying two of them is an error, never read as
+absence.
+
+The replica reads its clock for the leaf's `notBefore` before it checks that a
+majority of the set answered within T, and stamps the head it held at that
+check. A replica paused after the check therefore cannot date a leaf later
+than the check. A named leaf's `…1.5` allowlist is the policy of that head: a
+replica that adopts another allowlist during the check, even one at the same
+version, refuses the issuance with 503, and the requester retries.
 
 The mesh CA's signature vouches for this stamp, never the hardware evidence.
 
