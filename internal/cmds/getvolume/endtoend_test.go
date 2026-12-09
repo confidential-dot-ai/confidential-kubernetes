@@ -92,22 +92,16 @@ func (o *recordingOps) Unmount(context.Context, string) error {
 }
 
 // This path never sweeps: the daemon under test is already serving.
-func (o *recordingOps) ListMappings(context.Context) ([]string, error) { return nil, nil }
-
-func (o *recordingOps) MappingActive(context.Context, string) (bool, error) {
-	return false, nil
+func (o *recordingOps) Mappings(context.Context) ([]string, error) {
+	return nil, nil
 }
 
-func (o *recordingOps) Mounted(context.Context, string) (bool, error) {
-	return true, nil
+func (o *recordingOps) MappingOf(context.Context, string) (volumed.Mapping, bool, error) {
+	return volumed.Mapping{}, false, nil
 }
 
-func (o *recordingOps) MappingLower(context.Context, string) (string, bool, error) {
-	return "", false, nil
-}
-
-func (o *recordingOps) MountedFrom(context.Context, string, string) (bool, error) {
-	return true, nil
+func (o *recordingOps) MountedDevice(context.Context, string) (uint64, bool, error) {
+	return 0, true, nil
 }
 
 // fixedIdentity stands in for the kernel peer-credential lookup, which needs a

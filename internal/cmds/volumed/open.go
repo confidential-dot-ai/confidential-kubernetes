@@ -46,19 +46,25 @@ type DeviceOps interface {
 	MountRO(ctx context.Context, source string, target *os.File, fsType string) error
 	MountRW(ctx context.Context, source string, target *os.File, fsType string) error
 	Unmount(ctx context.Context, target string) error
-	// ListMappings names the device-mapper targets published on this node.
-	ListMappings(ctx context.Context) ([]string, error)
-	// MappingActive asks the kernel whether it has a device-mapper target of
-	// this name.
-	MappingActive(ctx context.Context, mapper string) (bool, error)
-	// Mounted reports whether a filesystem is mounted at target.
-	Mounted(ctx context.Context, target string) (bool, error)
-	// MappingLower asks the kernel for the one device a mapping sits on, and
-	// whether the mapping is read-only.
-	MappingLower(ctx context.Context, mapper string) (string, bool, error)
-	// MountedFrom reports whether the filesystem mounted at target is on this
-	// mapping.
-	MountedFrom(ctx context.Context, mapper, target string) (bool, error)
+	// Mappings names every device-mapper target the kernel has.
+	Mappings(ctx context.Context) ([]string, error)
+	// MappingOf returns what the kernel says of the target with this name, and
+	// false when the kernel has no such target. An error means the kernel
+	// could not be asked or the target's details could not be read.
+	MappingOf(ctx context.Context, mapper string) (Mapping, bool, error)
+	// MountedDevice returns the device number of the filesystem at target, and
+	// false when nothing is mounted there.
+	MountedDevice(ctx context.Context, target string) (uint64, bool, error)
+}
+
+// Mapping is what the kernel says of one device-mapper target.
+type Mapping struct {
+	// Dev is the target's device number.
+	Dev uint64
+	// Lower is the one device the target sits on: a disk as SerialDevices
+	// spells one, a mapping by its node under /dev/mapper.
+	Lower    string
+	ReadOnly bool
 }
 
 // ErrNotAuthorized is returned when a caller presents the wrong key for a
@@ -557,8 +563,8 @@ func (o *Opener) teardown(ctx context.Context, m *mount) bool {
 // mappingGone reports whether the kernel no longer has a mapping. One it
 // cannot be asked about counts as still there.
 func (o *Opener) mappingGone(ctx context.Context, mapper string) bool {
-	active, err := o.Ops.MappingActive(ctx, mapper)
-	return err == nil && !active
+	_, found, err := o.Ops.MappingOf(ctx, mapper)
+	return err == nil && !found
 }
 
 // Reconciliation is what Adopt did to this node's C8s mappings: the volumes it
@@ -589,7 +595,7 @@ type Reconciliation struct {
 // It returns an error, and changes nothing, when it cannot list the node's
 // mappings or read the records: without both it cannot tell whose a volume is.
 func (o *Opener) Adopt(ctx context.Context, live PodLiveness) (Reconciliation, error) {
-	mappings, err := o.Ops.ListMappings(ctx)
+	mappings, err := o.Ops.Mappings(ctx)
 	if err != nil {
 		return Reconciliation{}, err
 	}
@@ -707,36 +713,44 @@ func (o *Opener) rebuild(ctx context.Context, podUID, name string, crypt, verity
 		unencrypted: !crypt,
 		stage:       mountStuck,
 	}
-	disk, ok := o.diskOf(ctx, m)
+	disk, top, ok := o.stackOf(ctx, m)
 	if !ok {
 		return nil, false
 	}
 	target := o.Targets.Path(podUID, KubeVolumeName(name))
-	mounted, err := o.Ops.MountedFrom(ctx, m.top(), target)
+	dev, mounted, err := o.Ops.MountedDevice(ctx, target)
 	if err != nil {
 		return nil, false
 	}
 	m.device = disk
-	if mounted {
+	if mounted && dev == top.Dev {
 		m.target = target
 		m.stage = mountPublished
 	}
 	return m, true
 }
 
-// diskOf returns the disk under a rebuilt mount, and reports whether the
-// kernel has the stack as volumed builds one: the base on a disk, writable
-// only for a mutable volume, and any verity layer above it on that base.
-func (o *Opener) diskOf(ctx context.Context, m *mount) (string, bool) {
-	disk, readOnly, err := o.Ops.MappingLower(ctx, m.base())
-	if err != nil || readOnly == m.mutable || strings.HasPrefix(disk, mapperDir+"/") {
-		return "", false
+// stackOf returns the disk under a rebuilt mount and the mapping its
+// filesystem is on, and reports whether the kernel has the stack as volumed
+// builds one: the base on a disk, writable only for a mutable volume, and any
+// verity layer above it on that base.
+func (o *Opener) stackOf(ctx context.Context, m *mount) (string, Mapping, bool) {
+	base, ok := o.readMapping(ctx, m.base())
+	if !ok || base.ReadOnly == m.mutable || strings.HasPrefix(base.Lower, mapperDir+"/") {
+		return "", Mapping{}, false
 	}
 	if m.top() == m.base() {
-		return disk, true
+		return base.Lower, base, true
 	}
-	under, _, err := o.Ops.MappingLower(ctx, m.top())
-	return disk, err == nil && under == devPath(m.base())
+	top, ok := o.readMapping(ctx, m.top())
+	return base.Lower, top, ok && top.Lower == devPath(m.base())
+}
+
+// readMapping returns what the kernel says of a mapping, and reports whether
+// the kernel has it and could say.
+func (o *Opener) readMapping(ctx context.Context, mapper string) (Mapping, bool) {
+	mapping, found, err := o.Ops.MappingOf(ctx, mapper)
+	return mapping, err == nil && found
 }
 
 // podByUID is the pod with its cgroup, when the node shows one for it. Without
@@ -770,7 +784,7 @@ func (o *Opener) closeMapping(ctx context.Context, kind, mapper string) error {
 // longer mounted is held as stuck: an earlier close got as far as the unmount.
 func (o *Opener) adopt(ctx context.Context, m *mount) {
 	stage := mountPublished
-	if mounted, err := o.Ops.Mounted(ctx, m.target); err == nil && !mounted {
+	if _, mounted, err := o.Ops.MountedDevice(ctx, m.target); err == nil && !mounted {
 		stage = mountStuck
 	}
 	o.mu.Lock()
