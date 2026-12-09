@@ -113,7 +113,7 @@ func (r *Reaper) Sweep(ctx context.Context) int {
 	// here — leaves no count behind.
 	seen := map[string]int{}
 	for _, pod := range r.Opener.Pods() {
-		live, err := r.Liveness.Live(pod)
+		live, err := r.live(pod)
 		if err != nil {
 			r.logger().Warn("pod liveness unknown; leaving its volumes open",
 				"pod", pod.UID, "error", err)
@@ -136,6 +136,19 @@ func (r *Reaper) Sweep(ctx context.Context) int {
 	}
 	r.gone = seen
 	return closed
+}
+
+// live answers for a pod. One whose volume was rebuilt without its record may
+// have no cgroup path, and is looked for by its UID.
+func (r *Reaper) live(pod PodCgroup) (bool, error) {
+	if pod.Path != "" {
+		return r.Liveness.Live(pod)
+	}
+	found, ok, err := r.Liveness.Find(pod.UID)
+	if err != nil || !ok {
+		return false, err
+	}
+	return r.Liveness.Live(found)
 }
 
 // CgroupLiveness answers from the cgroup tree, where the runtime removes a

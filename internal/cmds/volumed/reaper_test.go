@@ -292,6 +292,40 @@ func TestCgroupLivenessReadsTheCgroupTree(t *testing.T) {
 	}
 }
 
+// A volume rebuilt for a pod whose cgroup was not found has no path to watch.
+// The reaper looks for the pod by its UID, and collects the volume only once
+// the tree has twice shown no cgroup for it.
+func TestSweepLooksForThePodOfAVolumeRebuiltWithoutItsCgroup(t *testing.T) {
+	tests := []struct {
+		name     string
+		liveness livenessFor
+		closed   int
+	}{
+		{name: "no cgroup for the pod", liveness: livenessFor{live: map[string]bool{}}, closed: 1},
+		{name: "the pod is found alive", liveness: podIsThere, closed: 0},
+		{name: "the pod's cgroup is found empty", liveness: livenessFor{live: map[string]bool{testPodUID: false}}, closed: 1},
+		{name: "the search fails", liveness: livenessFor{err: errors.New("cgroup tree is unreadable")}, closed: 0},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ops := newOps()
+			restarted := openAndLoseTheRecord(t, ops, testOpener(t, ops), testRequest(t))
+			restarted.Adopt(t.Context(), livenessFor{live: map[string]bool{}})
+			if pods := restarted.Pods(); len(pods) != 1 || pods[0].Path != "" {
+				t.Fatalf("pods = %+v, want the pod held without a cgroup path", pods)
+			}
+
+			r := &Reaper{Opener: restarted, Liveness: tc.liveness}
+			if n := r.Sweep(t.Context()); n != 0 {
+				t.Fatalf("the first sweep closed %d volumes, want it to wait for a second", n)
+			}
+			if n := r.Sweep(t.Context()); n != tc.closed {
+				t.Fatalf("the second sweep closed %d volumes, want %d", n, tc.closed)
+			}
+		})
+	}
+}
+
 const secondPodUID = "99999999-8888-7777-6666-555555555555"
 
 // cgroupTree makes the named cgroups beneath a root.

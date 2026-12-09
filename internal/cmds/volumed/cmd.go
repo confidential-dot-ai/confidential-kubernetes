@@ -115,6 +115,9 @@ func runNode(ctx context.Context, cfg config) error {
 	if r := opener.Adopt(ctx, liveness); r.Adopted > 0 || r.Closed > 0 || len(r.Stuck) > 0 {
 		slog.Info("reconciled the mappings of an earlier volumed",
 			"adopted", r.Adopted, "closed", r.Closed, "still_in_use", r.Stuck)
+		for _, mapper := range r.Rebuilt {
+			slog.Warn("holding a volume whose record is lost; its pod cannot open it again", "mapping", mapper)
+		}
 	}
 
 	reaper := &Reaper{
