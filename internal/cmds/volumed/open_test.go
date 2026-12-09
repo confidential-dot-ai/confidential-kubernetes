@@ -42,9 +42,6 @@ type fakeOps struct {
 
 	// honorCtx makes every op fail once its context is done.
 	honorCtx bool
-	// refuseInUse makes a close fail while its mapping is mounted or stacked
-	// on, as the kernel does.
-	refuseInUse bool
 	// afterCryptOpen fires once the first privileged step has landed,
 	// beforeUnmount as a teardown starts and afterCryptClose once it has
 	// removed the key, so an open can be raced against each.
@@ -177,11 +174,9 @@ func (f *fakeOps) VerityClose(ctx context.Context, mapper string) error {
 	return nil
 }
 
-// inUse reports whether refuseInUse applies to a mapping. Caller holds mu.
+// inUse reports whether a mapping is mounted or stacked on. The kernel refuses
+// to close one that is. Caller holds mu.
 func (f *fakeOps) inUse(mapper string) bool {
-	if !f.refuseInUse {
-		return false
-	}
 	for _, source := range f.mountSource {
 		if source == devPath(mapper) {
 			return true
@@ -960,8 +955,9 @@ func TestCloseIsIdempotent(t *testing.T) {
 	}
 }
 
-// A failed unmount must not stop the device-mapper targets being removed: they
-// are what holds the key.
+// A failed unmount must not stop the closes of the device-mapper targets being
+// tried: they are what holds the key. The kernel refuses them while the
+// filesystem is mounted, so the volume stays held for the next close.
 func TestTeardownContinuesPastAFailedUnmount(t *testing.T) {
 	ops := newOps()
 	o := testOpener(t, ops)
@@ -970,10 +966,19 @@ func TestTeardownContinuesPastAFailedUnmount(t *testing.T) {
 		t.Fatalf("open: %v", err)
 	}
 	ops.failOn = "Unmount"
+	before := len(ops.calls)
 
 	o.Close(t.Context(), req.Pod.UID, req.Name)
-	if c, v, _ := ops.leaked(); c != 0 || v != 0 {
-		t.Fatalf("a failed unmount left crypt=%d verity=%d behind", c, v)
+	if steps := strings.Join(ops.calls[before:], ","); steps != "Unmount,VerityClose,CryptClose" {
+		t.Fatalf("teardown = %q, want every step tried after the failed unmount", steps)
+	}
+	if o.Len() != 1 {
+		t.Fatalf("opener holds %d mounts, want the volume kept for the next close", o.Len())
+	}
+	ops.failOn = ""
+	o.Close(t.Context(), req.Pod.UID, req.Name)
+	if c, v, m := ops.leaked(); c != 0 || v != 0 || m != 0 {
+		t.Fatalf("after the next close: crypt=%d verity=%d mounts=%d, want none", c, v, m)
 	}
 }
 
@@ -1279,7 +1284,6 @@ func TestAdoptDoesNotUnmountTheVolumeOfAPodThatReadsGone(t *testing.T) {
 	if err := first.Open(t.Context(), req); err != nil {
 		t.Fatalf("open: %v", err)
 	}
-	ops.refuseInUse = true
 	target := first.Targets.Path(req.Pod.UID, KubeVolumeName(req.Name))
 
 	mustAdopt(t, restart(first, ops), livenessFor{})
@@ -1526,7 +1530,6 @@ func TestAdoptFailsAndTouchesNothingWhenTheMappingsCannotBeListed(t *testing.T) 
 	if err := first.Open(t.Context(), testRequest(t)); err != nil {
 		t.Fatalf("open: %v", err)
 	}
-	ops.refuseInUse = true
 	ops.failOn = "ListMappings"
 
 	restarted := restart(first, ops)
@@ -1553,7 +1556,6 @@ func TestThePodsRepeatedOpenSucceedsAfterAStartThatCouldNotReadTheRecords(t *tes
 	if err := first.Open(t.Context(), req); err != nil {
 		t.Fatalf("open: %v", err)
 	}
-	ops.refuseInUse = true
 	recs.listErr = errors.New("state directory is unreadable")
 	if _, err := restart(first, ops).Adopt(t.Context(), podIsThere); err == nil {
 		t.Fatal("adopt succeeded without the records, want an error")
@@ -2180,15 +2182,13 @@ func TestAdoptKeepsAsOpenARecordedVolumeItCannotLookAt(t *testing.T) {
 	}
 }
 
-// openAndLoseTheRecord opens req, then restarts volumed without its records,
-// on a kernel that refuses to close what is in use.
+// openAndLoseTheRecord opens req, then restarts volumed without its records.
 func openAndLoseTheRecord(t *testing.T, ops *fakeOps, first *Opener, req Request) *Opener {
 	t.Helper()
 	first.Records = newRecords()
 	if err := first.Open(t.Context(), req); err != nil {
 		t.Fatalf("open: %v", err)
 	}
-	ops.refuseInUse = true
 	restarted := restart(first, ops)
 	restarted.Records = newRecords()
 	return restarted
