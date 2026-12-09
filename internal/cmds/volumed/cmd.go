@@ -112,9 +112,13 @@ func runNode(ctx context.Context, cfg config) error {
 	// Volumes an earlier volumed opened are still mounted, and the mappings of
 	// pods that have gone hold their backing disks open. Reconcile both against
 	// the records before serving.
-	if r := opener.Adopt(ctx, liveness); r.Adopted > 0 || r.Closed > 0 || len(r.Stuck) > 0 {
+	r := opener.Adopt(ctx, liveness)
+	if r.Adopted > 0 || r.Closed > 0 || len(r.Stuck) > 0 {
 		slog.Info("reconciled the mappings of an earlier volumed",
 			"adopted", r.Adopted, "closed", r.Closed, "still_in_use", r.Stuck)
+	}
+	if len(r.Rebuilt) > 0 {
+		slog.Warn("holding volumes whose records are lost; their pods cannot open them again", "mappings", r.Rebuilt)
 	}
 
 	reaper := &Reaper{

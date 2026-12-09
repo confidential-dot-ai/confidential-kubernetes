@@ -226,8 +226,14 @@ earlier close got no further than the unmount, is held as stuck (see
 [Teardown](#teardown)). A recorded volume whose pod went while no
 volumed ran is closed, as is a mapping no record covers — after a node reboot,
 or from a volumed that could not record its open. A record naming no mapping is
-removed. An open that cannot be recorded fails, because the next volumed would
-close it under a running pod.
+removed.
+
+A mapping no record covers does not close while its volume is mounted. volumed
+holds that volume for its pod, rebuilt from the mapping's name and what the
+kernel says of it: it keeps its device, and it is torn down when the pod closes
+it or goes. Its record held the only copy of what an open must reproduce, so
+the pod's repeated open of it is refused. An open that cannot be recorded
+fails for that reason.
 
 On a worker running the C8s node image, both lanes land in `/var`, a writable
 overlay the measured initrd backs with the dm-crypt `scratch` mapping over the

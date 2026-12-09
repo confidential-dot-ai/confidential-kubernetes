@@ -41,6 +41,9 @@ type fakeOps struct {
 
 	// honorCtx makes every op fail once its context is done.
 	honorCtx bool
+	// refuseInUse makes a close fail while its mapping is mounted or stacked
+	// on, as the kernel does.
+	refuseInUse bool
 	// afterCryptOpen fires once the first privileged step has landed,
 	// beforeUnmount as a teardown starts and afterCryptClose once it has
 	// removed the key, so an open can be raced against each.
@@ -125,9 +128,15 @@ func (f *fakeOps) CryptClose(ctx context.Context, mapper string) error {
 		return err
 	}
 	f.mu.Lock()
-	delete(f.cryptOpen, mapper)
-	delete(f.cryptLower, mapper)
+	busy := f.inUse(mapper)
+	if !busy {
+		delete(f.cryptOpen, mapper)
+		delete(f.cryptLower, mapper)
+	}
 	f.mu.Unlock()
+	if busy {
+		return errors.New("device is busy")
+	}
 	if f.afterCryptClose != nil {
 		f.afterCryptClose()
 	}
@@ -160,8 +169,29 @@ func (f *fakeOps) VerityClose(ctx context.Context, mapper string) error {
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.inUse(mapper) {
+		return errors.New("device is busy")
+	}
 	delete(f.verityOpen, mapper)
 	return nil
+}
+
+// inUse reports whether refuseInUse applies to a mapping. Caller holds mu.
+func (f *fakeOps) inUse(mapper string) bool {
+	if !f.refuseInUse {
+		return false
+	}
+	for _, source := range f.mountSource {
+		if source == devPath(mapper) {
+			return true
+		}
+	}
+	for upper, lower := range f.verityLower {
+		if f.verityOpen[upper] && lower == devPath(mapper) {
+			return true
+		}
+	}
+	return false
 }
 
 // ListMappings answers from what is open, the way /dev/mapper does: a mapping
@@ -1862,6 +1892,304 @@ func TestAdoptKeepsAsOpenARecordedVolumeItCannotLookAt(t *testing.T) {
 	}
 	if steps := ops.sequence(); strings.Contains(steps, "Unmount") {
 		t.Fatalf("steps = %q, want the adopted volume left mounted", steps)
+	}
+}
+
+// openAndLoseTheRecord opens req, then restarts volumed without its records,
+// on a kernel that refuses to close what is in use.
+func openAndLoseTheRecord(t *testing.T, ops *fakeOps, first *Opener, req Request) *Opener {
+	t.Helper()
+	first.Records = newRecords()
+	if err := first.Open(t.Context(), req); err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	ops.refuseInUse = true
+	restarted := restart(first, ops)
+	restarted.Records = newRecords()
+	return restarted
+}
+
+var podIsThere = livenessFor{live: map[string]bool{testPodUID: true}}
+
+// A volume whose record is lost stays mounted, and the kernel will not close
+// it. volumed holds it for its pod all the same: it keeps its device, and it
+// goes when the pod closes it.
+func TestAdoptHoldsAMountedVolumeWhoseRecordIsLost(t *testing.T) {
+	root, otherUID := conflictTree(t)
+	ops := newOps()
+	first := &Opener{Ops: ops, Targets: KubeletTargets{Root: root}}
+	req := testMutableRequest(t)
+	restarted := openAndLoseTheRecord(t, ops, first, req)
+
+	got := restarted.Adopt(t.Context(), podIsThere)
+	if got.Adopted != 1 || got.Closed != 0 || len(got.Stuck) != 0 {
+		t.Fatalf("adopted %d, closed %d, stuck %v; want the mounted volume held", got.Adopted, got.Closed, got.Stuck)
+	}
+	if want := []string{mapperName(cryptKind, testPodUID, req.Name)}; !slices.Equal(got.Rebuilt, want) {
+		t.Fatalf("rebuilt = %v, want %v named as held without a record", got.Rebuilt, want)
+	}
+	if pods := restarted.Pods(); len(pods) != 1 || pods[0] != testPod(testPodUID) {
+		t.Fatalf("pods = %+v, want the volume's pod with its cgroup", pods)
+	}
+	reader := testRequest(t)
+	reader.Pod = testPod(otherUID)
+	if err := restarted.Open(t.Context(), reader); !errors.Is(err, ErrVolumeInUse) {
+		t.Fatalf("another pod's read-only open of the device: got %v, want ErrVolumeInUse", err)
+	}
+	if left := restarted.Records.(*fakeRecords).all(); len(left) != 0 {
+		t.Fatalf("records = %+v, want none written without a commitment", left)
+	}
+	if n := restarted.ClosePod(t.Context(), testPodUID); n != 1 {
+		t.Fatalf("the pod's close closed %d volumes, want 1", n)
+	}
+	if c, v, m := ops.leaked(); c != 0 || v != 0 || m != 0 {
+		t.Fatalf("after the close: crypt=%d verity=%d mounts=%d, want none", c, v, m)
+	}
+}
+
+// The kernel says what kind of volume a mapping carries: its layers, and
+// whether the layer on the device is writable.
+func TestAdoptRebuildsEachKindOfVolumeFromTheKernel(t *testing.T) {
+	tests := []struct {
+		name     string
+		request  func(*testing.T) Request
+		teardown string
+	}{
+		{name: "immutable", request: testRequest, teardown: "Unmount,VerityClose,CryptClose"},
+		{name: "mutable", request: testMutableRequest, teardown: "Unmount,CryptClose"},
+		{name: "unencrypted", request: testUnencryptedRequest, teardown: "Unmount,VerityClose"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ops := newOps()
+			restarted := openAndLoseTheRecord(t, ops, testOpener(t, ops), tc.request(t))
+			if got := restarted.Adopt(t.Context(), podIsThere); got.Adopted != 1 || len(got.Stuck) != 0 {
+				t.Fatalf("adopted %d, stuck %v; want the one volume held", got.Adopted, got.Stuck)
+			}
+			before := len(ops.calls)
+
+			restarted.ClosePod(t.Context(), testPodUID)
+
+			if steps := strings.Join(ops.calls[before:], ","); steps != tc.teardown {
+				t.Fatalf("teardown = %q, want %q", steps, tc.teardown)
+			}
+		})
+	}
+}
+
+// The commitment went with the record, so volumed cannot tell whether a
+// repeated open presents the key the volume was opened with. It refuses, and
+// leaves the volume to the workload.
+func TestAnOpenOfAVolumeRebuiltWithoutItsRecordIsRefused(t *testing.T) {
+	ops := newOps()
+	req := testRequest(t)
+	restarted := openAndLoseTheRecord(t, ops, testOpener(t, ops), req)
+	restarted.Adopt(t.Context(), podIsThere)
+	before := len(ops.calls)
+
+	if err := restarted.Open(t.Context(), req); !errors.Is(err, ErrNotAuthorized) {
+		t.Fatalf("open: got %v, want ErrNotAuthorized", err)
+	}
+	if steps := ops.calls[before:]; len(steps) != 0 {
+		t.Fatalf("the open ran %v on a mounted volume", steps)
+	}
+	if c, v, m := ops.leaked(); c != 1 || v != 1 || m != 1 {
+		t.Fatalf("the volume is crypt=%d verity=%d mounts=%d, want it left mounted", c, v, m)
+	}
+}
+
+// unmountBehindVolumed takes the volume off the pod's path and leaves there
+// whatever source says is mounted instead.
+func unmountBehindVolumed(ops *fakeOps, o *Opener, req Request, source string) string {
+	target := o.Targets.Path(req.Pod.UID, KubeVolumeName(req.Name))
+	delete(ops.mounted, target)
+	delete(ops.mountSource, target)
+	if source != "" {
+		ops.mounted[target] = true
+		ops.mountSource[target] = source
+	}
+	return target
+}
+
+// A mapping that refuses to close, with its volume not mounted at its pod's
+// path, is no open volume. It is held as stuck, and the pod's next open
+// finishes its close.
+func TestAVolumeRebuiltUnmountedIsClosedByItsPodsNextOpen(t *testing.T) {
+	ops := newOps()
+	req := testRequest(t)
+	restarted := openAndLoseTheRecord(t, ops, testOpener(t, ops), req)
+	unmountBehindVolumed(ops, restarted, req, "")
+	ops.failOn = "VerityClose"
+	if got := restarted.Adopt(t.Context(), podIsThere); got.Adopted != 1 || len(got.Stuck) != 0 {
+		t.Fatalf("adopted %d, stuck %v; want the volume held", got.Adopted, got.Stuck)
+	}
+	ops.failOn = ""
+
+	if err := restarted.Open(t.Context(), req); err != nil {
+		t.Fatalf("the pod's next open: %v", err)
+	}
+	if c, v, m := ops.leaked(); c != 1 || v != 1 || m != 1 {
+		t.Fatalf("the volume is crypt=%d verity=%d mounts=%d, want it mounted again", c, v, m)
+	}
+}
+
+// What is mounted at the pod's path is unmounted only when it is the rebuilt
+// volume's own filesystem.
+func TestClosingARebuiltVolumeUnmountsNothingElse(t *testing.T) {
+	ops := newOps()
+	req := testRequest(t)
+	restarted := openAndLoseTheRecord(t, ops, testOpener(t, ops), req)
+	target := unmountBehindVolumed(ops, restarted, req, "/dev/mapper/another")
+	ops.failOn = "VerityClose"
+	restarted.Adopt(t.Context(), podIsThere)
+	ops.failOn = ""
+
+	if n := restarted.ClosePod(t.Context(), testPodUID); n != 1 {
+		t.Fatalf("the pod's close closed %d volumes, want 1", n)
+	}
+	if !ops.mounted[target] {
+		t.Fatal("the close unmounted a filesystem that is not the volume's")
+	}
+}
+
+// A read-only crypt mapping left without its verity layer still carries an
+// immutable volume, so it shares its device with readers as one does.
+func TestAVolumeRebuiltFromAReadOnlyCryptMappingSharesItsDevice(t *testing.T) {
+	root, otherUID := conflictTree(t)
+	ops := newOps()
+	req := testRequest(t)
+	restarted := openAndLoseTheRecord(t, ops, &Opener{Ops: ops, Targets: KubeletTargets{Root: root}}, req)
+	unmountBehindVolumed(ops, restarted, req, "")
+	ops.failOn = "CryptClose"
+	if got := restarted.Adopt(t.Context(), podIsThere); got.Adopted != 1 || got.Closed != 1 {
+		t.Fatalf("adopted %d, closed %d; want the crypt mapping held and its verity closed", got.Adopted, got.Closed)
+	}
+	ops.failOn = ""
+
+	reader := testRequest(t)
+	reader.Pod = testPod(otherUID)
+	if err := restarted.Open(t.Context(), reader); err != nil {
+		t.Fatalf("another pod's read-only open of the device: %v", err)
+	}
+	writer := testMutableRequest(t)
+	writer.Pod = testPod(otherUID)
+	writer.Name = "datasets"
+	writer.Blob.Name = "datasets"
+	if err := restarted.Open(t.Context(), writer); !errors.Is(err, ErrVolumeInUse) {
+		t.Fatalf("a mutable open of the device: got %v, want ErrVolumeInUse", err)
+	}
+}
+
+// A volume is rebuilt only from a kernel view that is whole and makes sense.
+// Anything else stays as it was found, and is reported.
+func TestAdoptLeavesAloneWhatItCannotRebuild(t *testing.T) {
+	crypt := mapperName(cryptKind, testPodUID, "weights")
+	verity := mapperName(verityKind, testPodUID, "weights")
+	tests := []struct {
+		name    string
+		request func(*testing.T) Request
+		arrange func(ops *fakeOps)
+		stuck   int
+	}{
+		{
+			name:    "the kernel does not say what the mapping sits on",
+			request: testMutableRequest,
+			arrange: func(ops *fakeOps) {
+				ops.kernelErr = errors.New("sysfs is unreadable")
+			},
+			stuck: 1,
+		},
+		{
+			name:    "a verity layer over a writable crypt mapping",
+			request: testRequest,
+			arrange: func(ops *fakeOps) {
+				ops.cryptRO[crypt] = false
+			},
+			stuck: 2,
+		},
+		{
+			name:    "a mapping that sits on another mapping",
+			request: testUnencryptedRequest,
+			arrange: func(ops *fakeOps) {
+				ops.verityLower[verity] = "/dev/mapper/another"
+			},
+			stuck: 1,
+		},
+		{
+			name:    "a verity layer that is not on the volume's crypt mapping",
+			request: testRequest,
+			arrange: func(ops *fakeOps) {
+				ops.verityLower[verity] = "/dev/vdq"
+				ops.failOn = "CryptClose"
+			},
+			stuck: 2,
+		},
+		{
+			name:    "a mount path that cannot be looked at",
+			request: testRequest,
+			arrange: func(ops *fakeOps) {
+				ops.mountedErr = errors.New("the target cannot be read")
+			},
+			stuck: 2,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ops := newOps()
+			restarted := openAndLoseTheRecord(t, ops, testOpener(t, ops), tc.request(t))
+			tc.arrange(ops)
+
+			got := restarted.Adopt(t.Context(), podIsThere)
+			if got.Adopted != 0 || len(got.Stuck) != tc.stuck || restarted.Len() != 0 {
+				t.Fatalf("adopted %d, stuck %v, holding %d; want its %d mappings only reported", got.Adopted, got.Stuck, restarted.Len(), tc.stuck)
+			}
+		})
+	}
+}
+
+// A stray mapping named for a volume the pod already has a mount of does not
+// displace that mount, which still has its commitment.
+func TestAdoptKeepsARecordedVolumeOverAStrayMappingOfTheSameName(t *testing.T) {
+	ops := newOps()
+	first := testOpener(t, ops)
+	first.Records = newRecords()
+	req := testUnencryptedRequest(t)
+	if err := first.Open(t.Context(), req); err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	stray := mapperName(cryptKind, testPodUID, req.Name)
+	ops.cryptOpen[stray] = true
+	ops.cryptLower[stray] = "/dev/vdz"
+	ops.failOn = "CryptClose"
+
+	restarted := restart(first, ops)
+	got := restarted.Adopt(t.Context(), podIsThere)
+	if got.Adopted != 1 || len(got.Stuck) != 1 || got.Stuck[0] != stray {
+		t.Fatalf("adopted %d, stuck %v; want the recorded volume kept and the stray reported", got.Adopted, got.Stuck)
+	}
+	if err := restarted.Open(t.Context(), req); err != nil {
+		t.Fatalf("the recorded volume's repeated open: %v", err)
+	}
+}
+
+// One volume's cgroup path serves for all of its pod's, so a volume rebuilt
+// without the path does not leave the pod to be searched for.
+func TestPodsGivesTheCgroupPathAnyOfAPodsVolumesHas(t *testing.T) {
+	root, _ := conflictTree(t)
+	ops := newOps()
+	first := &Opener{Ops: ops, Targets: KubeletTargets{Root: root}}
+	restarted := openAndLoseTheRecord(t, ops, first, testRequest(t))
+	restarted.Adopt(t.Context(), livenessFor{live: map[string]bool{}})
+	later := testMutableRequest(t)
+	later.Name = "datasets"
+	later.Blob.Name = "datasets"
+	later.Device = "/dev/disk/by-id/virtio-c8s-vol-datasets"
+	if err := restarted.Open(t.Context(), later); err != nil {
+		t.Fatalf("the pod's later open: %v", err)
+	}
+
+	if pods := restarted.Pods(); len(pods) != 1 || pods[0] != testPod(testPodUID) {
+		t.Fatalf("pods = %+v, want the pod once, with the cgroup path its later open brought", pods)
 	}
 }
 
