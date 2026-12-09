@@ -171,11 +171,6 @@ func (m *mount) topLayer() layer {
 	return stack[len(stack)-1]
 }
 
-// top is the mapping the volume's filesystem is on.
-func (m *mount) top() string {
-	return m.topLayer().mapper()
-}
-
 // held reports whether the pod has the volume, which no close is tearing down.
 func (m *mount) held() bool { return m.stage == mountPublished || m.stage == mountStuck }
 
