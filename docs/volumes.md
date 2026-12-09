@@ -224,7 +224,8 @@ before it serves. A recorded volume whose pod is still there stays mounted and
 is torn down when that pod goes. One that is no longer mounted, because an
 earlier close got no further than the unmount, is held as stuck (see
 [Teardown](#teardown)). A recorded volume whose pod went while no
-volumed ran is closed, as is a mapping no record covers — after a node reboot,
+volumed ran is held too: the cgroup reaper closes it once it has twice found
+the pod gone. A mapping no record covers is closed — after a node reboot,
 or from a volumed that could not record its open. A record naming no mapping is
 removed.
 
