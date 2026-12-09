@@ -16,6 +16,12 @@ func (f rotationProviderFunc) Provision(ctx context.Context) (*tls.Certificate, 
 	return f(ctx)
 }
 
+func certOf(s *certState) *tls.Certificate {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.cert
+}
+
 func TestRotationReplacesCertificateWithoutParsedLeaf(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		fresh := generateSimpleCert(t)
@@ -308,6 +314,233 @@ func TestRotationWaitsForRetryDeadline(t *testing.T) {
 		synctest.Wait()
 		if calls.Load() != 1 || !m.CertUsable() {
 			t.Fatal("worker did not provision at the retry deadline")
+		}
+	})
+}
+
+// Without a worker, the first handshake at the refresh deadline is served the
+// cached certificate and starts one rotation; a handshake before it starts none.
+func TestHandshakeStartsRotationAtRefreshDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cached := generateSimpleCert(t)
+		provider := &issuingProvider{
+			cert: generateSimpleCert(t),
+			ttl:  time.Hour,
+		}
+		s := &certState{
+			cert:     cached,
+			rotateAt: time.Now().Add(time.Minute),
+			provider: provider,
+		}
+
+		time.Sleep(time.Minute - time.Nanosecond)
+		if got, err := s.getOrProvision(t.Context()); err != nil || got != cached {
+			t.Fatalf("before the deadline: cert changed = %v, err = %v", got != cached, err)
+		}
+		synctest.Wait()
+		if provider.calls.Load() != 0 {
+			t.Fatal("a handshake started a rotation before the refresh deadline")
+		}
+
+		time.Sleep(time.Nanosecond)
+		if got, err := s.getOrProvision(t.Context()); err != nil || got != cached {
+			t.Fatalf("at the deadline: cert changed = %v, err = %v", got != cached, err)
+		}
+		synctest.Wait()
+		if provider.calls.Load() != 1 || certOf(s) != provider.cert {
+			t.Fatalf("provision calls = %d, want one rotation installed at the deadline", provider.calls.Load())
+		}
+	})
+}
+
+// A failed rotation's retry time holds handshakes off as the refresh deadline does.
+func TestHandshakeDuringBackoffStartsNoRotation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		provider := &issuingProvider{
+			cert: generateSimpleCert(t),
+			ttl:  time.Hour,
+		}
+		s := &certState{
+			cert:     generateSimpleCert(t),
+			rotateAt: time.Now(),
+			retryAt:  time.Now().Add(5 * time.Second),
+			provider: provider,
+		}
+
+		time.Sleep(5*time.Second - time.Nanosecond)
+		if _, err := s.getOrProvision(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		if provider.calls.Load() != 0 {
+			t.Fatal("a handshake started a rotation before the retry time")
+		}
+
+		time.Sleep(time.Nanosecond)
+		if _, err := s.getOrProvision(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		if provider.calls.Load() != 1 {
+			t.Fatalf("provision calls = %d, want one rotation at the retry time", provider.calls.Load())
+		}
+	})
+}
+
+// A handshake that judged a certificate the manager has since replaced starts
+// no rotation for it.
+func TestRotationRequestForReplacedCertificateStartsNone(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		provider := &issuingProvider{
+			cert: generateSimpleCert(t),
+			ttl:  time.Hour,
+		}
+		s := &certState{
+			cert:     generateSimpleCert(t),
+			rotateAt: time.Now(),
+			revision: 1,
+			provider: provider,
+		}
+
+		replaced := s.revision - 1
+		s.requestRotation(replaced)
+		synctest.Wait()
+		if provider.calls.Load() != 0 {
+			t.Fatal("a request carrying a replaced revision started a rotation")
+		}
+
+		s.requestRotation(s.revision)
+		synctest.Wait()
+		if provider.calls.Load() != 1 {
+			t.Fatalf("provision calls = %d, want the current revision to rotate", provider.calls.Load())
+		}
+	})
+}
+
+// A handshake that judged the certificate due before a failed rotation set its
+// retry time starts none until that time.
+func TestRotationRequestBeforeRetryTimeStartsNone(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		provider := &issuingProvider{
+			cert: generateSimpleCert(t),
+			ttl:  time.Hour,
+		}
+		s := &certState{
+			cert:     generateSimpleCert(t),
+			rotateAt: time.Now(),
+			retryAt:  time.Now().Add(5 * time.Second),
+			provider: provider,
+		}
+
+		s.requestRotation(s.revision)
+		synctest.Wait()
+		if provider.calls.Load() != 0 {
+			t.Fatal("a request before the retry time started a rotation")
+		}
+	})
+}
+
+// Handshakes during a rotation are served the cached certificate and start no
+// second one.
+func TestHandshakeDuringRotationStartsNoSecond(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cached := generateSimpleCert(t)
+		provider := newGatedProvider(generateSimpleCert(t), time.Hour, nil)
+		s := &certState{
+			cert:     cached,
+			rotateAt: time.Now(),
+			provider: provider,
+		}
+
+		for range 3 {
+			if got, err := s.getOrProvision(t.Context()); err != nil || got != cached {
+				t.Fatalf("during rotation: cert changed = %v, err = %v", got != cached, err)
+			}
+			synctest.Wait()
+		}
+		if provider.calls.Load() != 1 {
+			t.Fatalf("provision calls = %d, want one rotation in flight", provider.calls.Load())
+		}
+
+		close(provider.release)
+		synctest.Wait()
+		if provider.calls.Load() != 1 || certOf(s) != provider.cert {
+			t.Fatal("the one rotation in flight did not install its certificate")
+		}
+	})
+}
+
+// Once RunRotation runs, a handshake past the deadline leaves the rotation to
+// the worker, which looks at the deadline again within a minute.
+func TestRunningWorkerOwnsRotation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cached := generateSimpleCert(t)
+		provider := &issuingProvider{
+			cert: generateSimpleCert(t),
+			ttl:  time.Hour,
+		}
+		m := &CertManager{state: &certState{
+			cert:     cached,
+			rotateAt: time.Now().Add(time.Hour),
+			provider: provider,
+		}}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		go m.RunRotation(ctx)
+		synctest.Wait()
+
+		// The worker sleeps on its one-minute timer and is not woken by this.
+		m.state.mu.Lock()
+		m.state.rotateAt = time.Now()
+		m.state.mu.Unlock()
+		if got, err := m.state.getOrProvision(t.Context()); err != nil || got != cached {
+			t.Fatalf("cert changed = %v, err = %v", got != cached, err)
+		}
+		synctest.Wait()
+		if provider.calls.Load() != 0 {
+			t.Fatal("a handshake started a rotation the worker owns")
+		}
+
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		if provider.calls.Load() != 1 || certOf(m.state) != provider.cert {
+			t.Fatalf("provision calls = %d, want the worker to rotate within a minute", provider.calls.Load())
+		}
+	})
+}
+
+// A rotation started after the worker returned would outlive the server that
+// stopped it: a handshake past the deadline is served the cached certificate
+// and starts none.
+func TestNoRotationStartsAfterWorkerShutdown(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cached := generateSimpleCert(t)
+		provider := &issuingProvider{
+			cert: generateSimpleCert(t),
+			ttl:  time.Hour,
+		}
+		m := &CertManager{state: &certState{
+			cert:     cached,
+			rotateAt: time.Now().Add(time.Minute),
+			provider: provider,
+		}}
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			m.RunRotation(ctx)
+		}()
+		synctest.Wait()
+		cancel()
+		<-done
+
+		time.Sleep(time.Minute)
+		if got, err := m.state.getOrProvision(t.Context()); err != nil || got != cached {
+			t.Fatalf("cert changed = %v, err = %v", got != cached, err)
+		}
+		synctest.Wait()
+		if provider.calls.Load() != 0 {
+			t.Fatal("a rotation started after the worker shut down")
 		}
 	})
 }

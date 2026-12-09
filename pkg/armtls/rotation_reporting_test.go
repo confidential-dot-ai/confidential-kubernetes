@@ -3,9 +3,11 @@ package armtls
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -97,6 +99,7 @@ func TestRequestRotationDefersToTheRotationLoop(t *testing.T) {
 	}
 
 	state.requestRotation(state.revision)
+	state.rotations.Wait()
 
 	if provider.calls.Load() != 0 {
 		t.Fatalf("provision calls = %d, want the loop left to rotate", provider.calls.Load())
@@ -152,4 +155,78 @@ func TestSwapProviderReportsSuccess(t *testing.T) {
 	if !infoContains(logger, "certificate provisioned") {
 		t.Fatal("a successful swap was not reported")
 	}
+}
+
+// A rotation that runs out of time is a failure of the certificate source: it
+// is reported and arms a retry.
+func TestRotationTimeoutIsReportedAsFailure(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		logger := &countingLogger{}
+		failures := 0
+		provider := newGatedProvider(nil, 0, nil)
+		s := &certState{
+			provider:        provider,
+			logger:          logger,
+			rotationTimeout: time.Second,
+			onRotationFail: func() {
+				failures++
+			},
+		}
+
+		s.backgroundProvision(t.Context(), provider, s.revision)
+
+		if failures != 1 {
+			t.Fatalf("failure callbacks = %d, want a timed-out rotation counted once", failures)
+		}
+		if warns := logger.countWarns("background certificate rotation failed"); warns != 1 {
+			t.Fatalf("warnings = %d, want a timed-out rotation logged once", warns)
+		}
+		if s.retryAt.IsZero() {
+			t.Fatal("a timed-out rotation armed no retry")
+		}
+	})
+}
+
+// A rotation that fails after the certificate it was renewing was replaced
+// reports nothing and arms no retry: the replacement is the newer evidence.
+func TestStaleRotationFailureIsNotReported(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		logger := &countingLogger{}
+		var failures atomic.Int32
+		failing := newGatedProvider(nil, 0, errors.New("provider unavailable"))
+		s := &certState{
+			provider: failing,
+			logger:   logger,
+			onRotationFail: func() {
+				failures.Add(1)
+			},
+		}
+		startedFrom := s.revision
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			s.backgroundProvision(t.Context(), failing, startedFrom)
+		}()
+		<-failing.entered
+
+		replacement := &mockProvider{
+			cert: generateSimpleCert(t),
+			ttl:  time.Hour,
+		}
+		if err := s.SwapProvider(t.Context(), replacement); err != nil {
+			t.Fatalf("replace the certificate: %v", err)
+		}
+		close(failing.release)
+		<-done
+
+		if failures.Load() != 0 {
+			t.Fatalf("failure callbacks = %d, want a replaced certificate's rotation failure uncounted", failures.Load())
+		}
+		if warns := logger.countWarns("background certificate rotation failed"); warns != 0 {
+			t.Fatalf("warnings = %d, want a replaced certificate's rotation failure unlogged", warns)
+		}
+		if !s.retryAt.IsZero() {
+			t.Fatal("a replaced certificate's rotation failure armed a retry")
+		}
+	})
 }
