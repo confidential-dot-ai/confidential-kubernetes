@@ -424,3 +424,19 @@ func TestMappingActiveReadsTheKernelsOwnNames(t *testing.T) {
 		t.Error("an unreadable sysfs was read as naming no target")
 	}
 }
+
+func TestMountedTellsAMountPointFromAPlainDirectory(t *testing.T) {
+	plain := filepath.Join(t.TempDir(), "volume")
+	if err := os.Mkdir(plain, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if mounted, err := (SystemOps{}).Mounted(t.Context(), plain); err != nil || mounted {
+		t.Errorf("a plain directory: mounted = %v, err = %v; want not mounted", mounted, err)
+	}
+	if mounted, err := (SystemOps{}).Mounted(t.Context(), "/proc"); err != nil || !mounted {
+		t.Errorf("/proc: mounted = %v, err = %v; want mounted", mounted, err)
+	}
+	if _, err := (SystemOps{}).Mounted(t.Context(), filepath.Join(plain, "absent")); err == nil {
+		t.Error("a target that does not exist was read as not mounted")
+	}
+}

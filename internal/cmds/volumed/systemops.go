@@ -161,6 +161,19 @@ func mappingActive(sysBlock, mapper string) (bool, error) {
 	return false, nil
 }
 
+// Mounted compares the filesystem at target with its parent's: they differ
+// where something is mounted.
+func (SystemOps) Mounted(_ context.Context, target string) (bool, error) {
+	var at, above unix.Stat_t
+	if err := unix.Stat(target, &at); err != nil {
+		return false, fmt.Errorf("volumed: stat %s: %w", target, err)
+	}
+	if err := unix.Stat(filepath.Dir(target), &above); err != nil {
+		return false, fmt.Errorf("volumed: stat the parent of %s: %w", target, err)
+	}
+	return at.Dev != above.Dev, nil
+}
+
 func (SystemOps) Unmount(_ context.Context, target string) error {
 	if err := unix.Unmount(target, unix.MNT_DETACH); !unmounted(err) {
 		return fmt.Errorf("unmount %s: %w", target, err)

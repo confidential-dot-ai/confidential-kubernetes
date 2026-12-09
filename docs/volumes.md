@@ -221,7 +221,9 @@ mount path and the pod the volume belongs to. Both lanes point it at
 
 The replacement volumed reconciles the records with the mappings on the node
 before it serves. A recorded volume whose pod is still there stays mounted and
-is torn down when that pod goes. A recorded volume whose pod went while no
+is torn down when that pod goes. One that is no longer mounted, because an
+earlier close got no further than the unmount, is held as stuck (see
+[Teardown](#teardown)). A recorded volume whose pod went while no
 volumed ran is closed, as is a mapping no record covers — after a node reboot,
 or from a volumed that could not record its open. A record naming no mapping is
 removed. An open that cannot be recorded fails, because the next volumed would

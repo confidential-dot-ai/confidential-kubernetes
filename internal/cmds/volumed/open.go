@@ -51,6 +51,8 @@ type DeviceOps interface {
 	// MappingActive asks the kernel whether it has a device-mapper target of
 	// this name.
 	MappingActive(ctx context.Context, mapper string) (bool, error)
+	// Mounted reports whether a filesystem is mounted at target.
+	Mounted(ctx context.Context, target string) (bool, error)
 }
 
 // ErrNotAuthorized is returned when a caller presents the wrong key for a
@@ -503,7 +505,7 @@ func (o *Opener) Adopt(ctx context.Context, live PodLiveness) Reconciliation {
 		out.Stuck = append(out.Stuck, fmt.Sprintf("unreadable mount records: %v", err))
 	}
 
-	taken := o.takeRecorded(records, mappings, live)
+	taken := o.takeRecorded(ctx, records, mappings, live)
 	out.Adopted = len(taken.held)
 	// Closing an adopted volume is the same teardown a pod that goes now gets.
 	for _, m := range taken.gone {
@@ -530,7 +532,7 @@ type recorded struct {
 
 // takeRecorded holds every recorded volume whose mapping is still published,
 // dropping the records that cover nothing.
-func (o *Opener) takeRecorded(records []Record, mappings []string, live PodLiveness) recorded {
+func (o *Opener) takeRecorded(ctx context.Context, records []Record, mappings []string, live PodLiveness) recorded {
 	published := map[string]bool{}
 	for _, name := range mappings {
 		published[name] = true
@@ -542,7 +544,7 @@ func (o *Opener) takeRecorded(records []Record, mappings []string, live PodLiven
 			o.removeRecord(rec.Pod.UID, rec.Volume)
 			continue
 		}
-		o.adopt(m)
+		o.adopt(ctx, m)
 		taken.ours[m.base()] = true
 		taken.ours[mapperName(verityKind, m.pod.UID, m.name)] = true
 		if heldByLivePod(m, live) {
@@ -591,14 +593,19 @@ func (o *Opener) closeMapping(ctx context.Context, kind, mapper string) error {
 	return o.Ops.CryptClose(ctx, mapper)
 }
 
-// adopt holds a mapping an earlier volumed opened.
-func (o *Opener) adopt(m *mount) {
+// adopt holds a mapping an earlier volumed opened. One whose volume is no
+// longer mounted is held as stuck: an earlier close got as far as the unmount.
+func (o *Opener) adopt(ctx context.Context, m *mount) {
+	stage := mountPublished
+	if mounted, err := o.Ops.Mounted(ctx, m.target); err == nil && !mounted {
+		stage = mountStuck
+	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if recordedTwice := o.heldMount(m.pod.UID, m.name); recordedTwice != nil {
 		o.removeMount(recordedTwice)
 	}
-	m.stage = mountPublished
+	m.stage = stage
 	o.mounts = append(o.mounts, m)
 }
 
