@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -19,6 +20,11 @@ type fakeOps struct {
 	mu     sync.Mutex
 	calls  []string
 	failOn string
+	// alsoFailOn fails these steps too, so a step and its undo can fail
+	// together.
+	alsoFailOn []string
+	// kernelErr is what asking the kernel about a mapping returns.
+	kernelErr error
 
 	cryptOpen, verityOpen, mounted map[string]bool
 
@@ -73,7 +79,7 @@ func (f *fakeOps) record(op string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, op)
-	if f.failOn == op {
+	if f.failOn == op || slices.Contains(f.alsoFailOn, op) {
 		return errors.New(op + " failed")
 	}
 	return nil
@@ -173,6 +179,15 @@ func (f *fakeOps) ListMappings(ctx context.Context) ([]string, error) {
 	out = append(out, "control", "rootvg-swap")
 	sort.Strings(out)
 	return out, nil
+}
+
+func (f *fakeOps) MappingActive(_ context.Context, mapper string) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.kernelErr != nil {
+		return false, f.kernelErr
+	}
+	return f.cryptOpen[mapper] || f.verityOpen[mapper], nil
 }
 
 func (f *fakeOps) MountRO(ctx context.Context, source string, target *os.File, fsType string) error {
@@ -1464,10 +1479,10 @@ func TestAVolumeBeingClosedStillHoldsItsDevice(t *testing.T) {
 }
 
 // kubelet restarts the sidecar of a pod the reaper is collecting, so an open
-// of the same volume can land the moment its teardown finishes. The record of
-// the mapping that is now published must survive the close, or the next
-// volumed finds a live volume unrecorded and closes it under the pod.
-func TestCloseKeepsTheRecordOfAVolumeReopenedUnderIt(t *testing.T) {
+// of the same volume can arrive while its teardown runs. The two would share
+// the mapping names and the mount point, so the open is refused until the close
+// has finished. Then it opens the volume afresh, with its own record.
+func TestAnOpenOfAVolumeBeingClosedIsRefusedUntilTheCloseEnds(t *testing.T) {
 	ops := newOps()
 	recs := newRecords()
 	o := testOpener(t, ops)
@@ -1477,24 +1492,290 @@ func TestCloseKeepsTheRecordOfAVolumeReopenedUnderIt(t *testing.T) {
 		t.Fatalf("open: %v", err)
 	}
 
-	var once sync.Once
-	ops.afterCryptClose = func() {
-		once.Do(func() {
-			if err := o.Open(t.Context(), req); err != nil {
-				t.Errorf("open racing the close: %v", err)
-			}
-		})
+	duringTheClose := errors.New("no open arrived during the close")
+	openDuringTheClose := func() {
+		ops.afterCryptClose = nil
+		duringTheClose = o.Open(t.Context(), req)
 	}
+	ops.afterCryptClose = openDuringTheClose
 	o.Close(t.Context(), req.Pod.UID, req.Name)
 
-	if o.Len() != 1 {
-		t.Fatalf("opener holds %d mounts, want the volume opened under the close", o.Len())
+	if !errors.Is(duringTheClose, ErrVolumeInUse) {
+		t.Fatalf("open during the close: got %v, want ErrVolumeInUse", duringTheClose)
+	}
+	if o.Len() != 0 || len(recs.all()) != 0 {
+		t.Fatalf("after the close: %d mounts, records %+v; want none", o.Len(), recs.all())
+	}
+	if err := o.Open(t.Context(), req); err != nil {
+		t.Fatalf("open after the close: %v", err)
 	}
 	if left := recs.all(); len(left) != 1 {
-		t.Fatalf("records = %+v, want the one for the published mapping", left)
+		t.Fatalf("records = %+v, want the one for the reopened volume", left)
 	}
 	if c, v, m := ops.leaked(); c != 1 || v != 1 || m != 1 {
 		t.Fatalf("the reopened volume is crypt=%d verity=%d mounts=%d, want all held", c, v, m)
+	}
+}
+
+// leaveStuck opens req and fails its close, which leaves its mapping stuck.
+func leaveStuck(t *testing.T, ops *fakeOps, o *Opener, req Request) {
+	t.Helper()
+	if err := o.Open(t.Context(), req); err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	ops.failOn = "CryptClose"
+	o.Close(t.Context(), req.Pod.UID, req.Name)
+	ops.failOn = ""
+}
+
+// A volume whose close failed is not open: its mount point went with the
+// unmount. The next open of it finishes the close, then opens it afresh.
+func TestAnOpenFinishesAStuckCloseAndOpensTheVolumeAfresh(t *testing.T) {
+	ops := newOps()
+	recs := newRecords()
+	o := testOpener(t, ops)
+	o.Records = recs
+	req := testRequest(t)
+	leaveStuck(t, ops, o, req)
+
+	if err := o.Open(t.Context(), req); err != nil {
+		t.Fatalf("open of the stuck volume: %v", err)
+	}
+	if c, v, m := ops.leaked(); c != 1 || v != 1 || m != 1 {
+		t.Fatalf("the volume is crypt=%d verity=%d mounts=%d, want it mounted again", c, v, m)
+	}
+	if o.Len() != 1 || len(recs.all()) != 1 {
+		t.Fatalf("%d mounts, records %+v; want the one reopened volume", o.Len(), recs.all())
+	}
+}
+
+// While the mapping still refuses to close, an open of its volume fails, and no
+// second mapping is built on it.
+func TestAnOpenOfAVolumeWhoseCloseStillFailsIsRefused(t *testing.T) {
+	ops := newOps()
+	o := testOpener(t, ops)
+	req := testRequest(t)
+	leaveStuck(t, ops, o, req)
+	ops.failOn = "CryptClose"
+
+	err := o.Open(t.Context(), req)
+	if err == nil || errors.Is(err, ErrNotAuthorized) || errors.Is(err, ErrVolumeInUse) {
+		t.Fatalf("open of a volume whose close still fails: got %v, want the failed close reported", err)
+	}
+	if n := strings.Count(ops.sequence(), "CryptOpen"); n != 1 {
+		t.Fatalf("crypt opens = %d, want none on top of the stuck mapping", n)
+	}
+	if o.Len() != 1 {
+		t.Fatalf("opener holds %d mounts, want the stuck mapping still held", o.Len())
+	}
+}
+
+// The pod may finish a stuck close whatever key it presents, as it may post a
+// close without one. The volume then opens under the key presented.
+func TestAnotherKeyFinishesAStuckCloseAndOpensUnderThatKey(t *testing.T) {
+	ops := newOps()
+	o := testOpener(t, ops)
+	req := testRequest(t)
+	leaveStuck(t, ops, o, req)
+	otherKey := wrongKeyFor(t, req)
+
+	if err := o.Open(t.Context(), otherKey); err != nil {
+		t.Fatalf("open of the stuck volume under another key: %v", err)
+	}
+	if c, _, m := ops.leaked(); c != 1 || m != 1 {
+		t.Fatalf("the volume is crypt=%d mounts=%d, want it mounted again", c, m)
+	}
+	if err := o.Open(t.Context(), req); !errors.Is(err, ErrNotAuthorized) {
+		t.Fatalf("the earlier key, once the volume is open under another: got %v, want ErrNotAuthorized", err)
+	}
+}
+
+// An open that built its volume but does not land closes it again. When the
+// mapping refuses, the volume stays held as stuck: it keeps its device, its pod
+// stays listed for the reaper, and the next close of it finishes the job.
+func TestAnOpenThatCannotUnwindKeepsItsMappingStuck(t *testing.T) {
+	tests := []struct {
+		name    string
+		arrange func(ops *fakeOps, recs *fakeRecords, cancel context.CancelFunc)
+	}{
+		{
+			name: "the caller was cancelled",
+			arrange: func(ops *fakeOps, _ *fakeRecords, cancel context.CancelFunc) {
+				ops.afterCryptOpen = cancel
+			},
+		},
+		{
+			name: "the mount could not be recorded",
+			arrange: func(_ *fakeOps, recs *fakeRecords, _ context.CancelFunc) {
+				recs.putErr = errors.New("state directory is read-only")
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			root, otherUID := conflictTree(t)
+			ops := newOps()
+			recs := newRecords()
+			o := &Opener{
+				Ops:     ops,
+				Targets: KubeletTargets{Root: root},
+				Records: recs,
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			tc.arrange(ops, recs, cancel)
+			ops.failOn = "CryptClose"
+			req := testMutableRequest(t)
+
+			if err := o.Open(ctx, req); err == nil {
+				t.Fatal("the open landed")
+			}
+			ops.failOn = ""
+
+			if pods := o.Pods(); len(pods) != 1 || pods[0].UID != req.Pod.UID {
+				t.Fatalf("pods = %v, want the pod whose mapping refused to close", pods)
+			}
+			if left := recs.all(); len(left) != 0 {
+				t.Fatalf("records = %+v, want none for a volume that never opened", left)
+			}
+			other := testRequest(t)
+			other.Pod = testPod(otherUID)
+			other.Device = req.Device
+			if err := o.Open(t.Context(), other); !errors.Is(err, ErrVolumeInUse) {
+				t.Fatalf("open over the stuck mutable mapping: got %v, want ErrVolumeInUse", err)
+			}
+			if n := o.ClosePod(t.Context(), req.Pod.UID); n != 1 {
+				t.Fatalf("a later close closed %d volumes, want the stuck 1", n)
+			}
+			if c, v, m := ops.leaked(); c != 0 || v != 0 || m != 0 {
+				t.Fatalf("after the later close: crypt=%d verity=%d mounts=%d, want none", c, v, m)
+			}
+		})
+	}
+}
+
+// A step that fails after a mapping was made is undone. When the undo fails
+// too, the mapping stays held as stuck, and the next open finishes the close
+// and opens the volume.
+func TestAFailedOpenThatCannotUndoKeepsItsMappingForTheNextOpen(t *testing.T) {
+	tests := []struct {
+		name      string
+		request   func(*testing.T) Request
+		step      string
+		undo      []string
+		wantCrypt int
+	}{
+		{
+			name:      "an immutable volume whose verity cannot open",
+			request:   testRequest,
+			step:      "VerityOpen",
+			undo:      []string{"CryptClose"},
+			wantCrypt: 1,
+		},
+		{
+			name:      "an immutable volume that cannot mount",
+			request:   testRequest,
+			step:      "MountRO",
+			undo:      []string{"VerityClose", "CryptClose"},
+			wantCrypt: 1,
+		},
+		{
+			name:      "a mutable volume that cannot mount",
+			request:   testMutableRequest,
+			step:      "MountRW",
+			undo:      []string{"CryptClose"},
+			wantCrypt: 1,
+		},
+		{
+			name:    "an unencrypted volume that cannot mount",
+			request: testUnencryptedRequest,
+			step:    "MountRO",
+			undo:    []string{"VerityClose"},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ops := newOps()
+			o := testOpener(t, ops)
+			req := tc.request(t)
+			ops.failOn = tc.step
+			ops.alsoFailOn = tc.undo
+
+			if err := o.Open(t.Context(), req); err == nil {
+				t.Fatal("the open landed")
+			}
+			if o.Len() != 1 {
+				t.Fatalf("opener holds %d mounts, want the mapping that could not be undone", o.Len())
+			}
+			ops.failOn = ""
+			ops.alsoFailOn = nil
+
+			if err := o.Open(t.Context(), req); err != nil {
+				t.Fatalf("the next open: %v", err)
+			}
+			if c, _, m := ops.leaked(); c != tc.wantCrypt || m != 1 {
+				t.Fatalf("the volume is crypt=%d mounts=%d, want crypt=%d mounts=1", c, m, tc.wantCrypt)
+			}
+		})
+	}
+}
+
+// A mapping left under the volume's name, which this volumed has no mount for,
+// fails the open that finds it. That open closes it, so the next one succeeds.
+func TestAFailedOpenClosesAMappingLeftUnderItsName(t *testing.T) {
+	ops := newOps()
+	o := testOpener(t, ops)
+	req := testRequest(t)
+	ops.cryptOpen[mapperName(cryptKind, req.Pod.UID, req.Name)] = true
+
+	if err := o.Open(t.Context(), req); err == nil {
+		t.Fatal("the open landed on a mapping it did not make")
+	}
+	if c, _, _ := ops.leaked(); c != 0 {
+		t.Fatalf("crypt mappings = %d, want the leftover closed", c)
+	}
+	if err := o.Open(t.Context(), req); err != nil {
+		t.Fatalf("the next open: %v", err)
+	}
+}
+
+// The kernel has the last word on a close: a mapping it no longer has is
+// closed, though its close reported a failure.
+func TestACloseThatFailsAfterItsMappingWentIsClosed(t *testing.T) {
+	ops := newOps()
+	recs := newRecords()
+	o := testOpener(t, ops)
+	o.Records = recs
+	req := testMutableRequest(t)
+	if err := o.Open(t.Context(), req); err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	delete(ops.cryptOpen, mapperName(cryptKind, req.Pod.UID, req.Name))
+	ops.failOn = "CryptClose"
+
+	o.Close(t.Context(), req.Pod.UID, req.Name)
+
+	if o.Len() != 0 || len(recs.all()) != 0 {
+		t.Fatalf("%d mounts, records %+v; want the volume closed and its record gone", o.Len(), recs.all())
+	}
+}
+
+// A mapping the kernel cannot be asked about is not taken to be gone.
+func TestACloseThatFailsStaysStuckWhenTheKernelCannotBeAsked(t *testing.T) {
+	ops := newOps()
+	o := testOpener(t, ops)
+	req := testMutableRequest(t)
+	if err := o.Open(t.Context(), req); err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	delete(ops.cryptOpen, mapperName(cryptKind, req.Pod.UID, req.Name))
+	ops.failOn = "CryptClose"
+	ops.kernelErr = errors.New("sysfs is unreadable")
+
+	o.Close(t.Context(), req.Pod.UID, req.Name)
+
+	if o.Len() != 1 {
+		t.Fatalf("opener holds %d mounts, want the volume kept as stuck", o.Len())
 	}
 }
 
@@ -1637,9 +1918,9 @@ func TestMountsHoldsOnlyHeldVolumesOnceNothingIsInFlight(t *testing.T) {
 	}
 }
 
-// Device-mapper gives a mapping's name to one open. Of two opens of one pod's
-// volume in flight together, the later fails at its first step and unwinds
-// nothing of the earlier one's.
+// A pod has one mount of a volume at a time. Of two opens of one pod's volume
+// in flight together, the later is refused before any privileged step and
+// leaves the earlier one's intact.
 func TestTheLaterOfTwoOpensInFlightOfOneVolumeLeavesTheEarlierIntact(t *testing.T) {
 	ops := newOps()
 	recs := newRecords()
@@ -1656,8 +1937,11 @@ func TestTheLaterOfTwoOpensInFlightOfOneVolumeLeavesTheEarlierIntact(t *testing.
 	if err := o.Open(t.Context(), req); err != nil {
 		t.Fatalf("earlier open: %v", err)
 	}
-	if !errors.Is(later, errMappingExists) {
-		t.Fatalf("later open: got %v, want its mapping's name refused", later)
+	if !errors.Is(later, ErrVolumeInUse) {
+		t.Fatalf("later open: got %v, want ErrVolumeInUse", later)
+	}
+	if n := strings.Count(ops.sequence(), "CryptOpen"); n != 1 {
+		t.Fatalf("crypt opens = %d, want only the earlier open's", n)
 	}
 	if c, v, m := ops.leaked(); c != 1 || v != 1 || m != 1 {
 		t.Fatalf("the earlier volume is crypt=%d verity=%d mounts=%d, want all held", c, v, m)

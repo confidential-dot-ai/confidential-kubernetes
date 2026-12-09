@@ -390,3 +390,37 @@ func TestAssertReadOnlyRefusesAnythingButABareName(t *testing.T) {
 		}
 	}
 }
+
+// The kernel names each of its device-mapper targets in sysfs, whatever
+// /dev/mapper still holds.
+func TestMappingActiveReadsTheKernelsOwnNames(t *testing.T) {
+	sysBlock := t.TempDir()
+	names := map[string]string{
+		"dm-0": "c8s-crypt-pod-weights\n",
+		"dm-1": "rootvg-swap\n",
+	}
+	for device, name := range names {
+		dir := filepath.Join(sysBlock, device, "dm")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "name"), []byte(name), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, withoutAName := range []string{"sda", "dm-2"} {
+		if err := os.Mkdir(filepath.Join(sysBlock, withoutAName), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if active, err := mappingActive(sysBlock, "c8s-crypt-pod-weights"); err != nil || !active {
+		t.Errorf("a target the kernel names: active = %v, err = %v; want active", active, err)
+	}
+	if active, err := mappingActive(sysBlock, "c8s-verity-pod-weights"); err != nil || active {
+		t.Errorf("a target the kernel does not name: active = %v, err = %v; want inactive", active, err)
+	}
+	if _, err := mappingActive(filepath.Join(sysBlock, "absent"), "c8s-crypt-pod-weights"); err == nil {
+		t.Error("an unreadable sysfs was read as naming no target")
+	}
+}
