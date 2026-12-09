@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/volume"
 )
@@ -831,6 +832,57 @@ func TestOpenCapsLiveMounts(t *testing.T) {
 	}
 }
 
+// Opens in flight count against the cap, so opens that run together cannot
+// pass it all at once.
+func TestOpensInFlightCountAgainstTheCap(t *testing.T) {
+	root, otherUID := conflictTree(t)
+	ops := newOps()
+	o := &Opener{Ops: ops, Targets: KubeletTargets{Root: root}, MaxMounts: 1}
+	other := testRequest(t)
+	other.Pod = testPod(otherUID)
+
+	otherErr := errors.New("no open arrived while the first was in flight")
+	arriveWhileInFlight := func() {
+		ops.afterCryptOpen = nil
+		otherErr = o.Open(t.Context(), other)
+	}
+	ops.afterCryptOpen = arriveWhileInFlight
+	if err := o.Open(t.Context(), testRequest(t)); err != nil {
+		t.Fatalf("open in flight: %v", err)
+	}
+	if !errors.Is(otherErr, ErrTooManyMounts) {
+		t.Fatalf("open while another was in flight at MaxMounts 1: got %v, want ErrTooManyMounts", otherErr)
+	}
+}
+
+// A volume being closed holds its slot until the close ends.
+func TestAVolumeBeingClosedCountsAgainstTheCap(t *testing.T) {
+	root, otherUID := conflictTree(t)
+	ops := newOps()
+	o := &Opener{Ops: ops, Targets: KubeletTargets{Root: root}, MaxMounts: 1}
+	req := testRequest(t)
+	if err := o.Open(t.Context(), req); err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	other := testRequest(t)
+	other.Pod = testPod(otherUID)
+
+	duringTheClose := errors.New("no open arrived during the close")
+	arriveDuringTheClose := func() {
+		ops.beforeUnmount = nil
+		duringTheClose = o.Open(t.Context(), other)
+	}
+	ops.beforeUnmount = arriveDuringTheClose
+	o.ClosePod(t.Context(), req.Pod.UID)
+
+	if !errors.Is(duringTheClose, ErrTooManyMounts) {
+		t.Fatalf("open during a close at MaxMounts 1: got %v, want ErrTooManyMounts", duringTheClose)
+	}
+	if err := o.Open(t.Context(), other); err != nil {
+		t.Fatalf("open after the close: %v", err)
+	}
+}
+
 // The answer to an open of a held volume does not depend on the cap, and a
 // node at its cap says so before it looks at the device.
 func TestOpenJudgesARepeatThenTheCapThenTheDevice(t *testing.T) {
@@ -1535,21 +1587,162 @@ func TestOpenDoesNotLandForACancelledCaller(t *testing.T) {
 	}
 }
 
-// A close that arrives while the volume's open is in flight has nothing to
-// close: the open has published no mount, and lands.
-func TestCloseDoesNotTakeAnOpenInFlight(t *testing.T) {
+// closeFromWithinTheOpen is the pod's close arriving while its open runs. The
+// hook that calls it runs inside that open, so the close must not wait for the
+// open to end: its caller has stopped waiting.
+func closeFromWithinTheOpen(o *Opener, podUID string) int {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	return o.ClosePod(ctx, podUID)
+}
+
+// A close that arrives while the volume's open is in flight stops that open:
+// the open tears down what it built and does not publish the volume.
+func TestACloseDuringAnOpenStopsTheOpen(t *testing.T) {
 	ops := newOps()
 	o := testOpener(t, ops)
+	recs := newRecords()
+	o.Records = recs
 	req := testRequest(t)
 
 	closed := -1
-	closeWhileInFlight := func() { closed = o.ClosePod(t.Context(), req.Pod.UID) }
+	closeWhileInFlight := func() {
+		closed = closeFromWithinTheOpen(o, req.Pod.UID)
+	}
 	ops.afterCryptOpen = closeWhileInFlight
-	if err := o.Open(t.Context(), req); err != nil {
-		t.Fatalf("open: %v", err)
+	if err := o.Open(t.Context(), req); !errors.Is(err, errClosedWhileOpening) {
+		t.Fatalf("open: got %v, want errClosedWhileOpening", err)
 	}
 	if closed != 0 {
 		t.Fatalf("the close took %d volumes from an open in flight, want 0", closed)
+	}
+	if got := ops.sequence(); got != "CryptOpen,VerityOpen,MountRO,Unmount,VerityClose,CryptClose" {
+		t.Fatalf("steps = %q, want the volume built and torn down", got)
+	}
+	if len(o.mounts) != 0 || len(o.opens) != 0 || len(recs.all()) != 0 {
+		t.Fatalf("opener holds %d mounts, %d opens in flight and records %+v, want none", len(o.mounts), len(o.opens), recs.all())
+	}
+	if c, v, m := ops.leaked(); c != 0 || v != 0 || m != 0 {
+		t.Fatalf("the stopped open left crypt=%d verity=%d mounts=%d, want none", c, v, m)
+	}
+}
+
+// waitForAStoppedOpen waits until a close has asked the open in flight to stop.
+func waitForAStoppedOpen(t *testing.T, o *Opener) {
+	t.Helper()
+	stopped := func() bool {
+		o.mu.Lock()
+		defer o.mu.Unlock()
+		return len(o.opens) == 1 && o.opens[0].stop
+	}
+	for deadline := time.Now().Add(5 * time.Second); !stopped(); {
+		if time.Now().After(deadline) {
+			t.Fatal("no close asked the open in flight to stop")
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+// The close is answered only once the open it stopped has ended, so nothing of
+// the pod is mounted when the kubelet starts to clean up after it.
+func TestACloseWaitsForTheOpenItStoppedToEnd(t *testing.T) {
+	ops := newOps()
+	o := testOpener(t, ops)
+	req := testMutableRequest(t)
+
+	closeReturned := make(chan struct{})
+	closeDuringTheOpen := func() {
+		ops.afterCryptOpen = nil
+		go func() {
+			o.ClosePod(t.Context(), req.Pod.UID)
+			close(closeReturned)
+		}()
+		waitForAStoppedOpen(t, o)
+	}
+	ops.afterCryptOpen = closeDuringTheOpen
+	returnedEarly := false
+	giveTheCloseTimeToReturn := func() {
+		select {
+		case <-closeReturned:
+			returnedEarly = true
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+	ops.beforeUnmount = giveTheCloseTimeToReturn
+
+	if err := o.Open(t.Context(), req); !errors.Is(err, errClosedWhileOpening) {
+		t.Fatalf("open: got %v, want errClosedWhileOpening", err)
+	}
+	<-closeReturned
+	if returnedEarly {
+		t.Fatal("the close returned while the open it stopped still had the volume mounted")
+	}
+}
+
+// A close can also arrive while the open is still finishing an earlier stuck
+// close of the volume. The open then does not go on to open the volume afresh.
+func TestACloseDuringTheRetryOfAStuckCloseStopsTheOpen(t *testing.T) {
+	ops := newOps()
+	o := testOpener(t, ops)
+	req := testRequest(t)
+	leaveStuck(t, ops, o, req)
+	closeDuringTheRetry := func() {
+		ops.beforeUnmount = nil
+		closeFromWithinTheOpen(o, req.Pod.UID)
+	}
+	ops.beforeUnmount = closeDuringTheRetry
+
+	if err := o.Open(t.Context(), req); !errors.Is(err, errClosedWhileOpening) {
+		t.Fatalf("open: got %v, want errClosedWhileOpening", err)
+	}
+	if n := strings.Count(ops.sequence(), "CryptOpen"); n != 1 {
+		t.Fatalf("crypt opens = %d, want none after the close", n)
+	}
+	if c, v, m := ops.leaked(); c != 0 || v != 0 || m != 0 {
+		t.Fatalf("the stopped open left crypt=%d verity=%d mounts=%d, want none", c, v, m)
+	}
+}
+
+// An open that its pod closed meanwhile, and whose mapping refuses to close,
+// leaves the volume held as stuck for the next close.
+func TestAnOpenWhosePodClosedItMeanwhileKeepsAMappingThatRefusesAsStuck(t *testing.T) {
+	ops := newOps()
+	o := testOpener(t, ops)
+	req := testMutableRequest(t)
+
+	closeWhileOpening := func() {
+		closeFromWithinTheOpen(o, req.Pod.UID)
+	}
+	ops.afterCryptOpen = closeWhileOpening
+	ops.failOn = "CryptClose"
+	if err := o.Open(t.Context(), req); !errors.Is(err, errClosedWhileOpening) {
+		t.Fatalf("open: got %v, want errClosedWhileOpening", err)
+	}
+	ops.failOn = ""
+
+	if pods := o.Pods(); len(pods) != 1 || pods[0].UID != req.Pod.UID {
+		t.Fatalf("pods = %v, want the pod whose mapping refused to close", pods)
+	}
+	if n := o.ClosePod(t.Context(), req.Pod.UID); n != 1 {
+		t.Fatalf("a later close closed %d volumes, want the stuck 1", n)
+	}
+	if c, v, m := ops.leaked(); c != 0 || v != 0 || m != 0 {
+		t.Fatalf("after the later close: crypt=%d verity=%d mounts=%d, want none", c, v, m)
+	}
+}
+
+// A close of one pod does not stop another pod's open in flight.
+func TestACloseOfAnotherPodLetsAnOpenInFlightLand(t *testing.T) {
+	root, otherUID := conflictTree(t)
+	ops := newOps()
+	o := &Opener{Ops: ops, Targets: KubeletTargets{Root: root}}
+
+	closeOtherPodWhileOpening := func() {
+		closeFromWithinTheOpen(o, otherUID)
+	}
+	ops.afterCryptOpen = closeOtherPodWhileOpening
+	if err := o.Open(t.Context(), testRequest(t)); err != nil {
+		t.Fatalf("open: %v", err)
 	}
 	if o.Len() != 1 {
 		t.Fatalf("opener holds %d mounts, want the one that landed", o.Len())
