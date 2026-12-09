@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -22,6 +23,15 @@ func (l livenessFor) Live(pod PodCgroup) (bool, error) {
 	return l.live[pod.UID], nil
 }
 
+// Find knows the cgroup of every pod it has an answer for, live or not.
+func (l livenessFor) Find(podUID string) (PodCgroup, bool, error) {
+	if l.err != nil {
+		return PodCgroup{}, false, l.err
+	}
+	_, known := l.live[podUID]
+	return testPod(podUID), known, nil
+}
+
 // togglingLiveness answers whatever it is currently set to, so a test can move a
 // pod between sweeps.
 type togglingLiveness struct {
@@ -34,6 +44,10 @@ func (l *togglingLiveness) Live(PodCgroup) (bool, error) {
 		return false, l.err
 	}
 	return l.live, nil
+}
+
+func (l *togglingLiveness) Find(string) (PodCgroup, bool, error) {
+	return PodCgroup{}, false, errors.New("a pod with a cgroup path is not searched for")
 }
 
 // openerWithVolumes opens one volume per name for testPodUID.
@@ -275,6 +289,93 @@ func TestCgroupLivenessReadsTheCgroupTree(t *testing.T) {
 	ok, err = live.Live(pod)
 	if err != nil || ok {
 		t.Fatalf("gone = %v, %v; want false, nil", ok, err)
+	}
+}
+
+const secondPodUID = "99999999-8888-7777-6666-555555555555"
+
+// cgroupTree makes the named cgroups beneath a root.
+func cgroupTree(t *testing.T, cgroups ...string) string {
+	t.Helper()
+	root := t.TempDir()
+	for _, cgroup := range cgroups {
+		if err := os.MkdirAll(filepath.Join(root, cgroup), 0o755); err != nil {
+			t.Fatalf("mkdir cgroup: %v", err)
+		}
+	}
+	return root
+}
+
+// The runtime names a pod's cgroup after the pod's UID, spelled as its cgroup
+// driver spells it.
+func TestCgroupLivenessFindsAPodsCgroupByItsUID(t *testing.T) {
+	tests := []struct {
+		name   string
+		cgroup string
+	}{
+		{
+			name:   "systemd driver",
+			cgroup: "kubepods.slice/kubepods-burstable.slice/kubepods-burstable-pod" + strings.ReplaceAll(testPodUID, "-", "_") + ".slice",
+		},
+		{
+			name:   "cgroupfs driver",
+			cgroup: "kubepods/besteffort/pod" + testPodUID,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			root := cgroupTree(t, tc.cgroup, "kubepods/pod"+secondPodUID, "system.slice/containerd.service")
+			live := CgroupLiveness{Root: root}
+
+			pod, found, err := live.Find(testPodUID)
+			if err != nil || !found || pod.UID != testPodUID {
+				t.Fatalf("find = %+v, %v, %v; want the pod's cgroup", pod, found, err)
+			}
+			if alive, err := live.Live(pod); err != nil || !alive {
+				t.Fatalf("live at the cgroup found = %v, %v; want true", alive, err)
+			}
+			if _, found, err := live.Find("00000000-0000-0000-0000-000000000000"); err != nil || found {
+				t.Fatalf("find of a pod with no cgroup = %v, %v; want none", found, err)
+			}
+		})
+	}
+}
+
+// A pod can make cgroups beneath its own and name one after another pod. That
+// one must not stand in for the other pod's.
+func TestCgroupLivenessFindIgnoresACgroupBeneathAnotherPods(t *testing.T) {
+	root := cgroupTree(t, "kubepods/pod"+secondPodUID+"/pod"+testPodUID)
+	if _, found, err := (CgroupLiveness{Root: root}).Find(testPodUID); err != nil || found {
+		t.Fatalf("find = %v, %v; want no cgroup for the pod", found, err)
+	}
+}
+
+// The reaper unmounts a volume on "no cgroup", so a tree that cannot be
+// trusted to show the pod is an error instead.
+func TestCgroupLivenessFindRefusesATreeItCannotAnswerFrom(t *testing.T) {
+	tests := []struct {
+		name string
+		root string
+	}{
+		{
+			name: "no pod's cgroup in sight",
+			root: cgroupTree(t, "system.slice/containerd.service"),
+		},
+		{
+			name: "two cgroups for the pod",
+			root: cgroupTree(t, "cpu/kubepods/pod"+testPodUID, "memory/kubepods/pod"+testPodUID),
+		},
+		{
+			name: "no tree",
+			root: filepath.Join(t.TempDir(), "absent"),
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if pod, found, err := (CgroupLiveness{Root: tc.root}).Find(testPodUID); err == nil {
+				t.Fatalf("find = %+v, %v; want an error", pod, found)
+			}
+		})
 	}
 }
 

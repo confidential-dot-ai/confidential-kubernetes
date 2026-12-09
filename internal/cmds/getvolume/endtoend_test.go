@@ -102,6 +102,14 @@ func (o *recordingOps) Mounted(context.Context, string) (bool, error) {
 	return true, nil
 }
 
+func (o *recordingOps) MappingLower(context.Context, string) (string, bool, error) {
+	return "", false, nil
+}
+
+func (o *recordingOps) MountedFrom(context.Context, string, string) (bool, error) {
+	return true, nil
+}
+
 // fixedIdentity stands in for the kernel peer-credential lookup, which needs a
 // real pod cgroup. Everything downstream of it is the production path.
 type fixedIdentity struct{ pod volumed.PodCgroup }

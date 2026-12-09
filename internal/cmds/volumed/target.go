@@ -33,6 +33,8 @@ var (
 // owns the pod's emptyDir.
 type Targets interface {
 	Dir(podUID, volumeName string) (*os.File, error)
+	// Path is where Dir resolves to, for a volume already mounted there.
+	Path(podUID, volumeName string) string
 }
 
 // KubeletTargets resolves under kubelet's per-pod directory on node-CVM.
@@ -53,7 +55,16 @@ func (k KubeletTargets) Dir(podUID, volumeName string) (*os.File, error) {
 	if !podUIDRE.MatchString(podUID) {
 		return nil, fmt.Errorf("volumed: pod uid %q is not a uuid", podUID)
 	}
-	return resolveBeneath(filepath.Join(k.root(), "pods", podUID, emptyDirSubdir), volumeName, unix.RESOLVE_NO_XDEV)
+	return resolveBeneath(k.emptyDirs(podUID), volumeName, unix.RESOLVE_NO_XDEV)
+}
+
+func (k KubeletTargets) Path(podUID, volumeName string) string {
+	return filepath.Join(k.emptyDirs(podUID), volumeName)
+}
+
+// emptyDirs is where kubelet keeps the pod's emptyDir volumes.
+func (k KubeletTargets) emptyDirs(podUID string) string {
+	return filepath.Join(k.root(), "pods", podUID, emptyDirSubdir)
 }
 
 func (k KubeletTargets) root() string {

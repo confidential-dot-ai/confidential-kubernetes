@@ -142,23 +142,97 @@ func (SystemOps) MappingActive(_ context.Context, mapper string) (bool, error) {
 const sysBlockDir = "/sys/class/block"
 
 func mappingActive(sysBlock, mapper string) (bool, error) {
+	entry, err := mappingEntry(sysBlock, mapper)
+	return entry != "", err
+}
+
+// mappingEntry returns the kernel's entry for a device-mapper target, or ""
+// when it has none of this name.
+func mappingEntry(sysBlock, mapper string) (string, error) {
 	devices, err := os.ReadDir(sysBlock)
 	if err != nil {
-		return false, fmt.Errorf("volumed: read %s: %w", sysBlock, err)
+		return "", fmt.Errorf("volumed: read %s: %w", sysBlock, err)
 	}
 	for _, device := range devices {
-		name, err := os.ReadFile(filepath.Join(sysBlock, device.Name(), "dm", "name"))
+		entry := filepath.Join(sysBlock, device.Name())
+		name, err := os.ReadFile(filepath.Join(entry, "dm", "name"))
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
 		if err != nil {
-			return false, fmt.Errorf("volumed: read the name of %s: %w", device.Name(), err)
+			return "", fmt.Errorf("volumed: read the name of %s: %w", device.Name(), err)
 		}
 		if strings.TrimSpace(string(name)) == mapper {
-			return true, nil
+			return entry, nil
 		}
 	}
-	return false, nil
+	return "", nil
+}
+
+func (SystemOps) MappingLower(_ context.Context, mapper string) (string, bool, error) {
+	return mappingLower(sysBlockDir, mapper)
+}
+
+// mappingLower reads a target's entry: slaves names the devices under it, and
+// ro is 0 while it is writable. A disk is spelled as SerialDevices spells one,
+// and a mapping by its node, as volumed names it when it stacks on one.
+func mappingLower(sysBlock, mapper string) (string, bool, error) {
+	entry, err := mappingEntry(sysBlock, mapper)
+	if err != nil {
+		return "", false, err
+	}
+	if entry == "" {
+		return "", false, fmt.Errorf("volumed: the kernel has no mapping %s", mapper)
+	}
+	lower, err := os.ReadDir(filepath.Join(entry, "slaves"))
+	if err != nil {
+		return "", false, fmt.Errorf("volumed: read the devices under %s: %w", mapper, err)
+	}
+	if len(lower) != 1 {
+		return "", false, fmt.Errorf("volumed: %s sits on %d devices, want 1", mapper, len(lower))
+	}
+	ro, err := os.ReadFile(filepath.Join(entry, "ro"))
+	if err != nil {
+		return "", false, fmt.Errorf("volumed: read the read-only flag of %s: %w", mapper, err)
+	}
+	readOnly := strings.TrimSpace(string(ro)) != "0"
+	under, err := os.ReadFile(filepath.Join(entry, "slaves", lower[0].Name(), "dm", "name"))
+	switch {
+	case err == nil:
+		return devPath(strings.TrimSpace(string(under))), readOnly, nil
+	case errors.Is(err, os.ErrNotExist):
+		return filepath.Join("/dev", lower[0].Name()), readOnly, nil
+	default:
+		return "", false, fmt.Errorf("volumed: read what %s sits on: %w", mapper, err)
+	}
+}
+
+func (SystemOps) MountedFrom(_ context.Context, mapper, target string) (bool, error) {
+	return mountedFrom(sysBlockDir, mapper, target)
+}
+
+// mountedFrom compares the device of the filesystem at target with the device
+// number in the mapping's entry. Nothing is mounted at a target that is not
+// there.
+func mountedFrom(sysBlock, mapper, target string) (bool, error) {
+	entry, err := mappingEntry(sysBlock, mapper)
+	if err != nil || entry == "" {
+		return false, err
+	}
+	number, err := os.ReadFile(filepath.Join(entry, "dev"))
+	if err != nil {
+		return false, fmt.Errorf("volumed: read the device number of %s: %w", mapper, err)
+	}
+	var at unix.Stat_t
+	err = unix.Stat(target, &at)
+	if errors.Is(err, unix.ENOENT) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("volumed: stat %s: %w", target, err)
+	}
+	mounted := fmt.Sprintf("%d:%d", unix.Major(at.Dev), unix.Minor(at.Dev))
+	return strings.TrimSpace(string(number)) == mounted, nil
 }
 
 // Mounted compares the filesystem at target with its parent's: they differ
