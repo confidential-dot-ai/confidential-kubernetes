@@ -8,6 +8,7 @@ import (
 	"crypto/hpke"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -367,16 +368,18 @@ func (r *Replica) PendingGenesis(ctx context.Context, withCA bool) (*Pending, er
 }
 
 // Handoff is what a giver hands a joiner: the chain, its head, the CA, the
-// branches a resolve dropped, the store credential, and the giver's member
-// signature over the handoff.
+// branches a resolve dropped, the store credential, the giver's member
+// signature over the handoff, and fresh TEE evidence from the giver.
 type Handoff struct {
-	Entries    []cdschain.Entry         `json:"entries"`
-	Head       *cdschain.Head           `json:"head,omitempty"`
-	CACert     []byte                   `json:"ca_cert"`
-	CAKey      []byte                   `json:"ca_key"`
-	Dropped    map[cdschain.Hash]uint64 `json:"dropped,omitempty"`
-	Credential []byte                   `json:"credential,omitempty"`
-	Sig        string                   `json:"sig,omitempty"`
+	Entries       []cdschain.Entry         `json:"entries"`
+	Head          *cdschain.Head           `json:"head,omitempty"`
+	CACert        []byte                   `json:"ca_cert"`
+	CAKey         []byte                   `json:"ca_key"`
+	Dropped       map[cdschain.Hash]uint64 `json:"dropped,omitempty"`
+	Credential    []byte                   `json:"credential,omitempty"`
+	Sig           string                   `json:"sig,omitempty"`
+	GiverSlot     uint32                   `json:"giver_slot,omitempty"`
+	GiverEvidence []byte                   `json:"giver_evidence,omitempty"`
 }
 
 // handoff gives the keys to the pending replica at slot. Its attested
@@ -479,9 +482,28 @@ func (r *Replica) give(ctx context.Context, slot int, state *cdschain.State) err
 	if err != nil {
 		return err
 	}
+	giverSlot := r.slot()
+	if giverSlot < 0 {
+		return errors.New("giver has not learnt its slot yet")
+	}
 	h.Head = &head
 	h.CAKey = sealed
 	h.Sig = sig
+	h.GiverSlot = uint32(giverSlot)
+	if len(state.GenesisEvidence) > 0 && r.cfg.Attest == nil {
+		return errors.New("genesis carries evidence but giver has no attester configured")
+	}
+	if r.cfg.Attest != nil {
+		rd, err := cdschain.HandoffGiverReportData(r.cfg.Cluster, h.GiverSlot, &r.member.PublicKey, []byte(sig))
+		if err != nil {
+			return err
+		}
+		ev, err := r.cfg.Attest(ctx, rd[:sha512.Size384])
+		if err != nil {
+			return fmt.Errorf("attest handoff giver: %w", err)
+		}
+		h.GiverEvidence = ev
+	}
 	if err := r.attestedCall(ctx, state, http.MethodPost, r.url(slot, HandoffPath), h, nil); err != nil {
 		return err
 	}
@@ -589,7 +611,11 @@ func (r *Replica) StartContext(ctx context.Context, h Handoff) error {
 		if h.Head == nil || *h.Head != state.Head {
 			return fmt.Errorf("%w: handoff head does not match chain head %d (%s)", ErrInvalid, state.Head.Seq, state.Head.Hash)
 		}
-		if err := verifyHandoffSig(r.cfg.Cluster, state, h.CAKey, h.Sig); err != nil {
+		if len(state.GenesisEvidence) > 0 {
+			if err := r.verifyHandoffGiver(ctx, state, h); err != nil {
+				return err
+			}
+		} else if err := verifyHandoffSig(r.cfg.Cluster, state, h.CAKey, h.Sig); err != nil {
 			return fmt.Errorf("%w: handoff signature: %w", ErrInvalid, err)
 		}
 	}
@@ -708,6 +734,42 @@ func verifyHandoffSig(cluster string, state *cdschain.State, sealedKey []byte, s
 		members = append(members, pub)
 	}
 	return operatorauth.VerifyDetached(members, msg, sig)
+}
+
+// verifyHandoffGiver verifies that h was signed by the member key at
+// h.GiverSlot and carries fresh TEE evidence binding that giver's slot, member
+// key, and handoff signature against state.Accepted (without re-verifying aged
+// genesis evidence).
+func (r *Replica) verifyHandoffGiver(ctx context.Context, state *cdschain.State, h Handoff) error {
+	if len(h.GiverEvidence) == 0 {
+		return fmt.Errorf("%w: handoff carries no giver evidence", ErrInvalid)
+	}
+	if r.cfg.VerifyEvidence == nil {
+		return fmt.Errorf("%w: handoff requires giver evidence verification but no verifier is configured", ErrInvalid)
+	}
+	if uint64(h.GiverSlot) >= uint64(len(state.Members)) {
+		return fmt.Errorf("%w: handoff giver slot %d outside the %d members", ErrInvalid, h.GiverSlot, len(state.Members))
+	}
+	giverKey, err := cdschain.ParseKey(state.Members[int(h.GiverSlot)])
+	if err != nil {
+		return fmt.Errorf("%w: handoff giver member %d: %w", ErrInvalid, h.GiverSlot, err)
+	}
+	msg, err := handoffSigData(r.cfg.Cluster, state.Head, h.CAKey)
+	if err != nil {
+		return fmt.Errorf("%w: handoff signature: %w", ErrInvalid, err)
+	}
+	if err := operatorauth.VerifyDetached([]*ecdsa.PublicKey{giverKey}, msg, h.Sig); err != nil {
+		return fmt.Errorf("%w: handoff signature from slot %d: %w", ErrInvalid, h.GiverSlot, err)
+	}
+	rd, err := cdschain.HandoffGiverReportData(state.Cluster, h.GiverSlot, giverKey, []byte(h.Sig))
+	if err != nil {
+		return fmt.Errorf("%w: handoff giver report data: %w", ErrInvalid, err)
+	}
+	pins := armtls.Pins(state.Pins().Policy())
+	if err := r.cfg.VerifyEvidence(ctx, pins, h.GiverEvidence, rd[:sha512.Size384]); err != nil {
+		return fmt.Errorf("%w: handoff giver evidence failed verification: %w", ErrInvalid, err)
+	}
+	return nil
 }
 
 // handoffSealLabel binds a sealed CA key to the handoff of one cluster (the

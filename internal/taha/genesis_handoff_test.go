@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -197,14 +198,24 @@ func TestSignedHandoffVerificationAndAgedCollateral(t *testing.T) {
 		s.node(slot).cancel()
 	}
 
-	// Replace slot 2 with a fresh pending replica whose VerifyEvidence ALWAYS
-	// FAILS (simulating rotated/expired collateral for aged genesis quotes).
+	// Replace slot 2 with a fresh pending replica whose VerifyEvidence rejects
+	// any aged genesis evidence bytes (simulating rotated/expired collateral
+	// for aged genesis quotes) while verifying fresh giver evidence normally.
+	agedGenesis := make([][]byte, 0, len(s.node(0).State().GenesisEvidence))
+	for _, ev := range s.node(0).State().GenesisEvidence {
+		agedGenesis = append(agedGenesis, ev.Evidence)
+	}
 	var verifyCalls atomic.Int32
 	joiner := s.boot(2, buildA)
 	s.mu.Lock()
-	joiner.verifyEvidence = func(context.Context, armtls.Pins, []byte, []byte) error {
+	joiner.verifyEvidence = func(ctx context.Context, pins armtls.Pins, evidence, reportData []byte) error {
 		verifyCalls.Add(1)
-		return errors.New("aged genesis collateral expired")
+		for _, aged := range agedGenesis {
+			if bytes.Equal(evidence, aged) {
+				return errors.New("aged genesis collateral expired")
+			}
+		}
+		return verifyFakeEvidence(ctx, pins, evidence, reportData)
 	}
 	s.mu.Unlock()
 
@@ -236,6 +247,13 @@ func TestSignedHandoffVerificationAndAgedCollateral(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	giverRD, err := cdschain.HandoffGiverReportData("lane", 0, &giver.member.PublicKey, []byte(validSig))
+	if err != nil {
+		t.Fatal(err)
+	}
+	validGiverEv := fakeEvidence(measurementOf(buildA), giverRD[:sha512.Size384])
+	unacceptedBuildEv := fakeEvidence(measurementOf(buildB), giverRD[:sha512.Size384])
+	wrongRDEv := fakeEvidence(measurementOf(buildA), bytes.Repeat([]byte{0x99}, sha512.Size384))
 	opSig, err := signHandoff(s.operator, "lane", curHead, sealedKey)
 	if err != nil {
 		t.Fatal(err)
@@ -248,32 +266,41 @@ func TestSignedHandoffVerificationAndAgedCollateral(t *testing.T) {
 	wrongHead.Seq++
 
 	for name, h := range map[string]Handoff{
-		"missing sig":         {Entries: chain, Head: &curHead, CACert: certPEM, CAKey: sealedKey},
-		"tampered sig":        {Entries: chain, Head: &curHead, CACert: certPEM, CAKey: sealedKey, Sig: "AAAA"},
-		"operator-signed":     {Entries: chain, Head: &curHead, CACert: certPEM, CAKey: sealedKey, Sig: opSig},
-		"stranger-signed":     {Entries: chain, Head: &curHead, CACert: certPEM, CAKey: sealedKey, Sig: strangerSig},
-		"missing head":        {Entries: chain, CACert: certPEM, CAKey: sealedKey, Sig: validSig},
-		"mismatched head":     {Entries: chain, Head: &wrongHead, CACert: certPEM, CAKey: sealedKey, Sig: validSig},
-		"tampered sealed key": {Entries: chain, Head: &curHead, CACert: certPEM, CAKey: append(bytes.Clone(sealedKey), 0), Sig: validSig},
+		"missing sig":             {Entries: chain, Head: &curHead, CACert: certPEM, CAKey: sealedKey, GiverSlot: 0, GiverEvidence: validGiverEv},
+		"tampered sig":            {Entries: chain, Head: &curHead, CACert: certPEM, CAKey: sealedKey, Sig: "AAAA", GiverSlot: 0, GiverEvidence: validGiverEv},
+		"operator-signed":         {Entries: chain, Head: &curHead, CACert: certPEM, CAKey: sealedKey, Sig: opSig, GiverSlot: 0, GiverEvidence: validGiverEv},
+		"stranger-signed":         {Entries: chain, Head: &curHead, CACert: certPEM, CAKey: sealedKey, Sig: strangerSig, GiverSlot: 0, GiverEvidence: validGiverEv},
+		"missing head":            {Entries: chain, CACert: certPEM, CAKey: sealedKey, Sig: validSig, GiverSlot: 0, GiverEvidence: validGiverEv},
+		"mismatched head":         {Entries: chain, Head: &wrongHead, CACert: certPEM, CAKey: sealedKey, Sig: validSig, GiverSlot: 0, GiverEvidence: validGiverEv},
+		"tampered sealed key":     {Entries: chain, Head: &curHead, CACert: certPEM, CAKey: append(bytes.Clone(sealedKey), 0), Sig: validSig, GiverSlot: 0, GiverEvidence: validGiverEv},
+		"missing giver evidence":  {Entries: chain, Head: &curHead, CACert: certPEM, CAKey: sealedKey, Sig: validSig, GiverSlot: 0},
+		"corrupt giver evidence":  {Entries: chain, Head: &curHead, CACert: certPEM, CAKey: sealedKey, Sig: validSig, GiverSlot: 0, GiverEvidence: []byte("{bad")},
+		"wrong giver report data": {Entries: chain, Head: &curHead, CACert: certPEM, CAKey: sealedKey, Sig: validSig, GiverSlot: 0, GiverEvidence: wrongRDEv},
+		"unaccepted giver build":  {Entries: chain, Head: &curHead, CACert: certPEM, CAKey: sealedKey, Sig: validSig, GiverSlot: 0, GiverEvidence: unacceptedBuildEv},
+		"wrong giver slot":        {Entries: chain, Head: &curHead, CACert: certPEM, CAKey: sealedKey, Sig: validSig, GiverSlot: 1, GiverEvidence: validGiverEv},
+		"out of range giver slot": {Entries: chain, Head: &curHead, CACert: certPEM, CAKey: sealedKey, Sig: validSig, GiverSlot: 99, GiverEvidence: validGiverEv},
 	} {
 		if err := joiner.Start(h); !errors.Is(err, ErrInvalid) {
 			t.Errorf("%s: got %v, want ErrInvalid", name, err)
 		}
 	}
 
-	// Valid signed handoff succeeds even though VerifyEvidence always fails
-	// (aged genesis collateral is NOT re-verified on join).
+	// Valid signed handoff with fresh giver evidence succeeds while aged
+	// genesis collateral is NOT re-verified on join.
+	verifyCalls.Store(0)
 	if err := joiner.Start(Handoff{
-		Entries: chain,
-		Head:    &curHead,
-		CACert:  certPEM,
-		CAKey:   sealedKey,
-		Sig:     validSig,
+		Entries:       chain,
+		Head:          &curHead,
+		CACert:        certPEM,
+		CAKey:         sealedKey,
+		Sig:           validSig,
+		GiverSlot:     0,
+		GiverEvidence: validGiverEv,
 	}); err != nil {
-		t.Fatalf("valid signed handoff with aged collateral failed: %v", err)
+		t.Fatalf("valid signed handoff with fresh giver evidence failed: %v", err)
 	}
-	if n := verifyCalls.Load(); n != 0 {
-		t.Fatalf("joiner called VerifyEvidence %d times, want 0", n)
+	if n := verifyCalls.Load(); n != 1 {
+		t.Fatalf("joiner called VerifyEvidence %d times, want 1 (fresh giver evidence only)", n)
 	}
 	if !joiner.State().CAKey.Equal(joiner.cfg.Mesh.Current().CA.Key.Public()) {
 		t.Fatal("joiner did not adopt the set's CA key")
@@ -286,7 +313,9 @@ func TestSignedHandoffVerificationAndAgedCollateral(t *testing.T) {
 }
 
 // End-to-end aged-collateral join via giver.handoff: a long-lived cluster with
-// genesis evidence can still replace replicas after genesis collateral expires.
+// genesis evidence can still replace replicas after genesis collateral expires,
+// because the joiner verifies only fresh giver TEE evidence against current
+// accepted builds and never re-verifies aged genesis evidence.
 func TestAgedCollateralJoinEndToEnd(t *testing.T) {
 	s := newSet(t, 3)
 	s.startWithEvidence(buildA)
@@ -297,12 +326,21 @@ func TestAgedCollateralJoinEndToEnd(t *testing.T) {
 		s.node(slot).cancel()
 	}
 
+	agedGenesis := make([][]byte, 0, len(s.node(0).State().GenesisEvidence))
+	for _, ev := range s.node(0).State().GenesisEvidence {
+		agedGenesis = append(agedGenesis, ev.Evidence)
+	}
 	var verifyCalls atomic.Int32
 	joiner := s.boot(2, buildA)
 	s.mu.Lock()
-	joiner.verifyEvidence = func(context.Context, armtls.Pins, []byte, []byte) error {
+	joiner.verifyEvidence = func(ctx context.Context, pins armtls.Pins, evidence, reportData []byte) error {
 		verifyCalls.Add(1)
-		return errors.New("collateral expired")
+		for _, aged := range agedGenesis {
+			if bytes.Equal(evidence, aged) {
+				return errors.New("aged genesis collateral expired")
+			}
+		}
+		return verifyFakeEvidence(ctx, pins, evidence, reportData)
 	}
 	s.mu.Unlock()
 
@@ -310,8 +348,8 @@ func TestAgedCollateralJoinEndToEnd(t *testing.T) {
 	if st := joiner.State(); st == nil || st.Members[2] != joiner.memberPEM {
 		t.Fatal("replacement joiner did not receive chain via handoff with aged collateral")
 	}
-	if n := verifyCalls.Load(); n != 0 {
-		t.Fatalf("joiner re-verified genesis collateral %d times, want 0", n)
+	if n := verifyCalls.Load(); n != 1 {
+		t.Fatalf("joiner called VerifyEvidence %d times, want 1 (fresh giver evidence only)", n)
 	}
 }
 
@@ -361,5 +399,87 @@ func TestGiverRequiresGenesisOrCompletedMemberBeforeHandoff(t *testing.T) {
 	}
 	if st := joiner.State(); st == nil || st.Members[2] != joiner.memberPEM {
 		t.Fatal("joiner did not adopt chain on attempt 3")
+	}
+}
+
+// A malicious host with a compromised operator key cannot inject a forged CA
+// key into a genuine pending replica via POST /ha/handoff: even with a valid
+// handoff signature from forged M0_evil, the joiner rejects the handoff unless
+// it carries fresh TEE giver_evidence verified against accepted builds.
+func TestForgedHostHandoffWithoutGiverAttestationIsRejected(t *testing.T) {
+	s := newSet(t, 3)
+	// Genuine pending replicas at slots 1 and 2; malicious host forges M0_evil
+	// and ca_key_evil and signs genesis with the compromised operator key.
+	evilM0 := newKey(t)
+	evilM0PEM, err := cdschain.PublicKeyPEM(&evilM0.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	evilCA := s.node(0).cfg.Mesh.Current().CA
+	evilCAPEM, err := cdschain.PublicKeyPEM(evilCA.Key.Public())
+	if err != nil {
+		t.Fatal(err)
+	}
+	p1, err := s.node(1).PendingGenesis(context.Background(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p2, err := s.node(2).PendingGenesis(context.Background(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := cdschain.Genesis{
+		Endpoints:    endpoints(3),
+		Members:      []string{evilM0PEM, p1.Member, p2.Member},
+		OperatorKeys: s.opPEM,
+		CAKey:        evilCAPEM,
+		Accepted:     []cdschain.Build{{Measurements: buildA, Version: "v1.0.0"}},
+		Evidence: []cdschain.MemberEvidence{
+			{Slot: 0, Evidence: []byte("forged-genesis-ev")},
+			{Slot: 1, Evidence: p1.Evidence},
+			{Slot: 2, Evidence: p2.Evidence},
+		},
+	}
+	payload, _ := json.Marshal(g)
+	forgedGenesis := s.sign(cdschain.Body{Cluster: "lane", Type: cdschain.TypeGenesis, Payload: payload})
+	head := cdschain.Head{V: cdschain.Version, Cluster: "lane", Seq: 0, Hash: forgedGenesis.Hash()}
+
+	certPEM, keyPEM, err := evilCA.PEM()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealedEvilCA, err := sealToMember(p1.Member, "lane", keyPEM)
+	clear(keyPEM)
+	if err != nil {
+		t.Fatal(err)
+	}
+	evilSig, err := signHandoff(evilM0, "lane", head, sealedEvilCA)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// POST /ha/handoff to genuine slot 1 with valid evilSig but no genuine TEE
+	// giver_evidence must be rejected with 422 and leave slot 1 pending.
+	for name, giverEv := range map[string][]byte{
+		"no giver evidence":     nil,
+		"unattested host quote": fakeEvidence("000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000", make([]byte, sha512.Size384)),
+	} {
+		body, _ := json.Marshal(Handoff{
+			Entries:       []cdschain.Entry{forgedGenesis},
+			Head:          &head,
+			CACert:        certPEM,
+			CAKey:         sealedEvilCA,
+			Sig:           evilSig,
+			GiverSlot:     0,
+			GiverEvidence: giverEv,
+		})
+		rec := httptest.NewRecorder()
+		s.node(1).handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, HandoffPath, bytes.NewReader(body)))
+		if rec.Code != http.StatusUnprocessableEntity {
+			t.Errorf("%s: POST %s = %d, want 422", name, HandoffPath, rec.Code)
+		}
+		if s.node(1).State() != nil {
+			t.Fatalf("%s: genuine replica adopted forged CA key", name)
+		}
 	}
 }

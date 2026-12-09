@@ -44,6 +44,7 @@ const (
 	signDomain          = "c8s-cds-chain-sign-v1\x00"
 	entryDomain         = "c8s-cds-chain-entry-v1\x00"
 	genesisMemberDomain = "c8s-genesis-member/v1\x00"
+	handoffGiverDomain  = "c8s-handoff-giver/v1\x00"
 )
 
 // Hash identifies an entry: SHA-256 over the entry-domain prefix and signed
@@ -229,6 +230,32 @@ func GenesisMemberReportData(cluster string, slot int, member, ca crypto.PublicK
 	h.Write(memberHash[:])
 	h.Write(caField[:])
 	return h.Sum(nil), nil
+}
+
+// HandoffGiverReportData is the 64-byte (zero-padded SHA-384) report data a
+// giver attests for a key handoff:
+// SHA-384("c8s-handoff-giver/v1\0" || u8(len(cluster)) || cluster ||
+// u32be(giverSlot) || SHA-256(giverMember SPKI DER) || SHA-256(sealSig)).
+func HandoffGiverReportData(cluster string, giverSlot uint32, giverMember crypto.PublicKey, sealSig []byte) ([64]byte, error) {
+	var out [64]byte
+	if len(cluster) > 255 {
+		return out, fmt.Errorf("cluster %q exceeds 255 bytes", cluster)
+	}
+	memberDER, err := x509.MarshalPKIXPublicKey(giverMember)
+	if err != nil {
+		return out, fmt.Errorf("giver member key: %w", err)
+	}
+	memberHash := sha256.Sum256(memberDER)
+	sigHash := sha256.Sum256(sealSig)
+	h := sha512.New384()
+	h.Write([]byte(handoffGiverDomain))
+	h.Write([]byte{byte(len(cluster))})
+	h.Write([]byte(cluster))
+	h.Write(binary.BigEndian.AppendUint32(nil, giverSlot))
+	h.Write(memberHash[:])
+	h.Write(sigHash[:])
+	h.Sum(out[:0])
+	return out, nil
 }
 
 // Build is a Trust Authority build the set accepts: its pin, which binds the launch file,

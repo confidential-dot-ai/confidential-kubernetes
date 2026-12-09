@@ -450,6 +450,64 @@ func TestGenesisMemberReportData(t *testing.T) {
 	}
 }
 
+func TestHandoffGiverReportData(t *testing.T) {
+	giver, _ := key(t)
+	otherGiver, _ := key(t)
+	sealSig := []byte("base64-handoff-sig")
+
+	memberDER, err := x509.MarshalPKIXPublicKey(&giver.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	memberHash := sha256.Sum256(memberDER)
+	sigHash := sha256.Sum256(sealSig)
+	h := sha512.New384()
+	h.Write([]byte("c8s-handoff-giver/v1\x00"))
+	h.Write([]byte{4})
+	h.Write([]byte("lane"))
+	h.Write(binary.BigEndian.AppendUint32(nil, 1))
+	h.Write(memberHash[:])
+	h.Write(sigHash[:])
+	var want [64]byte
+	h.Sum(want[:0])
+
+	got, err := HandoffGiverReportData("lane", 1, &giver.PublicKey, sealSig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != want {
+		t.Fatalf("got %x, want %x", got, want)
+	}
+	// Trailing 16 bytes must be zero-padded.
+	if !bytes.Equal(got[sha512.Size384:], make([]byte, 16)) {
+		t.Fatalf("trailing 16 bytes not zero: %x", got[sha512.Size384:])
+	}
+
+	for name, other := range map[string]struct {
+		cluster string
+		slot    uint32
+		member  any
+		sig     []byte
+	}{
+		"other cluster": {"other", 1, &giver.PublicKey, sealSig},
+		"other slot":    {"lane", 2, &giver.PublicKey, sealSig},
+		"other giver":   {"lane", 1, &otherGiver.PublicKey, sealSig},
+		"other sig":     {"lane", 1, &giver.PublicKey, []byte("other-sig")},
+	} {
+		o, err := HandoffGiverReportData(other.cluster, other.slot, other.member, other.sig)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if o == got {
+			t.Errorf("%s produced the same report data", name)
+		}
+	}
+
+	if _, err := HandoffGiverReportData(strings.Repeat("a", 256), 0, &giver.PublicKey, sealSig); err == nil {
+		t.Error("cluster > 255 bytes accepted")
+	}
+}
+
 func TestGenesisEvidenceValidation(t *testing.T) {
 	op, opPEM := key(t)
 	_, m0 := key(t)
