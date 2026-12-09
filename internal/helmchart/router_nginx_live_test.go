@@ -121,6 +121,14 @@ func TestRouterNginxProxyProtocol(t *testing.T) {
 		router.assertBackendNeverSaw(t, "headerless")
 	})
 
+	t.Run("responses name no nginx version", func(t *testing.T) {
+		for port, path := range map[uint16]string{8443: "/echo", 8080: "/"} {
+			if resp := router.get(t, viaOther, port, nil, path, ""); resp.err != nil || resp.server != "nginx" {
+				t.Errorf("GET %s via %d: Server = %q, %v, want %q", path, port, resp.server, resp.err, "nginx")
+			}
+		}
+	})
+
 	t.Run("a direct listener ignores the trusted CIDRs", func(t *testing.T) {
 		for addr, gateway := range map[netip.Addr]netip.Addr{viaTrusted: trusted.gateway, viaOther: other.gateway} {
 			resp := router.get(t, addr, 8443, nil, "/echo", "")
@@ -469,6 +477,7 @@ func startRouter(t *testing.T, image string, certs routerCerts, peers []string, 
 
 type liveResponse struct {
 	status int
+	server string
 	body   string
 	err    error
 }
@@ -524,7 +533,7 @@ func (r *liveRouter) get(t *testing.T, addr netip.Addr, port uint16, header []by
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(resp.Body)
-	return liveResponse{status: resp.StatusCode, body: string(body), err: err}
+	return liveResponse{status: resp.StatusCode, server: resp.Header.Get("Server"), body: string(body), err: err}
 }
 
 // dial opens a connection to addr:port, writes header (a PROXY header, or
