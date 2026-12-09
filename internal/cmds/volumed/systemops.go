@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -116,18 +118,18 @@ func doMount(source string, target *os.File, fsType string, flags uintptr) error
 
 // Unmount detaches the mount. MNT_DETACH so a mount still busy is removed from
 // the tree rather than left for kubelet to trip over while tearing the pod down.
-// ListMappings names what device-mapper has published, which is the only
-// record of a volume stack that outlives the process that opened it.
+// ListMappings names the device-mapper targets the kernel has, which is the
+// only record of a volume stack that outlives the process that opened it.
 func (SystemOps) ListMappings(_ context.Context) ([]string, error) {
-	entries, err := os.ReadDir(mapperDir)
+	return mappingNames(sysBlockDir)
+}
+
+func mappingNames(sysBlock string) ([]string, error) {
+	entries, err := mappingEntries(sysBlock)
 	if err != nil {
-		return nil, fmt.Errorf("volumed: read %s: %w", mapperDir, err)
+		return nil, err
 	}
-	names := make([]string, 0, len(entries))
-	for _, e := range entries {
-		names = append(names, e.Name())
-	}
-	return names, nil
+	return slices.Sorted(maps.Keys(entries)), nil
 }
 
 // MappingActive reads the kernel's own names for its device-mapper targets.
@@ -149,10 +151,18 @@ func mappingActive(sysBlock, mapper string) (bool, error) {
 // mappingEntry returns the kernel's entry for a device-mapper target, or ""
 // when it has none of this name.
 func mappingEntry(sysBlock, mapper string) (string, error) {
+	entries, err := mappingEntries(sysBlock)
+	return entries[mapper], err
+}
+
+// mappingEntries returns the kernel's entry for every device-mapper target,
+// by the target's name.
+func mappingEntries(sysBlock string) (map[string]string, error) {
 	devices, err := os.ReadDir(sysBlock)
 	if err != nil {
-		return "", fmt.Errorf("volumed: read %s: %w", sysBlock, err)
+		return nil, fmt.Errorf("volumed: read %s: %w", sysBlock, err)
 	}
+	entries := map[string]string{}
 	for _, device := range devices {
 		entry := filepath.Join(sysBlock, device.Name())
 		name, err := os.ReadFile(filepath.Join(entry, "dm", "name"))
@@ -160,13 +170,11 @@ func mappingEntry(sysBlock, mapper string) (string, error) {
 			continue
 		}
 		if err != nil {
-			return "", fmt.Errorf("volumed: read the name of %s: %w", device.Name(), err)
+			return nil, fmt.Errorf("volumed: read the name of %s: %w", device.Name(), err)
 		}
-		if strings.TrimSpace(string(name)) == mapper {
-			return entry, nil
-		}
+		entries[strings.TrimSpace(string(name))] = entry
 	}
-	return "", nil
+	return entries, nil
 }
 
 func (SystemOps) MappingLower(_ context.Context, mapper string) (string, bool, error) {

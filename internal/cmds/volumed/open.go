@@ -487,8 +487,7 @@ func (o *Opener) mappingGone(ctx context.Context, mapper string) bool {
 }
 
 // Reconciliation is what Adopt did to this node's C8s mappings: the volumes it
-// kept, the volumes and stray mappings it closed, and what refused to close or
-// could not be read.
+// kept, the volumes and stray mappings it closed, and what refused to close.
 type Reconciliation struct {
 	Adopted int
 	Closed  int
@@ -511,17 +510,20 @@ type Reconciliation struct {
 // mounted refuses to close, so a workload's volume cannot be pulled out from
 // under it even when the records say it should go. An unrecorded mapping that
 // refuses is held too (see takeLost).
-func (o *Opener) Adopt(ctx context.Context, live PodLiveness) Reconciliation {
+//
+// It returns an error, and changes nothing, when it cannot list the node's
+// mappings or read the records: without both it cannot tell whose a volume is.
+func (o *Opener) Adopt(ctx context.Context, live PodLiveness) (Reconciliation, error) {
 	mappings, err := o.Ops.ListMappings(ctx)
 	if err != nil {
-		return Reconciliation{Stuck: []string{fmt.Sprintf("unreadable %s: %v", mapperDir, err)}}
+		return Reconciliation{}, err
 	}
-	var out Reconciliation
 	records, err := o.listRecords()
 	if err != nil {
-		out.Stuck = append(out.Stuck, fmt.Sprintf("unreadable mount records: %v", err))
+		return Reconciliation{}, err
 	}
 
+	var out Reconciliation
 	taken := o.takeRecorded(ctx, records, mappings, live)
 	out.Adopted = len(taken.held)
 	// Closing an adopted volume is the same teardown a pod that goes now gets.
@@ -537,7 +539,7 @@ func (o *Opener) Adopt(ctx context.Context, live PodLiveness) Reconciliation {
 	out.Adopted += len(out.Rebuilt)
 	out.Closed += strayClosed
 	out.Stuck = append(out.Stuck, refused...)
-	return out
+	return out, nil
 }
 
 // recorded is what the records said about this node's mappings: the mapper

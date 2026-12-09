@@ -162,6 +162,22 @@ func TestFileRecordsSkipsWhatItCannotDecode(t *testing.T) {
 	}
 }
 
+// What an unreadable record covers is not known, so it is not read as no
+// record.
+func TestFileRecordsReportsARecordItCannotRead(t *testing.T) {
+	dir := t.TempDir()
+	recs := FileRecords{Dir: dir}
+	if err := recs.Put(testRecord()); err != nil {
+		t.Fatalf("put: %v", err)
+	}
+	if err := os.Symlink(filepath.Join(dir, "absent"), filepath.Join(dir, "unreadable"+recordExt)); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := recs.List(); err == nil {
+		t.Fatalf("list = %+v, want an error for the record that cannot be read", got)
+	}
+}
+
 func TestFileRecordsReportsAnUnreadableStateDir(t *testing.T) {
 	recs := FileRecords{Dir: filepath.Join(t.TempDir(), "absent")}
 	if _, err := recs.List(); err == nil {

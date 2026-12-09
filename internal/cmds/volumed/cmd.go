@@ -112,7 +112,11 @@ func runNode(ctx context.Context, cfg config) error {
 	// Volumes an earlier volumed opened are still mounted, and the mappings of
 	// pods that have gone hold their backing disks open. Reconcile both against
 	// the records before serving.
-	if r := opener.Adopt(ctx, liveness); r.Adopted > 0 || r.Closed > 0 || len(r.Stuck) > 0 {
+	r, err := opener.Adopt(ctx, liveness)
+	if err != nil {
+		return fmt.Errorf("reconcile the volumes of an earlier volumed: %w", err)
+	}
+	if r.Adopted > 0 || r.Closed > 0 || len(r.Stuck) > 0 {
 		slog.Info("reconciled the mappings of an earlier volumed",
 			"adopted", r.Adopted, "closed", r.Closed, "still_in_use", r.Stuck)
 		for _, mapper := range r.Rebuilt {

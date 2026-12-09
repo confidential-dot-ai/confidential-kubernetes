@@ -194,7 +194,7 @@ func (f *fakeOps) inUse(mapper string) bool {
 	return false
 }
 
-// ListMappings answers from what is open, the way /dev/mapper does: a mapping
+// ListMappings answers from what is open, the way the kernel does: a mapping
 // is listed until something closes it.
 func (f *fakeOps) ListMappings(ctx context.Context) ([]string, error) {
 	if err := f.ctxErr(ctx); err != nil {
@@ -212,7 +212,7 @@ func (f *fakeOps) ListMappings(ctx context.Context) ([]string, error) {
 	for name := range f.verityOpen {
 		out = append(out, name)
 	}
-	// /dev/mapper carries every consumer's targets, not only ours.
+	// The kernel lists every consumer's targets, not only ours.
 	out = append(out, "control", "rootvg-swap")
 	sort.Strings(out)
 	return out, nil
@@ -1068,7 +1068,7 @@ func TestAdoptClosesAMappingNoRecordCovers(t *testing.T) {
 
 	o := testOpener(t, ops)
 	o.Records = newRecords()
-	got := o.Adopt(context.Background(), livenessFor{live: map[string]bool{"podA": true}})
+	got := mustAdopt(t, o, livenessFor{live: map[string]bool{"podA": true}})
 	if got.Adopted != 0 {
 		t.Errorf("adopted %d unrecorded mappings", got.Adopted)
 	}
@@ -1106,7 +1106,7 @@ func TestAdoptReportsAMappingThatRefusesToClose(t *testing.T) {
 	ops.failOn = "VerityClose"
 
 	o := testOpener(t, ops)
-	got := o.Adopt(context.Background(), livenessFor{})
+	got := mustAdopt(t, o, livenessFor{})
 	if got.Closed != 1 {
 		t.Errorf("closed %d, want only the crypt mapping", got.Closed)
 	}
@@ -1126,7 +1126,7 @@ func TestAdoptTouchesOnlyC8sMappings(t *testing.T) {
 	ops.verityOpen["c8s-verity-podA-weights"] = true
 
 	o := testOpener(t, ops)
-	got := o.Adopt(context.Background(), livenessFor{})
+	got := mustAdopt(t, o, livenessFor{})
 	if got.Closed != 1 {
 		t.Errorf("closed %d, want only the c8s mapping", got.Closed)
 	}
@@ -1141,6 +1141,16 @@ func restart(o *Opener, ops DeviceOps) *Opener {
 	return &Opener{Ops: ops, Targets: o.Targets, Records: o.Records}
 }
 
+// mustAdopt is o.Adopt for a node whose mappings and records can be read.
+func mustAdopt(t *testing.T, o *Opener, live PodLiveness) Reconciliation {
+	t.Helper()
+	got, err := o.Adopt(t.Context(), live)
+	if err != nil {
+		t.Fatalf("adopt: %v", err)
+	}
+	return got
+}
+
 // The kernel keeps a volume mounted while volumed restarts, so the new volumed
 // must keep it and tear it down when its pod goes — the pod is still using it.
 func TestAdoptKeepsARecordedVolumeWhosePodIsStillThere(t *testing.T) {
@@ -1152,7 +1162,7 @@ func TestAdoptKeepsARecordedVolumeWhosePodIsStillThere(t *testing.T) {
 	}
 
 	restarted := restart(first, ops)
-	got := restarted.Adopt(t.Context(), livenessFor{live: map[string]bool{testPodUID: true}})
+	got := mustAdopt(t, restarted, livenessFor{live: map[string]bool{testPodUID: true}})
 	if got.Adopted != 1 || got.Closed != 0 || len(got.Stuck) != 0 {
 		t.Fatalf("adopted %d, closed %d, stuck %v; want the recorded volume kept", got.Adopted, got.Closed, got.Stuck)
 	}
@@ -1186,7 +1196,7 @@ func TestAdoptClosesARecordedVolumeWhosePodHasGone(t *testing.T) {
 	}
 
 	restarted := restart(first, ops)
-	got := restarted.Adopt(t.Context(), livenessFor{})
+	got := mustAdopt(t, restarted, livenessFor{})
 	if got.Adopted != 0 || got.Closed != 1 || len(got.Stuck) != 0 {
 		t.Fatalf("adopted %d, closed %d, stuck %v; want the volume closed", got.Adopted, got.Closed, got.Stuck)
 	}
@@ -1210,7 +1220,7 @@ func TestAdoptRemovesARecordNoMappingCovers(t *testing.T) {
 	}
 	o := testOpener(t, newOps())
 	o.Records = recs
-	got := o.Adopt(context.Background(), livenessFor{live: map[string]bool{testPodUID: true}})
+	got := mustAdopt(t, o, livenessFor{live: map[string]bool{testPodUID: true}})
 	if got.Adopted != 0 || got.Closed != 0 || len(got.Stuck) != 0 {
 		t.Fatalf("adopted %d, closed %d, stuck %v", got.Adopted, got.Closed, got.Stuck)
 	}
@@ -1243,7 +1253,7 @@ func TestAdoptHoldsOnceAVolumeRecordedTwice(t *testing.T) {
 	}
 
 	restarted := restart(first, ops)
-	restarted.Adopt(t.Context(), livenessFor{live: map[string]bool{req.Pod.UID: true}})
+	mustAdopt(t, restarted, livenessFor{live: map[string]bool{req.Pod.UID: true}})
 
 	if restarted.Len() != 1 {
 		t.Fatalf("opener holds %d mounts of a volume recorded twice, want 1", restarted.Len())
@@ -1270,7 +1280,7 @@ func TestAdoptKeepsAVolumeWhosePodLivenessIsUnknown(t *testing.T) {
 	}
 
 	restarted := restart(first, ops)
-	got := restarted.Adopt(t.Context(), livenessFor{err: errors.New("cgroup root unreadable")})
+	got := mustAdopt(t, restarted, livenessFor{err: errors.New("cgroup root unreadable")})
 	if got.Adopted != 1 || got.Closed != 0 {
 		t.Fatalf("adopted %d, closed %d; want the volume kept", got.Adopted, got.Closed)
 	}
@@ -1293,7 +1303,7 @@ func TestAdoptedVolumeStillGuardsItsDevice(t *testing.T) {
 	}
 
 	restarted := restart(first, ops)
-	if got := restarted.Adopt(t.Context(), livenessFor{live: map[string]bool{testPodUID: true}}); got.Adopted != 1 {
+	if got := mustAdopt(t, restarted, livenessFor{live: map[string]bool{testPodUID: true}}); got.Adopted != 1 {
 		t.Fatalf("adopted %d volumes", got.Adopted)
 	}
 
@@ -1402,9 +1412,9 @@ func TestOpenFailsWhenTheMountCannotBeRecorded(t *testing.T) {
 	}
 }
 
-// Records that cannot be read are reported, and the mappings they would have
-// covered are closed rather than kept on trust.
-func TestAdoptReportsUnreadableRecords(t *testing.T) {
+// Without its records volumed cannot tell whose a volume is, so it does not
+// start, and leaves every volume as it found it.
+func TestAdoptFailsAndTouchesNothingWhenTheRecordsAreUnreadable(t *testing.T) {
 	ops := newOps()
 	first := testOpener(t, ops)
 	first.Records = newRecords()
@@ -1414,12 +1424,66 @@ func TestAdoptReportsUnreadableRecords(t *testing.T) {
 	first.Records.(*fakeRecords).listErr = errors.New("state directory is unreadable")
 
 	restarted := restart(first, ops)
-	got := restarted.Adopt(t.Context(), livenessFor{live: map[string]bool{testPodUID: true}})
-	if got.Adopted != 0 || got.Closed != 2 {
-		t.Errorf("adopted %d, closed %d; want both uncovered mappings closed", got.Adopted, got.Closed)
+	before := len(ops.calls)
+	if _, err := restarted.Adopt(t.Context(), livenessFor{live: map[string]bool{testPodUID: true}}); err == nil {
+		t.Fatal("adopt succeeded without the records, want an error")
 	}
-	if len(got.Stuck) != 1 || !strings.Contains(got.Stuck[0], "unreadable") {
-		t.Errorf("stuck = %v, want the record failure reported", got.Stuck)
+	if steps := strings.Join(ops.calls[before:], ","); steps != "ListMappings" {
+		t.Errorf("the failed adopt ran %q, want nothing after it listed the mappings", steps)
+	}
+	if restarted.Len() != 0 {
+		t.Errorf("holds %d volumes after the failed adopt, want none", restarted.Len())
+	}
+}
+
+// Without the node's mappings volumed cannot tell which volumes are open, so it
+// does not start, and leaves every volume and record as it found them.
+func TestAdoptFailsAndTouchesNothingWhenTheMappingsCannotBeListed(t *testing.T) {
+	ops := newOps()
+	first := testOpener(t, ops)
+	recs := newRecords()
+	first.Records = recs
+	if err := first.Open(t.Context(), testRequest(t)); err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	ops.refuseInUse = true
+	ops.failOn = "ListMappings"
+
+	restarted := restart(first, ops)
+	before := len(ops.calls)
+	if _, err := restarted.Adopt(t.Context(), podIsThere); err == nil {
+		t.Fatal("adopt succeeded without the node's mappings, want an error")
+	}
+	if steps := strings.Join(ops.calls[before:], ","); steps != "ListMappings" {
+		t.Errorf("the failed adopt ran %q, want nothing after the listing failed", steps)
+	}
+	if len(recs.all()) != 1 {
+		t.Errorf("records = %+v after the failed adopt, want the volume's record kept", recs.all())
+	}
+}
+
+// A start that could not read the records leaves them, so the start after it
+// holds the volume with its commitment and the pod's repeated open succeeds.
+func TestThePodsRepeatedOpenSucceedsAfterAStartThatCouldNotReadTheRecords(t *testing.T) {
+	ops := newOps()
+	first := testOpener(t, ops)
+	recs := newRecords()
+	first.Records = recs
+	req := testRequest(t)
+	if err := first.Open(t.Context(), req); err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	ops.refuseInUse = true
+	recs.listErr = errors.New("state directory is unreadable")
+	if _, err := restart(first, ops).Adopt(t.Context(), podIsThere); err == nil {
+		t.Fatal("adopt succeeded without the records, want an error")
+	}
+	recs.listErr = nil
+
+	next := restart(first, ops)
+	mustAdopt(t, next, podIsThere)
+	if err := next.Open(t.Context(), req); err != nil {
+		t.Fatalf("the pod's identical open after the next start: %v", err)
 	}
 }
 
@@ -1862,7 +1926,7 @@ func TestAdoptHoldsAsStuckARecordedVolumeThatIsNoLongerMounted(t *testing.T) {
 	leaveStuck(t, ops, first, req)
 
 	restarted := restart(first, ops)
-	restarted.Adopt(t.Context(), livenessFor{live: map[string]bool{req.Pod.UID: true}})
+	mustAdopt(t, restarted, livenessFor{live: map[string]bool{req.Pod.UID: true}})
 
 	if err := restarted.Open(t.Context(), req); err != nil {
 		t.Fatalf("open after the restart: %v", err)
@@ -1885,7 +1949,7 @@ func TestAdoptKeepsAsOpenARecordedVolumeItCannotLookAt(t *testing.T) {
 	ops.mountedErr = errors.New("the target cannot be read")
 
 	restarted := restart(first, ops)
-	restarted.Adopt(t.Context(), livenessFor{live: map[string]bool{req.Pod.UID: true}})
+	mustAdopt(t, restarted, livenessFor{live: map[string]bool{req.Pod.UID: true}})
 
 	if err := restarted.Open(t.Context(), req); err != nil {
 		t.Fatalf("open after the restart: %v", err)
@@ -1921,7 +1985,7 @@ func TestAdoptHoldsAMountedVolumeWhoseRecordIsLost(t *testing.T) {
 	req := testMutableRequest(t)
 	restarted := openAndLoseTheRecord(t, ops, first, req)
 
-	got := restarted.Adopt(t.Context(), podIsThere)
+	got := mustAdopt(t, restarted, podIsThere)
 	if got.Adopted != 1 || got.Closed != 0 || len(got.Stuck) != 0 {
 		t.Fatalf("adopted %d, closed %d, stuck %v; want the mounted volume held", got.Adopted, got.Closed, got.Stuck)
 	}
@@ -1960,7 +2024,7 @@ func TestAdoptRebuildsEachKindOfVolumeFromTheKernel(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ops := newOps()
 			restarted := openAndLoseTheRecord(t, ops, testOpener(t, ops), tc.request(t))
-			if got := restarted.Adopt(t.Context(), podIsThere); got.Adopted != 1 || len(got.Stuck) != 0 {
+			if got := mustAdopt(t, restarted, podIsThere); got.Adopted != 1 || len(got.Stuck) != 0 {
 				t.Fatalf("adopted %d, stuck %v; want the one volume held", got.Adopted, got.Stuck)
 			}
 			before := len(ops.calls)
@@ -1981,7 +2045,7 @@ func TestAnOpenOfAVolumeRebuiltWithoutItsRecordIsRefused(t *testing.T) {
 	ops := newOps()
 	req := testRequest(t)
 	restarted := openAndLoseTheRecord(t, ops, testOpener(t, ops), req)
-	restarted.Adopt(t.Context(), podIsThere)
+	mustAdopt(t, restarted, podIsThere)
 	before := len(ops.calls)
 
 	if err := restarted.Open(t.Context(), req); !errors.Is(err, ErrNotAuthorized) {
@@ -2014,7 +2078,7 @@ func TestAVolumeRebuiltUnmountedIsClosedByItsPodsNextOpen(t *testing.T) {
 	restarted := openAndLoseTheRecord(t, ops, testOpener(t, ops), req)
 	unmountBehindVolumed(ops, restarted, req, "")
 	ops.failOn = "VerityClose"
-	if got := restarted.Adopt(t.Context(), podIsThere); got.Adopted != 1 || len(got.Stuck) != 0 {
+	if got := mustAdopt(t, restarted, podIsThere); got.Adopted != 1 || len(got.Stuck) != 0 {
 		t.Fatalf("adopted %d, stuck %v; want the volume held", got.Adopted, got.Stuck)
 	}
 	ops.failOn = ""
@@ -2035,7 +2099,7 @@ func TestClosingARebuiltVolumeUnmountsNothingElse(t *testing.T) {
 	restarted := openAndLoseTheRecord(t, ops, testOpener(t, ops), req)
 	target := unmountBehindVolumed(ops, restarted, req, "/dev/mapper/another")
 	ops.failOn = "VerityClose"
-	restarted.Adopt(t.Context(), podIsThere)
+	mustAdopt(t, restarted, podIsThere)
 	ops.failOn = ""
 
 	if n := restarted.ClosePod(t.Context(), testPodUID); n != 1 {
@@ -2115,7 +2179,7 @@ func TestAdoptLeavesAloneWhatItCannotRebuild(t *testing.T) {
 			restarted := openAndLoseTheRecord(t, ops, testOpener(t, ops), tc.request(t))
 			tc.arrange(ops)
 
-			got := restarted.Adopt(t.Context(), podIsThere)
+			got := mustAdopt(t, restarted, podIsThere)
 			if got.Adopted != 0 || len(got.Stuck) != tc.stuck || restarted.Len() != 0 {
 				t.Fatalf("adopted %d, stuck %v, holding %d; want its %d mappings only reported", got.Adopted, got.Stuck, restarted.Len(), tc.stuck)
 			}
@@ -2139,7 +2203,7 @@ func TestAdoptKeepsARecordedVolumeOverAStrayMappingOfTheSameName(t *testing.T) {
 	ops.failOn = "CryptClose"
 
 	restarted := restart(first, ops)
-	got := restarted.Adopt(t.Context(), podIsThere)
+	got := mustAdopt(t, restarted, podIsThere)
 	if got.Adopted != 1 || len(got.Stuck) != 1 || got.Stuck[0] != stray {
 		t.Fatalf("adopted %d, stuck %v; want the recorded volume kept and the stray reported", got.Adopted, got.Stuck)
 	}
@@ -2155,7 +2219,7 @@ func TestPodsGivesTheCgroupPathAnyOfAPodsVolumesHas(t *testing.T) {
 	ops := newOps()
 	first := &Opener{Ops: ops, Targets: KubeletTargets{Root: root}}
 	restarted := openAndLoseTheRecord(t, ops, first, testRequest(t))
-	restarted.Adopt(t.Context(), livenessFor{live: map[string]bool{}})
+	mustAdopt(t, restarted, livenessFor{live: map[string]bool{}})
 	later := testMutableRequest(t)
 	later.Name = "datasets"
 	later.Blob.Name = "datasets"
@@ -2494,7 +2558,7 @@ func TestAdoptKeepsAnUnencryptedVolumeWhosePodIsStillThere(t *testing.T) {
 	}
 
 	next := restart(o, ops)
-	got := next.Adopt(t.Context(), livenessFor{live: map[string]bool{testPodUID: true}})
+	got := mustAdopt(t, next, livenessFor{live: map[string]bool{testPodUID: true}})
 	if got.Adopted != 1 || got.Closed != 0 || len(got.Stuck) != 0 {
 		t.Fatalf("reconciliation = %+v, want the volume adopted", got)
 	}

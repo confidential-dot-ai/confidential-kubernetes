@@ -235,6 +235,9 @@ it or goes. Its record held the only copy of what an open must reproduce, so
 the pod's repeated open of it is refused. An open that cannot be recorded
 fails for that reason.
 
+volumed does not serve when it cannot read the node's mappings or its records:
+it exits, and the DaemonSet restarts it.
+
 On a worker running the C8s node image, both lanes land in `/var`, a writable
 overlay the measured initrd backs with the dm-crypt `scratch` mapping over the
 `confai-scratch` disk, keyed inside the CVM at boot

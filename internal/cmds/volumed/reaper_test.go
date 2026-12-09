@@ -310,7 +310,7 @@ func TestSweepLooksForThePodOfAVolumeRebuiltWithoutItsCgroup(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ops := newOps()
 			restarted := openAndLoseTheRecord(t, ops, testOpener(t, ops), testRequest(t))
-			restarted.Adopt(t.Context(), livenessFor{live: map[string]bool{}})
+			mustAdopt(t, restarted, livenessFor{live: map[string]bool{}})
 			if pods := restarted.Pods(); len(pods) != 1 || pods[0].Path != "" {
 				t.Fatalf("pods = %+v, want the pod held without a cgroup path", pods)
 			}
