@@ -53,6 +53,12 @@ type DeviceOps interface {
 	MappingActive(ctx context.Context, mapper string) (bool, error)
 	// Mounted reports whether a filesystem is mounted at target.
 	Mounted(ctx context.Context, target string) (bool, error)
+	// MappingLower asks the kernel for the one device a mapping sits on, and
+	// whether the mapping is read-only.
+	MappingLower(ctx context.Context, mapper string) (string, bool, error)
+	// MountedFrom reports whether the filesystem mounted at target is on this
+	// mapping.
+	MountedFrom(ctx context.Context, mapper, target string) (bool, error)
 }
 
 // ErrNotAuthorized is returned when a caller presents the wrong key for a
@@ -701,6 +707,23 @@ func baseMapper(unencrypted bool, podUID, name string) string {
 // mappings, and one pod's teardown cannot remove another's.
 func mapperName(kind, podUID, name string) string {
 	return fmt.Sprintf("c8s-%s-%s-%s", kind, podUID, name)
+}
+
+// volumeOf is the inverse of mapperName: it returns the pod and the volume a
+// C8s mapping was named for.
+func volumeOf(mapper string) (string, string, bool) {
+	const uidLen = 36
+	for _, kind := range []string{cryptKind, verityKind} {
+		rest, found := strings.CutPrefix(mapper, "c8s-"+kind+"-")
+		if !found || len(rest) <= uidLen || rest[uidLen] != '-' {
+			continue
+		}
+		podUID, name := rest[:uidLen], rest[uidLen+1:]
+		if podUIDRE.MatchString(podUID) && ValidVolumeName(name) == nil {
+			return podUID, name, true
+		}
+	}
+	return "", "", false
 }
 
 // mapperDir is where device-mapper publishes its nodes. A mapper name is a bare

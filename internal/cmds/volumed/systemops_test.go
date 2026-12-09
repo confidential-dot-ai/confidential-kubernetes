@@ -3,6 +3,7 @@ package volumed
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -438,5 +439,84 @@ func TestMountedTellsAMountPointFromAPlainDirectory(t *testing.T) {
 	}
 	if _, err := (SystemOps{}).Mounted(t.Context(), filepath.Join(plain, "absent")); err == nil {
 		t.Error("a target that does not exist was read as not mounted")
+	}
+}
+
+// sysBlockEntry writes the kernel's entry for one device-mapper target, with
+// the devices under it.
+func sysBlockEntry(t *testing.T, sysBlock, device string, files map[string]string, lower ...string) {
+	t.Helper()
+	entry := filepath.Join(sysBlock, device)
+	for name, content := range files {
+		path := filepath.Join(entry, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range lower {
+		if err := os.MkdirAll(filepath.Join(entry, "slaves", name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestMappingLowerReadsTheDeviceUnderATarget(t *testing.T) {
+	sysBlock := t.TempDir()
+	sysBlockEntry(t, sysBlock, "dm-0", map[string]string{"dm/name": "writable\n", "ro": "0\n"}, "vdb")
+	sysBlockEntry(t, sysBlock, "dm-1", map[string]string{"dm/name": "read-only\n", "ro": "1\n"}, "vdc")
+	sysBlockEntry(t, sysBlock, "dm-2", map[string]string{"dm/name": "on-two-devices\n", "ro": "0\n"}, "vdd", "vde")
+	sysBlockEntry(t, sysBlock, "dm-3", map[string]string{"dm/name": "on-no-device\n", "ro": "0\n"})
+	sysBlockEntry(t, sysBlock, "dm-4", map[string]string{"dm/name": "without-a-flag\n"}, "vdf")
+	sysBlockEntry(t, sysBlock, "dm-5", map[string]string{"dm/name": "stacked\n", "ro": "1\n", "slaves/dm-1/dm/name": "read-only\n"})
+
+	if device, readOnly, err := mappingLower(sysBlock, "writable"); err != nil || device != "/dev/vdb" || readOnly {
+		t.Errorf("a writable target: %q, read-only %v, err %v; want /dev/vdb, writable", device, readOnly, err)
+	}
+	if device, readOnly, err := mappingLower(sysBlock, "read-only"); err != nil || device != "/dev/vdc" || !readOnly {
+		t.Errorf("a read-only target: %q, read-only %v, err %v; want /dev/vdc, read-only", device, readOnly, err)
+	}
+	if device, _, err := mappingLower(sysBlock, "stacked"); err != nil || device != "/dev/mapper/read-only" {
+		t.Errorf("a target on another: %q, err %v; want the node of the target under it", device, err)
+	}
+	for _, mapper := range []string{"on-two-devices", "on-no-device", "without-a-flag", "absent"} {
+		if device, _, err := mappingLower(sysBlock, mapper); err == nil {
+			t.Errorf("%s: answered %q, want an error", mapper, device)
+		}
+	}
+}
+
+// Every file of a filesystem carries the number of the device it is on.
+func TestMountedFromMatchesTheDeviceOfTheFilesystemAtTheTarget(t *testing.T) {
+	target := t.TempDir()
+	var at unix.Stat_t
+	if err := unix.Stat(target, &at); err != nil {
+		t.Fatal(err)
+	}
+	here := fmt.Sprintf("%d:%d\n", unix.Major(at.Dev), unix.Minor(at.Dev))
+	sysBlock := t.TempDir()
+	sysBlockEntry(t, sysBlock, "dm-0", map[string]string{"dm/name": "mounted-here\n", "dev": here})
+	sysBlockEntry(t, sysBlock, "dm-1", map[string]string{"dm/name": "mounted-elsewhere\n", "dev": "0:0\n"})
+	sysBlockEntry(t, sysBlock, "dm-2", map[string]string{"dm/name": "without-a-number\n"})
+
+	if mounted, err := mountedFrom(sysBlock, "mounted-here", target); err != nil || !mounted {
+		t.Errorf("the target's own device: mounted = %v, err = %v; want mounted", mounted, err)
+	}
+	for _, mapper := range []string{"mounted-elsewhere", "absent"} {
+		if mounted, err := mountedFrom(sysBlock, mapper, target); err != nil || mounted {
+			t.Errorf("%s: mounted = %v, err = %v; want not mounted", mapper, mounted, err)
+		}
+	}
+	if mounted, err := mountedFrom(sysBlock, "mounted-here", filepath.Join(target, "absent")); err != nil || mounted {
+		t.Errorf("a target that is not there: mounted = %v, err = %v; want not mounted", mounted, err)
+	}
+	if _, err := mountedFrom(sysBlock, "without-a-number", target); err == nil {
+		t.Error("a mapping with no device number was compared")
+	}
+	beneathAFile := filepath.Join(sysBlock, "dm-0", "dev", "target")
+	if _, err := mountedFrom(sysBlock, "mounted-here", beneathAFile); err == nil {
+		t.Error("a target that cannot be looked at was compared")
 	}
 }

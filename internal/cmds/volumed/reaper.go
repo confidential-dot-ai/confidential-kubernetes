@@ -26,6 +26,9 @@ type PodLiveness interface {
 	// Live reports whether the pod is still there. An error means the question
 	// could not be answered, which is not the same as "gone".
 	Live(pod PodCgroup) (bool, error)
+	// Find returns the cgroup of the pod with this UID, and false when the node
+	// has none.
+	Find(podUID string) (PodCgroup, bool, error)
 }
 
 // Reaper tears down volumes whose pod has gone away. It is the fallback behind
@@ -164,6 +167,48 @@ func (l CgroupLiveness) Live(pod PodCgroup) (bool, error) {
 	default:
 		return false, fmt.Errorf("volumed: stat pod cgroup: %w", err)
 	}
+}
+
+// Find searches the tree for the cgroup the runtime made for the pod. It does
+// not look beneath any pod's cgroup, where a pod can name a cgroup of its own
+// after another pod.
+//
+// INVARIANT: "none" is answered only from a tree that shows some pod's cgroup
+// and no second one for this pod, because the reaper unmounts on that answer.
+func (l CgroupLiveness) Find(podUID string) (PodCgroup, bool, error) {
+	root := filepath.Clean(l.root())
+	var found []string
+	sawAPod := false
+	visit := func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		m := podUIDPattern.FindStringSubmatch(d.Name())
+		if !d.IsDir() || m == nil {
+			return nil
+		}
+		sawAPod = true
+		if normalizePodUID(m[1]) == podUID {
+			found = append(found, path)
+		}
+		return filepath.SkipDir
+	}
+	err := filepath.WalkDir(root, visit)
+	switch {
+	case err != nil:
+		return PodCgroup{}, false, fmt.Errorf("volumed: search %s for pod %s: %w", root, podUID, err)
+	case !sawAPod:
+		return PodCgroup{}, false, fmt.Errorf("volumed: %s shows no pod's cgroup", root)
+	case len(found) > 1:
+		return PodCgroup{}, false, fmt.Errorf("volumed: %s shows %d cgroups for pod %s", root, len(found), podUID)
+	case len(found) == 0:
+		return PodCgroup{}, false, nil
+	}
+	pod := PodCgroup{
+		UID:  podUID,
+		Path: strings.TrimPrefix(found[0], root),
+	}
+	return pod, true, nil
 }
 
 // populated reports whether any process remains anywhere beneath a cgroup.

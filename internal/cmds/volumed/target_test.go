@@ -42,6 +42,24 @@ func TestTargetDirResolvesPodEmptyDir(t *testing.T) {
 	}
 }
 
+// Dir refuses a mount point, so Path is how a volume already mounted is found.
+func TestTargetPathIsWhereDirResolves(t *testing.T) {
+	root, base := kubeletTree(t)
+	if err := os.Mkdir(filepath.Join(base, "c8s-volume-weights"), 0o755); err != nil {
+		t.Fatalf("mkdir volume: %v", err)
+	}
+	targets := KubeletTargets{Root: root}
+
+	f, err := targets.Dir(testPodUID, "c8s-volume-weights")
+	if err != nil {
+		t.Fatalf("resolve: %v", err)
+	}
+	defer f.Close()
+	if got := targets.Path(testPodUID, "c8s-volume-weights"); got != f.Name() {
+		t.Errorf("path = %q, want %q where Dir resolved", got, f.Name())
+	}
+}
+
 // The calling pod owns the contents of its own emptyDir, so it can plant a
 // symlink there. Following one would mount the decrypted volume wherever the
 // pod pointed — its own rootfs, or another pod's directory.

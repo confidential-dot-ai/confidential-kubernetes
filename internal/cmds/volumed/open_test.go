@@ -30,8 +30,9 @@ type fakeOps struct {
 
 	cryptOpen, verityOpen, mounted map[string]bool
 
-	// verityLower records the device each verity mapping was stacked on.
-	verityLower map[string]string
+	// cryptLower and verityLower record the device each mapping was stacked
+	// on, and mountSource the device mounted at each target.
+	cryptLower, verityLower, mountSource map[string]string
 
 	// cryptRO records the read-only flag each crypt mapping was opened with,
 	// and mounts the (fsType, readOnly) of each Mount call.
@@ -61,7 +62,9 @@ func newOps() *fakeOps {
 	return &fakeOps{
 		cryptOpen:   map[string]bool{},
 		verityOpen:  map[string]bool{},
+		cryptLower:  map[string]string{},
 		verityLower: map[string]string{},
+		mountSource: map[string]string{},
 		mounted:     map[string]bool{},
 		cryptRO:     map[string]bool{},
 	}
@@ -87,7 +90,7 @@ func (f *fakeOps) record(op string) error {
 	return nil
 }
 
-func (f *fakeOps) CryptOpen(ctx context.Context, _, mapper string, key []byte, readOnly bool) error {
+func (f *fakeOps) CryptOpen(ctx context.Context, device, mapper string, key []byte, readOnly bool) error {
 	if len(key) != volume.KeyBytes {
 		return errors.New("wrong key length")
 	}
@@ -102,6 +105,7 @@ func (f *fakeOps) CryptOpen(ctx context.Context, _, mapper string, key []byte, r
 	if !exists {
 		f.cryptOpen[mapper] = true
 		f.cryptRO[mapper] = readOnly
+		f.cryptLower[mapper] = device
 	}
 	f.mu.Unlock()
 	if exists {
@@ -122,6 +126,7 @@ func (f *fakeOps) CryptClose(ctx context.Context, mapper string) error {
 	}
 	f.mu.Lock()
 	delete(f.cryptOpen, mapper)
+	delete(f.cryptLower, mapper)
 	f.mu.Unlock()
 	if f.afterCryptClose != nil {
 		f.afterCryptClose()
@@ -201,6 +206,30 @@ func (f *fakeOps) Mounted(_ context.Context, target string) (bool, error) {
 	return f.mounted[target], nil
 }
 
+func (f *fakeOps) MappingLower(_ context.Context, mapper string) (string, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.kernelErr != nil {
+		return "", false, f.kernelErr
+	}
+	if device, ok := f.cryptLower[mapper]; ok {
+		return device, f.cryptRO[mapper], nil
+	}
+	if f.verityOpen[mapper] && f.verityLower[mapper] != "" {
+		return f.verityLower[mapper], true, nil
+	}
+	return "", false, errors.New("the kernel has no such mapping")
+}
+
+func (f *fakeOps) MountedFrom(_ context.Context, mapper, target string) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.mountedErr != nil {
+		return false, f.mountedErr
+	}
+	return f.mountSource[target] == devPath(mapper), nil
+}
+
 func (f *fakeOps) MountRO(ctx context.Context, source string, target *os.File, fsType string) error {
 	return f.mount(ctx, "MountRO", source, target, fsType, true)
 }
@@ -221,6 +250,7 @@ func (f *fakeOps) mount(ctx context.Context, op, source string, target *os.File,
 	// The kernel resolves /proc/self/fd/N to the directory it names, so the
 	// mount lands at the real path — which is what teardown unmounts.
 	f.mounted[target.Name()] = true
+	f.mountSource[target.Name()] = source
 	f.mounts = append(f.mounts, mountCall{source: source, fsType: fsType, readOnly: readOnly})
 	return nil
 }
@@ -238,6 +268,7 @@ func (f *fakeOps) Unmount(ctx context.Context, target string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	delete(f.mounted, target)
+	delete(f.mountSource, target)
 	return nil
 }
 
@@ -2169,5 +2200,28 @@ func TestAdoptKeepsAnUnencryptedVolumeWhosePodIsStillThere(t *testing.T) {
 	next.Close(t.Context(), testPodUID, "weights")
 	if c, v, m := ops.leaked(); c != 0 || v != 0 || m != 0 {
 		t.Errorf("leaked crypt=%d verity=%d mounts=%d", c, v, m)
+	}
+}
+
+func TestVolumeOfReadsBackWhatMapperNameWrote(t *testing.T) {
+	for _, kind := range []string{cryptKind, verityKind} {
+		podUID, name, ok := volumeOf(mapperName(kind, testPodUID, "weights-v2"))
+		if !ok || podUID != testPodUID || name != "weights-v2" {
+			t.Errorf("volumeOf of a %s mapping = %q, %q, %v; want its pod and volume", kind, podUID, name, ok)
+		}
+	}
+	for _, mapper := range []string{
+		"c8s-crypt-podA-weights",
+		"c8s-crypt-" + strings.Repeat("x", 36) + "-weights",
+		"c8s-crypt-" + testPodUID,
+		"c8s-crypt-" + testPodUID + "-",
+		"c8s-crypt-" + testPodUID + "_weights",
+		"c8s-crypt-" + testPodUID + "-Weights",
+		"c8s-snapshot-" + testPodUID + "-weights",
+		"luks-" + testPodUID + "-weights",
+	} {
+		if _, _, ok := volumeOf(mapper); ok {
+			t.Errorf("%q was read as a pod's volume", mapper)
+		}
 	}
 }
