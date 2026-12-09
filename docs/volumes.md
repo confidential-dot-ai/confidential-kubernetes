@@ -220,21 +220,19 @@ mount path and the pod the volume belongs to. Both lanes point it at
 `/var/lib/c8s/volumed` on the node.
 
 The replacement volumed reconciles the records with the mappings on the node
-before it serves. A recorded volume whose pod is still there stays mounted and
-is torn down when that pod goes. One that is no longer mounted, because an
-earlier close got no further than the unmount, is held as stuck (see
-[Teardown](#teardown)). A recorded volume whose pod went while no
-volumed ran is held too: the cgroup reaper closes it once it has twice found
-the pod gone. A mapping no record covers is closed — after a node reboot,
-or from a volumed that could not record its open. A record naming no mapping is
-removed.
+before it serves. It holds every pod's volume the kernel has a mapping of, to
+be torn down by the pod's close or by the cgroup reaper, which closes it once it
+has twice found the pod gone. A C8s mapping named for no pod's volume is
+closed. A record of a volume that has no mapping is removed.
 
-A mapping no record covers does not close while its volume is mounted. volumed
-holds that volume for its pod, rebuilt from the mapping's name and what the
-kernel says of it: it keeps its device, and it is torn down when the pod closes
-it or goes. Its record held the only copy of what an open must reproduce, so
-the pod's repeated open of it is refused. An open that cannot be recorded
-fails for that reason.
+The kernel gives a held volume's layers, its device and whether it is mounted
+at its pod's path; the cgroup tree gives its pod. A volume with a layer mounted
+there is held as open, and so is one volumed cannot tell about. Any other is
+held as stuck (see [Teardown](#teardown)). From a record volumed reads only the
+commitment, which a repeated open must reproduce, and only when the record was
+written for the layers the kernel shows. Without it, the pod's repeated open is
+refused, so an open that cannot be recorded fails. An open first removes any
+record of a volume the pod has no mount of.
 
 volumed does not serve when it cannot read the node's mappings or its records:
 it exits, and the DaemonSet restarts it.
@@ -245,10 +243,9 @@ overlay the measured initrd backs with the dm-crypt `scratch` mapping over the
 ([images/node-guest/README.md](../images/node-guest/README.md)). So the records
 are empty at boot, encrypted at rest, neither readable nor writable by the host,
 and gone with the CVM. A record is not a trust input either: it carries no key
-material — only a hash of the key and mode its open was bound to — and every
-field is re-checked against the node's live mappings before anything is kept or
-closed, so the worst a tampered record can do is cost a volume its mapping, the
-same thing the host can do by stopping the pod.
+material, only a hash of the key and mode its open was bound to, and nothing
+is kept, closed or unmounted on its word. The worst a tampered record can do is
+decide how the pod's repeated open of its volume is answered.
 
 ### Teardown
 
@@ -291,9 +288,9 @@ and names the pods it passed: their mappings stay open, holding the volumes
 decrypted on nodes the uninstall stops enforcing, and an open mapping holds its
 backing disk open against the next install. Reboot those nodes.
 
-volumed closes the C8s mappings it finds without a record at startup, so
-reinstalling reaps a mapping nothing holds. One recorded against a pod still on
-the node is kept, and closed when that pod goes.
+After a reinstall, volumed holds the C8s mappings it finds for each pod's
+volume, and closes them when that pod closes them or goes. So reinstalling
+reaps a mapping whose pod has gone.
 
 A disk built by `c8s volume attach` is separate state. The host sweep, on by
 default, removes the idle ones and names any still held; a release whose pinned

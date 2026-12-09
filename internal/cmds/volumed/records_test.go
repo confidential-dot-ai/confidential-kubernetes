@@ -1,6 +1,7 @@
 package volumed
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -225,65 +226,30 @@ func TestFileRecordsReportsAnUnreadableStateDir(t *testing.T) {
 	}
 }
 
-// A record decides which mapping is closed and where a mount is detached from,
-// so one that does not describe a mapping this daemon made is not adopted.
+// A record's commitment is handed only to the layers it was written for, and
+// only when the record holds a usable one.
 func TestRecordRefusesWhatThisDaemonCouldNotHaveWritten(t *testing.T) {
 	cases := map[string]func(*Record){
-		"another pod's mapping": func(r *Record) { r.Mapper = mapperName(cryptKind, testPodUID, "secrets") },
-		"a mapper that is a path": func(r *Record) {
-			r.Mapper = "../../dev/mapper/" + mapperName(cryptKind, testPodUID, "weights")
+		"a truncated commitment":       func(r *Record) { r.Commitment = "ab" },
+		"a commitment that is not hex": func(r *Record) { r.Commitment = strings.Repeat("zz", 32) },
+		"a commitment with a character too many": func(r *Record) {
+			r.Commitment += "a"
 		},
-		"a pod uid that is not a uuid":             func(r *Record) { r.Pod.UID = "pod" },
-		"a volume name with a slash":               func(r *Record) { r.Volume = "weights/../other" },
-		"no device":                                func(r *Record) { r.Device = "" },
-		"no target":                                func(r *Record) { r.Target = "" },
-		"a truncated commitment":                   func(r *Record) { r.Commitment = "ab" },
-		"a commitment that is not hex":             func(r *Record) { r.Commitment = strings.Repeat("zz", 32) },
+		"a mutable volume on a verity mapping": func(r *Record) {
+			r.Mutable = true
+		},
 		"an unencrypted volume on a crypt mapping": func(r *Record) { r.Unencrypted = true },
 		"a mutable unencrypted volume": func(r *Record) {
 			r.Unencrypted, r.Mutable = true, true
-			r.Mapper = mapperName(verityKind, testPodUID, "weights")
 		},
 	}
+	cryptAndVerity := &mount{}
 	for name, mutate := range cases {
 		rec := testRecord()
+		rec.Commitment = strings.Repeat("ab", sha256.Size)
 		mutate(&rec)
-		if _, err := rec.mount(); err == nil {
-			t.Errorf("%s: adopted", name)
+		if got := rec.commitmentFor(cryptAndVerity); got != [sha256.Size]byte{} {
+			t.Errorf("%s: handed commitment %x, want the zero commitment", name, got)
 		}
-	}
-}
-
-func TestRecordRebuildsTheVolumeItDescribes(t *testing.T) {
-	rec := testRecord()
-	rec.Mutable = true
-	m, err := rec.mount()
-	if err != nil {
-		t.Fatalf("mount: %v", err)
-	}
-	if m.pod != rec.Pod || m.name != rec.Volume || m.device != rec.Device || m.target != rec.Target {
-		t.Errorf("rebuilt %+v from %+v", m, rec)
-	}
-	if !m.mutable {
-		t.Error("a mutable volume was rebuilt as immutable, so teardown would unwind the wrong stack")
-	}
-	if recordFor(m) != rec {
-		t.Errorf("recording the rebuilt volume gives %+v, want %+v", recordFor(m), rec)
-	}
-}
-
-func TestRecordRebuildsAnUnencryptedVolumeOnItsVerityMapping(t *testing.T) {
-	rec := testRecord()
-	rec.Unencrypted = true
-	rec.Mapper = mapperName(verityKind, testPodUID, "weights")
-	m, err := rec.mount()
-	if err != nil {
-		t.Fatalf("mount: %v", err)
-	}
-	if !m.unencrypted || m.base() != rec.Mapper {
-		t.Errorf("rebuilt %+v, want the unencrypted volume held by its verity mapping", m)
-	}
-	if recordFor(m) != rec {
-		t.Errorf("recording the rebuilt volume gives %+v, want %+v", recordFor(m), rec)
 	}
 }

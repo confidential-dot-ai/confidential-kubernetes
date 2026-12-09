@@ -138,8 +138,8 @@ func (r *Reaper) Sweep(ctx context.Context) int {
 	return closed
 }
 
-// live answers for a pod. One whose volume was rebuilt without its record may
-// have no cgroup path, and is looked for by its UID.
+// live answers for a pod. One whose volume was adopted while its cgroup was not
+// found has no cgroup path, and is looked for by its UID.
 func (r *Reaper) live(pod PodCgroup) (bool, error) {
 	if pod.Path != "" {
 		return r.Liveness.Live(pod)
