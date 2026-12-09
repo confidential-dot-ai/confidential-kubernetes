@@ -245,6 +245,16 @@ after the workload's containers exit, so the close lands while nothing holds the
 mount and before the kubelet's `emptyDir` cleanup could delete files through a
 live read-write mount. A cgroup reaper collects after pods that die without it.
 
+A mapping that refuses to close stays with volumed as stuck, and so does one
+an open made and could not undo. It keeps its device, and the next close or
+open of the volume retries the close. An open is answered only once the volume
+is mounted again; while the mapping still refuses, the open fails and the
+sidecar retries.
+
+A pod has one mount of a volume at a time. An open that arrives while the same
+volume is still being opened or closed is refused with 409, and the sidecar
+retries it.
+
 ### Possession of the blob is the authorization
 
 volumed does not repeat the TA's release decision. It resolves who is calling only

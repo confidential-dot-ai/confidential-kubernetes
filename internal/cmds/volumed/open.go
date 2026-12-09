@@ -48,6 +48,9 @@ type DeviceOps interface {
 	Unmount(ctx context.Context, target string) error
 	// ListMappings names the device-mapper targets published on this node.
 	ListMappings(ctx context.Context) ([]string, error)
+	// MappingActive asks the kernel whether it has a device-mapper target of
+	// this name.
+	MappingActive(ctx context.Context, mapper string) (bool, error)
 }
 
 // ErrNotAuthorized is returned when a caller presents the wrong key for a
@@ -62,7 +65,8 @@ var ErrTooManyMounts = errors.New("volumed: too many open volumes on this node")
 // device. Two read-write mounts of one device corrupt the filesystem, and a
 // read-write mount under read-only readers corrupts what they read, so a
 // device shared with any mount refuses a mutable open, and one shared with a
-// mutable mount refuses every open.
+// mutable mount refuses every open. An open of a volume its own pod is still
+// opening or closing is refused the same way.
 var ErrVolumeInUse = errors.New("volumed: volume device is already in use")
 
 // Request is one open, after the caller has been resolved.
@@ -76,17 +80,18 @@ type Request struct {
 }
 
 // mountStage is where a volume is between the start of its open and the end of
-// its close. Opener.mounts holds it for that time: it leaves when its open
-// does not land or its teardown succeeds.
+// its close. Opener.mounts holds it for that time: it leaves when its teardown
+// succeeds, or when its open does not land and leaves no mapping behind.
 //
-//	opening -> published -> closing -> stuck -> closing ...
+//	opening -> published -> closing
+//	opening or closing -> stuck -> closing, each time a teardown fails
 type mountStage uint8
 
 const (
 	mountOpening mountStage = iota
 	mountPublished
 	mountClosing
-	// Its teardown failed, and a later close retries it.
+	// Its teardown failed. The next close or open of the volume retries it.
 	mountStuck
 )
 
@@ -126,7 +131,7 @@ type Opener struct {
 	Records MountRecords
 
 	mu sync.Mutex
-	// INVARIANT: at most one mount of a pod's volume is held.
+	// INVARIANT: a pod has at most one mount of a volume, at any stage.
 	mounts []*mount
 }
 
@@ -162,13 +167,14 @@ func (o *Opener) Open(ctx context.Context, req Request) error {
 
 	commitment := commitmentFor(key, req.Blob)
 
+	if err := o.retryStuck(ctx, req.Pod.UID, req.Name); err != nil {
+		return err
+	}
 	o.mu.Lock()
-	if existing := o.heldMount(req.Pod.UID, req.Name); existing != nil {
+	if existing := o.mountOf(req.Pod.UID, req.Name); existing != nil {
+		answer := answerFor(existing, commitment)
 		o.mu.Unlock()
-		if subtle.ConstantTimeCompare(existing.commitment[:], commitment[:]) != 1 {
-			return ErrNotAuthorized
-		}
-		return nil
+		return answer
 	}
 	if o.heldCount() >= o.maxMounts() {
 		o.mu.Unlock()
@@ -195,6 +201,7 @@ func (o *Opener) Open(ctx context.Context, req Request) error {
 
 	target, err := o.open(ctx, req, key)
 	if err != nil {
+		o.closeWhatIsLeft(ctx, m)
 		return err
 	}
 	o.mu.Lock()
@@ -205,46 +212,74 @@ func (o *Opener) Open(ctx context.Context, req Request) error {
 	// cancels the open before it does), so a mapping landing now would outlive
 	// its pod with only the reaper behind it.
 	if err := ctx.Err(); err != nil {
-		o.teardown(ctx, m)
+		o.finishClose(ctx, m)
 		return err
 	}
-	existing, err := o.publish(m)
-	if err != nil {
-		o.teardown(ctx, m)
+	if err := o.publish(m); err != nil {
+		o.finishClose(ctx, m)
 		return err
 	}
-	if existing == nil {
+	return nil
+}
+
+// retryStuck runs the teardown a stuck mount of the pod's volume is waiting
+// for, whatever key the caller presents: any process in the pod may already
+// close its volumes. A stuck mount is not answered as open, because its
+// teardown detached the mount point before the mapping refused to close.
+func (o *Opener) retryStuck(ctx context.Context, podUID, name string) error {
+	o.mu.Lock()
+	m := o.mountOf(podUID, name)
+	if m == nil || m.stage != mountStuck {
+		o.mu.Unlock()
 		return nil
 	}
-	// A concurrent identical request won the race; keep its mapping and tear
-	// this one down.
-	o.teardown(ctx, m)
+	m.stage = mountClosing
+	o.mu.Unlock()
+	if !o.finishClose(ctx, m) {
+		return fmt.Errorf("volumed: an earlier mapping of volume %s has not closed", name)
+	}
+	return nil
+}
+
+// answerFor is what an open is told when its pod already has a mount of the
+// volume: a published one is the same open repeated, if the caller reproduces
+// its commitment, and one at any other stage is not ready to be judged.
+func answerFor(existing *mount, commitment [sha256.Size]byte) error {
+	if existing.stage != mountPublished {
+		return ErrVolumeInUse
+	}
 	if subtle.ConstantTimeCompare(existing.commitment[:], commitment[:]) != 1 {
 		return ErrNotAuthorized
 	}
 	return nil
 }
 
-// publish takes ownership of a completed mount, returning the mount a
-// concurrent request published first if there is one. Recording and publishing
+// closeWhatIsLeft closes a mapping a failed open could not undo. The pod has no
+// other mount of the volume, so a base mapping the kernel still has is this
+// open's.
+func (o *Opener) closeWhatIsLeft(ctx context.Context, m *mount) {
+	if o.mappingGone(ctx, m.base()) {
+		return
+	}
+	o.finishClose(ctx, m)
+}
+
+// publish takes ownership of a completed mount. Recording and publishing
 // happen under one lock, so a close cannot land between them.
 //
 // A mount that cannot be recorded is not published: the next volumed closes an
 // unrecorded mapping, so an unrecorded mount would be torn out from under its
 // pod on the next restart.
-func (o *Opener) publish(m *mount) (*mount, error) {
+func (o *Opener) publish(m *mount) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if existing := o.heldMount(m.pod.UID, m.name); existing != nil {
-		return existing, nil
-	}
 	if o.Records != nil {
 		if err := o.Records.Put(recordFor(m)); err != nil {
-			return nil, err
+			return err
 		}
 	}
 	m.stage = mountPublished
-	return nil, nil
+	return nil
 }
 
 // A mount still opening when its open returns was not published.
@@ -261,15 +296,25 @@ func (o *Opener) removeMount(m *mount) {
 	o.mounts = slices.DeleteFunc(o.mounts, func(other *mount) bool { return other == m })
 }
 
-// heldMount returns the mount the pod holds of the named volume, or nil.
+// mountOf returns the pod's mount of the named volume at any stage, or nil.
 // Caller holds mu.
-func (o *Opener) heldMount(podUID, name string) *mount {
+func (o *Opener) mountOf(podUID, name string) *mount {
 	for _, m := range o.mounts {
-		if m.held() && m.pod.UID == podUID && m.name == name {
+		if m.pod.UID == podUID && m.name == name {
 			return m
 		}
 	}
 	return nil
+}
+
+// heldMount returns the mount the pod holds of the named volume, or nil.
+// Caller holds mu.
+func (o *Opener) heldMount(podUID, name string) *mount {
+	m := o.mountOf(podUID, name)
+	if m == nil || !m.held() {
+		return nil
+	}
+	return m
 }
 
 // Caller holds mu.
@@ -381,43 +426,48 @@ func (o *Opener) ClosePod(ctx context.Context, podUID string) int {
 	return closed
 }
 
-// finishClose tears down a closing mount and reports success. A mapping that
-// refuses to close keeps its record: it still holds the key and the device, so
-// it must stay visible to deviceConflict and to the reaper, which retries it
-// each sweep.
+// finishClose tears down a mount no pod is to keep, one being closed or one
+// whose open did not land, and reports success. A mapping that refuses to
+// close stays as a stuck mount, with its record if it has one: it still holds
+// the key and the device, so it must stay visible to deviceConflict and to the
+// reaper, which retries it each sweep.
 //
-// INVARIANT: a published mount has a record. An Open of the same pod and
-// volume racing this teardown publishes its own mapping, with the record this
-// one must not then remove.
+// INVARIANT: a published mount has a record.
 func (o *Opener) finishClose(ctx context.Context, m *mount) bool {
 	closed := o.teardown(ctx, m)
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	reopened := o.heldMount(m.pod.UID, m.name) != nil
-	switch {
-	case reopened:
-		o.removeMount(m)
-	case closed:
-		o.removeRecord(m.pod.UID, m.name)
-		o.removeMount(m)
-	default:
+	if !closed {
 		m.stage = mountStuck
+		return false
 	}
-	return closed
+	o.removeRecord(m.pod.UID, m.name)
+	o.removeMount(m)
+	return true
 }
 
 // teardown unwinds in reverse and does not stop at the first failure: the
 // device-mapper targets hold the key, so a failed unmount must not leave them
 // behind. It reports whether the base mapping — the layer holding the device,
 // and the key when there is one — actually closed.
+//
+// INVARIANT: the kernel has the last word. A base mapping it no longer has is
+// closed, whatever its close reported.
 func (o *Opener) teardown(ctx context.Context, m *mount) bool {
 	cleanup, cancel := cleanupContext(ctx)
 	defer cancel()
 	err := modeFor(m.mutable).close(cleanup, o.Ops, m.pod.UID, m.name, m.target)
-	if m.unencrypted {
-		return err == nil
+	if !m.unencrypted {
+		err = o.Ops.CryptClose(cleanup, m.base())
 	}
-	return o.Ops.CryptClose(cleanup, m.base()) == nil
+	return err == nil || o.mappingGone(cleanup, m.base())
+}
+
+// mappingGone reports whether the kernel no longer has a mapping. One it
+// cannot be asked about counts as still there.
+func (o *Opener) mappingGone(ctx context.Context, mapper string) bool {
+	active, err := o.Ops.MappingActive(ctx, mapper)
+	return err == nil && !active
 }
 
 // Reconciliation is what Adopt did to this node's C8s mappings: the volumes it

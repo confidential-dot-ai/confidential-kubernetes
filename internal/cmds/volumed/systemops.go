@@ -130,6 +130,37 @@ func (SystemOps) ListMappings(_ context.Context) ([]string, error) {
 	return names, nil
 }
 
+// MappingActive reads the kernel's own names for its device-mapper targets.
+// The nodes under /dev/mapper are made and removed by the tools, so one can
+// outlive its target.
+func (SystemOps) MappingActive(_ context.Context, mapper string) (bool, error) {
+	return mappingActive(sysBlockDir, mapper)
+}
+
+// sysBlockDir is where the kernel lists block devices. A device-mapper target
+// carries its name in dm/name beneath its entry.
+const sysBlockDir = "/sys/class/block"
+
+func mappingActive(sysBlock, mapper string) (bool, error) {
+	devices, err := os.ReadDir(sysBlock)
+	if err != nil {
+		return false, fmt.Errorf("volumed: read %s: %w", sysBlock, err)
+	}
+	for _, device := range devices {
+		name, err := os.ReadFile(filepath.Join(sysBlock, device.Name(), "dm", "name"))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return false, fmt.Errorf("volumed: read the name of %s: %w", device.Name(), err)
+		}
+		if strings.TrimSpace(string(name)) == mapper {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func (SystemOps) Unmount(_ context.Context, target string) error {
 	if err := unix.Unmount(target, unix.MNT_DETACH); !unmounted(err) {
 		return fmt.Errorf("unmount %s: %w", target, err)
