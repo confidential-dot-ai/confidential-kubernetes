@@ -668,6 +668,38 @@ func TestAnOpenHoldsItsDeviceWhileItUnwinds(t *testing.T) {
 	}
 }
 
+// Each open in flight holds the device for itself: one that fails does not
+// release it for another that is still building its mapping.
+func TestAFailedOpenLeavesTheDeviceHeldByAnotherOpenInFlight(t *testing.T) {
+	root, otherUID := conflictTree(t)
+	ops := newOps()
+	o := &Opener{Ops: ops, Targets: KubeletTargets{Root: root}}
+	inFlight := testRequest(t)
+	podWithNoVolumeDir := testPod("11111111-2222-3333-4444-555555555555")
+	failing := testRequest(t)
+	failing.Pod = podWithNoVolumeDir
+	failing.Device = inFlight.Device
+	mutable := testMutableRequest(t)
+	mutable.Pod = testPod(otherUID)
+	mutable.Device = inFlight.Device
+
+	arrived := errors.New("no open arrived while the first was in flight")
+	failOneOpenThenArrive := func() {
+		ops.afterCryptOpen = nil
+		if err := o.Open(t.Context(), failing); err == nil {
+			t.Error("an open for a pod with no volume directory landed")
+		}
+		arrived = o.Open(t.Context(), mutable)
+	}
+	ops.afterCryptOpen = failOneOpenThenArrive
+	if err := o.Open(t.Context(), inFlight); err != nil {
+		t.Fatalf("open in flight: %v", err)
+	}
+	if !errors.Is(arrived, ErrVolumeInUse) {
+		t.Fatalf("mutable open under an immutable open in flight: got %v, want ErrVolumeInUse", arrived)
+	}
+}
+
 // The root hash is half the commitment: same key, different integrity anchor is
 // a different volume.
 func TestOpenRefusesADifferentRootHashForAnOpenVolume(t *testing.T) {

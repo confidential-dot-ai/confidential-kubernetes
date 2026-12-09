@@ -104,9 +104,15 @@ type Opener struct {
 
 	mu     sync.Mutex
 	mounts map[string]*mount
-	// opening tracks in-flight opens by device, so a concurrent open is judged
+	// opening holds every open in flight, so a concurrent open is judged
 	// against one that has not landed in mounts yet.
-	opening map[string]bool
+	opening map[*inFlightOpen]struct{}
+}
+
+// inFlightOpen is the device an open is building its mapping on.
+type inFlightOpen struct {
+	device  string
+	mutable bool
 }
 
 // DefaultMaxMounts bounds live volumes when MaxMounts is unset.
@@ -161,11 +167,12 @@ func (o *Opener) Open(ctx context.Context, req Request) error {
 	// Reserve the device for the open's duration, so a conflicting open racing
 	// this one is judged against it rather than against a mounts map it has
 	// not landed in yet.
-	o.opening[req.Device] = req.Blob.Mutable
+	inFlight := &inFlightOpen{device: req.Device, mutable: req.Blob.Mutable}
+	o.opening[inFlight] = struct{}{}
 	o.mu.Unlock()
 	defer func() {
 		o.mu.Lock()
-		delete(o.opening, req.Device)
+		delete(o.opening, inFlight)
 		o.mu.Unlock()
 	}()
 
@@ -225,15 +232,17 @@ func (o *Opener) publish(m *mount) (*mount, error) {
 func (o *Opener) ensureMaps() {
 	if o.mounts == nil {
 		o.mounts = map[string]*mount{}
-		o.opening = map[string]bool{}
+		o.opening = map[*inFlightOpen]struct{}{}
 	}
 }
 
 // deviceConflict reports whether opening device in mode mutable conflicts with
 // a live mount or an in-flight open. Caller holds mu.
 func (o *Opener) deviceConflict(device string, mutable bool) bool {
-	if openingMutable, inFlight := o.opening[device]; inFlight && (openingMutable || mutable) {
-		return true
+	for inFlight := range o.opening {
+		if inFlight.device == device && (inFlight.mutable || mutable) {
+			return true
+		}
 	}
 	for _, m := range o.mounts {
 		if m.device == device && (m.mutable || mutable) {
