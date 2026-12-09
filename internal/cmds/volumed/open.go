@@ -125,6 +125,14 @@ type mount struct {
 // base is the mapping holding the volume's device.
 func (m *mount) base() string { return baseMapper(m.unencrypted, m.pod.UID, m.name) }
 
+// top is the mapping the volume's filesystem is on.
+func (m *mount) top() string {
+	if m.mutable {
+		return m.base()
+	}
+	return mapperName(verityKind, m.pod.UID, m.name)
+}
+
 // held reports whether the pod has the volume, which no close is tearing down.
 func (m *mount) held() bool { return m.stage == mountPublished || m.stage == mountStuck }
 
@@ -594,7 +602,8 @@ func (o *Opener) closeStray(ctx context.Context, mappings []string, ours map[str
 // its pod or the reaper like any other, but its pod's repeated open is
 // refused: the commitment went with the record. It returns the base mappings
 // of those it holds, and the mappings it could not rebuild a volume from.
-func (o *Opener) takeLost(ctx context.Context, refused []string, live PodLiveness) (held, stuck []string) {
+func (o *Opener) takeLost(ctx context.Context, refused []string, live PodLiveness) ([]string, []string) {
+	var held, stuck []string
 	seen := map[[2]string]bool{}
 	for _, mapper := range refused {
 		podUID, name, ok := volumeOf(mapper)
@@ -628,33 +637,52 @@ func (o *Opener) takeLost(ctx context.Context, refused []string, live PodLivenes
 // INVARIANT: the mount gets a target only when its own filesystem is mounted
 // there, so closing it unmounts nothing else.
 func (o *Opener) rebuild(ctx context.Context, podUID, name string, crypt, verity bool, live PodLiveness) (*mount, bool) {
-	m := &mount{pod: PodCgroup{UID: podUID}, name: name, unencrypted: !crypt, stage: mountStuck}
-	device, readOnly, err := o.Ops.MappingLower(ctx, m.base())
-	if err != nil || strings.HasPrefix(device, mapperDir+"/") || (verity && !readOnly) {
+	m := &mount{
+		pod:         podByUID(live, podUID),
+		name:        name,
+		mutable:     !verity,
+		unencrypted: !crypt,
+		stage:       mountStuck,
+	}
+	disk, ok := o.diskOf(ctx, m)
+	if !ok {
 		return nil, false
 	}
-	m.device, m.mutable = device, !readOnly
-
-	top := m.base()
-	if crypt && verity {
-		top = mapperName(verityKind, podUID, name)
-		if under, _, err := o.Ops.MappingLower(ctx, top); err != nil || under != devPath(m.base()) {
-			return nil, false
-		}
-	}
 	target := o.Targets.Path(podUID, KubeVolumeName(name))
-	mounted, err := o.Ops.MountedFrom(ctx, top, target)
+	mounted, err := o.Ops.MountedFrom(ctx, m.top(), target)
 	if err != nil {
 		return nil, false
 	}
+	m.device = disk
 	if mounted {
-		m.target, m.stage = target, mountPublished
-	}
-	// Without its cgroup the pod is looked for again at every reaper sweep.
-	if pod, found, err := live.Find(podUID); err == nil && found {
-		m.pod = pod
+		m.target = target
+		m.stage = mountPublished
 	}
 	return m, true
+}
+
+// diskOf returns the disk under a rebuilt mount, and reports whether the
+// kernel has the stack as volumed builds one: the base on a disk, writable
+// only for a mutable volume, and any verity layer above it on that base.
+func (o *Opener) diskOf(ctx context.Context, m *mount) (string, bool) {
+	disk, readOnly, err := o.Ops.MappingLower(ctx, m.base())
+	if err != nil || readOnly == m.mutable || strings.HasPrefix(disk, mapperDir+"/") {
+		return "", false
+	}
+	if m.top() == m.base() {
+		return disk, true
+	}
+	under, _, err := o.Ops.MappingLower(ctx, m.top())
+	return disk, err == nil && under == devPath(m.base())
+}
+
+// podByUID is the pod with its cgroup, when the node shows one for it. Without
+// it the reaper looks for the pod again at every sweep.
+func podByUID(live PodLiveness, podUID string) PodCgroup {
+	if pod, found, err := live.Find(podUID); err == nil && found {
+		return pod
+	}
+	return PodCgroup{UID: podUID}
 }
 
 // hold takes a rebuilt mount, unless the pod already has one of the volume.

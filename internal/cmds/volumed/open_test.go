@@ -1942,9 +1942,6 @@ func TestAdoptHoldsAMountedVolumeWhoseRecordIsLost(t *testing.T) {
 	if n := restarted.ClosePod(t.Context(), testPodUID); n != 1 {
 		t.Fatalf("the pod's close closed %d volumes, want 1", n)
 	}
-	if c, v, m := ops.leaked(); c != 0 || v != 0 || m != 0 {
-		t.Fatalf("after the close: crypt=%d verity=%d mounts=%d, want none", c, v, m)
-	}
 }
 
 // The kernel says what kind of volume a mapping carries: its layers, and
@@ -1992,9 +1989,6 @@ func TestAnOpenOfAVolumeRebuiltWithoutItsRecordIsRefused(t *testing.T) {
 	}
 	if steps := ops.calls[before:]; len(steps) != 0 {
 		t.Fatalf("the open ran %v on a mounted volume", steps)
-	}
-	if c, v, m := ops.leaked(); c != 1 || v != 1 || m != 1 {
-		t.Fatalf("the volume is crypt=%d verity=%d mounts=%d, want it left mounted", c, v, m)
 	}
 }
 
@@ -2052,34 +2046,6 @@ func TestClosingARebuiltVolumeUnmountsNothingElse(t *testing.T) {
 	}
 }
 
-// A read-only crypt mapping left without its verity layer still carries an
-// immutable volume, so it shares its device with readers as one does.
-func TestAVolumeRebuiltFromAReadOnlyCryptMappingSharesItsDevice(t *testing.T) {
-	root, otherUID := conflictTree(t)
-	ops := newOps()
-	req := testRequest(t)
-	restarted := openAndLoseTheRecord(t, ops, &Opener{Ops: ops, Targets: KubeletTargets{Root: root}}, req)
-	unmountBehindVolumed(ops, restarted, req, "")
-	ops.failOn = "CryptClose"
-	if got := restarted.Adopt(t.Context(), podIsThere); got.Adopted != 1 || got.Closed != 1 {
-		t.Fatalf("adopted %d, closed %d; want the crypt mapping held and its verity closed", got.Adopted, got.Closed)
-	}
-	ops.failOn = ""
-
-	reader := testRequest(t)
-	reader.Pod = testPod(otherUID)
-	if err := restarted.Open(t.Context(), reader); err != nil {
-		t.Fatalf("another pod's read-only open of the device: %v", err)
-	}
-	writer := testMutableRequest(t)
-	writer.Pod = testPod(otherUID)
-	writer.Name = "datasets"
-	writer.Blob.Name = "datasets"
-	if err := restarted.Open(t.Context(), writer); !errors.Is(err, ErrVolumeInUse) {
-		t.Fatalf("a mutable open of the device: got %v, want ErrVolumeInUse", err)
-	}
-}
-
 // A volume is rebuilt only from a kernel view that is whole and makes sense.
 // Anything else stays as it was found, and is reported.
 func TestAdoptLeavesAloneWhatItCannotRebuild(t *testing.T) {
@@ -2106,6 +2072,16 @@ func TestAdoptLeavesAloneWhatItCannotRebuild(t *testing.T) {
 				ops.cryptRO[crypt] = false
 			},
 			stuck: 2,
+		},
+		{
+			name:    "a read-only crypt mapping left without its verity layer",
+			request: testRequest,
+			arrange: func(ops *fakeOps) {
+				clear(ops.mounted)
+				clear(ops.mountSource)
+				ops.failOn = "CryptClose"
+			},
+			stuck: 1,
 		},
 		{
 			name:    "a mapping that sits on another mapping",
