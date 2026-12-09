@@ -477,15 +477,21 @@ func usableForHandshake(cert *tls.Certificate, now time.Time) error {
 	return certutil.CheckValidity(cert.Leaf, now)
 }
 
+// errRotationTimedOut marks a rotation that used up its own time.
+var errRotationTimedOut = errors.New("armtls: certificate rotation timed out")
+
 // backgroundProvision installs a renewal only while the captured revision is current.
 func (s *certState) backgroundProvision(ctx context.Context, spawnProvider CertProvider, revision uint64) {
-	ctx, cancel := context.WithTimeout(ctx, s.effectiveRotationTimeout())
+	ctx, cancel := context.WithTimeoutCause(ctx, s.effectiveRotationTimeout(), errRotationTimedOut)
 	defer cancel()
 
 	cert, ttl, err := s.provision(ctx, spawnProvider)
 	if err != nil {
+		// A rotation its owner ended says nothing about the provider; one
+		// that used up its own time first does.
+		endedByOwner := ctx.Err() != nil && !errors.Is(context.Cause(ctx), errRotationTimedOut)
 		s.mu.Lock()
-		if s.revision != revision {
+		if s.revision != revision || endedByOwner {
 			s.mu.Unlock()
 			return
 		}
