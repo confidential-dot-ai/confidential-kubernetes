@@ -381,7 +381,7 @@ func kubeletPods(base, certFile string) func(context.Context) ([]byte, error) {
 		Transport: &http.Transport{
 			TLSClientConfig: &tls.Config{
 				InsecureSkipVerify: true, //nolint:gosec // VerifyConnection pins the kubelet's own certificate
-				MinVersion:         tls.VersionTLS12,
+				MinVersion:         tls.VersionTLS13,
 				VerifyConnection: func(cs tls.ConnectionState) error {
 					return verifyPinnedCertificate(cs, certFile)
 				},
