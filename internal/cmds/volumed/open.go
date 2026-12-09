@@ -126,21 +126,54 @@ type mount struct {
 	mutable     bool
 	unencrypted bool
 
+	// built counts the layers, the device's first, that teardown closes: the
+	// ones the open built, or the whole stack when the mount may hold more, as a
+	// recorded or rebuilt mount does and a failed open that left its base mapping
+	// behind. It is final before the mount is held.
+	built int
+
 	// Opener.mu guards the writes of stage and target.
 	stage mountStage
 	// target is empty until the open has mounted the volume.
 	target string
 }
 
+// layers is the volume's device stack, the device's first: the crypt mapping
+// unless the volume is unencrypted, then the verity mapping unless it is
+// mutable.
+//
+// INVARIANT: there is at least one. No blob, record or rebuild describes a
+// volume that is both unencrypted and mutable.
+func (m *mount) layers() []layer {
+	var stack []layer
+	if !m.unencrypted {
+		stack = append(stack, cryptMapping{name: mapperName(cryptKind, m.pod.UID, m.name)})
+	}
+	if !m.mutable {
+		stack = append(stack, verityMapping{name: mapperName(verityKind, m.pod.UID, m.name)})
+	}
+	return stack
+}
+
+// builtLayers are the layers teardown closes, as built counts them.
+func (m *mount) builtLayers() []layer {
+	return m.layers()[:m.built]
+}
+
 // base is the mapping holding the volume's device.
-func (m *mount) base() string { return baseMapper(m.unencrypted, m.pod.UID, m.name) }
+func (m *mount) base() string {
+	return m.layers()[0].mapper()
+}
+
+// topLayer is the layer the volume's filesystem is on.
+func (m *mount) topLayer() layer {
+	stack := m.layers()
+	return stack[len(stack)-1]
+}
 
 // top is the mapping the volume's filesystem is on.
 func (m *mount) top() string {
-	if m.mutable {
-		return m.base()
-	}
-	return mapperName(verityKind, m.pod.UID, m.name)
+	return m.topLayer().mapper()
 }
 
 // held reports whether the pod has the volume, which no close is tearing down.
@@ -160,7 +193,7 @@ type opening struct {
 type Opener struct {
 	Ops DeviceOps
 	// Targets resolves the volume mount within kubelet's pod directory.
-	Targets Targets
+	Targets KubeletTargets
 	// MaxMounts caps the volumes at any stage, opens in flight included; zero
 	// means DefaultMaxMounts.
 	MaxMounts int
@@ -245,14 +278,10 @@ func (o *Opener) Open(ctx context.Context, req Request) error {
 	o.mu.Unlock()
 	defer o.removeIfStillOpening(m)
 
-	target, err := o.open(ctx, req, key)
-	if err != nil {
+	if err := o.open(ctx, m, req.Blob, key); err != nil {
 		o.closeWhatIsLeft(ctx, m)
 		return err
 	}
-	o.mu.Lock()
-	m.target = target
-	o.mu.Unlock()
 
 	// A cancelled caller is one that has already posted its close (the sidecar
 	// cancels the open before it does), so a mapping landing now would outlive
@@ -297,13 +326,11 @@ func (o *Opener) end(attempt *opening) {
 // teardown detached the mount point before the mapping refused to close.
 func (o *Opener) retryStuck(ctx context.Context, podUID, name string) error {
 	o.mu.Lock()
-	m := o.mountOf(podUID, name)
-	if m == nil || m.stage != mountStuck {
-		o.mu.Unlock()
+	m := o.takeStuckVolume(podUID, name)
+	o.mu.Unlock()
+	if m == nil {
 		return nil
 	}
-	m.stage = mountClosing
-	o.mu.Unlock()
 	if !o.finishClose(ctx, m) {
 		return fmt.Errorf("volumed: an earlier mapping of volume %s has not closed", name)
 	}
@@ -323,13 +350,14 @@ func answerFor(existing *mount, commitment [sha256.Size]byte) error {
 	return nil
 }
 
-// closeWhatIsLeft closes a mapping a failed open could not undo. The pod has no
-// other mount of the volume, so a base mapping the kernel still has is this
-// open's.
+// closeWhatIsLeft closes the layers a failed open built. The pod has no other
+// mount of the volume, so a base mapping the kernel still has after that is
+// this open's, and its whole stack is torn down.
 func (o *Opener) closeWhatIsLeft(ctx context.Context, m *mount) {
-	if o.mappingGone(ctx, m.base()) {
+	if o.teardown(ctx, m) {
 		return
 	}
+	m.built = len(m.layers())
 	o.finishClose(ctx, m)
 }
 
@@ -412,66 +440,42 @@ func (o *Opener) deviceConflict(device string, mutable bool) bool {
 	return false
 }
 
-// open runs the privileged steps and returns where it mounted the volume,
-// undoing everything it completed if a later step fails. A half-open volume
-// leaves a device-mapper target holding the key in kernel memory with nothing
-// owning it.
-func (o *Opener) open(ctx context.Context, req Request, key []byte) (string, error) {
-	target, err := o.Targets.Dir(req.Pod.UID, KubeVolumeName(req.Name))
+// open builds the volume's layers, the device's first, and mounts the top one.
+// It counts on m each layer that lands and sets m's target once the volume is
+// mounted, so a failed open's teardown closes exactly what it built.
+func (o *Opener) open(ctx context.Context, m *mount, b volume.Blob, key []byte) error {
+	target, err := o.Targets.Dir(m.pod.UID, KubeVolumeName(m.name))
 	if err != nil {
-		return "", err
+		return err
 	}
 	defer target.Close()
 
-	var undo []func(context.Context)
-	fail := func(err error) (string, error) {
-		cleanup, cancel := cleanupContext(ctx)
-		defer cancel()
-		for _, u := range slices.Backward(undo) {
-			u(cleanup)
+	lower := m.device
+	for _, l := range m.layers() {
+		if err := l.open(ctx, o.Ops, lower, b, key); err != nil {
+			return err
 		}
-		return "", err
+		m.built++
+		lower = devPath(l.mapper())
 	}
-
-	lower := req.Device
-	if !req.Blob.Unencrypted {
-		cryptMapper := mapperName(cryptKind, req.Pod.UID, req.Name)
-		if err := o.Ops.CryptOpen(ctx, req.Device, cryptMapper, key, !req.Blob.Mutable); err != nil {
-			return fail(fmt.Errorf("volumed: open dm-crypt: %w", err))
-		}
-		undo = append(undo, func(ctx context.Context) { _ = o.Ops.CryptClose(ctx, cryptMapper) })
-		lower = devPath(cryptMapper)
+	if err := m.topLayer().mountVolume(ctx, o.Ops, target); err != nil {
+		return fmt.Errorf("volumed: mount: %w", err)
 	}
-
-	mode := modeFor(req.Blob.Mutable)
-	if err := mode.open(ctx, o.Ops, req.Pod.UID, req.Name, lower, req.Blob, target); err != nil {
-		return fail(err)
-	}
-	undo = append(undo, func(ctx context.Context) { _ = mode.close(ctx, o.Ops, req.Pod.UID, req.Name, target.Name()) })
-
-	return target.Name(), nil
+	o.mu.Lock()
+	m.target = target.Name()
+	o.mu.Unlock()
+	return nil
 }
 
 // Close tears down one volume. Idempotent: a volume already gone is not an
 // error, because teardown races kubelet removing the pod directory.
 func (o *Opener) Close(ctx context.Context, podUID, name string) {
-	o.closeVolume(ctx, podUID, name)
-}
-
-// closeVolume takes the volume the pod holds and tears it down, reporting
-// whether it closed. Taking it is one critical section, so two closers of one
-// volume cannot both run its teardown.
-func (o *Opener) closeVolume(ctx context.Context, podUID, name string) bool {
 	o.mu.Lock()
-	m := o.heldMount(podUID, name)
-	if m != nil {
-		m.stage = mountClosing
-	}
+	m := o.takeHeldVolume(podUID, name)
 	o.mu.Unlock()
-	if m == nil {
-		return false
+	if m != nil {
+		o.finishClose(ctx, m)
 	}
-	return o.finishClose(ctx, m)
 }
 
 // ClosePod tears down every volume a pod holds — the sidecar's termination
@@ -523,6 +527,29 @@ func (o *Opener) takePod(podUID string) ([]*mount, []*opening) {
 	return doomed, stopped
 }
 
+// takeHeldVolume marks the mount the pod holds of the volume as closing and
+// returns it, or returns nil when the pod does not hold the volume. Taking and
+// marking it is one critical section, so two closers of one volume cannot both
+// run its teardown. Caller holds mu.
+func (o *Opener) takeHeldVolume(podUID, name string) *mount {
+	m := o.heldMount(podUID, name)
+	if m != nil {
+		m.stage = mountClosing
+	}
+	return m
+}
+
+// takeStuckVolume is takeHeldVolume for a mount whose teardown failed: it
+// returns nil when the pod's mount of the volume is at any other stage. Caller
+// holds mu.
+func (o *Opener) takeStuckVolume(podUID, name string) *mount {
+	m := o.mountOf(podUID, name)
+	if m == nil || m.stage != mountStuck {
+		return nil
+	}
+	return o.takeHeldVolume(podUID, name)
+}
+
 // finishClose tears down a mount no pod is to keep, one being closed or one
 // whose open did not land, and reports success. A mapping that refuses to
 // close stays as a stuck mount, with its record if it has one: it still holds
@@ -543,7 +570,8 @@ func (o *Opener) finishClose(ctx context.Context, m *mount) bool {
 	return true
 }
 
-// teardown unwinds in reverse and does not stop at the first failure: the
+// teardown unmounts the volume when it is mounted and closes the layers the
+// mount has, top first. It does not stop at the first failure: the
 // device-mapper targets hold the key, so a failed unmount must not leave them
 // behind. It reports whether the base mapping — the layer holding the device,
 // and the key when there is one — actually closed.
@@ -553,11 +581,22 @@ func (o *Opener) finishClose(ctx context.Context, m *mount) bool {
 func (o *Opener) teardown(ctx context.Context, m *mount) bool {
 	cleanup, cancel := cleanupContext(ctx)
 	defer cancel()
-	err := modeFor(m.mutable).close(cleanup, o.Ops, m.pod.UID, m.name, m.target)
-	if !m.unencrypted {
-		err = o.Ops.CryptClose(cleanup, m.base())
+	if m.target != "" {
+		_ = o.Ops.Unmount(cleanup, m.target)
 	}
-	return err == nil || o.mappingGone(cleanup, m.base())
+	if m.built == 0 {
+		return o.mappingGone(cleanup, m.base())
+	}
+	return o.closeLayers(cleanup, m.builtLayers()) || o.mappingGone(cleanup, m.base())
+}
+
+// closeLayers closes layers, of which there is at least one, top first and past
+// any failure, and reports whether the base layer, the first, closed.
+func (o *Opener) closeLayers(ctx context.Context, layers []layer) bool {
+	for _, l := range slices.Backward(layers[1:]) {
+		_ = l.close(ctx, o.Ops)
+	}
+	return layers[0].close(ctx, o.Ops) == nil
 }
 
 // mappingGone reports whether the kernel no longer has a mapping. One it
@@ -646,23 +685,36 @@ func (o *Opener) takeRecorded(ctx context.Context, records []Record, mappings []
 
 // closeStray closes the C8s mappings this Opener does not own.
 func (o *Opener) closeStray(ctx context.Context, mappings []string, ours map[string]bool) (int, []string) {
+	var stray []layer
+	// verity is stacked on crypt and holds it open, so it goes first.
+	for _, name := range notOurs(mappings, ours, verityKind) {
+		stray = append(stray, verityMapping{name: name})
+	}
+	for _, name := range notOurs(mappings, ours, cryptKind) {
+		stray = append(stray, cryptMapping{name: name})
+	}
 	closed := 0
 	var stuck []string
-	// verity is stacked on crypt and holds it open, so it goes first.
-	for _, kind := range []string{verityKind, cryptKind} {
-		prefix := "c8s-" + kind + "-"
-		for _, name := range mappings {
-			if ours[name] || !strings.HasPrefix(name, prefix) {
-				continue
-			}
-			if err := o.closeMapping(ctx, kind, name); err != nil {
-				stuck = append(stuck, name)
-				continue
-			}
-			closed++
+	for _, l := range stray {
+		if err := l.close(ctx, o.Ops); err != nil {
+			stuck = append(stuck, l.mapper())
+			continue
 		}
+		closed++
 	}
 	return closed, stuck
+}
+
+// notOurs returns the C8s mappings of a kind that this Opener does not own.
+func notOurs(mappings []string, ours map[string]bool, kind string) []string {
+	prefix := "c8s-" + kind + "-"
+	var names []string
+	for _, name := range mappings {
+		if !ours[name] && strings.HasPrefix(name, prefix) {
+			names = append(names, name)
+		}
+	}
+	return names
 }
 
 // takeLost holds the volumes behind mappings no record covers that the kernel
@@ -723,6 +775,7 @@ func (o *Opener) rebuild(ctx context.Context, podUID, name string, crypt, verity
 		return nil, false
 	}
 	m.device = disk
+	m.built = len(m.layers())
 	if mounted && dev == top.Dev {
 		m.target = target
 		m.stage = mountPublished
@@ -771,13 +824,6 @@ func (o *Opener) hold(m *mount) bool {
 	}
 	o.mounts = append(o.mounts, m)
 	return true
-}
-
-func (o *Opener) closeMapping(ctx context.Context, kind, mapper string) error {
-	if kind == verityKind {
-		return o.Ops.VerityClose(ctx, mapper)
-	}
-	return o.Ops.CryptClose(ctx, mapper)
 }
 
 // adopt holds a mapping an earlier volumed opened. One whose volume is no
@@ -874,20 +920,11 @@ func commitmentFor(key []byte, b volume.Blob) [sha256.Size]byte {
 	return out
 }
 
-// The layers of a volume's device stack, and the mapper-name prefixes Adopt
-// matches on: crypt unless unencrypted, and verity above it when immutable.
+// The kind of layer a mapper name carries, which Adopt matches on.
 const (
 	cryptKind  = "crypt"
 	verityKind = "verity"
 )
-
-// baseMapper names the mapping holding a volume's device.
-func baseMapper(unencrypted bool, podUID, name string) string {
-	if unencrypted {
-		return mapperName(verityKind, podUID, name)
-	}
-	return mapperName(cryptKind, podUID, name)
-}
 
 // mapperName is scoped by pod so two pods opening the same volume get their own
 // mappings, and one pod's teardown cannot remove another's.
