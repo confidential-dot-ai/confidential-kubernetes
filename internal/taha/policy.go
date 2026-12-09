@@ -33,12 +33,12 @@ const (
 // evidenceTimeout bounds the attestation calls of one genesis or handoff.
 const evidenceTimeout = time.Minute
 
-// genesisReportData is the report data of the genesis evidence of slot:
+// GenesisReportData is the report data of the genesis evidence of slot:
 // SHA-384(domain || 0x00 || u8(len(cluster)) || cluster || u32be(slot) ||
 // SHA-256(member SPKI DER) || C), C the SHA-256 of the mesh CA key's SPKI DER,
 // or 32 zero bytes when ca is nil. The attestation API zero-pads the 48 bytes
 // to the platform's report data.
-func genesisReportData(cluster string, slot int, member, ca crypto.PublicKey) ([]byte, error) {
+func GenesisReportData(cluster string, slot int, member, ca crypto.PublicKey) ([]byte, error) {
 	memberDER, err := x509.MarshalPKIXPublicKey(member)
 	if err != nil {
 		return nil, err
@@ -80,7 +80,7 @@ func (r *Replica) attestGenesis(ctx context.Context) {
 	if slot == 0 {
 		ca = r.cfg.Mesh.Current().CA.Key.Public()
 	}
-	data, err := genesisReportData(r.cfg.Cluster, slot, &r.member.PublicKey, ca)
+	data, err := GenesisReportData(r.cfg.Cluster, slot, &r.member.PublicKey, ca)
 	if err == nil {
 		var evidence []byte
 		if evidence, err = r.cfg.Attest(ctx, data); err == nil {
@@ -94,8 +94,8 @@ func (r *Replica) attestGenesis(ctx context.Context) {
 }
 
 // verifyGenesisEvidence holds the genesis evidence of every slot to the
-// genesis accepted builds and member keys: exactly one item binds the CA key
-// the genesis names, the others none. A genesis without policy keys passes.
+// genesis accepted builds and member keys, through this replica's
+// attestation API. A genesis without policy keys passes.
 func (r *Replica) verifyGenesisEvidence(ctx context.Context, genesis cdschain.Entry) error {
 	g, err := cdschain.VerifyGenesis(genesis)
 	if err != nil || g.PolicyKeys == nil {
@@ -107,25 +107,36 @@ func (r *Replica) verifyGenesisEvidence(ctx context.Context, genesis cdschain.En
 	ctx, cancel := context.WithTimeout(ctx, evidenceTimeout)
 	defer cancel()
 	pins := armtls.Pins(g.Pins().Policy())
+	return VerifyGenesisEvidence(ctx, g, func(ctx context.Context, evidence, reportData []byte) error {
+		return r.cfg.VerifyEvidence(ctx, pins, evidence, reportData)
+	})
+}
+
+// VerifyGenesisEvidence holds the genesis evidence of every slot of g, a
+// verified genesis, to its member keys: exactly one item binds the CA key the
+// genesis names, the others none. verify checks one evidence envelope, as
+// the pending replica served it, against the genesis accepted builds and the
+// report data it must carry.
+func VerifyGenesisEvidence(ctx context.Context, g *cdschain.State, verify func(ctx context.Context, evidence, reportData []byte) error) error {
 	bound := 0
 	for _, item := range g.Evidence {
 		member, err := cdschain.ParseKey(g.Members[item.Slot])
 		if err != nil {
 			return err
 		}
-		none, err := genesisReportData(g.Cluster, item.Slot, member, nil)
+		none, err := GenesisReportData(g.Cluster, item.Slot, member, nil)
 		if err != nil {
 			return err
 		}
-		errNone := r.cfg.VerifyEvidence(ctx, pins, item.Evidence, none)
+		errNone := verify(ctx, item.Evidence, none)
 		if errNone == nil {
 			continue
 		}
-		withCA, err := genesisReportData(g.Cluster, item.Slot, member, g.CAKey)
+		withCA, err := GenesisReportData(g.Cluster, item.Slot, member, g.CAKey)
 		if err != nil {
 			return err
 		}
-		if err := r.cfg.VerifyEvidence(ctx, pins, item.Evidence, withCA); err != nil {
+		if err := verify(ctx, item.Evidence, withCA); err != nil {
 			return fmt.Errorf("the genesis evidence of slot %d does not verify: %w", item.Slot, errNone)
 		}
 		bound++

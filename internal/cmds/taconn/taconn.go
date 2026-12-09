@@ -52,6 +52,7 @@ type Options struct {
 	MeasurementsConfig   string
 	Timeout              time.Duration
 	OperatorKey          string
+	PolicyKey            string
 	Insecure             bool
 	TDXCollateralProfile string
 
@@ -85,6 +86,12 @@ func BindFlags(pf *pflag.FlagSet, o *Options) {
 	pf.DurationVar(&o.Timeout, "timeout", 15*time.Second, "per-request timeout")
 	pf.StringVar(&o.OperatorKey, "operator-key", "", "operator EC private key PEM file, whose public key is pinned on the Trust Authority via --operator-keys (env "+EnvOperatorKey+"); required for commands that sign requests or entries")
 	pf.BoolVar(&o.Insecure, "insecure", false, "dev/test only: allow a plaintext http:// Trust Authority URL, skipping armTLS attestation of Trust Authority")
+}
+
+// BindPolicyKeyFlag registers --policy-key, for the commands that write a
+// Trust Authority replica set's policy entries.
+func BindPolicyKeyFlag(pf *pflag.FlagSet, o *Options) {
+	pf.StringVar(&o.PolicyKey, "policy-key", "", "policy EC P-256 private key PEM file: signs the policy, routes, accepted, nodes and policy-keys entries of a replica set whose genesis names policy keys, in place of --operator-key")
 }
 
 // Validate checks the flags every subcommand needs.
@@ -300,6 +307,39 @@ func (o *Options) OperatorPrivateKey() (*ecdsa.PrivateKey, error) {
 		return nil, err
 	}
 	return key, o.RequirePinnedEndpoint()
+}
+
+// HasOperatorKey reports whether the flag or the environment names an
+// operator key.
+func (o *Options) HasOperatorKey() bool {
+	return o.OperatorKey != "" || os.Getenv(EnvOperatorKey) != ""
+}
+
+// PolicyPrivateKey is the --policy-key key, nil when the flag is unset; like
+// OperatorPrivateKey, it refuses an unpinned endpoint.
+func (o *Options) PolicyPrivateKey() (*ecdsa.PrivateKey, error) {
+	if o.PolicyKey == "" {
+		return nil, nil
+	}
+	key, err := cmdsutil.LoadOperatorKey(o.PolicyKey)
+	if err != nil {
+		return nil, fmt.Errorf("--policy-key: %w", err)
+	}
+	return key, o.RequirePinnedEndpoint()
+}
+
+// WriteSigner is the signer of a write's authorization token: the policy key
+// when --policy-key is set, which a replica set with policy keys requires,
+// else the operator key.
+func (o *Options) WriteSigner() (*operatorauth.Signer, error) {
+	key, err := o.PolicyPrivateKey()
+	switch {
+	case err != nil:
+		return nil, err
+	case key == nil:
+		return o.Signer()
+	}
+	return operatorauth.NewSigner(key)
 }
 
 func (o *Options) operatorKey() (*ecdsa.PrivateKey, error) {

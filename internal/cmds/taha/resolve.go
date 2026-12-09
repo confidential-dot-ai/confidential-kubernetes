@@ -16,7 +16,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/cmdsutil"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/taconn"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/fileutil"
 	haapi "github.com/confidential-dot-ai/confidential-kubernetes/internal/taha"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/cdschain"
@@ -67,12 +67,12 @@ also signs the allowlist refresh.`,
 		},
 	}
 
+	taconn.BindPolicyKeyFlag(cmd.Flags(), &o.Options)
 	cmd.Flags().Uint64Var(&seq, "seq", 0, "the seq of the fork")
 	cmd.Flags().StringVar(&keep, "keep", "", "the hash of the entry to keep at --seq")
 	cmd.Flags().IntSliceVar(&assumeLost, "assume-lost", nil, "slot of a replica lost or restarted since the fork (repeatable); what it answered done is not known")
 	cmd.Flags().DurationVar(&settle, "settle-timeout", 30*time.Second, "how long to wait for the set to serve again and take the allowlist refresh")
 	cmd.Flags().Uint64Var(&lostHead, "lost-head", 0, "with --assume-lost: the highest seq a lost replica may have held; the allowlist refresh is written above it")
-	cmd.Flags().StringVar(&o.resolvePolicyKey, "policy-key", "", "policy private key file that signs the resolution and the allowlist refresh, in a set whose genesis names policy keys")
 	_ = cmd.MarkFlagRequired("seq")
 	_ = cmd.MarkFlagRequired("keep")
 	return cmd
@@ -132,7 +132,7 @@ func (o *options) resolve(ctx context.Context, out io.Writer, urls []string, seq
 		}
 		plan = &resolvePlan{Seq: seq, Keep: kept, Drop: drop, Held: held}
 	}
-	policyKey, err := o.policyKey()
+	policyKey, err := o.PolicyPrivateKey()
 	if err != nil {
 		return err
 	}
@@ -159,18 +159,6 @@ func (o *options) resolve(ctx context.Context, out io.Writer, urls []string, seq
 		return err
 	}
 	return o.savePlan(cluster, nil)
-}
-
-// policyKey is resolve --policy-key, nil when unset.
-func (o *options) policyKey() (*ecdsa.PrivateKey, error) {
-	if o.resolvePolicyKey == "" {
-		return nil, nil
-	}
-	key, err := cmdsutil.LoadOperatorKey(o.resolvePolicyKey)
-	if err != nil {
-		return nil, fmt.Errorf("--policy-key: %w", err)
-	}
-	return key, nil
 }
 
 // signResolutions signs reqs with a policy key and keeps those a replica of a
@@ -354,6 +342,10 @@ func (o *options) afterResolve(ctx context.Context, urls []string, held uint64, 
 	if err != nil {
 		return err
 	}
+	policyKey, err := o.PolicyPrivateKey()
+	if err != nil {
+		return err
+	}
 	parent := ctx
 	ctx, cancel := context.WithTimeout(ctx, settle)
 	defer cancel()
@@ -369,11 +361,11 @@ func (o *options) afterResolve(ctx context.Context, urls []string, held uint64, 
 				err = cerr
 				continue
 			}
-			if err = (&writer{o: o, url: url, client: client, key: key}).refreshPolicy(ctx, held); err == nil {
+			if err = (&writer{o: o, url: url, client: client, key: key, policyKey: policyKey}).refreshPolicy(ctx, held); err == nil {
 				return nil
 			}
 			// Local failures: another replica or another second changes nothing.
-			if errors.Is(err, errRecordNotSaved) || errors.Is(err, ErrRecordConflict) || errors.Is(err, errStateDir) {
+			if errors.Is(err, errRecordNotSaved) || errors.Is(err, ErrRecordConflict) || errors.Is(err, errStateDir) || errors.Is(err, errSigner) {
 				return err
 			}
 		}
@@ -405,41 +397,11 @@ func (w *writer) refreshPolicy(ctx context.Context, held uint64) error {
 			return nil
 		case state.PolicySeq > held:
 			return w.acknowledgeRefresh(ctx, state)
-		case state.PolicyKeys != nil:
-			if err := w.appendPolicy(ctx, state); err != nil {
-				return err
-			}
-			continue
 		}
 		if _, err := w.append(ctx, state, cdschain.TypePolicy, cdschain.Policy{Allowlist: state.Policy}); err != nil {
 			return err
 		}
 	}
-}
-
-// appendPolicy writes the allowlist refresh of a chain with policy keys,
-// signed with resolve --policy-key.
-func (w *writer) appendPolicy(ctx context.Context, state *cdschain.State) error {
-	key, err := w.o.policyKey()
-	if err != nil {
-		return err
-	}
-	if key == nil {
-		return errors.New("the chain names policy keys: pass --policy-key to sign the allowlist refresh")
-	}
-	payload, err := json.Marshal(cdschain.Policy{Allowlist: state.Policy})
-	if err != nil {
-		return err
-	}
-	e, err := state.SignPolicy(key, cdschain.TypePolicy, payload)
-	if err != nil {
-		return err
-	}
-	head, err := Submit(ctx, w.client, w.url, e)
-	if err != nil {
-		return err
-	}
-	return w.o.complete(state.Genesis, head)
 }
 
 // acknowledgeRefresh reconfirms the exact policy entry before saving its head.

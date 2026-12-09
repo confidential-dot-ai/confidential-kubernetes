@@ -2,6 +2,7 @@ package taattest
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,12 +25,15 @@ type LogSource interface {
 const (
 	logPath        = wellKnownPrefix + "/log"
 	caEvidencePath = wellKnownPrefix + "/ca-evidence"
+	manifestPath   = wellKnownPrefix + "/manifest"
 	// maxPublishedBytes bounds one answer of the Trust Authority: a chain page
 	// holds at most 32 entries of at most 2 MiB each, base64-encoded.
 	maxPublishedBytes = 32 << 22
 	// logPage is how many entries one page of the published chain holds, as
-	// a replica's /ha/chain pages do.
-	logPage = 32
+	// a replica's /ha/chain pages do. A page also holds at most
+	// maxLogPageBytes of entries, and at least one entry when any is held.
+	logPage         = 32
+	maxLogPageBytes = 4 << 20
 	// maxLogPages bounds the pages one refresh reads.
 	maxLogPages = 4096
 	// refreshAfter is how old the copy may grow before a request refreshes
@@ -125,7 +129,9 @@ func (p *publication) get(ctx context.Context, path string) ([]byte, error) {
 }
 
 // handleLog serves one page of the chain, from seq "from" (default 0), as a
-// replica serves it at /ha/chain.
+// replica serves it at /ha/chain. The chain carries the route manifest, so it
+// is public only with the routes, or when its genesis names policy keys: a
+// client of such a cluster verifies from the chain alone.
 func (s *Server) handleLog(w http.ResponseWriter, r *http.Request) {
 	from := uint64(0)
 	if q := r.URL.Query().Get("from"); q != "" {
@@ -140,11 +146,71 @@ func (s *Server) handleLog(w http.ResponseWriter, r *http.Request) {
 		s.unpublished(w, err)
 		return
 	}
-	page := []cdschain.Entry{}
-	if from < uint64(len(entries)) {
-		page = entries[from:min(from+logPage, uint64(len(entries)))]
+	if !s.cfg.PublishRoutes && !namesPolicyKeys(entries) {
+		http.Error(w, "this router publishes no chain", http.StatusNotFound)
+		return
 	}
-	s.servePublished(w, taha.Chain{Entries: page, Head: head})
+	s.servePublished(w, taha.Chain{Entries: logPageFrom(entries, from), Head: head})
+}
+
+// logPageFrom is the page of entries from seq from on.
+func logPageFrom(entries []cdschain.Entry, from uint64) []cdschain.Entry {
+	if from >= uint64(len(entries)) {
+		return []cdschain.Entry{}
+	}
+	page := entries[from:min(from+logPage, uint64(len(entries)))]
+	size := 0
+	for i, e := range page {
+		size += base64.StdEncoding.EncodedLen(len(e.Body)) + len(e.Sig)
+		if i > 0 && size > maxLogPageBytes {
+			return page[:i]
+		}
+	}
+	return page
+}
+
+// manifest is the answer at manifestPath.
+type manifest struct {
+	V     int            `json:"v"`
+	Seq   uint64         `json:"seq"`
+	Entry cdschain.Entry `json:"entry"`
+}
+
+// handleManifest serves the chain's newest policy entry, for inspection: a
+// client verifies the chain instead. A chain without policy keys has none.
+func (s *Server) handleManifest(w http.ResponseWriter, r *http.Request) {
+	_, entries, _, err := s.published.current(r.Context())
+	if err != nil {
+		s.unpublished(w, err)
+		return
+	}
+	if !namesPolicyKeys(entries) {
+		http.Error(w, "this cluster's chain names no policy keys", http.StatusNotFound)
+		return
+	}
+	for seq := len(entries) - 1; seq > 0; seq-- {
+		if b, err := entries[seq].Decode(); err == nil && b.Manifest != nil {
+			s.servePublished(w, manifest{V: 1, Seq: uint64(seq), Entry: entries[seq]})
+			return
+		}
+	}
+	http.Error(w, "the chain holds no policy entry", http.StatusNotFound)
+}
+
+// namesPolicyKeys reports whether the genesis of entries names policy keys.
+// The router checks nothing else of the chain it serves.
+func namesPolicyKeys(entries []cdschain.Entry) bool {
+	if len(entries) == 0 {
+		return false
+	}
+	b, err := entries[0].Decode()
+	if err != nil || b.Type != cdschain.TypeGenesis {
+		return false
+	}
+	var genesis struct {
+		PolicyKeys string `json:"policy_keys"`
+	}
+	return json.Unmarshal(b.Payload, &genesis) == nil && genesis.PolicyKeys != ""
 }
 
 // handleCAEvidence serves the Trust Authority's mesh CA evidence.

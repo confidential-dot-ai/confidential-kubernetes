@@ -14,6 +14,7 @@ import (
 	"golang.org/x/mod/semver"
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/cmdsutil"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/taconn"
 	haapi "github.com/confidential-dot-ai/confidential-kubernetes/internal/taha"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/cdschain"
 )
@@ -44,6 +45,7 @@ majority of the members run is refused without --force (U2).`,
 			})
 		},
 	}
+	taconn.BindPolicyKeyFlag(cmd.Flags(), &o.Options)
 	f := cmd.Flags()
 	f.StringVar(&newPin, "new-pin", "", "measurements document pinning the Trust Authority build to accept, as 'c8s ta config new' writes it")
 	f.StringVar(&version, "version", "", "release version of that build")
@@ -68,6 +70,7 @@ func newRaiseFloorCmd(o *options) *cobra.Command {
 			return o.writeBuilds(cmd.Context(), cmd.OutOrStdout(), force, func(current []cdschain.Build) []cdschain.Build { return above(current, to) })
 		},
 	}
+	taconn.BindPolicyKeyFlag(cmd.Flags(), &o.Options)
 	cmd.Flags().StringVar(&to, "to", "", "the new build floor")
 	cmd.Flags().BoolVar(&force, "force", false, forceUsage)
 	_ = cmd.MarkFlagRequired("to")
