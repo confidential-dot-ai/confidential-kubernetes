@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/volume"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/fileutil"
@@ -75,10 +76,10 @@ func (f FileRecords) Remove(podUID, volumeName string) error {
 	return nil
 }
 
-// List returns the records in the state directory. A file that does not decode
-// covers nothing this daemon can adopt, so the mapping it named is treated as
-// unrecorded. A file that cannot be read is an error: what it covers is not
-// known.
+// List returns the records in the state directory, at most one for a pod's
+// volume: a file that is not named for a pod's volume, does not decode, or
+// records another volume than its name says, is no record. A file named for a
+// volume that cannot be read is an error: what it covers is not known.
 func (f FileRecords) List() ([]Record, error) {
 	entries, err := os.ReadDir(f.Dir)
 	if err != nil {
@@ -86,7 +87,8 @@ func (f FileRecords) List() ([]Record, error) {
 	}
 	var out []Record
 	for _, e := range entries {
-		if e.IsDir() || filepath.Ext(e.Name()) != recordExt {
+		podUID, volumeName, named := recordNamed(e.Name())
+		if e.IsDir() || !named {
 			continue
 		}
 		data, err := os.ReadFile(filepath.Join(f.Dir, e.Name()))
@@ -94,7 +96,7 @@ func (f FileRecords) List() ([]Record, error) {
 			return nil, fmt.Errorf("volumed: read mount record %s: %w", e.Name(), err)
 		}
 		var rec Record
-		if json.Unmarshal(data, &rec) != nil {
+		if json.Unmarshal(data, &rec) != nil || rec.Pod.UID != podUID || rec.Volume != volumeName {
 			continue
 		}
 		out = append(out, rec)
@@ -114,6 +116,19 @@ func recordFile(podUID, volumeName string) (string, error) {
 		return "", fmt.Errorf("volumed: %w", err)
 	}
 	return podUID + "-" + volumeName + recordExt, nil
+}
+
+// recordNamed is the inverse of recordFile: it returns the pod and the volume
+// a record file is named for, and false for a name recordFile does not make.
+func recordNamed(file string) (string, string, bool) {
+	const uidLen = 36
+	stem, isRecord := strings.CutSuffix(file, recordExt)
+	if !isRecord || len(stem) <= uidLen || stem[uidLen] != '-' {
+		return "", "", false
+	}
+	podUID, volumeName := stem[:uidLen], stem[uidLen+1:]
+	name, err := recordFile(podUID, volumeName)
+	return podUID, volumeName, err == nil && name == file
 }
 
 // recordFor is the record of a live mount.

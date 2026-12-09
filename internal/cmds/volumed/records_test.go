@@ -11,10 +11,11 @@ import (
 
 // fakeRecords is an in-memory MountRecords whose writes can be made to fail.
 type fakeRecords struct {
-	mu      sync.Mutex
-	records map[string]Record
-	putErr  error
-	listErr error
+	mu        sync.Mutex
+	records   map[string]Record
+	putErr    error
+	listErr   error
+	removeErr error
 }
 
 func newRecords() *fakeRecords {
@@ -36,6 +37,9 @@ func (f *fakeRecords) Put(rec Record) error {
 func (f *fakeRecords) Remove(podUID, volumeName string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.removeErr != nil {
+		return f.removeErr
+	}
 	delete(f.records, mountKey(podUID, volumeName))
 	return nil
 }
@@ -170,11 +174,44 @@ func TestFileRecordsReportsARecordItCannotRead(t *testing.T) {
 	if err := recs.Put(testRecord()); err != nil {
 		t.Fatalf("put: %v", err)
 	}
-	if err := os.Symlink(filepath.Join(dir, "absent"), filepath.Join(dir, "unreadable"+recordExt)); err != nil {
+	unreadable, err := recordFile(testPodUID, "unreadable")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(dir, "absent"), filepath.Join(dir, unreadable)); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := recs.List(); err == nil {
 		t.Fatalf("list = %+v, want an error for the record that cannot be read", got)
+	}
+}
+
+// A copy of a record under another name could outlive the removal of the
+// record, so only the file named for the volume counts. A name that is no
+// volume's is not even read.
+func TestFileRecordsReadsARecordOnlyFromTheFileNamedForIt(t *testing.T) {
+	dir := t.TempDir()
+	recs := FileRecords{Dir: dir}
+	rec := testRecord()
+	if err := recs.Put(rec); err != nil {
+		t.Fatalf("put: %v", err)
+	}
+	record, err := recordFile(rec.Pod.UID, rec.Volume)
+	if err != nil {
+		t.Fatal(err)
+	}
+	anotherVolumes, err := recordFile(rec.Pod.UID, "another")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(filepath.Join(dir, record), filepath.Join(dir, anotherVolumes)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(dir, "absent"), filepath.Join(dir, "copy"+recordExt)); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := recs.List(); err != nil || len(got) != 1 {
+		t.Fatalf("list = %+v, err %v; want the record once", got, err)
 	}
 }
 

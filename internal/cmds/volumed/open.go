@@ -278,6 +278,10 @@ func (o *Opener) Open(ctx context.Context, req Request) error {
 	o.mu.Unlock()
 	defer o.removeIfStillOpening(m)
 
+	// With no mount of the volume, a record of it is stale.
+	if err := o.removeRecord(req.Pod.UID, req.Name); err != nil {
+		return err
+	}
 	if err := o.open(ctx, m, req.Blob, key); err != nil {
 		o.closeWhatIsLeft(ctx, m)
 		return err
@@ -565,7 +569,8 @@ func (o *Opener) finishClose(ctx context.Context, m *mount) bool {
 		m.stage = mountStuck
 		return false
 	}
-	o.removeRecord(m.pod.UID, m.name)
+	// A record that will not go is removed by the volume's next open.
+	_ = o.removeRecord(m.pod.UID, m.name)
 	o.removeMount(m)
 	return true
 }
@@ -672,7 +677,7 @@ func (o *Opener) takeRecorded(ctx context.Context, records []Record, mappings []
 	for _, rec := range records {
 		m, err := rec.mount()
 		if err != nil || !published[m.base()] {
-			o.removeRecord(rec.Pod.UID, rec.Volume)
+			_ = o.removeRecord(rec.Pod.UID, rec.Volume)
 			continue
 		}
 		o.adopt(ctx, m)
@@ -849,13 +854,12 @@ func (o *Opener) listRecords() ([]Record, error) {
 	return o.Records.List()
 }
 
-// removeRecord drops a record whose volume is no longer this daemon's concern.
-// A record that will not go is closed over at the next startup, which finds it
-// naming no mapping.
-func (o *Opener) removeRecord(podUID, volumeName string) {
-	if o.Records != nil {
-		_ = o.Records.Remove(podUID, volumeName)
+// removeRecord removes the record of the pod's volume, if there is one.
+func (o *Opener) removeRecord(podUID, volumeName string) error {
+	if o.Records == nil {
+		return nil
 	}
+	return o.Records.Remove(podUID, volumeName)
 }
 
 // Pods returns the distinct pods holding a volume, so teardown can ask which of

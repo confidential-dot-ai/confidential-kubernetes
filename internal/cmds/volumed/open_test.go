@@ -2982,3 +2982,46 @@ func TestVolumeOfReadsBackWhatMapperNameWrote(t *testing.T) {
 		}
 	}
 }
+
+// openerWithAStaleRecord has a record of a volume that no open of it wrote.
+func openerWithAStaleRecord(t *testing.T, ops *fakeOps) (*Opener, *fakeRecords) {
+	t.Helper()
+	o := testOpener(t, ops)
+	recs := newRecords()
+	o.Records = recs
+	if err := recs.Put(testRecord()); err != nil {
+		t.Fatal(err)
+	}
+	return o, recs
+}
+
+// A record of a volume the pod has no mount of is stale, so an open removes it
+// before it maps anything its commitment could be read against.
+func TestAnOpenRemovesAStaleRecordBeforeItBuilds(t *testing.T) {
+	ops := newOps()
+	o, recs := openerWithAStaleRecord(t, ops)
+	staleAtFirstStep := true
+	ops.afterCryptOpen = func() {
+		staleAtFirstStep = len(recs.all()) != 0
+	}
+
+	if err := o.Open(t.Context(), testRequest(t)); err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	if staleAtFirstStep {
+		t.Fatal("the stale record was there when the open mapped the device, want it removed first")
+	}
+}
+
+func TestAnOpenThatCannotRemoveAStaleRecordBuildsNothing(t *testing.T) {
+	ops := newOps()
+	o, recs := openerWithAStaleRecord(t, ops)
+	recs.removeErr = errors.New("the state directory is unwritable")
+
+	if err := o.Open(t.Context(), testRequest(t)); !errors.Is(err, recs.removeErr) {
+		t.Fatalf("open: got %v, want the remove's error", err)
+	}
+	if steps := ops.sequence(); steps != "" || o.Len() != 0 {
+		t.Fatalf("the open ran %q and holds %d volumes, want nothing built", steps, o.Len())
+	}
+}
