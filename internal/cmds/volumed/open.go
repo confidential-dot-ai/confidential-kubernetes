@@ -487,7 +487,7 @@ func (o *Opener) mappingGone(ctx context.Context, mapper string) bool {
 }
 
 // Reconciliation is what Adopt did to this node's C8s mappings: the volumes it
-// kept, the volumes and stray mappings it closed, and what refused to close.
+// kept, the stray mappings it closed, and what refused to close.
 type Reconciliation struct {
 	Adopted int
 	Closed  int
@@ -499,17 +499,17 @@ type Reconciliation struct {
 // Adopt reconciles the C8s mappings on this node with the records of the
 // volumed that opened them.
 //
-// A recorded mapping whose pod is still on the node is kept, and from here on
-// held and reaped exactly as if this process had opened it. Everything else
-// goes: a volume whose pod is gone, a mapping no record covers — after a node
-// reboot, or from a volumed that could not record its open — and a record
-// naming no mapping. Nothing else on a node reaps a mapping, and until it is
-// closed it holds the backing disk open.
+// A recorded mapping is kept, and from here on held and reaped exactly as if
+// this process had opened it, whether or not its pod is still on the node.
+// Everything else goes: a mapping no record covers — after a node reboot, or
+// from a volumed that could not record its open — and a record naming no
+// mapping. Nothing else on a node reaps a mapping, and until it is closed it
+// holds the backing disk open.
 //
-// INVARIANT: the kernel has the last word. A mapping something still has
-// mounted refuses to close, so a workload's volume cannot be pulled out from
-// under it even when the records say it should go. An unrecorded mapping that
-// refuses is held too (see takeLost).
+// INVARIANT: Adopt unmounts nothing. It closes only mappings no record covers,
+// and the kernel refuses to close a mapping something still has mounted, so a
+// workload's volume cannot be pulled out from under it. An unrecorded mapping
+// that refuses is held too (see takeLost).
 //
 // It returns an error, and changes nothing, when it cannot list the node's
 // mappings or read the records: without both it cannot tell whose a volume is.
@@ -524,16 +524,8 @@ func (o *Opener) Adopt(ctx context.Context, live PodLiveness) (Reconciliation, e
 	}
 
 	var out Reconciliation
-	taken := o.takeRecorded(ctx, records, mappings, live)
+	taken := o.takeRecorded(ctx, records, mappings)
 	out.Adopted = len(taken.held)
-	// Closing an adopted volume is the same teardown a pod that goes now gets.
-	for _, m := range taken.gone {
-		if !o.closeVolume(ctx, m.pod.UID, m.name) {
-			out.Stuck = append(out.Stuck, m.base())
-			continue
-		}
-		out.Closed++
-	}
 	strayClosed, refused := o.closeStray(ctx, mappings, taken.ours)
 	out.Rebuilt, refused = o.takeLost(ctx, refused, live)
 	out.Adopted += len(out.Rebuilt)
@@ -543,17 +535,15 @@ func (o *Opener) Adopt(ctx context.Context, live PodLiveness) (Reconciliation, e
 }
 
 // recorded is what the records said about this node's mappings: the mapper
-// names this Opener now owns, the volumes whose pod is still there and the
-// volumes to close.
+// names this Opener now owns and the volumes it holds.
 type recorded struct {
 	ours map[string]bool
 	held []*mount
-	gone []*mount
 }
 
 // takeRecorded holds every recorded volume whose mapping is still published,
 // dropping the records that cover nothing.
-func (o *Opener) takeRecorded(ctx context.Context, records []Record, mappings []string, live PodLiveness) recorded {
+func (o *Opener) takeRecorded(ctx context.Context, records []Record, mappings []string) recorded {
 	published := map[string]bool{}
 	for _, name := range mappings {
 		published[name] = true
@@ -568,11 +558,7 @@ func (o *Opener) takeRecorded(ctx context.Context, records []Record, mappings []
 		o.adopt(ctx, m)
 		taken.ours[m.base()] = true
 		taken.ours[mapperName(verityKind, m.pod.UID, m.name)] = true
-		if heldByLivePod(m, live) {
-			taken.held = append(taken.held, m)
-			continue
-		}
-		taken.gone = append(taken.gone, m)
+		taken.held = append(taken.held, m)
 	}
 	return taken
 }
@@ -696,15 +682,6 @@ func (o *Opener) hold(m *mount) bool {
 	}
 	o.mounts = append(o.mounts, m)
 	return true
-}
-
-// heldByLivePod reports whether a recorded volume's pod is still on the node.
-// A pod whose liveness cannot be determined counts as there: the reaper asks
-// again every sweep, while a volume torn down under a running workload does not
-// come back.
-func heldByLivePod(m *mount, live PodLiveness) bool {
-	alive, err := live.Live(m.pod)
-	return alive || err != nil
 }
 
 func (o *Opener) closeMapping(ctx context.Context, kind, mapper string) error {

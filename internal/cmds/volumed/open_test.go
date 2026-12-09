@@ -1185,9 +1185,10 @@ func TestAdoptKeepsARecordedVolumeWhosePodIsStillThere(t *testing.T) {
 	}
 }
 
-// A pod that went while no volumed ran has nobody to post its close, so startup
-// is where its volume is collected.
-func TestAdoptClosesARecordedVolumeWhosePodHasGone(t *testing.T) {
+// A pod that went while no volumed ran has nobody to post its close. Adopt
+// keeps its volume, and the reaper closes it by its own rule: once it has found
+// the pod gone at ConfirmGone sweeps in a row.
+func TestAdoptKeepsAVolumeWhosePodHasGoneUntilTheReaperConfirmsThePodGone(t *testing.T) {
 	ops := newOps()
 	first := testOpener(t, ops)
 	first.Records = newRecords()
@@ -1196,18 +1197,45 @@ func TestAdoptClosesARecordedVolumeWhosePodHasGone(t *testing.T) {
 	}
 
 	restarted := restart(first, ops)
-	got := mustAdopt(t, restarted, livenessFor{})
-	if got.Adopted != 0 || got.Closed != 1 || len(got.Stuck) != 0 {
-		t.Fatalf("adopted %d, closed %d, stuck %v; want the volume closed", got.Adopted, got.Closed, got.Stuck)
+	podGone := livenessFor{}
+	got := mustAdopt(t, restarted, podGone)
+	if got.Adopted != 1 || got.Closed != 0 || len(got.Stuck) != 0 {
+		t.Fatalf("adopted %d, closed %d, stuck %v; want the volume kept for the reaper", got.Adopted, got.Closed, got.Stuck)
+	}
+	reaper := &Reaper{Opener: restarted, Liveness: podGone, ConfirmGone: 2}
+	if n := reaper.Sweep(t.Context()); n != 0 {
+		t.Fatalf("the first sweep closed %d volumes, want it to wait for a second reading", n)
+	}
+	if n := reaper.Sweep(t.Context()); n != 1 {
+		t.Fatalf("the second sweep closed %d volumes, want the gone pod's one", n)
 	}
 	if c, v, m := ops.leaked(); c != 0 || v != 0 || m != 0 {
 		t.Errorf("leaked crypt=%d verity=%d mounts=%d", c, v, m)
 	}
-	if restarted.Len() != 0 {
-		t.Errorf("a gone pod's volume was adopted")
-	}
 	if recs := first.Records.(*fakeRecords).all(); len(recs) != 0 {
 		t.Errorf("records %+v outlived the volume", recs)
+	}
+}
+
+// A startup reading that a pod is gone may be wrong, so Adopt leaves the pod's
+// volume mounted and its mappings open; only the reaper decides the pod is gone.
+func TestAdoptDoesNotUnmountTheVolumeOfAPodThatReadsGone(t *testing.T) {
+	ops := newOps()
+	first := testOpener(t, ops)
+	first.Records = newRecords()
+	req := testRequest(t)
+	if err := first.Open(t.Context(), req); err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	ops.refuseInUse = true
+	target := first.Targets.Path(req.Pod.UID, KubeVolumeName(req.Name))
+
+	mustAdopt(t, restart(first, ops), livenessFor{})
+	if !ops.mounted[target] {
+		t.Fatalf("Adopt unmounted the volume, want it left mounted; calls %s", ops.sequence())
+	}
+	if c, v, m := ops.leaked(); c != 1 || v != 1 || m != 1 {
+		t.Fatalf("crypt=%d verity=%d mounts=%d after Adopt, want the volume left open", c, v, m)
 	}
 }
 
