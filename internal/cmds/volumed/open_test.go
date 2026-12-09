@@ -49,8 +49,6 @@ type fakeOps struct {
 	afterCryptOpen  func()
 	beforeUnmount   func()
 	afterCryptClose func()
-	// beforeCryptClose fires as a crypt mapping's close starts.
-	beforeCryptClose func()
 }
 
 // errMappingExists is device-mapper refusing a second mapping of one name.
@@ -122,9 +120,6 @@ func (f *fakeOps) CryptOpen(ctx context.Context, device, mapper string, key []by
 }
 
 func (f *fakeOps) CryptClose(ctx context.Context, mapper string) error {
-	if f.beforeCryptClose != nil {
-		f.beforeCryptClose()
-	}
 	if err := f.ctxErr(ctx); err != nil {
 		return err
 	}
@@ -2339,8 +2334,8 @@ func TestAdoptHoldsAMountedVolumeWhoseRecordIsLost(t *testing.T) {
 	if got.Adopted != 1 || got.Closed != 0 || len(got.Stuck) != 0 {
 		t.Fatalf("adopted %d, closed %d, stuck %v; want the mounted volume held", got.Adopted, got.Closed, got.Stuck)
 	}
-	if want := []string{mapperName(cryptKind, testPodUID, req.Name)}; !slices.Equal(got.Rebuilt, want) {
-		t.Fatalf("rebuilt = %v, want %v named as held without a record", got.Rebuilt, want)
+	if want := []string{mapperName(cryptKind, testPodUID, req.Name)}; !slices.Equal(got.WithoutCommitment, want) {
+		t.Fatalf("without a commitment = %v, want %v named as held without a record", got.WithoutCommitment, want)
 	}
 	if pods := restarted.Pods(); len(pods) != 1 || pods[0] != testPod(testPodUID) {
 		t.Fatalf("pods = %+v, want the volume's pod with its cgroup", pods)
@@ -2481,16 +2476,15 @@ func TestARebuiltVolumeIsNotOpenAtAPathThatOnlySitsOnItsFilesystem(t *testing.T)
 	}
 }
 
-// A volume is rebuilt only from a kernel view that is whole and makes sense.
-// Anything else stays as it was found, and is reported.
-func TestAdoptLeavesAloneWhatItCannotRebuild(t *testing.T) {
+// A pod's volume is held whatever its stack looks like, so its pod or the
+// reaper can close it.
+func TestAdoptHoldsAStackItCannotMakeSenseOf(t *testing.T) {
 	crypt := mapperName(cryptKind, testPodUID, "weights")
 	verity := mapperName(verityKind, testPodUID, "weights")
 	tests := []struct {
 		name    string
 		request func(*testing.T) Request
 		arrange func(ops *fakeOps)
-		stuck   int
 	}{
 		{
 			name:    "the kernel does not say what the mapping sits on",
@@ -2498,7 +2492,6 @@ func TestAdoptLeavesAloneWhatItCannotRebuild(t *testing.T) {
 			arrange: func(ops *fakeOps) {
 				ops.kernelErr = errors.New("sysfs is unreadable")
 			},
-			stuck: 1,
 		},
 		{
 			name:    "a verity layer over a writable crypt mapping",
@@ -2506,7 +2499,6 @@ func TestAdoptLeavesAloneWhatItCannotRebuild(t *testing.T) {
 			arrange: func(ops *fakeOps) {
 				ops.cryptRO[crypt] = false
 			},
-			stuck: 2,
 		},
 		{
 			name:    "a read-only crypt mapping left without its verity layer",
@@ -2516,7 +2508,6 @@ func TestAdoptLeavesAloneWhatItCannotRebuild(t *testing.T) {
 				clear(ops.mountSource)
 				ops.failOn = "CryptClose"
 			},
-			stuck: 1,
 		},
 		{
 			name:    "a mapping that sits on another mapping",
@@ -2524,7 +2515,6 @@ func TestAdoptLeavesAloneWhatItCannotRebuild(t *testing.T) {
 			arrange: func(ops *fakeOps) {
 				ops.verityLower[verity] = "/dev/mapper/another"
 			},
-			stuck: 1,
 		},
 		{
 			name:    "a verity layer that is not on the volume's crypt mapping",
@@ -2533,7 +2523,6 @@ func TestAdoptLeavesAloneWhatItCannotRebuild(t *testing.T) {
 				ops.verityLower[verity] = "/dev/vdq"
 				ops.failOn = "CryptClose"
 			},
-			stuck: 2,
 		},
 		{
 			name:    "a mount path that cannot be looked at",
@@ -2541,7 +2530,6 @@ func TestAdoptLeavesAloneWhatItCannotRebuild(t *testing.T) {
 			arrange: func(ops *fakeOps) {
 				ops.mountedErr = errors.New("the target cannot be read")
 			},
-			stuck: 2,
 		},
 	}
 	for _, tc := range tests {
@@ -2551,34 +2539,17 @@ func TestAdoptLeavesAloneWhatItCannotRebuild(t *testing.T) {
 			tc.arrange(ops)
 
 			got := mustAdopt(t, restarted, podIsThere)
-			if got.Adopted != 0 || len(got.Stuck) != tc.stuck || restarted.Len() != 0 {
-				t.Fatalf("adopted %d, stuck %v, holding %d; want its %d mappings only reported", got.Adopted, got.Stuck, restarted.Len(), tc.stuck)
+			if got.Adopted != 1 || len(got.Stuck) != 0 || restarted.Len() != 1 {
+				t.Fatalf("adopted %d, stuck %v, holding %d; want the volume held", got.Adopted, got.Stuck, restarted.Len())
 			}
 		})
 	}
 }
 
-// The kernel has the last word: a mapping it removed, though its close
-// reported a failure, is no volume to hold.
-func TestAdoptHoldsNoVolumeWhoseMappingWentThoughItsCloseFailed(t *testing.T) {
-	ops := newOps()
-	req := testMutableRequest(t)
-	restarted := openAndLoseTheRecord(t, ops, testOpener(t, ops), req)
-	unmountBehindVolumed(ops, restarted, req, "")
-	ops.failOn = "CryptClose"
-	ops.beforeCryptClose = func() {
-		delete(ops.cryptOpen, mapperName(cryptKind, req.Pod.UID, req.Name))
-	}
-
-	got := mustAdopt(t, restarted, podIsThere)
-	if got.Adopted != 0 || restarted.Len() != 0 {
-		t.Fatalf("adopted %d, holding %d; want no volume held for a mapping the kernel no longer has", got.Adopted, restarted.Len())
-	}
-}
-
-// A stray mapping named for a volume the pod already has a mount of does not
-// displace that mount, which still has its commitment.
-func TestAdoptKeepsARecordedVolumeOverAStrayMappingOfTheSameName(t *testing.T) {
+// A stray mapping named for a recorded volume is one more layer of that volume.
+// The record was not written for those layers, so its commitment is withheld
+// and the pod's repeated open is refused.
+func TestAdoptTakesAStrayMappingOfAVolumesNameIntoTheVolumeWithoutItsCommitment(t *testing.T) {
 	ops := newOps()
 	first := testOpener(t, ops)
 	first.Records = newRecords()
@@ -2593,11 +2564,11 @@ func TestAdoptKeepsARecordedVolumeOverAStrayMappingOfTheSameName(t *testing.T) {
 
 	restarted := restart(first, ops)
 	got := mustAdopt(t, restarted, podIsThere)
-	if got.Adopted != 1 || len(got.Stuck) != 1 || got.Stuck[0] != stray {
-		t.Fatalf("adopted %d, stuck %v; want the recorded volume kept and the stray reported", got.Adopted, got.Stuck)
+	if got.Adopted != 1 || len(got.Stuck) != 0 {
+		t.Fatalf("adopted %d, stuck %v; want the stray held with the recorded volume", got.Adopted, got.Stuck)
 	}
-	if err := restarted.Open(t.Context(), req); err != nil {
-		t.Fatalf("the recorded volume's repeated open: %v", err)
+	if err := restarted.Open(t.Context(), req); !errors.Is(err, ErrNotAuthorized) {
+		t.Fatalf("the recorded volume's repeated open: got %v, want ErrNotAuthorized", err)
 	}
 }
 

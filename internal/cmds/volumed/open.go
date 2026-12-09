@@ -115,9 +115,9 @@ const (
 
 // mount is a volume from the start of its open to the end of its close. The
 // commitment is what a second caller must reproduce to be handed the same
-// mapping; a mount rebuilt without its record has the zero one, which no caller
-// reproduces. The device and mode are kept so an open that would mount the
-// same device unsafely is refused (see ErrVolumeInUse).
+// mapping; a mount adopted without a record of its layers has the zero one,
+// which no caller reproduces. The device and mode are kept so an open that would
+// mount the same device unsafely is refused (see ErrVolumeInUse).
 type mount struct {
 	pod         PodCgroup
 	name        string
@@ -127,9 +127,9 @@ type mount struct {
 	unencrypted bool
 
 	// built counts the layers, the device's first, that teardown closes: the
-	// ones the open built, or the whole stack when the mount may hold more, as a
-	// recorded or rebuilt mount does and a failed open that left its base mapping
-	// behind. It is final before the mount is held.
+	// ones the open built, or the whole stack when the mount may hold more, as an
+	// adopted mount does and a failed open that left its base mapping behind. It
+	// is final before the mount is held.
 	built int
 
 	// Opener.mu guards the writes of stage and target.
@@ -142,8 +142,8 @@ type mount struct {
 // unless the volume is unencrypted, then the verity mapping unless it is
 // mutable.
 //
-// INVARIANT: there is at least one. No blob, record or rebuild describes a
-// volume that is both unencrypted and mutable.
+// INVARIANT: there is at least one. No blob describes, and no set of listed
+// mappings makes, a volume that is both unencrypted and mutable.
 func (m *mount) layers() []layer {
 	var stack []layer
 	if !m.unencrypted {
@@ -197,8 +197,8 @@ type Opener struct {
 	// MaxMounts caps the volumes at any stage, opens in flight included; zero
 	// means DefaultMaxMounts.
 	MaxMounts int
-	// Records persists what is open across this daemon's own restart; nil
-	// keeps no records, and nothing then survives a restart.
+	// Records keeps each open volume's commitment across this daemon's own
+	// restart; nil keeps none, and every repeated open is then refused after one.
 	Records MountRecords
 
 	mu sync.Mutex
@@ -617,85 +617,19 @@ type Reconciliation struct {
 	Adopted int
 	Closed  int
 	Stuck   []string
-	// Rebuilt names the base mappings of the volumes held without a record.
-	Rebuilt []string
+	// WithoutCommitment names the base mappings of the volumes held open
+	// without one.
+	WithoutCommitment []string
 }
 
-// Adopt reconciles the C8s mappings on this node with the records of the
-// volumed that opened them.
-//
-// A recorded mapping is kept, and from here on held and reaped exactly as if
-// this process had opened it, whether or not its pod is still on the node.
-// Everything else goes: a mapping no record covers — after a node reboot, or
-// from a volumed that could not record its open — and a record naming no
-// mapping. Nothing else on a node reaps a mapping, and until it is closed it
-// holds the backing disk open.
-//
-// INVARIANT: Adopt unmounts nothing. It closes only mappings no record covers,
-// and the kernel refuses to close a mapping something still has mounted, so a
-// workload's volume cannot be pulled out from under it. An unrecorded mapping
-// that refuses is held too (see takeLost).
-//
-// It returns an error, and changes nothing, when it cannot list the node's
-// mappings or read the records: without both it cannot tell whose a volume is.
-func (o *Opener) Adopt(ctx context.Context, live PodLiveness) (Reconciliation, error) {
-	mappings, err := o.Ops.Mappings(ctx)
-	if err != nil {
-		return Reconciliation{}, err
-	}
-	records, err := o.listRecords()
-	if err != nil {
-		return Reconciliation{}, err
-	}
-
-	var out Reconciliation
-	taken := o.takeRecorded(ctx, records, mappings)
-	out.Adopted = len(taken.held)
-	strayClosed, refused := o.closeStray(ctx, mappings, taken.ours)
-	out.Rebuilt, refused = o.takeLost(ctx, refused, live)
-	out.Adopted += len(out.Rebuilt)
-	out.Closed += strayClosed
-	out.Stuck = append(out.Stuck, refused...)
-	return out, nil
-}
-
-// recorded is what the records said about this node's mappings: the mapper
-// names this Opener now owns and the volumes it holds.
-type recorded struct {
-	ours map[string]bool
-	held []*mount
-}
-
-// takeRecorded holds every recorded volume whose mapping is still published,
-// dropping the records that cover nothing.
-func (o *Opener) takeRecorded(ctx context.Context, records []Record, mappings []string) recorded {
-	published := map[string]bool{}
-	for _, name := range mappings {
-		published[name] = true
-	}
-	taken := recorded{ours: map[string]bool{}}
-	for _, rec := range records {
-		m, err := rec.mount()
-		if err != nil || !published[m.base()] {
-			_ = o.removeRecord(rec.Pod.UID, rec.Volume)
-			continue
-		}
-		o.adopt(ctx, m)
-		taken.ours[m.base()] = true
-		taken.ours[mapperName(verityKind, m.pod.UID, m.name)] = true
-		taken.held = append(taken.held, m)
-	}
-	return taken
-}
-
-// closeStray closes the C8s mappings this Opener does not own.
-func (o *Opener) closeStray(ctx context.Context, mappings []string, ours map[string]bool) (int, []string) {
+// closeStray closes the C8s mappings among those named for no pod's volume.
+func (o *Opener) closeStray(ctx context.Context, notVolumes []string) (int, []string) {
 	var stray []layer
 	// verity is stacked on crypt and holds it open, so it goes first.
-	for _, name := range notOurs(mappings, ours, verityKind) {
+	for _, name := range ofKind(notVolumes, verityKind) {
 		stray = append(stray, verityMapping{name: name})
 	}
-	for _, name := range notOurs(mappings, ours, cryptKind) {
+	for _, name := range ofKind(notVolumes, cryptKind) {
 		stray = append(stray, cryptMapping{name: name})
 	}
 	closed := 0
@@ -710,105 +644,16 @@ func (o *Opener) closeStray(ctx context.Context, mappings []string, ours map[str
 	return closed, stuck
 }
 
-// notOurs returns the C8s mappings of a kind that this Opener does not own.
-func notOurs(mappings []string, ours map[string]bool, kind string) []string {
+// ofKind returns the C8s mappings of a kind.
+func ofKind(mappings []string, kind string) []string {
 	prefix := "c8s-" + kind + "-"
 	var names []string
 	for _, name := range mappings {
-		if !ours[name] && strings.HasPrefix(name, prefix) {
+		if strings.HasPrefix(name, prefix) {
 			names = append(names, name)
 		}
 	}
 	return names
-}
-
-// takeLost holds the volumes behind mappings no record covers that the kernel
-// would not close, as it will not while one is mounted. Each is rebuilt from
-// the kernel's view alone. From here on it claims its device and is closed by
-// its pod or the reaper like any other, but its pod's repeated open is
-// refused: the commitment went with the record. It returns the base mappings
-// of those it holds, and the mappings it could not rebuild a volume from.
-func (o *Opener) takeLost(ctx context.Context, refused []string, live PodLiveness) ([]string, []string) {
-	var held, stuck []string
-	seen := map[[2]string]bool{}
-	for _, mapper := range refused {
-		podUID, name, ok := volumeOf(mapper)
-		if !ok {
-			stuck = append(stuck, mapper)
-			continue
-		}
-		if seen[[2]string{podUID, name}] {
-			continue
-		}
-		seen[[2]string{podUID, name}] = true
-		crypt := slices.Contains(refused, mapperName(cryptKind, podUID, name))
-		verity := slices.Contains(refused, mapperName(verityKind, podUID, name))
-		if m, ok := o.rebuild(ctx, podUID, name, crypt, verity, live); ok && o.hold(m) {
-			held = append(held, m.base())
-			continue
-		}
-		if verity {
-			stuck = append(stuck, mapperName(verityKind, podUID, name))
-		}
-		if crypt {
-			stuck = append(stuck, mapperName(cryptKind, podUID, name))
-		}
-	}
-	return held, stuck
-}
-
-// rebuild describes the volume a pod's unrecorded mappings make up, from what
-// the kernel says of them, and reports whether it could.
-//
-// INVARIANT: the mount gets a target only when its own filesystem is mounted
-// there, so closing it unmounts nothing else.
-func (o *Opener) rebuild(ctx context.Context, podUID, name string, crypt, verity bool, live PodLiveness) (*mount, bool) {
-	m := &mount{
-		pod:         podByUID(live, podUID),
-		name:        name,
-		mutable:     !verity,
-		unencrypted: !crypt,
-		stage:       mountStuck,
-	}
-	disk, top, ok := o.stackOf(ctx, m)
-	if !ok {
-		return nil, false
-	}
-	target := o.Targets.Path(podUID, KubeVolumeName(name))
-	dev, mounted, err := o.Ops.MountedDevice(ctx, target)
-	if err != nil {
-		return nil, false
-	}
-	m.device = disk
-	m.built = len(m.layers())
-	if mounted && dev == top.Dev {
-		m.target = target
-		m.stage = mountPublished
-	}
-	return m, true
-}
-
-// stackOf returns the disk under a rebuilt mount and the mapping its
-// filesystem is on, and reports whether the kernel has the stack as volumed
-// builds one: the base on a disk, writable only for a mutable volume, and any
-// verity layer above it on that base.
-func (o *Opener) stackOf(ctx context.Context, m *mount) (string, Mapping, bool) {
-	base, ok := o.readMapping(ctx, m.base())
-	if !ok || base.ReadOnly == m.mutable || strings.HasPrefix(base.Lower, mapperDir+"/") {
-		return "", Mapping{}, false
-	}
-	if m.top() == m.base() {
-		return base.Lower, base, true
-	}
-	top, ok := o.readMapping(ctx, m.top())
-	return base.Lower, top, ok && top.Lower == devPath(m.base())
-}
-
-// readMapping returns what the kernel says of a mapping, and reports whether
-// the kernel has it and could say.
-func (o *Opener) readMapping(ctx context.Context, mapper string) (Mapping, bool) {
-	mapping, found, err := o.Ops.MappingOf(ctx, mapper)
-	return mapping, err == nil && found
 }
 
 // podByUID is the pod with its cgroup, when the node shows one for it. Without
@@ -818,33 +663,6 @@ func podByUID(live PodLiveness, podUID string) PodCgroup {
 		return pod
 	}
 	return PodCgroup{UID: podUID}
-}
-
-// hold takes a rebuilt mount, unless the pod already has one of the volume.
-func (o *Opener) hold(m *mount) bool {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	if o.mountOf(m.pod.UID, m.name) != nil {
-		return false
-	}
-	o.mounts = append(o.mounts, m)
-	return true
-}
-
-// adopt holds a mapping an earlier volumed opened. One whose volume is no
-// longer mounted is held as stuck: an earlier close got as far as the unmount.
-func (o *Opener) adopt(ctx context.Context, m *mount) {
-	stage := mountPublished
-	if _, mounted, err := o.Ops.MountedDevice(ctx, m.target); err == nil && !mounted {
-		stage = mountStuck
-	}
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	if recordedTwice := o.heldMount(m.pod.UID, m.name); recordedTwice != nil {
-		o.removeMount(recordedTwice)
-	}
-	m.stage = stage
-	o.mounts = append(o.mounts, m)
 }
 
 func (o *Opener) listRecords() ([]Record, error) {
@@ -879,7 +697,7 @@ func (o *Opener) Pods() []PodCgroup {
 			out = append(out, m.pod)
 			continue
 		}
-		// A volume rebuilt without its record may lack the pod's cgroup path.
+		// A volume adopted while its pod's cgroup was not found lacks the path.
 		if out[i].Path == "" {
 			out[i] = m.pod
 		}

@@ -62,7 +62,7 @@ caller says about itself.`,
 	// No default: the records must land on a host path that outlives the
 	// daemon, and where that is mounted is a deployment decision.
 	f.StringVar(&cfg.stateDir, "state-dir", "",
-		"directory holding one record per open volume, read at startup to keep a live pod's volume mounted (required)")
+		"directory holding one record per open volume, read at startup to answer a pod's repeated open of it (required)")
 	f.StringVar(&cfg.kubeletRoot, "kubelet-root", "/var/lib/kubelet", "kubelet's root directory, holding per-pod volume directories")
 	f.StringVar(&cfg.cgroupRoot, "cgroup-root", DefaultCgroupRoot, "cgroup mount, where a pod's slice going away is what triggers teardown")
 	f.DurationVar(&cfg.reapInterval, "reap-interval", DefaultReapInterval, "how often to tear down volumes whose pod has gone")
@@ -109,9 +109,8 @@ func runNode(ctx context.Context, cfg config) error {
 	}
 	defer l.Close()
 
-	// Volumes an earlier volumed opened are still mounted, and the mappings of
-	// pods that have gone hold their backing disks open. Reconcile both against
-	// the records before serving.
+	// Volumes an earlier volumed opened are still mounted. Hold them before
+	// serving, so that their pods and the reaper can close them.
 	r, err := opener.Adopt(ctx, liveness)
 	if err != nil {
 		return fmt.Errorf("reconcile the volumes of an earlier volumed: %w", err)
@@ -119,8 +118,8 @@ func runNode(ctx context.Context, cfg config) error {
 	if r.Adopted > 0 || r.Closed > 0 || len(r.Stuck) > 0 {
 		slog.Info("reconciled the mappings of an earlier volumed",
 			"adopted", r.Adopted, "closed", r.Closed, "still_in_use", r.Stuck)
-		for _, mapper := range r.Rebuilt {
-			slog.Warn("holding a volume whose record is lost; its pod cannot open it again", "mapping", mapper)
+		for _, mapper := range r.WithoutCommitment {
+			slog.Warn("holding an open volume with no usable commitment; its pod cannot open it again", "mapping", mapper)
 		}
 	}
 

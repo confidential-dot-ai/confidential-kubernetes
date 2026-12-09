@@ -16,9 +16,9 @@ import (
 )
 
 // Record is what volumed remembers about one volume it opened, in the state
-// directory that outlives the process. Without it the next volumed would close
-// a mapping under the pod still using it, because device-mapper state alone
-// does not say which pod a mapping belongs to.
+// directory that outlives the process. The next volumed takes from it the
+// commitment of the open, which the kernel does not keep, to answer the pod's
+// repeated open.
 type Record struct {
 	Volume  string    `json:"volume"`
 	Pod     PodCgroup `json:"pod"`
@@ -145,36 +145,21 @@ func recordFor(m *mount) Record {
 	}
 }
 
-// mount rebuilds the live volume a record describes, so an adopted mapping is
-// held exactly like one this process opened. Every field is checked, because a
-// record decides what cryptsetup is asked to close and where a mount is
-// unmounted from.
-func (r Record) mount() (*mount, error) {
-	if _, err := recordFile(r.Pod.UID, r.Volume); err != nil {
-		return nil, err
-	}
-	if r.Unencrypted && r.Mutable {
-		return nil, fmt.Errorf("volumed: record for %s is mutable and unencrypted", r.Volume)
-	}
-	m := &mount{
-		pod:         r.Pod,
-		name:        r.Volume,
-		device:      r.Device,
-		mutable:     r.Mutable,
-		unencrypted: r.Unencrypted,
-		target:      r.Target,
-	}
-	if r.Mapper != m.base() {
-		return nil, fmt.Errorf("volumed: record mapper %q is not %s's mapping", r.Mapper, r.Volume)
-	}
-	if r.Device == "" || r.Target == "" {
-		return nil, fmt.Errorf("volumed: record for %s names no device or target", r.Volume)
+// commitmentFor is the record's commitment, when the record was written for
+// m's layers and holds one; otherwise it is the zero commitment.
+func (r Record) commitmentFor(m *mount) [sha256.Size]byte {
+	var out [sha256.Size]byte
+	if !r.describesLayersOf(m) {
+		return out
 	}
 	commitment, err := hex.DecodeString(r.Commitment)
 	if err != nil || len(commitment) != sha256.Size {
-		return nil, fmt.Errorf("volumed: record for %s has no usable commitment", r.Volume)
+		return out
 	}
-	m.built = len(m.layers())
-	copy(m.commitment[:], commitment)
-	return m, nil
+	copy(out[:], commitment)
+	return out
+}
+
+func (r Record) describesLayersOf(m *mount) bool {
+	return r.Mutable == m.mutable && r.Unencrypted == m.unencrypted
 }
