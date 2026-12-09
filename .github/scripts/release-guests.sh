@@ -24,8 +24,8 @@ repository=confidential-dot-ai/confidential-kubernetes
 registry=ghcr.io/confidential-dot-ai/guests
 issuer=https://token.actions.githubusercontent.com
 guest_signer=https://github.com/confidential-dot-ai/confidential-kubernetes/.github/workflows/c8s-image-publish.yml@refs/heads/main
-statement=guest-statement.json
-bundle=guest-statement.sigstore.json
+statement='guest-statement.json'
+bundle='guest-statement.sigstore.json'
 # One per confos push of a release build, named <guest><alias suffix>.
 pushes=(worker-tdx worker-tdx-kubevirt worker-sev-snp worker-sev-snp-kubevirt ta ta-kubevirt)
 # Raw guest pushes whose manifest.json blob is published alongside guest-statement.json.
