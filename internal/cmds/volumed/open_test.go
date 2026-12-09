@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"os"
 	"path/filepath"
 	"slices"
@@ -48,6 +49,8 @@ type fakeOps struct {
 	afterCryptOpen  func()
 	beforeUnmount   func()
 	afterCryptClose func()
+	// beforeCryptClose fires as a crypt mapping's close starts.
+	beforeCryptClose func()
 }
 
 // errMappingExists is device-mapper refusing a second mapping of one name.
@@ -119,6 +122,9 @@ func (f *fakeOps) CryptOpen(ctx context.Context, device, mapper string, key []by
 }
 
 func (f *fakeOps) CryptClose(ctx context.Context, mapper string) error {
+	if f.beforeCryptClose != nil {
+		f.beforeCryptClose()
+	}
 	if err := f.ctxErr(ctx); err != nil {
 		return err
 	}
@@ -190,9 +196,9 @@ func (f *fakeOps) inUse(mapper string) bool {
 	return false
 }
 
-// ListMappings answers from what is open, the way the kernel does: a mapping
-// is listed until something closes it.
-func (f *fakeOps) ListMappings(ctx context.Context) ([]string, error) {
+// Mappings answers from what is open, the way the kernel does: a mapping is
+// listed until something closes it.
+func (f *fakeOps) Mappings(ctx context.Context) ([]string, error) {
 	if err := f.ctxErr(ctx); err != nil {
 		return nil, err
 	}
@@ -214,46 +220,48 @@ func (f *fakeOps) ListMappings(ctx context.Context) ([]string, error) {
 	return out, nil
 }
 
-func (f *fakeOps) MappingActive(_ context.Context, mapper string) (bool, error) {
+func (f *fakeOps) MappingOf(_ context.Context, mapper string) (Mapping, bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.kernelErr != nil {
-		return false, f.kernelErr
+		return Mapping{}, false, f.kernelErr
 	}
-	return f.cryptOpen[mapper] || f.verityOpen[mapper], nil
+	if f.cryptOpen[mapper] {
+		crypt := Mapping{
+			Dev:      fakeDev(devPath(mapper)),
+			Lower:    f.cryptLower[mapper],
+			ReadOnly: f.cryptRO[mapper],
+		}
+		return crypt, true, nil
+	}
+	if f.verityOpen[mapper] {
+		verity := Mapping{
+			Dev:      fakeDev(devPath(mapper)),
+			Lower:    f.verityLower[mapper],
+			ReadOnly: true,
+		}
+		return verity, true, nil
+	}
+	return Mapping{}, false, nil
 }
 
-func (f *fakeOps) Mounted(_ context.Context, target string) (bool, error) {
+func (f *fakeOps) MountedDevice(_ context.Context, target string) (uint64, bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.mountedErr != nil {
-		return false, f.mountedErr
+		return 0, false, f.mountedErr
 	}
-	return f.mounted[target], nil
+	if !f.mounted[target] {
+		return fakeDev(f.mountSource[filepath.Dir(target)]), false, nil
+	}
+	return fakeDev(f.mountSource[target]), true, nil
 }
 
-func (f *fakeOps) MappingLower(_ context.Context, mapper string) (string, bool, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.kernelErr != nil {
-		return "", false, f.kernelErr
-	}
-	if device, ok := f.cryptLower[mapper]; ok {
-		return device, f.cryptRO[mapper], nil
-	}
-	if f.verityOpen[mapper] && f.verityLower[mapper] != "" {
-		return f.verityLower[mapper], true, nil
-	}
-	return "", false, errors.New("the kernel has no such mapping")
-}
-
-func (f *fakeOps) MountedFrom(_ context.Context, mapper, target string) (bool, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.mountedErr != nil {
-		return false, f.mountedErr
-	}
-	return f.mountSource[target] == devPath(mapper), nil
+// fakeDev is the device number the fake gives the device at path.
+func fakeDev(path string) uint64 {
+	h := fnv.New64a()
+	h.Write([]byte(path))
+	return h.Sum64()
 }
 
 func (f *fakeOps) MountRO(ctx context.Context, source string, target *os.File, fsType string) error {
@@ -2331,6 +2339,27 @@ func TestClosingARebuiltVolumeUnmountsNothingElse(t *testing.T) {
 	}
 }
 
+// A pod path that only sits on the volume's filesystem is no mount of it, so
+// the rebuilt volume is not held as open: the pod's next open retries its close.
+func TestARebuiltVolumeIsNotOpenAtAPathThatOnlySitsOnItsFilesystem(t *testing.T) {
+	ops := newOps()
+	req := testRequest(t)
+	restarted := openAndLoseTheRecord(t, ops, testOpener(t, ops), req)
+	target := unmountBehindVolumed(ops, restarted, req, "")
+	parent := filepath.Dir(target)
+	ops.mounted[parent] = true
+	ops.mountSource[parent] = devPath(mapperName(verityKind, testPodUID, req.Name))
+	ops.failOn = "VerityClose"
+	mustAdopt(t, restarted, podIsThere)
+	ops.failOn = ""
+	before := len(ops.calls)
+
+	err := restarted.Open(t.Context(), req)
+	if steps := ops.calls[before:]; !slices.Contains(steps, "VerityClose") {
+		t.Fatalf("open: %v, steps = %v; want the rebuilt volume's close retried", err, steps)
+	}
+}
+
 // A volume is rebuilt only from a kernel view that is whole and makes sense.
 // Anything else stays as it was found, and is reported.
 func TestAdoptLeavesAloneWhatItCannotRebuild(t *testing.T) {
@@ -2405,6 +2434,24 @@ func TestAdoptLeavesAloneWhatItCannotRebuild(t *testing.T) {
 				t.Fatalf("adopted %d, stuck %v, holding %d; want its %d mappings only reported", got.Adopted, got.Stuck, restarted.Len(), tc.stuck)
 			}
 		})
+	}
+}
+
+// The kernel has the last word: a mapping it removed, though its close
+// reported a failure, is no volume to hold.
+func TestAdoptHoldsNoVolumeWhoseMappingWentThoughItsCloseFailed(t *testing.T) {
+	ops := newOps()
+	req := testMutableRequest(t)
+	restarted := openAndLoseTheRecord(t, ops, testOpener(t, ops), req)
+	unmountBehindVolumed(ops, restarted, req, "")
+	ops.failOn = "CryptClose"
+	ops.beforeCryptClose = func() {
+		delete(ops.cryptOpen, mapperName(cryptKind, req.Pod.UID, req.Name))
+	}
+
+	got := mustAdopt(t, restarted, podIsThere)
+	if got.Adopted != 0 || restarted.Len() != 0 {
+		t.Fatalf("adopted %d, holding %d; want no volume held for a mapping the kernel no longer has", got.Adopted, restarted.Len())
 	}
 }
 

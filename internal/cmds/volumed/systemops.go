@@ -116,13 +116,21 @@ func doMount(source string, target *os.File, fsType string, flags uintptr) error
 	return nil
 }
 
-// Unmount detaches the mount. MNT_DETACH so a mount still busy is removed from
-// the tree rather than left for kubelet to trip over while tearing the pod down.
-// ListMappings names the device-mapper targets the kernel has, which is the
-// only record of a volume stack that outlives the process that opened it.
-func (SystemOps) ListMappings(_ context.Context) ([]string, error) {
+// Mappings names every device-mapper target the kernel has, which is the only
+// record of a volume stack that outlives the process that opened it.
+func (SystemOps) Mappings(_ context.Context) ([]string, error) {
 	return mappingNames(sysBlockDir)
 }
+
+// MappingOf reads the kernel's own entry for the target. A node under
+// /dev/mapper is made and removed by the tools, so one can outlive its target.
+func (SystemOps) MappingOf(_ context.Context, mapper string) (Mapping, bool, error) {
+	return mappingOf(sysBlockDir, mapper)
+}
+
+// sysBlockDir is where the kernel lists block devices. A device-mapper target
+// carries its name in dm/name beneath its entry.
+const sysBlockDir = "/sys/class/block"
 
 func mappingNames(sysBlock string) ([]string, error) {
 	entries, err := mappingEntries(sysBlock)
@@ -130,29 +138,6 @@ func mappingNames(sysBlock string) ([]string, error) {
 		return nil, err
 	}
 	return slices.Sorted(maps.Keys(entries)), nil
-}
-
-// MappingActive reads the kernel's own names for its device-mapper targets.
-// The nodes under /dev/mapper are made and removed by the tools, so one can
-// outlive its target.
-func (SystemOps) MappingActive(_ context.Context, mapper string) (bool, error) {
-	return mappingActive(sysBlockDir, mapper)
-}
-
-// sysBlockDir is where the kernel lists block devices. A device-mapper target
-// carries its name in dm/name beneath its entry.
-const sysBlockDir = "/sys/class/block"
-
-func mappingActive(sysBlock, mapper string) (bool, error) {
-	entry, err := mappingEntry(sysBlock, mapper)
-	return entry != "", err
-}
-
-// mappingEntry returns the kernel's entry for a device-mapper target, or ""
-// when it has none of this name.
-func mappingEntry(sysBlock, mapper string) (string, error) {
-	entries, err := mappingEntries(sysBlock)
-	return entries[mapper], err
 }
 
 // mappingEntries returns the kernel's entry for every device-mapper target,
@@ -177,85 +162,111 @@ func mappingEntries(sysBlock string) (map[string]string, error) {
 	return entries, nil
 }
 
-func (SystemOps) MappingLower(_ context.Context, mapper string) (string, bool, error) {
-	return mappingLower(sysBlockDir, mapper)
+// mappingOf reads a target's entry: dev holds its device number, slaves names
+// the devices under it, and ro is 0 while it is writable.
+func mappingOf(sysBlock, mapper string) (Mapping, bool, error) {
+	entries, err := mappingEntries(sysBlock)
+	if err != nil {
+		return Mapping{}, false, err
+	}
+	entry, found := entries[mapper]
+	if !found {
+		return Mapping{}, false, nil
+	}
+	dev, err := deviceNumber(entry, mapper)
+	if err != nil {
+		return Mapping{}, false, err
+	}
+	lower, err := lowerDevice(entry, mapper)
+	if err != nil {
+		return Mapping{}, false, err
+	}
+	readOnly, err := readOnlyFlag(entry, mapper)
+	if err != nil {
+		return Mapping{}, false, err
+	}
+	mapping := Mapping{
+		Dev:      dev,
+		Lower:    lower,
+		ReadOnly: readOnly,
+	}
+	return mapping, true, nil
 }
 
-// mappingLower reads a target's entry: slaves names the devices under it, and
-// ro is 0 while it is writable. A disk is spelled as SerialDevices spells one,
-// and a mapping by its node, as volumed names it when it stacks on one.
-func mappingLower(sysBlock, mapper string) (string, bool, error) {
-	entry, err := mappingEntry(sysBlock, mapper)
+// deviceNumber reads the "major:minor" the kernel gives a target.
+func deviceNumber(entry, mapper string) (uint64, error) {
+	number, err := os.ReadFile(filepath.Join(entry, "dev"))
 	if err != nil {
-		return "", false, err
+		return 0, fmt.Errorf("volumed: read the device number of %s: %w", mapper, err)
 	}
-	if entry == "" {
-		return "", false, fmt.Errorf("volumed: the kernel has no mapping %s", mapper)
+	var major, minor uint32
+	if _, err := fmt.Sscanf(strings.TrimSpace(string(number)), "%d:%d", &major, &minor); err != nil {
+		return 0, fmt.Errorf("volumed: parse the device number of %s: %w", mapper, err)
 	}
+	return unix.Mkdev(major, minor), nil
+}
+
+// lowerDevice names the one device a target sits on: a disk as SerialDevices
+// spells one, and a mapping by its node, as volumed names it when it stacks
+// on one.
+func lowerDevice(entry, mapper string) (string, error) {
 	lower, err := os.ReadDir(filepath.Join(entry, "slaves"))
 	if err != nil {
-		return "", false, fmt.Errorf("volumed: read the devices under %s: %w", mapper, err)
+		return "", fmt.Errorf("volumed: read the devices under %s: %w", mapper, err)
 	}
 	if len(lower) != 1 {
-		return "", false, fmt.Errorf("volumed: %s sits on %d devices, want 1", mapper, len(lower))
+		return "", fmt.Errorf("volumed: %s sits on %d devices, want 1", mapper, len(lower))
 	}
-	ro, err := os.ReadFile(filepath.Join(entry, "ro"))
-	if err != nil {
-		return "", false, fmt.Errorf("volumed: read the read-only flag of %s: %w", mapper, err)
-	}
-	readOnly := strings.TrimSpace(string(ro)) != "0"
 	under, err := os.ReadFile(filepath.Join(entry, "slaves", lower[0].Name(), "dm", "name"))
 	switch {
 	case err == nil:
-		return devPath(strings.TrimSpace(string(under))), readOnly, nil
+		return devPath(strings.TrimSpace(string(under))), nil
 	case errors.Is(err, os.ErrNotExist):
-		return filepath.Join("/dev", lower[0].Name()), readOnly, nil
+		return filepath.Join("/dev", lower[0].Name()), nil
 	default:
-		return "", false, fmt.Errorf("volumed: read what %s sits on: %w", mapper, err)
+		return "", fmt.Errorf("volumed: read what %s sits on: %w", mapper, err)
 	}
 }
 
-func (SystemOps) MountedFrom(_ context.Context, mapper, target string) (bool, error) {
-	return mountedFrom(sysBlockDir, mapper, target)
-}
-
-// mountedFrom compares the device of the filesystem at target with the device
-// number in the mapping's entry. Nothing is mounted at a target that is not
-// there.
-func mountedFrom(sysBlock, mapper, target string) (bool, error) {
-	entry, err := mappingEntry(sysBlock, mapper)
-	if err != nil || entry == "" {
-		return false, err
-	}
-	number, err := os.ReadFile(filepath.Join(entry, "dev"))
+func readOnlyFlag(entry, mapper string) (bool, error) {
+	ro, err := os.ReadFile(filepath.Join(entry, "ro"))
 	if err != nil {
-		return false, fmt.Errorf("volumed: read the device number of %s: %w", mapper, err)
+		return false, fmt.Errorf("volumed: read the read-only flag of %s: %w", mapper, err)
 	}
-	var at unix.Stat_t
-	err = unix.Stat(target, &at)
+	return strings.TrimSpace(string(ro)) != "0", nil
+}
+
+// MountedDevice compares the filesystem at target with its parent's: they
+// differ where something is mounted. Nothing is mounted at a target that is
+// not there.
+func (SystemOps) MountedDevice(_ context.Context, target string) (uint64, bool, error) {
+	at, found, err := deviceOf(target)
+	if err != nil || !found {
+		return 0, false, err
+	}
+	above, found, err := deviceOf(filepath.Dir(target))
+	if err != nil || !found {
+		return 0, false, err
+	}
+	return at, at != above, nil
+}
+
+// deviceOf returns the device number of the filesystem a path is on, and false
+// when the path is not there.
+func deviceOf(path string) (uint64, bool, error) {
+	var st unix.Stat_t
+	err := unix.Stat(path, &st)
 	if errors.Is(err, unix.ENOENT) {
-		return false, nil
+		return 0, false, nil
 	}
 	if err != nil {
-		return false, fmt.Errorf("volumed: stat %s: %w", target, err)
+		return 0, false, fmt.Errorf("volumed: stat %s: %w", path, err)
 	}
-	mounted := fmt.Sprintf("%d:%d", unix.Major(at.Dev), unix.Minor(at.Dev))
-	return strings.TrimSpace(string(number)) == mounted, nil
+	return st.Dev, true, nil
 }
 
-// Mounted compares the filesystem at target with its parent's: they differ
-// where something is mounted.
-func (SystemOps) Mounted(_ context.Context, target string) (bool, error) {
-	var at, above unix.Stat_t
-	if err := unix.Stat(target, &at); err != nil {
-		return false, fmt.Errorf("volumed: stat %s: %w", target, err)
-	}
-	if err := unix.Stat(filepath.Dir(target), &above); err != nil {
-		return false, fmt.Errorf("volumed: stat the parent of %s: %w", target, err)
-	}
-	return at.Dev != above.Dev, nil
-}
-
+// Unmount detaches the mount. MNT_DETACH so a mount still busy is removed from
+// the tree rather than left for kubelet to trip over while tearing the pod down.
 func (SystemOps) Unmount(_ context.Context, target string) error {
 	if err := unix.Unmount(target, unix.MNT_DETACH); !unmounted(err) {
 		return fmt.Errorf("unmount %s: %w", target, err)
