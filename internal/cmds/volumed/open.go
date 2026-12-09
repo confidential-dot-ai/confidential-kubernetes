@@ -114,9 +114,6 @@ func (m *mount) base() string { return baseMapper(m.unencrypted, m.pod.UID, m.na
 // held reports whether the pod has the volume, which no close is tearing down.
 func (m *mount) held() bool { return m.stage == mountPublished || m.stage == mountStuck }
 
-// claimsDevice reports whether m counts against another open of its device.
-func (m *mount) claimsDevice() bool { return m.stage == mountOpening || m.held() }
-
 // Opener opens volumes and remembers what it has open.
 type Opener struct {
 	Ops DeviceOps
@@ -287,10 +284,10 @@ func (o *Opener) heldCount() int {
 }
 
 // deviceConflict reports whether opening device in mode mutable conflicts with
-// a held mount or an in-flight open. Caller holds mu.
+// a mount at any stage: in flight, held or being closed. Caller holds mu.
 func (o *Opener) deviceConflict(device string, mutable bool) bool {
 	for _, m := range o.mounts {
-		if m.claimsDevice() && m.device == device && (m.mutable || mutable) {
+		if m.device == device && (m.mutable || mutable) {
 			return true
 		}
 	}
