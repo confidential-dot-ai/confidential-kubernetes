@@ -77,7 +77,8 @@ func (f FileRecords) Remove(podUID, volumeName string) error {
 
 // List returns the records in the state directory. A file that does not decode
 // covers nothing this daemon can adopt, so the mapping it named is treated as
-// unrecorded and closed.
+// unrecorded. A file that cannot be read is an error: what it covers is not
+// known.
 func (f FileRecords) List() ([]Record, error) {
 	entries, err := os.ReadDir(f.Dir)
 	if err != nil {
@@ -90,7 +91,7 @@ func (f FileRecords) List() ([]Record, error) {
 		}
 		data, err := os.ReadFile(filepath.Join(f.Dir, e.Name()))
 		if err != nil {
-			continue
+			return nil, fmt.Errorf("volumed: read mount record %s: %w", e.Name(), err)
 		}
 		var rec Record
 		if json.Unmarshal(data, &rec) != nil {

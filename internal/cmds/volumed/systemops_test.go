@@ -520,3 +520,23 @@ func TestMountedFromMatchesTheDeviceOfTheFilesystemAtTheTarget(t *testing.T) {
 		t.Error("a target that cannot be looked at was compared")
 	}
 }
+
+// The kernel is asked, not /dev/mapper: a node that has not used device-mapper
+// has no targets, and a tree that cannot be read is no answer.
+func TestMappingNamesListsEveryTargetTheKernelNames(t *testing.T) {
+	sysBlock := t.TempDir()
+	sysBlockEntry(t, sysBlock, "dm-1", map[string]string{"dm/name": "c8s-verity-pod-weights\n"})
+	sysBlockEntry(t, sysBlock, "dm-0", map[string]string{"dm/name": "c8s-crypt-pod-weights\n"})
+	sysBlockEntry(t, sysBlock, "sda", map[string]string{"size": "8\n"})
+
+	names, err := mappingNames(sysBlock)
+	if want := []string{"c8s-crypt-pod-weights", "c8s-verity-pod-weights"}; err != nil || !slices.Equal(names, want) {
+		t.Errorf("names = %v, err %v; want %v", names, err, want)
+	}
+	if names, err := mappingNames(t.TempDir()); err != nil || len(names) != 0 {
+		t.Errorf("a node with no block device: %v, err %v; want no targets and no error", names, err)
+	}
+	if _, err := mappingNames(filepath.Join(sysBlock, "absent")); err == nil {
+		t.Error("a tree that cannot be read listed no targets")
+	}
+}
