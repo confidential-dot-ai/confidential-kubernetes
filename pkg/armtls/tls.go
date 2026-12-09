@@ -257,8 +257,7 @@ func (s *certState) getOrProvision(ctx context.Context) (*tls.Certificate, error
 
 	s.mu.RLock()
 	cached := s.cert
-	rotateAt := s.rotateAt
-	retryAt := s.retryAt
+	rotationDue := s.rotationDueIn(now) <= 0
 	revision := s.revision
 	s.mu.RUnlock()
 
@@ -267,12 +266,10 @@ func (s *certState) getOrProvision(ctx context.Context) (*tls.Certificate, error
 		switch {
 		case err == nil:
 			s.unusableLogged.Store(false)
-			if now.Before(rotateAt) || now.Before(retryAt) {
-				return cached, nil
+			if rotationDue {
+				// A renewal may install only against the revision that started it.
+				s.requestRotation(revision)
 			}
-
-			// A renewal may install only against the revision that started it.
-			s.requestRotation(revision)
 			return cached, nil
 		case s.logger != nil && s.unusableLogged.CompareAndSwap(false, true):
 			s.logger.Warn("armtls: cached certificate is outside its validity window, provisioning synchronously", "err", err)
@@ -422,7 +419,7 @@ func (s *certState) installLocked(cert *tls.Certificate, ttl time.Duration, prev
 	s.rotateAt = now.Round(0).Add(delay)
 	s.cert = cert
 	s.revision++
-	if s.rotationCancel != nil {
+	if s.rotationInFlight() {
 		s.rotationCancel()
 		s.rotationCancel = nil
 	}
