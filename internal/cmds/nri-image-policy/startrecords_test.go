@@ -491,9 +491,8 @@ func TestUncheckedStopIsRetriedOnTimer(t *testing.T) {
 					t.Fatalf("Synchronize = %v", err)
 				}
 				if tc.gone {
-					exited := *app
-					exited.State = api.ContainerState_CONTAINER_STOPPED
-					if _, err := p.StopContainer(t.Context(), pod, &exited); err != nil {
+					exited := &api.Container{Id: app.Id, PodSandboxId: app.PodSandboxId, State: api.ContainerState_CONTAINER_STOPPED}
+					if _, err := p.StopContainer(t.Context(), pod, exited); err != nil {
 						t.Fatalf("StopContainer = %v", err)
 					}
 				}
