@@ -96,6 +96,14 @@ additionally runs golangci-lint, a CRD/chart consistency check
 - **CI must be green** before requesting review.
 - **Update docs in the same PR.** Behavior changes update the affected concept
   docs under [docs/](docs/).
+- **Add a changelog entry in the same PR.** A change that users or operators
+  can observe adds a line under `[Unreleased]` in [CHANGELOG.md](CHANGELOG.md),
+  in an `Added`, `Changed`, `Deprecated`, `Removed`, `Fixed` or `Security`
+  subsection. That covers the CLI's commands, flags and output, chart values
+  and defaults, release artifacts, custom resources and guest-image
+  measurements; a refactor, a test, or a CI or documentation change adds
+  none. A release moves the entries into its own section and is refused when
+  there are none.
 - Maintainers review and merge at their discretion; expect requests for
   changes.
 
