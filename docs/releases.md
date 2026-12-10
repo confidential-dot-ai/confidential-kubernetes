@@ -4,27 +4,75 @@ C8s releases as one unit.
 
 A `vX.Y.Z` tag versions the `c8s` CLI, the component images, the Helm chart, and
 the measured guest images — the worker image a node boots and the Trust Authority (TA) image a
-cluster's clients pin — together, all built from one commit. Releases are
-automatic: maintainers do not calculate or push release tags. Terms are defined
-in [glossary.md](glossary.md).
+cluster's clients pin — together, all built from one commit. A maintainer
+[cuts each release](#cut-a-release): a merge to `main` releases only when it
+adds a released section to the changelog, and nobody pushes a release tag by
+hand. Terms are defined in [glossary.md](glossary.md).
 
 ## Version rules
 
-A push to `main` whose component builds all succeed runs
-[`semver-tag.yml`](../.github/workflows/semver-tag.yml), which asks git-cliff
-for the next version from the Conventional Commits since the last stable tag.
+Versions follow [SemVer](https://semver.org) on major version zero: a release
+that only fixes defects raises the patch version, and any other release raises
+the minor version, which may break compatibility. The version cannot say
+whether a minor release breaks anything, so the changelog does: an entry for a
+change that breaks compatibility starts with `**Breaking:**`. The maintainer
+who cuts the release chooses the version. It must be newer than the newest
+`vX.Y.Z` release.
 
-| Commit type | Version change on the `0.x` line |
-|---|---|
-| `fix:` | patch |
-| `feat:` | minor |
-| `!` or a `BREAKING CHANGE:` footer | minor |
-| any other type | no release |
+Releases stay on major version zero. The tooling refuses a version outside the
+`v0` line, so graduating to `v1.0.0` takes a change to `RELEASE_MAJOR` in
+[`prepare-release.sh`](../.github/scripts/prepare-release.sh) and to the
+checks in `semver-tag.yml` that accept only `v0` tags and chart versions.
 
-Releases stay on major version zero. The workflow rejects a calculated tag
-outside the `v0` line, so graduating to `v1.0.0` takes a change to both the
-bump policy in `.github/c8s-cliff.toml` and the workflow's `RELEASE_MAJOR`
-gate.
+## Cut a release
+
+[CHANGELOG.md](../CHANGELOG.md) collects the changes since the last release
+under `[Unreleased]`. To release them:
+
+1. Run the **prepare release** workflow from `main` with the version, without
+   a leading `v`:
+
+   ```sh
+   gh workflow run prepare-release.yml -f version=<X.Y.Z>
+   ```
+
+   It opens a pull request titled `chore(release): vX.Y.Z` that moves the
+   `[Unreleased]` entries into a section `## [X.Y.Z] - <DATE>`. It refuses a
+   version that is not newer than the newest release and an empty
+   `[Unreleased]` section. While a release pull request is open the run
+   succeeds and opens nothing: close that pull request before asking for
+   another version. A `release/vX.Y.Z` branch left by an earlier attempt that
+   carries more than the changelog makes the run fail: delete the branch and
+   run it again.
+2. Review the section and merge the pull request.
+
+The release decision reads the changelog's headings, so their form is fixed:
+`## [Unreleased]`, then one `## [X.Y.Z] - YYYY-MM-DD` per release, newest
+first, and the `[Unreleased]:` compare link at the end. Entries go under
+`[Unreleased]` and leave those lines alone;
+[`test-prepare-release.sh`](../.github/scripts/tests/test-prepare-release.sh)
+checks them on every pull request.
+
+Merging is the release. A push to `main` whose component builds all succeed
+runs [`semver-tag.yml`](../.github/workflows/semver-tag.yml), which publishes
+`vX.Y.Z` when that push added the section as the newest in the changelog. Any
+other push to `main` publishes component images under commit tags and no
+release.
+
+Any pull request that adds such a section releases when it merges, whoever
+opened it. Approving a pull request that adds a `## [X.Y.Z] - <DATE>` heading
+approves that release.
+
+The release names the last commit of the push. When the merge queue lands
+other pull requests in the same push after the release pull request, the
+release carries them too, and their changelog entries stay under
+`[Unreleased]`. Merge a release pull request on its own to avoid that. When it
+happens anyway, move those entries into the released section in a follow-up
+pull request.
+
+An entry merged from a branch older than the release can land inside the
+released section. Move it back under `[Unreleased]` in a follow-up pull
+request.
 
 ## What a release publishes
 
@@ -376,8 +424,8 @@ A release needs:
 
 - An Actions environment named `release`, limited to selected branches and
   tags, allowing only `main`, with administrator bypass disabled and no
-  required reviewer (a reviewer stops releases being automatic). It holds no
-  credential; it gates the publishing jobs.
+  required reviewer (the merged release pull request is the approval). It
+  holds no credential; it gates the publishing jobs.
 - An Actions policy permitting the workflow's `contents: write`,
   `packages: write`, and `id-token: write` permissions.
 - A `v*` tag ruleset, if any, that lets GitHub Actions create tags while
@@ -389,6 +437,9 @@ A release needs:
 - A branch ruleset that blocks creating `beta`. Earlier betas are verified
   against the identity of `semver-tag.yml` on that branch, so whoever can
   create the branch can sign under it.
+- The pin-watch GitHub App, as `PIN_WATCH_APP_CLIENT_ID` and
+  `PIN_WATCH_APP_PRIVATE_KEY`, able to write contents and pull requests. The
+  **prepare release** workflow opens the release pull request with its token.
 
 ## Recovery
 
@@ -418,5 +469,31 @@ keeps the workflow's commit, so a failure that needs a change to the script or
 the workflow leaves that release without a guest statement: the next release
 carries the fix.
 
-Never move, delete, or reuse a published stable tag. Fix a bad release with a
-new Conventional Commit and let the next version carry the fix.
+A release pull request that merged without publishing leaves its section in
+the changelog and no `vX.Y.Z` tag. Later pushes warn about it and release
+nothing: re-run the **Docker** run of the push that added the section, which
+`gh run list --workflow docker.yml --commit <SHA>` lists for the merge commit
+of the release pull request. When that run cannot succeed without a change to
+the repository, or GitHub no longer offers to re-run it, merge a pull
+request that moves the section's entries back under `[Unreleased]`, removes
+its heading and its link, and points the `[Unreleased]` link back at the
+newest published tag. For an unpublished `0.141.0` after `v0.140.0`, the
+changelog then reads:
+
+```markdown
+## [Unreleased]
+
+### Fixed
+- The entry that was under 0.141.0.
+
+## [0.140.0] - <DATE>
+
+[Unreleased]: https://github.com/confidential-dot-ai/confidential-kubernetes/compare/v0.140.0...HEAD
+[0.140.0]: https://github.com/confidential-dot-ai/confidential-kubernetes/compare/v0.139.4...v0.140.0
+```
+
+Then merge the fix and prepare the release again. Until the section is gone
+the **prepare release** workflow refuses any version.
+
+Never move, delete, or reuse a published release tag. Fix a bad release with a
+new change and cut the next version to carry the fix.

@@ -57,6 +57,8 @@ checking wire formats, cryptographic profiles or required validation order.
   Follow tutorial steps literally when safe; identify desk-checked steps otherwise.
 - Check that a change users or operators can observe adds an entry under
   `[Unreleased]` in `CHANGELOG.md`, and that an internal change adds none.
+  Only a release pull request adds a dated version heading there: merging one
+  publishes that version.
 - Review the final diff for unrelated work and ensure the PR describes its current
   scope and the areas requiring human attention.
 

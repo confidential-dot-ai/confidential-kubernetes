@@ -305,9 +305,11 @@ to match. Production pins come from
 `scripts/check-doc-install-commands.sh` runs the `c8s` commands in `docs/DEMO.md`
 as far as they go without a cluster.
 
-**Releases.** The squashed PR title decides: `fix` cuts a patch release, `feat`
-or `!` a minor one while the project is on v0, any other type none
-(`docs/releases.md`).
+**Releases.** A merge releases only when it adds a dated version section to
+`CHANGELOG.md`. A maintainer runs the prepare release workflow, and merging
+the pull request it opens publishes the version; no other change adds one.
+A change users or operators can observe adds an entry under `[Unreleased]` in
+`CHANGELOG.md` (`docs/releases.md`).
 
 ## Renamed or removed
 
