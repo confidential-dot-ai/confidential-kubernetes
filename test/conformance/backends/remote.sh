@@ -404,13 +404,15 @@ COLLECTOR_PORT=40444
 # The namespace is the harness's only where it carries this label: one of the
 # name that does not is left alone.
 COLLECTOR_LABEL=c8s-conformance/collector
-collector="${written/entries/collector}"
+# The run's tokens: beside the results, never in them, as a lane uploads those.
+collector="${TMPDIR:-/tmp}/${written##*/}"; collector="${collector/entries/collector}"
 
 # rt <c8s routes arguments...>: a route write or read at the TA itself, as the
 # router relays none.
 rt() {
     local -a to=("${measurement_args[@]}")
-    if [ -n "${C8S_TA_PIN:-${C8S_MEASUREMENTS_CONFIG:-}}" ] && ta_replica_set; then
+    # The TA's own pin where one is given: the front door's may be a router's.
+    if [ -n "${C8S_TA_PIN:-}" ] || { [ -n "${C8S_MEASUREMENTS_CONFIG:-}" ] && ta_replica_set; }; then
         to=(--image-policy-file "$(ta_pin)")
     fi
     c8s routes "$@" --url "$(ta_vm_url)" "${to[@]}"
@@ -459,13 +461,15 @@ collector_make() {
         { echo "backend: the collector's entry was not written" >&2; return 1; }
     wait="$(seconds "$(allowlist_node_delay)")" && pull="$(seconds "$(pull_interval)")" || return
     sleep $((wait + 2 * pull))
-    kubectl create namespace "$COLLECTOR_NS" >/dev/null &&
-        kubectl label namespace "$COLLECTOR_NS" "$COLLECTOR_LABEL=yes" >/dev/null || return
+    jq -n --arg n "$COLLECTOR_NS" --arg l "$COLLECTOR_LABEL" \
+        '{apiVersion: "v1", kind: "Namespace", metadata: {name: $n, labels: {($l): "yes"}}}' |
+        kubectl create -f - >/dev/null || return
     render_pod --annotation "confidential.ai/cw=$COLLECTOR_ENTRY" -- collector "$COLLECTOR_NS" "$node" "$image" \
         c8s-collect "${argv[@]}" | kubectl apply -f - >/dev/null || return
     kubectl -n "$COLLECTOR_NS" wait pod/collector --for=condition=Ready --timeout=180s >/dev/null ||
         { echo "backend: the collector did not become ready" >&2; return 1; }
     ip="$(kubectl -n "$COLLECTOR_NS" get pod collector -o jsonpath='{.status.podIP}')" && [ -n "$ip" ] || return
+    case "$ip" in *:*) ip="[$ip]" ;; esac
     # The first route of a cluster starts its manifest; a later one re-signs
     # the stored routes, which it verifies against the run's operator key.
     keys="$(scratch)/collector-operator.pub"

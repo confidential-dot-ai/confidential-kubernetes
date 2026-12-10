@@ -13,6 +13,7 @@ POST = re.compile(r"^/posts/([0-9a-f]{64})/([0-9a-f]{32})$")
 ANSWER = re.compile(r"^/answers/([0-9a-f]{32})$")
 LIMIT = 8 << 20   # one answer; a discovery document or a secret file is kilobytes
 TOTAL = 64 << 20  # all answers held, oldest dropped first
+KEEP = 4096       # and their count
 answers, held, lock = collections.OrderedDict(), 0, threading.Lock()
 def is_token(given, sha256):
     return hmac.compare_digest(hashlib.sha256(given.encode()).hexdigest(), sha256)
@@ -36,12 +37,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if not 0 <= length <= LIMIT:
             return self.answer(413)
         body = self.rfile.read(length)
+        if len(body) != length:
+            return self.answer(400)
         with lock:
             # The first answer under an ID stands: no later post replaces it.
             if m[2] not in answers:
                 answers[m[2]] = body
                 held += len(body)
-                while held > TOTAL:
+                while held > TOTAL or len(answers) > KEEP:
                     held -= len(answers.popitem(last=False)[1])
         self.answer(204)
     def do_GET(self):
