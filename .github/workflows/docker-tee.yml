@@ -7,11 +7,12 @@
 # image ships the same binary, and here each job costs a VM and the minutes it
 # takes to start.
 #
-# It pushes nothing, holds no registry credential and gates nothing.
-# docker.yml stays the only workflow that publishes. The job is written to
-# take the place of that `images` job: it builds the set the matrix script
-# names, with the tags and labels that job gives. The same steps also run on
-# a hosted runner, and a last job compares what the two built.
+# It gates nothing, and docker.yml stays the only workflow that publishes the
+# tags anything reads. Asked to, the guest pushes its images under the tag
+# `rehearsal` alone, to show the push that job would make from there. The job
+# is written to take the place of that `images` job: it builds the set the
+# matrix script names, with the tags and labels that job gives. The same steps
+# also run on a hosted runner, and a last job compares what the two built.
 name: Docker (TEE)
 
 on:
@@ -23,6 +24,10 @@ on:
         description: "What to build: all, none, or the components a push would have changed, such as 'ta ta-kata'."
         type: string
         default: all
+      push:
+        description: "Also push each image the guest builds, under the tag `rehearsal` alone, and compare its shape with the published image."
+        type: boolean
+        default: false
 
 concurrency:
   group: docker-tee-${{ github.ref }}
@@ -33,6 +38,11 @@ permissions:
 
 jobs:
   images:
+    # packages: write is for the push the guest makes when asked to; no other
+    # step reads the token.
+    permissions:
+      contents: read
+      packages: write
     name: Docker (${{ matrix.where }})
     # A push that changes no component builds nothing, and here starts no VM.
     if: inputs.components != 'none'
@@ -150,6 +160,92 @@ jobs:
             echo "::endgroup::"
           done <<<"$components"
           [ -z "$failed" ] || { echo "::error::failed:$failed"; exit 1; }
+
+      # The push of docker.yml's `images` job, from the guest and under one
+      # tag that nothing reads. docker.yml's own tags stay its own.
+      - name: Log in to GHCR
+        if: inputs.push && matrix.where == 'tee'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # What the build action of docker.yml adds to a push, given here by
+      # hand: the layer cache inside the image, and a provenance record that
+      # names this run as the builder. The layers come from the builds above.
+      - name: Push every image as `rehearsal`
+        if: inputs.push && matrix.where == 'tee'
+        env:
+          MATRIX: ${{ steps.docker-matrix.outputs.matrix }}
+          META: ${{ steps.meta.outputs.json }}
+        run: |
+          set -euo pipefail
+          components=$(jq -er '.include[] | [.binary, .image, .dockerfile] | @tsv' <<<"$MATRIX")
+          labels=()
+          while IFS= read -r label; do
+            labels+=(--label "$label")
+          done < <(jq -er '.labels | to_entries[] | "\(.key)=\(.value)"' <<<"$META")
+          [ "${#labels[@]}" -gt 0 ] || { echo "::error::no labels from the metadata step"; exit 1; }
+          builder="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT"
+          failed=""
+          : >"$RUNNER_TEMP/pushed"
+          while IFS=$'\t' read -r binary image dockerfile; do
+            echo "::group::Push $binary"
+            # The digest of what this push made is kept: the tag can move
+            # under a later run before the comparison reads it.
+            if docker buildx build --push --tag "$image:rehearsal" "${labels[@]}" --file "$dockerfile" \
+              --cache-from "type=registry,ref=$image:main" --cache-to type=inline \
+              --attest "type=provenance,mode=max,builder-id=$builder" \
+              --metadata-file "$RUNNER_TEMP/push.json" . </dev/null &&
+              digest=$(jq -er '.["containerimage.digest"]' "$RUNNER_TEMP/push.json"); then
+              printf '%s\t%s\n' "$image" "$digest" >>"$RUNNER_TEMP/pushed"
+            else
+              failed="$failed $binary"
+            fi
+            echo "::endgroup::"
+          done <<<"$components"
+          [ -z "$failed" ] || { echo "::error::not pushed:$failed"; exit 1; }
+
+      # The shape of what was pushed beside the shape of what docker.yml
+      # published as :main: the index and its manifests, and who the
+      # provenance says built the image and how. A difference is reported and
+      # fails nothing yet.
+      - name: Compare the pushed images with the published ones
+        if: inputs.push && matrix.where == 'tee'
+        run: |
+          set -euo pipefail
+          [ -s "$RUNNER_TEMP/pushed" ] || { echo "::error::the push recorded no image"; exit 1; }
+          shape() {
+            local raw provenance
+            raw=$(docker buildx imagetools inspect "$1" --raw)
+            provenance=$(docker buildx imagetools inspect "$1" --format '{{json .Provenance}}')
+            jq -S -n --argjson raw "$raw" --argjson provenance "$provenance" '{
+              index: $raw.mediaType,
+              manifests: [$raw.manifests[]? | {mediaType, platform: "\(.platform.os)/\(.platform.architecture)",
+                type: (.annotations["vnd.docker.reference.type"] // "image")}],
+              builder: ([$provenance | .. | objects | select(has("builder")) | .builder.id] | first // null
+                | if . then sub("/runs/[0-9]+/attempts/[0-9]+$"; "/runs/N/attempts/N") else . end),
+              build_type: ([$provenance | .. | objects | .buildType? // empty] | first // null),
+              records_build_steps: ([$provenance | .. | objects | select(has("buildConfig"))] | length > 0)}'
+          }
+          while IFS=$'\t' read -r image digest; do
+            echo "::group::Compare $image"
+            # One reading of :main, so its index and provenance are one image's.
+            if ! published=$(docker buildx imagetools inspect "$image:main" --format '{{json .Manifest}}' | jq -er .digest); then
+              echo "::warning::$image: no published :main to compare with"
+              echo "::endgroup::"
+              continue
+            fi
+            shape "$image@$published" >"$RUNNER_TEMP/published.json"
+            shape "$image@$digest" >"$RUNNER_TEMP/pushed.json"
+            if diff -u "$RUNNER_TEMP/published.json" "$RUNNER_TEMP/pushed.json"; then
+              echo "$image: the pushed image has the shape of the published one"
+            else
+              echo "::warning::$image: the published image (-) and the one pushed here (+) differ in shape"
+            fi
+            echo "::endgroup::"
+          done <"$RUNNER_TEMP/pushed"
 
       - uses: ./.github/actions/setup-grype
         if: ${{ !cancelled() }}
