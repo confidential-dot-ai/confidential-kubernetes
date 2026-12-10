@@ -232,7 +232,11 @@ jobs:
           while IFS=$'\t' read -r image digest; do
             echo "::group::Compare $image"
             # One reading of :main, so its index and provenance are one image's.
-            published=$(docker buildx imagetools inspect "$image:main" --format '{{json .Manifest}}' | jq -er .digest)
+            if ! published=$(docker buildx imagetools inspect "$image:main" --format '{{json .Manifest}}' | jq -er .digest); then
+              echo "::warning::$image: no published :main to compare with"
+              echo "::endgroup::"
+              continue
+            fi
             shape "$image@$published" >"$RUNNER_TEMP/published.json"
             shape "$image@$digest" >"$RUNNER_TEMP/pushed.json"
             if diff -u "$RUNNER_TEMP/published.json" "$RUNNER_TEMP/pushed.json"; then
