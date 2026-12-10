@@ -208,6 +208,8 @@ jobs:
           path: ${{ runner.temp }}/facts/*.json
           if-no-files-found: error
           retention-days: 3
+          # A rerun replaces what its first attempt recorded.
+          overwrite: true
 
   # The same commit, built by the same steps on a hosted runner and in the
   # guest. A difference is reported and fails nothing yet: the first runs are
