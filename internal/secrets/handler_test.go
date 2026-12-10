@@ -650,21 +650,25 @@ func TestInventoryWithoutContainerDetailRefused(t *testing.T) {
 
 func TestEntryWithoutGrantRefused(t *testing.T) {
 	hn := newHarness(t)
-	al := &pkgallowlist.Allowlist{Schema: pkgallowlist.Schema, Workloads: map[string]pkgallowlist.Workload{
-		"c8s": componentEntry(t, testInjected, "ghcr.io/confidential-dot-ai/c8s@"+testInjected),
-		// The previous release seeded the image under any argv; a node still
-		// running it keeps matching.
-		"c8s-old": anyEntry(t, testInjectedOld, "ghcr.io/confidential-dot-ai/c8s@"+testInjectedOld),
-		"busybox": anyEntry(t, testOther, "docker.io/library/busybox@"+testOther),
-		"api": {Containers: []pkgallowlist.Container{{
-			Digest:  mustDigest(t, testAppImg),
-			Command: pkgallowlist.ArgvPolicy{Policy: pkgallowlist.PolicyExact, Argv: []string{"/serve"}},
-			Args:    pkgallowlist.ArgvPolicy{Policy: pkgallowlist.PolicyDeny},
-		}}},
-	}}
-	hn.h.Policy = fakePolicy{al: al}
-	if w := do(hn.h, hn.request(t, http.MethodGet, "/api/db")); w.Code != http.StatusForbidden {
+	var log bytes.Buffer
+	hn.h.Logger = slog.New(slog.NewTextHandler(&log, nil))
+	al, err := hn.h.Policy.Allowlist()
+	if err != nil {
+		t.Fatal(err)
+	}
+	api := al.Workloads["api"]
+	api.Secrets = nil
+	al.Workloads["api"] = api
+	stored := []byte("stored-secret")
+	hn.seed(t, "/api/db", stored)
+
+	w := do(hn.h, hn.request(t, http.MethodGet, "/api/db"))
+	if w.Code != http.StatusForbidden {
 		t.Fatalf("grantless entry = %d, want 403", w.Code)
+	}
+	assertNoRelease(t, w, stored)
+	if !strings.Contains(log.String(), `workload \"api\" holds no secret grant`) {
+		t.Fatalf("refusal did not name the missing grant:\n%s", log.String())
 	}
 }
 
