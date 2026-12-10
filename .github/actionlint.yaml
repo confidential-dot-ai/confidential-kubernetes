@@ -9,3 +9,5 @@ self-hosted-runner:
     # for each job.
     - cloud-tdx
     - cloud-snp
+    # GitHub-hosted, and newer than the labels this actionlint release knows.
+    - ubuntu-26.04
