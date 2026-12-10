@@ -9,7 +9,7 @@
 # the release build, <guest><alias suffix>.digest, each one line sha256:<64 hex>.
 # promote creates each missing alias <image>:TAG<suffix> from its recorded
 # digest and refuses an alias that names another. statement checks that COMMIT
-# is on the channel's branch, that the release statement of TAG verifies and
+# is on main, that the release statement of TAG verifies and
 # names COMMIT, that each recorded manifest is a guest artifact or KubeVirt
 # image, and that each alias names it, then writes OUT_DIR/guest-statement.json.
 # publish signs it keyless and uploads it with its bundle to the release, or
@@ -49,13 +49,8 @@ image_of() { echo "$registry/${images[${1%%-*}]}"; }
 suffix_of() { echo "${1#"${1%%-*}"}"; }
 
 require_release_tag() {
-  [[ "$1" =~ ^v(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)(-beta[.][1-9][0-9]*)?$ ]] ||
-    die "$1 is not a stable or beta release tag"
-}
-
-# release_branch TAG: the branch whose pushes release TAG's channel.
-release_branch() {
-  if [[ "$1" == *-beta.* ]]; then echo beta; else echo main; fi
+  [[ "$1" =~ ^v(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)$ ]] ||
+    die "$1 is not a release tag"
 }
 
 require_digest_files() {
@@ -106,23 +101,23 @@ promote() {
 }
 
 require_on_branch() {
-  local commit=$1 branch=$2 status
-  status=$(bounded gh api "repos/$repository/compare/refs/heads/$branch...$commit" --jq .status) ||
-    die "GitHub cannot compare $commit with $branch"
-  [[ "$status" == identical || "$status" == behind ]] || die "$commit is not on $branch ($status)"
+  local commit=$1 status
+  status=$(bounded gh api "repos/$repository/compare/refs/heads/main...$commit" --jq .status) ||
+    die "GitHub cannot compare $commit with main"
+  [[ "$status" == identical || "$status" == behind ]] || die "$commit is not on main ($status)"
 }
 
 require_release_statement() {
-  local tag=$1 commit=$2 branch=$3 dir=$work/release
+  local tag=$1 commit=$2 dir=$work/release
   bounded gh release download "$tag" --repo "$repository" --dir "$dir" \
     --pattern release-statement.json --pattern release-statement.sigstore.json ||
     die "release $tag has no release statement"
   bounded cosign verify-blob \
     --bundle "$dir/release-statement.sigstore.json" \
-    --certificate-identity "https://github.com/$repository/.github/workflows/semver-tag.yml@refs/heads/$branch" \
+    --certificate-identity "https://github.com/$repository/.github/workflows/semver-tag.yml@refs/heads/main" \
     --certificate-oidc-issuer "$issuer" \
     "$dir/release-statement.json" ||
-    die "the release statement of $tag is not signed by semver-tag.yml on $branch"
+    die "the release statement of $tag is not signed by semver-tag.yml on main"
   jq -e --arg repository "$repository" --arg tag "$tag" --arg commit "$commit" \
     '.repository == $repository and .tag == $tag and .commit == $commit' \
     "$dir/release-statement.json" >/dev/null ||
@@ -162,12 +157,11 @@ guest() {
 }
 
 write_statement() {
-  local tag=$1 commit=$2 dir=$3 out=$4 branch worker_tdx worker_snp ta push
+  local tag=$1 commit=$2 dir=$3 out=$4 worker_tdx worker_snp ta push
   require_release_tag "$tag"
   [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || die "$commit is not a full commit SHA"
-  branch=$(release_branch "$tag")
-  require_on_branch "$commit" "$branch"
-  require_release_statement "$tag" "$commit" "$branch"
+  require_on_branch "$commit"
+  require_release_statement "$tag" "$commit"
   require_digest_files "$dir"
   worker_tdx=$(guest worker-tdx "$dir")
   worker_snp=$(guest worker-sev-snp "$dir")
