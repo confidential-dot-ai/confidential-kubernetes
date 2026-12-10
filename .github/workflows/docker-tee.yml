@@ -54,11 +54,11 @@ jobs:
 
       # The runner is the actions-runner image, which lacks what a hosted
       # runner brings: of what docker.yml uses, make, gh and oras.
-      - name: Install make
+      - name: Install make and jq
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends make ca-certificates
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends make jq ca-certificates
 
       - uses: ./.github/actions/setup-go-c8s
 
@@ -71,38 +71,51 @@ jobs:
       # Loaded for the scan and nothing pushed, as a merge queue run of
       # docker.yml builds. The :main cache is read without a login, as there.
       # Unlike there, the images get no metadata labels: they change neither
-      # the build time nor the scan.
+      # the build time nor the scan. Every image is tried, as that matrix
+      # tries every leg.
       - name: Build every image
         env:
           MATRIX: ${{ steps.docker-matrix.outputs.matrix }}
         run: |
           set -euo pipefail
+          components=$(jq -er '.include[] | [.binary, .image, .dockerfile] | @tsv' <<<"$MATRIX")
+          failed=""
           while IFS=$'\t' read -r binary image dockerfile; do
             echo "::group::Build $binary"
-            docker buildx build --load --tag "$image:ci" --file "$dockerfile" \
-              --cache-from "type=registry,ref=$image:main" . </dev/null
+            if ! docker buildx build --load --tag "$image:ci" --file "$dockerfile" \
+              --cache-from "type=registry,ref=$image:main" . </dev/null; then
+              failed="$failed $binary"
             # The attester is dynamically linked and its libraries are copied
             # onto another base: a pin bump can keep every COPY path and still
             # not load.
-            if [ "$binary" = ta-kata ]; then
-              docker run --rm --entrypoint /attestation-api "$image:ci" --help </dev/null >/dev/null
+            elif [ "$binary" = ta-kata ] &&
+              ! docker run --rm --entrypoint /attestation-api "$image:ci" --help </dev/null >/dev/null; then
+              failed="$failed $binary(load)"
             fi
             echo "::endgroup::"
-          done < <(jq -r '.include[] | [.binary, .image, .dockerfile] | @tsv' <<<"$MATRIX")
+          done <<<"$components"
+          [ -z "$failed" ] || { echo "::error::failed:$failed"; exit 1; }
 
       - uses: ./.github/actions/setup-grype
+        if: ${{ !cancelled() }}
 
       # grype itself, where docker.yml uses the scan action once for each
-      # image: one step scans them all. Findings fail nothing here either.
+      # image: one step scans them all. Findings fail nothing here either. It
+      # runs after a failed build too, and then fails on the images that were
+      # not built.
       - name: Scan every image
+        if: ${{ !cancelled() }}
         env:
           MATRIX: ${{ steps.docker-matrix.outputs.matrix }}
         run: |
           set -euo pipefail
+          images=$(jq -er '.include[].image' <<<"$MATRIX")
           grype=$(find "$RUNNER_TOOL_CACHE/grype" -type f -name grype | head -n 1)
           [ -x "$grype" ] || { echo "::error::setup-grype left no grype in the tool cache"; exit 1; }
+          failed=""
           while read -r image; do
             echo "::group::Scan $image"
-            "$grype" "$image:ci" </dev/null
+            "$grype" "$image:ci" </dev/null || failed="$failed $image"
             echo "::endgroup::"
-          done < <(jq -r '.include[].image' <<<"$MATRIX")
+          done <<<"$images"
+          [ -z "$failed" ] || { echo "::error::not scanned:$failed"; exit 1; }
