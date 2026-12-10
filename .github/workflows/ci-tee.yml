@@ -161,5 +161,4 @@ jobs:
         if: ${{ !cancelled() }}
         run: ./scripts/coverage-gate.sh kernel head.out
       - name: Report total coverage
-        if: ${{ !cancelled() }}
         run: ./scripts/coverage-gate.sh total head.out
