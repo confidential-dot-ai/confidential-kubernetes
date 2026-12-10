@@ -214,6 +214,63 @@ Loopback stays reachable.
 
 ### The mesh endpoint profile
 
+A workload can opt in to restrict its captured outbound peers by setting
+`C8S_MESH_PEER_WORKLOADS` to comma-separated allowlist entry names, at most 32,
+for example `worker-a,worker-b`. Unset keeps the mesh-membership check alone.
+
+The restriction holds only when the calling container's own declaration in its
+allowlist entry pins the variable with `exact`. An entry that leaves it
+unpinned, pins it with `present: true` only, or pins it only on another
+container or an init container gives no guarantee: the operator writes the pod
+spec, so it can drop the variable or list any names, and the pod still matches
+its entry.
+
+The injector copies the value to the pod's single mesh endpoint, so every
+workload container that declares the variable must declare the same value;
+containers that do not declare it are unaffected. The measured node binds the
+endpoint's final environment to the application's: before the application
+starts, on endpoint replacement, and during recovery. Removing the injected
+value does not remove the application's requirement. The node refuses:
+
+- an application start when it holds no mesh-gate state for a pod whose
+  application requires peers;
+- a container whose value is malformed, duplicated, or differs from the
+  endpoint's;
+- the recovery of a running sandbox holding such a container, for the sandbox's
+  life.
+
+With the variable set, the endpoint checks each outbound peer after normal mesh
+authentication and before it forwards any application byte. Both leaves must
+carry a matched-workload stamp, so each listed workload must be one whose pods
+match exactly one allowlist entry; a peer on an unnamed membership leaf is
+always refused. A pod that never matched uniquely, or that ever ran a foreign
+container, stays unnamed for its life ([Matched workload](#matched-workload)),
+so callers listing it are refused until it is replaced. To diagnose a refusal,
+check the peer's leaf for the matched-workload stamp. The peer's stamped name must be listed, and its allowlist
+digest must equal the digest on the endpoint's own leaf. A refused connection
+is closed and logged as `refusing a mesh peer` with the reason.
+
+Digest equality has two effects after any allowlist write. Once either leaf is
+issued under the new allowlist, the caller refuses the peer until the other
+leaf renews too, even when the write left the listed entries unchanged. While
+both leaves still carry the earlier digest, the caller accepts a peer whose
+entry the write removed or redefined. Each pod's credential client polls the TA
+every `--ca-watch-interval` (default one minute) and renews within half that
+interval of seeing a new allowlist, so both windows normally close within 90
+seconds of the write. If a side's policy check or renewal keeps failing, the
+window lasts until that side's next successful renewal, and at most the
+lifetime of its named leaf (6 hours by default).
+
+This is destination authorization, not request routing. Its limits:
+
+- The list applies to the whole pod, not to a destination: any listed workload
+  is accepted for any captured connection.
+- The peer's port is not bound.
+- Declared exits bypass the mesh, so do not declare an exit to a destination
+  this check must protect.
+- The check applies to new connections; existing streams survive a policy
+  update.
+
 A mesh endpoint presents its pod's TA-issued leaf and authenticates peers on
 the chain path alone. It accepts a peer only when the leaf chains to the mesh CA
 it holds at the current time, permits the purpose the peer's role needs
