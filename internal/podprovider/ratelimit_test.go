@@ -135,6 +135,58 @@ func TestRateLimitedPollingKeepsTheVerificationDeadline(t *testing.T) {
 	assertVerificationFailed(t, r, pod)
 }
 
+// throttleOnce answers the first instance read with Cloud's rate limit and every later one with the instance.
+func throttleOnce(cloud *fakeCloud) func(string) (*instance, error) {
+	throttled := false
+	return func(string) (*instance, error) {
+		if throttled {
+			return cloud.in, nil
+		}
+		throttled = true
+		return nil, &cloudProblem{
+			status:     http.StatusTooManyRequests,
+			code:       "rate_limited",
+			retryAfter: 5 * time.Minute,
+		}
+	}
+}
+
+func TestRateLimitedPodWhoseDeadlinePassesDuringAPassIsEnded(t *testing.T) {
+	pod := fixturePod()
+	r, cloud := fixtureReconciler(t, pod)
+	now := time.Now()
+	r.now = func() time.Time {
+		return now
+	}
+	cloud.create = func(_ string, req createRequest) (*instance, error) {
+		cloud.in = instanceFor(req)
+		cloud.in.Status = "provisioning"
+		return cloud.in, nil
+	}
+	if err := reconcile(t, r, pod); err != nil {
+		t.Fatal(err)
+	}
+	deadline := *getRecord(t, r, pod).VerificationDeadline
+	now = deadline.Add(-time.Second)
+	cloud.get = throttleOnce(cloud)
+	deadlinePassesBetweenTheTwoClockReadings := func(time.Duration) time.Duration {
+		now = deadline
+		return 0
+	}
+	r.jitter = deadlinePassesBetweenTheTwoClockReadings
+
+	result := reconcileResult(t, r, pod)
+	assertVerificationFailed(t, r, pod)
+	if cloud.deleteCalls != 1 || result.RequeueAfter != pollInterval {
+		t.Fatalf(
+			"%d destruction requests, requeue %s: want 1 and the %s poll of the cleanup",
+			cloud.deleteCalls,
+			result.RequeueAfter,
+			pollInterval,
+		)
+	}
+}
+
 // A real outage stays CloudUnavailable.
 func TestCloudOutageIsNotRateLimited(t *testing.T) {
 	pod := fixturePod()

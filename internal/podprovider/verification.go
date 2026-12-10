@@ -70,7 +70,11 @@ func (r *Reconciler) rateLimited(ctx context.Context, pod *corev1.Pod, rec *reco
 		wait += r.jitter(min(wait/4, maxRateLimitJitter))
 	}
 	if rec != nil && rec.VerificationDeadline != nil {
-		wait = min(wait, rec.VerificationDeadline.Sub(r.now()))
+		remaining := rec.VerificationDeadline.Sub(r.now())
+		if remaining <= 0 {
+			return r.stop(ctx, pod, rec, secret, verificationTimeoutReason)
+		}
+		wait = min(wait, remaining)
 	}
 	result.RequeueAfter = wait
 	return result, nil
