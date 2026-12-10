@@ -283,7 +283,8 @@ pod_exec() { echo agent; }
 # from a downward-API volume, which the kubelet rewrites when the pod is
 # patched, runs the command they carry and prints its combined output and
 # status to the container log. Where the third names an address ("The
-# collector" below) it posts them there too, with the image's curl or wget.
+# collector" below) it posts them there too, with the image's curl or wget;
+# agent_run asks that of no pod whose image has neither.
 AGENT=c8s-conformance/agent
 AGENT_DIR=/run/c8s-conformance-agent
 # shellcheck disable=SC2016  # expands in the pod
@@ -431,7 +432,11 @@ collector_get() {
 # making the collector first where this run has none. Unsupported where no
 # router address is known.
 collector_address() {
-    [ -s "$collector" ] || collector_make >&2 || return
+    # Made once a run: a making that failed is not tried again.
+    [ ! -e "$collector.failed" ] || { echo "backend: the collector could not be made earlier in this run" >&2; return 1; }
+    if [ ! -s "$collector" ]; then
+        collector_make >&2 || { local rc=$?; [ "$rc" = "$UNSUPPORTED" ] || : > "$collector.failed"; return "$rc"; }
+    fi
     sed -n 1p "$collector"
 }
 # collector_namespace: whose the collector's namespace is: "ours", "theirs" or "none".
@@ -495,7 +500,7 @@ collector_make() {
 collector_remove() {
     local keys shown whose
     whose="$(collector_namespace)" || return
-    [ -e "$collector" ] || [ "$whose" = ours ] || return 0
+    [ -e "$collector" ] || [ "$whose" = ours ] || { rm -f "$collector.failed"; return 0; }
     keys="$(scratch)/collector-operator.pub"
     openssl pkey -in "$C8S_OPERATOR_KEY" -pubout -out "$keys" 2>/dev/null || return
     if shown="$(rt show 2>&1)"; then
@@ -507,7 +512,7 @@ collector_remove() {
         return 1
     fi
     [ "$whose" != ours ] || kubectl delete namespace "$COLLECTOR_NS" --ignore-not-found --wait=false >/dev/null || return
-    rm -f "$collector"
+    rm -f "$collector" "$collector.failed"
 }
 
 # The agent and the reporter answer through the container log, which the API
@@ -539,6 +544,8 @@ agent_run() {
     # An ID no one can guess: it names the answer at the collector.
     seq="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
     if ! node_reach "$ns" "$pod" "$container"; then
+        # The reporter image carries no HTTP client for the agent to post with.
+        [[ "$(jq -r '.spec.containers[0].image' <<<"$pod_json")" != *"${CONFORMANCE_IMAGES[model-server]}" ]] || return "$UNSUPPORTED"
         post="$(collector_address)" || return
         post+="/$seq"
     fi

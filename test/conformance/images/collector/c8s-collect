@@ -7,11 +7,13 @@
 # path; the route covers /answers/ alone, so no post arrives through the
 # router. An answer stays until newer ones push it out, so a read may repeat.
 # Usage: c8s-collect <port> <sha256 of the read token, hex> <sha256 of the write token, hex>
-import collections, hashlib, hmac, http.server, re, socket, sys, threading
+import base64, collections, hashlib, hmac, http.server, re, socket, sys, threading
 port, read_sha256, write_sha256 = int(sys.argv[1]), sys.argv[2], sys.argv[3]
 POST = re.compile(r"^/posts/([0-9a-f]{64})/([0-9a-f]{32})$")
 ANSWER = re.compile(r"^/answers/([0-9a-f]{32})$")
 LIMIT = 8 << 20   # one answer; a discovery document or a secret file is kilobytes
+# What stands for an answer over the limit: the command failed, and why.
+OVER = b"1 " + base64.b64encode(b"backend: the answer is over 8 MiB, more than the collector takes\n")
 TOTAL = 64 << 20  # all answers held, oldest dropped first
 KEEP = 4096       # and their count
 answers, held, lock = collections.OrderedDict(), 0, threading.Lock()
@@ -34,10 +36,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             length = int(self.headers.get("Content-Length", ""))
         except ValueError:
             return self.answer(411)
-        if not 0 <= length <= LIMIT:
+        if length < 0:
             return self.answer(413)
-        body = self.rfile.read(length)
-        if len(body) != length:
+        body = OVER if length > LIMIT else self.rfile.read(length)
+        if length <= LIMIT and len(body) != length:
             return self.answer(400)
         with lock:
             # The first answer under an ID stands: no later post replaces it.
@@ -46,7 +48,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 held += len(body)
                 while held > TOTAL or len(answers) > KEEP:
                     held -= len(answers.popitem(last=False)[1])
-        self.answer(204)
+        self.answer(413 if length > LIMIT else 204)
     def do_GET(self):
         given = self.headers.get("Authorization", "")
         if not given.startswith("Bearer ") or not is_token(given.removeprefix("Bearer "), read_sha256):
