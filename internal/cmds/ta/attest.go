@@ -6,6 +6,7 @@ import (
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/sha512"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -141,9 +142,10 @@ type sandboxDigestSource interface {
 
 // issuanceProfile is the kind of identity one /attest request asks for: a node,
 // optionally in a sandbox the inventory vouched for, or a Pod CVM whose quote
-// binds its claims. HandleAttest selects one per request and runs every shared
-// gate over it in one order. A refusing method writes its own response and log
-// line and reports false; resolveWorkload's error is refused by the handler.
+// binds its claims. selectIssuanceProfile selects one per request and
+// grantLeaf runs every shared gate over it in one order. A refusing method
+// writes its own response and log line and reports false; resolveWorkload's
+// error is refused by admitWorkload.
 type issuanceProfile interface {
 	// bind is the REPORTDATA this profile requires the evidence to carry for
 	// the requester's CSR key and this request's challenge, and the sandbox
@@ -170,181 +172,288 @@ func (h AttestHandler) HandleAttest(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel = context.WithTimeout(ctx, h.RequestTimeout)
 		defer cancel()
 	}
-
-	req, fields, ok := decodeAttestRequest(w, r)
+	grant, ok := h.grantLeaf(ctx, w, r)
 	if !ok {
 		return
 	}
-
-	challengeBytes, err := base64.StdEncoding.DecodeString(req.Challenge)
-	if err != nil {
-		httputil.WriteError(w, http.StatusBadRequest, types.ErrorCodeInvalidChallenge, "invalid or expired challenge")
+	if !h.requireServing(ctx, w) {
 		return
 	}
-	if !h.Challenges.Consume(challengeBytes) {
-		httputil.WriteError(w, http.StatusBadRequest, types.ErrorCodeInvalidChallenge, "invalid or expired challenge")
+	leaf, ok := h.signLeaf(w, r.RemoteAddr, grant)
+	if !ok {
 		return
 	}
+	recordIssuance(r.RemoteAddr, grant, leaf)
+	writeLeafChain(w, leaf)
+}
 
-	csr, err := certutil.ParseCSRPEM([]byte(req.CSR))
+type grantedLeaf struct {
+	profile      issuanceProfile
+	csr          *x509.CertificateRequest
+	evidenceJSON []byte
+	launchDigest string
+	sandbox      workloadclaims.VerifiedSandbox
+	decision     workloadDecision
+	ttl          time.Duration
+}
+
+// grantLeaf runs, in order, every gate that judges the requester.
+func (h AttestHandler) grantLeaf(ctx context.Context, w http.ResponseWriter, r *http.Request) (grantedLeaf, bool) {
+	req, fields, ok := decodeAttestRequest(w, r)
+	if !ok {
+		return grantedLeaf{}, false
+	}
+	challenge, ok := h.redeemChallenge(w, req.Challenge)
+	if !ok {
+		return grantedLeaf{}, false
+	}
+	csr, ok := parseCSR(w, req.CSR)
+	if !ok {
+		return grantedLeaf{}, false
+	}
+	profile, ok := h.selectIssuanceProfile(w, r.RemoteAddr, req, fields, csr)
+	if !ok {
+		return grantedLeaf{}, false
+	}
+	csrPubKey, ok := csrPublicKey(w, csr)
+	if !ok {
+		return grantedLeaf{}, false
+	}
+	// challenge was consumed above, so this binding is fresh for exactly
+	// this issuance.
+	reportData, sandbox, ok := profile.bind(ctx, w, csrPubKey, challenge)
+	if !ok {
+		return grantedLeaf{}, false
+	}
+	evidenceJSON, verified, ok := h.verifyEvidence(ctx, w, r.RemoteAddr, req.Evidence, reportData)
+	if !ok {
+		return grantedLeaf{}, false
+	}
+	launchDigest := strings.ToLower(verified.Result.Claims.LaunchDigest)
+	if !profile.admitImage(w, verified, launchDigest) {
+		return grantedLeaf{}, false
+	}
+	if !h.admitCSRSubject(w, r.RemoteAddr, csr) {
+		return grantedLeaf{}, false
+	}
+	decision, ttl, ok := h.admitWorkload(ctx, w, r.RemoteAddr, profile, sandbox)
+	if !ok {
+		return grantedLeaf{}, false
+	}
+	return grantedLeaf{
+		profile:      profile,
+		csr:          csr,
+		evidenceJSON: evidenceJSON,
+		launchDigest: launchDigest,
+		sandbox:      sandbox,
+		decision:     decision,
+		ttl:          ttl,
+	}, true
+}
+
+func (h AttestHandler) redeemChallenge(w http.ResponseWriter, encoded string) ([]byte, bool) {
+	challenge, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil || !h.Challenges.Consume(challenge) {
+		httputil.WriteError(w, http.StatusBadRequest, types.ErrorCodeInvalidChallenge, "invalid or expired challenge")
+		return nil, false
+	}
+	return challenge, true
+}
+
+func parseCSR(w http.ResponseWriter, csrPEM string) (*x509.CertificateRequest, bool) {
+	csr, err := certutil.ParseCSRPEM([]byte(csrPEM))
 	if err != nil {
 		httputil.WriteError(w, http.StatusBadRequest, types.ErrorCodeInvalidCSR, err.Error())
-		return
+		return nil, false
 	}
-	var profile issuanceProfile = nodeIssuance{
-		h:          h,
-		req:        req,
-		remoteAddr: r.RemoteAddr,
-	}
-	if len(req.PodClaims) > 0 {
-		claims, claimErr := workloadclaims.DecodePodClaims(req.PodClaims)
-		if cause := h.podProfileRefusal(req, fields, csr, claimErr); cause != "" {
-			slog.Warn("Pod attestation profile refused", "reason", cause, "remote_addr", r.RemoteAddr)
-			httputil.WriteError(w, http.StatusForbidden, types.ErrorCodeCSRDenied, "Pod attestation profile not authorized")
-			return
-		}
-		profile = podIssuance{
+	return csr, true
+}
+
+func (h AttestHandler) selectIssuanceProfile(w http.ResponseWriter, remoteAddr string, req types.AttestRequestBody, fields map[string]json.RawMessage, csr *x509.CertificateRequest) (issuanceProfile, bool) {
+	if len(req.PodClaims) == 0 {
+		return nodeIssuance{
 			h:          h,
 			req:        req,
-			claims:     claims,
-			remoteAddr: r.RemoteAddr,
-		}
+			remoteAddr: remoteAddr,
+		}, true
 	}
+	claims, claimErr := workloadclaims.DecodePodClaims(req.PodClaims)
+	if cause := h.podProfileRefusal(req, fields, csr, claimErr); cause != "" {
+		slog.Warn("Pod attestation profile refused", "reason", cause, "remote_addr", remoteAddr)
+		httputil.WriteError(w, http.StatusForbidden, types.ErrorCodeCSRDenied, "Pod attestation profile not authorized")
+		return nil, false
+	}
+	return podIssuance{
+		h:          h,
+		req:        req,
+		claims:     claims,
+		remoteAddr: remoteAddr,
+	}, true
+}
+
+func csrPublicKey(w http.ResponseWriter, csr *x509.CertificateRequest) (*ecdsa.PublicKey, bool) {
 	csrPubKey, err := attestation.ECDSAPublicKeyFromCSR(csr)
 	if err != nil {
 		httputil.WriteError(w, http.StatusBadRequest, types.ErrorCodeInvalidCSR, err.Error())
-		return
+		return nil, false
 	}
-	// challengeBytes was consumed above, so this binding is fresh for exactly
-	// this issuance.
-	expectedReportData, sandbox, ok := profile.bind(ctx, w, csrPubKey, challengeBytes)
-	if !ok {
-		return
-	}
+	return csrPubKey, true
+}
 
-	evidenceJSON, err := json.Marshal(req.Evidence)
+func (h AttestHandler) verifyEvidence(ctx context.Context, w http.ResponseWriter, remoteAddr string, evidence teetypes.AttestationEvidence, reportData [64]byte) (evidenceJSON []byte, verified remote.VerifyResponse, ok bool) {
+	evidenceJSON, err := json.Marshal(evidence)
 	if err != nil {
 		httputil.WriteError(w, http.StatusUnprocessableEntity, types.ErrorCodeInvalidRequest,
 			fmt.Sprintf("invalid evidence: %s", err))
-		return
+		return nil, remote.VerifyResponse{}, false
 	}
 
-	verifyReq := remote.NewVerifyRequestNoToken(req.Evidence, &remote.VerifyParams{
-		ExpectedReportData: expectedReportData[:sha512.Size384],
+	verifyReq := remote.NewVerifyRequestNoToken(evidence, &remote.VerifyParams{
+		ExpectedReportData: reportData[:sha512.Size384],
 	})
 	verifyResp, err := h.AttestationClient.VerifyEnforced(ctx, verifyReq)
 	if err != nil {
 		status, code, msg := classifyVerifyError(err)
-		slog.Warn("attestation verification failed", "status", status, "error", err, "remote_addr", r.RemoteAddr)
+		slog.Warn("attestation verification failed", "status", status, "error", err, "remote_addr", remoteAddr)
 		httputil.WriteError(w, status, code, msg)
-		return
+		return nil, remote.VerifyResponse{}, false
 	}
+	return evidenceJSON, verifyResp, true
+}
 
-	launchDigest := strings.ToLower(verifyResp.Result.Claims.LaunchDigest)
-	if !profile.admitImage(w, verifyResp, launchDigest) {
-		return
-	}
-
+func (h AttestHandler) admitCSRSubject(w http.ResponseWriter, remoteAddr string, csr *x509.CertificateRequest) bool {
 	policy := h.Policy
 	if h.SANValidation {
-		policy.SourceIP = issuer.SourceIPFromRemoteAddr(r.RemoteAddr)
+		policy.SourceIP = issuer.SourceIPFromRemoteAddr(remoteAddr)
 	}
 	if err := issuer.ValidateCSR(csr, policy); err != nil {
-		slog.Warn("CSR validation failed", "error", err, "remote_addr", r.RemoteAddr)
+		slog.Warn("CSR validation failed", "error", err, "remote_addr", remoteAddr)
 		httputil.WriteError(w, http.StatusForbidden, types.ErrorCodeCSRDenied, err.Error())
-		return
+		return false
 	}
+	return true
+}
 
+func (h AttestHandler) admitWorkload(ctx context.Context, w http.ResponseWriter, remoteAddr string, profile issuanceProfile, sandbox workloadclaims.VerifiedSandbox) (workloadDecision, time.Duration, bool) {
 	decision, err := profile.resolveWorkload(ctx, sandbox)
 	if err != nil {
-		// The detail stays in the log. A requester picks both the sandbox ID and
-		// the address Trust Authority just dialled, so echoing what happened there would
-		// hand it a reachability oracle for Trust Authority's network position.
-		slog.Warn("sandbox workload rejected",
-			"sandbox_id", sandbox.SandboxID, "inventory_addr", sandbox.InventoryHost, "error", err,
-			"remote_addr", r.RemoteAddr)
-		httputil.WriteError(w, http.StatusForbidden, types.ErrorCodeCSRDenied, "sandbox workload not authorized")
-		return
+		refuseSandboxWorkload(w, remoteAddr, sandbox, err)
+		return workloadDecision{}, 0, false
 	}
-
 	if ctx.Err() != nil {
 		httputil.WriteError(w, http.StatusGatewayTimeout, types.ErrorCodeTimeout, "request timeout")
-		return
+		return workloadDecision{}, 0, false
 	}
-
 	ttl, err := h.leafTTL(decision)
 	if err != nil {
-		slog.Warn("sandbox workload rejected",
-			"sandbox_id", sandbox.SandboxID, "inventory_addr", sandbox.InventoryHost, "error", err,
-			"remote_addr", r.RemoteAddr)
-		httputil.WriteError(w, http.StatusForbidden, types.ErrorCodeCSRDenied, "sandbox workload not authorized")
-		return
+		refuseSandboxWorkload(w, remoteAddr, sandbox, err)
+		return workloadDecision{}, 0, false
 	}
+	return decision, ttl, true
+}
+
+func refuseSandboxWorkload(w http.ResponseWriter, remoteAddr string, sandbox workloadclaims.VerifiedSandbox, err error) {
+	// The detail stays in the log. A requester picks both the sandbox ID and
+	// the address Trust Authority just dialled, so echoing what happened there would
+	// hand it a reachability oracle for Trust Authority's network position.
+	slog.Warn("sandbox workload rejected",
+		"sandbox_id", sandbox.SandboxID, "inventory_addr", sandbox.InventoryHost, "error", err,
+		"remote_addr", remoteAddr)
+	httputil.WriteError(w, http.StatusForbidden, types.ErrorCodeCSRDenied, "sandbox workload not authorized")
+}
+
+func (h AttestHandler) requireServing(ctx context.Context, w http.ResponseWriter) bool {
 	// A replica of a set signs only while it serves, checked last.
 	if h.Serving != nil {
 		if err := h.Serving(ctx); err != nil {
 			if ctx.Err() != nil {
 				httputil.WriteError(w, http.StatusGatewayTimeout, types.ErrorCodeTimeout, "request timeout")
-				return
+				return false
 			}
 			http.Error(w, err.Error(), http.StatusServiceUnavailable)
-			return
+			return false
 		}
 	}
+	return true
+}
+
+type signedLeaf struct {
+	certPEM              []byte
+	caPEM                []byte
+	cn                   string
+	serial               *big.Int
+	clientDocument       []byte
+	clientDocumentDigest string
+}
+
+func (h AttestHandler) signLeaf(w http.ResponseWriter, remoteAddr string, g grantedLeaf) (signedLeaf, bool) {
 	// One read: the certificate that signs the leaf is the chain returned with it.
 	signing := h.MeshCA.Current()
-	clientDocument, clientDocumentDigest := profile.clientDocument()
-	// The evidence verified above is bound to the consumed challenge and so is
+	clientDocument, clientDocumentDigest := g.profile.clientDocument()
+	// The verified evidence is bound to the consumed challenge and so is
 	// not embeddable; the leaf carries the CSR's own key-bound armTLS extension
 	// instead (issuer.SignCSR copies it).
 	certPEM, leafCN, serial, err := signing.CA.SignCSR(issuer.SignCSRParams{
-		CSR:                  csr,
-		TTL:                  ttl,
-		Evidence:             evidenceJSON,
-		SandboxID:            sandbox.SandboxID,
-		MatchedWorkload:      decision.matched,
-		ComponentSet:         decision.set,
+		CSR:                  g.csr,
+		TTL:                  g.ttl,
+		Evidence:             g.evidenceJSON,
+		SandboxID:            g.sandbox.SandboxID,
+		MatchedWorkload:      g.decision.matched,
+		ComponentSet:         g.decision.set,
 		ClientDocumentDigest: clientDocument,
 	})
 	if errors.Is(err, issuer.ErrSubjectDenied) {
-		slog.Warn("leaf subject denied", "error", err, "remote_addr", r.RemoteAddr)
+		slog.Warn("leaf subject denied", "error", err, "remote_addr", remoteAddr)
 		httputil.WriteError(w, http.StatusForbidden, types.ErrorCodeCSRDenied, err.Error())
-		return
+		return signedLeaf{}, false
 	}
 	if err != nil {
 		slog.Error("in-process sign failed", "error", err)
 		httputil.WriteError(w, http.StatusInternalServerError, types.ErrorCodeSignFailed, err.Error())
-		return
+		return signedLeaf{}, false
 	}
+	return signedLeaf{
+		certPEM:              certPEM,
+		caPEM:                signing.CertPEM,
+		cn:                   leafCN,
+		serial:               serial,
+		clientDocument:       clientDocument,
+		clientDocumentDigest: clientDocumentDigest,
+	}, true
+}
 
-	profile.recordIssued(sandbox)
+func recordIssuance(remoteAddr string, g grantedLeaf, leaf signedLeaf) {
+	g.profile.recordIssued(g.sandbox)
 
 	// The issuance record is the audit event for a granted mesh identity: the
 	// serial names the leaf, the SANs the identity it carries, launch_digest what
 	// attested for it, and a named leaf adds its workload, policy and sandbox.
 	issued := []any{
-		"cn", leafCN,
-		"sans", csr.DNSNames,
-		"serial", serialHex(serial),
-		"ttl", ttl,
-		"launch_digest", launchDigest,
-		"remote_addr", r.RemoteAddr,
+		"cn", leaf.cn,
+		"sans", g.csr.DNSNames,
+		"serial", serialHex(leaf.serial),
+		"ttl", g.ttl,
+		"launch_digest", g.launchDigest,
+		"remote_addr", remoteAddr,
 	}
-	if sandbox.SandboxID != "" {
-		issued = append(issued, "sandbox_id", sandbox.SandboxID, "inventory_addr", sandbox.InventoryHost)
+	if g.sandbox.SandboxID != "" {
+		issued = append(issued, "sandbox_id", g.sandbox.SandboxID, "inventory_addr", g.sandbox.InventoryHost)
 	}
-	if matched := decision.matched; matched != nil {
+	if matched := g.decision.matched; matched != nil {
 		issued = append(issued,
 			"workload", matched.Name,
 			"allowlist_version", matched.AllowlistVersion,
 			"allowlist_digest", hex.EncodeToString(matched.AllowlistDigest))
 	}
-	if clientDocument != nil {
-		issued = append(issued, "client_document_digest", clientDocumentDigest)
+	if leaf.clientDocument != nil {
+		issued = append(issued, "client_document_digest", leaf.clientDocumentDigest)
 	}
 	slog.Info("certificate issued (in-process)", issued...)
+}
+
+func writeLeafChain(w http.ResponseWriter, leaf signedLeaf) {
 	w.Header().Set("Content-Type", "application/x-pem-file")
-	w.Write(slices.Concat(certPEM, signing.CertPEM))
+	w.Write(slices.Concat(leaf.certPEM, leaf.caPEM))
 }
 
 // decodeAttestRequest strictly decodes the request body, or writes the
