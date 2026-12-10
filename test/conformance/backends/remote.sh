@@ -124,7 +124,7 @@ injected_image() { return $UNSUPPORTED; }
 # in place of an exec (pod_read).
 CONFORMANCE_IMAGES[model-server]=sha256:2f70f844a31ac3573c38d742bad0ba37d4bf1cb755b6dfdb18f2f0ca0521835f
 # The collector (images/collector), which no scenario's entry names.
-CONFORMANCE_IMAGES[collector]=sha256:996f62ba3430c3ea0c69e2ed94882401f66a40d06ce6fb19b6f4eab5c9dbc63c
+CONFORMANCE_IMAGES[collector]=sha256:c6fa6ecb3d06a2ba72a0bfea1f6267d556e456a88d75542ed353b17ec00efc9e
 
 # The node image keeps its state on encrypted scratch (docs/node-image.md).
 scratch_encrypted() { echo yes; }
