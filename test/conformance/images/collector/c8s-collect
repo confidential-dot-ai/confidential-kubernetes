@@ -1,0 +1,58 @@
+#!/usr/bin/env python3
+# The conformance collector (backends/remote.sh, "The collector"): a pod's
+# agent posts each answer here over the mesh, and the harness reads it once
+# through a route of the router. It serves plaintext: the pod's mesh endpoint
+# terminates armTLS from the agent's pod and from the router alike. A read
+# carries the run's token, whose SHA-256 is the second argument; a post needs
+# none, as only a mesh member or a holder of the route reaches this port.
+# Usage: c8s-collect <port> <sha256 of the read token, hex>
+import hashlib, hmac, http.server, re, socket, sys, threading
+port, token_sha256 = int(sys.argv[1]), sys.argv[2]
+ANSWER = re.compile(r"^/answers/([0-9a-f]{32})$")
+LIMIT = 8 << 20  # one answer; a discovery document or a secret file is kilobytes
+KEEP = 256       # answers held, oldest dropped first
+answers, lock = {}, threading.Lock()
+class Handler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+    def answer(self, status, body=b""):
+        self.send_response(status)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def do_POST(self):
+        m = ANSWER.match(self.path)
+        try:
+            length = int(self.headers.get("Content-Length", ""))
+        except ValueError:
+            return self.answer(411)
+        if not m:
+            return self.answer(404)
+        if not 0 <= length <= LIMIT:
+            return self.answer(413)
+        body = self.rfile.read(length)
+        with lock:
+            # The first answer under an ID stands: no later post replaces it.
+            if m[1] not in answers:
+                answers[m[1]] = body
+                while len(answers) > KEEP:
+                    del answers[next(iter(answers))]
+        self.answer(204)
+    def do_GET(self):
+        m = ANSWER.match(self.path)
+        given = self.headers.get("Authorization", "")
+        digest = hashlib.sha256(given.removeprefix("Bearer ").encode()).hexdigest()
+        if not given.startswith("Bearer ") or not hmac.compare_digest(digest, token_sha256):
+            return self.answer(401)
+        with lock:
+            body = answers.pop(m[1], None) if m else None
+        if body is None:
+            return self.answer(404)
+        self.answer(200, body)
+class Server(http.server.ThreadingHTTPServer):
+    address_family = socket.AF_INET6 if socket.has_ipv6 else socket.AF_INET
+try:
+    Server(("::", port), Handler).serve_forever()
+except OSError:
+    Server.address_family = socket.AF_INET
+    Server(("", port), Handler).serve_forever()
