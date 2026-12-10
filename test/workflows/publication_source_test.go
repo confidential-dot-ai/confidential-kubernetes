@@ -4,20 +4,24 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 func TestManualPublicationSourceGuard(t *testing.T) {
 	var doc struct {
 		Jobs map[string]struct {
-			Needs, If string
-			Steps     []workflowStep
+			Needs yaml.Node
+			If    string
+			Steps []workflowStep
 		}
 	}
 	readYAML(t, "../../.github/workflows/c8s-image-manual.yml", &doc)
 	build := doc.Jobs["build-and-push"]
-	if build.Needs != "verify-source" || build.If != "" {
+	if !needsJob(build.Needs, "verify-source") || build.If != "" {
 		t.Fatal("guest publication must require successful source verification")
 	}
 	guard := doc.Jobs["verify-source"].Steps[0]
@@ -100,29 +104,66 @@ func TestImageTagRefInput(t *testing.T) {
 	}
 }
 
+// needsJob reports whether a GitHub Actions needs value, in scalar or list
+// form, names job. Any other shape fails closed.
+func needsJob(needs yaml.Node, job string) bool {
+	isJob := func(node *yaml.Node) bool {
+		return node.Kind == yaml.ScalarNode && node.Value == job
+	}
+	switch needs.Kind {
+	case yaml.ScalarNode:
+		return isJob(&needs)
+	case yaml.SequenceNode:
+		return slices.ContainsFunc(needs.Content, isJob)
+	default:
+		return false
+	}
+}
+
+func TestNeedsJob(t *testing.T) {
+	for _, tc := range []struct {
+		name, needs string
+		want        bool
+	}{
+		{"scalar", "needs: changes", true},
+		{"list", "needs: [verify-source, changes]", true},
+		{"block list", "needs:\n  - changes", true},
+		{"scalar other job", "needs: images", false},
+		{"list without job", "needs: [images, retag-unchanged]", false},
+		{"empty list", "needs: []", false},
+		{"absent", "if: true", false},
+		{"null", "needs: null", false},
+		{"mapping", "needs: {changes: true}", false},
+		{"nested list", "needs: [[changes]]", false},
+		{"substring", "needs: changes-extra", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var job struct{ Needs yaml.Node }
+			if err := yaml.Unmarshal([]byte(tc.needs), &job); err != nil {
+				t.Fatal(err)
+			}
+			if got := needsJob(job.Needs, "changes"); got != tc.want {
+				t.Errorf("needsJob(%q, changes) = %v, want %v", tc.needs, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestComponentPublicationSourceGuard(t *testing.T) {
 	var doc struct {
 		Jobs map[string]struct {
-			Needs any
+			Needs yaml.Node
 			If    string
 			Steps []workflowStep
 		}
 	}
 	readYAML(t, "../../.github/workflows/docker.yml", &doc)
 	changes := doc.Jobs["changes"]
-	if changes.Needs != "verify-source" || changes.If != "" {
+	if !needsJob(changes.Needs, "verify-source") || changes.If != "" {
 		t.Fatal("component detection must require successful source verification")
 	}
 	for _, job := range []string{"images", "retag-unchanged", "release-tag", "result"} {
-		needs, ok := doc.Jobs[job].Needs.([]any)
-		if !ok {
-			t.Fatalf("%s must depend on changes", job)
-		}
-		found := false
-		for _, dependency := range needs {
-			found = found || dependency == "changes"
-		}
-		if !found {
+		if !needsJob(doc.Jobs[job].Needs, "changes") {
 			t.Fatalf("%s must depend on changes", job)
 		}
 		if strings.Contains(doc.Jobs[job].If, "always()") && job != "result" && !strings.Contains(doc.Jobs[job].If, "needs.changes.result == 'success'") {
