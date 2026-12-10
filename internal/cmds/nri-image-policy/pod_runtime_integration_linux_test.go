@@ -364,7 +364,9 @@ func startRuntimeHook(t *testing.T, fixture runtimeFixture, resolver *imageverif
 
 func writeRuntimeWrapperPolicy(t *testing.T, fixture runtimeFixture) {
 	t.Helper()
-	cfg, err := parseConfig([]byte(renderImagePolicyTemplate(t)))
+	// A Pod CVM's floor is the worker floor (worker pod-floor); only the
+	// staged form parses, and the Pod guest it configures is no worker.
+	cfg, err := parseConfig([]byte(renderWorkerImagePolicy(t)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -377,6 +379,7 @@ func writeRuntimeWrapperPolicy(t *testing.T, fixture runtimeFixture) {
 		}
 	}
 	cfg.Platform = "tdx"
+	cfg.Worker = false
 	cfg.Allowlist.Base = base
 	cfg.Allowlist.NodeTCB = false
 	cfg.Policy.Sandbox = SandboxEnforce
