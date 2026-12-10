@@ -108,8 +108,10 @@ jobs:
           IMAGE: ${{ matrix.image }}:load-check
         run: docker run --rm --entrypoint /attestation-api "$IMAGE" --help >/dev/null
 
-      # As a merge queue run of docker.yml builds: loaded for the scan, read
-      # from the :main cache, nothing pushed.
+      # Loaded for the scan and nothing pushed, as a merge queue run of
+      # docker.yml builds. The :main cache is read without a login, as there.
+      # Unlike there, the image gets no metadata labels: they change neither
+      # the build time nor the scan.
       - name: Build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
