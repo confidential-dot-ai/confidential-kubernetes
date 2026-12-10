@@ -83,7 +83,7 @@ jobs:
           set -euo pipefail
           sudo apt-get update -qq
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
-            make gcc libc6-dev curl ca-certificates iptables nftables erofs-utils cryptsetup-bin
+            make gcc libc6-dev curl ca-certificates iptables nftables erofs-utils cryptsetup-bin python3 jq
       # Tests bind temporary files into containers, and those are the guest's
       # containers: the runner shares its work folder with the guest, not /tmp.
       - name: Keep temporary files in the work folder
@@ -113,12 +113,14 @@ jobs:
           fi
       # Each suite below runs whatever the one before it did: the trial wants
       # every result, and the guest's kernel may lack what one of them needs.
+      # Unlike ci.yml, with no test result taken from a cache: the trial is
+      # of the tests running in the guest.
       - name: Test
         if: ${{ !cancelled() }}
         env:
           C8S_REQUIRE_IPTABLES_TRANSLATE: "1"
           C8S_REQUIRE_DOCKER: "1"
-        run: make test C8S_TEST_COUNT=
+        run: make test
       - name: Test the pod ruleset in a network namespace
         if: ${{ !cancelled() }}
         run: make test-podmesh-netns
@@ -146,7 +148,7 @@ jobs:
           set -euo pipefail
           sudo apt-get update -qq
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
-            make gcc libc6-dev curl ca-certificates cryptsetup-bin e2fsprogs
+            make gcc libc6-dev curl ca-certificates cryptsetup-bin e2fsprogs python3
       - name: Keep temporary files in the work folder
         run: echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
       - uses: ./.github/actions/setup-go-c8s
