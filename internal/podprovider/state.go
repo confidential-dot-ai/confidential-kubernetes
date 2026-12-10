@@ -54,6 +54,22 @@ type record struct {
 	VerificationDeadline       *time.Time        `json:"verificationDeadline,omitempty"`
 }
 
+// destructionDecided reports whether the Pod has a last status or its instance's destruction began.
+func (rec *record) destructionDecided() bool {
+	return rec.TerminalStatus != nil || rec.DeleteRequested || rec.Deleted
+}
+
+// guestMayHoldPod reports whether the assignment was sent, or may have been.
+func (rec *record) guestMayHoldPod() bool {
+	return len(rec.Assignment) != 0 && !rec.AssignmentUnsent
+}
+
+// beginVerification gives the guest its timeout, counted from start.
+func (rec *record) beginVerification(start time.Time) {
+	deadline := start.Add(time.Duration(rec.VerificationTimeoutSeconds) * time.Second)
+	rec.VerificationDeadline = &deadline
+}
+
 func (r *Reconciler) loadRecord(ctx context.Context, key string) (*record, *corev1.Secret, error) {
 	secret := &corev1.Secret{}
 	err := r.client.Get(ctx, types.NamespacedName{Namespace: r.cfg.Namespace, Name: key}, secret)
@@ -107,8 +123,7 @@ func (r *Reconciler) ensureRecord(ctx context.Context, pod *corev1.Pod) (*record
 	}
 	rec = &record{Version: recordVersion, UID: pod.UID, Namespace: pod.Namespace, Name: pod.Name, Pod: frozen, Entries: r.cfg.workloads, MeshPeers: peers, ClientDocument: clientDocument, instanceIntent: r.cfg.intent(key, req, r.now())}
 	rec.VerificationTimeoutSeconds = r.cfg.VerificationTimeoutSeconds
-	deadline := rec.CreatedAt.Add(time.Duration(rec.VerificationTimeoutSeconds) * time.Second)
-	rec.VerificationDeadline = &deadline
+	rec.beginVerification(rec.CreatedAt)
 	data, err := json.Marshal(rec)
 	if err != nil {
 		return nil, nil, err
