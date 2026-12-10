@@ -11,7 +11,6 @@ import (
 	"net/url"
 	"os"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/spf13/pflag"
@@ -207,78 +206,39 @@ func newRoutingEngine(cfg config, bindings *Bindings, logger *slog.Logger) (*rou
 
 // checkNodeVerifier binds this router to the verifier its node chose, as
 // every credential client is bound, and refuses one it would reach in the
-// clear at an address of its own: the upstream identity's connections into
-// the cluster are uncaptured, so a plaintext verifier an argument named
-// could be a member pod rather than the node's own attestation-api.
-//
-// resolved is the URL this process dials, after ExpandHostIP replaced a node
-// address reference with the address the enforcer published.
-func checkNodeVerifier(resolved string) error {
-	if err := cmdsutil.RequireNodeVerifier(workloadclaims.TAPinsPath, workloadclaims.AttestationAPISocket, resolved); err != nil {
+// clear beyond this pod: the upstream identity's connections into the cluster
+// are uncaptured, so a plaintext verifier an argument named could be a member
+// pod rather than the node's own attestation-api.
+func checkNodeVerifier(endpoint string) error {
+	if err := cmdsutil.RequireNodeVerifier(workloadclaims.TAPinsPath, workloadclaims.AttestationAPISocket, endpoint); err != nil {
 		return err
 	}
-	return checkVerifierEndpoint(resolved, cmdsutil.NodeIPPath)
+	return checkVerifierEndpoint(endpoint)
 }
 
 // checkVerifierEndpoint admits the node's own attestation-api socket, an
-// https endpoint, and plaintext only where it crosses no pod boundary: this
-// pod's loopback, or the node's own address as nodeIPPath holds it. The
-// decision is made on the parsed URL after expansion and compares addresses,
-// so a host that merely carries the node's address — in userinfo, or as the
-// head of a longer name — is another host and is refused, and no name is
-// resolved: DNS is the control plane's.
-func checkVerifierEndpoint(resolved, nodeIPPath string) error {
-	endpoint, err := url.Parse(resolved)
+// https endpoint, and plaintext only at a loopback IP address. The decision is
+// made on the parsed URL and no name is resolved: DNS is the control plane's.
+func checkVerifierEndpoint(raw string) error {
+	endpoint, err := url.Parse(raw)
 	if err != nil {
-		return fmt.Errorf("--attestation-api-url %q: %w", resolved, err)
+		return fmt.Errorf("--attestation-api-url %q: %w", raw, err)
 	}
 	switch endpoint.Scheme {
 	case "unix", "https":
 		return nil
 	case "http":
-		return checkPlaintextVerifier(resolved, endpoint, nodeIPPath)
-	}
-	return fmt.Errorf("--attestation-api-url %q names the scheme %q: the verifier is this node's attestation-api socket, an https endpoint, or http at this node's own address",
-		resolved, endpoint.Scheme)
-}
-
-func checkPlaintextVerifier(resolved string, endpoint *url.URL, nodeIPPath string) error {
-	// The port is the node's to serve on and the pod ruleset's to admit; the
-	// host, and nothing else in the URL, is what this check decides.
-	refusal := fmt.Errorf("--attestation-api-url %q is plaintext at an address this pod named: give this node's attestation-api socket, an https endpoint, or http://%s:<port>",
-		resolved, cmdsutil.NodeIPReference)
-	if endpoint.User != nil || endpoint.Path != "" || endpoint.RawQuery != "" || endpoint.Fragment != "" {
-		return refusal
-	}
-	host, err := netip.ParseAddr(endpoint.Hostname())
-	if err != nil {
-		return refusal
-	}
-	if host.Unmap().IsLoopback() {
+		// The port is the pod's to serve on; the host, and nothing else in
+		// the URL, is what this check decides.
+		bare := endpoint.User == nil && endpoint.Path == "" && endpoint.RawQuery == "" && endpoint.Fragment == ""
+		host, err := netip.ParseAddr(endpoint.Hostname())
+		if !bare || err != nil || !host.Unmap().IsLoopback() {
+			return fmt.Errorf("--attestation-api-url %q is plaintext beyond this pod: give this node's attestation-api socket, an https endpoint, or http at a loopback IP address", raw)
+		}
 		return nil
 	}
-	node, err := nodeAddress(nodeIPPath)
-	if err != nil {
-		return errors.Join(refusal, err)
-	}
-	if host.Unmap() != node {
-		return refusal
-	}
-	return nil
-}
-
-// nodeAddress is the node's own address, as the enforcer publishes it for the
-// components that reach its attestation-api by address.
-func nodeAddress(nodeIPPath string) (netip.Addr, error) {
-	published, err := os.ReadFile(nodeIPPath)
-	if err != nil {
-		return netip.Addr{}, fmt.Errorf("read the node address: %w", err)
-	}
-	address, err := netip.ParseAddr(strings.TrimSpace(string(published)))
-	if err != nil {
-		return netip.Addr{}, fmt.Errorf("the node address in %s: %w", nodeIPPath, err)
-	}
-	return address.Unmap(), nil
+	return fmt.Errorf("--attestation-api-url %q names the scheme %q: the verifier is this node's attestation-api socket, an https endpoint, or http at a loopback IP address",
+		raw, endpoint.Scheme)
 }
 
 // kubeClient reaches the Kubernetes API with the pod's service account, for

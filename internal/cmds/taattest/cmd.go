@@ -70,7 +70,7 @@ func NewCmd() *cobra.Command {
 	f.StringVar(&cfg.servingCertFile, "serving-cert-file", "", "path to the LB serving-leaf PEM (the cert nginx presents). In acme front-door mode, GET /.well-known/c8s/attest-lb binds report_data to this exact leaf DER and refuses it outside its validity window; ta mode binds the mesh identity leaf and ignores this file. Re-read per request to follow renewal.")
 	f.StringVar(&cfg.expectedWorkload, "expected-workload", "", "gate /readyz on the mesh identity leaf carrying a matched-workload stamp with this exact name; empty keeps /readyz unconditionally 200")
 	f.StringVar(&cfg.measuredPolicies, "measured-policies-file", "", "the node's journal of allowlist policies extended into TDX RTMR[3]; attest-pq and attest-lb bundles carry it as measured_policies. Empty omits the list")
-	f.StringVar(&cfg.attestationAPIURL, "attestation-api-url", "", "attestation-api URL (production evidence source)"+cmdsutil.NodeAddressHelp)
+	f.StringVar(&cfg.attestationAPIURL, "attestation-api-url", "", "attestation-api URL (production evidence source)")
 	f.StringVar(&cfg.platform, "platform", "", "REQUIRED: TEE platform: snp|az-snp|az-tdx|tdx")
 	f.StringVar(&cfg.generation, "generation", "genoa", "AMD processor generation for the browser's bare-SNP verifier (platform snp only, ignored otherwise): milan|genoa|turin")
 	f.DurationVar(&cfg.sessionTTL, "session-ttl", 5*time.Minute, "established-session idle TTL")
@@ -106,12 +106,6 @@ func loadFiles(cfg *config) error {
 // run serves until ctx is cancelled.
 func run(ctx context.Context, cfg config) error {
 	logger := newLogger(cfg.logLevel)
-	rawAttestationURL := cfg.attestationAPIURL
-	attestationURL, err := cmdsutil.ExpandHostIP(rawAttestationURL)
-	if err != nil {
-		return err
-	}
-	cfg.attestationAPIURL = attestationURL
 	if err := loadFiles(&cfg); err != nil {
 		return err
 	}
@@ -130,7 +124,7 @@ func run(ctx context.Context, cfg config) error {
 	if err := checkRoutingFlags(cfg); err != nil {
 		return err
 	}
-	if err := checkNodeVerifier(attestationURL); err != nil {
+	if err := checkNodeVerifier(cfg.attestationAPIURL); err != nil {
 		return err
 	}
 
@@ -139,8 +133,7 @@ func run(ctx context.Context, cfg config) error {
 		return err
 	}
 
-	watchCtx := cmdsutil.WatchNodeIP(ctx, rawAttestationURL, attestationURL)
-	ctx, stop := context.WithCancel(watchCtx)
+	ctx, stop := context.WithCancel(ctx)
 	defer stop()
 
 	bindings := NewBindings()
@@ -186,7 +179,7 @@ func run(ctx context.Context, cfg config) error {
 	go func() { errc <- srv.Serve(ctx, httpSrv) }()
 	err = <-errc
 	stop()
-	return cmdsutil.NodeIPChanged(watchCtx, err)
+	return err
 }
 
 // attestProvider checks the flags the attestation endpoints need and returns

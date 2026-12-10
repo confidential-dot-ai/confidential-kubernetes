@@ -128,7 +128,7 @@ func TestRunRefusesBeforeServing(t *testing.T) {
 		{
 			name:    "a plaintext verifier beyond this pod",
 			edit:    func(c *config) { c.attestationAPIURL = "http://10.43.0.9:8400" },
-			wantSub: "is plaintext at an address this pod named",
+			wantSub: "is plaintext beyond this pod",
 		},
 		{
 			name:    "an unpinned Trust Authority",
