@@ -123,6 +123,8 @@ injected_image() { return $UNSUPPORTED; }
 # model-server's reporter image (images/reporter), whose log the steps read
 # in place of an exec (pod_read).
 CONFORMANCE_IMAGES[model-server]=sha256:2f70f844a31ac3573c38d742bad0ba37d4bf1cb755b6dfdb18f2f0ca0521835f
+# The collector (images/collector), which no scenario's entry names.
+CONFORMANCE_IMAGES[collector]=sha256:9a10e2204ace0028f34eed754897109b7242923dee69110f713b3174b09c44ce
 
 # The node image keeps its state on encrypted scratch (docs/node-image.md).
 scratch_encrypted() { echo yes; }
