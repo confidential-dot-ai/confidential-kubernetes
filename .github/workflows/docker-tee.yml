@@ -10,8 +10,8 @@
 # It pushes nothing, holds no registry credential and gates nothing.
 # docker.yml stays the only workflow that publishes. The job is written to
 # take the place of that `images` job: it builds the set the matrix script
-# names, with the tags and labels that job gives, and its last step compares
-# each image with the one docker.yml published for the same commit.
+# names, with the tags and labels that job gives. The same steps also run on
+# a hosted runner, and a last job compares what the two built.
 name: Docker (TEE)
 
 on:
@@ -33,10 +33,16 @@ permissions:
 
 jobs:
   images:
-    name: Docker (TEE build)
+    name: Docker (${{ matrix.where }})
     # A push that changes no component builds nothing, and here starts no VM.
     if: inputs.components != 'none'
-    runs-on: cloud-tdx
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {where: tee, runner: cloud-tdx}
+          - {where: hosted, runner: ubuntu-26.04}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -44,12 +50,13 @@ jobs:
           persist-credentials: false
 
       - name: Check the runner is a TDX guest
+        if: matrix.where == 'tee'
         run: |
           [ -c /dev/tdx_guest ] || { echo "::error::no /dev/tdx_guest: this runner is not a TDX guest"; exit 1; }
           uname -r
 
-      # The runner is the actions-runner image, which lacks what a hosted
-      # runner brings: of what docker.yml uses, make, gh and oras.
+      # The guest's runner is the actions-runner image, which lacks what a
+      # hosted runner brings: of what docker.yml uses, make, gh and oras.
       - name: Install make and jq
         run: |
           set -euo pipefail
@@ -68,6 +75,8 @@ jobs:
           export SHARED=false C8S=false TA=false TA_KATA=false GET_CERT=false ARMTLS_MESH=false NRI_IMAGE_POLICY=false VOLUMED=false
           if [ "$COMPONENTS" != all ]; then
             export GITHUB_EVENT_NAME=push
+            # A beta push rebuilds every component, as in docker.yml.
+            [ "$GITHUB_REF" != refs/heads/beta ] || SHARED=true
             for name in $COMPONENTS; do
               case "$name" in
                 c8s) SHARED=true ;;
@@ -124,7 +133,7 @@ jobs:
           failed=""
           while IFS=$'\t' read -r binary image dockerfile; do
             echo "::group::Build $binary"
-            named=(--tag "tee/$binary:ci")
+            named=(--tag "built/$binary:ci")
             for tag in $tags; do
               named+=(--tag "$image:$tag")
             done
@@ -135,7 +144,7 @@ jobs:
             # onto another base: a pin bump can keep every COPY path and still
             # not load.
             elif [ "$binary" = ta-kata ] &&
-              ! docker run --rm --entrypoint /attestation-api "tee/$binary:ci" --help </dev/null >/dev/null; then
+              ! docker run --rm --entrypoint /attestation-api "built/$binary:ci" --help </dev/null >/dev/null; then
               failed="$failed $binary(load)"
             fi
             echo "::endgroup::"
@@ -161,61 +170,67 @@ jobs:
           failed=""
           while read -r binary; do
             echo "::group::Scan $binary"
-            "$grype" "tee/$binary:ci" </dev/null || failed="$failed $binary"
+            "$grype" "built/$binary:ci" </dev/null || failed="$failed $binary"
             echo "::endgroup::"
           done <<<"$binaries"
           [ -z "$failed" ] || { echo "::error::not scanned:$failed"; exit 1; }
 
-      # What docker.yml published under this commit's short SHA is this
-      # commit's build only where it rebuilt the component; elsewhere it is an
-      # older build under a new tag, which says nothing about this one. A
-      # difference is reported and fails nothing yet: the first runs are to
-      # show which differences there are.
-      - name: Compare with the published images
+      # What the compare job reads: for each image its labels but the build
+      # time, what it runs, its layers, and the SHA-256 of the file its
+      # entrypoint names.
+      - name: Record what was built
         env:
           MATRIX: ${{ steps.docker-matrix.outputs.matrix }}
-          REVISION: ${{ github.sha }}
         run: |
           set -euo pipefail
-          components=$(jq -er '.include[] | [.binary, .image] | @tsv' <<<"$MATRIX")
-          short="${REVISION:0:7}"
-          facts() { # labels but the build time, and what the image runs
-            docker image inspect "$1" | jq -S '.[0].Config | {
-              labels: (.Labels // {} | del(.["org.opencontainers.image.created"])),
-              entrypoint: .Entrypoint, cmd: .Cmd, user: .User, env: .Env, workdir: .WorkingDir}'
-          }
-          binary_sum() { # the SHA-256 of the file the image's entrypoint names
-            local path id
-            path=$(docker image inspect -f '{{index .Config.Entrypoint 0}}' "$1")
-            id=$(docker create "$1")
-            docker cp "$id:$path" "$RUNNER_TEMP/compared-binary" >/dev/null
+          binaries=$(jq -er '.include[].binary' <<<"$MATRIX")
+          facts="$RUNNER_TEMP/facts"
+          mkdir -p "$facts"
+          while read -r binary; do
+            config=$(docker image inspect "built/$binary:ci")
+            path=$(jq -er '.[0].Config.Entrypoint[0]' <<<"$config")
+            id=$(docker create "built/$binary:ci")
+            docker cp "$id:$path" "$facts/$binary.bin" >/dev/null
             docker rm "$id" >/dev/null
-            sha256sum "$RUNNER_TEMP/compared-binary" | cut -d' ' -f1
-          }
-          while IFS=$'\t' read -r binary image; do
-            echo "::group::Compare $binary"
-            if ! docker pull -q "$image:$short" </dev/null; then
-              echo "::warning::$binary: nothing published as $image:$short to compare with"
-              echo "::endgroup::"
-              continue
-            fi
-            built=$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image:$short")
-            if [ "$built" != "$REVISION" ]; then
-              echo "$binary: the published image was built at ${built:-an unlabelled commit}, not at this one: not compared"
-              echo "::endgroup::"
-              continue
-            fi
-            if diff <(facts "$image:$short") <(facts "tee/$binary:ci"); then
-              echo "$binary: labels and configuration are the same"
+            sum=$(sha256sum "$facts/$binary.bin" | cut -d' ' -f1)
+            rm "$facts/$binary.bin"
+            jq -S --arg sum "$sum" '.[0] | {
+              binary_sha256: $sum,
+              labels: (.Config.Labels // {} | del(.["org.opencontainers.image.created"])),
+              entrypoint: .Config.Entrypoint, cmd: .Config.Cmd, user: .Config.User,
+              env: .Config.Env, workdir: .Config.WorkingDir, layers: .RootFS.Layers}' \
+              <<<"$config" >"$facts/$binary.json"
+          done <<<"$binaries"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: docker-tee-facts-${{ matrix.where }}
+          path: ${{ runner.temp }}/facts/*.json
+          if-no-files-found: error
+          retention-days: 3
+
+  # The same commit, built by the same steps on a hosted runner and in the
+  # guest. A difference is reported and fails nothing yet: the first runs are
+  # to show which differences there are.
+  compare:
+    name: Compare the two builds
+    needs: images
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: docker-tee-facts-*
+      - name: Compare what each runner built
+        run: |
+          set -euo pipefail
+          hosted=docker-tee-facts-hosted
+          tee=docker-tee-facts-tee
+          names=$(cd "$tee" && ls -- *.json)
+          for name in $names; do
+            [ -f "$hosted/$name" ] || { echo "::error::the hosted build recorded no $name"; exit 1; }
+            if diff -u "$hosted/$name" "$tee/$name"; then
+              echo "${name%.json}: the same on both runners"
             else
-              echo "::warning::$binary: labels or configuration differ from the published image (published < > built here)"
+              echo "::warning::${name%.json}: the hosted build (-) and the build in the guest (+) differ"
             fi
-            published=$(binary_sum "$image:$short")
-            here=$(binary_sum "tee/$binary:ci")
-            if [ "$published" = "$here" ]; then
-              echo "$binary: the binary is the same, $here"
-            else
-              echo "::warning::$binary: the binary differs: published $published, built here $here"
-            fi
-            echo "::endgroup::"
-          done <<<"$components"
+          done
