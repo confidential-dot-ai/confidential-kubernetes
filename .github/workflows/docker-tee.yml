@@ -1,20 +1,28 @@
-# Builds and scans every component image inside a confidential VM. The job
-# gets a fresh VM as its runner, which the runners' controller attests before
-# it hands the job over, and deletes afterwards.
+# Builds and scans component images inside a confidential VM, as a rehearsal
+# of docker.yml's `images` job running there. The job gets a fresh VM as its
+# runner, which the runners' controller attests before it hands the job over,
+# and deletes afterwards.
 #
 # One job builds them all, where docker.yml's `images` job is a matrix: every
 # image ships the same binary, and here each job costs a VM and the minutes it
 # takes to start.
 #
-# A trial: it measures how long the build takes there and what the runner
-# lacks. It pushes nothing, holds no registry credential and gates nothing.
-# docker.yml stays the only workflow that publishes.
+# It pushes nothing, holds no registry credential and gates nothing.
+# docker.yml stays the only workflow that publishes. The job is written to
+# take the place of that `images` job: it builds the set the matrix script
+# names, with the tags and labels that job gives, and its last step compares
+# each image with the one docker.yml published for the same commit.
 name: Docker (TEE)
 
 on:
   # On request alone, as the other lanes on our own runners start: a pull
   # request's code does not reach them.
   workflow_dispatch:
+    inputs:
+      components:
+        description: "What to build: all, none, or the components a push would have changed, such as 'ta ta-kata'."
+        type: string
+        default: all
 
 concurrency:
   group: docker-tee-${{ github.ref }}
@@ -25,7 +33,9 @@ permissions:
 
 jobs:
   images:
-    name: Docker (every component)
+    name: Docker (TEE build)
+    # A push that changes no component builds nothing, and here starts no VM.
+    if: inputs.components != 'none'
     runs-on: cloud-tdx
     timeout-minutes: 30
     steps:
@@ -38,20 +48,6 @@ jobs:
           [ -c /dev/tdx_guest ] || { echo "::error::no /dev/tdx_guest: this runner is not a TDX guest"; exit 1; }
           uname -r
 
-      # A dispatch makes the script list every component, whatever the flags.
-      - name: List the components
-        id: docker-matrix
-        env:
-          SHARED: "false"
-          C8S: ""
-          TA: ""
-          TA_KATA: ""
-          GET_CERT: ""
-          ARMTLS_MESH: ""
-          NRI_IMAGE_POLICY: ""
-          VOLUMED: ""
-        run: .github/scripts/docker-build-matrix.sh
-
       # The runner is the actions-runner image, which lacks what a hosted
       # runner brings: of what docker.yml uses, make, gh and oras.
       - name: Install make and jq
@@ -59,6 +55,34 @@ jobs:
           set -euo pipefail
           sudo apt-get update -qq
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends make jq ca-certificates
+
+      # The matrix script decides the set, as it does for docker.yml. `all` is
+      # its answer to a dispatch. Named components reach it as the changes of
+      # a push would, so a `c8s` among them makes it every image, as there.
+      - name: List the components
+        id: docker-matrix
+        env:
+          COMPONENTS: ${{ inputs.components }}
+        run: |
+          set -euo pipefail
+          export SHARED=false C8S=false TA=false TA_KATA=false GET_CERT=false ARMTLS_MESH=false NRI_IMAGE_POLICY=false VOLUMED=false
+          if [ "$COMPONENTS" != all ]; then
+            export GITHUB_EVENT_NAME=push
+            for name in $COMPONENTS; do
+              case "$name" in
+                c8s) SHARED=true ;;
+                ta) TA=true ;;
+                ta-kata) TA_KATA=true ;;
+                get-cert) GET_CERT=true ;;
+                armtls-mesh) ARMTLS_MESH=true ;;
+                nri-image-policy) NRI_IMAGE_POLICY=true ;;
+                volumed) VOLUMED=true ;;
+                *) echo "::error::unknown component: $name"; exit 1 ;;
+              esac
+            done
+          fi
+          .github/scripts/docker-build-matrix.sh
+          grep -q '^has_images=true$' "$GITHUB_OUTPUT" || { echo "::error::no component to build: $COMPONENTS"; exit 1; }
 
       - uses: ./.github/actions/setup-go-c8s
 
@@ -68,28 +92,50 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@594f3bf4285d9ea8dc53c9a0c9c4092420091003 # v4.4.0
 
-      # Loaded for the scan and nothing pushed, as a merge queue run of
-      # docker.yml builds. The :main cache is read without a login, as there.
-      # Unlike there, the images get no metadata labels: they change neither
-      # the build time nor the scan. Every image is tried, as that matrix
-      # tries every leg.
+      # The tags and labels of docker.yml's `images` job. They are the same
+      # for every image but for its name, so one call under a stand-in name
+      # serves them all.
+      - name: Extract metadata
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: component
+          tags: |
+            type=sha,prefix=
+            type=ref,event=branch
+
+      # Loaded and nothing pushed, as a merge queue run of docker.yml builds.
+      # The :main cache is read without a login, as there. Every image is
+      # built, and the Kata image has passed its load check, before a later
+      # step could push any: that is the order a publishing run needs.
       - name: Build every image
         env:
           MATRIX: ${{ steps.docker-matrix.outputs.matrix }}
+          META: ${{ steps.meta.outputs.json }}
         run: |
           set -euo pipefail
           components=$(jq -er '.include[] | [.binary, .image, .dockerfile] | @tsv' <<<"$MATRIX")
+          tags=$(jq -er '.tags[] | sub("^[^:]*:"; "")' <<<"$META")
+          labels=()
+          while IFS= read -r label; do
+            labels+=(--label "$label")
+          done < <(jq -er '.labels | to_entries[] | "\(.key)=\(.value)"' <<<"$META")
+          [ "${#labels[@]}" -gt 0 ] || { echo "::error::no labels from the metadata step"; exit 1; }
           failed=""
           while IFS=$'\t' read -r binary image dockerfile; do
             echo "::group::Build $binary"
-            if ! docker buildx build --load --tag "$image:ci" --file "$dockerfile" \
+            named=(--tag "tee/$binary:ci")
+            for tag in $tags; do
+              named+=(--tag "$image:$tag")
+            done
+            if ! docker buildx build --load "${named[@]}" "${labels[@]}" --file "$dockerfile" \
               --cache-from "type=registry,ref=$image:main" . </dev/null; then
               failed="$failed $binary"
             # The attester is dynamically linked and its libraries are copied
             # onto another base: a pin bump can keep every COPY path and still
             # not load.
             elif [ "$binary" = ta-kata ] &&
-              ! docker run --rm --entrypoint /attestation-api "$image:ci" --help </dev/null >/dev/null; then
+              ! docker run --rm --entrypoint /attestation-api "tee/$binary:ci" --help </dev/null >/dev/null; then
               failed="$failed $binary(load)"
             fi
             echo "::endgroup::"
@@ -109,13 +155,67 @@ jobs:
           MATRIX: ${{ steps.docker-matrix.outputs.matrix }}
         run: |
           set -euo pipefail
-          images=$(jq -er '.include[].image' <<<"$MATRIX")
+          binaries=$(jq -er '.include[].binary' <<<"$MATRIX")
           grype=$(find "$RUNNER_TOOL_CACHE/grype" -type f -name grype | head -n 1)
           [ -x "$grype" ] || { echo "::error::setup-grype left no grype in the tool cache"; exit 1; }
           failed=""
-          while read -r image; do
-            echo "::group::Scan $image"
-            "$grype" "$image:ci" </dev/null || failed="$failed $image"
+          while read -r binary; do
+            echo "::group::Scan $binary"
+            "$grype" "tee/$binary:ci" </dev/null || failed="$failed $binary"
             echo "::endgroup::"
-          done <<<"$images"
+          done <<<"$binaries"
           [ -z "$failed" ] || { echo "::error::not scanned:$failed"; exit 1; }
+
+      # What docker.yml published under this commit's short SHA is this
+      # commit's build only where it rebuilt the component; elsewhere it is an
+      # older build under a new tag, which says nothing about this one. A
+      # difference is reported and fails nothing yet: the first runs are to
+      # show which differences there are.
+      - name: Compare with the published images
+        env:
+          MATRIX: ${{ steps.docker-matrix.outputs.matrix }}
+          REVISION: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          components=$(jq -er '.include[] | [.binary, .image] | @tsv' <<<"$MATRIX")
+          short="${REVISION:0:7}"
+          facts() { # labels but the build time, and what the image runs
+            docker image inspect "$1" | jq -S '.[0].Config | {
+              labels: (.Labels // {} | del(.["org.opencontainers.image.created"])),
+              entrypoint: .Entrypoint, cmd: .Cmd, user: .User, env: .Env, workdir: .WorkingDir}'
+          }
+          binary_sum() { # the SHA-256 of the file the image's entrypoint names
+            local path id
+            path=$(docker image inspect -f '{{index .Config.Entrypoint 0}}' "$1")
+            id=$(docker create "$1")
+            docker cp "$id:$path" "$RUNNER_TEMP/compared-binary" >/dev/null
+            docker rm "$id" >/dev/null
+            sha256sum "$RUNNER_TEMP/compared-binary" | cut -d' ' -f1
+          }
+          while IFS=$'\t' read -r binary image; do
+            echo "::group::Compare $binary"
+            if ! docker pull -q "$image:$short" </dev/null; then
+              echo "::warning::$binary: nothing published as $image:$short to compare with"
+              echo "::endgroup::"
+              continue
+            fi
+            built=$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image:$short")
+            if [ "$built" != "$REVISION" ]; then
+              echo "$binary: the published image was built at ${built:-an unlabelled commit}, not at this one: not compared"
+              echo "::endgroup::"
+              continue
+            fi
+            if diff <(facts "$image:$short") <(facts "tee/$binary:ci"); then
+              echo "$binary: labels and configuration are the same"
+            else
+              echo "::warning::$binary: labels or configuration differ from the published image (published < > built here)"
+            fi
+            published=$(binary_sum "$image:$short")
+            here=$(binary_sum "tee/$binary:ci")
+            if [ "$published" = "$here" ]; then
+              echo "$binary: the binary is the same, $here"
+            else
+              echo "::warning::$binary: the binary differs: published $published, built here $here"
+            fi
+            echo "::endgroup::"
+          done <<<"$components"
