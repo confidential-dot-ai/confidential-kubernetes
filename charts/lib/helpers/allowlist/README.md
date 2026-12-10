@@ -95,8 +95,7 @@ allowlist container:
 - The argv is what the kubelet hands the runtime (`c8s.kubeletExpand`): `$$`
   becomes `$`, and any `$(NAME)` reference fails the render, since the kubelet
   may expand it from env, `envFrom` or a service variable. Escape it as
-  `$$(NAME)` and expand it in the binary, as the attestation-api URL does with
-  `HOST_IP`.
+  `$$(NAME)`; the binary then receives the literal `$(NAME)`.
 - A container with neither command nor args fails the render: the image's CMD
   would run, which the chart cannot pin.
 - `mounts` is `exact` at one rule per volume mount (`c8s.mountRules`): `host`

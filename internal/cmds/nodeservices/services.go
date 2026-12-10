@@ -41,7 +41,6 @@ func PublishNodeAddress(rootDir string, address netip.Addr) error {
 	if err := os.MkdirAll(filepath.Dir(dst), 0755); err != nil {
 		return err
 	}
-	// World-readable: non-root components read it as their attestation-api
-	// address (cmdsutil.NodeIPPath).
+	// World-readable: non-root components read the address.
 	return fileutil.WriteAtomic(dst, []byte(address.String()+"\n"), 0644)
 }

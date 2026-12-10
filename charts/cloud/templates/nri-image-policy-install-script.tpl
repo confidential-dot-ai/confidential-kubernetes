@@ -336,8 +336,9 @@ workload_claims:
   # host's — a caller PID from SO_PEERCRED resolves directly.
   proc_root: "/proc"
   advertise_host: ""
-  # Components read node-ip as their attestation-api host, so the plugin
-  # writes it from the host's view; this pod's environment is not pinned.
+  # The plugin advertises the address in node-ip to the Trust Authority, so
+  # it writes the file from the host's view; this pod's environment is not
+  # pinned.
   publish_node_ip: true
 allowlist:
   pull:

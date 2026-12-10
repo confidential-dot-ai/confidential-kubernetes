@@ -67,7 +67,7 @@ a changed CA certificate only under the pod's bound issuer key.
 | `--ta-url` | | *(empty)* | URL of the running TA; required unless the node hands this client a TA endpoint, and refused in an injected sidecar |
 | `--ta-image-policy-file` | | *(empty)* | JSON pin document for the TA endpoint, every entry bound to the launch file the TA runs on; required unless the node pins TA |
 | `--ta-image-policy-json` | | *(empty)* | The same pin document inline; excludes `--ta-image-policy-file` |
-| `--attestation-api-url` | | *(required)* | URL of the node attestation-api; pods use its mounted Unix socket. A literal `$(NODE_IP)` is replaced by the address in `/run/c8s/node-ip` and `$(HOST_IP)` by the `HOST_IP` environment variable; startup fails when that source is missing or not an IP address |
+| `--attestation-api-url` | | *(required)* | URL of the node attestation-api; pods use its mounted Unix socket |
 | `--san` | | | Subject Alternative Name — IP address or hostname; one of `--san`, `--san-file` or `--no-san` is required |
 | `--san-file` | | *(empty)* | Path to a file containing the certificate SAN |
 | `--no-san` | | `false` | Request a certificate with no SAN, for a pod without the `confidential.ai/cw` annotation |
