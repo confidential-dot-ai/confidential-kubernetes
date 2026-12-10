@@ -401,52 +401,68 @@ COLLECTOR_NS=c8s-conformance-collector
 COLLECTOR_ENTRY=conformance-collector
 COLLECTOR_HOST=collector.c8s-conformance.test
 COLLECTOR_PORT=40444
+# The namespace is the harness's only where it carries this label: one of the
+# name that does not is left alone.
+COLLECTOR_LABEL=c8s-conformance/collector
 collector="${written/entries/collector}"
 
-# rt <c8s routes arguments...>: a route write or read at the TA, as al sends
-# an allowlist one.
+# rt <c8s routes arguments...>: a route write or read at the TA itself, as the
+# router relays none.
 rt() {
-    local -a to=(--url "$C8S_ALLOWLIST_URL" "${measurement_args[@]}")
+    local -a to=("${measurement_args[@]}")
     if [ -n "${C8S_TA_PIN:-${C8S_MEASUREMENTS_CONFIG:-}}" ] && ta_replica_set; then
-        to=(--url "$(ta_vm_url)" --image-policy-file "$(ta_pin)")
+        to=(--image-policy-file "$(ta_pin)")
     fi
-    c8s routes "$@" "${to[@]}"
+    c8s routes "$@" --url "$(ta_vm_url)" "${to[@]}"
 }
 
-# collector_get <id>: the answer posted under the ID, failing while there is none.
+# collector_get <id>: the answer posted under the ID, failing while there is
+# none; with no ID, whether the router serves the collector's route. The
+# router's leaf is not verified here, as in every read of the router.
 collector_get() {
     local url token
     url="$(router_url)" && token="$(sed -n 2p "$collector")" || return
-    curl -sfk --max-time 30 -H "Host: $COLLECTOR_HOST" -H "Authorization: Bearer $token" "$url/answers/$1"
+    curl -sfk --max-time 30 -H "Host: $COLLECTOR_HOST" -H "Authorization: Bearer $token" "$url/answers/${1:-}"
 }
 
-# collector_address: where a pod posts an answer, making the collector first
-# where this run has none. Unsupported where no router address is known.
+# collector_address: where a pod posts an answer, less the answer's ID,
+# making the collector first where this run has none. Unsupported where no
+# router address is known.
 collector_address() {
     [ -s "$collector" ] || collector_make >&2 || return
     sed -n 1p "$collector"
 }
+# collector_namespace: whose the collector's namespace is: "ours", "theirs" or "none".
+collector_namespace() {
+    local json
+    json="$(kubectl get namespace "$COLLECTOR_NS" --ignore-not-found -o json)" || return
+    jq -rn --arg l "$COLLECTOR_LABEL" --argjson ns "${json:-null}" \
+        'if $ns == null then "none" elif $ns.metadata.labels[$l] == "yes" then "ours" else "theirs" end'
+}
 collector_make() {
-    local url node image digest token keys ip wait pull _
-    local -a stored
-    url="$(router_url)" || return "$UNSUPPORTED"
+    local node image digest read write keys ip wait pull _
+    local -a stored argv
+    router_url >/dev/null || return "$UNSUPPORTED"
     image="$(image_ref collector)" || return
     digest="$(image_digest "$image")" && [ -n "$digest" ] ||
         { echo "backend: no digest for the collector's image" >&2; return 1; }
+    [ "$(collector_namespace)" = none ] ||
+        { echo "backend: namespace $COLLECTOR_NS exists and this run did not make it" >&2; return 1; }
     node="$(node_name one)" || return
-    token="$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"
+    read="$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')" && write="$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')" || return
+    argv=("$COLLECTOR_PORT" "$(printf %s "$read" | sha256sum | cut -d' ' -f1)" "$(printf %s "$write" | sha256sum | cut -d' ' -f1)")
     jq -n --arg d "$digest" --arg i "$image" '{initContainers: [], containers: [{digest: $d, image: $i,
-        command: {policy: "any"}, args: {policy: "any"}, mounts: {policy: "any"}, env: {policy: "any"}}]}' \
-        > "$(scratch)/collector-entry.json" || return
+        command: {policy: "exact", argv: ["c8s-collect"]}, args: {policy: "exact", argv: $ARGS.positional},
+        mounts: {policy: "any"}, env: {policy: "any"}}]}' --args "${argv[@]}" > "$(scratch)/collector-entry.json" || return
     echo "$COLLECTOR_ENTRY" >> "$written" || return
     allowlist_replace "$COLLECTOR_ENTRY" "$(scratch)/collector-entry.json" ||
         { echo "backend: the collector's entry was not written" >&2; return 1; }
     wait="$(seconds "$(allowlist_node_delay)")" && pull="$(seconds "$(pull_interval)")" || return
     sleep $((wait + 2 * pull))
-    kubectl create namespace "$COLLECTOR_NS" --dry-run=client -o yaml | kubectl apply -f - >/dev/null || return
+    kubectl create namespace "$COLLECTOR_NS" >/dev/null &&
+        kubectl label namespace "$COLLECTOR_NS" "$COLLECTOR_LABEL=yes" >/dev/null || return
     render_pod --annotation "confidential.ai/cw=$COLLECTOR_ENTRY" -- collector "$COLLECTOR_NS" "$node" "$image" \
-        c8s-collect "$COLLECTOR_PORT" "$(printf %s "$token" | sha256sum | cut -d' ' -f1)" |
-        kubectl apply -f - >/dev/null || return
+        c8s-collect "${argv[@]}" | kubectl apply -f - >/dev/null || return
     kubectl -n "$COLLECTOR_NS" wait pod/collector --for=condition=Ready --timeout=180s >/dev/null ||
         { echo "backend: the collector did not become ready" >&2; return 1; }
     ip="$(kubectl -n "$COLLECTOR_NS" get pod collector -o jsonpath='{.status.podIP}')" && [ -n "$ip" ] || return
@@ -456,33 +472,37 @@ collector_make() {
     openssl pkey -in "$C8S_OPERATOR_KEY" -pubout -out "$keys" 2>/dev/null || return
     stored=(--operator-keys "$keys")
     rt show >/dev/null 2>&1 || stored=(--new)
+    # /answers/ alone: a post goes to /posts/, which no route reaches.
     rt add "${stored[@]}" --operator-key "$C8S_OPERATOR_KEY" --host "$COLLECTOR_HOST" --path /answers/ \
         --workload "$COLLECTOR_ENTRY" --address "$ip:$COLLECTOR_PORT" >&2 ||
         { echo "backend: the collector's route was not written" >&2; return 1; }
-    (umask 077 && printf 'http://%s:%s\n%s\n' "$ip" "$COLLECTOR_PORT" "$token" > "$collector") || return
-    # The router applies the manifest on its next pull: an answer no one
-    # posted is 404 from the collector once the route is served.
+    (umask 077 && printf 'http://%s:%s/posts/%s\n%s\n' "$ip" "$COLLECTOR_PORT" "$write" "$read" > "$collector") || return
+    # The router applies the manifest on its next pull.
     for _ in $(seq 60); do
-        [ "$(curl -sk -o /dev/null -w '%{http_code}' --max-time 15 -H "Host: $COLLECTOR_HOST" \
-            -H "Authorization: Bearer $token" "$url/answers/$(printf '0%.0s' $(seq 32))")" != 404 ] || return 0
+        ! collector_get || return 0
         sleep 3
     done
-    rm -f "$collector"
     echo "backend: the router does not serve the collector's route" >&2
     return 1
 }
 
 # collector_remove: the collector's route and pod; its entry is in $written.
+# Kept, with what this run knows of it, while the route is not known to be gone.
 collector_remove() {
-    local keys
-    [ -e "$collector" ] || kubectl get namespace "$COLLECTOR_NS" >/dev/null 2>&1 || return 0
+    local keys shown whose
+    whose="$(collector_namespace)" || return
+    [ -e "$collector" ] || [ "$whose" = ours ] || return 0
     keys="$(scratch)/collector-operator.pub"
     openssl pkey -in "$C8S_OPERATOR_KEY" -pubout -out "$keys" 2>/dev/null || return
-    if rt show 2>/dev/null | grep -qF "$COLLECTOR_HOST"; then
-        rt rm --operator-keys "$keys" --operator-key "$C8S_OPERATOR_KEY" --host "$COLLECTOR_HOST" --path /answers/ >&2 ||
+    if shown="$(rt show 2>&1)"; then
+        ! grep -qF "$COLLECTOR_HOST" <<<"$shown" ||
+            rt rm --operator-keys "$keys" --operator-key "$C8S_OPERATOR_KEY" --host "$COLLECTOR_HOST" --path /answers/ >&2 ||
             { echo "backend: the collector's route is still stored: remove it by hand" >&2; return 1; }
+    elif ! grep -qF 'no route manifest stored' <<<"$shown"; then
+        echo "backend: the stored routes were not read, so the collector stays: $shown" >&2
+        return 1
     fi
-    kubectl delete namespace "$COLLECTOR_NS" --ignore-not-found --wait=false >/dev/null || return
+    [ "$whose" != ours ] || kubectl delete namespace "$COLLECTOR_NS" --ignore-not-found --wait=false >/dev/null || return
     rm -f "$collector"
 }
 
@@ -516,7 +536,7 @@ agent_run() {
     seq="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
     if ! node_reach "$ns" "$pod" "$container"; then
         post="$(collector_address)" || return
-        post+="/answers/$seq"
+        post+="/$seq"
     fi
     # Through a patch file: a request body makes the script larger than one
     # command-line argument may be (128 KiB on Linux).
