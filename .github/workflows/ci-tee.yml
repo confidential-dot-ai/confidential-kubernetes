@@ -1,0 +1,163 @@
+# Runs the Lint, Build & Test and Coverage gate jobs of ci.yml inside a
+# confidential VM. Each job gets a fresh VM as its runner, which the runners'
+# controller attests before it hands the job over, and deletes afterwards.
+# integration-tee.yml runs the Integration job the same way.
+#
+# A trial: it shows which of these jobs pass there, how long they take and
+# what the runner lacks. It saves no cache and gates nothing; ci.yml stays the
+# gate. Keep the steps here in step with ci.yml's while both exist. What is
+# left out is what ci.yml does only on a push to main or against a base
+# commit: saving and pruning caches, and comparing coverage with the base.
+name: CI (TEE)
+
+on:
+  # On request alone, as the other lanes on our own runners start: a pull
+  # request's code does not reach them.
+  workflow_dispatch:
+
+concurrency:
+  group: ci-tee-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: Lint
+    runs-on: cloud-tdx
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the runner is a TDX guest
+        run: |
+          [ -c /dev/tdx_guest ] || { echo "::error::no /dev/tdx_guest: this runner is not a TDX guest"; exit 1; }
+          uname -r
+      # The runner is the actions-runner image, which lacks what a hosted
+      # runner brings.
+      - name: Install the tools the job needs
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends make gcc libc6-dev curl ca-certificates
+      - uses: ./.github/actions/setup-go-c8s
+      - name: Check formatting
+        run: make fmt
+      - name: Install controller-gen
+        run: make install-controller-gen
+      - name: Check chart CRDs
+        run: make check-crd-chart
+      - name: Install golangci-lint (checksum-pinned)
+        env:
+          VERSION: 2.14.0
+          SHA256: ab90aeb7b066f92a33415b638a50fe5344bbb75a0d32ad30cc248d88f81032ab
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/golangci-lint.tar.gz"
+          .github/scripts/fetch-release.sh golangci/golangci-lint "v$VERSION" "golangci-lint-$VERSION-linux-amd64.tar.gz" "$archive"
+          echo "$SHA256  $archive" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/golangci-lint"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/golangci-lint" --strip-components=1 "golangci-lint-$VERSION-linux-amd64/golangci-lint"
+          echo "$RUNNER_TEMP/golangci-lint" >>"$GITHUB_PATH"
+      - name: golangci-lint
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        with:
+          install-mode: none
+
+  test:
+    name: Build & Test
+    runs-on: cloud-tdx
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the runner is a TDX guest
+        run: |
+          [ -c /dev/tdx_guest ] || { echo "::error::no /dev/tdx_guest: this runner is not a TDX guest"; exit 1; }
+          uname -r
+      - name: Install the tools the job needs
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+            make gcc libc6-dev curl ca-certificates iptables nftables erofs-utils cryptsetup-bin
+      # Tests bind temporary files into containers, and those are the guest's
+      # containers: the runner shares its work folder with the guest, not /tmp.
+      - name: Keep temporary files in the work folder
+        run: echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/setup-go-c8s
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v3.14.4
+      - name: Build
+        run: go build ./...
+      - name: Build macOS CLI
+        run: CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -o "$RUNNER_TEMP/c8s-darwin" ./cmd/c8s
+      - name: Build node CLI
+        run: CGO_ENABLED=0 go build -tags c8s_node -o /dev/null ./cmd/c8s
+      - name: Guard testing out of shipped binaries
+        run: |
+          forbidden='^(testing|github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil)$'
+          deps=$(CGO_ENABLED=0 go list -deps ./cmd/...)
+          if grep -qE "$forbidden" <<<"$deps"; then
+            echo "testing code is in the dep graph of a shipped binary" >&2
+            exit 1
+          fi
+          node_deps=$(CGO_ENABLED=0 go list -tags c8s_node -deps ./cmd/c8s)
+          if grep -qE "$forbidden" <<<"$node_deps"; then
+            echo "testing code is in the dep graph of the c8s_node binary" >&2
+            exit 1
+          fi
+      # Each suite below runs whatever the one before it did: the trial wants
+      # every result, and the guest's kernel may lack what one of them needs.
+      - name: Test
+        if: ${{ !cancelled() }}
+        env:
+          C8S_REQUIRE_IPTABLES_TRANSLATE: "1"
+          C8S_REQUIRE_DOCKER: "1"
+        run: make test C8S_TEST_COUNT=
+      - name: Test the pod ruleset in a network namespace
+        if: ${{ !cancelled() }}
+        run: make test-podmesh-netns
+      - name: Test the site collateral importer
+        if: ${{ !cancelled() }}
+        run: make test-site-collateral-import
+      - name: mutation-check selftest
+        if: ${{ !cancelled() }}
+        run: ./scripts/mutation-check.sh selftest
+
+  coverage:
+    name: Coverage
+    runs-on: cloud-tdx
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the runner is a TDX guest
+        run: |
+          [ -c /dev/tdx_guest ] || { echo "::error::no /dev/tdx_guest: this runner is not a TDX guest"; exit 1; }
+          uname -r
+      - name: Install the tools the job needs
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+            make gcc libc6-dev curl ca-certificates cryptsetup-bin e2fsprogs
+      - name: Keep temporary files in the work folder
+        run: echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/setup-go-c8s
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v3.14.4
+      - name: Measure coverage
+        run: ./scripts/coverage-gate.sh run head.out
+      - name: Measure kernel verity coverage
+        if: ${{ !cancelled() }}
+        run: ./scripts/coverage-gate.sh kernel head.out
+      - name: Report total coverage
+        if: ${{ !cancelled() }}
+        run: ./scripts/coverage-gate.sh total head.out
