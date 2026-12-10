@@ -227,8 +227,7 @@ func writeNodeIP(path, host string) error {
 }
 
 // writeInPlace replaces path's content without replacing its inode, so a bind
-// mount of the file sees the change. A reader may see a partial write;
-// cmdsutil.WatchNodeIP acts only on a value it reads twice.
+// mount of the file sees the change. A reader may see a partial write.
 func writeInPlace(path string, data []byte, mode os.FileMode) error {
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|syscall.O_NOFOLLOW, mode)
 	if err != nil {

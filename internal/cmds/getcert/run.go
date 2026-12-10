@@ -135,7 +135,7 @@ consumers that read that volume.`,
 	flags := cmd.Flags()
 	cmdsutil.BindTAImagePolicyFlags(flags, &cfg.MeasurementsConfig, &cfg.MeasurementsConfigJSON, "pins the Trust Authority endpoint, every entry bound to the launch file that Trust Authority runs on; required unless the node pins Trust Authority")
 	flags.StringVar(&cfg.TAURL, "ta-url", "", "URL of the Trust Authority (e.g. https://ta:8443); refused in an injected sidecar, which dials the endpoint the node mounts")
-	flags.StringVar(&cfg.AttestationApiURL, "attestation-api-url", "", "URL of the node-local attestation-api (http://localhost:8400, or unix:// plus the on-node socket path the chart wires)"+cmdsutil.NodeAddressHelp)
+	flags.StringVar(&cfg.AttestationApiURL, "attestation-api-url", "", "URL of the node-local attestation-api (http://localhost:8400, or unix:// plus the on-node socket path the chart wires)")
 	flags.StringVar(&cfg.CertPath, "cert-path", "", "Path where the certificate chain PEM of the published generation is read")
 	flags.StringVar(&cfg.CAPath, "ca-path", "", "Path where the mesh CA PEM of the published generation is read; must be in the --cert-path directory")
 	flags.StringVar(&cfg.KeyPath, "key-path", "", "Path where the private key PEM of the published generation is read, mode 0600 (0640 in shared setgid directories); must be in the --cert-path directory, on a memory-backed filesystem")
@@ -243,12 +243,6 @@ func run(ctx context.Context, cfg config) error {
 	}
 	slog.Info("starting get-cert", "san", cfg.SAN, "ta_url", cfg.TAURL, "ta_from_node", fromNode)
 
-	rawAttestationURL := cfg.AttestationApiURL
-	attestationURL, err := cmdsutil.ExpandHostIP(rawAttestationURL)
-	if err != nil {
-		return err
-	}
-	cfg.AttestationApiURL = attestationURL
 	if err := validateConfig(cfg); err != nil {
 		return err
 	}
@@ -268,8 +262,6 @@ func run(ctx context.Context, cfg config) error {
 	}
 	slog.Debug("credential volume validated")
 
-	ctx = cmdsutil.WatchNodeIP(ctx, rawAttestationURL, attestationURL)
-
 	client, policyClient, err := newTAClient(cfg)
 	if err != nil {
 		return err
@@ -288,13 +280,13 @@ func run(ctx context.Context, cfg config) error {
 
 	if err := obtainCertWithRetry(ctx, cfg, client, creds); err != nil {
 		if cfg.RenewInterval <= 0 || !cfg.ContinueOnInitialError {
-			return cmdsutil.NodeIPChanged(ctx, err)
+			return err
 		}
 		slog.Error("initial certificate request failed, will keep retrying", "error", err)
 	} else if cfg.RenewInterval <= 0 {
 		return nil
 	}
-	return cmdsutil.NodeIPChanged(ctx, renewLoop(ctx, cfg, client, policyClient, creds))
+	return renewLoop(ctx, cfg, client, policyClient, creds)
 }
 
 // resumeCredentials is the pod's state before anything is requested: the
