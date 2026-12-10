@@ -17,7 +17,8 @@ type runningContainer struct {
 	pod *api.PodSandbox
 	ctr *api.Container
 	// unchecked marks a container that started without a completed start
-	// check and survived its stop, so every recheck stops it.
+	// check and survived its stop, so retryUncheckedStops and every recheck
+	// stop it.
 	unchecked bool
 }
 

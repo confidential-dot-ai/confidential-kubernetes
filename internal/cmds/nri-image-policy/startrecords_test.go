@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/containerd/nri/pkg/api"
@@ -449,6 +450,136 @@ func TestUncheckedStopIsRetried(t *testing.T) {
 	if want := []string{app.Id, app.Id}; !slices.Equal(*stopped, want) {
 		t.Errorf("stops after Synchronize and KillRevoked = %v, want %v", *stopped, want)
 	}
+}
+
+// failingStops records every stop and fails the first failures of them.
+func failingStops(p *plugin, failures int) *[]string {
+	var stopped []string
+	p.containerd = &fakeContainerd{stop: func(_ context.Context, id string) error {
+		stopped = append(stopped, id)
+		if len(stopped) <= failures {
+			return errors.New("kill not delivered")
+		}
+		return nil
+	}}
+	return &stopped
+}
+
+// A stop Synchronize could not deliver is retried every interval, with no
+// policy change, until one is delivered or the runtime reports the container
+// stopped.
+func TestUncheckedStopIsRetriedOnTimer(t *testing.T) {
+	const interval = time.Minute
+	for _, tc := range []struct {
+		name     string
+		failures int
+		gone     bool // the runtime reports it stopped after the first failure
+		ticks    int
+		stops    int
+	}{
+		{name: "fails_once", failures: 1, ticks: 3, stops: 2},
+		{name: "fails_three_times", failures: 3, ticks: 5, stops: 4},
+		{name: "never_delivered", failures: 100, ticks: 3, stops: 4},
+		{name: "gone", failures: 100, gone: true, ticks: 3, stops: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				p, _, pod, app := startRecordPlugin(t)
+				app.State = api.ContainerState_CONTAINER_RUNNING
+				stopped := failingStops(p, tc.failures)
+				if _, err := p.Synchronize(t.Context(), []*api.PodSandbox{pod}, []*api.Container{app}); err != nil {
+					t.Fatalf("Synchronize = %v", err)
+				}
+				if tc.gone {
+					exited := *app
+					exited.State = api.ContainerState_CONTAINER_STOPPED
+					if _, err := p.StopContainer(t.Context(), pod, &exited); err != nil {
+						t.Fatalf("StopContainer = %v", err)
+					}
+				}
+				ctx, cancel := context.WithCancel(t.Context())
+				done := make(chan struct{})
+				go func() { defer close(done); p.retryUncheckedStops(ctx, interval) }()
+				time.Sleep(time.Duration(tc.ticks)*interval + time.Second)
+				synctest.Wait()
+				cancel()
+				<-done
+				if got := len(*stopped); got != tc.stops {
+					t.Errorf("retryUncheckedStops(%s) over %d intervals made %d stops, want %d", tc.name, tc.ticks, got, tc.stops)
+				}
+				wantRunning := tc.failures >= tc.stops && !tc.gone
+				if got := p.running.contains(app.Id); got != wantRunning {
+					t.Errorf("running.contains after retryUncheckedStops(%s) = %t, want %t", tc.name, got, wantRunning)
+				}
+			})
+		})
+	}
+}
+
+// The retry stops only a container marked unchecked, and only under the gates
+// of its first stop.
+func TestStopUncheckedAgainGates(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		policy   func(*policyConfig)
+		unmarked bool
+		stops    int
+	}{
+		{name: "enforce", stops: 1},
+		{name: "unmarked", unmarked: true},
+		{name: "audit", policy: func(c *policyConfig) { c.Mode = ModeAudit }},
+		{name: "enforce_existing_off", policy: func(c *policyConfig) { c.EnforceExisting = false }},
+		{name: "exempt_namespace", policy: func(c *policyConfig) { c.ExemptNamespaces = []string{"default"} }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, _, pod, app := startRecordPlugin(t)
+			app.State = api.ContainerState_CONTAINER_RUNNING
+			p.running.add(pod, app)
+			if !tc.unmarked {
+				p.running.markUnchecked(app.Id)
+			}
+			if tc.policy != nil {
+				tc.policy(&p.cfg.Policy)
+			}
+			stopped := recordingStops(p, false)
+			p.stopUncheckedAgain(t.Context())
+			if got := len(*stopped); got != tc.stops {
+				t.Errorf("stopUncheckedAgain(%s) made %d stops, want %d", tc.name, got, tc.stops)
+			}
+		})
+	}
+}
+
+// Once the plugin's context ends, the retry returns and stops nothing more.
+func TestUncheckedStopRetryEndsWithContext(t *testing.T) {
+	const interval = time.Minute
+	synctest.Test(t, func(t *testing.T) {
+		p, _, pod, app := startRecordPlugin(t)
+		app.State = api.ContainerState_CONTAINER_RUNNING
+		p.running.add(pod, app)
+		p.running.markUnchecked(app.Id)
+		stopped := recordingStops(p, true)
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan struct{})
+		go func() { defer close(done); p.retryUncheckedStops(ctx, interval) }()
+		time.Sleep(interval + time.Second)
+		synctest.Wait()
+		cancel()
+		synctest.Wait()
+		select {
+		case <-done:
+		default:
+			t.Fatal("retryUncheckedStops did not return once its context ended")
+		}
+		time.Sleep(3 * interval)
+		if got := len(*stopped); got != 1 {
+			t.Errorf("retryUncheckedStops made %d stops by three intervals after its context ended, want 1", got)
+		}
+		p.stopUncheckedAgain(ctx)
+		if got := len(*stopped); got != 1 {
+			t.Errorf("stopUncheckedAgain(ended context) left %d stops in all, want 1", got)
+		}
+	})
 }
 
 // The runtime drops the plugin with the start it abandoned, so Run returns
