@@ -1,12 +1,14 @@
-# Builds and scans every component image as docker.yml's `images` job does,
-# inside a confidential VM. Each job gets a fresh VM as its runner, which the
-# runners' controller attests before it hands the job over, and deletes
-# afterwards.
+# Builds and scans every component image inside a confidential VM. The job
+# gets a fresh VM as its runner, which the runners' controller attests before
+# it hands the job over, and deletes afterwards.
+#
+# One job builds them all, where docker.yml's `images` job is a matrix: every
+# image ships the same binary, and here each job costs a VM and the minutes it
+# takes to start.
 #
 # A trial: it measures how long the build takes there and what the runner
 # lacks. It pushes nothing, holds no registry credential and gates nothing.
-# docker.yml stays the only workflow that publishes. Keep the build steps here
-# in step with its `images` job while both exist.
+# docker.yml stays the only workflow that publishes.
 name: Docker (TEE)
 
 on:
@@ -22,17 +24,22 @@ permissions:
   contents: read
 
 jobs:
-  components:
-    name: List the components
-    runs-on: ubuntu-latest
-    outputs:
-      matrix: ${{ steps.docker-matrix.outputs.matrix }}
+  images:
+    name: Docker (every component)
+    runs-on: cloud-tdx
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: Check the runner is a TDX guest
+        run: |
+          [ -c /dev/tdx_guest ] || { echo "::error::no /dev/tdx_guest: this runner is not a TDX guest"; exit 1; }
+          uname -r
+
       # A dispatch makes the script list every component, whatever the flags.
-      - name: Build Docker matrix
+      - name: List the components
         id: docker-matrix
         env:
           SHARED: "false"
@@ -45,44 +52,13 @@ jobs:
           VOLUMED: ""
         run: .github/scripts/docker-build-matrix.sh
 
-  images:
-    name: Docker (${{ matrix.binary }})
-    runs-on: cloud-tdx
-    timeout-minutes: 30
-    needs: components
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(needs.components.outputs.matrix) }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Check the runner is a TDX guest
-        run: |
-          [ -c /dev/tdx_guest ] || { echo "::error::no /dev/tdx_guest: this runner is not a TDX guest"; exit 1; }
-          uname -r
-
-      # What docker.yml's other jobs would need from this runner. A missing
-      # tool is a finding of the trial, not a failure of it.
-      - name: Report the tools the runner brings
-        run: |
-          for tool in git make gh jq docker oras; do
-            if command -v "$tool" >/dev/null; then
-              echo "present  $tool  $("$tool" --version 2>&1 | head -n 1)"
-            else
-              echo "MISSING  $tool"
-            fi
-          done
-          docker buildx version || echo "MISSING  docker buildx"
-
       # The runner is the actions-runner image, which lacks what a hosted
-      # runner brings.
-      - name: Install make
+      # runner brings: of what docker.yml uses, make, gh and oras.
+      - name: Install make and jq
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends make ca-certificates
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends make jq ca-certificates
 
       - uses: ./.github/actions/setup-go-c8s
 
@@ -92,41 +68,54 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@594f3bf4285d9ea8dc53c9a0c9c4092420091003 # v4.4.0
 
-      - name: Build the Kata image for its load check
-        if: matrix.binary == 'ta-kata'
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          file: ${{ matrix.dockerfile }}
-          load: true
-          tags: ${{ matrix.image }}:load-check
-          cache-from: type=registry,ref=${{ matrix.image }}:main
-
-      - name: Load the attestation API in the Kata image
-        if: matrix.binary == 'ta-kata'
-        env:
-          IMAGE: ${{ matrix.image }}:load-check
-        run: docker run --rm --entrypoint /attestation-api "$IMAGE" --help >/dev/null
-
       # Loaded for the scan and nothing pushed, as a merge queue run of
       # docker.yml builds. The :main cache is read without a login, as there.
-      # Unlike there, the image gets no metadata labels: they change neither
-      # the build time nor the scan.
-      - name: Build
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          file: ${{ matrix.dockerfile }}
-          push: false
-          load: true
-          tags: ${{ matrix.image }}:ci
-          cache-from: type=registry,ref=${{ matrix.image }}:main
-          cache-to: type=inline
+      # Unlike there, the images get no metadata labels: they change neither
+      # the build time nor the scan. Every image is tried, as that matrix
+      # tries every leg.
+      - name: Build every image
+        env:
+          MATRIX: ${{ steps.docker-matrix.outputs.matrix }}
+        run: |
+          set -euo pipefail
+          components=$(jq -er '.include[] | [.binary, .image, .dockerfile] | @tsv' <<<"$MATRIX")
+          failed=""
+          while IFS=$'\t' read -r binary image dockerfile; do
+            echo "::group::Build $binary"
+            if ! docker buildx build --load --tag "$image:ci" --file "$dockerfile" \
+              --cache-from "type=registry,ref=$image:main" . </dev/null; then
+              failed="$failed $binary"
+            # The attester is dynamically linked and its libraries are copied
+            # onto another base: a pin bump can keep every COPY path and still
+            # not load.
+            elif [ "$binary" = ta-kata ] &&
+              ! docker run --rm --entrypoint /attestation-api "$image:ci" --help </dev/null >/dev/null; then
+              failed="$failed $binary(load)"
+            fi
+            echo "::endgroup::"
+          done <<<"$components"
+          [ -z "$failed" ] || { echo "::error::failed:$failed"; exit 1; }
 
       - uses: ./.github/actions/setup-grype
+        if: ${{ !cancelled() }}
 
-      - name: Scan Docker image
-        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
-        with:
-          image: ${{ matrix.image }}:ci
-          fail-build: false
+      # grype itself, where docker.yml uses the scan action once for each
+      # image: one step scans them all. Findings fail nothing here either. It
+      # runs after a failed build too, and then fails on the images that were
+      # not built.
+      - name: Scan every image
+        if: ${{ !cancelled() }}
+        env:
+          MATRIX: ${{ steps.docker-matrix.outputs.matrix }}
+        run: |
+          set -euo pipefail
+          images=$(jq -er '.include[].image' <<<"$MATRIX")
+          grype=$(find "$RUNNER_TOOL_CACHE/grype" -type f -name grype | head -n 1)
+          [ -x "$grype" ] || { echo "::error::setup-grype left no grype in the tool cache"; exit 1; }
+          failed=""
+          while read -r image; do
+            echo "::group::Scan $image"
+            "$grype" "$image:ci" </dev/null || failed="$failed $image"
+            echo "::endgroup::"
+          done <<<"$images"
+          [ -z "$failed" ] || { echo "::error::not scanned:$failed"; exit 1; }
