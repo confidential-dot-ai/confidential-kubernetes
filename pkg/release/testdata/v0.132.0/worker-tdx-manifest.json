@@ -1,0 +1,51 @@
+{
+  "version": 3,
+  "build": {
+    "timestamp": "2026-12-04T14:03:03Z",
+    "memory": "16G",
+    "format": "raw",
+    "platform": "tdx"
+  },
+  "inputs": {
+    "kernel": {
+      "linux_version": "6.18.65",
+      "vmlinuz_sha256": "4f1a76d0fbee1d5503d04be92808a9ca189a87cdfddc9cf67318b27bdd687151",
+      "required_config_sha256": "07bbcb7595dd93462c82b160f8ee0c27f352b90c3e1fd8ff3bb9713a3a10c530",
+      "hardening_config_sha256": "0114a50e7b2695170be396b3820f2dbce940f84e7421414985197de17e4746ee",
+      "kernel_extra_config_sha256": "4be33f1cfe4f947d7d93554010e0f220fc784b302ef78586cf3cf3479642558f",
+      "snapshot_config_sha256": "defe09d9201e3b7251a631665af8a26eecc11f84a4b1bace30d9359558fe4b78",
+      "module_signing_cert_sha256": "7c9f63b0206dc794e5be126b86ce50c68cd33d1c22ecd5979984614c476a986e",
+      "randstruct_seed_sha256": "7d6b81e63586f80ea22920623630caee43ec2eeab3113be606ab75da779ce317",
+      "trusted_dsdt_sha256": "ab8f158398fbaabe180f9a5fecae4916764f22ef135ef8db456e7bad213799f3",
+      "trusted_aml_patch_sha256": "664a7f24c09e27078c2157322729aac3ef5f87a75ee94da08e581b5b6a8ec964",
+      "snp_mr_patch_sha256": "334f654b4ddfafbd343a4ad63a9a3ae48346e5c71c2cd008b56faaa89e2b35ea"
+    },
+    "initrd": {
+      "path": "initrd.img",
+      "sha256": "b88b2c4070df16f4a34674734127bb2ae05ae0a4110e5c6ef07ed7efa2db72e1"
+    },
+    "base_image": {
+      "path": "image.raw",
+      "sha256": "ea4cb01cebb341626836525327a20c4327cdec60c87f14aaf9e1d466ae735c2e"
+    }
+  },
+  "outputs": {
+    "disk_image": {
+      "path": "disk.raw",
+      "sha256": "ea4cb01cebb341626836525327a20c4327cdec60c87f14aaf9e1d466ae735c2e"
+    },
+    "uki": {
+      "path": "uki.efi",
+      "sha256": "cee8c29241df7420c5aa8d3b69b044f3200803dbd4247950d64f245e025d644b"
+    }
+  },
+  "tdx": {
+    "mrtd": "9309eaae9c151e766de0f97b1d1aaeb76b8c8c366080803943fb566521c8f0cf00a142d8b7b0683ed1d42c5a27198ba1",
+    "rtmr1": "241c0c30ea53f35e84886416867c576d53375036a57a88dab65d18dd6e84758848de9c7962f26fea722d7bc74b9eedae",
+    "rtmr2": "afd1ac42b8111119c6de04db1b2953ad281f003e4e96cebc99e4f3632df1ce9ab0df2e352281ae5c670f2e005c70ba92",
+    "firmware": {
+      "path": "OVMF.tdx.fd",
+      "sha256": "a7edaeff6fc4bef8924461cb0fb68a194c3595d08ccad2720cca926dea12f7cf"
+    }
+  }
+}

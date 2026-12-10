@@ -25,6 +25,7 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/certutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/operatorauth"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/published"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/release"
 )
 
 // fromLogRefused are the inputs --ta-images derives from the cluster, refused
@@ -36,6 +37,9 @@ var fromLogRefused = []string{"mesh-ca", "measurements", "measurements-file", "i
 // derives.
 func fromLogConflicts(fs *pflag.FlagSet) error {
 	if !fs.Changed("ta-images") {
+		if fs.Changed("release") || fs.Changed("sigstore-trusted-root") {
+			return errors.New("--release and --sigstore-trusted-root are only valid with --ta-images")
+		}
 		return nil
 	}
 	var refused []string
@@ -83,10 +87,20 @@ func deriveFromLog(ctx context.Context, cfg config, status io.Writer) (config, f
 		return cfg, nil, errors.New("--ta-images requires --operator-keys: any genuine Trust Authority can hold a chain, and only your operator's signature on its genesis makes it your cluster's")
 	case cfg.kind != "" && cfg.kind != "auto" && cfg.kind != "lb":
 		return cfg, nil, fmt.Errorf("--ta-images verifies a router: --kind %s is refused", cfg.kind)
+	case len(cfg.releases) == 0 || cfg.sigstoreRoot == "":
+		return cfg, nil, errors.New("--ta-images requires --release and --sigstore-trusted-root: the operator key chooses what the cluster runs, and only a release you trust bounds that choice")
 	}
 	images, err := loadTAImages(cfg.taImages)
 	if err != nil {
 		return cfg, nil, err
+	}
+	var trusted published.Release
+	for _, dir := range cfg.releases {
+		r, err := loadRelease(dir, images.Family, cfg.sigstoreRoot)
+		if err != nil {
+			return cfg, nil, fmt.Errorf("--release %s: %w", dir, err)
+		}
+		trusted.Merge(r)
 	}
 	_, base, err := normalizeTarget(cfg.url, defaultPort(cfg))
 	if err != nil {
@@ -102,7 +116,7 @@ func deriveFromLog(ctx context.Context, cfg config, status io.Writer) (config, f
 	if err != nil {
 		return cfg, nil, fmt.Errorf("--operator-keys: %w", err)
 	}
-	chain, err := published.ReadChain(ctx, get, base)
+	chain, err := published.ReadChain(ctx, get, base, trusted)
 	if err != nil {
 		return cfg, nil, err
 	}
@@ -193,6 +207,9 @@ func verifyTAEvidence(ctx context.Context, cfg config, chain *published.Chain, e
 	}
 	return caCert, nil
 }
+
+// loadRelease verifies a --release directory; tests replace it.
+var loadRelease = release.Load
 
 // loadTAImages reads --ta-images.
 func loadTAImages(path string) (refvalues.ReferenceValues, error) {
