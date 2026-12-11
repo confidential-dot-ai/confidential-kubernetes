@@ -414,7 +414,8 @@ jobs:
               break
             fi
             echo "waiting on ${busy} older Docker run(s) on main (${i}/240)"
-            sleep 15
+            # The last count decides, with no sleep after it.
+            [ "$i" = 240 ] || sleep 15
           done
           if [ "$busy" != "0" ]; then
             echo "::error::an older Docker run is still in flight after 60m; :main may lag it, so nothing is retagged"
