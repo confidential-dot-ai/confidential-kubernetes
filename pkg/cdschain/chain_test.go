@@ -1,9 +1,14 @@
 package cdschain
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
+	"crypto/sha512"
+	"crypto/x509"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -367,5 +372,297 @@ func TestHashIgnoresSignature(t *testing.T) {
 	e2, _ := Sign(f.op, b)
 	if e1.Sig == e2.Sig || e1.Hash() != e2.Hash() {
 		t.Fatal("re-signing changed the entry's identity, or ECDSA is deterministic")
+	}
+}
+
+func TestGenesisMemberReportData(t *testing.T) {
+	member, _ := key(t)
+	ca, _ := key(t)
+	otherMember, _ := key(t)
+	otherCA, _ := key(t)
+
+	// Verify exact byte layout for both with-CA and zero-CA cases.
+	for _, withCA := range []bool{true, false} {
+		var caPub any
+		var caField [32]byte
+		if withCA {
+			caPub = &ca.PublicKey
+			caDER, err := x509.MarshalPKIXPublicKey(&ca.PublicKey)
+			if err != nil {
+				t.Fatal(err)
+			}
+			caField = sha256.Sum256(caDER)
+		}
+		memberDER, err := x509.MarshalPKIXPublicKey(&member.PublicKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		memberHash := sha256.Sum256(memberDER)
+
+		h := sha512.New384()
+		h.Write([]byte("c8s-genesis-member/v1\x00"))
+		h.Write([]byte{4})
+		h.Write([]byte("lane"))
+		h.Write(binary.BigEndian.AppendUint32(nil, 2))
+		h.Write(memberHash[:])
+		h.Write(caField[:])
+		want := h.Sum(nil)
+
+		got, err := GenesisMemberReportData("lane", 2, &member.PublicKey, caPub)
+		if err != nil {
+			t.Fatalf("withCA=%v: %v", withCA, err)
+		}
+		if len(got) != 48 || !bytes.Equal(got, want) {
+			t.Fatalf("withCA=%v: got %x, want %x", withCA, got, want)
+		}
+	}
+
+	base, err := GenesisMemberReportData("lane", 0, &member.PublicKey, &ca.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, other := range map[string]struct {
+		cluster string
+		slot    int
+		member  any
+		ca      any
+	}{
+		"other cluster": {"other", 0, &member.PublicKey, &ca.PublicKey},
+		"other slot":    {"lane", 1, &member.PublicKey, &ca.PublicKey},
+		"other member":  {"lane", 0, &otherMember.PublicKey, &ca.PublicKey},
+		"other CA":      {"lane", 0, &member.PublicKey, &otherCA.PublicKey},
+		"no CA":         {"lane", 0, &member.PublicKey, nil},
+	} {
+		got, err := GenesisMemberReportData(other.cluster, other.slot, other.member, other.ca)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if bytes.Equal(got, base) {
+			t.Errorf("%s produced the same report data as base", name)
+		}
+	}
+
+	if _, err := GenesisMemberReportData("lane", -1, &member.PublicKey, nil); err == nil {
+		t.Error("negative slot accepted")
+	}
+	if _, err := GenesisMemberReportData(strings.Repeat("a", 256), 0, &member.PublicKey, nil); err == nil {
+		t.Error("cluster > 255 bytes accepted")
+	}
+}
+
+func TestHandoffGiverReportData(t *testing.T) {
+	giver, _ := key(t)
+	otherGiver, _ := key(t)
+	sealSig := []byte("base64-handoff-sig")
+
+	memberDER, err := x509.MarshalPKIXPublicKey(&giver.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	memberHash := sha256.Sum256(memberDER)
+	sigHash := sha256.Sum256(sealSig)
+	h := sha512.New384()
+	h.Write([]byte("c8s-handoff-giver/v1\x00"))
+	h.Write([]byte{4})
+	h.Write([]byte("lane"))
+	h.Write(binary.BigEndian.AppendUint32(nil, 1))
+	h.Write(memberHash[:])
+	h.Write(sigHash[:])
+	var want [64]byte
+	h.Sum(want[:0])
+
+	got, err := HandoffGiverReportData("lane", 1, &giver.PublicKey, sealSig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != want {
+		t.Fatalf("got %x, want %x", got, want)
+	}
+	// Trailing 16 bytes must be zero-padded.
+	if !bytes.Equal(got[sha512.Size384:], make([]byte, 16)) {
+		t.Fatalf("trailing 16 bytes not zero: %x", got[sha512.Size384:])
+	}
+
+	for name, other := range map[string]struct {
+		cluster string
+		slot    uint32
+		member  any
+		sig     []byte
+	}{
+		"other cluster": {"other", 1, &giver.PublicKey, sealSig},
+		"other slot":    {"lane", 2, &giver.PublicKey, sealSig},
+		"other giver":   {"lane", 1, &otherGiver.PublicKey, sealSig},
+		"other sig":     {"lane", 1, &giver.PublicKey, []byte("other-sig")},
+	} {
+		o, err := HandoffGiverReportData(other.cluster, other.slot, other.member, other.sig)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if o == got {
+			t.Errorf("%s produced the same report data", name)
+		}
+	}
+
+	if _, err := HandoffGiverReportData(strings.Repeat("a", 256), 0, &giver.PublicKey, sealSig); err == nil {
+		t.Error("cluster > 255 bytes accepted")
+	}
+}
+
+func TestGenesisEvidenceValidation(t *testing.T) {
+	op, opPEM := key(t)
+	_, m0 := key(t)
+	_, m1 := key(t)
+	_, m2 := key(t)
+	_, ca := key(t)
+	base := func(ev []MemberEvidence) Genesis {
+		return Genesis{
+			Endpoints:    []string{"a:1", "b:1", "c:1"},
+			Members:      []string{m0, m1, m2},
+			OperatorKeys: opPEM,
+			CAKey:        ca,
+			Accepted:     []Build{build},
+			Evidence:     ev,
+		}
+	}
+
+	// Valid evidence covering every slot succeeds.
+	valid := base([]MemberEvidence{
+		{Slot: 0, Evidence: []byte("ev0")},
+		{Slot: 1, Evidence: []byte("ev1")},
+		{Slot: 2, Evidence: []byte("ev2")},
+	})
+	e, err := Sign(op, Body{Cluster: "lane", Type: TypeGenesis, Payload: mustJSON(t, valid)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := VerifyGenesis(e)
+	if err != nil {
+		t.Fatalf("valid genesis with evidence failed: %v", err)
+	}
+	if len(st.GenesisEvidence) != 3 {
+		t.Fatalf("GenesisEvidence len = %d, want 3", len(st.GenesisEvidence))
+	}
+	for slot, seq := range st.MemberSeq {
+		if seq != 0 {
+			t.Errorf("MemberSeq[%d] = %d, want 0", slot, seq)
+		}
+	}
+
+	for name, ev := range map[string][]MemberEvidence{
+		"missing slot": {
+			{Slot: 0, Evidence: []byte("ev0")},
+			{Slot: 1, Evidence: []byte("ev1")},
+		},
+		"duplicate slot": {
+			{Slot: 0, Evidence: []byte("ev0")},
+			{Slot: 0, Evidence: []byte("ev0b")},
+			{Slot: 2, Evidence: []byte("ev2")},
+		},
+		"negative slot": {
+			{Slot: -1, Evidence: []byte("ev0")},
+			{Slot: 1, Evidence: []byte("ev1")},
+			{Slot: 2, Evidence: []byte("ev2")},
+		},
+		"out of range slot": {
+			{Slot: 0, Evidence: []byte("ev0")},
+			{Slot: 1, Evidence: []byte("ev1")},
+			{Slot: 3, Evidence: []byte("ev3")},
+		},
+		"empty evidence": {
+			{Slot: 0, Evidence: []byte("ev0")},
+			{Slot: 1, Evidence: nil},
+			{Slot: 2, Evidence: []byte("ev2")},
+		},
+	} {
+		g, _ := Sign(op, Body{Cluster: "lane", Type: TypeGenesis, Payload: mustJSON(t, base(ev))})
+		if _, err := VerifyGenesis(g); err == nil {
+			t.Errorf("%s: verified, want error", name)
+		}
+	}
+
+	// Absent or null slot in evidence JSON is refused.
+	for name, evJSON := range map[string]string{
+		"absent slot": `[{"evidence":"ZXY="}]`,
+		"null slot":   `[{"slot":null,"evidence":"ZXY="}]`,
+	} {
+		rawPayload := `{"endpoints":["a:1"],"members":[` + string(mustJSON(t, m0)) + `],"operator_keys":` + string(mustJSON(t, opPEM)) + `,"ca_key":` + string(mustJSON(t, ca)) + `,"accepted":` + string(mustJSON(t, []Build{build})) + `,"evidence":` + evJSON + `}`
+		g, _ := Sign(op, Body{Cluster: "lane", Type: TypeGenesis, Payload: json.RawMessage(rawPayload)})
+		if _, err := VerifyGenesis(g); err == nil {
+			t.Errorf("%s: verified, want error", name)
+		}
+	}
+}
+
+func TestMemberEntriesMemberOnlyWithGenesisEvidence(t *testing.T) {
+	op, opPEM := key(t)
+	m0Key, m0 := key(t)
+	m1Key, m1 := key(t)
+	_, m2 := key(t)
+	m1NewKey, m1New := key(t)
+	_, m2New := key(t)
+	_, ca := key(t)
+
+	// With genesis evidence: member entries MUST be signed by a current member key only.
+	evGenesis, err := Sign(op, Body{Cluster: "lane", Type: TypeGenesis, Payload: mustJSON(t, Genesis{
+		Endpoints:    []string{"a:1", "b:1", "c:1"},
+		Members:      []string{m0, m1, m2},
+		OperatorKeys: opPEM,
+		CAKey:        ca,
+		Accepted:     []Build{build},
+		Evidence: []MemberEvidence{
+			{Slot: 0, Evidence: []byte("ev0")},
+			{Slot: 1, Evidence: []byte("ev1")},
+			{Slot: 2, Evidence: []byte("ev2")},
+		},
+	})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := VerifyGenesis(evGenesis)
+	if err != nil {
+		t.Fatal(err)
+	}
+	memberBody := Body{Cluster: "lane", Seq: 1, Prev: st.Head.Hash, Type: TypeMember, Payload: mustJSON(t, Member{Slot: 1, Key: m1New})}
+
+	// Operator key must be refused for member entries.
+	opSigned, err := Sign(op, memberBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Apply(opSigned); err == nil {
+		t.Fatal("operator-signed member entry accepted on chain with genesis evidence")
+	}
+
+	// Current member key is accepted and records MemberSeq.
+	memberSigned, err := Sign(m0Key, memberBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err = st.Apply(memberSigned)
+	if err != nil {
+		t.Fatalf("member-signed member entry failed: %v", err)
+	}
+	if st.Members[1] != m1New || st.MemberSeq[1] != 1 {
+		t.Fatalf("slot 1 = (%q, seq %d), want (%q, seq 1)", st.Members[1], st.MemberSeq[1], m1New)
+	}
+
+	// Replaced member key (m1Key) can no longer sign member entries, while m1NewKey can.
+	nextBody := Body{Cluster: "lane", Seq: 2, Prev: st.Head.Hash, Type: TypeMember, Payload: mustJSON(t, Member{Slot: 2, Key: m2New})}
+	if oldSigned, _ := Sign(m1Key, nextBody); func() error { _, err := st.Apply(oldSigned); return err }() == nil {
+		t.Fatal("replaced member key signed a member entry")
+	}
+	newSigned, _ := Sign(m1NewKey, nextBody)
+	if st, err = st.Apply(newSigned); err != nil {
+		t.Fatalf("new member key failed to sign member entry: %v", err)
+	}
+	if st.MemberSeq[2] != 2 {
+		t.Fatalf("MemberSeq[2] = %d, want 2", st.MemberSeq[2])
+	}
+
+	// Without genesis evidence (backwards-compatible): operator key may still sign member entries.
+	f := newFixture(t)
+	opLegacy, _ := Sign(f.op, Body{Cluster: "lane", Seq: 1, Prev: f.state.Head.Hash, Type: TypeMember, Payload: mustJSON(t, Member{Slot: 1, Key: m1New})})
+	if _, err := f.state.Apply(opLegacy); err != nil {
+		t.Fatalf("legacy operator-signed member entry failed: %v", err)
 	}
 }

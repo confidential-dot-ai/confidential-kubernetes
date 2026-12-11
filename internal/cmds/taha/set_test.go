@@ -594,3 +594,75 @@ func TestWriteSecretIsASecretEntry(t *testing.T) {
 		t.Fatalf("secrets after the delete %v", got)
 	}
 }
+
+// When replicas attest genesis, c8s ta ha genesis collects per-slot evidence
+// (with CA binding on slot 0) and posts a genesis carrying it.
+func TestGenesisCollectsEvidenceWhenAttesting(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyPath := writeOperatorKey(t, key)
+	handler := http.Handler(http.NotFoundHandler())
+	var mu sync.Mutex
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		h := handler
+		mu.Unlock()
+		h.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	endpoint := strings.TrimPrefix(srv.URL, "http://")
+	mesh, err := issuer.NewMeshCA("c8s-test", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replica, err := haapi.New(haapi.Config{
+		Cluster:      "lane",
+		Endpoints:    []string{endpoint},
+		Self:         0,
+		OperatorKeys: []*ecdsa.PublicKey{&key.PublicKey},
+		Gossip:       200 * time.Millisecond,
+		PeerTimeout:  200 * time.Millisecond,
+		StoreTimeout: time.Second,
+		WarnEntries:  1000,
+		Mesh:         mesh,
+		Peer:         srv.Client(),
+		Attested:     func(armtls.Pins) (*http.Client, error) { return srv.Client(), nil },
+		SelfCheck:    func(context.Context, string) (bool, error) { return true, nil },
+		Attest: func(_ context.Context, reportData []byte) ([]byte, error) {
+			return append([]byte(nil), reportData...), nil
+		},
+		VerifyEvidence: func(_ context.Context, _ armtls.Pins, evidence, reportData []byte) error {
+			if !bytes.Equal(evidence, reportData) {
+				return errors.New("report data mismatch")
+			}
+			return nil
+		},
+	}, haapi.NewMemory())
+	if err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	handler = replica.Handler(func(*http.Request, []byte, []*ecdsa.PublicKey) error { return nil })
+	mu.Unlock()
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	go replica.Run(ctx)
+
+	opts := &options{
+		Options:   taconn.Options{URL: srv.URL, Insecure: true, OperatorKey: keyPath, Timeout: 5 * time.Second},
+		endpoints: []string{endpoint},
+	}
+	pin := []byte(testutil.TAPinDocument(strings.Repeat("a1", 48), "schemaVersion: c8s-ta/v1"))
+	var out bytes.Buffer
+	if err := opts.genesis(ctx, &out, []string{srv.URL}, "lane", "v1.0.0", pin, ""); err != nil {
+		t.Fatalf("genesis with evidence failed: %v", err)
+	}
+	state := replica.State()
+	if state == nil || len(state.GenesisEvidence) != 1 || state.GenesisEvidence[0].Slot != 0 {
+		t.Fatalf("state after genesis = %+v, want 1 genesis evidence item for slot 0", state)
+	}
+}
