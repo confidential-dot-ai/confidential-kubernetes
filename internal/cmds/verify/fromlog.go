@@ -2,6 +2,7 @@ package verify
 
 import (
 	"context"
+	"crypto/ecdsa"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/hex"
@@ -33,9 +34,16 @@ var fromLogRefused = []string{"mesh-ca", "measurements", "measurements-file", "i
 	"allowlist", "route-digest", "from-file", "pin-policy", "trust-operator", "trust-operator-keys", "operator-pkey"}
 
 // fromLogConflicts refuses, beside --ta-images, a flag supplying an input it
-// derives.
+// derives, and refuses --cluster-pin/--log-floor without --ta-images or
+// --cluster-pin alongside --operator-keys.
 func fromLogConflicts(fs *pflag.FlagSet) error {
 	if !fs.Changed("ta-images") {
+		if fs.Changed("cluster-pin") {
+			return errors.New("--cluster-pin requires --ta-images")
+		}
+		if fs.Changed("log-floor") {
+			return errors.New("--log-floor requires --ta-images")
+		}
 		return nil
 	}
 	var refused []string
@@ -46,6 +54,9 @@ func fromLogConflicts(fs *pflag.FlagSet) error {
 	}
 	if len(refused) > 0 {
 		return fmt.Errorf("%s cannot be combined with --ta-images, which derives them from the cluster", strings.Join(refused, ", "))
+	}
+	if fs.Changed("cluster-pin") && fs.Changed("operator-keys") {
+		return errors.New("--cluster-pin and --operator-keys are mutually exclusive: pass one to identify the cluster")
 	}
 	return nil
 }
@@ -79,8 +90,10 @@ func deriveFromLog(ctx context.Context, cfg config, status io.Writer) (config, f
 		return cfg, nil, errors.New("no target: pass the router's URL")
 	case cfg.timeout <= 0:
 		return cfg, nil, errors.New("--ta-images requires a positive --timeout")
-	case cfg.operatorKeys == "":
-		return cfg, nil, errors.New("--ta-images requires --operator-keys: any genuine Trust Authority can hold a chain, and only your operator's signature on its genesis makes it your cluster's")
+	case cfg.operatorKeys != "" && cfg.clusterPin != "":
+		return cfg, nil, errors.New("--cluster-pin and --operator-keys are mutually exclusive: pass one to identify the cluster")
+	case cfg.operatorKeys == "" && cfg.clusterPin == "":
+		return cfg, nil, errors.New("--ta-images requires --operator-keys or --cluster-pin: any genuine Trust Authority can hold a chain, and only your operator's signature on its genesis or a cluster pin makes it your cluster's")
 	case cfg.kind != "" && cfg.kind != "auto" && cfg.kind != "lb":
 		return cfg, nil, fmt.Errorf("--ta-images verifies a router: --kind %s is refused", cfg.kind)
 	}
@@ -88,26 +101,50 @@ func deriveFromLog(ctx context.Context, cfg config, status io.Writer) (config, f
 	if err != nil {
 		return cfg, nil, err
 	}
+	var (
+		clusterPin published.ClusterPin
+		keys       []*ecdsa.PublicKey
+		logFloor   published.HeadRef
+	)
+	if cfg.clusterPin != "" {
+		clusterPin, err = published.ParseClusterPin(cfg.clusterPin)
+		if err != nil {
+			return cfg, nil, fmt.Errorf("--cluster-pin: %w", err)
+		}
+	} else {
+		operatorKeys, err := os.ReadFile(cfg.operatorKeys)
+		if err != nil {
+			return cfg, nil, fmt.Errorf("read --operator-keys: %w", err)
+		}
+		keys, err = operatorauth.ParsePublicKeysPEM(operatorKeys)
+		if err != nil {
+			return cfg, nil, fmt.Errorf("--operator-keys: %w", err)
+		}
+	}
+	if cfg.logFloor != "" {
+		logFloor, err = published.ParseHeadRef(cfg.logFloor)
+		if err != nil {
+			return cfg, nil, fmt.Errorf("--log-floor: %w", err)
+		}
+	}
 	_, base, err := normalizeTarget(cfg.url, defaultPort(cfg))
 	if err != nil {
 		return cfg, nil, err
 	}
 	client := policyClient(cfg.server, cfg.timeout)
 	get := func(ctx context.Context, url string) ([]byte, error) { return fetchPolicy(ctx, client, url) }
-	operatorKeys, err := os.ReadFile(cfg.operatorKeys)
-	if err != nil {
-		return cfg, nil, fmt.Errorf("read --operator-keys: %w", err)
-	}
-	keys, err := operatorauth.ParsePublicKeysPEM(operatorKeys)
-	if err != nil {
-		return cfg, nil, fmt.Errorf("--operator-keys: %w", err)
-	}
 	chain, err := published.ReadChain(ctx, get, base)
 	if err != nil {
 		return cfg, nil, err
 	}
-	if err := chain.SignedBy(keys); err != nil {
-		return cfg, nil, err
+	if cfg.clusterPin != "" {
+		if err := chain.MatchesPin(clusterPin); err != nil {
+			return cfg, nil, fmt.Errorf("--cluster-pin: %w", err)
+		}
+	} else {
+		if err := chain.SignedBy(keys); err != nil {
+			return cfg, nil, err
+		}
 	}
 	e, err := published.ReadCAEvidence(ctx, get, base)
 	if err != nil {
@@ -116,6 +153,11 @@ func deriveFromLog(ctx context.Context, cfg config, status io.Writer) (config, f
 	caCert, err := verifyTAEvidence(ctx, cfg, chain, e, images)
 	if err != nil {
 		return cfg, nil, err
+	}
+	if cfg.logFloor != "" {
+		if err := chain.CheckFloor(e.Head, logFloor); err != nil {
+			return cfg, nil, fmt.Errorf("--log-floor: %w", err)
+		}
 	}
 	state := chain.State
 	if state.Nodes == "" {
@@ -144,13 +186,15 @@ func deriveFromLog(ctx context.Context, cfg config, status io.Writer) (config, f
 	cfg.taImages = ""
 	// The chain carries the route manifest the operator signed.
 	cfg.operatorKeys = ""
+	cfg.clusterPin = ""
+	cfg.logFloor = ""
 	cfg.meshCA = filepath.Join(dir, "mesh-ca.pem")
 	cfg.allowlistFile = filepath.Join(dir, "allowlist.json")
 	cfg.measurementsConfig = filepath.Join(dir, "nodes.json")
 	cfg.routeDigests = []string{hex.EncodeToString(routeDigest[:])}
 	cfg.pinPolicies = chain.Policies
-	fmt.Fprintf(status, "log: cluster %s, genesis %s, head %d %s; mesh CA held by a Trust Authority of an accepted image, evidence taken %s\n",
-		state.Cluster, chain.Hashes[0], state.Head.Seq, state.Head.Hash, time.Unix(e.IssuedAt, 0).UTC().Format(time.RFC3339))
+	fmt.Fprintf(status, "log: cluster %s, genesis %s, pin %s, head %d %s; mesh CA held by a Trust Authority of an accepted image, evidence taken %s\n",
+		state.Cluster, chain.Hashes[0], chain.Pin(), state.Head.Seq, state.Head.Hash, time.Unix(e.IssuedAt, 0).UTC().Format(time.RFC3339))
 	return cfg, cleanup, nil
 }
 
@@ -194,9 +238,24 @@ func verifyTAEvidence(ctx context.Context, cfg config, chain *published.Chain, e
 	return caCert, nil
 }
 
-// loadTAImages reads --ta-images.
+// loadTAImages reads --ta-images, accepting either a measurements config
+// (from 'c8s measurements derive') or a release's image manifest
+// (ta-manifest.json) directly.
 func loadTAImages(path string) (refvalues.ReferenceValues, error) {
-	images, err := cmdsutil.ImagePolicySource{File: path}.Values()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return refvalues.ReferenceValues{}, fmt.Errorf("--ta-images: %w", err)
+	}
+	var probe struct {
+		SchemaVersion string `json:"schema_version"`
+		Version       int    `json:"version"`
+	}
+	var images refvalues.ReferenceValues
+	if json.Unmarshal(data, &probe) == nil && probe.SchemaVersion == "" && probe.Version > 0 {
+		images, err = published.LoadTAImagesFromManifest(path, "", teetypes.FamilyUnknown)
+	} else {
+		images, err = cmdsutil.ImagePolicySource{File: path}.Values()
+	}
 	if err == nil && images.Empty() {
 		err = errors.New("it names no image")
 	}

@@ -253,13 +253,179 @@ func TestRunFromLog(t *testing.T) {
 	cfg := c.config(t, srv.URL, testutil.TestMeasurement)
 	cfg.mode, cfg.output = "attest-lb", "text"
 	var out, errOut bytes.Buffer
-	if code := runFromLog(t.Context(), cfg, &out, &errOut); code != exitNoEvidence || !strings.Contains(errOut.String(), "log: cluster lane, genesis "+c.entries[0].Hash().String()) {
-		t.Errorf("runFromLog = %d, %q; want %d after deriving from the chain", code, errOut.String(), exitNoEvidence)
+	wantPin := "pin lane:" + c.entries[0].Hash().String()
+	if code := runFromLog(t.Context(), cfg, &out, &errOut); code != exitNoEvidence || !strings.Contains(errOut.String(), "log: cluster lane, genesis "+c.entries[0].Hash().String()) || !strings.Contains(errOut.String(), wantPin) {
+		t.Errorf("runFromLog = %d, %q; want %d with %q after deriving from the chain", code, errOut.String(), exitNoEvidence, wantPin)
 	}
 	c.evidence.Genesis = cdschain.Hash{9}
 	errOut.Reset()
 	if code := runFromLog(t.Context(), cfg, &out, &errOut); code != exitFailed || !strings.Contains(errOut.String(), "names genesis") {
 		t.Errorf("runFromLog over evidence of another genesis = %d, %q; want %d", code, errOut.String(), exitFailed)
+	}
+}
+
+// --cluster-pin identifies the cluster by <cluster>:<genesis-hash> instead of
+// --operator-keys, and fails closed on cluster name or genesis mismatch.
+func TestDeriveFromLogClusterPin(t *testing.T) {
+	c := newLogCluster(t)
+	stubTAEvidence(t, c, c.taLaunch)
+	srv := c.serve(t)
+	pin := "lane:" + c.entries[0].Hash().String()
+	cfg := config{
+		url:        srv.URL,
+		taImages:   writeTAImages(t, testutil.TestMeasurement),
+		clusterPin: pin,
+		timeout:    5 * time.Second,
+	}
+	var status bytes.Buffer
+	got, cleanup, err := deriveFromLog(t.Context(), cfg, &status)
+	if cleanup != nil {
+		defer cleanup()
+	}
+	if err != nil {
+		t.Fatalf("deriveFromLog(--cluster-pin) = %v", err)
+	}
+	if got.clusterPin != "" || got.taImages != "" {
+		t.Errorf("derived config retained clusterPin=%q taImages=%q", got.clusterPin, got.taImages)
+	}
+	if !strings.Contains(status.String(), "pin "+pin) {
+		t.Errorf("status %q does not print cluster pin %q", status.String(), pin)
+	}
+
+	// Wrong cluster name fails closed.
+	badCluster := cfg
+	badCluster.clusterPin = "other:" + c.entries[0].Hash().String()
+	if _, cl, err := deriveFromLog(t.Context(), badCluster, io.Discard); cl != nil || err == nil || !strings.Contains(err.Error(), "cluster") {
+		t.Errorf("wrong cluster pin = %v, want cluster mismatch error", err)
+	}
+
+	// Wrong genesis hash fails closed.
+	badGenesis := cfg
+	badGenesis.clusterPin = "lane:" + cdschain.Hash{9}.String()
+	if _, cl, err := deriveFromLog(t.Context(), badGenesis, io.Discard); cl != nil || err == nil || !strings.Contains(err.Error(), "genesis") {
+		t.Errorf("wrong genesis pin = %v, want genesis mismatch error", err)
+	}
+
+	// Malformed cluster pin fails closed.
+	badFmt := cfg
+	badFmt.clusterPin = "not-a-pin"
+	if _, cl, err := deriveFromLog(t.Context(), badFmt, io.Discard); cl != nil || err == nil || !strings.Contains(err.Error(), "--cluster-pin") {
+		t.Errorf("malformed cluster pin = %v, want --cluster-pin error", err)
+	}
+
+	// Mutually exclusive with --operator-keys.
+	both := c.config(t, srv.URL, testutil.TestMeasurement)
+	both.clusterPin = pin
+	if _, cl, err := deriveFromLog(t.Context(), both, io.Discard); cl != nil || err == nil || !strings.Contains(err.Error(), "mutually exclusive") {
+		t.Errorf("both --cluster-pin and --operator-keys = %v, want mutually exclusive error", err)
+	}
+}
+
+// --log-floor prevents rollback to an older attested head or a fork dropping
+// the floor entry, with either --cluster-pin or --operator-keys.
+func TestDeriveFromLogFloor(t *testing.T) {
+	c := newLogCluster(t)
+	stubTAEvidence(t, c, c.taLaunch)
+	srv := c.serve(t)
+	// Chain has entries 0 (genesis), 1 (nodes), 2 (policy), 3 (routes); head is 3.
+	floorAt1 := "1:" + c.entries[1].Hash().String()
+	floorAtHead := "3:" + c.entries[3].Hash().String()
+
+	// Ancestor floor with --operator-keys succeeds.
+	cfg := c.config(t, srv.URL, testutil.TestMeasurement)
+	cfg.logFloor = floorAt1
+	got, cleanup, err := deriveFromLog(t.Context(), cfg, io.Discard)
+	if cleanup != nil {
+		cleanup()
+	}
+	if err != nil {
+		t.Fatalf("deriveFromLog(--operator-keys, ancestor floor) = %v", err)
+	}
+	if got.logFloor != "" {
+		t.Errorf("derived config retained logFloor=%q", got.logFloor)
+	}
+
+	// Exact head floor with --cluster-pin succeeds.
+	pinCfg := config{
+		url:        srv.URL,
+		taImages:   writeTAImages(t, testutil.TestMeasurement),
+		clusterPin: "lane:" + c.entries[0].Hash().String(),
+		logFloor:   floorAtHead,
+		timeout:    5 * time.Second,
+	}
+	if _, cl, err := deriveFromLog(t.Context(), pinCfg, io.Discard); err != nil {
+		t.Fatalf("deriveFromLog(--cluster-pin, exact head floor) = %v", err)
+	} else if cl != nil {
+		cl()
+	}
+
+	// Rollback: floor seq is ahead of the TA's attested head.
+	rollbackCfg := pinCfg
+	rollbackCfg.logFloor = "4:" + cdschain.Hash{4}.String()
+	if _, cl, err := deriveFromLog(t.Context(), rollbackCfg, io.Discard); cl != nil || err == nil || !strings.Contains(err.Error(), "older than floor") {
+		t.Errorf("rollback floor = %v, want older than floor error", err)
+	}
+
+	// Fork: chain holds another hash at floor seq.
+	forkCfg := pinCfg
+	forkCfg.logFloor = "1:" + cdschain.Hash{0xee}.String()
+	if _, cl, err := deriveFromLog(t.Context(), forkCfg, io.Discard); cl != nil || err == nil || !strings.Contains(err.Error(), "at seq 1") {
+		t.Errorf("fork floor = %v, want fork mismatch error", err)
+	}
+
+	// Malformed floor fails closed.
+	badFloor := pinCfg
+	badFloor.logFloor = "nope"
+	if _, cl, err := deriveFromLog(t.Context(), badFloor, io.Discard); cl != nil || err == nil || !strings.Contains(err.Error(), "--log-floor") {
+		t.Errorf("malformed floor = %v, want --log-floor error", err)
+	}
+}
+
+// --ta-images accepts a release ta-manifest.json directly through runFromLog
+// without requiring a separate 'c8s measurements derive' step.
+func TestRunFromLogWithTAManifest(t *testing.T) {
+	const snpSMP2Digest = "e7df3a8f1dbe619607154ce994c1f4d7299c539b120b5560e137f7787e4ece304f270c1444b47c863fde54bc863291d7"
+	c := newLogCluster(t)
+	// Rebuild genesis accepting the SMP2 launch digest from confos-snp-manifest.json.
+	payload, _ := json.Marshal(cdschain.Genesis{
+		Endpoints: []string{"ta.example:8443"}, Members: []string{pubPEM(t, c.operator)}, OperatorKeys: pubPEM(t, c.operator),
+		CAKey:    pubPEM(t, c.ca),
+		Accepted: []cdschain.Build{{Measurements: testutil.TAPinDocument(snpSMP2Digest, c.taLaunch), Version: "v1.0.0"}},
+	})
+	genesis, err := cdschain.Sign(c.operator, cdschain.Body{Cluster: "lane", Type: cdschain.TypeGenesis, Payload: payload})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.entries = []cdschain.Entry{genesis}
+	c.append(t, cdschain.TypeNodes, cdschain.Nodes{Nodes: c.nodes})
+	c.append(t, cdschain.TypePolicy, cdschain.Policy{Allowlist: c.policy})
+	c.append(t, cdschain.TypeRoutes, cdschain.Routes{Manifest: c.routes})
+	c.evidence.Genesis = genesis.Hash()
+
+	stubVerifyLocally(t, func(_ context.Context, _ string, _ json.RawMessage, params localverify.Params) (*teetypes.VerificationResult, *time.Time, error) {
+		want, _ := published.ReportData("lane", &c.ca.PublicKey, c.evidence.Genesis, c.evidence.Head, c.evidence.IssuedAt)
+		if string(params.ExpectedReportData) != string(want) {
+			return nil, nil, errors.New("the evidence binds other report data")
+		}
+		hostData := runtimemeasure.HostData([]byte(c.taLaunch))
+		return &teetypes.VerificationResult{SignatureValid: true, Platform: teetypes.PlatformSNP, ReportDataMatch: teetypes.Ptr(true),
+			Claims: teetypes.Claims{LaunchDigest: snpSMP2Digest, InitData: hostData[:]}}, nil, nil
+	})
+
+	srv := c.serve(t)
+	manifestPath := filepath.Join("..", "measurements", "testdata", "confos-snp-manifest.json")
+	pin := "lane:" + genesis.Hash().String()
+	cfg := config{
+		url:        srv.URL,
+		taImages:   manifestPath,
+		clusterPin: pin,
+		mode:       "attest-lb",
+		output:     "text",
+		timeout:    5 * time.Second,
+	}
+	var out, errOut bytes.Buffer
+	if code := runFromLog(t.Context(), cfg, &out, &errOut); code != exitNoEvidence || !strings.Contains(errOut.String(), "pin "+pin) {
+		t.Errorf("runFromLog(ta-manifest.json) = %d, %q; want %d with %q", code, errOut.String(), exitNoEvidence, "pin "+pin)
 	}
 }
 
@@ -354,11 +520,21 @@ func TestDeriveFromLogRefuses(t *testing.T) {
 
 // --ta-images refuses the inputs it derives.
 func TestFromLogConflicts(t *testing.T) {
+	pin := "lane:" + strings.Repeat("ab", 32)
+	floor := "1:" + strings.Repeat("cd", 32)
 	for _, tt := range []struct {
 		args    []string
 		wantErr bool
 	}{
 		{args: []string{"--ta-images", "ta.json", "--operator-keys", "op.pem"}},
+		{args: []string{"--ta-images", "ta.json", "--cluster-pin", pin}},
+		{args: []string{"--ta-images", "ta.json", "--cluster-pin", pin, "--log-floor", floor}},
+		{args: []string{"--ta-images", "ta.json", "--operator-keys", "op.pem", "--log-floor", floor}},
+		{args: []string{"--ta-images", "ta.json", "--cluster-pin", pin, "--operator-keys", "op.pem"}, wantErr: true},
+		{args: []string{"--ta-images", "ta.json", "--cluster-pin", pin, "--pin-policy", "sha256:" + strings.Repeat("ab", 32)}, wantErr: true},
+		{args: []string{"--ta-images", "ta.json", "--cluster-pin", pin, "--trust-operator"}, wantErr: true},
+		{args: []string{"--cluster-pin", pin}, wantErr: true},
+		{args: []string{"--log-floor", floor}, wantErr: true},
 		{args: []string{"--ta-images", "ta.json", "--mesh-ca", "ca.pem"}, wantErr: true},
 		{args: []string{"--ta-images", "ta.json", "--route-digest", strings.Repeat("ab", 32)}, wantErr: true},
 		{args: []string{"--ta-images", "ta.json", "--pin-policy", "sha256:" + strings.Repeat("ab", 32)}, wantErr: true},
