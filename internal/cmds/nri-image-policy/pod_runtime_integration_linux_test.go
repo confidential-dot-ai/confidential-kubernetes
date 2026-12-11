@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"sync"
@@ -44,6 +45,9 @@ type runtimeGateHook struct {
 	mu       sync.Mutex
 	request  podstart.Request
 	consumed []podstart.Request
+	// The start record as the plugin left it, before the wrapper reads it.
+	recorded    bool
+	startRecord [][]string
 }
 
 func (h *runtimeGateHook) Configure(context.Context, string, string, string) (api.EventMask, error) {
@@ -103,6 +107,12 @@ func (h *runtimeGateHook) StartContainer(ctx context.Context, pod *api.PodSandbo
 		h.mu.Unlock()
 		err = h.p.consumePodStart(ctx, request)
 	}
+	h.mu.Lock()
+	h.recorded = StartRecorded(StartRecordDir, ctr.Id)
+	if h.recorded {
+		h.startRecord, _ = h.p.startRecords.read(ctr.Id) // a nil record fails the pending check
+	}
+	h.mu.Unlock()
 	return err
 }
 
@@ -300,6 +310,13 @@ func runRuntimeStartCase(t *testing.T, ctx context.Context, client *containerdcl
 		}
 		result["nriRequest"] = hook.request
 		result["consumedByWrapper"] = hook.consumed
+		result["startRecord"] = hook.startRecord
+		if mode == "pending" && !reflect.DeepEqual(hook.startRecord, [][]string{{"0"}}) {
+			t.Fatalf("pending start record = %v, want [[0]]", hook.startRecord)
+		}
+		if mode == "unrecorded" && hook.recorded {
+			t.Fatal("unrecorded start has a start record")
+		}
 		// For pending and unrecorded the wrapper redeems a valid grant first, so
 		// only the start record refuses.
 		grantRedeemed := mode == "admit" || mode == "pending" || mode == "unrecorded"
@@ -330,7 +347,7 @@ func runRuntimeStartCase(t *testing.T, ctx context.Context, client *containerdcl
 func startRuntimeHook(t *testing.T, fixture runtimeFixture, resolver *imageverifier.Resolver, mode string) *runtimeGateHook {
 	t.Helper()
 	base := runtimeAllowlist(fixture)
-	p := newTestPlugin(&config{Pod: &podConfig{UID: "signed-runtime-uid", Namespace: "validation", Name: "start-gate", Images: map[string]string{"app": fixture.Pin}}, Allowlist: allowlistConfig{Base: base}, Policy: policyConfig{Mode: ModeFailClosed}, Measure: measureConfig{RTMR3: true}})
+	p := newTestPlugin(&config{Pod: &podConfig{UID: "signed-runtime-uid", Namespace: "validation", Name: "start-gate", Images: map[string]string{"app": fixture.Pin}}, Allowlist: allowlistConfig{Base: base}, Policy: policyConfig{Mode: ModeFailClosed, Sandbox: SandboxEnforce, DenyMissingAnnotation: true}, Measure: measureConfig{RTMR3: true}})
 	p.mesh.policy.ExemptNamespaces = append(p.mesh.policy.ExemptNamespaces, "validation")
 	p.containerd = resolver
 	p.inventory = newAdmissionInventory("/proc")
