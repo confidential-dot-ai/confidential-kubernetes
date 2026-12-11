@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -385,6 +386,61 @@ func TestMeshInjectionIgnoresPodSuppliedExemptions(t *testing.T) {
 
 			if containerNamed(mutated, reservedMeshContainerName) == nil {
 				t.Fatalf("pod skipped mesh injection: init containers %v", containerNames(mutated.Spec.InitContainers))
+			}
+		})
+	}
+}
+
+// The webhook copies the application's peer policy into the endpoint, since the
+// node refuses an application whose endpoint carries another value, and the
+// validator requires the copy.
+func TestMeshInjectionCopiesPeerPolicy(t *testing.T) {
+	m, v := meshHandlers(t, meshConfig())
+	pod := podWithApp()
+	want := corev1.EnvVar{Name: workloadclaims.MeshPeerWorkloadsEnv, Value: "worker,router"}
+	pod.Spec.Containers[0].Env = []corev1.EnvVar{want}
+
+	mutated := admit(t, m, pod, "tenant")
+
+	mesh := containerNamed(mutated, reservedMeshContainerName)
+	if !slices.Contains(mesh.Env, want) {
+		t.Fatalf("mesh env = %v, want it to carry %v", mesh.Env, want)
+	}
+	if resp := validate(t, v, mutated, "tenant"); !resp.Allowed {
+		t.Fatalf("validator denied the injected pod: %+v", resp.Result)
+	}
+	mesh.Env = slices.DeleteFunc(mesh.Env, func(e corev1.EnvVar) bool { return e.Name == want.Name })
+	denies(t, v, mutated, reservedMeshContainerName)
+}
+
+// A peer policy the endpoint cannot carry is refused by both webhooks.
+func TestMeshInjectionRefusesInvalidPeerPolicy(t *testing.T) {
+	m, v := meshHandlers(t, meshConfig())
+	for name, envs := range map[string][]corev1.EnvVar{
+		"malformed": {{Name: workloadclaims.MeshPeerWorkloadsEnv, Value: "worker,"}},
+		"valueFrom": {{Name: workloadclaims.MeshPeerWorkloadsEnv, ValueFrom: &corev1.EnvVarSource{FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.name"}}}},
+		"disagreement": {
+			{Name: workloadclaims.MeshPeerWorkloadsEnv, Value: "worker"},
+			{Name: workloadclaims.MeshPeerWorkloadsEnv, Value: "router"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			pod := podWithApp()
+			for i, env := range envs {
+				pod.Spec.Containers = append(pod.Spec.Containers, corev1.Container{Name: "app" + strconv.Itoa(i), Env: []corev1.EnvVar{env}})
+			}
+			raw, err := json.Marshal(pod)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := podRequest("tenant", raw, "")
+			for handler, resp := range map[string]admission.Response{
+				"mutator":   m.Handle(context.Background(), req),
+				"validator": v.Handle(context.Background(), req),
+			} {
+				if resp.Allowed || !strings.Contains(resp.Result.Message, workloadclaims.MeshPeerWorkloadsEnv) {
+					t.Fatalf("%s response = %+v, want a denial naming %s", handler, resp.Result, workloadclaims.MeshPeerWorkloadsEnv)
+				}
 			}
 		})
 	}
