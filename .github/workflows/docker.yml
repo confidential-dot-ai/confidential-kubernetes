@@ -387,8 +387,9 @@ jobs:
       # its own tree and reports GREEN. Measured on the last 100 merges: 3 such
       # pairs (bfe81c9 -> 8e49fb4, 0.4 min; f8dc9a1 -> 637da51, 1.1 min;
       # 56d38bd -> 567019e, 0.3 min). Run ids increase monotonically per repo,
-      # so "id < ours" means "queued earlier". Bounded wait, then warn and go: an
-      # hour, as an older run may still be waiting for its confidential VM.
+      # so "id < ours" means "queued earlier". Bounded wait, then fail: an hour,
+      # as an older run may still be waiting for its confidential VM, and a
+      # rerun retags from the :main that run published.
       #
       # Do NOT swap this for a workflow-level `concurrency:`: GitHub cancels the
       # PENDING run when a newer one queues into the same group, so a 3-merge
@@ -416,7 +417,8 @@ jobs:
             sleep 15
           done
           if [ "$busy" != "0" ]; then
-            echo "::warning::proceeding after a 60m wait; :main may lag an older in-flight build"
+            echo "::error::an older Docker run is still in flight after 60m; :main may lag it, so nothing is retagged"
+            exit 1
           fi
       - name: Log in to GHCR
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
