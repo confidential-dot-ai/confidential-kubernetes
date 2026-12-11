@@ -176,10 +176,13 @@ node image the wrapper removes the record of each start it lets through, so
 such a container started around the wrapper and is stopped too. A running
 container with a released record, or with none, keeps running. The stop
 follows the startup check's rules: it needs `policy.enforce_existing`, only logs
-in audit mode, and spares exempt namespaces. It waits for no allowlist. A start
-check the runtime abandons on a timeout stops its container the same way at
-once, before the dropped plugin exits; a runtime that honours the NRI failure
-policy refuses that start as well. A plugin the runtime dropped synchronizes
+in audit mode, and spares exempt namespaces. It waits for no allowlist. A stop
+that fails is tried again every 10 seconds, and at every recheck of running
+containers, until one is delivered or the container stops. A start check the
+runtime abandons on a timeout stops its container the same way at once, before
+the dropped plugin exits; if that stop fails, the plugin stops the container
+when it next synchronizes. A runtime that honours the NRI failure policy
+refuses that start as well. A plugin the runtime dropped synchronizes
 again once systemd restarts it on the measured node image, and only at the next
 containerd restart on `aks` and `gke`.
 

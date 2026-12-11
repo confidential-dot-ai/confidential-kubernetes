@@ -267,6 +267,9 @@ func runConfigured(ctx context.Context, cfg *config, logger *slog.Logger, health
 	}
 	workers.Add(1)
 	go func() { defer workers.Done(); pluginErrCh <- plugin.runWithPodStarts(ctx, startListener) }()
+	// Started ahead of the allowlist pull: an unchecked stop waits for none.
+	workers.Add(1)
+	go func() { defer workers.Done(); plugin.retryUncheckedStops(ctx, uncheckedStopRetryInterval) }()
 
 	if cfg.injectsCredentialClients() {
 		socketPath := filepath.Join(cfg.WorkloadClaims.SocketDir, workloadclaims.SocketName)
