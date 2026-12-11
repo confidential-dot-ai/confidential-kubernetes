@@ -3,9 +3,9 @@
 # runner, which the runners' controller attests before it hands the job over,
 # and deletes afterwards.
 #
-# One job builds them all, where docker.yml's `images` job is a matrix: every
-# image ships the same binary, and here each job costs a VM and the minutes it
-# takes to start.
+# One job builds them all, as docker.yml's `images` job does: every image
+# ships the same binary, and each job costs a VM and the minutes it takes to
+# start.
 #
 # It gates nothing, and docker.yml stays the only workflow that publishes the
 # tags anything reads. Asked to, the guest pushes its images under the tag
@@ -168,9 +168,8 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # What the build action of docker.yml adds to a push, given here by
-      # hand: the layer cache inside the image, and a provenance record that
-      # names this run as the builder. The layers come from the builds above.
+      # What docker.yml's push adds: the layer cache inside the image, and a
+      # provenance record that names this run as the builder. The layers come from the builds above.
       - name: Push every image as `rehearsal`
         if: inputs.push && matrix.where == 'tee'
         env:
@@ -247,8 +246,8 @@ jobs:
       - uses: ./.github/actions/setup-grype
         if: ${{ !cancelled() }}
 
-      # grype itself, where docker.yml uses the scan action once for each
-      # image: one step scans them all. Findings fail nothing here either. It
+      # One step scans them all, as in docker.yml. Findings fail nothing here
+      # either. It
       # runs after a failed build too, and then fails on the images that were
       # not built.
       - name: Scan every image

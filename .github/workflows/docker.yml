@@ -184,19 +184,21 @@ jobs:
           VOLUMED: ${{ steps.filter.outputs.volumed }}
         run: .github/scripts/docker-build-matrix.sh
 
-  # One job builds every image the matrix names, in a fresh confidential VM:
-  # the runners' controller attests the VM before it hands the job over, and
-  # deletes it afterwards. One job, where a matrix would start a VM for each
-  # image: every image ships the same binary.
+  # One job builds every image the matrix names. A run that publishes does so
+  # from a fresh confidential VM: the runners' controller attests the VM before
+  # it hands the job over, and deletes it afterwards. One job, where a matrix
+  # would start a VM for each image: every image ships the same binary.
+  #
+  # A merge queue run loads and scans on a hosted runner: its group can carry
+  # a fork's pull request, whose code stays off our own runners, and it
+  # publishes nothing.
   images:
     name: Docker images
-    runs-on: cloud-tdx
+    runs-on: ${{ github.event_name == 'merge_group' && 'ubuntu-26.04' || 'cloud-tdx' }}
     # The work is under five minutes; a wedged registry or apt mirror must not
     # hold the job for hours. Waiting for the VM does not count here.
     timeout-minutes: 30
     needs: changes
-    # A pull request's code never reaches the VM: only merge queue runs, which
-    # load and scan, and pushes to main and dispatches, which publish.
     if: needs.changes.outputs.has_images == 'true' && github.event_name != 'pull_request'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -204,6 +206,7 @@ jobs:
           persist-credentials: false
 
       - name: Check the runner is a TDX guest
+        if: github.event_name != 'merge_group'
         run: |
           [ -c /dev/tdx_guest ] || { echo "::error::no /dev/tdx_guest: this runner is not a TDX guest"; exit 1; }
           uname -r
@@ -384,7 +387,8 @@ jobs:
       # its own tree and reports GREEN. Measured on the last 100 merges: 3 such
       # pairs (bfe81c9 -> 8e49fb4, 0.4 min; f8dc9a1 -> 637da51, 1.1 min;
       # 56d38bd -> 567019e, 0.3 min). Run ids increase monotonically per repo,
-      # so "id < ours" means "queued earlier". Bounded wait, then warn and go.
+      # so "id < ours" means "queued earlier". Bounded wait, then warn and go: an
+      # hour, as an older run may still be waiting for its confidential VM.
       #
       # Do NOT swap this for a workflow-level `concurrency:`: GitHub cancels the
       # PENDING run when a newer one queues into the same group, so a 3-merge
@@ -396,7 +400,7 @@ jobs:
         run: |
           set -euo pipefail
           busy=0
-          for i in $(seq 1 60); do
+          for i in $(seq 1 240); do
             if ! busy=$(gh api "/repos/${GITHUB_REPOSITORY}/actions/workflows/docker.yml/runs?event=push&branch=main&per_page=50" \
                           --jq '.workflow_runs[] | select(.status != "completed") | .id' \
                         | awk -v me="$GITHUB_RUN_ID" 'NF && $1+0 < me+0' | wc -l | tr -d ' '); then
@@ -408,11 +412,11 @@ jobs:
               echo "no older in-flight Docker run on main"
               break
             fi
-            echo "waiting on ${busy} older Docker run(s) on main (${i}/60)"
+            echo "waiting on ${busy} older Docker run(s) on main (${i}/240)"
             sleep 15
           done
           if [ "$busy" != "0" ]; then
-            echo "::warning::proceeding after a 15m wait; :main may lag an older in-flight build"
+            echo "::warning::proceeding after a 60m wait; :main may lag an older in-flight build"
           fi
       - name: Log in to GHCR
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
