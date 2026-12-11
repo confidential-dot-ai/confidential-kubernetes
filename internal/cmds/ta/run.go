@@ -27,6 +27,7 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/readiness"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/sandboxledger"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/secrets"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/taconfig"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/taha"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/armtls"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/attestclient"
@@ -148,54 +149,16 @@ func run(ctx context.Context, cfg config) error {
 		}
 	}
 
-	var (
-		secretsHandler  *secrets.Handler
-		secretsOperator *secrets.OperatorHandler
-		secretsExplain  *secrets.ExplainHandler
+	secretsHandler, secretsOperator, secretsExplain := newSecretsHandlers(
+		cfg,
+		allowlistStore,
+		&secretsChallenges,
+		nodes,
+		sandboxDigests,
+		sandboxBindings,
+		operatorAuthorizer,
+		replica,
 	)
-	if enabled, why := haSecrets(cfg.measured.HA, pinned.Images, inventoryHosts); enabled {
-		// One store behind both handlers: an operator write and a workload read
-		// are two doors onto the same paths.
-		store := newSecretsStore(cfg)
-		policy := secrets.NewCachedPolicy(allowlistStore)
-		secretsHandler = &secrets.Handler{
-			Store:          store,
-			Challenges:     &secretsChallenges,
-			Inventory:      sandboxDigests,
-			Bindings:       sandboxBindings,
-			Policy:         policy,
-			InventoryHosts: inventoryHosts,
-			Nodes:          nodes.epoch,
-			Logger:         slog.Default(),
-		}
-		secretsOperator = &secrets.OperatorHandler{
-			Store:        store,
-			Authorize:    operatorAuthorizer,
-			MaxBodyBytes: allowlistWriteBodyCap,
-			Logger:       slog.Default(),
-		}
-		// The same inventory, binding and policy the release path reads, so the
-		// diagnostic answers about the decision rather than about a copy of it.
-		secretsExplain = &secrets.ExplainHandler{
-			Inventory:      sandboxDigests,
-			Bindings:       sandboxBindings,
-			Policy:         policy,
-			InventoryHosts: inventoryHosts,
-			Authorize:      operatorAuthorizer,
-			Logger:         slog.Default(),
-		}
-		if haSet(cfg.measured.HA) {
-			// A replica set releases the operator secrets its chain names and
-			// keeps no sandbox ledger: release asks the inventory the sandbox
-			// token names, as issuance does.
-			secretsHandler.Store, secretsHandler.Bindings, secretsExplain.Bindings = replica.Secrets(), nil, nil
-			secretsOperator.Seal, secretsOperator.MaxValueBytes = replica.Seal, cfg.secretsMaxValueBytes
-		}
-		slog.Info("serving /secrets; release is gated on an allowlist entry carrying a secrets grant")
-	} else {
-		slog.Warn("NOT serving /secrets: any workload depending on a secret will fail to start", "reason", why)
-	}
-
 	if replica != nil {
 		secretsFollowChain(replica, haAuthorize, secretsOperator, secretsExplain)
 	}
@@ -245,12 +208,11 @@ func run(ctx context.Context, cfg config) error {
 		SecretsExplain:    secretsExplain,
 	}
 	if kms := cfg.measured.KMS; kms != nil {
-		broker, err := newSecretBroker(ownCA{mesh})
+		podSecrets, err := newPodSecretHandler(kms, mesh)
 		if err != nil {
 			return err
 		}
-		deps.PodSecrets = &PodSecretHandler{Broker: broker, KMS: newKMSClient(kms)}
-		slog.Info("serving "+secretbroker.PodRoute+"; pod secret release is brokered to the configured KMS", "kms_url", kms.URL)
+		deps.PodSecrets = podSecrets
 	}
 	go rateLimiter.EvictionLoop(ctx, cfg.rateLimiterEvictInterval, cfg.rateLimiterIdleTimeout)
 	go challengeLimiter.EvictionLoop(ctx, cfg.rateLimiterEvictInterval, cfg.rateLimiterIdleTimeout)
@@ -259,13 +221,94 @@ func run(ctx context.Context, cfg config) error {
 
 	go checker.Run(ctx)
 
+	return serveArmTLS(ctx, cfg, router, tlsCfg, mesh, meshPeers)
+}
+
+// newSecretsHandlers returns the /secrets handlers, or none when the Trust
+// Authority cannot answer for a sandbox.
+func newSecretsHandlers(
+	cfg config,
+	allowlistStore *allowlist.Store,
+	secretsChallenges *attestation.ChallengeStore,
+	nodes *nodeSet,
+	sandboxDigests *workloadclaims.DigestsClient,
+	sandboxBindings *sandboxledger.Ledger,
+	operatorAuthorizer allowlist.WriteAuthorizer,
+	replica *taha.Replica,
+) (*secrets.Handler, *secrets.OperatorHandler, *secrets.ExplainHandler) {
+	inventoryHosts := cfg.measured.NodeCIDRs
+	enabled, why := haSecrets(cfg.measured.HA, cfg.measured.Nodes.Images, inventoryHosts)
+	if !enabled {
+		slog.Warn("NOT serving /secrets: any workload depending on a secret will fail to start", "reason", why)
+		return nil, nil, nil
+	}
+	// One store behind both handlers: an operator write and a workload read
+	// are two doors onto the same paths.
+	store := newSecretsStore(cfg)
+	policy := secrets.NewCachedPolicy(allowlistStore)
+	secretsHandler := &secrets.Handler{
+		Store:          store,
+		Challenges:     secretsChallenges,
+		Inventory:      sandboxDigests,
+		Bindings:       sandboxBindings,
+		Policy:         policy,
+		InventoryHosts: inventoryHosts,
+		Nodes:          nodes.epoch,
+		Logger:         slog.Default(),
+	}
+	secretsOperator := &secrets.OperatorHandler{
+		Store:        store,
+		Authorize:    operatorAuthorizer,
+		MaxBodyBytes: allowlistWriteBodyCap,
+		Logger:       slog.Default(),
+	}
+	// The same inventory, binding and policy the release path reads, so the
+	// diagnostic answers about the decision rather than about a copy of it.
+	secretsExplain := &secrets.ExplainHandler{
+		Inventory:      sandboxDigests,
+		Bindings:       sandboxBindings,
+		Policy:         policy,
+		InventoryHosts: inventoryHosts,
+		Authorize:      operatorAuthorizer,
+		Logger:         slog.Default(),
+	}
+	if haSet(cfg.measured.HA) {
+		// A replica set releases the operator secrets its chain names and
+		// keeps no sandbox ledger: release asks the inventory the sandbox
+		// token names, as issuance does.
+		secretsHandler.Store, secretsHandler.Bindings, secretsExplain.Bindings = replica.Secrets(), nil, nil
+		secretsOperator.Seal, secretsOperator.MaxValueBytes = replica.Seal, cfg.secretsMaxValueBytes
+	}
+	slog.Info("serving /secrets; release is gated on an allowlist entry carrying a secrets grant")
+	return secretsHandler, secretsOperator, secretsExplain
+}
+
+func newPodSecretHandler(kms *taconfig.KMS, mesh *issuer.MeshCA) (*PodSecretHandler, error) {
+	broker, err := newSecretBroker(ownCA{mesh})
+	if err != nil {
+		return nil, err
+	}
+	podSecrets := &PodSecretHandler{Broker: broker, KMS: newKMSClient(kms)}
+	slog.Info("serving "+secretbroker.PodRoute+"; pod secret release is brokered to the configured KMS", "kms_url", kms.URL)
+	return podSecrets, nil
+}
+
+// serveArmTLS warms up the armTLS serving certificate before it listens.
+func serveArmTLS(
+	ctx context.Context,
+	cfg config,
+	handler http.Handler,
+	tlsCfg *tls.Config,
+	mesh *issuer.MeshCA,
+	meshPeers *armtls.CertManager,
+) error {
 	addr := fmt.Sprintf("%s:%d", cfg.host, cfg.port)
-	srv := newHTTPServer(addr, router, cfg)
+	srv := newHTTPServer(addr, handler, cfg)
 
 	srv.TLSConfig = tlsCfg
 
 	warmupCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	err = meshPeers.WarmUp(warmupCtx)
+	err := meshPeers.WarmUp(warmupCtx)
 	cancel()
 	if err != nil {
 		return fmt.Errorf("warm up armtls serving cert: %w", err)
