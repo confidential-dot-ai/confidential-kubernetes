@@ -1,9 +1,18 @@
 #!/bin/bash
 set -euo pipefail
 
-# Retain the selected attest/attest-gpu profile's complete configuration, but
-# never expose the host's hardware-report API to pods or the launch host.
+# Preserve the selected profile's attestation settings and publish the API
+# where the guest's clients already look for it. The socket group is the
+# workload claims group (pkg/workloadclaims.InventorySocketGID).
+# Keep the 256-connection limit the worker's socket already had.
 config="$BUILDROOT/etc/attestation-api/config.toml"
-grep -qx 'bind = "0.0.0.0:8400"' "$config"
-sed -i 's/^bind = "0.0.0.0:8400"$/bind = "127.0.0.1:8400"/' "$config"
-grep -qx 'bind = "127.0.0.1:8400"' "$config"
+grep -Fxq 'bind = "0.0.0.0:8400"' "$config"
+if grep -Eq "^[[:blank:]]*['\"]?(socket_mode|socket_group|max_connections)['\"]?[[:blank:]]*=" "$config"; then
+    echo "attestation-api config already sets socket mode, group or connection limit" >&2
+    exit 1
+fi
+sed -i '/^bind = "0\.0\.0\.0:8400"$/c\
+bind = "unix:///run/nri-image-policy/attestation-api.sock"\
+socket_mode = "0660"\
+socket_group = 65532\
+max_connections = 256' "$config"

@@ -6,13 +6,11 @@ test_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 repo_dir=$(cd "$test_dir/../../.." && pwd)
 fixture=$(mktemp -d)
 trap 'rm -rf -- "$fixture"' EXIT
-mkdir -p "$fixture/.github" "$fixture/confos/mkosi/initrd/mkosi.extra" \
-         "$fixture/images/node-guest/worker"
+mkdir -p "$fixture/.github" "$fixture/confos/mkosi/initrd/mkosi.extra" "$fixture/images"
 cp -a "$repo_dir/images/ta-guest" "$fixture/images/"
 cp -a "$repo_dir/.github/scripts" "$fixture/.github/"
 cp "$(cd "$repo_dir/confos" && pwd -P)/mkosi/initrd/mkosi.extra/init" \
    "$fixture/confos/mkosi/initrd/mkosi.extra/init"
-cp "$repo_dir/images/node-guest/worker/mkosi.finalize" "$fixture/images/node-guest/worker/"
 pristine="$fixture/pristine"
 mkdir "$pristine"
 cp -a "$fixture/images" "$fixture/confos" "$pristine/"
@@ -134,7 +132,7 @@ rejects "another enabled service" \
 rejects "chrony left disabled" \
   "must enable exactly chrony.service and ta.service" leave_chrony_disabled
 rejects "a host-reachable attester" \
-  "byte-identical to images/node-guest/worker/mkosi.finalize" widen_attester_bind
+  "end by asserting the loopback bind" widen_attester_bind
 rejects "an allowlist store outside the runtime directory" \
   "must keep the allowlist store in RuntimeDirectory=ta" persist_allowlist_store
 rejects "a renamed staged launch file" \

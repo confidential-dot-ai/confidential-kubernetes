@@ -163,7 +163,7 @@ for unit in "$units"/*; do
     fail staging-dependency "$name must require and start after worker-stage.service"
   fi
 done
-for required in worker-stage.service containerd.service kubelet.service attest-proxy.service; do
+for required in worker-stage.service containerd.service kubelet.service; do
   holds "$baked_units" "$required" \
       || fail baked-units "the worker image must bake $required"
 done
