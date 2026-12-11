@@ -3,7 +3,7 @@ module github.com/confidential-dot-ai/confidential-kubernetes/test/mock-attestat
 go 1.27.4
 
 require (
-	github.com/confidential-dot-ai/attestation-go v0.8.4
+	github.com/confidential-dot-ai/attestation-go v0.8.5
 	github.com/confidential-dot-ai/confidential-kubernetes v0.0.0
 )
 
@@ -13,8 +13,8 @@ require (
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/stretchr/testify v1.12.1 // indirect
 	go.uber.org/multierr v1.11.0 // indirect
-	golang.org/x/crypto v0.59.0 // indirect
-	golang.org/x/sys v0.50.0 // indirect
+	golang.org/x/crypto v0.60.0 // indirect
+	golang.org/x/sys v0.51.0 // indirect
 	google.golang.org/protobuf v1.36.12 // indirect
 )
 
