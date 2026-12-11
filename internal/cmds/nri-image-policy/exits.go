@@ -35,7 +35,9 @@ type exitDecision struct {
 
 // bindExits runs before a container of a member pod starts, under the pod's
 // start lock (meshGate.lockStarts) until that container is on the inventory's
-// record. A platform client role changes no match, so it is not weighed.
+// record. A platform client role changes no match, so it is not weighed; it
+// starts only while the sandbox's held exits are still granted, as the recheck
+// judges them.
 func (p *plugin) bindExits(ctx context.Context, pod *api.PodSandbox, ctr *api.Container, imageRef string) error {
 	if !p.mesh.hosts(pod) {
 		return nil
@@ -43,6 +45,9 @@ func (p *plugin) bindExits(ctx context.Context, pod *api.PodSandbox, ctr *api.Co
 	launch := p.observedLaunch(ctx, p.observeContainer(ctx, pod, ctr, imageRef))
 	starting := p.sandboxContainer(launch)
 	if len(secrets.WorkloadContainers([]workloadclaims.SandboxContainer{starting})) == 0 {
+		if entry, held := p.mesh.heldExits(pod.GetId()); entry != "" {
+			return p.heldExitsRevoked(pod.GetId(), entry, held)
+		}
 		return nil
 	}
 	return p.mesh.bindEntry(pod, p.exitDecision(pod.GetId(), starting))
@@ -103,7 +108,7 @@ func (p *plugin) heldExitsRevoked(sandboxID, entry string, held []exit) error {
 	if !ok {
 		return fmt.Errorf("allowlist version %d removed entry %q, whose exits the pod holds", snap.version, entry)
 	}
-	if outside := exitsOutside(held, declared.Egress); len(outside) > 0 {
+	if outside := exitsOutside(held, exitsOf(declared.Egress)); len(outside) > 0 {
 		return fmt.Errorf("allowlist version %d narrowed entry %q, which no longer declares exit(s) %v the pod holds", snap.version, entry, outside)
 	}
 	decision := p.decideRecorded(snap, sandboxID)
@@ -120,12 +125,12 @@ func (p *plugin) heldExitsRevoked(sandboxID, entry string, held []exit) error {
 	return nil
 }
 
-// exitsOutside are the held exits no declared egress covers.
-func exitsOutside(held []exit, declared []allowlist.Egress) []exit {
+// exitsOutside are the held exits no declared exit covers.
+func exitsOutside(held, declared []exit) []exit {
 	var outside []exit
 	for _, h := range held {
-		if !slices.ContainsFunc(declared, func(e allowlist.Egress) bool {
-			return e.Port == h.Port && e.CIDR.Bits() <= h.Range.Bits() && e.CIDR.Contains(h.Range.Addr())
+		if !slices.ContainsFunc(declared, func(e exit) bool {
+			return e.Port == h.Port && e.Range.Bits() <= h.Range.Bits() && e.Range.Contains(h.Range.Addr())
 		}) {
 			outside = append(outside, h)
 		}
@@ -193,11 +198,16 @@ func decideExits(served *allowlist.Allowlist, running []allowlist.RunningContain
 	if foreign := len(running) - len(admittedBy(entry, running)); foreign > 0 {
 		return exitDecision{refusal: fmt.Errorf("the pod runs allowlist entry %q, which declares exits, and %d container(s) that entry does not declare; a pod holding exits runs its entry alone", name, foreign)}
 	}
-	exits := make([]exit, 0, len(entry.Egress))
-	for _, e := range entry.Egress {
+	return exitDecision{entry: name, exits: exitsOf(entry.Egress)}
+}
+
+// exitsOf are the exits an entry's egress declares.
+func exitsOf(egress []allowlist.Egress) []exit {
+	exits := make([]exit, 0, len(egress))
+	for _, e := range egress {
 		exits = append(exits, exit{Range: e.CIDR, Port: e.Port})
 	}
-	return exitDecision{entry: name, exits: exits}
+	return exits
 }
 
 // admittedBy are the running containers one of entry's declared containers

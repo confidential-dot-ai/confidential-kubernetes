@@ -251,9 +251,12 @@ A running pod keeps its exits only while the allowlist in force grants them.
 Under `fail-closed`, a write that removes the entry, drops or narrows an exit
 the pod holds, or lets another entry admit the pod's containers too ends the
 pod on each node within `--allowlist-node-delay` plus one refresh interval, and
-its controller replaces it under the exits in force. A write that keeps or
-widens the entry's exits leaves running pods as they are; the wider exits apply
-to the next pod.
+its controller replaces it under the exits in force. Whatever the policy mode,
+a container starting again in that pod's sandbox, platform role or not, is
+refused while the allowlist no longer grants the exits the pod holds, so a pod
+the control plane does not delete cannot regain its revoked exits in place. A
+write that keeps or widens the entry's exits leaves running pods as they are;
+the wider exits apply to the next pod.
 
 ## `hostPorts`
 
@@ -324,8 +327,8 @@ It is granted while all three hold:
 - it is the only container its pod has started, init containers included; an
   earlier start of the same container that has since stopped, such as one that
   crashed, does not count;
-- no other pod on the node has started that entry's container, unless the
-  kubelet has since removed that pod's sandbox.
+- no other pod on the node has started a node service's container, under this
+  entry or any other, unless the kubelet has since removed that pod's sandbox.
 
 A launch the entry admits in a pod that breaks the second or third rule is
 refused, naming the rule, where the enforcer runs `policy.mode: fail-closed`
@@ -337,9 +340,10 @@ Host ports stay refused unless the entry declares them.
 A container's node service follows the sets in force, not the set that admitted
 it. The enforcer works it out again at every check, from the launch it recorded
 for the container: the newest set in force (defined below) whose `nodeService`
-entry admits the launch names it. Node services are told apart by entry name:
-when two sets each have an entry named `volumed`, both describe one node
-service, so the old `volumed` pod must go before the new one starts. Each
+entry admits the launch names it. One pod on the node runs a node service,
+whatever its entry is named: when a retiring set and a current one name their
+node-service entries differently, as a release naming the entry by its content
+does, the old pod must still go before the new one starts. Each
 check applies the rules again, including the recheck of running containers
 after a document is applied or a deadline passes. A recheck stops a container
 only where the enforcer fails closed with `policy.enforce_existing` set, as a
@@ -353,7 +357,7 @@ So when the sets change under a running pod:
 - a retiring set admits its node service until its deadline, so the pod starts
   again after a crash;
 - once no set in force admits it, the container is no longer a node service
-  and its pod no longer counts against a new pod of the entry; a recheck ends
+  and its pod no longer counts against a new node-service pod; a recheck ends
   the pod once its set has ended, at its deadline or by a removal.
 
 A set without `retire` is current. A set with one is retiring. A set is in
