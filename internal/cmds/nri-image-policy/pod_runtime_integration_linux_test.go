@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"sync"
@@ -44,11 +45,15 @@ type runtimeGateHook struct {
 	mu       sync.Mutex
 	request  podstart.Request
 	consumed []podstart.Request
+	// The start record as the plugin left it, before the wrapper reads it.
+	recorded    bool
+	startRecord [][]string
 }
 
 func (h *runtimeGateHook) Configure(context.Context, string, string, string) (api.EventMask, error) {
 	var mask api.EventMask
 	mask.Set(api.Event_START_CONTAINER)
+	mask.Set(api.Event_VALIDATE_CONTAINER_ADJUSTMENT)
 	return mask, nil
 }
 
@@ -56,17 +61,38 @@ func (h *runtimeGateHook) Synchronize(context.Context, []*api.PodSandbox, []*api
 	return nil, nil
 }
 
-func (h *runtimeGateHook) StartContainer(ctx context.Context, pod *api.PodSandbox, ctr *api.Container) (err error) {
-	defer func() { h.done <- err }()
+// The sandbox predates this hook, so the plugin never saw RunPodSandbox.
+func (h *runtimeGateHook) observeSandbox(pod *api.PodSandbox) {
 	h.p.podBroker.pod = pod
 	h.p.inventory.recordSandbox(pod.Id)
+}
+
+func (h *runtimeGateHook) ValidateContainerAdjustment(ctx context.Context, req *api.ValidateContainerAdjustmentRequest) error {
+	// Validation writes the start record; skipping it leaves none to release.
+	if h.mode == "unrecorded" {
+		return nil
+	}
+	h.observeSandbox(req.GetPod())
+	return h.p.ValidateContainerAdjustment(ctx, req)
+}
+
+func (h *runtimeGateHook) StartContainer(ctx context.Context, pod *api.PodSandbox, ctr *api.Container) (err error) {
+	defer func() { h.done <- err }()
+	h.observeSandbox(pod)
 	h.mu.Lock()
 	h.request = podstart.Request{ContainerID: ctr.Id, SandboxID: pod.Id, PID: ctr.Pid}
 	h.mu.Unlock()
+	// Revoked after create, so validation admits and the start check refuses.
+	if h.mode == "deny" {
+		h.p.policy = newPolicyStore(nil, localClock())
+	}
 	if err = h.p.StartContainer(ctx, pod, ctr); err != nil {
 		return err
 	}
 	switch h.mode {
+	case "pending":
+		// The grant stands; the record goes back to unreleased.
+		err = h.p.holdStart(ctr)
 	case "socket-lost":
 		h.stopGate()
 		if err = <-h.gateDone; err != nil {
@@ -81,6 +107,12 @@ func (h *runtimeGateHook) StartContainer(ctx context.Context, pod *api.PodSandbo
 		h.mu.Unlock()
 		err = h.p.consumePodStart(ctx, request)
 	}
+	h.mu.Lock()
+	h.recorded = StartRecorded(StartRecordDir, ctr.Id)
+	if h.recorded {
+		h.startRecord, _ = h.p.startRecords.read(ctr.Id) // a nil record fails the pending check
+	}
+	h.mu.Unlock()
 	return err
 }
 
@@ -178,7 +210,7 @@ func TestPodRuntimeAdmissionIntegration(t *testing.T) {
 	defer resolver.Close()
 	cases := make(map[string]any)
 	results := map[string]any{"runId": inputs.RunID, "architecture": runtime.GOARCH, "sandboxId": sandbox.PodSandboxId, "cases": cases, "sandbox-started-without-workload-permission": true, "runtime-scope": "native snapshotter; simulated TEE register and broker; digest-pinned registry release runtime; guest airgap byte equivalence unverified; no mesh/Trust Authority hardware assertion"}
-	for _, mode := range []string{"absent", "deny", "failed-extend", "late", "socket-lost", "disconnect", "replayed", "admit"} {
+	for _, mode := range []string{"absent", "deny", "failed-extend", "late", "socket-lost", "disconnect", "replayed", "pending", "unrecorded", "admit"} {
 		t.Run(mode, func(t *testing.T) {
 			cases[mode] = runRuntimeStartCase(t, ctx, client, runtimeService, resolver, fixture, pod, sandbox.PodSandboxId, mode)
 		})
@@ -258,7 +290,7 @@ func runRuntimeStartCase(t *testing.T, ctx context.Context, client *containerdcl
 		if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("refused workload executed: %v", err)
 		}
-		want := map[string]string{"deny": "image not in allowlist", "failed-extend": "simulated register extension failure", "late": "HTTP 403", "disconnect": "HTTP 403", "replayed": "HTTP 403", "absent": "connect: no such file or directory", "socket-lost": "connect: no such file or directory"}[mode]
+		want := map[string]string{"deny": "image not in allowlist", "failed-extend": "simulated register extension failure", "late": "HTTP 403", "disconnect": "HTTP 403", "replayed": "HTTP 403", "absent": "connect: no such file or directory", "socket-lost": "connect: no such file or directory", "pending": "no start check admitted this process", "unrecorded": "the container has no start record"}[mode]
 		if !strings.Contains(startErr.Error(), want) {
 			t.Fatalf("case failed for an unexpected reason: want %q in %v", want, startErr)
 		}
@@ -278,10 +310,23 @@ func runRuntimeStartCase(t *testing.T, ctx context.Context, client *containerdcl
 		}
 		result["nriRequest"] = hook.request
 		result["consumedByWrapper"] = hook.consumed
-		if mode == "admit" && (len(hook.consumed) != 1 || hook.consumed[0] != hook.request) {
+		result["startRecord"] = hook.startRecord
+		if mode == "pending" && !reflect.DeepEqual(hook.startRecord, [][]string{{"0"}}) {
+			t.Fatalf("pending start record = %v, want [[0]]", hook.startRecord)
+		}
+		if mode == "unrecorded" && hook.recorded {
+			t.Fatal("unrecorded start has a start record")
+		}
+		// For pending and unrecorded the wrapper redeems a valid grant first, so
+		// only the start record refuses.
+		grantRedeemed := mode == "admit" || mode == "pending" || mode == "unrecorded"
+		if grantRedeemed && (len(hook.consumed) != 1 || hook.consumed[0] != hook.request) {
 			t.Fatal("wrapper did not consume the exact created NRI process")
 		}
 		if mode == "admit" {
+			if StartRecorded(StartRecordDir, container.ContainerId) {
+				t.Fatal("admitted start left its start record unconsumed")
+			}
 			created, err := client.LoadContainer(ctx, container.ContainerId)
 			if err != nil {
 				t.Fatal(err)
@@ -302,7 +347,7 @@ func runRuntimeStartCase(t *testing.T, ctx context.Context, client *containerdcl
 func startRuntimeHook(t *testing.T, fixture runtimeFixture, resolver *imageverifier.Resolver, mode string) *runtimeGateHook {
 	t.Helper()
 	base := runtimeAllowlist(fixture)
-	p := newTestPlugin(&config{Pod: &podConfig{UID: "signed-runtime-uid", Namespace: "validation", Name: "start-gate", Images: map[string]string{"app": fixture.Pin}}, Allowlist: allowlistConfig{Base: base}, Policy: policyConfig{Mode: ModeFailClosed}, Measure: measureConfig{RTMR3: true}})
+	p := newTestPlugin(&config{Pod: &podConfig{UID: "signed-runtime-uid", Namespace: "validation", Name: "start-gate", Images: map[string]string{"app": fixture.Pin}}, Allowlist: allowlistConfig{Base: base}, Policy: policyConfig{Mode: ModeFailClosed, Sandbox: SandboxEnforce, DenyMissingAnnotation: true}, Measure: measureConfig{RTMR3: true}})
 	p.mesh.policy.ExemptNamespaces = append(p.mesh.policy.ExemptNamespaces, "validation")
 	p.containerd = resolver
 	p.inventory = newAdmissionInventory("/proc")
@@ -318,9 +363,8 @@ func startRuntimeHook(t *testing.T, fixture runtimeFixture, resolver *imageverif
 		measure.delay = 1500 * time.Millisecond
 	}
 	p.measurer = measure
-	if mode == "deny" {
-		p.policy = newPolicyStore(nil, localClock())
-	}
+	// The production path c8s-runc reads.
+	p.startRecords = newStartRecords(StartRecordDir)
 	listener, err := podstart.Listen(podstart.SocketPath)
 	if err != nil {
 		t.Fatal(err)
@@ -364,7 +408,9 @@ func startRuntimeHook(t *testing.T, fixture runtimeFixture, resolver *imageverif
 
 func writeRuntimeWrapperPolicy(t *testing.T, fixture runtimeFixture) {
 	t.Helper()
-	cfg, err := parseConfig([]byte(renderImagePolicyTemplate(t)))
+	// A Pod CVM's floor is the worker floor (worker pod-floor); only the
+	// staged form parses, and the Pod guest it configures is no worker.
+	cfg, err := parseConfig([]byte(renderWorkerImagePolicy(t)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -377,6 +423,7 @@ func writeRuntimeWrapperPolicy(t *testing.T, fixture runtimeFixture) {
 		}
 	}
 	cfg.Platform = "tdx"
+	cfg.Worker = false
 	cfg.Allowlist.Base = base
 	cfg.Allowlist.NodeTCB = false
 	cfg.Policy.Sandbox = SandboxEnforce
