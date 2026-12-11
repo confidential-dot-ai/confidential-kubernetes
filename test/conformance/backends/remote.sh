@@ -90,6 +90,7 @@ setup() {
 # one, and someone may have cleared a leftover list's entries by hand.
 teardown_backend() {
     local served listed left
+    collector_remove || return
     [ -s "$written" ] || return 0
     listed="$(sort -u "$written")" || { echo "backend: $written could not be read" >&2; return 1; }
     served="$(served_allowlist | jq -r '.workloads | keys[]')" ||
@@ -122,6 +123,8 @@ injected_image() { return $UNSUPPORTED; }
 # model-server's reporter image (images/reporter), whose log the steps read
 # in place of an exec (pod_read).
 CONFORMANCE_IMAGES[model-server]=sha256:2f70f844a31ac3573c38d742bad0ba37d4bf1cb755b6dfdb18f2f0ca0521835f
+# The collector (images/collector), which no scenario's entry names.
+CONFORMANCE_IMAGES[collector]=sha256:b7d0ce6c502a7632f258dcc7c5f43fa49b57bfade673f866c9306b1bd0a39bed
 
 # The node image keeps its state on encrypted scratch (docs/node-image.md).
 scratch_encrypted() { echo yes; }
@@ -239,10 +242,15 @@ requester_source_is_own_address() { return "$UNSUPPORTED"; }
 # The node's local attestation service, over the socket the plugin binds into
 # the requester (the webhook rebases a unix:// attestation-api URL under
 # that directory for the requesters it injects). A chosen launch digest
-# would need a second TEE.
+# would need a second TEE. Where the operator runs outside the cluster its
+# arguments are not read, and the URL is the one the webhook gave the
+# requester's own credential client.
+# attestation_socket <ns> <pod>
 attestation_socket() {
     local url
-    url="$(operator_arg attestation-api-url)"
+    url="$(operator_arg attestation-api-url 2>/dev/null)" && [ -n "$url" ] ||
+        url="$(kubectl -n "$1" get pod "$2" -o json | jq -r '[.spec.initContainers[]?, .spec.containers[] | .args[]?
+            | select(startswith("--attestation-api-url=")) | ltrimstr("--attestation-api-url=")][0] // empty')"
     case "$url" in
         unix://*) echo "/run/c8s/workload-claims/$(basename "${url#unix://}")" ;;
         *) return "$UNSUPPORTED" ;;
@@ -251,7 +259,7 @@ attestation_socket() {
 
 evidence() {
     local socket body out
-    socket="$(attestation_socket)" || return
+    socket="$(attestation_socket "$1" "$2")" || return
     body="$(mktemp)"
     jq -n --arg rd "$3" '{report_data: $rd}' >"$body"
     local rc=0
@@ -271,14 +279,35 @@ pod_exec() { echo agent; }
 
 # A pod whose first container runs an argv the harness chose (the steps mark
 # it c8s-conformance/harness-argv) runs an agent there, in place of the
-# placeholder `sleep 3600` or beside anything else: it reads two annotations
+# placeholder `sleep 3600` or beside anything else: it reads three annotations
 # from a downward-API volume, which the kubelet rewrites when the pod is
 # patched, runs the command they carry and prints its combined output and
-# status to the container log.
+# status to the container log. Where the third names an address ("The
+# collector" below) it posts them there too, with the image's curl or wget;
+# agent_run asks that of no pod whose image has neither.
 AGENT=c8s-conformance/agent
 AGENT_DIR=/run/c8s-conformance-agent
 # shellcheck disable=SC2016  # expands in the pod
-AGENT_SCRIPT='last=0; while :; do s=$(cat '"$AGENT_DIR"'/seq 2>/dev/null); if [ -n "$s" ] && [ "$s" != 0 ] && [ "$s" != "$last" ]; then last=$s; sh '"$AGENT_DIR"'/cmd > /tmp/.agent-out 2>&1; rc=$?; echo "agent $s $rc $(base64 < /tmp/.agent-out | tr -d "\n")"; fi; /bin/sleep 1; done'
+AGENT_SCRIPT='last=0
+while :; do
+    s=$(cat '"$AGENT_DIR"'/seq 2>/dev/null)
+    if [ -n "$s" ] && [ "$s" != 0 ] && [ "$s" != "$last" ]; then
+        last=$s
+        # Read with the command, before it runs: a later one changes them.
+        to=$(sed -n 1p '"$AGENT_DIR"'/to 2>/dev/null); key=$(sed -n 2p '"$AGENT_DIR"'/to 2>/dev/null)
+        sh '"$AGENT_DIR"'/cmd > /tmp/.agent-out 2>&1
+        echo "$? $(base64 < /tmp/.agent-out | tr -d "\n")" > /tmp/.agent-answer
+        echo "agent $s $(cat /tmp/.agent-answer)"
+        echo "$({ printf %s "$key"; cat /tmp/.agent-answer; printf %s "$key"; } | sha256sum | cut -d" " -f1) $(cat /tmp/.agent-answer)" > /tmp/.agent-post
+        for _ in 1 2 3; do
+            [ -n "$to" ] || break
+            if command -v curl >/dev/null; then curl -sf -m 20 -o /dev/null --data-binary @/tmp/.agent-post "$to"
+            else wget -q -T 20 -O /dev/null --post-file /tmp/.agent-post "$to"; fi && break
+            /bin/sleep 2
+        done
+    fi
+    /bin/sleep 1
+done'
 
 manifest_filter() { agent_wrap | discovery_wrap; }
 
@@ -351,14 +380,141 @@ shq() { local w; for w in "$@"; do printf "'%s' " "${w//\'/\'\\\'\'}"; done; }
 agent_wrap() {
     jq -c --arg a "$AGENT" --arg dir "$AGENT_DIR" --arg script "$AGENT_SCRIPT" --arg q "'" '
         if .metadata.annotations["c8s-conformance/harness-argv"] == "yes" then
-            .metadata.annotations += {($a): "yes", ($a + "-seq"): "0", ($a + "-cmd"): ""}
+            .metadata.annotations += {($a): "yes", ($a + "-seq"): "0", ($a + "-cmd"): "", ($a + "-to"): ""}
             | .spec.containers[0].command |= (if . == ["sleep", "3600"] then ["sh", "-c", $script]
                 else ["sh", "-c", "(" + (map(@sh) | join(" ")) + ") & " + $script] end)
             | .spec.containers[0].volumeMounts += [{name: "c8s-conformance-agent", mountPath: $dir, readOnly: true}]
             | .spec.volumes += [{name: "c8s-conformance-agent", downwardAPI: {items: [
                 {path: "seq", fieldRef: {fieldPath: ("metadata.annotations[" + $q + $a + "-seq" + $q + "]")}},
-                {path: "cmd", fieldRef: {fieldPath: ("metadata.annotations[" + $q + $a + "-cmd" + $q + "]")}}]}}]
+                {path: "cmd", fieldRef: {fieldPath: ("metadata.annotations[" + $q + $a + "-cmd" + $q + "]")}},
+                {path: "to", fieldRef: {fieldPath: ("metadata.annotations[" + $q + $a + "-to" + $q + "]")}}]}}]
         else . end'
+}
+
+# The collector. Where the API server reaches no kubelet, a pod's agent
+# cannot answer through the container log, and the mesh lets nothing out of a
+# member pod but to another member. So the agent posts its answer to a
+# collector, a member pod of the harness's own (images/collector), and the
+# harness reads it through a route of the router, with a token only this run
+# holds. Made on the first answer that needs it and kept for the run: its
+# entry, its pod and its route are the harness's, and teardown removes them.
+# It needs the router's address (router_url); without one what reads from a
+# pod stays unsupported.
+COLLECTOR_NS=c8s-conformance-collector
+COLLECTOR_ENTRY=conformance-collector
+COLLECTOR_HOST=collector.c8s-conformance.test
+COLLECTOR_PORT=40444
+# The namespace is the harness's only where it carries this label: one of the
+# name that does not is left alone.
+COLLECTOR_LABEL=c8s-conformance/collector
+# The run's tokens: beside the results, never in them, as a lane uploads those.
+collector="${TMPDIR:-/tmp}/${written##*/}"; collector="${collector/entries/collector}"
+
+# rt <c8s routes arguments...>: a route write or read at the TA itself, as the
+# router relays none.
+rt() {
+    local -a to=("${measurement_args[@]}")
+    # The TA's own pin where one is given: the front door's may be a router's.
+    if [ -n "${C8S_TA_PIN:-}" ] || { [ -n "${C8S_MEASUREMENTS_CONFIG:-}" ] && ta_replica_set; }; then
+        to=(--image-policy-file "$(ta_pin)")
+    fi
+    c8s routes "$@" --url "$(ta_vm_url)" "${to[@]}"
+}
+
+# collector_get <id>: the answer posted under the ID, failing while there is
+# none; with no ID, whether the router serves the collector's route. The
+# router's leaf is not verified here, as in every read of the router.
+collector_get() {
+    local url token
+    url="$(router_url)" && token="$(sed -n 2p "$collector")" || return
+    curl -sfk --max-time 30 -H "Host: $COLLECTOR_HOST" -H "Authorization: Bearer $token" "$url/answers/${1:-}"
+}
+
+# collector_address: where a pod posts an answer, less the answer's ID,
+# making the collector first where this run has none. Unsupported where no
+# router address is known.
+collector_address() {
+    # Made once a run: a making that failed is not tried again.
+    [ ! -e "$collector.failed" ] || { echo "backend: the collector could not be made earlier in this run" >&2; return 1; }
+    if [ ! -s "$collector" ]; then
+        collector_make >&2 || { local rc=$?; [ "$rc" = "$UNSUPPORTED" ] || : > "$collector.failed"; return "$rc"; }
+    fi
+    sed -n 1p "$collector"
+}
+# collector_namespace: whose the collector's namespace is: "ours", "theirs" or "none".
+collector_namespace() {
+    local json
+    json="$(kubectl get namespace "$COLLECTOR_NS" --ignore-not-found -o json)" || return
+    jq -rn --arg l "$COLLECTOR_LABEL" --argjson ns "${json:-null}" \
+        'if $ns == null then "none" elif $ns.metadata.labels[$l] == "yes" then "ours" else "theirs" end'
+}
+collector_make() {
+    local node image digest read write keys ip wait pull _
+    local -a stored argv
+    router_url >/dev/null || return "$UNSUPPORTED"
+    image="$(image_ref collector)" || return
+    digest="$(image_digest "$image")" && [ -n "$digest" ] ||
+        { echo "backend: no digest for the collector's image" >&2; return 1; }
+    [ "$(collector_namespace)" = none ] ||
+        { echo "backend: namespace $COLLECTOR_NS exists and this run did not make it" >&2; return 1; }
+    node="$(node_name one)" || return
+    read="$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')" && write="$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')" || return
+    argv=("$COLLECTOR_PORT" "$(printf %s "$read" | sha256sum | cut -d' ' -f1)" "$(printf %s "$write" | sha256sum | cut -d' ' -f1)")
+    jq -n --arg d "$digest" --arg i "$image" '{initContainers: [], containers: [{digest: $d, image: $i,
+        command: {policy: "exact", argv: ["c8s-collect"]}, args: {policy: "exact", argv: $ARGS.positional},
+        mounts: {policy: "any"}, env: {policy: "any"}}]}' --args "${argv[@]}" > "$(scratch)/collector-entry.json" || return
+    echo "$COLLECTOR_ENTRY" >> "$written" || return
+    allowlist_replace "$COLLECTOR_ENTRY" "$(scratch)/collector-entry.json" ||
+        { echo "backend: the collector's entry was not written" >&2; return 1; }
+    wait="$(seconds "$(allowlist_node_delay)")" && pull="$(seconds "$(pull_interval)")" || return
+    sleep $((wait + 2 * pull))
+    jq -n --arg n "$COLLECTOR_NS" --arg l "$COLLECTOR_LABEL" \
+        '{apiVersion: "v1", kind: "Namespace", metadata: {name: $n, labels: {($l): "yes"}}}' |
+        kubectl create -f - >/dev/null || return
+    render_pod --annotation "confidential.ai/cw=$COLLECTOR_ENTRY" -- collector "$COLLECTOR_NS" "$node" "$image" \
+        c8s-collect "${argv[@]}" | kubectl apply -f - >/dev/null || return
+    kubectl -n "$COLLECTOR_NS" wait pod/collector --for=condition=Ready --timeout=180s >/dev/null ||
+        { echo "backend: the collector did not become ready" >&2; return 1; }
+    ip="$(kubectl -n "$COLLECTOR_NS" get pod collector -o jsonpath='{.status.podIP}')" && [ -n "$ip" ] || return
+    case "$ip" in *:*) ip="[$ip]" ;; esac
+    # The first route of a cluster starts its manifest; a later one re-signs
+    # the stored routes, which it verifies against the run's operator key.
+    keys="$(scratch)/collector-operator.pub"
+    openssl pkey -in "$C8S_OPERATOR_KEY" -pubout -out "$keys" 2>/dev/null || return
+    stored=(--operator-keys "$keys")
+    rt show >/dev/null 2>&1 || stored=(--new)
+    # /answers/ alone: a post goes to /posts/, which no route reaches.
+    rt add "${stored[@]}" --operator-key "$C8S_OPERATOR_KEY" --host "$COLLECTOR_HOST" --path /answers/ \
+        --workload "$COLLECTOR_ENTRY" --address "$ip:$COLLECTOR_PORT" >&2 ||
+        { echo "backend: the collector's route was not written" >&2; return 1; }
+    (umask 077 && printf 'http://%s:%s/posts/%s\n%s\n' "$ip" "$COLLECTOR_PORT" "$write" "$read" > "$collector") || return
+    # The router applies the manifest on its next pull.
+    for _ in $(seq 60); do
+        ! collector_get || return 0
+        sleep 3
+    done
+    echo "backend: the router does not serve the collector's route" >&2
+    return 1
+}
+
+# collector_remove: the collector's route and pod; its entry is in $written.
+# Kept, with what this run knows of it, while the route is not known to be gone.
+collector_remove() {
+    local keys shown whose
+    whose="$(collector_namespace)" || return
+    [ -e "$collector" ] || [ "$whose" = ours ] || { rm -f "$collector.failed"; return 0; }
+    keys="$(scratch)/collector-operator.pub"
+    openssl pkey -in "$C8S_OPERATOR_KEY" -pubout -out "$keys" 2>/dev/null || return
+    if shown="$(rt show 2>&1)"; then
+        ! grep -qF "$COLLECTOR_HOST" <<<"$shown" ||
+            rt rm --operator-keys "$keys" --operator-key "$C8S_OPERATOR_KEY" --host "$COLLECTOR_HOST" --path /answers/ >&2 ||
+            { echo "backend: the collector's route is still stored: remove it by hand" >&2; return 1; }
+    elif ! grep -qF 'no route manifest stored' <<<"$shown"; then
+        echo "backend: the stored routes were not read, so the collector stays: $shown" >&2
+        return 1
+    fi
+    [ "$whose" != ours ] || kubectl delete namespace "$COLLECTOR_NS" --ignore-not-found --wait=false >/dev/null || return
+    rm -f "$collector" "$collector.failed"
 }
 
 # The agent and the reporter answer through the container log, which the API
@@ -382,30 +538,51 @@ node_reach() {
 # the agent has not answered in 90s, longer than the kubelet's resync of the
 # volume should it miss a patch.
 agent_run() {
-    local ns="$1" pod="$2" want="$3" script="$4" pod_json seq line container rc out deadline patch
+    local ns="$1" pod="$2" want="$3" script="$4" pod_json seq line container rc out deadline patch post="" key got
     pod_json="$(kubectl -n "$ns" get pod "$pod" -o json 2>/dev/null)" || return "$UNSUPPORTED"
     [ "$(jq -r --arg a "$AGENT" '.metadata.annotations[$a] // empty' <<<"$pod_json")" = yes ] || return "$UNSUPPORTED"
     container="$(jq -r '.spec.containers[0].name' <<<"$pod_json")"
     [ -z "$want" ] || [ "$want" = "$container" ] || return "$UNSUPPORTED"
-    node_reach "$ns" "$pod" "$container" || return "$UNSUPPORTED"
-    seq="$(date +%s%N)"
+    # An ID no one can guess: it names the answer at the collector.
+    seq="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
+    if ! node_reach "$ns" "$pod" "$container"; then
+        # The reporter image carries no HTTP client for the agent to post with.
+        [[ "$(jq -r '.spec.containers[0].image' <<<"$pod_json")" != *"${CONFORMANCE_IMAGES[model-server]}" ]] || return "$UNSUPPORTED"
+        post="$(collector_address)" || return
+        key="$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"
+        post+="/$seq"$'\n'"$key"
+    fi
     # Through a patch file: a request body makes the script larger than one
     # command-line argument may be (128 KiB on Linux).
     patch="$(mktemp)"
     printf '%s' "$script" |
-        jq -Rs --arg a "$AGENT" --arg seq "$seq" '{metadata: {annotations: {($a + "-cmd"): ., ($a + "-seq"): $seq}}}' > "$patch"
+        jq -Rs --arg a "$AGENT" --arg seq "$seq" --arg to "$post" \
+            '{metadata: {annotations: {($a + "-cmd"): ., ($a + "-seq"): $seq, ($a + "-to"): $to}}}' > "$patch"
     rc=0
     kubectl -n "$ns" patch pod "$pod" --type merge --patch-file "$patch" >/dev/null || rc=$?
     rm -f "$patch"
     [ "$rc" = 0 ] || return "$rc"
     deadline=$(($(date +%s) + 90))
-    # The log only grows; read no further back than the deadline reaches.
-    until line="$(kubectl -n "$ns" logs "$pod" -c "$container" --since=100s 2>/dev/null | grep "^agent $seq " | tail -1)" && [ -n "$line" ]; do
-        [ "$(date +%s)" -lt "$deadline" ] || { echo "backend: the agent in $ns/$pod did not answer within 90s" >&2; return 1; }
-        # A container that had not started when asked above shows the dial only now.
-        node_reach "$ns" "$pod" "$container" || return "$UNSUPPORTED"
-        sleep 1
-    done
+    if [ -n "$post" ]; then
+        until got="$(collector_get "$seq")"; do
+            [ "$(date +%s)" -lt "$deadline" ] || { echo "backend: the agent in $ns/$pod posted no answer within 90s" >&2; return 1; }
+            sleep 1
+        done
+        # The read of the router is unverified, so the answer is the agent's only
+        # where it carries the hash keyed by this command's key, which went to the
+        # pod through the Kubernetes API alone.
+        [ "${got%% *}" = "$({ printf %s "$key"; printf '%s\n' "${got#* }"; printf %s "$key"; } | sha256sum | cut -d' ' -f1)" ] ||
+            { echo "backend: the answer read for $ns/$pod is not its agent's" >&2; return 1; }
+        line="agent $seq ${got#* }"
+    else
+        # The log only grows; read no further back than the deadline reaches.
+        until line="$(kubectl -n "$ns" logs "$pod" -c "$container" --since=100s 2>/dev/null | grep "^agent $seq " | tail -1)" && [ -n "$line" ]; do
+            [ "$(date +%s)" -lt "$deadline" ] || { echo "backend: the agent in $ns/$pod did not answer within 90s" >&2; return 1; }
+            # A container that had not started when asked above shows the dial only now.
+            node_reach "$ns" "$pod" "$container" || return "$UNSUPPORTED"
+            sleep 1
+        done
+    fi
     read -r _ _ rc out <<<"$line"
     printf '%s' "${out:-}" | base64 -d
     return "$rc"

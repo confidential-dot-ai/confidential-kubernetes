@@ -1,0 +1,77 @@
+#!/usr/bin/env python3
+# The conformance collector (backends/remote.sh, "The collector"): a pod's
+# agent posts each answer here over the mesh, and the harness reads it through
+# a route of the router. It serves plaintext: the pod's mesh endpoint
+# terminates armTLS from the agent's pod and from the router alike. A read
+# carries the run's read token and a post names the run's write token in its
+# path; the route covers /answers/ alone, so no post arrives through the
+# router. An answer stays until newer ones push it out, so a read may repeat.
+# Usage: c8s-collect <port> <sha256 of the read token, hex> <sha256 of the write token, hex>
+import base64, collections, hashlib, hmac, http.server, re, socket, sys, threading
+port, read_sha256, write_sha256 = int(sys.argv[1]), sys.argv[2], sys.argv[3]
+POST = re.compile(r"^/posts/([0-9a-f]{64})/([0-9a-f]{32})$")
+ANSWER = re.compile(r"^/answers/([0-9a-f]{32})$")
+LIMIT = 8 << 20   # one answer; a discovery document or a secret file is kilobytes
+# What stands for an answer over the limit: the command failed, and why.
+OVER = b"1 " + base64.b64encode(b"backend: the answer is over 8 MiB, more than the collector takes\n")
+TOTAL = 64 << 20  # all answers held, oldest dropped first
+KEEP = 4096       # and their count
+answers, held, lock = collections.OrderedDict(), 0, threading.Lock()
+def is_token(given, sha256):
+    return hmac.compare_digest(hashlib.sha256(given.encode()).hexdigest(), sha256)
+class Handler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+    def answer(self, status, body=b""):
+        self.send_response(status)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def do_POST(self):
+        global held
+        m = POST.match(self.path)
+        if not m or not is_token(m[1], write_sha256):
+            return self.answer(404)
+        try:
+            length = int(self.headers.get("Content-Length", ""))
+        except ValueError:
+            return self.answer(411)
+        if length < 0:
+            return self.answer(413)
+        body = OVER if length > LIMIT else self.rfile.read(length)
+        if length <= LIMIT and len(body) != length:
+            return self.answer(400)
+        with lock:
+            # The first answer under an ID stands: no later post replaces it.
+            if m[2] not in answers:
+                answers[m[2]] = body
+                held += len(body)
+                while held > TOTAL or len(answers) > KEEP:
+                    held -= len(answers.popitem(last=False)[1])
+        self.answer(413 if length > LIMIT else 204)
+    def do_GET(self):
+        given = self.headers.get("Authorization", "")
+        if not given.startswith("Bearer ") or not is_token(given.removeprefix("Bearer "), read_sha256):
+            return self.answer(401)
+        # The harness asks for /answers/ to learn that the route is served.
+        if self.path == "/answers/":
+            return self.answer(204)
+        m = ANSWER.match(self.path)
+        with lock:
+            body = answers.get(m[1]) if m else None
+        if body is None:
+            return self.answer(404)
+        self.answer(200, body)
+class Server(http.server.ThreadingHTTPServer):
+    address_family = socket.AF_INET6 if socket.has_ipv6 else socket.AF_INET
+    def server_bind(self):
+        # Both families on the one socket, whatever the host's default.
+        if self.address_family == socket.AF_INET6:
+            self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+        super().server_bind()
+        print("c8s-collect: listening on", self.socket.getsockname()[:2], file=sys.stderr, flush=True)
+try:
+    Server(("::", port), Handler).serve_forever()
+except OSError:
+    Server.address_family = socket.AF_INET
+    Server(("", port), Handler).serve_forever()
