@@ -293,10 +293,11 @@ while :; do
     s=$(cat '"$AGENT_DIR"'/seq 2>/dev/null)
     if [ -n "$s" ] && [ "$s" != 0 ] && [ "$s" != "$last" ]; then
         last=$s
+        # Read with the command, before it runs: a later one changes them.
+        to=$(sed -n 1p '"$AGENT_DIR"'/to 2>/dev/null); key=$(sed -n 2p '"$AGENT_DIR"'/to 2>/dev/null)
         sh '"$AGENT_DIR"'/cmd > /tmp/.agent-out 2>&1
         echo "$? $(base64 < /tmp/.agent-out | tr -d "\n")" > /tmp/.agent-answer
         echo "agent $s $(cat /tmp/.agent-answer)"
-        to=$(sed -n 1p '"$AGENT_DIR"'/to 2>/dev/null); key=$(sed -n 2p '"$AGENT_DIR"'/to 2>/dev/null)
         echo "$({ printf %s "$key"; cat /tmp/.agent-answer; printf %s "$key"; } | sha256sum | cut -d" " -f1) $(cat /tmp/.agent-answer)" > /tmp/.agent-post
         for _ in 1 2 3; do
             [ -n "$to" ] || break
