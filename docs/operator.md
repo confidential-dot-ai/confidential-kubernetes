@@ -348,7 +348,9 @@ detectable only by pinning the route digest or the operator keys.
   entry. A failed check is 502 `backend_digest_mismatch`: the entry was
   redefined, is missing from either document, or a document cannot be
   fetched. No backend is reached in plaintext. A router whose own leaf carries
-  no stamp binds no policy digest and checks the name alone.
+  no stamp binds no policy digest and checks the name alone. The handshake
+  does not prove a static workload route's port: the route reaches whichever
+  application port its address leads to on the named workload.
 - An allowlist write therefore refuses only the backends whose entry it
   removed or redefined, from the router's renewal or the backend's, whichever
   comes first, until both carry the new definition. The slower of their
@@ -421,9 +423,11 @@ and remove it with `c8s routes rm-pattern --host-suffix <suffix>`.
   endpoint directly, with no Service in between. When several pods publish
   the same document, the oldest one wins.
 - None of that is trusted. The dial is a mesh handshake that requires the
-  workload and the label in the peer's leaf; a wrong or forged annotation
-  costs a 502, never a request at the wrong agent. A label no pod publishes
-  gets 404.
+  workload and the label in the peer's leaf, and requires the pod's mesh
+  endpoint to prove it delivers to the pattern's port
+  ([armtls.md](armtls.md#the-mesh-endpoint-profile)). A wrong or forged
+  annotation costs a 502, never a request at the wrong agent or the wrong
+  port. A label no pod publishes gets 404.
 - The router's upstream identity (`ta-attest`) carries its own TCP out of
   the router pod uncaptured, wherever it goes: a pod CVM's endpoint lies
   outside the cluster's ranges, on whatever port its cloud published, and a

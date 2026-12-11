@@ -200,6 +200,29 @@ type testBackend struct {
 // startBackend starts a backend; each opt edits its TLS config first.
 func startBackend(t testing.TB, name string, leaf tls.Certificate, opts ...func(*tls.Config)) *testBackend {
 	t.Helper()
+	b := newBackend(name)
+	testutil.ServeMeshBackend(b.ts, leaf)
+	for _, opt := range opts {
+		opt(b.ts.TLS)
+	}
+	b.ts.StartTLS()
+	t.Cleanup(b.ts.Close)
+	return b
+}
+
+// startAgentBackend starts a backend whose mesh endpoint proves it delivers
+// to port, as an agent's does.
+func startAgentBackend(t testing.TB, name string, leaf tls.Certificate, port uint16) *testBackend {
+	t.Helper()
+	b := newBackend(name)
+	testutil.ServeMeshPortBackend(t, b.ts, leaf, port)
+	b.ts.StartTLS()
+	t.Cleanup(b.ts.Close)
+	return b
+}
+
+// newBackend is an unstarted backend answering with its name.
+func newBackend(name string) *testBackend {
 	b := &testBackend{name: name, entered: make(chan struct{}), release: make(chan struct{}), bigDone: make(chan error, 4)}
 	b.ts = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b.hits.Add(1)
@@ -245,12 +268,6 @@ func startBackend(t testing.TB, name string, leaf tls.Certificate, opts ...func(
 		w.Header().Set("X-Backend", name)
 		_, _ = w.Write([]byte(name))
 	}))
-	testutil.ServeMeshBackend(b.ts, leaf)
-	for _, opt := range opts {
-		opt(b.ts.TLS)
-	}
-	b.ts.StartTLS()
-	t.Cleanup(b.ts.Close)
 	return b
 }
 

@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"sync"
+	"testing"
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/armtls"
 )
@@ -30,6 +31,20 @@ func ServeMeshBackend(srv *httptest.Server, leaf tls.Certificate) {
 	srv.Config.TLSNextProto = map[string]func(*http.Server, *tls.Conn, http.Handler){
 		armtls.MeshALPN: serveInsideMeshALPN,
 	}
+}
+
+// ServeMeshPortBackend is ServeMeshBackend for a member that also proves it
+// delivers to port, as a pod's mesh endpoint does for the port a connection was
+// captured for.
+func ServeMeshPortBackend(t testing.TB, srv *httptest.Server, leaf tls.Certificate, port uint16) {
+	t.Helper()
+	ServeMeshBackend(srv, leaf)
+	config, err := armtls.MeshServerConfigForPort(srv.TLS, port)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.TLS = config
+	srv.Config.TLSNextProto[armtls.MeshPortALPN(port)] = serveInsideMeshALPN
 }
 
 // MeshPeer is the leaf the client presented on the mesh connection carrying
