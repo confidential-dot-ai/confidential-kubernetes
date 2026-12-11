@@ -1,5 +1,5 @@
-# Builds and scans component images inside a confidential VM, as a rehearsal
-# of docker.yml's `images` job running there. The job gets a fresh VM as its
+# Builds and scans component images inside a confidential VM, as docker.yml's
+# `images` job does, and on a hosted runner, and compares the two. The job gets a fresh VM as its
 # runner, which the runners' controller attests before it hands the job over,
 # and deletes afterwards.
 #
@@ -9,10 +9,9 @@
 #
 # It gates nothing, and docker.yml stays the only workflow that publishes the
 # tags anything reads. Asked to, the guest pushes its images under the tag
-# `rehearsal` alone, to show the push that job would make from there. The job
-# is written to take the place of that `images` job: it builds the set the
-# matrix script names, with the tags and labels that job gives. The same steps
-# also run on a hosted runner, and a last job compares what the two built.
+# `rehearsal` alone. It builds the set the matrix script names, with the tags
+# and labels docker.yml gives. The same steps also run on a hosted runner, and
+# a last job compares what the two built.
 name: Docker (TEE)
 
 on:
