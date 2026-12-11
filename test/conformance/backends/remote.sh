@@ -296,11 +296,12 @@ while :; do
         sh '"$AGENT_DIR"'/cmd > /tmp/.agent-out 2>&1
         echo "$? $(base64 < /tmp/.agent-out | tr -d "\n")" > /tmp/.agent-answer
         echo "agent $s $(cat /tmp/.agent-answer)"
-        to=$(cat '"$AGENT_DIR"'/to 2>/dev/null)
+        to=$(sed -n 1p '"$AGENT_DIR"'/to 2>/dev/null); key=$(sed -n 2p '"$AGENT_DIR"'/to 2>/dev/null)
+        echo "$({ printf %s "$key"; cat /tmp/.agent-answer; printf %s "$key"; } | sha256sum | cut -d" " -f1) $(cat /tmp/.agent-answer)" > /tmp/.agent-post
         for _ in 1 2 3; do
             [ -n "$to" ] || break
-            if command -v curl >/dev/null; then curl -sf -m 20 -o /dev/null --data-binary @/tmp/.agent-answer "$to"
-            else wget -q -T 20 -O /dev/null --post-file /tmp/.agent-answer "$to"; fi && break
+            if command -v curl >/dev/null; then curl -sf -m 20 -o /dev/null --data-binary @/tmp/.agent-post "$to"
+            else wget -q -T 20 -O /dev/null --post-file /tmp/.agent-post "$to"; fi && break
             /bin/sleep 2
         done
     fi
@@ -536,7 +537,7 @@ node_reach() {
 # the agent has not answered in 90s, longer than the kubelet's resync of the
 # volume should it miss a patch.
 agent_run() {
-    local ns="$1" pod="$2" want="$3" script="$4" pod_json seq line container rc out deadline patch post=""
+    local ns="$1" pod="$2" want="$3" script="$4" pod_json seq line container rc out deadline patch post="" key got
     pod_json="$(kubectl -n "$ns" get pod "$pod" -o json 2>/dev/null)" || return "$UNSUPPORTED"
     [ "$(jq -r --arg a "$AGENT" '.metadata.annotations[$a] // empty' <<<"$pod_json")" = yes ] || return "$UNSUPPORTED"
     container="$(jq -r '.spec.containers[0].name' <<<"$pod_json")"
@@ -547,7 +548,8 @@ agent_run() {
         # The reporter image carries no HTTP client for the agent to post with.
         [[ "$(jq -r '.spec.containers[0].image' <<<"$pod_json")" != *"${CONFORMANCE_IMAGES[model-server]}" ]] || return "$UNSUPPORTED"
         post="$(collector_address)" || return
-        post+="/$seq"
+        key="$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"
+        post+="/$seq"$'\n'"$key"
     fi
     # Through a patch file: a request body makes the script larger than one
     # command-line argument may be (128 KiB on Linux).
@@ -561,10 +563,16 @@ agent_run() {
     [ "$rc" = 0 ] || return "$rc"
     deadline=$(($(date +%s) + 90))
     if [ -n "$post" ]; then
-        until line="agent $seq $(collector_get "$seq")"; do
+        until got="$(collector_get "$seq")"; do
             [ "$(date +%s)" -lt "$deadline" ] || { echo "backend: the agent in $ns/$pod posted no answer within 90s" >&2; return 1; }
             sleep 1
         done
+        # The read of the router is unverified, so the answer is the agent's only
+        # where it carries the hash keyed by this command's key, which went to the
+        # pod through the Kubernetes API alone.
+        [ "${got%% *}" = "$({ printf %s "$key"; printf '%s\n' "${got#* }"; printf %s "$key"; } | sha256sum | cut -d' ' -f1)" ] ||
+            { echo "backend: the answer read for $ns/$pod is not its agent's" >&2; return 1; }
+        line="agent $seq ${got#* }"
     else
         # The log only grows; read no further back than the deadline reaches.
         until line="$(kubectl -n "$ns" logs "$pod" -c "$container" --since=100s 2>/dev/null | grep "^agent $seq " | tail -1)" && [ -n "$line" ]; do
