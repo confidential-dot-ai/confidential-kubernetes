@@ -388,7 +388,8 @@ jobs:
           oras tag "${IMAGE}:main" "${SHORT_SHA}"
 
   # Release publication is the final main-push stage: every build/retag leg must
-  # succeed first. The called workflow rebuilds every component under a
+  # succeed first. The called workflow publishes only for a push that adds a
+  # released section to CHANGELOG.md. It then rebuilds every component under a
   # commit-scoped staging tag, promotes the verified digests, and pushes the
   # chart before this Docker run completes. Its GITHUB_TOKEN-created Git tag
   # therefore does not need to trigger another workflow.

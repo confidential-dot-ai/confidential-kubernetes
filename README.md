@@ -518,8 +518,9 @@ accepted routes. See [Route manifest](docs/operator.md#route-manifest).
 
 ## Docker images
 
-All images are published to GHCR on pushes to `main`. Release-worthy merges also
-receive stable `vX.Y.Z`, `X.Y.Z`, and `X.Y` aliases in that same workflow run.
+All images are published to GHCR on pushes to `main`. The push that merges a
+release pull request also gives them `vX.Y.Z`, `X.Y.Z`, and `X.Y` aliases in
+that same workflow run.
 Per-role image names remain stable, but each image copies the same multi-mode
 `c8s` binary and sets an appropriate entrypoint. See
 [docs/releases.md](docs/releases.md) for the version policy.

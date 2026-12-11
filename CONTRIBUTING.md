@@ -102,8 +102,9 @@ additionally runs golangci-lint, a CRD/chart consistency check
   subsection. That covers the CLI's commands, flags and output, chart values
   and defaults, release artifacts, custom resources and guest-image
   measurements; a refactor, a test, or a CI or documentation change adds
-  none. A release moves the entries into its own section and is refused when
-  there are none.
+  none. Start the entry of a change that breaks compatibility with
+  `**Breaking:**`. A release moves the entries into its own section and is
+  refused when there are none.
 - Maintainers review and merge at their discretion; expect requests for
   changes.
 
@@ -112,11 +113,15 @@ Agents also follow [AGENTS.md](AGENTS.md).
 
 ## Releases
 
-Merges to `main` are versioned automatically from their Conventional Commit
-messages. Maintainers should not calculate or push release tags manually; see
-[docs/releases.md](docs/releases.md) for the version rules, repository setup,
-and recovery procedure. Automatic releases remain on major version zero until
-the release policy is deliberately graduated to `v1.0.0`.
+A maintainer cuts each release: the **prepare release** workflow opens a pull
+request that moves the [CHANGELOG.md](CHANGELOG.md) entries under
+`[Unreleased]` into the new version's section, and merging it publishes the
+release. Any merge that adds a dated version section to the changelog
+releases that version, so only a release pull request adds one, and nobody
+pushes a release tag by hand. See [docs/releases.md](docs/releases.md) for the steps,
+version rules, repository setup, and recovery procedure. Releases remain on
+major version zero until the release policy is deliberately graduated to
+`v1.0.0`.
 
 ## Security issues
 

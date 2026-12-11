@@ -79,6 +79,15 @@ grep -qF "api --method POST repos/acme/widget/git/refs -f ref=refs/heads/pin-wat
 grep -qF "pr create --head pin-watch/one --title bump --body the body" "$GH_LOG" || fail "the PR was not opened"
 pass
 
+# A file larger than one argument may be is committed whole.
+reset pin-watch/large
+head -c 300000 /dev/zero | tr '\0' 'x' >pins.json
+git add pins.json
+run pin-watch/large >/dev/null
+jq -r '.variables.additions[0].contents' "$GH_GRAPHQL" | base64 -d | cmp -s - pins.json ||
+  fail "a large staged file was not committed whole"
+pass
+
 # An open PR under the prefix stops the run before anything is written.
 reset pin-watch/two
 stage_bump

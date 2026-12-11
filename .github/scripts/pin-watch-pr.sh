@@ -112,17 +112,17 @@ mutation($repository: String!, $branch: String!, $expected: GitObjectID!, $headl
 }
 GRAPHQL
   )
-  additions=$(for f in "${files[@]}"; do
-    jq -n --arg path "$f" --arg contents "$(base64 <"$f" | tr -d '\n')" '{path: $path, contents: $contents}'
-  done | jq -s .)
-  commit_json=$(jq -n \
+  # File contents travel through pipes and files, never as an argument: one
+  # argument holds at most 128 KiB.
+  commit_json=$(for f in "${files[@]}"; do
+    jq -n --arg path "$f" --rawfile contents <(base64 <"$f" | tr -d '\n') '{path: $path, contents: $contents}'
+  done | jq -s \
     --arg query "$mutation" \
     --arg repository "$GITHUB_REPOSITORY" \
     --arg branch "$branch" \
     --arg expected "$remote_oid" \
     --arg headline "$title" \
-    --argjson additions "$additions" \
-    '{query: $query, variables: {repository: $repository, branch: $branch, expected: $expected, headline: $headline, additions: $additions}}' |
+    '{query: $query, variables: {repository: $repository, branch: $branch, expected: $expected, headline: $headline, additions: .}}' |
     gh api graphql --input -)
   new_oid=$(jq -er '.data.createCommitOnBranch.commit.oid' <<<"$commit_json")
 fi

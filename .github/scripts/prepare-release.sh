@@ -11,7 +11,7 @@
 #
 # The roll is committed before its release is tagged: PREVIOUS is the newest
 # published tag, and the new section names a version that has no tag yet.
-# No release workflow calls this script yet.
+# prepare-release.yml calls this script. See docs/releases.md.
 
 set -euo pipefail
 

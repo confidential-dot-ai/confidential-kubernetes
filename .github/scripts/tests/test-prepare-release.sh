@@ -124,8 +124,16 @@ pass
 # The repository's changelog keeps the shape the script rolls.
 real="$test_dir/../../../CHANGELOG.md"
 [ "$(grep -cx '## \[Unreleased\]' "$real")" = 1 ] || fail "CHANGELOG.md needs exactly one [Unreleased] section"
+[ "$(grep -m1 '^## ' "$real")" = '## [Unreleased]' ] || fail "CHANGELOG.md's first section is not [Unreleased]"
 [ "$(grep -c '^\[Unreleased\]: https://github.com/.*/compare/v[0-9.]*[.][.][.]HEAD$' "$real")" = 1 ] ||
   fail "CHANGELOG.md needs one [Unreleased] compare link"
+# Every other section is one the release decision reads, newest first.
+sections=$(grep '^## ' "$real" | grep -vx '## \[Unreleased\]' || true)
+if grep -Evq '^## \[(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)\] - [0-9]{4}-[0-9]{2}-[0-9]{2}$' <<<"$sections" && [ -n "$sections" ]; then
+  fail "CHANGELOG.md has a section heading that is not '## [X.Y.Z] - YYYY-MM-DD'"
+fi
+versions=$(sed -E 's/^## \[([^]]*)\].*/\1/' <<<"$sections")
+[ "$versions" = "$(sort -rV <<<"$versions")" ] || fail "CHANGELOG.md's sections are not newest first"
 pass
 
 echo "ok: $tests prepare-release tests"
