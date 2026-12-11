@@ -142,12 +142,11 @@ with the tag:
 TAG=<RELEASE_TAG>
 ```
 
-`<RELEASE_TAG>` is the tag to check, for example `v0.75.1`. Stable tags are
-signed from `main` and beta tags (`vX.Y.Z-beta.N`) from `beta`, so set the
-branch that signed it:
+`<RELEASE_TAG>` is the tag to check, for example `v0.75.1`. Releases are
+signed from `main`:
 
 ```sh
-BRANCH=main  # beta for a vX.Y.Z-beta.N tag
+BRANCH=main
 ```
 
 Download the statement and its bundle, then verify the signature:
@@ -328,7 +327,7 @@ and `manifestJson` and `diskRaw` the digests of the artifact's `manifest.json`
 and `disk.raw` layers. The file is compact, key-sorted JSON, and
 `guest-statement.sigstore.json` is a Sigstore bundle over its bytes, signed
 keyless by `c8s-image-publish.yml` on `main`. That workflow publishes it only
-when the release statement verifies under its channel's signer and names the
+when the release statement verifies as signed by `semver-tag.yml` on `main` and names the
 same commit, and each guest-image alias names the listed digest.
 
 After the two release checks above, verify it and its fields:
@@ -360,25 +359,14 @@ Pull guests by the listed digest, never by tag. A release without
 
 ## Beta releases
 
-A push to the protected `beta` branch runs the same pipeline and releases
-`vX.Y.Z-beta.N`, where `vX.Y.Z` is the stable version the same commits would
-get on `main` and `N` counts the betas of that base. A beta publishes exact
-image and chart tags, guest-image aliases
-`guests/worker:vX.Y.Z-beta.N-{tdx,sev-snp}[-kubevirt]` and
-`guests/trust-authority:vX.Y.Z-beta.N[-kubevirt]`, and a GitHub prerelease with
-its own statement. Its `component-set-{tdx,sev-snp}.json` assets carry the set
-under version `X.Y.Z-beta.N`, the tag without its leading `v`. It never moves
-`latest`, an `X.Y` alias, a stable tag, or a floating guest-image tag, and beta
-tags never change the stable baseline on `main`.
-
-A beta is signed under its own identity, so a verifier pinning the `main`
-identity does not accept one: verify it as above with `BRANCH=beta`. The
-signature proves that the `beta` workflow made the statement, so its value rests on the
-branch rules below. To bring `main` into `beta`, merge a pull request from
-`main` with a merge commit.
+No new beta is released, and the `beta` branch is retired. The
+`vX.Y.Z-beta.N` prereleases up to `v0.92.0-beta.2` were cut from that branch
+and signed under its identity,
+so a verifier pinning the `main` identity does not accept one: verify it as
+above with `BRANCH=beta` in place of `BRANCH=main`.
 
 A beta's guest statement is signed under the same `c8s-image-publish.yml` on
-`main` identity as a stable one, and its `.tag` names the beta. Accept it only
+`main` identity as any other, and its `.tag` names the beta. Accept it only
 with a release statement that verifies under the `beta` identity for the same
 tag and commit.
 
@@ -387,7 +375,7 @@ tag and commit.
 A release needs:
 
 - An Actions environment named `release`, limited to selected branches and
-  tags, allowing `main` and `beta`, with administrator bypass disabled and no
+  tags, allowing only `main`, with administrator bypass disabled and no
   required reviewer (a reviewer stops releases being automatic). It holds no
   credential; it gates the publishing jobs.
 - An Actions policy permitting the workflow's `contents: write`,
@@ -395,9 +383,12 @@ A release needs:
 - A `v*` tag ruleset, if any, that lets GitHub Actions create tags while
   rejecting updates and deletions. Release tags are annotated but unsigned, so
   a ruleset requiring signed `v*` tags rejects the workflow.
-- A `beta` ruleset copying `main`'s rules (pull request, signed commits, the
-  required status checks, no force-push, no deletion), without a bypass and
-  without linear history, which the merge-commit flow above needs.
+- No `beta` branch, and no `beta` among the branches the `release` environment
+  allows. While both remain, a push to `beta` publishes a beta from that
+  branch's own copy of the workflows.
+- A branch ruleset that blocks creating `beta`. Earlier betas are verified
+  against the identity of `semver-tag.yml` on that branch, so whoever can
+  create the branch can sign under it.
 
 ## Recovery
 

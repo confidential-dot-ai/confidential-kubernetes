@@ -64,10 +64,10 @@ echo "gh $*" >>"$FAKE/calls.log"
 unexpected() { echo "gh $*" >>"$FAKE/unexpected"; exit 3; }
 repo=confidential-dot-ai/confidential-kubernetes
 tag='(v[0-9a-z.-]+)'
-if [[ "$*" =~ ^"api repos/$repo/compare/refs/heads/"(main|beta)"..."([0-9a-f]{40})" --jq .status"$ ]]; then
-  grep -Fxq "${BASH_REMATCH[2]}" "$FAKE/branches/"* || exit 1
+if [[ "$*" =~ ^"api repos/$repo/compare/refs/heads/main..."([0-9a-f]{40})" --jq .status"$ ]]; then
+  grep -Fxq "${BASH_REMATCH[1]}" "$FAKE/branches/"* || exit 1
   if [[ -f "$FAKE/compare" ]]; then cat "$FAKE/compare"
-  elif grep -Fxq "${BASH_REMATCH[2]}" "$FAKE/branches/${BASH_REMATCH[1]}"; then echo behind; else echo diverged; fi
+  elif grep -Fxq "${BASH_REMATCH[1]}" "$FAKE/branches/main"; then echo behind; else echo diverged; fi
 elif [[ "$*" =~ ^"release view "$tag" --repo $repo --json assets --jq .assets[].name"$ ]]; then
   ls "$FAKE/releases/${BASH_REMATCH[1]}"
 elif [[ "$*" =~ ^"release download "$tag" --repo $repo --dir "([^ ]+)" --pattern "([^ ]+)" --pattern "([^ ]+)$ ]]; then
@@ -128,7 +128,7 @@ release_statement() {
 world() {
   rm -rf "$FAKE" "$digests" "$out"
   mkdir -p "$FAKE/registry/worker/tags" "$FAKE/registry/trust-authority/tags" "$FAKE/branches" "$digests"
-  touch "$FAKE/calls.log" "$FAKE/cosign.log" "$FAKE/branches/main" "$FAKE/branches/beta"
+  touch "$FAKE/calls.log" "$FAKE/cosign.log" "$FAKE/branches/main" "$FAKE/branches/side"
   echo "$2" >"$FAKE/branches/$3"
   release_statement "$1" "$2" "$release_signer/$3"
   local push
@@ -168,20 +168,6 @@ grep -q 'already carries' "$work/stdout" || fail "a second publish did not verif
 [[ $(calls 'gh release upload') -eq 0 ]] || fail "a second publish uploaded"
 printf '%s\n' "verify-blob $release_signer/main $issuer release-statement.json" \
   "verify-blob $guest_signer $issuer guest-statement.json" | cmp - "$FAKE/cosign.log" || fail "second-run cosign calls: $(cat "$FAKE/cosign.log")"
-tests=$((tests + 1))
-
-# A beta: its release statement under the beta signer, the guest one under main's.
-beta=v0.111.0-beta.2
-beta_commit=$(printf '%040d' 7)
-world "$beta" "$beta_commit" beta
-run promote "$beta" "$digests"
-run statement "$beta" "$beta_commit" "$digests" "$out"
-jq -cS --arg tag "$beta" --arg commit "$beta_commit" '.tag = $tag | .commit = $commit' "$fixtures/guest-statement.json" |
-  cmp - "$out/guest-statement.json" || fail "the beta statement differs"
-run publish "$beta" "$out"
-printf '%s\n' "verify-blob $release_signer/beta $issuer release-statement.json" "sign-blob guest-statement.json" \
-  "verify-blob $guest_signer $issuer guest-statement.json" | cmp - "$FAKE/cosign.log" || fail "beta cosign calls: $(cat "$FAKE/cosign.log")"
-grep -Fq "compare/refs/heads/beta...$beta_commit" "$FAKE/calls.log" || fail "the beta commit was not checked on beta"
 tests=$((tests + 1))
 
 # promote refuses an alias naming another digest before it creates any, and
@@ -249,10 +235,10 @@ expect_refusal "is not an OCI image with one layer" statement "$tag" "$commit" "
 tests=$((tests + 1))
 
 # The release: its branch, its release statement and its signer.
-world "$tag" "$commit" beta
+world "$tag" "$commit" side
 expect_refusal "$commit is not on main (diverged)" statement "$tag" "$commit" "$digests" "$out"
-world "$beta" "$beta_commit" main
-expect_refusal "$beta_commit is not on beta (diverged)" statement "$beta" "$beta_commit" "$digests" "$out"
+# A commit GitHub does not know.
+world "$tag" "$(printf '%040d' 7)" main
 expect_refusal "GitHub cannot compare $commit with main" statement "$tag" "$commit" "$digests" "$out"
 # The branch's own head is on it. A commit ahead of it, as one on a branch cut from main is, is not.
 world "$tag" "$commit" main
@@ -268,10 +254,10 @@ world "$tag" "$commit" main
 rm "$FAKE/releases/$tag/release-statement".*
 touch "$FAKE/releases/$tag/c8s-linux-amd64"
 expect_refusal "release $tag has no release statement" statement "$tag" "$commit" "$digests" "$out"
-world "$beta" "$beta_commit" beta
-release_statement "$beta" "$beta_commit" "$release_signer/main"
-expect_refusal "not signed by semver-tag.yml on beta" statement "$beta" "$beta_commit" "$digests" "$out"
-for statement in "v0.110.1 $commit $repo" "$tag $beta_commit $repo" "$tag $commit confidential-dot-ai/C8s"; do
+world "$tag" "$commit" main
+release_statement "$tag" "$commit" "$release_signer/side"
+expect_refusal "not signed by semver-tag.yml on main" statement "$tag" "$commit" "$digests" "$out"
+for statement in "v0.110.1 $commit $repo" "$tag $(printf '%040d' 7) $repo" "$tag $commit confidential-dot-ai/C8s"; do
   world "$tag" "$commit" main
   read -r other_tag other_commit other_repo <<<"$statement"
   release_statement "$other_tag" "$other_commit" "$release_signer/main" "$other_repo" "$tag"
@@ -310,12 +296,15 @@ jq -c '.tag = "v0.110.1"' "$out/guest-statement.json" >"$work/unreleased/guest-s
 expect_refusal "there is no release v0.110.1" publish v0.110.1 "$work/unreleased"
 tests=$((tests + 1))
 
-# Arguments.
-for bad in v0.110 0.110.0 v0.110.0-rc.1 v0.110.0-beta.0 'v0.110.0 x' v01.2.3; do
-  expect_refusal "is not a stable or beta release tag" promote "$bad" "$digests"
-  expect_refusal "is not a stable or beta release tag" statement "$bad" "$commit" "$digests" "$out"
-  expect_refusal "is not a stable or beta release tag" publish "$bad" "$out"
+# Arguments. A tag that is not a release, a beta included, is refused before
+# any tool is called.
+: >"$FAKE/calls.log"
+for bad in v0.110 0.110.0 v0.110.0-rc.1 v0.110.0-beta.1 'v0.110.0 x' v01.2.3; do
+  expect_refusal "is not a release tag" promote "$bad" "$digests"
+  expect_refusal "is not a release tag" statement "$bad" "$commit" "$digests" "$out"
+  expect_refusal "is not a release tag" publish "$bad" "$out"
 done
+[[ ! -s "$FAKE/calls.log" ]] || fail "a refused tag reached a tool: $(cat "$FAKE/calls.log")"
 for bad in 7fe7967 "${commit^^}" "${commit}0" main; do
   expect_refusal "is not a full commit SHA" statement "$tag" "$bad" "$digests" "$out"
 done

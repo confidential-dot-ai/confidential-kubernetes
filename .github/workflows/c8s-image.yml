@@ -93,8 +93,7 @@ jobs:
        github.event.workflow_run.head_repository.full_name == github.repository &&
        (github.event.workflow_run.event == 'push' ||
         github.event.workflow_run.event == 'workflow_dispatch') &&
-       (github.event.workflow_run.head_branch == 'main' ||
-        github.event.workflow_run.head_branch == 'beta'))
+       github.event.workflow_run.head_branch == 'main')
     runs-on: the-machine
     timeout-minutes: 45
     steps:
@@ -163,8 +162,7 @@ jobs:
        github.event.workflow_run.head_repository.full_name == github.repository &&
        (github.event.workflow_run.event == 'push' ||
         github.event.workflow_run.event == 'workflow_dispatch') &&
-       (github.event.workflow_run.head_branch == 'main' ||
-        github.event.workflow_run.head_branch == 'beta'))
+       github.event.workflow_run.head_branch == 'main')
     # 16-core hosted larger runner;
     # scales to 100 concurrent jobs, 600G disk.
     runs-on: the-machine
@@ -630,7 +628,6 @@ jobs:
         working-directory: confidential-os-builder
         env:
           C8S_REF_INPUT: ${{ inputs.c8s_ref }}
-          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
           RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
           set -euo pipefail
@@ -638,19 +635,12 @@ jobs:
           # build. A matching rootfs alone cannot prove that a prior CDI/ORAS
           # pair was completed from the same inputs.
           if [ -n "$RELEASE_TAG" ]; then
-            if [[ ! "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)(-beta[.][1-9][0-9]*)?$ ]]; then
+            if [[ ! "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)$ ]]; then
               echo "::error::invalid release tag: $RELEASE_TAG"
               exit 1
             fi
             echo "skip=false" >> "$GITHUB_OUTPUT"
             echo "release $RELEASE_TAG requires exact worker artifacts"
-            exit 0
-          fi
-          # A beta build never compares against or moves the floating tags,
-          # which track main. It always publishes its commit-suffixed tags.
-          if [ "$HEAD_BRANCH" = beta ]; then
-            echo "skip=false" >> "$GITHUB_OUTPUT"
-            echo "beta build publishes commit-suffixed tags only"
             exit 0
           fi
 
@@ -681,15 +671,14 @@ jobs:
         id: push
         working-directory: confidential-os-builder
         env:
-          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
           C8S_REF_INPUT: ${{ inputs.c8s_ref }}
           ROOTFS_UNCHANGED: ${{ steps.changed.outputs.skip }}
         run: |
           set -eux
-          # The floating tags track main builds: a c8s_ref rebuild, an unchanged
-          # rootfs and a beta build all leave them where they are.
+          # The floating tags track main builds: a c8s_ref rebuild and an
+          # unchanged rootfs both leave them where they are.
           move_floating=true
-          if [ -n "$C8S_REF_INPUT" ] || [ "$ROOTFS_UNCHANGED" = true ] || [ "$HEAD_BRANCH" = beta ]; then
+          if [ -n "$C8S_REF_INPUT" ] || [ "$ROOTFS_UNCHANGED" = true ]; then
             move_floating=false
           fi
           kubevirt_tags="${TAG_REF}-${TEE}-kubevirt"
@@ -747,8 +736,7 @@ jobs:
         github.event.workflow_run.head_repository.full_name == github.repository &&
         (github.event.workflow_run.event == 'push' ||
          github.event.workflow_run.event == 'workflow_dispatch') &&
-        (github.event.workflow_run.head_branch == 'main' ||
-         github.event.workflow_run.head_branch == 'beta')))
+        github.event.workflow_run.head_branch == 'main'))
     runs-on: the-machine
     timeout-minutes: 120
     env:
@@ -896,14 +884,13 @@ jobs:
         working-directory: confidential-os-builder
         env:
           HEAD_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
-          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
           C8S_REF_INPUT: ${{ inputs.c8s_ref }}
         run: |
           set -eux
           tag_ref="sha-${C8S_REF_INPUT:-${HEAD_SHA::7}}"
           # main[-kubevirt] tracks main builds, as the worker's floating tags do.
           move_floating=true
-          if [ -n "$C8S_REF_INPUT" ] || [ "$HEAD_BRANCH" = beta ]; then
+          if [ -n "$C8S_REF_INPUT" ]; then
             move_floating=false
           fi
           kubevirt_tags="${tag_ref}-kubevirt"

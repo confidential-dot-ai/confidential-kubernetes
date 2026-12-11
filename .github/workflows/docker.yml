@@ -14,20 +14,17 @@ on:
   # skips, and retag-unchanged aliases each component's current :main manifest to
   # :<short-sha> (`oras tag` writes the registry tag index only, no layer upload).
   # That alias is what the worker image bakes at that C8S_REF.
-  #
-  # The protected beta branch runs the same chain and publishes prereleases.
   push:
-    branches: [main, beta]
+    branches: [main]
   # A pull request into main builds nothing: `Docker result` passes and the
-  # merge queue run builds and scans. A pull request into beta, which has no
-  # queue, builds and scans. The per-component filter in `changes` below
-  # decides what a run builds.
+  # merge queue run builds and scans. The per-component filter in `changes`
+  # below decides what a run builds.
   pull_request:
-    branches: [main, beta]
+    branches: [main]
   # Publication stays on push.
   merge_group:
     types: [checks_requested]
-    branches: [main, beta]
+    branches: [main]
   # Manual rebuild escape hatch, for a rebuild with NO new commit behind it: a
   # base-image refresh or a registry re-push. workflow_dispatch publishes EVERY
   # component image at this commit's tags (the matrix fans out to all of them,
@@ -175,10 +172,9 @@ jobs:
       - name: Build Docker matrix
         id: docker-matrix
         env:
-          # A beta push rebuilds every component: retag-unchanged copies :main,
-          # which does not describe a beta commit. Every image ships the same
-          # multi-command build/c8s binary, so a change to it rebuilds them all.
-          SHARED: ${{ github.ref == 'refs/heads/beta' || steps.filter.outputs['shared-core'] == 'true' || steps.filter.outputs['shared-cmdsutil'] == 'true' || steps.filter.outputs['shared-root'] == 'true' || steps.filter.outputs.c8s == 'true' }}
+          # Every image ships the same multi-command build/c8s binary, so a
+          # change to it rebuilds them all.
+          SHARED: ${{ steps.filter.outputs['shared-core'] == 'true' || steps.filter.outputs['shared-cmdsutil'] == 'true' || steps.filter.outputs['shared-root'] == 'true' || steps.filter.outputs.c8s == 'true' }}
           C8S: ${{ steps.filter.outputs.c8s }}
           TA: ${{ steps.filter.outputs.ta }}
           TA_KATA: ${{ steps.filter.outputs['ta-kata'] }}
@@ -195,7 +191,7 @@ jobs:
     # must not hold the job for hours.
     timeout-minutes: 30
     needs: changes
-    if: needs.changes.outputs.has_images == 'true' && (github.event_name != 'pull_request' || github.base_ref != 'main')
+    if: needs.changes.outputs.has_images == 'true' && github.event_name != 'pull_request'
     strategy:
       matrix: ${{ fromJSON(needs.changes.outputs.matrix) }}
     steps:
@@ -402,7 +398,7 @@ jobs:
     if: |
       always()
       && github.event_name == 'push'
-      && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta')
+      && github.ref == 'refs/heads/main'
       && needs.changes.result == 'success'
       && (needs.images.result == 'success' || needs.images.result == 'skipped')
       && (needs.retag-unchanged.result == 'success' || needs.retag-unchanged.result == 'skipped')

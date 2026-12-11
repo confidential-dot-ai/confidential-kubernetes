@@ -85,8 +85,6 @@ jobs:
           export SHARED=false C8S=false TA=false TA_KATA=false GET_CERT=false ARMTLS_MESH=false NRI_IMAGE_POLICY=false VOLUMED=false
           if [ "$COMPONENTS" != all ]; then
             export GITHUB_EVENT_NAME=push
-            # A beta push rebuilds every component, as in docker.yml.
-            [ "$GITHUB_REF" != refs/heads/beta ] || SHARED=true
             for name in $COMPONENTS; do
               case "$name" in
                 c8s) SHARED=true ;;

@@ -2,13 +2,13 @@ name: CI
 
 on:
   push:
-    branches: [main, beta, "feat/**"]
+    branches: [main, "feat/**"]
     tags: ["v*"]
   pull_request:
-    branches: [main, beta, "feat/**"]
+    branches: [main, "feat/**"]
   merge_group:
     types: [checks_requested]
-    branches: [main, beta, "feat/**"]
+    branches: [main, "feat/**"]
 
 concurrency:
   group: ci-${{ github.ref }}-tests
