@@ -37,6 +37,9 @@ jobs:
       - name: Test the release guest statement
         run: bash .github/scripts/tests/test-release-guests.sh
 
+      - name: Test the changelog roll
+        run: bash .github/scripts/tests/test-prepare-release.sh
+
       - name: Test the confos mkosi pin reader
         run: bash .github/scripts/tests/test-confos-mkosi-pin.sh
 
@@ -127,4 +130,6 @@ jobs:
             .github/scripts/release-seeds.sh \
             .github/scripts/tests/test-release-seeds.sh \
             .github/scripts/release-guests.sh \
-            .github/scripts/tests/test-release-guests.sh
+            .github/scripts/tests/test-release-guests.sh \
+            .github/scripts/prepare-release.sh \
+            .github/scripts/tests/test-prepare-release.sh
