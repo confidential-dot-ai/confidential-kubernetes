@@ -3,7 +3,7 @@ module github.com/confidential-dot-ai/confidential-kubernetes/test/conformance/t
 go 1.27.4
 
 require (
-	github.com/confidential-dot-ai/attestation-go v0.8.4
+	github.com/confidential-dot-ai/attestation-go v0.8.5
 	github.com/confidential-dot-ai/confidential-kubernetes v0.0.0
 	golang.org/x/crypto v0.60.0
 )
@@ -18,7 +18,7 @@ require (
 	go.uber.org/multierr v1.11.0 // indirect
 	golang.org/x/mod v0.43.0 // indirect
 	golang.org/x/net v0.64.0 // indirect
-	golang.org/x/sys v0.50.0 // indirect
+	golang.org/x/sys v0.51.0 // indirect
 	google.golang.org/protobuf v1.36.12 // indirect
 )
 
