@@ -170,7 +170,9 @@ An independent verifier checks the envelope in this order: the token is a JWS
 whose algorithm matches the operator key's curve; it carries `iat` and `exp`
 with a lifetime inside five minutes; `htm` is `PUT` and `htu` is `/routes`; its
 payload body hash claim `pbh` is the unpadded base64url SHA-256 of the decoded
-manifest bytes; and the bytes satisfy the manifest schema. The token authorized
+manifest bytes; and the bytes satisfy the manifest schema. A token from a single
+TA also carries `aud`, the TA instance it was minted for; it names one process,
+not a deployment, so a verifier does not check it. The token authorized
 a write, and the TA checked its time claims then, so do not reject a publication on
 `exp`, `nbf`, or `iat` when reading the token back. Do not check time on the
 manifest either: `notBefore` gates when the router applies it, and freshness is

@@ -49,13 +49,8 @@ func (c client) put(ctx context.Context, path string, value []byte, overwrite bo
 	}
 
 	url := c.baseURL + "/secrets" + path
-	req, err := operatorauth.NewRequest(ctx, http.MethodPut, url, body, auth)
-	if err != nil {
-		return result{}, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-
-	resp, err := c.http.Do(req)
+	header := http.Header{"Content-Type": {"application/json"}}
+	resp, err := operatorauth.Do(ctx, c.http, http.MethodPut, url, header, body, auth)
 	if err != nil {
 		return result{}, fmt.Errorf("request failed: %w", err)
 	}
@@ -97,12 +92,7 @@ func (c client) put(ctx context.Context, path string, value []byte, overwrite bo
 func (c client) explain(ctx context.Context, sandboxID string, auth authorizer) (intsecrets.ExplainResponse, error) {
 	var out intsecrets.ExplainResponse
 	url := c.baseURL + "/secrets-explain/" + sandboxID
-	req, err := operatorauth.NewRequest(ctx, http.MethodGet, url, nil, auth)
-	if err != nil {
-		return out, err
-	}
-
-	resp, err := c.http.Do(req)
+	resp, err := operatorauth.Do(ctx, c.http, http.MethodGet, url, nil, nil, auth)
 	if err != nil {
 		return out, fmt.Errorf("request failed: %w", err)
 	}
