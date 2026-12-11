@@ -33,6 +33,7 @@ issuer=https://token.actions.githubusercontent.com
 guest_signer="https://github.com/$repo/.github/workflows/c8s-image-publish.yml@refs/heads/main"
 release_signer="https://github.com/$repo/.github/workflows/semver-tag.yml@refs/heads"
 pushes=(worker-tdx worker-tdx-kubevirt worker-sev-snp worker-sev-snp-kubevirt ta ta-kubevirt)
+guests=(ta worker-tdx worker-sev-snp)
 # image_of PUSH: the image the release build pushes PUSH to.
 image_of() { if [[ "$1" == ta* ]]; then echo trust-authority; else echo worker; fi; }
 tag=v0.110.0
@@ -47,6 +48,9 @@ ref='ghcr[.]io/confidential-dot-ai/guests/(worker|trust-authority)'
 digest='sha256:([0-9a-f]{64})'
 if [[ "$*" =~ ^"manifest fetch "$ref@$digest$ ]]; then
   cat "$FAKE/registry/${BASH_REMATCH[1]}/${BASH_REMATCH[2]}.json"
+elif [[ "$*" =~ ^"blob fetch "$ref@$digest" --output "([^ ]+)$ ]]; then
+  [[ -f "$FAKE/registry/${BASH_REMATCH[1]}/blobs/${BASH_REMATCH[2]}" ]] || exit 1
+  cp "$FAKE/registry/${BASH_REMATCH[1]}/blobs/${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}"
 elif [[ "$*" =~ ^"resolve "$ref:([a-z0-9.-]+)$ ]]; then
   cat "$FAKE/registry/${BASH_REMATCH[1]}/tags/${BASH_REMATCH[2]}"
 elif [[ "$*" =~ ^"repo tags "$ref$ ]]; then
@@ -70,15 +74,33 @@ if [[ "$*" =~ ^"api repos/$repo/compare/refs/heads/"(main|beta)"..."([0-9a-f]{40
   elif grep -Fxq "${BASH_REMATCH[2]}" "$FAKE/branches/${BASH_REMATCH[1]}"; then echo behind; else echo diverged; fi
 elif [[ "$*" =~ ^"release view "$tag" --repo $repo --json assets --jq .assets[].name"$ ]]; then
   ls "$FAKE/releases/${BASH_REMATCH[1]}"
-elif [[ "$*" =~ ^"release download "$tag" --repo $repo --dir "([^ ]+)" --pattern "([^ ]+)" --pattern "([^ ]+)$ ]]; then
-  release="$FAKE/releases/${BASH_REMATCH[1]}"
-  [[ -f "$release/${BASH_REMATCH[3]}" || -f "$release/${BASH_REMATCH[4]}" ]] || exit 1
-  mkdir -p "${BASH_REMATCH[2]}"
-  cp "$release/${BASH_REMATCH[3]}" "$release/${BASH_REMATCH[4]}" "${BASH_REMATCH[2]}" 2>/dev/null || true
-elif [[ "$*" =~ ^"release upload "$tag" "([^ ]+)" "([^ ]+)" --repo $repo"$ ]]; then
-  for asset in "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}"; do
-    [[ ! -e "$FAKE/releases/${BASH_REMATCH[1]}/${asset##*/}" ]] || unexpected "$@"
-    cp "$asset" "$FAKE/releases/${BASH_REMATCH[1]}/"
+elif [[ $# -ge 8 && "$1 $2 $4 $6" == "release download --repo --dir" && "$3" =~ ^$tag$ && "$5" == "$repo" ]]; then
+  release="$FAKE/releases/$3"
+  dir=$7
+  shift 7
+  patterns=()
+  while [[ $# -ge 2 && "$1" == "--pattern" ]]; do
+    patterns+=("$2")
+    shift 2
+  done
+  [[ $# -eq 0 && ${#patterns[@]} -gt 0 ]] || unexpected "$@"
+  found=0
+  for pat in "${patterns[@]}"; do
+    if [[ -f "$release/$pat" ]]; then found=1; fi
+  done
+  [[ "$found" -eq 1 ]] || exit 1
+  mkdir -p "$dir"
+  for pat in "${patterns[@]}"; do
+    cp "$release/$pat" "$dir/" 2>/dev/null || true
+  done
+elif [[ $# -ge 6 && "$1 $2" == "release upload" && "$3" =~ ^$tag$ && "${@: -2:1}" == "--repo" && "${@: -1}" == "$repo" ]]; then
+  rel_tag=$3
+  shift 3
+  n=$(($# - 2))
+  [[ "$n" -ge 1 ]] || unexpected "$@"
+  for asset in "${@:1:$n}"; do
+    [[ ! -e "$FAKE/releases/$rel_tag/${asset##*/}" ]] || unexpected "$@"
+    cp "$asset" "$FAKE/releases/$rel_tag/"
   done
 else
   unexpected "$@"
@@ -111,6 +133,11 @@ serve() {
   cp "$1" "$FAKE/registry/$(image_of "$2")/${digest#sha256:}.json"
   echo "$digest" >"$digests/$2.digest"
 }
+# serve_blob FILE PUSH [DIGEST]: the registry holds blob FILE as DIGEST (its own by default).
+serve_blob() {
+  local digest=${3:-sha256:$(sha256sum <"$1" | cut -d' ' -f1)}
+  cp "$1" "$FAKE/registry/$(image_of "$2")/blobs/${digest#sha256:}"
+}
 fake_bundle() {
   jq -cn --arg identity "$1" --arg issuer "$issuer" --arg sha "$(sha256sum <"$2" | cut -d' ' -f1)" \
     '{identity: $identity, issuer: $issuer, sha256: $sha}'
@@ -127,12 +154,15 @@ release_statement() {
 # world TAG COMMIT BRANCH: the state after the release build of TAG on BRANCH.
 world() {
   rm -rf "$FAKE" "$digests" "$out"
-  mkdir -p "$FAKE/registry/worker/tags" "$FAKE/registry/trust-authority/tags" "$FAKE/branches" "$digests"
+  mkdir -p "$FAKE/registry/worker/tags" "$FAKE/registry/worker/blobs" \
+    "$FAKE/registry/trust-authority/tags" "$FAKE/registry/trust-authority/blobs" \
+    "$FAKE/branches" "$digests"
   touch "$FAKE/calls.log" "$FAKE/cosign.log" "$FAKE/branches/main" "$FAKE/branches/beta"
   echo "$2" >"$FAKE/branches/$3"
   release_statement "$1" "$2" "$release_signer/$3"
-  local push
+  local push g
   for push in "${pushes[@]}"; do serve "$fixtures/$push.json" "$push"; done
+  for g in "${guests[@]}"; do serve_blob "$fixtures/$g-manifest.json" "$g"; done
 }
 # with_manifest PUSH JQ: PUSH's fixture manifest edited by JQ is what the build recorded.
 with_manifest() {
@@ -150,9 +180,15 @@ for push in "${pushes[@]}"; do
 done
 run statement "$tag" "$commit" "$digests" "$out"
 cmp "$out/guest-statement.json" "$fixtures/guest-statement.json" || fail "the statement differs from the golden file"
+for g in "${guests[@]}"; do
+  cmp "$out/$g-manifest.json" "$fixtures/$g-manifest.json" || fail "$g-manifest.json differs from fixture"
+done
 run publish "$tag" "$out"
 cmp "$FAKE/releases/$tag/guest-statement.json" "$fixtures/guest-statement.json" || fail "the statement was not uploaded"
 [[ -f "$FAKE/releases/$tag/guest-statement.sigstore.json" ]] || fail "the bundle was not uploaded"
+for g in "${guests[@]}"; do
+  cmp "$FAKE/releases/$tag/$g-manifest.json" "$fixtures/$g-manifest.json" || fail "$g-manifest.json was not uploaded"
+done
 printf '%s\n' "verify-blob $release_signer/main $issuer release-statement.json" "sign-blob guest-statement.json" \
   "verify-blob $guest_signer $issuer guest-statement.json" | cmp - "$FAKE/cosign.log" || fail "stable cosign calls: $(cat "$FAKE/cosign.log")"
 tests=$((tests + 1))
@@ -307,7 +343,90 @@ expect_refusal "is not the guest statement of $tag" publish "$tag" "$work/empty"
 [[ ! -s "$FAKE/calls.log" ]] || fail "publish called out before it refused: $(cat "$FAKE/calls.log")"
 mkdir "$work/unreleased"
 jq -c '.tag = "v0.110.1"' "$out/guest-statement.json" >"$work/unreleased/guest-statement.json"
+for g in "${guests[@]}"; do cp "$out/$g-manifest.json" "$work/unreleased/"; done
 expect_refusal "there is no release v0.110.1" publish v0.110.1 "$work/unreleased"
+tests=$((tests + 1))
+
+# Guest manifest blobs: fetch failures, digest mismatch, non-object JSON, local checks,
+# partial recovery, and tamper detection on existing release assets.
+world "$tag" "$commit" main
+run promote "$tag" "$digests"
+rm "$FAKE/registry/trust-authority/blobs/"*
+expect_refusal "failed to fetch manifest.json blob" statement "$tag" "$commit" "$digests" "$out"
+[[ ! -e "$out/guest-statement.json" ]] || fail "statement wrote partial output on blob fetch failure"
+
+world "$tag" "$commit" main
+run promote "$tag" "$digests"
+ta_m_digest=$(jq -r '.guests.ta.manifestJson' "$fixtures/guest-statement.json")
+printf '{"tampered":true}\n' >"$work/tampered.json"
+serve_blob "$work/tampered.json" ta "$ta_m_digest"
+expect_refusal "does not hash to $ta_m_digest" statement "$tag" "$commit" "$digests" "$out"
+
+world "$tag" "$commit" main
+printf '[1,2,3]\n' >"$work/array.json"
+arr_digest="sha256:$(sha256sum <"$work/array.json" | cut -d' ' -f1)"
+arr_size=$(wc -c <"$work/array.json")
+with_manifest worker-tdx "(.layers[] | select(.annotations[\"org.opencontainers.image.title\"] == \"manifest.json\")) |= (.digest = \"$arr_digest\" | .size = $arr_size)"
+serve_blob "$work/array.json" worker-tdx "$arr_digest"
+run promote "$tag" "$digests"
+expect_refusal "is not a JSON object" statement "$tag" "$commit" "$digests" "$out"
+
+# publish refuses missing or tampered local manifests before calling GitHub.
+world "$tag" "$commit" main
+run promote "$tag" "$digests"
+run statement "$tag" "$commit" "$digests" "$out"
+: >"$FAKE/calls.log"
+rm "$out/worker-tdx-manifest.json"
+expect_refusal "worker-tdx-manifest.json is missing" publish "$tag" "$out"
+printf '{"wrong":true}\n' >"$out/worker-tdx-manifest.json"
+expect_refusal "worker-tdx-manifest.json does not hash to" publish "$tag" "$out"
+[[ ! -s "$FAKE/calls.log" ]] || fail "publish called out before checking local manifests: $(cat "$FAKE/calls.log")"
+
+# Partial recovery: statement + bundle + ta-manifest.json already on release;
+# publish verifies them, does not re-sign, and uploads only the 2 missing manifests.
+world "$tag" "$commit" main
+run promote "$tag" "$digests"
+run statement "$tag" "$commit" "$digests" "$out"
+release="$FAKE/releases/$tag"
+cp "$out/guest-statement.json" "$release/"
+fake_bundle "$guest_signer" "$out/guest-statement.json" >"$release/guest-statement.sigstore.json"
+cp "$out/ta-manifest.json" "$release/"
+: >"$FAKE/calls.log"
+: >"$FAKE/cosign.log"
+run publish "$tag" "$out"
+[[ $(calls 'gh release upload') -eq 1 ]] || fail "partial recovery did not upload missing manifests"
+printf '%s\n' "verify-blob $guest_signer $issuer guest-statement.json" |
+  cmp - "$FAKE/cosign.log" || fail "partial recovery cosign calls: $(cat "$FAKE/cosign.log")"
+for g in "${guests[@]}"; do
+  cmp "$release/$g-manifest.json" "$fixtures/$g-manifest.json" || fail "partial recovery missing $g-manifest.json"
+done
+
+# Partial recovery: one matching manifest already on release, statement/bundle missing.
+world "$tag" "$commit" main
+run promote "$tag" "$digests"
+run statement "$tag" "$commit" "$digests" "$out"
+release="$FAKE/releases/$tag"
+cp "$out/ta-manifest.json" "$release/"
+: >"$FAKE/calls.log"
+: >"$FAKE/cosign.log"
+run publish "$tag" "$out"
+[[ $(calls 'gh release upload') -eq 1 ]] || fail "partial recovery (manifest-only) did not upload"
+printf '%s\n' "sign-blob guest-statement.json" "verify-blob $guest_signer $issuer guest-statement.json" |
+  cmp - "$FAKE/cosign.log" || fail "partial recovery (manifest-only) cosign calls: $(cat "$FAKE/cosign.log")"
+for g in "${guests[@]}"; do
+  cmp "$release/$g-manifest.json" "$fixtures/$g-manifest.json" || fail "partial recovery (manifest-only) missing $g-manifest.json"
+done
+
+# Tamper detection: existing manifest on release differs from local file -> refuse before signing.
+world "$tag" "$commit" main
+run promote "$tag" "$digests"
+run statement "$tag" "$commit" "$digests" "$out"
+release="$FAKE/releases/$tag"
+printf '{"tampered":true}\n' >"$release/worker-sev-snp-manifest.json"
+: >"$FAKE/cosign.log"
+expect_refusal "the worker-sev-snp-manifest.json on release $tag is not the one written" publish "$tag" "$out"
+[[ ! -s "$FAKE/cosign.log" ]] || fail "publish signed despite tampered existing manifest: $(cat "$FAKE/cosign.log")"
+[[ ! -e "$release/guest-statement.json" ]] || fail "publish uploaded despite tampered existing manifest"
 tests=$((tests + 1))
 
 # Arguments.
