@@ -28,6 +28,10 @@ on:
         description: "Also push each image the guest builds, under the tag `rehearsal` alone, and compare its shape with the published image."
         type: boolean
         default: false
+      runner:
+        description: "The TDX runners' scale set the guest leg asks for, such as a trial one."
+        type: string
+        default: cloud-tdx
 
 concurrency:
   group: docker-tee-${{ github.ref }}
@@ -51,7 +55,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {where: tee, runner: cloud-tdx}
+          - {where: tee, runner: "${{ inputs.runner }}"}
           - {where: hosted, runner: ubuntu-26.04}
     timeout-minutes: 30
     steps:
