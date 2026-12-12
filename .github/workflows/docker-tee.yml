@@ -28,9 +28,12 @@ on:
         description: "Also push each image the guest builds, under the tag `rehearsal` alone, and compare its shape with the published image."
         type: boolean
         default: false
+      # A choice, so a dispatch cannot hand the job and its packages: write
+      # token to a runner the attesting controller does not start.
       runner:
-        description: "The TDX runners' scale set the guest leg asks for, such as a trial one."
-        type: string
+        description: "The TDX runners' scale set the guest leg asks for."
+        type: choice
+        options: [cloud-tdx, cloud-tdx-claim]
         default: cloud-tdx
 
 concurrency:
