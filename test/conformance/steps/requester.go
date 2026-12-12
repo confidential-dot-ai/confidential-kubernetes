@@ -466,13 +466,14 @@ func (w *world) evidenceOver(r *requester, reportData []byte, mode evidenceMode)
 	if err != nil {
 		return nil, err
 	}
-	if !json.Valid([]byte(out)) {
-		return nil, fmt.Errorf("the evidence is not JSON: %q", out)
+	env, err := evidenceEnvelope([]byte(out))
+	if err != nil {
+		return nil, fmt.Errorf("the evidence is not an envelope: %w: %q", err, out)
 	}
 	if edit == nil {
-		return json.RawMessage(out), nil
+		return env, nil
 	}
-	return withMeasurement([]byte(out), edit)
+	return withMeasurement(env, edit)
 }
 
 // otherPodAddress is the address of a pod that is not the requester and not
