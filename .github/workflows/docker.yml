@@ -446,6 +446,12 @@ jobs:
           SHORT_SHA="${FULL_SHA:0:7}"
           failed=""
           for IMAGE in $(jq -er '.include[].image' <<<"$MATRIX"); do
+            # Tagged by an earlier attempt of this run: kept, as :main may have
+            # moved on since.
+            if oras manifest fetch "${IMAGE}:${SHORT_SHA}" > /dev/null 2>&1; then
+              echo "==> ${IMAGE}:${SHORT_SHA} exists; kept"
+              continue
+            fi
             # A component in retag_matrix that has never been built on main has
             # no :main to copy. Warn and skip rather than fail: failing here
             # fails the whole Docker run, which blocks the TEE e2e for a commit
