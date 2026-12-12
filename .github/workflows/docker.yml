@@ -11,8 +11,8 @@ on:
   # A push that changes no buildable source is cheap AND is the correct thing to
   # publish: paths-filter reports every component unchanged, docker-build-matrix.sh
   # emits has_images=false with every component in retag_matrix, `images`
-  # skips, and retag-unchanged aliases each component's current :main manifest to
-  # :<short-sha> (`oras tag` writes the registry tag index only, no layer upload).
+  # skips, and retag-unchanged aliases each component's image at the commit
+  # before to :<short-sha> (`oras tag` writes the registry tag index only, no layer upload).
   # That alias is what the worker image bakes at that C8S_REF.
   push:
     branches: [main]
@@ -101,7 +101,7 @@ jobs:
           persist-credentials: false
       # A component filter that names a directory which does not exist matches
       # NOTHING, so paths-filter reports that component unchanged, the build is
-      # skipped, and retag-unchanged aliases :main onto the new sha anyway. The
+      # skipped, and retag-unchanged aliases the old image onto the new sha anyway. The
       # published tag then lies about its contents. That is not hypothetical:
       # this filter pointed at internal/cmds/nriimagepolicy, which was correct
       # when written, until the package dir was renamed to nri-image-policy and
@@ -345,18 +345,17 @@ jobs:
           done <<<"$binaries"
           [ -z "$failed" ] || { echo "::error::not scanned:$failed"; exit 1; }
 
-  # For each component image NOT in this run's build matrix, copy the
-  # `:main` tag's manifest under `:<short-sha>`. Without this job, a push that
-  # only touched one component (say cmd/c8s/**) leaves ta, get-cert,
+  # For each component image NOT in this run's build matrix, copy the image of
+  # the commit before this push under `:<short-sha>`. Without this job, a push
+  # that only touched one component (say cmd/c8s/**) leaves ta, get-cert,
   # armtls-mesh, nri-image-policy with no `:<short-sha>` tag at all.
   #
-  # Source = `:main` always: the manifest just (or previously) published
-  # for an unchanged component. `oras tag` only mutates the registry's tag
-  # index — no layer upload, no manifest rewrite — so the digest of
-  # `:<short-sha>` is identical to whatever `:main` currently points at.
-  #
-  # One job retags them all after one wait: a matrix leg each would poll the
-  # API once each.
+  # Source = `:<short before>`: `changes` diffs this push against that commit,
+  # so an unchanged component's image is the one that commit was tagged with,
+  # built or retagged by its own run. Every commit's tag is written once, so
+  # the source cannot move under a slow run, a rerun or a newer push, as
+  # `:main` can. `oras tag` only mutates the registry's tag index — no layer
+  # upload, no manifest rewrite.
   retag-unchanged:
     name: Retag unchanged
     runs-on: ubuntu-latest
@@ -375,59 +374,10 @@ jobs:
       && needs.changes.outputs.has_retag == 'true'
     # Job-level permissions REPLACE the workflow-level block for this job, so
     # packages: write has to be restated here or `oras tag` loses its push scope.
-    # actions: read is new, for the in-flight query in the first step.
     permissions:
       contents: read
       packages: write
-      actions: read
     steps:
-      # `oras tag IMAGE:main IMAGE:<short-sha>` copies whatever :main points at
-      # RIGHT NOW, and this workflow has no concurrency group, so runs overlap.
-      # Burst: source merge A lands (its build takes ~3m45s), non-source merge B
-      # lands a minute later, B's retag finishes in ~20s and stamps the PRE-A
-      # manifest onto sha_b. B's e2e then boots a CVM on binaries that predate
-      # its own tree and reports GREEN. Measured on the last 100 merges: 3 such
-      # pairs (bfe81c9 -> 8e49fb4, 0.4 min; f8dc9a1 -> 637da51, 1.1 min;
-      # 56d38bd -> 567019e, 0.3 min). Run ids increase monotonically per repo,
-      # so "id < ours" means "queued earlier". Bounded wait, then fail: an hour,
-      # as an older run may still be waiting for its confidential VM. A count
-      # that cannot be read counts as busy. A rerun waits again, for runs older
-      # than this one only: a newer push can still move :main before it
-      # retags.
-      #
-      # Do NOT swap this for a workflow-level `concurrency:`: GitHub cancels the
-      # PENDING run when a newer one queues into the same group, so a 3-merge
-      # burst would drop the middle merge's Docker run entirely, taking its
-      # images and its e2e with it.
-      - name: Wait out older in-flight Docker runs on main
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          busy=unknown
-          deadline=$((SECONDS + 3600))
-          while :; do
-            if count=$(gh api "/repos/${GITHUB_REPOSITORY}/actions/workflows/docker.yml/runs?event=push&branch=main&per_page=50" \
-                          --jq '.workflow_runs[] | select(.status != "completed") | .id' \
-                        | awk -v me="$GITHUB_RUN_ID" 'NF && $1+0 < me+0' | wc -l | tr -d ' '); then
-              busy=$count
-              if [ "$busy" = "0" ]; then
-                echo "no older in-flight Docker run on main"
-                break
-              fi
-              echo "waiting on ${busy} older Docker run(s) on main"
-            else
-              busy=unknown
-              echo "::warning::could not query in-flight Docker runs"
-            fi
-            # The last count decides, with no sleep after it.
-            [ "$SECONDS" -lt "$deadline" ] || break
-            sleep 30
-          done
-          if [ "$busy" != "0" ]; then
-            echo "::error::older Docker runs on main: ${busy} after 60m; :main may lag them, so nothing is retagged"
-            exit 1
-          fi
       - name: Log in to GHCR
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
@@ -436,36 +386,39 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Setup ORAS
         uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2.0.4
-      - name: Retag :main -> :${{ github.sha }} (short)
+      # The commit before may still be building or retagging in its own run,
+      # which can wait for its confidential VM: its tag is waited for, an hour
+      # at most. One that never appears is a failed run before this one; a
+      # dispatch of this workflow at that commit publishes every image.
+      - name: Retag :<before> -> :${{ github.sha }} (short)
         env:
           MATRIX: ${{ needs.changes.outputs.retag_matrix }}
-          # github.sha is the 40-char commit SHA; metadata-action's
-          # `type=sha,prefix=` emits the 7-char prefix. Match it.
+          # metadata-action's `type=sha,prefix=` emits the 7-char prefix of
+          # the commit SHA. Match it.
           FULL_SHA: ${{ github.sha }}
+          BEFORE_SHA: ${{ github.event.before }}
         run: |
           set -euo pipefail
           SHORT_SHA="${FULL_SHA:0:7}"
+          if [[ ! "$BEFORE_SHA" =~ ^[0-9a-f]{40}$ ]] || [[ "$BEFORE_SHA" =~ ^0+$ ]]; then
+            echo "::error::this push has no commit before it ('${BEFORE_SHA}') to copy unchanged images from; dispatch this workflow to publish every image"
+            exit 1
+          fi
+          BEFORE="${BEFORE_SHA:0:7}"
+          deadline=$((SECONDS + 3600))
           failed=""
           for IMAGE in $(jq -er '.include[].image' <<<"$MATRIX"); do
-            # Tagged by an earlier attempt of this run: kept, as :main may have
-            # moved on since.
-            if oras manifest fetch "${IMAGE}:${SHORT_SHA}" > /dev/null 2>&1; then
-              echo "==> ${IMAGE}:${SHORT_SHA} exists; kept"
-              continue
-            fi
-            # A component in retag_matrix that has never been built on main has
-            # no :main to copy. Warn and skip rather than fail: failing here
-            # fails the whole Docker run, which blocks the TEE e2e for a commit
-            # whose other images are fine. A genuinely missing image still
-            # surfaces loudly downstream as ImagePullBackOff.
-            if ! oras manifest fetch "${IMAGE}:main" > /dev/null 2>&1; then
-              echo "::warning::${IMAGE}:main does not exist; skipping retag for ${IMAGE}"
-              continue
-            fi
-            echo "==> oras tag ${IMAGE}:main ${SHORT_SHA}"
-            # Idempotent: re-runs of the same commit are no-ops if the
-            # tag already points at the same manifest.
-            oras tag "${IMAGE}:main" "${SHORT_SHA}" || failed="$failed ${IMAGE}"
+            until oras manifest fetch "${IMAGE}:${BEFORE}" > /dev/null 2>&1; do
+              if [ "$SECONDS" -ge "$deadline" ]; then
+                echo "::error::${IMAGE}:${BEFORE} did not appear within 60m; dispatch this workflow at ${BEFORE_SHA} to publish it"
+                exit 1
+              fi
+              echo "waiting for ${IMAGE}:${BEFORE}"
+              sleep 30
+            done
+            echo "==> oras tag ${IMAGE}:${BEFORE} ${SHORT_SHA}"
+            # Idempotent: a rerun copies the same source again.
+            oras tag "${IMAGE}:${BEFORE}" "${SHORT_SHA}" || failed="$failed ${IMAGE}"
           done
           [ -z "$failed" ] || { echo "::error::not retagged:$failed"; exit 1; }
 

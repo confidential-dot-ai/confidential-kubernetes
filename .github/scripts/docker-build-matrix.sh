@@ -12,8 +12,8 @@
 # per-component flag arrives empty here. Build all of them.
 #
 # Components NOT included are emitted as a parallel `retag_matrix` so the
-# `retag-unchanged` job in docker.yml can copy each one's current `:main`
-# manifest under `:<short-sha>` — even when this run's filter rebuilt only a subset.
+# `retag-unchanged` job in docker.yml can copy each one's image at the commit before
+# this push under `:<short-sha>` — even when this run's filter rebuilt only a subset.
 #
 # Inputs (env), each "true"/"false" from the dorny/paths-filter step:
 #   SHARED             shared-core || shared-cmdsutil || shared-root
