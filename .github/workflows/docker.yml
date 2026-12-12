@@ -345,67 +345,6 @@ jobs:
           done <<<"$binaries"
           [ -z "$failed" ] || { echo "::error::not scanned:$failed"; exit 1; }
 
-  # `oras tag IMAGE:main IMAGE:<short-sha>` in retag-unchanged copies whatever
-  # :main points at RIGHT NOW, and this workflow has no concurrency group, so
-  # runs overlap. Burst: source merge A lands (its build takes ~3m45s),
-  # non-source merge B lands a minute later, B's retag finishes in ~20s and
-  # stamps the PRE-A manifest onto sha_b. B's e2e then boots a CVM on binaries
-  # that predate its own tree and reports GREEN. Measured on the last 100
-  # merges: 3 such pairs (bfe81c9 -> 8e49fb4, 0.4 min; f8dc9a1 -> 637da51,
-  # 1.1 min; 56d38bd -> 567019e, 0.3 min). Run ids increase monotonically per
-  # repo, so "id < ours" means "queued earlier".
-  #
-  # One job waits for every retag leg. Bounded wait, then fail: an hour, as an
-  # older run may still be waiting for its confidential VM. A count that
-  # cannot be read counts as busy. A rerun retags from the :main that run
-  # published.
-  #
-  # Do NOT swap this for a workflow-level `concurrency:`: GitHub cancels the
-  # PENDING run when a newer one queues into the same group, so a 3-merge
-  # burst would drop the middle merge's Docker run entirely, taking its
-  # images and its e2e with it.
-  older-runs:
-    name: Wait out older Docker runs
-    runs-on: ubuntu-latest
-    timeout-minutes: 75
-    needs: [changes, images]
-    if: |
-      always()
-      && github.event_name == 'push'
-      && needs.changes.result == 'success'
-      && (needs.images.result == 'success' || needs.images.result == 'skipped')
-      && needs.changes.outputs.has_retag == 'true'
-    permissions:
-      actions: read
-    steps:
-      - name: Wait out older in-flight Docker runs on main
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          busy=unknown
-          for i in $(seq 1 120); do
-            if count=$(gh api "/repos/${GITHUB_REPOSITORY}/actions/workflows/docker.yml/runs?event=push&branch=main&per_page=50" \
-                          --jq '.workflow_runs[] | select(.status != "completed") | .id' \
-                        | awk -v me="$GITHUB_RUN_ID" 'NF && $1+0 < me+0' | wc -l | tr -d ' '); then
-              busy=$count
-              if [ "$busy" = "0" ]; then
-                echo "no older in-flight Docker run on main"
-                break
-              fi
-              echo "waiting on ${busy} older Docker run(s) on main (${i}/120)"
-            else
-              busy=unknown
-              echo "::warning::could not query in-flight Docker runs (${i}/120)"
-            fi
-            # The last count decides, with no sleep after it.
-            [ "$i" = 120 ] || sleep 30
-          done
-          if [ "$busy" != "0" ]; then
-            echo "::error::older Docker runs on main: ${busy} after 60m; :main may lag them, so nothing is retagged"
-            exit 1
-          fi
-
   # For each component image NOT in this run's build matrix, copy the
   # `:main` tag's manifest under `:<short-sha>`. Without this job, a push that
   # only touched one component (say cmd/c8s/**) leaves ta, get-cert,
@@ -415,30 +354,79 @@ jobs:
   # for an unchanged component. `oras tag` only mutates the registry's tag
   # index — no layer upload, no manifest rewrite — so the digest of
   # `:<short-sha>` is identical to whatever `:main` currently points at.
+  #
+  # One job retags them all after one wait: a matrix leg each would poll the
+  # API once each.
   retag-unchanged:
-    name: Retag unchanged (${{ matrix.binary }})
+    name: Retag unchanged
     runs-on: ubuntu-latest
-    needs: [changes, images, older-runs]
+    # The wait below is an hour at most.
+    timeout-minutes: 75
+    needs: [changes, images]
     # Run when `images` either succeeded or was skipped (has_images=false
     # means nothing was rebuilt this run, so every component needs
-    # retagging), and no older run is in flight. `always()` is required so
-    # the job isn't auto-skipped when `images` was skipped.
+    # retagging). `always()` is required so the job isn't auto-skipped
+    # when `images` was skipped.
     if: |
       always()
       && github.event_name == 'push'
       && needs.changes.result == 'success'
       && (needs.images.result == 'success' || needs.images.result == 'skipped')
-      && needs.older-runs.result == 'success'
       && needs.changes.outputs.has_retag == 'true'
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(needs.changes.outputs.retag_matrix) }}
     # Job-level permissions REPLACE the workflow-level block for this job, so
     # packages: write has to be restated here or `oras tag` loses its push scope.
+    # actions: read is new, for the in-flight query in the first step.
     permissions:
       contents: read
       packages: write
+      actions: read
     steps:
+      # `oras tag IMAGE:main IMAGE:<short-sha>` copies whatever :main points at
+      # RIGHT NOW, and this workflow has no concurrency group, so runs overlap.
+      # Burst: source merge A lands (its build takes ~3m45s), non-source merge B
+      # lands a minute later, B's retag finishes in ~20s and stamps the PRE-A
+      # manifest onto sha_b. B's e2e then boots a CVM on binaries that predate
+      # its own tree and reports GREEN. Measured on the last 100 merges: 3 such
+      # pairs (bfe81c9 -> 8e49fb4, 0.4 min; f8dc9a1 -> 637da51, 1.1 min;
+      # 56d38bd -> 567019e, 0.3 min). Run ids increase monotonically per repo,
+      # so "id < ours" means "queued earlier". Bounded wait, then fail: an hour,
+      # as an older run may still be waiting for its confidential VM. A count
+      # that cannot be read counts as busy. A rerun waits again, then retags
+      # from the :main that run published.
+      #
+      # Do NOT swap this for a workflow-level `concurrency:`: GitHub cancels the
+      # PENDING run when a newer one queues into the same group, so a 3-merge
+      # burst would drop the middle merge's Docker run entirely, taking its
+      # images and its e2e with it.
+      - name: Wait out older in-flight Docker runs on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          busy=unknown
+          deadline=$((SECONDS + 3600))
+          while :; do
+            if count=$(gh api "/repos/${GITHUB_REPOSITORY}/actions/workflows/docker.yml/runs?event=push&branch=main&per_page=50" \
+                          --jq '.workflow_runs[] | select(.status != "completed") | .id' \
+                        | awk -v me="$GITHUB_RUN_ID" 'NF && $1+0 < me+0' | wc -l | tr -d ' '); then
+              busy=$count
+              if [ "$busy" = "0" ]; then
+                echo "no older in-flight Docker run on main"
+                break
+              fi
+              echo "waiting on ${busy} older Docker run(s) on main"
+            else
+              busy=unknown
+              echo "::warning::could not query in-flight Docker runs"
+            fi
+            # The last count decides, with no sleep after it.
+            [ "$SECONDS" -lt "$deadline" ] || break
+            sleep 30
+          done
+          if [ "$busy" != "0" ]; then
+            echo "::error::older Docker runs on main: ${busy} after 60m; :main may lag them, so nothing is retagged"
+            exit 1
+          fi
       - name: Log in to GHCR
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
@@ -449,26 +437,30 @@ jobs:
         uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2.0.4
       - name: Retag :main -> :${{ github.sha }} (short)
         env:
-          IMAGE: ${{ matrix.image }}
+          MATRIX: ${{ needs.changes.outputs.retag_matrix }}
           # github.sha is the 40-char commit SHA; metadata-action's
           # `type=sha,prefix=` emits the 7-char prefix. Match it.
           FULL_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
           SHORT_SHA="${FULL_SHA:0:7}"
-          # A component in retag_matrix that has never been built on main has no
-          # :main to copy. Warn and skip rather than fail: failing this leg fails
-          # the whole Docker run, which blocks the TEE e2e for
-          # a commit whose other four images are fine. A genuinely missing image
-          # still surfaces loudly downstream as ImagePullBackOff.
-          if ! oras manifest fetch "${IMAGE}:main" > /dev/null 2>&1; then
-            echo "::warning::${IMAGE}:main does not exist; skipping retag for ${IMAGE}"
-            exit 0
-          fi
-          echo "==> oras tag ${IMAGE}:main ${SHORT_SHA}"
-          # Idempotent: re-runs of the same commit are no-ops if the
-          # tag already points at the same manifest.
-          oras tag "${IMAGE}:main" "${SHORT_SHA}"
+          failed=""
+          for IMAGE in $(jq -er '.include[].image' <<<"$MATRIX"); do
+            # A component in retag_matrix that has never been built on main has
+            # no :main to copy. Warn and skip rather than fail: failing here
+            # fails the whole Docker run, which blocks the TEE e2e for a commit
+            # whose other images are fine. A genuinely missing image still
+            # surfaces loudly downstream as ImagePullBackOff.
+            if ! oras manifest fetch "${IMAGE}:main" > /dev/null 2>&1; then
+              echo "::warning::${IMAGE}:main does not exist; skipping retag for ${IMAGE}"
+              continue
+            fi
+            echo "==> oras tag ${IMAGE}:main ${SHORT_SHA}"
+            # Idempotent: re-runs of the same commit are no-ops if the
+            # tag already points at the same manifest.
+            oras tag "${IMAGE}:main" "${SHORT_SHA}" || failed="$failed ${IMAGE}"
+          done
+          [ -z "$failed" ] || { echo "::error::not retagged:$failed"; exit 1; }
 
   # Release publication is the final main-push stage: every build/retag leg must
   # succeed first. The called workflow publishes only for a push that adds a
@@ -500,7 +492,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-    needs: [changes, images, older-runs, retag-unchanged, release-tag]
+    needs: [changes, images, retag-unchanged, release-tag]
     if: always()
     steps:
       # A job skipped by a failed dependency also reports skipped, so the changes job is read on its own.
