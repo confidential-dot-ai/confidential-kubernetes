@@ -184,20 +184,39 @@ jobs:
           VOLUMED: ${{ steps.filter.outputs.volumed }}
         run: .github/scripts/docker-build-matrix.sh
 
+  # One job builds every image the matrix names. A run that publishes does so
+  # from a fresh confidential VM: the runners' controller attests the VM before
+  # it hands the job over, and deletes it afterwards. One job, where a matrix
+  # would start a VM for each image: every image ships the same binary.
+  #
+  # A merge queue run loads and scans on a hosted runner: its group can carry
+  # a fork's pull request, whose code stays off our own runners, and it
+  # publishes nothing.
   images:
-    name: Docker (${{ matrix.binary }})
-    runs-on: ubuntu-latest
-    # A build here is under a minute; a wedged registry or apt mirror
-    # must not hold the job for hours.
+    name: Docker images
+    runs-on: ${{ github.event_name == 'merge_group' && 'ubuntu-26.04' || 'cloud-tdx' }}
+    # The work is under five minutes; a wedged registry or apt mirror must not
+    # hold the job for hours. Waiting for the VM does not count here.
     timeout-minutes: 30
     needs: changes
     if: needs.changes.outputs.has_images == 'true' && github.event_name != 'pull_request'
-    strategy:
-      matrix: ${{ fromJSON(needs.changes.outputs.matrix) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: Check the runner is a TDX guest
+        if: github.event_name != 'merge_group'
+        run: |
+          [ -c /dev/tdx_guest ] || { echo "::error::no /dev/tdx_guest: this runner is not a TDX guest"; exit 1; }
+          uname -r
+
+      # The VM's runner is the actions-runner image, which lacks make and jq.
+      - name: Install make and jq
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends make jq ca-certificates
 
       - uses: ./.github/actions/setup-go-c8s
 
@@ -207,6 +226,50 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@594f3bf4285d9ea8dc53c9a0c9c4092420091003 # v4.4.0
 
+      # The tags and labels are the same for every image but for its name, so
+      # one call under a stand-in name serves them all.
+      - name: Extract metadata
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: component
+          tags: |
+            type=sha,prefix=
+            type=ref,event=branch
+
+      # Every image is built, and the Kata image has passed its load check,
+      # before any is pushed. The :main cache is read without a login.
+      - name: Build every image
+        env:
+          MATRIX: ${{ needs.changes.outputs.matrix }}
+          META: ${{ steps.meta.outputs.json }}
+        run: |
+          set -euo pipefail
+          components=$(jq -er '.include[] | [.binary, .image, .dockerfile] | @tsv' <<<"$MATRIX")
+          labels=()
+          while IFS= read -r label; do
+            labels+=(--label "$label")
+          done < <(jq -er '.labels | to_entries[] | "\(.key)=\(.value)"' <<<"$META")
+          [ "${#labels[@]}" -gt 0 ] || { echo "::error::no labels from the metadata step"; exit 1; }
+          failed=""
+          while IFS=$'\t' read -r binary image dockerfile; do
+            echo "::group::Build $binary"
+            if ! docker buildx build --load --tag "built/$binary:ci" "${labels[@]}" --file "$dockerfile" \
+              --cache-from "type=registry,ref=$image:main" . </dev/null; then
+              failed="$failed $binary"
+            # The attester is dynamically linked and its libraries are copied
+            # onto another base: a pin bump can keep every COPY path and still
+            # not load.
+            elif [ "$binary" = ta-kata ] &&
+              ! docker run --rm --entrypoint /attestation-api "built/$binary:ci" --help </dev/null >/dev/null; then
+              failed="$failed $binary(load)"
+            fi
+            echo "::endgroup::"
+          done <<<"$components"
+          [ -z "$failed" ] || { echo "::error::failed:$failed"; exit 1; }
+
+      # Publish on push AND on workflow_dispatch (the manual rebuild path).
+      # Merge queue runs only load for the scan.
       - name: Log in to GHCR
         if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
@@ -215,74 +278,72 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Extract metadata
-        id: meta
-        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
-        with:
-          images: ${{ matrix.image }}
-          tags: |
-            type=sha,prefix=
-            type=ref,event=branch
-
-      # The attester is dynamically linked and its libraries are copied onto
-      # another base: a pin bump can keep every COPY path and still not load.
-      # Checked before any tag is pushed; the push below reuses these layers.
-      - name: Build the Kata image for its load check
-        if: matrix.binary == 'ta-kata'
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          file: ${{ matrix.dockerfile }}
-          load: true
-          tags: ${{ matrix.image }}:load-check
-          cache-from: type=registry,ref=${{ matrix.image }}:main
-
-      - name: Load the attestation API in the Kata image
-        if: matrix.binary == 'ta-kata'
+      # Every computed tag: the short SHA and the branch. A later release job
+      # performs the separate, version-stamped all-component build and is the
+      # only writer of `latest`. The push reuses the layers built above.
+      #
+      # Layer cache rides inside the pushed :main image (inline), not the
+      # Actions cache: exporting every layer there filled a third of the
+      # repository's 10 GB cap and evicted the small caches image builds depend
+      # on (c8s-image.yml, apt-debs). The only layers that can hit are the
+      # apt-get installs that precede the binary COPY, and sharing those is what
+      # matters: the release rebuild in semver-tag.yml resolves the same
+      # packages as the image CI scanned instead of whatever the mirror holds
+      # later. Merge queue runs read :main and, not pushing, write nothing.
+      #
+      # The provenance record names this run as the builder, as the build
+      # action gives a public repository's push.
+      - name: Push every image
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         env:
-          IMAGE: ${{ matrix.image }}:load-check
-        run: docker run --rm --entrypoint /attestation-api "$IMAGE" --help >/dev/null
-
-      - name: Build and push
-        id: build
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          file: ${{ matrix.dockerfile }}
-          # Publish on push AND on workflow_dispatch (the manual rebuild path).
-          # Merge queue runs only `load` for the scan.
-          push: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
-          load: ${{ !(github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
-          # Apply ALL computed tags, not just tags[0]. metadata-action emits
-          # `type=sha,prefix=` (the 7-char short SHA). tags[0] is the
-          # highest-priority *human* tag (main), so with the old single-tag push
-          # the short-SHA tag never reached GHCR. A later release job performs the separate,
-          # version-stamped all-component build and is the only writer of
-          # `latest`.
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          # Layer cache rides inside the pushed :main image (inline), not
-          # the Actions cache: exporting every layer there filled a third
-          # of the repository's 10 GB cap and evicted the small caches
-          # image builds depend on (c8s-image.yml, apt-debs). The only
-          # layers that can hit are the apt-get installs that precede the
-          # binary COPY, and sharing those is what matters: the release
-          # rebuild in semver-tag.yml resolves the same packages as the
-          # image CI scanned instead of whatever the mirror holds later.
-          # Merge queue runs read :main and, not pushing, write nothing.
-          cache-from: type=registry,ref=${{ matrix.image }}:main
-          cache-to: type=inline
+          MATRIX: ${{ needs.changes.outputs.matrix }}
+          META: ${{ steps.meta.outputs.json }}
+        run: |
+          set -euo pipefail
+          components=$(jq -er '.include[] | [.binary, .image, .dockerfile] | @tsv' <<<"$MATRIX")
+          tags=$(jq -er '.tags[] | sub("^[^:]*:"; "")' <<<"$META")
+          labels=()
+          while IFS= read -r label; do
+            labels+=(--label "$label")
+          done < <(jq -er '.labels | to_entries[] | "\(.key)=\(.value)"' <<<"$META")
+          [ "${#labels[@]}" -gt 0 ] || { echo "::error::no labels from the metadata step"; exit 1; }
+          builder="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT"
+          failed=""
+          while IFS=$'\t' read -r binary image dockerfile; do
+            echo "::group::Push $binary"
+            named=()
+            for tag in $tags; do
+              named+=(--tag "$image:$tag")
+            done
+            docker buildx build --push "${named[@]}" "${labels[@]}" --file "$dockerfile" \
+              --cache-from "type=registry,ref=$image:main" --cache-to type=inline \
+              --attest "type=provenance,mode=max,builder-id=$builder" . </dev/null ||
+              failed="$failed $binary"
+            echo "::endgroup::"
+          done <<<"$components"
+          [ -z "$failed" ] || { echo "::error::not pushed:$failed"; exit 1; }
 
       - uses: ./.github/actions/setup-grype
+        if: ${{ !cancelled() }}
 
-      - name: Scan Docker image
-        id: container-scan
-        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
-        with:
-          image: ${{ steps.meta.outputs.json != '' && fromJSON(steps.meta.outputs.json).tags[0] || format('{0}:ci', matrix.image) }}
-          fail-build: false
-      - name: Inspect action SARIF report
-        run: cat ${{ steps.container-scan.outputs.sarif }}
+      # Findings fail nothing. It runs after a failed build too, and then
+      # fails on the images that were not built.
+      - name: Scan every image
+        if: ${{ !cancelled() }}
+        env:
+          MATRIX: ${{ needs.changes.outputs.matrix }}
+        run: |
+          set -euo pipefail
+          binaries=$(jq -er '.include[].binary' <<<"$MATRIX")
+          grype=$(find "$RUNNER_TOOL_CACHE/grype" -type f -name grype | head -n 1)
+          [ -x "$grype" ] || { echo "::error::setup-grype left no grype in the tool cache"; exit 1; }
+          failed=""
+          while read -r binary; do
+            echo "::group::Scan $binary"
+            "$grype" "built/$binary:ci" </dev/null || failed="$failed $binary"
+            echo "::endgroup::"
+          done <<<"$binaries"
+          [ -z "$failed" ] || { echo "::error::not scanned:$failed"; exit 1; }
 
   # For each component image NOT in this run's build matrix, copy the
   # `:main` tag's manifest under `:<short-sha>`. Without this job, a push that
@@ -293,9 +354,14 @@ jobs:
   # for an unchanged component. `oras tag` only mutates the registry's tag
   # index — no layer upload, no manifest rewrite — so the digest of
   # `:<short-sha>` is identical to whatever `:main` currently points at.
+  #
+  # One job retags them all after one wait: a matrix leg each would poll the
+  # API once each.
   retag-unchanged:
-    name: Retag unchanged (${{ matrix.binary }})
+    name: Retag unchanged
     runs-on: ubuntu-latest
+    # The wait below is an hour at most.
+    timeout-minutes: 75
     needs: [changes, images]
     # Run when `images` either succeeded or was skipped (has_images=false
     # means nothing was rebuilt this run, so every component needs
@@ -307,9 +373,6 @@ jobs:
       && needs.changes.result == 'success'
       && (needs.images.result == 'success' || needs.images.result == 'skipped')
       && needs.changes.outputs.has_retag == 'true'
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(needs.changes.outputs.retag_matrix) }}
     # Job-level permissions REPLACE the workflow-level block for this job, so
     # packages: write has to be restated here or `oras tag` loses its push scope.
     # actions: read is new, for the in-flight query in the first step.
@@ -326,7 +389,11 @@ jobs:
       # its own tree and reports GREEN. Measured on the last 100 merges: 3 such
       # pairs (bfe81c9 -> 8e49fb4, 0.4 min; f8dc9a1 -> 637da51, 1.1 min;
       # 56d38bd -> 567019e, 0.3 min). Run ids increase monotonically per repo,
-      # so "id < ours" means "queued earlier". Bounded wait, then warn and go.
+      # so "id < ours" means "queued earlier". Bounded wait, then fail: an hour,
+      # as an older run may still be waiting for its confidential VM. A count
+      # that cannot be read counts as busy. A rerun waits again, for runs older
+      # than this one only: a newer push can still move :main before it
+      # retags.
       #
       # Do NOT swap this for a workflow-level `concurrency:`: GitHub cancels the
       # PENDING run when a newer one queues into the same group, so a 3-merge
@@ -337,24 +404,29 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          busy=0
-          for i in $(seq 1 60); do
-            if ! busy=$(gh api "/repos/${GITHUB_REPOSITORY}/actions/workflows/docker.yml/runs?event=push&branch=main&per_page=50" \
+          busy=unknown
+          deadline=$((SECONDS + 3600))
+          while :; do
+            if count=$(gh api "/repos/${GITHUB_REPOSITORY}/actions/workflows/docker.yml/runs?event=push&branch=main&per_page=50" \
                           --jq '.workflow_runs[] | select(.status != "completed") | .id' \
                         | awk -v me="$GITHUB_RUN_ID" 'NF && $1+0 < me+0' | wc -l | tr -d ' '); then
-              echo "::warning::could not query in-flight Docker runs; proceeding without the ordering guard"
-              busy=0
-              break
+              busy=$count
+              if [ "$busy" = "0" ]; then
+                echo "no older in-flight Docker run on main"
+                break
+              fi
+              echo "waiting on ${busy} older Docker run(s) on main"
+            else
+              busy=unknown
+              echo "::warning::could not query in-flight Docker runs"
             fi
-            if [ "$busy" = "0" ]; then
-              echo "no older in-flight Docker run on main"
-              break
-            fi
-            echo "waiting on ${busy} older Docker run(s) on main (${i}/60)"
-            sleep 15
+            # The last count decides, with no sleep after it.
+            [ "$SECONDS" -lt "$deadline" ] || break
+            sleep 30
           done
           if [ "$busy" != "0" ]; then
-            echo "::warning::proceeding after a 15m wait; :main may lag an older in-flight build"
+            echo "::error::older Docker runs on main: ${busy} after 60m; :main may lag them, so nothing is retagged"
+            exit 1
           fi
       - name: Log in to GHCR
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
@@ -366,26 +438,36 @@ jobs:
         uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2.0.4
       - name: Retag :main -> :${{ github.sha }} (short)
         env:
-          IMAGE: ${{ matrix.image }}
+          MATRIX: ${{ needs.changes.outputs.retag_matrix }}
           # github.sha is the 40-char commit SHA; metadata-action's
           # `type=sha,prefix=` emits the 7-char prefix. Match it.
           FULL_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
           SHORT_SHA="${FULL_SHA:0:7}"
-          # A component in retag_matrix that has never been built on main has no
-          # :main to copy. Warn and skip rather than fail: failing this leg fails
-          # the whole Docker run, which blocks the TEE e2e for
-          # a commit whose other four images are fine. A genuinely missing image
-          # still surfaces loudly downstream as ImagePullBackOff.
-          if ! oras manifest fetch "${IMAGE}:main" > /dev/null 2>&1; then
-            echo "::warning::${IMAGE}:main does not exist; skipping retag for ${IMAGE}"
-            exit 0
-          fi
-          echo "==> oras tag ${IMAGE}:main ${SHORT_SHA}"
-          # Idempotent: re-runs of the same commit are no-ops if the
-          # tag already points at the same manifest.
-          oras tag "${IMAGE}:main" "${SHORT_SHA}"
+          failed=""
+          for IMAGE in $(jq -er '.include[].image' <<<"$MATRIX"); do
+            # Tagged by an earlier attempt of this run: kept, as :main may have
+            # moved on since.
+            if oras manifest fetch "${IMAGE}:${SHORT_SHA}" > /dev/null 2>&1; then
+              echo "==> ${IMAGE}:${SHORT_SHA} exists; kept"
+              continue
+            fi
+            # A component in retag_matrix that has never been built on main has
+            # no :main to copy. Warn and skip rather than fail: failing here
+            # fails the whole Docker run, which blocks the TEE e2e for a commit
+            # whose other images are fine. A genuinely missing image still
+            # surfaces loudly downstream as ImagePullBackOff.
+            if ! oras manifest fetch "${IMAGE}:main" > /dev/null 2>&1; then
+              echo "::warning::${IMAGE}:main does not exist; skipping retag for ${IMAGE}"
+              continue
+            fi
+            echo "==> oras tag ${IMAGE}:main ${SHORT_SHA}"
+            # Idempotent: re-runs of the same commit are no-ops if the
+            # tag already points at the same manifest.
+            oras tag "${IMAGE}:main" "${SHORT_SHA}" || failed="$failed ${IMAGE}"
+          done
+          [ -z "$failed" ] || { echo "::error::not retagged:$failed"; exit 1; }
 
   # Release publication is the final main-push stage: every build/retag leg must
   # succeed first. The called workflow publishes only for a push that adds a
