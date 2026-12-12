@@ -352,9 +352,9 @@ jobs:
   #
   # Source = `:<short before>`: `changes` diffs this push against that commit,
   # so an unchanged component's image is the one that commit was tagged with,
-  # built or retagged by its own run. Every commit's tag is written once, so
-  # the source cannot move under a slow run, a rerun or a newer push, as
-  # `:main` can. `oras tag` only mutates the registry's tag index — no layer
+  # built or retagged by its own run. That tag moves only if a dispatch at
+  # that commit rebuilds it, so the source cannot move under a slow run, a
+  # rerun or a newer push, as `:main` can. `oras tag` only mutates the registry's tag index — no layer
   # upload, no manifest rewrite.
   retag-unchanged:
     name: Retag unchanged
@@ -408,6 +408,12 @@ jobs:
           deadline=$((SECONDS + 3600))
           failed=""
           for IMAGE in $(jq -er '.include[].image' <<<"$MATRIX"); do
+            # Tagged already, by an earlier attempt or by a dispatch at this
+            # commit that rebuilt it: kept.
+            if oras manifest fetch "${IMAGE}:${SHORT_SHA}" > /dev/null 2>&1; then
+              echo "==> ${IMAGE}:${SHORT_SHA} exists; kept"
+              continue
+            fi
             until oras manifest fetch "${IMAGE}:${BEFORE}" > /dev/null 2>&1; do
               if [ "$SECONDS" -ge "$deadline" ]; then
                 echo "::error::${IMAGE}:${BEFORE} did not appear within 60m; dispatch this workflow at ${BEFORE_SHA} to publish it"
@@ -417,7 +423,6 @@ jobs:
               sleep 30
             done
             echo "==> oras tag ${IMAGE}:${BEFORE} ${SHORT_SHA}"
-            # Idempotent: a rerun copies the same source again.
             oras tag "${IMAGE}:${BEFORE}" "${SHORT_SHA}" || failed="$failed ${IMAGE}"
           done
           [ -z "$failed" ] || { echo "::error::not retagged:$failed"; exit 1; }
