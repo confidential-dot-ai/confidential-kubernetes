@@ -391,8 +391,9 @@ jobs:
       # 56d38bd -> 567019e, 0.3 min). Run ids increase monotonically per repo,
       # so "id < ours" means "queued earlier". Bounded wait, then fail: an hour,
       # as an older run may still be waiting for its confidential VM. A count
-      # that cannot be read counts as busy. A rerun waits again, then retags
-      # from the :main that run published.
+      # that cannot be read counts as busy. A rerun waits again, for runs older
+      # than this one only: a newer push can still move :main before it
+      # retags.
       #
       # Do NOT swap this for a workflow-level `concurrency:`: GitHub cancels the
       # PENDING run when a newer one queues into the same group, so a 3-merge
