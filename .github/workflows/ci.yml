@@ -30,6 +30,7 @@ jobs:
       pull-requests: read
     outputs:
       relevant: ${{ steps.changes.outputs.relevant }}
+      volume_kernel: ${{ steps.volume-kernel.outputs.relevant }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -56,6 +57,20 @@ jobs:
               - "scripts/mutation-check.sh"
               - ".gremlins.yaml"
               - ".github/workflows/ci.yml"
+      # The volume kernel tests run on a narrower set of paths than the jobs
+      # above, and never on a push, so a push skips the lookup.
+      - id: volume-kernel
+        if: github.event_name != 'push'
+        uses: ./.github/actions/relevant-changes
+        with:
+          filters: |
+            relevant:
+              - ".github/actions/relevant-changes/**"
+              - ".github/workflows/ci.yml"
+              - "cmd/volumed/Dockerfile"
+              - "internal/cmds/volumed/systemops.go"
+              - "test/readonly-volume-sharing.py"
+              - "test/unencrypted-volume-sharing.py"
 
   lint:
     name: Lint
@@ -354,6 +369,48 @@ jobs:
             }
           }'
 
+  # Kernel tests for the device stacks volumed opens: a disposable encrypted and
+  # a disposable unencrypted EROFS image on loop devices, each opened by several
+  # readers at once with the arguments volumed passes. They run with the
+  # cryptsetup of volumed's own base image (cmd/volumed/Dockerfile), because the
+  # sharing they check depends on its version.
+  volume-kernel:
+    name: Volume sharing on device-mapper
+    runs-on: ubuntu-latest
+    needs: changes
+    # Pull requests and the merge queue only, as before it was a job here: a
+    # push has nothing left to block.
+    if: needs.changes.outputs.volume_kernel == 'true' && github.event_name != 'push'
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Load loop, dm-crypt, dm-verity and erofs
+        run: |
+          if ! sudo modprobe -a loop dm_crypt dm_verity erofs; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq "linux-modules-extra-$(uname -r)"
+            sudo modprobe -a loop dm_crypt dm_verity erofs
+          fi
+
+      # The guest runs no udev and volumed sets DM_DISABLE_UDEV=1, so device-mapper
+      # makes its own /dev/mapper nodes. The runner's udev would race it for them.
+      - name: Stop udev, as in the guest
+        run: sudo systemctl stop systemd-udevd-control.socket systemd-udevd-kernel.socket systemd-udevd.service
+
+      - name: Run both tests in volumed's base image
+        run: |
+          image=$(sed -n 's/^FROM //p' cmd/volumed/Dockerfile)
+          docker run --rm --privileged -e DM_DISABLE_UDEV=1 -v /dev:/dev -v "$PWD/test:/tests:ro" "$image" sh -euc '
+            apt-get update -qq
+            apt-get install -y -qq --no-install-recommends cryptsetup-bin erofs-utils mount python3 >/dev/null
+            veritysetup --version
+            python3 /tests/readonly-volume-sharing.py
+            python3 /tests/unencrypted-volume-sharing.py
+          '
+
   mutation:
     name: Mutation (advisory)
     runs-on: ubuntu-latest
@@ -460,7 +517,7 @@ jobs:
   result:
     name: CI result
     runs-on: ubuntu-latest
-    needs: [changes, lint, test, integration, integration-cluster, coverage]
+    needs: [changes, lint, test, integration, integration-cluster, coverage, volume-kernel]
     if: always()
     steps:
       # A job skipped by a failed dependency also reports skipped, so the changes job is read on its own.
