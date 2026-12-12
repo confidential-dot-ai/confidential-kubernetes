@@ -1,7 +1,7 @@
-# Builds and scans component images inside a confidential VM, as docker.yml's
-# `images` job does, and on a hosted runner, and compares the two. The job gets a fresh VM as its
-# runner, which the runners' controller attests before it hands the job over,
-# and deletes afterwards.
+# Builds and scans component images twice: inside a confidential VM, as
+# docker.yml's `images` job does, and on a hosted runner. A last job compares
+# the two. The guest job gets a fresh VM as its runner, which the runners'
+# controller attests before it hands the job over, and deletes afterwards.
 #
 # One job builds them all, as docker.yml's `images` job does: every image
 # ships the same binary, and each job costs a VM and the minutes it takes to
@@ -10,8 +10,7 @@
 # It gates nothing, and docker.yml stays the only workflow that publishes the
 # tags anything reads. Asked to, the guest pushes its images under the tag
 # `rehearsal` alone. It builds the set the matrix script names, with the tags
-# and labels docker.yml gives. The same steps also run on a hosted runner, and
-# a last job compares what the two built.
+# and labels docker.yml gives.
 name: Docker (TEE)
 
 on:
@@ -247,9 +246,8 @@ jobs:
         if: ${{ !cancelled() }}
 
       # One step scans them all, as in docker.yml. Findings fail nothing here
-      # either. It
-      # runs after a failed build too, and then fails on the images that were
-      # not built.
+      # either. It runs after a failed build too, and then fails on the images
+      # that were not built.
       - name: Scan every image
         if: ${{ !cancelled() }}
         env:

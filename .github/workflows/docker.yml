@@ -345,6 +345,67 @@ jobs:
           done <<<"$binaries"
           [ -z "$failed" ] || { echo "::error::not scanned:$failed"; exit 1; }
 
+  # `oras tag IMAGE:main IMAGE:<short-sha>` in retag-unchanged copies whatever
+  # :main points at RIGHT NOW, and this workflow has no concurrency group, so
+  # runs overlap. Burst: source merge A lands (its build takes ~3m45s),
+  # non-source merge B lands a minute later, B's retag finishes in ~20s and
+  # stamps the PRE-A manifest onto sha_b. B's e2e then boots a CVM on binaries
+  # that predate its own tree and reports GREEN. Measured on the last 100
+  # merges: 3 such pairs (bfe81c9 -> 8e49fb4, 0.4 min; f8dc9a1 -> 637da51,
+  # 1.1 min; 56d38bd -> 567019e, 0.3 min). Run ids increase monotonically per
+  # repo, so "id < ours" means "queued earlier".
+  #
+  # One job waits for every retag leg. Bounded wait, then fail: an hour, as an
+  # older run may still be waiting for its confidential VM. A count that
+  # cannot be read counts as busy. A rerun retags from the :main that run
+  # published.
+  #
+  # Do NOT swap this for a workflow-level `concurrency:`: GitHub cancels the
+  # PENDING run when a newer one queues into the same group, so a 3-merge
+  # burst would drop the middle merge's Docker run entirely, taking its
+  # images and its e2e with it.
+  older-runs:
+    name: Wait out older Docker runs
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    needs: [changes, images]
+    if: |
+      always()
+      && github.event_name == 'push'
+      && needs.changes.result == 'success'
+      && (needs.images.result == 'success' || needs.images.result == 'skipped')
+      && needs.changes.outputs.has_retag == 'true'
+    permissions:
+      actions: read
+    steps:
+      - name: Wait out older in-flight Docker runs on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          busy=unknown
+          for i in $(seq 1 120); do
+            if count=$(gh api "/repos/${GITHUB_REPOSITORY}/actions/workflows/docker.yml/runs?event=push&branch=main&per_page=50" \
+                          --jq '.workflow_runs[] | select(.status != "completed") | .id' \
+                        | awk -v me="$GITHUB_RUN_ID" 'NF && $1+0 < me+0' | wc -l | tr -d ' '); then
+              busy=$count
+              if [ "$busy" = "0" ]; then
+                echo "no older in-flight Docker run on main"
+                break
+              fi
+              echo "waiting on ${busy} older Docker run(s) on main (${i}/120)"
+            else
+              busy=unknown
+              echo "::warning::could not query in-flight Docker runs (${i}/120)"
+            fi
+            # The last count decides, with no sleep after it.
+            [ "$i" = 120 ] || sleep 30
+          done
+          if [ "$busy" != "0" ]; then
+            echo "::error::older Docker runs on main: ${busy} after 60m; :main may lag them, so nothing is retagged"
+            exit 1
+          fi
+
   # For each component image NOT in this run's build matrix, copy the
   # `:main` tag's manifest under `:<short-sha>`. Without this job, a push that
   # only touched one component (say cmd/c8s/**) leaves ta, get-cert,
@@ -357,70 +418,27 @@ jobs:
   retag-unchanged:
     name: Retag unchanged (${{ matrix.binary }})
     runs-on: ubuntu-latest
-    needs: [changes, images]
+    needs: [changes, images, older-runs]
     # Run when `images` either succeeded or was skipped (has_images=false
     # means nothing was rebuilt this run, so every component needs
-    # retagging). `always()` is required so the job isn't auto-skipped
-    # when `images` was skipped.
+    # retagging), and no older run is in flight. `always()` is required so
+    # the job isn't auto-skipped when `images` was skipped.
     if: |
       always()
       && github.event_name == 'push'
       && needs.changes.result == 'success'
       && (needs.images.result == 'success' || needs.images.result == 'skipped')
+      && needs.older-runs.result == 'success'
       && needs.changes.outputs.has_retag == 'true'
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.changes.outputs.retag_matrix) }}
     # Job-level permissions REPLACE the workflow-level block for this job, so
     # packages: write has to be restated here or `oras tag` loses its push scope.
-    # actions: read is new, for the in-flight query in the first step.
     permissions:
       contents: read
       packages: write
-      actions: read
     steps:
-      # `oras tag IMAGE:main IMAGE:<short-sha>` copies whatever :main points at
-      # RIGHT NOW, and this workflow has no concurrency group, so runs overlap.
-      # Burst: source merge A lands (its build takes ~3m45s), non-source merge B
-      # lands a minute later, B's retag finishes in ~20s and stamps the PRE-A
-      # manifest onto sha_b. B's e2e then boots a CVM on binaries that predate
-      # its own tree and reports GREEN. Measured on the last 100 merges: 3 such
-      # pairs (bfe81c9 -> 8e49fb4, 0.4 min; f8dc9a1 -> 637da51, 1.1 min;
-      # 56d38bd -> 567019e, 0.3 min). Run ids increase monotonically per repo,
-      # so "id < ours" means "queued earlier". Bounded wait, then fail: an hour,
-      # as an older run may still be waiting for its confidential VM, and a
-      # rerun retags from the :main that run published.
-      #
-      # Do NOT swap this for a workflow-level `concurrency:`: GitHub cancels the
-      # PENDING run when a newer one queues into the same group, so a 3-merge
-      # burst would drop the middle merge's Docker run entirely, taking its
-      # images and its e2e with it.
-      - name: Wait out older in-flight Docker runs on main
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          busy=0
-          for i in $(seq 1 240); do
-            if ! busy=$(gh api "/repos/${GITHUB_REPOSITORY}/actions/workflows/docker.yml/runs?event=push&branch=main&per_page=50" \
-                          --jq '.workflow_runs[] | select(.status != "completed") | .id' \
-                        | awk -v me="$GITHUB_RUN_ID" 'NF && $1+0 < me+0' | wc -l | tr -d ' '); then
-              echo "::warning::could not query in-flight Docker runs; proceeding without the ordering guard"
-              busy=0
-              break
-            fi
-            if [ "$busy" = "0" ]; then
-              echo "no older in-flight Docker run on main"
-              break
-            fi
-            echo "waiting on ${busy} older Docker run(s) on main (${i}/240)"
-            # The last count decides, with no sleep after it.
-            [ "$i" = 240 ] || sleep 15
-          done
-          if [ "$busy" != "0" ]; then
-            echo "::error::an older Docker run is still in flight after 60m; :main may lag it, so nothing is retagged"
-            exit 1
-          fi
       - name: Log in to GHCR
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
@@ -482,7 +500,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-    needs: [changes, images, retag-unchanged, release-tag]
+    needs: [changes, images, older-runs, retag-unchanged, release-tag]
     if: always()
     steps:
       # A job skipped by a failed dependency also reports skipped, so the changes job is read on its own.
