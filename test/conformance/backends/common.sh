@@ -127,7 +127,11 @@
 #                                    service of the pod's node over the report
 #                                    data: the service's /attest answer, of
 #                                    which the steps send the TA only the
-#                                    {platform, evidence} envelope
+#                                    {platform, evidence} envelope. For TDX it
+#                                    adds measured_policies: the text of the
+#                                    node's measured-policy journal as the pod
+#                                    read it right after the quote, empty when
+#                                    the node has none
 #   evidence_signed                  yes/no: the TA checks the evidence's
 #                                    signature, so editing it breaks the
 #                                    evidence (yes) or makes evidence for
