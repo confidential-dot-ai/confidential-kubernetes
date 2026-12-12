@@ -4,14 +4,17 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"os"
 
 	sevabi "github.com/google/go-sev-guest/abi"
 	tdxabi "github.com/google/go-tdx-guest/abi"
 	tdxpb "github.com/google/go-tdx-guest/proto/tdx"
 
+	"github.com/confidential-dot-ai/attestation-go/armtls"
 	"github.com/confidential-dot-ai/attestation-go/attestation/snp"
 	"github.com/confidential-dot-ai/attestation-go/attestation/tdx"
 	"github.com/confidential-dot-ai/attestation-go/attestation/teetypes"
+	"github.com/confidential-dot-ai/attestation-go/runtimemeasure"
 )
 
 // evidenceEnvelope keeps the {platform, evidence} envelope a requester sends,
@@ -27,6 +30,54 @@ func evidenceEnvelope(answer []byte) ([]byte, error) {
 		return nil, fmt.Errorf("no platform or no evidence")
 	}
 	return json.Marshal(env)
+}
+
+// runtimeExtensions is the TDX RTMR[3] runtime extension list a requester
+// sends beside TDX evidence: the node's measured-policy journal the backend
+// read right after the quote (its answer's measured_policies). The Trust
+// Authority replays it before it admits the node. It is nil off TDX, which
+// has no such register.
+func runtimeExtensions(answer []byte) ([]string, error) {
+	var a struct {
+		Platform         teetypes.PlatformType `json:"platform"`
+		MeasuredPolicies *string               `json:"measured_policies"`
+	}
+	if err := json.Unmarshal(answer, &a); err != nil {
+		return nil, err
+	}
+	if !a.Platform.IsTDX() {
+		return nil, nil
+	}
+	if a.MeasuredPolicies == nil {
+		return nil, fmt.Errorf("the backend's TDX evidence carries no measured_policies")
+	}
+	return parseJournal(*a.MeasuredPolicies)
+}
+
+// parseJournal reads a measured-policy journal's text with attestation-go's
+// reader, which takes a path, and its cap on the list: nil when it lists
+// nothing.
+func parseJournal(text string) ([]string, error) {
+	f, err := os.CreateTemp("", "measured-policies")
+	if err != nil {
+		return nil, err
+	}
+	defer os.Remove(f.Name())
+	_, err = f.WriteString(text)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return nil, err
+	}
+	list, err := runtimemeasure.ReadJournal(f.Name())
+	if err != nil {
+		return nil, fmt.Errorf("the node's measured-policy journal: %w", err)
+	}
+	if len(list) > armtls.MaxRuntimeExtensions {
+		return nil, fmt.Errorf("the node's measured-policy journal lists %d policies, over the cap of %d", len(list), armtls.MaxRuntimeExtensions)
+	}
+	return list, nil
 }
 
 // withMeasurement is the {platform, evidence} envelope with edit applied to

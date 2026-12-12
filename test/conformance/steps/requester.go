@@ -441,8 +441,9 @@ func csrBadSignature(ctx context.Context, name string) error {
 // evidenceOver asks the node's local attestation service for evidence over
 // report data, as the envelope the Trust Authority takes. The other two modes edit its
 // launch measurement: where the Trust Authority checks the evidence's signature, so that
-// it no longer verifies; where it does not (a mock), to another digest.
-func (w *world) evidenceOver(r *requester, reportData []byte, mode evidenceMode) (json.RawMessage, error) {
+// it no longer verifies; where it does not (a mock), to another digest. With
+// TDX evidence comes the runtime extension list the node journaled by then.
+func (w *world) evidenceOver(r *requester, reportData []byte, mode evidenceMode) (json.RawMessage, []string, error) {
 	var edit func([]byte)
 	switch mode {
 	case evidenceNoSignature:
@@ -453,27 +454,31 @@ func (w *world) evidenceOver(r *requester, reportData []byte, mode evidenceMode)
 	if edit != nil {
 		signed, err := w.be.call("evidence_signed")
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		switch {
 		case mode == evidenceNoSignature && signed != "yes":
-			return nil, skipf("the Trust Authority checks no signature on this backend's evidence")
+			return nil, nil, skipf("the Trust Authority checks no signature on this backend's evidence")
 		case mode == evidenceForeignDigest && signed == "yes":
-			return nil, skipf("signed evidence for another launch digest needs a second TEE")
+			return nil, nil, skipf("signed evidence for another launch digest needs a second TEE")
 		}
 	}
 	out, err := w.be.call("evidence", r.pod.namespace, r.pod.name, base64.StdEncoding.EncodeToString(reportData))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	env, err := evidenceEnvelope([]byte(out))
 	if err != nil {
-		return nil, fmt.Errorf("the evidence is not an envelope: %w: %q", err, out)
+		return nil, nil, fmt.Errorf("the evidence is not an envelope: %w: %q", err, out)
 	}
-	if edit == nil {
-		return env, nil
+	extensions, err := runtimeExtensions([]byte(out))
+	if err != nil {
+		return nil, nil, err
 	}
-	return withMeasurement(env, edit)
+	if edit != nil {
+		env, err = withMeasurement(env, edit)
+	}
+	return env, extensions, err
 }
 
 // otherPodAddress is the address of a pod that is not the requester and not
@@ -492,13 +497,24 @@ func (w *world) otherPodAddress(r *requester) (string, error) {
 	return "", errors.New("no other pod has an address of its own")
 }
 
-// buildCSR prepares the requester's CSR: its key, a DNS SAN the cluster's
-// Service pattern admits unless a sentence chose otherwise, and certificate
-// evidence over the key alone, as a requester's CSR carries.
-func (w *world) buildCSR(r *requester) ([]byte, error) {
+// csrEvidence is the certificate evidence a requester's CSR carries: over
+// its key alone.
+func (w *world) csrEvidence(r *requester) (json.RawMessage, error) {
 	if r.key == nil {
 		return nil, fmt.Errorf("%q holds no key", r.pod.name)
 	}
+	reportData, err := armtls.ReportDataForKey(&r.key.PublicKey, nil)
+	if err != nil {
+		return nil, err
+	}
+	env, _, err := w.evidenceOver(r, reportData[:], "")
+	return env, err
+}
+
+// buildCSR prepares the requester's CSR: its key, a DNS SAN the cluster's
+// Service pattern admits unless a sentence chose otherwise, and the
+// certificate evidence with the runtime extensions it goes with.
+func (w *world) buildCSR(r *requester, raw json.RawMessage, extensions []string) ([]byte, error) {
 	tmpl := x509.CertificateRequest{}
 	switch r.csr {
 	case csrUnmatchedDNS:
@@ -514,14 +530,6 @@ func (w *world) buildCSR(r *requester) ([]byte, error) {
 	default:
 		tmpl.DNSNames = []string{r.pod.name + "." + r.pod.namespace + ".svc"}
 	}
-	reportData, err := armtls.ReportDataForKey(&r.key.PublicKey, nil)
-	if err != nil {
-		return nil, err
-	}
-	raw, err := w.evidenceOver(r, reportData[:], "")
-	if err != nil {
-		return nil, err
-	}
 	var env teetypes.AttestationEvidence
 	if err := json.Unmarshal(raw, &env); err != nil {
 		return nil, fmt.Errorf("the evidence envelope: %w", err)
@@ -530,6 +538,7 @@ func (w *world) buildCSR(r *requester) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("the certificate evidence: %w", err)
 	}
+	att.RuntimeExtensions = extensions
 	ext, err := att.MarshalExtension(oidARMTLSAttestation)
 	if err != nil {
 		return nil, err
@@ -610,7 +619,7 @@ func requestsLeaf(ctx context.Context, name, withToken string) error {
 			return err
 		}
 	}
-	csrPEM, err := w.buildCSR(r)
+	csrEvidence, err := w.csrEvidence(r)
 	if err != nil {
 		return err
 	}
@@ -632,7 +641,13 @@ func requestsLeaf(ctx context.Context, name, withToken string) error {
 	if err != nil {
 		return err
 	}
-	evidence, err := w.evidenceOver(r, reportData[:], r.evidence)
+	// The journal read after the later quote serves both: a list may run
+	// ahead of a quote but never lag it.
+	evidence, extensions, err := w.evidenceOver(r, reportData[:], r.evidence)
+	if err != nil {
+		return err
+	}
+	csrPEM, err := w.buildCSR(r, csrEvidence, extensions)
 	if err != nil {
 		return err
 	}
@@ -640,6 +655,9 @@ func requestsLeaf(ctx context.Context, name, withToken string) error {
 		"challenge": base64.StdEncoding.EncodeToString(r.challenge),
 		"evidence":  evidence,
 		"csr":       string(csrPEM),
+	}
+	if extensions != nil {
+		req["runtime_extensions"] = extensions
 	}
 	if withToken != "" {
 		token, err := r.sandboxToken()

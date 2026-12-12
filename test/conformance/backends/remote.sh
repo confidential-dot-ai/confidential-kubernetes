@@ -257,17 +257,30 @@ attestation_socket() {
     esac
 }
 
+# One agent round trip takes the quote and then reads the node's
+# measured-policy journal beside the socket, so the journal never lags the
+# quote and the challenge loses no second round trip: the status, the answer
+# as base64, then the journal.
 evidence() {
-    local socket body out
+    local socket body script out rc=0 status answer journal
     socket="$(attestation_socket "$1" "$2")" || return
     body="$(mktemp)"
     jq -n --arg rd "$3" '{report_data: $rd}' >"$body"
-    local rc=0
-    out="$(requester_request "$1" "$2" POST http://localhost/attest "$body" "$socket")" || rc=$?
+    script="$(embed "$body" /tmp/.agent-body)"
     rm -f "$body"
+    script+="s=\$(curl $(shq -sk --max-time 30 -o /tmp/.agent-evidence -w '%{http_code}' \
+        -H 'Content-Type: application/json' --data-binary @/tmp/.agent-body \
+        --unix-socket "$socket" -X POST http://localhost/attest)); echo \"\$s\"; "
+    script+="base64 /tmp/.agent-evidence 2>/dev/null | tr -d '\n'; echo; "
+    script+="f=$(shq "$(dirname "$socket")/measured-policies"); [ ! -e \"\$f\" ] || cat \"\$f\""
+    out="$(agent_run "$1" "$2" "$REQUESTER_CONTAINER" "$script")" || rc=$?
     [ "$rc" != "$UNSUPPORTED" ] || return "$UNSUPPORTED"
-    [ "$(head -1 <<<"$out")" = 200 ] || { echo "backend: attestation service: $out" >&2; return 1; }
-    tail -n +2 <<<"$out"
+    [ "$rc" = 0 ] || { echo "backend: evidence in $1/$2 exited $rc: $out" >&2; return 1; }
+    status="$(sed -n 1p <<<"$out")"
+    answer="$(sed -n 2p <<<"$out" | base64 -d 2>/dev/null)" || answer=""
+    journal="$(tail -n +3 <<<"$out")"
+    [ "$status" = 200 ] || { echo "backend: attestation service: $status $answer" >&2; return 1; }
+    jq -c --arg j "$journal" '. + {measured_policies: $j}' <<<"$answer"
 }
 
 evidence_signed() { echo yes; }

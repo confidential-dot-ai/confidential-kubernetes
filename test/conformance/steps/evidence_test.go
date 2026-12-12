@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/cucumber/godog"
@@ -102,6 +103,38 @@ func TestEvidenceEnvelopeKeepsPlatformAndEvidence(t *testing.T) {
 		if _, err := evidenceEnvelope([]byte(bad)); err == nil {
 			t.Errorf("%s: got an envelope, want an error", bad)
 		}
+	}
+}
+
+// TDX evidence comes with the journal's digests in extend order; an empty
+// journal lists none, evidence of another platform needs none, and TDX
+// evidence without the journal is the backend's error.
+func TestRuntimeExtensions(t *testing.T) {
+	a, b := "sha256:"+strings.Repeat("a", 64), "sha256:"+strings.Repeat("b", 64)
+	answer := func(platform teetypes.PlatformType, journal *string) []byte {
+		m := map[string]any{"platform": platform, "evidence": map[string]string{}}
+		if journal != nil {
+			m["measured_policies"] = *journal
+		}
+		out, err := json.Marshal(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	text, empty := a+"\n"+b+"\n", ""
+	got, err := runtimeExtensions(answer(teetypes.PlatformTDX, &text))
+	if err != nil || len(got) != 2 || got[0] != a || got[1] != b {
+		t.Errorf("got %v, %v; want [%s %s]", got, err, a, b)
+	}
+	if got, err := runtimeExtensions(answer(teetypes.PlatformTDX, &empty)); err != nil || got != nil {
+		t.Errorf("an empty journal: got %v, %v; want nil", got, err)
+	}
+	if got, err := runtimeExtensions(answer(teetypes.PlatformSNP, nil)); err != nil || got != nil {
+		t.Errorf("SEV-SNP: got %v, %v; want nil", got, err)
+	}
+	if _, err := runtimeExtensions(answer(teetypes.PlatformTDX, nil)); err == nil {
+		t.Error("TDX without measured_policies: got no error")
 	}
 }
 
