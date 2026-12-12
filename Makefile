@@ -29,11 +29,14 @@ install:
 
 # --- c8s multi-mode binary (the canonical artifact each per-role image
 # COPYs in). Per-role Dockerfiles set ENTRYPOINT ["/c8s", "<name>"].
+#
+# -trimpath keeps the build machine's paths out of every binary below, so the
+# same clean checkout and Go version build the same bytes on any runner.
 
 build-c8s:
 	@mkdir -p $(BUILD_DIR)
 	CGO_ENABLED=0 \
-		go build -ldflags="$(LDFLAGS)" \
+		go build -trimpath -ldflags="$(LDFLAGS)" \
 		-o $(BUILD_DIR)/c8s ./cmd/c8s
 	@echo "Built $(BUILD_DIR)/c8s"
 
@@ -43,7 +46,7 @@ build-c8s:
 build-c8s-node:
 	@mkdir -p $(BUILD_DIR)
 	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
-		go build -tags c8s_node \
+		go build -trimpath -tags c8s_node \
 		-ldflags="-s -w -X $(MODULE)/internal/version.Version=$(VERSION)" \
 		-o $(BUILD_DIR)/c8s-node ./cmd/c8s
 	@echo "Built $(BUILD_DIR)/c8s-node"
@@ -53,7 +56,7 @@ build-c8s-node:
 build-get-cert:
 	@mkdir -p $(BUILD_DIR)
 	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
-		go build -ldflags="-s -w -X $(MODULE)/internal/version.Version=$(VERSION)" \
+		go build -trimpath -ldflags="-s -w -X $(MODULE)/internal/version.Version=$(VERSION)" \
 		-o $(BUILD_DIR)/get-cert ./cmd/get-cert
 	@echo "Built $(BUILD_DIR)/get-cert"
 
@@ -62,7 +65,7 @@ build-get-cert:
 build-armtls-mesh:
 	@mkdir -p $(BUILD_DIR)
 	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
-		go build -ldflags="-s -w -X $(MODULE)/internal/version.Version=$(VERSION)" \
+		go build -trimpath -ldflags="-s -w -X $(MODULE)/internal/version.Version=$(VERSION)" \
 		-o $(BUILD_DIR)/armtls-mesh ./cmd/armtls-mesh
 	@echo "Built $(BUILD_DIR)/armtls-mesh"
 
@@ -71,7 +74,7 @@ build-armtls-mesh:
 build-nri-image-policy:
 	@mkdir -p $(BUILD_DIR)
 	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
-		go build -ldflags="-s -w -X $(MODULE)/internal/version.Version=$(VERSION)" \
+		go build -trimpath -ldflags="-s -w -X $(MODULE)/internal/version.Version=$(VERSION)" \
 		-o $(BUILD_DIR)/nri-image-policy ./cmd/nri-image-policy
 	@echo "Built $(BUILD_DIR)/nri-image-policy"
 
