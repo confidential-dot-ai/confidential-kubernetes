@@ -14,6 +14,21 @@ import (
 	"github.com/confidential-dot-ai/attestation-go/attestation/teetypes"
 )
 
+// evidenceEnvelope keeps the {platform, evidence} envelope a requester sends,
+// as pkg/attestclient does: an attestation service's /attest answer may carry
+// more, such as the collateral it attached, which the Trust Authority's
+// attest request refuses.
+func evidenceEnvelope(answer []byte) ([]byte, error) {
+	var env teetypes.AttestationEvidence
+	if err := json.Unmarshal(answer, &env); err != nil {
+		return nil, err
+	}
+	if env.Platform == "" || len(env.Evidence) == 0 {
+		return nil, fmt.Errorf("no platform or no evidence")
+	}
+	return json.Marshal(env)
+}
+
 // withMeasurement is the {platform, evidence} envelope with edit applied to
 // its launch measurement: an SEV-SNP report's MEASUREMENT or a TDX quote's
 // MRTD, the rest of the report or quote as it was.

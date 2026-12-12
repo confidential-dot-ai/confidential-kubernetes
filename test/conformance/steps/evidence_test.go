@@ -83,6 +83,28 @@ func tdxQuote(t *testing.T, ev json.RawMessage) string {
 	return e.Quote
 }
 
+// An /attest answer sends only the envelope on: the collateral an attestation
+// service attaches is a field the Trust Authority's attest request refuses.
+func TestEvidenceEnvelopeKeepsPlatformAndEvidence(t *testing.T) {
+	answer := []byte(`{"platform":"snp","evidence":{"attestation_report":"AA=="},"collateral":[{"url":"u","body":"b"}]}`)
+	out, err := evidenceEnvelope(answer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(out, &fields); err != nil {
+		t.Fatal(err)
+	}
+	if len(fields) != 2 || string(fields["platform"]) != `"snp"` || string(fields["evidence"]) != `{"attestation_report":"AA=="}` {
+		t.Errorf("got %s, want only the platform and the evidence", out)
+	}
+	for _, bad := range []string{`not json`, `{"evidence":{}}`, `{"platform":"snp"}`} {
+		if _, err := evidenceEnvelope([]byte(bad)); err == nil {
+			t.Errorf("%s: got an envelope, want an error", bad)
+		}
+	}
+}
+
 func TestWithMeasurementSkipsOtherPlatforms(t *testing.T) {
 	env := envelopeOf(t, teetypes.PlatformType("azure-snp"), map[string]string{"hcl_report": "AA=="})
 	if _, err := withMeasurement(env, func([]byte) {}); !errors.Is(err, godog.ErrSkip) {
