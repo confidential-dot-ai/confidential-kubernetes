@@ -232,7 +232,9 @@ ta_restart_with() { return "$UNSUPPORTED"; }
 # ta-guest image of the release this checkout is. Its unit fixes some flags;
 # the rest keep the default the release's c8s CLI prints. Any other TA (one
 # under Kata runs its operator's command) answers unsupported, as does a
-# secrets quota on a replica set, whose store generates no secret. Empty for
+# secrets quota on a replica set, whose store generates no secret. That
+# includes a TA whose ha block names one endpoint: it keeps the quota, but
+# /ha/status does not tell it apart, so its quota scenario skips. Empty for
 # a flag with no default printed.
 ta_arg() {
     local unit="$C8S_ROOT/images/ta-guest/ta/mkosi.extra/etc/systemd/system/ta.service" v
