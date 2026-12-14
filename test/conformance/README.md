@@ -196,6 +196,14 @@ revision. A workload backend is a pod of `tenant-app` running
 which holds the pod's leaf and terminates the router's armTLS: it answers
 every request with the request target and headers it received.
 
+A Trust Authority replica set takes an allowlist or route manifest write only
+as a chain entry and answers one over its route 409, so the remote backend
+reports such a write unsupported without sending it. There, a write a
+scenario only builds on ("the operator has written", a manifest the router
+applies, the restore after the scenario) goes through `allowlist_put` or
+`routes_put` instead, and a scenario that asserts the answer to a write over
+the route is skipped.
+
 The Pod CVM sentences drive the operator's provider against a cloud API the
 backend scripts: `cloud_behaviour` sets how it answers, and `cloud_calls` and
 `cloud_instances` are what the steps judge the provider by. The steps create

@@ -183,10 +183,21 @@ func (w *world) restoreRoutes(before routesRead) error {
 		m["revision"] = json.RawMessage(strconv.FormatUint(now.next, 10))
 		body = mustJSON(m)
 	}
-	if err := w.operatorWrite(w.routesWrite(body, "")); err != nil {
+	if err := w.storeRoutes(body); err != nil {
 		return err
 	}
 	return w.taAnswered(http.StatusNoContent, "restoring the route manifest")
+}
+
+// storeRoutes is the operator's write of a route manifest the scenario builds
+// on, which a replica set takes through the backend (routes_put).
+func (w *world) storeRoutes(body []byte) error {
+	return w.operatorPrecondition(w.routesWrite(body, ""), func() error {
+		return withBodyFile(body, func(path string) error {
+			_, err := w.be.call("routes_put", path)
+			return err
+		})
+	})
 }
 
 // manifest is a route manifest at revision routing hosts, valid since an
@@ -270,13 +281,14 @@ func operatorWritesManifest(ctx context.Context, tense string) error {
 	if err != nil {
 		return err
 	}
-	if err := w.operatorWrite(w.routesWrite(mustJSON(w.appManifest(r.next, closedBackend())), "")); err != nil {
+	body := mustJSON(w.appManifest(r.next, closedBackend()))
+	if tense != "has written" {
+		return w.operatorWrite(w.routesWrite(body, ""))
+	}
+	if err := w.storeRoutes(body); err != nil {
 		return err
 	}
-	if tense == "has written" {
-		return w.taAnswered(http.StatusNoContent, "stored")
-	}
-	return nil
+	return w.taAnswered(http.StatusNoContent, "stored")
 }
 
 func callerSendsManifest(ctx context.Context) error {
@@ -360,7 +372,7 @@ func (w *world) applyRoutes(hosts map[string]any) error {
 	}
 	probe := w.routeHost("applied-" + strconv.FormatUint(r.next, 10))
 	hosts[probe] = prefixRoute("/", closedWorkload())
-	if err := w.operatorWrite(w.routesWrite(mustJSON(manifest(r.next, hosts)), "")); err != nil {
+	if err := w.storeRoutes(mustJSON(manifest(r.next, hosts))); err != nil {
 		return err
 	}
 	if err := w.taAnswered(http.StatusNoContent, "the route manifest to apply"); err != nil {

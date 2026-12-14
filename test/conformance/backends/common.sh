@@ -458,6 +458,11 @@ allowlist_request() { ta_request "$@"; }
 allowlist_put() { allowlist_replace "$1" "$2"; }
 allowlist_delete() { allowlist_replace "$1" ""; }
 
+# routes_put <manifest-file>: store the operator's route manifest where the
+# TA takes no write over its route. Elsewhere the steps write over the route,
+# so this is unsupported.
+routes_put() { return "$UNSUPPORTED"; }
+
 # allowlist_replace <name> [<entry-file>]: write the served document with the
 # entry in the file put under name, or with name removed when no file is given.
 # The harness is the only writer, so a 412 is a harness fault, not a race.
@@ -622,14 +627,28 @@ router_headers() {
 # served the request. Each call is bounded, so a wedged apiserver cannot hang
 # the failed step that reads it.
 router_logs() {
-    local selector pods p
+    local selector pods p out tried=0 undialled=0
     selector="$(kubectl --request-timeout=30s -n "$ROUTER_NS" get deploy "$ROUTER_DEPLOY" -o json |
         jq -r '.spec.selector.matchLabels | to_entries | map("\(.key)=\(.value)") | join(",")')" || return
     pods="$(kubectl --request-timeout=30s -n "$ROUTER_NS" get pods -l "$selector" -o name)" || return
     for p in $pods; do
+        tried=$((tried + 1))
         echo "# $p"
-        kubectl --request-timeout=30s -n "$ROUTER_NS" logs "$p" -c ta-attest --tail=200 2>&1 || true
+        if ! out="$(kubectl --request-timeout=30s -n "$ROUTER_NS" logs "$p" -c ta-attest --tail=200 2>&1)" &&
+            kubelet_undialled "$out"; then
+            undialled=$((undialled + 1))
+        fi
+        printf '%s\n' "$out"
     done
+    # Unsupported only when no router pod's log could be read at all.
+    [ "$tried" = 0 ] || [ "$undialled" != "$tried" ] || return "$UNSUPPORTED"
+}
+
+# kubelet_undialled <kubectl error>: whether it is the API server's own words
+# for a kubelet it could not dial, and no other error that happens to name
+# the port.
+kubelet_undialled() {
+    grep -Eq '^Error from server: Get "https://[^"]+:10250/containerLogs/[^"]+": dial ' <<<"$1"
 }
 
 # Off a node image the configuration is a ConfigMap, mounted directly or
