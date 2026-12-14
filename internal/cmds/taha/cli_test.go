@@ -93,8 +93,8 @@ func TestRunningIn(t *testing.T) {
 	}
 }
 
-// A resolution needs every replica, and never drops an entry this CLI
-// acknowledged (a done one: TestDoneOnDropped).
+// A resolution needs every replica and one halted on the fork, and never
+// drops an entry this CLI acknowledged (a done one: TestDoneOnDropped).
 func TestPlanResolution(t *testing.T) {
 	keep, drop := cdschain.Hash{1}, cdschain.Hash{2}
 	forkOn := func(mine, theirs cdschain.Hash, done ...cdschain.Head) *haapi.Status {
@@ -113,6 +113,7 @@ func TestPlanResolution(t *testing.T) {
 		{"drops the acknowledged head", []*haapi.Status{forkOn(keep, drop), forkOn(drop, keep), {}}, nil, drop, "acknowledged"},
 		{"keeps the acknowledged chain", []*haapi.Status{forkOn(keep, drop), forkOn(drop, keep), {}}, nil, keep, ""},
 		{"keeps an unseen entry", []*haapi.Status{forkOn(cdschain.Hash{3}, drop), {}, {}}, nil, cdschain.Hash{}, "neither"},
+		{"no replica is halted", []*haapi.Status{{}, {}, {}}, nil, cdschain.Hash{}, "no replica is halted"},
 	} {
 		got, err := planResolution(tc.statuses, 5, keep, tc.lost, tc.ackedAt)
 		if tc.want == "" && (err != nil || got != drop) {
