@@ -125,7 +125,7 @@ func (p *verifyPlan) pinsLaunchMeasurement() bool {
 // register mismatch would obscure that the policy was inapplicable.
 func requireTDXForRegisterPins(platform string, pins rtmrPins) error {
 	if pins.any() && !isTDX(platform) {
-		return fmt.Errorf("an RTMR pin (--image-manifest / --expected-rtmr3 / --operator-pkey) is set but the evidence platform is %q: runtime measurement registers exist only on TDX, so this policy cannot be enforced against %q evidence", platform, platform)
+		return fmt.Errorf("an RTMR pin (--image-manifest / --rtmr / --operator-pkey) is set but the evidence platform is %q: runtime measurement registers exist only on TDX, so this policy cannot be enforced against %q evidence", platform, platform)
 	}
 	return nil
 }
