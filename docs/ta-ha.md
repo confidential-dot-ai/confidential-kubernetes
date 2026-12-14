@@ -141,7 +141,9 @@ Notes on the rules:
 - Raising the build floor means writing an `accepted` set without the old builds. `c8s ta ha raise-floor` does that.
 - Until the first `nodes` entry, a replica certifies the launch file's `nodes`. After one, `/attest`, the sandbox-digests callback and `/measurements` all follow the newest entry.
 - A `nodes` entry replaces the whole set: removing an image means writing the set without it. The set must still name an image.
-- A measured Pod launch key is no node or operator authority ([armTLS](armtls.md)). A `nodes` or `operator-keys` entry naming one is refused when submitted, and a replica whose chain's node images name one certifies no node.
+- A measured Pod launch key is no node or operator authority ([armTLS](armtls.md)). A replica checks this against the Pod launch keys of its own launch file, which every accepted build shares.
+  - A `nodes` or `operator-keys` entry naming one is refused when submitted, and a replica whose chain's node images name one certifies no node.
+  - A replica refuses a genesis, a handoff, and a chain from the store or a peer, in which the operator keys name one after any entry, even when a later entry removes that key. See [Failures](#failures).
 - There is no log key. A head is vouched for by the replica that serves it over attested TLS.
 - Gossip is signed with member keys.
 
@@ -463,6 +465,9 @@ After a `raise-floor`, a new worker needs a fresh worker document: an old one pi
 | store withholds from a replica that takes writes before gossip reaches it | its write can take a seq the set already took: at most one write is done, the replicas that see both halt, `resolve`. The host can halt the set this way at any time |
 | store accepts two swaps at one seq | at most one of the writes is done (two majorities intersect); the replicas that see both halt; `resolve` |
 | a store head that does not verify (or claims a huge seq) | refused, bounded work |
+| the store, or a peer's answer, extends the replica's chain with an entry after which the operator keys name a Pod launch key | the replica adopts the entries before it and stops there; no halt. While the store's head is at or past such an entry, its reads, issuance and writes refuse (a write gets 503), and `c8s ta ha status` names the entry's seq under `store_error`. It serves again once the store's head is an entry it holds. A peer's answer that carries such an entry does not count toward the majority. An entry at a seq the replica holds with another hash is a fork instead, as above |
+| a genesis in which the operator keys name a Pod launch key | refused; the replica stays pending and takes a corrected genesis |
+| a handoff of a chain in which the operator keys name a Pod launch key | refused; the replica holds no chain and waits for a handoff it accepts |
 | all replicas lost | the CA key is gone: re-root with a new cluster ID and re-pinned node launch documents |
 
 Accepted windows and residuals:

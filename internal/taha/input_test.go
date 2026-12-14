@@ -290,6 +290,44 @@ func TestInputCacheUsesPreSubmissionHead(t *testing.T) {
 	}
 }
 
+// A policy input behind a store head this replica refuses waits: the
+// unchanged artifact is applied once the store's head is one the replica holds.
+func TestInputRetriesBehindARefusedStoreHead(t *testing.T) {
+	s := newSet(t, 1)
+	forbidden := newKey(t)
+	s.node(0).cfg.Writers = refusing(forbidden)
+	s.bootstrap()
+	store, _ := inputStore(t, s)
+	// No rounds: a background read of the refused head, adopted after the
+	// input lands at its seq, would be a fork.
+	s.node(0).cancel()
+	time.Sleep(T)
+	ctx := context.Background()
+	head := s.node(0).State().Head
+	e, _ := s.policyEntry(head, "app")
+	raw, _ := e.Encode()
+	setInput(t, store, raw)
+	// A writer no replica checked puts a refused operator-keys entry at the head.
+	badPEM, _ := cdschain.PublicKeyPEM(&forbidden.PublicKey)
+	refused := operatorKeys(t, s.operator, head.Hash, head.Seq+1, s.opPEM+badPEM)
+	data, _ := refused.Encode()
+	held, _ := store.GetHead(ctx)
+	moved, _ := json.Marshal(cdschain.Head{V: head.V, Cluster: head.Cluster, Seq: head.Seq + 1, Hash: refused.Hash()})
+	if err := errors.Join(store.PutEntry(ctx, refused.Hash(), data), store.CASHead(ctx, held, moved)); err != nil {
+		t.Fatal(err)
+	}
+	p := inputPoller{name: "policy-input"}
+	if got, retry := p.poll(ctx, s.node(0).Replica); got.outcome != "unconfirmed" || !retry {
+		t.Fatalf("the refused store head rejected the input: %+v, retry=%v", got, retry)
+	}
+	if moved, _ = store.GetHead(ctx); store.CASHead(ctx, moved, held) != nil {
+		t.Fatal("the store head did not move back")
+	}
+	if got, retry := p.poll(ctx, s.node(0).Replica); got.outcome != "confirmed" || retry {
+		t.Fatalf("the unchanged input did not recover: %+v, retry=%v", got, retry)
+	}
+}
+
 func TestInputConfirmationOutlivesInputReadDeadline(t *testing.T) {
 	s := newSetWithStoreTimeout(t, 3, 10*time.Millisecond)
 	s.bootstrap()

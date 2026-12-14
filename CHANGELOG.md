@@ -15,6 +15,12 @@ changes from the commit history between their tags.
   secrets grants, `PinnedForEgress` for declared egress, or `ArgvPinned` and
   `MountsPinned` for the individual argv and mount checks.
 
+### Fixed
+- A Trust Authority replica refuses a genesis, a handoff, and a chain from the
+  store or a peer in which the operator keys name a measured Pod launch key.
+  Before, it refused only an `operator-keys` entry submitted to it.
+  [docs/ta-ha.md](docs/ta-ha.md#failures) describes what a replica does then.
+
 ## [0.140.0] - 2026-12-12
 
 ### Changed
