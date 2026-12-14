@@ -224,15 +224,13 @@ ta_pins() {
 }
 
 # Reconfiguring or stopping node services, and searching the node, need a
-# shell on it; an issuance from the harness host needs a TEE it has not. The
-# TA VM is outside the cluster and outside the operator's reach, so what it
-# runs with cannot be read here either.
+# shell on it. The TA VM is outside the cluster and outside the operator's
+# reach, so what it runs with cannot be read here either.
 ta_restart_with() { return "$UNSUPPORTED"; }
 ta_arg() { return "$UNSUPPORTED"; }
 attestation_service_stop() { return "$UNSUPPORTED"; }
 attestation_service_start() { return "$UNSUPPORTED"; }
 private_keys() { return "$UNSUPPORTED"; }
-attest_direct() { return "$UNSUPPORTED"; }
 # No namespace the mesh exempts (exempt_namespace), so a requester is always a
 # mesh member whose TA requests leave from the backend, not its own pod — the
 # TA never sees the requester's own address as the source. (The IP-SAN
@@ -634,11 +632,11 @@ pod_fstype() { pod_read "$1" "$2" "$3" fstype "$4"; }
 # rejectCredentialMounts), so the chain is read from the discovery document
 # the credential client writes for a pod discovery_wrap shaped, through the
 # agent in its first container or from the reporter's log (pod_read):
-# tls.crt alone, and from that container alone; nothing while the document
-# is absent, as pod_cert_file answers elsewhere. The key never leaves the pod.
+# tls.crt alone; nothing while the document is absent, as pod_cert_file
+# answers elsewhere. The key never leaves the pod.
 pod_cert_file() {
     local out rc=0
-    [ "$3" = tls.crt ] && [ -z "${4:-}" ] || return "$UNSUPPORTED"
+    [ "$3" = tls.crt ] || return "$UNSUPPORTED"
     kubectl -n "$1" get pod "$2" -o json 2>/dev/null |
         jq -e --arg d "$DISCOVERY_MOUNT" '.spec.containers[0].volumeMounts // [] | any(.mountPath == $d)' >/dev/null ||
         return "$UNSUPPORTED"

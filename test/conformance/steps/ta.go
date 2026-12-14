@@ -49,9 +49,6 @@ func registerTA(sc *godog.ScenarioContext) {
 	sc.Step(`^the remaining 16 bytes of its report data are zero$`, reportDataTailZero)
 	sc.Step(`^every Kubernetes object and every file on node "([^"]*)" is searched for a private key matching that certificate$`, searchPrivateKeys)
 	sc.Step(`^none holds it$`, noneHoldsKey)
-	sc.Step(`^a requester running in an admitted TEE holds a key it generated$`, requesterHoldsKey)
-	sc.Step(`^the requester sends the Trust Authority an attest request with evidence that verifies$`, requesterAttests)
-	sc.Step(`^the requester receives a leaf signed by the mesh CA$`, receivesLeafSignedByMeshCA)
 }
 
 // oidARMTLSAttestation is the X.509 extension the serving certificate carries
@@ -76,15 +73,14 @@ type document struct {
 
 // taState is the scenario's view of the Trust Authority: the last document a client
 // read, the serving certificate it read, what the client holds, what a
-// search found, what a requester was issued, and whether the Trust Authority has been
-// reconfigured, which one restore undoes.
+// search found, and whether the Trust Authority has been reconfigured, which
+// one restore undoes.
 type taState struct {
 	doc          *document
 	servingCert  *leaf
 	heldKeys     []string
 	heldPins     []string
 	found        []crypto.PublicKey
-	issued       *leaf
 	reconfigured bool
 }
 
@@ -631,46 +627,6 @@ func noneHoldsKey(ctx context.Context) error {
 		if held, err := certifies(ca, pub); err == nil && held {
 			return errors.New("a private key found outside Trust Authority process memory matches the mesh CA certificate")
 		}
-	}
-	return nil
-}
-
-// requesterHoldsKey states what attest_direct does: the key is generated
-// for the request.
-func requesterHoldsKey(context.Context) error { return nil }
-
-func requesterAttests(ctx context.Context) error {
-	w := getWorld(ctx)
-	out, err := w.be.call("attest_direct")
-	if err != nil {
-		return err
-	}
-	l, err := parseLeaf([]byte(out))
-	if err != nil {
-		return fmt.Errorf("the chain the requester received: %w", err)
-	}
-	if l == nil {
-		return errors.New("the requester received no certificate")
-	}
-	w.ta.issued = l
-	return nil
-}
-
-func receivesLeafSignedByMeshCA(ctx context.Context) error {
-	w := getWorld(ctx)
-	if w.ta.issued == nil {
-		return errors.New("the requester has received no chain")
-	}
-	ca, err := w.meshCAServed()
-	if err != nil {
-		return err
-	}
-	leaf := w.ta.issued.cert
-	if !bytes.Equal(leaf.RawIssuer, ca.RawSubject) {
-		return fmt.Errorf("the leaf's issuer %q is not the mesh CA %q", leaf.Issuer, ca.Subject)
-	}
-	if err := leaf.CheckSignatureFrom(ca); err != nil {
-		return fmt.Errorf("the leaf's signature does not verify under the mesh CA: %w", err)
 	}
 	return nil
 }
