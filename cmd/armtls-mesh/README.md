@@ -22,14 +22,16 @@ and packet rules.
 
 ## Build
 
+This directory holds the role's Dockerfile; the command ships in the unified `c8s` binary (`internal/cmds/armtlsmesh`):
+
 ```bash
-CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o armtls-mesh ./cmd/armtls-mesh
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o c8s ./cmd/c8s
 ```
 
 ## Usage
 
 ```bash
-armtls-mesh \
+./c8s armtls-mesh \
   --cert-path /etc/c8s/certs/tls.crt \
   --key-path /etc/c8s/certs/tls.key \
   --ca-path /etc/c8s/certs/ca.crt
