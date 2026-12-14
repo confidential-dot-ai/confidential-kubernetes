@@ -3,7 +3,6 @@ package nriimagepolicy
 import (
 	"context"
 	"fmt"
-	"slices"
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/allowlist"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/workloadclaims"
@@ -16,8 +15,9 @@ import (
 // (nodetcb.go), host ports aside, and records the grant for the runtime
 // wrapper's floor (nodeservicegrants.go). The control plane writes the pod, so
 // two rules hold it to what the entry leaves: the container runs alone in its
-// pod, and one pod of that entry runs on the node. A pod CVM admits no node
-// service. See docs/allowlist-and-capabilities.md.
+// pod, and one pod on the node runs a node service. The second rule goes by the
+// node-service mark, not the entry's name, which a release may change. A pod
+// CVM admits no node service. See docs/allowlist-and-capabilities.md.
 
 // nodeServiceRule names the rule in a refusal's log and audit record.
 const nodeServiceRule = "node_service"
@@ -64,8 +64,8 @@ func (p *plugin) nodeServiceRefusal(snap *policySnapshot, observed observedConta
 	if other, found := notAdmittedBy(admitted[sandboxID], service.Entry); found {
 		return fmt.Errorf("a node service runs alone in its pod: node service %q runs beside the container admitted as %s", service.Entry, other.digest)
 	}
-	if holder := sandboxHolding(admitted, sandboxID, service.Entry); holder != "" {
-		return fmt.Errorf("a node service runs in one pod on the node: node service %q runs in sandbox %s", service.Entry, holder)
+	if holder, held := sandboxHolding(admitted, sandboxID); holder != "" {
+		return fmt.Errorf("a node service runs in one pod on the node: node service %q cannot start while node service %q runs in sandbox %s", service.Entry, held, holder)
 	}
 	// Two containers of one launch share a record, so the running containers
 	// tell a second copy of the node service from the container being judged.
@@ -150,23 +150,18 @@ func nodeServiceIn(containers []admittedContainer) string {
 	return ""
 }
 
-// sandboxHolding is the sandbox other than this one with a container admitted
-// by entry, "" when none has one.
-func sandboxHolding(admitted map[string][]admittedContainer, sandboxID, entry string) string {
+// sandboxHolding is the sandbox other than this one with a container a
+// node-service entry admitted, and that entry; "" when none has one.
+func sandboxHolding(admitted map[string][]admittedContainer, sandboxID string) (string, string) {
 	for id, containers := range admitted {
 		if id == sandboxID {
 			continue
 		}
-		if admitsAny(containers, entry) {
-			return id
+		if entry := nodeServiceIn(containers); entry != "" {
+			return id, entry
 		}
 	}
-	return ""
-}
-
-// admitsAny reports whether entry admitted one of these containers.
-func admitsAny(containers []admittedContainer, entry string) bool {
-	return slices.ContainsFunc(containers, func(c admittedContainer) bool { return c.entry == entry })
+	return "", ""
 }
 
 // noteNodeService records a node service's grant for the runtime wrapper's

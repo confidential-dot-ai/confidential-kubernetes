@@ -552,3 +552,149 @@ func TestAnAppliedDocumentEndsAPodPastItsExits(t *testing.T) {
 		})
 	}
 }
+
+// A container starting again in the sandbox of a pod holding exits is admitted
+// only while its entry still declares every one of them, whether or not the
+// pod was deleted after the narrowing that ended it.
+func TestARestartInPlaceNeedsTheExitsItsEntryStillDeclares(t *testing.T) {
+	const pinned = `{"digest":"` + collectorDigest + `","command":{"policy":"exact","argv":["/run"]},"args":{"policy":"deny"},"env":{"policy":"deny"}}`
+	collector := func(egress string) *allowlist.Allowlist {
+		t.Helper()
+		doc, err := allowlist.ParseServedJSON([]byte(`{"schema":"c8s.allowlist/v1","workloads":{"collector":{"containers":[` + pinned + `],"egress":[` + egress + `]}}}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return doc
+	}
+	const (
+		host    = `{"cidr":"203.0.113.7/32","port":443}`
+		subnet  = `{"cidr":"203.0.113.0/24","port":443}`
+		another = `{"cidr":"198.51.100.7/32","port":443}`
+	)
+	for _, tc := range []struct {
+		name     string
+		granted  string
+		applied  string
+		refusing string
+	}{
+		{name: "the same exits", granted: host, applied: host},
+		{name: "widened", granted: host, applied: subnet + "," + another},
+		{name: "narrowed to another address", granted: host, applied: another, refusing: "[{203.0.113.7/32 443}]"},
+		{name: "another port", granted: host, applied: `{"cidr":"203.0.113.7/32","port":8443}`, refusing: "[{203.0.113.7/32 443}]"},
+		{name: "a held range narrowed to one address", granted: subnet, applied: host, refusing: "[{203.0.113.0/24 443}]"},
+		{name: "one of two exits dropped", granted: host + "," + another, applied: host, refusing: "[{198.51.100.7/32 443}]"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, _ := newCachedPlugin(&config{Policy: enforcing}, collector(tc.granted))
+			p.SetReady()
+			p.inventory = newAdmissionInventory(t.TempDir())
+			p.containerd = &fakeContainerd{stop: func(context.Context, string) error { return nil }}
+			ignored := make(chan struct{}, 1)
+			p.deletePod = func(context.Context, *api.PodSandbox) error {
+				ignored <- struct{}{}
+				return nil
+			}
+			pod := meshPod("default", "collector", testNetNS)
+			p.inventory.recordSandbox(pod.GetId())
+			p.mesh.pods[pod.GetId()] = &protectedPod{netns: testNamespace(), kubeNamespace: "default"}
+			p.mesh.extend = func(podNamespace, meshPolicy, string, []exit) error { return nil }
+			p.mesh.nodeAddress = func() (netip.Addr, error) { return netip.MustParseAddr("10.0.2.15"), nil }
+			first := makeCtrWithImageArgs(pod.GetId(), "collector", "registry/repo@"+collectorDigest, []string{"/run"})
+			if err := p.StartContainer(t.Context(), pod, first); err != nil {
+				t.Fatal(err)
+			}
+
+			target := nodeTarget{store: p.policy, recheckRunning: p.recheckRunning}
+			if err := target.replace(t.Context(), collector(tc.applied), 2); err != nil {
+				t.Fatal(err)
+			}
+			if tc.refusing != "" {
+				<-ignored
+			}
+
+			restarted := makeCtrWithImageArgs(pod.GetId(), "collector", "registry/repo@"+collectorDigest, []string{"/run"})
+			restarted.Id = "collector-restarted-id"
+			err := p.StartContainer(t.Context(), pod, restarted)
+			if tc.refusing == "" {
+				if err != nil {
+					t.Fatalf("StartContainer = %v, want the restart admitted", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), "no longer declares") || !strings.Contains(err.Error(), tc.refusing) {
+				t.Fatalf("StartContainer = %v, want a refusal naming %s", err, tc.refusing)
+			}
+		})
+	}
+}
+
+// A platform role container starting again in the sandbox of a pod holding
+// exits is held to the same judgment as the recheck: it starts only while the
+// allowlist still grants those exits.
+func TestARoleRestartInPlaceNeedsTheExitsTheSandboxHolds(t *testing.T) {
+	const pinned = `{"digest":"` + collectorDigest + `","command":{"policy":"exact","argv":["/run"]},"args":{"policy":"deny"},"env":{"policy":"deny"}}`
+	document := func(workloads string) *allowlist.Allowlist {
+		t.Helper()
+		doc, err := allowlist.ParseServedJSON([]byte(`{"schema":"c8s.allowlist/v1","workloads":{` + workloads + `}}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return doc
+	}
+	const (
+		withExit    = `"collector":{"containers":[` + pinned + `],"egress":[{"cidr":"203.0.113.7/32","port":443}]}`
+		withoutExit = `"collector":{"containers":[` + pinned + `]}`
+		elsewhere   = `"collector":{"containers":[` + pinned + `],"egress":[{"cidr":"198.51.100.7/32","port":443}]}`
+		otherEntry  = `"other":{"containers":[` + pinned + `],"egress":[{"cidr":"203.0.113.7/32","port":443}]}`
+	)
+	roleArgv := []string{"/c8s", "get-cert"}
+	for _, tc := range []struct {
+		name     string
+		granted  string
+		applied  string
+		refusing string
+	}{
+		{name: "the same exits", granted: withExit, applied: withExit},
+		{name: "no exits held", granted: withoutExit, applied: elsewhere},
+		{name: "narrowed", granted: withExit, applied: elsewhere, refusing: "no longer declares"},
+		{name: "entry removed", granted: withExit, applied: otherEntry, refusing: "removed entry"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &config{Policy: enforcing, Allowlist: allowlistConfig{Base: roleBase(t, pushDigestB, allowlist.RoleCredentials, roleArgv)}}
+			p, _ := newCachedPlugin(cfg, document(tc.granted))
+			p.SetReady()
+			p.inventory = newAdmissionInventory(t.TempDir())
+			p.containerd = &fakeContainerd{stop: func(context.Context, string) error { return nil }}
+			p.deletePod = func(context.Context, *api.PodSandbox) error { return nil }
+			pod := meshPod("default", "collector", testNetNS)
+			p.inventory.recordSandbox(pod.GetId())
+			p.mesh.pods[pod.GetId()] = &protectedPod{netns: testNamespace(), kubeNamespace: "default"}
+			p.mesh.extend = func(podNamespace, meshPolicy, string, []exit) error { return nil }
+			p.mesh.nodeAddress = func() (netip.Addr, error) { return netip.MustParseAddr("10.0.2.15"), nil }
+			workload := makeCtrWithImageArgs(pod.GetId(), "collector", "registry/repo@"+collectorDigest, []string{"/run"})
+			if err := p.StartContainer(t.Context(), pod, workload); err != nil {
+				t.Fatal(err)
+			}
+			target := nodeTarget{store: p.policy, recheckRunning: p.recheckRunning}
+			if err := target.replace(t.Context(), document(tc.applied), 2); err != nil {
+				t.Fatal(err)
+			}
+
+			imageRef := "registry/repo@" + pushDigestB
+			sidecar := makeCtrWithImageArgs(pod.GetId(), "get-cert", imageRef, roleArgv)
+			if role := p.roleOf(p.observedLaunch(t.Context(), p.observeContainer(t.Context(), pod, sidecar, imageRef))); role != allowlist.RoleCredentials {
+				t.Fatalf("roleOf = %q, want %q", role, allowlist.RoleCredentials)
+			}
+			err := p.bindExits(t.Context(), pod, sidecar, imageRef)
+			if tc.refusing == "" {
+				if err != nil {
+					t.Fatalf("bindExits = %v, want the role container admitted", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.refusing) {
+				t.Fatalf("bindExits = %v, want a refusal containing %q", err, tc.refusing)
+			}
+		})
+	}
+}
