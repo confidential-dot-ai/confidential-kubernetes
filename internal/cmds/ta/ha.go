@@ -30,6 +30,7 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/secrets"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/taconfig"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/taha"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/yamlutil"
 	pkgallowlist "github.com/confidential-dot-ai/confidential-kubernetes/pkg/allowlist"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/armtls"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/attestclient"
@@ -111,6 +112,8 @@ func startHA(ctx context.Context, cfg config, mesh *issuer.MeshCA, store *allowl
 		Validate:       func(b cdschain.Body) error { return validateEntry(b, cfg.measured.PodImages, mesh, store) },
 		WarnBytes:      cfg.ha.warnBytes,
 		WarnEntries:    cfg.ha.warnEntries,
+		VerifyEvidence: verifyEvidence(cfg.attestationApiURL),
+		LaunchChain:    launchChain,
 	}, chainStore)
 	if err != nil {
 		return nil, err
@@ -345,6 +348,55 @@ func validateRoutes(b cdschain.Body, mesh *issuer.MeshCA, store *allowlist.Store
 		return allowlist.ErrRevisionNotGreater
 	}
 	return nil
+}
+
+// verifyEvidence checks an evidence envelope attestReportData wrote against
+// pins and report data, through this replica's attestation API as a peer's
+// armTLS evidence is.
+func verifyEvidence(attestationAPI string) func(context.Context, armtls.Pins, []byte, []byte) error {
+	client := armtls.NewAttestationClient(attestationAPI)
+	return func(ctx context.Context, pins armtls.Pins, evidence, reportData []byte) error {
+		policy := remote.Policy(pins)
+		if len(policy.Images) == 0 && len(policy.Measurements) == 0 {
+			return armtls.ErrUnpinned
+		}
+		var envelope teetypes.AttestationEvidence
+		if err := json.Unmarshal(evidence, &envelope); err != nil {
+			return fmt.Errorf("evidence envelope: %w", err)
+		}
+		policy.ExpectedReportData = reportData
+		_, err := client.VerifyEvidence(ctx, envelope, policy)
+		return err
+	}
+}
+
+// workerSchema is worker.SchemaVersion: a command package is not imported
+// here (test/workflows).
+const workerSchema = "c8s-worker/v1"
+
+// launchChain is the ta.chain pin of a worker document. It reads only the
+// fields it needs: a node holds the rest of the document to its own rules.
+func launchChain(launchFile []byte) (string, error) {
+	tree, err := yamlutil.DecodeTree(launchFile)
+	if err != nil {
+		return "", err
+	}
+	var doc struct {
+		SchemaVersion string `yaml:"schemaVersion"`
+		TA            struct {
+			Chain string `yaml:"chain"`
+		} `yaml:"ta"`
+	}
+	if err := tree.Decode(&doc); err != nil {
+		return "", err
+	}
+	switch {
+	case doc.SchemaVersion != workerSchema:
+		return "", fmt.Errorf("the launch file is no %s worker document", workerSchema)
+	case doc.TA.Chain == "":
+		return "", errors.New("the worker document pins no chain entry (ta.chain)")
+	}
+	return doc.TA.Chain, nil
 }
 
 // ownBuildPasses holds this replica's own serving certificate to one build's

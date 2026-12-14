@@ -77,6 +77,8 @@ type set struct {
 	forge func(slot int, n *Note) *ecdsa.PrivateKey
 	// unslotted boots replicas that are not told their slot.
 	unslotted bool
+	// policy signs the policy entries of a chain with policy keys.
+	policy *ecdsa.PrivateKey
 }
 
 func endpoints(n int) []string {
@@ -154,9 +156,13 @@ func (s *set) boot(slot int, b string) *node {
 				return false, errors.New("no answer")
 			}
 			return m == n.build, nil
-		}, Attest: func(_ context.Context, reportData []byte) ([]byte, error) {
+		},
+		Attest: func(_ context.Context, reportData []byte) ([]byte, error) {
 			return fakeEvidence(measurementOf(n.build), reportData), nil
 		},
+		VerifyEvidence: verifyFakeEvidence,
+		// A test node launch file is its ta.chain pin.
+		LaunchChain: func(launchFile []byte) (string, error) { return string(launchFile), nil },
 	}, s.store)
 	if err != nil {
 		s.t.Fatal(err)

@@ -7,14 +7,22 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/confidential-dot-ai/attestation-go/attestation/snp"
+	"github.com/confidential-dot-ai/attestation-go/attestation/teetypes"
+	"github.com/confidential-dot-ai/attestation-go/remote"
 	"github.com/confidential-dot-ai/attestation-go/remote/mockapi"
 	"github.com/confidential-dot-ai/attestation-go/runtimemeasure"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/taconfig"
@@ -182,11 +190,11 @@ func TestRunRefusesAPolicyKeyChainWithLongRouterLeaves(t *testing.T) {
 		storeTimeout: time.Second,
 	}
 	stub := newStubAttestationApi(t, testLaunchDigest)
-	cfg.attestationApiURL = stub.URL()
 	verdict := mockapi.PassingVerdict(testLaunchDigest)
 	binding := runtimemeasure.HostData(document)
 	verdict.Claims.InitData = binding[:]
 	stub.SetVerdict(verdict)
+	cfg.attestationApiURL = reportDataAPI(t, stub)
 	base, client := startRunServer(t, cfg)
 	t.Cleanup(client.CloseIdleConnections)
 
@@ -200,6 +208,9 @@ func TestRunRefusesAPolicyKeyChainWithLongRouterLeaves(t *testing.T) {
 	}
 	var pending taha.Pending
 	fetchJSON(t, client, base+taha.GenesisPath, &pending)
+	if len(pending.Evidence) == 0 {
+		t.Fatalf("GET %s served no genesis evidence", taha.GenesisPath)
+	}
 	payload, err := json.Marshal(cdschain.Genesis{
 		Endpoints:    []string{endpoint},
 		Members:      []string{pending.Member},
@@ -210,7 +221,7 @@ func TestRunRefusesAPolicyKeyChainWithLongRouterLeaves(t *testing.T) {
 			Version:      "v1.0.0",
 		}},
 		PolicyKeys: policyPEM,
-		Evidence:   []cdschain.Evidence{{Slot: 0, Evidence: []byte(`{"test":true}`)}},
+		Evidence:   []cdschain.Evidence{{Slot: 0, Evidence: pending.Evidence}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -243,4 +254,60 @@ func TestRunRefusesAPolicyKeyChainWithLongRouterLeaves(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+}
+
+// reportDataAPI fronts stub, whose verdict is fixed, with a /verify that
+// matches the expected report data against the data its fake SNP evidence
+// carries, as genesis evidence verification needs.
+func reportDataAPI(t *testing.T, stub *mockapi.Stub) string {
+	t.Helper()
+	upstream, err := url.Parse(stub.URL())
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := httputil.NewSingleHostReverseProxy(upstream)
+	mux := http.NewServeMux()
+	mux.Handle("/", proxy)
+	mux.HandleFunc("POST /verify", func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		var req remote.VerifyRequest
+		var evidence snp.SnpEvidence
+		if err := json.Unmarshal(body, &req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if err := json.Unmarshal(req.Evidence, &evidence); err != nil {
+			http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+			return
+		}
+		report, err := base64.StdEncoding.DecodeString(evidence.AttestationReport)
+		if err != nil || len(report) < snp.ReportDataOffset+64 {
+			http.Error(w, "malformed report", http.StatusUnprocessableEntity)
+			return
+		}
+		match := req.Params == nil || bytes.HasPrefix(report[snp.ReportDataOffset:snp.ReportDataOffset+64], req.Params.ExpectedReportData)
+		resp, err := http.Post(stub.URL()+"/verify", "application/json", bytes.NewReader(body))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		defer resp.Body.Close()
+		var verdict remote.VerifyResponse
+		if err := json.NewDecoder(resp.Body).Decode(&verdict); err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		if !match {
+			verdict.Result.ReportDataMatch = teetypes.Ptr(false)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(verdict)
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	return srv.URL
 }

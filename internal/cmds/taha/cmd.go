@@ -25,6 +25,8 @@ type options struct {
 	retryFor  time.Duration
 	// genesisPin binds verified reads even when the cluster has a local record.
 	genesisPin string
+	// resolvePolicyKey is resolve --policy-key, "" when unset.
+	resolvePolicyKey string
 	// persist replaces fileutil.WriteAtomicDurable in tests.
 	persist func(path string, data []byte, mode os.FileMode) error
 }
