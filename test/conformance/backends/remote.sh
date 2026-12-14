@@ -224,16 +224,33 @@ ta_pins() {
 
 # Reconfiguring or stopping node services, and searching the node, need a
 # shell on it. The TA VM is outside the cluster and outside the operator's
-# reach, so what it runs with cannot be read here either.
+# reach, so it cannot be restarted with other flags.
 ta_restart_with() { return "$UNSUPPORTED"; }
-ta_arg() { return "$UNSUPPORTED"; }
+
+# ta_arg <flag>: the value the TA runs with, named from the release rather
+# than read from the TA, and only with C8S_TA_GUEST=release: the TA runs the
+# ta-guest image of the release this checkout is. Its unit fixes some flags;
+# the rest keep the default the release's c8s CLI prints. Any other TA (one
+# under Kata runs its operator's command) answers unsupported, as does a
+# secrets quota on a replica set, whose store generates no secret. That
+# includes a TA whose ha block names one endpoint: it keeps the quota, but
+# /ha/status does not tell it apart, so its quota scenario skips. Empty for
+# a flag with no default printed.
+ta_arg() {
+    local unit="$C8S_ROOT/images/ta-guest/ta/mkosi.extra/etc/systemd/system/ta.service" v
+    [ "${C8S_TA_GUEST:-}" = release ] && [ -r "$unit" ] || return "$UNSUPPORTED"
+    case "$1" in secrets-max-paths*) ! ta_replica_set || return "$UNSUPPORTED" ;; esac
+    v="$(sed -nE "s/^[[:space:]]*--$1=([^[:space:]\\\\]+).*/\1/p" "$unit" | tail -1)"
+    [ -n "$v" ] || v="$(c8s ta --help 2>&1 | sed -nE "s/^[[:space:]]*--$1 .*\(default ([^)]+)\)\$/\1/p" | tail -1)"
+    printf '%s\n' "$v"
+}
 attestation_service_stop() { return "$UNSUPPORTED"; }
 attestation_service_start() { return "$UNSUPPORTED"; }
 private_keys() { return "$UNSUPPORTED"; }
 # No namespace the mesh exempts (exempt_namespace), so a requester is always a
 # mesh member whose TA requests leave from the backend, not its own pod — the
 # TA never sees the requester's own address as the source. (The IP-SAN
-# scenarios already skip earlier here anyway, on ta_arg.)
+# scenarios that turn binding on skip earlier here anyway, on ta_restart_with.)
 requester_source_is_own_address() { return "$UNSUPPORTED"; }
 
 # The node's local attestation service, over the socket the plugin binds into
