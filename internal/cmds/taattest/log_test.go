@@ -456,6 +456,22 @@ func TestPublicationRefreshesEachDocument(t *testing.T) {
 			wantLogStatus:      http.StatusBadGateway,
 			wantEvidenceStatus: http.StatusBadGateway,
 		},
+		{
+			name:               "chain_no_replica_set_from_the_start",
+			before:             taState{chain: 3, failing: taha.ChainPath},
+			after:              taState{chain: 3, head: 2, failing: taha.ChainPath},
+			failStatus:         http.StatusNotFound,
+			wantLogStatus:      http.StatusNotFound,
+			wantEvidenceStatus: http.StatusNotFound,
+		},
+		{
+			name:               "chain_serves_nothing_from_the_start",
+			before:             taState{chain: 3, failing: taha.ChainPath},
+			after:              taState{chain: 3, head: 2, failing: taha.ChainPath},
+			failStatus:         http.StatusServiceUnavailable,
+			wantLogStatus:      http.StatusServiceUnavailable,
+			wantEvidenceStatus: http.StatusServiceUnavailable,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -469,9 +485,11 @@ func TestPublicationRefreshesEachDocument(t *testing.T) {
 			}
 			srv := NewServer(Config{Routes: testRouter{State: routing.NewState(routing.StateConfig{MeshCAs: noMeshCAs})}, Bindings: NewBindings(), Log: ta, PublishRoutes: true})
 			h := srv.Handler()
+			var retryAfter string
 			get := func(path string) (int, string) {
 				rec := httptest.NewRecorder()
 				h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+				retryAfter = rec.Header().Get("Retry-After")
 				return rec.Code, rec.Body.String()
 			}
 			set(tt.before, 1)
@@ -491,6 +509,9 @@ func TestPublicationRefreshesEachDocument(t *testing.T) {
 			if tt.wantEvidenceStatus != 0 {
 				if code != tt.wantEvidenceStatus {
 					t.Errorf("GET %s = %d %q, want %d", caEvidencePath, code, body, tt.wantEvidenceStatus)
+				}
+				if code == http.StatusServiceUnavailable && retryAfter != "5" {
+					t.Errorf("GET %s = 503 with Retry-After %q, want 5", caEvidencePath, retryAfter)
 				}
 				return
 			}
