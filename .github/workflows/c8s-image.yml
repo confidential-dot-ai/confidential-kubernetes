@@ -91,8 +91,7 @@ jobs:
       github.event_name == 'workflow_dispatch' ||
       (github.event.workflow_run.conclusion == 'success' &&
        github.event.workflow_run.head_repository.full_name == github.repository &&
-       (github.event.workflow_run.event == 'push' ||
-        github.event.workflow_run.event == 'workflow_dispatch') &&
+       github.event.workflow_run.event == 'push' &&
        github.event.workflow_run.head_branch == 'main')
     runs-on: the-machine
     timeout-minutes: 45
@@ -160,8 +159,7 @@ jobs:
       github.event_name == 'workflow_dispatch' ||
       (github.event.workflow_run.conclusion == 'success' &&
        github.event.workflow_run.head_repository.full_name == github.repository &&
-       (github.event.workflow_run.event == 'push' ||
-        github.event.workflow_run.event == 'workflow_dispatch') &&
+       github.event.workflow_run.event == 'push' &&
        github.event.workflow_run.head_branch == 'main')
     # 16-core hosted larger runner;
     # scales to 100 concurrent jobs, 600G disk.
@@ -211,11 +209,6 @@ jobs:
           CONFOS_REF_OVERRIDE: ${{ inputs.confos_ref }}
         run: |
           set -euo pipefail
-          bash c8s/.github/scripts/pin-manifest.sh export \
-            --manifest c8s/.github/build-pins.json \
-            --domain node-image \
-            --format github-env \
-            --confos-override "$CONFOS_REF_OVERRIDE" >> "$GITHUB_ENV"
           bash c8s/.github/scripts/pin-manifest.sh export \
             --manifest c8s/.github/build-pins.json \
             --domain node-image \
@@ -721,7 +714,7 @@ jobs:
           {
             echo "### ${TEE} confidential worker image"
             tr ',' '\n' <<< "$PUSHED_TAGS" | sed "s|^|- \`${IMAGE}:|; s|\$|\`|"
-            echo "- confos ref: \`${CONFOS_REF}\`"
+            echo "- confos ref: \`${{ steps.pins.outputs.confos }}\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
   ta-image:
@@ -734,8 +727,7 @@ jobs:
       (github.event_name == 'workflow_dispatch' ||
        (github.event.workflow_run.conclusion == 'success' &&
         github.event.workflow_run.head_repository.full_name == github.repository &&
-        (github.event.workflow_run.event == 'push' ||
-         github.event.workflow_run.event == 'workflow_dispatch') &&
+        github.event.workflow_run.event == 'push' &&
         github.event.workflow_run.head_branch == 'main'))
     runs-on: the-machine
     timeout-minutes: 120
