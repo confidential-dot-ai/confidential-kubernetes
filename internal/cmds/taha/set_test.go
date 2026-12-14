@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -36,14 +37,28 @@ import (
 )
 
 // liveReplica is one genesis-pending replica over a memory store, served over
-// plaintext HTTP, and the operator key file its launch file names.
+// plaintext HTTP, and the operator key file its launch file names. The
+// store's head reads fail while storeDown is set.
 type liveReplica struct {
-	replica  *haapi.Replica
-	store    *haapi.Memory
-	url      string
-	endpoint string
-	key      *ecdsa.PrivateKey
-	keyPath  string
+	replica   *haapi.Replica
+	store     *haapi.Memory
+	storeDown *atomic.Bool
+	url       string
+	endpoint  string
+	key       *ecdsa.PrivateKey
+	keyPath   string
+}
+
+type faultyMemory struct {
+	*haapi.Memory
+	down atomic.Bool
+}
+
+func (f *faultyMemory) GetHead(ctx context.Context) ([]byte, error) {
+	if f.down.Load() {
+		return nil, errors.New("connection refused")
+	}
+	return f.Memory.GetHead(ctx)
 }
 
 func newLiveReplica(t *testing.T) *liveReplica {
@@ -73,7 +88,7 @@ func newLiveReplica(t *testing.T) *liveReplica {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store := haapi.NewMemory()
+	store := &faultyMemory{Memory: haapi.NewMemory()}
 	replica, err := haapi.New(haapi.Config{
 		Cluster:      "lane",
 		Endpoints:    []string{endpoint},
@@ -97,7 +112,7 @@ func newLiveReplica(t *testing.T) *liveReplica {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	go replica.Run(ctx)
-	return &liveReplica{replica: replica, store: store, url: srv.URL, endpoint: endpoint, key: key, keyPath: keyPath}
+	return &liveReplica{replica: replica, store: store.Memory, storeDown: &store.down, url: srv.URL, endpoint: endpoint, key: key, keyPath: keyPath}
 }
 
 func (l *liveReplica) options() *options {
@@ -159,6 +174,52 @@ func TestGenesisStartsThePendingReplicas(t *testing.T) {
 	}
 	if err := o.genesis(context.Background(), &out, []string{l.url}, "other", "v1.0.0", pin, ""); err == nil {
 		t.Fatal("a genesis for another cluster was posted")
+	}
+}
+
+// A replica whose store read fails reports that it serves nothing: a write
+// through --endpoints passes it over, and its status passes no check for a
+// serving head, as verify-policy and observe-policy make it.
+func TestCommandsPassOverAReplicaWhoseStoreFails(t *testing.T) {
+	ctx := context.Background()
+	pin := []byte(testutil.TAPinDocument(testutil.TestMeasurement, "schemaVersion: c8s-ta/v1"))
+	var faulty *liveReplica
+	var history *policyHistory
+	var urls []string
+	o := &options{}
+	for slot := range 2 {
+		l := newLiveReplica(t)
+		if err := l.options().genesis(ctx, io.Discard, []string{l.url}, "lane", "v1.0.0", pin, ""); err != nil {
+			t.Fatal(err)
+		}
+		state := l.waitServing(t)
+		if slot == 0 {
+			faulty, history = l, &policyHistory{state: state}
+		}
+		server := testutil.NewARMTLSServer(t, l.replica.Handler(func(*http.Request, []byte, []*ecdsa.PublicKey) error { return nil }))
+		urls = append(urls, server.URL)
+		o.endpoints = append(o.endpoints, strings.TrimPrefix(server.URL, "https://"))
+	}
+	o.MeasurementsConfig = testutil.TAPinFile(t)
+	o.Verifier, o.Timeout, o.DirectTA = testutil.ApproveAll(), 5*time.Second, true
+	if w, err := o.connection(ctx); err != nil || w.url != urls[0] {
+		t.Fatalf("negative control: the write target before the fault: %+v %v", w, err)
+	}
+
+	faulty.storeDown.Store(true)
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		if w, err := o.connection(ctx); err == nil && w.url == urls[1] {
+			break
+		} else if time.Now().After(deadline) {
+			t.Fatalf("the write target during the fault: %+v %v, want %s", w, err, urls[1])
+		}
+	}
+	status, err := o.status(ctx, urls[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := history.checkServingHead(*status); err == nil || !strings.Contains(err.Error(), "not serving") {
+		t.Fatalf("the serving-head check during the fault: %v, status %+v", err, status)
 	}
 }
 

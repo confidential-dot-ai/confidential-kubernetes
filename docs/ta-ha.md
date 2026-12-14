@@ -295,6 +295,7 @@ The clients that do this: get-cert, the sidecars, allowlist-proxy, ta-attest and
 
 Notes:
 - Every command takes `--endpoints`; a write goes through the first replica that serves. `--url` names one replica instead.
+- In `status`, `serving` is absent while the replica serves and otherwise gives the reason, a store it cannot read included. The replica reads no store to answer: it reports the last store read it finished. It starts one about every T/2 and waits out a slow one (`--ha-store-timeout`), so `serving` can trail the store by that timeout or more, after a new store credential too. `store_error` is that read's failure alone.
 - A set that a majority of the members' running builds are not in is refused without `--force` (U2).
 - `accept-image` and `raise-floor` re-read the chain and retry a write another write beat (409) for up to `--retry-for` (default 1m).
 - `c8s allowlist` and `c8s routes` write to a replica set as chain entries. A replica answers the old `PUT /allowlist` and `PUT /routes` with 409. `c8s secrets put` and `c8s secrets delete` write `secret` entries (see Secrets); `PUT /secrets` is checked like its `/ha` requests under the operator keys its chain names, from the genesis on.
@@ -459,13 +460,13 @@ After a `raise-floor`, a new worker needs a fresh worker document: an old one pi
 |---|---|
 | one replica (a minority) dies or is cut off | the others serve; a replacement at its endpoint joins by handoff and writes its member entry |
 | fewer than a majority reachable | every replica refuses (503 "unconfirmed") |
-| store unreachable | reads, issuance and writes refuse; no halt |
+| store unreachable, or no store credential yet | reads, issuance and writes refuse; no halt. The replica's status gives a reason under `serving` until a store read succeeds: a node confirms no head with it and keeps the pins it holds, and `verify-policy`, `observe-policy` and a write through `--endpoints` do not take it for a serving replica |
 | store wiped or rolled back | written forward from replica memory, the head moving every 64 entries so a re-seed cut short keeps its progress; after a failure the next attempt waits (250 ms, doubling to 10 s); no replica serves below what it holds |
 | store withholds from a minority | that replica adopts newer entries from its peers within about T and writes its store forward (a WARN, not a halt). It refuses a write (503) while a member's latest gossip names a head above the store head it read |
 | store withholds from a replica that takes writes before gossip reaches it | its write can take a seq the set already took: at most one write is done, the replicas that see both halt, `resolve`. The host can halt the set this way at any time |
 | store accepts two swaps at one seq | at most one of the writes is done (two majorities intersect); the replicas that see both halt; `resolve` |
 | a store head that does not verify (or claims a huge seq) | refused, bounded work |
-| the store, or a peer's answer, extends the replica's chain with an entry after which the operator keys name a Pod launch key | the replica adopts the entries before it and stops there; no halt. While the store's head is at or past such an entry, its reads, issuance and writes refuse (a write gets 503), and `c8s ta ha status` names the entry's seq under `store_error`. It serves again once the store's head is an entry it holds. A peer's answer that carries such an entry does not count toward the majority. An entry at a seq the replica holds with another hash is a fork instead, as above |
+| the store, or a peer's answer, extends the replica's chain with an entry after which the operator keys name a Pod launch key | the replica adopts the entries before it and stops there; no halt. While the store's head is at or past such an entry, its reads, issuance and writes refuse (a write gets 503), and `c8s ta ha status` names the entry's seq under `store_error`, and under `serving` unless another reason comes first. It serves again once the store's head is an entry it holds. A peer's answer that carries such an entry does not count toward the majority. An entry at a seq the replica holds with another hash is a fork instead, as above |
 | a genesis in which the operator keys name a Pod launch key | refused; the replica stays pending and takes a corrected genesis |
 | a handoff of a chain in which the operator keys name a Pod launch key | refused; the replica holds no chain and waits for a handoff it accepts |
 | all replicas lost | the CA key is gone: re-root with a new cluster ID and re-pinned node launch documents |
