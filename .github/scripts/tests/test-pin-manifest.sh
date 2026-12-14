@@ -80,6 +80,10 @@ exported=$(bash "$script" export --manifest "$source_manifest" \
   --confos-override refs/heads/measurement-check)
 grep -Fxq 'confos=refs/heads/measurement-check' <<<"$exported" ||
   fail "safe confos override was not exported"
+grep -Fxq 'attest=2222222222222222222222222222222222222222' <<<"$exported" ||
+  fail "github-output export omitted attest ref"
+grep -Fxq 'mkosi=3333333333333333333333333333333333333333' <<<"$exported" ||
+  fail "github-output export omitted mkosi ref"
 expect_failure bash "$script" export --manifest "$source_manifest" \
   --domain node-image --format github-env \
   --confos-override $'main\nINJECTED=value'

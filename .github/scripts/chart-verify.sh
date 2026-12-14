@@ -40,7 +40,6 @@ common_set=(
   --set image.tag=ci
   --set attestationApi.image.tag=ci
   --set armtlsMesh.image.tag=ci
-  --set nriImagePolicy.image.tag=ci
   --set nriImagePolicy.image.digest=sha256:aaaa000000000000000000000000000000000000000000000000000000000000
   # The chart refuses to render a release that names no TA.
   --set-string ta.address=10.9.9.9:8443
