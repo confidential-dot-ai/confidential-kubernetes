@@ -89,7 +89,10 @@ func (t *trickleReader) Read(p []byte) (int, error) {
 func newTunnelServer(t *testing.T, router Router) *Server {
 	t.Helper()
 	srv := NewServer(Config{Routes: router})
-	srv.sessions[liveSession] = establishedSession{createdAt: time.Now(), lastUsed: time.Now()}
+	now := time.Now()
+	if err := srv.addSession(liveSession, sessionAt("client:live", now, now)); err != nil {
+		t.Fatal(err)
+	}
 	return srv
 }
 

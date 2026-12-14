@@ -445,7 +445,10 @@ func TestSessionlessFloodCannotDenyALiveSession(t *testing.T) {
 // name a bucket of its own.
 func TestTunnelKeyChargesOnlyLiveSessions(t *testing.T) {
 	srv, _, _ := newMeteredTestServer(t)
-	srv.sessions["live"] = establishedSession{createdAt: time.Now(), lastUsed: time.Now()}
+	now := time.Now()
+	if err := srv.addSession("live", sessionAt("client:live", now, now)); err != nil {
+		t.Fatal(err)
+	}
 
 	req := httptest.NewRequest(http.MethodPost, "/", nil)
 	req.RemoteAddr = "127.0.0.1:5555"
@@ -555,7 +558,7 @@ func TestRefusedAttestPQMintsNoEvidence(t *testing.T) {
 
 	const client = "client:203.0.113.7"
 	for i := range maxSessionsPerClient {
-		if err := srv.addSession(client, fmt.Sprintf("held-%d", i), establishedSession{createdAt: time.Now(), lastUsed: time.Now()}); err != nil {
+		if err := srv.addSession(fmt.Sprintf("held-%d", i), sessionAt(client, time.Now(), time.Now())); err != nil {
 			t.Fatalf("filling the client to its bound: %v", err)
 		}
 	}
@@ -598,9 +601,7 @@ func TestAttestPQRefusesOnceEveryHolderIsAtTheFloor(t *testing.T) {
 		t.Fatalf("refused attest-pq minted %d reports, want 0", got-minted)
 	}
 
-	srv.mu.Lock()
-	held := len(srv.sessions)
-	srv.mu.Unlock()
+	held := srv.sessionCount()
 	if held != maxSessions {
 		t.Fatalf("pool holds %d sessions, want %d", held, maxSessions)
 	}
@@ -636,7 +637,7 @@ func TestSessionBoundHoldsUnderConcurrency(t *testing.T) {
 	srv, _, _ := newMeteredTestServer(t)
 
 	for i := range maxSessionsPerClient - 1 {
-		if err := srv.addSession(client, fmt.Sprintf("held-%d", i), establishedSession{lastUsed: time.Now()}); err != nil {
+		if err := srv.addSession(fmt.Sprintf("held-%d", i), sessionAt(client, time.Time{}, time.Now())); err != nil {
 			t.Fatalf("filling to one under the bound: %v", err)
 		}
 	}
@@ -650,7 +651,7 @@ func TestSessionBoundHoldsUnderConcurrency(t *testing.T) {
 			go func(i int) {
 				defer wg.Done()
 				<-start
-				if err := srv.addSession(client, fmt.Sprintf("racer-%d-%d", round, i), establishedSession{lastUsed: time.Now()}); err == nil {
+				if err := srv.addSession(fmt.Sprintf("racer-%d-%d", round, i), sessionAt(client, time.Time{}, time.Now())); err == nil {
 					accepted.Add(1)
 				}
 			}(i)
@@ -714,14 +715,14 @@ func TestSessionsAreBoundedPerClient(t *testing.T) {
 	const client = "client:203.0.113.7"
 
 	for i := range maxSessionsPerClient {
-		if err := srv.addSession(client, "session-"+strconv.Itoa(i), establishedSession{lastUsed: time.Now()}); err != nil {
+		if err := srv.addSession("session-"+strconv.Itoa(i), sessionAt(client, time.Time{}, time.Now())); err != nil {
 			t.Fatalf("session %d under the bound: %v", i, err)
 		}
 	}
-	if err := srv.addSession(client, "one-too-many", establishedSession{lastUsed: time.Now()}); err == nil {
+	if err := srv.addSession("one-too-many", sessionAt(client, time.Time{}, time.Now())); err == nil {
 		t.Fatal("a client opened more sessions than its bound")
 	}
-	if err := srv.addSession("client:198.51.100.9", "other-client", establishedSession{lastUsed: time.Now()}); err != nil {
+	if err := srv.addSession("other-client", sessionAt("client:198.51.100.9", time.Time{}, time.Now())); err != nil {
 		t.Fatalf("session for a client holding none: %v", err)
 	}
 }
@@ -741,7 +742,7 @@ const (
 func TestOneAddressMayHoldACrowdsWorthOfSessions(t *testing.T) {
 	srv, _, _ := newMeteredTestServer(t)
 	for i := range entitledSessions {
-		if err := srv.addSession("client:203.0.113.7", fmt.Sprintf("session-%d", i), establishedSession{lastUsed: time.Now()}); err != nil {
+		if err := srv.addSession(fmt.Sprintf("session-%d", i), sessionAt("client:203.0.113.7", time.Time{}, time.Now())); err != nil {
 			t.Fatalf("session %d of one address: %v", i, err)
 		}
 	}
@@ -753,13 +754,11 @@ func TestTheStoresHoldAFleet(t *testing.T) {
 	srv, _, _ := newMeteredTestServer(t)
 	for i := range entitledStore {
 		client := fmt.Sprintf("client:%d", i%64)
-		if err := srv.addSession(client, fmt.Sprintf("session-%d", i), establishedSession{lastUsed: time.Now()}); err != nil {
+		if err := srv.addSession(fmt.Sprintf("session-%d", i), sessionAt(client, time.Time{}, time.Now())); err != nil {
 			t.Fatalf("session %d of a fleet: %v", i, err)
 		}
 	}
-	srv.mu.Lock()
-	sessions := len(srv.sessions)
-	srv.mu.Unlock()
+	sessions := srv.sessionCount()
 	if sessions != entitledStore {
 		t.Fatalf("the store holds %d sessions, want %d", sessions, entitledStore)
 	}
@@ -770,13 +769,12 @@ func TestTheStoresHoldAFleet(t *testing.T) {
 // one in use.
 func TestEvictionPicksTheIdlestWithinAHolder(t *testing.T) {
 	now := time.Now()
-	sessions := map[string]establishedSession{
-		"busy":   {lastUsed: now},
-		"idle":   {lastUsed: now.Add(-time.Hour)},
-		"middle": {lastUsed: now.Add(-time.Minute)},
-	}
+	var sessions sync.Map
+	sessions.Store("busy", sessionAt("", time.Time{}, now))
+	sessions.Store("idle", sessionAt("", time.Time{}, now.Add(-time.Hour)))
+	sessions.Store("middle", sessionAt("", time.Time{}, now.Add(-time.Minute)))
 	held := map[string]struct{}{"busy": {}, "idle": {}, "middle": {}}
-	if got := idlestSessionOf(sessions, held); got != "idle" {
+	if got := idlestSessionOf(&sessions, held); got != "idle" {
 		t.Fatalf("idlestSessionOf = %q, want idle", got)
 	}
 }
@@ -789,8 +787,8 @@ func TestEvictionPicksTheIdlestWithinAHolder(t *testing.T) {
 func TestFloodCannotEvictAnHonestSession(t *testing.T) {
 	srv, _, _ := newMeteredTestServer(t)
 
-	honest := establishedSession{lastUsed: time.Now()}
-	if err := srv.addSession("client:honest", "honest-session", honest); err != nil {
+	honest := sessionAt("client:honest", time.Time{}, time.Now())
+	if err := srv.addSession("honest-session", honest); err != nil {
 		t.Fatal(err)
 	}
 
@@ -798,7 +796,7 @@ func TestFloodCannotEvictAnHonestSession(t *testing.T) {
 	warm := time.Now().Add(time.Minute)
 	for i := 1; i < maxSessions; i++ {
 		client := fmt.Sprintf("client:flooder-%d", i/maxSessionsPerClient)
-		if err := srv.addSession(client, fmt.Sprintf("session-%d", i), establishedSession{lastUsed: warm}); err != nil {
+		if err := srv.addSession(fmt.Sprintf("session-%d", i), sessionAt(client, time.Time{}, warm)); err != nil {
 			t.Fatalf("filling the pool at %d: %v", i, err)
 		}
 	}
@@ -807,19 +805,17 @@ func TestFloodCannotEvictAnHonestSession(t *testing.T) {
 	// its own, however idle the honest session looks next to its warm ones.
 	for i := range 4 * maxSessionsPerClient {
 		client := fmt.Sprintf("client:churn-%d", i/maxSessionsPerClient)
-		if err := srv.addSession(client, fmt.Sprintf("churn-%d", i), establishedSession{lastUsed: time.Now()}); err != nil {
+		if err := srv.addSession(fmt.Sprintf("churn-%d", i), sessionAt(client, time.Time{}, time.Now())); err != nil {
 			t.Fatalf("attacker insert %d into a full pool: %v", i, err)
 		}
-		srv.mu.Lock()
-		_, kept := srv.sessions["honest-session"]
-		srv.mu.Unlock()
+		_, kept := srv.sessions.Load("honest-session")
 		if !kept {
 			t.Fatalf("the honest session was evicted after %d attacker inserts", i+1)
 		}
 	}
 
 	srv.mu.Lock()
-	held := len(srv.sessions)
+	held := srv.numSessions
 	honestHeld := srv.sessionsBy.count("client:honest")
 	srv.mu.Unlock()
 	if held != maxSessions {
@@ -835,7 +831,7 @@ func TestFloodCannotEvictAnHonestSession(t *testing.T) {
 func fillSessions(t *testing.T, srv *Server, want int, clients func(i int) string) {
 	t.Helper()
 	for i := 0; srv.sessionCount() < want; i++ {
-		if err := srv.addSession(clients(i), fmt.Sprintf("session-%d", i), establishedSession{lastUsed: time.Now()}); err != nil {
+		if err := srv.addSession(fmt.Sprintf("session-%d", i), sessionAt(clients(i), time.Time{}, time.Now())); err != nil {
 			t.Fatalf("filling the pool at %d: %v", i, err)
 		}
 	}
@@ -844,7 +840,7 @@ func fillSessions(t *testing.T, srv *Server, want int, clients func(i int) strin
 func (s *Server) sessionCount() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return len(s.sessions)
+	return s.numSessions
 }
 
 // TestFullStoreAdmitsAClientHoldingNothing pins the admission rule from the
@@ -858,13 +854,13 @@ func TestFullStoreAdmitsAClientHoldingNothing(t *testing.T) {
 		return fmt.Sprintf("client:holder-%d", i/maxSessionsPerClient)
 	})
 
-	if err := srv.addSession("client:newcomer", "newcomer", establishedSession{lastUsed: time.Now()}); err != nil {
+	if err := srv.addSession("newcomer", sessionAt("client:newcomer", time.Time{}, time.Now())); err != nil {
 		t.Fatalf("a client holding nothing was refused by a full pool: %v", err)
 	}
 
 	srv.mu.Lock()
-	held := len(srv.sessions)
-	_, kept := srv.sessions["newcomer"]
+	held := srv.numSessions
+	_, kept := srv.sessions.Load("newcomer")
 	newcomer := srv.sessionsBy.count("client:newcomer")
 	srv.mu.Unlock()
 	if held != maxSessions {
@@ -892,12 +888,12 @@ func TestFullStoreRefusesOnceEveryHolderIsAtTheFloor(t *testing.T) {
 		t.Fatalf("pool is held by %d clients, want %d", holders, maxSessions/minShare)
 	}
 
-	if err := srv.addSession("client:newcomer", "newcomer", establishedSession{lastUsed: time.Now()}); !errors.Is(err, errStoreFull) {
+	if err := srv.addSession("newcomer", sessionAt("client:newcomer", time.Time{}, time.Now())); !errors.Is(err, errStoreFull) {
 		t.Fatalf("insert into a pool level at the floor: %v, want it refused", err)
 	}
 
 	srv.mu.Lock()
-	held := len(srv.sessions)
+	held := srv.numSessions
 	first := srv.sessionsBy.count("client:holder-0")
 	srv.mu.Unlock()
 	if held != maxSessions {
@@ -926,15 +922,15 @@ func TestFullStoreGivesUpAnEntryOnlyFromAClientOverItsShare(t *testing.T) {
 
 	before := srv.sessionsBy.count("client:hog-0") + srv.sessionsBy.count("client:hog-1") +
 		srv.sessionsBy.count("client:hog-2") + srv.sessionsBy.count("client:hog-3")
-	if err := srv.addSession("client:newcomer", "newcomer", establishedSession{lastUsed: time.Now()}); err != nil {
+	if err := srv.addSession("newcomer", sessionAt("client:newcomer", time.Time{}, time.Now())); err != nil {
 		t.Fatalf("insert into a pool with a client over its share: %v", err)
 	}
 
 	srv.mu.Lock()
-	held := len(srv.sessions)
+	held := srv.numSessions
 	after := srv.sessionsBy.count("client:hog-0") + srv.sessionsBy.count("client:hog-1") +
 		srv.sessionsBy.count("client:hog-2") + srv.sessionsBy.count("client:hog-3")
-	_, newcomerKept := srv.sessions["newcomer"]
+	_, newcomerKept := srv.sessions.Load("newcomer")
 	counted := 0
 	for client := range srv.sessionsBy.byClient {
 		counted += srv.sessionsBy.count(client)
@@ -970,7 +966,7 @@ func TestDrainStopsAtTheFloor(t *testing.T) {
 
 	const victim = "client:victim"
 	for i := range maxSessionsPerClient {
-		if err := srv.addSession(victim, fmt.Sprintf("victim-%d", i), establishedSession{lastUsed: time.Now()}); err != nil {
+		if err := srv.addSession(fmt.Sprintf("victim-%d", i), sessionAt(victim, time.Time{}, time.Now())); err != nil {
 			t.Fatalf("victim session %d: %v", i, err)
 		}
 	}
@@ -980,7 +976,7 @@ func TestDrainStopsAtTheFloor(t *testing.T) {
 	// may push the victim below the floor. The store settles well inside this,
 	// and every insert past that is a refusal re-asserting the same state.
 	for i := range 2 * maxSessions {
-		_ = srv.addSession(fmt.Sprintf("client:churn-%d", i), fmt.Sprintf("churn-%d", i), establishedSession{lastUsed: time.Now()})
+		_ = srv.addSession(fmt.Sprintf("churn-%d", i), sessionAt(fmt.Sprintf("client:churn-%d", i), time.Time{}, time.Now()))
 
 		srv.mu.Lock()
 		held := srv.sessionsBy.count(victim)
@@ -1006,15 +1002,15 @@ func TestDrainStopsAtTheFloor(t *testing.T) {
 func TestSessionIdIsNeverOverwritten(t *testing.T) {
 	srv, _, _ := newMeteredTestServer(t)
 
-	if err := srv.addSession("client:first", "shared-id", establishedSession{lastUsed: time.Now()}); err != nil {
+	if err := srv.addSession("shared-id", sessionAt("client:first", time.Time{}, time.Now())); err != nil {
 		t.Fatal(err)
 	}
-	if err := srv.addSession("client:second", "shared-id", establishedSession{lastUsed: time.Now()}); err == nil {
+	if err := srv.addSession("shared-id", sessionAt("client:second", time.Time{}, time.Now())); err == nil {
 		t.Fatal("a second client took a session id already in the pool")
 	}
 
 	srv.mu.Lock()
-	held := len(srv.sessions)
+	held := srv.numSessions
 	second := srv.sessionsBy.count("client:second")
 	srv.mu.Unlock()
 	if held != 1 {
@@ -1118,7 +1114,7 @@ func TestAttestPQRefusesWhenTheClientIsAtItsBound(t *testing.T) {
 	// The bucket a request through the front door is charged to.
 	const client = "client:203.0.113.7"
 	for i := range maxSessionsPerClient {
-		if err := srv.addSession(client, fmt.Sprintf("held-%d", i), establishedSession{lastUsed: time.Now()}); err != nil {
+		if err := srv.addSession(fmt.Sprintf("held-%d", i), sessionAt(client, time.Time{}, time.Now())); err != nil {
 			t.Fatalf("filling the client to its bound: %v", err)
 		}
 	}
@@ -1215,22 +1211,22 @@ func TestSweepReleasesExpiredEntries(t *testing.T) {
 	const client = "client:203.0.113.7"
 
 	now := time.Now()
-	if err := srv.addSession(client, "idle", establishedSession{createdAt: now, lastUsed: now.Add(-2 * srv.cfg.SessionTTL)}); err != nil {
+	if err := srv.addSession("idle", sessionAt(client, now, now.Add(-2*srv.cfg.SessionTTL))); err != nil {
 		t.Fatal(err)
 	}
-	if err := srv.addSession(client, "over-age", establishedSession{createdAt: now.Add(-srv.cfg.SessionMaxAge - time.Second), lastUsed: now}); err != nil {
+	if err := srv.addSession("over-age", sessionAt(client, now.Add(-srv.cfg.SessionMaxAge-time.Second), now)); err != nil {
 		t.Fatal(err)
 	}
-	if err := srv.addSession(client, "fresh", establishedSession{createdAt: now, lastUsed: now}); err != nil {
+	if err := srv.addSession("fresh", sessionAt(client, now, now)); err != nil {
 		t.Fatal(err)
 	}
 
 	srv.sweep()
 
 	srv.mu.Lock()
-	sessions := len(srv.sessions)
+	sessions := srv.numSessions
 	held := srv.sessionsBy.count(client)
-	_, freshKept := srv.sessions["fresh"]
+	_, freshKept := srv.sessions.Load("fresh")
 	srv.mu.Unlock()
 	if sessions != 1 || held != 1 || !freshKept {
 		t.Fatalf("sweep left %d sessions counted %d (fresh kept: %v), want only the fresh one", sessions, held, freshKept)
@@ -1244,7 +1240,7 @@ func TestMaintainSweepsAndStopsWithItsContext(t *testing.T) {
 	srv, _, _ := newMeteredTestServer(t)
 	srv.sweepEvery = 5 * time.Millisecond
 
-	if err := srv.addSession("client:x", "stale", establishedSession{createdAt: time.Now(), lastUsed: time.Now().Add(-time.Hour)}); err != nil {
+	if err := srv.addSession("stale", sessionAt("client:x", time.Now(), time.Now().Add(-time.Hour))); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1256,9 +1252,7 @@ func TestMaintainSweepsAndStopsWithItsContext(t *testing.T) {
 	}()
 
 	waitFor(t, "the expired session to be swept", func() bool {
-		srv.mu.Lock()
-		defer srv.mu.Unlock()
-		return len(srv.sessions) == 0
+		return srv.sessionCount() == 0
 	})
 
 	cancel()
@@ -1276,7 +1270,7 @@ func TestServeRunsMaintenance(t *testing.T) {
 	srv, _, _ := newMeteredTestServer(t)
 	srv.sweepEvery = 5 * time.Millisecond
 
-	if err := srv.addSession("client:x", "stale", establishedSession{createdAt: time.Now(), lastUsed: time.Now().Add(-time.Hour)}); err != nil {
+	if err := srv.addSession("stale", sessionAt("client:x", time.Now(), time.Now().Add(-time.Hour))); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1288,9 +1282,7 @@ func TestServeRunsMaintenance(t *testing.T) {
 	}()
 
 	waitFor(t, "the expired session to be swept while serving", func() bool {
-		srv.mu.Lock()
-		defer srv.mu.Unlock()
-		return len(srv.sessions) == 0
+		return srv.sessionCount() == 0
 	})
 
 	cancel()

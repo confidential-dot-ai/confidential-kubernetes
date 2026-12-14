@@ -246,10 +246,13 @@ type Server struct {
 	sessionLimiter   *issuer.IPRateLimiter
 	clientLimiter    *issuer.IPRateLimiter
 
-	mu         sync.Mutex
-	sessions   map[string]establishedSession // session id -> channel
-	sessionsBy *holders                      // client -> its session ids
-	bindings   *Bindings
+	// sessions maps live session ids to *establishedSession; mutations hold mu.
+	sessions sync.Map
+
+	mu          sync.Mutex
+	numSessions int
+	sessionsBy  *holders // client -> its session ids
+	bindings    *Bindings
 	// unboundOnce logs the first attest-lb handshake without a connection
 	// identifier.
 	unboundOnce  sync.Once
@@ -300,7 +303,6 @@ func NewServer(cfg Config) *Server {
 		sweepEvery:       sweepInterval,
 		evictEvery:       limiterEvictInterval,
 		idleAfter:        limiterIdleTimeout,
-		sessions:         make(map[string]establishedSession),
 		sessionsBy:       newHolders(),
 		bindings:         cfg.Bindings,
 		published:        newPublication(cfg.Log),
@@ -404,7 +406,7 @@ func (s *Server) establishing(next http.Handler) http.Handler {
 
 // perClient rate-limits on the client alone. It wraps the session limiter on
 // the tunnel, so a request the client aggregate refuses never reaches the
-// store lock that keying on a session needs.
+// session store or session limiter.
 func (s *Server) perClient(next http.Handler) http.Handler {
 	return issuer.RateLimitBy(s.clientLimiter, clientKey, next)
 }
@@ -417,10 +419,7 @@ func (s *Server) tunnelKey(r *http.Request) string {
 	if id == "" {
 		return clientKey(r)
 	}
-	s.mu.Lock()
-	_, live := s.sessions[id]
-	s.mu.Unlock()
-	if !live {
+	if _, live := s.sessions.Load(id); !live {
 		return clientKey(r)
 	}
 	return "session:" + id
@@ -600,7 +599,7 @@ func (s *Server) handleAttestPQ(w http.ResponseWriter, r *http.Request) {
 	id := base64.RawURLEncoding.EncodeToString(sessionID)
 	now := time.Now()
 	bound := routing.Binding{RouteDigest: digest, RouterDigest: routerDigest}
-	if err := s.addSession(client, id, establishedSession{channel: channel, bound: bound, createdAt: now, lastUsed: now}); err != nil {
+	if err := s.addSession(id, newEstablishedSession(client, channel, bound, now, now)); err != nil {
 		s.refuseSession(w, err)
 		return
 	}
@@ -1021,7 +1020,7 @@ func (s *Server) tunnelIODeadline() time.Time {
 
 // admitTunnelSession returns the acquired tunnel budget's release, non-nil
 // whenever it admits.
-func (s *Server) admitTunnelSession(w http.ResponseWriter, r *http.Request, id string) (establishedSession, func(), bool) {
+func (s *Server) admitTunnelSession(w http.ResponseWriter, r *http.Request, id string) (*establishedSession, func(), bool) {
 	// A refusal before the body is read closes the connection, so net/http
 	// does not wait on the unread body.
 	refuse := func(status int, code, msg string) {
@@ -1031,11 +1030,11 @@ func (s *Server) admitTunnelSession(w http.ResponseWriter, r *http.Request, id s
 	session, ok := s.useSession(id)
 	if !ok {
 		refuse(http.StatusUnauthorized, types.ErrorCodeChannelError, "no over-encryption session")
-		return establishedSession{}, nil, false
+		return nil, nil, false
 	}
 	if r.ContentLength > tunnelBodyLimit {
 		refuse(http.StatusRequestEntityTooLarge, types.ErrorCodeChannelError, "tunnel record exceeds 8 MiB; send a smaller request")
-		return establishedSession{}, nil, false
+		return nil, nil, false
 	}
 	// Budget goes only to a request naming a live session. Anyone can open
 	// one, so the per-client share is what bounds a single client.
@@ -1046,7 +1045,7 @@ func (s *Server) admitTunnelSession(w http.ResponseWriter, r *http.Request, id s
 	release, ok := s.routes.Acquire(clientBucket(r), recordBytes)
 	if !ok {
 		refuse(http.StatusServiceUnavailable, types.ErrorCodeTunnelBusy, "too many tunnelled requests in flight")
-		return establishedSession{}, nil, false
+		return nil, nil, false
 	}
 	return session, release, true
 }
