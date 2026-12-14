@@ -142,6 +142,21 @@ REPLY=$'COMPATIBLE\n\nFine.' judge "$renamed" "$later"
 [ "$status" -eq 0 ] || fail "an earlier deletion was reported again (exit $status): $(cat "$work/report")"
 pass
 
+printf '{"api_key":"%024d"}\n' 0 >"$work/c8s/settings.json"
+flagged=$(commit "chore: config fixture")
+rm -f "$work/request"
+REPLY=unused judge "$later" "$flagged"
+[[ $status -eq 0 && $(cat "$work/report") = *"Review required"* ]] || fail "expected manual review"
+[ ! -e "$work/request" ] || fail "flagged configuration reached inference"
+pass
+
+printf 'apiKey: "%024d"\n' 0 >>"$work/ci/docs/network-ports.yaml"
+rm -f "$work/request"
+REPLY=unused judge "$docs_only" "$api_change"
+[[ $status -eq 0 && $(cat "$work/report") = *"Review required"* ]] || fail "expected contract review"
+[ ! -e "$work/request" ] || fail "flagged contract reached inference"
+pass
+
 # A contract file that confidential-inference no longer has fails the check.
 rm "$work/ci/scripts/render-allowlist.py"
 REPLY=unused judge "$docs_only" "$api_change"

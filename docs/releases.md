@@ -24,6 +24,63 @@ Releases stay on major version zero. The tooling refuses a version outside the
 [`prepare-release.sh`](../.github/scripts/prepare-release.sh) and to the
 checks in `semver-tag.yml` that accept only `v0` tags and chart versions.
 
+## Can workers keep running?
+
+Open **Actions → Compatibility → In-place update (advisory)**. For a PR,
+the check compares its head with the branch point against its target branch,
+including another branch in a stack. Before a PR opens, it uses the branch
+point against `main`, so it includes the whole stack. The check assumes
+that branch point is running.
+
+Side branches containing **Compatibility tests** run it on push without a key.
+For older branches, bring in `main` or open a PR to start a review. The
+live **Compatibility** workflow runs from `main` on PR activity or, if GitHub
+reports no PR for the branch, alongside the push tests. Find runs by PR number
+or branch name. Tags and merge-queue pushes do not trigger it.
+
+The separate **Confidential Inference (advisory)** check asks whether that
+project needs changes to adopt the PR. Neither job blocks merging, even if it fails.
+
+- **Full worker update**: replace the boot image or reboot worker VMs. Workers
+  boot with the enforcer and the router's nginx files, for example.
+- **Review required**: check the cited prerequisite, migration or missing
+  evidence. Rebooting alone might not recover existing data.
+- **In-place candidate**: verify the rollout on existing workers. Compatible
+  TA, router and volumed pod rolls do not require worker VM reboots. Before
+  rolling worker pods, [publish the seed and component set](upgrade.md#3-publish-the-ta-seed-and-the-component-set).
+
+The workflow runs the [review prompt](../.github/scripts/in-place-update.md)
+and driver from the same `main` commit. If the PR changes either, the workflow,
+or how worker images are built, treat a candidate as **Review required**.
+After merge, reassess the same comparison from updated `main`.
+
+Check the target commit, branch point and cited lines in the run summary.
+If a stack parent changed, update the child branch for a fresh comparison. A failed run or **Review required**
+calls for a human decision, not necessarily a code change. Note missing evidence
+or explain disagreements in the PR. Before relying on a new reviewer or model,
+replay a known router-only change and an enforcer change. Record the commits
+and verdicts in the PR. Expect **In-place candidate** and **Full worker update**,
+respectively. A matching citation alone does not establish compatibility.
+
+CI uses `CONFIDENTIAL_INFERENCE_API_KEY` to send the diff, file inventory and
+up to six requested paths from both commits to Confidential Inference. Forks,
+Dependabot, missing keys, binary changes, over 40 paths or over 320,000 bytes
+per request need manual review. Both checks screen input before each request. The filter
+can miss secrets or flag harmless text. A flagged request stays local. Inspect
+`git diff <branch-point> <head>` using the commits in the summary, check the
+cited sources and record your decision in the PR.
+
+For a release, compare the installed and target tags, not just the release PR.
+Set `CONFIDENTIAL_INFERENCE_API_KEY` and fetch both tags in a trusted checkout:
+
+```sh
+git fetch origin tag "$INSTALLED_TAG" tag "$TARGET_TAG"
+timeout 22m python3 -I .github/scripts/in_place_update.py "$INSTALLED_TAG" "$TARGET_TAG"
+```
+
+If the reviewer cannot assess the comparison, it prints only a verdict and a
+short reason. If `timeout` ends the process (exit 124), review manually.
+
 ## Cut a release
 
 [CHANGELOG.md](../CHANGELOG.md) collects the changes since the last release

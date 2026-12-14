@@ -1,0 +1,97 @@
+name: Compatibility
+run-name: >-
+  Compatibility for ${{ github.event.pull_request.number && format('PR #{0}', github.event.pull_request.number) || github.event.workflow_run.head_branch }}
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, edited]
+  workflow_run:
+    workflows: [Compatibility tests]
+    types: [requested]
+    branches-ignore: [main, 'gh-readonly-queue/**']
+
+permissions:
+  contents: read
+
+env:
+  BASE: ${{ github.event.pull_request.base.sha || github.sha }}
+  HEAD: ${{ github.event.pull_request.head.sha || github.event.workflow_run.head_sha }}
+
+jobs:
+  confidential-inference:
+    name: Confidential Inference (advisory)
+    if: &review >-
+      (github.event_name == 'pull_request_target'
+       && github.event.pull_request.head.repo.full_name == github.repository
+       && github.event.pull_request.user.login != 'dependabot[bot]'
+       && (github.event.action != 'edited' || github.event.changes.base.ref.from != ''))
+      || (github.event.workflow_run.event == 'push'
+          && github.event.workflow_run.head_repository.full_name == github.repository
+          && github.event.workflow_run.actor.login != 'dependabot[bot]'
+          && !contains(github.event.workflow_run.pull_requests.*.head.ref, github.event.workflow_run.head_branch))
+    concurrency:
+      group: confidential-inference-${{ github.event_name }}-${{ github.event.pull_request.number || github.event.workflow_run.head_branch }}
+      cancel-in-progress: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    continue-on-error: true
+    steps:
+      - &trusted-checkout
+        name: Check out the reviewers from the workflow commit on main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - &comparison
+        name: Resolve the branch point without checking out proposed code
+        id: comparison
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! before=$(git merge-base "$BASE" "$HEAD" 2>/dev/null); then
+            git -c credential.helper='!gh auth git-credential' fetch --no-tags origin "$BASE" "$HEAD" || true
+            if ! before=$(git merge-base "$BASE" "$HEAD"); then
+              echo '### Review required: comparison unavailable.' >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+          fi
+          echo "before=$before" >> "$GITHUB_OUTPUT"
+          echo "Target: $BASE. Comparing branch point $before to $HEAD." >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.comparison.outputs.before != ''
+        with:
+          repository: confidential-dot-ai/confidential-inference
+          path: confidential-inference
+          persist-credentials: false
+
+      - name: Check Confidential Inference
+        if: steps.comparison.outputs.before != ''
+        env: &review-input
+          CONFIDENTIAL_INFERENCE_API_KEY: ${{ secrets.CONFIDENTIAL_INFERENCE_API_KEY }}
+          BEFORE: ${{ steps.comparison.outputs.before }}
+        run: |
+          bash .github/scripts/confidential-inference-compat.sh \
+            --c8s . --confidential-inference confidential-inference \
+            --before "$BEFORE" --after "$HEAD" >> "$GITHUB_STEP_SUMMARY"
+
+  in-place-update:
+    name: In-place update (advisory)
+    if: *review
+    concurrency:
+      group: in-place-update-${{ github.event_name }}-${{ github.event.pull_request.number || github.event.workflow_run.head_branch }}
+      cancel-in-progress: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    continue-on-error: true
+    steps:
+      - *trusted-checkout
+      - *comparison
+      - name: Check in-place update
+        if: steps.comparison.outputs.before != ''
+        env: *review-input
+        run: |
+          if ! timeout 22m python3 -I .github/scripts/in_place_update.py "$BEFORE" "$HEAD"; then
+            echo '### Review required: reviewer failed or timed out.' >> "$GITHUB_STEP_SUMMARY"
+          fi
