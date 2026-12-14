@@ -1,10 +1,13 @@
 package routing
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"maps"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -22,7 +25,9 @@ import (
 // dial requires the label of the peer's own client document digest in its
 // leaf. It is safe for concurrent use.
 type AgentIndex struct {
-	mu      sync.RWMutex
+	resolved sync.Map // label -> immutable map[uint16]string; writers hold mu
+
+	mu      sync.Mutex
 	pods    map[string]agentPod            // by namespace/name
 	byLabel map[string]map[string]struct{} // label -> pod keys
 }
@@ -32,6 +37,10 @@ type agentPod struct {
 	created time.Time
 	// endpoints maps an application port to the host:port it is published on.
 	endpoints map[uint16]string
+}
+
+func (a agentPod) equal(other agentPod) bool {
+	return a.label == other.label && a.created.Equal(other.created) && maps.Equal(a.endpoints, other.endpoints)
 }
 
 // NewAgentIndex returns an empty index.
@@ -46,22 +55,44 @@ func (x *AgentIndex) Update(pod *corev1.Pod) {
 	a, ok := agentOf(pod)
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	x.forgetLocked(key)
-	if !ok {
+	old, hadOld := x.pods[key]
+	if hadOld && ok && old.equal(a) {
 		return
 	}
-	x.pods[key] = a
-	if x.byLabel[a.label] == nil {
-		x.byLabel[a.label] = map[string]struct{}{}
+	if !hadOld && !ok {
+		return
 	}
-	x.byLabel[a.label][key] = struct{}{}
+	if hadOld && ok && old.label == a.label {
+		x.pods[key] = a
+		x.publishLocked(a.label)
+		return
+	}
+	x.forgetLocked(key)
+	if ok {
+		x.pods[key] = a
+		if x.byLabel[a.label] == nil {
+			x.byLabel[a.label] = map[string]struct{}{}
+		}
+		x.byLabel[a.label][key] = struct{}{}
+	}
+	if hadOld {
+		x.publishLocked(old.label)
+	}
+	if ok {
+		x.publishLocked(a.label)
+	}
 }
 
 // Delete forgets the pod namespace/name.
 func (x *AgentIndex) Delete(key string) {
 	x.mu.Lock()
 	defer x.mu.Unlock()
+	old, ok := x.pods[key]
+	if !ok {
+		return
+	}
 	x.forgetLocked(key)
+	x.publishLocked(old.label)
 }
 
 func (x *AgentIndex) forgetLocked(key string) {
@@ -76,6 +107,33 @@ func (x *AgentIndex) forgetLocked(key string) {
 	}
 }
 
+// publishLocked stores an immutable port -> address table for label, or deletes
+// label when no pod claims it. Caller holds x.mu.
+func (x *AgentIndex) publishLocked(label string) {
+	podKeys := x.byLabel[label]
+	if len(podKeys) == 0 {
+		x.resolved.Delete(label)
+		return
+	}
+	keys := slices.Collect(maps.Keys(podKeys))
+	slices.SortFunc(keys, func(a, b string) int {
+		pa, pb := x.pods[a], x.pods[b]
+		return cmp.Or(pa.created.Compare(pb.created), cmp.Compare(a, b))
+	})
+	endpoints := map[uint16]string{}
+	for _, key := range keys {
+		for port, addr := range x.pods[key].endpoints {
+			if _, taken := endpoints[port]; !taken {
+				endpoints[port] = addr
+			}
+		}
+	}
+	if cur, ok := x.resolved.Load(label); ok && maps.Equal(cur.(map[uint16]string), endpoints) {
+		return
+	}
+	x.resolved.Store(label, endpoints)
+}
+
 // Lookup returns the address that serves port for the agent label. When
 // several pods claim the label, the oldest one that publishes port wins, so
 // every request picks the same pod while it lasts.
@@ -83,23 +141,12 @@ func (x *AgentIndex) Lookup(label string, port uint16) (string, bool) {
 	if x == nil {
 		return "", false
 	}
-	x.mu.RLock()
-	defer x.mu.RUnlock()
-	var best agentPod
-	var bestKey string
-	for key := range x.byLabel[label] {
-		a := x.pods[key]
-		if _, ok := a.endpoints[port]; !ok {
-			continue
-		}
-		if bestKey == "" || a.created.Before(best.created) || a.created.Equal(best.created) && key < bestKey {
-			best, bestKey = a, key
-		}
-	}
-	if bestKey == "" {
+	v, ok := x.resolved.Load(label)
+	if !ok {
 		return "", false
 	}
-	return best.endpoints[port], true
+	addr, ok := v.(map[uint16]string)[port]
+	return addr, ok
 }
 
 // podEndpoint is one entry of the pod CVM provider's endpoints annotation.

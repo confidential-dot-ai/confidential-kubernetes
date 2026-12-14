@@ -4,10 +4,13 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -185,5 +188,239 @@ func TestRetainDropsAgentPoolsDiscoveryNoLongerReports(t *testing.T) {
 	f.transports.Retain(&routes.Manifest{})
 	if f.transports.For(b) == second {
 		t.Fatal("Retain kept an agent pool no pattern gives")
+	}
+}
+
+// publishingMultiPortPod builds a Ready pod publishing doc on every port -> addr entry.
+func publishingMultiPortPod(t testing.TB, name string, doc []byte, ports map[uint16]string, created time.Time) *corev1.Pod {
+	t.Helper()
+	var list []podEndpoint
+	for appPort, addr := range ports {
+		host, port, err := net.SplitHostPort(addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n, err := strconv.Atoi(port)
+		if err != nil {
+			t.Fatal(err)
+		}
+		list = append(list, podEndpoint{Name: fmt.Sprintf("%s%d", workloadclaims.PodCVMAppEndpointPrefix, appPort), Host: host, Port: n})
+	}
+	endpoints, err := json.Marshal(list)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: name, Namespace: "agents", CreationTimestamp: metav1.NewTime(created),
+			Annotations: map[string]string{
+				workloadclaims.AnnotationClientDocument:  base64.StdEncoding.EncodeToString(doc),
+				workloadclaims.AnnotationPodCVMEndpoints: string(endpoints),
+			},
+		},
+		Status: corev1.PodStatus{Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}},
+	}
+}
+
+func TestAgentIndexLabelChangeClearsOldLabel(t *testing.T) {
+	x := NewAgentIndex()
+	doc1, doc2 := []byte("agent one"), []byte("agent two")
+	label1, label2 := labelOf(doc1), labelOf(doc2)
+	now := time.Now()
+
+	x.Update(publishingPod(t, "a", doc1, "192.0.2.1:30001", now))
+	x.Update(publishingPod(t, "a", doc2, "192.0.2.1:30001", now))
+
+	if got, ok := x.Lookup(label1, 4096); ok {
+		t.Fatalf("old label still resolved to %q after pod switched label", got)
+	}
+	if _, leaked := x.resolved.Load(label1); leaked {
+		t.Fatal("old label remained in resolved map")
+	}
+	if got, ok := x.Lookup(label2, 4096); !ok || got != "192.0.2.1:30001" {
+		t.Fatalf("new label Lookup = (%q, %v), want 192.0.2.1:30001", got, ok)
+	}
+}
+
+func TestAgentIndexMultiPortSelectionAndTieBreak(t *testing.T) {
+	x := NewAgentIndex()
+	doc := []byte("agent multi")
+	label := labelOf(doc)
+	now := time.Now()
+
+	// Older pod publishes 4096 only; newer publishes 4096 and 8080.
+	x.Update(publishingMultiPortPod(t, "old", doc, map[uint16]string{4096: "192.0.2.1:30001"}, now))
+	x.Update(publishingMultiPortPod(t, "new", doc, map[uint16]string{4096: "192.0.2.2:30002", 8080: "192.0.2.2:30080"}, now.Add(time.Minute)))
+
+	if got, ok := x.Lookup(label, 4096); !ok || got != "192.0.2.1:30001" {
+		t.Fatalf("port 4096 = (%q, %v), want oldest pod", got, ok)
+	}
+	if got, ok := x.Lookup(label, 8080); !ok || got != "192.0.2.2:30080" {
+		t.Fatalf("port 8080 = (%q, %v), want newer pod publishing 8080", got, ok)
+	}
+
+	// Removing the oldest pod fails port 4096 over to the newer pod.
+	x.Delete("agents/old")
+	if got, ok := x.Lookup(label, 4096); !ok || got != "192.0.2.2:30002" {
+		t.Fatalf("port 4096 after deleting old = (%q, %v), want newer pod", got, ok)
+	}
+
+	// Equal timestamps break ties by namespace/name ascending.
+	x.Delete("agents/new")
+	x.Update(publishingPod(t, "b", doc, "192.0.2.2:30002", now))
+	x.Update(publishingPod(t, "a", doc, "192.0.2.1:30001", now))
+	if got, ok := x.Lookup(label, 4096); !ok || got != "192.0.2.1:30001" {
+		t.Fatalf("equal-timestamp tie-break = (%q, %v), want agents/a", got, ok)
+	}
+}
+
+func TestAgentIndexNilAndDeleteCleansResolved(t *testing.T) {
+	var nilIndex *AgentIndex
+	if got, ok := nilIndex.Lookup("any", 4096); ok || got != "" {
+		t.Fatalf("nil Lookup = (%q, %v), want empty/false", got, ok)
+	}
+
+	x := NewAgentIndex()
+	doc := []byte("agent solo")
+	label := labelOf(doc)
+	x.Update(publishingPod(t, "solo", doc, "192.0.2.1:30001", time.Now()))
+	x.Delete("agents/solo")
+	if _, ok := x.Lookup(label, 4096); ok {
+		t.Fatal("deleted pod still resolved")
+	}
+	if _, leaked := x.resolved.Load(label); leaked {
+		t.Fatal("deleted label remained in resolved map")
+	}
+}
+
+func TestAgentIndexConcurrentUpdateHasNoTransientMiss(t *testing.T) {
+	x := NewAgentIndex()
+	docStable := []byte("agent stable")
+	docChurn := []byte("agent churn")
+	stableLabel := labelOf(docStable)
+	churnLabel := labelOf(docChurn)
+	now := time.Now()
+	x.Update(publishingPod(t, "stable", docStable, "192.0.2.1:30001", now))
+
+	var stop atomic.Bool
+	var missed atomic.Bool
+	var lookups atomic.Int64
+	var ready sync.WaitGroup
+	var wg sync.WaitGroup
+	for range 4 {
+		ready.Add(1)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ready.Done()
+			for !stop.Load() {
+				if _, ok := x.Lookup(stableLabel, 4096); !ok {
+					missed.Store(true)
+				}
+				_, _ = x.Lookup(churnLabel, 4096)
+				lookups.Add(1)
+			}
+		}()
+	}
+	ready.Wait()
+
+	for i := range 200 {
+		addr := fmt.Sprintf("192.0.2.1:%d", 30001+(i%4))
+		x.Update(publishingPod(t, "stable", docStable, addr, now))
+		if i%2 == 0 {
+			x.Update(publishingPod(t, "churn", docChurn, "192.0.2.9:30009", now))
+		} else {
+			x.Delete("agents/churn")
+		}
+	}
+	stop.Store(true)
+	wg.Wait()
+
+	if lookups.Load() == 0 {
+		t.Fatal("reader goroutines performed no lookups")
+	}
+	if missed.Load() {
+		t.Fatal("concurrent Update caused a transient Lookup miss for an active label")
+	}
+}
+
+func BenchmarkAgentIndexLookupParallel(b *testing.B) {
+	for _, podsPerLabel := range []int{1, 20} {
+		b.Run(fmt.Sprintf("pods=%d", podsPerLabel), func(b *testing.B) {
+			x := NewAgentIndex()
+			now := time.Now()
+			labels := make([]string, 64)
+			for l := range labels {
+				doc := fmt.Appendf(nil, "agent-%d", l)
+				labels[l] = labelOf(doc)
+				for p := range podsPerLabel {
+					addr := fmt.Sprintf("192.0.2.%d:%d", (l%250)+1, 30000+p)
+					x.Update(publishingPod(b, fmt.Sprintf("pod-%d-%d", l, p), doc, addr, now.Add(time.Duration(p)*time.Second)))
+				}
+			}
+
+			b.Run("spread", func(b *testing.B) {
+				var worker atomic.Uint64
+				b.ReportAllocs()
+				b.ResetTimer()
+				b.RunParallel(func(pb *testing.PB) {
+					i := worker.Add(1) * 7
+					for pb.Next() {
+						if _, ok := x.Lookup(labels[i&63], 4096); !ok {
+							b.Error("label missing")
+							return
+						}
+						i++
+					}
+				})
+			})
+
+			b.Run("hot", func(b *testing.B) {
+				b.ReportAllocs()
+				b.ResetTimer()
+				b.RunParallel(func(pb *testing.PB) {
+					for pb.Next() {
+						if _, ok := x.Lookup(labels[0], 4096); !ok {
+							b.Error("label missing")
+							return
+						}
+					}
+				})
+			})
+		})
+	}
+}
+
+func BenchmarkAgentIndexUpdate(b *testing.B) {
+	for _, numLabels := range []int{100, 1000} {
+		b.Run(fmt.Sprintf("labels=%d", numLabels), func(b *testing.B) {
+			x := NewAgentIndex()
+			now := time.Now()
+			doc0 := []byte("agent-0")
+			for l := range numLabels {
+				doc := fmt.Appendf(nil, "agent-%d", l)
+				addr := fmt.Sprintf("192.0.2.%d:%d", (l%250)+1, 30000+(l/250))
+				x.Update(publishingPod(b, fmt.Sprintf("pod-%d", l), doc, addr, now))
+			}
+			samePod := publishingPod(b, "pod-0", doc0, "192.0.2.1:30000", now)
+			movedPod := publishingPod(b, "pod-0", doc0, "192.0.2.2:30001", now)
+
+			b.Run("noop", func(b *testing.B) {
+				b.ReportAllocs()
+				for b.Loop() {
+					x.Update(samePod)
+				}
+			})
+
+			b.Run("change", func(b *testing.B) {
+				b.ReportAllocs()
+				pods := [2]*corev1.Pod{movedPod, samePod}
+				i := 0
+				for b.Loop() {
+					x.Update(pods[i&1])
+					i++
+				}
+			})
+		})
 	}
 }
