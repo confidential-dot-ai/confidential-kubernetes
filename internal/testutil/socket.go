@@ -5,10 +5,10 @@ import (
 	"testing"
 )
 
-// SocketDir returns an empty directory, removed when the test ends, whose path
-// leaves room for a unix socket name. A socket path must fit sun_path (108
-// bytes on Linux, 104 on Darwin), and t.TempDir puts the test's name, up to 64
-// bytes, under TMPDIR, which some runners set deep in their work folder.
+// SocketDir returns an empty directory under TMPDIR, removed when the test
+// ends, for unix sockets. A socket path must fit sun_path (108 bytes on Linux,
+// 104 on Darwin). Unlike t.TempDir, it leaves out the test's name, up to 64
+// bytes; TMPDIR's own depth still counts.
 func SocketDir(t testing.TB) string {
 	t.Helper()
 	dir, err := os.MkdirTemp("", "sock")
