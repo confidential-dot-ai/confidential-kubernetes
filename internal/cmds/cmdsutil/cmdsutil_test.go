@@ -17,24 +17,6 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/fileutil"
 )
 
-func TestRunMainSuccess(t *testing.T) {
-	called := false
-	RunMain(func(context.Context, []string) error {
-		called = true
-		return nil
-	})
-	if !called {
-		t.Fatal("run was not called")
-	}
-}
-
-func TestRunMainHelpDoesNotExit(t *testing.T) {
-	// flag.ErrHelp must be swallowed (return, not os.Exit).
-	RunMain(func(context.Context, []string) error {
-		return flag.ErrHelp
-	})
-}
-
 func ramBacked(dir string) error {
 	root, err := os.OpenRoot(dir)
 	if err != nil {

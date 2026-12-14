@@ -12,6 +12,8 @@ there is no get-cert container or node-service socket in that Pod. See
 
 ## Usage
 
+This directory holds the role's Dockerfile; the command ships in the unified `c8s` binary (`internal/cmds/getcert`).
+
 These pod examples use the node attestation socket mounted at
 `/run/c8s/workload-claims/attestation-api.sock` and a memory-backed `/tls`
 volume. get-cert also needs the node inventory's socket in that directory,
@@ -20,7 +22,7 @@ unless `--no-workload-claims` says the node runs none.
 Obtain a certificate with a DNS SAN:
 
 ```bash
-get-cert \
+c8s get-cert \
   --ta-url https://ta:8443 \
   --ta-image-policy-file ta-pin.json \
   --attestation-api-url unix:///run/c8s/workload-claims/attestation-api.sock \

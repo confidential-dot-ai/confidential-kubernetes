@@ -30,22 +30,6 @@ func SignalContext() (context.Context, context.CancelFunc) {
 	return ctx, stopListening
 }
 
-// RunMain is the body of the per-binary thin shim under cmd/<name>/main.go.
-// It calls run with the SignalContext and os.Args[1:], prints any error to
-// stderr, and exits with ExitStatus. Each shim collapses to:
-// cmdsutil.RunMain(pkg.Run).
-func RunMain(run func(context.Context, []string) error) {
-	ctx, stop := SignalContext()
-	defer stop()
-	if err := run(ctx, os.Args[1:]); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return
-		}
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(ExitStatus(err))
-	}
-}
-
 // ExitStatusError carries the exit status a verb answers with, for a caller
 // that branches on more than success and failure.
 type ExitStatusError struct {

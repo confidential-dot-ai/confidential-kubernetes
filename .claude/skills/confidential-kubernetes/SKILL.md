@@ -90,9 +90,9 @@ image), `gke` or `aks`.
 ## Code map
 
 Every image ships the one binary built from `cmd/c8s`, each with its own
-entrypoint. `cmd/get-cert`, `cmd/armtls-mesh`, `cmd/nri-image-policy` and
-`cmd/c8s-runc` are thin mains over the same packages, and the directories under
-`cmd/` hold the role images' Dockerfiles. A command is a package under
+entrypoint. `cmd/c8s-runc` is a thin main over `internal/cmds/c8srunc` for a
+standalone debug wrapper, and the directories under `cmd/` hold the role
+images' Dockerfiles. A command is a package under
 `internal/cmds/<name>`. The exceptions are `launch-config` (`internal/podlaunch`)
 and the commands defined in `cmd/c8s` itself: `install`, `uninstall`, `operator`,
 `node-image`, `node-services` and `worker control-plane`.
@@ -319,7 +319,7 @@ error strings. Do not reintroduce them.
 
 | Gone | Today |
 |---|---|
-| RA-TLS, `pkg/ratls`, the `ratls-mesh` node DaemonSet | armTLS, `pkg/armtls`, the per-pod `c8s-mesh` (`cmd/armtls-mesh`) |
+| RA-TLS, `pkg/ratls`, the `ratls-mesh` node DaemonSet | armTLS, `pkg/armtls`, the per-pod `c8s-mesh` (`internal/cmds/armtlsmesh`) |
 | A TA Deployment in the chart | The TA VM and `c8s ta --config`; a cloud install names it with `--ta-address` and `--ta-pin` |
 | `c8s install --cvm-mode` | `c8s install --platform`; bare metal is the worker image and `c8s worker` |
 | Server CVMs, a control plane in the guest, a signed `launch.yaml` for a node, `launch-config new\|add-agent` | A control plane outside every TEE and `worker.yaml`; `launch-config` and a signed `launch.yaml` serve the Pod CVM only |

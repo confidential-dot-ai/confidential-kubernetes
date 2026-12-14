@@ -18,9 +18,6 @@ RUN sed -i "s|^URIs: http://deb.debian.org/\(.*\)|URIs: http://snapshot.debian.o
         libpam-modules-bin=1.5.2-6+deb12u3 \
         libpam-runtime=1.5.2-6+deb12u3 \
         libpam0g=1.5.2-6+deb12u3 \
-        libssl3 \
-        libtss2-esys-3.0.2-0 \
-        libtss2-tctildr0 \
         libzstd1=1.5.4+dfsg2-5+deb12u1 \
         zlib1g=1:1.2.13.dfsg-1+deb12u1 \
     && rm -rf /var/lib/apt/lists/*

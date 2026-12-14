@@ -1,5 +1,4 @@
-.PHONY: build install build-c8s build-c8s-node build-get-cert build-armtls-mesh \
-       build-nri-image-policy \
+.PHONY: build install build-c8s build-c8s-node \
        test test-podmesh-netns test-integration test-integration-cluster test-node-guest-image-gpu-cc test-node-guest-image-scratch test-node-guest-image-containerd-data-disk test-node-guest-image-cloud-init test-e2e-cw-label-policy test-e2e-allowlist-enforcement test-e2e-components-ready test-e2e-cw-workload mutation-check mutation-full vet fmt lint clean \
        manifests generate check-crd-chart install-controller-gen require-controller-gen
 
@@ -50,33 +49,6 @@ build-c8s-node:
 		-ldflags="-s -w -X $(MODULE)/internal/version.Version=$(VERSION)" \
 		-o $(BUILD_DIR)/c8s-node ./cmd/c8s
 	@echo "Built $(BUILD_DIR)/c8s-node"
-
-# --- Get-Cert ---
-
-build-get-cert:
-	@mkdir -p $(BUILD_DIR)
-	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
-		go build -trimpath -ldflags="-s -w -X $(MODULE)/internal/version.Version=$(VERSION)" \
-		-o $(BUILD_DIR)/get-cert ./cmd/get-cert
-	@echo "Built $(BUILD_DIR)/get-cert"
-
-# --- armTLS Mesh ---
-
-build-armtls-mesh:
-	@mkdir -p $(BUILD_DIR)
-	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
-		go build -trimpath -ldflags="-s -w -X $(MODULE)/internal/version.Version=$(VERSION)" \
-		-o $(BUILD_DIR)/armtls-mesh ./cmd/armtls-mesh
-	@echo "Built $(BUILD_DIR)/armtls-mesh"
-
-# --- NRI Image Policy ---
-
-build-nri-image-policy:
-	@mkdir -p $(BUILD_DIR)
-	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
-		go build -trimpath -ldflags="-s -w -X $(MODULE)/internal/version.Version=$(VERSION)" \
-		-o $(BUILD_DIR)/nri-image-policy ./cmd/nri-image-policy
-	@echo "Built $(BUILD_DIR)/nri-image-policy"
 
 # --- Tests ---
 
