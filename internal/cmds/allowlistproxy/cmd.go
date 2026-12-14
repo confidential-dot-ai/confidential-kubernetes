@@ -71,7 +71,7 @@ func NewCmd() *cobra.Command {
 	f.IntVarP(&cfg.port, "port", "p", 8801, "listen port")
 	f.StringVar(&cfg.taURL, "ta-url", "", "Trust Authority base URL (must use https/armTLS)")
 	cmdsutil.BindTAImagePolicyFlags(f, &cfg.measurementsConfig, nil, "pins the Trust Authority endpoint, every entry bound to the launch file that Trust Authority runs on; required unless the node pins Trust Authority")
-	f.StringVar(&cfg.attestationAPIURL, "attestation-api-url", "", "attestation-api URL used to verify Trust Authority evidence"+cmdsutil.NodeAddressHelp)
+	f.StringVar(&cfg.attestationAPIURL, "attestation-api-url", "", "attestation-api URL used to verify Trust Authority evidence")
 	f.DurationVar(&cfg.requestTimeout, "request-timeout", defaultRequestTimeout, "timeout for one request to the Trust Authority")
 	f.DurationVar(&cfg.readHeaderTimeout, "read-header-timeout", defaultReadHeaderTimeout, "HTTP request-header timeout")
 	return cmd
@@ -84,12 +84,6 @@ func run(ctx context.Context, cfg config) error {
 type listenFunc func(network, address string) (net.Listener, error)
 
 func runContext(ctx context.Context, cfg config, listen listenFunc) error {
-	attestationURL, err := cmdsutil.ExpandHostIP(cfg.attestationAPIURL)
-	if err != nil {
-		return err
-	}
-	ctx = cmdsutil.WatchNodeIP(ctx, cfg.attestationAPIURL, attestationURL)
-	cfg.attestationAPIURL = attestationURL
 	addr, err := listenAddress(cfg.host, cfg.port)
 	if err != nil {
 		return err
@@ -116,9 +110,9 @@ func runContext(ctx context.Context, cfg config, listen listenFunc) error {
 
 	slog.Info("router allowlist proxy listening", "addr", addr, "ta_url", cfg.taURL)
 	if err := srv.Serve(listener); err != nil && err != http.ErrServerClosed {
-		return cmdsutil.NodeIPChanged(ctx, err)
+		return err
 	}
-	return cmdsutil.NodeIPChanged(ctx, nil)
+	return nil
 }
 
 func listenAddress(host string, port int) (string, error) {

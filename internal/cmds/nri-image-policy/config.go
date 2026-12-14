@@ -299,8 +299,8 @@ const defaultPullInterval = 5 * time.Second
 const defaultPullTimeout = 30 * time.Second
 
 // NodeIPFile is the filename, inside SocketDir, holding this node's address:
-// components read it as their attestation-api host (cmdsutil.NodeIPPath), so
-// only a host process may write it, never a pod.
+// the plugin signs it into its sandbox tokens as the address the Trust
+// Authority dials back, so only a host process may write it, never a pod.
 const NodeIPFile = "node-ip"
 
 // DefaultConfigPath is the config the plugin opens with no -config argument,
