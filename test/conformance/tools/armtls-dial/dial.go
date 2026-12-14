@@ -5,21 +5,22 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"strings"
 	"time"
+
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/armtls"
 )
 
 // maxBody bounds the body copied into the report.
 const maxBody = 4096
 
-// report is the one JSON object the tool prints. TLS is true once the
-// handshake returned without error, which in TLS 1.3 says nothing about the
-// client certificate yet: the client's Finished goes first, so a server that
-// rejects the certificate alerts afterwards, on the first read; only Bytes
-// above zero says the proxy relayed anything. The conformance steps mirror
-// this struct (test/conformance/steps/peerverify.go, dialReport).
+// report is the JSON object the tool prints, mirrored by dialReport in
+// test/conformance/steps/peerverify.go. In TLS 1.3 a server rejects the client
+// certificate after Handshake returns, so only Bytes > 0 confirms delivery.
 type report struct {
 	TLS    bool   `json:"tls"`
 	Error  string `json:"error"`
@@ -28,27 +29,15 @@ type report struct {
 	Body   string `json:"body"`
 }
 
-// dialTarget is where a dial goes and what it says first. A node inbound
-// proxy takes one "<host:port>\n" destination header before the relayed
-// stream (internal/cmds/armtlsmesh/proxy.go handleInbound); a pod's mesh
-// endpoint reads the destination from the redirect and takes no header, but
-// requires the mesh ALPN. An empty dest writes no header.
-type dialTarget struct {
-	addr       string
-	dest       string
-	nextProtos []string
-}
-
-// dial connects to t.addr, presents cert, names t.dest when set and sends
-// GET /. timeout bounds the whole exchange. Every failure is reported, none
-// returned.
-func dial(ctx context.Context, t dialTarget, cert tls.Certificate, timeout time.Duration) report {
+// dial connects to addr as a mesh peer, presents cert and sends GET /.
+// timeout bounds the whole exchange; every failure is recorded in the report.
+func dial(ctx context.Context, addr string, cert tls.Certificate, timeout time.Duration) report {
 	var r report
 	deadline := time.Now().Add(timeout)
 	ctx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
 
-	raw, err := (&net.Dialer{}).DialContext(ctx, "tcp", t.addr)
+	raw, err := (&net.Dialer{}).DialContext(ctx, "tcp", addr)
 	if err != nil {
 		r.Error = err.Error()
 		return r
@@ -61,11 +50,16 @@ func dial(ctx context.Context, t dialTarget, cert tls.Certificate, timeout time.
 
 	conn := tls.Client(raw, &tls.Config{
 		MinVersion: tls.VersionTLS13,
-		// The peer under test is the proxy's verification of us, not ours of
-		// it. Under TLS 1.2 a rejected client certificate would fail the
-		// handshake itself and change the report shape, hence the pin.
+		// The endpoint's verification of us is under test, not ours of it;
+		// TLS 1.3 is required so a rejected client cert alerts on the first read.
 		InsecureSkipVerify: true,
-		NextProtos:         t.nextProtos,
+		NextProtos:         []string{armtls.MeshALPN},
+		VerifyConnection: func(cs tls.ConnectionState) error {
+			if cs.NegotiatedProtocol != armtls.MeshALPN {
+				return fmt.Errorf("server negotiated protocol %q, want %q", cs.NegotiatedProtocol, armtls.MeshALPN)
+			}
+			return nil
+		},
 		GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
 			return &cert, nil
 		},
@@ -76,16 +70,9 @@ func dial(ctx context.Context, t dialTarget, cert tls.Certificate, timeout time.
 	}
 	r.TLS = true
 
-	// Header (if any) and request in one write; a rejecting server has sent its alert
-	// by now and the write may fail with EPIPE, but the alert still waits in
-	// the receive buffer, so read regardless. A clean EOF before any byte is
-	// still named, so the report says why nothing came.
-	var req string
-	host := t.addr
-	if t.dest != "" {
-		req, host = t.dest+"\n", t.dest
-	}
-	req += "GET / HTTP/1.0\r\nHost: " + host + "\r\nConnection: close\r\n\r\n"
+	// A rejecting server may already have sent its alert and closed the write
+	// side (EPIPE), so read regardless; a clean EOF before any byte is still named.
+	req := "GET / HTTP/1.0\r\nHost: " + addr + "\r\nConnection: close\r\n\r\n"
 	_, werr := io.WriteString(conn, req)
 	data, rerr := io.ReadAll(conn)
 	if len(data) == 0 && rerr == nil {
@@ -99,8 +86,8 @@ func dial(ctx context.Context, t dialTarget, cert tls.Certificate, timeout time.
 	return r
 }
 
-// parseResponse reads data as an HTTP response. Without one, the status is 0
-// and the body is the raw bytes, so the report still shows what arrived.
+// parseResponse reads data as an HTTP response, falling back to status 0 and
+// raw bytes when the reply does not parse as HTTP.
 func parseResponse(data []byte) (int, string) {
 	resp, err := http.ReadResponse(bufio.NewReader(bytes.NewReader(data)), nil)
 	if err != nil {
@@ -109,4 +96,14 @@ func parseResponse(data []byte) (int, string) {
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, maxBody))
 	return resp.StatusCode, string(body)
+}
+
+func joinErrors(errs ...error) string {
+	var parts []string
+	for _, err := range errs {
+		if err != nil {
+			parts = append(parts, err.Error())
+		}
+	}
+	return strings.Join(parts, "; ")
 }
