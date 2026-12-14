@@ -151,8 +151,29 @@ func transportCommand(t *testing.T, ns *transportNS, uid int, mode, value string
 	}
 	cmd := exec.Command("nsenter", "--net="+ns.path, binary, "-test.run=^TestPodTransportProcess$")
 	cmd.Env = append(os.Environ(), "C8S_TRANSPORT_MODE="+mode, "C8S_TRANSPORT_VALUE="+value, "C8S_TRANSPORT_UID="+strconv.Itoa(uid))
+	if testing.CoverMode() != "" {
+		// The helper drops to uid, which may not write the coverage
+		// directory go test gives this binary: it would exit 2 on emit.
+		dir := transportCoverDir(t)
+		cmd.Env = append(cmd.Env, "GOCOVERDIR="+dir, "TMPDIR="+dir)
+	}
 	cmd.Env = append(cmd.Env, env...)
 	return cmd
+}
+
+// transportCoverDir is a directory every helper uid may write its coverage
+// data to.
+func transportCoverDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "c8s-transport-cover-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	if err := os.Chmod(dir, 0o777|os.ModeSticky); err != nil {
+		t.Fatal(err)
+	}
+	return dir
 }
 
 func startTransportProcess(t *testing.T, ns *transportNS, uid int, mode, value string, env ...string) *exec.Cmd {
