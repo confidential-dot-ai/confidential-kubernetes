@@ -425,9 +425,7 @@ collector="${TMPDIR:-/tmp}/${written##*/}"; collector="${collector/entries/colle
 rt() {
     local -a to=("${measurement_args[@]}")
     # The TA's own pin where one is given: the front door's may be a router's.
-    if [ -n "${C8S_TA_PIN:-}" ] || { [ -n "${C8S_MEASUREMENTS_CONFIG:-}" ] && ta_replica_set; }; then
-        to=(--image-policy-file "$(ta_pin)")
-    fi
+    [ -z "${C8S_TA_PIN:-}" ] || to=(--image-policy-file "$C8S_TA_PIN")
     c8s routes "$@" --url "$(ta_vm_url)" "${to[@]}"
 }
 
@@ -437,8 +435,6 @@ rt() {
 routes_put() {
     local stored merged err rc=0
     ta_replica_set || return "$UNSUPPORTED"
-    # The pin rt would choose for a replica set, so its calls probe it no more.
-    local C8S_TA_PIN="${C8S_TA_PIN:-${C8S_MEASUREMENTS_CONFIG:-}}"
     stored="$(mktemp "$(scratch)/routes-stored.XXXXXX")" || return
     merged="$(mktemp "$(scratch)/routes.XXXXXX")" || { rm -f "$stored"; return 1; }
     # Only a store the TA says is empty is read as one: a failed read could

@@ -231,7 +231,7 @@ func (w *world) operatorPrecondition(wr write, via func() error) error {
 }
 
 // precondition tries write and, only when it skips, via. viaUsed reports
-// that via made the write.
+// that via was called; err carries the outcome of whichever ran last.
 func precondition(write, via func() error) (viaUsed bool, err error) {
 	if err := write(); !errors.Is(err, godog.ErrSkip) {
 		return false, err
