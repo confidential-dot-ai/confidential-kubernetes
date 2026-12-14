@@ -3,8 +3,7 @@
 # TEE, reached as its operator and nothing more. No shell on a node or on the
 # TA: what needs one (ctr, crictl, a restart) answers unsupported. Needs the
 # c8s CLI on PATH, of the release the cluster runs. It reads what the e2e
-# scripts read (test/e2e/lib.sh), so a metal lane's extra-suite hook
-# (.github/actions/extra-suite) can run it as it is.
+# scripts read (test/e2e/lib.sh).
 # Interface: common.sh.
 
 : "${KUBECONFIG:?the operator kubeconfig of the cluster}"

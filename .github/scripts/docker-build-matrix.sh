@@ -28,7 +28,7 @@
 #   has_images=true|false
 #   matrix={"include":[{binary,image,dockerfile}, …]}
 #   has_retag=true|false
-#   retag_matrix={"include":[{binary,image}, …]}
+#   retag_matrix={"include":[{image}, …]}
 
 set -euo pipefail
 
@@ -39,7 +39,7 @@ maybe_add() {
   if [[ "${GITHUB_EVENT_NAME:-}" == "workflow_dispatch" || "$SHARED" == "true" || "$changed" == "true" ]]; then
     include+=("{\"binary\":\"$binary\",\"image\":\"$image\",\"dockerfile\":\"$dockerfile\"}")
   else
-    exclude+=("{\"binary\":\"$binary\",\"image\":\"$image\"}")
+    exclude+=("{\"image\":\"$image\"}")
   fi
 }
 
