@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -80,6 +81,45 @@ type HeadRef struct {
 	Hash cdschain.Hash `json:"hash"`
 }
 
+// String formats h as "<seq>:<hash-hex>".
+func (h HeadRef) String() string {
+	return strconv.FormatUint(h.Seq, 10) + ":" + h.Hash.String()
+}
+
+// ParseHeadRef parses "<seq>:<hash-hex>" into a HeadRef.
+func ParseHeadRef(s string) (HeadRef, error) {
+	head, err := cdschain.ParsePin(s)
+	if err != nil {
+		return HeadRef{}, err
+	}
+	return HeadRef{Seq: head.Seq, Hash: head.Hash}, nil
+}
+
+// ClusterPin identifies one cluster by its name and the SHA-256 hash of its
+// chain's genesis entry, formatted as "<cluster>:<genesis-hash-hex>".
+type ClusterPin struct {
+	Cluster string
+	Genesis cdschain.Hash
+}
+
+// String formats p as "<cluster>:<genesis-hash-hex>".
+func (p ClusterPin) String() string {
+	return p.Cluster + ":" + p.Genesis.String()
+}
+
+// ParseClusterPin parses "<cluster>:<genesis-hash-hex>".
+func ParseClusterPin(s string) (ClusterPin, error) {
+	cluster, hash, ok := strings.Cut(s, ":")
+	if !ok || cluster == "" {
+		return ClusterPin{}, fmt.Errorf("%q is not <cluster>:<genesis-hash>", s)
+	}
+	h, err := cdschain.ParseHash(hash)
+	if err != nil {
+		return ClusterPin{}, fmt.Errorf("genesis hash in %q: %w", s, err)
+	}
+	return ClusterPin{Cluster: cluster, Genesis: h}, nil
+}
+
 // ReportData is the report data of mesh CA evidence:
 // SHA-384(domain || 0x00 || u8(len(cluster)) || cluster || SHA-256(CA SPKI
 // DER) || genesis || u64be(head seq) || head hash || u64be(issuedAt)).
@@ -125,6 +165,44 @@ type Chain struct {
 func (c *Chain) SignedBy(keys []*ecdsa.PublicKey) error {
 	if err := c.genesis.VerifySignature(keys); err != nil {
 		return fmt.Errorf("the chain's genesis is signed by none of the operator keys you trust: %w", err)
+	}
+	return nil
+}
+
+// Pin returns the chain's cluster identity pin (<cluster>:<genesis-hash>).
+func (c *Chain) Pin() ClusterPin {
+	return ClusterPin{Cluster: c.State.Cluster, Genesis: c.State.Genesis}
+}
+
+// MatchesPin requires the chain's cluster name and genesis entry hash to equal
+// pin. Because the genesis hash commits to the genesis body (cluster, CA key,
+// operator keys and initial accepted builds), matching it binds the chain to
+// one cluster without needing the operator's public keys out of band.
+func (c *Chain) MatchesPin(pin ClusterPin) error {
+	if c.State == nil {
+		return errors.New("the chain has no genesis state")
+	}
+	if c.State.Cluster != pin.Cluster {
+		return fmt.Errorf("the chain is for cluster %q, want %q", c.State.Cluster, pin.Cluster)
+	}
+	if c.State.Genesis != pin.Genesis {
+		return fmt.Errorf("the chain's genesis is %s, want %s", c.State.Genesis, pin.Genesis)
+	}
+	return nil
+}
+
+// CheckFloor requires the attested evidence head to be at or past floor.Seq
+// and the verified chain to hold floor.Hash at floor.Seq. This prevents
+// rollback to an older head or a fork that drops the floor entry.
+func (c *Chain) CheckFloor(head HeadRef, floor HeadRef) error {
+	if head.Seq < floor.Seq {
+		return fmt.Errorf("the Trust Authority's attested head %s is older than floor %s", head, floor)
+	}
+	if floor.Seq >= uint64(len(c.Hashes)) {
+		return fmt.Errorf("the chain length %d does not reach floor %s", len(c.Hashes), floor)
+	}
+	if c.Hashes[floor.Seq] != floor.Hash {
+		return fmt.Errorf("the chain holds %s at seq %d, want floor %s", c.Hashes[floor.Seq], floor.Seq, floor.Hash)
 	}
 	return nil
 }
