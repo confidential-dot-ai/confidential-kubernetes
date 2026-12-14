@@ -79,10 +79,10 @@ func PEMCerts(ders ...[]byte) []byte {
 	return buf.Bytes()
 }
 
-// ARMTLSServingCert mints the self-signed armTLS serving certificate a direct
+// armtlsServingCert mints the self-signed armTLS serving certificate a direct
 // Trust Authority presents. Each call has a fresh key, so two servers are two peers that
 // attest identically.
-func ARMTLSServingCert(t testing.TB) tls.Certificate {
+func armtlsServingCert(t testing.TB) tls.Certificate {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -124,7 +124,7 @@ func ARMTLSServingCert(t testing.TB) tls.Certificate {
 func NewARMTLSServer(t testing.TB, h http.Handler) *httptest.Server {
 	t.Helper()
 	srv := httptest.NewUnstartedServer(h)
-	srv.TLS = &tls.Config{Certificates: []tls.Certificate{ARMTLSServingCert(t)}}
+	srv.TLS = &tls.Config{Certificates: []tls.Certificate{armtlsServingCert(t)}}
 	srv.StartTLS()
 	t.Cleanup(srv.Close)
 	return srv
