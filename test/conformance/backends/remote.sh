@@ -456,7 +456,7 @@ routes_put() {
     merged="$(mktemp "$(scratch)/routes.XXXXXX")" || { rm -f "$stored"; return 1; }
     # Only a store the TA says is empty is read as one: a failed read could
     # hide the collector's route, so nothing is written after one. A read is
-    # tried five times, 3s apart, so a brief loss of quorum fails no scenario.
+    # tried five times, 3s apart, so a brief loss of quorum fails no write here.
     for try in 1 2 3 4 5; do
         if err="$(rt show --raw 2>&1 >"$stored")"; then
             rc=0; break

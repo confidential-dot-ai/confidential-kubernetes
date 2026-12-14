@@ -5,6 +5,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -67,15 +69,16 @@ func TestRoutesPut(t *testing.T) {
 		replicaSet bool
 		wantStatus int
 		wantHosts  []string // nil: nothing written
+		wantReads  int      // 0: not checked
 	}{
 		{name: "not a replica set", wantStatus: 77},
 		{name: "keeps the collector's route", replicaSet: true, reads: []string{stored},
 			wantHosts: []string{"app.ns.c8s.test", "collector.c8s.test"}},
 		{name: "an empty store", replicaSet: true, reads: []string{"empty"},
 			wantHosts: []string{"app.ns.c8s.test"}},
-		{name: "a read that recovers", replicaSet: true, reads: []string{"fail", "fail", stored},
+		{name: "a read that recovers on its last try", replicaSet: true, reads: []string{"fail", "fail", "fail", "fail", stored}, wantReads: 5,
 			wantHosts: []string{"app.ns.c8s.test", "collector.c8s.test"}},
-		{name: "a read that never recovers", replicaSet: true, reads: []string{"fail", "fail", "fail", "fail", "fail"},
+		{name: "a read that never recovers", replicaSet: true, reads: []string{"fail", "fail", "fail", "fail", "fail", "fail"}, wantReads: 5,
 			wantStatus: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -115,6 +118,15 @@ routes_put scenario.json`
 			if status != tc.wantStatus {
 				t.Fatalf("status %d, want %d:\n%s", status, tc.wantStatus, out)
 			}
+			if tc.wantReads != 0 {
+				reads, err := os.ReadFile(filepath.Join(dir, "reads"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := strings.TrimSpace(string(reads)); got != strconv.Itoa(tc.wantReads) {
+					t.Fatalf("%s reads, want %d", got, tc.wantReads)
+				}
+			}
 			put, err := os.ReadFile(filepath.Join(dir, "put.json"))
 			if tc.wantHosts == nil {
 				if err == nil {
@@ -141,8 +153,8 @@ kubectl() {
     case "$*" in
     *"get deploy"*) echo '{"spec":{"selector":{"matchLabels":{"app":"r"}}}}' ;;
     *"get pods"*) echo "pod/a pod/b" ;;
-    *"logs pod/a"*) if [ "$A" = dial ]; then echo "$DIAL"; return 1; else echo "backend request failed host=x"; fi ;;
-    *"logs pod/b"*) if [ "$B" = dial ]; then echo "$DIAL"; return 1; else echo "ok"; fi ;;
+    *"logs pod/a"*) if [ "$A" = dial ]; then echo "$DIAL"; return 1; else echo "backend request failed host=a"; fi ;;
+    *"logs pod/b"*) if [ "$B" = dial ]; then echo "$DIAL"; return 1; else echo "backend request failed host=b"; fi ;;
     esac
 }
 ` + shellFunc(t, "common.sh", "router_logs") + "\n" + shellFunc(t, "common.sh", "kubelet_undialled") + "\nrouter_logs"
@@ -152,19 +164,24 @@ kubectl() {
 	for _, tc := range []struct {
 		a, b       string
 		wantStatus int
-		wantLine   bool
+		// wantLines are the pods whose log line comes back.
+		wantLines []string
 	}{
 		{a: "dial", b: "dial", wantStatus: 77},
-		{a: "ok", b: "dial", wantLine: true},
-		{a: "ok", b: "ok", wantLine: true},
+		{a: "ok", b: "dial", wantLines: []string{"a"}},
+		{a: "dial", b: "ok", wantLines: []string{"b"}},
+		{a: "ok", b: "ok", wantLines: []string{"a", "b"}},
 	} {
 		t.Run(tc.a+"-"+tc.b, func(t *testing.T) {
 			out, status := runShell(t, t.TempDir(), "A="+tc.a+" B="+tc.b+"\n"+script)
 			if status != tc.wantStatus {
 				t.Fatalf("status %d, want %d:\n%s", status, tc.wantStatus, out)
 			}
-			if got := strings.Contains(out, "backend request failed host=x"); got != tc.wantLine {
-				t.Fatalf("readable log line present = %v, want %v:\n%s", got, tc.wantLine, out)
+			for _, pod := range []string{"a", "b"} {
+				want := slices.Contains(tc.wantLines, pod)
+				if got := strings.Contains(out, "backend request failed host="+pod); got != want {
+					t.Fatalf("pod %s's log line present = %v, want %v:\n%s", pod, got, want, out)
+				}
 			}
 		})
 	}
