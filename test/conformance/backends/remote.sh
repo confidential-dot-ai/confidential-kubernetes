@@ -435,14 +435,24 @@ rt() {
 # writes. The collector's host, where the stored manifest routes it, is kept,
 # so a scenario's manifest does not cut off the agents' answers.
 routes_put() {
-    local stored merged rc=0
+    local stored merged err rc=0
     ta_replica_set || return "$UNSUPPORTED"
-    stored="$(rt show --raw 2>/dev/null)" || stored='{}'
-    merged="$(mktemp "$(scratch)/routes.XXXXXX")" || return
-    jq --arg h "$COLLECTOR_HOST" --argjson s "$stored" \
-        'if $s.hosts[$h] != null and .hosts[$h] == null then .hosts[$h] = $s.hosts[$h] else . end' "$1" >"$merged" &&
+    stored="$(mktemp "$(scratch)/routes-stored.XXXXXX")" || return
+    merged="$(mktemp "$(scratch)/routes.XXXXXX")" || { rm -f "$stored"; return 1; }
+    # Only a store the TA says is empty is read as one: a failed read could
+    # hide the collector's route.
+    if ! err="$(rt show --raw 2>&1 >"$stored")"; then
+        if grep -qF 'no route manifest stored' <<<"$err"; then
+            echo '{}' >"$stored"
+        else
+            echo "backend: the stored routes were not read: $err" >&2
+            rc=1
+        fi
+    fi
+    [ "$rc" != 0 ] || jq --arg h "$COLLECTOR_HOST" --slurpfile s "$stored" \
+        '$s[0].hosts[$h] as $c | if $c != null and .hosts[$h] == null then .hosts[$h] = $c else . end' "$1" >"$merged" &&
         rt put "$merged" --operator-key "$C8S_OPERATOR_KEY" >&2 || rc=$?
-    rm -f "$merged"
+    rm -f "$stored" "$merged"
     return "$rc"
 }
 
