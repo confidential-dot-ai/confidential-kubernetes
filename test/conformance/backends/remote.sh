@@ -227,14 +227,17 @@ ta_pins() {
 # reach, so it cannot be restarted with other flags.
 ta_restart_with() { return "$UNSUPPORTED"; }
 
-# ta_arg <flag>: the value the TA VM runs with, named from the release rather
-# than read from the VM. Its image's unit fixes some flags; the rest keep the
-# default the release's c8s CLI prints. Holds only where this checkout is the
-# release the cluster runs, as the cloud lane lays the suite over it. Empty
-# for a flag with no default printed.
+# ta_arg <flag>: the value the TA runs with, named from the release rather
+# than read from the TA, and only with C8S_TA_GUEST=release: the TA runs the
+# ta-guest image of the release this checkout is. Its unit fixes some flags;
+# the rest keep the default the release's c8s CLI prints. Any other TA (one
+# under Kata runs its operator's command) answers unsupported, as does a
+# secrets quota on a replica set, whose store generates no secret. Empty for
+# a flag with no default printed.
 ta_arg() {
     local unit="$C8S_ROOT/images/ta-guest/ta/mkosi.extra/etc/systemd/system/ta.service" v
-    [ -r "$unit" ] || return "$UNSUPPORTED"
+    [ "${C8S_TA_GUEST:-}" = release ] && [ -r "$unit" ] || return "$UNSUPPORTED"
+    case "$1" in secrets-max-paths*) ! ta_replica_set || return "$UNSUPPORTED" ;; esac
     v="$(sed -nE "s/^[[:space:]]*--$1=([^[:space:]\\\\]+).*/\1/p" "$unit" | tail -1)"
     [ -n "$v" ] || v="$(c8s ta --help 2>&1 | sed -nE "s/^[[:space:]]*--$1 .*\(default ([^)]+)\)\$/\1/p" | tail -1)"
     printf '%s\n' "$v"
