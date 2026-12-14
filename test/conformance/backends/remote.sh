@@ -449,9 +449,11 @@ routes_put() {
             rc=1
         fi
     fi
-    [ "$rc" != 0 ] || jq --arg h "$COLLECTOR_HOST" --slurpfile s "$stored" \
-        '$s[0].hosts[$h] as $c | if $c != null and .hosts[$h] == null then .hosts[$h] = $c else . end' "$1" >"$merged" &&
-        rt put "$merged" --operator-key "$C8S_OPERATOR_KEY" >&2 || rc=$?
+    if [ "$rc" = 0 ]; then
+        jq -c --arg h "$COLLECTOR_HOST" --slurpfile s "$stored" \
+            '$s[0].hosts[$h] as $c | if $c != null and .hosts[$h] == null then .hosts[$h] = $c else . end' "$1" >"$merged" &&
+            rt put "$merged" --operator-key "$C8S_OPERATOR_KEY" >&2 || rc=$?
+    fi
     rm -f "$stored" "$merged"
     return "$rc"
 }
