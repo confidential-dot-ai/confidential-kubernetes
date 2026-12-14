@@ -223,14 +223,20 @@ func (w *world) operatorWrite(wr write) error {
 // HTTP routes (ta_request skips one there), so the backend makes it as a
 // chain entry through via instead, and the write counts as stored.
 func (w *world) operatorPrecondition(wr write, via func() error) error {
-	if err := w.operatorWrite(wr); !errors.Is(err, godog.ErrSkip) {
-		return err
+	viaUsed, err := precondition(func() error { return w.operatorWrite(wr) }, via)
+	if err == nil && viaUsed {
+		w.api.lastStatus = http.StatusNoContent
 	}
-	if err := via(); err != nil {
-		return err
+	return err
+}
+
+// precondition tries write and, only when it skips, via. viaUsed reports
+// that via made the write.
+func precondition(write, via func() error) (viaUsed bool, err error) {
+	if err := write(); !errors.Is(err, godog.ErrSkip) {
+		return false, err
 	}
-	w.api.lastStatus = http.StatusNoContent
-	return nil
+	return true, via()
 }
 
 func taHasOperatorKey(ctx context.Context) error {

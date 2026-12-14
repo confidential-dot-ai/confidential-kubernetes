@@ -437,6 +437,8 @@ rt() {
 routes_put() {
     local stored merged err rc=0
     ta_replica_set || return "$UNSUPPORTED"
+    # The pin rt would choose for a replica set, so its calls probe it no more.
+    local C8S_TA_PIN="${C8S_TA_PIN:-${C8S_MEASUREMENTS_CONFIG:-}}"
     stored="$(mktemp "$(scratch)/routes-stored.XXXXXX")" || return
     merged="$(mktemp "$(scratch)/routes.XXXXXX")" || { rm -f "$stored"; return 1; }
     # Only a store the TA says is empty is read as one: a failed read could

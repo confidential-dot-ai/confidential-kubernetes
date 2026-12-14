@@ -191,15 +191,18 @@ apply also routes a probe host named for its revision to a closed address
 backend, and the steps wait until the probe answers 502, which no earlier
 manifest gives it. The TA removes no manifest, so after the scenario the
 steps write the one stored before it again, or an empty one, under a later
-revision. A Trust Authority replica set takes an allowlist or route manifest
-write only as a chain entry and answers one over its route 409, so the remote
-backend reports such a write unsupported without sending it. There, a write a scenario only builds on ("the operator has
-written", a manifest the router applies, the restore after the scenario) goes
-through `allowlist_put` or `routes_put` instead, and a scenario that asserts
-the answer to a write over the route is skipped. A workload backend is a pod of `tenant-app` running
+revision. A workload backend is a pod of `tenant-app` running
 [`c8s-echo-api`](images/tenant-app/c8s-echo-api) in plaintext behind its mesh endpoint,
 which holds the pod's leaf and terminates the router's armTLS: it answers
 every request with the request target and headers it received.
+
+A Trust Authority replica set takes an allowlist or route manifest write only
+as a chain entry and answers one over its route 409, so the remote backend
+reports such a write unsupported without sending it. There, a write a
+scenario only builds on ("the operator has written", a manifest the router
+applies, the restore after the scenario) goes through `allowlist_put` or
+`routes_put` instead, and a scenario that asserts the answer to a write over
+the route is skipped.
 
 The Pod CVM sentences drive the operator's provider against a cloud API the
 backend scripts: `cloud_behaviour` sets how it answers, and `cloud_calls` and
