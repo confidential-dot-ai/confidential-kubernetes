@@ -80,6 +80,9 @@ var (
 	ErrMayHaveCommitted = errors.New("the write may have been applied")
 )
 
+// errNoStore refuses whatever reads the store before its credential arrives.
+var errNoStore = fmt.Errorf("%w: the store is unreachable: no store credential yet", ErrUnavailable)
+
 // Fork is two entries at one seq; the replica halts until a resolve.
 type Fork struct {
 	Seq    uint64        `json:"seq"`
@@ -263,6 +266,15 @@ func (r *Replica) refusalLocked() error {
 	return nil
 }
 
+// storeRefusalLocked is why the store keeps the replica from serving, as its
+// last read found it; empty when that read succeeded.
+func (r *Replica) storeRefusalLocked() string {
+	if r.store == nil {
+		return errNoStore.Error()
+	}
+	return r.storeErr
+}
+
 // memberAheadSeqLocked is the highest head seq a current member's pong named
 // within T, if it is above read, the seq of a store head the caller's own
 // read verified; else 0.
@@ -330,8 +342,9 @@ func (r *Replica) refreshRead(ctx context.Context) ([]byte, uint64, error) {
 		return nil, 0, fmt.Errorf("%w: the replica holds no chain yet", ErrUnavailable)
 	}
 	if st == nil {
-		return nil, 0, fmt.Errorf("%w: the store is unreachable: no store credential yet", ErrUnavailable)
+		return nil, 0, errNoStore
 	}
+	caller := ctx
 	ctx, cancel := context.WithTimeout(ctx, r.cfg.StoreTimeout)
 	defer cancel()
 	var read uint64
@@ -351,10 +364,15 @@ func (r *Replica) refreshRead(ctx context.Context) ([]byte, uint64, error) {
 	if r.stateErr != nil {
 		r.tellStateLocked()
 	}
-	if was := r.storeErr; err == nil {
+	switch was := r.storeErr; {
+	case err == nil:
 		r.storeErr = ""
-	} else if r.storeErr = err.Error(); r.storeErr != was {
-		slog.Error("Trust Authority replica refuses: the store read failed", "error", err)
+	case caller.Err() != nil && errors.Is(err, caller.Err()):
+		// The caller gave up: that says nothing about the store.
+	default:
+		if r.storeErr = err.Error(); r.storeErr != was {
+			slog.Error("Trust Authority replica refuses: the store read failed", "error", err)
+		}
 	}
 	r.mu.Unlock()
 	return raw, read, err
