@@ -65,8 +65,10 @@ func (p *plugin) startUnchecked(ctr *api.Container) (bool, error) {
 // sweepStartRecords removes the records of containers the runtime does not
 // list: removed while this plugin was disconnected, exited, which containerd's
 // CRI never starts again, or unknown. A containerd restart can report an
-// unknown container created again; the wrapper then refuses its start, and
-// the kubelet creates the container anew.
+// unknown container created again; the wrapper then refuses its start and
+// containerd marks it exited with a start error. The kubelet replaces it only
+// under restartPolicy Always or OnFailure, after its backoff. Under Never the
+// container stays exited, and the pod fails once its other containers end.
 func (p *plugin) sweepStartRecords(ctrs []*api.Container) error {
 	if p.startRecords == nil {
 		return nil

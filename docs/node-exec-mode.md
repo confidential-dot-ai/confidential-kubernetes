@@ -166,8 +166,11 @@ The record is removed with the container, or when the plugin next synchronizes
 and the runtime no longer lists the container. Records live under `/run`, so a
 plugin restart keeps them. A record swept while the runtime reported its
 container as unknown does not come back: if a later containerd restart reports
-that container as created, the wrapper refuses its start, and the kubelet
-creates the container again.
+that container as created, the wrapper refuses its start, and containerd marks
+it exited with reason `StartError`. Under `restartPolicy` `Always` or
+`OnFailure` the kubelet creates a new container after its restart backoff.
+Under `Never` the container stays exited, and the pod fails once its other
+containers end.
 
 Where no wrapper runs, as on `aks` and `gke`, nothing consumes a record. When
 the plugin synchronizes, it stops each running container whose record names no
