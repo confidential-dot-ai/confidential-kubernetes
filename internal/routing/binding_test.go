@@ -260,9 +260,15 @@ func TestListenerRefusesAPoolUnderAnotherDigest(t *testing.T) {
 	f.transports.ForRouterDigest(backend, bindings.entries["1.1"].RouterDigest)
 	key := poolKey{backend: backendKey(backend), pinned: true}
 	f.transports.mu.Lock()
-	pool := f.transports.cache[key]
+	gen := f.transports.gen.Load()
+	v, ok := gen.pools.Load(key)
+	if !ok {
+		f.transports.mu.Unlock()
+		t.Fatal("pinned pool missing from active generation")
+	}
+	pool := v.(pooled)
 	pool.routerDigest = string(digestOf(0x44))
-	f.transports.cache[key] = pool
+	gen.pools.Store(key, pool)
 	f.transports.mu.Unlock()
 
 	if w := f.getOn("1.1"); w.Code != http.StatusServiceUnavailable || strings.TrimSpace(w.Body.String()) != types.ErrorCodeRouterDigestChanged {

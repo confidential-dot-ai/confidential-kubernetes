@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/armtls"
@@ -61,8 +62,21 @@ func (l routerLeaf) Provision(context.Context) (*tls.Certificate, time.Duration,
 type Transports struct {
 	cfg TransportConfig
 
-	mu    sync.Mutex
-	cache map[poolKey]pooled
+	// gen holds the active credential generation for lock-free pool lookups;
+	// writers hold mu to populate misses, retire generations, or update expiry.
+	gen atomic.Pointer[transportGen]
+	mu  sync.Mutex
+
+	stamp stampCache
+	// entries compares a backend's entry with the router's; nil without
+	// TransportConfig.Allowlist.
+	entries *entryDocs
+}
+
+// transportGen holds one credential generation's pools and metadata for
+// lock-free reads. caDigest, routerDigest, and routerDigestKnown are immutable
+// after publication; writers hold Transports.mu.
+type transportGen struct {
 	// caDigest identifies the mesh CA bundle last seen by dropMeshPools.
 	caDigest [sha256.Size]byte
 	// routerDigest is the router stamp's allowlist digest last read, empty
@@ -70,13 +84,22 @@ type Transports struct {
 	routerDigest      string
 	routerDigestKnown bool
 	// leafExpiry is the earliest expiry of the router leaves handed to
-	// handshakes since the pools were last retired, zero for none.
-	leafExpiry time.Time
+	// handshakes since the pools were last retired, nil for none.
+	leafExpiry atomic.Pointer[time.Time]
+	pools      sync.Map // poolKey -> pooled
+}
 
-	stamp stampCache
-	// entries compares a backend's entry with the router's; nil without
-	// TransportConfig.Allowlist.
-	entries *entryDocs
+func (g *transportGen) expired() bool {
+	exp := g.leafExpiry.Load()
+	return exp != nil && !time.Now().Before(*exp)
+}
+
+// setLeafExpiryLocked lowers leafExpiry to expiry. Caller holds Transports.mu.
+func (g *transportGen) setLeafExpiryLocked(expiry time.Time) {
+	if cur := g.leafExpiry.Load(); cur != nil && !expiry.Before(*cur) {
+		return
+	}
+	g.leafExpiry.Store(&expiry)
 }
 
 // pooled is a cached transport, whether it reaches a workload backend, and
@@ -183,7 +206,8 @@ func NewTransports(cfg TransportConfig) *Transports {
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
 	}
-	t := &Transports{cfg: cfg, cache: map[poolKey]pooled{}}
+	t := &Transports{cfg: cfg}
+	t.gen.Store(&transportGen{})
 	t.stamp.log = cfg.Logger
 	if cfg.Allowlist != nil {
 		t.entries = &entryDocs{src: cfg.Allowlist}
@@ -208,19 +232,31 @@ func (t *Transports) ForRouterDigest(b routes.Backend, routerDigest string) (*ht
 
 func (t *Transports) poolForTrackedDigest(b routes.Backend, pinned bool) pooled {
 	key := poolKey{backend: backendKey(b), pinned: pinned && b.Workload != ""}
+	gen := t.gen.Load()
+	if !gen.expired() {
+		if v, ok := gen.pools.Load(key); ok {
+			return v.(pooled)
+		}
+	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	gen = t.gen.Load()
 	// Pooled connections skip the handshake, so none outlives the leaf it
 	// presented. A new dial reads the published leaf, and an expired one
 	// refuses it.
-	if !t.leafExpiry.IsZero() && !time.Now().Before(t.leafExpiry) {
-		t.retireLocked(false)
+	if gen.expired() {
+		gen = t.retireLocked(false, gen.caDigest, gen.routerDigest, gen.routerDigestKnown)
 	}
-	if p, ok := t.cache[key]; ok {
-		return p
+	if v, ok := gen.pools.Load(key); ok {
+		return v.(pooled)
 	}
-	p := pooled{Transport: t.build(b, key.pinned), backend: b, workload: b.Workload != "", routerDigest: t.routerDigest}
-	t.cache[key] = p
+	p := pooled{
+		Transport:    t.build(b, key.pinned, gen.routerDigest, gen.routerDigestKnown),
+		backend:      b,
+		workload:     b.Workload != "",
+		routerDigest: gen.routerDigest,
+	}
+	gen.pools.Store(key, p)
 	return p
 }
 
@@ -238,24 +274,27 @@ func (t *Transports) Retain(m *routes.Manifest) {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	for key, tr := range t.cache {
+	gen := t.gen.Load()
+	gen.pools.Range(func(k, v any) bool {
+		key, tr := k.(poolKey), v.(pooled)
 		if b := tr.backend; b.AgentLabel != "" {
 			given := slices.ContainsFunc(m.Patterns, func(p routes.Pattern) bool { return p.Workload == b.Workload && p.Port == b.AgentPort })
 			addr, found := t.cfg.Agents.Lookup(b.AgentLabel, b.AgentPort)
 			keep[key.backend] = given && found && addr == b.Address
 		}
 		if !keep[key.backend] {
+			gen.pools.Delete(key)
 			tr.CloseIdleConnections()
-			delete(t.cache, key)
 		}
-	}
+		return true
+	})
 }
 
 func backendKey(b routes.Backend) string {
 	return strings.Join([]string{b.Address, b.Workload, b.AgentLabel, b.ServerName, b.CA}, "\x00")
 }
 
-func (t *Transports) build(b routes.Backend, pinned bool) *http.Transport {
+func (t *Transports) build(b routes.Backend, pinned bool, routerDigest string, digestKnown bool) *http.Transport {
 	dialer := &net.Dialer{
 		Timeout:   dialTimeout,
 		KeepAlive: 30 * time.Second,
@@ -269,7 +308,7 @@ func (t *Transports) build(b routes.Backend, pinned bool) *http.Transport {
 		// headers only when generation ends. The proxy bounds the request.
 	}
 	if b.Workload != "" {
-		transport.DialTLSContext = t.dialWorkload(b.Workload, b.AgentLabel, t.routerDigest, t.routerDigestKnown, pinned, dialer)
+		transport.DialTLSContext = t.dialWorkload(b.Workload, b.AgentLabel, routerDigest, digestKnown, pinned, dialer)
 		return transport
 	}
 	// A fresh pool, never nil: a nil RootCAs means the system roots.
@@ -413,9 +452,7 @@ func (t *Transports) presented(cred MeshCredential) {
 	expiry := cred.Certificate.Leaf.NotAfter
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.leafExpiry.IsZero() || expiry.Before(t.leafExpiry) {
-		t.leafExpiry = expiry
-	}
+	t.gen.Load().setLeafExpiryLocked(expiry)
 }
 
 // meshCAs are the CAs of the published generation.
@@ -503,9 +540,8 @@ func (t *Transports) knownRouterDigest() (string, bool) {
 	if t == nil {
 		return "", false
 	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return t.routerDigest, t.routerDigestKnown
+	gen := t.gen.Load()
+	return gen.routerDigest, gen.routerDigestKnown
 }
 
 // dropMeshPools retires every transport when the mesh CA bundle changed since
@@ -540,8 +576,9 @@ func (t *Transports) syncRouterDigest() error {
 func (t *Transports) retireAfterFailedRead() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.caDigest = [sha256.Size]byte{} // the next good read differs
-	t.retireLocked(false)
+	old := t.gen.Load()
+	// Zero caDigest so the next good read differs and retires pools again.
+	t.retireLocked(false, [sha256.Size]byte{}, old.routerDigest, old.routerDigestKnown)
 }
 
 // retireChanged retires every transport when cred's mesh CA bundle changed,
@@ -555,36 +592,52 @@ func (t *Transports) retireChanged(cred MeshCredential) {
 	h.Sum(caDigest[:0])
 	// An unstamped router tracks the empty digest. A damaged stamp tracks a
 	// value no leaf can carry, so the next good read counts as a change.
-	routerDigest, err := t.routerDigestOf(cred)
+	rawDigest, err := t.routerDigestOf(cred)
 	if err != nil {
-		routerDigest = []byte(damagedRouterStamp)
+		rawDigest = []byte(damagedRouterStamp)
 	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	t.routerDigestKnown = true
-	if caDigest != t.caDigest {
-		t.caDigest = caDigest
-		t.routerDigest = string(routerDigest)
-		t.retireLocked(false)
+	if cur := t.gen.Load(); cur.routerDigestKnown && cur.caDigest == caDigest && cur.routerDigest == string(rawDigest) {
 		return
 	}
-	if string(routerDigest) != t.routerDigest {
-		t.routerDigest = string(routerDigest)
-		t.retireLocked(true)
+	digest := string(rawDigest)
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	old := t.gen.Load()
+	if !old.routerDigestKnown || caDigest != old.caDigest {
+		t.retireLocked(false, caDigest, digest, true)
+		return
+	}
+	if digest != old.routerDigest {
+		t.retireLocked(true, old.caDigest, digest, true)
 	}
 }
 
-// retireLocked drops the transports, only the workload ones if workloadOnly,
-// and closes their idle connections. The caller holds t.mu.
-func (t *Transports) retireLocked(workloadOnly bool) {
-	if !workloadOnly {
-		t.leafExpiry = time.Time{}
+// retireLocked publishes a new generation without the retired transports (only
+// workload ones if workloadOnly) and closes their idle connections. Caller holds t.mu.
+func (t *Transports) retireLocked(workloadOnly bool, caDigest [sha256.Size]byte, routerDigest string, routerDigestKnown bool) *transportGen {
+	old := t.gen.Load()
+	next := &transportGen{
+		caDigest:          caDigest,
+		routerDigest:      routerDigest,
+		routerDigestKnown: routerDigestKnown,
 	}
-	for key, p := range t.cache {
+	if workloadOnly {
+		next.leafExpiry.Store(old.leafExpiry.Load())
+	}
+	var retired []*http.Transport
+	old.pools.Range(func(k, v any) bool {
+		p := v.(pooled)
 		if workloadOnly && !p.workload {
-			continue
+			next.pools.Store(k, p)
+			return true
 		}
-		p.CloseIdleConnections()
-		delete(t.cache, key)
+		old.pools.Delete(k)
+		retired = append(retired, p.Transport)
+		return true
+	})
+	t.gen.Store(next)
+	for _, tr := range retired {
+		tr.CloseIdleConnections()
 	}
+	return next
 }

@@ -72,9 +72,15 @@ func TestHeaderRefusesAPoolUnderAnotherDigest(t *testing.T) {
 	}
 	key := poolKey{backend: backendKey(backend), pinned: true}
 	f.transports.mu.Lock()
-	pool := f.transports.cache[key]
+	gen := f.transports.gen.Load()
+	v, ok := gen.pools.Load(key)
+	if !ok {
+		f.transports.mu.Unlock()
+		t.Fatal("pinned pool missing from active generation")
+	}
+	pool := v.(pooled)
 	pool.routerDigest = string(digestOf(0x43))
-	f.transports.cache[key] = pool
+	gen.pools.Store(key, pool)
 	f.transports.mu.Unlock()
 	w := f.getExpecting(testDigest)
 	if w.Code != http.StatusServiceUnavailable || strings.TrimSpace(w.Body.String()) != types.ErrorCodeRouterDigestChanged {
@@ -277,8 +283,8 @@ func TestAddressBackendSharesOnePoolForEveryPin(t *testing.T) {
 			t.Fatalf("address backend pool for digest %x differs from its unpinned pool", digest)
 		}
 	}
-	if len(f.transports.cache) != 1 {
-		t.Fatalf("address backend pools = %d, want 1", len(f.transports.cache))
+	if n := poolCount(f.transports); n != 1 {
+		t.Fatalf("address backend pools = %d, want 1", n)
 	}
 }
 
@@ -326,9 +332,8 @@ func TestWorkloadPoolRetirementCoversBothPools(t *testing.T) {
 			}
 			switch event {
 			case "expiry":
-				f.transports.mu.Lock()
-				f.transports.leafExpiry = time.Now().Add(-time.Second)
-				f.transports.mu.Unlock()
+				expired := time.Now().Add(-time.Second)
+				f.transports.gen.Load().leafExpiry.Store(&expired)
 			case "mesh CA":
 				f.mesh = newCA(t, "renewed mesh")
 				f.renew(t, issueLeaf(t, f.mesh, "router"))

@@ -749,18 +749,14 @@ func TestExpiredRouterLeafRetiresPools(t *testing.T) {
 	}
 	backend := f.state.Current().Manifest.Hosts[testHost].Routes[0].Backend
 	pooled := f.transports.For(backend)
-	f.transports.mu.Lock()
-	expiry := f.transports.leafExpiry
-	f.transports.mu.Unlock()
-	if expiry.IsZero() {
+	if f.transports.gen.Load().leafExpiry.Load() == nil {
 		t.Fatal("the dial recorded no leaf expiry")
 	}
 	if f.transports.For(backend) != pooled {
 		t.Fatal("pool retired before the leaf expired")
 	}
-	f.transports.mu.Lock()
-	f.transports.leafExpiry = time.Now().Add(-time.Second)
-	f.transports.mu.Unlock()
+	expired := time.Now().Add(-time.Second)
+	f.transports.gen.Load().leafExpiry.Store(&expired)
 	if f.transports.For(backend) == pooled {
 		t.Fatal("pool outlived the leaf its connections presented, want it retired")
 	}

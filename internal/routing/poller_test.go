@@ -241,9 +241,7 @@ func TestPollRetainsOnUnchanged(t *testing.T) {
 	if err := p.Poll(context.Background()); err != nil {
 		t.Fatalf("Poll() unchanged = %v, want nil", err)
 	}
-	f.transports.mu.Lock()
-	defer f.transports.mu.Unlock()
-	if _, ok := f.transports.cache[poolKey{backend: backendKey(gone)}]; ok {
+	if _, ok := f.transports.gen.Load().pools.Load(poolKey{backend: backendKey(gone)}); ok {
 		t.Fatal("transport of an unnamed backend survived an unchanged poll")
 	}
 }
