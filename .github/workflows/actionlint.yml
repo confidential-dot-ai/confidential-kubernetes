@@ -70,6 +70,9 @@ jobs:
       - name: Test the release chart's digest stamp
         run: bash .github/scripts/tests/test-chart-stamp.sh
 
+      - name: Test in-place update classification
+        run: python3 -B .github/scripts/tests/test_in_place_update.py
+
       - name: Test repro-gate change classification
         run: bash .github/scripts/tests/test-repro-gate-changes.sh
 

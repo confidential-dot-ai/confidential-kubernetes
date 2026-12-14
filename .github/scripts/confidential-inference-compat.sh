@@ -140,6 +140,11 @@ EOF
   cat "$work/diff"
 } >"$work/user"
 
+if ! cat "$work/system" "$work/user" | python3 -I "$(dirname "$0")/in_place_update.py" --check-disclosure; then
+  echo "Review required: check the input for credentials locally."
+  exit 0
+fi
+
 # The API serves the one model its deployment pins; the name moves with it.
 model=$(curl -sS --fail-with-body --max-time 60 "$api/v1/models" | jq -er '.data[0].id') ||
   fail "cannot list the models of $api"
