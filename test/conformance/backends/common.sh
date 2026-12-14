@@ -458,6 +458,11 @@ allowlist_request() { ta_request "$@"; }
 allowlist_put() { allowlist_replace "$1" "$2"; }
 allowlist_delete() { allowlist_replace "$1" ""; }
 
+# routes_put <manifest-file>: store the operator's route manifest where the
+# TA takes no write over its route. Elsewhere the steps write over the route,
+# so this is unsupported.
+routes_put() { return "$UNSUPPORTED"; }
+
 # allowlist_replace <name> [<entry-file>]: write the served document with the
 # entry in the file put under name, or with name removed when no file is given.
 # The harness is the only writer, so a 412 is a harness fault, not a race.

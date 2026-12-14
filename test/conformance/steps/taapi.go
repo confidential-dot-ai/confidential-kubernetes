@@ -218,6 +218,21 @@ func (w *world) operatorWrite(wr write) error {
 	return w.send(wr, token)
 }
 
+// operatorPrecondition makes wr, an operator write the scenario only builds
+// on, take effect. A Trust Authority replica set takes no write over its
+// HTTP routes (ta_request skips one there), so the backend makes it as a
+// chain entry through via instead, and the write counts as stored.
+func (w *world) operatorPrecondition(wr write, via func() error) error {
+	if err := w.operatorWrite(wr); !errors.Is(err, godog.ErrSkip) {
+		return err
+	}
+	if err := via(); err != nil {
+		return err
+	}
+	w.api.lastStatus = http.StatusNoContent
+	return nil
+}
+
 func taHasOperatorKey(ctx context.Context) error {
 	answer, err := getWorld(ctx).be.call("operator_keys")
 	if err != nil {
@@ -326,7 +341,23 @@ func operatorWritesAnyArgv(ctx context.Context, name, image string) error {
 func operatorHasWrittenAnyArgv(ctx context.Context, name, image string) error {
 	w := getWorld(ctx)
 	for attempt := 0; ; attempt++ {
-		if err := operatorWritesAnyArgv(ctx, name, image); err != nil {
+		wr, err := w.putAnyArgv(name, image)
+		if err != nil {
+			return err
+		}
+		if err := w.operatorPrecondition(wr, func() error {
+			var doc struct {
+				Workloads map[string]json.RawMessage `json:"workloads"`
+			}
+			if err := json.Unmarshal(wr.body, &doc); err != nil {
+				return err
+			}
+			if err := w.putEntry(wr.entry, doc.Workloads[wr.entry]); err != nil {
+				return err
+			}
+			w.written[wr.entry] = true
+			return nil
+		}); err != nil {
 			return err
 		}
 		if w.api.lastStatus != http.StatusUnauthorized || !w.taRestarted || attempt == 30 {

@@ -431,6 +431,21 @@ rt() {
     c8s routes "$@" --url "$(ta_vm_url)" "${to[@]}"
 }
 
+# A replica set takes a route manifest as a chain entry, which `c8s routes put`
+# writes. The collector's host, where the stored manifest routes it, is kept,
+# so a scenario's manifest does not cut off the agents' answers.
+routes_put() {
+    local stored merged rc=0
+    ta_replica_set || return "$UNSUPPORTED"
+    stored="$(rt show --raw 2>/dev/null)" || stored='{}'
+    merged="$(mktemp "$(scratch)/routes.XXXXXX")" || return
+    jq --arg h "$COLLECTOR_HOST" --argjson s "$stored" \
+        'if $s.hosts[$h] != null and .hosts[$h] == null then .hosts[$h] = $s.hosts[$h] else . end' "$1" >"$merged" &&
+        rt put "$merged" --operator-key "$C8S_OPERATOR_KEY" >&2 || rc=$?
+    rm -f "$merged"
+    return "$rc"
+}
+
 # collector_get <id>: the answer posted under the ID, failing while there is
 # none; with no ID, whether the router serves the collector's route. The
 # router's leaf is not verified here, as in every read of the router.
