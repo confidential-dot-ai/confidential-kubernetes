@@ -2,6 +2,7 @@ package ta
 
 import (
 	"context"
+	"crypto/ecdsa"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
@@ -16,6 +17,7 @@ import (
 	"golang.org/x/time/rate"
 
 	"github.com/confidential-dot-ai/attestation-go/attestation/teetypes"
+	"github.com/confidential-dot-ai/attestation-go/refvalues"
 	"github.com/confidential-dot-ai/attestation-go/remote"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/allowlist"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/attestation"
@@ -39,65 +41,42 @@ import (
 const caRenewalCheckInterval = 15 * time.Minute
 
 func run(ctx context.Context, cfg config) error {
-	logger, err := certutil.NewJSONLogger(cfg.logLevel)
-	if err != nil {
-		return fmt.Errorf("--log-level: %w", err)
+	if err := configureLogging(cfg.logLevel); err != nil {
+		return err
 	}
-	slog.SetDefault(logger)
-
 	if err := validateConfig(cfg); err != nil {
 		return err
 	}
 	pinned := cfg.measured.Nodes
 	slog.Info("node identities loaded", "tee", pinned.Family, "images", len(pinned.Images))
 
-	challengeLimiter, err := issuer.NewIPRateLimiter(rate.Limit(cfg.rateLimit), cfg.rateBurst, cfg.rateLimiterMax)
+	challengeLimiter, rateLimiter, err := newRequestLimiters(cfg)
 	if err != nil {
-		return fmt.Errorf("challenge rate limiter: %w", err)
-	}
-	rateLimiter, err := issuer.NewIPRateLimiter(rate.Limit(cfg.rateLimit), cfg.rateBurst, cfg.rateLimiterMax)
-	if err != nil {
-		return fmt.Errorf("init rate limiter: %w", err)
+		return err
 	}
 
 	// The configuration carries at least one operator key, so every Trust Authority
 	// authorizes writes under the keys its launch bound.
 	operatorKeys := cfg.measured.OperatorKeys
-	operatorKeysHash, err := operatorauth.KeySetHash(operatorKeys.Keys())
-	if err != nil {
-		return fmt.Errorf("hash operator public keys: %w", err)
+	if err := logOperatorAuthorization(operatorKeys.Keys()); err != nil {
+		return err
 	}
 	verifier := operatorauth.Verifier{
 		Keys:      operatorKeys.Keys(),
 		ClockSkew: time.Duration(cfg.jwtClockSkew) * time.Second,
 	}
-	slog.Info("operator write authorization enabled (pinned operator keys)", "count", len(operatorKeys.Keys()), "key_set_hash", operatorKeysHash)
 
-	allowlistStore, err := allowlist.OpenStore(cfg.allowlistDB)
+	allowlistStore, err := openAllowlistStore(cfg)
 	if err != nil {
-		return fmt.Errorf("open allowlist database: %w", err)
+		return err
 	}
 	defer allowlistStore.Close()
-	allowlistStore.SetNodeDelay(cfg.allowlistNodeDelay)
 
-	// Trust Authority generates its mesh CA in process at startup; the private key never
-	// touches a Kubernetes Secret.
-	mesh, err := issuer.NewMeshCA(cfg.caCommonName, cfg.caCertValidity)
+	mesh, err := generateMeshCA(cfg)
 	if err != nil {
-		return fmt.Errorf("generate mesh CA: %w", err)
+		return err
 	}
-	slog.Info("generated in-memory mesh CA",
-		"key_id", caKeyID(mesh.Current().CA.Cert),
-		"fingerprint", certutil.CertFingerprint(mesh.Current().CA.Cert.Raw),
-		"not_after", mesh.Current().CA.Cert.NotAfter.Format(time.RFC3339),
-	)
-
-	slog.Info("node image pinning enabled for /attest", "count", len(pinned.Images))
-	if pinned.Family == teetypes.FamilyTDX {
-		if firmwareOnly := imagesWithoutRegisters(pinned.Images); len(firmwareOnly) > 0 {
-			slog.Warn("these TDX node images pin no RTMR: the pin covers TDVF firmware only (MRTD), and the guest kernel and rootfs are not pinned", "images", firmwareOnly)
-		}
-	}
+	logNodeImagePinning(pinned)
 
 	// Served at /measurements so a verifier holding the operator's own file can
 	// detect a swapped config. Built from the enforced values, never re-read
@@ -106,7 +85,7 @@ func run(ctx context.Context, cfg config) error {
 	if err != nil {
 		return err
 	}
-	cnPattern, err := compilePattern("--allowed-cn-pattern", cfg.allowedCNPattern)
+	csrPolicy, err := newCSRPolicy(cfg)
 	if err != nil {
 		return err
 	}
@@ -122,17 +101,12 @@ func run(ctx context.Context, cfg config) error {
 	// allowlist (attestation-api, system images) rather than an empty set; an
 	// unseeded store would deny every worker pull until an operator populated
 	// it. Fail closed on any seed error.
-	if err := seedWorkloads(&allowlistStore, cfg.measured.Workloads); err != nil {
+	if err := seedWorkloads(allowlistStore, cfg.measured.Workloads); err != nil {
 		return fmt.Errorf("seed measured workloads: %w", err)
 	}
-
-	// C6: there is no route seed; an empty store waits for an operator write.
-	if _, err := allowlistStore.LoadRoutes(); errors.Is(err, allowlist.ErrNoRoutes) {
-		slog.Warn("no route manifest stored: write one with 'c8s routes put' or 'c8s routes add'")
-	} else if err != nil {
+	if err := checkStoredRoutes(allowlistStore); err != nil {
 		return err
 	}
-
 	if err := allowlistStore.StartJournal(); err != nil {
 		return fmt.Errorf("start allowlist history: %w", err)
 	}
@@ -140,15 +114,10 @@ func run(ctx context.Context, cfg config) error {
 	if !cfg.allowlistPersistent {
 		started = time.Now()
 	}
-	operatorAuthorizer := singleUse(verifier.AuthorizeIssuedAt, &allowlistStore, started, time.Duration(cfg.jwtClockSkew)*time.Second)
+	operatorAuthorizer := singleUse(verifier.AuthorizeIssuedAt, allowlistStore, started, time.Duration(cfg.jwtClockSkew)*time.Second)
 
 	if !cfg.allowlistPersistent {
 		slog.Warn("allowlist store is not persistent: a restart resets the served allowlist to the configured workloads and regenerates the mesh CA. Operator-added digests, the allowlist history, spent operator tokens and the route manifest do not survive")
-	}
-
-	policy := issuer.CSRPolicy{
-		DNSSANPatterns:   cfg.measured.DNSSANPatterns,
-		AllowedCNPattern: cnPattern,
 	}
 
 	// The sandbox-digests callback: at issuance Trust Authority asks the inventory that
@@ -171,10 +140,10 @@ func run(ctx context.Context, cfg config) error {
 	if err != nil {
 		return fmt.Errorf("armtls server config: %w", err)
 	}
-	haAuthorize := haAuthorizer(&allowlistStore, started, time.Duration(cfg.jwtClockSkew)*time.Second)
+	haAuthorize := haAuthorizer(allowlistStore, started, time.Duration(cfg.jwtClockSkew)*time.Second)
 	var replica *taha.Replica
 	if cfg.measured.HA != nil {
-		if replica, err = startHA(ctx, cfg, mesh, &allowlistStore, tlsCfg, meshPeers, &chainNodes{set: nodes, launch: cfg.measured.Nodes, pods: cfg.measured.PodImages, retire: sandboxDigests.CloseIdleConnections}); err != nil {
+		if replica, err = startHA(ctx, cfg, mesh, allowlistStore, tlsCfg, meshPeers, &chainNodes{set: nodes, launch: cfg.measured.Nodes, pods: cfg.measured.PodImages, retire: sandboxDigests.CloseIdleConnections}); err != nil {
 			return err
 		}
 	}
@@ -188,7 +157,7 @@ func run(ctx context.Context, cfg config) error {
 		// One store behind both handlers: an operator write and a workload read
 		// are two doors onto the same paths.
 		store := newSecretsStore(cfg)
-		policy := secrets.NewCachedPolicy(&allowlistStore)
+		policy := secrets.NewCachedPolicy(allowlistStore)
 		secretsHandler = &secrets.Handler{
 			Store:          store,
 			Challenges:     &secretsChallenges,
@@ -245,21 +214,21 @@ func run(ctx context.Context, cfg config) error {
 			Images:            nodes.images,
 			PodImages:         cfg.measured.PodImages,
 			SANValidation:     cfg.sanValidation,
-			Policy:            policy,
-			AllowlistStore:    &allowlistStore,
+			Policy:            csrPolicy,
+			AllowlistStore:    allowlistStore,
 			PolicySnapshots:   &policySnapshotCache{},
 			SandboxDigests:    sandboxDigests,
 			InventoryHosts:    inventoryHosts,
 			SandboxBindings:   haLedger(cfg.measured.HA, sandboxBindings),
 		},
 		AllowlistHandler: allowlist.Handler{
-			Store:               &allowlistStore,
+			Store:               allowlistStore,
 			WriteAuthorizer:     operatorAuthorizer,
 			MaxWriteBodyBytes:   allowlistWriteBodyCap,
 			CertificateLifetime: issuer.CapTTL(cfg.certTTL, issuer.MaxLeafTTL),
 		},
 		Routes: routeHandler{
-			Store:     &allowlistStore,
+			Store:     allowlistStore,
 			Authorize: operatorAuthorizer,
 			MeshCA:    mesh.Current().CA.Cert,
 		},
@@ -312,6 +281,91 @@ func run(ctx context.Context, cfg config) error {
 		return err
 	}
 	return nil
+}
+
+func configureLogging(level string) error {
+	logger, err := certutil.NewJSONLogger(level)
+	if err != nil {
+		return fmt.Errorf("--log-level: %w", err)
+	}
+	slog.SetDefault(logger)
+	return nil
+}
+
+func newRequestLimiters(cfg config) (challengeLimiter, rateLimiter *issuer.IPRateLimiter, err error) {
+	challengeLimiter, err = issuer.NewIPRateLimiter(rate.Limit(cfg.rateLimit), cfg.rateBurst, cfg.rateLimiterMax)
+	if err != nil {
+		return nil, nil, fmt.Errorf("challenge rate limiter: %w", err)
+	}
+	rateLimiter, err = issuer.NewIPRateLimiter(rate.Limit(cfg.rateLimit), cfg.rateBurst, cfg.rateLimiterMax)
+	if err != nil {
+		return nil, nil, fmt.Errorf("init rate limiter: %w", err)
+	}
+	return challengeLimiter, rateLimiter, nil
+}
+
+func logOperatorAuthorization(keys []*ecdsa.PublicKey) error {
+	keySetHash, err := operatorauth.KeySetHash(keys)
+	if err != nil {
+		return fmt.Errorf("hash operator public keys: %w", err)
+	}
+	slog.Info("operator write authorization enabled (pinned operator keys)", "count", len(keys), "key_set_hash", keySetHash)
+	return nil
+}
+
+// openAllowlistStore returns the one store every handler shares.
+func openAllowlistStore(cfg config) (*allowlist.Store, error) {
+	store, err := allowlist.OpenStore(cfg.allowlistDB)
+	if err != nil {
+		return nil, fmt.Errorf("open allowlist database: %w", err)
+	}
+	store.SetNodeDelay(cfg.allowlistNodeDelay)
+	return &store, nil
+}
+
+// Trust Authority generates its mesh CA in process at startup; the private key never
+// touches a Kubernetes Secret.
+func generateMeshCA(cfg config) (*issuer.MeshCA, error) {
+	mesh, err := issuer.NewMeshCA(cfg.caCommonName, cfg.caCertValidity)
+	if err != nil {
+		return nil, fmt.Errorf("generate mesh CA: %w", err)
+	}
+	slog.Info("generated in-memory mesh CA",
+		"key_id", caKeyID(mesh.Current().CA.Cert),
+		"fingerprint", certutil.CertFingerprint(mesh.Current().CA.Cert.Raw),
+		"not_after", mesh.Current().CA.Cert.NotAfter.Format(time.RFC3339),
+	)
+	return mesh, nil
+}
+
+func logNodeImagePinning(pinned refvalues.ReferenceValues) {
+	slog.Info("node image pinning enabled for /attest", "count", len(pinned.Images))
+	if pinned.Family == teetypes.FamilyTDX {
+		if firmwareOnly := imagesWithoutRegisters(pinned.Images); len(firmwareOnly) > 0 {
+			slog.Warn("these TDX node images pin no RTMR: the pin covers TDVF firmware only (MRTD), and the guest kernel and rootfs are not pinned", "images", firmwareOnly)
+		}
+	}
+}
+
+func newCSRPolicy(cfg config) (issuer.CSRPolicy, error) {
+	cnPattern, err := compilePattern("--allowed-cn-pattern", cfg.allowedCNPattern)
+	if err != nil {
+		return issuer.CSRPolicy{}, err
+	}
+	return issuer.CSRPolicy{
+		DNSSANPatterns:   cfg.measured.DNSSANPatterns,
+		AllowedCNPattern: cnPattern,
+	}, nil
+}
+
+func checkStoredRoutes(store *allowlist.Store) error {
+	_, err := store.LoadRoutes()
+	// C6: there is no route seed; an empty store waits for an operator write.
+	if errors.Is(err, allowlist.ErrNoRoutes) {
+		slog.Warn("no route manifest stored: write one with 'c8s routes put' or 'c8s routes add'")
+		return nil
+	}
+	return err
 }
 
 func newHTTPServer(addr string, handler http.Handler, cfg config) *http.Server {
