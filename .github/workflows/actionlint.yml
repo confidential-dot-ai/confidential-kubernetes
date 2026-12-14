@@ -91,16 +91,12 @@ jobs:
 
       - name: Lint workflows
         # Ignores the findings that pre-exist on origin/main so only new ones
-        # fail the gate: c8s-image.yml's undeclared workflow_call input, the
-        # loop variables and A && B || C in docker.yml's word-wise
-        # read and grype.yml's unquoted expansion.
+        # fail the gate: docker.yml's word-wise read (SC2013) and grype.yml's
+        # unquoted expansion (SC2086).
         run: |
           set -euo pipefail
           ./actionlint \
-            -ignore 'property "gate_intree" is not defined in object type' \
             -ignore 'SC2013' \
-            -ignore 'SC2015' \
-            -ignore 'SC2034' \
             -ignore 'SC2086'
 
       - name: Shellcheck scripts
