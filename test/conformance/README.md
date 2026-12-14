@@ -163,8 +163,8 @@ relying party on a saved leaf.
 For scenarios about the TA itself, the backend reads its documents and its
 serving certificate as any client would, says what it was started with,
 restarts it with one parameter changed and restores it, stops the local
-attestation service of its node, searches the cluster for private keys and
-performs one issuance against it; `common.sh` lists each function. The TA
+attestation service of its node and searches the cluster for private keys;
+`common.sh` lists each function. The TA
 runs outside the cluster, pinned to the configuration its launch binds it to,
 so a parameter that configuration carries — the node pins it serves, its
 operator key, the subnets it dials an inventory in — answers unsupported: a

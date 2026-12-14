@@ -182,17 +182,6 @@ private_keys() {
         /etc /run /root /opt /tmp /var/lib/kubelet
 }
 
-# One issuance from this host, with the CLI the harness built: the mock
-# admits it like any requester, the TA is pinned by the document the cluster
-# trusts it under, and the CSR carries a DNS SAN the TA's Service pattern
-# admits and no IP SAN (the source address the TA sees is this host's).
-attest_direct() {
-    local bin="$C8S_ROOT/build/c8s"
-    [ -x "$bin" ] || make -C "$C8S_ROOT" build-c8s >&2 || return 1
-    "$bin" get-cert --ta-url "$(ta_url)" --attestation-api-url "$(ta_mock_attestation_url)" \
-        --ta-image-policy-file "$WORKDIR/ta/ta-pin.json" --san "requester.$NS.svc" 2>/dev/null
-}
-
 # The mock issues a version-2 SNP report over any report data, with an
 # all-zero launch measurement (the pin the TA was installed with), and
 # reports every signature valid; its verifier reads the launch digest from
@@ -211,10 +200,6 @@ pod_uid() { kubectl -n "$1" get pod "$2" -o jsonpath='{.metadata.uid}'; }
 # adds, which the kubelet keeps under the pod's directory on the node; read
 # there, so the first leaf is seen before any workload container runs.
 pod_cert_file() {
-    if [ -n "${4:-}" ]; then
-        pod_cert_file_in "$1" "$2" "$4" "$3"
-        return
-    fi
     local uid
     uid="$(pod_uid "$1" "$2")" || return
     node_exec cat "/var/lib/kubelet/pods/$uid/volumes/kubernetes.io~empty-dir/c8s-certs/$3" 2>/dev/null || true

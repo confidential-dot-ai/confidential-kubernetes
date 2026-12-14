@@ -93,7 +93,7 @@
 #                                    startup, PEM
 #   ta_restart_with <parameter> <value>
 #                                    restart the TA with one parameter
-#                                    changed: pins <digest>|none,
+#                                    changed: pins <digest>,
 #                                    operator-keys none,
 #                                    san-validation true|false, inventory-cidr
 #                                    <cidr>; default restores the installed
@@ -104,8 +104,6 @@
 #   private_keys <node>              every PEM private key held outside TA
 #                                    process memory: in Kubernetes objects and
 #                                    in the files of the node
-#   attest_direct                    one issuance against the TA process from
-#                                    an admitted TEE; prints the chain, PEM
 #   requester_manifest <name> <ns> <node>
 #                                    a pod on node that relays HTTP for the
 #                                    steps and can reach the node's sandbox
@@ -144,10 +142,8 @@
 #                                    function's
 #   agent_exec <ns> <pod> <container> <argv...>
 #                                    agent_run of the argv
-#   pod_cert_file <ns> <pod> <file> [container]
-#                                    tls.crt or tls.key from the pod's
-#                                    certificate volume, through the named
-#                                    container when given; nothing while absent
+#   pod_cert_file <ns> <pod> <file>  tls.crt or tls.key from the pod's
+#                                    certificate volume; nothing while absent
 #   pod_file <ns> <pod> <container> <path>
 #                                    the file in the container, base64;
 #                                    fails while it is absent
@@ -340,13 +336,9 @@ render_pod() {
         --node "$node" --pull-policy IfNotPresent ${flags[@]+"${flags[@]}"} "${extras[@]}" -- "${first[@]}"
 }
 
-# The webhook mounts the certificate volume here in every container of a pod
-# carrying a workload ID; read through one of them, once it runs.
-CERT_VOLUME_PATH=/etc/c8s/certs
 pod_exec() { echo kubectl; }
 pod_file() { local out; out="$(kubectl -n "$1" exec "$2" -c "$3" -- cat "$4" | base64)" && tr -d '\n' <<<"$out"; }
 pod_fstype() { kubectl -n "$1" exec "$2" -c "$3" -- stat -f -c %T "$4"; }
-pod_cert_file_in() { kubectl -n "$1" exec "$2" -c "$3" -- cat "$CERT_VOLUME_PATH/$4" 2>/dev/null || true; }
 
 # Sent by curl inside the requester, so the source address the TA sees is
 # the pod's. Status 000 when nothing answered; empty when the pod cannot run
@@ -742,6 +734,8 @@ exempt_namespace() { echo kube-system; }
 # cluster's DNS answers.
 api_service_name() { echo kubernetes.default.svc.cluster.local; }
 
+# The webhook mounts the certificate volume here in a pod carrying a workload ID.
+CERT_VOLUME_PATH=/etc/c8s/certs
 cert_paths() { printf '%s/tls.crt\n%s/tls.key\n' "$CERT_VOLUME_PATH" "$CERT_VOLUME_PATH"; }
 
 # The Pod CVM provider and the cloud API it launches into: unsupported unless
