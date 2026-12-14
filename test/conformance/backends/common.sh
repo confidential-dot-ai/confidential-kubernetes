@@ -460,7 +460,9 @@ allowlist_delete() { allowlist_replace "$1" ""; }
 
 # routes_put <manifest-file>: store the operator's route manifest where the
 # TA takes no write over its route. Elsewhere the steps write over the route,
-# so this is unsupported.
+# so this is unsupported. A backend that routes a host of its own (remote.sh,
+# the collector) keeps that host's route, and writes nothing when the stored
+# manifest cannot be read.
 routes_put() { return "$UNSUPPORTED"; }
 
 # allowlist_replace <name> [<entry-file>]: write the served document with the
