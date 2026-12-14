@@ -384,8 +384,6 @@ policy:
 {{- end }}
 {{- end }}
 {{- end }}
-  label_rules:
-    []
 logging:
   level: "info"
   syslog: {{ include "nri-image-policy.syslogSocket" $root | quote }}

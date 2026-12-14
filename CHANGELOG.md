@@ -14,6 +14,11 @@ changes from the commit history between their tags.
   method, which does not have a direct replacement. Use `PinnedForGrant` for
   secrets grants, `PinnedForEgress` for declared egress, or `ArgvPinned` and
   `MountsPinned` for the individual argv and mount checks.
+- **Breaking:** `nri-image-policy` removes the unused `policy.label_rules`
+  configuration key and rule engine, and daemon startup now rejects unknown
+  YAML keys (including `policy.label_rules`). Regenerate node configs with the
+  matching chart or worker image, or delete `policy.label_rules` from manually
+  managed configurations before upgrading.
 
 ## [0.140.0] - 2026-12-12
 

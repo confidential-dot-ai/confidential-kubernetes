@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -14,8 +15,6 @@ import (
 	"time"
 
 	"gopkg.in/yaml.v3"
-	"k8s.io/apimachinery/pkg/labels"
-	"k8s.io/apimachinery/pkg/selection"
 
 	"github.com/confidential-dot-ai/attestation-go/attestation/teetypes"
 	"github.com/confidential-dot-ai/attestation-go/refvalues"
@@ -228,10 +227,9 @@ type containerdConfig struct {
 
 // policyConfig contains policy enforcement settings.
 type policyConfig struct {
-	Mode                  string      `yaml:"mode"`                    // fail-closed, audit
-	EnforceExisting       bool        `yaml:"enforce_existing"`        // kill denied running containers on startup and after each applied allowlist
-	DenyMissingAnnotation bool        `yaml:"deny_missing_annotation"` // deny containers without image annotation
-	LabelRules            []labelRule `yaml:"label_rules"`
+	Mode                  string `yaml:"mode"`                    // fail-closed, audit
+	EnforceExisting       bool   `yaml:"enforce_existing"`        // kill denied running containers on startup and after each applied allowlist
+	DenyMissingAnnotation bool   `yaml:"deny_missing_annotation"` // deny containers without image annotation
 
 	// Sandbox is the host-privilege policy applied to every container the
 	// base allowlist does not admit: enforce denies, audit records the
@@ -255,29 +253,6 @@ type policyConfig struct {
 	// every boot as a restart. Required when FatalExisting is set.
 	BootMarkerPath string `yaml:"boot_marker_path"`
 }
-
-// labelRule defines a constraint on pod labels. Pods that do not satisfy
-// all match expressions are denied.
-type labelRule struct {
-	Name             string            `yaml:"name"`
-	MatchExpressions []labelExpression `yaml:"match_expressions"`
-	selector         labels.Selector   `yaml:"-"`
-}
-
-// labelExpression is a single label selector requirement (Kubernetes-style).
-type labelExpression struct {
-	Key      string   `yaml:"key"`
-	Operator string   `yaml:"operator"` // In, NotIn, Exists, DoesNotExist
-	Values   []string `yaml:"values"`
-}
-
-// Label expression operators.
-const (
-	OpIn           = "In"
-	OpNotIn        = "NotIn"
-	OpExists       = "Exists"
-	OpDoesNotExist = "DoesNotExist"
-)
 
 // Policy modes.
 const (
@@ -338,28 +313,16 @@ func completeConfig(data []byte) (*config, error) {
 }
 
 // CheckBootConfig loads data the way the plugin loads its configuration file
-// at start, refusing any key the plugin does not read, so a misspelt key is an
-// error rather than a server's rules.
+// at start.
 func CheckBootConfig(data []byte) error {
-	_, err := checkedConfig(data)
+	_, err := completeConfig(data)
 	return err
-}
-
-// checkedConfig is the configuration the plugin would run with, or the error
-// it would exit with.
-func checkedConfig(data []byte) (*config, error) {
-	dec := yaml.NewDecoder(bytes.NewReader(data))
-	dec.KnownFields(true)
-	if err := dec.Decode(&config{}); err != nil {
-		return nil, fmt.Errorf("parse config: %w", err)
-	}
-	return completeConfig(data)
 }
 
 // CheckWorkerConfig loads data the way the plugin does and requires a worker's
 // posture: worker: true, and policy measurement.
 func CheckWorkerConfig(data []byte) error {
-	cfg, err := checkedConfig(data)
+	cfg, err := completeConfig(data)
 	if err != nil {
 		return err
 	}
@@ -397,7 +360,7 @@ func parseConfig(data []byte) (*config, error) {
 		},
 	}
 
-	if err := yaml.Unmarshal(data, cfg); err != nil {
+	if err := decodeConfigYAML(data, cfg); err != nil {
 		return nil, fmt.Errorf("parse config: %w", err)
 	}
 	if cfg.Allowlist.Base != nil {
@@ -411,6 +374,22 @@ func parseConfig(data []byte) (*config, error) {
 	}
 
 	return cfg, nil
+}
+
+// decodeConfigYAML rejects unknown fields, duplicate keys (via yaml.v3) and
+// trailing documents without yamlutil's 1 MiB cap, which rendered Pod CVM
+// policies can exceed.
+func decodeConfigYAML(data []byte, cfg *config) error {
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	dec.KnownFields(true)
+	if err := dec.Decode(cfg); err != nil {
+		return err
+	}
+	var extra yaml.Node
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+		return errors.New("configuration must contain one YAML document")
+	}
+	return nil
 }
 
 // checkPullURL holds a configured pull URL to the https <host>:<port> this
@@ -509,10 +488,11 @@ func (c *config) Validate() error {
 		c.validatePlatform,
 		c.validateFatalExisting,
 		c.validatePull,
-		c.validateEnforcementMechanism,
-		c.validatePolicyModes,
+		// Specific allowlist couplings run before the generic allowlist-required check.
 		c.validateNodeTCB,
 		c.validateWorkloadClaims,
+		c.validateEnforcementMechanism,
+		c.validatePolicyModes,
 		c.validateMeasuredJournal,
 		c.validateExemptRepositories,
 		c.validateMesh,
@@ -523,7 +503,7 @@ func (c *config) Validate() error {
 			return err
 		}
 	}
-	return validateLabelRules(c.Policy.LabelRules)
+	return nil
 }
 
 func (c *config) validatePlatform() error {
@@ -590,9 +570,10 @@ func (c *config) validatePull() error {
 	return nil
 }
 
+// validatePull owns the pull-without-base error; this check rejects configs with neither.
 func (c *config) validateEnforcementMechanism() error {
-	if !c.AllowlistEnabled() && len(c.Policy.LabelRules) == 0 {
-		return fmt.Errorf("set allowlist.base (required when pull is enabled) or configure policy.label_rules")
+	if !c.AllowlistEnabled() {
+		return fmt.Errorf("allowlist.base must carry at least one workload")
 	}
 	return nil
 }
@@ -779,62 +760,4 @@ func (c *config) validateMeshRoleBindings() error {
 // policy could undo the enforcement anyway.
 func (c *config) requiresTrustedMeshEnforcement() bool {
 	return c.Allowlist.NodeTCB || c.Measure.RTMR3
-}
-
-// validateLabelRules checks label rules for errors.
-func validateLabelRules(rules []labelRule) error {
-	seen := make(map[string]bool, len(rules))
-	for i := range rules {
-		r := rules[i]
-		if r.Name == "" {
-			return fmt.Errorf("label_rules[%d]: name must be set", i)
-		}
-		if seen[r.Name] {
-			return fmt.Errorf("label_rules[%d]: duplicate name %q", i, r.Name)
-		}
-		seen[r.Name] = true
-		if len(r.MatchExpressions) == 0 {
-			return fmt.Errorf("label_rules[%d] %q: at least one match_expression required", i, r.Name)
-		}
-		selector, err := buildLabelSelector(r)
-		if err != nil {
-			return fmt.Errorf("label_rules[%d] %q: %w", i, r.Name, err)
-		}
-		rules[i].selector = selector
-	}
-	return nil
-}
-
-func buildLabelSelector(rule labelRule) (labels.Selector, error) {
-	selector := labels.NewSelector()
-	for j, expr := range rule.MatchExpressions {
-		if expr.Key == "" {
-			return nil, fmt.Errorf("expression[%d]: key must be set", j)
-		}
-		op, err := labelOperator(expr.Operator)
-		if err != nil {
-			return nil, fmt.Errorf("expression[%d]: %w", j, err)
-		}
-		req, err := labels.NewRequirement(expr.Key, op, expr.Values)
-		if err != nil {
-			return nil, fmt.Errorf("expression[%d]: %w", j, err)
-		}
-		selector = selector.Add(*req)
-	}
-	return selector, nil
-}
-
-func labelOperator(op string) (selection.Operator, error) {
-	switch op {
-	case OpIn:
-		return selection.In, nil
-	case OpNotIn:
-		return selection.NotIn, nil
-	case OpExists:
-		return selection.Exists, nil
-	case OpDoesNotExist:
-		return selection.DoesNotExist, nil
-	default:
-		return "", fmt.Errorf("operator must be %s, %s, %s, or %s", OpIn, OpNotIn, OpExists, OpDoesNotExist)
-	}
 }
