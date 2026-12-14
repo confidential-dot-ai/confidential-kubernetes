@@ -102,15 +102,17 @@ func deriveFromLog(ctx context.Context, cfg config, status io.Writer) (config, f
 	if err != nil {
 		return cfg, nil, fmt.Errorf("--operator-keys: %w", err)
 	}
+	// The evidence first: the router's chain copy only grows past the head
+	// its evidence copy names, so the chain read next holds it.
+	e, err := published.ReadCAEvidence(ctx, get, base)
+	if err != nil {
+		return cfg, nil, err
+	}
 	chain, err := published.ReadChain(ctx, get, base)
 	if err != nil {
 		return cfg, nil, err
 	}
 	if err := chain.SignedBy(keys); err != nil {
-		return cfg, nil, err
-	}
-	e, err := published.ReadCAEvidence(ctx, get, base)
-	if err != nil {
 		return cfg, nil, err
 	}
 	caCert, err := verifyTAEvidence(ctx, cfg, chain, e, images)
