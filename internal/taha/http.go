@@ -113,25 +113,31 @@ func (r *Replica) chainStatusLocked(s *Status) {
 func (r *Replica) Handler(authorize Authorizer) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET "+StatusPath, func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, r.Status()) })
-	for path, genesis := range map[string]bool{GenesisPath: true, JoinPath: false} {
-		mux.HandleFunc("GET "+path, func(w http.ResponseWriter, _ *http.Request) {
-			p, err := r.Pending(genesis)
-			if err == nil && p == nil {
-				err = ErrNotPending
-			}
-			reply(w, p, err)
-		})
-	}
+	mux.HandleFunc("GET "+GenesisPath, func(w http.ResponseWriter, req *http.Request) {
+		withCA := req.URL.Query().Get("ca") == "true" || req.URL.Query().Get("ca") == "1"
+		p, err := r.PendingGenesis(req.Context(), withCA)
+		if err == nil && p == nil {
+			err = ErrNotPending
+		}
+		reply(w, p, err)
+	})
+	mux.HandleFunc("GET "+JoinPath, func(w http.ResponseWriter, _ *http.Request) {
+		p, err := r.Pending(false)
+		if err == nil && p == nil {
+			err = ErrNotPending
+		}
+		reply(w, p, err)
+	})
 	mux.HandleFunc("POST "+GenesisPath, func(w http.ResponseWriter, req *http.Request) {
 		var e cdschain.Entry
 		if readJSON(w, req, cdschain.MaxEntryBytes, &e) {
-			reply(w, nil, r.Start(Handoff{Entries: []cdschain.Entry{e}}))
+			reply(w, nil, r.StartContext(req.Context(), Handoff{Entries: []cdschain.Entry{e}}))
 		}
 	})
 	mux.HandleFunc("POST "+HandoffPath, func(w http.ResponseWriter, req *http.Request) {
 		var h Handoff
 		if readJSON(w, req, maxAnswer, &h) {
-			reply(w, nil, r.Start(h))
+			reply(w, nil, r.StartContext(req.Context(), h))
 		}
 	})
 	mux.HandleFunc("POST "+GossipPath, func(w http.ResponseWriter, req *http.Request) {

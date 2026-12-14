@@ -71,6 +71,8 @@ func (o *options) genesis(ctx context.Context, out io.Writer, urls []string, clu
 		OperatorKeys: writers,
 		Accepted:     []cdschain.Build{{Measurements: string(pin), Version: version}},
 	}
+	var firstClient *http.Client
+	var evidence []cdschain.MemberEvidence
 	for slot, url := range urls {
 		s, err := o.status(ctx, url)
 		switch {
@@ -79,20 +81,39 @@ func (o *options) genesis(ctx context.Context, out io.Writer, urls []string, clu
 		case !s.Pending:
 			return fmt.Errorf("slot %d (%s) is not a genesis-pending replica: it holds a chain, or its store does", slot, url)
 		}
-		g.Members = append(g.Members, s.Member)
+		client, err := o.client(ctx, url)
+		if err != nil {
+			return err
+		}
+		path := haapi.GenesisPath
+		if slot == 0 {
+			firstClient = client
+			path += "?ca=true"
+		}
+		var pending haapi.Pending
+		if err := haapi.Call(ctx, client, http.MethodGet, url+path, nil, &pending); err != nil {
+			return err
+		}
+		if pending.Cluster != cluster || !slices.Equal(pending.Endpoints, o.endpoints) {
+			return fmt.Errorf("the replicas serve cluster %q at %v", pending.Cluster, pending.Endpoints)
+		}
+		if pending.Member != s.Member {
+			return fmt.Errorf("slot %d (%s) changed member key during genesis", slot, url)
+		}
+		if slot == 0 {
+			g.CAKey = pending.CAKey
+		}
+		g.Members = append(g.Members, pending.Member)
+		if len(pending.Evidence) > 0 {
+			evidence = append(evidence, cdschain.MemberEvidence{Slot: slot, Evidence: pending.Evidence})
+		}
 	}
-	client, err := o.client(ctx, urls[0])
-	if err != nil {
-		return err
+	if len(evidence) > 0 {
+		if len(evidence) != len(urls) {
+			return fmt.Errorf("only %d of %d replicas returned genesis evidence", len(evidence), len(urls))
+		}
+		g.Evidence = evidence
 	}
-	var pending haapi.Pending
-	if err := haapi.Call(ctx, client, http.MethodGet, urls[0]+haapi.GenesisPath, nil, &pending); err != nil {
-		return err
-	}
-	if pending.Cluster != cluster || !slices.Equal(pending.Endpoints, o.endpoints) {
-		return fmt.Errorf("the replicas serve cluster %q at %v", pending.Cluster, pending.Endpoints)
-	}
-	g.CAKey = pending.CAKey
 	payload, _ := json.Marshal(g)
 	e, err := cdschain.Sign(key, cdschain.Body{Cluster: cluster, Type: cdschain.TypeGenesis, Payload: payload})
 	if err != nil {
@@ -109,7 +130,7 @@ func (o *options) genesis(ctx context.Context, out io.Writer, urls []string, clu
 	} else if rec != nil && rec.Genesis != e.Hash() {
 		return fmt.Errorf("cluster %s is recorded with genesis %s, not %s, so nothing was sent; after a re-root, remove the record", cluster, rec.Genesis, e.Hash())
 	}
-	if err := haapi.Call(ctx, client, http.MethodPost, urls[0]+haapi.GenesisPath, e, nil); err != nil {
+	if err := haapi.Call(ctx, firstClient, http.MethodPost, urls[0]+haapi.GenesisPath, e, nil); err != nil {
 		var refusal *operatorauth.StatusError
 		if errors.As(err, &refusal) && (refusal.Status < 500 || refusal.Status == http.StatusServiceUnavailable) {
 			return fmt.Errorf("the replica refused the genesis: %w", err)

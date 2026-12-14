@@ -5,9 +5,12 @@ package cdschain
 
 import (
 	"bytes"
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/sha256"
+	"crypto/sha512"
 	"crypto/x509"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
@@ -38,8 +41,10 @@ const Version = 1
 const MaxEntryBytes = 2 << 20
 
 const (
-	signDomain  = "c8s-cds-chain-sign-v1\x00"
-	entryDomain = "c8s-cds-chain-entry-v1\x00"
+	signDomain          = "c8s-cds-chain-sign-v1\x00"
+	entryDomain         = "c8s-cds-chain-entry-v1\x00"
+	genesisMemberDomain = "c8s-genesis-member/v1\x00"
+	handoffGiverDomain  = "c8s-handoff-giver/v1\x00"
 )
 
 // Hash identifies an entry: SHA-256 over the entry-domain prefix and signed
@@ -157,13 +162,100 @@ type Head struct {
 }
 
 // Genesis is entry 0: endpoints, member keys by slot, writers, the mesh CA
-// key and the first accepted builds.
+// key, the first accepted builds, and optional per-slot TEE evidence.
 type Genesis struct {
-	Endpoints    []string `json:"endpoints"`
-	Members      []string `json:"members"`
-	OperatorKeys string   `json:"operator_keys"`
-	CAKey        string   `json:"ca_key"`
-	Accepted     []Build  `json:"accepted"`
+	Endpoints    []string         `json:"endpoints"`
+	Members      []string         `json:"members"`
+	OperatorKeys string           `json:"operator_keys"`
+	CAKey        string           `json:"ca_key"`
+	Accepted     []Build          `json:"accepted"`
+	Evidence     []MemberEvidence `json:"evidence,omitempty"`
+}
+
+// MemberEvidence is TEE evidence binding a genesis member's key (and, for
+// the slot that generated it, the genesis mesh CA key) to its slot.
+type MemberEvidence struct {
+	Slot     int    `json:"slot"`
+	Evidence []byte `json:"evidence"`
+}
+
+// UnmarshalJSON refuses an item whose slot is absent or null.
+func (m *MemberEvidence) UnmarshalJSON(data []byte) error {
+	var wire struct {
+		Slot     *int   `json:"slot"`
+		Evidence []byte `json:"evidence"`
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&wire); err != nil {
+		return err
+	}
+	if wire.Slot == nil {
+		return errors.New("genesis evidence names no slot")
+	}
+	*m = MemberEvidence{Slot: *wire.Slot, Evidence: wire.Evidence}
+	return nil
+}
+
+// GenesisMemberReportData is the 48-byte report data a pending replica attests
+// for genesis:
+// SHA-384("c8s-genesis-member/v1\0" || u8(len(cluster)) || cluster ||
+// u32be(slot) || SHA-256(member SPKI DER) || ca_field), where ca_field is
+// SHA-256(ca SPKI DER) when ca is non-nil and 32 zero bytes otherwise.
+func GenesisMemberReportData(cluster string, slot int, member, ca crypto.PublicKey) ([]byte, error) {
+	if len(cluster) > 255 {
+		return nil, fmt.Errorf("cluster %q exceeds 255 bytes", cluster)
+	}
+	if slot < 0 {
+		return nil, fmt.Errorf("negative slot %d", slot)
+	}
+	memberDER, err := x509.MarshalPKIXPublicKey(member)
+	if err != nil {
+		return nil, fmt.Errorf("member key: %w", err)
+	}
+	memberHash := sha256.Sum256(memberDER)
+	var caField [32]byte
+	if ca != nil {
+		caDER, err := x509.MarshalPKIXPublicKey(ca)
+		if err != nil {
+			return nil, fmt.Errorf("CA key: %w", err)
+		}
+		caField = sha256.Sum256(caDER)
+	}
+	h := sha512.New384()
+	h.Write([]byte(genesisMemberDomain))
+	h.Write([]byte{byte(len(cluster))})
+	h.Write([]byte(cluster))
+	h.Write(binary.BigEndian.AppendUint32(nil, uint32(slot)))
+	h.Write(memberHash[:])
+	h.Write(caField[:])
+	return h.Sum(nil), nil
+}
+
+// HandoffGiverReportData is the 64-byte (zero-padded SHA-384) report data a
+// giver attests for a key handoff:
+// SHA-384("c8s-handoff-giver/v1\0" || u8(len(cluster)) || cluster ||
+// u32be(giverSlot) || SHA-256(giverMember SPKI DER) || SHA-256(sealSig)).
+func HandoffGiverReportData(cluster string, giverSlot uint32, giverMember crypto.PublicKey, sealSig []byte) ([64]byte, error) {
+	var out [64]byte
+	if len(cluster) > 255 {
+		return out, fmt.Errorf("cluster %q exceeds 255 bytes", cluster)
+	}
+	memberDER, err := x509.MarshalPKIXPublicKey(giverMember)
+	if err != nil {
+		return out, fmt.Errorf("giver member key: %w", err)
+	}
+	memberHash := sha256.Sum256(memberDER)
+	sigHash := sha256.Sum256(sealSig)
+	h := sha512.New384()
+	h.Write([]byte(handoffGiverDomain))
+	h.Write([]byte{byte(len(cluster))})
+	h.Write([]byte(cluster))
+	h.Write(binary.BigEndian.AppendUint32(nil, giverSlot))
+	h.Write(memberHash[:])
+	h.Write(sigHash[:])
+	h.Sum(out[:0])
+	return out, nil
 }
 
 // Build is a Trust Authority build the set accepts: its pin, which binds the launch file,
@@ -235,14 +327,16 @@ type Secret struct {
 
 // State is what a verified chain decides.
 type State struct {
-	Cluster      string
-	Genesis      Hash
-	Head         Head
-	Endpoints    []string
-	Members      []string
-	OperatorKeys []*ecdsa.PublicKey
-	CAKey        *ecdsa.PublicKey
-	Accepted     []Build
+	Cluster         string
+	Genesis         Hash
+	Head            Head
+	Endpoints       []string
+	Members         []string
+	MemberSeq       []uint64
+	GenesisEvidence []MemberEvidence
+	OperatorKeys    []*ecdsa.PublicKey
+	CAKey           *ecdsa.PublicKey
+	Accepted        []Build
 	// Policy is the canonical allowlist of the newest policy entry, at
 	// PolicySeq; nil before one.
 	Policy    []byte
@@ -291,12 +385,19 @@ func VerifyGenesis(e Entry) (*State, error) {
 	if len(g.Members) != len(g.Endpoints) {
 		return nil, fmt.Errorf("genesis names %d members for %d endpoints", len(g.Members), len(g.Endpoints))
 	}
+	if len(g.Evidence) > 0 {
+		if err := validateGenesisEvidence(g.Evidence, len(g.Members)); err != nil {
+			return nil, fmt.Errorf("genesis evidence: %w", err)
+		}
+	}
 	empty := &State{
-		Cluster:      b.Cluster,
-		Genesis:      e.Hash(),
-		Endpoints:    g.Endpoints,
-		OperatorKeys: operatorKeys,
-		CAKey:        caKey,
+		Cluster:         b.Cluster,
+		Genesis:         e.Hash(),
+		Endpoints:       g.Endpoints,
+		MemberSeq:       make([]uint64, len(g.Members)),
+		GenesisEvidence: slices.Clone(g.Evidence),
+		OperatorKeys:    operatorKeys,
+		CAKey:           caKey,
 	}
 	return empty.extend(e, b, func(s *State) error {
 		for slot, key := range g.Members {
@@ -326,7 +427,11 @@ func (s *State) Apply(e Entry) (*State, error) {
 		if err != nil {
 			return nil, err
 		}
-		signers = append(slices.Clone(signers), members...)
+		if len(s.GenesisEvidence) > 0 {
+			signers = members
+		} else {
+			signers = append(slices.Clone(signers), members...)
+		}
 	}
 	if err := e.VerifySignature(signers); err != nil {
 		return nil, fmt.Errorf("entry %d: %w", b.Seq, err)
@@ -343,6 +448,7 @@ func (s *State) Apply(e Entry) (*State, error) {
 func (s *State) extend(e Entry, b Body, decide func(*State) error) (*State, error) {
 	next := *s
 	next.Members = slices.Clone(s.Members)
+	next.MemberSeq = slices.Clone(s.MemberSeq)
 	next.Accepted = slices.Clone(s.Accepted)
 	if err := decide(&next); err != nil {
 		return nil, err
@@ -372,7 +478,11 @@ func (s *State) applyPayload(b Body) error {
 		if err := DecodeStrict(b.Payload, &p); err != nil {
 			return err
 		}
-		return s.setMember(p.Slot, p.Key)
+		if err := s.setMember(p.Slot, p.Key); err != nil {
+			return err
+		}
+		s.MemberSeq[p.Slot] = b.Seq
+		return nil
 	case TypePolicy:
 		var p Policy
 		if err := DecodeStrict(b.Payload, &p); err != nil {
@@ -422,6 +532,30 @@ func (s *State) applyPayload(b Body) error {
 		return s.setSecret(p)
 	}
 	return fmt.Errorf("unknown entry type %q", b.Type)
+}
+
+// validateGenesisEvidence checks that every member slot is covered exactly
+// once with non-empty evidence.
+func validateGenesisEvidence(items []MemberEvidence, n int) error {
+	seen := make([]bool, n)
+	for _, item := range items {
+		if item.Slot < 0 || item.Slot >= n {
+			return fmt.Errorf("slot %d outside the %d members", item.Slot, n)
+		}
+		if seen[item.Slot] {
+			return fmt.Errorf("duplicate evidence for slot %d", item.Slot)
+		}
+		if len(item.Evidence) == 0 {
+			return fmt.Errorf("slot %d carries empty evidence", item.Slot)
+		}
+		seen[item.Slot] = true
+	}
+	for slot, ok := range seen {
+		if !ok {
+			return fmt.Errorf("missing evidence for slot %d", slot)
+		}
+	}
+	return nil
 }
 
 // setMember names key for slot. A key holds at most one slot, so one

@@ -46,6 +46,8 @@ type node struct {
 	delay time.Duration
 	// selfErr makes its own build check get no answer.
 	selfErr bool
+	// verifyEvidence overrides VerifyEvidence for this node when non-nil.
+	verifyEvidence func(ctx context.Context, pins armtls.Pins, evidence, reportData []byte) error
 	// muted drops every request this node sends (mute). in and out are
 	// held by each request to and from it, so fault and mute return only
 	// once none that started before is in flight.
@@ -156,6 +158,14 @@ func (s *set) boot(slot int, b string) *node {
 			return m == n.build, nil
 		}, Attest: func(_ context.Context, reportData []byte) ([]byte, error) {
 			return fakeEvidence(measurementOf(n.build), reportData), nil
+		}, VerifyEvidence: func(ctx context.Context, pins armtls.Pins, evidence, reportData []byte) error {
+			s.mu.Lock()
+			fn := n.verifyEvidence
+			s.mu.Unlock()
+			if fn != nil {
+				return fn(ctx, pins, evidence, reportData)
+			}
+			return verifyFakeEvidence(ctx, pins, evidence, reportData)
 		},
 	}, s.store)
 	if err != nil {

@@ -125,12 +125,12 @@ Entry types:
 
 | type | payload | signed by |
 |---|---|---|
-| `genesis` | endpoints, one member key per slot, operator keys, the mesh CA public key, the accepted builds | an operator key of the launch file |
+| `genesis` | endpoints, one member key per slot, operator keys, the mesh CA public key, the accepted builds, optional per-slot TEE `evidence` | an operator key of the launch file |
 | `policy` | a whole canonical allowlist | an operator key |
 | `routes` | the route manifest in the router's envelope | an operator key |
 | `accepted` | the whole set of accepted Trust Authority builds (pin + version); every pin binds the one launch file | an operator key |
 | `operator-keys` | the new writer keys | a current operator key |
-| `member` | slot → member key | a current member key (written by a giver at handoff) or an operator key |
+| `member` | slot → member key | a current member key (written by a giver at handoff); an operator key is also accepted only when `genesis` omits `evidence` |
 | `nodes` | the whole set of node images the Trust Authority certifies (a measurements document); every entry binds a launch | an operator key |
 | `secret` | a secret path and the hash of its sealed value, or none to delete it | an operator key |
 
@@ -232,15 +232,18 @@ Other answers:
 ## Genesis, joining, handoff
 
 1. A replica boots pending, with a fresh member key and a fresh CA key.
-2. `c8s ta ha genesis` collects every pending replica's member key and the first replica's CA key, signs entry 0 and posts it.
-3. That replica writes entry 0 create-if-absent once the store answers.
-4. The other replicas join by handoff. A replica whose store already holds a chain is no genesis candidate.
+2. `c8s ta ha genesis` queries every pending replica: `GET /ha/genesis?ca=true` on slot 0 and `GET /ha/genesis` on every other slot. When replicas attest, each returns TEE evidence over `SHA-384("c8s-genesis-member/v1\x00" || u8(len(cluster)) || cluster || u32be(slot) || SHA-256(member SPKI DER) || ca_field)`, where `ca_field` is `SHA-256(ca_key SPKI DER)` for the slot that generated the genesis `ca_key` and 32 zero bytes for all other slots. Collection is all-or-nothing: either every slot returns evidence (attached to entry 0 as `evidence: [{"slot": n, "evidence": "<base64>"}]`) or none does (legacy genesis without `evidence`). The CLI signs entry 0 and posts it to slot 0.
+3. At genesis start, if entry 0 carries `evidence`, the replica verifies every item against the genesis `accepted` builds before starting, requiring every member slot to be covered and exactly one slot to bind `ca_key` with a non-zero `ca_field`. Chains whose genesis omits `evidence` skip this check for backwards compatibility. Once started, that replica writes entry 0 create-if-absent once the store answers.
+4. On chains whose genesis carries `evidence`, subsequent `member` entries must be signed by a current member key only (never an operator key).
+5. The other replicas join by handoff. A replica whose store already holds a chain is no genesis candidate.
 
 A giver hands the keys to a replica that answers "pending" at a slot's endpoint:
 1. It checks the joiner's attestation against the builds accepted at its head.
-2. It writes the `member` entry, which must be done.
+2. On every handoff attempt it verifies that the joiner is either listed in genesis for its slot or has a majority-confirmed `member` entry; if not, it writes (or re-confirms) the `member` entry, which must be done before handing over keys.
 3. It checks the joiner again, with a new attested connection, under the builds accepted at the new head.
-4. It sends the chain, the CA key, any dropped branches and the store credential.
+4. It seals the CA key to the joiner's member key, signs `"c8s-cds-handoff-sig-v1\x00" || u8(len(cluster)) || cluster || u64be(seq) || hash || SHA-256(sealed_key)` with its own member key, and when attesting produces fresh TEE `giver_evidence` over `SHA-384("c8s-handoff-giver/v1\x00" || u8(len(cluster)) || cluster || u32be(giver_slot) || SHA-256(giver_member SPKI DER) || SHA-256(sig))` (zero-padded to 64 bytes). It then sends the chain, `head`, sealed CA key, `sig`, `giver_slot`, `giver_evidence`, any dropped branches, and the store credential.
+
+The joiner verifies that `head` matches the head of the chain it received and verifies `sig` before adopting the CA key. When genesis carries `evidence`, the joiner requires `giver_evidence`, verifies `sig` specifically against the member key at `giver_slot`, and verifies `giver_evidence` against the chain's current `accepted` builds and `c8s-handoff-giver/v1` report data before unsealing the CA key. Joiners never re-verify aged genesis TEE collateral during later joins, so long-lived clusters can continue replacing replicas after platform collateral rotates while preventing an unattested host with a compromised operator key from forging a handoff.
 
 A giver whose own build is no longer accepted still gives. A halted replica gives nothing.
 

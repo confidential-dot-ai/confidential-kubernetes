@@ -103,6 +103,7 @@ func startHA(ctx context.Context, cfg config, mesh *issuer.MeshCA, store *allowl
 			return ownBuildPasses(serving, measurements, cfg.attestationApiURL)
 		},
 		Attest:         attestReportData(cfg.attestationApiURL),
+		VerifyEvidence: verifyGenesisEvidence(cfg.attestationApiURL),
 		StoreTimeout:   cfg.ha.storeTimeout,
 		InputConfigMap: cfg.measured.HA.InputConfigMap,
 		Validate:       func(b cdschain.Body) error { return validateEntry(b, cfg.measured.PodImages, mesh, store) },
@@ -467,5 +468,26 @@ func attestReportData(attestationAPI string) func(context.Context, []byte) ([]by
 			return agarmtls.EvidenceForExtension(envelope)
 		}
 		return json.Marshal(envelope)
+	}
+}
+
+// verifyGenesisEvidence verifies a genesis member's TEE evidence envelope
+// against the genesis accepted builds and expected 48-byte report data.
+func verifyGenesisEvidence(attestationAPI string) func(context.Context, armtls.Pins, []byte, []byte) error {
+	client := armtls.NewAttestationClient(attestationAPI)
+	return func(ctx context.Context, pins armtls.Pins, evidence, reportData []byte) error {
+		var envelope teetypes.AttestationEvidence
+		if err := json.Unmarshal(evidence, &envelope); err != nil {
+			return fmt.Errorf("decode evidence envelope: %w", err)
+		}
+		if _, ok := ctx.Deadline(); !ok {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, 10*time.Second)
+			defer cancel()
+		}
+		policy := remote.Policy(pins)
+		policy.ExpectedReportData = reportData
+		_, err := client.VerifyEvidence(ctx, envelope, policy)
+		return err
 	}
 }
