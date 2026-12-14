@@ -31,5 +31,3 @@ summarize() {
         exit 1
     fi
 }
-
-file_mode() { stat -c %a "$1" 2>/dev/null || echo MISSING; }
