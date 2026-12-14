@@ -82,6 +82,9 @@ func startHA(ctx context.Context, cfg config, mesh *issuer.MeshCA, store *allowl
 		Gossip:    cfg.ha.gossip,
 		Mesh:      mesh,
 		OnState: func(s *cdschain.State) error {
+			if err := checkRouterLeafSpan(s, cfg.routerCertTTL); err != nil {
+				return err
+			}
 			meshPeers.UpdateClientCA(mesh.Current().CA.Cert)
 			if err := policy(s); err != nil {
 				return fmt.Errorf("serving the chain's allowlist (version %s): %w", s.CurrentPolicyVersion(), err)
@@ -114,6 +117,17 @@ func startHA(ctx context.Context, cfg config, mesh *issuer.MeshCA, store *allowl
 	}
 	go replica.Run(ctx)
 	return replica, nil
+}
+
+// checkRouterLeafSpan refuses a chain with policy keys while router leaves
+// may outlive cdschain.MaxRouterLeafSpan, the span a client of such a
+// cluster accepts. Only the chain says whether it has policy keys, so a
+// replica checks each state it adopts, and serves nothing while this fails.
+func checkRouterLeafSpan(s *cdschain.State, routerCertTTL time.Duration) error {
+	if len(s.PolicyKeys) > 0 && routerCertTTL > cdschain.MaxRouterLeafSpan {
+		return fmt.Errorf("--router-cert-ttl (%v) must be at most %v in a cluster with policy keys", routerCertTTL, cdschain.MaxRouterLeafSpan)
+	}
+	return nil
 }
 
 // validateHAConfig holds the replica flags to values a replica can run with,
@@ -415,14 +429,6 @@ func haGate(replica *taha.Replica) func(http.Handler) http.Handler {
 			}
 			next.ServeHTTP(w, r)
 		})
-	}
-}
-
-// haServing is AttestHandler.Serving for a replica.
-func haServing(replica *taha.Replica) func(context.Context) error {
-	return func(ctx context.Context) error {
-		_, err := replica.Current(ctx)
-		return err
 	}
 }
 

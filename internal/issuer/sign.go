@@ -46,6 +46,15 @@ type SignCSRParams struct {
 	// extension (armtls.OIDClientDocumentDigest). The caller MUST have read it
 	// from Pod claims the verified evidence binds.
 	ClientDocumentDigest []byte
+
+	// NotBefore, when set, starts the leaf's validity instead of the time of
+	// signing; the leaf is valid for TTL from it.
+	NotBefore time.Time
+
+	// HeadStamp, when set, is stamped as the head-stamp extension
+	// (armtls.OIDHeadStamp): the policy log head the caller held when it last
+	// confirmed it serves, at or after NotBefore.
+	HeadStamp *armtls.HeadStamp
 }
 
 // SignCSR returns the signed leaf's PEM, common name, and serial number.
@@ -77,6 +86,9 @@ func (c *CA) SignCSR(p SignCSRParams) (certPEM []byte, subjectCN string, serial 
 	template, err := certutil.NewLeafTemplate(subjectCN, p.TTL)
 	if err != nil {
 		return nil, "", nil, err
+	}
+	if !p.NotBefore.IsZero() {
+		template.NotBefore, template.NotAfter = p.NotBefore, p.NotBefore.Add(p.TTL)
 	}
 	template.DNSNames = p.CSR.DNSNames
 	template.IPAddresses = p.CSR.IPAddresses
@@ -114,6 +126,14 @@ func (c *CA) SignCSR(p SignCSRParams) (certPEM []byte, subjectCN string, serial 
 	}
 	if p.ClientDocumentDigest != nil {
 		ext, err := armtls.MarshalClientDocumentDigestExtension(p.ClientDocumentDigest)
+		if err != nil {
+			return nil, "", nil, err
+		}
+		template.ExtraExtensions = append(template.ExtraExtensions, ext)
+	}
+
+	if p.HeadStamp != nil {
+		ext, err := armtls.MarshalHeadStampExtension(*p.HeadStamp)
 		if err != nil {
 			return nil, "", nil, err
 		}

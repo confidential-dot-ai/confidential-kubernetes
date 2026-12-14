@@ -387,6 +387,43 @@ func TestCASignCSR_StampsMatchedWorkload(t *testing.T) {
 	}
 }
 
+// A caller that read its clock earlier dates the leaf from that reading, and
+// a head stamp it passes is the one the leaf carries.
+func TestCASignCSR_NotBeforeAndHeadStamp(t *testing.T) {
+	ca, err := issuer.NewCA("test ca", time.Hour)
+	if err != nil {
+		t.Fatalf("new ca: %v", err)
+	}
+	csr, _ := mustCSR(t, "node", nil, nil, nil)
+	notBefore := time.Now().Add(-10 * time.Minute).Truncate(time.Second)
+	head := armtls.HeadStamp{Seq: 9, Hash: sha256.Sum256([]byte("head"))}
+
+	certPEM, _, _, err := ca.SignCSR(issuer.SignCSRParams{
+		CSR:       csr,
+		TTL:       time.Minute,
+		NotBefore: notBefore,
+		HeadStamp: &head,
+	})
+	if err != nil {
+		t.Fatalf("SignCSR: %v", err)
+	}
+	leaf := mustParseCert(t, certPEM)
+	if !leaf.NotBefore.Equal(notBefore) || !leaf.NotAfter.Equal(notBefore.Add(time.Minute)) {
+		t.Errorf("validity = %v..%v, want %v..%v", leaf.NotBefore, leaf.NotAfter, notBefore, notBefore.Add(time.Minute))
+	}
+	if got, ok, err := armtls.HeadStampFromCert(leaf); err != nil || !ok || got != head {
+		t.Errorf("HeadStampFromCert = %+v, %v, %v, want %+v", got, ok, err, head)
+	}
+
+	certPEM, _, _, err = ca.SignCSR(issuer.SignCSRParams{CSR: csr, TTL: time.Minute})
+	if err != nil {
+		t.Fatalf("SignCSR: %v", err)
+	}
+	if got, ok, err := armtls.HeadStampFromCert(mustParseCert(t, certPEM)); err != nil || ok {
+		t.Errorf("HeadStampFromCert(no stamp asked) = %+v, %v, %v, want absent", got, ok, err)
+	}
+}
+
 func TestCASignCSR_RejectsNilCAOrCSR(t *testing.T) {
 	ca, err := issuer.NewCA("test ca", time.Hour)
 	if err != nil {

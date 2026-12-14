@@ -63,7 +63,7 @@ func newRouter(deps dependencies) http.Handler {
 	if deps.HA != nil {
 		r.Use(haGate(deps.HA))
 		r.Handle("/ha/*", deps.HA.Handler(deps.HAAuthorize))
-		deps.AttestHandler.Serving = haServing(deps.HA)
+		deps.AttestHandler.ServingState = deps.HA.Current
 		deps.AllowlistHandler.Objects = deps.HA.Policy
 		ready := deps.ReadyFn
 		deps.ReadyFn = func() bool {
