@@ -118,8 +118,8 @@
 #                                    TCP to the TA the node drops; as
 #                                    ta_request prints
 #   ta_pod_url                      the TA address a pod's requester dials
-#   ta_arg <flag>                   the value of --<flag>= the TA runs with,
-#                                    empty when it is not set
+#   ta_arg <flag>                   the value of --<flag> the TA runs with,
+#                                    empty when the backend cannot name it
 #   evidence <ns> <pod> <report-data-base64>
 #                                    evidence from the local attestation
 #                                    service of the pod's node over the report

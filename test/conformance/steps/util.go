@@ -54,16 +54,16 @@ func statusLine(out string) (status int, more string, body []byte, err error) {
 	}
 }
 
-// taArg is the value of a flag the Trust Authority runs with. A Trust Authority VM's unit fixes only
-// some of them, and the value of one left at the Trust Authority's own default is not the
-// backend's to name.
+// taArg is the value of a flag the Trust Authority runs with. A backend that
+// cannot name it (kind, for one left at the Trust Authority's own default)
+// answers empty, and the scenario skips.
 func (w *world) taArg(flag string) (string, error) {
 	out, err := w.be.call("ta_arg", flag)
 	if err != nil {
 		return "", err
 	}
 	if out == "" {
-		return "", skipf("the Trust Authority runs with its built-in --%s, which the backend cannot name", flag)
+		return "", skipf("the backend cannot name the Trust Authority's --%s", flag)
 	}
 	return out, nil
 }
