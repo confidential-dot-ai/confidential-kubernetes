@@ -70,6 +70,10 @@ const (
 	// ErrorCodeKMSUnavailable: the KMS a pod secret release is brokered to
 	// did not answer usefully. Retry.
 	ErrorCodeKMSUnavailable = "kms_unavailable"
+	// ErrorCodePortUnreachable: a session guest's agent was asked for a stream
+	// to a port of its sandbox and could not connect to it. Nothing listens
+	// there yet, or any more.
+	ErrorCodePortUnreachable = "port_unreachable"
 )
 
 // ErrorResponse is the body a C8s service returns with a non-2xx status: one

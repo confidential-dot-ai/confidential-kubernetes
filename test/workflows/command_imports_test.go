@@ -44,6 +44,7 @@ var commandImportRules = importRules{
 		"internal/cmds/sidecar",
 	},
 	subcommandMounts: []string{
+		"internal/cmds/sessioncli imports internal/cmds/sessionschema",
 		"internal/cmds/ta imports internal/cmds/taca",
 		"internal/cmds/ta imports internal/cmds/taha",
 		"internal/cmds/ta imports internal/cmds/talaunch",

@@ -57,6 +57,9 @@ const (
 	claimHTTPPath   = "htu"
 )
 
+// claimAudience names the one verifier a token is for (RFC 7519 "aud").
+const claimAudience = "aud"
+
 // DefaultTokenTTL is the lifetime the Signer stamps on minted tokens. A write is
 // a single request, so the token only needs to outlive the round trip plus
 // clock skew; keeping it short bounds the replay window.
@@ -130,6 +133,20 @@ func (s *Signer) WithTTL(ttl time.Duration) *Signer {
 // allowlistclient.Authorizer; the caller must pass the exact method, URL path,
 // and body bytes it will send so the htm/htu/pbh claims match server-side.
 func (s *Signer) Authorization(method, path string, body []byte) (string, error) {
+	return s.authorization("", method, path, body)
+}
+
+// AuthorizationFor is Authorization for a token that names the verifier it is
+// for. Only a Verifier with that Audience accepts it, so a token one verifier
+// has seen is of no use at another that pins the same key.
+func (s *Signer) AuthorizationFor(audience, method, path string, body []byte) (string, error) {
+	if audience == "" {
+		return "", fmt.Errorf("operator token audience is empty")
+	}
+	return s.authorization(audience, method, path, body)
+}
+
+func (s *Signer) authorization(audience, method, path string, body []byte) (string, error) {
 	// Trust Authority spends each token once, keyed on its signed claims; the jti keeps two
 	// identical writes in the same second from colliding.
 	var jti [16]byte
@@ -146,6 +163,9 @@ func (s *Signer) Authorization(method, path string, body []byte) (string, error)
 		claimHTTPPath:        path,
 		claimPayloadBodyHash: base64.RawURLEncoding.EncodeToString(sum[:]),
 	}
+	if audience != "" {
+		claims[claimAudience] = audience
+	}
 	signed, err := jwt.NewWithClaims(s.method, claims).SignedString(s.key)
 	if err != nil {
 		return "", fmt.Errorf("sign operator token: %w", err)
@@ -155,14 +175,19 @@ func (s *Signer) Authorization(method, path string, body []byte) (string, error)
 
 // Verifier authorizes an allowlist mutation by validating the operator token on
 // the request against a set of pinned operator public keys: signature, exp−iat
-// within MaxTokenValidity, htm/htu against the request's method and path, and
-// pbh against the body. It satisfies allowlist.WriteAuthorizer via Authorize.
+// within MaxTokenValidity, the audience, htm/htu against the request's method
+// and path, and pbh against the body. It satisfies allowlist.WriteAuthorizer
+// via Authorize.
 type Verifier struct {
 	// Keys are the pinned operator public keys; a token is authorized if it
 	// verifies under any one of them. An empty set rejects every request.
 	Keys []*ecdsa.PublicKey
 	// ClockSkew is the leeway applied to exp/nbf/iat validation.
 	ClockSkew time.Duration
+	// Audience, when set, is this verifier's own name: a token must name it,
+	// and it alone, as its audience. Unset, a token that names any audience is
+	// refused, because it was minted for someone else (RFC 7519, 4.1.3).
+	Audience string
 }
 
 // Authorize returns nil when the request carries a valid, body-bound operator
@@ -175,11 +200,23 @@ func (v Verifier) Authorize(r *http.Request, body []byte) error {
 
 // AuthorizeIssuedAt is Authorize, also returning the verified token's iat.
 func (v Verifier) AuthorizeIssuedAt(r *http.Request, body []byte) (time.Time, error) {
+	_, iat, err := v.verify(r, body)
+	return iat, err
+}
+
+// AuthorizedBy is Authorize for a caller that treats its keys apart: it
+// returns the index in Keys of the key that signed the request's token.
+func (v Verifier) AuthorizedBy(r *http.Request, body []byte) (int, error) {
+	i, _, err := v.verify(r, body)
+	return i, err
+}
+
+func (v Verifier) verify(r *http.Request, body []byte) (int, time.Time, error) {
 	tokenStr, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	if !ok || tokenStr == "" {
-		return time.Time{}, fmt.Errorf("missing operator bearer token")
+		return 0, time.Time{}, fmt.Errorf("missing operator bearer token")
 	}
-	return verifyToken(v.Keys, tokenStr, r.Method, r.URL.Path, body,
+	return verifyToken(v.Keys, v.Audience, tokenStr, r.Method, r.URL.Path, body,
 		jwt.WithLeeway(v.ClockSkew), jwt.WithIssuedAt(), jwt.WithExpirationRequired())
 }
 
@@ -187,23 +224,25 @@ func (v Verifier) AuthorizeIssuedAt(r *http.Request, body []byte) (time.Time, er
 // under one of keys, and its method, path and body binding. It skips the
 // time checks, since a stored token is always expired by the time it is
 // read; the server that accepted the request enforced them. It still
-// requires exp−iat within MaxTokenValidity.
+// requires exp−iat within MaxTokenValidity, and refuses a token that names
+// an audience, as a Verifier without one does.
 func VerifyStored(keys []*ecdsa.PublicKey, token, method, path string, body []byte) error {
-	_, err := verifyToken(keys, token, method, path, body, jwt.WithoutClaimsValidation())
+	_, _, err := verifyToken(keys, "", token, method, path, body, jwt.WithoutClaimsValidation())
 	return err
 }
 
-// verifyToken returns the iat claim of a token it verified.
-func verifyToken(keys []*ecdsa.PublicKey, tokenStr, method, path string, body []byte, opts ...jwt.ParserOption) (time.Time, error) {
+// verifyToken returns the index in keys of the key that signed a token it
+// verified, and the token's iat claim.
+func verifyToken(keys []*ecdsa.PublicKey, audience, tokenStr, method, path string, body []byte, opts ...jwt.ParserOption) (int, time.Time, error) {
 	if len(keys) == 0 {
-		return time.Time{}, fmt.Errorf("no operator keys configured")
+		return 0, time.Time{}, fmt.Errorf("no operator keys configured")
 	}
 
 	// Try each pinned key. A signature made by key N fails verification under
 	// the others, so at most one key yields a valid token; once one does, its
 	// result (including the body-binding check) is authoritative.
 	var lastErr error
-	for _, pub := range keys {
+	for i, pub := range keys {
 		claims := jwt.MapClaims{}
 		token, err := jwt.ParseWithClaims(tokenStr, claims, func(t *jwt.Token) (any, error) {
 			// jwt verifies an ES384 signature under a P-256 key; other
@@ -232,20 +271,23 @@ func verifyToken(keys []*ecdsa.PublicKey, tokenStr, method, path string, body []
 		// tooling minted the token.
 		iat, err := claims.GetIssuedAt()
 		if err != nil || iat == nil {
-			return time.Time{}, fmt.Errorf("operator token missing iat claim")
+			return 0, time.Time{}, fmt.Errorf("operator token missing iat claim")
 		}
 		exp, err := claims.GetExpirationTime()
 		if err != nil || exp == nil {
-			return time.Time{}, fmt.Errorf("operator token missing exp claim")
+			return 0, time.Time{}, fmt.Errorf("operator token missing exp claim")
 		}
 		if validity := exp.Sub(iat.Time); validity <= 0 || validity > MaxTokenValidity {
-			return time.Time{}, fmt.Errorf("operator token validity %s outside (0, %s]", validity, MaxTokenValidity)
+			return 0, time.Time{}, fmt.Errorf("operator token validity %s outside (0, %s]", validity, MaxTokenValidity)
+		}
+		if err := checkAudience(audience, claims); err != nil {
+			return 0, time.Time{}, err
 		}
 		if htm, _ := claims[claimHTTPMethod].(string); htm != method {
-			return time.Time{}, fmt.Errorf("operator token %s %q does not match request method %q", claimHTTPMethod, htm, method)
+			return 0, time.Time{}, fmt.Errorf("operator token %s %q does not match request method %q", claimHTTPMethod, htm, method)
 		}
 		if htu, _ := claims[claimHTTPPath].(string); htu != path {
-			return time.Time{}, fmt.Errorf("operator token %s %q does not match request path %q", claimHTTPPath, htu, path)
+			return 0, time.Time{}, fmt.Errorf("operator token %s %q does not match request path %q", claimHTTPPath, htu, path)
 		}
 
 		// Body binding: the token's pbh must equal SHA-256 of the body the
@@ -253,19 +295,37 @@ func verifyToken(keys []*ecdsa.PublicKey, tokenStr, method, path string, body []
 		// timing.
 		pbh, _ := claims[claimPayloadBodyHash].(string)
 		if pbh == "" {
-			return time.Time{}, fmt.Errorf("operator token missing %s claim", claimPayloadBodyHash)
+			return 0, time.Time{}, fmt.Errorf("operator token missing %s claim", claimPayloadBodyHash)
 		}
 		sum := sha256.Sum256(body)
 		want := base64.RawURLEncoding.EncodeToString(sum[:])
 		if subtle.ConstantTimeCompare([]byte(pbh), []byte(want)) != 1 {
-			return time.Time{}, fmt.Errorf("operator token %s does not match request body", claimPayloadBodyHash)
+			return 0, time.Time{}, fmt.Errorf("operator token %s does not match request body", claimPayloadBodyHash)
 		}
-		return iat.Time, nil
+		return i, iat.Time, nil
 	}
 	if lastErr == nil {
 		lastErr = fmt.Errorf("token not signed by any pinned operator key")
 	}
-	return time.Time{}, fmt.Errorf("operator token invalid: %w", lastErr)
+	return 0, time.Time{}, fmt.Errorf("operator token invalid: %w", lastErr)
+}
+
+// checkAudience holds a token to the verifier it was minted for. A token for
+// several audiences is refused even when this verifier is among them: each of
+// the others could replay it here.
+func checkAudience(audience string, claims jwt.MapClaims) error {
+	if audience == "" {
+		if _, present := claims[claimAudience]; present {
+			return fmt.Errorf("operator token names an audience, and this verifier has none")
+		}
+		return nil
+	}
+	// One name, as a string or as a list of one.
+	aud, err := claims.GetAudience()
+	if err != nil || len(aud) != 1 || subtle.ConstantTimeCompare([]byte(aud[0]), []byte(audience)) != 1 {
+		return fmt.Errorf("operator token is not for audience %q alone", audience)
+	}
+	return nil
 }
 
 // ParsePublicKeysPEM parses one or more PEM "PUBLIC KEY" (PKIX/SubjectPublicKeyInfo)

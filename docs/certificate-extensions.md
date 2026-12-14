@@ -21,6 +21,7 @@ C8s assigns them under its own Private Enterprise Number:
 1.3.6.1.4.1.66378.1.9  client document digest
 1.3.6.1.4.1.66378.1.10 Trust Authority (TA) broker (an extended key usage, not an extension)
 1.3.6.1.4.1.66378.1.11 component set
+1.3.6.1.4.1.66378.1.12 session one-time keys
 ```
 
 `.6` and `.7` were used on Trust Authority replica peer certificates by an earlier build. No certificate carries them now, and they are not reused.

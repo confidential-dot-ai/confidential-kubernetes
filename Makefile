@@ -1,9 +1,11 @@
 .PHONY: build install build-c8s build-c8s-node \
        test test-podmesh-netns test-integration test-integration-cluster test-node-guest-image-gpu-cc test-node-guest-image-scratch test-node-guest-image-containerd-data-disk test-node-guest-image-cloud-init test-e2e-cw-label-policy test-e2e-allowlist-enforcement test-e2e-components-ready test-e2e-cw-workload mutation-check mutation-full vet fmt lint clean \
-       manifests generate check-crd-chart install-controller-gen require-controller-gen
+       manifests generate check-crd-chart install-controller-gen require-controller-gen \
+       proto check-proto
 
 CONTROLLER_GEN         ?= controller-gen
 CONTROLLER_GEN_VERSION ?= v0.20.1
+BUF_VERSION            ?= v1.73.0
 
 # CRD YAMLs land in the helm chart's crds/ folder — the install vector.
 CRD_OUT_DIR    ?= ./charts/control-plane/crds
@@ -70,6 +72,18 @@ test-worker-router-api:
 test-podmesh-netns:
 	@runner="env C8S_REQUIRE_NFT=1"; [ "$$(id -u)" = 0 ] || runner="sudo -n $$runner"; \
 		go test -race -count=1 -exec "$$runner" -run InTheNamespace ./internal/podmesh/ruleset ./internal/cmds/nri-image-policy
+
+# The same tests in the development build that simulates a session guest's
+# TEE in software (the c8s_simtee tag: docs/session-performance.md), over
+# the packages the tag changes. No release build is made with it.
+C8S_SIMTEE_PACKAGES = ./internal/simtee/... ./internal/version/... ./pkg/session/... ./internal/sessiond/... ./internal/keyservice/... \
+	./internal/sessionagent/... ./internal/sessionlauncher/... \
+	./internal/cmds/sessionagent/... ./internal/cmds/sessioncli/... ./internal/cmds/sessioninit/... \
+	./internal/cmds/sessionkeyservice/... ./internal/cmds/sessionlauncher/... ./test/session/...
+.PHONY: test-simtee
+test-simtee:
+	go vet -tags c8s_simtee $(C8S_SIMTEE_PACKAGES)
+	go test -race -tags c8s_simtee $(C8S_TEST_COUNT) -timeout=120s $(C8S_SIMTEE_PACKAGES)
 
 # The router's nginx.conf under the pinned nginx image, with PROXY protocol
 # peers. make test skips it without a docker daemon; this target fails instead.
@@ -180,6 +194,26 @@ test-e2e-components-ready:
 test-e2e-cw-workload:
 	./test/e2e/cw-workload.sh
 
+# Hardware test of confidential sessions on one host: a key service in a TD,
+# the session daemon, and sessions that are each a TD of their own, with the
+# refusals invalid evidence must get. Needs a TDX host with QEMU, a quoting
+# service and passwordless sudo; C8S_SESSION_IMAGE and C8S_KEY_SERVICE_IMAGE
+# from session-guest-image/build; and, for locked images, C8S_SANDBOX_STORE
+# from test/session/sandboximage. Not CI-wired: no lane runs its own TDs.
+.PHONY: test-session-hardware
+test-session-hardware:
+	./test/session/hardware.sh
+
+# Timing of a session's warm start on the same host and setup
+# (docs/session-performance.md): one session a round, each step timed, and
+# stock Firecracker sampled between the rounds when C8S_FIRECRACKER names a
+# directory written by test/session/firecracker-setup.sh. Needs, besides what
+# the hardware test needs, C8S_WARMSTART from go build
+# ./test/session/warmstart. Not CI-wired.
+.PHONY: bench-session-warmstart
+bench-session-warmstart:
+	./test/session/timing.sh
+
 # --- Linting ---
 
 vet:
@@ -216,6 +250,21 @@ check-crd-chart: require-controller-gen
 
 generate: require-controller-gen
 	$(CONTROLLER_GEN) object paths=./api/...
+
+# --- Session API generation ---
+
+# Regenerates the Go code of api/**/*.proto. buf.gen.yaml pins the plugins.
+proto:
+	GOWORK=off go run github.com/bufbuild/buf/cmd/buf@$(BUF_VERSION) generate
+
+check-proto:
+	@set -eu; \
+	tmp="$$(mktemp -d)"; \
+	trap 'rm -rf "$$tmp"' EXIT; \
+	GOWORK=off go run github.com/bufbuild/buf/cmd/buf@$(BUF_VERSION) generate -o "$$tmp"; \
+	(cd "$$tmp/api" && find . -name '*.pb.go' | sort) | while read -r f; do \
+		diff -u "api/$$f" "$$tmp/api/$$f"; \
+	done
 
 # --- Cleanup ---
 

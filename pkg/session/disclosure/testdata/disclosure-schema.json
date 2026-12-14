@@ -1,0 +1,367 @@
+{
+  "schemaVersion": "c8s-disclosure/v1",
+  "messages": [
+    {
+      "name": "state",
+      "says": "to anyone who asks what the guest is",
+      "fields": [
+        {
+          "name": "instance_key",
+          "kind": "public",
+          "max": 1024
+        },
+        {
+          "name": "prepared",
+          "kind": "flag",
+          "optional": true
+        },
+        {
+          "name": "all_processors",
+          "kind": "flag",
+          "optional": true
+        },
+        {
+          "name": "phase",
+          "kind": "code",
+          "codes": [
+            "ready",
+            "bound",
+            "running"
+          ]
+        },
+        {
+          "name": "launch",
+          "kind": "public",
+          "max": 65536
+        },
+        {
+          "name": "signature",
+          "kind": "public",
+          "max": 4096
+        },
+        {
+          "name": "events",
+          "kind": "list",
+          "max": 8,
+          "item": {
+            "name": "",
+            "kind": "digest"
+          }
+        },
+        {
+          "name": "bind",
+          "kind": "public",
+          "max": 262144,
+          "optional": true
+        },
+        {
+          "name": "bind_signature",
+          "kind": "public",
+          "max": 4096,
+          "optional": true
+        },
+        {
+          "name": "ready_certificate",
+          "kind": "public",
+          "max": 32768,
+          "optional": true
+        },
+        {
+          "name": "bind_quote",
+          "kind": "code",
+          "codes": [
+            "trying",
+            "taken",
+            "given_up"
+          ],
+          "optional": true
+        },
+        {
+          "name": "attestation",
+          "kind": "message",
+          "message": "attestation",
+          "optional": true
+        }
+      ]
+    },
+    {
+      "name": "bound",
+      "says": "to whoever handed it its bind",
+      "fields": [
+        {
+          "name": "phase",
+          "kind": "code",
+          "codes": [
+            "ready",
+            "bound",
+            "running"
+          ]
+        },
+        {
+          "name": "replayed",
+          "kind": "flag",
+          "optional": true
+        },
+        {
+          "name": "sealed",
+          "kind": "code",
+          "codes": [
+            "taken",
+            "unopened",
+            "too_late"
+          ],
+          "optional": true
+        },
+        {
+          "name": "all_processors",
+          "kind": "flag",
+          "optional": true
+        },
+        {
+          "name": "admission",
+          "kind": "list",
+          "max": 16,
+          "item": {
+            "name": "",
+            "kind": "message",
+            "message": "step"
+          },
+          "optional": true
+        },
+        {
+          "name": "receipt",
+          "kind": "message",
+          "message": "receipt",
+          "optional": true
+        },
+        {
+          "name": "attestation",
+          "kind": "message",
+          "message": "attestation",
+          "optional": true
+        }
+      ]
+    },
+    {
+      "name": "sealed",
+      "says": "after its answer to a bind that came with a sealed message, and to one sent just after: whether it took the message, and its answer sealed to the message's sender",
+      "fields": [
+        {
+          "name": "sealed",
+          "kind": "code",
+          "codes": [
+            "taken",
+            "unopened",
+            "too_late"
+          ]
+        },
+        {
+          "name": "answer",
+          "kind": "sealed",
+          "max": 4194304,
+          "optional": true
+        }
+      ]
+    },
+    {
+      "name": "receipt",
+      "says": "with its answer to a bind: its own word on the bind, signed by its one-time key over the bind's nonce",
+      "fields": [
+        {
+          "name": "receipt",
+          "kind": "public",
+          "max": 8192
+        },
+        {
+          "name": "signature",
+          "kind": "public",
+          "max": 4096
+        }
+      ]
+    },
+    {
+      "name": "attestation",
+      "says": "with its answer to a bind, and with its state from then on: evidence over the bind's nonce",
+      "fields": [
+        {
+          "name": "evidence",
+          "kind": "evidence",
+          "codes": [
+            "tdx",
+            "snp"
+          ],
+          "max": 262144
+        },
+        {
+          "name": "phase",
+          "kind": "code",
+          "codes": [
+            "ready",
+            "bound",
+            "running"
+          ]
+        },
+        {
+          "name": "launch",
+          "kind": "public",
+          "max": 65536
+        },
+        {
+          "name": "signature",
+          "kind": "public",
+          "max": 4096
+        },
+        {
+          "name": "events",
+          "kind": "list",
+          "max": 8,
+          "item": {
+            "name": "",
+            "kind": "digest"
+          }
+        },
+        {
+          "name": "bind",
+          "kind": "public",
+          "max": 262144,
+          "optional": true
+        },
+        {
+          "name": "bind_signature",
+          "kind": "public",
+          "max": 4096,
+          "optional": true
+        }
+      ]
+    },
+    {
+      "name": "step",
+      "says": "in its answer to a bind: one step of admitting the sandbox, and how long it took",
+      "fields": [
+        {
+          "name": "name",
+          "kind": "code",
+          "codes": [
+            "registry_wait",
+            "resolve",
+            "fetch",
+            "store",
+            "prestaged",
+            "unpack",
+            "own",
+            "clear",
+            "checks",
+            "measure",
+            "credentials",
+            "start"
+          ]
+        },
+        {
+          "name": "us",
+          "kind": "counter",
+          "max": 3600000000
+        }
+      ]
+    },
+    {
+      "name": "refusal",
+      "says": "to a caller without a key whose request it will not serve",
+      "fields": [
+        {
+          "name": "error",
+          "kind": "code",
+          "codes": [
+            "busy",
+            "too_large",
+            "malformed",
+            "unauthorized",
+            "not_found",
+            "method_not_allowed",
+            "fenced",
+            "not_ready",
+            "already_bound",
+            "retired",
+            "bind_too_late",
+            "bind_clock",
+            "bind_invalid",
+            "bind_signature",
+            "bind_other_guest",
+            "bind_expired",
+            "bind_no_sandbox",
+            "bind_key_service",
+            "bind_no_member",
+            "bind_no_machine",
+            "bind_incomplete",
+            "bind_failed",
+            "no_collateral",
+            "internal"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "platform",
+      "says": "to its host, which fetches the vendor's documents for that platform",
+      "fields": [
+        {
+          "name": "fmspc",
+          "kind": "public",
+          "max": 12
+        },
+        {
+          "name": "ca",
+          "kind": "code",
+          "codes": [
+            "platform",
+            "processor"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "end",
+      "says": "to its launcher, once, as it ends itself: how far it had come and why it ends",
+      "fields": [
+        {
+          "name": "phase",
+          "kind": "code",
+          "codes": [
+            "boot",
+            "starting",
+            "ready",
+            "bound",
+            "running"
+          ]
+        },
+        {
+          "name": "code",
+          "kind": "code",
+          "codes": [
+            "process_ended",
+            "processors_apart",
+            "service_exited",
+            "service_killed",
+            "boot_failed"
+          ]
+        },
+        {
+          "name": "status",
+          "kind": "counter",
+          "max": 255,
+          "optional": true
+        },
+        {
+          "name": "signal",
+          "kind": "counter",
+          "max": 64,
+          "optional": true
+        },
+        {
+          "name": "memory",
+          "kind": "flag",
+          "optional": true
+        }
+      ]
+    }
+  ]
+}

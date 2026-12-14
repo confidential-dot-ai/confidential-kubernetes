@@ -38,13 +38,16 @@ func WriteAtomic(path string, data []byte, mode os.FileMode) error {
 // through the rename prevents a later replacement of its pathname from
 // redirecting the write.
 func WriteAtomicRoot(root *os.Root, name string, data []byte, mode os.FileMode) error {
-	return writeAtomicRoot(
-		root,
-		name,
-		data,
-		mode,
-		nil,
-	)
+	return writeAtomicRoot(root, name, data, mode, -1, -1, nil)
+}
+
+// WriteAtomicRootOwned is WriteAtomicRoot for a file another user reads. The
+// temp file is handed to uid and gid before the rename, so the destination
+// never appears under an owner that cannot read it, and a failure to hand it
+// over leaves an earlier file of that name as it was. -1 leaves the user or
+// the group unchanged.
+func WriteAtomicRootOwned(root *os.Root, name string, data []byte, mode os.FileMode, uid, gid int) error {
+	return writeAtomicRoot(root, name, data, mode, uid, gid, nil)
 }
 
 // WriteAtomicDurable syncs the temporary file before replacement, then the
@@ -78,6 +81,7 @@ func writeAtomicDurable(path string, data []byte, mode os.FileMode, syncFile fun
 		filepath.Base(path),
 		data,
 		mode,
+		-1, -1,
 		syncFile,
 	); err != nil {
 		return err
@@ -179,7 +183,7 @@ func rejectTrailingSeparator(op, path string) error {
 	return nil
 }
 
-func writeAtomicRoot(root *os.Root, name string, data []byte, mode os.FileMode, syncFile func(*os.File) error) error {
+func writeAtomicRoot(root *os.Root, name string, data []byte, mode os.FileMode, uid, gid int, syncFile func(*os.File) error) error {
 	if root == nil {
 		return fmt.Errorf("write atomically: nil directory root")
 	}
@@ -210,6 +214,12 @@ func writeAtomicRoot(root *os.Root, name string, data []byte, mode os.FileMode, 
 	if err := tmp.Chmod(mode); err != nil {
 		_ = tmp.Close()
 		return err
+	}
+	if uid >= 0 || gid >= 0 {
+		if err := tmp.Chown(uid, gid); err != nil {
+			_ = tmp.Close()
+			return err
+		}
 	}
 	if syncFile != nil {
 		if err := syncFile(tmp); err != nil {

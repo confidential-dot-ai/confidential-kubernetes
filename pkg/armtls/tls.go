@@ -38,6 +38,12 @@ type ServerConfig struct {
 	// the TLS handshake and should be used for cancellation/timeouts.
 	AttestFunc func(ctx context.Context, customData string) (string, error)
 
+	// CertProvider, when set, provisions the server's certificates in place
+	// of Platform and AttestFunc, for a server whose certificate carries more
+	// than its own evidence. Platform, AttestFunc, DNSNames, Subject, Key and
+	// MeasuredPoliciesFile are then ignored.
+	CertProvider CertProvider
+
 	// DNSNames for the server certificate.
 	DNSNames []string
 
@@ -660,25 +666,28 @@ func (m *CertManager) UpdateClientPolicy(policy *VerifyPolicy) error {
 // The returned CertManager can be used to eagerly provision the certificate
 // (WarmUp) and check readiness (CertReady).
 func NewServerTLSConfig(cfg *ServerConfig) (*tls.Config, *CertManager, error) {
-	if cfg.Platform == "" {
-		return nil, nil, fmt.Errorf("armtls: Platform is required")
-	}
-	if _, err := teetypes.ParseFamily(cfg.Platform); err != nil {
-		return nil, nil, fmt.Errorf("%w: %v", ErrUnsupportedTEE, err)
-	}
-	if cfg.AttestFunc == nil {
-		return nil, nil, fmt.Errorf("armtls: AttestFunc is required")
-	}
-	provider := &SelfSignedProvider{
-		Platform:         cfg.Platform,
-		AttestFunc:       cfg.AttestFunc,
-		MeasuredPolicies: NewJournal(cfg.MeasuredPoliciesFile),
-		Key:              cfg.Key,
-		Opts: &CertOptions{
-			Subject:  cfg.Subject,
-			TTL:      cfg.CertTTL,
-			DNSNames: cfg.DNSNames,
-		},
+	provider := cfg.CertProvider
+	if provider == nil {
+		if cfg.Platform == "" {
+			return nil, nil, fmt.Errorf("armtls: Platform is required")
+		}
+		if _, err := teetypes.ParseFamily(cfg.Platform); err != nil {
+			return nil, nil, fmt.Errorf("%w: %v", ErrUnsupportedTEE, err)
+		}
+		if cfg.AttestFunc == nil {
+			return nil, nil, fmt.Errorf("armtls: AttestFunc is required")
+		}
+		provider = &SelfSignedProvider{
+			Platform:         cfg.Platform,
+			AttestFunc:       cfg.AttestFunc,
+			MeasuredPolicies: NewJournal(cfg.MeasuredPoliciesFile),
+			Key:              cfg.Key,
+			Opts: &CertOptions{
+				Subject:  cfg.Subject,
+				TTL:      cfg.CertTTL,
+				DNSNames: cfg.DNSNames,
+			},
+		}
 	}
 
 	state := &certState{
