@@ -166,7 +166,6 @@ type certState struct {
 	rotations       sync.WaitGroup
 	rotationTimeout time.Duration // 0 = default (defaultRotationTimeout)
 	provisioned     atomic.Bool   // true after first successful provision
-	onRotationFail  func()        // optional callback on rotation failure (for metrics)
 	defaultTTL      time.Duration // fallback TTL if provider returns 0
 
 	// syncMu guards the fail-closed provisioning path's own bookkeeping. It
@@ -506,9 +505,6 @@ func (s *certState) backgroundProvision(ctx context.Context, spawnProvider CertP
 		if s.logger != nil {
 			s.logger.Warn("armtls: background certificate rotation failed", "err", err)
 		}
-		if s.onRotationFail != nil {
-			s.onRotationFail()
-		}
 		return
 	}
 
@@ -611,12 +607,6 @@ func (m *CertManager) CertUsable() bool {
 // time if no certificate has been provisioned yet.
 func (m *CertManager) CertExpiry() time.Time {
 	return m.state.CertExpiry()
-}
-
-// SetOnRotationFail registers a callback invoked when background rotation fails.
-// Useful for incrementing Prometheus counters.
-func (m *CertManager) SetOnRotationFail(fn func()) {
-	m.state.onRotationFail = fn
 }
 
 // SwapProvider replaces the underlying certificate provider at runtime and

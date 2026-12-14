@@ -95,7 +95,7 @@ func (f *fakeTA) handleList(w http.ResponseWriter, _ *http.Request) {
 
 func (f *fakeTA) authorize(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
 	body, _ := io.ReadAll(r.Body)
-	if err := f.verifier.Authorize(r, body); err != nil {
+	if _, err := f.verifier.AuthorizeIssuedAt(r, body); err != nil {
 		http.Error(w, err.Error(), http.StatusUnauthorized)
 		return nil, false
 	}

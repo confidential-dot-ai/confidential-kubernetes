@@ -52,12 +52,12 @@ func TestRunProducesAuthorizingHeader(t *testing.T) {
 		t.Fatal(err)
 	}
 	req.Header.Set("Authorization", header)
-	if err := (operatorauth.Verifier{Keys: []*ecdsa.PublicKey{&key.PublicKey}}).Authorize(req, body); err != nil {
+	if _, err := (operatorauth.Verifier{Keys: []*ecdsa.PublicKey{&key.PublicKey}}).AuthorizeIssuedAt(req, body); err != nil {
 		t.Fatalf("verifier rejected optoken's header: %v", err)
 	}
 
 	// The body binding must hold: a tampered body fails server-side.
-	if err := (operatorauth.Verifier{Keys: []*ecdsa.PublicKey{&key.PublicKey}}).Authorize(req, []byte(`{}`)); err == nil {
+	if _, err := (operatorauth.Verifier{Keys: []*ecdsa.PublicKey{&key.PublicKey}}).AuthorizeIssuedAt(req, []byte(`{}`)); err == nil {
 		t.Fatal("verifier accepted a token against a different body")
 	}
 }
@@ -91,7 +91,7 @@ func TestRunValidity(t *testing.T) {
 		t.Fatal(err)
 	}
 	req.Header.Set("Authorization", header)
-	if err := (operatorauth.Verifier{Keys: []*ecdsa.PublicKey{&key.PublicKey}}).Authorize(req, []byte("{}")); err == nil {
+	if _, err := (operatorauth.Verifier{Keys: []*ecdsa.PublicKey{&key.PublicKey}}).AuthorizeIssuedAt(req, []byte("{}")); err == nil {
 		t.Fatal("verifier accepted a token valid for an hour")
 	}
 	if _, err := run([]string{"optoken", keyPath, "PUT", "/allowlist/workloads/x", bodyPath, "soon"}); err == nil {

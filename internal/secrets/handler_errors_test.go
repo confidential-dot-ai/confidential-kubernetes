@@ -154,9 +154,9 @@ func TestReleaseWithoutABindingAsksTheTokensInventory(t *testing.T) {
 		}
 		// 203.0.113.5 answers with the token's key but is outside the bound;
 		// 10.0.0.9 is inside it but answers with another key.
-		hn.inv.keys[host] = signer.PublicKey()
+		hn.inv.keys[host] = signerPublicKey(t, signer)
 		if host == "10.0.0.9" {
-			hn.inv.keys[host] = other.PublicKey()
+			hn.inv.keys[host] = signerPublicKey(t, other)
 		}
 		nonce := []byte("nonce-" + host)
 		token := mintToken(t, signer, testSandbox, hn.leaf.PublicKey, nonce)

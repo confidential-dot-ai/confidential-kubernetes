@@ -221,10 +221,7 @@ func (s *SandboxTokenSigner) WithHost(host string) (*SandboxTokenSigner, error) 
 	return &SandboxTokenSigner{key: s.key, pubDER: s.pubDER, host: host}, nil
 }
 
-// PublicKey is the signing key Trust Authority fetches from the digests endpoint.
-func (s *SandboxTokenSigner) PublicKey() *ecdsa.PublicKey { return &s.key.PublicKey }
-
-// PublicKeyDER is PublicKey in PKIX DER, as IdentityPath serves it.
+// PublicKeyDER returns the signing key in PKIX DER, as IdentityPath serves it.
 func (s *SandboxTokenSigner) PublicKeyDER() []byte { return s.pubDER }
 
 // Sign issues a signed sandbox token binding sandboxID to the requester-key

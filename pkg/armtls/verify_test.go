@@ -12,11 +12,11 @@ import (
 	"github.com/confidential-dot-ai/attestation-go/remote"
 )
 
-// Both evidence paths require an attestation-api: there is no in-process verifier,
-// so without one they must fail rather than accept unverified evidence.
+// VerifyCert requires an attestation-api and fails closed without one.
 func TestVerifyRequiresAttestationApi(t *testing.T) {
-	if _, err := VerifyAttestation(nil, &Attestation{Family: TEETypeSEVSNP}, pinnedPolicy(""), nil); err == nil {
-		t.Fatal("VerifyAttestation ran with no attestation-api URL")
+	_, _, cert := testAttestedCert(t, nil)
+	if _, err := VerifyCert(cert, pinnedPolicy(""), nil); err == nil {
+		t.Fatal("VerifyCert ran with no attestation-api URL")
 	} else if !errors.Is(err, ErrInvalidReport) {
 		t.Fatalf("err = %v, want ErrInvalidReport", err)
 	}

@@ -26,7 +26,7 @@ func SignDetached(key *ecdsa.PrivateKey, data []byte) (string, error) {
 // VerifyDetached checks line (SignDetached's output, one base64 ASN.1 DER
 // signature, optionally with surrounding whitespace) against sha256(data)
 // under any one of keys — the same "try each pinned key" shape
-// Verifier.Authorize uses for the JWT path.
+// Verifier.AuthorizeIssuedAt uses for the JWT path.
 func VerifyDetached(keys []*ecdsa.PublicKey, data []byte, line string) error {
 	line = strings.TrimSpace(line)
 	if line == "" {

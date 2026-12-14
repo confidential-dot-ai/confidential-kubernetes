@@ -67,6 +67,20 @@ func sandboxCSR(t *testing.T) string {
 	return csrPEMFor(t, &x509.CertificateRequest{})
 }
 
+// signerPublicKey parses the ECDSA public key from a signer's PKIX DER.
+func signerPublicKey(t *testing.T, s *workloadclaims.SandboxTokenSigner) *ecdsa.PublicKey {
+	t.Helper()
+	pubAny, err := x509.ParsePKIXPublicKey(s.PublicKeyDER())
+	if err != nil {
+		t.Fatalf("parse signer public key: %v", err)
+	}
+	pub, ok := pubAny.(*ecdsa.PublicKey)
+	if !ok {
+		t.Fatalf("signer public key = %T, want *ecdsa.PublicKey", pubAny)
+	}
+	return pub
+}
+
 // newSandboxTestEnv wires an AttestHandler that resolves an inventory key the
 // way production does — from the inventory's own endpoint — and returns the
 // signer holding that key.
@@ -84,7 +98,7 @@ func newSandboxTestEnv(t *testing.T, stubURL string) (AttestHandler, *workloadcl
 	h.AllowlistStore = anyArgvStore(wlDigestA)
 	h.SandboxDigests = fakeDigests{
 		digests: map[string][]string{testSandboxID: {wlDigestA}},
-		key:     signer.PublicKey(),
+		key:     signerPublicKey(t, signer),
 	}
 	hosts, err := workloadclaims.ParseInventoryHosts([]string{"10.0.0.0/24"})
 	if err != nil {
@@ -261,7 +275,7 @@ func TestAttest_SandboxToken_RefusalWithholdsInventoryDetail(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	answering := fakeDigests{key: inventory.PublicKey()}
+	answering := fakeDigests{key: signerPublicKey(t, inventory)}
 	keyless := fakeDigests{}
 
 	var answers []string
@@ -400,7 +414,7 @@ func TestAttest_SandboxToken_RejectsSandboxID(t *testing.T) {
 			// the only thing between this token and issuance.
 			h.SandboxDigests = fakeDigests{
 				digests: map[string][]string{tc.id: {wlDigestA}},
-				key:     signer.PublicKey(),
+				key:     signerPublicKey(t, signer),
 			}
 			binder := &recordingBinder{}
 			h.SandboxBindings = binder
@@ -430,7 +444,7 @@ func TestVerifySandboxTokenRejectsStrictJSONViolations(t *testing.T) {
 		{name: "duplicate key", raw: json.RawMessage(`{"token":"AA==","token":"AA==","signature":"AA=="}`)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, err := h.verifySandboxToken(t.Context(), tc.raw, signer.PublicKey(), []byte("nonce")); err == nil || !strings.Contains(err.Error(), "decode sandbox token") {
+			if _, err := h.verifySandboxToken(t.Context(), tc.raw, signerPublicKey(t, signer), []byte("nonce")); err == nil || !strings.Contains(err.Error(), "decode sandbox token") {
 				t.Fatalf("got %v, want decode sandbox token error", err)
 			}
 		})

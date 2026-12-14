@@ -47,7 +47,7 @@ func (f *fakeTA) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(f.env)
 	case http.MethodPut:
 		body, _ := io.ReadAll(r.Body)
-		if err := (operatorauth.Verifier{Keys: []*ecdsa.PublicKey{f.key}}).Authorize(r, body); err != nil {
+		if _, err := (operatorauth.Verifier{Keys: []*ecdsa.PublicKey{f.key}}).AuthorizeIssuedAt(r, body); err != nil {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}

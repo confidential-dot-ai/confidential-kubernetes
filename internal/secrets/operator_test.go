@@ -310,9 +310,13 @@ func TestOperatorPutAgainstRealOperatorAuth(t *testing.T) {
 		t.Fatal(err)
 	}
 	store := NewMemoryStore(8, 7, 64)
+	verifier := operatorauth.Verifier{Keys: []*ecdsa.PublicKey{&key.PublicKey}}
 	h := OperatorHandler{
-		Store:     store,
-		Authorize: operatorauth.Verifier{Keys: []*ecdsa.PublicKey{&key.PublicKey}}.Authorize,
+		Store: store,
+		Authorize: func(r *http.Request, body []byte) error {
+			_, err := verifier.AuthorizeIssuedAt(r, body)
+			return err
+		},
 	}
 
 	create, _ := json.Marshal(PutRequest{Value: base64.StdEncoding.EncodeToString([]byte("v1"))})

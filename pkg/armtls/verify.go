@@ -67,30 +67,6 @@ type VerifyResult struct {
 	PlatformInfo []byte
 }
 
-// VerifyAttestation verifies a raw attestation report against a public key by
-// forwarding the evidence to the attestation-api /verify endpoint
-// (policy.AttestationApiURL, required):
-//  1. The attestation-api verifies the hardware signature chain and that
-//     REPORTDATA == hash(pub || nonce), proving the key was generated inside
-//     the TEE (and the report is fresh if nonce is set), plus the debug and
-//     minimum-TCB policy.
-//  2. The launch measurement it returns is checked against policy.Policy here,
-//     by the same enforcement every attestation-go caller gets.
-//
-// A policy that names no guest fails with [ErrUnpinned] before any request.
-func VerifyAttestation(pub crypto.PublicKey, att *Attestation, policy *VerifyPolicy, nonce []byte) (*VerifyResult, error) {
-	if policy == nil {
-		policy = &VerifyPolicy{}
-	}
-	if err := requirePins(policy.Policy); err != nil {
-		return nil, err
-	}
-	if err := policy.requireAttestationApi(); err != nil {
-		return nil, err
-	}
-	return verifyOnline(att, pub, policy, nonce)
-}
-
 // VerifyCert verifies an armTLS certificate: it extracts the TEE attestation
 // extension and verifies it against the cert's public key.
 //

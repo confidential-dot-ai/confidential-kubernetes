@@ -410,7 +410,7 @@ func TestNewServerTLSConfigMissingAttestFunc(t *testing.T) {
 
 func TestTDXPlatformAcceptedAtConfigTime(t *testing.T) {
 	// TDX is a supported platform end-to-end. Server + client configs must
-	// build. Verification of a real TDX quote (VerifyAttestation) is
+	// build. Verification of a real TDX quote (VerifyCert) is
 	// handled at handshake time; config-time is only the platform
 	// allowlist gate.
 	if _, _, err := NewServerTLSConfig(&ServerConfig{
@@ -688,40 +688,6 @@ func TestCertManagerWarmUp(t *testing.T) {
 	// AttestFunc should have been called exactly once.
 	if got := callCount.Load(); got != 1 {
 		t.Errorf("AttestFunc called %d times, want 1", got)
-	}
-}
-
-func TestCertManagerRotationFailCallback(t *testing.T) {
-	var failCount atomic.Int32
-	var callCount atomic.Int32
-	cfg := testServerConfig()
-	cfg.CertTTL = 4 * time.Second
-	cfg.AttestFunc = func(ctx context.Context, customData string) (string, error) {
-		n := callCount.Add(1)
-		if n > 1 {
-			return "", fmt.Errorf("simulated failure")
-		}
-		return fakeAttestFunc(ctx, customData)
-	}
-
-	_, mgr, err := NewServerTLSConfig(cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	mgr.SetOnRotationFail(func() { failCount.Add(1) })
-
-	// Warm up successfully.
-	if err := mgr.WarmUp(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-
-	// Trigger background rotation (which will fail).
-	state := mgr.state
-	state.backgroundProvision(context.Background(), state.provider, state.revision)
-
-	// The failure callback should have been called.
-	if got := failCount.Load(); got != 1 {
-		t.Errorf("rotation failure callback called %d times, want 1", got)
 	}
 }
 

@@ -90,7 +90,7 @@ type ExplainHandler struct {
 	Policy         policySource
 	InventoryHosts workloadclaims.CIDRHosts
 
-	// Authorize is operatorauth.Verifier.Authorize. Nil rejects every request.
+	// Authorize validates the operator token for the request. Nil rejects every request.
 	Authorize func(r *http.Request, body []byte) error
 
 	// Now decides which component sets are in force for the decision it

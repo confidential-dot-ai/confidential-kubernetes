@@ -91,8 +91,8 @@ func TestSingleUseRejectsSignatureTwin(t *testing.T) {
 		r.Header.Set("Authorization", "Bearer "+token)
 		return r
 	}
-	if err := verifier.Authorize(request(twin), nil); err != nil {
-		t.Fatalf("Authorize(twin) = %v; the twin must verify for this test to mean anything", err)
+	if _, err := verifier.AuthorizeIssuedAt(request(twin), nil); err != nil {
+		t.Fatalf("AuthorizeIssuedAt(twin) = %v; the twin must verify for this test to mean anything", err)
 	}
 	if err := authorize(request(token), nil); err != nil {
 		t.Fatalf("first use = %v", err)
@@ -103,7 +103,7 @@ func TestSingleUseRejectsSignatureTwin(t *testing.T) {
 }
 
 // A store that forgets spent tokens at restart refuses every token that could
-// have been spent before Trust Authority started: Authorize accepts an iat up to the clock
+// have been spent before Trust Authority started: AuthorizeIssuedAt accepts an iat up to the clock
 // skew ahead.
 func TestSingleUseRefusesTokensBeforeStart(t *testing.T) {
 	store, err := allowlist.OpenInMemory()

@@ -150,7 +150,7 @@ func TestSandboxTokenRoute(t *testing.T) {
 	if resolver.pid != os.Getpid() {
 		t.Fatalf("inventory saw peer pid %d, want caller pid %d", resolver.pid, os.Getpid())
 	}
-	sandbox, err := token.Verify(signer.PublicKey(), &requester.PublicKey, testNonce)
+	sandbox, err := token.Verify(signerPublicKey(t, signer), &requester.PublicKey, testNonce)
 	if err != nil {
 		t.Fatalf("verify token: %v", err)
 	}
@@ -165,20 +165,20 @@ func TestSandboxTokenRoute(t *testing.T) {
 
 	// The token is bound to the requester key: any other key must fail.
 	other := testRequesterKey(t)
-	if _, err := token.Verify(signer.PublicKey(), &other.PublicKey, testNonce); err == nil {
+	if _, err := token.Verify(signerPublicKey(t, signer), &other.PublicKey, testNonce); err == nil {
 		t.Fatal("token verified for a different requester key")
 	}
 	// And to the inventory key: any other signer must fail.
-	if _, err := token.Verify(testSigner(t).PublicKey(), &requester.PublicKey, testNonce); err == nil {
+	if _, err := token.Verify(signerPublicKey(t, testSigner(t)), &requester.PublicKey, testNonce); err == nil {
 		t.Fatal("token verified against a different inventory key")
 	}
 	// And to the request nonce: a token minted for one challenge must not
 	// verify against another (freshness / anti-replay).
-	if _, err := token.Verify(signer.PublicKey(), &requester.PublicKey, []byte("some-other-challenge")); err == nil {
+	if _, err := token.Verify(signerPublicKey(t, signer), &requester.PublicKey, []byte("some-other-challenge")); err == nil {
 		t.Fatal("token verified against a different challenge nonce")
 	}
 	// A missing challenge fails closed rather than skipping the freshness check.
-	if _, err := token.Verify(signer.PublicKey(), &requester.PublicKey, nil); err == nil {
+	if _, err := token.Verify(signerPublicKey(t, signer), &requester.PublicKey, nil); err == nil {
 		t.Fatal("token verified with no challenge")
 	}
 }
@@ -252,7 +252,7 @@ func TestSandboxTokenVerifyFailsClosed(t *testing.T) {
 	tampered := *token
 	tampered.Token = append([]byte(nil), token.Token...)
 	tampered.Token[len(tampered.Token)-1] ^= 0xff
-	if _, err := tampered.Verify(signer.PublicKey(), &requester.PublicKey, testNonce); err == nil {
+	if _, err := tampered.Verify(signerPublicKey(t, signer), &requester.PublicKey, testNonce); err == nil {
 		t.Fatal("tampered token verified")
 	}
 
@@ -273,7 +273,7 @@ func TestSandboxTokenVerifyFailsClosed(t *testing.T) {
 		t.Fatal(err)
 	}
 	stale := &SignedSandboxToken{Token: der, Signature: sig}
-	if _, err := stale.Verify(signer.PublicKey(), &requester.PublicKey, testNonce); err == nil {
+	if _, err := stale.Verify(signerPublicKey(t, signer), &requester.PublicKey, testNonce); err == nil {
 		t.Fatal("token carrying a stale nonce verified against the current challenge")
 	}
 
@@ -294,7 +294,7 @@ func TestSandboxTokenVerifyFailsClosed(t *testing.T) {
 		t.Fatal(err)
 	}
 	badToken := &SignedSandboxToken{Token: bad, Signature: badSig}
-	if _, err := badToken.Verify(signer.PublicKey(), &requester.PublicKey, testNonce); err == nil {
+	if _, err := badToken.Verify(signerPublicKey(t, signer), &requester.PublicKey, testNonce); err == nil {
 		t.Fatal("token with a malformed inventory address verified")
 	}
 }
@@ -518,14 +518,14 @@ func TestInventoryHostsBoundsTheCallback(t *testing.T) {
 	}
 }
 
-// Fetch must reject a forged address before it opens any connection.
+// FetchSandbox must reject a forged address before it opens any connection.
 func TestFetchRejectsForgedAddrBeforeDialing(t *testing.T) {
 	c := &DigestsClient{}
-	if _, err := c.Fetch(context.Background(), "169.254.169.254", "sandbox-1"); err == nil {
-		t.Fatal("Fetch dialed the metadata service")
+	if _, err := c.FetchSandbox(context.Background(), "169.254.169.254", "sandbox-1"); err == nil {
+		t.Fatal("FetchSandbox dialed the metadata service")
 	}
-	if _, err := c.Fetch(context.Background(), "10.0.0.1", "../../etc/passwd"); err == nil {
-		t.Fatal("Fetch accepted a sandbox ID that is not a sandbox ID")
+	if _, err := c.FetchSandbox(context.Background(), "10.0.0.1", "../../etc/passwd"); err == nil {
+		t.Fatal("FetchSandbox accepted a sandbox ID that is not a sandbox ID")
 	}
 }
 
@@ -730,6 +730,20 @@ func TestListenUnixNoChgrpWhenGIDNonPositive(t *testing.T) {
 	}
 }
 
+// signerPublicKey parses the ECDSA public key from a signer's PKIX DER.
+func signerPublicKey(t *testing.T, s *SandboxTokenSigner) *ecdsa.PublicKey {
+	t.Helper()
+	pubAny, err := x509.ParsePKIXPublicKey(s.PublicKeyDER())
+	if err != nil {
+		t.Fatalf("parse signer public key: %v", err)
+	}
+	pub, ok := pubAny.(*ecdsa.PublicKey)
+	if !ok {
+		t.Fatalf("signer public key = %T, want *ecdsa.PublicKey", pubAny)
+	}
+	return pub
+}
+
 // testPins name the guest a callback peer must be running, which armTLS
 // requires of every evidence-path policy.
 func testPins() armtls.Pins {
@@ -744,7 +758,7 @@ func TestDigestsCallbackRequiresAttestationApi(t *testing.T) {
 	if _, _, err := DigestsServerTLSConfig("sev-snp", attest, "", testPins(), 0, ""); err == nil {
 		t.Fatal("server config built with no attestation-api URL")
 	}
-	if _, err := NewDigestsClient(context.Background(), DigestsClientConfig{Platform: "sev-snp", AttestFunc: attest, Pins: testPins()}); err == nil {
+	if _, err := NewDigestsClient(context.Background(), DigestsClientConfig{Platform: "sev-snp", AttestFunc: attest, CurrentPins: testPins}); err == nil {
 		t.Fatal("client built with no attestation-api URL")
 	}
 }
@@ -1056,7 +1070,6 @@ func TestDigestsClientFollowsCurrentPins(t *testing.T) {
 	cfg := DigestsClientConfig{
 		Platform:          "sev-snp",
 		AttestationAPIURL: "http://127.0.0.1:1",
-		Pins:              armtls.Pins{Measurements: [][]byte{bytes.Repeat([]byte{0x22}, armtls.SNPMeasurementSize)}},
 		CurrentPins:       func() armtls.Pins { return current },
 	}.tlsConfig()
 	if cfg.Current == nil {
@@ -1072,20 +1085,20 @@ func TestDigestsClientFollowsCurrentPins(t *testing.T) {
 	}
 }
 
-// A client over a fixed node set needs one pool and takes no proxy from the
-// environment. A client over a changing set holds each callback to the set in
-// force, not to the fixed one beside it.
+// The base pool does not read proxy settings from the environment, and a client
+// over CurrentPins holds each callback to the set in force.
 func TestDigestsTransportFollowsTheNodeSetInForce(t *testing.T) {
-	cfg := DigestsClientConfig{AttestationAPIURL: "http://127.0.0.1:1", Pins: testPins()}
-	fixed, ok := digestsTransport(cfg, &tls.Config{MinVersion: tls.VersionTLS13}).(*http.Transport)
-	if !ok || fixed.Proxy != nil {
-		t.Fatalf("a fixed set runs on %T, want one transport with no proxy", fixed)
+	if base := digestsBaseTransport(&tls.Config{MinVersion: tls.VersionTLS13}); base.Proxy != nil {
+		t.Fatal("base transport must not read proxy settings from the environment")
 	}
 
 	inventory := httptest.NewTLSServer(http.NotFoundHandler())
 	t.Cleanup(inventory.Close)
 	inForce := testPins()
-	cfg.CurrentPins = func() armtls.Pins { return inForce }
+	cfg := DigestsClientConfig{
+		AttestationAPIURL: "http://127.0.0.1:1",
+		CurrentPins:       func() armtls.Pins { return inForce },
+	}
 	client := &http.Client{Transport: digestsTransport(cfg, &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS13})}
 	t.Cleanup(client.CloseIdleConnections)
 	get := func() error {

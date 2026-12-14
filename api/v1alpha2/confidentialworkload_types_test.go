@@ -36,7 +36,7 @@ func fullCW() *ConfidentialWorkload {
 					LastTransitionTime: metav1.Now(),
 				},
 				{
-					Type:   ConditionCertIssued,
+					Type:   "Ready",
 					Status: metav1.ConditionFalse,
 					Reason: "Pending",
 				},

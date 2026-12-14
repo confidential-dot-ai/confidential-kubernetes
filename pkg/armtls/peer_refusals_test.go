@@ -172,15 +172,8 @@ func TestCheckPeerKeyTypeRefusesNonECDSAKey(t *testing.T) {
 // attestation-api to verify against, so it must refuse rather than fall back to
 // trusting the report.
 func TestVerifyAttestationWithoutPolicyRefuses(t *testing.T) {
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	att := &Attestation{
-		Family: TEETypeSEVSNP,
-		Report: []byte("report"),
-	}
-	_, err = VerifyAttestation(&key.PublicKey, att, nil, nil)
+	_, _, cert := testAttestedCert(t, nil)
+	_, err := VerifyCert(cert, nil, nil)
 	if err == nil {
 		t.Fatal("verification without a policy succeeded")
 	}

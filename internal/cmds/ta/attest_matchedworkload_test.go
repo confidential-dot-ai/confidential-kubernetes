@@ -72,7 +72,7 @@ func attestWithInventory(t *testing.T, store policyStore, digests []string, cont
 	h.SandboxDigests = fakeDigests{
 		digests:    map[string][]string{testSandboxID: digests},
 		containers: map[string][]workloadclaims.SandboxContainer{testSandboxID: containers},
-		key:        signer.PublicKey(),
+		key:        signerPublicKey(t, signer),
 	}
 	if tune != nil {
 		tune(&h)
@@ -319,7 +319,7 @@ func TestAttest_IssuanceRecordNamesTheGrantedIdentity(t *testing.T) {
 	h.SandboxDigests = fakeDigests{
 		digests:    map[string][]string{testSandboxID: {wlDigestA}},
 		containers: map[string][]workloadclaims.SandboxContainer{testSandboxID: containersView(wlDigestA)},
-		key:        signer.PublicKey(),
+		key:        signerPublicKey(t, signer),
 	}
 	h.Policy.DNSSANPatterns = []*regexp.Regexp{regexp.MustCompile(`^[a-z]+\.mesh\.svc$`)}
 	h.CertTTL = 30 * time.Minute

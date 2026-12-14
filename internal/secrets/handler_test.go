@@ -29,6 +29,20 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/workloadclaims"
 )
 
+// signerPublicKey parses the ECDSA public key from a signer's PKIX DER.
+func signerPublicKey(t *testing.T, s *workloadclaims.SandboxTokenSigner) *ecdsa.PublicKey {
+	t.Helper()
+	pubAny, err := x509.ParsePKIXPublicKey(s.PublicKeyDER())
+	if err != nil {
+		t.Fatalf("parse signer public key: %v", err)
+	}
+	pub, ok := pubAny.(*ecdsa.PublicKey)
+	if !ok {
+		t.Fatalf("signer public key = %T, want *ecdsa.PublicKey", pubAny)
+	}
+	return pub
+}
+
 const (
 	testSandbox = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	// testSandbox2 runs the same containers as testSandbox, so it matches the
@@ -251,7 +265,7 @@ func newHarness(t *testing.T) *harness {
 		},
 	}}
 	inv := &fakeInventory{
-		keys: map[string]*ecdsa.PublicKey{testHost: signer.PublicKey()},
+		keys: map[string]*ecdsa.PublicKey{testHost: signerPublicKey(t, signer)},
 		containers: []workloadclaims.SandboxContainer{
 			{Digest: testAppImg, Argv: []string{"/serve"}},
 			{Digest: testAppImg2, Argv: []string{"/metrics"}},

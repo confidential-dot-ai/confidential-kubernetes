@@ -100,7 +100,7 @@ func TestAttest_SandboxWorkload_AllowsFloorOnlySandbox(t *testing.T) {
 	stub := newStubAttestationApi(t, testLaunchDigest)
 	h, signer := newSandboxTestEnv(t, stub.URL())
 	h.AllowlistStore = anyArgvStore(wlDigestA, wlDigestB)
-	h.SandboxDigests = fakeDigests{digests: map[string][]string{testSandboxID: {wlDigestA, wlDigestB}}, key: signer.PublicKey()}
+	h.SandboxDigests = fakeDigests{digests: map[string][]string{testSandboxID: {wlDigestA, wlDigestB}}, key: signerPublicKey(t, signer)}
 
 	csrPEM := sandboxCSR(t)
 	challenge := issueChallenge(t, h)
@@ -126,7 +126,7 @@ func TestAttest_SandboxWorkload_RejectsUnallowlistedImage(t *testing.T) {
 	stub := newStubAttestationApi(t, testLaunchDigest)
 	h, signer := newSandboxTestEnv(t, stub.URL())
 	h.AllowlistStore = anyArgvStore(wlDigestA)
-	h.SandboxDigests = fakeDigests{digests: map[string][]string{testSandboxID: {wlDigestA, wlDigestB}}, key: signer.PublicKey()}
+	h.SandboxDigests = fakeDigests{digests: map[string][]string{testSandboxID: {wlDigestA, wlDigestB}}, key: signerPublicKey(t, signer)}
 
 	csrPEM := sandboxCSR(t)
 	challenge := issueChallenge(t, h)
@@ -140,7 +140,7 @@ func TestAttest_SandboxWorkload_UnreachableInventoryFailsClosed(t *testing.T) {
 	stub := newStubAttestationApi(t, testLaunchDigest)
 	h, signer := newSandboxTestEnv(t, stub.URL())
 	h.AllowlistStore = anyArgvStore(wlDigestA)
-	h.SandboxDigests = fakeDigests{digests: map[string][]string{}, key: signer.PublicKey()} // knows no sandbox
+	h.SandboxDigests = fakeDigests{digests: map[string][]string{}, key: signerPublicKey(t, signer)} // knows no sandbox
 
 	csrPEM := sandboxCSR(t)
 	challenge := issueChallenge(t, h)
@@ -155,7 +155,7 @@ func TestAttest_SandboxWorkload_EmptySandboxFailsClosed(t *testing.T) {
 	stub := newStubAttestationApi(t, testLaunchDigest)
 	h, signer := newSandboxTestEnv(t, stub.URL())
 	h.AllowlistStore = anyArgvStore(wlDigestA)
-	h.SandboxDigests = fakeDigests{digests: map[string][]string{testSandboxID: {}}, key: signer.PublicKey()}
+	h.SandboxDigests = fakeDigests{digests: map[string][]string{testSandboxID: {}}, key: signerPublicKey(t, signer)}
 
 	csrPEM := sandboxCSR(t)
 	challenge := issueChallenge(t, h)
@@ -213,7 +213,7 @@ func TestAttest_SandboxWorkload_PartialLifecycleStatesIssue(t *testing.T) {
 			stub := newStubAttestationApi(t, testLaunchDigest)
 			h, signer := newSandboxTestEnv(t, stub.URL())
 			h.AllowlistStore = store
-			h.SandboxDigests = fakeDigests{digests: map[string][]string{testSandboxID: tc.running}, key: signer.PublicKey()}
+			h.SandboxDigests = fakeDigests{digests: map[string][]string{testSandboxID: tc.running}, key: signerPublicKey(t, signer)}
 
 			csrPEM := sandboxCSR(t)
 			challenge := issueChallenge(t, h)
@@ -235,7 +235,7 @@ func TestAttest_SandboxWorkload_MembershipStillBitesMidLifecycle(t *testing.T) {
 	stub := newStubAttestationApi(t, testLaunchDigest)
 	h, signer := newSandboxTestEnv(t, stub.URL())
 	h.AllowlistStore = store
-	h.SandboxDigests = fakeDigests{digests: map[string][]string{testSandboxID: {wlDigestC, wlDigestA, wlDigestB}}, key: signer.PublicKey()}
+	h.SandboxDigests = fakeDigests{digests: map[string][]string{testSandboxID: {wlDigestC, wlDigestA, wlDigestB}}, key: signerPublicKey(t, signer)}
 
 	csrPEM := sandboxCSR(t)
 	challenge := issueChallenge(t, h)
@@ -267,7 +267,7 @@ func TestAttest_SandboxWorkload_UnpinnedNodeImagesDenied(t *testing.T) {
 	h, signer := newSandboxTestEnv(t, stub.URL())
 	h.Images = fixedImages(nil)
 	h.AllowlistStore = anyArgvStore(wlDigestA)
-	h.SandboxDigests = fakeDigests{digests: map[string][]string{testSandboxID: {wlDigestA}}, key: signer.PublicKey()}
+	h.SandboxDigests = fakeDigests{digests: map[string][]string{testSandboxID: {wlDigestA}}, key: signerPublicKey(t, signer)}
 
 	csrPEM := sandboxCSR(t)
 	challenge := issueChallenge(t, h)

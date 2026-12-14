@@ -35,24 +35,19 @@ func infoContains(l *countingLogger, substr string) bool {
 	return false
 }
 
-// A rotation that fails is the start of an outage: it has to reach the log and
-// the failure callback, and it must arm a retry instead of hot-looping.
+// A rotation that fails is the start of an outage: it has to reach the log
+// and arm a retry instead of hot-looping.
 func TestBackgroundProvisionReportsFailure(t *testing.T) {
 	logger := &countingLogger{}
-	failures := 0
 	state := &certState{
-		provider:       errProvider{},
-		logger:         logger,
-		onRotationFail: func() { failures++ },
+		provider: errProvider{},
+		logger:   logger,
 	}
 
 	state.backgroundProvision(context.Background(), errProvider{}, state.revision)
 
 	if got := logger.countWarns("background certificate rotation failed"); got != 1 {
 		t.Fatalf("warnings = %d, want the failure reported once", got)
-	}
-	if failures != 1 {
-		t.Fatalf("onRotationFail calls = %d, want 1", failures)
 	}
 	if state.retryAt.IsZero() {
 		t.Fatal("a failed rotation armed no retry")
@@ -162,22 +157,15 @@ func TestSwapProviderReportsSuccess(t *testing.T) {
 func TestRotationTimeoutIsReportedAsFailure(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		logger := &countingLogger{}
-		failures := 0
 		provider := newGatedProvider(nil, 0, nil)
 		s := &certState{
 			provider:        provider,
 			logger:          logger,
 			rotationTimeout: time.Second,
-			onRotationFail: func() {
-				failures++
-			},
 		}
 
 		s.backgroundProvision(t.Context(), provider, s.revision)
 
-		if failures != 1 {
-			t.Fatalf("failure callbacks = %d, want a timed-out rotation counted once", failures)
-		}
 		if warns := logger.countWarns("background certificate rotation failed"); warns != 1 {
 			t.Fatalf("warnings = %d, want a timed-out rotation logged once", warns)
 		}
@@ -192,14 +180,10 @@ func TestRotationTimeoutIsReportedAsFailure(t *testing.T) {
 func TestStaleRotationFailureIsNotReported(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		logger := &countingLogger{}
-		var failures atomic.Int32
 		failing := newGatedProvider(nil, 0, errors.New("provider unavailable"))
 		s := &certState{
 			provider: failing,
 			logger:   logger,
-			onRotationFail: func() {
-				failures.Add(1)
-			},
 		}
 		startedFrom := s.revision
 		done := make(chan struct{})
@@ -219,9 +203,6 @@ func TestStaleRotationFailureIsNotReported(t *testing.T) {
 		close(failing.release)
 		<-done
 
-		if failures.Load() != 0 {
-			t.Fatalf("failure callbacks = %d, want a replaced certificate's rotation failure uncounted", failures.Load())
-		}
 		if warns := logger.countWarns("background certificate rotation failed"); warns != 0 {
 			t.Fatalf("warnings = %d, want a replaced certificate's rotation failure unlogged", warns)
 		}
@@ -232,8 +213,8 @@ func TestStaleRotationFailureIsNotReported(t *testing.T) {
 }
 
 // A rotation the worker's owner ends, by cancelling the worker or by a deadline
-// on it, did not fail at the certificate source: it is neither logged nor
-// counted, and it arms no retry.
+// on it, did not fail at the certificate source: it is not logged and it does
+// not arm a retry.
 func TestWorkerShutdownIsNotARotationFailure(t *testing.T) {
 	tests := []struct {
 		name string
@@ -260,16 +241,12 @@ func TestWorkerShutdownIsNotARotationFailure(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				logger := &countingLogger{}
-				var failures atomic.Int32
 				provider := newGatedProvider(generateSimpleCert(t), time.Hour, nil)
 				m := &CertManager{state: &certState{
 					cert:     generateSimpleCert(t),
 					rotateAt: time.Now(),
 					provider: provider,
 					logger:   logger,
-					onRotationFail: func() {
-						failures.Add(1)
-					},
 				}}
 				worker, endWorker := tc.end(t)
 				done := make(chan struct{})
@@ -285,9 +262,6 @@ func TestWorkerShutdownIsNotARotationFailure(t *testing.T) {
 				if warns := logger.countWarns("background certificate rotation failed"); warns != 0 {
 					t.Fatalf("warnings = %d, want an ended rotation not logged as a failure", warns)
 				}
-				if failures.Load() != 0 {
-					t.Fatalf("failure callbacks = %d, want 0 for an ended rotation", failures.Load())
-				}
 				if !m.state.retryAt.IsZero() {
 					t.Fatal("an ended rotation armed a retry")
 				}
@@ -301,7 +275,6 @@ func TestWorkerShutdownIsNotARotationFailure(t *testing.T) {
 func TestRotationTimeoutBeforeAStopIsReported(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		logger := &countingLogger{}
-		failures := 0
 		rotation, stop := context.WithCancel(t.Context())
 		defer stop()
 		stoppedAfterItTimedOut := rotationProviderFunc(func(ctx context.Context) (*tls.Certificate, time.Duration, error) {
@@ -313,16 +286,10 @@ func TestRotationTimeoutBeforeAStopIsReported(t *testing.T) {
 			provider:        stoppedAfterItTimedOut,
 			logger:          logger,
 			rotationTimeout: time.Second,
-			onRotationFail: func() {
-				failures++
-			},
 		}
 
 		s.backgroundProvision(rotation, stoppedAfterItTimedOut, s.revision)
 
-		if failures != 1 {
-			t.Fatalf("failure callbacks = %d, want the timeout counted once", failures)
-		}
 		if warns := logger.countWarns("background certificate rotation failed"); warns != 1 {
 			t.Fatalf("warnings = %d, want the timeout logged once", warns)
 		}
