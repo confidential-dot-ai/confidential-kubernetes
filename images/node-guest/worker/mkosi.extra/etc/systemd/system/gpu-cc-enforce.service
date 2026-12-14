@@ -30,7 +30,8 @@ TimeoutStartSec=420
 FailureAction=poweroff-force
 
 # vsock fence: only attestation-api may use AF_VSOCK (see kernel/gpu.config).
-# INET is for the loopback attestation-api endpoint.
+# Preserve AF_INET and AF_INET6 for compatibility with NVIDIA userspace.
+# The attestation client in this gate uses AF_UNIX.
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 
 [Install]
