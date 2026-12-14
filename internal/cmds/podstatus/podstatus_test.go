@@ -138,7 +138,7 @@ func TestHandlerProjectsAnEndedPodIdentityAsFailed(t *testing.T) {
 	if p := read(); p.Status.Phase != corev1.PodSucceeded {
 		t.Fatalf("terminal kubelet status rewritten: %+v", p.Status)
 	}
-	if _, err := podIdentityEndedAt(t.Context(), filepath.Join(t.TempDir(), "absent.sock")); err == nil {
+	if _, err := podIdentityEndedAt(t.Context(), filepath.Join(testutil.SocketDir(t), "absent.sock")); err == nil {
 		t.Fatal("an unreachable plugin answered")
 	}
 }

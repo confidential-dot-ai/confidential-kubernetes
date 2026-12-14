@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/volume"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/workloadclaims"
 )
 
@@ -58,7 +59,7 @@ func newServerFixture(t *testing.T, ident Identity) *serverFixture {
 	opener := testOpener(t, ops)
 	srv := &Server{Identity: ident, Opener: opener, Devices: fakeDevices{}}
 
-	sock := filepath.Join(t.TempDir(), "volumed.sock")
+	sock := filepath.Join(testutil.SocketDir(t), "volumed.sock")
 	l, err := net.Listen("unix", sock)
 	if err != nil {
 		t.Fatalf("listen: %v", err)

@@ -32,7 +32,7 @@ func StartInventory(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sock := filepath.Join(t.TempDir(), "wc.sock")
+	sock := filepath.Join(SocketDir(t), "wc.sock")
 	l, err := net.Listen("unix", sock)
 	if err != nil {
 		t.Fatal(err)
