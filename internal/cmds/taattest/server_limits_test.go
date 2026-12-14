@@ -299,29 +299,48 @@ func TestLimiterMapsMeterAFleetOfClients(t *testing.T) {
 func TestMaintenanceReclaimsQuietLimiterBuckets(t *testing.T) {
 	const clients = 4
 	srv, ts, _ := newTestServerWith(t, func(srv *Server) {
+		srv.establishLimiter = newLimiter(0, 1, clientBuckets)
 		srv.evictEvery = 5 * time.Millisecond
 		srv.idleAfter = 20 * time.Millisecond
 		srv.sweepEvery = time.Hour // not what this test is about
 	})
 
 	for i := range clients {
-		if code := postAttestPQAs(t, ts.URL, fmt.Sprintf("203.0.113.%d", i), testNonce(t)); code != http.StatusOK {
+		ip := fmt.Sprintf("203.0.113.%d", i)
+		if code := postAttestPQAs(t, ts.URL, ip, testNonce(t)); code != http.StatusOK {
 			t.Fatalf("client %d claiming a bucket: got %d, want 200", i, code)
 		}
 	}
-	if got := srv.establishLimiter.Len(); got != clients {
-		t.Fatalf("the limiter meters %d clients, want %d", got, clients)
+	for i := range clients {
+		ip := fmt.Sprintf("203.0.113.%d", i)
+		if code := postAttestPQAs(t, ts.URL, ip, testNonce(t)); code != http.StatusTooManyRequests {
+			t.Fatalf("client %d repeating with a spent bucket: got %d, want 429", i, code)
+		}
 	}
 
 	ctx := t.Context()
 	go srv.maintain(ctx)
 
+	// Rate is 0, so a client sees 200 again only after maintain evicts its quiet bucket.
 	deadline := time.Now().Add(10 * time.Second)
-	for srv.establishLimiter.Len() > 0 {
-		if time.Now().After(deadline) {
-			t.Fatalf("the limiter still meters %d clients that have gone quiet", srv.establishLimiter.Len())
+	wait := 2 * srv.idleAfter
+	time.Sleep(wait)
+	for i := range clients {
+		ip := fmt.Sprintf("203.0.113.%d", i)
+		for {
+			code := postAttestPQAs(t, ts.URL, ip, testNonce(t))
+			if code == http.StatusOK {
+				break
+			}
+			if code != http.StatusTooManyRequests {
+				t.Fatalf("client %d probing evicted bucket: got %d, want 200 or 429", i, code)
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("client %d still holds a spent bucket after going quiet", i)
+			}
+			wait = min(wait*2, 500*time.Millisecond)
+			time.Sleep(wait)
 		}
-		time.Sleep(5 * time.Millisecond)
 	}
 }
 

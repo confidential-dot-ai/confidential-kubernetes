@@ -38,7 +38,7 @@ func TestMutatePodInjectsCertSidecar(t *testing.T) {
 		AttestationApiURL: "http://attestation-api.c8s-system.svc:8400",
 	})
 
-	if got := containerNames(pod.Spec.InitContainers); !slices.Equal(got, []string{reservedMeshContainerName, reservedCertContainerName, reservedCertWaitContainerName}) {
+	if got := containerNames(pod.Spec.InitContainers); !slices.Equal(got, []string{workloadclaims.MeshContainerName, reservedCertContainerName, reservedCertWaitContainerName}) {
 		t.Fatalf("init containers = %v, want the endpoint, get-cert and the credential-wait gate", got)
 	}
 	if len(pod.Spec.Containers) != 1 {
@@ -258,7 +258,7 @@ func TestMutatePodUsesConfiguredCertAndInitSecurity(t *testing.T) {
 	if got := *pod.Spec.SecurityContext.FSGroup; got != 4242 {
 		t.Fatalf("fsGroup = %d, want 4242", got)
 	}
-	if got := containerNames(pod.Spec.InitContainers); !slices.Equal(got, []string{reservedMeshContainerName, reservedCertContainerName, reservedCertWaitContainerName}) {
+	if got := containerNames(pod.Spec.InitContainers); !slices.Equal(got, []string{workloadclaims.MeshContainerName, reservedCertContainerName, reservedCertWaitContainerName}) {
 		t.Fatalf("init containers = %v, want the endpoint, get-cert and the credential-wait gate", got)
 	}
 	cert := *containerNamed(pod, reservedCertContainerName)
@@ -307,7 +307,7 @@ func TestMutatePodSupportsRouterProfile(t *testing.T) {
 	if len(pod.Spec.Volumes) != 3 {
 		t.Fatalf("volumes = %#v, want the router's own plus the injected cert volume", pod.Spec.Volumes)
 	}
-	if got := containerNames(pod.Spec.InitContainers); !slices.Equal(got, []string{reservedMeshContainerName, reservedCertContainerName, reservedCertWaitContainerName}) {
+	if got := containerNames(pod.Spec.InitContainers); !slices.Equal(got, []string{workloadclaims.MeshContainerName, reservedCertContainerName, reservedCertWaitContainerName}) {
 		t.Fatalf("init containers = %v, want the endpoint, get-cert and the credential-wait gate", got)
 	}
 	cert := *containerNamed(pod, reservedCertContainerName)
@@ -786,7 +786,7 @@ func TestMutatePodReplacesPreexistingCertContainer(t *testing.T) {
 		t.Fatalf("c8s-cert init containers = %d, want exactly 1 (real sidecar replaces the decoy)", certs)
 	}
 	got := *containerNamed(pod, reservedCertContainerName)
-	if pod.Spec.InitContainers[0].Name != reservedMeshContainerName {
+	if pod.Spec.InitContainers[0].Name != workloadclaims.MeshContainerName {
 		t.Fatalf("init[0] = %q, want the endpoint leading the list", pod.Spec.InitContainers[0].Name)
 	}
 	if got.Image != "ghcr.io/confidential-dot-ai/c8s-operator:test" {
@@ -986,7 +986,7 @@ func TestHandleInjectsDespitePresetInjectedMarker(t *testing.T) {
 		t.Fatalf("Handle denied: %v", resp.Result)
 	}
 	inits := containerNames(initContainersPatch(t, resp))
-	want := []string{reservedMeshContainerName, reservedCertContainerName, reservedCertWaitContainerName}
+	want := []string{workloadclaims.MeshContainerName, reservedCertContainerName, reservedCertWaitContainerName}
 	if !slices.Equal(inits, want) {
 		t.Fatalf("initContainers patch = %v, want %v despite the preset marker", inits, want)
 	}

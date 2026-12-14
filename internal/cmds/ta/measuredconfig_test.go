@@ -20,6 +20,7 @@ import (
 	"github.com/confidential-dot-ai/attestation-go/refvalues"
 	"github.com/confidential-dot-ai/attestation-go/remote/mockapi"
 	"github.com/confidential-dot-ai/attestation-go/runtimemeasure"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/initdata"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/taconfig"
 )
 
@@ -127,7 +128,7 @@ func initdataLaunchFile(t *testing.T, algorithm string) (launchFile, configurati
 // The launch binding is over the initdata document: a report binding only the
 // configuration inside it is of a guest launched with something else.
 func TestRunMeasuredConfigBindsTheWholeInitdataDocument(t *testing.T) {
-	launchFile, configuration := initdataLaunchFile(t, taconfig.InitdataAlgorithmSNP)
+	launchFile, configuration := initdataLaunchFile(t, initdata.AlgorithmSNP)
 	path := filepath.Join(t.TempDir(), "initdata.toml")
 	if err := os.WriteFile(path, launchFile, 0o600); err != nil {
 		t.Fatal(err)
@@ -156,7 +157,7 @@ func TestRunMeasuredConfigBindsTheWholeInitdataDocument(t *testing.T) {
 // On TDX a Kata Containers runtime commits the document in MRCONFIGID and
 // extends no register, so that field alone holds the binding.
 func TestRunMeasuredConfigReadsAnInitdataDocumentFromMRCONFIGID(t *testing.T) {
-	launchFile, configuration := initdataLaunchFile(t, taconfig.InitdataAlgorithmTDX)
+	launchFile, configuration := initdataLaunchFile(t, initdata.AlgorithmTDX)
 	path := filepath.Join(t.TempDir(), "initdata.toml")
 	if err := os.WriteFile(path, launchFile, 0o600); err != nil {
 		t.Fatal(err)
@@ -355,7 +356,7 @@ func fetchJSON(t *testing.T, client *http.Client, url string, into any) {
 // A TDX report that binds the document in neither field is refused naming
 // both, so the operator sees which fields were read.
 func TestRunMeasuredConfigNamesBothTDXFieldsWhenNeitherBinds(t *testing.T) {
-	launchFile, _ := initdataLaunchFile(t, taconfig.InitdataAlgorithmTDX)
+	launchFile, _ := initdataLaunchFile(t, initdata.AlgorithmTDX)
 	path := filepath.Join(t.TempDir(), "initdata.toml")
 	if err := os.WriteFile(path, launchFile, 0o600); err != nil {
 		t.Fatal(err)

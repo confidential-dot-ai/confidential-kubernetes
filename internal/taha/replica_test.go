@@ -1085,7 +1085,7 @@ func TestUnverifiedStoreHeadKeepsAMemberAhead(t *testing.T) {
 	old := n.State().Head
 	head := s.write(0)
 	bogus, _ := json.Marshal(cdschain.Head{V: cdschain.Version, Cluster: "lane", Seq: head.Seq + 1000, Hash: cdschain.Hash{1}})
-	if _, err := n.reconcile(context.Background(), stale, bogus); !errors.Is(err, ErrUnavailable) {
+	if _, _, err := n.reconcileRead(context.Background(), stale, bogus); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("a head that names no entry: %v", err)
 	}
 	n.mu.Lock()

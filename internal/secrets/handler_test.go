@@ -877,8 +877,8 @@ func TestQuotaIsPerWorkloadNotPerSandbox(t *testing.T) {
 	if w.Code != http.StatusInsufficientStorage {
 		t.Fatalf("POST from a second sandbox of the same workload = %d, want 507", w.Code)
 	}
-	if hn.store.Len() != 1 {
-		t.Fatalf("store holds %d paths, want 1", hn.store.Len())
+	if hn.store.pathCount() != 1 {
+		t.Fatalf("store holds %d paths, want 1", hn.store.pathCount())
 	}
 }
 
@@ -907,8 +907,8 @@ func TestCeilingRefusesAWorkloadUnderItsQuota(t *testing.T) {
 	if code := errorCode(t, w); code != types.ErrorCodeSecretStoreFull {
 		t.Fatalf("error code = %q, want %q", code, types.ErrorCodeSecretStoreFull)
 	}
-	if hn.store.Len() != 7 {
-		t.Fatalf("store holds %d paths after a refusal, want the 7 it started with", hn.store.Len())
+	if hn.store.pathCount() != 7 {
+		t.Fatalf("store holds %d paths after a refusal, want the 7 it started with", hn.store.pathCount())
 	}
 
 	want := []loggedHolder{

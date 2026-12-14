@@ -13,6 +13,13 @@ import (
 	"golang.org/x/time/rate"
 )
 
+// entryCount reports how many callers rl currently meters.
+func (rl *IPRateLimiter) entryCount() int {
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
+	return len(rl.limiters)
+}
+
 // TestRateLimitMiddlewareKeysBySourceIP pins that limiter entries are keyed by
 // the source IP alone: a client reconnecting from a new ephemeral port must
 // not get a fresh bucket.
@@ -98,8 +105,8 @@ func TestRateLimiterMaxEntries(t *testing.T) {
 	if !rl.allow("d") {
 		t.Error("allow(d) on a full limiter = false, want true")
 	}
-	if got := rl.Len(); got != 3 {
-		t.Errorf("Len() = %d, want 3", got)
+	if got := rl.entryCount(); got != 3 {
+		t.Errorf("entryCount() = %d, want 3", got)
 	}
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
@@ -336,9 +343,9 @@ func TestEvictionLoopReclaimsQuietCallers(t *testing.T) {
 	go rl.EvictionLoop(t.Context(), time.Millisecond, 10*time.Millisecond)
 
 	deadline := time.Now().Add(5 * time.Second)
-	for rl.Len() > 0 {
+	for rl.entryCount() > 0 {
 		if time.Now().After(deadline) {
-			t.Fatalf("the limiter still meters %d callers that have gone quiet", rl.Len())
+			t.Fatalf("the limiter still meters %d callers that have gone quiet", rl.entryCount())
 		}
 		time.Sleep(time.Millisecond)
 	}
@@ -421,7 +428,7 @@ func TestConcurrentAllowNeverExceedsCapacity(t *testing.T) {
 			defer wg.Done()
 			for i := range iterations {
 				rl.allow("key-" + strconv.Itoa((g+i)%keys))
-				if n := rl.Len(); n > capacity {
+				if n := rl.entryCount(); n > capacity {
 					t.Errorf("map holds %d entries, over capacity %d", n, capacity)
 					return
 				}
@@ -430,7 +437,7 @@ func TestConcurrentAllowNeverExceedsCapacity(t *testing.T) {
 	}
 	wg.Wait()
 
-	if got := rl.Len(); got > capacity {
+	if got := rl.entryCount(); got > capacity {
 		t.Errorf("map holds %d entries after the run, over capacity %d", got, capacity)
 	}
 }

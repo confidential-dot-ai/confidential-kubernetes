@@ -51,7 +51,7 @@ func hangingHealthServer(t *testing.T) remote.Client {
 // last stored result.
 func TestCheckBoundsAHungProbe(t *testing.T) {
 	c := NewChecker(hangingHealthServer(t), 100*time.Millisecond)
-	c.SetReady(true)
+	c.ready.Store(true)
 
 	start := time.Now()
 	done := make(chan struct{})
@@ -105,13 +105,13 @@ func TestCheckerInitiallyNotReady(t *testing.T) {
 
 func TestSetReady(t *testing.T) {
 	c := NewChecker(healthServer(t, "ok", http.StatusOK), time.Second)
-	c.SetReady(true)
+	c.ready.Store(true)
 	if !c.Ready() {
-		t.Error("Ready() = false after SetReady(true)")
+		t.Error("Ready() = false after storing true")
 	}
-	c.SetReady(false)
+	c.ready.Store(false)
 	if c.Ready() {
-		t.Error("Ready() = true after SetReady(false)")
+		t.Error("Ready() = true after storing false")
 	}
 }
 
@@ -126,7 +126,7 @@ func TestRunBecomesReadyOnHealthyAPI(t *testing.T) {
 
 func TestRunStaysNotReadyOnUnhealthyStatus(t *testing.T) {
 	c := NewChecker(healthServer(t, "degraded", http.StatusOK), time.Hour)
-	c.SetReady(true) // ensure check actually flips it to false
+	c.ready.Store(true) // ensure check actually flips it to false
 	ctx := t.Context()
 
 	go c.Run(ctx)
@@ -136,7 +136,7 @@ func TestRunStaysNotReadyOnUnhealthyStatus(t *testing.T) {
 
 func TestRunNotReadyOnHTTPError(t *testing.T) {
 	c := NewChecker(healthServer(t, "", http.StatusInternalServerError), time.Hour)
-	c.SetReady(true)
+	c.ready.Store(true)
 	ctx := t.Context()
 
 	go c.Run(ctx)

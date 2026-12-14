@@ -7,13 +7,11 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/initdata"
 )
 
-// The digests an initdata launch file may declare, and the entry that holds
-// the guest agent's policy; [initdata] owns the document's rules.
+// The initdata entry that holds the guest agent's policy and the document size
+// cap; [initdata] owns the document's rules.
 const (
-	InitdataAlgorithmSNP = initdata.AlgorithmSNP
-	InitdataAlgorithmTDX = initdata.AlgorithmTDX
-	PolicyFile           = initdata.PolicyFile
-	maxInitdataSize      = initdata.MaxSize
+	PolicyFile      = initdata.PolicyFile
+	maxInitdataSize = initdata.MaxSize
 )
 
 // configDocument returns the configuration a launch file carries: the file

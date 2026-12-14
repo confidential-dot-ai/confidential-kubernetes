@@ -59,7 +59,6 @@ type sandboxDenial struct {
 
 type ctrRec struct {
 	sandboxID string
-	name      string // unread
 	digest    string // canonical sha256:<hex>; "" when unresolved
 	argv      []string
 }
@@ -73,12 +72,6 @@ func newAdmissionInventory(procRoot string) *admissionInventory {
 		recoveredPods: map[string]struct{}{},
 		procRoot:      procRoot,
 	}
-}
-
-// record notes an admitted container outside every platform role. argv is the
-// effective OCI process.args the container runs.
-func (b *admissionInventory) record(containerID, sandboxID, name, digest string, argv []string, env *allowlist.EnvObservation, mounts ...allowlist.ObservedMount) {
-	b.recordObserved(containerID, sandboxID, name, digest, "", argv, env, mounts)
 }
 
 // recordObserved notes an admitted container, the platform's own containers
@@ -95,7 +88,7 @@ func (b *admissionInventory) recordObserved(containerID, sandboxID, name, digest
 	removed, exited := b.pendingExits[containerID]
 	delete(b.pendingExits, containerID)
 	if !removed {
-		b.containers[containerID] = ctrRec{sandboxID: sandboxID, name: name, digest: digest, argv: argv}
+		b.containers[containerID] = ctrRec{sandboxID: sandboxID, digest: digest, argv: argv}
 	}
 
 	b.liftDenial(sandboxID, name)
