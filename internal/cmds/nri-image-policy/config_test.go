@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/allowlist"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/attestclient"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/workloadclaims"
@@ -582,7 +583,7 @@ func TestValidate_LabelRuleRejectsInvalidKubernetesLabelValue(t *testing.T) {
 // validation and driving the evidence client over a real socket (the
 // construction path main.go uses for the Trust Authority pull handshake).
 func TestLoadConfig_UnixAttestationAPIURL(t *testing.T) {
-	sock := filepath.Join(t.TempDir(), "attestation-api.sock")
+	sock := filepath.Join(testutil.SocketDir(t), "attestation-api.sock")
 	ln, err := net.Listen("unix", sock)
 	if err != nil {
 		t.Fatal(err)

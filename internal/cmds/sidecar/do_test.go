@@ -100,7 +100,7 @@ func TestTAAnswersMustBeOneDocument(t *testing.T) {
 // The inventory is where the sandbox token comes from; without it there is no
 // request to make.
 func TestUnreachableInventoryFails(t *testing.T) {
-	endpoint := "unix://" + filepath.Join(t.TempDir(), "absent.sock")
+	endpoint := "unix://" + filepath.Join(testutil.SocketDir(t), "absent.sock")
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Write([]byte(`{"challenge":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}`))

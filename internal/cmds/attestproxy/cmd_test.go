@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/confidential-dot-ai/attestation-go/remote"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/workloadclaims"
 )
 
@@ -35,7 +36,7 @@ func startUpstream(t *testing.T, handler http.Handler) string {
 // serveProxy runs the proxy on a temp socket until the test ends.
 func serveProxy(t *testing.T, cfg config) string {
 	t.Helper()
-	sock := filepath.Join(t.TempDir(), "attest.sock")
+	sock := filepath.Join(testutil.SocketDir(t), "attest.sock")
 	cfg.socket = sock
 	if cfg.readHeaderTimeout == 0 {
 		cfg.readHeaderTimeout = time.Second
@@ -150,7 +151,7 @@ func TestHealthcheckCmd(t *testing.T) {
 	}
 
 	missing := newHealthcheckCmd()
-	missing.SetArgs([]string{"--socket", filepath.Join(t.TempDir(), "gone.sock")})
+	missing.SetArgs([]string{"--socket", filepath.Join(testutil.SocketDir(t), "gone.sock")})
 	if err := missing.Execute(); err == nil {
 		t.Fatal("healthcheck succeeded against a missing socket")
 	}
@@ -201,7 +202,7 @@ func TestHealthEndpoint(t *testing.T) {
 // A probe against a proxy whose socket is gone must fail, not hang.
 func TestHealthEndpointWithoutSocket(t *testing.T) {
 	rec := httptest.NewRecorder()
-	healthHandler(filepath.Join(t.TempDir(), "gone.sock"), deadUpstream).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	healthHandler(filepath.Join(testutil.SocketDir(t), "gone.sock"), deadUpstream).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Errorf("GET /healthz with no socket = %d, want %d", rec.Code, http.StatusServiceUnavailable)
 	}
@@ -217,7 +218,7 @@ func TestLivez(t *testing.T) {
 	}
 	// A wedged serve loop: the kernel queues connections, nothing answers.
 	// /livez never dials, so it passes; readiness is what catches this.
-	wedged := filepath.Join(t.TempDir(), "wedged.sock")
+	wedged := filepath.Join(testutil.SocketDir(t), "wedged.sock")
 	wl, err := net.Listen("unix", wedged)
 	if err != nil {
 		t.Fatal(err)
@@ -240,7 +241,7 @@ func TestLivez(t *testing.T) {
 		},
 		{
 			name:   "socket gone",
-			socket: filepath.Join(t.TempDir(), "gone.sock"),
+			socket: filepath.Join(testutil.SocketDir(t), "gone.sock"),
 			want:   http.StatusServiceUnavailable,
 		},
 		{
@@ -301,7 +302,7 @@ func TestUpstreamLivez(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			rec := httptest.NewRecorder()
-			healthHandler(filepath.Join(t.TempDir(), "gone.sock"), tt.upstream).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/upstream/livez", nil))
+			healthHandler(filepath.Join(testutil.SocketDir(t), "gone.sock"), tt.upstream).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/upstream/livez", nil))
 			if rec.Code != tt.want {
 				t.Errorf("GET /upstream/livez = %d, want %d", rec.Code, tt.want)
 			}
@@ -357,7 +358,7 @@ func TestServeHealthAddr(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer taken.Close()
-	cfg := config{socket: filepath.Join(t.TempDir(), "attest.sock"), upstream: upstream, readHeaderTimeout: time.Second, healthAddr: taken.Addr().String()}
+	cfg := config{socket: filepath.Join(testutil.SocketDir(t), "attest.sock"), upstream: upstream, readHeaderTimeout: time.Second, healthAddr: taken.Addr().String()}
 	proxy, err := newProxy(cfg)
 	if err != nil {
 		t.Fatal(err)
