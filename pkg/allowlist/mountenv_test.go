@@ -301,7 +301,7 @@ func TestTypedMountPolicy(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := policy.admits(tt.mounts); got != tt.want {
+			if got := policy.admitsLaunch(RunningContainer{Mounts: tt.mounts}); got != tt.want {
 				t.Fatalf("admits = %v, want %v", got, tt.want)
 			}
 		})

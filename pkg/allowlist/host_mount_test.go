@@ -36,7 +36,7 @@ func TestHostMountPolicy(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			m := good
 			tc.mutate(&m)
-			if policy.admits([]ObservedMount{m}) != tc.want {
+			if policy.admitsLaunch(RunningContainer{Mounts: []ObservedMount{m}}) != tc.want {
 				t.Fatalf("unexpected admission for %+v", m)
 			}
 		})
@@ -49,11 +49,8 @@ func TestHostMountPolicy(t *testing.T) {
 	if err := json.Unmarshal(encoded, &roundTrip); err != nil {
 		t.Fatal(err)
 	}
-	if !policy.admits([]ObservedMount{roundTrip}) {
+	if !policy.admitsLaunch(RunningContainer{Mounts: []ObservedMount{roundTrip}}) {
 		t.Fatal("serialized host evidence failed release matching")
-	}
-	if (mountConstraint{policy: &policy}).hostIndependent() {
-		t.Fatal("pinned host content reported host-independent")
 	}
 	for _, source := range []string{"", "relative", "/etc/../service", "/etc/service/", "/etc/\x00service"} {
 		policy.Rules[0].Source = source
@@ -86,7 +83,7 @@ func TestNodeRootFileMount(t *testing.T) {
 	}
 	digest, _ := HostSourceDigest(rule.Source)
 	mount := ObservedMount{Destination: rule.Destination, Class: MountHost, HostSourceDigest: digest, ReadOnly: true, Provenance: ProvenanceNodeRoot}
-	if !policy.admits([]ObservedMount{mount}) {
+	if !policy.admitsLaunch(RunningContainer{Mounts: []ObservedMount{mount}}) {
 		t.Fatal("rejected measured-root evidence")
 	}
 	encoded, err := json.Marshal(mount)
@@ -97,7 +94,7 @@ func TestNodeRootFileMount(t *testing.T) {
 	if err := json.Unmarshal(encoded, &decoded); err != nil {
 		t.Fatal(err)
 	}
-	if !policy.admits([]ObservedMount{decoded}) {
+	if !policy.admitsLaunch(RunningContainer{Mounts: []ObservedMount{decoded}}) {
 		t.Fatal("provenance lost during serialization")
 	}
 	for _, tc := range []struct {
@@ -114,14 +111,14 @@ func TestNodeRootFileMount(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			observed := mount
 			tc.change(&observed)
-			if policy.admits([]ObservedMount{observed}) {
-				t.Fatalf("admits(%+v) = true, want false", observed)
+			if policy.admitsLaunch(RunningContainer{Mounts: []ObservedMount{observed}}) {
+				t.Fatalf("admitsLaunch(%+v) = true, want false", observed)
 			}
 		})
 	}
 	// A host rule stays path/mode-only when a node supplies evidence.
 	policy.Rules[0].Kind = MountHost
-	if !policy.admits([]ObservedMount{mount}) {
+	if !policy.admitsLaunch(RunningContainer{Mounts: []ObservedMount{mount}}) {
 		t.Fatal("changed path-only host rule behavior")
 	}
 }
@@ -170,13 +167,6 @@ func TestServedUnknownMountKindRefusesDocument(t *testing.T) {
 		if _, err := ParseServedJSON([]byte(served)); err != nil {
 			t.Fatalf("ParseServedJSON(%s) = %v", kind, err)
 		}
-	}
-}
-
-func TestNodeRootFileRuleStaysHostDependent(t *testing.T) {
-	policy := MountPolicy{Policy: PolicyExact, Rules: []MountRule{{Destination: "/usr/bin/nvidia-smi", Kind: MountNodeRootFile, Source: "/usr/bin/nvidia-smi", ReadOnly: true}}}
-	if (mountConstraint{policy: &policy}).hostIndependent() {
-		t.Fatal("nodeRootFile rule reported host-independent; it still names a host path")
 	}
 }
 
@@ -346,8 +336,8 @@ func TestFSVerityFileMount(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			observed := mount
 			tc.change(&observed)
-			if got := policy.admits([]ObservedMount{observed}); got != tc.want {
-				t.Fatalf("admits(%+v) = %t, want %t", observed, got, tc.want)
+			if got := policy.admitsLaunch(RunningContainer{Mounts: []ObservedMount{observed}}); got != tc.want {
+				t.Fatalf("admitsLaunch(%+v) = %t, want %t", observed, got, tc.want)
 			}
 		})
 	}

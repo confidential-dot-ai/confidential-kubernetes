@@ -9,6 +9,12 @@ changes from the commit history between their tags.
 
 ## [Unreleased]
 
+### Removed
+- **Breaking:** `pkg/allowlist` removes the unused `Workload.HostIndependent`
+  method, which does not have a direct replacement. Use `PinnedForGrant` for
+  secrets grants, `PinnedForEgress` for declared egress, or `ArgvPinned` and
+  `MountsPinned` for the individual argv and mount checks.
+
 ## [0.140.0] - 2026-12-12
 
 ### Changed

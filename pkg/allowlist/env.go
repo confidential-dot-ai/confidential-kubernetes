@@ -188,11 +188,6 @@ func (o *EnvObservation) Clone() *EnvObservation {
 	return &c
 }
 
-func (p EnvPolicy) admitsObservation(o *EnvObservation) bool {
-	behavior, err := p.behavior()
-	return err == nil && behavior.admits(o)
-}
-
 // ParseEnvPoliciesJSON reads per-container policies for CLI derivation. Exact
 // literals are deliberately supplied by the operator, never fetched from a Pod.
 func ParseEnvPoliciesJSON(data []byte) (map[string]EnvPolicy, error) {

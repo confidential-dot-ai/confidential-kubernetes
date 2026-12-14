@@ -256,14 +256,10 @@ func (p MountPolicy) pinned() bool {
 	return p.Policy != PolicyAny
 }
 
-// admits checks classified final mount evidence. Platform mounts are the
-// baseline. Exact means equality with the non-platform rules.
-func (p MountPolicy) admits(mounts []ObservedMount) bool {
-	return p.admitsLaunch(RunningContainer{Mounts: mounts})
-}
-
-// admitsLaunch is admits over r.Mounts, deferring fs-verity digests as r asks
-// (RunningContainer.DeferVerity).
+// admitsLaunch checks classified final mount evidence in r.Mounts, deferring
+// fs-verity digests as r asks (RunningContainer.DeferVerity). Exact matching
+// applies after excluding platform mounts and any declared service-account
+// volume.
 func (p MountPolicy) admitsLaunch(r RunningContainer) bool {
 	mounts := r.Mounts
 	if p.Policy == PolicyAny {
