@@ -197,8 +197,9 @@ sudo python3 test/readonly-volume-sharing.py
 built in place, with veritysetup 2.7.4 or later. It checks that a second
 reader is refused without `--shared` and served with it, that a replacement
 reader opens while the other stays mounted, and that a wrong root hash fails.
-CI runs both, with volumed's arguments and its base image's cryptsetup, on any
-change to them (`.github/workflows/volume-kernel-tests.yml`).
+CI runs both, with volumed's arguments and its base image's cryptsetup, when a
+pull request into `main` or a `feat/` branch, or a merge-queue entry, changes
+them (the `volume-kernel` job of `.github/workflows/ci.yml`).
 
 On the worker lane, volumed is a DaemonSet of the worker chart, applied with
 the rest of `c8s worker control-plane render`'s `cluster.yaml`, and admitted as
