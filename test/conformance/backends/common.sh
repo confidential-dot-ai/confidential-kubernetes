@@ -627,22 +627,26 @@ router_headers() {
 # served the request. Each call is bounded, so a wedged apiserver cannot hang
 # the failed step that reads it.
 router_logs() {
-    local selector pods p out
+    local selector pods p out tried=0 undialled=0
     selector="$(kubectl --request-timeout=30s -n "$ROUTER_NS" get deploy "$ROUTER_DEPLOY" -o json |
         jq -r '.spec.selector.matchLabels | to_entries | map("\(.key)=\(.value)") | join(",")')" || return
     pods="$(kubectl --request-timeout=30s -n "$ROUTER_NS" get pods -l "$selector" -o name)" || return
     for p in $pods; do
+        tried=$((tried + 1))
         echo "# $p"
-        if ! out="$(kubectl --request-timeout=30s -n "$ROUTER_NS" logs "$p" -c ta-attest --tail=200 2>&1)"; then
-            ! kubelet_undialled "$out" || return "$UNSUPPORTED"
+        if ! out="$(kubectl --request-timeout=30s -n "$ROUTER_NS" logs "$p" -c ta-attest --tail=200 2>&1)" &&
+            kubelet_undialled "$out"; then
+            undialled=$((undialled + 1))
         fi
         printf '%s\n' "$out"
     done
+    # Unsupported only when no router pod's log could be read at all.
+    [ "$tried" = 0 ] || [ "$undialled" != "$tried" ] || return "$UNSUPPORTED"
 }
 
 # kubelet_undialled <kubectl error>: whether it is the API server's own words
-# for a kubelet it could not dial, so a container log cannot be read on this
-# cluster at all, and no other error that happens to name the port.
+# for a kubelet it could not dial, and no other error that happens to name
+# the port.
 kubelet_undialled() {
     grep -Eq '^Error from server: Get "https://[^"]+:10250/containerLogs/[^"]+": dial ' <<<"$1"
 }
