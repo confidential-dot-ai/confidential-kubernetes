@@ -112,8 +112,8 @@ func TestServerOpensForAResolvedCaller(t *testing.T) {
 	if resp.StatusCode != http.StatusNoContent {
 		t.Fatalf("status = %d, want %d", resp.StatusCode, http.StatusNoContent)
 	}
-	if f.opener.Len() != 1 {
-		t.Fatalf("opener holds %d mounts, want 1", f.opener.Len())
+	if f.opener.heldCount() != 1 {
+		t.Fatalf("opener holds %d mounts, want 1", f.opener.heldCount())
 	}
 }
 
@@ -148,8 +148,8 @@ func TestServerRefusesAWrongKeyForAnOpenVolume(t *testing.T) {
 	if got := f.post(t, body).StatusCode; got != http.StatusForbidden {
 		t.Fatalf("status = %d, want %d for a wrong key", got, http.StatusForbidden)
 	}
-	if f.opener.Len() != 1 {
-		t.Fatalf("opener holds %d mounts, want the original 1", f.opener.Len())
+	if f.opener.heldCount() != 1 {
+		t.Fatalf("opener holds %d mounts, want the original 1", f.opener.heldCount())
 	}
 }
 
@@ -204,8 +204,8 @@ func TestServerIsIdempotentForARepeatedRequest(t *testing.T) {
 			t.Fatalf("attempt %d: status %d", i, got)
 		}
 	}
-	if f.opener.Len() != 1 {
-		t.Fatalf("opener holds %d mounts, want 1", f.opener.Len())
+	if f.opener.heldCount() != 1 {
+		t.Fatalf("opener holds %d mounts, want 1", f.opener.heldCount())
 	}
 	if got := f.ops.sequence(); got != "CryptOpen,VerityOpen,MountRO" {
 		t.Fatalf("repeats re-ran privileged steps: %q", got)
@@ -306,8 +306,8 @@ func TestServerRefusesTrailingDataAfterTheRequest(t *testing.T) {
 	if resp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("status = %d, want %d", resp.StatusCode, http.StatusBadRequest)
 	}
-	if f.opener.Len() != 0 {
-		t.Fatalf("opener holds %d mounts, want 0", f.opener.Len())
+	if f.opener.heldCount() != 0 {
+		t.Fatalf("opener holds %d mounts, want 0", f.opener.heldCount())
 	}
 }
 
@@ -373,8 +373,8 @@ func TestServerClosesTheCallingPodsVolumes(t *testing.T) {
 	if got := f.postClose(t).StatusCode; got != http.StatusNoContent {
 		t.Fatalf("close: status %d, want %d", got, http.StatusNoContent)
 	}
-	if f.opener.Len() != 0 {
-		t.Fatalf("opener holds %d mounts, want 0", f.opener.Len())
+	if f.opener.heldCount() != 0 {
+		t.Fatalf("opener holds %d mounts, want 0", f.opener.heldCount())
 	}
 	if c, v, m := f.ops.leaked(); c != 0 || v != 0 || m != 0 {
 		t.Fatalf("close left crypt=%d verity=%d mounts=%d behind", c, v, m)
@@ -452,8 +452,8 @@ func TestServerCloseIsScopedToTheCallingPod(t *testing.T) {
 	if got := f.postClose(t).StatusCode; got != http.StatusNoContent {
 		t.Fatalf("close: status %d", got)
 	}
-	if f.opener.Len() != 1 {
-		t.Fatalf("another pod's close took the mount: %d mounts, want 1", f.opener.Len())
+	if f.opener.heldCount() != 1 {
+		t.Fatalf("another pod's close took the mount: %d mounts, want 1", f.opener.heldCount())
 	}
 }
 
@@ -469,8 +469,8 @@ func TestServerReopensAfterClose(t *testing.T) {
 	if got := f.post(t, openBody(t)).StatusCode; got != http.StatusNoContent {
 		t.Fatalf("re-open: status %d", got)
 	}
-	if f.opener.Len() != 1 {
-		t.Fatalf("opener holds %d mounts, want 1", f.opener.Len())
+	if f.opener.heldCount() != 1 {
+		t.Fatalf("opener holds %d mounts, want 1", f.opener.heldCount())
 	}
 }
 

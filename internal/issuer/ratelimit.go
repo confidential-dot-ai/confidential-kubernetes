@@ -91,13 +91,6 @@ func (rl *IPRateLimiter) allow(key string) bool {
 	return entry.limiter.Allow()
 }
 
-// Len reports how many callers the limiter is metering, for metrics and tests.
-func (rl *IPRateLimiter) Len() int {
-	rl.mu.Lock()
-	defer rl.mu.Unlock()
-	return len(rl.limiters)
-}
-
 // EvictionLoop removes rate limiter entries idle longer than idleTimeout.
 // It blocks until ctx is cancelled.
 func (rl *IPRateLimiter) EvictionLoop(ctx context.Context, interval, idleTimeout time.Duration) {

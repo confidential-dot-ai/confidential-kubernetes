@@ -180,7 +180,7 @@ func TestOperatorPutRejectsUnauthorized(t *testing.T) {
 	if w.Code != http.StatusUnauthorized {
 		t.Fatalf("status = %d, want 401", w.Code)
 	}
-	if oh.store.Len() != 0 {
+	if oh.store.pathCount() != 0 {
 		t.Fatal("an unauthorized request reached the store")
 	}
 }
@@ -231,7 +231,7 @@ func TestOperatorPutRejectsBadRequests(t *testing.T) {
 			if w.Code != tc.want {
 				t.Fatalf("status = %d, want %d: %s", w.Code, tc.want, w.Body)
 			}
-			if oh.store.Len() != 0 {
+			if oh.store.pathCount() != 0 {
 				t.Fatal("a rejected request reached the store")
 			}
 		})
@@ -257,7 +257,7 @@ func TestOperatorPutRespectsTheStoreValueBound(t *testing.T) {
 	if w.Code != http.StatusInternalServerError {
 		t.Fatalf("status = %d, want 500", w.Code)
 	}
-	if oh.store.Len() != 0 {
+	if oh.store.pathCount() != 0 {
 		t.Fatal("an oversized value was stored")
 	}
 }
@@ -280,8 +280,8 @@ func TestOperatorPutAtTheCeilingIsInsufficientStorage(t *testing.T) {
 	if code := errorCode(t, w); code != types.ErrorCodeSecretStoreFull {
 		t.Fatalf("error code = %q, want %q", code, types.ErrorCodeSecretStoreFull)
 	}
-	if oh.store.Len() != 2 {
-		t.Fatalf("store holds %d paths after a refusal, want 2", oh.store.Len())
+	if oh.store.pathCount() != 2 {
+		t.Fatalf("store holds %d paths after a refusal, want 2", oh.store.pathCount())
 	}
 	if w, _ := doPut(oh.h, putRequest(t, "/a", []byte("replaced"), true)); w.Code != http.StatusOK {
 		t.Fatalf("replacing an existing path at the ceiling = %d, want 200", w.Code)

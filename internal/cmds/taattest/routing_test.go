@@ -722,13 +722,25 @@ func TestRunRoutingListenerBeforeFirstApply(t *testing.T) {
 // credential generation on this pod's own volume: the paths are compiled, so
 // no argument redirects them to a CA the control plane chose.
 func TestMemberBackendCredentialComesFromTheCompiledVolume(t *testing.T) {
-	identity, err := memberCredentials()
+	vol, err := credvolume.For(memberCertPath, memberKeyPath, workloadclaims.MemberCAPath)
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := filepath.Join(workloadclaims.MemberCertDir, credvolume.PointerName)
-	if got := identity.PointerPath(); got != want {
-		t.Fatalf("memberCredentials() resolves the generation pointer at %q, want %q", got, want)
+	if got := vol.PointerPath(); got != want {
+		t.Fatalf("compiled member volume pointer = %q, want %q", got, want)
+	}
+	identity, err := memberCredentials()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, statErr := os.Lstat(want); statErr == nil {
+		return
+	}
+	_, err = identity.Credential()
+	var pathErr *os.PathError
+	if !errors.As(err, &pathErr) || pathErr.Path != want {
+		t.Fatalf("memberCredentials().Credential() err = %v, want path error at %q", err, want)
 	}
 }
 

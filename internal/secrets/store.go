@@ -230,13 +230,6 @@ func (s *MemoryStore) checkRoomLocked(by Holder) error {
 	return nil
 }
 
-// Len reports how many paths the store holds, for metrics and tests.
-func (s *MemoryStore) Len() int {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return len(s.values)
-}
-
 // HolderPaths is one holder's share of the store.
 type HolderPaths struct {
 	Holder Holder `json:"holder"`

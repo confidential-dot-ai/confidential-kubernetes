@@ -33,11 +33,6 @@ func (c *Checker) Ready() bool {
 	return c.ready.Load()
 }
 
-// SetReady sets the readiness state directly. Useful for testing.
-func (c *Checker) SetReady(v bool) {
-	c.ready.Store(v)
-}
-
 // Run starts the background polling loop. It blocks until the context is cancelled.
 func (c *Checker) Run(ctx context.Context) {
 	ticker := time.NewTicker(c.interval)

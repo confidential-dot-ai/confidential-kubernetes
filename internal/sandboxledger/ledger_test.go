@@ -13,6 +13,14 @@ func testLedger(t *testing.T, ttl time.Duration, max int) (*Ledger, *time.Time) 
 	return l, &clock
 }
 
+// liveLen evicts expired bindings and returns the count of remaining ones.
+func (l *Ledger) liveLen() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.evictExpiredLocked(l.now())
+	return len(l.bindings)
+}
+
 func TestRecordFirstWriteWins(t *testing.T) {
 	l, _ := testLedger(t, time.Hour, 10)
 
@@ -98,12 +106,12 @@ func TestLenEvictsExpired(t *testing.T) {
 	l, clock := testLedger(t, time.Hour, 10)
 	l.Record("a", "10.0.0.1")
 	l.Record("b", "10.0.0.1")
-	if got := l.Len(); got != 2 {
-		t.Fatalf("Len = %d, want 2", got)
+	if got := l.liveLen(); got != 2 {
+		t.Fatalf("liveLen = %d, want 2", got)
 	}
 	*clock = clock.Add(time.Hour + time.Second)
-	if got := l.Len(); got != 0 {
-		t.Fatalf("Len after expiry = %d, want 0", got)
+	if got := l.liveLen(); got != 0 {
+		t.Fatalf("liveLen after expiry = %d, want 0", got)
 	}
 }
 

@@ -18,6 +18,11 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/workloadclaims"
 )
 
+// record notes an admitted non-platform container.
+func (b *admissionInventory) record(containerID, sandboxID, name, digest string, argv []string, env *allowlist.EnvObservation, mounts ...allowlist.ObservedMount) {
+	b.recordObserved(containerID, sandboxID, name, digest, "", argv, env, mounts)
+}
+
 func TestInventoryPreservesUnavailableMountEvidence(t *testing.T) {
 	digest, err := types.ParseDigest(digestApp)
 	if err != nil {

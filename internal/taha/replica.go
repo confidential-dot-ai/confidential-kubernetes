@@ -356,14 +356,11 @@ func (r *Replica) refreshRead(ctx context.Context) ([]byte, uint64, error) {
 	return raw, read, err
 }
 
-func (r *Replica) reconcile(ctx context.Context, st Store, raw []byte) ([]byte, error) {
-	out, _, err := r.reconcileRead(ctx, st, raw)
-	return out, err
-}
-
-// reconcileRead is reconcile, and also returns the seq of the head the store
-// held when read, if it verified; 0 for an empty store or a dropped branch.
-// A head this replica then wrote forward is not what the store held.
+// reconcileRead reconciles this replica with the store head raw and returns
+// the last head bytes this replica observed or wrote forward, plus the seq of
+// the head the store held when read if it verified (0 for an empty store or a
+// dropped branch; a head this replica wrote forward is not what the store
+// held).
 func (r *Replica) reconcileRead(ctx context.Context, st Store, raw []byte) ([]byte, uint64, error) {
 	if raw == nil {
 		// An empty store: wiped, or before entry 0 (written create-if-absent).

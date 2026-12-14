@@ -17,6 +17,29 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/volume"
 )
 
+// closeVolume tears down one held volume and does not close the pod's other volumes.
+func (o *Opener) closeVolume(ctx context.Context, podUID, name string) {
+	o.mu.Lock()
+	m := o.takeHeldVolume(podUID, name)
+	o.mu.Unlock()
+	if m != nil {
+		o.finishClose(ctx, m)
+	}
+}
+
+// heldCount reports how many volumes o currently holds.
+func (o *Opener) heldCount() int {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	held := 0
+	for _, m := range o.mounts {
+		if m.held() {
+			held++
+		}
+	}
+	return held
+}
+
 // fakeOps records every privileged call and can be told to fail one step.
 type fakeOps struct {
 	mu     sync.Mutex
@@ -364,8 +387,8 @@ func TestOpenRunsTheStepsInOrder(t *testing.T) {
 	if got := ops.sequence(); got != "CryptOpen,VerityOpen,MountRO" {
 		t.Fatalf("sequence = %q", got)
 	}
-	if o.Len() != 1 {
-		t.Fatalf("opener holds %d mounts, want 1", o.Len())
+	if o.heldCount() != 1 {
+		t.Fatalf("opener holds %d mounts, want 1", o.heldCount())
 	}
 	m := ops.mounts[0]
 	if m.fsType != fsTypeErofs || !m.readOnly {
@@ -400,7 +423,7 @@ func TestOpenUnwindsEveryCompletedStepOnFailure(t *testing.T) {
 		if c, v, m := ops.leaked(); c != 0 || v != 0 || m != 0 {
 			t.Errorf("%s: leaked crypt=%d verity=%d mounts=%d", tc.failOn, c, v, m)
 		}
-		if o.Len() != 0 {
+		if o.heldCount() != 0 {
 			t.Errorf("%s: a failed open was recorded as a mount", tc.failOn)
 		}
 	}
@@ -501,8 +524,8 @@ func TestOpenIsIdempotentForAnIdenticalRequest(t *testing.T) {
 	if got := ops.sequence(); got != "CryptOpen,VerityOpen,MountRO" {
 		t.Fatalf("repeat re-ran privileged steps: %q", got)
 	}
-	if o.Len() != 1 {
-		t.Fatalf("opener holds %d mounts, want 1", o.Len())
+	if o.heldCount() != 1 {
+		t.Fatalf("opener holds %d mounts, want 1", o.heldCount())
 	}
 }
 
@@ -572,7 +595,7 @@ func TestCloseMutableSkipsVerity(t *testing.T) {
 	if err := o.Open(t.Context(), req); err != nil {
 		t.Fatalf("open: %v", err)
 	}
-	o.Close(t.Context(), req.Pod.UID, req.Name)
+	o.closeVolume(t.Context(), req.Pod.UID, req.Name)
 	if got := ops.sequence(); !strings.HasSuffix(got, "Unmount,CryptClose") {
 		t.Fatalf("teardown order = %q", got)
 	}
@@ -655,8 +678,8 @@ func TestMutableOpenIsExclusivePerDevice(t *testing.T) {
 	if err := o.Open(t.Context(), ro); !errors.Is(err, ErrVolumeInUse) {
 		t.Errorf("immutable open over a mutable one: got %v, want ErrVolumeInUse", err)
 	}
-	if o.Len() != 1 {
-		t.Fatalf("opener holds %d mounts, want only the first", o.Len())
+	if o.heldCount() != 1 {
+		t.Fatalf("opener holds %d mounts, want only the first", o.heldCount())
 	}
 }
 
@@ -691,8 +714,8 @@ func TestImmutableOpensShareADevice(t *testing.T) {
 	if err := o.Open(t.Context(), other); err != nil {
 		t.Fatalf("second immutable open: %v", err)
 	}
-	if o.Len() != 2 {
-		t.Fatalf("opener holds %d mounts, want 2", o.Len())
+	if o.heldCount() != 2 {
+		t.Fatalf("opener holds %d mounts, want 2", o.heldCount())
 	}
 }
 
@@ -713,8 +736,8 @@ func TestMutableOpensOnDistinctDevicesCoexist(t *testing.T) {
 	if err := o.Open(t.Context(), second); err != nil {
 		t.Fatalf("second open: %v", err)
 	}
-	if o.Len() != 2 {
-		t.Fatalf("opener holds %d mounts, want 2", o.Len())
+	if o.heldCount() != 2 {
+		t.Fatalf("opener holds %d mounts, want 2", o.heldCount())
 	}
 }
 
@@ -737,10 +760,10 @@ func TestClosingOneVolumeLeavesThePodsOtherVolumesOpen(t *testing.T) {
 		}
 	}
 
-	o.Close(t.Context(), first.Pod.UID, first.Name)
+	o.closeVolume(t.Context(), first.Pod.UID, first.Name)
 
-	if o.Len() != 1 {
-		t.Fatalf("opener holds %d mounts, want the other volume still open", o.Len())
+	if o.heldCount() != 1 {
+		t.Fatalf("opener holds %d mounts, want the other volume still open", o.heldCount())
 	}
 	if isMapped(ops, first) || isMounted(o, ops, first) {
 		t.Errorf("volume %s is still mapped or mounted, want the closed volume gone", first.Name)
@@ -864,8 +887,8 @@ func TestAnOpenHoldsItsDeviceWhileItUnwinds(t *testing.T) {
 			arriveAsTheUnwindClosesTheMapping := func() {
 				ops.afterCryptClose = nil
 				arrived = o.Open(t.Context(), arriving)
-				if o.Len() != 0 || len(o.Pods()) != 0 {
-					t.Errorf("an open in flight is counted as held: %d mounts, pods %v", o.Len(), o.Pods())
+				if o.heldCount() != 0 || len(o.Pods()) != 0 {
+					t.Errorf("an open in flight is counted as held: %d mounts, pods %v", o.heldCount(), o.Pods())
 				}
 			}
 			ops.afterCryptClose = arriveAsTheUnwindClosesTheMapping
@@ -1050,14 +1073,14 @@ func TestCloseTearsDownInReverse(t *testing.T) {
 		t.Fatalf("open: %v", err)
 	}
 
-	o.Close(t.Context(), req.Pod.UID, req.Name)
+	o.closeVolume(t.Context(), req.Pod.UID, req.Name)
 	if got := ops.sequence(); !strings.HasSuffix(got, "Unmount,VerityClose,CryptClose") {
 		t.Fatalf("teardown order = %q", got)
 	}
 	if c, v, m := ops.leaked(); c != 0 || v != 0 || m != 0 {
 		t.Fatalf("leaked crypt=%d verity=%d mounts=%d", c, v, m)
 	}
-	if o.Len() != 0 {
+	if o.heldCount() != 0 {
 		t.Fatal("mount still recorded after close")
 	}
 }
@@ -1071,9 +1094,9 @@ func TestCloseIsIdempotent(t *testing.T) {
 	if err := o.Open(t.Context(), req); err != nil {
 		t.Fatalf("open: %v", err)
 	}
-	o.Close(t.Context(), req.Pod.UID, req.Name)
+	o.closeVolume(t.Context(), req.Pod.UID, req.Name)
 	before := ops.sequence()
-	o.Close(t.Context(), req.Pod.UID, req.Name)
+	o.closeVolume(t.Context(), req.Pod.UID, req.Name)
 	if ops.sequence() != before {
 		t.Fatal("closing an absent volume issued more privileged calls")
 	}
@@ -1092,15 +1115,15 @@ func TestTeardownContinuesPastAFailedUnmount(t *testing.T) {
 	ops.failOn = "Unmount"
 	before := len(ops.calls)
 
-	o.Close(t.Context(), req.Pod.UID, req.Name)
+	o.closeVolume(t.Context(), req.Pod.UID, req.Name)
 	if steps := strings.Join(ops.calls[before:], ","); steps != "Unmount,VerityClose,CryptClose" {
 		t.Fatalf("teardown = %q, want every step tried after the failed unmount", steps)
 	}
-	if o.Len() != 1 {
-		t.Fatalf("opener holds %d mounts, want the volume kept for the next close", o.Len())
+	if o.heldCount() != 1 {
+		t.Fatalf("opener holds %d mounts, want the volume kept for the next close", o.heldCount())
 	}
 	ops.failOn = ""
-	o.Close(t.Context(), req.Pod.UID, req.Name)
+	o.closeVolume(t.Context(), req.Pod.UID, req.Name)
 	if c, v, m := ops.leaked(); c != 0 || v != 0 || m != 0 {
 		t.Fatalf("after the next close: crypt=%d verity=%d mounts=%d, want none", c, v, m)
 	}
@@ -1124,13 +1147,13 @@ func TestClosePodTearsDownEveryVolumeItHolds(t *testing.T) {
 			t.Fatalf("open %s: %v", n, err)
 		}
 	}
-	if o.Len() != 2 {
-		t.Fatalf("opener holds %d mounts, want 2", o.Len())
+	if o.heldCount() != 2 {
+		t.Fatalf("opener holds %d mounts, want 2", o.heldCount())
 	}
 
 	o.ClosePod(t.Context(), testPodUID)
-	if o.Len() != 0 {
-		t.Fatalf("opener holds %d mounts after pod teardown", o.Len())
+	if o.heldCount() != 0 {
+		t.Fatalf("opener holds %d mounts after pod teardown", o.heldCount())
 	}
 	if c, v, m := ops.leaked(); c != 0 || v != 0 || m != 0 {
 		t.Fatalf("leaked crypt=%d verity=%d mounts=%d", c, v, m)
@@ -1350,8 +1373,8 @@ func TestAdoptKeepsARecordedVolumeWhosePodIsStillThere(t *testing.T) {
 	if c, v, m := ops.leaked(); c != 1 || v != 1 || m != 1 {
 		t.Fatalf("a live pod's volume was torn down: crypt=%d verity=%d mounts=%d", c, v, m)
 	}
-	if restarted.Len() != 1 {
-		t.Fatalf("the restarted daemon holds %d volumes, want the adopted one", restarted.Len())
+	if restarted.heldCount() != 1 {
+		t.Fatalf("the restarted daemon holds %d volumes, want the adopted one", restarted.heldCount())
 	}
 
 	reaper := &Reaper{Opener: restarted, Liveness: livenessFor{}, ConfirmGone: 1}
@@ -1463,8 +1486,8 @@ func TestAdoptHoldsOnceAVolumeRecordedTwice(t *testing.T) {
 	restarted := restart(first, ops)
 	mustAdopt(t, restarted, livenessFor{live: map[string]bool{req.Pod.UID: true}})
 
-	if restarted.Len() != 1 {
-		t.Fatalf("opener holds %d mounts of a volume recorded twice, want 1", restarted.Len())
+	if restarted.heldCount() != 1 {
+		t.Fatalf("opener holds %d mounts of a volume recorded twice, want 1", restarted.heldCount())
 	}
 	if n := restarted.ClosePod(t.Context(), req.Pod.UID); n != 1 {
 		t.Fatalf("closed %d volumes, want the 1 the pod holds", n)
@@ -1472,8 +1495,8 @@ func TestAdoptHoldsOnceAVolumeRecordedTwice(t *testing.T) {
 	if got := strings.Count(ops.sequence(), "CryptClose"); got != 1 {
 		t.Fatalf("the mapping was closed %d times, want once", got)
 	}
-	if restarted.Len() != 0 {
-		t.Fatalf("opener holds %d mounts after the close", restarted.Len())
+	if restarted.heldCount() != 0 {
+		t.Fatalf("opener holds %d mounts after the close", restarted.heldCount())
 	}
 }
 
@@ -1573,7 +1596,7 @@ func TestOpenRecordsTheMountAndCloseForgetsIt(t *testing.T) {
 		t.Errorf("record target = %q, want the pod's volume directory", rec.Target)
 	}
 
-	o.Close(t.Context(), req.Pod.UID, req.Name)
+	o.closeVolume(t.Context(), req.Pod.UID, req.Name)
 	if left := recs.all(); len(left) != 0 {
 		t.Errorf("records %+v outlived the volume", left)
 	}
@@ -1591,12 +1614,12 @@ func TestCloseKeepsTheRecordOfAMappingThatRefusesToClose(t *testing.T) {
 		t.Fatalf("open: %v", err)
 	}
 
-	o.Close(t.Context(), testPodUID, "weights")
+	o.closeVolume(t.Context(), testPodUID, "weights")
 	if len(recs.all()) != 1 {
 		t.Errorf("the record of a mapping that refused to close was removed")
 	}
-	if o.Len() != 1 {
-		t.Errorf("opener holds %d mounts, want the one that refused to close", o.Len())
+	if o.heldCount() != 1 {
+		t.Errorf("opener holds %d mounts, want the one that refused to close", o.heldCount())
 	}
 }
 
@@ -1615,7 +1638,7 @@ func TestOpenFailsWhenTheMountCannotBeRecorded(t *testing.T) {
 	if c, v, m := ops.leaked(); c != 0 || v != 0 || m != 0 {
 		t.Errorf("leaked crypt=%d verity=%d mounts=%d", c, v, m)
 	}
-	if o.Len() != 0 {
+	if o.heldCount() != 0 {
 		t.Errorf("an unrecorded mount was published")
 	}
 }
@@ -1639,8 +1662,8 @@ func TestAdoptFailsAndTouchesNothingWhenTheRecordsAreUnreadable(t *testing.T) {
 	if steps := strings.Join(ops.calls[before:], ","); steps != "ListMappings" {
 		t.Errorf("the failed adopt ran %q, want nothing after it listed the mappings", steps)
 	}
-	if restarted.Len() != 0 {
-		t.Errorf("holds %d volumes after the failed adopt, want none", restarted.Len())
+	if restarted.heldCount() != 0 {
+		t.Errorf("holds %d volumes after the failed adopt, want none", restarted.heldCount())
 	}
 }
 
@@ -1705,8 +1728,8 @@ func TestOpenDoesNotLandForACancelledCaller(t *testing.T) {
 	if err := o.Open(ctx, testRequest(t)); err == nil {
 		t.Fatal("a cancelled open landed")
 	}
-	if o.Len() != 0 {
-		t.Fatalf("opener holds %d mounts, want 0", o.Len())
+	if o.heldCount() != 0 {
+		t.Fatalf("opener holds %d mounts, want 0", o.heldCount())
 	}
 	if c, v, m := ops.leaked(); c != 0 || v != 0 || m != 0 {
 		t.Fatalf("cancelled open leaked crypt=%d verity=%d mounts=%d", c, v, m)
@@ -1870,8 +1893,8 @@ func TestACloseOfAnotherPodLetsAnOpenInFlightLand(t *testing.T) {
 	if err := o.Open(t.Context(), testRequest(t)); err != nil {
 		t.Fatalf("open: %v", err)
 	}
-	if o.Len() != 1 {
-		t.Fatalf("opener holds %d mounts, want the one that landed", o.Len())
+	if o.heldCount() != 1 {
+		t.Fatalf("opener holds %d mounts, want the one that landed", o.heldCount())
 	}
 	if c, v, m := ops.leaked(); c != 1 || v != 1 || m != 1 {
 		t.Fatalf("the landed volume is crypt=%d verity=%d mounts=%d, want all held", c, v, m)
@@ -1891,16 +1914,16 @@ func TestCloseKeepsTheRecordOfAStuckMapping(t *testing.T) {
 	if n := o.ClosePod(context.Background(), testPodUID); n != 0 {
 		t.Fatalf("a stuck close reported %d closed, want 0", n)
 	}
-	if o.Len() != 1 {
-		t.Fatalf("opener holds %d mounts, want the stuck 1", o.Len())
+	if o.heldCount() != 1 {
+		t.Fatalf("opener holds %d mounts, want the stuck 1", o.heldCount())
 	}
 
 	ops.failOn = ""
 	if n := o.ClosePod(context.Background(), testPodUID); n != 1 {
 		t.Fatalf("retry closed %d, want 1", n)
 	}
-	if o.Len() != 0 {
-		t.Fatalf("opener holds %d mounts, want 0", o.Len())
+	if o.heldCount() != 0 {
+		t.Fatalf("opener holds %d mounts, want 0", o.heldCount())
 	}
 }
 
@@ -1915,7 +1938,7 @@ func TestAMappingThatRefusesToCloseStillHoldsItsDevice(t *testing.T) {
 		t.Fatalf("open: %v", err)
 	}
 	ops.failOn = "CryptClose"
-	o.Close(t.Context(), req.Pod.UID, req.Name)
+	o.closeVolume(t.Context(), req.Pod.UID, req.Name)
 	ops.failOn = ""
 
 	other := testRequest(t)
@@ -1951,13 +1974,13 @@ func TestAVolumeBeingClosedStillHoldsItsDevice(t *testing.T) {
 	}
 	ops.beforeUnmount = arriveAsTheTeardownStarts
 	ops.failOn = "CryptClose"
-	o.Close(t.Context(), closing.Pod.UID, closing.Name)
+	o.closeVolume(t.Context(), closing.Pod.UID, closing.Name)
 
 	if !errors.Is(arrived, ErrVolumeInUse) {
 		t.Fatalf("immutable open under a mutable volume being closed: got %v, want ErrVolumeInUse", arrived)
 	}
-	if o.Len() != 1 {
-		t.Fatalf("opener holds %d mounts, want only the mapping that refused to close", o.Len())
+	if o.heldCount() != 1 {
+		t.Fatalf("opener holds %d mounts, want only the mapping that refused to close", o.heldCount())
 	}
 }
 
@@ -1981,13 +2004,13 @@ func TestAnOpenOfAVolumeBeingClosedIsRefusedUntilTheCloseEnds(t *testing.T) {
 		duringTheClose = o.Open(t.Context(), req)
 	}
 	ops.afterCryptClose = openDuringTheClose
-	o.Close(t.Context(), req.Pod.UID, req.Name)
+	o.closeVolume(t.Context(), req.Pod.UID, req.Name)
 
 	if !errors.Is(duringTheClose, ErrVolumeInUse) {
 		t.Fatalf("open during the close: got %v, want ErrVolumeInUse", duringTheClose)
 	}
-	if o.Len() != 0 || len(recs.all()) != 0 {
-		t.Fatalf("after the close: %d mounts, records %+v; want none", o.Len(), recs.all())
+	if o.heldCount() != 0 || len(recs.all()) != 0 {
+		t.Fatalf("after the close: %d mounts, records %+v; want none", o.heldCount(), recs.all())
 	}
 	if err := o.Open(t.Context(), req); err != nil {
 		t.Fatalf("open after the close: %v", err)
@@ -2007,7 +2030,7 @@ func leaveStuck(t *testing.T, ops *fakeOps, o *Opener, req Request) {
 		t.Fatalf("open: %v", err)
 	}
 	ops.failOn = "CryptClose"
-	o.Close(t.Context(), req.Pod.UID, req.Name)
+	o.closeVolume(t.Context(), req.Pod.UID, req.Name)
 	ops.failOn = ""
 }
 
@@ -2027,8 +2050,8 @@ func TestAnOpenFinishesAStuckCloseAndOpensTheVolumeAfresh(t *testing.T) {
 	if c, v, m := ops.leaked(); c != 1 || v != 1 || m != 1 {
 		t.Fatalf("the volume is crypt=%d verity=%d mounts=%d, want it mounted again", c, v, m)
 	}
-	if o.Len() != 1 || len(recs.all()) != 1 {
-		t.Fatalf("%d mounts, records %+v; want the one reopened volume", o.Len(), recs.all())
+	if o.heldCount() != 1 || len(recs.all()) != 1 {
+		t.Fatalf("%d mounts, records %+v; want the one reopened volume", o.heldCount(), recs.all())
 	}
 }
 
@@ -2048,8 +2071,8 @@ func TestAnOpenOfAVolumeWhoseCloseStillFailsIsRefused(t *testing.T) {
 	if n := strings.Count(ops.sequence(), "CryptOpen"); n != 1 {
 		t.Fatalf("crypt opens = %d, want none on top of the stuck mapping", n)
 	}
-	if o.Len() != 1 {
-		t.Fatalf("opener holds %d mounts, want the stuck mapping still held", o.Len())
+	if o.heldCount() != 1 {
+		t.Fatalf("opener holds %d mounts, want the stuck mapping still held", o.heldCount())
 	}
 }
 
@@ -2187,8 +2210,8 @@ func TestAFailedOpenThatCannotUndoKeepsItsMappingForTheNextOpen(t *testing.T) {
 			if err := o.Open(t.Context(), req); err == nil {
 				t.Fatal("the open landed")
 			}
-			if o.Len() != 1 {
-				t.Fatalf("opener holds %d mounts, want the mapping that could not be undone", o.Len())
+			if o.heldCount() != 1 {
+				t.Fatalf("opener holds %d mounts, want the mapping that could not be undone", o.heldCount())
 			}
 			ops.failOn = ""
 			ops.alsoFailOn = nil
@@ -2236,10 +2259,10 @@ func TestACloseThatFailsAfterItsMappingWentIsClosed(t *testing.T) {
 	delete(ops.cryptOpen, mapperName(cryptKind, req.Pod.UID, req.Name))
 	ops.failOn = "CryptClose"
 
-	o.Close(t.Context(), req.Pod.UID, req.Name)
+	o.closeVolume(t.Context(), req.Pod.UID, req.Name)
 
-	if o.Len() != 0 || len(recs.all()) != 0 {
-		t.Fatalf("%d mounts, records %+v; want the volume closed and its record gone", o.Len(), recs.all())
+	if o.heldCount() != 0 || len(recs.all()) != 0 {
+		t.Fatalf("%d mounts, records %+v; want the volume closed and its record gone", o.heldCount(), recs.all())
 	}
 }
 
@@ -2255,10 +2278,10 @@ func TestACloseThatFailsStaysStuckWhenTheKernelCannotBeAsked(t *testing.T) {
 	ops.failOn = "CryptClose"
 	ops.kernelErr = errors.New("sysfs is unreadable")
 
-	o.Close(t.Context(), req.Pod.UID, req.Name)
+	o.closeVolume(t.Context(), req.Pod.UID, req.Name)
 
-	if o.Len() != 1 {
-		t.Fatalf("opener holds %d mounts, want the volume kept as stuck", o.Len())
+	if o.heldCount() != 1 {
+		t.Fatalf("opener holds %d mounts, want the volume kept as stuck", o.heldCount())
 	}
 }
 
@@ -2539,8 +2562,8 @@ func TestAdoptHoldsAStackItCannotMakeSenseOf(t *testing.T) {
 			tc.arrange(ops)
 
 			got := mustAdopt(t, restarted, podIsThere)
-			if got.Adopted != 1 || len(got.Stuck) != 0 || restarted.Len() != 1 {
-				t.Fatalf("adopted %d, stuck %v, holding %d; want the volume held", got.Adopted, got.Stuck, restarted.Len())
+			if got.Adopted != 1 || len(got.Stuck) != 0 || restarted.heldCount() != 1 {
+				t.Fatalf("adopted %d, stuck %v, holding %d; want the volume held", got.Adopted, got.Stuck, restarted.heldCount())
 			}
 		})
 	}
@@ -2610,7 +2633,7 @@ func TestConcurrentClosesTearDownOnce(t *testing.T) {
 		closers.Add(1)
 		go func() {
 			defer closers.Done()
-			o.Close(context.Background(), req.Pod.UID, req.Name)
+			o.closeVolume(context.Background(), req.Pod.UID, req.Name)
 		}()
 	}
 	closers.Wait()
@@ -2618,8 +2641,8 @@ func TestConcurrentClosesTearDownOnce(t *testing.T) {
 	if n := strings.Count(ops.sequence(), "CryptClose"); n != 1 {
 		t.Fatalf("the mapping was closed %d times, want once", n)
 	}
-	if o.Len() != 0 {
-		t.Fatalf("opener holds %d mounts after the closes", o.Len())
+	if o.heldCount() != 0 {
+		t.Fatalf("opener holds %d mounts after the closes", o.heldCount())
 	}
 }
 
@@ -2635,16 +2658,16 @@ func TestACloseDuringATeardownClosesNothing(t *testing.T) {
 
 	closeAgainDuringTheTeardown := func() {
 		ops.afterCryptClose = nil
-		o.Close(t.Context(), req.Pod.UID, req.Name)
+		o.closeVolume(t.Context(), req.Pod.UID, req.Name)
 		if n := o.ClosePod(t.Context(), req.Pod.UID); n != 0 {
 			t.Errorf("a close during the teardown closed %d volumes, want 0", n)
 		}
-		if o.Len() != 0 || len(o.Pods()) != 0 {
-			t.Errorf("a volume being closed is counted as held: %d mounts, pods %v", o.Len(), o.Pods())
+		if o.heldCount() != 0 || len(o.Pods()) != 0 {
+			t.Errorf("a volume being closed is counted as held: %d mounts, pods %v", o.heldCount(), o.Pods())
 		}
 	}
 	ops.afterCryptClose = closeAgainDuringTheTeardown
-	o.Close(t.Context(), req.Pod.UID, req.Name)
+	o.closeVolume(t.Context(), req.Pod.UID, req.Name)
 
 	if got := ops.sequence(); got != "CryptOpen,VerityOpen,MountRO,Unmount,VerityClose,CryptClose" {
 		t.Fatalf("steps = %q, want one teardown", got)
@@ -2694,7 +2717,7 @@ func TestMountsHoldsOnlyHeldVolumesOnceNothingIsInFlight(t *testing.T) {
 			name: "a volume opened and closed",
 			run: func(t *testing.T, _ *fakeOps, o *Opener) {
 				_ = o.Open(t.Context(), testRequest(t))
-				o.Close(t.Context(), testPodUID, "weights")
+				o.closeVolume(t.Context(), testPodUID, "weights")
 			},
 		},
 		{
@@ -2705,7 +2728,7 @@ func TestMountsHoldsOnlyHeldVolumesOnceNothingIsInFlight(t *testing.T) {
 					ops.afterCryptClose = nil
 					_ = o.Open(t.Context(), testRequest(t))
 				}
-				o.Close(t.Context(), testPodUID, "weights")
+				o.closeVolume(t.Context(), testPodUID, "weights")
 			},
 		},
 		{
@@ -2713,7 +2736,7 @@ func TestMountsHoldsOnlyHeldVolumesOnceNothingIsInFlight(t *testing.T) {
 			run: func(t *testing.T, ops *fakeOps, o *Opener) {
 				_ = o.Open(t.Context(), testRequest(t))
 				ops.failOn = "CryptClose"
-				o.Close(t.Context(), testPodUID, "weights")
+				o.closeVolume(t.Context(), testPodUID, "weights")
 			},
 		},
 	}
@@ -2725,8 +2748,8 @@ func TestMountsHoldsOnlyHeldVolumesOnceNothingIsInFlight(t *testing.T) {
 
 			tc.run(t, ops, o)
 
-			if len(o.mounts) != o.Len() {
-				t.Fatalf("mounts holds %d volumes, of which %d are held", len(o.mounts), o.Len())
+			if len(o.mounts) != o.heldCount() {
+				t.Fatalf("mounts holds %d volumes, of which %d are held", len(o.mounts), o.heldCount())
 			}
 		})
 	}
@@ -2760,8 +2783,8 @@ func TestTheLaterOfTwoOpensInFlightOfOneVolumeLeavesTheEarlierIntact(t *testing.
 	if c, v, m := ops.leaked(); c != 1 || v != 1 || m != 1 {
 		t.Fatalf("the earlier volume is crypt=%d verity=%d mounts=%d, want all held", c, v, m)
 	}
-	if o.Len() != 1 {
-		t.Fatalf("opener holds %d mounts, want the earlier open's", o.Len())
+	if o.heldCount() != 1 {
+		t.Fatalf("opener holds %d mounts, want the earlier open's", o.heldCount())
 	}
 	if left := recs.all(); len(left) != 1 {
 		t.Fatalf("records = %+v, want the one for the earlier open", left)
@@ -2824,7 +2847,7 @@ func TestOpenUnencryptedStacksVerityOnTheDevice(t *testing.T) {
 		t.Errorf("mount = %+v, want the verity device read-only", m)
 	}
 
-	o.Close(t.Context(), testPodUID, "weights")
+	o.closeVolume(t.Context(), testPodUID, "weights")
 	if got := ops.sequence(); got != "VerityOpen,MountRO,Unmount,VerityClose" {
 		t.Errorf("sequence = %q", got)
 	}
@@ -2863,8 +2886,8 @@ func TestCloseKeepsAnUnencryptedVolumeWhoseVerityRefusesToClose(t *testing.T) {
 		t.Fatalf("open: %v", err)
 	}
 	ops.failOn = "VerityClose"
-	o.Close(t.Context(), testPodUID, "weights")
-	if o.Len() != 1 || len(o.Records.(*fakeRecords).all()) != 1 {
+	o.closeVolume(t.Context(), testPodUID, "weights")
+	if o.heldCount() != 1 || len(o.Records.(*fakeRecords).all()) != 1 {
 		t.Fatal("a volume whose verity mapping is still open was forgotten")
 	}
 }
@@ -2925,7 +2948,7 @@ func TestAdoptKeepsAnUnencryptedVolumeWhosePodIsStillThere(t *testing.T) {
 	if _, v, m := ops.leaked(); v != 1 || m != 1 {
 		t.Fatalf("a live pod's volume was torn down: verity=%d mounts=%d", v, m)
 	}
-	next.Close(t.Context(), testPodUID, "weights")
+	next.closeVolume(t.Context(), testPodUID, "weights")
 	if c, v, m := ops.leaked(); c != 0 || v != 0 || m != 0 {
 		t.Errorf("leaked crypt=%d verity=%d mounts=%d", c, v, m)
 	}
@@ -2992,7 +3015,7 @@ func TestAnOpenThatCannotRemoveAStaleRecordBuildsNothing(t *testing.T) {
 	if err := o.Open(t.Context(), testRequest(t)); !errors.Is(err, recs.removeErr) {
 		t.Fatalf("open: got %v, want the remove's error", err)
 	}
-	if steps := ops.sequence(); steps != "" || o.Len() != 0 {
-		t.Fatalf("the open ran %q and holds %d volumes, want nothing built", steps, o.Len())
+	if steps := ops.sequence(); steps != "" || o.heldCount() != 0 {
+		t.Fatalf("the open ran %q and holds %d volumes, want nothing built", steps, o.heldCount())
 	}
 }

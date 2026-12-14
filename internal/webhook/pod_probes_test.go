@@ -95,7 +95,7 @@ func TestInjectionMovesApplicationProbesOntoTheHealthPort(t *testing.T) {
 	if want := workloadclaims.MeshProbePath(8080, "/livez"); live != want {
 		t.Errorf("liveness probe path = %q, want %q", live, want)
 	}
-	mesh := containerNamed(mutated, reservedMeshContainerName)
+	mesh := containerNamed(mutated, workloadclaims.MeshContainerName)
 	want := workloadclaims.JoinMeshProbePaths([]string{ready, live})
 	if got := containerEnvValue(mesh, workloadclaims.MeshProbesEnv); got != want {
 		t.Errorf("the endpoint is given %s=%q, want %q", workloadclaims.MeshProbesEnv, got, want)
@@ -123,7 +123,7 @@ func TestValidatorRefusesAProbeTargetThePodDoesNotProbe(t *testing.T) {
 	injected := defaulted(admit(t, m, podWithProbedApp(), "tenant"))
 
 	forged := injected.DeepCopy()
-	mesh := containerNamed(forged, reservedMeshContainerName)
+	mesh := containerNamed(forged, workloadclaims.MeshContainerName)
 	mesh.Env = []corev1.EnvVar{
 		{
 			Name:  workloadclaims.MeshProbesEnv,
@@ -230,7 +230,7 @@ func TestInjectionLeavesOtherProbesAlone(t *testing.T) {
 	if got.ReadinessProbe.HTTPGet.Port != intstr.FromInt32(8080) || got.ReadinessProbe.HTTPGet.Path != "/healthz" {
 		t.Errorf("a probe naming a host was moved: %+v", got.ReadinessProbe.HTTPGet)
 	}
-	mesh := containerNamed(mutated, reservedMeshContainerName)
+	mesh := containerNamed(mutated, workloadclaims.MeshContainerName)
 	if mesh.Env != nil {
 		t.Errorf("the endpoint is given %+v, want no probe targets", mesh.Env)
 	}
@@ -263,7 +263,7 @@ func TestInjectionMovesOwnInitContainerProbesOnly(t *testing.T) {
 	if want := workloadclaims.MeshProbePath(6379, "/ready"); cache != want {
 		t.Errorf("the init container's probe path = %q, want %q", cache, want)
 	}
-	mesh := containerNamed(mutated, reservedMeshContainerName)
+	mesh := containerNamed(mutated, workloadclaims.MeshContainerName)
 	if got := containerEnvValue(mesh, workloadclaims.MeshProbesEnv); !slices.Contains(workloadclaims.SplitMeshProbePaths(got), cache) {
 		t.Errorf("the endpoint is given %q, which does not name %q", got, cache)
 	}

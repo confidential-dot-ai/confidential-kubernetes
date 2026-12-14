@@ -417,17 +417,6 @@ func (o *Opener) heldMount(podUID, name string) *mount {
 	return m
 }
 
-// Caller holds mu.
-func (o *Opener) heldCount() int {
-	held := 0
-	for _, m := range o.mounts {
-		if m.held() {
-			held++
-		}
-	}
-	return held
-}
-
 // deviceConflict reports whether opening device in mode mutable conflicts with
 // a mount at any stage: in flight, held or being closed. Caller holds mu.
 func (o *Opener) deviceConflict(device string, mutable bool) bool {
@@ -464,17 +453,6 @@ func (o *Opener) open(ctx context.Context, m *mount, b volume.Blob, key []byte) 
 	m.target = target.Name()
 	o.mu.Unlock()
 	return nil
-}
-
-// Close tears down one volume. Idempotent: a volume already gone is not an
-// error, because teardown races kubelet removing the pod directory.
-func (o *Opener) Close(ctx context.Context, podUID, name string) {
-	o.mu.Lock()
-	m := o.takeHeldVolume(podUID, name)
-	o.mu.Unlock()
-	if m != nil {
-		o.finishClose(ctx, m)
-	}
 }
 
 // ClosePod tears down every volume a pod holds — the sidecar's termination
@@ -698,13 +676,6 @@ func (o *Opener) Pods() []PodCgroup {
 		}
 	}
 	return out
-}
-
-// Len reports live volumes, for metrics and tests.
-func (o *Opener) Len() int {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	return o.heldCount()
 }
 
 func (o *Opener) maxMounts() int {

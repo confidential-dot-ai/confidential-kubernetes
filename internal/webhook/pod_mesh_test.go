@@ -104,7 +104,7 @@ func TestMeshInjectionOrdersEndpointFirst(t *testing.T) {
 
 	mutated := admit(t, m, pod, "tenant")
 
-	want := []string{reservedMeshContainerName, reservedCertContainerName, reservedCertWaitContainerName, "migrate"}
+	want := []string{workloadclaims.MeshContainerName, reservedCertContainerName, reservedCertWaitContainerName, "migrate"}
 	if got := containerNames(mutated.Spec.InitContainers); !slices.Equal(got, want) {
 		t.Fatalf("init containers = %v, want %v", got, want)
 	}
@@ -121,7 +121,7 @@ func TestMeshInjectionOrdersEndpointFirst(t *testing.T) {
 // HTTP on the health port, with the credential paths the injector chose.
 func TestMeshContainerShape(t *testing.T) {
 	m, _ := meshHandlers(t, meshConfig())
-	mesh := containerNamed(admit(t, m, podWithApp(), "tenant"), reservedMeshContainerName)
+	mesh := containerNamed(admit(t, m, podWithApp(), "tenant"), workloadclaims.MeshContainerName)
 
 	if mesh.Image != testMeshImage {
 		t.Fatalf("mesh image = %q, want %q", mesh.Image, testMeshImage)
@@ -185,7 +185,7 @@ func TestMeshInjectionKeepsCredentialsOffWorkloads(t *testing.T) {
 		}
 	}
 	for _, name := range []string{
-		reservedMeshContainerName,
+		workloadclaims.MeshContainerName,
 		reservedCertContainerName,
 		reservedCertWaitContainerName,
 		reservedSecretContainerName,
@@ -290,7 +290,7 @@ func TestValidatorRejectsTerminationMessageEscape(t *testing.T) {
 	m, v := meshHandlers(t, meshConfig())
 	injected := admit(t, m, podWithApp(), "tenant")
 
-	mesh := containerNamed(injected, reservedMeshContainerName)
+	mesh := containerNamed(injected, workloadclaims.MeshContainerName)
 	if mesh.TerminationMessagePath != corev1.TerminationMessagePathDefault {
 		t.Fatalf("injected terminationMessagePath = %q, want the default", mesh.TerminationMessagePath)
 	}
@@ -313,7 +313,7 @@ func TestValidatorRejectsTerminationMessageEscape(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			pod := injected.DeepCopy()
-			tc.mutate(containerNamed(pod, reservedMeshContainerName))
+			tc.mutate(containerNamed(pod, workloadclaims.MeshContainerName))
 			denies(t, v, pod, tc.want)
 		})
 	}
@@ -383,7 +383,7 @@ func TestMeshInjectionIgnoresPodSuppliedExemptions(t *testing.T) {
 
 			mutated := admit(t, m, pod, "tenant")
 
-			if containerNamed(mutated, reservedMeshContainerName) == nil {
+			if containerNamed(mutated, workloadclaims.MeshContainerName) == nil {
 				t.Fatalf("pod skipped mesh injection: init containers %v", containerNames(mutated.Spec.InitContainers))
 			}
 		})
