@@ -352,11 +352,10 @@ func operatorHasWrittenAnyArgv(ctx context.Context, name, image string) error {
 			if err := json.Unmarshal(wr.body, &doc); err != nil {
 				return err
 			}
-			if err := w.putEntry(wr.entry, doc.Workloads[wr.entry]); err != nil {
-				return err
-			}
+			// Recorded first: an entry a replica set confirms late is still
+			// the scenario's to remove.
 			w.written[wr.entry] = true
-			return nil
+			return w.putEntry(wr.entry, doc.Workloads[wr.entry])
 		}); err != nil {
 			return err
 		}
