@@ -10,7 +10,6 @@ import (
 type mountRuleBehavior interface {
 	validate() error
 	admits(ObservedMount) bool
-	hostIndependent() bool
 	// grantPinned reports whether a secrets grant accepts the rule: the host
 	// chooses neither what the container reads through it nor where it
 	// writes.
@@ -79,10 +78,6 @@ func (r emptyDirRule) bindsObservedVolume(m ObservedMount) bool {
 	return r.Source == "" || m.Volume == r.Source
 }
 
-func (emptyDirRule) hostIndependent() bool {
-	return true
-}
-
 func (emptyDirRule) grantPinned() bool {
 	return true
 }
@@ -131,10 +126,6 @@ func (r hostRule) admits(m ObservedMount) bool {
 	return err == nil && m.Class == MountHost && m.HostSourceDigest == digest && m.ReadOnly == r.ReadOnly
 }
 
-func (hostRule) hostIndependent() bool {
-	return false
-}
-
 // grantPinned is false: read-only or not, the host chooses the file's content,
 // and a writable path is a channel to whatever the host runs behind it.
 func (hostRule) grantPinned() bool {
@@ -142,8 +133,7 @@ func (hostRule) grantPinned() bool {
 }
 
 // nodeRootFileRule is a read-only host rule that also requires node-root
-// evidence. It still names a host path, so it is not host-independent, but a
-// secrets grant accepts it (grantPinned).
+// evidence.
 type nodeRootFileRule struct {
 	hostRule
 }

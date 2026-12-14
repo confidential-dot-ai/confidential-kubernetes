@@ -137,11 +137,11 @@ func TestEnvMatcherYAMLAliases(t *testing.T) {
 		t.Fatalf("ExactValues() = %v, want %v", got, want)
 	}
 	matching, _ := ObserveEnv([]string{"A=production", "B=production", "C=8080", "D=8080", "E=x", "F=y"})
-	if !p.admitsObservation(matching) {
+	if !admitsEnv(p, matching) {
 		t.Fatal("aliased matchers rejected their resolved values")
 	}
 	changed, _ := ObserveEnv([]string{"A=production", "B=debug", "C=8080", "D=8080", "E=x", "F=y"})
-	if p.admitsObservation(changed) {
+	if admitsEnv(p, changed) {
 		t.Fatal("aliased exact matcher admitted another value")
 	}
 }
@@ -164,17 +164,17 @@ func TestMixedEnvMatching(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			o, _ := ObserveEnv(tc.entries)
-			if got := p.admitsObservation(o); got != tc.want {
+			if got := admitsEnv(p, o); got != tc.want {
 				t.Fatalf("admitted=%v, want %v", got, tc.want)
 			}
 		})
 	}
-	if p.admitsObservation(nil) {
+	if admitsEnv(p, nil) {
 		t.Fatal("admitted unavailable evidence")
 	}
 	emptyExact := parseMatchEnv(t, `{"MODE":{"exact":""}}`)
 	o, _ := ObserveEnv([]string{"MODE="})
-	if !emptyExact.admitsObservation(o) {
+	if !admitsEnv(emptyExact, o) {
 		t.Fatal("rejected exact empty value")
 	}
 }
@@ -210,12 +210,12 @@ func TestMatchEnvEvidenceValidation(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			o := original.Clone()
 			mutate(o)
-			if p.admitsObservation(o) {
+			if admitsEnv(p, o) {
 				t.Fatal("admitted invalid evidence")
 			}
 		})
 	}
-	if !p.admitsObservation(original) {
+	if !admitsEnv(p, original) {
 		t.Fatal("clone mutation changed source")
 	}
 	if got := original.VariableDigests["MODE"]; got != "506cbcdc2fff57ef78354d8e15175ad978197e41c3bb14f73bd75e9aa36697d0" {
@@ -226,11 +226,11 @@ func TestMatchEnvEvidenceValidation(t *testing.T) {
 		if p.Policy == PolicyDeny {
 			o, _ = ObserveEnv(nil)
 		}
-		if !p.admitsObservation(o) {
+		if !admitsEnv(p, o) {
 			t.Fatal("new observation rejected by existing policy")
 		}
 		o.VariableDigests = nil
-		if !p.admitsObservation(o) {
+		if !admitsEnv(p, o) {
 			t.Fatal("legacy observation rejected by existing policy")
 		}
 	}
@@ -266,11 +266,11 @@ func TestEmptyMatchEnvRoundTrip(t *testing.T) {
 	if err := json.Unmarshal(data, &decoded); err != nil {
 		t.Fatal(err)
 	}
-	if !policies["app"].admitsObservation(&decoded) {
+	if !admitsEnv(policies["app"], &decoded) {
 		t.Fatal("known empty evidence lost in roundtrip")
 	}
 	decoded.VariableDigests = nil
-	if policies["app"].admitsObservation(&decoded) {
+	if admitsEnv(policies["app"], &decoded) {
 		t.Fatal("missing variable evidence treated as empty")
 	}
 }
@@ -360,7 +360,7 @@ func TestMatchEnvDoesNotCoverAggregateOnlyEvidence(t *testing.T) {
 		{"deny", parseMatchEnv(t, `{}`), EnvPolicy{Policy: PolicyDeny}, nil},
 	} {
 		aggregateOnly := fingerprintEnv(tc.values)
-		if !tc.narrow.admitsObservation(aggregateOnly) || tc.wide.admitsObservation(aggregateOnly) {
+		if !admitsEnv(tc.narrow, aggregateOnly) || admitsEnv(tc.wide, aggregateOnly) {
 			t.Fatalf("%s: aggregate-only evidence must be admitted only by the narrow policy", tc.name)
 		}
 		if tc.wide.Covers(tc.narrow) {
@@ -420,7 +420,7 @@ func TestObserveEnvBoundsVariableEvidence(t *testing.T) {
 				name, value, _ := strings.Cut(entry, "=")
 				values[name] = value
 			}
-			if !(EnvPolicy{Policy: PolicyExact, Values: values}).admitsObservation(o) {
+			if !admitsEnv(EnvPolicy{Policy: PolicyExact, Values: values}, o) {
 				t.Fatal("exact policy rejected the observation")
 			}
 			variables := make(map[string]map[string]string, len(values))
@@ -435,7 +435,7 @@ func TestObserveEnvBoundsVariableEvidence(t *testing.T) {
 				}
 				return
 			}
-			if err != nil || !policies["app"].admitsObservation(o) {
+			if err != nil || !admitsEnv(policies["app"], o) {
 				t.Fatalf("match policy at the limit: error %v, admitted false", err)
 			}
 		})

@@ -6,7 +6,6 @@ package allowlist
 type containerConstraint interface {
 	normalize() (field string, err error)
 	admits(RunningContainer) bool
-	hostIndependent() bool
 	isUnconstrained() bool
 }
 
@@ -65,19 +64,8 @@ func (m mountConstraint) admits(r RunningContainer) bool {
 	return m.policy.admitsLaunch(r)
 }
 
-// Deny and exact retain verified platform mounts (/etc/hosts, /etc/resolv.conf,
-// etc.), which the runtime adds to the OCI mount table even without workload volumes.
-func (m mountConstraint) hostIndependent() bool {
-	for _, rule := range m.policy.Rules {
-		if behavior := rule.behavior(); behavior == nil || !behavior.hostIndependent() {
-			return false
-		}
-	}
-	return m.policy.Policy == PolicyDeny || m.policy.Policy == PolicyExact || m.policy.Policy == ""
-}
-
-// grantPinned is hostIndependent as a secrets grant judges it: it also accepts
-// rules whose host file the node proves.
+// grantPinned accepts deny, absent, and exact policies whose rules are
+// grant-pinned; verified platform mounts remain part of the deny/exact baseline.
 func (m mountConstraint) grantPinned() bool {
 	for _, rule := range m.policy.Rules {
 		if behavior := rule.behavior(); behavior == nil || !behavior.grantPinned() {
