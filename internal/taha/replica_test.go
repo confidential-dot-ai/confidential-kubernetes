@@ -1176,3 +1176,92 @@ func TestWriteRefusedWhenTheStoreWasBehindAGossipedHead(t *testing.T) {
 		t.Fatalf("the withholding store moved to %s", raw)
 	}
 }
+
+// refusing is a Writers that refuses every operator key set naming key.
+func refusing(key *ecdsa.PrivateKey) func([]*ecdsa.PublicKey) error {
+	return func(keys []*ecdsa.PublicKey) error {
+		for _, k := range keys {
+			if k.Equal(&key.PublicKey) {
+				return errors.New("a forbidden writer")
+			}
+		}
+		return nil
+	}
+}
+
+// operatorKeys is an operator-keys entry naming pem at seq, after prev.
+func operatorKeys(t *testing.T, signer *ecdsa.PrivateKey, prev cdschain.Hash, seq uint64, pem string) cdschain.Entry {
+	t.Helper()
+	payload, _ := json.Marshal(cdschain.OperatorKeys{Keys: pem})
+	e, err := cdschain.Sign(signer, cdschain.Body{Cluster: "lane", Seq: seq, Prev: prev, Type: cdschain.TypeOperatorKeys, Payload: payload})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return e
+}
+
+// A replica holds every operator key set to Writers before it holds a state
+// that names it: a genesis's, and an operator-keys entry's on replay, even
+// when a later entry signed by the refused key removes it again.
+func TestWritersCheckedOnEveryInstalledChain(t *testing.T) {
+	s := newSet(t, 1)
+	forbidden := newKey(t)
+	s.node(0).cfg.Writers = refusing(forbidden)
+	p, _ := s.node(0).Pending(false)
+	badPEM, _ := cdschain.PublicKeyPEM(&forbidden.PublicKey)
+	genesis := func(keys string) cdschain.Entry {
+		payload, _ := json.Marshal(cdschain.Genesis{Endpoints: endpoints(1), Members: []string{p.Member}, OperatorKeys: keys, CAKey: p.CAKey,
+			Accepted: []cdschain.Build{{Measurements: buildA, Version: "v1.0.0"}}})
+		return s.sign(cdschain.Body{Cluster: "lane", Type: cdschain.TypeGenesis, Payload: payload})
+	}
+	if err := s.node(0).Start(Handoff{Entries: []cdschain.Entry{genesis(s.opPEM + badPEM)}}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("a genesis naming a refused operator key: %v", err)
+	}
+	if got, _ := s.node(0).Pending(false); got == nil {
+		t.Fatal("the refused genesis did not leave the replica pending")
+	}
+	g := genesis(s.opPEM)
+	if err := s.node(0).Start(Handoff{Entries: []cdschain.Entry{g}}); err != nil {
+		t.Fatalf("negative control: %v", err)
+	}
+
+	add := operatorKeys(t, s.operator, g.Hash(), 1, s.opPEM+badPEM)
+	drop := operatorKeys(t, forbidden, add.Hash(), 2, s.opPEM)
+	if _, err := cdschain.Verify([]cdschain.Entry{g, add, drop}); err != nil {
+		t.Fatalf("the chain's own rules must accept the replayed entries: %v", err)
+	}
+	if _, err := s.node(0).verify([]cdschain.Entry{g, add, drop}); err == nil {
+		t.Error("a chain that passed through a refused operator key verified")
+	}
+	if err := s.node(0).adopt([]cdschain.Entry{add, drop}, "peer"); !errors.Is(err, ErrInvalid) {
+		t.Errorf("adopting an entry that names a refused operator key: %v", err)
+	}
+	if head := s.node(0).State().Head; head.Hash != g.Hash() {
+		t.Errorf("the replica moved to %+v", head)
+	}
+	// Submit refuses it before the store changes, with no Validate set.
+	s.waitServing(0)
+	if _, _, err := s.node(0).Submit(context.Background(), add); !errors.Is(err, ErrInvalid) {
+		t.Errorf("submitting an entry that names a refused operator key: %v", err)
+	}
+	var stored cdschain.Head
+	held, err := s.store.GetHead(context.Background())
+	if err != nil || json.Unmarshal(held, &stored) != nil || stored.Hash != g.Hash() {
+		t.Errorf("the store head moved to %s (%v)", held, err)
+	}
+	if data, err := s.store.GetEntry(context.Background(), add.Hash()); err != nil || data != nil {
+		t.Errorf("the refused entry was put in the store (%v)", err)
+	}
+	// The same entry at the store's head stops the replica without a halt,
+	// as a store fault and not an invalid entry of the caller's, and its
+	// status names the seq; it serves again from a head it holds.
+	s.storeWrite(add)
+	if _, err := s.serves(0); !errors.Is(err, ErrUnavailable) || errors.Is(err, ErrInvalid) {
+		t.Errorf("serving under a store head that names a refused operator key: %v", err)
+	}
+	if st := s.node(0).Status(); st.Fork != nil || !strings.Contains(st.StoreError, "after entry 1") || st.Held.Hash != g.Hash() {
+		t.Errorf("status under the refused store head: %+v", st)
+	}
+	s.setHead(held)
+	s.waitServing(0)
+}
