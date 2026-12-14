@@ -627,14 +627,24 @@ router_headers() {
 # served the request. Each call is bounded, so a wedged apiserver cannot hang
 # the failed step that reads it.
 router_logs() {
-    local selector pods p
+    local selector pods p out
     selector="$(kubectl --request-timeout=30s -n "$ROUTER_NS" get deploy "$ROUTER_DEPLOY" -o json |
         jq -r '.spec.selector.matchLabels | to_entries | map("\(.key)=\(.value)") | join(",")')" || return
     pods="$(kubectl --request-timeout=30s -n "$ROUTER_NS" get pods -l "$selector" -o name)" || return
     for p in $pods; do
         echo "# $p"
-        kubectl --request-timeout=30s -n "$ROUTER_NS" logs "$p" -c ta-attest --tail=200 2>&1 || true
+        if ! out="$(kubectl --request-timeout=30s -n "$ROUTER_NS" logs "$p" -c ta-attest --tail=200 2>&1)"; then
+            ! kubelet_undialled "$out" || return "$UNSUPPORTED"
+        fi
+        printf '%s\n' "$out"
     done
+}
+
+# kubelet_undialled <kubectl error>: whether it is the API server's own words
+# for a kubelet it could not dial, so a container log cannot be read on this
+# cluster at all, and no other error that happens to name the port.
+kubelet_undialled() {
+    grep -Eq '^Error from server: Get "https://[^"]+:10250/containerLogs/[^"]+": dial ' <<<"$1"
 }
 
 # Off a node image the configuration is a ConfigMap, mounted directly or
