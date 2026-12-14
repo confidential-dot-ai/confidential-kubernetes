@@ -78,11 +78,9 @@ func TestRTMRFlagIsEnforcedNotJustCarried(t *testing.T) {
 	})
 }
 
-// --rtmr 3= is the same pin --expected-rtmr3 gives, under the same rules, so
-// there is one flag for every register. What it is NOT is interchangeable with
-// --rtmr 1=/2=: registers 1 and 2 are the image, so a by-hand pin conflicts
-// with a manifest, while 3 records events inside whatever image the host
-// booted and therefore requires one.
+// --rtmr 3= is not interchangeable with --rtmr 1=/2=: registers 1 and 2 are
+// the image, so a by-hand pin conflicts with a manifest, while 3 records
+// events inside whatever image the host booted and therefore requires one.
 func TestRTMRIndexRulesAreOpposite(t *testing.T) {
 	manifest := writeTestManifest(t)
 
@@ -115,27 +113,6 @@ func TestRTMRIndexRulesAreOpposite(t *testing.T) {
 		_, err := buildPolicy(config{imageManifest: manifest, rtmrs: []string{"1=" + testRTMR1}})
 		if err == nil || !strings.Contains(err.Error(), "cannot be combined with --image-manifest") {
 			t.Fatalf("error = %v, want the conflict", err)
-		}
-	})
-
-	t.Run("--rtmr 3= and --expected-rtmr3 name one register twice", func(t *testing.T) {
-		_, err := buildPolicy(config{
-			imageManifest:    manifest,
-			rtmrs:            []string{"3=" + testRTMR3},
-			expectedRTMR3Hex: testRTMR3,
-		})
-		if err == nil || !strings.Contains(err.Error(), "name the register once") {
-			t.Fatalf("error = %v, want the duplicate-source refusal", err)
-		}
-	})
-
-	t.Run("the deprecated spelling still pins", func(t *testing.T) {
-		plan, err := buildPolicy(config{imageManifest: manifest, expectedRTMR3Hex: testRTMR3})
-		if err != nil {
-			t.Fatalf("--expected-rtmr3 must keep working: %v", err)
-		}
-		if hex.EncodeToString(plan.pins.rtmr3) != testRTMR3 {
-			t.Fatalf("rtmr3 = %x, want the deprecated flag to fill the same slot", plan.pins.rtmr3)
 		}
 	})
 }

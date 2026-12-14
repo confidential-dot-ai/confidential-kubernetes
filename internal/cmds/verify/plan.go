@@ -269,9 +269,9 @@ func parseInitDataPin(flag string) ([]byte, error) {
 
 // rtmrPins are every TDX register pin resolved from the flags: the image tuple
 // (--image-manifest; MRTD, RTMR[1] and RTMR[2] all compare exactly), the
-// optional runtime-register pin (--expected-rtmr3, or --operator-pkey, which
+// optional runtime-register pin (--rtmr 3=, or --operator-pkey, which
 // derives the same register from the operator public key), and the by-hand
-// pins (--rtmr <index>=<hex>). Any non-nil pin against non-TDX evidence is a
+// pins (--rtmr 1=/2=). Any non-nil pin against non-TDX evidence is a
 // policy error, never an ignored option.
 //
 // All of them are enforced in one place — enforceRTMRPins, against the verified
@@ -369,14 +369,10 @@ func refuseMeshLeafFlagsWithKindTA(cfg config) error {
 // rtmr3FlagUsed names whichever flag supplied the RTMR[3] pin. Both feed one
 // slot, so the shared rules must be able to blame the right one.
 func rtmr3FlagUsed(cfg config) string {
-	switch {
-	case cfg.operatorPubkey != "":
+	if cfg.operatorPubkey != "" {
 		return "--operator-pkey"
-	case cfg.expectedRTMR3Hex != "":
-		return "--expected-rtmr3"
-	default:
-		return "--rtmr 3="
 	}
+	return "--rtmr 3="
 }
 
 // resolveAndCheckRTMRPins parses --image-manifest and the RTMR[3] pin and
@@ -389,22 +385,9 @@ func resolveAndCheckRTMRPins(cfg config) (rtmrPins, error) {
 	if err != nil {
 		return rtmrPins{}, fmt.Errorf("--rtmr: %w", err)
 	}
-	// RTMR[3] has three spellings — --rtmr 3=, --expected-rtmr3, and
-	// --operator-pkey (which derives the value) — and they write one slot, so
-	// accepting two would silently let one win. An operator naming two
-	// expected values wants a verdict on neither.
-	var rtmr3Flags []string
-	if _, ok := manual[3]; ok {
-		rtmr3Flags = append(rtmr3Flags, "--rtmr 3=")
-	}
-	if cfg.expectedRTMR3Hex != "" {
-		rtmr3Flags = append(rtmr3Flags, "--expected-rtmr3")
-	}
-	if cfg.operatorPubkey != "" {
-		rtmr3Flags = append(rtmr3Flags, "--operator-pkey")
-	}
-	if len(rtmr3Flags) > 1 {
-		return rtmrPins{}, fmt.Errorf("%s all pin RTMR[3]: name the register once", strings.Join(rtmr3Flags, " and "))
+	// Both flags write the single RTMR[3] slot; refuse combining them.
+	if _, ok := manual[3]; ok && cfg.operatorPubkey != "" {
+		return rtmrPins{}, fmt.Errorf("--rtmr 3= and --operator-pkey both pin RTMR[3]: name the register once")
 	}
 
 	var pins rtmrPins
@@ -421,17 +404,6 @@ func resolveAndCheckRTMRPins(cfg config) (rtmrPins, error) {
 				cfg.imageManifest, img.Family())
 		}
 		pins.image = img
-	}
-	if cfg.expectedRTMR3Hex != "" {
-		b, err := hex.DecodeString(strings.TrimSpace(cfg.expectedRTMR3Hex))
-		if err != nil {
-			return rtmrPins{}, fmt.Errorf("--expected-rtmr3 is not hex: %w", err)
-		}
-		if len(b) != runtimemeasure.Size {
-			return rtmrPins{}, fmt.Errorf("--expected-rtmr3 is %d bytes, want %d (%d hex chars)",
-				len(b), runtimemeasure.Size, runtimemeasure.Size*2)
-		}
-		pins.rtmr3 = b
 	}
 	if cfg.operatorPubkey != "" {
 		pubPEM, err := os.ReadFile(cfg.operatorPubkey)

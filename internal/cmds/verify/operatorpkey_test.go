@@ -76,7 +76,7 @@ func operatorSeed(pubPEM []byte) []byte {
 }
 
 // --operator-pkey derives the RTMR[3] pin the operator would otherwise compute
-// by hand, and lands it in the same slot --expected-rtmr3 fills, so the whole
+// by hand, and lands it in the same slot --rtmr 3= fills, so the whole
 // enforcement path downstream is unchanged.
 func TestOperatorPkeyDerivesTheRTMR3Pin(t *testing.T) {
 	pubPath, _, pubPEM := operatorKeypair(t)
@@ -90,9 +90,9 @@ func TestOperatorPkeyDerivesTheRTMR3Pin(t *testing.T) {
 
 	// The hex an operator computes by hand and the key file must be two ways of
 	// saying the same thing.
-	byHand := mustPlan(t, config{imageManifest: writeTestManifest(t), expectedRTMR3Hex: hex.EncodeToString(want)})
+	byHand := mustPlan(t, config{imageManifest: writeTestManifest(t), rtmrs: []string{"3=" + hex.EncodeToString(want)}})
 	if !bytes.Equal(byHand.pins.rtmr3, plan.pins.rtmr3) {
-		t.Errorf("--expected-rtmr3 %x and --operator-pkey %x must agree", byHand.pins.rtmr3, plan.pins.rtmr3)
+		t.Errorf("--rtmr 3= %x and --operator-pkey %x must agree", byHand.pins.rtmr3, plan.pins.rtmr3)
 	}
 
 	// End to end: a node reporting the seed verifies and the verdict says which
@@ -108,7 +108,7 @@ func TestOperatorPkeyDerivesTheRTMR3Pin(t *testing.T) {
 	}
 }
 
-// The derived pin inherits every rule --expected-rtmr3 already carries: it is
+// The derived pin inherits every rule --rtmr 3= already carries: it is
 // the same slot, so a wrong or absent claim fails closed and a non-TDX platform
 // is a policy error rather than an ignored flag.
 func TestOperatorPkeyPinEnforcedLikeExpectedRTMR3(t *testing.T) {
@@ -186,10 +186,10 @@ func TestOperatorPkeyFlagErrors(t *testing.T) {
 	}{
 		// Both flags write one RTMR[3] slot; two different expected values mean
 		// the operator gets a verdict on neither.
-		{"mutually exclusive with --expected-rtmr3",
-			config{imageManifest: manifest, operatorPubkey: pubPath, expectedRTMR3Hex: testRTMR3},
-			[]string{"--expected-rtmr3", "--operator-pkey", "name the register once"}},
-		// Same rule as --expected-rtmr3, from one check: the host stages the
+		{"mutually exclusive with --rtmr 3=",
+			config{imageManifest: manifest, operatorPubkey: pubPath, rtmrs: []string{"3=" + testRTMR3}},
+			[]string{"--rtmr 3=", "--operator-pkey", "name the register once"}},
+		// Same rule as --rtmr 3=, from one check: the host stages the
 		// operator key, so it can reproduce this register under any image.
 		{"requires --image-manifest",
 			config{operatorPubkey: pubPath},
