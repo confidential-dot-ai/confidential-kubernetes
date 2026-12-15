@@ -4,10 +4,13 @@ Source: [templates/_services.tpl](../../templates/_services.tpl).
 [All helpers](../README.md).
 
 The chart-managed attestation API binds
-`unix:///run/nri-image-policy/attestation-api.sock` (`c8s.attestationApiURL`)
+`unix:///run/nri-image-policy/attestation-api.sock` (`c8s.attestationApiURL` in
+`c8s-lib`'s [_node.tpl](../../../lib/templates/_node.tpl))
 itself, in the runtime directory the admission inventory shares, and no TCP
-port. The socket's group is `c8s.nodeSocketGID`. The socket helpers mount that
-host directory read-only. The webhook
+port. The socket's group (`c8s.nodeSocketGID`) and read-only mount
+(`c8s.attestationApiSocketMount`) live in `c8s-lib`; `_services.tpl` provides
+the cloud chart's `DirectoryOrCreate` hostPath volume
+(`c8s.attestationApiSocketVolume`). The webhook
 rebases the socket path for injected get-cert sidecars, and nri-image-policy
 NRI-mounts the directory read-only into those sidecars.
 

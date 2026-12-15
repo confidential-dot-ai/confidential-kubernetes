@@ -45,7 +45,7 @@ containers:
              redeems a sandbox token from the node's inventory over a
              compiled endpoint: the nri-image-policy socket that plugin
              NRI-mounts into c8s-cert. */}}
-      - --workload-claims-host-dir={{ include "nri-image-policy.runtimeDir" . }}
+      - --workload-claims-host-dir={{ include "c8s.nodeRuntimeDir" . }}
     env:
       # The webhook CA carries the pod name as its identity in the
       # caBundle; the hostname is truncated past 63 characters.

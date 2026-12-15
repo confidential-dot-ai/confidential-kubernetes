@@ -22,13 +22,9 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{ include "c8s-common.image" .Values.nriImagePolicy.image }}
 {{- end }}
 
-{{/* The plugin's host directory: it holds the sockets of the inventory, the
-     attestation-api and volumed, which other components mount. */}}
-{{- define "nri-image-policy.runtimeDir" -}}/run/nri-image-policy{{- end -}}
-
 {{/* The inventory socket, which the plugin serves (workloadclaims.SocketName). */}}
 {{- define "nri-image-policy.workloadClaimsSocket" -}}
-{{ printf "%s/workload-claims.sock" (include "nri-image-policy.runtimeDir" .) }}
+{{ printf "%s/workload-claims.sock" (include "c8s.nodeRuntimeDir" .) }}
 {{- end -}}
 
 {{/* The namespaces of the pods a node runs for the platform, which are up
@@ -86,7 +82,7 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end }}
 
 {{- define "nri-image-policy.hostHealthSocket" -}}
-{{ printf "%s/health.sock" (include "nri-image-policy.runtimeDir" .) }}
+{{ printf "%s/health.sock" (include "c8s.nodeRuntimeDir" .) }}
 {{- end }}
 
 {{/*
@@ -138,7 +134,7 @@ limits:
 - name: host-containerd-config
   mountPath: /host{{ include "nri-image-policy.containerdConfigDir" . }}
 - name: host-runtime-dir
-  mountPath: /host{{ include "nri-image-policy.runtimeDir" . }}
+  mountPath: /host{{ include "c8s.nodeRuntimeDir" . }}
 - name: ta-policy
   mountPath: {{ include "nri-image-policy.taPolicyMount" . }}
   readOnly: true
@@ -159,7 +155,7 @@ limits:
     type: Directory
 - name: host-runtime-dir
   hostPath:
-    path: {{ include "nri-image-policy.runtimeDir" . }}
+    path: {{ include "c8s.nodeRuntimeDir" . }}
     type: DirectoryOrCreate
 - name: ta-policy
   projected:

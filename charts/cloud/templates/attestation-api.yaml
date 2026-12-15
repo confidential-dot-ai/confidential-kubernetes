@@ -51,7 +51,7 @@ containers:
       # Read-write: the API stages its socket in a private directory here
       # before moving it into place.
       - name: socket-dir
-        mountPath: {{ include "nri-image-policy.runtimeDir" . }}
+        mountPath: {{ include "c8s.nodeRuntimeDir" . }}
       {{- range .Values.attestationApi.devices }}
       - name: {{ base . | replace "_" "-" }}
         mountPath: {{ . }}
@@ -78,15 +78,10 @@ containers:
     # Connects as the socket's group; the read-only mount keeps it from
     # binding or replacing the socket.
     securityContext:
-      runAsUser: 65532
-      runAsGroup: {{ include "c8s.nodeSocketGID" . }}
-      runAsNonRoot: true
-      allowPrivilegeEscalation: false
-      readOnlyRootFilesystem: true
-      capabilities:
-        drop: [ALL]
-      seccompProfile:
-        type: RuntimeDefault
+      {{- include "c8s.hardenedSecurityContext" (dict
+        "runAsUser" 65532
+        "runAsGroup" (include "c8s.nodeSocketGID" .)
+      ) | nindent 6 }}
     # HTTP, not exec: a locked node image denies every runc exec it was not
     # granted, so an exec probe can never pass there (c8s
     # internal/cmds/c8srunc). Readiness is the /health round-trip with status
@@ -107,7 +102,7 @@ containers:
       timeoutSeconds: 5
     volumeMounts:
       - name: socket-dir
-        mountPath: {{ include "nri-image-policy.runtimeDir" . }}
+        mountPath: {{ include "c8s.nodeRuntimeDir" . }}
         readOnly: true
     resources:
       requests:
@@ -133,7 +128,7 @@ volumes:
   # Shared with the admission inventory — see c8s.attestationApiSocket.
   - name: socket-dir
     hostPath:
-      path: {{ include "nri-image-policy.runtimeDir" . }}
+      path: {{ include "c8s.nodeRuntimeDir" . }}
       type: DirectoryOrCreate
 {{- end -}}
 

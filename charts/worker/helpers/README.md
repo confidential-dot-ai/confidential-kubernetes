@@ -7,7 +7,6 @@ live in [the c8s-lib chart](../../lib/helpers/README.md).
 | Template file | Responsibility |
 | --- | --- |
 | [_allowlist.tpl](../templates/_allowlist.tpl) | The component workloads this chart runs and the seed its Trust Authority (TA) serves |
-| [_node.tpl](../templates/_node.tpl) | The node directories, the attestation-api URL and the inventory socket group |
 | [cluster/_router.tpl](../templates/cluster/_router.tpl) | The worker front door's pod spec, its ACME sidecar, argv and mounts |
 
 `router.publicPorts` publishes nginx's HTTPS port on host port 443, the ACME

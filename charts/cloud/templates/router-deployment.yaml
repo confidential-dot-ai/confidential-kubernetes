@@ -20,7 +20,7 @@ initContainers:
   {{- include "c8s.meshEndpointContainer" . | nindent 2 }}
   {{- include "c8s.getCertContainers" (dict
     "root" .
-    "attestationApiURL" (include "router.attestationApiURL" .)
+    "attestationApiURL" (include "c8s.inventoryAttestationApiURL" .)
     "extraArgs" (include "router.getCertArgs" . | fromJsonArray)
     "extraMounts" (include "router.getCertMounts" .)
     "renewInterval" "1h"
@@ -31,7 +31,7 @@ containers:
     "root" .
     "allowlistProxyMounts" (include "router.inventoryMount" .)
     "attestationApiMounts" (include "c8s.attestationApiSocketMount" .)
-    "attestationApiURL" (include "router.attestationApiURL" .)
+    "attestationApiURL" (include "c8s.inventoryAttestationApiURL" .)
     "taAttestArgs" (include "router.taAttestArgs" . | fromJsonArray)
     "taAttestMounts" (include "router.taAttestMounts" . | fromYamlArray)
     "config" (include "router.configDir" .)
@@ -79,7 +79,7 @@ volumes:
   # Read-only: get-cert and the allowlist proxy only connect.
   - name: workload-claims
     hostPath:
-      path: {{ include "nri-image-policy.runtimeDir" . }}
+      path: {{ include "c8s.nodeRuntimeDir" . }}
       type: Directory
   - name: plugin-ready-gate
     hostPath:
