@@ -638,11 +638,14 @@ Where a client verifies the policy depends on the topology:
   produces, which carry no operator token. Fetch it from the `signature` route.
 - A [replica set](ta-ha.md), one replica included: no served document carries
   one. History reports `signed: false` and the `signature` route answers 404.
-  The operator's signature is on the chain entry that set the policy, served at
-  the replica's `/ha/chain` and the router's `/.well-known/c8s/log`
+  The operator's signature is on the chain's `policy` entry that set the
+  policy, served at the replica's `/ha/chain` and, only with route publication
+  on, at the router's `/.well-known/c8s/log`
   ([ta-ha.md](ta-ha.md#public-chain-and-mesh-ca-evidence)); `c8s verify
   --ta-images` verifies that chain
   ([verify.md](verify.md#verify-with-nothing-but-the-routers-address)).
+  Before the first `policy` entry, a replica serves the seed from its measured
+  launch configuration, which carries no operator signature.
 
 `apply`, `add`, `edit` and `delete` write the whole resulting document — the
 live entries with their change made — so the operator key signs every entry in
