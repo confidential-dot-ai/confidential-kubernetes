@@ -309,6 +309,7 @@ sed \
 ! grep -o '@[A-Z_]*@' "$TMP/floor-template.yaml" || fail "the floor template names a placeholder this sync does not fill"
 # The pod profile's sync builds the Pod CVM image's floor from these bytes.
 install -m 0644 "$TMP/floor-template.yaml" "$CACHE_DIR/floor-template.yaml"
+"$C8S" worker new --no-nvidia-devices --help >/dev/null || fail "c8s $C8S_REF does not support the staged NVIDIA policy this worker profile requires"
 "$C8S" worker floor \
     --floor-template "$TMP/floor-template.yaml" \
     --static-pods "$STATIC_PODS" \

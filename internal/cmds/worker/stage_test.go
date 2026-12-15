@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"io/fs"
 	"maps"
@@ -890,5 +891,88 @@ func TestStageRemovesTheFloorWhenTheKubeletsInputsFail(t *testing.T) {
 	}
 	if left := stagedOutputs(t, root); len(left) != 0 {
 		t.Fatalf("a failed kubelet write left outputs behind: %v", slices.Sorted(maps.Keys(left)))
+	}
+}
+
+// workerDocumentWithGPUModels is workerDocumentBytes with nvidiaGPUModels set
+// to models.
+func workerDocumentWithGPUModels(t *testing.T, models *[]string) []byte {
+	t.Helper()
+	var doc Document
+	if err := yaml.Unmarshal(workerDocumentBytes(t), &doc); err != nil {
+		t.Fatal(err)
+	}
+	doc.NVIDIAGPUModels = models
+	return marshalDocument(t, doc)
+}
+
+func stagedGPUModelPolicy(t *testing.T, root string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(root, nodeservices.PublicDir, nvidiaGPUModelsOutput))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+// The GPU gate reads the document's model list as JSON: null only for an
+// omitted key, and each raw string unchanged.
+func TestStagePublishesTheNVIDIAGPUModelPolicy(t *testing.T) {
+	raw := gpuModels("GH100 A01 GSP BROM", `"q" <&> \ x`, "line\nbreak", "Ü 型号")
+	for _, tc := range []struct {
+		name   string
+		models *[]string
+		want   string
+	}{
+		{"omitted", nil, "null"},
+		{"empty", gpuModels(), "[]"},
+		{"raw strings", raw, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := workerDocumentWithGPUModels(t, tc.models)
+			root := workerRoot(t)
+			if err := stage(context.Background(), root, stagedDocument(t, data), tokenFile(t), launchedWith(t, data)); err != nil {
+				t.Fatal(err)
+			}
+			policy := stagedGPUModelPolicy(t, root)
+			if tc.want != "" {
+				if string(policy) != tc.want {
+					t.Fatalf("policy = %s, want %s", policy, tc.want)
+				}
+				return
+			}
+			var got []string
+			if err := json.Unmarshal(policy, &got); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(got, *tc.models) {
+				t.Fatalf("policy decodes to %q, want %q", got, *tc.models)
+			}
+		})
+	}
+}
+
+// A rerun replaces the policy of an earlier run; a document the launch did not
+// bind leaves none behind.
+func TestStageReplacesOrRemovesAnEarlierGPUModelPolicy(t *testing.T) {
+	listed := workerDocumentWithGPUModels(t, gpuModels("GH100 A01 GSP BROM"))
+	omitted := workerDocumentWithGPUModels(t, nil)
+	root := workerRoot(t)
+	if err := stage(context.Background(), root, stagedDocument(t, listed), tokenFile(t), launchedWith(t, listed)); err != nil {
+		t.Fatal(err)
+	}
+	if err := stage(context.Background(), root, stagedDocument(t, omitted), tokenFile(t), launchedWith(t, omitted)); err != nil {
+		t.Fatal(err)
+	}
+	if got := stagedGPUModelPolicy(t, root); string(got) != "null" {
+		t.Fatalf("policy after a rerun = %s, want the rerun document's null", got)
+	}
+	changed := workerDocumentWithGPUModels(t, gpuModels("GB100 A01 GSP BROM"))
+	err := stage(context.Background(), root, stagedDocument(t, changed), tokenFile(t), launchedWith(t, listed))
+	if err == nil || !strings.Contains(err.Error(), "is not the document this worker launched with") {
+		t.Fatalf("stage = %v, want the changed document refused", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, nodeservices.PublicDir, nvidiaGPUModelsOutput)); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("a refused document left a policy behind: %v", err)
 	}
 }
