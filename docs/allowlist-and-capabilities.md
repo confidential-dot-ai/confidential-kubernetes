@@ -349,6 +349,10 @@ through into a running container of its bytes, YAML-only for the same reason
 Reads are unauthenticated: consumers fetch `GET /allowlist` over armTLS —
 mutual TLS whose certificates carry TEE evidence — pinned to the TA's launch
 measurement, and that attested channel is the document's integrity in transit.
+The router publishes the same reads to anyone
+([operator.md](operator.md#unauthenticated-reads)). Each entry's launch
+specification and grant paths are public on purpose, so that a client can
+verify them; neither may hold a secret value.
 Writes are authorized by an operator EC key whose public half the TA pins: the CLI
 mints a short-lived token bound to the exact method, path, and body, so a
 captured token cannot be replayed against another method, path, or body, and

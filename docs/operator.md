@@ -288,6 +288,22 @@ An `acme` router pod is Ready only once the sidecar serves a CA-issued leaf, so
 delayed or failed issuance keeps it un-Ready rather than restarting it; the
 rollout wait in [upgrade.md](upgrade.md#5-run-the-upgrade) includes issuance.
 
+### Unauthenticated reads
+
+The router answers these reads to anyone who reaches it, with no
+authentication:
+
+- `/v1/discovery`: the discovery document, holding the serving certificate and
+  the attestation evidence over its key.
+- `/.well-known/mesh-ca.pem` and `/.well-known/ta-cert.pem`: the mesh CA
+  certificate and the router's TA-issued leaf.
+- `/allowlist` and `/allowlist/`: the TA's allowlist API
+  ([Built-in allowlist route](#built-in-allowlist-route)).
+
+The allowlist is public on purpose: each entry's launch specification and
+grant paths are what a client verifies before it trusts a workload. Never put a
+secret value in an entry's command line, environment or grant paths.
+
 ### PROXY protocol
 
 A baked node's router also listens on two PROXY protocol ports, published on
