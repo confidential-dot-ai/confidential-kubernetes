@@ -21,6 +21,10 @@ changes from the commit history between their tags.
 - The router reuses connections from nginx to the routing listener and
   keeps up to 64 idle connections per static workload pool, up from 32
   ([route evidence](docs/routes-evidence.md)).
+- **Breaking:** Direct Trust Authority connections require the launch-bound
+  pin via `--image-policy-file`. Always point `c8s routes` at the TA itself.
+  `c8s allowlist` still supports router discovery with the router's pins.
+  See the [upgrade guide](docs/upgrade.md#direct-trust-authority-connections).
 - **Breaking:** the CLI's Trust Authority and router connections require
   Intel's current collateral to rate a TDX platform `UpToDate`, as `c8s verify`
   does. A workstation that cannot reach Intel PCS passes

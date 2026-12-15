@@ -6,8 +6,9 @@
 # Needs kubectl pointed at a cluster with C8s installed, `c8s` and `crane` on
 # PATH, and:
 #   C8S_ALLOWLIST_URL  armTLS router or direct TA base URL
-#   C8S_MEASUREMENTS_CONFIG complete endpoint image/operator policy (preferred)
-#   C8S_MEASUREMENTS   legacy launch-only pin, when no policy file is supplied
+#   C8S_MEASUREMENTS_CONFIG TA pin file for a direct or port-forwarded TA, or router policy
+#   C8S_MEASUREMENTS   legacy launch-only pin, when no policy file is supplied;
+#                      a router endpoint only
 #   C8S_OPERATOR_KEY   path to the operator EC key PEM pinned on TA
 set -euo pipefail
 . "$(dirname "$0")/lib.sh"

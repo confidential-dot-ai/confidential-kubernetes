@@ -4,7 +4,7 @@
 #
 # Needs kubectl pointed at a cluster with C8s installed. Under fail-closed image
 # admission the workload digest must be allowlisted first: set C8S_OPERATOR_KEY
-# with C8S_ALLOWLIST_URL and C8S_MEASUREMENTS_CONFIG (or C8S_MEASUREMENTS)
+# with C8S_ALLOWLIST_URL and C8S_MEASUREMENTS_CONFIG (C8S_MEASUREMENTS for a router only)
 # and this applies an entry for it (derive reads the image's baked argv with
 # `crane`, so that must be on PATH too). The sample runs nginx through its
 # entrypoint, a component invocation, so lint requires the entry to pin argv,

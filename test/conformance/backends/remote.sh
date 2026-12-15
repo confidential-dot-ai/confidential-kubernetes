@@ -482,7 +482,8 @@ collector="${TMPDIR:-/tmp}/${written##*/}"; collector="${collector/entries/colle
 # router relays none.
 rt() {
     local -a to=("${measurement_args[@]}")
-    # The TA's own pin where one is given: the front door's may be a router's.
+    # The TA's own pin where one is given: the front door's may be a router's,
+    # which the CLI refuses at the TA, as it does a bare launch digest.
     [ -z "${C8S_TA_PIN:-}" ] || to=(--image-policy-file "$C8S_TA_PIN")
     c8s routes "$@" --url "$(ta_vm_url)" "${to[@]}"
 }

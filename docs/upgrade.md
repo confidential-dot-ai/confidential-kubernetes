@@ -53,6 +53,17 @@ itself, so `c8s install` installs on AKS and GKE confidential VMs alone: a
 cluster of workers carries those services in its measured image
 ([overview.md](overview.md#cvm-modes-and-hardware-platforms)).
 
+## Direct Trust Authority connections
+
+For direct or port-forwarded TA connections, replace `--measurements`,
+`--measurements-file` or an image-only policy with `--image-policy-file ta-pin.json`.
+Use the launch-bound pin that `c8s ta config new` generated for this TA.
+
+- Always point `c8s routes --url` at the TA itself and pass its launch-bound
+  pin. The router does not relay `/routes`.
+- `c8s allowlist` can also use a router in mode `ta`. For that URL keep
+  the router's pins and verify discovery.
+
 ## Entries with exits need a pinned env
 
 From this release, an entry that declares `egress` must pin every container's
