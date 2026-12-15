@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/readutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/routes"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/types"
 )
@@ -615,12 +616,12 @@ func (p *Proxy) Forward(outer *http.Request, req types.TunnelRequest, bound Bind
 		if res.StatusCode == http.StatusSwitchingProtocols {
 			return errors.New("backend switched protocols on a tunnelled request")
 		}
-		b, err := io.ReadAll(io.LimitReader(res.Body, MaxTunnelResponseBytes+1))
+		b, err := readutil.ReadAll(res.Body, MaxTunnelResponseBytes)
+		if errors.Is(err, readutil.ErrTooLarge) {
+			return fmt.Errorf("response exceeds %d bytes", MaxTunnelResponseBytes)
+		}
 		if err != nil {
 			return err
-		}
-		if len(b) > MaxTunnelResponseBytes {
-			return fmt.Errorf("response exceeds %d bytes", MaxTunnelResponseBytes)
 		}
 		body = b
 		res.Body = http.NoBody

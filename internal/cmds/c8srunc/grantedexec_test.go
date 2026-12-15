@@ -269,3 +269,13 @@ func TestGrantedExecDeniesEverythingElse(t *testing.T) {
 		})
 	}
 }
+
+func TestReadProcessRejectsOversizedFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "process.json")
+	if err := os.WriteFile(path, bytes.Repeat([]byte(" "), maxProcessSize+1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readProcess(path); err == nil || !strings.Contains(err.Error(), "too large") {
+		t.Fatalf("readProcess(oversized) = %v, want too large error", err)
+	}
+}

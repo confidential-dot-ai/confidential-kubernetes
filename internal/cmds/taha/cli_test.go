@@ -821,3 +821,63 @@ func TestACacheOfAnotherFormatIsReadAgain(t *testing.T) {
 		t.Fatalf("after a cache of another format, the read was sent %d entries, want the whole chain of %d", got, n)
 	}
 }
+
+func TestSubmitOversizedAndTruncatedAnswers(t *testing.T) {
+	e := cdschain.Entry{
+		Body: []byte(`{"v":1,"cluster":"lane","seq":1}`),
+		Sig:  "x",
+	}
+	oversized := bytes.Repeat([]byte("a"), (1<<20)+1)
+	for _, tc := range []struct {
+		name         string
+		code         int
+		notConfirmed bool
+		headMoved    bool
+	}{
+		{"200 oversized", http.StatusOK, true, false},
+		{"409 oversized", http.StatusConflict, false, true},
+		{"400 oversized", http.StatusBadRequest, false, false},
+		{"503 oversized", http.StatusServiceUnavailable, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tc.code)
+				_, _ = w.Write(oversized)
+			}))
+			defer srv.Close()
+			_, err := Submit(context.Background(), srv.Client(), srv.URL, e)
+			if err == nil {
+				t.Fatal("oversized answer succeeded")
+			}
+			if errors.Is(err, ErrNotConfirmed) != tc.notConfirmed {
+				t.Errorf("ErrNotConfirmed = %v, want %v: %v", errors.Is(err, ErrNotConfirmed), tc.notConfirmed, err)
+			}
+			if errors.Is(err, errHeadMoved) != tc.headMoved {
+				t.Errorf("errHeadMoved = %v, want %v: %v", errors.Is(err, errHeadMoved), tc.headMoved, err)
+			}
+			if len(err.Error()) > 1024 {
+				t.Errorf("oversized error echoed body (%d bytes)", len(err.Error()))
+			}
+		})
+	}
+
+	t.Run("409 truncated body is unconfirmed", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Length", "100")
+			w.WriteHeader(http.StatusConflict)
+			_, _ = w.Write([]byte("partial"))
+			w.(http.Flusher).Flush()
+			conn, _, err := w.(http.Hijacker).Hijack()
+			if err != nil {
+				t.Errorf("hijack: %v", err)
+				return
+			}
+			_ = conn.Close()
+		}))
+		defer srv.Close()
+		_, err := Submit(context.Background(), srv.Client(), srv.URL, e)
+		if !errors.Is(err, ErrNotConfirmed) || errors.Is(err, errHeadMoved) || !strings.Contains(err.Error(), "broke off") {
+			t.Fatalf("truncated 409 = %v, want broke-off ErrNotConfirmed without errHeadMoved", err)
+		}
+	})
+}

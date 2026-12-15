@@ -6,9 +6,9 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/readutil"
 	haapi "github.com/confidential-dot-ai/confidential-kubernetes/internal/taha"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/allowlist"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/cdschain"
@@ -45,12 +45,12 @@ func readPreparedPolicy(path, digest string) ([]byte, error) {
 		return nil, err
 	}
 	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, maxPolicyBytes+1))
+	data, err := readutil.ReadAll(f, maxPolicyBytes)
+	if errors.Is(err, readutil.ErrTooLarge) {
+		return nil, fmt.Errorf("policy exceeds %d bytes", maxPolicyBytes)
+	}
 	if err != nil {
 		return nil, err
-	}
-	if len(data) > maxPolicyBytes {
-		return nil, fmt.Errorf("policy exceeds %d bytes", maxPolicyBytes)
 	}
 	if cdschain.Hash(sha256.Sum256(data)) != expected {
 		return nil, errors.New("policy file does not match --policy-sha256")
@@ -75,7 +75,10 @@ func readSubmittedPolicy(path string, target policyTarget) ([]byte, cdschain.Ent
 		return nil, cdschain.Entry{}, err
 	}
 	defer f.Close()
-	encoded, err := io.ReadAll(io.LimitReader(f, cdschain.MaxEntryBytes+1))
+	encoded, err := readutil.ReadAll(f, cdschain.MaxEntryBytes)
+	if errors.Is(err, readutil.ErrTooLarge) {
+		return nil, cdschain.Entry{}, fmt.Errorf("entry exceeds %d bytes", cdschain.MaxEntryBytes)
+	}
 	if err != nil {
 		return nil, cdschain.Entry{}, err
 	}

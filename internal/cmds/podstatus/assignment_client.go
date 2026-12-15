@@ -8,7 +8,6 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 
@@ -16,6 +15,7 @@ import (
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/podassign"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/podlaunch"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/readutil"
 )
 
 var ErrAlreadyAssigned = errors.New("guest already holds a Pod")
@@ -119,12 +119,12 @@ func (t *AssignmentTarget) Send(ctx context.Context, data []byte) (string, error
 		return "", fmt.Errorf("send assignment: %w", err)
 	}
 	defer response.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(response.Body, 4097))
+	body, err := readutil.ReadAll(response.Body, 4096)
+	if errors.Is(err, readutil.ErrTooLarge) {
+		return "", errors.New("assignment response exceeds size limit")
+	}
 	if err != nil {
 		return "", err
-	}
-	if len(body) > 4096 {
-		return "", errors.New("assignment response exceeds size limit")
 	}
 	if response.StatusCode == http.StatusConflict {
 		var held struct {
