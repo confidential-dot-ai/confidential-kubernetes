@@ -40,6 +40,9 @@ func podNetNS(t *testing.T, fn func(netnsPath string) error) {
 	requireNamespace(t)
 	result := make(chan error, 1)
 	go func() {
+		// A t.Fatal or t.Skip in fn ends this goroutine, not the test's:
+		// the close lets the test return with what fn recorded.
+		defer close(result)
 		runtime.LockOSThread() // never unlocked: the thread dies with this goroutine
 		result <- inOwnNetNS(fn)
 	}()
