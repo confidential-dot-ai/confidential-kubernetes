@@ -294,7 +294,7 @@ The clients that do this: get-cert, the sidecars, allowlist-proxy, ta-attest and
 | command | does |
 |---|---|
 | `status` | every replica's status |
-| `genesis --cluster --version` | signs entry 0 (`--image-policy-file` pins the replicas and is the first accepted build) |
+| `genesis --cluster --version` | signs entry 0 (`--image-policy-file`, read once, pins the replicas and is the first accepted build) |
 | `prepare-policy --cluster --genesis --expect-head --file --policy-sha256 --out` | signs a reviewed canonical policy into a new native entry file without submitting it |
 | `verify-policy --cluster --genesis --expect-head --file --policy-sha256` | checks a signed successor against the reviewed policy digest and current attested head without submitting it |
 | `submit-policy --cluster --genesis --expect-head --file` | submits a prepared policy entry unchanged, without an operator private key |

@@ -20,6 +20,10 @@ changes from the commit history between their tags.
   store or a peer in which the operator keys name a measured Pod launch key.
   Before, it refused only an `operator-keys` entry submitted to it.
   [docs/ta-ha.md](docs/ta-ha.md#failures) describes what a replica does then.
+- `c8s ta ha genesis` verifies every replica against the `--image-policy-file`
+  document it records in entry 0. Before, it read the file again for each
+  connection, so a file replaced while the command ran could let entry 0
+  accept a build other than the one the replicas were checked against.
 
 ## [0.140.0] - 2026-12-12
 

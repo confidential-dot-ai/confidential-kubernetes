@@ -56,8 +56,10 @@ node launch documents pin it.`,
 }
 
 // genesis signs entry 0 over the genesis-pending replicas at urls, accepting
-// pin at version, posts it to the first and records it.
+// pin at version, posts it to the first and records it. The replicas are
+// verified against pin itself, so entry 0 accepts the build they were held to.
 func (o *options) genesis(ctx context.Context, out io.Writer, urls []string, cluster, version string, pin []byte, extraKeys string) error {
+	o.PinDocument = pin
 	key, err := o.OperatorPrivateKey()
 	if err != nil {
 		return err
