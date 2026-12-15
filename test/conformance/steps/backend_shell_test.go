@@ -64,7 +64,7 @@ func TestRoutesPut(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		// reads are the answers of successive `rt show --raw`: a manifest,
-		// "empty", or "fail".
+		// "empty", "fail", or "partial" (half a manifest, then a failure).
 		reads      []string
 		replicaSet bool
 		wantStatus int
@@ -79,6 +79,8 @@ func TestRoutesPut(t *testing.T) {
 		{name: "a read that recovers on its last try", replicaSet: true, reads: []string{"fail", "fail", "fail", "fail", stored}, wantReads: 5,
 			wantHosts: []string{"app.ns.c8s.test", "collector.c8s.test"}},
 		{name: "a read that never recovers", replicaSet: true, reads: []string{"fail", "fail", "fail", "fail", "fail", "fail"}, wantReads: 5,
+			wantStatus: 1},
+		{name: "a partial read that never recovers", replicaSet: true, reads: []string{"partial", "partial", "partial", "partial", "partial"}, wantReads: 5,
 			wantStatus: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -107,6 +109,7 @@ rt() {
         case "$r" in
         empty) echo "no route manifest stored" >&2; return 1 ;;
         fail) echo "quorum lost" >&2; return 1 ;;
+        partial) echo "{\"revision\":1,\"hosts\":{"; echo "stream reset" >&2; return 1 ;;
         *) printf '%s\n' "$r" ;;
         esac ;;
     put) cp "$2" put.json ;;
@@ -152,7 +155,7 @@ DIAL='Error from server: Get "https://10.0.0.1:10250/containerLogs/r/p/ta-attest
 kubectl() {
     case "$*" in
     *"get deploy"*) echo '{"spec":{"selector":{"matchLabels":{"app":"r"}}}}' ;;
-    *"get pods"*) echo "pod/a pod/b" ;;
+    *"get pods"*) case "$PODS" in fail) echo "forbidden" >&2; return 1 ;; none) ;; *) echo "pod/a pod/b" ;; esac ;;
     *"logs pod/a"*) if [ "$A" = dial ]; then echo "$DIAL"; return 1; else echo "backend request failed host=a"; fi ;;
     *"logs pod/b"*) if [ "$B" = dial ]; then echo "$DIAL"; return 1; else echo "backend request failed host=b"; fi ;;
     esac
@@ -162,7 +165,7 @@ kubectl() {
 		t.Skip("no jq")
 	}
 	for _, tc := range []struct {
-		a, b       string
+		pods, a, b string // pods: "fail", "none", or two pods
 		wantStatus int
 		// wantLines are the pods whose log line comes back.
 		wantLines []string
@@ -171,9 +174,11 @@ kubectl() {
 		{a: "ok", b: "dial", wantLines: []string{"a"}},
 		{a: "dial", b: "ok", wantLines: []string{"b"}},
 		{a: "ok", b: "ok", wantLines: []string{"a", "b"}},
+		{pods: "fail", wantStatus: 1},
+		{pods: "none"},
 	} {
-		t.Run(tc.a+"-"+tc.b, func(t *testing.T) {
-			out, status := runShell(t, t.TempDir(), "A="+tc.a+" B="+tc.b+"\n"+script)
+		t.Run(tc.pods+"-"+tc.a+"-"+tc.b, func(t *testing.T) {
+			out, status := runShell(t, t.TempDir(), "PODS="+tc.pods+" A="+tc.a+" B="+tc.b+"\n"+script)
 			if status != tc.wantStatus {
 				t.Fatalf("status %d, want %d:\n%s", status, tc.wantStatus, out)
 			}
