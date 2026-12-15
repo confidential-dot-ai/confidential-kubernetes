@@ -74,11 +74,21 @@ jobs:
 
   lint:
     name: Lint
-    runs-on: ubuntu-latest
+    # Measurement only: this pull request alone runs here, never a push, merge
+    # queue group or fork.
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'ci/measure-ci-on-cloud-tdx' && 'cloud-tdx' || 'ubuntu-latest' }}
     needs: changes
     if: needs.changes.outputs.relevant == 'true'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # Measurement only: the Cloud runner is the actions-runner image, which
+      # lacks what a hosted runner brings.
+      - name: Install the tools a hosted runner brings
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends make gcc libc6-dev curl ca-certificates
 
       - uses: ./.github/actions/setup-go-c8s
 
@@ -114,7 +124,9 @@ jobs:
 
   test:
     name: Build & Test
-    runs-on: ubuntu-latest
+    # Measurement only: this pull request alone runs here, never a push, merge
+    # queue group or fork.
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'ci/measure-ci-on-cloud-tdx' && 'cloud-tdx' || 'ubuntu-latest' }}
     needs: changes
     if: needs.changes.outputs.relevant == 'true'
     permissions:
@@ -126,6 +138,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      # Measurement only: the Cloud runner is the actions-runner image, which
+      # lacks what a hosted runner brings.
+      - name: Install the tools a hosted runner brings
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends make gcc libc6-dev curl ca-certificates python3 jq \
+            iptables nftables erofs-utils cryptsetup-bin
+      - name: Keep temporary files in the work folder
+        run: echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
 
       - uses: ./.github/actions/setup-go-c8s
         with:
@@ -184,13 +207,6 @@ jobs:
             echo "testing code is in the dep graph of the c8s_node binary" >&2
             exit 1
           fi
-
-      # The cw-guard rule assertions resolve through iptables-translate;
-      # C8S_REQUIRE_IPTABLES_TRANSLATE fails the job if it is missing. The pod
-      # ruleset golden is checked with nft. The volume build tests run the real
-      # mkfs.erofs and veritysetup, and skip without them.
-      - name: Install iptables, nftables and the volume build tools
-        run: sudo apt-get update && sudo apt-get install -y iptables nftables erofs-utils cryptsetup-bin
 
       - name: Test
         env:
@@ -281,11 +297,24 @@ jobs:
 
   coverage:
     name: Coverage gate
-    runs-on: ubuntu-latest
+    # Measurement only: this pull request alone runs here, never a push, merge
+    # queue group or fork.
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'ci/measure-ci-on-cloud-tdx' && 'cloud-tdx' || 'ubuntu-latest' }}
     needs: changes
     if: needs.changes.outputs.relevant == 'true'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # Measurement only: the Cloud runner is the actions-runner image, which
+      # lacks what a hosted runner brings.
+      - name: Install the tools a hosted runner brings
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends make gcc libc6-dev curl ca-certificates nftables python3 git \
+            cryptsetup-bin e2fsprogs
+      - name: Keep temporary files in the work folder
+        run: echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
 
       - uses: ./.github/actions/setup-go-c8s
 
@@ -295,14 +324,6 @@ jobs:
 
       - name: Measure coverage
         run: ./scripts/coverage-gate.sh run head.out
-
-      # Verity provenance depends on real kernel ioctls, dm-verity tables and
-      # inode bind mounts. Include these tests in the measured profile rather
-      # than skipping their successful paths on the runner's writable root.
-      - name: Install kernel verity test tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends cryptsetup-bin e2fsprogs
 
       - name: Measure kernel verity coverage
         run: ./scripts/coverage-gate.sh kernel head.out
