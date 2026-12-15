@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	corev1 "k8s.io/api/core/v1"
 )
 
 // renderLibFixture renders a temporary chart depending on c8s-lib with the given template body.
@@ -103,5 +105,99 @@ func TestLibAttestationApiImageNamesValuePathOnMissingRef(t *testing.T) {
 	want := "attestationApi.image.tag or attestationApi.image.digest is required"
 	if err == nil || !strings.Contains(out, want) {
 		t.Fatalf("missing attestationApi.image ref: err=%v, want %q\n%s", err, want, out)
+	}
+}
+
+func TestLibVolumedHelpersRejectInvalidInputs(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		template string
+		wantErr  string
+	}{
+		{
+			name:     "empty args",
+			template: `{{ include "c8s.volumedContainer" (dict "root" . "args" list) }}`,
+			wantErr:  "c8s.volumedContainer requires a non-empty string list in args",
+		},
+		{
+			name:     "non-string arg",
+			template: `{{ include "c8s.volumedContainer" (dict "root" . "args" (list "--max-mounts" 64)) }}`,
+			wantErr:  "c8s.volumedContainer args must be strings",
+		},
+		{
+			name:     "blank resources",
+			template: `{{ include "c8s.volumedContainer" (dict "root" . "args" (list "--state-dir=/var/lib/c8s/volumed") "resources" "   ") }}`,
+			wantErr:  "c8s.volumedContainer resources must be a non-empty YAML string",
+		},
+		{
+			name:     "invalid socketDirType",
+			template: `{{ include "c8s.volumedVolumes" (dict "root" . "socketDirType" "Socket") }}`,
+			wantErr:  "c8s.volumedVolumes socketDirType must be Directory or DirectoryOrCreate",
+		},
+		{
+			name:     "non-string socketDirType",
+			template: `{{ include "c8s.volumedVolumes" (dict "root" . "socketDirType" 65) }}`,
+			wantErr:  "got int (65)",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			out, err := renderLibFixture(t, tc.template)
+			if err == nil || !strings.Contains(out, tc.wantErr) {
+				t.Fatalf("%s: err=%v, want %q\n%s", tc.name, err, tc.wantErr, out)
+			}
+		})
+	}
+}
+
+func TestVolumedLaneSpecificResourcesAndSocketDirType(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name           string
+		render         func(t *testing.T, args ...string) (string, error)
+		args           []string
+		wantResources  bool
+		wantSocketType corev1.HostPathType
+	}{
+		{
+			name:           "cloud",
+			render:         helmTemplate,
+			args:           []string{"--set", "volumed.enabled=true"},
+			wantResources:  true,
+			wantSocketType: corev1.HostPathDirectoryOrCreate,
+		},
+		{
+			name:           "worker",
+			render:         helmTemplateWorker,
+			wantResources:  false,
+			wantSocketType: corev1.HostPathDirectory,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			out, err := tc.render(t, tc.args...)
+			if err != nil {
+				t.Fatalf("helm template: %v\n%s", err, out)
+			}
+			pod := renderedDaemonSet(t, out, "c8s-volumed").Spec.Template.Spec
+			if len(pod.Containers) != 1 {
+				t.Fatalf("volumed containers = %d, want 1", len(pod.Containers))
+			}
+			res := pod.Containers[0].Resources
+			hasResources := len(res.Requests) > 0 && len(res.Limits) > 0
+			if hasResources != tc.wantResources {
+				t.Errorf("volumed hasResources = %v (requests=%v limits=%v), want %v", hasResources, res.Requests, res.Limits, tc.wantResources)
+			}
+			var gotType corev1.HostPathType
+			for _, v := range pod.Volumes {
+				if v.Name == "inventory-socket-dir" && v.HostPath != nil && v.HostPath.Type != nil {
+					gotType = *v.HostPath.Type
+				}
+			}
+			if gotType != tc.wantSocketType {
+				t.Errorf("inventory-socket-dir hostPath.type = %q, want %q", gotType, tc.wantSocketType)
+			}
+		})
 	}
 }

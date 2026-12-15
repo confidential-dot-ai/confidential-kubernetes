@@ -13,7 +13,8 @@ one template file and links back to it.
 | [Component table](components/README.md) | [_components.tpl](../templates/_components.tpl) | The component images and the router's nginx pin |
 | [Images](images/README.md) | [_images.tpl](../templates/_images.tpl) | Image references and pull secrets |
 | [Mesh endpoint](mesh/README.md) | [_mesh.tpl](../templates/_mesh.tpl) | The member pod's mesh endpoint and its probes |
-| [Router](router/README.md) | [_router.tpl](../templates/_router.tpl) | The router's nginx files, ports, containers and shared manifests |
+| [Router](router/README.md) | [_router.tpl](../templates/_router.tpl) | The router's nginx files, ports, containers, pod volumes, security context and shared manifests |
+| [Volumed](volumed/README.md) | [_volumed.tpl](../templates/_volumed.tpl) | Shared volumed container, host paths and hostPath volumes |
 
 Keep purpose and invariant comments beside the template; keep longer contracts
 and cross-template coordination notes in these references. Documentation lives

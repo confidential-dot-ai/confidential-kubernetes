@@ -99,11 +99,11 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- end -}}
 
 {{/*
-The router pod's nginx, ta-attest and allowlist-proxy containers. Takes:
+The router pod's nginx, ta-attest and allowlist-proxy containers. Expects pod
+volumes c8s-certs, discovery, nginx-config, nginx-cache, nginx-tmp,
+nginx-tunnel-body, kube-api-access-router, attestation-api-socket and
+workload-claims. Takes:
   root
-  allowlistProxyMounts  the proxy's mounts of the attestation-api it verifies the Trust Authority through, as YAML
-  attestationApiMounts  ta-attest's mounts of the attestation-api it attests through, as YAML
-  attestationApiURL     the attestation-api URL a credentials-role container of this pod dials
   certificateMounts     nginx's mounts of the certificates it serves beside the mesh leaf
   taAttestArgs          ta-attest's argv after the entrypoint
   taAttestMounts        the mounts taAttestArgs names beside the mesh leaf and attestation-api
@@ -183,7 +183,7 @@ The router pod's nginx, ta-attest and allowlist-proxy containers. Takes:
     - name: kube-api-access-router
       mountPath: /var/run/secrets/kubernetes.io/serviceaccount
       readOnly: true
-    {{- .attestationApiMounts | nindent 4 }}
+    {{- include "c8s.attestationApiSocketMount" $root | nindent 4 }}
     {{- with .taAttestMounts }}
     {{- toYaml . | nindent 4 }}
     {{- end }}
@@ -199,15 +199,20 @@ The router pod's nginx, ta-attest and allowlist-proxy containers. Takes:
       drop:
         - ALL
 {{- /* It verifies the Trust Authority's armTLS evidence before proxying /allowlist, the
-       second trust hop behind nginx. */}}
+       second trust hop behind nginx. Holds the credentials role, so the node
+       hands it the Trust Authority endpoint and pins (cmdsutil.ResolveTAURL,
+       cmdsutil.ResolveTAPins). */}}
 - name: allowlist-proxy
   image: {{ include "c8s.image" $root }}
   imagePullPolicy: IfNotPresent
   command: {{ include "c8s.entrypoint" (dict "root" $root "valuePath" "image") }}
   args:
-    {{- include "router.allowlistProxyArgs" (dict "root" $root "attestationApiURL" .attestationApiURL) | fromJsonArray | toYaml | nindent 4 }}
+    - allowlist-proxy
+    - --host=127.0.0.1
+    - --port={{ include "router.allowlistProxyPort" $root }}
+    - --attestation-api-url={{ include "c8s.inventoryAttestationApiURL" $root }}
   volumeMounts:
-    {{- .allowlistProxyMounts | nindent 4 }}
+    {{- include "router.inventoryMount" $root | nindent 4 }}
     {{- with .sandboxGateMounts }}
     {{- . | nindent 4 }}
     {{- end }}
@@ -221,14 +226,6 @@ The router pod's nginx, ta-attest and allowlist-proxy containers. Takes:
     capabilities:
       drop:
         - ALL
-{{- end -}}
-
-{{/* The proxy holds the credentials role, so the node hands it the one Trust Authority
-     its pod may reach and the pins to verify it with, and refuses an argument
-     naming either (cmdsutil.ResolveTAURL, cmdsutil.ResolveTAPins).
-     Takes root and attestationApiURL. */}}
-{{- define "router.allowlistProxyArgs" -}}
-{{- list "allowlist-proxy" "--host=127.0.0.1" (printf "--port=%s" (include "router.allowlistProxyPort" .root)) (printf "--attestation-api-url=%s" .attestationApiURL) | toJson -}}
 {{- end -}}
 
 {{/* The router's ServiceAccount volume, with the sources the ServiceAccount
@@ -299,6 +296,40 @@ subjects:
 - name: workload-claims
   mountPath: {{ include "c8s.inventoryDir" . }}
   readOnly: true
+{{- end -}}
+
+{{- define "router.memoryVolumes" -}}
+- name: discovery
+  emptyDir:
+    medium: Memory
+    sizeLimit: 1Mi
+- name: nginx-cache
+  emptyDir:
+    medium: Memory
+    sizeLimit: 16Mi
+- name: nginx-tmp
+  emptyDir:
+    medium: Memory
+    sizeLimit: 16Mi
+- name: nginx-tunnel-body
+  emptyDir:
+    medium: Memory
+    sizeLimit: 8Gi
+{{- end -}}
+
+{{- define "router.workloadClaimsVolume" -}}
+- name: workload-claims
+  hostPath:
+    path: {{ include "c8s.nodeRuntimeDir" . }}
+    type: Directory
+{{- end -}}
+
+{{- define "router.podSecurityContext" -}}
+runAsNonRoot: true
+fsGroup: {{ include "c8s.certFsGroup" "" }}
+supplementalGroups: [{{ include "c8s.nodeSocketGID" . }}]
+seccompProfile:
+  type: RuntimeDefault
 {{- end -}}
 
 {{/* Privileged PSA: the router mounts the node's inventory and attestation-api sockets. */}}

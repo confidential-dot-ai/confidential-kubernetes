@@ -18,8 +18,18 @@ so no manifest route is selected under them.
 
 `c8s.routerContainers` renders the pod's nginx, ta-attest and allowlist-proxy
 containers from the lane's parameters, which the template's own header lists.
+It mounts `c8s.attestationApiSocketMount` on `ta-attest` and
+`router.inventoryMount` on `allowlist-proxy`, and wires `allowlist-proxy` to
+`c8s.inventoryAttestationApiURL`.
 Each chart renders `router.podSpec` around them and names the directory its
 nginx reads the files from.
+
+`router.memoryVolumes` renders the four memory-backed `emptyDir` volumes shared
+by both charts (`discovery` `1Mi`, `nginx-cache` `16Mi`, `nginx-tmp` `16Mi`,
+`nginx-tunnel-body` `8Gi`), `router.workloadClaimsVolume` renders the
+`workload-claims` `Directory` hostPath volume for `c8s.nodeRuntimeDir`, and
+`router.podSecurityContext` renders the pod-level non-root `securityContext`
+with `c8s.certFsGroup` and `c8s.nodeSocketGID`.
 
 `router.podReader` is the router's ServiceAccount, in the router namespace,
 with a ClusterRole that lists and watches pods. ta-attest resolves the agent a

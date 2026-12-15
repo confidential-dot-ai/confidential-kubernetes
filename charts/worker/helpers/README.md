@@ -8,6 +8,7 @@ live in [the c8s-lib chart](../../lib/helpers/README.md).
 | --- | --- |
 | [_allowlist.tpl](../templates/_allowlist.tpl) | The component workloads this chart runs and the seed its Trust Authority (TA) serves |
 | [cluster/_router.tpl](../templates/cluster/_router.tpl) | The worker front door's pod spec, its ACME sidecar, argv and mounts |
+| [cluster/_volumed.tpl](../templates/cluster/_volumed.tpl) | The worker volumed pod spec around `c8s-lib`'s shared container and volumes |
 
 `router.publicPorts` publishes nginx's HTTPS port on host port 443, the ACME
 HTTP-01 port on 80, and their PROXY protocol twins on 8444 and 8081.
