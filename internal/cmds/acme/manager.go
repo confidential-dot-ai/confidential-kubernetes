@@ -10,13 +10,11 @@ import (
 	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/json"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"maps"
-	"math/big"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -263,7 +261,7 @@ func (m *manager) bootstrap() error {
 	if err != nil {
 		return err
 	}
-	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
+	serial, err := certutil.GenerateSerial()
 	if err != nil {
 		return err
 	}
@@ -290,7 +288,7 @@ func (m *manager) bootstrap() error {
 	if err := fileutil.WriteAtomic(m.keyPath(), keyPEM, keyMode); err != nil {
 		return fmt.Errorf("write bootstrap key: %w", err)
 	}
-	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	certPEM := certutil.EncodeCertPEM(der)
 	if err := fileutil.WriteAtomic(m.certPath(), certPEM, 0o644); err != nil {
 		return fmt.Errorf("write bootstrap certificate: %w", err)
 	}
@@ -466,7 +464,7 @@ func (m *manager) issueDomains(ctx context.Context, domains []string) error {
 	}
 	var chainPEM []byte
 	for _, der := range ders {
-		chainPEM = append(chainPEM, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})...)
+		chainPEM = append(chainPEM, certutil.EncodeCertPEM(der)...)
 	}
 	keyPEM, err := certutil.MarshalECKeyPEM(key)
 	if err != nil {

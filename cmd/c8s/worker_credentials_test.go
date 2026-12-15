@@ -170,6 +170,34 @@ func TestCheckIssuedRefusesAnotherKey(t *testing.T) {
 	}
 }
 
+func TestCheckIssuedValidatesFirstCertificateBlock(t *testing.T) {
+	mine, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	goodTmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: operatorUser}, NotAfter: time.Now().Add(time.Hour)}
+	goodDER, err := x509.CreateCertificate(rand.Reader, goodTmpl, goodTmpl, &mine.PublicKey, mine)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rogueTmpl := &x509.Certificate{SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: "admin", Organization: []string{"system:masters"}}, NotAfter: time.Now().Add(time.Hour)}
+	rogueDER, err := x509.CreateCertificate(rand.Reader, rogueTmpl, rogueTmpl, &other.PublicKey, other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	smuggled := append(
+		pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: goodDER}),
+		pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: rogueDER})...,
+	)
+	if err := checkIssued(smuggled, mine, operatorUser); err == nil {
+		t.Fatal("accepted a mislabeled leading block hiding a CERTIFICATE for another key")
+	}
+}
+
 // The admin kubeconfig's current cluster comes with its CA file inline.
 func TestKubeconfigClusterInlinesItsCA(t *testing.T) {
 	dir := t.TempDir()

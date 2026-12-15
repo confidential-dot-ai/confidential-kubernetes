@@ -136,6 +136,18 @@ func EncodeCertPEM(certDER []byte) []byte {
 	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certDER})
 }
 
+// EncodePEMCertificates encodes certs as concatenated CERTIFICATE PEM blocks.
+func EncodePEMCertificates(certs []*x509.Certificate) []byte {
+	var out []byte
+	for _, cert := range certs {
+		if cert == nil || len(cert.Raw) == 0 {
+			continue
+		}
+		out = append(out, EncodeCertPEM(cert.Raw)...)
+	}
+	return out
+}
+
 // MarshalECKeyPEM marshals an EC private key to PKCS#8 PEM format.
 // PKCS#8 ("PRIVATE KEY" header) is what Trust Authority and the rest of the stack
 // expect; SEC 1 ("EC PRIVATE KEY") fails to parse with x509.ParsePKCS8PrivateKey.
@@ -244,8 +256,11 @@ func NewJSONLoggerTo(w io.Writer, levelStr string) (*slog.Logger, error) {
 	return slog.New(slog.NewJSONHandler(w, &slog.HandlerOptions{Level: level})), nil
 }
 
+// ErrNoCertificates reports that PEM input does not contain a CERTIFICATE block.
+var ErrNoCertificates = errors.New("no CERTIFICATE blocks found")
+
 // ParsePEMCertificates parses all CERTIFICATE PEM blocks from data and returns
-// the parsed certificates. It returns an error if no certificate blocks are found.
+// the parsed certificates. It returns ErrNoCertificates if data does not contain one.
 func ParsePEMCertificates(data []byte) ([]*x509.Certificate, error) {
 	var certs []*x509.Certificate
 	rest := data
@@ -265,7 +280,7 @@ func ParsePEMCertificates(data []byte) ([]*x509.Certificate, error) {
 		certs = append(certs, cert)
 	}
 	if len(certs) == 0 {
-		return nil, fmt.Errorf("no CERTIFICATE blocks found")
+		return nil, ErrNoCertificates
 	}
 	return certs, nil
 }

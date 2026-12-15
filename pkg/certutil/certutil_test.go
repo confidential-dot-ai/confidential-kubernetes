@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -94,6 +95,36 @@ func TestEncodeCertPEMRoundTrip(t *testing.T) {
 	}
 	if string(block.Bytes) != string(der) {
 		t.Error("round-tripped DER differs")
+	}
+}
+
+func TestEncodePEMCertificates(t *testing.T) {
+	if got := EncodePEMCertificates(nil); len(got) != 0 {
+		t.Fatalf("empty slice encoded %d bytes, want 0", len(got))
+	}
+	if got := EncodePEMCertificates([]*x509.Certificate{nil, {}}); len(got) != 0 {
+		t.Fatalf("nil/empty certs encoded %d bytes, want 0", len(got))
+	}
+
+	c1, der1 := selfSigned(t, "one", time.Now().Add(time.Hour))
+	c2, der2 := selfSigned(t, "two", time.Now().Add(time.Hour))
+
+	single := EncodePEMCertificates([]*x509.Certificate{c1})
+	if !bytes.Equal(single, EncodeCertPEM(der1)) {
+		t.Fatal("single-certificate encoding differs from EncodeCertPEM")
+	}
+
+	bundle := EncodePEMCertificates([]*x509.Certificate{c1, c2})
+	want := append(EncodeCertPEM(der1), EncodeCertPEM(der2)...)
+	if !bytes.Equal(bundle, want) {
+		t.Fatal("multi-certificate encoding differs from concatenated EncodeCertPEM")
+	}
+	parsed, err := ParsePEMCertificates(bundle)
+	if err != nil {
+		t.Fatalf("ParsePEMCertificates: %v", err)
+	}
+	if len(parsed) != 2 || !bytes.Equal(parsed[0].Raw, der1) || !bytes.Equal(parsed[1].Raw, der2) {
+		t.Fatalf("round-tripped %d certs, want [one, two]", len(parsed))
 	}
 }
 
@@ -309,8 +340,8 @@ func TestParsePEMCertificates(t *testing.T) {
 		t.Fatalf("got %d certs, want 2", len(certs))
 	}
 
-	if _, err := ParsePEMCertificates([]byte("no blocks here")); err == nil {
-		t.Fatal("expected error for no CERTIFICATE blocks")
+	if _, err := ParsePEMCertificates([]byte("no blocks here")); !errors.Is(err, ErrNoCertificates) {
+		t.Fatalf("err = %v, want ErrNoCertificates", err)
 	}
 
 	t.Run("leading non-certificate block", func(t *testing.T) {

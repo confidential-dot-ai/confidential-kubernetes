@@ -8,11 +8,9 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
-	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -795,7 +793,6 @@ func buildDiscoveryDocument(cfg config, result attestclient.CertificateResult) (
 	if err != nil {
 		return types.DiscoveryDocument{}, fmt.Errorf("parse issued certificate for discovery: %w", err)
 	}
-	fingerprint := sha256.Sum256(cert.Raw)
 	hostname := cfg.DiscoveryPublicTLSHostname
 	if hostname == "" {
 		hostname = cfg.SAN
@@ -810,7 +807,7 @@ func buildDiscoveryDocument(cfg config, result attestclient.CertificateResult) (
 		},
 		TATLS: types.TATLSDiscovery{
 			CertificatePEM:    result.Certificate,
-			CertificateSHA256: hex.EncodeToString(fingerprint[:]),
+			CertificateSHA256: certutil.CertFingerprint(cert.Raw),
 			CertificateURL:    cfg.DiscoveryTACertURL,
 			MeshCAURL:         cfg.DiscoveryMeshCAURL,
 		},
