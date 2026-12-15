@@ -85,3 +85,18 @@ func TestAssignmentStoreLoadRefusesMalformedRecords(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestAssignmentStoreLoadRejectsDuplicateKeys(t *testing.T) {
+	root := assignmentTestRoot(t)
+	store, err := lockAssignmentStore(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	if err := os.WriteFile(filepath.Join(root.Name(), assignmentRecordName), []byte(`{"version":1,"version":1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if record, err := store.Load(); err == nil || record != nil || !strings.Contains(err.Error(), "invalid assignment record") {
+		t.Fatalf("loaded %v, %v; want invalid assignment record", record, err)
+	}
+}

@@ -626,10 +626,5 @@ func parseEach(pems []string) ([]*ecdsa.PublicKey, error) {
 // DecodeStrict refuses duplicate keys, unknown fields and trailing data, so a
 // signer and a verifier never read one byte string two ways.
 func DecodeStrict(data []byte, v any) error {
-	if err := strictjson.Validate(data); err != nil {
-		return err
-	}
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.DisallowUnknownFields()
-	return dec.Decode(v)
+	return strictjson.Unmarshal(data, v)
 }

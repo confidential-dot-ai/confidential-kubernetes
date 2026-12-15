@@ -14,9 +14,8 @@ import (
 	"crypto/ecdsa"
 	"crypto/sha512"
 	"encoding/hex"
-	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
 	"os"
 	"strings"
 
@@ -27,6 +26,7 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/cmdsutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/readutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/registrymirror"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/strictjson"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/yamlutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/armtls"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/cdschain"
@@ -245,15 +245,12 @@ func LoadStaged(path string) (*Document, error) {
 	if err != nil {
 		return nil, err
 	}
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.DisallowUnknownFields()
 	var doc Document
-	if err := dec.Decode(&doc); err != nil {
+	if err := strictjson.Unmarshal(data, &doc); err != nil {
+		if errors.Is(err, strictjson.ErrTrailingData) {
+			return nil, fmt.Errorf("staged launch configuration contains trailing data")
+		}
 		return nil, fmt.Errorf("decode staged launch configuration: %w", err)
-	}
-	var extra any
-	if err := dec.Decode(&extra); err != io.EOF {
-		return nil, fmt.Errorf("staged launch configuration contains trailing data")
 	}
 	if err := doc.validate(); err != nil {
 		return nil, err

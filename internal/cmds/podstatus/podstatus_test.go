@@ -10,6 +10,7 @@ import (
 	"crypto/sha512"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
@@ -882,5 +883,25 @@ func TestAnAnswerOverTheLimitIsRefused(t *testing.T) {
 	}
 	if _, err := kubeletPods(kubelet.URL, certFile)(t.Context()); !errors.Is(err, readutil.ErrTooLarge) {
 		t.Fatalf("kubelet /pods: %v", err)
+	}
+}
+
+func TestEvidenceRouteRejectsNonStrictNonceRequest(t *testing.T) {
+	h := Handler{Evidence: func(context.Context, []byte) ([]byte, error) { return []byte(`{"platform":"tdx"}`), nil }}
+	nonce := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32))
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{name: "unknown field", body: `{"nonce":"` + nonce + `","extra":1}`},
+		{name: "duplicate key", body: `{"nonce":"` + nonce + `","nonce":"` + nonce + `"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, EvidencePath, strings.NewReader(tc.body)))
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("status = %d, want %d", rec.Code, http.StatusBadRequest)
+			}
+		})
 	}
 }

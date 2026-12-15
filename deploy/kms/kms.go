@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -19,6 +18,7 @@ import (
 	"time"
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/readutil"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/strictjson"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/secretbroker"
 )
 
@@ -78,9 +78,7 @@ func newClientDocument(key ed25519.PrivateKey) ([]byte, error) {
 // verifyClientDocument returns the client key a document is signed by.
 func verifyClientDocument(raw []byte) (string, error) {
 	var d clientDoc
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&d); err != nil {
+	if err := strictjson.Unmarshal(raw, &d); err != nil {
 		return "", errors.New("client document is not a reference client document")
 	}
 	pub, err := base64.StdEncoding.DecodeString(d.ClientKey)
@@ -145,15 +143,7 @@ func decodeRelease(body io.Reader, out *secretbroker.ReleaseRequest) error {
 	if err != nil {
 		return err
 	}
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(out); err != nil {
-		return err
-	}
-	if dec.Decode(new(any)) != io.EOF {
-		return errors.New("trailing data after the release request")
-	}
-	return nil
+	return strictjson.Unmarshal(data, out)
 }
 
 // release makes the decision. The order is: Trust Authority vouches for the pod and the

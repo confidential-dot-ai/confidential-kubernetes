@@ -2,6 +2,7 @@ package strictjson
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 )
@@ -87,6 +88,23 @@ func TestValidateQuotesNoContent(t *testing.T) {
 	for _, input := range []string{`{"k":s3cret}`, `[1,s3cret]`, `{"k":1 s3cret}`, `{s3cret:1}`, `{"k":123456789e9999 s3cret}`} {
 		if err := Validate([]byte(input)); err == nil || strings.Contains(err.Error(), "'s'") || strings.Contains(err.Error(), "123456789") {
 			t.Errorf("Validate(%q) = %v, want an error that quotes no input", input, err)
+		}
+	}
+}
+
+func TestErrTrailingData(t *testing.T) {
+	for _, input := range []string{`{} {}`, `{}x`, `{}}`} {
+		if err := Validate([]byte(input)); !errors.Is(err, ErrTrailingData) {
+			t.Errorf("Validate(%q) = %v, want ErrTrailingData", input, err)
+		}
+		var out map[string]any
+		if err := Unmarshal([]byte(input), &out); !errors.Is(err, ErrTrailingData) {
+			t.Errorf("Unmarshal(%q) = %v, want ErrTrailingData", input, err)
+		}
+	}
+	for _, input := range []string{``, `{"a":1,"a":2}`} {
+		if err := Validate([]byte(input)); errors.Is(err, ErrTrailingData) {
+			t.Errorf("Validate(%q) = %v, must not match ErrTrailingData", input, err)
 		}
 	}
 }

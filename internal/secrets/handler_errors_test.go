@@ -1,14 +1,17 @@
 package secrets
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -436,5 +439,51 @@ func TestMissingSecretAcrossAnAllowlistChangeAsksAgain(t *testing.T) {
 	hn.h.Policy = &changingPolicy{als: []*pkgallowlist.Allowlist{al, &next}}
 	if w := do(hn.h, hn.request(t, http.MethodGet, "/api/db")); w.Code != http.StatusServiceUnavailable {
 		t.Fatalf("a missing secret across an allowlist change = %d, want 503: %s", w.Code, w.Body)
+	}
+}
+
+func TestTokenHeaderRejectsStrictJSONViolations(t *testing.T) {
+	tokenField := []byte(`"token":`)
+	for _, tc := range []struct {
+		name   string
+		mutate func([]byte) []byte
+	}{
+		{
+			name:   "trailing document",
+			mutate: func(valid []byte) []byte { return slices.Concat(valid, []byte("{}")) },
+		},
+		{
+			name: "duplicate key",
+			mutate: func(valid []byte) []byte {
+				dup := bytes.Replace(valid, tokenField, []byte(`"token":"AA==","token":`), 1)
+				if !json.Valid(dup) {
+					t.Fatalf("duplicate-key token fixture is not valid JSON: %s", dup)
+				}
+				return dup
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hn := newHarness(t)
+			r := hn.request(t, http.MethodGet, "/api/db")
+			rawHeader, ok := strings.CutPrefix(r.Header.Get("Authorization"), AuthScheme)
+			if !ok {
+				t.Fatalf("unexpected Authorization header %q", r.Header.Get("Authorization"))
+			}
+			validToken, err := base64.StdEncoding.DecodeString(rawHeader)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Contains(validToken, tokenField) {
+				t.Fatalf("encoded token %s does not contain %s", validToken, tokenField)
+			}
+			r.Header.Set("Authorization", AuthScheme+base64.StdEncoding.EncodeToString(tc.mutate(validToken)))
+			if _, err := hn.h.parseToken(r); err == nil || !strings.Contains(err.Error(), "decode sandbox token") {
+				t.Fatalf("parseToken(%s) = %v, want decode sandbox token", tc.name, err)
+			}
+			if w := do(hn.h, r); w.Code != http.StatusForbidden {
+				t.Fatalf("%s token = %d, want 403", tc.name, w.Code)
+			}
+		})
 	}
 }

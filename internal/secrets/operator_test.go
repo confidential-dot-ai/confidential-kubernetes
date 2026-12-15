@@ -395,3 +395,26 @@ func TestOperatorPutWithSealHoldsTheValueLimit(t *testing.T) {
 		t.Fatalf("a value over the limit = %d after %d seals, want 413 and 1", w.Code, sealed)
 	}
 }
+
+func TestOperatorPutRejectsStrictJSONViolations(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{name: "trailing document", body: `{"value":"dg=="}{}`},
+		{name: "duplicate key", body: `{"value":"AA==","value":"dg=="}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			oh := newOperatorHarness(t)
+			req := httptest.NewRequest(http.MethodPut, "/secrets/a", strings.NewReader(tc.body))
+			w := httptest.NewRecorder()
+			oh.h.ServeHTTP(w, req)
+			if w.Code != http.StatusUnprocessableEntity {
+				t.Fatalf("status = %d, want %d: %s", w.Code, http.StatusUnprocessableEntity, w.Body)
+			}
+			if oh.store.pathCount() != 0 {
+				t.Fatal("a rejected request reached the store")
+			}
+		})
+	}
+}

@@ -11,12 +11,13 @@
 package volume
 
 import (
-	"bytes"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"strings"
+
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/strictjson"
 )
 
 // BlobType identifies the key blob's format. It is the first thing checked on
@@ -122,9 +123,7 @@ func NewMutableBlob(name string, key []byte) (Blob, error) {
 // the extra silently dropped.
 func DecodeBlob(raw []byte) (Blob, error) {
 	var b Blob
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&b); err != nil {
+	if err := strictjson.Unmarshal(raw, &b); err != nil {
 		return Blob{}, fmt.Errorf("volume: decode key blob: %w", err)
 	}
 	if err := b.Validate(); err != nil {

@@ -1,7 +1,6 @@
 package podstatus
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +12,7 @@ import (
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/fileutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/podassign"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/strictjson"
 )
 
 const assignmentDir = "/run/c8s-pod/assignment"
@@ -105,13 +105,11 @@ func (s *fileAssignmentStore) Load() (*assignmentRecord, error) {
 		return nil, errors.New("assignment record exceeds size limit")
 	}
 	var record assignmentRecord
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&record); err != nil {
+	if err := strictjson.Unmarshal(data, &record); err != nil {
+		if errors.Is(err, strictjson.ErrTrailingData) {
+			return nil, errors.New("trailing assignment record data")
+		}
 		return nil, fmt.Errorf("invalid assignment record: %w", err)
-	}
-	if err := dec.Decode(new(any)); err != io.EOF {
-		return nil, errors.New("trailing assignment record data")
 	}
 	return &record, nil
 }
