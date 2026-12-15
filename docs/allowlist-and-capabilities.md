@@ -567,7 +567,9 @@ argv-pinned platform entries, and
 `nriImagePolicy.bootstrapAllowlist.workloads`;
 `c8s install --allowlist-seed-out` writes the same document for
 `c8s ta config new`, which merges it with the operator's tenant workloads
-into the configuration the TA VM boots on. The seed is a render of this
+into the configuration the TA VM boots on. The seed holds entries only: one
+whose `components` section holds a component set is refused, since an
+operator writes component sets and a TA seeds none. The seed is a render of this
 release under the flags the install was given, so it must be written with the
 flags the final install runs with, except `--ta-address` and `--ta-pin`,
 which identify the TA once the seed has been generated. `--chart`, `--platform`, `-f`,

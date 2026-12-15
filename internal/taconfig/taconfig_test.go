@@ -18,6 +18,13 @@ import (
 const testWorkloads = `{"schema":"c8s.allowlist/v1","workloads":{"c8s-router":{"containers":[{"digest":"sha256:` +
 	"1111111111111111111111111111111111111111111111111111111111111111" + `"}]}}}`
 
+// testSeedWithComponentSets is a valid allowlist no Trust Authority starts from.
+const testSeedWithComponentSets = `{"schema":"c8s.allowlist/v1","workloads":{},"components":{"0.43.0":{"entries":{"c8s-router":{` +
+	`"hostPorts":[{"protocol":"TCP","hostPort":443,"containerPort":8443}],"containers":[{"digest":"sha256:` +
+	"1111111111111111111111111111111111111111111111111111111111111111" +
+	`","role":"router","command":{"policy":"exact","argv":["/app/c8s","router"]},"args":{"policy":"deny"},"env":{"policy":"deny"},` +
+	`"mounts":{"policy":"exact","rules":[{"destination":"/etc/nginx","kind":"host","source":"/var/lib/c8s/nginx"}]}}]}}}}}`
+
 const testServicePattern = cmdsutil.ServiceDNSSANPattern
 
 func testKey(t *testing.T) (*ecdsa.PublicKey, string) {
@@ -118,6 +125,7 @@ func TestParseRefusesEachMalformedField(t *testing.T) {
 		{"no operator keys", func(w *wire) { w.OperatorPublicKeys = "" }, "operatorPublicKeys"},
 		{"operator key is not a key", func(w *wire) { w.OperatorPublicKeys = "not a key" }, "operatorPublicKeys"},
 		{"no workloads", func(w *wire) { w.Workloads = "" }, "workloads"},
+		{"component sets in the seed", func(w *wire) { w.Workloads = testSeedWithComponentSets }, "components section"},
 		{"no node pins", func(w *wire) { w.Nodes = "" }, "nodes"},
 		{"node pins pin nothing", func(w *wire) {
 			w.Nodes = `{"schema_version":"1","tee":"sev-snp","measurements":[]}`
