@@ -8,7 +8,7 @@
 
 {{- define "volumed.args" -}}
 {{- list
-  (printf "--socket-dir=%s" (include "worker.runtimeDir" .))
+  (printf "--socket-dir=%s" (include "c8s.nodeRuntimeDir" .))
   (printf "--state-dir=%s" (include "volumed.stateDir" .))
   (printf "--kubelet-root=%s" (include "volumed.kubeletRoot" .))
   | toJson -}}
@@ -63,7 +63,7 @@ containers:
       # INVARIANT: the daemon serves in the inventory's socket directory, the
       # one directory the admission plugin mounts into a cw-pod sidecar.
       - name: inventory-socket-dir
-        mountPath: {{ include "worker.runtimeDir" . }}
+        mountPath: {{ include "c8s.nodeRuntimeDir" . }}
 volumes:
   - name: kubelet-root
     hostPath:
@@ -89,6 +89,6 @@ volumes:
       type: Directory
   - name: inventory-socket-dir
     hostPath:
-      path: {{ include "worker.runtimeDir" . }}
+      path: {{ include "c8s.nodeRuntimeDir" . }}
       type: Directory
 {{- end -}}

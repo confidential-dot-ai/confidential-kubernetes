@@ -29,16 +29,10 @@ of the pod on this container's start. Caller nindents into initContainers.
       mountPath: {{ include "c8s.certDir" . }}
       readOnly: true
   securityContext:
-    allowPrivilegeEscalation: false
-    readOnlyRootFilesystem: true
-    runAsNonRoot: true
-    runAsUser: {{ include "c8s.meshUID" . }}
-    runAsGroup: {{ include "c8s.meshUID" . }}
-    capabilities:
-      drop:
-        - ALL
-    seccompProfile:
-      type: RuntimeDefault
+    {{- include "c8s.hardenedSecurityContext" (dict
+      "runAsUser" (include "c8s.meshUID" .)
+      "runAsGroup" (include "c8s.meshUID" .)
+    ) | nindent 4 }}
   {{- /* HTTP, never exec: a locked node image denies every runc exec it was not granted, and an
          exec probe would run another process inside the mesh role. Every
          field is set, so a stored pod still matches what was rendered;

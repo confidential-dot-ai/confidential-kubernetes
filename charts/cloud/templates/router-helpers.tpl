@@ -63,7 +63,7 @@
   (printf "--attestation-api-url=%s" (include "c8s.attestationApiURL" .))
   "--front-door-mode=ta"
   (printf "--serving-cert-file=%s" (include "c8s.certFile" .))
-  (printf "--measured-policies-file=%s/measured-policies" (include "nri-image-policy.runtimeDir" .))
+  (printf "--measured-policies-file=%s/measured-policies" (include "c8s.nodeRuntimeDir" .))
   "--image-policy-file=/mnt/c8s-data/measurements/ta.json" -}}
 {{- if $ta.operatorKeys -}}
 {{- $args = append $args "--operator-keys-file=/mnt/c8s-data/operator-keys/keys.pem" -}}
@@ -80,29 +80,10 @@
 {{- $args | toJson -}}
 {{- end -}}
 
-{{/* get-cert redeems a sandbox token from the node inventory at its compiled
-     socket path (workloadclaims.SidecarSocketDir), where the pod mounts the
-     inventory's directory. That directory's attestation-api socket is the
-     only verifier the credentials role accepts (cmdsutil.RequireNodeVerifier). */}}
-{{- define "router.inventoryDir" -}}/run/c8s/workload-claims{{- end -}}
-
-{{- define "router.inventoryMount" -}}
-- name: workload-claims
-  mountPath: {{ include "router.inventoryDir" . }}
-  readOnly: true
-{{- end -}}
-
 {{/* The kubelet creates no sandbox while a hostPath of type Socket is missing. */}}
 {{- define "router.pluginReadyGate" -}}
 - name: plugin-ready-gate
   mountPath: /run/c8s/plugin-ready-gate
-{{- end -}}
-
-{{/* The attestation-api socket at the inventory path get-cert and the
-     allowlist proxy compile; ta-attest takes the node's own path, beside the
-     measured-policy journal it reads. */}}
-{{- define "router.attestationApiURL" -}}
-unix://{{ include "router.inventoryDir" . }}/attestation-api.sock
 {{- end -}}
 
 {{- define "router.getCertArgs" -}}

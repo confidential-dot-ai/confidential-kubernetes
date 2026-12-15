@@ -186,12 +186,12 @@ else
   check_effective_containerd_config "$main_config" "$main_config_host_path"
 fi
 
-mkdir -p "/host{{ include "nri-image-policy.runtimeDir" $root }}"
+mkdir -p "/host{{ include "c8s.nodeRuntimeDir" $root }}"
 # The workload-claims broker socket lives here; the non-root get-cert sidecar
 # must traverse the dir (o+x) to connect. Pin it explicitly so a strict root
 # umask can't drop o+x (get-cert is fail-closed — no traversal, no cert). Not
 # world-writable, so an untrusted pod can't swap the socket.
-chmod 0711 "/host{{ include "nri-image-policy.runtimeDir" $root }}"
+chmod 0711 "/host{{ include "c8s.nodeRuntimeDir" $root }}"
 
 # The Trust Authority this cluster trusts, beside the boot config. The NRI
 # required_plugins this script writes hold from the moment it has run on this
@@ -266,7 +266,7 @@ if [ "$restart_needed" = "0" ] && ! /usr/local/bin/c8s nri-image-policy plugin-r
       --max-time 2 --output /dev/null http://localhost/healthz; then
     echo "WARNING: plugin health socket answers but no plugin process was found under containerd; not restarting" >&2
   else
-    stamp="/host{{ include "nri-image-policy.runtimeDir" $root }}/dead-plugin-restart"
+    stamp="/host{{ include "c8s.nodeRuntimeDir" $root }}/dead-plugin-restart"
     now=$(date +%s)
     last=$(cat "$stamp" 2>/dev/null || true)
     case "$last" in ''|*[!0-9]*) last=0 ;; esac
@@ -331,7 +331,7 @@ platform: {{ $root.Values.nriImagePolicy.platform | quote }}
 plugin:
   health_addr: {{ printf "unix://%s" (include "nri-image-policy.hostHealthSocket" $root) | quote }}
 workload_claims:
-  socket_dir: {{ include "nri-image-policy.runtimeDir" $root | quote }}
+  socket_dir: {{ include "c8s.nodeRuntimeDir" $root | quote }}
   # The plugin is launched by containerd on the host, so its /proc is the
   # host's — a caller PID from SO_PEERCRED resolves directly.
   proc_root: "/proc"
@@ -345,7 +345,7 @@ allowlist:
     interval: "5s"
     timeout: "30s"
     # Node-local socket the attestation-api DaemonSet binds.
-    attestation_api_url: {{ printf "unix://%s" (include "c8s.attestationApiSocket" $root) | quote }}
+    attestation_api_url: {{ include "c8s.attestationApiURL" $root | quote }}
     # The Trust Authority this cluster trusts, installed beside this config
     # from the ConfigMap the installer mounts: the endpoint the plugin pulls
     # from and hands its injected credential clients, and the pin they hold

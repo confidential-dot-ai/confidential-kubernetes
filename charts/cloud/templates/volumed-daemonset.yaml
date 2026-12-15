@@ -20,7 +20,7 @@ containers:
     command: {{ include "c8s.entrypoint" (dict "root" . "valuePath" "volumed.image") }}
     args:
       - --socket-dir
-      - {{ include "nri-image-policy.runtimeDir" . | quote }}
+      - {{ include "c8s.nodeRuntimeDir" . | quote }}
       - --state-dir
       - "/var/lib/c8s/volumed"
       - --kubelet-root
@@ -57,7 +57,7 @@ containers:
       # that is the one directory nri-image-policy NRI-mounts into cw-pod
       # sidecars.
       - name: inventory-socket-dir
-        mountPath: {{ include "nri-image-policy.runtimeDir" . }}
+        mountPath: {{ include "c8s.nodeRuntimeDir" . }}
     resources:
       {{- include "c8s.volumedResources" . | nindent 6 }}
 volumes:
@@ -83,7 +83,7 @@ volumes:
       type: Directory
   - name: inventory-socket-dir
     hostPath:
-      path: {{ include "nri-image-policy.runtimeDir" . }}
+      path: {{ include "c8s.nodeRuntimeDir" . }}
       type: DirectoryOrCreate
 {{- end -}}
 

@@ -26,3 +26,11 @@ with a ClusterRole that lists and watches pods. ta-attest resolves the agent a
 pattern route names from those pods; the dial still checks the agent's leaf, so
 what it reads only decides where a dial goes. Both charts render it and run the
 router pod under that ServiceAccount.
+
+`router.namespace`, `router.service` and `router.ingressPolicy` render the
+router namespace (PSA `privileged`), ClusterIP Service and ingress
+NetworkPolicy shared by both charts. The Service and NetworkPolicy read the
+consuming chart's non-empty `router.publicPorts` JSON list; the NetworkPolicy
+allows TCP ingress only on those public ports, leaving loopback sidecars
+unreachable. `router.inventoryMount` mounts the `workload-claims` volume
+read-only at `c8s.inventoryDir`.

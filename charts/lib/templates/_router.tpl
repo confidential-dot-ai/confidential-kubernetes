@@ -294,3 +294,75 @@ subjects:
     name: {{ include "router.fullname" . }}
     namespace: {{ include "c8s.routerMeshNamespace" . }}
 {{- end -}}
+
+{{- define "router.inventoryMount" -}}
+- name: workload-claims
+  mountPath: {{ include "c8s.inventoryDir" . }}
+  readOnly: true
+{{- end -}}
+
+{{/* Privileged PSA: the router mounts the node's inventory and attestation-api sockets. */}}
+{{- define "router.namespace" -}}
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ include "c8s.routerMeshNamespace" . }}
+  labels:
+    {{- include "router.labels" . | nindent 4 }}
+    pod-security.kubernetes.io/enforce: privileged
+    pod-security.kubernetes.io/warn: privileged
+    pod-security.kubernetes.io/audit: privileged
+{{- end -}}
+
+{{- define "router.service" -}}
+{{- $ports := include "router.publicPorts" . | fromJsonArray -}}
+{{- if empty $ports -}}
+{{- fail "router.service requires at least one entry in router.publicPorts" -}}
+{{- end -}}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "router.fullname" . }}
+  namespace: {{ include "c8s.routerMeshNamespace" . }}
+  labels:
+    {{- include "router.labels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  ports:
+    {{- range $ports }}
+    - port: {{ .publicPort }}
+      targetPort: {{ .name }}
+      protocol: TCP
+      name: {{ .name }}
+    {{- end }}
+  selector:
+    {{- include "router.selectorLabels" . | nindent 4 }}
+{{- end -}}
+
+{{/* Allows ingress on nginx's public ports only; loopback sidecars stay unreachable. */}}
+{{- define "router.ingressPolicy" -}}
+{{- $ports := include "router.publicPorts" . | fromJsonArray -}}
+{{- if empty $ports -}}
+{{- fail "router.ingressPolicy requires at least one entry in router.publicPorts" -}}
+{{- end -}}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "router.fullname" . }}-ingress
+  namespace: {{ include "c8s.routerMeshNamespace" . }}
+  labels:
+    {{- include "router.labels" . | nindent 4 }}
+    app.kubernetes.io/component: ingress-policy
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "router.selectorLabels" . | nindent 6 }}
+  policyTypes:
+    - Ingress
+  ingress:
+    - ports:
+        {{- range $ports }}
+        - protocol: TCP
+          port: {{ .containerPort }}
+        {{- end }}
+{{- end -}}

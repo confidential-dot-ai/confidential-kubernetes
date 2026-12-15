@@ -36,3 +36,22 @@ c8s-router
 {{- define "c8s.certFile" -}}{{ include "c8s.certDir" . }}/tls.crt{{- end -}}
 {{- define "c8s.keyFile" -}}{{ include "c8s.certDir" . }}/tls.key{{- end -}}
 {{- define "c8s.caFile" -}}{{ include "c8s.certDir" . }}/ca.crt{{- end -}}
+
+{{- define "c8s.hardenedSecurityContext" -}}
+{{- if not (and (hasKey . "runAsUser") (regexMatch "^[1-9][0-9]*$" (toString .runAsUser))) -}}
+{{- fail (printf "c8s.hardenedSecurityContext requires positive integer runAsUser, got %v" (get . "runAsUser")) -}}
+{{- end -}}
+{{- if not (and (hasKey . "runAsGroup") (regexMatch "^[1-9][0-9]*$" (toString .runAsGroup))) -}}
+{{- fail (printf "c8s.hardenedSecurityContext requires positive integer runAsGroup, got %v" (get . "runAsGroup")) -}}
+{{- end -}}
+allowPrivilegeEscalation: false
+readOnlyRootFilesystem: true
+runAsNonRoot: true
+runAsUser: {{ .runAsUser }}
+runAsGroup: {{ .runAsGroup }}
+capabilities:
+  drop:
+    - ALL
+seccompProfile:
+  type: RuntimeDefault
+{{- end -}}
