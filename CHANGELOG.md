@@ -48,6 +48,8 @@ changes from the commit history between their tags.
   presented, so a busy connection no longer serves requests past the
   backend's leaf
   ([docs/routes-evidence.md](docs/routes-evidence.md)).
+- `c8s ta ha genesis` uses the same pin document to verify every replica
+  and to sign entry 0, even when the file changes during the command.
 - A Trust Authority replica whose last store read failed, or that has no store
   credential yet, says so under `serving` in `c8s ta ha status`. Before,
   `serving` was empty while the replica refused issuance, policy reads and

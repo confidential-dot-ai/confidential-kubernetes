@@ -29,9 +29,14 @@ type options struct {
 	persist func(path string, data []byte, mode os.FileMode) error
 }
 
+// newOptions returns the options every `ha` command starts from.
+func newOptions() *options {
+	return &options{Options: taconn.Options{DirectTA: true}}
+}
+
 // NewCmd returns the `ha` subcommand.
 func NewCmd() *cobra.Command {
-	o := &options{Options: taconn.Options{DirectTA: true}}
+	o := newOptions()
 	cmd := &cobra.Command{
 		Use:   "ha",
 		Short: "Operate a Trust Authority replica set",
