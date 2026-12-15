@@ -54,6 +54,16 @@ al() {
     return "$rc"
 }
 
+# A route write's base under the front door's pins: version first, so a write in between is a 412.
+allowlist_base() {
+    local version
+    local -a to=(--url "$C8S_ALLOWLIST_URL" "${measurement_args[@]}")
+    version="$(c8s allowlist list "${to[@]}" | awk 'NR == 1 {sub(/:$/, "", $2); print $2}')" || return
+    [ -n "$version" ] || { echo "backend: the front door named no allowlist version" >&2; return 1; }
+    echo "200 $version"
+    c8s allowlist export "${to[@]}"
+}
+
 # The served allowlist the scenarios assume. The base allowlist names neither
 # fixture image; "nginx" gets an any-argv entry by a signed write (`add`
 # prints the entry's name), "rogue" gets none. The cluster is not the

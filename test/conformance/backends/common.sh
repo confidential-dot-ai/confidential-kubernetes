@@ -25,6 +25,10 @@
 #                                    arguments (default: ta_request). The
 #                                    signed writes allowlist_put and
 #                                    allowlist_delete go through it.
+#   allowlist_base                   the document a signed write starts from,
+#                                    as allowlist_get answers it (default:
+#                                    allowlist_get - operator); its version
+#                                    is never newer than its document
 #   base_declares <node> <digest>    yes/no: the node's base allowlist names digest
 #   pull_interval                    how often the plugin pulls, as a Go duration
 #   allowlist_node_delay             how long after it is written an allowlist
@@ -455,6 +459,10 @@ served_version() { allowlist_get - operator | awk 'NR == 1 {print $2}'; }
 # it read (If-Match).
 allowlist_request() { ta_request "$@"; }
 
+allowlist_base() {
+    allowlist_get - operator
+}
+
 allowlist_put() { allowlist_replace "$1" "$2"; }
 allowlist_delete() { allowlist_replace "$1" ""; }
 
@@ -467,7 +475,7 @@ routes_put() { return "$UNSUPPORTED"; }
 
 # allowlist_replace <name> [<entry-file>]: write the served document with the
 # entry in the file put under name, or with name removed when no file is given.
-# The harness is the only writer, so a 412 is a harness fault, not a race.
+# A 412 is not retried: a harness fault, or another writer's change on a shared cluster.
 #
 # A TA without persistence refuses operator tokens minted before it started
 # for jwtClockSkew after each start (internal/cmds/ta/backend.go TokenFloor,
@@ -479,7 +487,7 @@ allowlist_replace() {
     local name="$1" entry="${2:-}" served version body token answer code reply
     body="$(scratch)/allowlist-write.json" || return
     for _ in $(seq 1 30); do
-        served="$(allowlist_get - operator)" || return
+        served="$(allowlist_base)" || return
         version="$(awk 'NR == 1 {print $2}' <<<"$served")"
         if [ -n "$entry" ]; then
             printf '%s' "${served#*$'\n'}" |
