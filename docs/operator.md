@@ -293,10 +293,11 @@ rollout wait in [upgrade.md](upgrade.md#5-run-the-upgrade) includes issuance.
 The router answers these reads to anyone who reaches it, with no
 authentication:
 
-- `/v1/discovery`: the discovery document, holding the serving certificate and
-  the attestation evidence over its key.
+- `/v1/discovery`: the discovery document, holding the router's TA-issued
+  mesh leaf and its issuance evidence. In mode `ta` that leaf is the serving
+  certificate; in mode `acme` it is not.
 - `/.well-known/mesh-ca.pem` and `/.well-known/ta-cert.pem`: the mesh CA
-  certificate and the router's TA-issued leaf.
+  certificate and that mesh leaf.
 - `/allowlist` and `/allowlist/`: the TA's allowlist API
   ([Built-in allowlist route](#built-in-allowlist-route)).
 
