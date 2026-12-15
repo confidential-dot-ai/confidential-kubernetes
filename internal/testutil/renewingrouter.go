@@ -1,25 +1,19 @@
 package testutil
 
 import (
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
-	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
-	"encoding/pem"
-	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/confidential-dot-ai/attestation-go/attestation/teetypes"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil/certtest"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/types"
 )
 
@@ -32,7 +26,7 @@ type RenewingRouter struct {
 	t testing.TB
 
 	mu               sync.Mutex
-	ca               meshCA
+	ca               *certtest.CA
 	serving          tls.Certificate              // presented from the next handshake on
 	doc              []byte                       // served at /v1/discovery
 	leafByClientAddr map[string]*x509.Certificate // set by each handshake, before any request on it
@@ -48,7 +42,7 @@ type RouterEvidence struct {
 // returns for it.
 func NewRenewingRouter(t testing.TB, backend func(*RenewingRouter) http.Handler) *RenewingRouter {
 	t.Helper()
-	r := &RenewingRouter{t: t, ca: newMeshCA(t), leafByClientAddr: map[string]*x509.Certificate{}}
+	r := &RenewingRouter{t: t, ca: certtest.NewCA(t, "c8s mesh CA"), leafByClientAddr: map[string]*x509.Certificate{}}
 	r.Renew()
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/discovery", r.serveDocument)
@@ -75,14 +69,14 @@ func (r *RenewingRouter) Renew() {
 func (r *RenewingRouter) RenewLeaf() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.serving = r.ca.issue(r.t)
+	r.serving = r.ca.IssueLeaf(r.t, certtest.LeafSpec{CommonName: "router"}).TLS()
 }
 
 // RenewUnderNewCA renews under a new mesh CA key: what another deployment's
 // router presents, or one whose Trust Authority changed its CA key.
 func (r *RenewingRouter) RenewUnderNewCA() {
 	r.mu.Lock()
-	r.ca = newMeshCA(r.t)
+	r.ca = certtest.NewCA(r.t, "c8s mesh CA")
 	r.mu.Unlock()
 	r.Renew()
 }
@@ -127,7 +121,7 @@ func routerDocument(t testing.TB, leaf *x509.Certificate) []byte {
 		Version:   "1",
 		PublicTLS: types.PublicTLSDiscovery{Mode: "ta"},
 		TATLS: types.TATLSDiscovery{
-			CertificatePEM: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leaf.Raw})),
+			CertificatePEM: string(certtest.PEMCerts(leaf.Raw)),
 		},
 		Attestation: types.AttestationDiscovery{
 			Challenge: base64.StdEncoding.EncodeToString([]byte("issuance-challenge")),
@@ -139,63 +133,4 @@ func routerDocument(t testing.TB, leaf *x509.Certificate) []byte {
 		t.Fatal(err)
 	}
 	return doc
-}
-
-// meshCA issues router serving certs, as one Trust Authority's mesh CA does.
-type meshCA struct {
-	cert *x509.Certificate
-	key  *ecdsa.PrivateKey
-}
-
-func newMeshCA(t testing.TB) meshCA {
-	t.Helper()
-	key := newP256Key(t)
-	tmpl := &x509.Certificate{
-		SerialNumber:          big.NewInt(1),
-		Subject:               pkix.Name{CommonName: "c8s mesh CA"},
-		NotBefore:             time.Now().Add(-time.Hour),
-		NotAfter:              time.Now().Add(time.Hour),
-		IsCA:                  true,
-		BasicConstraintsValid: true,
-		KeyUsage:              x509.KeyUsageCertSign,
-	}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cert, err := x509.ParseCertificate(der)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return meshCA{cert: cert, key: key}
-}
-
-// issue returns a serving cert for a new key, its AuthorityKeyId naming ca.
-func (ca meshCA) issue(t testing.TB) tls.Certificate {
-	t.Helper()
-	key := newP256Key(t)
-	tmpl := &x509.Certificate{
-		SerialNumber: big.NewInt(time.Now().UnixNano()),
-		Subject:      pkix.Name{CommonName: "router"},
-		NotBefore:    time.Now().Add(-time.Hour),
-		NotAfter:     time.Now().Add(time.Hour),
-	}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, ca.cert, &key.PublicKey, ca.key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	leaf, err := x509.ParseCertificate(der)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key, Leaf: leaf}
-}
-
-func newP256Key(t testing.TB) *ecdsa.PrivateKey {
-	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return key
 }

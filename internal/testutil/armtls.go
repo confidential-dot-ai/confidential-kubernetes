@@ -1,29 +1,22 @@
 package testutil
 
 import (
-	"bytes"
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"crypto/tls"
-	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/json"
-	"encoding/pem"
 	"io"
-	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/confidential-dot-ai/attestation-go/attestation/teetypes"
 	"github.com/confidential-dot-ai/attestation-go/runtimemeasure"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/localverify"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil/certtest"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/armtls"
 )
 
@@ -50,33 +43,12 @@ func ApproveAll() VerifierStub {
 // and returns its DER. Two calls produce two distinct CAs.
 func MeshCA(t testing.TB, cn string) []byte {
 	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tmpl := &x509.Certificate{
-		SerialNumber:          big.NewInt(1),
-		Subject:               pkix.Name{CommonName: cn},
-		NotBefore:             time.Now().Add(-time.Hour),
-		NotAfter:              time.Now().Add(time.Hour),
-		IsCA:                  true,
-		BasicConstraintsValid: true,
-		KeyUsage:              x509.KeyUsageCertSign,
-	}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return der
+	return certtest.NewCA(t, cn).DER
 }
 
 // PEMCerts renders DER certificates as a PEM bundle, as Trust Authority serves /ca.
 func PEMCerts(ders ...[]byte) []byte {
-	var buf bytes.Buffer
-	for _, der := range ders {
-		_ = pem.Encode(&buf, &pem.Block{Type: "CERTIFICATE", Bytes: der})
-	}
-	return buf.Bytes()
+	return certtest.PEMCerts(ders...)
 }
 
 // armtlsServingCert mints the self-signed armTLS serving certificate a direct
@@ -84,10 +56,6 @@ func PEMCerts(ders ...[]byte) []byte {
 // attest identically.
 func armtlsServingCert(t testing.TB) tls.Certificate {
 	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
 	embedded, err := json.Marshal(teetypes.AttestationEvidence{
 		Platform: teetypes.PlatformSNP,
 		Evidence: json.RawMessage(`{"report":"fake"}`),
@@ -99,25 +67,11 @@ func armtlsServingCert(t testing.TB) tls.Certificate {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tmpl := &x509.Certificate{
-		SerialNumber:    big.NewInt(2),
-		Subject:         pkix.Name{CommonName: "ta"},
-		NotBefore:       time.Now().Add(-time.Hour),
-		NotAfter:        time.Now().Add(time.Hour),
-		KeyUsage:        x509.KeyUsageDigitalSignature,
-		ExtKeyUsage:     []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
+	return certtest.NewSelfSignedLeaf(t, certtest.LeafSpec{
+		CommonName:      "ta",
 		DNSNames:        []string{"localhost"},
 		ExtraExtensions: []pkix.Extension{ext},
-	}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	leaf, err := x509.ParseCertificate(der)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key, Leaf: leaf}
+	}).TLS()
 }
 
 // NewARMTLSServer serves h over TLS with a fresh armTLS serving certificate.
