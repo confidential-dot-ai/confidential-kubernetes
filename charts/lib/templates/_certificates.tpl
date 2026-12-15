@@ -69,3 +69,10 @@
   securityContext:
     {{- $security | nindent 4 }}
 {{- end -}}
+
+{{- define "c8s.certVolume" -}}
+- name: c8s-certs
+  emptyDir:
+    medium: Memory
+    sizeLimit: 1Mi
+{{- end -}}

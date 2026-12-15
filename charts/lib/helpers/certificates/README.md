@@ -35,6 +35,8 @@ The helper takes a dict with these fields:
 
 Both containers use `c8s.hardenedSecurityContext` from
 [_identities.tpl](../../templates/_identities.tpl) with `c8s.credentialsUID`.
+`c8s.certVolume` renders the memory-backed `c8s-certs` `emptyDir` volume
+(`1Mi`) that those containers mount.
 
 A leaf's DNS SANs are matched against the rules the TA configuration carries:
 the in-cluster `<service>.<namespace>.svc` pattern

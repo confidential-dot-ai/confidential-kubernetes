@@ -8,83 +8,23 @@ hostPID: true
 automountServiceAccountToken: false
 {{ include "c8s.volumedNodePlacement" . }}
 containers:
-  - name: volumed
-    image: {{ include "volumed.image" . }}
-    imagePullPolicy: IfNotPresent
-    securityContext:
-      privileged: true
-      # The image is nonroot (USER 65532) and privileged grants no
-      # effective caps to a non-root process; the daemon must be root.
-      runAsUser: 0
-      runAsGroup: 0
-    command: {{ include "c8s.entrypoint" (dict "root" . "valuePath" "volumed.image") }}
-    args:
-      - --socket-dir
-      - {{ include "c8s.nodeRuntimeDir" . | quote }}
-      - --state-dir
-      - "/var/lib/c8s/volumed"
-      - --kubelet-root
-      - "/var/lib/kubelet"
-      - --cgroup-root
-      - "/sys/fs/cgroup"
-      - --reap-interval
-      - "15s"
-      # Each volume holds two device-mapper devices and a mount, and every
-      # confidential pod on the node can reach the socket.
-      - --max-mounts
-      - "64"
-    volumeMounts:
-      # Bidirectional: the mount is made here and has to reach the
-      # workload's pod directory on the node.
-      - name: kubelet-root
-        mountPath: /var/lib/kubelet
-        mountPropagation: Bidirectional
-      # The mount records outlive the pod, so a replacement keeps the volumes
-      # this one opened.
-      - name: state
-        mountPath: /var/lib/c8s/volumed
-      - name: dev
-        mountPath: /dev
-      # /sys whole, not /sys/block: the block entries are symlinks into
-      # /sys/devices, and the serial is read through them.
-      - name: sys
-        mountPath: /sys
-        readOnly: true
-      - name: cgroup
-        mountPath: /sys/fs/cgroup
-        readOnly: true
-      # The daemon's socket must live in the inventory's socket directory:
-      # that is the one directory nri-image-policy NRI-mounts into cw-pod
-      # sidecars.
-      - name: inventory-socket-dir
-        mountPath: {{ include "c8s.nodeRuntimeDir" . }}
-    resources:
-      {{- include "c8s.volumedResources" . | nindent 6 }}
+  {{- include "c8s.volumedContainer" (dict
+    "root" .
+    "args" (list
+      "--socket-dir" (include "c8s.nodeRuntimeDir" .)
+      "--state-dir" (include "c8s.volumedStateDir" .)
+      "--kubelet-root" (include "c8s.volumedKubeletRoot" .)
+      "--cgroup-root" (include "c8s.volumedCgroupRoot" .)
+      "--reap-interval" "15s"
+      "--max-mounts" "64"
+    )
+    "resources" (include "c8s.volumedResources" .)
+  ) | nindent 2 }}
 volumes:
-  - name: kubelet-root
-    hostPath:
-      path: /var/lib/kubelet
-      type: Directory
-  - name: state
-    hostPath:
-      path: /var/lib/c8s/volumed
-      type: DirectoryOrCreate
-  - name: dev
-    hostPath:
-      path: /dev
-      type: Directory
-  - name: sys
-    hostPath:
-      path: /sys
-      type: Directory
-  - name: cgroup
-    hostPath:
-      path: /sys/fs/cgroup
-      type: Directory
-  - name: inventory-socket-dir
-    hostPath:
-      path: {{ include "c8s.nodeRuntimeDir" . }}
-      type: DirectoryOrCreate
+  {{- include "c8s.volumedVolumes" (dict
+    "root" .
+    "socketDirType" "DirectoryOrCreate"
+  ) | nindent 2 }}
 {{- end -}}
 
 {{/* Where volumed's pod runs: the confidential nodes, whatever their

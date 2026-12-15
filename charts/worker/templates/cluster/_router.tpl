@@ -36,7 +36,6 @@ confidential.ai/router-revision: {{ .Values.router.nodePorts.revision | quote }}
 {{- define "router.preStopSleepSeconds" -}}5{{- end -}}
 
 {{- define "router.podSpec" -}}
-{{- $inventoryURL := include "c8s.inventoryAttestationApiURL" . -}}
 # Keeps the env names fixed for the allowlist's env match (c8s.componentEnv).
 enableServiceLinks: false
 serviceAccountName: {{ include "router.fullname" . }}
@@ -50,7 +49,7 @@ initContainers:
   {{- include "c8s.meshEndpointContainer" . | nindent 2 }}
   {{- include "c8s.getCertContainers" (dict
     "root" .
-    "attestationApiURL" $inventoryURL
+    "attestationApiURL" (include "c8s.inventoryAttestationApiURL" .)
     "extraArgs" (include "router.getCertArgs" . | fromJsonArray)
     "extraMounts" (include "router.getCertMounts" .)
     "renewInterval" "1h"
@@ -59,9 +58,6 @@ initContainers:
   {{- include "router.acmeContainer" . | nindent 2 }}
 {{- $containers := include "c8s.routerContainers" (dict
     "root" .
-    "allowlistProxyMounts" (include "router.inventoryMount" .)
-    "attestationApiMounts" (include "c8s.attestationApiSocketMount" .)
-    "attestationApiURL" $inventoryURL
     "certificateMounts" (include "router.acmeCertificateMounts" . | fromYamlArray)
     "taAttestArgs" (include "router.taAttestArgs" . | fromJsonArray)
     "taAttestMounts" (include "router.taAttestMounts" . | fromYamlArray)
@@ -87,10 +83,7 @@ volumes:
     hostPath:
       path: {{ include "c8s.nodeConfigDir" . }}
       type: Directory
-  - name: c8s-certs
-    emptyDir:
-      medium: Memory
-      sizeLimit: 1Mi
+  {{- include "c8s.certVolume" . | nindent 2 }}
   {{- /* Memory-medium and lost with the pod, so the sidecar re-issues. */}}
   - name: acme-tls
     emptyDir:
@@ -100,22 +93,7 @@ volumes:
     emptyDir:
       medium: Memory
       sizeLimit: 1Mi
-  - name: discovery
-    emptyDir:
-      medium: Memory
-      sizeLimit: 1Mi
-  - name: nginx-cache
-    emptyDir:
-      medium: Memory
-      sizeLimit: 16Mi
-  - name: nginx-tmp
-    emptyDir:
-      medium: Memory
-      sizeLimit: 16Mi
-  - name: nginx-tunnel-body
-    emptyDir:
-      medium: Memory
-      sizeLimit: 8Gi
+  {{- include "router.memoryVolumes" . | nindent 2 }}
   - name: nginx-config
     hostPath:
       path: {{ include "router.configDir" . }}
@@ -123,21 +101,14 @@ volumes:
   {{- /* The inventory and the attestation-api serve their sockets in one
          host directory, which get-cert and the allowlist proxy read at the
          path they compile and ta-attest at the node's own. */}}
-  - name: workload-claims
-    hostPath:
-      path: {{ include "c8s.nodeRuntimeDir" . }}
-      type: Directory
+  {{- include "router.workloadClaimsVolume" . | nindent 2 }}
   - name: attestation-api-socket
     hostPath:
       path: {{ include "c8s.nodeRuntimeDir" . }}
       type: Directory
   {{- include "router.serviceAccountVolume" . | nindent 2 }}
 securityContext:
-  runAsNonRoot: true
-  fsGroup: {{ include "c8s.certFsGroup" "" }}
-  supplementalGroups: [{{ include "c8s.nodeSocketGID" . }}]
-  seccompProfile:
-    type: RuntimeDefault
+  {{- include "router.podSecurityContext" . | nindent 2 }}
 {{- end -}}
 
 {{- define "router.nodeConfigMount" -}}
