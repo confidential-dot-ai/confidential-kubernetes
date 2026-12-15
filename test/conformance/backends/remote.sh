@@ -160,9 +160,11 @@ ta_vm_url() { echo "${C8S_TA_URL%/}"; }
 ta_pod_url() { ta_vm_url; }
 # ta_pod_request <method> <route> [body-file] [authorization] [client-cert] [client-key] [header...]
 ta_pod_request() { local url; url="$(ta_vm_url)" || return; http_request "$url" "$@"; }
+# A plain read goes to ta_plain_url, as common.sh's ta_read sends it.
+eval "any_$(declare -f ta_read)"
 ta_read() {
     local path
-    [ "${2:-}" != plain ] || return "$UNSUPPORTED"
+    [ "${2:-}" != plain ] || { any_ta_read "$@"; return; }
     path="$(ta_document_path "$1")" || return
     ta_request GET "$path"
 }
@@ -197,7 +199,8 @@ optoken_bin() {
     echo "$bin"
 }
 
-ta_plain_url() { return "$UNSUPPORTED"; }
+# The TA's own listener over http://.
+ta_plain_url() { local url; url="$(ta_vm_url)" || return; echo "${url/https:/http:}"; }
 
 # What the TA runs with cannot be read here (ta_arg), so the delay is the
 # TA's default unless the run names the one its launch set.
