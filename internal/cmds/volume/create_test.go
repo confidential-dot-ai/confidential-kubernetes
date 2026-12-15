@@ -2,6 +2,7 @@ package volume
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -219,6 +220,26 @@ func TestWriteEscrowReportsAnUnwritableDestination(t *testing.T) {
 	}
 	if err := writeEscrow(filepath.Join(t.TempDir(), "missing-dir", "escrow.json"), blob); err == nil {
 		t.Fatal("accepted a path whose directory does not exist")
+	}
+}
+
+func TestWriteEscrowErrorNamesFlag(t *testing.T) {
+	dir := t.TempDir()
+	dest := filepath.Join(dir, "escrow.json")
+	if err := os.WriteFile(dest, []byte("existing"), 0o600); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	blob, err := NewBlob("weights", testKey(), validVerity())
+	if err != nil {
+		t.Fatalf("blob: %v", err)
+	}
+	err = writeEscrow(dest, blob)
+	if err == nil || !errors.Is(err, os.ErrExist) || !strings.Contains(err.Error(), "--escrow-out") {
+		t.Fatalf("existing path error = %v, want --escrow-out wrapping os.ErrExist", err)
+	}
+	err = writeEscrow(filepath.Join(dir, "missing", "escrow.json"), blob)
+	if err == nil || !strings.Contains(err.Error(), "--escrow-out") {
+		t.Fatalf("missing dir error = %v, want --escrow-out", err)
 	}
 }
 

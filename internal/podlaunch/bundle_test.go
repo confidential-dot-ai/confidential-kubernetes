@@ -1,6 +1,7 @@
 package podlaunch
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -134,9 +135,9 @@ func TestImageFromManifest(t *testing.T) {
 }
 
 func TestWriteNewRefusesExistingFile(t *testing.T) {
-	path := writeFile(t, "pod.key", "kept")
-	if err := writeNew(path, []byte("replaced"), 0o600); err == nil {
-		t.Fatal("writeNew replaced an existing file")
+	path := writeFile(t, podKeyFile, "kept")
+	if _, _, err := podLaunchKey(PodBundleOptions{Dir: filepath.Dir(path)}); !errors.Is(err, os.ErrExist) {
+		t.Fatalf("podLaunchKey = %v, want os.ErrExist", err)
 	}
 	if got, err := os.ReadFile(path); err != nil || string(got) != "kept" {
 		t.Fatalf("existing file = %q, %v", got, err)

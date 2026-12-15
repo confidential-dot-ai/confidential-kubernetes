@@ -1,9 +1,11 @@
 package fileutil
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -166,5 +168,50 @@ func TestWriteAtomicRootStaysInOpenedDirectoryAfterPathReplacement(t *testing.T)
 	}
 	if _, err := os.Stat(filepath.Join(trap, "secret")); !os.IsNotExist(err) {
 		t.Fatalf("write followed replacement directory, stat error = %v", err)
+	}
+}
+
+func TestWriteTemp(t *testing.T) {
+	path, err := WriteTemp("c8s-test-*.json", []byte("payload"))
+	if err != nil {
+		t.Fatalf("WriteTemp: %v", err)
+	}
+	t.Cleanup(func() { os.Remove(path) })
+	if filepath.Dir(path) != filepath.Clean(os.TempDir()) {
+		t.Errorf("dir = %q, want %q", filepath.Dir(path), filepath.Clean(os.TempDir()))
+	}
+	base := filepath.Base(path)
+	if !strings.HasPrefix(base, "c8s-test-") || !strings.HasSuffix(base, ".json") {
+		t.Errorf("base = %q, want c8s-test-*.json", base)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil || string(got) != "payload" {
+		t.Fatalf("content = %q, %v", got, err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
+		t.Errorf("mode = %o, want 600", info.Mode().Perm())
+	}
+}
+
+func TestWriteTempCloseFailureCleansUpFile(t *testing.T) {
+	injected := errors.New("close failed")
+	var created string
+	path, err := writeTemp("c8s-close-fail-*.json", []byte("payload"), func(f *os.File) error {
+		created = f.Name()
+		_ = f.Close()
+		return injected
+	})
+	if path != "" || !errors.Is(err, injected) {
+		t.Fatalf("writeTemp = (%q, %v), want empty path and %v", path, err, injected)
+	}
+	if created == "" {
+		t.Fatal("close hook was not called")
+	}
+	if _, statErr := os.Stat(created); !os.IsNotExist(statErr) {
+		t.Fatalf("unfinished temp file %s survived close failure: %v", created, statErr)
 	}
 }

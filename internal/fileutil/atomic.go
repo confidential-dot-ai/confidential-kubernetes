@@ -237,12 +237,16 @@ func atomicTempName(name string) (string, error) {
 // WriteTemp writes data to a new temp file matching pattern and returns its
 // path. The caller removes the file.
 func WriteTemp(pattern string, data []byte) (string, error) {
+	return writeTemp(pattern, data, (*os.File).Close)
+}
+
+func writeTemp(pattern string, data []byte, closeFile func(*os.File) error) (string, error) {
 	f, err := os.CreateTemp("", pattern)
 	if err != nil {
 		return "", err
 	}
 	_, werr := f.Write(data)
-	if err := errors.Join(werr, f.Close()); err != nil {
+	if err := errors.Join(werr, closeFile(f)); err != nil {
 		os.Remove(f.Name())
 		return "", err
 	}

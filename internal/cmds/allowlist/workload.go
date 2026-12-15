@@ -17,6 +17,7 @@ import (
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/cmdsutil"
 	hacli "github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/taha"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/fileutil"
 	pkgallowlist "github.com/confidential-dot-ai/confidential-kubernetes/pkg/allowlist"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/allowlistclient"
 )
@@ -546,16 +547,8 @@ func keepEditForRetry(stderr io.Writer, name string, edited pkgallowlist.Workloa
 // writeTempFile writes data and a newline to a new temp file named after the
 // entry and returns its path.
 func writeTempFile(name string, data []byte) (string, error) {
-	tmp, err := os.CreateTemp("", "c8s-workload-"+sanitizeFileName(name)+"-*.json")
-	if err != nil {
-		return "", err
-	}
-	defer tmp.Close()
-	if _, err := tmp.Write(append(data, '\n')); err != nil {
-		os.Remove(tmp.Name())
-		return "", err
-	}
-	return tmp.Name(), nil
+	content := slices.Concat(data, []byte{'\n'})
+	return fileutil.WriteTemp("c8s-workload-"+sanitizeFileName(name)+"-*.json", content)
 }
 
 // editWorkloadInEditor writes the entry to a temp file, opens $EDITOR (vi if
