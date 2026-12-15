@@ -28,6 +28,10 @@ changes from the commit history between their tags.
   store or a peer in which the operator keys name a measured Pod launch key.
   Before, it refused only an `operator-keys` entry submitted to it.
   [docs/ta-ha.md](docs/ta-ha.md#failures) describes what a replica does then.
+- `c8s ta ha prepare-policy --out` syncs the directory the signed entry was
+  created in when the path follows a symlink and then `..`. Before, it synced
+  the directory the path names once `..` is resolved as text, so a crash could
+  lose the new file.
 
 ## [0.140.0] - 2026-12-12
 

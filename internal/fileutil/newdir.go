@@ -63,28 +63,44 @@ func writeNew(path string, data []byte, mode os.FileMode, closeFile func(*os.Fil
 }
 
 // WriteNewDurable is WriteNew, synced: the data, then the directory that
-// names it. A failed write or sync removes path again.
+// names it. A failed write or sync removes path again. The file is created,
+// removed and synced through one handle on its directory, so the directory
+// synced is the one the kernel resolved path to, symlinks included.
 func WriteNewDurable(path string, data []byte, mode os.FileMode) error {
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+	return writeNewDurable(path, data, mode, (*os.File).Sync)
+}
+
+func writeNewDurable(path string, data []byte, mode os.FileMode, syncFile func(*os.File) error) error {
+	// Split keeps a ".." that follows a symlink, which Dir would resolve lexically.
+	dir, name := filepath.Split(path)
+	if dir == "" {
+		dir = "."
+	}
+	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return err
 	}
+	defer root.Close()
+	f, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+	if err != nil {
+		return fmt.Errorf("create %s: %w", path, err)
+	}
 	_, err = f.Write(data)
 	if err == nil {
-		err = f.Sync()
+		err = syncFile(f)
 	}
 	if closeErr := f.Close(); err == nil {
 		err = closeErr
 	}
 	if err == nil {
-		var dir *os.File
-		if dir, err = os.Open(filepath.Dir(path)); err == nil {
-			err = syncAndClose(dir, (*os.File).Sync)
+		var directory *os.File
+		if directory, err = root.Open("."); err == nil {
+			err = syncAndClose(directory, syncFile)
 		}
 	}
 	if err != nil {
 		// A file that could not be removed is named: a rerun refuses the path.
-		if rmErr := os.Remove(path); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+		if rmErr := root.Remove(name); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
 			err = errors.Join(err, fmt.Errorf("the unfinished file was left behind: %w", rmErr))
 		}
 		return fmt.Errorf("write %s: %w", path, err)
