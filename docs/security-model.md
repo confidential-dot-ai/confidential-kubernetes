@@ -147,7 +147,11 @@ egress is the other way out in the clear.
 
 A node is one trust domain: its pods share its TEE, and possession of a key
 blob authorizes a volume, so tenants that do not trust each other belong on
-separate nodes and volume workloads need single-tenant ones.
+separate nodes and volume workloads need single-tenant ones. Separate nodes do
+not separate secret grants: a tenant that can create a pod matching another's
+granting entry, in any namespace and on any confidential node, receives its
+secrets, so distrusting parties need separate clusters
+([secrets.md](secrets.md#who-receives-a-grant)).
 
 ## A compromised workload
 
