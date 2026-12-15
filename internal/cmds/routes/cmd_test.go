@@ -4,12 +4,8 @@ import (
 	"bytes"
 	"context"
 	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
-	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
-	"encoding/pem"
 	"fmt"
 	"io"
 	"net"
@@ -25,6 +21,7 @@ import (
 	"time"
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/httputil"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil/certtest"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/operatorauth"
 	pkgroutes "github.com/confidential-dot-ai/confidential-kubernetes/pkg/routes"
 )
@@ -114,24 +111,11 @@ type harness struct {
 
 func writeKey(t *testing.T, dir, name string) (keyFile, pubFile string, pub *ecdsa.PublicKey) {
 	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	der, err := x509.MarshalPKCS8PrivateKey(key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pubDER, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
-	if err != nil {
-		t.Fatal(err)
-	}
+	key, pubPEM := certtest.NewOperatorKey(t)
 	keyFile = filepath.Join(dir, name+".key")
 	pubFile = filepath.Join(dir, name+".pub")
-	if err := os.WriteFile(keyFile, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(pubFile, pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: pubDER}), 0o600); err != nil {
+	certtest.WritePrivateKey(t, keyFile, key)
+	if err := os.WriteFile(pubFile, pubPEM, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	return keyFile, pubFile, &key.PublicKey

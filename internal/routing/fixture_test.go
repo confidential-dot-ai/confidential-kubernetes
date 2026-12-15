@@ -272,15 +272,8 @@ type operator struct {
 
 func newOperator(t testing.TB) operator {
 	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	keyPEM, err := certutil.MarshalECKeyPEM(key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	signer, err := operatorauth.NewSignerFromKeyPEM(keyPEM)
+	key, _ := certtest.NewOperatorKey(t)
+	signer, err := operatorauth.NewSigner(key)
 	if err != nil {
 		t.Fatal(err)
 	}

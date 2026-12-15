@@ -3,10 +3,6 @@ package taconfig
 import (
 	"bytes"
 	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
-	"crypto/x509"
-	"encoding/pem"
 	"strings"
 	"testing"
 
@@ -16,6 +12,7 @@ import (
 	"github.com/confidential-dot-ai/attestation-go/refvalues"
 	"github.com/confidential-dot-ai/attestation-go/remote"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/cmdsutil"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil/certtest"
 )
 
 const testWorkloads = `{"schema":"c8s.allowlist/v1","workloads":{"c8s-router":{"containers":[{"digest":"sha256:` +
@@ -25,19 +22,8 @@ const testServicePattern = cmdsutil.ServiceDNSSANPattern
 
 func testKey(t *testing.T) (*ecdsa.PublicKey, string) {
 	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	der, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	block := &pem.Block{
-		Type:  "PUBLIC KEY",
-		Bytes: der,
-	}
-	return &key.PublicKey, string(pem.EncodeToMemory(block))
+	key, pubPEM := certtest.NewOperatorKey(t)
+	return &key.PublicKey, string(pubPEM)
 }
 
 // testNodePins anchors the node pins to a launch key of their own: the

@@ -4,11 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
-	"crypto/x509"
 	"encoding/json"
-	"encoding/pem"
 	"errors"
 	"io"
 	"net/http"
@@ -28,6 +24,7 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/issuer"
 	haapi "github.com/confidential-dot-ai/confidential-kubernetes/internal/taha"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil/certtest"
 	pkgallowlist "github.com/confidential-dot-ai/confidential-kubernetes/pkg/allowlist"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/armtls"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/cdschain"
@@ -50,15 +47,7 @@ func newLiveReplica(t *testing.T) *liveReplica {
 	t.Helper()
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	der, _ := x509.MarshalECPrivateKey(key)
-	keyPath := filepath.Join(t.TempDir(), "operator.pem")
-	if err := os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der}), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	keyPath, key, _ := certtest.WriteOperatorKey(t, t.TempDir())
 	handler := http.Handler(http.NotFoundHandler())
 	var mu sync.Mutex
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -292,12 +281,9 @@ func TestStoreCredentialReachesEveryReplica(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	_, key := testChain(t, 1)
-	der, _ := x509.MarshalECPrivateKey(key)
 	dir := t.TempDir()
 	keyPath, credPath := filepath.Join(dir, "operator.pem"), filepath.Join(dir, "cds-store.kubeconfig")
-	if err := os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der}), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	certtest.WritePrivateKey(t, keyPath, key)
 	if err := os.WriteFile(credPath, []byte("credential"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -334,23 +320,14 @@ func TestStoreCredentialReachesEveryReplica(t *testing.T) {
 
 func testKey(t *testing.T) *ecdsa.PrivateKey {
 	t.Helper()
-	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
+	k, _ := certtest.NewOperatorKey(t)
 	return k
 }
 
 func writeOperatorKey(t *testing.T, key *ecdsa.PrivateKey) string {
 	t.Helper()
-	der, err := x509.MarshalECPrivateKey(key)
-	if err != nil {
-		t.Fatal(err)
-	}
 	path := filepath.Join(t.TempDir(), "operator.pem")
-	if err := os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der}), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	certtest.WritePrivateKey(t, path, key)
 	return path
 }
 
