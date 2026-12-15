@@ -7,6 +7,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"io"
 	"math"
 	"net/http"
@@ -18,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/readutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/routing"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/taha"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/cdschain"
@@ -664,4 +666,137 @@ func TestLogPageCapFitsTheReader(t *testing.T) {
 			}
 		})
 	}
+}
+
+func padWithTrailingSpaces(t *testing.T, body string, size int) string {
+	t.Helper()
+	if len(body) > size {
+		t.Fatalf("body %d bytes already exceeds target size %d", len(body), size)
+	}
+	return body + strings.Repeat(" ", size-len(body))
+}
+
+func newLimitedRelayServer(ta *fakeTA, limit int64) *Server {
+	srv := NewServer(Config{
+		Routes:        testRouter{State: routing.NewState(routing.StateConfig{MeshCAs: noMeshCAs})},
+		Bindings:      NewBindings(),
+		Log:           ta,
+		PublishRoutes: true,
+	})
+	srv.published.maxBytes = limit
+	return srv
+}
+
+func expirePublicationCache(p *publication) {
+	p.mu.Lock()
+	p.fetched = time.Time{}
+	p.mu.Unlock()
+}
+
+func TestPublicationRejectsOversizedResponse(t *testing.T) {
+	chain := testChain(t, "lane", 2)
+	const headIdx = 1
+	evidenceV1 := evidenceOf(t, chain, headIdx, 1)
+	evidenceV2 := evidenceOf(t, chain, headIdx, 2)
+	const limit = 4096
+
+	t.Run("default_limit", func(t *testing.T) {
+		p := newPublication(&fakeTA{})
+		if p.maxBytes != maxPublishedBytes {
+			t.Fatalf("default maxBytes = %d, want %d", p.maxBytes, maxPublishedBytes)
+		}
+	})
+
+	t.Run("get_exact_and_oversized", func(t *testing.T) {
+		ta := &fakeTA{answers: map[string]string{
+			taha.CAEvidencePath: padWithTrailingSpaces(t, evidenceV1, limit),
+		}}
+		p := newPublication(ta)
+		p.maxBytes = limit
+
+		got, err := p.get(t.Context(), taha.CAEvidencePath)
+		if err != nil || len(got) != limit {
+			t.Fatalf("exact limit: got %d bytes, %v; want %d bytes, nil", len(got), err, limit)
+		}
+
+		ta.answers[taha.CAEvidencePath] = padWithTrailingSpaces(t, evidenceV1, limit+1)
+		got, err = p.get(t.Context(), taha.CAEvidencePath)
+		if got != nil || !errors.Is(err, readutil.ErrTooLarge) {
+			t.Fatalf("oversized response: got %d bytes, %v; want nil, %v", len(got), err, readutil.ErrTooLarge)
+		}
+	})
+
+	t.Run("oversized_evidence_fails_closed_without_prior_copy", func(t *testing.T) {
+		ta := &fakeTA{
+			chain:   chain,
+			answers: map[string]string{taha.CAEvidencePath: padWithTrailingSpaces(t, evidenceV1, limit+1)},
+		}
+		rec := httptest.NewRecorder()
+		newLimitedRelayServer(ta, limit).Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, caEvidencePath, nil))
+		if rec.Code != http.StatusBadGateway {
+			t.Fatalf("GET %s with oversized upstream = %d, want 502", caEvidencePath, rec.Code)
+		}
+	})
+
+	t.Run("oversized_chain_fails_closed_without_prior_copy", func(t *testing.T) {
+		head := cdschain.Head{Seq: 1, Hash: chain[1].Hash()}
+		pageJSON, err := json.Marshal(taha.Chain{Entries: chain, Head: head})
+		if err != nil {
+			t.Fatal(err)
+		}
+		endJSON, err := json.Marshal(taha.Chain{Head: head})
+		if err != nil {
+			t.Fatal(err)
+		}
+		exactTA := &fakeTA{answers: map[string]string{
+			taha.CAEvidencePath:        evidenceV1,
+			taha.ChainPath + "?from=0": padWithTrailingSpaces(t, string(pageJSON), limit),
+			taha.ChainPath + "?from=2": string(endJSON),
+		}}
+		rec := httptest.NewRecorder()
+		newLimitedRelayServer(exactTA, limit).Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, logPath, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s at exact limit = %d, want 200", logPath, rec.Code)
+		}
+
+		oversizedTA := &fakeTA{answers: map[string]string{
+			taha.CAEvidencePath:        evidenceV1,
+			taha.ChainPath + "?from=0": padWithTrailingSpaces(t, string(pageJSON), limit+1),
+			taha.ChainPath + "?from=2": string(endJSON),
+		}}
+		rec = httptest.NewRecorder()
+		newLimitedRelayServer(oversizedTA, limit).Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, logPath, nil))
+		if rec.Code != http.StatusBadGateway {
+			t.Fatalf("GET %s with oversized upstream = %d, want 502", logPath, rec.Code)
+		}
+	})
+
+	t.Run("oversized_refresh_keeps_prior_copy", func(t *testing.T) {
+		ta := &fakeTA{
+			chain:   chain,
+			answers: map[string]string{taha.CAEvidencePath: padWithTrailingSpaces(t, evidenceV1, limit)},
+		}
+		srv := newLimitedRelayServer(ta, limit)
+		h := srv.Handler()
+
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, caEvidencePath, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("initial GET %s = %d, want 200", caEvidencePath, rec.Code)
+		}
+		askedBefore := len(ta.asked)
+
+		ta.answers[taha.CAEvidencePath] = padWithTrailingSpaces(t, evidenceV2, limit+1)
+		expirePublicationCache(srv.published)
+
+		rec = httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, caEvidencePath, nil))
+		if len(ta.asked) <= askedBefore {
+			t.Fatalf("second GET did not refresh from upstream: asked = %v", ta.asked)
+		}
+		var got published.CAEvidence
+		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &got) != nil || got.IssuedAt != 1 {
+			t.Fatalf("after oversized refresh: GET %s = %d %q; want 200 with prior IssuedAt 1", caEvidencePath, rec.Code, rec.Body.String())
+		}
+	})
 }

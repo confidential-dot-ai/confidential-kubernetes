@@ -7,12 +7,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"strconv"
 	"sync"
 	"time"
 
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/readutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/taha"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/cdschain"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/published"
@@ -49,7 +49,8 @@ const (
 // Authority. Each copy is the newest read of its document kept, served however
 // old, and its error the last read's, answered while there is no copy.
 type publication struct {
-	src LogSource
+	src      LogSource
+	maxBytes int64
 
 	mu          sync.Mutex
 	fetched     time.Time
@@ -63,7 +64,7 @@ func newPublication(src LogSource) *publication {
 	if src == nil {
 		return nil
 	}
-	return &publication{src: src}
+	return &publication{src: src, maxBytes: maxPublishedBytes}
 }
 
 // upstreamError is a Trust Authority answer other than 200.
@@ -204,7 +205,11 @@ func (p *publication) get(ctx context.Context, path string) ([]byte, error) {
 	if resp.StatusCode != http.StatusOK {
 		return nil, &upstreamError{status: resp.StatusCode}
 	}
-	return io.ReadAll(io.LimitReader(resp.Body, maxPublishedBytes))
+	data, err := readutil.ReadAll(resp.Body, cmp.Or(p.maxBytes, maxPublishedBytes))
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", path, err)
+	}
+	return data, nil
 }
 
 // handleLog serves one page of the chain, from seq "from" (default 0), as a
