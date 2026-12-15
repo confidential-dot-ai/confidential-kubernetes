@@ -628,10 +628,22 @@ differs from the head. A policy digest is `sha256:<hex>` of the exact bytes
 
 A document's signature is the write token of the `PUT /allowlist` whose body is
 exactly its canonical bytes, stored in the same write, so a signed write never
-serves its document unsigned. Every operator write is a whole-document write,
-so every served document carries the operator's signature except the ones
-seeding produces: the seed carries no operator token. A body that is not
-exactly the canonical bytes replaces the document but stores no signature.
+serves its document unsigned. A body that is not exactly the canonical bytes
+replaces the document but stores no signature.
+
+Where a client verifies the policy depends on the topology:
+
+- A standalone TA: every operator write is a whole-document write, so every
+  served document carries the operator's signature except the ones seeding
+  produces, which carry no operator token. Fetch it from the `signature` route.
+- A [replica set](ta-ha.md), one replica included: no served document carries
+  one. History reports `signed: false` and the `signature` route answers 404.
+  The operator's signature is on the chain entry that set the policy, served at
+  the replica's `/ha/chain` and the router's `/.well-known/c8s/log`
+  ([ta-ha.md](ta-ha.md#public-chain-and-mesh-ca-evidence)); `c8s verify
+  --ta-images` verifies that chain
+  ([verify.md](verify.md#verify-with-nothing-but-the-routers-address)).
+
 `apply`, `add`, `edit` and `delete` write the whole resulting document — the
 live entries with their change made — so the operator key signs every entry in
 it, not only the ones the command names: read the diff the command prints
