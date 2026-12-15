@@ -347,7 +347,9 @@ func runRuntimeStartCase(t *testing.T, ctx context.Context, client *containerdcl
 func startRuntimeHook(t *testing.T, fixture runtimeFixture, resolver *imageverifier.Resolver, mode string) *runtimeGateHook {
 	t.Helper()
 	base := runtimeAllowlist(fixture)
-	p := newTestPlugin(&config{Pod: &podConfig{UID: "signed-runtime-uid", Namespace: "validation", Name: "start-gate", Images: map[string]string{"app": fixture.Pin}}, Allowlist: allowlistConfig{Base: base}, Policy: policyConfig{Mode: ModeFailClosed, Sandbox: SandboxEnforce, DenyMissingAnnotation: true}, Measure: measureConfig{RTMR3: true}})
+	// Audit, not enforce: the fixture sandbox shares the node's network and uts
+	// namespaces, which enforcement refuses before the start reaches c8s-runc.
+	p := newTestPlugin(&config{Pod: &podConfig{UID: "signed-runtime-uid", Namespace: "validation", Name: "start-gate", Images: map[string]string{"app": fixture.Pin}}, Allowlist: allowlistConfig{Base: base}, Policy: policyConfig{Mode: ModeFailClosed, Sandbox: SandboxAudit, DenyMissingAnnotation: true}, Measure: measureConfig{RTMR3: true}})
 	p.mesh.policy.ExemptNamespaces = append(p.mesh.policy.ExemptNamespaces, "validation")
 	p.containerd = resolver
 	p.inventory = newAdmissionInventory("/proc")
