@@ -37,6 +37,45 @@ func TestMemoryStoreGetMissing(t *testing.T) {
 	}
 }
 
+// The condition is asked under the write lock, so no call reaches the store
+// between its answer and the value; a false answer stores and charges nothing.
+func TestMemoryStorePutIfAbsentWhile(t *testing.T) {
+	s := NewMemoryStore(4, 2, 64)
+	ctx := context.Background()
+	api := WorkloadHolder("api")
+	answer := func(inForce bool) func() bool {
+		return func() bool {
+			if s.mu.TryRLock() {
+				s.mu.RUnlock()
+				t.Error("the condition was asked outside the store's write lock")
+			}
+			return inForce
+		}
+	}
+	if held, err := s.PutIfAbsentWhile(ctx, "/a", []byte("first"), api, answer(false)); !errors.Is(err, ErrNotCurrent) || held.Exists {
+		t.Fatalf("a write whose condition failed: %+v, %v", held, err)
+	}
+	if _, err := s.Get(ctx, "/a"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("a write whose condition failed left a value: %v", err)
+	}
+	if top := s.TopHolders(1); len(top) != 0 {
+		t.Fatalf("a write whose condition failed charged a holder: %+v", top)
+	}
+	if held, err := s.PutIfAbsentWhile(ctx, "/a", []byte("first"), api, answer(true)); err != nil || held.Exists {
+		t.Fatalf("a write whose condition holds: %+v, %v", held, err)
+	}
+	if got, err := s.Get(ctx, "/a"); err != nil || string(got) != "first" {
+		t.Fatalf("stored %q, %v", got, err)
+	}
+	// A held path answers the condition before it answers held.
+	if _, err := s.PutIfAbsentWhile(ctx, "/a", []byte("second"), api, answer(false)); !errors.Is(err, ErrNotCurrent) {
+		t.Fatalf("a held path under a failed condition: %v", err)
+	}
+	if held, err := s.PutIfAbsentWhile(ctx, "/a", []byte("second"), api, answer(true)); err != nil || !held.Exists || held.Origin != OriginWorkload {
+		t.Fatalf("a held path: %+v, %v", held, err)
+	}
+}
+
 // The first writer defines the value; a later one is told what is there and
 // that it did not create it — which is how a losing replica recovers.
 func TestMemoryStorePutIfAbsent(t *testing.T) {

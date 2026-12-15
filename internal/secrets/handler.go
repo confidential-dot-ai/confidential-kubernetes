@@ -142,15 +142,31 @@ func nowOrWallClock(clock func() time.Time) time.Time {
 // grant is the allowlist entry authorization matched: workload keys the store's
 // holder, secrets gates the path.
 // outdated answers 503 and reports true when g was read under another
-// allowlist or other node images than the ones in force now.
+// allowlist or other node images than the ones in force now, or a component
+// set it was decided under has since ended.
 func (h Handler) outdated(w http.ResponseWriter, g grant, path string) bool {
-	cur, err := h.Policy.Allowlist()
-	if err == nil && cur == g.policy && h.nodes() == g.nodes {
+	inForce, err := h.inForce(g)
+	if inForce {
 		return false
 	}
-	h.logger().Warn("secret request refused: the allowlist or the node images changed during the request", "path", path, "error", err)
-	http.Error(w, "the allowlist or the node images changed during the request; ask again", http.StatusServiceUnavailable)
+	h.refuseOutdated(w, path, err)
 	return true
+}
+
+// inForce reports whether g's allowlist and node images are the ones in force
+// now, with every component set g was decided under. It writes no response,
+// so a store may ask it as it writes.
+func (h Handler) inForce(g grant) (bool, error) {
+	cur, err := h.Policy.Allowlist()
+	if err != nil || cur != g.policy || h.nodes() != g.nodes {
+		return false, err
+	}
+	return g.until.IsZero() || h.now().Before(g.until), nil
+}
+
+func (h Handler) refuseOutdated(w http.ResponseWriter, path string, err error) {
+	h.logger().Warn("secret request refused: the allowlist, its component sets in force or the node images changed during the request", "path", path, "error", err)
+	http.Error(w, "the allowlist, its component sets in force or the node images changed during the request; ask again", http.StatusServiceUnavailable)
 }
 
 // nodes is Nodes, nil without one.
@@ -168,6 +184,9 @@ type grant struct {
 	// images in force before its inventory was asked.
 	policy *pkgallowlist.Allowlist
 	nodes  any
+	// until is the first deadline among the retiring component sets the grant
+	// was decided under, zero without one: at it the decision may differ.
+	until time.Time
 }
 
 // denial is a refusal to release. The reason reaches the Trust Authority log; the client is
@@ -277,8 +296,17 @@ func (h Handler) servePost(ctx context.Context, w http.ResponseWriter, g grant, 
 		http.Error(w, "secret unavailable", http.StatusInternalServerError)
 		return
 	}
-	_, held, err := h.Store.PutIfAbsent(ctx, path, candidate, WorkloadHolder(g.workload))
+	// The check above ends before the write begins, so the store asks again
+	// as it writes: a grant that ended in between creates nothing.
+	var policyErr error
+	held, err := h.Store.PutIfAbsentWhile(ctx, path, candidate, WorkloadHolder(g.workload), func() (inForce bool) {
+		inForce, policyErr = h.inForce(g)
+		return inForce
+	})
 	switch {
+	case errors.Is(err, ErrNotCurrent):
+		h.refuseOutdated(w, path, policyErr)
+		return
 	case errors.Is(err, ErrOperatorOnly):
 		h.logger().Warn("secret create refused", "path", path, "workload", g.workload, "error", err)
 		http.Error(w, err.Error(), http.StatusNotImplemented)
@@ -425,7 +453,8 @@ func (h Handler) authorize(ctx context.Context, r *http.Request, nonce []byte) (
 	if err := workload.PinnedForGrant(); err != nil {
 		return grant{}, deny("workload %q holds a secret grant but leaves a container's launch to the host: %v", name, err)
 	}
-	return grant{workload: name, secrets: workload.Secrets, policy: al, nodes: nodes}, nil
+	until, _ := al.EarliestDeadline(now)
+	return grant{workload: name, secrets: workload.Secrets, policy: al, nodes: nodes, until: until}, nil
 }
 
 // verifiedLeaf returns the client certificate, requiring that crypto/tls

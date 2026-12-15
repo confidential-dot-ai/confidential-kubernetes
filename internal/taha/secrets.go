@@ -132,6 +132,16 @@ func (s setSecrets) PutIfAbsent(ctx context.Context, path string, _ []byte, _ se
 	return nil, secrets.Held{Exists: err == nil, Origin: secrets.OriginOperator}, err
 }
 
+// PutIfAbsentWhile creates nothing either. Its lookup may adopt a newer
+// chain, so current is asked after it and decides whether to answer for it.
+func (s setSecrets) PutIfAbsentWhile(ctx context.Context, path string, value []byte, by secrets.Holder, current func() bool) (secrets.Held, error) {
+	_, held, err := s.PutIfAbsent(ctx, path, value, by)
+	if !current() {
+		return secrets.Held{}, secrets.ErrNotCurrent
+	}
+	return held, err
+}
+
 // Put: an operator writes a set's secrets as entries (Seal).
 func (setSecrets) Put(context.Context, string, []byte) (secrets.Held, error) {
 	return secrets.Held{}, errors.New("a replica set takes secrets as chain entries")
