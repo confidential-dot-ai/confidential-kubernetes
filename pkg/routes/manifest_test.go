@@ -433,3 +433,12 @@ func TestParseTimestampLeapSecond(t *testing.T) {
 		}
 	}
 }
+
+func TestParseAcceptsIndentedRouteAnchors(t *testing.T) {
+	ca1 := string(certtest.NewCA(t, "test CA").PEM)
+	ca2 := string(certtest.NewCA(t, "test CA").PEM)
+	m := baseManifest(" " + ca1 + "\n\t" + ca2 + " ")
+	if _, err := Parse(encode(t, m)); err != nil {
+		t.Fatalf("Parse rejected indented CA anchors allowed in v1 manifests: %v", err)
+	}
+}

@@ -2,7 +2,6 @@ package worker
 
 import (
 	"crypto/x509"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -10,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/cmdsutil"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/certutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/dnsname"
 )
 
@@ -92,33 +92,14 @@ func isCanonicalPort(text string) bool {
 // caCertificate accepts one PEM CERTIFICATE block holding a CA certificate,
 // with nothing but whitespace before or after it.
 func caCertificate(text string) (*x509.Certificate, error) {
-	block, rest := pem.Decode([]byte(text))
-	switch {
-	case block == nil:
-		return nil, errors.New("must hold a PEM block")
-	case !opensWithPEMBlock(text):
-		return nil, errors.New("must hold exactly one PEM block and nothing before it")
-	case block.Type != "CERTIFICATE":
-		return nil, fmt.Errorf("must be a PEM CERTIFICATE block, not %s", block.Type)
-	case len(block.Headers) != 0:
-		return nil, errors.New("must carry no PEM headers")
-	case strings.TrimSpace(string(rest)) != "":
-		return nil, errors.New("must hold exactly one PEM block and nothing after it")
-	}
-	cert, err := x509.ParseCertificate(block.Bytes)
+	cert, err := certutil.ParseCertificatePEMStrict([]byte(text))
 	if err != nil {
-		return nil, fmt.Errorf("must hold an X.509 certificate: %w", err)
+		return nil, err
 	}
 	if !cert.IsCA {
 		return nil, errors.New("must be a CA certificate")
 	}
 	return cert, nil
-}
-
-// opensWithPEMBlock reports whether text, past leading whitespace, starts
-// with a PEM block: pem.Decode skips whatever comes before the first one.
-func opensWithPEMBlock(text string) bool {
-	return strings.HasPrefix(strings.TrimSpace(text), "-----BEGIN ")
 }
 
 // clusterRange parses a pod or Service range: an IPv4 range named by its

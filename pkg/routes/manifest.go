@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/json"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"maps"
@@ -18,6 +17,7 @@ import (
 	"time"
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/strictjson"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/certutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/workloadname"
 )
 
@@ -399,7 +399,7 @@ func parseBackend(raw json.RawMessage, at string) (Backend, error) {
 		if b.CA, err = stringValue(obj["ca"], at+".ca"); err != nil {
 			return Backend{}, err
 		}
-		if b.anchors, err = parseAnchors(b.CA); err != nil {
+		if b.anchors, err = certutil.ParsePEMCertificatesStrict([]byte(b.CA)); err != nil {
 			return Backend{}, fmt.Errorf("%s.ca: %w", at, err)
 		}
 	default:
@@ -426,45 +426,6 @@ func checkAddress(addr string) error {
 		return fmt.Errorf("port %q is not a decimal integer from 1 to 65535", port)
 	}
 	return nil
-}
-
-// parseAnchors requires at least one CERTIFICATE block and nothing else but
-// whitespace (D7).
-func parseAnchors(bundle string) ([]*x509.Certificate, error) {
-	const begin = "-----BEGIN "
-	var certs []*x509.Certificate
-	rest := []byte(bundle)
-	for {
-		rest = bytes.TrimLeft(rest, " \t\r\n")
-		if len(rest) == 0 {
-			break
-		}
-		if !bytes.HasPrefix(rest, []byte(begin)) {
-			return nil, errors.New("data outside PEM blocks")
-		}
-		block, next := pem.Decode(rest)
-		// pem.Decode skips a malformed block and returns a later one; refuse
-		// that rather than ignore the skipped text.
-		if block == nil || bytes.Count(rest[:len(rest)-len(next)], []byte(begin)) != 1 {
-			return nil, errors.New("malformed PEM block")
-		}
-		if block.Type != "CERTIFICATE" {
-			return nil, fmt.Errorf("PEM block %q is not a CERTIFICATE", block.Type)
-		}
-		if len(block.Headers) != 0 {
-			return nil, errors.New("PEM block has headers")
-		}
-		cert, err := x509.ParseCertificate(block.Bytes)
-		if err != nil {
-			return nil, fmt.Errorf("certificate %d: %w", len(certs), err)
-		}
-		certs = append(certs, cert)
-		rest = next
-	}
-	if len(certs) == 0 {
-		return nil, errors.New("must hold at least one CERTIFICATE block")
-	}
-	return certs, nil
 }
 
 // CheckAnchorsExclude returns an error if any address backend's ca holds one

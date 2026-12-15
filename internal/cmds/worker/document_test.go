@@ -446,3 +446,36 @@ func TestParseRefusesNVIDIAGPUModelsThatAreNotDistinctStrings(t *testing.T) {
 		})
 	}
 }
+
+func TestParseRefusesMalformedCABlockBeforeValidCA(t *testing.T) {
+	doc := testDocument(t)
+	doc.Kubernetes.CACertificate = "-----BEGIN CERTIFICATE-----\n!!\n" + doc.Kubernetes.CACertificate
+	if _, err := Parse(marshalDocument(t, doc)); err == nil || !strings.Contains(err.Error(), "malformed PEM block") {
+		t.Fatalf("got %v, want malformed PEM block refusal", err)
+	}
+}
+
+func TestParseRefusesIndentedCABeginLine(t *testing.T) {
+	for name, prefix := range map[string]string{
+		"leading space":          " ",
+		"leading tab after line": "\n\t",
+	} {
+		t.Run(name, func(t *testing.T) {
+			doc := testDocument(t)
+			doc.Kubernetes.CACertificate = prefix + doc.Kubernetes.CACertificate
+			if _, err := Parse(marshalDocument(t, doc)); err == nil {
+				t.Fatalf("Parse accepted indented CA PEM that x509.CertPool would not load")
+			}
+		})
+	}
+	doc := testDocument(t)
+	doc.Kubernetes.CACertificate = "\n" + doc.Kubernetes.CACertificate + "\n"
+	parsed, err := Parse(marshalDocument(t, doc))
+	if err != nil {
+		t.Fatalf("Parse(blank lines around CA): %v", err)
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM([]byte(parsed.Kubernetes.CACertificate)) {
+		t.Fatal("accepted worker CA PEM does not load into x509.CertPool")
+	}
+}
