@@ -21,6 +21,9 @@ changes from the commit history between their tags.
   managed configurations before upgrading.
 
 ### Fixed
+- The Trust Authority KMS client now applies the shared 5-minute `NotBefore`
+  clock-skew allowance when validating the pinned KMS TLS certificate, while
+  continuing to reject expired certificates immediately.
 - A Trust Authority replica refuses a genesis, a handoff, and a chain from the
   store or a peer in which the operator keys name a measured Pod launch key.
   Before, it refused only an `operator-keys` entry submitted to it.

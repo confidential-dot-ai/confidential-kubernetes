@@ -19,6 +19,7 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/strictjson"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/taconfig"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/armtls"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/certutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/secretbroker"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/types"
 )
@@ -165,8 +166,8 @@ func pinVerifiedTLSConfig(pin [sha256.Size]byte) *tls.Config {
 }
 
 func checkValidity(cert *x509.Certificate, now time.Time) error {
-	if now.Before(cert.NotBefore) || now.After(cert.NotAfter) {
-		return errors.New("KMS TLS certificate is outside its validity period")
+	if err := certutil.CheckValidity(cert, now); err != nil {
+		return fmt.Errorf("KMS TLS certificate is outside its validity period: %w", err)
 	}
 	return nil
 }

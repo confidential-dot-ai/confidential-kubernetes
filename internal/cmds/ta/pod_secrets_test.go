@@ -469,3 +469,36 @@ func TestKMSCertificateMustBeCurrent(t *testing.T) {
 		}
 	}
 }
+
+func TestKMSCertificateValiditySkew(t *testing.T) {
+	now := time.Now()
+	withinSkew := &x509.Certificate{
+		NotBefore: now.Add(certutil.LeafValiditySkew / 2),
+		NotAfter:  now.Add(certutil.LeafValiditySkew + time.Hour),
+	}
+	if err := checkValidity(withinSkew, now); err != nil {
+		t.Fatalf("NotBefore within LeafValiditySkew rejected: %v", err)
+	}
+
+	beyondSkew := &x509.Certificate{
+		NotBefore: now.Add(certutil.LeafValiditySkew + time.Second),
+		NotAfter:  now.Add(certutil.LeafValiditySkew + time.Hour),
+	}
+	if err := checkValidity(beyondSkew, now); err == nil || !strings.Contains(err.Error(), "validity period") {
+		t.Fatalf("NotBefore beyond LeafValiditySkew = %v, want validity period error", err)
+	}
+
+	expired := &x509.Certificate{
+		NotBefore: now.Add(-time.Hour),
+		NotAfter:  now.Add(-time.Second),
+	}
+	if err := checkValidity(expired, now); err == nil || !strings.Contains(err.Error(), "validity period") {
+		t.Fatalf("expired NotAfter = %v, want validity period error", err)
+	}
+
+	tlsCfg := pinVerifiedTLSConfig(sha256.Sum256([]byte("spki")))
+	withinSkew.RawSubjectPublicKeyInfo = []byte("spki")
+	if err := tlsCfg.VerifyConnection(tls.ConnectionState{PeerCertificates: []*x509.Certificate{withinSkew}}); err != nil {
+		t.Fatalf("pinVerifiedTLSConfig rejected NotBefore within LeafValiditySkew: %v", err)
+	}
+}
