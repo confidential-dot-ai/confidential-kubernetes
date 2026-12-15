@@ -739,8 +739,8 @@ image_env() {
 #
 # The document is read between two reads of the held head and signed only
 # if they agree, on that head, so an entry never drops another write's
-# change. The harness is the cluster's one writer; it reads the document as
-# the scenarios do, without a pin.
+# change. The harness is the cluster's one writer; the document it signs is
+# read from the TA under its pin (c8s allowlist export), never an open read.
 ta_pin() { echo "${C8S_TA_PIN:-${C8S_MEASUREMENTS_CONFIG:?the pin of the TA: C8S_TA_PIN or C8S_MEASUREMENTS_CONFIG}}"; }
 held_head() { curl -sSfk --max-time 15 "$(ta_vm_url)/ha/status" | jq -er '.held | "\(.cluster) \(.seq):\(.hash)"'; }
 ta_replica_set() {
@@ -762,12 +762,13 @@ allowlist_replace() {
     doc="$dir/allowlist.json"
     local -a ha=(--ta-url "$(ta_vm_url)" --ta-image-policy-file "$pin"
         --genesis "$C8S_TA_GENESIS" --state-dir "$(scratch)/ta-ha")
+    local -a ta=(--url "$(ta_vm_url)" --image-policy-file "$pin")
     for _ in 1 2 3 4 5; do
         held="$(held_head)" || return
         if [ -n "$entry" ]; then
-            served_allowlist | jq -c --arg n "$name" --slurpfile e "$entry" '.workloads[$n] = $e[0]'
+            c8s allowlist export "${ta[@]}" | jq -c --arg n "$name" --slurpfile e "$entry" '.workloads[$n] = $e[0]'
         else
-            served_allowlist | jq -c --arg n "$name" 'del(.workloads[$n])'
+            c8s allowlist export "${ta[@]}" | jq -c --arg n "$name" 'del(.workloads[$n])'
         fi | (cd "$C8S_ROOT" && go run ./test/conformance/tools/allowlist-canonical) > "$doc" || return
         [ "$(held_head)" = "$held" ] || continue
         cluster="${held%% *}" head="${held#* }" out="$dir/entry.$RANDOM"

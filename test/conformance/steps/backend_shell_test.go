@@ -148,6 +148,55 @@ routes_put scenario.json`
 	}
 }
 
+// A replica set's signed write starts from the document read under the pin.
+func TestReplicaSetWriteSignsTheAttestedDocument(t *testing.T) {
+	for _, tool := range []string{"jq", "sha256sum"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skip("no " + tool)
+		}
+	}
+	fn := shellFunc(t, "remote.sh", "allowlist_replace")
+	for _, tc := range []struct{ name, write, want string }{
+		{"put", "allowlist_replace fixture entry.json", "attested fixture stale"},
+		{"delete", "allowlist_replace stale", "attested"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "entry.json"), []byte(`{"containers":[]}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			script := `set -u
+C8S_TA_GENESIS=genesis C8S_OPERATOR_KEY=key C8S_ROOT=.
+ta_replica_set() { return 0; }
+ta_pin() { echo pin.json; }
+ta_vm_url() { echo https://ta.test:8443; }
+scratch() { pwd; }
+held_head() { echo "cluster 1:head"; }
+served_allowlist() { echo "the open read was called" >&2; return 1; }
+al() { echo "the front door was read" >&2; return 1; }
+go() { cat; }
+c8s() {
+    case "$1 $2 ${3:-}" in
+    "allowlist export "*)
+        [ "$*" = "allowlist export --url https://ta.test:8443 --image-policy-file pin.json" ] || { echo "unexpected export: $*" >&2; return 1; }
+        echo '{"workloads":{"attested":{},"stale":{}}}' ;;
+    "ta ha prepare-policy")
+        while [ $# -gt 1 ]; do [ "$1" != --file ] || cp "$2" signed.json; shift; done ;;
+    esac
+}
+` + fn + "\n" + tc.write
+			out, status := runShell(t, dir, script)
+			if status != 0 {
+				t.Fatalf("status %d:\n%s", status, out)
+			}
+			names, _ := runShell(t, dir, `jq -r '.workloads | keys | join(" ")' signed.json`)
+			if got := strings.TrimSpace(names); got != tc.want {
+				t.Fatalf("signed the workloads %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 // router_logs answers unsupported only when no router pod's log can be read.
 func TestRouterLogs(t *testing.T) {
 	script := `ROUTER_NS=r ROUTER_DEPLOY=d
