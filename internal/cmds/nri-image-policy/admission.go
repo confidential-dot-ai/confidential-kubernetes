@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	"github.com/containerd/nri/pkg/api"
-	"k8s.io/apimachinery/pkg/labels"
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/audit"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/allowlist"
@@ -23,41 +22,6 @@ const (
 	verdictDeny
 	verdictSkip // no admission check applied (missing image annotation)
 )
-
-// evaluateRule checks whether a pod satisfies a compiled Kubernetes selector.
-// Returns true if the pod satisfies the rule (i.e. should be allowed).
-func evaluateRule(rule labelRule, podLabels map[string]string) bool {
-	if rule.selector == nil {
-		return false
-	}
-	return rule.selector.Matches(labels.Set(podLabels))
-}
-
-// checkLabels evaluates all label rules against a pod's labels.
-// Returns verdictDeny if any rule is violated, or verdictAllow if all rules pass.
-func (p *plugin) checkLabels(cfg *config, namespace, podName, containerName string, podLabels map[string]string) (imageVerdict, string) {
-	for _, rule := range cfg.Policy.LabelRules {
-		if !evaluateRule(rule, podLabels) {
-			reason := fmt.Sprintf("label rule %q denied workload", rule.Name)
-			p.logger.Warn("label rule violated",
-				"rule", rule.Name,
-				"namespace", namespace,
-				"pod", podName,
-				"container", containerName,
-			)
-			p.audit.Log(audit.Event{
-				Action:    "deny",
-				Reason:    "label_rule",
-				Rule:      rule.Name,
-				Namespace: namespace,
-				Pod:       podName,
-				Container: containerName,
-			})
-			return verdictDeny, reason
-		}
-	}
-	return verdictAllow, ""
-}
 
 // imageCheck contains the container identity and observed launch specification.
 // Argv is the effective OCI process.args; nil Mounts means unobserved mounts.
@@ -294,9 +258,8 @@ func (o observedContainer) launch(digest string) allowlist.RunningContainer {
 	}.DeferVerity(o.deferVerity...)
 }
 
-// checkContainer runs the label rules and the image allowlist over a
-// container. Only the image digest (answered by the containerd content
-// store) admits; label rules can only deny.
+// checkContainer runs the image allowlist over a container. Only the image
+// digest (answered by the containerd content store) admits.
 //
 // A denial in an exempt namespace is downgraded to skip only when that
 // namespace's exempt set names the container's image repository.
@@ -367,25 +330,21 @@ func sandboxPolicyApplies(cfg *config, phase launchPhase) bool {
 // checkContainerObserved judges the container against snap, resolving its
 // image through observed.lookup.
 func (p *plugin) checkContainerObserved(ctx context.Context, cfg *config, snap *policySnapshot, observed observedContainer, phase launchPhase) (imageVerdict, string) {
-	namespace := observed.pod.GetNamespace()
-	podName := observed.pod.GetName()
-	ctrName := observed.ctr.GetName()
-
-	verdict, reason := p.checkLabels(cfg, namespace, podName, ctrName, observed.pod.GetLabels())
-	if verdict != verdictDeny && cfg.AllowlistEnabled() {
-		verdict, reason = p.checkImageAt(ctx, cfg, snap, imageCheck{
-			Namespace:   namespace,
-			PodName:     podName,
-			Container:   ctrName,
-			ImageRef:    observed.imageRef,
-			Argv:        observed.ctr.GetArgs(),
-			Env:         observed.env,
-			EnvErr:      envError(observed.ctr, observed.env),
-			Mounts:      observed.mounts,
-			DeferVerity: observed.deferVerity,
-			Lookup:      observed.lookup,
-		}, phase)
+	if !cfg.AllowlistEnabled() {
+		return verdictAllow, ""
 	}
+	verdict, reason := p.checkImageAt(ctx, cfg, snap, imageCheck{
+		Namespace:   observed.pod.GetNamespace(),
+		PodName:     observed.pod.GetName(),
+		Container:   observed.ctr.GetName(),
+		ImageRef:    observed.imageRef,
+		Argv:        observed.ctr.GetArgs(),
+		Env:         observed.env,
+		EnvErr:      envError(observed.ctr, observed.env),
+		Mounts:      observed.mounts,
+		DeferVerity: observed.deferVerity,
+		Lookup:      observed.lookup,
+	}, phase)
 	return p.exemptNamespace(cfg, observed, verdict, reason)
 }
 

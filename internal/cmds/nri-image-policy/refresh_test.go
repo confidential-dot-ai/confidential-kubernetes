@@ -99,25 +99,6 @@ func TestStartupSourceMode(t *testing.T) {
 			}},
 			want: "base",
 		},
-		{
-			name: "label rules only",
-			cfg: &config{Policy: policyConfig{
-				LabelRules: []labelRule{{Name: "require-tenant"}},
-			}},
-			want: "label_rules",
-		},
-		{
-			name: "base and label rules",
-			cfg: &config{
-				Allowlist: allowlistConfig{
-					Base: anyAllowlist(map[string]string{pushDigestA: "image-a"}),
-				},
-				Policy: policyConfig{
-					LabelRules: []labelRule{{Name: "require-tenant"}},
-				},
-			},
-			want: "base+label_rules",
-		},
 	}
 
 	for _, tt := range tests {

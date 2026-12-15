@@ -507,7 +507,6 @@ policy:
   # admits; host network alone for any launch it admits; anything more only
   # for a launch one of its entries pins (command, args, mounts and env).
   sandbox: "enforce"
-  label_rules: []
 
 logging:
   level: "info"

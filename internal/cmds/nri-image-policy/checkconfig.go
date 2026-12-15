@@ -34,7 +34,7 @@ func runCheckConfig(args []string) error {
 	if err != nil {
 		return fmt.Errorf("read config file: %w", err)
 	}
-	cfg, err := checkedConfig(data)
+	cfg, err := completeConfig(data)
 	if err != nil {
 		return fmt.Errorf("config %q: %w", *configPath, err)
 	}

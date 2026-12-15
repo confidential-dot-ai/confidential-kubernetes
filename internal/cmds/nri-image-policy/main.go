@@ -65,18 +65,10 @@ func startupSourceMode(cfg *config) string {
 	if cfg.PullEnabled() {
 		return "pull"
 	}
-
-	sources := make([]string, 0, 2)
 	if cfg.baseEnabled() {
-		sources = append(sources, "base")
+		return "base"
 	}
-	if len(cfg.Policy.LabelRules) > 0 {
-		sources = append(sources, "label_rules")
-	}
-	if len(sources) == 0 {
-		return "none"
-	}
-	return strings.Join(sources, "+")
+	return "none"
 }
 
 // Run executes the nri-image-policy binary under ctx. args is the slice of

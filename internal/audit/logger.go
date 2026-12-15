@@ -7,7 +7,7 @@ import "log/slog"
 type Event struct {
 	Action    string // allow, deny
 	Reason    string
-	Rule      string // label rule name, if any
+	Rule      string // host-privilege violations that denied the container, if any
 	Overrides string // the denial this allow overturned, if any
 	Namespace string
 	Pod       string

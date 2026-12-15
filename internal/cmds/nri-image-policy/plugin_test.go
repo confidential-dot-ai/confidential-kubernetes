@@ -23,9 +23,6 @@ import (
 )
 
 func newTestPlugin(cfg *config) *plugin {
-	if err := validateLabelRules(cfg.Policy.LabelRules); err != nil {
-		panic(err)
-	}
 	if cfg.Mesh == nil {
 		cfg.Mesh = meshRoles()
 	}
@@ -603,235 +600,16 @@ func TestCreateContainer_DeniedContainerGetsNoAdjustment(t *testing.T) {
 	}
 }
 
-// --- Label selector evaluation tests ---
-
-func makePodWithLabels(namespace, name string, labels map[string]string) *api.PodSandbox {
-	return &api.PodSandbox{
-		Id:        name + "-id",
-		Name:      name,
-		Namespace: namespace,
-		Labels:    labels,
-	}
-}
-
-func mustCompileRule(t *testing.T, rule labelRule) labelRule {
-	t.Helper()
-	rules := []labelRule{rule}
-	if err := validateLabelRules(rules); err != nil {
-		t.Fatalf("compile label rule: %v", err)
-	}
-	return rules[0]
-}
-
-// --- evaluateRule tests ---
-
-func TestEvaluateRule_AllExpressionsMustMatch(t *testing.T) {
-	rule := mustCompileRule(t, labelRule{
-		Name: "test",
-		MatchExpressions: []labelExpression{
-			{Key: "tenant", Operator: "In", Values: []string{"acme"}},
-			{Key: "team", Operator: "Exists"},
-		},
-	})
-	// Both match
-	if !evaluateRule(rule, map[string]string{"tenant": "acme", "team": "backend"}) {
-		t.Fatal("expected rule to pass when all expressions match")
-	}
-	// Only first matches
-	if evaluateRule(rule, map[string]string{"tenant": "acme"}) {
-		t.Fatal("expected rule to fail when not all expressions match")
-	}
-}
-
-func TestEvaluateRule_NilLabels(t *testing.T) {
-	rule := mustCompileRule(t, labelRule{
-		Name: "test",
-		MatchExpressions: []labelExpression{
-			{Key: "tenant", Operator: "Exists"},
-		},
-	})
-	if evaluateRule(rule, nil) {
-		t.Fatal("expected rule to fail with nil labels")
-	}
-}
-
-func TestEvaluateRule_DoesNotExist_NilLabels(t *testing.T) {
-	rule := mustCompileRule(t, labelRule{
-		Name: "test",
-		MatchExpressions: []labelExpression{
-			{Key: "privileged", Operator: "DoesNotExist"},
-		},
-	})
-	if !evaluateRule(rule, nil) {
-		t.Fatal("expected DoesNotExist to pass with nil labels")
-	}
-}
-
-func TestEvaluateRule_UncompiledRuleFailsClosed(t *testing.T) {
-	rule := labelRule{
-		Name: "test",
-		MatchExpressions: []labelExpression{
-			{Key: "tenant", Operator: "Exists"},
-		},
-	}
-	if evaluateRule(rule, map[string]string{"tenant": "acme"}) {
-		t.Fatal("uncompiled label rule should fail closed")
-	}
-}
-
-// --- checkLabels tests ---
-
-func TestCheckContainer_SystemNamespace_LabelDenialStands(t *testing.T) {
-	p := newTestPlugin(&config{
-		Policy: policyConfig{
-			LabelRules: []labelRule{
-				{Name: "require-tenant", MatchExpressions: []labelExpression{
-					{Key: "tenant", Operator: "Exists"},
-				}},
-			},
-		},
-	})
-
-	pod := makePod("kube-system", "pod")
-	verdict, _ := p.checkContainer(context.Background(), p.cfg, pod, makeCtr(pod.Id, "ctr"), "")
-	if verdict != verdictDeny {
-		t.Fatalf("a label denial in a system namespace must stand, got %d", verdict)
-	}
-}
-
-func TestCheckLabels_RuleViolation(t *testing.T) {
-	p := newTestPlugin(&config{
-		Policy: policyConfig{
-			LabelRules: []labelRule{
-				{Name: "allowed-tenants", MatchExpressions: []labelExpression{
-					{Key: "tenant", Operator: "In", Values: []string{"acme", "beta"}},
-				}},
-			},
-		},
-	})
-
-	// Pod with wrong tenant value
-	verdict, reason := p.checkLabels(p.cfg, "default", "pod", "ctr",
-		map[string]string{"tenant": "gamma"})
-	if verdict != verdictDeny {
-		t.Fatalf("expected verdictDeny, got %d", verdict)
-	}
-	if reason != `label rule "allowed-tenants" denied workload` {
-		t.Fatalf("unexpected reason: %s", reason)
-	}
-}
-
-func TestCheckLabels_AllRulesPass(t *testing.T) {
-	p := newTestPlugin(&config{
-		Policy: policyConfig{
-			LabelRules: []labelRule{
-				{Name: "allowed-tenants", MatchExpressions: []labelExpression{
-					{Key: "tenant", Operator: "In", Values: []string{"acme", "beta"}},
-				}},
-				{Name: "no-privileged", MatchExpressions: []labelExpression{
-					{Key: "privileged", Operator: "DoesNotExist"},
-				}},
-			},
-		},
-	})
-
-	verdict, _ := p.checkLabels(p.cfg, "default", "pod", "ctr",
-		map[string]string{"tenant": "acme"})
-	if verdict != verdictAllow {
-		t.Fatalf("expected verdictAllow, got %d", verdict)
-	}
-}
-
-func TestCheckLabels_FirstViolationWins(t *testing.T) {
-	p := newTestPlugin(&config{
-		Policy: policyConfig{
-			LabelRules: []labelRule{
-				{Name: "first-rule", MatchExpressions: []labelExpression{
-					{Key: "tenant", Operator: "Exists"},
-				}},
-				{Name: "second-rule", MatchExpressions: []labelExpression{
-					{Key: "team", Operator: "Exists"},
-				}},
-			},
-		},
-	})
-
-	// Both rules violated — first should be reported
-	verdict, reason := p.checkLabels(p.cfg, "default", "pod", "ctr", map[string]string{})
-	if verdict != verdictDeny {
-		t.Fatalf("expected verdictDeny, got %d", verdict)
-	}
-	if reason != `label rule "first-rule" denied workload` {
-		t.Fatalf("expected first rule to be reported, got: %s", reason)
-	}
-}
-
-// --- CreateContainer with label rules ---
-
-func TestCreateContainer_LabelRuleDeny_FailClosed(t *testing.T) {
-	p := newTestPlugin(&config{
-		Policy: policyConfig{
-			Mode: "fail-closed",
-			LabelRules: []labelRule{
-				{Name: "allowed-tenants", MatchExpressions: []labelExpression{
-					{Key: "tenant", Operator: "In", Values: []string{"acme"}},
-				}},
-			},
-		},
-	})
-	p.SetReady()
-
-	pod := makePodWithLabels("default", "mypod", map[string]string{"tenant": "evil"})
-	ctr := makeCtr(pod.Id, "myctr")
-
-	_, _, err := createAndStart(p, context.Background(), pod, ctr)
-	if err == nil {
-		t.Fatal("expected error from label rule denial")
-	}
-	if err.Error() != `label rule "allowed-tenants" denied workload` {
-		t.Fatalf("unexpected error: %s", err)
-	}
-}
-
-func TestCreateContainer_LabelRuleDeny_AuditMode(t *testing.T) {
-	p := newTestPlugin(&config{
-		Policy: policyConfig{
-			Mode: "audit",
-			LabelRules: []labelRule{
-				{Name: "allowed-tenants", MatchExpressions: []labelExpression{
-					{Key: "tenant", Operator: "In", Values: []string{"acme"}},
-				}},
-			},
-		},
-	})
-	p.SetReady()
-
-	pod := makePodWithLabels("default", "mypod", map[string]string{"tenant": "evil"})
-	ctr := makeCtr(pod.Id, "myctr")
-
-	_, _, err := createAndStart(p, context.Background(), pod, ctr)
-	if err != nil {
-		t.Fatalf("expected audit mode to allow, got error: %v", err)
-	}
-}
-
 func TestCreateContainer_AllowlistDisabled_SkipsImageCheck(t *testing.T) {
 	p := newTestPlugin(&config{
 		Policy: policyConfig{
 			Mode:                  "fail-closed",
 			DenyMissingAnnotation: true,
-			LabelRules: []labelRule{
-				{Name: "require-tenant", MatchExpressions: []labelExpression{
-					{Key: "tenant", Operator: "Exists"},
-				}},
-			},
 		},
 	})
 	p.SetReady()
 
-	// Pod has tenant label, no image annotation — should pass because
-	// allowlist is disabled (no URL), image check is skipped.
-	pod := makePodWithLabels("default", "mypod", map[string]string{"tenant": "acme"})
+	pod := makePod("default", "mypod")
 	ctr := makeCtr(pod.Id, "myctr")
 
 	_, _, err := createAndStart(p, context.Background(), pod, ctr)
@@ -858,9 +636,6 @@ func (p *plugin) checkImagePhase(ctx context.Context, cfg *config, check imageCh
 // newCachedPlugin builds a plugin whose policy store admits wl (applied as a
 // version-1 pull) plus the config's base allowlist.
 func newCachedPlugin(cfg *config, wl *allowlist.Allowlist) (*plugin, *policyStore) {
-	if err := validateLabelRules(cfg.Policy.LabelRules); err != nil {
-		panic(err)
-	}
 	if cfg.Mesh == nil {
 		cfg.Mesh = meshRoles()
 	}
@@ -1460,9 +1235,6 @@ func basePlugin(t *testing.T) *plugin {
 			EnforceExisting:       true,
 			DenyMissingAnnotation: true,
 		},
-	}
-	if err := validateLabelRules(cfg.Policy.LabelRules); err != nil {
-		t.Fatal(err)
 	}
 	p := &plugin{
 		cfg:        cfg,
