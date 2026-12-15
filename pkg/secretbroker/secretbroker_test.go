@@ -1,6 +1,7 @@
 package secretbroker_test
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -8,6 +9,7 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -220,5 +222,59 @@ func TestNewStatementRefusesBadInput(t *testing.T) {
 	}
 	if _, err := secretbroker.NewStatement("pcvm-1", nil, digest[:16], "a", time.Now()); err == nil || !strings.Contains(err.Error(), "SHA-256") {
 		t.Fatalf("short digest: %v", err)
+	}
+}
+
+func replaceOnce(t *testing.T, raw, old, replacement []byte) []byte {
+	t.Helper()
+	if !bytes.Contains(raw, old) {
+		t.Fatalf("statement %s does not contain %q", raw, old)
+	}
+	return bytes.Replace(raw, old, replacement, 1)
+}
+
+func TestVerifyRefusesInvalidStatementJSON(t *testing.T) {
+	f := newFixture(t)
+	base := f.request(t, "agent-token")
+	for _, tc := range []struct {
+		name      string
+		statement []byte
+	}{
+		{
+			name:      "trailing closing brace",
+			statement: slices.Concat(base.Statement, []byte("}")),
+		},
+		{
+			name:      "trailing closing bracket",
+			statement: slices.Concat(base.Statement, []byte("]")),
+		},
+		{
+			name:      "trailing closing brace and second document",
+			statement: slices.Concat(base.Statement, []byte(`} {"extra":1}`)),
+		},
+		{
+			name:      "duplicate key",
+			statement: replaceOnce(t, base.Statement, []byte(`"secret":"agent-token"`), []byte(`"secret":"other-token","secret":"agent-token"`)),
+		},
+		{
+			name:      "unpaired surrogate",
+			statement: replaceOnce(t, base.Statement, []byte(`"pcvm-1"`), []byte(`"pcvm-\ud800"`)),
+		},
+		{
+			name:      "invalid UTF-8",
+			statement: replaceOnce(t, base.Statement, []byte(`"pcvm-1"`), []byte("\"pcvm-\xff\"")),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := base
+			req.Statement = tc.statement
+			var err error
+			if req.Signature, err = secretbroker.SignStatement(f.key, req.Statement); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.verifier.Verify(req); err == nil || !strings.Contains(err.Error(), "malformed") {
+				t.Fatalf("got %v, want malformed", err)
+			}
+		})
 	}
 }
