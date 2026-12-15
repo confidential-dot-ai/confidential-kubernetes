@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"net"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -26,6 +25,8 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/anypb"
 	"google.golang.org/protobuf/types/known/emptypb"
+
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil"
 )
 
 const (
@@ -165,25 +166,9 @@ func servedSandbox(id string, extensions map[string]*anypb.Any) *types.Sandbox {
 	}
 }
 
-// tempSocketPath returns a path short enough for a unix socket (the kernel
-// caps sun_path at ~108 bytes, which deep TMPDIRs can exceed).
 func tempSocketPath(t *testing.T) string {
 	t.Helper()
-	dir, err := os.MkdirTemp("", "c8s-ctrd-")
-	if err != nil {
-		t.Fatalf("MkdirTemp: %v", err)
-	}
-	if sock := filepath.Join(dir, "c.sock"); len(sock) < 100 {
-		t.Cleanup(func() { _ = os.RemoveAll(dir) })
-		return sock
-	}
-	_ = os.RemoveAll(dir)
-	dir, err = os.MkdirTemp("/tmp", "c8s-ctrd-")
-	if err != nil {
-		t.Fatalf("MkdirTemp(/tmp): %v", err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	return filepath.Join(dir, "c.sock")
+	return filepath.Join(testutil.SocketDir(t), "c.sock")
 }
 
 // startFakeContainerd serves the fake services on a unix socket and returns

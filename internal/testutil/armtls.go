@@ -2,18 +2,26 @@ package testutil
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/tls"
+	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/confidential-dot-ai/attestation-go/attestation/teetypes"
+	"github.com/confidential-dot-ai/attestation-go/remote"
 	"github.com/confidential-dot-ai/attestation-go/runtimemeasure"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/localverify"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil/certtest"
@@ -39,6 +47,19 @@ func ApproveAll() VerifierStub {
 	}
 }
 
+// ApproveMeasurement approves evidence when measurement matches Params.Measurements.
+func ApproveMeasurement(measurement []byte) VerifierStub {
+	return func(_ context.Context, platform string, _ json.RawMessage, p localverify.Params) (*teetypes.VerificationResult, error) {
+		if len(p.Measurements) > 0 && !remote.MeasurementAllowed(measurement, p.Measurements) {
+			return nil, localverify.ErrMeasurementNotAllowed
+		}
+		match := true
+		result := &teetypes.VerificationResult{Platform: teetypes.NormalizePlatform(platform), SignatureValid: true, ReportDataMatch: &match}
+		result.Claims.LaunchDigest = hex.EncodeToString(measurement)
+		return result, nil
+	}
+}
+
 // MeshCA mints a self-signed CA certificate standing in for one Trust Authority's mesh CA
 // and returns its DER. Two calls produce two distinct CAs.
 func MeshCA(t testing.TB, cn string) []byte {
@@ -49,6 +70,16 @@ func MeshCA(t testing.TB, cn string) []byte {
 // PEMCerts renders DER certificates as a PEM bundle, as Trust Authority serves /ca.
 func PEMCerts(ders ...[]byte) []byte {
 	return certtest.PEMCerts(ders...)
+}
+
+// WritePEMCerts writes ders as a PEM bundle named name under t.TempDir() and returns its path.
+func WritePEMCerts(t testing.TB, name string, ders ...[]byte) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), name)
+	if err := os.WriteFile(path, PEMCerts(ders...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
 }
 
 // armtlsServingCert mints the self-signed armTLS serving certificate a direct
@@ -77,8 +108,32 @@ func armtlsServingCert(t testing.TB) tls.Certificate {
 // NewARMTLSServer serves h over TLS with a fresh armTLS serving certificate.
 func NewARMTLSServer(t testing.TB, h http.Handler) *httptest.Server {
 	t.Helper()
+	return StartTLSServer(t, armtlsServingCert(t), h)
+}
+
+// NewARMTLSServerWithAttestation serves h over TLS with a self-signed armTLS certificate carrying att.
+func NewARMTLSServerWithAttestation(t testing.TB, att *armtls.Attestation, h http.Handler) *httptest.Server {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := armtls.CreateAttestedCert(key, att, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return StartTLSServer(t, tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key, Leaf: leaf}, h)
+}
+
+// StartTLSServer serves h over TLS presenting cert and closes the server on test cleanup.
+func StartTLSServer(t testing.TB, cert tls.Certificate, h http.Handler) *httptest.Server {
+	t.Helper()
 	srv := httptest.NewUnstartedServer(h)
-	srv.TLS = &tls.Config{Certificates: []tls.Certificate{armtlsServingCert(t)}}
+	srv.TLS = &tls.Config{Certificates: []tls.Certificate{cert}}
 	srv.StartTLS()
 	t.Cleanup(srv.Close)
 	return srv

@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil/pathtest"
 )
 
 // The init-data anchor holds only while every HOST_DATA read comes from a
@@ -18,7 +20,7 @@ import (
 // module may call the raw report/quote parsers or their field getters.
 // (Test files are exempt — fixtures parse reports legitimately.)
 func TestNoRawReportFieldReads(t *testing.T) {
-	if hits := rawReportFieldReads(t, moduleRoot(t)); len(hits) > 0 {
+	if hits := rawReportFieldReads(t, pathtest.RepoPath()); len(hits) > 0 {
 		t.Fatalf("report fields must be read from a verifier's claims, never parsed off a raw report:\n  %s",
 			strings.Join(hits, "\n  "))
 	}
@@ -91,7 +93,7 @@ func rawReportFieldReads(t *testing.T, root string) []string {
 // attest names the node's measured-policy journal, so none silently omits the
 // list a peer replays RTMR[3] with.
 func TestProducersNameTheJournal(t *testing.T) {
-	if hits := producersWithoutJournal(t, moduleRoot(t)); len(hits) > 0 {
+	if hits := producersWithoutJournal(t, pathtest.RepoPath()); len(hits) > 0 {
 		t.Fatalf("producers must set MeasuredPoliciesFile:\n  %s", strings.Join(hits, "\n  "))
 	}
 }
@@ -209,25 +211,5 @@ func walkSources(t *testing.T, root string, visit func(rel string, fset *token.F
 	})
 	if err != nil {
 		t.Fatalf("walk %s: %v", root, err)
-	}
-}
-
-// moduleRoot walks up from the package dir to the go.mod root, so the guard
-// covers the whole module wherever the test binary runs from.
-func moduleRoot(t *testing.T) string {
-	t.Helper()
-	dir, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for {
-		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
-			return dir
-		}
-		up := filepath.Dir(dir)
-		if up == dir {
-			t.Fatal("no go.mod found above the package dir")
-		}
-		dir = up
 	}
 }

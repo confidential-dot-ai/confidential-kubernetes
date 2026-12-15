@@ -10,21 +10,35 @@ import (
 // maxSocketDirLen leaves room for a socket filename inside Darwin's 104-byte sun_path limit.
 const maxSocketDirLen = 70
 
-// SocketDir returns a short empty directory removed when the test ends, falling back to /tmp when TMPDIR is deep.
+// SocketDir returns a short absolute empty directory removed when the test ends, falling back to /tmp when TMPDIR is deep.
 func SocketDir(t testing.TB) string {
 	t.Helper()
 	dir, err := os.MkdirTemp("", "sock")
 	if err != nil {
 		t.Fatal(err)
 	}
+	absDir, err := filepath.Abs(dir)
+	if err != nil {
+		if rmErr := os.RemoveAll(dir); rmErr != nil {
+			t.Error(rmErr)
+		}
+		t.Fatal(err)
+	}
+	dir = absDir
 	if len(dir) > maxSocketDirLen {
-		_ = os.RemoveAll(dir)
+		if err := os.RemoveAll(dir); err != nil {
+			t.Error(err)
+		}
 		dir, err = os.MkdirTemp("/tmp", "sock")
 		if err != nil {
 			t.Fatal(err)
 		}
 	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	t.Cleanup(func() {
+		if err := os.RemoveAll(dir); err != nil {
+			t.Error(err)
+		}
+	})
 	return dir
 }
 
