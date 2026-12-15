@@ -164,7 +164,8 @@ test-e2e-cw-label-policy:
 
 # Live-cluster check that image admission is fail-closed and that a signed
 # allowlist write opens it. Needs kubectl pointed at a cluster with C8s
-# installed, plus C8S_ALLOWLIST_URL, C8S_MEASUREMENTS and C8S_OPERATOR_KEY.
+# installed, plus C8S_ALLOWLIST_URL, C8S_OPERATOR_KEY and the endpoint's pin:
+# C8S_MEASUREMENTS_CONFIG, or C8S_MEASUREMENTS for a router endpoint only.
 test-e2e-allowlist-enforcement:
 	./test/e2e/allowlist-enforcement.sh
 
@@ -176,7 +177,8 @@ test-e2e-components-ready:
 # Live-cluster check that the sample confidential workload runs with the
 # injected c8s-cert sidecar. Needs kubectl pointed at a cluster with C8s
 # installed; under a fail-closed floor also C8S_OPERATOR_KEY,
-# C8S_ALLOWLIST_URL and C8S_MEASUREMENTS.
+# C8S_ALLOWLIST_URL and C8S_MEASUREMENTS_CONFIG, or C8S_MEASUREMENTS for a
+# router endpoint only.
 test-e2e-cw-workload:
 	./test/e2e/cw-workload.sh
 

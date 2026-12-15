@@ -460,7 +460,8 @@ For TDX, use the derived `--image-policy-file` to pin the kernel and rootfs
 registers too. The CLI reads the router's discovery document and verifies its
 attestation automatically.
 For a direct TA URL, pass `--image-policy-file ta-pin.json`, which binds its
-image and measured launch configuration.
+image and measured launch configuration. A target that serves no discovery
+document is reached as a TA, and any other pin is refused there.
 
 An empty set is **refused**, reads included: the request, and any operator
 credential signing it, would go to whatever answered. A plaintext `--insecure`
@@ -511,8 +512,10 @@ is described in [docs/operator.md](docs/operator.md).
 `c8s routes` (`show`, `digest`, `put`, `add`, `rm`) reads and writes the signed
 route manifest that the TA stores at `/routes`, with the operator key used for
 allowlist writes. Point `--url` at the TA address, because the router does not
-relay `/routes`. The router polls the TA, verifies the signed manifest, and applies
-accepted routes. See [Route manifest](docs/operator.md#route-manifest).
+relay `/routes`, and pin it with `--image-policy-file ta-pin.json`: a router's
+launch digest is refused there. The router polls the TA, verifies the signed
+manifest, and applies accepted routes. See
+[Route manifest](docs/operator.md#route-manifest).
 
 ## Docker images
 

@@ -423,7 +423,8 @@ front door only when it uses Trust Authority-issued public TLS (discovery report
 public_tls.mode=ta), and use the router launch digest with --measurements. A
 WebPKI front door cannot yet bind its public certificate to the attestation
 evidence, so this CLI refuses it; use a direct Trust Authority armTLS URL instead (for
-example through a port-forward) and pin the Trust Authority launch digest. To generate an
+example through a port-forward) and pin the Trust Authority with --image-policy-file
+ta-pin.json, which binds its launch file: a launch digest is refused there. To generate an
 operator key and pin its public half, see the c8s README ("Managing the image
 allowlist").`
 	if cmd.Long != wantLong {
