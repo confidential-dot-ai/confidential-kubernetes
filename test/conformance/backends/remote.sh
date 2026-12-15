@@ -453,20 +453,23 @@ rt() {
 # writes. The collector's host, where the stored manifest routes it, is kept,
 # so a scenario's manifest does not cut off the agents' answers.
 routes_put() {
-    local stored merged err rc=0
+    local stored merged err rc=0 try
     ta_replica_set || return "$UNSUPPORTED"
     stored="$(mktemp "$(scratch)/routes-stored.XXXXXX")" || return
     merged="$(mktemp "$(scratch)/routes.XXXXXX")" || { rm -f "$stored"; return 1; }
     # Only a store the TA says is empty is read as one: a failed read could
-    # hide the collector's route.
-    if ! err="$(rt show --raw 2>&1 >"$stored")"; then
-        if grep -qF 'no route manifest stored' <<<"$err"; then
-            echo '{}' >"$stored"
-        else
-            echo "backend: the stored routes were not read: $err" >&2
-            rc=1
+    # hide the collector's route, so nothing is written after one. A read is
+    # tried five times, 3s apart, so a brief loss of quorum fails no write here.
+    for try in 1 2 3 4 5; do
+        if err="$(rt show --raw 2>&1 >"$stored")"; then
+            rc=0; break
+        elif grep -qF 'no route manifest stored' <<<"$err"; then
+            echo '{}' >"$stored"; rc=0; break
         fi
-    fi
+        rc=1
+        [ "$try" = 5 ] || sleep "${ROUTES_READ_PAUSE:-3}"
+    done
+    [ "$rc" = 0 ] || echo "backend: the stored routes were not read: $err" >&2
     if [ "$rc" = 0 ]; then
         jq -c --arg h "$COLLECTOR_HOST" --slurpfile s "$stored" \
             '$s[0].hosts[$h] as $c | if $c != null and .hosts[$h] == null then .hosts[$h] = $c else . end' "$1" >"$merged" &&

@@ -1,0 +1,193 @@
+package steps
+
+import (
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+// shellFunc is the definition of a backend function, from its "name() {"
+// line to the first line that closes it.
+func shellFunc(t *testing.T, file, name string) string {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("..", "backends", file))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var body []string
+	for _, line := range strings.Split(string(raw), "\n") {
+		if body == nil && !strings.HasPrefix(line, name+"() {") {
+			continue
+		}
+		body = append(body, line)
+		if line == "}" {
+			return strings.Join(body, "\n")
+		}
+	}
+	t.Fatalf("%s defines no %s()", file, name)
+	return ""
+}
+
+// runShell runs script under bash in dir, answering its output and status.
+func runShell(t *testing.T, dir, script string) (string, int) {
+	t.Helper()
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skip("no bash")
+	}
+	cmd := exec.Command("bash", "-c", script)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "UNSUPPORTED=77")
+	out, err := cmd.CombinedOutput()
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		return string(out), exit.ExitCode()
+	} else if err != nil {
+		t.Fatal(err)
+	}
+	return string(out), 0
+}
+
+// routes_put keeps the collector's route, writes nothing after a stored
+// manifest it could not read, and reads again after a failed read.
+func TestRoutesPut(t *testing.T) {
+	if _, err := exec.LookPath("jq"); err != nil {
+		t.Skip("no jq")
+	}
+	fn := shellFunc(t, "remote.sh", "routes_put")
+	const scenario = `{"revision":2,"hosts":{"app.ns.c8s.test":{"backend":"a"}}}`
+	const stored = `{"revision":1,"hosts":{"collector.c8s.test":{"backend":"c"}}}`
+	for _, tc := range []struct {
+		name string
+		// reads are the answers of successive `rt show --raw`: a manifest,
+		// "empty", "fail", or "partial" (half a manifest, then a failure).
+		reads      []string
+		replicaSet bool
+		wantStatus int
+		wantHosts  []string // nil: nothing written
+		wantReads  int      // 0: not checked
+	}{
+		{name: "not a replica set", wantStatus: 77},
+		{name: "keeps the collector's route", replicaSet: true, reads: []string{stored},
+			wantHosts: []string{"app.ns.c8s.test", "collector.c8s.test"}},
+		{name: "an empty store", replicaSet: true, reads: []string{"empty"},
+			wantHosts: []string{"app.ns.c8s.test"}},
+		{name: "a read that recovers on its last try", replicaSet: true, reads: []string{"fail", "fail", "fail", "fail", stored}, wantReads: 5,
+			wantHosts: []string{"app.ns.c8s.test", "collector.c8s.test"}},
+		{name: "a read that never recovers", replicaSet: true, reads: []string{"fail", "fail", "fail", "fail", "fail", "fail"}, wantReads: 5,
+			wantStatus: 1},
+		{name: "a partial read that never recovers", replicaSet: true, reads: []string{"partial", "partial", "partial", "partial", "partial"}, wantReads: 5,
+			wantStatus: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			for i, r := range tc.reads {
+				if err := os.WriteFile(filepath.Join(dir, "read"+string(rune('0'+i))), []byte(r), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.WriteFile(filepath.Join(dir, "scenario.json"), []byte(scenario), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			replica := "return 1"
+			if tc.replicaSet {
+				replica = "return 0"
+			}
+			script := `set -u
+COLLECTOR_HOST=collector.c8s.test C8S_OPERATOR_KEY=key ROUTES_READ_PAUSE=0
+echo 0 >reads
+ta_replica_set() { ` + replica + `; }
+scratch() { pwd; }
+# rt show runs in a command substitution, so its count lives in a file.
+rt() {
+    case "$1" in
+    show) local n r; n="$(cat reads)"; echo $((n + 1)) >reads; r="$(cat "read$n")"
+        case "$r" in
+        empty) echo "no route manifest stored" >&2; return 1 ;;
+        fail) echo "quorum lost" >&2; return 1 ;;
+        partial) echo "{\"revision\":1,\"hosts\":{"; echo "stream reset" >&2; return 1 ;;
+        *) printf '%s\n' "$r" ;;
+        esac ;;
+    put) cp "$2" put.json ;;
+    esac
+}
+` + fn + `
+routes_put scenario.json`
+			out, status := runShell(t, dir, script)
+			if status != tc.wantStatus {
+				t.Fatalf("status %d, want %d:\n%s", status, tc.wantStatus, out)
+			}
+			if tc.wantReads != 0 {
+				reads, err := os.ReadFile(filepath.Join(dir, "reads"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := strings.TrimSpace(string(reads)); got != strconv.Itoa(tc.wantReads) {
+					t.Fatalf("%s reads, want %d", got, tc.wantReads)
+				}
+			}
+			put, err := os.ReadFile(filepath.Join(dir, "put.json"))
+			if tc.wantHosts == nil {
+				if err == nil {
+					t.Fatalf("wrote %s, want nothing written", put)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("nothing written:\n%s", out)
+			}
+			hosts, _ := runShell(t, dir, `jq -r '.hosts | keys[]' put.json`)
+			if got := strings.Fields(hosts); strings.Join(got, " ") != strings.Join(tc.wantHosts, " ") {
+				t.Fatalf("hosts %v, want %v", got, tc.wantHosts)
+			}
+		})
+	}
+}
+
+// router_logs answers unsupported only when no router pod's log can be read.
+func TestRouterLogs(t *testing.T) {
+	script := `ROUTER_NS=r ROUTER_DEPLOY=d
+DIAL='Error from server: Get "https://10.0.0.1:10250/containerLogs/r/p/ta-attest?tailLines=200": dial unix /x.sock: connect: no such file'
+kubectl() {
+    case "$*" in
+    *"get deploy"*) echo '{"spec":{"selector":{"matchLabels":{"app":"r"}}}}' ;;
+    *"get pods"*) case "$PODS" in fail) echo "forbidden" >&2; return 1 ;; none) ;; *) echo "pod/a pod/b" ;; esac ;;
+    *"logs pod/a"*) if [ "$A" = dial ]; then echo "$DIAL"; return 1; else echo "backend request failed host=a"; fi ;;
+    *"logs pod/b"*) if [ "$B" = dial ]; then echo "$DIAL"; return 1; else echo "backend request failed host=b"; fi ;;
+    esac
+}
+` + shellFunc(t, "common.sh", "router_logs") + "\n" + shellFunc(t, "common.sh", "kubelet_undialled") + "\nrouter_logs"
+	if _, err := exec.LookPath("jq"); err != nil {
+		t.Skip("no jq")
+	}
+	for _, tc := range []struct {
+		pods, a, b string // pods: "fail", "none", or two pods
+		wantStatus int
+		// wantLines are the pods whose log line comes back.
+		wantLines []string
+	}{
+		{a: "dial", b: "dial", wantStatus: 77},
+		{a: "ok", b: "dial", wantLines: []string{"a"}},
+		{a: "dial", b: "ok", wantLines: []string{"b"}},
+		{a: "ok", b: "ok", wantLines: []string{"a", "b"}},
+		{pods: "fail", wantStatus: 1},
+		{pods: "none"},
+	} {
+		t.Run(tc.pods+"-"+tc.a+"-"+tc.b, func(t *testing.T) {
+			out, status := runShell(t, t.TempDir(), "PODS="+tc.pods+" A="+tc.a+" B="+tc.b+"\n"+script)
+			if status != tc.wantStatus {
+				t.Fatalf("status %d, want %d:\n%s", status, tc.wantStatus, out)
+			}
+			for _, pod := range []string{"a", "b"} {
+				want := slices.Contains(tc.wantLines, pod)
+				if got := strings.Contains(out, "backend request failed host="+pod); got != want {
+					t.Fatalf("pod %s's log line present = %v, want %v:\n%s", pod, got, want, out)
+				}
+			}
+		})
+	}
+}
