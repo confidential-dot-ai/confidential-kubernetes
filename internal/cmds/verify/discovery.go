@@ -3,10 +3,8 @@ package verify
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,6 +19,7 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/readutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/routerdiscovery"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/armtls"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/certutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/types"
 )
 
@@ -172,8 +171,7 @@ func evidenceFromDiscovery(data []byte, source string, trust leafTrust, observed
 	frontDoor := frontDoorUnobserved
 	var observedSHA256 string
 	if observed != nil {
-		sum := sha256.Sum256(observed.Raw)
-		observedSHA256 = hex.EncodeToString(sum[:])
+		observedSHA256 = certutil.CertFingerprint(observed.Raw)
 		if bytes.Equal(observed.Raw, cert.Raw) {
 			frontDoor = frontDoorAttested
 		} else {
@@ -184,14 +182,14 @@ func evidenceFromDiscovery(data []byte, source string, trust leafTrust, observed
 	if err != nil {
 		return nil, err
 	}
-	sum := sha256.Sum256(cert.Raw)
+	certSHA256 := certutil.CertFingerprint(cert.Raw)
 	chainVerified, err := authorizeLeafBody(cert, body, trust)
 	if err != nil {
 		// A mismatching door is the actionable signal: lead the failure
 		// with the observed-vs-attested digests, then the body check.
 		if frontDoor == frontDoorOther {
 			err = fmt.Errorf("the front door's live TLS handshake presented serving certificate sha256 %s, not the sha256 %s this evidence attests: %w",
-				observedSHA256, hex.EncodeToString(sum[:]), err)
+				observedSHA256, certSHA256, err)
 		}
 		return nil, err
 	}
@@ -204,7 +202,7 @@ func evidenceFromDiscovery(data []byte, source string, trust leafTrust, observed
 		erd:                 keyAnchor(rd),
 		fresh:               false,
 		source:              source,
-		certSHA256:          hex.EncodeToString(sum[:]),
+		certSHA256:          certSHA256,
 		bindingNote:         "REPORTDATA binds the Trust Authority cert key + issuance challenge from the discovery doc (ships the VCEK; no per-request nonce — replayable within the authenticated certificate validity window)",
 		leaf:                cert,
 		leafBody:            body,

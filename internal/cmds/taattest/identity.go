@@ -8,7 +8,6 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
-	"encoding/pem"
 	"fmt"
 	"os"
 	"time"
@@ -113,8 +112,7 @@ func parseMeshIdentity(certPEM, keyPEM, caPEM []byte) (*meshIdentity, error) {
 	}
 	servedUntil := chainExpiry(leaf, chain...)
 
-	bundle := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leaf.Raw})
-	bundle = append(bundle, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: issuer.Raw})...)
+	bundle := certutil.EncodePEMCertificates([]*x509.Certificate{leaf, issuer})
 	return &meshIdentity{leaf: leaf, ca: issuer, private: private, bundlePEM: bundle, servedUntil: servedUntil, chainErr: chainErr}, nil
 }
 

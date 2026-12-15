@@ -2,14 +2,13 @@ package verify
 
 import (
 	"context"
-	"crypto/sha256"
 	"crypto/tls"
-	"encoding/hex"
 	"fmt"
 	"net/http"
 	"time"
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/pendingattestation"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/certutil"
 )
 
 // fetchAttested gets an HTTPS response bound to the previously attested leaf.
@@ -30,8 +29,7 @@ func fetchAttested(ctx context.Context, endpoint, serverName, certSHA256 string,
 		if len(cs.PeerCertificates) == 0 {
 			return fmt.Errorf("no peer certificate")
 		}
-		sum := sha256.Sum256(cs.PeerCertificates[0].Raw)
-		if got := hex.EncodeToString(sum[:]); got != certSHA256 {
+		if got := certutil.CertFingerprint(cs.PeerCertificates[0].Raw); got != certSHA256 {
 			return fmt.Errorf("serving cert changed between attestation and fetch (got sha256 %s, attested %s)", got, certSHA256)
 		}
 		return nil

@@ -283,7 +283,6 @@ func evidenceFromCert(cert *x509.Certificate, source string, trust leafTrust) (*
 	binding := "REPORTDATA binds the certificate public key (no per-request nonce — replayable within the authenticated certificate validity window, which is the only freshness bound on this path)"
 	sandboxID, sandboxErr := armtls.SandboxIDFromCert(cert)
 	workload, workloadErr := armtls.MatchedWorkloadFromCert(cert)
-	sum := sha256.Sum256(cert.Raw)
 	return &evidence{
 		platform:          platform,
 		rawEvidence:       raw,
@@ -291,7 +290,7 @@ func evidenceFromCert(cert *x509.Certificate, source string, trust leafTrust) (*
 		measured:          params.RuntimeExtensions,
 		fresh:             false,
 		source:            source,
-		certSHA256:        hex.EncodeToString(sum[:]),
+		certSHA256:        certutil.CertFingerprint(cert.Raw),
 		bindingNote:       binding,
 		leaf:              cert,
 		leafBody:          body,
@@ -324,10 +323,9 @@ func podLeafEvidence(cert *x509.Certificate, source string, trust leafTrust) (*e
 		return nil, &securityError{err: fmt.Errorf("serving %w", err)}
 	}
 	workload, workloadErr := armtls.MatchedWorkloadFromCert(cert)
-	sum := sha256.Sum256(cert.Raw)
 	return &evidence{
 		source:            source,
-		certSHA256:        hex.EncodeToString(sum[:]),
+		certSHA256:        certutil.CertFingerprint(cert.Raw),
 		bindingNote:       "no hardware evidence on the leaf: Trust Authority issued it to a Pod CVM it attested, and the leaf chains to the pinned --mesh-ca bundle",
 		leaf:              cert,
 		leafBody:          certutil.BodyCAVouched,
