@@ -2,12 +2,8 @@ package allowlist_test
 
 import (
 	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"crypto/sha256"
-	"crypto/x509"
 	"encoding/hex"
-	"encoding/pem"
 	"fmt"
 	"io"
 	"net/http"
@@ -22,6 +18,7 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/allowlist"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/attestation"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/readiness"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil/certtest"
 	pkgallowlist "github.com/confidential-dot-ai/confidential-kubernetes/pkg/allowlist"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/operatorauth"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/types"
@@ -51,15 +48,8 @@ func openInMemory(t *testing.T) *allowlist.Store {
 // write tokens and the public key Trust Authority would pin.
 func testOperatorCredential(t *testing.T) (*operatorauth.Signer, *ecdsa.PublicKey) {
 	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatalf("gen operator key: %v", err)
-	}
-	der, err := x509.MarshalPKCS8PrivateKey(key)
-	if err != nil {
-		t.Fatalf("marshal operator key: %v", err)
-	}
-	signer, err := operatorauth.NewSignerFromKeyPEM(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}))
+	key, _ := certtest.NewOperatorKey(t)
+	signer, err := operatorauth.NewSigner(key)
 	if err != nil {
 		t.Fatalf("new operator signer: %v", err)
 	}

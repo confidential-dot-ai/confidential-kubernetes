@@ -3,12 +3,7 @@ package allowlist
 import (
 	"bytes"
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
-	"crypto/x509"
 	"encoding/json"
-	"encoding/pem"
 	"fmt"
 	"maps"
 	"net/http"
@@ -28,6 +23,7 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/crane/cranetest"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/localverify"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil/certtest"
 	pkgallowlist "github.com/confidential-dot-ai/confidential-kubernetes/pkg/allowlist"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/types"
 )
@@ -98,17 +94,9 @@ func writeAllowlistFile(t *testing.T, dir string, digests map[string]string) str
 }
 
 // writeOperatorKey writes an EC private key PEM to dir and returns its path.
-func writeOperatorKey(t *testing.T, dir string) (keyPath string) {
+func writeOperatorKey(t *testing.T, dir string) string {
 	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatalf("gen key: %v", err)
-	}
-	keyPath = filepath.Join(dir, "op.key")
-	keyDER, _ := x509.MarshalPKCS8PrivateKey(key)
-	if err := os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}), 0o600); err != nil {
-		t.Fatalf("write key: %v", err)
-	}
+	keyPath, _, _ := certtest.WriteOperatorKey(t, dir)
 	return keyPath
 }
 

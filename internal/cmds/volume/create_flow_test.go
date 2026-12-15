@@ -3,13 +3,8 @@ package volume
 import (
 	"bytes"
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
-	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
-	"encoding/pem"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -22,6 +17,7 @@ import (
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/taconn"
 	intsecrets "github.com/confidential-dot-ai/confidential-kubernetes/internal/secrets"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil/certtest"
 )
 
 // flowFixture is a source directory, an output path, and an escrow path.
@@ -62,18 +58,7 @@ func captureCmd() (*cobra.Command, *bytes.Buffer) {
 // operatorKeyFile writes a fresh operator private key and returns its path.
 func operatorKeyFile(t *testing.T, dir string) string {
 	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatalf("gen key: %v", err)
-	}
-	der, err := x509.MarshalPKCS8PrivateKey(key)
-	if err != nil {
-		t.Fatalf("marshal key: %v", err)
-	}
-	path := filepath.Join(dir, "operator.key")
-	if err := os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}), 0o600); err != nil {
-		t.Fatalf("write key: %v", err)
-	}
+	path, _, _ := certtest.WriteOperatorKey(t, dir)
 	return path
 }
 

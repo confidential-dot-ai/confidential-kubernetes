@@ -2,15 +2,14 @@ package routing
 
 import (
 	"context"
-	"crypto/x509"
 	"encoding/json"
-	"encoding/pem"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync"
 	"testing"
 
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil/certtest"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/operatorauth"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/routes"
 )
@@ -82,11 +81,7 @@ func publicKeysPEM(t *testing.T, o operator) []byte {
 	t.Helper()
 	var out []byte
 	for _, k := range o.keys {
-		der, err := x509.MarshalPKIXPublicKey(k)
-		if err != nil {
-			t.Fatal(err)
-		}
-		out = append(out, pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der})...)
+		out = append(out, certtest.MarshalECPublicKeyPEM(t, k)...)
 	}
 	return out
 }

@@ -2,11 +2,7 @@ package allowlist
 
 import (
 	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
-	"crypto/x509"
 	"encoding/json"
-	"encoding/pem"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -18,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil/certtest"
 	pkgallowlist "github.com/confidential-dot-ai/confidential-kubernetes/pkg/allowlist"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/operatorauth"
 )
@@ -26,15 +23,9 @@ import (
 // path plus the matching public key (what Trust Authority would pin).
 func newOperatorKeypair(t *testing.T, dir, name string) (keyPath string, pub *ecdsa.PublicKey) {
 	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatalf("gen key: %v", err)
-	}
+	key, _ := certtest.NewOperatorKey(t)
 	keyPath = filepath.Join(dir, name)
-	der, _ := x509.MarshalPKCS8PrivateKey(key)
-	if err := os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}), 0o600); err != nil {
-		t.Fatalf("write key: %v", err)
-	}
+	certtest.WritePrivateKey(t, keyPath, key)
 	return keyPath, &key.PublicKey
 }
 
