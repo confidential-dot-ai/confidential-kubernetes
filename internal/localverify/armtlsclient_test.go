@@ -11,7 +11,6 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"errors"
-	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -20,21 +19,15 @@ import (
 	"time"
 
 	"github.com/confidential-dot-ai/attestation-go/attestation/teetypes"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil/certtest"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/armtls"
 )
 
 // serverAuthOnly is the TLS purpose an armTLS serving leaf carries.
 var serverAuthOnly = []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}
 
-// armtlsServingCert mints a self-signed serving cert carrying an az-snp
-// evidence envelope in the armTLS extension, with the given key curve,
-// purpose and validity window.
-func armtlsServingCert(t *testing.T, curve elliptic.Curve, usages []x509.ExtKeyUsage, notBefore, notAfter time.Time) tls.Certificate {
+func azSNPExtension(t *testing.T) pkix.Extension {
 	t.Helper()
-	key, err := ecdsa.GenerateKey(curve, rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
 	embedded, err := json.Marshal(teetypes.AttestationEvidence{
 		Platform: teetypes.PlatformAzSNP,
 		Evidence: json.RawMessage(`{"hcl_report":"fake"}`),
@@ -42,29 +35,25 @@ func armtlsServingCert(t *testing.T, curve elliptic.Curve, usages []x509.ExtKeyU
 	if err != nil {
 		t.Fatal(err)
 	}
-	att := &armtls.Attestation{Family: armtls.TEETypeSEVSNP, Report: embedded}
-	ext, err := armtls.MarshalExtension(att)
+	ext, err := armtls.MarshalExtension(&armtls.Attestation{Family: armtls.TEETypeSEVSNP, Report: embedded})
 	if err != nil {
 		t.Fatal(err)
 	}
-	tmpl := &x509.Certificate{
-		SerialNumber:    big.NewInt(1),
-		Subject:         pkix.Name{CommonName: "armtls-peer"},
+	return ext
+}
+
+// armtlsServingCert mints a self-signed az-snp armTLS serving certificate.
+func armtlsServingCert(t *testing.T, curve elliptic.Curve, usages []x509.ExtKeyUsage, notBefore, notAfter time.Time) tls.Certificate {
+	t.Helper()
+	return certtest.NewSelfSignedLeaf(t, certtest.LeafSpec{
+		CommonName:      "armtls-peer",
+		Curve:           curve,
 		NotBefore:       notBefore,
 		NotAfter:        notAfter,
-		DNSNames:        []string{"127.0.0.1", "localhost"},
 		ExtKeyUsage:     usages,
-		ExtraExtensions: []pkix.Extension{ext},
-	}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	leaf, err := x509.ParseCertificate(der)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key, Leaf: leaf}
+		DNSNames:        []string{"127.0.0.1", "localhost"},
+		ExtraExtensions: []pkix.Extension{azSNPExtension(t)},
+	}).TLS()
 }
 
 func tlsServer(t *testing.T, cert tls.Certificate) *httptest.Server {
@@ -121,41 +110,13 @@ func TestNewARMTLSHTTPClientEnforcesPeerCertValidity(t *testing.T) {
 // authenticates (issuer != subject, and this client verifies no chain).
 func caSignedARMTLSCert(t *testing.T) tls.Certificate {
 	t.Helper()
-	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	now := time.Now()
-	caTmpl := &x509.Certificate{
-		SerialNumber:          big.NewInt(10),
-		Subject:               pkix.Name{CommonName: "some CA"},
-		NotBefore:             now.Add(-time.Hour),
-		NotAfter:              now.Add(time.Hour),
-		IsCA:                  true,
-		BasicConstraintsValid: true,
-		KeyUsage:              x509.KeyUsageCertSign,
-	}
-	caDER, err := x509.CreateCertificate(rand.Reader, caTmpl, caTmpl, &caKey.PublicKey, caKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ca, err := x509.ParseCertificate(caDER)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	leaf := armtlsServingCert(t, elliptic.P256(), serverAuthOnly, now.Add(-time.Hour), now.Add(time.Hour))
-	tmpl := leaf.Leaf
-	tmpl.ExtraExtensions = tmpl.Extensions
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, ca, tmpl.PublicKey, caKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	parsed, err := x509.ParseCertificate(der)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: leaf.PrivateKey, Leaf: parsed}
+	ca := certtest.NewCA(t, "some CA")
+	return ca.IssueLeaf(t, certtest.LeafSpec{
+		CommonName:      "armtls-peer",
+		ExtKeyUsage:     serverAuthOnly,
+		DNSNames:        []string{"127.0.0.1", "localhost"},
+		ExtraExtensions: []pkix.Extension{azSNPExtension(t)},
+	}).TLS()
 }
 
 // Peers here are self-signed armTLS leaves; this client verifies no chain and

@@ -3,12 +3,10 @@ package getcert
 import (
 	"bytes"
 	"crypto/ecdsa"
-	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/json"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"math/big"
@@ -21,8 +19,8 @@ import (
 	"time"
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/fileutil"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil/certtest"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/armtls"
-	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/certutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/workloadclaims"
 )
 
@@ -31,46 +29,26 @@ const testInstanceID = "b7f1c9e4a2d84f0b9c3e5a7d1f6b8c2e"
 // testCA stands in for the Trust Authority mesh CA: it issues leaves for a requester's key
 // and stamps the workload instance the way Trust Authority does from a verified token.
 type testCA struct {
-	key  *ecdsa.PrivateKey
-	cert *x509.Certificate
+	*certtest.CA
 }
 
 func newTestCA(t *testing.T) *testCA {
 	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return (&testCA{key: key}).issueSelf(t, 24*time.Hour)
+	now := time.Now()
+	return &testCA{CA: certtest.NewCAWithValidity(t, "test-mesh-ca", now.Add(-time.Minute), now.Add(24*time.Hour))}
 }
 
 // issueSelf replaces the CA certificate under the same key, which is what a
 // same-key CA renewal looks like to a pod.
 func (ca *testCA) issueSelf(t *testing.T, ttl time.Duration) *testCA {
 	t.Helper()
-	serial, err := certutil.GenerateSerial()
-	if err != nil {
-		t.Fatal(err)
-	}
-	template := certutil.NewCATemplate(serial, "test-mesh-ca", time.Now().Add(ttl))
-	template.NotBefore = time.Now().Add(-time.Minute)
-	der, err := x509.CreateCertificate(rand.Reader, template, template, &ca.key.PublicKey, ca.key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cert, err := x509.ParseCertificate(der)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return &testCA{
-		key:  ca.key,
-		cert: cert,
-	}
+	now := time.Now()
+	return &testCA{CA: ca.Renew(t, now.Add(-time.Minute), now.Add(ttl))}
 }
 
 func (ca *testCA) pem(t *testing.T) string {
 	t.Helper()
-	return string(certutil.EncodeCertPEM(ca.cert.Raw))
+	return string(ca.PEM)
 }
 
 // issue returns the chain Trust Authority returns: the leaf first, its CA trailing. It
@@ -93,14 +71,11 @@ func (ca *testCA) issue(pub *ecdsa.PublicKey, instanceID string, ttl time.Durati
 		template.ExtraExtensions = []pkix.Extension{ext}
 	}
 	template.ExtraExtensions = append(template.ExtraExtensions, extra...)
-	der, err := x509.CreateCertificate(rand.Reader, template, ca.cert, pub, ca.key)
+	der, err := x509.CreateCertificate(rand.Reader, template, ca.Cert, pub, ca.Key)
 	if err != nil {
 		return "", err
 	}
-	return string(pem.EncodeToMemory(&pem.Block{
-		Type:  "CERTIFICATE",
-		Bytes: der,
-	})) + string(certutil.EncodeCertPEM(ca.cert.Raw)), nil
+	return string(certtest.PEMCerts(der, ca.DER)), nil
 }
 
 func (ca *testCA) mustIssue(t *testing.T, pub *ecdsa.PublicKey, instanceID string, ttl time.Duration) string {
@@ -233,7 +208,7 @@ func TestVerifyGenerationRejects(t *testing.T) {
 		}(),
 		"a leaf from another CA": func() *generation {
 			g := testGeneration(t, newTestCA(t), key, keyPEM, testInstanceID, time.Hour)
-			g.CA = ca.cert
+			g.CA = ca.Cert
 			g.CAPEM = []byte(ca.pem(t))
 			return g
 		}(),
@@ -244,7 +219,7 @@ func TestVerifyGenerationRejects(t *testing.T) {
 		"a CA where the leaf belongs": {
 			ChainPEM: []byte(ca.pem(t)),
 			KeyPEM:   otherKeyPEM,
-			Leaf:     ca.cert,
+			Leaf:     ca.Cert,
 			Key:      otherKey,
 		},
 	} {
@@ -273,7 +248,7 @@ func TestIssuedGenerationRefusesTwoCAs(t *testing.T) {
 func TestValidateGenerationFollowsTheBoundKey(t *testing.T) {
 	ca := newTestCA(t)
 	key, keyPEM := testKey(t)
-	bound, err := issuerKeyIDOf(ca.cert)
+	bound, err := issuerKeyIDOf(ca.Cert)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -657,7 +632,7 @@ func TestIssuerRecordRoundTrip(t *testing.T) {
 	if _, err := loadIssuerRecord(v); !errors.Is(err, errNoIssuerRecord) {
 		t.Fatalf("err = %v, want errNoIssuerRecord", err)
 	}
-	id, err := issuerKeyIDOf(newTestCA(t).cert)
+	id, err := issuerKeyIDOf(newTestCA(t).Cert)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -772,7 +747,7 @@ func signTokenFor(t *testing.T, w http.ResponseWriter, r *http.Request, instance
 func TestExpiryIsItsOwnFailure(t *testing.T) {
 	ca := newTestCA(t)
 	key, keyPEM := testKey(t)
-	bound, err := issuerKeyIDOf(ca.cert)
+	bound, err := issuerKeyIDOf(ca.Cert)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -834,7 +809,7 @@ func TestRecreatedPodBindsToTheReplacementCAKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want, err := issuerKeyIDOf(replacement.cert)
+	want, err := issuerKeyIDOf(replacement.Cert)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -917,7 +892,7 @@ func TestClockSkewBounds(t *testing.T) {
 func TestIssuanceDeadlineEndsTheGeneration(t *testing.T) {
 	ca := newTestCA(t)
 	key, keyPEM := testKey(t)
-	bound, err := issuerKeyIDOf(ca.cert)
+	bound, err := issuerKeyIDOf(ca.Cert)
 	if err != nil {
 		t.Fatal(err)
 	}

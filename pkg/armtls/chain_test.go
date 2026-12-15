@@ -1,105 +1,48 @@
 package armtls
 
 import (
-	"crypto/ecdsa"
 	"crypto/elliptic"
-	"crypto/rand"
 	"crypto/x509"
-	"crypto/x509/pkix"
-	"math/big"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil/certtest"
 )
 
-func selfSignedCA(t *testing.T, cn string) (*ecdsa.PrivateKey, *x509.Certificate) {
-	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tmpl := &x509.Certificate{
-		SerialNumber:          big.NewInt(700),
-		Subject:               pkix.Name{CommonName: cn},
-		NotBefore:             time.Now().Add(-time.Hour),
-		NotAfter:              time.Now().Add(time.Hour),
-		IsCA:                  true,
-		BasicConstraintsValid: true,
-		KeyUsage:              x509.KeyUsageCertSign,
-	}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cert, err := x509.ParseCertificate(der)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return key, cert
-}
-
-// caSignedLeafOn issues a CA-signed leaf on the given curve, TLS purposes and
-// NotBefore, valid for an hour from notBefore.
-func caSignedLeafOn(t *testing.T, caKey *ecdsa.PrivateKey, caCert *x509.Certificate, curve elliptic.Curve, usages []x509.ExtKeyUsage, notBefore time.Time) []byte {
-	t.Helper()
-	key, err := ecdsa.GenerateKey(curve, rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tmpl := &x509.Certificate{
-		SerialNumber: big.NewInt(701),
-		Subject:      pkix.Name{CommonName: "peer"},
-		NotBefore:    notBefore,
-		NotAfter:     notBefore.Add(time.Hour),
-		ExtKeyUsage:  usages,
-	}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, caCert, &key.PublicKey, caKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return der
-}
-
-// caSignedIntermediate issues a CA-signed intermediate restricted to the given
-// TLS purposes.
-func caSignedIntermediate(t *testing.T, caKey *ecdsa.PrivateKey, caCert *x509.Certificate, usages []x509.ExtKeyUsage) (*ecdsa.PrivateKey, *x509.Certificate) {
-	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tmpl := &x509.Certificate{
-		SerialNumber:          big.NewInt(702),
-		Subject:               pkix.Name{CommonName: "intermediate"},
-		NotBefore:             time.Now().Add(-time.Hour),
-		NotAfter:              time.Now().Add(time.Hour),
-		IsCA:                  true,
-		BasicConstraintsValid: true,
-		KeyUsage:              x509.KeyUsageCertSign,
-		ExtKeyUsage:           usages,
-	}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, caCert, &key.PublicKey, caKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cert, err := x509.ParseCertificate(der)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return key, cert
-}
-
 func TestVerifyChain(t *testing.T) {
-	caKey, ca := selfSignedCA(t, "mesh")
-	_, other := selfSignedCA(t, "other")
-	leaf := caSignedLeafDER(t, caKey, ca)
+	root := certtest.NewCA(t, "mesh")
+	ca, other := root.Cert, certtest.NewCA(t, "other").Cert
+	leaf := caSignedLeafDER(t, root.Key, ca)
 	now := time.Now()
 	both := []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth}
-	clientOnly := caSignedLeafOn(t, caKey, ca, elliptic.P256(), []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}, now.Add(-time.Hour))
-	clientOnlyIssuerKey, clientOnlyIssuer := caSignedIntermediate(t, caKey, ca, []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth})
-	underClientOnlyIssuer := caSignedLeafOn(t, clientOnlyIssuerKey, clientOnlyIssuer, elliptic.P256(), both, now.Add(-time.Minute))
-	p521 := caSignedLeafOn(t, caKey, ca, elliptic.P521(), both, now.Add(-time.Hour))
-	notYetValid := caSignedLeafOn(t, caKey, ca, elliptic.P256(), both, now.Add(2*time.Minute))
+	clientOnly := root.IssueLeaf(t, certtest.LeafSpec{
+		CommonName:  "peer",
+		NotBefore:   now.Add(-time.Hour),
+		NotAfter:    now.Add(time.Hour),
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+	}).DER
+	inter := root.IssueIntermediate(t, "intermediate", x509.ExtKeyUsageClientAuth)
+	clientOnlyIssuer := inter.Cert
+	underClientOnlyIssuer := inter.IssueLeaf(t, certtest.LeafSpec{
+		CommonName:  "peer",
+		NotBefore:   now.Add(-time.Minute),
+		NotAfter:    now.Add(time.Hour),
+		ExtKeyUsage: both,
+	}).DER
+	p521 := root.IssueLeaf(t, certtest.LeafSpec{
+		CommonName:  "peer",
+		Curve:       elliptic.P521(),
+		NotBefore:   now.Add(-time.Hour),
+		NotAfter:    now.Add(time.Hour),
+		ExtKeyUsage: both,
+	}).DER
+	notYetValid := root.IssueLeaf(t, certtest.LeafSpec{
+		CommonName:  "peer",
+		NotBefore:   now.Add(2 * time.Minute),
+		NotAfter:    now.Add(62 * time.Minute),
+		ExtKeyUsage: both,
+	}).DER
 	pool := func(certs ...*x509.Certificate) *x509.CertPool {
 		p := x509.NewCertPool()
 		for _, c := range certs {

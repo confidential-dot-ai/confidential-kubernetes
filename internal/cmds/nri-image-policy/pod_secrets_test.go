@@ -3,10 +3,6 @@ package nriimagepolicy
 import (
 	"bytes"
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
-	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,8 +20,8 @@ import (
 
 	"github.com/containerd/nri/pkg/api"
 
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil/certtest"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/allowlist"
-	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/certutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/secretbroker"
 )
 
@@ -156,55 +152,24 @@ func TestPodSecretNamesBoundTheCount(t *testing.T) {
 	}
 }
 
-func writePodLeaf(t *testing.T, dir string) *x509.Certificate {
-	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tmpl, err := certutil.NewLeafTemplate("pod", time.Hour)
-	if err != nil {
-		t.Fatal(err)
-	}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	keyPEM, err := certutil.MarshalECKeyPEM(key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "tls.crt"), certutil.EncodeCertPEM(der), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "tls.key"), keyPEM, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	leaf, err := x509.ParseCertificate(der)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return leaf
-}
-
 func TestPodLeafCertificatePresentsThePublishedLeaf(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		publish func(t *testing.T, dir string)
 		want    string
 	}{
-		{name: "published", publish: func(t *testing.T, dir string) { writePodLeaf(t, dir) }},
+		{name: "published", publish: func(t *testing.T, dir string) { certtest.WriteLeaf(t, dir) }},
 		{name: "no leaf", publish: func(*testing.T, string) {}, want: "no published Pod leaf"},
 		{name: "no key", publish: func(t *testing.T, dir string) {
-			writePodLeaf(t, dir)
+			certtest.WriteLeaf(t, dir)
 			if err := os.Remove(filepath.Join(dir, "tls.key")); err != nil {
 				t.Fatal(err)
 			}
 		}, want: "no published Pod key"},
 		{name: "mismatched key", publish: func(t *testing.T, dir string) {
 			other := t.TempDir()
-			writePodLeaf(t, other)
-			writePodLeaf(t, dir)
+			certtest.WriteLeaf(t, other)
+			certtest.WriteLeaf(t, dir)
 			key, err := os.ReadFile(filepath.Join(other, "tls.key"))
 			if err != nil {
 				t.Fatal(err)

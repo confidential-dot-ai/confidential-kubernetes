@@ -963,7 +963,7 @@ func TestObtainCertPublishesAValidatedGeneration(t *testing.T) {
 	if id, err := armtls.SandboxIDFromCert(creds.current.Leaf); err != nil || id != testInstanceID {
 		t.Fatalf("published leaf names instance %q, %v", id, err)
 	}
-	want, err := issuerKeyIDOf(ca.cert)
+	want, err := issuerKeyIDOf(ca.Cert)
 	if err != nil {
 		t.Fatal(err)
 	}

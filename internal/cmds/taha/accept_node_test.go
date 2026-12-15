@@ -8,14 +8,9 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
-	"crypto/x509"
-	"crypto/x509/pkix"
 	"encoding/json"
-	"encoding/pem"
-	"math/big"
 	"strings"
 	"testing"
-	"time"
 
 	"gopkg.in/yaml.v3"
 
@@ -25,6 +20,7 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/cmdsutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/worker"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/taconfig"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil/certtest"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/cdschain"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/operatorauth"
 )
@@ -95,7 +91,7 @@ func newNodeFixtureWithNodes(t *testing.T, nodes []byte) nodeFixture {
 			TLSSAN:        "c8s.acme.example",
 			Kubernetes: worker.Kubernetes{
 				APIServer:     "acme.k8s.example:443",
-				CACertificate: testCA(t),
+				CACertificate: string(certtest.NewCA(t, "kubernetes").PEM),
 				PodCIDR:       "10.52.0.0/16",
 				ServiceCIDR:   "10.53.0.0/16",
 				ClusterDNS:    "10.53.0.10",
@@ -113,21 +109,6 @@ func mustFormat(t *testing.T, values refvalues.ReferenceValues) []byte {
 		t.Fatal(err)
 	}
 	return data
-}
-
-func testCA(t *testing.T) string {
-	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	template := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "kubernetes"}, NotBefore: time.Now().Add(-time.Hour),
-		NotAfter: time.Now().Add(time.Hour), BasicConstraintsValid: true, IsCA: true, KeyUsage: x509.KeyUsageCertSign}
-	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
 }
 
 func marshal(t *testing.T, doc worker.Document) []byte {
@@ -166,7 +147,7 @@ func TestAcceptNodeExtendsTheSetTheChainCertifies(t *testing.T) {
 	f.state.Nodes = string(a.Nodes)
 	second := f.doc
 	second.TLSSAN = "c8s.acme.example"
-	second.Kubernetes.CACertificate = testCA(t)
+	second.Kubernetes.CACertificate = string(certtest.NewCA(t, "kubernetes").PEM)
 	b, err := admitOnChain(f.chain, f.state, marshal(t, second), f.image)
 	if err != nil {
 		t.Fatal(err)
