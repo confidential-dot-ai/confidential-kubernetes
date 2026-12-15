@@ -31,6 +31,7 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/launchbinding"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/podlaunch"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/readutil"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/strictjson"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/armtls"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/attestclient"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/types"
@@ -242,13 +243,8 @@ func nonceRequest(body io.Reader) (types.NonceRequest, error) {
 	if err != nil {
 		return req, err
 	}
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&req); err != nil {
+	if err := strictjson.Unmarshal(data, &req); err != nil {
 		return req, err
-	}
-	if dec.Decode(new(any)) != io.EOF {
-		return req, errors.New("trailing data after the nonce request")
 	}
 	if len(req.Nonce) != 32 {
 		return req, errors.New("nonce is not 32 bytes")

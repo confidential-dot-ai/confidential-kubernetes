@@ -228,3 +228,20 @@ func TestObserveEnvNamesARepeatWithDifferentValues(t *testing.T) {
 func admitsEnv(p EnvPolicy, o *EnvObservation) bool {
 	return newEnvConstraint(&p).admits(RunningContainer{Env: o})
 }
+
+func TestParseEnvPoliciesJSONRejectsUnknownFieldsAndTrailingData(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		data string
+		want string
+	}{
+		{name: "unknown field", data: `{"app":{"policy":"deny","extra":1}}`, want: "invalid environment policy file"},
+		{name: "trailing document", data: `{"app":{"policy":"deny"}}{}`, want: "expected exactly one JSON document"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := ParseEnvPoliciesJSON([]byte(tc.data)); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("ParseEnvPoliciesJSON(%s) = %v, want %q", tc.name, err, tc.want)
+			}
+		})
+	}
+}

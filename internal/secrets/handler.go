@@ -1,7 +1,6 @@
 package secrets
 
 import (
-	"bytes"
 	"context"
 	"crypto"
 	"crypto/ecdsa"
@@ -16,6 +15,7 @@ import (
 	"time"
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/httputil"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/strictjson"
 	pkgallowlist "github.com/confidential-dot-ai/confidential-kubernetes/pkg/allowlist"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/armtls"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/types"
@@ -453,9 +453,7 @@ func (h Handler) parseToken(r *http.Request) (*workloadclaims.SignedSandboxToken
 		return nil, fmt.Errorf("sandbox token is not base64")
 	}
 	var token workloadclaims.SignedSandboxToken
-	dec := json.NewDecoder(bytes.NewReader(der))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&token); err != nil {
+	if err := strictjson.Unmarshal(der, &token); err != nil {
 		return nil, fmt.Errorf("decode sandbox token: %w", err)
 	}
 	return &token, nil

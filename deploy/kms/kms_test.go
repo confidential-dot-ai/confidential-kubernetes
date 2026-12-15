@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -219,4 +220,55 @@ func TestLiveKeyVault(t *testing.T) {
 		t.Fatalf("live release: %d %q", status, value)
 	}
 	t.Logf("released %d bytes from %s", len(value), url)
+}
+
+func TestReleaseAndClientDocumentRejectStrictJSONViolations(t *testing.T) {
+	c := newTA(t)
+	_, clientKey, doc := newClient(t)
+	verifier, err := newVerifier(c.pin())
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := &handler{verifier: verifier, policy: testPolicy(clientKey, "agent-token"), secrets: mapSource{"agent-token": "s3cret"}, nonces: newNonceCache()}
+
+	keyField := []byte(`"client_key":`)
+	if !bytes.Contains(doc, keyField) {
+		t.Fatalf("client document %s does not contain %s", doc, keyField)
+	}
+	dupDoc := bytes.Replace(doc, keyField, []byte(`"client_key":"other","client_key":`), 1)
+	if !json.Valid(dupDoc) {
+		t.Fatalf("duplicate-key client doc fixture is not valid JSON: %s", dupDoc)
+	}
+	for _, tc := range []struct {
+		name string
+		doc  []byte
+	}{
+		{name: "client doc trailing document", doc: slices.Concat(doc, []byte("{}"))},
+		{name: "client doc duplicate key", doc: dupDoc},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			status, reason := post(t, h, c.request(t, tc.doc, "agent-token"))
+			if status != http.StatusForbidden || !strings.Contains(reason, "reference client document") {
+				t.Fatalf("got %d %q, want 403 reference client document", status, reason)
+			}
+		})
+	}
+
+	rawReq, err := json.Marshal(c.request(t, doc, "agent-token"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	verField := []byte(`"version":`)
+	if !bytes.Contains(rawReq, verField) {
+		t.Fatalf("release request %s does not contain %s", rawReq, verField)
+	}
+	dupReq := bytes.Replace(rawReq, verField, []byte(`"version":"other","version":`), 1)
+	if !json.Valid(dupReq) {
+		t.Fatalf("duplicate-key release request fixture is not valid JSON: %s", dupReq)
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(dupReq)))
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("duplicate key release request status = %d, want %d", w.Code, http.StatusBadRequest)
+	}
 }

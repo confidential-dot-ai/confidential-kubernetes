@@ -486,3 +486,30 @@ func TestServerRejectsAnotherVolumeBlob(t *testing.T) {
 		t.Fatalf("device operations = %q", got)
 	}
 }
+
+func TestServerRejectsDuplicateKeyRequest(t *testing.T) {
+	f := newServerFixture(t, resolvedIdentity())
+	raw, err := json.Marshal(openBody(t))
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	target := []byte(`"name":"weights"`)
+	if !bytes.Contains(raw, target) {
+		t.Fatalf("encoded request %s does not contain %s", raw, target)
+	}
+	dup := bytes.Replace(raw, target, []byte(`"name":"other","name":"weights"`), 1)
+	if !json.Valid(dup) {
+		t.Fatalf("duplicate-key fixture is not valid JSON: %s", dup)
+	}
+	resp, err := f.client.Post("http://volumed"+VolumePath, "application/json", bytes.NewReader(dup))
+	if err != nil {
+		t.Fatalf("post: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("status = %d, want %d", resp.StatusCode, http.StatusBadRequest)
+	}
+	if f.opener.heldCount() != 0 {
+		t.Fatalf("opener holds %d mounts, want 0", f.opener.heldCount())
+	}
+}

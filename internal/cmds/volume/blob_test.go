@@ -1,6 +1,9 @@
 package volume
 
 import (
+	"bytes"
+	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -267,5 +270,33 @@ func TestValidateRejectsUnencryptedWithKeyOrMutable(t *testing.T) {
 	noKey.Key = ""
 	if err := noKey.Validate(); err == nil {
 		t.Error("accepted an encrypted blob without a key")
+	}
+}
+
+func TestDecodeBlobRejectsStrictJSONViolations(t *testing.T) {
+	raw, err := validBlob(t).Marshal()
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	target := []byte(`"name":"weights"`)
+	if !bytes.Contains(raw, target) {
+		t.Fatalf("encoded blob %s does not contain %s", raw, target)
+	}
+	dup := bytes.Replace(raw, target, []byte(`"name":"other","name":"weights"`), 1)
+	if !json.Valid(dup) {
+		t.Fatalf("duplicate-key fixture is not valid JSON: %s", dup)
+	}
+	for _, tc := range []struct {
+		name string
+		data []byte
+	}{
+		{name: "trailing document", data: slices.Concat(raw, []byte("{}"))},
+		{name: "duplicate key", data: dup},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := DecodeBlob(tc.data); err == nil {
+				t.Fatalf("DecodeBlob accepted %s", tc.name)
+			}
+		})
 	}
 }

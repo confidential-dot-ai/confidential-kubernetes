@@ -1,7 +1,6 @@
 package ta
 
 import (
-	"bytes"
 	"context"
 	"crypto"
 	"crypto/ecdsa"
@@ -574,9 +573,7 @@ func (h AttestHandler) verifySandboxToken(ctx context.Context, raw json.RawMessa
 		return workloadclaims.VerifiedSandbox{}, fmt.Errorf("sandbox token presented but the inventory callback has no node addresses to bound it")
 	}
 	var token workloadclaims.SignedSandboxToken
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&token); err != nil {
+	if err := strictjson.Unmarshal(raw, &token); err != nil {
 		return workloadclaims.VerifiedSandbox{}, fmt.Errorf("decode sandbox token: %w", err)
 	}
 

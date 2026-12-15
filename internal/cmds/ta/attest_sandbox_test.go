@@ -418,3 +418,21 @@ func TestAttest_SandboxToken_RejectsSandboxID(t *testing.T) {
 		})
 	}
 }
+
+func TestVerifySandboxTokenRejectsStrictJSONViolations(t *testing.T) {
+	stub := newStubAttestationApi(t, testLaunchDigest)
+	h, signer := newSandboxTestEnv(t, stub.URL())
+	for _, tc := range []struct {
+		name string
+		raw  json.RawMessage
+	}{
+		{name: "trailing document", raw: json.RawMessage(`{"token":"AA==","signature":"AA=="}{}`)},
+		{name: "duplicate key", raw: json.RawMessage(`{"token":"AA==","token":"AA==","signature":"AA=="}`)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := h.verifySandboxToken(t.Context(), tc.raw, signer.PublicKey(), []byte("nonce")); err == nil || !strings.Contains(err.Error(), "decode sandbox token") {
+				t.Fatalf("got %v, want decode sandbox token error", err)
+			}
+		})
+	}
+}

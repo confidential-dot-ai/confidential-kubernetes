@@ -110,3 +110,22 @@ func TestLoadStagedRefuses(t *testing.T) {
 		t.Fatalf("got %v, want a missing staged file", err)
 	}
 }
+
+func TestLoadStagedRejectsDuplicateKeys(t *testing.T) {
+	doc, _, _ := testPodDocument(t, "tdx")
+	data, err := json.Marshal(&doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := `"schema_version":`
+	if !strings.Contains(string(data), target) {
+		t.Fatalf("staged doc %s does not contain %s", data, target)
+	}
+	dup := strings.Replace(string(data), target, `"schema_version":"other","schema_version":`, 1)
+	if !json.Valid([]byte(dup)) {
+		t.Fatalf("duplicate-key fixture is not valid JSON: %s", dup)
+	}
+	if _, err := LoadStaged(writeFile(t, "config.json", dup)); err == nil || !strings.Contains(err.Error(), "decode staged launch configuration") {
+		t.Fatalf("got %v, want decode staged launch configuration", err)
+	}
+}
