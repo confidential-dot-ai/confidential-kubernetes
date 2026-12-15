@@ -15,14 +15,8 @@ import (
 
 func writePEM(t *testing.T, name string, ders ...[]byte) string {
 	t.Helper()
-	var buf bytes.Buffer
-	for _, der := range ders {
-		if err := pem.Encode(&buf, &pem.Block{Type: "CERTIFICATE", Bytes: der}); err != nil {
-			t.Fatal(err)
-		}
-	}
 	path := filepath.Join(t.TempDir(), name)
-	if err := os.WriteFile(path, buf.Bytes(), 0o600); err != nil {
+	if err := os.WriteFile(path, testutil.PEMCerts(ders...), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	return path
@@ -34,7 +28,7 @@ func newAttestedTA(t *testing.T, caDER []byte) (*fakeTA, string) {
 	t.Helper()
 	var body []byte
 	if caDER != nil {
-		body = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER})
+		body = testutil.PEMCerts(caDER)
 	}
 	return newAttestedTAServingCA(t, http.StatusOK, body)
 }

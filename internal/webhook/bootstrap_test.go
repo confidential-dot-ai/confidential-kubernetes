@@ -3,15 +3,10 @@ package webhook
 import (
 	"bytes"
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"crypto/x509"
-	"crypto/x509/pkix"
 	"encoding/pem"
 	"errors"
 	"fmt"
-	"math/big"
 	"os"
 	"path/filepath"
 	"slices"
@@ -28,6 +23,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/issuer"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil/certtest"
 )
 
 func TestBootstrapServingCertWritesLeafToCertDir(t *testing.T) {
@@ -110,32 +106,9 @@ func TestBootstrapServingCertRejectsBadInput(t *testing.T) {
 	}
 }
 
-// testCAPEM returns a self-signed CA certificate PEM valid until notAfter,
-// carrying pod in its CommonName the way the operator's webhook CA does.
 func testCAPEM(t *testing.T, pod string, notAfter time.Time) []byte {
 	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	serial, err := rand.Int(rand.Reader, big.NewInt(1<<62))
-	if err != nil {
-		t.Fatal(err)
-	}
-	tmpl := &x509.Certificate{
-		SerialNumber:          serial,
-		Subject:               pkix.Name{CommonName: "c8s-webhook webhook " + pod},
-		NotBefore:             notAfter.Add(-2 * time.Hour),
-		NotAfter:              notAfter,
-		IsCA:                  true,
-		BasicConstraintsValid: true,
-		KeyUsage:              x509.KeyUsageCertSign,
-	}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	return certtest.NewCAWithValidity(t, "c8s-webhook webhook "+pod, notAfter.Add(-2*time.Hour), notAfter).PEM
 }
 
 func newBundleClient(t *testing.T, bundle []byte) client.Client {
