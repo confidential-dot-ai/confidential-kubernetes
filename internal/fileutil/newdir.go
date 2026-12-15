@@ -40,12 +40,16 @@ func writeAll(dir string, files []NewFile) error {
 // WriteNew writes data to path, which must not exist. A failed write removes
 // path again.
 func WriteNew(path string, data []byte, mode os.FileMode) error {
+	return writeNew(path, data, mode, (*os.File).Close)
+}
+
+func writeNew(path string, data []byte, mode os.FileMode, closeFile func(*os.File) error) error {
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
 	if err != nil {
 		return err
 	}
 	_, err = f.Write(data)
-	if closeErr := f.Close(); err == nil {
+	if closeErr := closeFile(f); err == nil {
 		err = closeErr
 	}
 	if err != nil {
