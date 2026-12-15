@@ -88,7 +88,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends make gcc libc6-dev curl ca-certificates
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends make gcc libc6-dev curl ca-certificates zstd
 
       - uses: ./.github/actions/setup-go-c8s
 
@@ -145,7 +145,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends make gcc libc6-dev curl ca-certificates python3 jq \
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends make gcc libc6-dev curl ca-certificates zstd python3 jq \
             iptables nftables erofs-utils cryptsetup-bin
       - name: Keep temporary files in the work folder
         run: echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
@@ -311,7 +311,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends make gcc libc6-dev curl ca-certificates nftables python3 git \
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends make gcc libc6-dev curl ca-certificates zstd nftables python3 git \
             cryptsetup-bin e2fsprogs
       - name: Keep temporary files in the work folder
         run: echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
