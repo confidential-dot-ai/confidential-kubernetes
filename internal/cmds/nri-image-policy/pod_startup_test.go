@@ -4,6 +4,8 @@ package nriimagepolicy
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -216,8 +218,10 @@ func runPodBootstrap(t *testing.T, cfg *config, root string, podKey []byte, base
 		if err != nil {
 			t.Fatalf("create %s: %v", ctr.Name, err)
 		}
-		if len(response.GetAdjust().GetMounts()) != 0 {
-			t.Fatalf("container %s received guest service mounts: %v", ctr.Name, response.GetAdjust().GetMounts())
+		// The fixture has no runtime wrapper to consume the start record.
+		t.Cleanup(func() { newStartRecords(StartRecordDir).remove(ctr.Id) })
+		if mounts := response.GetAdjust().GetMounts(); !onlyConfinesOwnMounts(ctr, mounts) {
+			t.Fatalf("container %s received guest service mounts: %v", ctr.Name, mounts)
 		}
 		// The NRI runtime fixture commits the selected image before Start.
 		// Containerd content/snapshot verification has separate RPC coverage.
@@ -374,9 +378,26 @@ func runPodBootstrap(t *testing.T, cfg *config, root string, podKey []byte, base
 	}
 }
 
-func podBootstrapContainer(pod *api.PodSandbox, id, name, digest string) *api.Container {
+// onlyConfinesOwnMounts reports that each adjusted mount replaces one of
+// ctr's own, confined as a control-plane volume is, and adds nothing else.
+func onlyConfinesOwnMounts(ctr *api.Container, adjusted []*api.Mount) bool {
+	for _, m := range adjusted {
+		own := slices.ContainsFunc(ctr.GetMounts(), func(o *api.Mount) bool {
+			return o.GetDestination() == m.GetDestination() && o.GetSource() == m.GetSource() && o.GetType() == m.GetType()
+		})
+		if !own || !ConfinedVolumeOptions(m.GetOptions()) {
+			return false
+		}
+	}
+	return true
+}
+
+// podBootstrapContainer names a container by label; its ID is runtime-shaped,
+// as start records require, and fixed by the label.
+func podBootstrapContainer(pod *api.PodSandbox, label, name, digest string) *api.Container {
 	ctr := sandboxedContainer()
-	ctr.Id, ctr.Name, ctr.PodSandboxId = id, name, pod.Id
+	id := sha256.Sum256([]byte(label))
+	ctr.Id, ctr.Name, ctr.PodSandboxId = hex.EncodeToString(id[:]), name, pod.Id
 	ctr.Args = []string{"/app/workload", name}
 	ctr.Env = []string{}
 	ctr.User = &api.User{Uid: workloadclaims.CredentialsUID}
