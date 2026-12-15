@@ -23,6 +23,22 @@ func TestSocketDirFallsBackForDeepTMPDIR(t *testing.T) {
 	}
 }
 
+func TestSocketDirResolvesRelativeTMPDIR(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("TMPDIR", ".")
+
+	dir := SocketDir(t)
+	if !filepath.IsAbs(dir) {
+		t.Fatalf("SocketDir = %q, want absolute path", dir)
+	}
+	if len(dir) > maxSocketDirLen {
+		t.Fatalf("SocketDir = %q (%d bytes), want <= %d bytes", dir, len(dir), maxSocketDirLen)
+	}
+	if _, err := os.Stat(dir); err != nil {
+		t.Fatalf("SocketDir does not exist: %v", err)
+	}
+}
+
 func TestRepoPathFindsGoMod(t *testing.T) {
 	want := RepoPath("go.work")
 	if _, err := os.Stat(want); err != nil {

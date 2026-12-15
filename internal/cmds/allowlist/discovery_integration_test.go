@@ -4,19 +4,11 @@ import (
 	"bytes"
 	"context"
 	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"crypto/sha512"
-	"crypto/tls"
-	"crypto/x509"
-	"crypto/x509/pkix"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
-	"encoding/pem"
 	"io"
 	"maps"
-	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -25,17 +17,14 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/confidential-dot-ai/attestation-go/attestation/teetypes"
-	"github.com/confidential-dot-ai/attestation-go/remote"
 	"github.com/confidential-dot-ai/attestation-go/runtimemeasure"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/localverify"
-	"github.com/confidential-dot-ai/confidential-kubernetes/internal/routerdiscovery"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil/certtest"
 	pkgallowlist "github.com/confidential-dot-ai/confidential-kubernetes/pkg/allowlist"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/armtls"
-	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/types"
 )
 
 // workloadWrites is the set of workload names written through the fake front
@@ -51,44 +40,8 @@ type workloadWrites struct {
 // carries Connection: close, like nginx locations with keepalive_timeout 0.
 func routerServer(t *testing.T, measurementChallenge []byte) (*httptest.Server, *workloadWrites) {
 	t.Helper()
-
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tmpl := &x509.Certificate{
-		SerialNumber: big.NewInt(1),
-		Subject:      pkix.Name{CommonName: "router"},
-		NotBefore:    time.Now().Add(-time.Hour),
-		NotAfter:     time.Now().Add(time.Hour),
-	}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	doc, err := json.Marshal(types.DiscoveryDocument{
-		Version:   "1",
-		PublicTLS: types.PublicTLSDiscovery{Mode: types.FrontDoorModeTA},
-		TATLS: types.TATLSDiscovery{
-			CertificatePEM: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})),
-		},
-		Attestation: types.AttestationDiscovery{
-			Challenge: base64.StdEncoding.EncodeToString(measurementChallenge),
-			Platform:  string(teetypes.PlatformAzSNP),
-			Evidence:  json.RawMessage(`{"hcl_report":"fake"}`),
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-
 	written := &workloadWrites{names: map[string]bool{}}
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET "+routerdiscovery.DefaultPath, func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.Write(doc)
-	})
 	mux.HandleFunc("GET /allowlist", seededAllowlistHandler(t))
 	// A whole-document write, conditional on the served version, writes the
 	// entries it adds, changes or drops relative to the served document. The
@@ -123,12 +76,9 @@ func routerServer(t *testing.T, measurementChallenge []byte) (*httptest.Server, 
 		}
 		w.WriteHeader(http.StatusNoContent)
 	})
-
-	srv := httptest.NewUnstartedServer(testutil.CloseEveryResponse(mux))
-	srv.TLS = &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}}
-	srv.StartTLS()
-	t.Cleanup(srv.Close)
-	return srv, written
+	leaf := certtest.NewSelfSignedLeaf(t, certtest.LeafSpec{CommonName: "router"})
+	handler := testutil.CloseEveryResponse(testutil.NewRouterHandler(t, leaf.DER, measurementChallenge, mux))
+	return testutil.StartTLSServer(t, leaf.TLS(), handler), written
 }
 
 // seededAllowlist is the document seededAllowlistHandler serves, parsed as a
@@ -169,15 +119,7 @@ func seededAllowlistHandler(t *testing.T) http.HandlerFunc {
 // approvingVerify stubs the verifier: approve, honoring the measurement-pin
 // contract for measurement (the pin itself is unit-tested in localverify).
 func approvingVerify(measurement []byte) localverify.VerifyFunc {
-	return func(ctx context.Context, platform string, evidence json.RawMessage, p localverify.Params) (*teetypes.VerificationResult, error) {
-		if len(p.Measurements) > 0 && !remote.MeasurementAllowed(measurement, p.Measurements) {
-			return nil, localverify.ErrMeasurementNotAllowed
-		}
-		match := true
-		result := &teetypes.VerificationResult{Platform: teetypes.NormalizePlatform(platform), SignatureValid: true, ReportDataMatch: &match}
-		result.Claims.LaunchDigest = hex.EncodeToString(measurement)
-		return result, nil
-	}
+	return localverify.VerifyFunc(testutil.ApproveMeasurement(measurement))
 }
 
 // boundTAVerify approves the fixture's evidence as this cluster's Trust Authority: one
@@ -351,28 +293,13 @@ func TestWritesThroughARenewingRouter(t *testing.T) {
 // serving the allowlist read handler and no discovery document.
 func armtlsTAServer(t *testing.T) *httptest.Server {
 	t.Helper()
-
-	key, _, err := armtls.GenerateKeyPair()
-	if err != nil {
-		t.Fatal(err)
-	}
 	att := &armtls.Attestation{
 		Family: armtls.TEETypeSEVSNP,
 		Report: []byte(`{"platform":"snp","evidence":{"report":"fake"}}`),
 	}
-	der, err := armtls.CreateAttestedCert(key, att, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /allowlist", seededAllowlistHandler(t))
-
-	srv := httptest.NewUnstartedServer(mux)
-	srv.TLS = &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}}
-	srv.StartTLS()
-	t.Cleanup(srv.Close)
-	return srv
+	return testutil.NewARMTLSServerWithAttestation(t, att, mux)
 }
 
 // TestListDirectARMTLS drives the non-fronted path end to end: no discovery

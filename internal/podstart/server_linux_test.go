@@ -164,6 +164,7 @@ const nonRootSocketEnv = "C8S_TEST_PODSTART_NONROOT_SOCKET"
 
 // The kernel-authenticated peer must be root even when the socket mode is wide.
 func TestServeRejectsKernelAuthenticatedNonRootPeer(t *testing.T) {
+	t.Setenv("TMPDIR", "/tmp")
 	var calls atomic.Int32
 	socket, _, _ := realGate(t, func(context.Context, Request) error { calls.Add(1); return nil })
 	// Only this disposable socket permits access: admission must still require

@@ -3,22 +3,18 @@ package nriimagepolicy
 import (
 	"log/slog"
 	"net"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/certutil"
 )
 
 // With logging.syslog set, records reach that socket, not stdout.
 func TestLogWriterSendsRecordsToSyslog(t *testing.T) {
-	dir, err := os.MkdirTemp("", "nrilog")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
+	dir := testutil.SocketDir(t)
 	path := filepath.Join(dir, "log")
 	conn, err := net.ListenUnixgram("unixgram", &net.UnixAddr{Name: path, Net: "unixgram"})
 	if err != nil {

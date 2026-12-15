@@ -3,23 +3,19 @@ package podstatus
 import (
 	"net"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil"
 )
 
 // The plugin must report the assigned UID registered; registration before the
 // first Trust Authority pull (503) suffices.
 func TestAssignmentPluginReportsTheExpectedFloor(t *testing.T) {
-	dir, err := os.MkdirTemp("/tmp", "assignment-health-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	socket := filepath.Join(dir, "health.sock")
+	socket := filepath.Join(testutil.SocketDir(t), "health.sock")
 	listener, err := net.Listen("unix", socket)
 	if err != nil {
 		t.Fatal(err)
@@ -68,11 +64,7 @@ func TestAssignmentPluginReportsTheExpectedFloor(t *testing.T) {
 // The ended verdict is the plugin's pod_ended; an unreachable plugin is an
 // error, not a live identity.
 func TestPodIdentityEndedReadsThePluginHealth(t *testing.T) {
-	dir, err := os.MkdirTemp("/tmp", "assignment-ended-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	dir := testutil.SocketDir(t)
 	socket := filepath.Join(dir, "health.sock")
 	listener, err := net.Listen("unix", socket)
 	if err != nil {

@@ -50,12 +50,7 @@ func assertPodBootstrap(t *testing.T, cfg *config, root string, podKey []byte, b
 
 func runPodBootstrap(t *testing.T, cfg *config, root string, podKey []byte, baseDigest, scenario string) {
 	t.Helper()
-	// Keep Unix socket paths below the kernel limit, including on long CI roots.
-	dir, err := os.MkdirTemp("", "pod-nri-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	dir := testutil.SocketDir(t)
 	cfg.WorkloadClaims.SocketDir = filepath.Join(dir, "journal")
 	cfg.Policy.BootMarkerPath = filepath.Join(dir, "registered")
 	cfg.Containerd.Socket = filepath.Join(dir, "containerd.sock")
@@ -137,10 +132,11 @@ func runPodBootstrap(t *testing.T, cfg *config, root string, podKey []byte, base
 	// Rebase the already validated Trust Authority location without bypassing armTLS.
 	// The prepared pin binds this independent SNP server's launch file.
 	cfg.Allowlist.Pull.URL = ta.URL
-	cfg.taAddress, err = cmdsutil.TAURLAddress(ta.URL)
+	addr, err := cmdsutil.TAURLAddress(ta.URL)
 	if err != nil {
 		t.Fatal(err)
 	}
+	cfg.taAddress = addr
 	verifier := mockapi.New(t)
 	verdict := mockapi.PassingVerdict(testutil.TestMeasurement)
 	binding := runtimemeasure.HostData([]byte(testutil.TALaunchFile))
