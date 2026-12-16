@@ -117,7 +117,9 @@ func (s *Server) lookupSession(id string) (*establishedSession, bool) {
 // window and restarts the session's idle clock, in one step under the store
 // lock, so two copies of one request cannot both pass. It returns
 // errSessionGone if the session retired or ended since lookupSession, and the
-// window's refusal otherwise; a refusal changes nothing.
+// window's refusal otherwise; a refusal changes nothing. The window is asked
+// before the replica makes room, so a request its own window refuses ends no
+// other session.
 func (s *Server) acceptRequest(id string, entry *establishedSession, req overenc.OpenedRequest) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

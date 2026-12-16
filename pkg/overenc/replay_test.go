@@ -176,12 +176,8 @@ func TestReplayWindowAccept(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			w := NewReplayWindow(tt.maxIDs)
 			for i, s := range tt.steps {
-				wantChecked := s.want
-				if errors.Is(wantChecked, ErrReplayWindowFull) {
-					wantChecked = nil
-				}
-				if checked := w.Check(RequestID{s.id}, s.timestamp, s.now); !errors.Is(checked, wantChecked) {
-					t.Fatalf("step %d: Check(id %d, %d, now %d) = %v, want %v", i, s.id, s.timestamp, s.now, checked, wantChecked)
+				if checked := w.Check(RequestID{s.id}, s.timestamp, s.now); !errors.Is(checked, s.want) {
+					t.Fatalf("step %d: Check(id %d, %d, now %d) = %v, want %v", i, s.id, s.timestamp, s.now, checked, s.want)
 				}
 				err := w.Accept(RequestID{s.id}, s.timestamp, s.now)
 				if !errors.Is(err, s.want) {
