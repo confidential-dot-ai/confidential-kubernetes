@@ -26,7 +26,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -126,11 +125,12 @@ const (
 	// defaultTunnelIOTimeout is how long a tunnel upload or download may
 	// make no progress.
 	defaultTunnelIOTimeout = 30 * time.Second
-	// tunnelWriteChunk is the piece of a sealed response written under one
-	// write deadline. nginx reads the next piece only once the client has
-	// drained one of its 16k proxy_buffers, so a smaller piece moves no
-	// sooner.
+	// tunnelWriteChunk is the piece of a sealed frame written under one
+	// write deadline.
 	tunnelWriteChunk = 16 << 10
+	// tunnelReadBytes is the most of a backend body one read takes, and so
+	// the most one body frame carries.
+	tunnelReadBytes = 32 << 10
 	// tunnelBodyLimit bounds one sealed tunnel request record.
 	tunnelBodyLimit = routing.MaxTunnelRecordBytes
 	// attestBodyLimit bounds the attest-pq request body: a nonce and an X-Wing
@@ -159,13 +159,14 @@ var (
 // Acquire reserves tunnel budget for a record of recordBytes from client.
 // Forward routes a request decrypted from the tunnel of a session bound to
 // bound; outer is the tunnel request itself. A *routing.BindingChangedError
-// ends the session; any other error is sealed as 502.
+// ends the session; any other error is sealed as 502. The caller closes the
+// response body.
 type Router interface {
 	Session() (*routing.Applied, error)
 	Current() *routing.Applied
 	SyncRouterDigest(leaf string) (string, error)
 	Acquire(client string, recordBytes int64) (release func(), ok bool)
-	Forward(outer *http.Request, req types.TunnelRequest, bound routing.Binding) (types.TunnelResponse, error)
+	Forward(outer *http.Request, req types.TunnelRequest, bound routing.Binding) (routing.TunnelResponse, error)
 }
 
 // Config configures the sidecar server.
@@ -247,9 +248,14 @@ type Server struct {
 	clientLimiter    *issuer.IPRateLimiter
 
 	mu         sync.Mutex
-	sessions   map[string]establishedSession // session id -> channel
-	sessionsBy *holders                      // client -> its session ids
-	bindings   *Bindings
+	sessions   map[string]*establishedSession // session id -> session
+	sessionsBy *holders                       // client -> its session ids
+	// replayIDs counts the request IDs every session's replay window
+	// remembers, and replayIDsBy those of each client's sessions.
+	replayIDs          int
+	replayIDsBy        map[string]int
+	maxClientReplayIDs int
+	bindings           *Bindings
 	// unboundOnce logs the first attest-lb handshake without a connection
 	// identifier.
 	unboundOnce  sync.Once
@@ -290,20 +296,22 @@ func NewServer(cfg Config) *Server {
 		cfg.EstablishBurst = defaultEstablishBurst
 	}
 	return &Server{
-		cfg:              cfg,
-		log:              cfg.Logger,
-		routes:           cfg.Routes,
-		measuredPolicies: armtls.NewJournal(cfg.MeasuredPoliciesFile),
-		establishLimiter: newLimiter(cfg.EstablishRate, cfg.EstablishBurst, clientBuckets),
-		sessionLimiter:   newLimiter(sessionRateLimit, sessionRateBurst, sessionBuckets),
-		clientLimiter:    newLimiter(clientRateLimit, clientRateBurst, clientBuckets),
-		sweepEvery:       sweepInterval,
-		evictEvery:       limiterEvictInterval,
-		idleAfter:        limiterIdleTimeout,
-		sessions:         make(map[string]establishedSession),
-		sessionsBy:       newHolders(),
-		bindings:         cfg.Bindings,
-		published:        newPublication(cfg.Log),
+		cfg:                cfg,
+		log:                cfg.Logger,
+		routes:             cfg.Routes,
+		measuredPolicies:   armtls.NewJournal(cfg.MeasuredPoliciesFile),
+		establishLimiter:   newLimiter(cfg.EstablishRate, cfg.EstablishBurst, clientBuckets),
+		sessionLimiter:     newLimiter(sessionRateLimit, sessionRateBurst, sessionBuckets),
+		clientLimiter:      newLimiter(clientRateLimit, clientRateBurst, clientBuckets),
+		sweepEvery:         sweepInterval,
+		evictEvery:         limiterEvictInterval,
+		idleAfter:          limiterIdleTimeout,
+		sessions:           make(map[string]*establishedSession),
+		sessionsBy:         newHolders(),
+		replayIDsBy:        make(map[string]int),
+		maxClientReplayIDs: clientReplayIDs(cfg.SessionTTL),
+		bindings:           cfg.Bindings,
+		published:          newPublication(cfg.Log),
 	}
 }
 
@@ -570,6 +578,7 @@ func (s *Server) handleAttestPQ(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, types.ErrorCodeInvalidRequest, "invalid X-Wing encapsulation key")
 		return
 	}
+	defer clear(sharedSecret)
 	sessionID, err := overenc.GenerateSessionID()
 	if err != nil {
 		s.log.Error("generate session id", "error", err)
@@ -591,16 +600,16 @@ func (s *Server) handleAttestPQ(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	channel, err := overenc.NewServerChannel(sharedSecret, reportData, sessionID)
+	server, err := overenc.NewServerSession(sharedSecret, reportData, sessionID)
 	if err != nil {
-		s.log.Error("derive channel", "error", err)
+		s.log.Error("derive session secrets", "error", err)
 		writeErr(w, http.StatusInternalServerError, types.ErrorCodeInternal, "channel derivation failed")
 		return
 	}
 	id := base64.RawURLEncoding.EncodeToString(sessionID)
 	now := time.Now()
 	bound := routing.Binding{RouteDigest: digest, RouterDigest: routerDigest}
-	if err := s.addSession(client, id, establishedSession{channel: channel, bound: bound, createdAt: now, lastUsed: now}); err != nil {
+	if err := s.addSession(client, id, establishedSession{server: server, bound: bound, createdAt: now, lastUsed: now}); err != nil {
 		s.refuseSession(w, err)
 		return
 	}
@@ -978,9 +987,10 @@ func (s *Server) refuseSession(w http.ResponseWriter, err error) {
 	}
 }
 
-// handleTunnel terminates the over-encryption: it opens the sealed request
-// envelope, forwards the reconstructed request by the applied route manifest,
-// and seals the response back to the client.
+// handleTunnel terminates the over-encryption: it opens the sealed request,
+// accepts it into its session's replay window, forwards it by the applied
+// route manifest, and streams the sealed response back as the backend sends
+// it.
 func (s *Server) handleTunnel(w http.ResponseWriter, r *http.Request) {
 	id := r.Header.Get(sessionHeader)
 	session, release, ok := s.admitTunnelSession(w, r, id)
@@ -1003,16 +1013,19 @@ func (s *Server) handleTunnel(w http.ResponseWriter, r *http.Request) {
 		_ = rc.SetWriteDeadline(time.Time{})
 	}()
 
-	env, seq, ok := s.openTunnelRequest(w, r, rc, session.channel)
+	opened, env, ok := s.openTunnelRequest(w, r, rc, session.server)
 	if !ok {
+		return
+	}
+	if !s.acceptTunnelRequest(w, id, session, opened) {
 		return
 	}
 	resp, ok := s.forwardTunnelRequest(w, r, id, env, session.bound)
 	if !ok {
 		return
 	}
-	sealed := sealTunnelResponse(session.channel, resp, seq)
-	s.writeTunnelRecord(w, rc, sealed)
+	defer resp.Body.Close()
+	s.streamTunnelResponse(w, rc, session.server, opened, resp)
 }
 
 func (s *Server) tunnelIODeadline() time.Time {
@@ -1021,21 +1034,21 @@ func (s *Server) tunnelIODeadline() time.Time {
 
 // admitTunnelSession returns the acquired tunnel budget's release, non-nil
 // whenever it admits.
-func (s *Server) admitTunnelSession(w http.ResponseWriter, r *http.Request, id string) (establishedSession, func(), bool) {
+func (s *Server) admitTunnelSession(w http.ResponseWriter, r *http.Request, id string) (*establishedSession, func(), bool) {
 	// A refusal before the body is read closes the connection, so net/http
 	// does not wait on the unread body.
 	refuse := func(status int, code, msg string) {
 		w.Header().Set("Connection", "close")
 		writeErr(w, status, code, msg)
 	}
-	session, ok := s.useSession(id)
+	session, ok := s.lookupSession(id)
 	if !ok {
 		refuse(http.StatusUnauthorized, types.ErrorCodeChannelError, "no over-encryption session")
-		return establishedSession{}, nil, false
+		return nil, nil, false
 	}
 	if r.ContentLength > tunnelBodyLimit {
 		refuse(http.StatusRequestEntityTooLarge, types.ErrorCodeChannelError, "tunnel record exceeds 8 MiB; send a smaller request")
-		return establishedSession{}, nil, false
+		return nil, nil, false
 	}
 	// Budget goes only to a request naming a live session. Anyone can open
 	// one, so the per-client share is what bounds a single client.
@@ -1046,14 +1059,15 @@ func (s *Server) admitTunnelSession(w http.ResponseWriter, r *http.Request, id s
 	release, ok := s.routes.Acquire(clientBucket(r), recordBytes)
 	if !ok {
 		refuse(http.StatusServiceUnavailable, types.ErrorCodeTunnelBusy, "too many tunnelled requests in flight")
-		return establishedSession{}, nil, false
+		return nil, nil, false
 	}
 	return session, release, true
 }
 
-// openTunnelRequest returns the request envelope the sealed record carries,
-// under the sequence the response must echo.
-func (s *Server) openTunnelRequest(w http.ResponseWriter, r *http.Request, rc *http.ResponseController, channel *overenc.Channel) (types.TunnelRequest, uint64, bool) {
+// openTunnelRequest authenticates the sealed request and returns it with the
+// request envelope it carries. Nothing is recorded: acceptTunnelRequest
+// decides on replay.
+func (s *Server) openTunnelRequest(w http.ResponseWriter, r *http.Request, rc *http.ResponseController, server *overenc.ServerSession) (overenc.OpenedRequest, types.TunnelRequest, bool) {
 	// MaxBytesReader, unlike a LimitReader, fails an oversized body and makes
 	// net/http close the connection rather than drain the rest with no
 	// deadline while the budget is held.
@@ -1063,88 +1077,147 @@ func (s *Server) openTunnelRequest(w http.ResponseWriter, r *http.Request, rc *h
 			return rc.SetReadDeadline(s.tunnelIODeadline())
 		},
 	}
-	recBytes, err := io.ReadAll(http.MaxBytesReader(w, body, tunnelBodyLimit))
+	sealed, err := io.ReadAll(http.MaxBytesReader(w, body, tunnelBodyLimit))
 	var tooLarge *http.MaxBytesError
 	switch {
 	case errors.As(err, &tooLarge):
 		writeErr(w, http.StatusRequestEntityTooLarge, types.ErrorCodeChannelError, "tunnel record exceeds 8 MiB; send a smaller request")
-		return types.TunnelRequest{}, 0, false
+		return overenc.OpenedRequest{}, types.TunnelRequest{}, false
 	case err != nil:
 		writeErr(w, http.StatusBadRequest, types.ErrorCodeChannelError, "read record")
-		return types.TunnelRequest{}, 0, false
+		return overenc.OpenedRequest{}, types.TunnelRequest{}, false
 	}
-	var rec overenc.Record
-	if err := cbor.Unmarshal(recBytes, &rec); err != nil {
-		writeErr(w, http.StatusBadRequest, types.ErrorCodeChannelError, "invalid record")
-		return types.TunnelRequest{}, 0, false
-	}
-	plaintext, err := channel.OpenRequest(rec)
+	opened, err := server.OpenRequest(sealed)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, types.ErrorCodeChannelError, "decrypt failed")
-		return types.TunnelRequest{}, 0, false
+		return overenc.OpenedRequest{}, types.TunnelRequest{}, false
 	}
 	var env types.TunnelRequest
-	if err := cbor.Unmarshal(plaintext, &env); err != nil {
+	if err := cbor.Unmarshal(opened.Plaintext, &env); err != nil {
 		writeErr(w, http.StatusBadRequest, types.ErrorCodeChannelError, "invalid request envelope")
-		return types.TunnelRequest{}, 0, false
+		return overenc.OpenedRequest{}, types.TunnelRequest{}, false
 	}
 	// The backend trusts this header to name the channel the request arrived
 	// on, so a client-supplied value is dropped, never forwarded.
 	env.Headers = setHeaderField(env.Headers, routing.ExporterHeader,
-		base64.RawURLEncoding.EncodeToString(channel.Exporter()))
-	return env, rec.Seq, true
+		base64.RawURLEncoding.EncodeToString(server.Exporter()))
+	return opened, env, true
+}
+
+// acceptTunnelRequest records opened as accepted, or answers why it is not.
+func (s *Server) acceptTunnelRequest(w http.ResponseWriter, id string, session *establishedSession, opened overenc.OpenedRequest) bool {
+	err := s.acceptRequest(id, session, opened)
+	switch {
+	case err == nil:
+		return true
+	case errors.Is(err, errSessionGone):
+		writeErr(w, http.StatusUnauthorized, types.ErrorCodeChannelError, "no over-encryption session")
+	case errors.Is(err, overenc.ErrRequestReplayed), errors.Is(err, overenc.ErrRequestExpired), errors.Is(err, overenc.ErrClockSkew):
+		writeErr(w, http.StatusBadRequest, types.ErrorCodeRequestReplayed, "request replayed or outside the replay window; the first copy may have run: seal it again only if repeating it is safe")
+	default: // overenc.ErrReplayWindowFull
+		writeErr(w, http.StatusServiceUnavailable, types.ErrorCodeTunnelBusy, "too many recent requests for this session, its client or this replica; retry")
+	}
+	return false
 }
 
 // forwardTunnelRequest returns the response to seal: the backend's, or the 502
 // a forwarding failure becomes.
-func (s *Server) forwardTunnelRequest(w http.ResponseWriter, r *http.Request, id string, env types.TunnelRequest, bound routing.Binding) (types.TunnelResponse, bool) {
+func (s *Server) forwardTunnelRequest(w http.ResponseWriter, r *http.Request, id string, env types.TunnelRequest, bound routing.Binding) (routing.TunnelResponse, bool) {
 	resp, err := s.routes.Forward(r, env, bound)
 	var changed *routing.BindingChangedError
 	if errors.As(err, &changed) {
 		// The client attests again rather than ride a session it did not verify.
 		s.endSession(id)
 		writeErr(w, http.StatusServiceUnavailable, changed.Code, "the router no longer routes by what this session attested; attest again")
-		return types.TunnelResponse{}, false
+		return routing.TunnelResponse{}, false
 	}
 	if err != nil {
 		s.log.Warn("backend forward failed", "method", env.Method, "path", env.Path, "error", err)
-		return types.TunnelResponse{Status: http.StatusBadGateway, Body: []byte("backend error")}, true
+		return backendError(), true
 	}
 	return resp, true
 }
 
-func sealTunnelResponse(channel *overenc.Channel, resp types.TunnelResponse, seq uint64) []byte {
-	// seq is the sequence OpenRequest accepted, so never zero, and these types always encode.
-	respCBOR, err := cbor.Marshal(resp)
-	if err != nil {
-		panic("taattest: marshal response envelope: " + err.Error())
+func backendError() routing.TunnelResponse {
+	return routing.TunnelResponse{
+		Head: types.TunnelResponseHead{Status: http.StatusBadGateway},
+		Body: io.NopCloser(strings.NewReader("backend error")),
 	}
-	out, err := channel.SealResponse(respCBOR, seq)
-	if err != nil {
-		panic("taattest: seal tunnel response: " + err.Error())
-	}
-	outCBOR, err := cbor.Marshal(out)
-	if err != nil {
-		panic("taattest: marshal sealed record: " + err.Error())
-	}
-	return outCBOR
 }
 
-// writeTunnelRecord writes record in chunks, each restarting the write
-// deadline, so a client that keeps reading is never cut off.
-func (s *Server) writeTunnelRecord(w http.ResponseWriter, rc *http.ResponseController, record []byte) {
-	w.Header().Set("Content-Type", "application/cbor")
-	w.Header().Set("Content-Length", strconv.Itoa(len(record)))
-	w.WriteHeader(http.StatusOK)
-	for len(record) > 0 {
-		n := min(len(record), tunnelWriteChunk)
-		_ = rc.SetWriteDeadline(s.tunnelIODeadline())
-		// A failed write has no one left to tell.
-		if _, err := w.Write(record[:n]); err != nil || rc.Flush() != nil {
+// streamTunnelResponse seals resp to req and writes each frame as the
+// backend body arrives. A head too large for one frame is sealed as a 502. A
+// body that fails after the head ends the response without its final frame,
+// which the holder reports as truncation.
+func (s *Server) streamTunnelResponse(w http.ResponseWriter, rc *http.ResponseController, server *overenc.ServerSession, req overenc.OpenedRequest, resp routing.TunnelResponse) {
+	frames, err := server.NewResponseWriter(frameWriter{w: w, rc: rc, deadline: s.tunnelIODeadline}, req)
+	if err != nil {
+		s.log.Error("start tunnel response", "error", err)
+		writeErr(w, http.StatusInternalServerError, types.ErrorCodeInternal, "response sealing failed")
+		return
+	}
+	w.Header().Set("Content-Type", "application/octet-stream")
+	err = writeTunnelHead(frames, resp)
+	if errors.Is(err, overenc.ErrHeadTooLarge) {
+		s.log.Warn("backend response head exceeds one tunnel frame", "status", resp.Head.Status, "headers", len(resp.Head.Headers))
+		resp = backendError()
+		err = writeTunnelHead(frames, resp)
+	}
+	if err != nil || resp.Body == http.NoBody {
+		return
+	}
+	buf := make([]byte, tunnelReadBytes)
+	for {
+		n, err := resp.Body.Read(buf)
+		if n > 0 {
+			if _, err := frames.Write(buf[:n]); err != nil {
+				return
+			}
+		}
+		if errors.Is(err, io.EOF) {
+			_ = frames.Finish()
 			return
 		}
-		record = record[n:]
+		if err != nil {
+			s.log.Warn("backend response body failed", "error", err)
+			return
+		}
 	}
+}
+
+// writeTunnelHead seals resp's head as frame 0, the final frame when the body
+// is known to be empty.
+func writeTunnelHead(frames *overenc.ResponseWriter, resp routing.TunnelResponse) error {
+	if resp.Body == http.NoBody {
+		return frames.WriteHeadOnly(resp.Head)
+	}
+	return frames.WriteHead(resp.Head)
+}
+
+// frameWriter writes each sealed frame in tunnelWriteChunk pieces, each
+// flushed under a fresh write deadline, so a frame reaches the client once it
+// is sealed and a client that keeps reading is never cut off.
+type frameWriter struct {
+	w        http.ResponseWriter
+	rc       *http.ResponseController
+	deadline func() time.Time
+}
+
+func (f frameWriter) Write(frame []byte) (int, error) {
+	written := 0
+	for written < len(frame) {
+		// handleTunnel checked that the connection takes deadlines.
+		_ = f.rc.SetWriteDeadline(f.deadline())
+		n, err := f.w.Write(frame[written:min(len(frame), written+tunnelWriteChunk)])
+		written += n
+		if err != nil {
+			return written, err
+		}
+		if err := f.rc.Flush(); err != nil {
+			return written, err
+		}
+	}
+	return written, nil
 }
 
 // deadlineReader calls extend before every Read, so a read deadline it pushes

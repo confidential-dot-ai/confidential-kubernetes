@@ -265,6 +265,9 @@ func (t *Transports) build(b routes.Backend, pinned bool) *http.Transport {
 		TLSHandshakeTimeout: handshakeTimeout,
 		IdleConnTimeout:     idleConnTimeout,
 		MaxIdleConnsPerHost: 32,
+		// A larger head fits neither nginx's proxy_buffer_size nor one
+		// tunnel frame, and the tunnel reservation covers this much.
+		MaxResponseHeaderBytes: maxResponseHeadBytes,
 		// No ResponseHeaderTimeout: a non-streaming LLM response sends its
 		// headers only when generation ends. The proxy bounds the request.
 	}

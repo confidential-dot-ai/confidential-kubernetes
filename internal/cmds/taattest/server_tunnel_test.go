@@ -2,17 +2,22 @@ package taattest
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/fxamacker/cbor/v2"
 
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/routing"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/overenc"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/types"
 )
@@ -89,7 +94,7 @@ func (t *trickleReader) Read(p []byte) (int, error) {
 func newTunnelServer(t *testing.T, router Router) *Server {
 	t.Helper()
 	srv := NewServer(Config{Routes: router})
-	srv.sessions[liveSession] = establishedSession{createdAt: time.Now(), lastUsed: time.Now()}
+	srv.sessions[liveSession] = &establishedSession{createdAt: time.Now(), lastUsed: time.Now(), replay: overenc.NewReplayWindow(1)}
 	return srv
 }
 
@@ -119,7 +124,7 @@ func postTunnelRecord(t *testing.T, base, session string, body io.Reader) int {
 		t.Fatal(err)
 	}
 	req.Header.Set(sessionHeader, session)
-	req.Header.Set("Content-Type", "application/cbor")
+	req.Header.Set("Content-Type", "application/octet-stream")
 	req.Header.Set("X-Real-IP", tunnelClientIP)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -130,22 +135,10 @@ func postTunnelRecord(t *testing.T, base, session string, body io.Reader) int {
 	return resp.StatusCode
 }
 
-// sealedRecord seals req on channel and returns the CBOR record a client posts.
-func sealedRecord(t *testing.T, channel *overenc.Channel, req types.TunnelRequest) []byte {
+// sealedRecord seals req and returns the body a client posts.
+func sealedRecord(t *testing.T, h *overenc.Holder, req types.TunnelRequest) []byte {
 	t.Helper()
-	plain, err := cbor.Marshal(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	rec, err := channel.SealRequest(plain)
-	if err != nil {
-		t.Fatal(err)
-	}
-	record, err := cbor.Marshal(rec)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return record
+	return sealTunnelRequest(t, h, req).Body
 }
 
 // TestTunnelRefusalsBeforeTheBodyCloseTheConnection pins the refusals that
@@ -321,10 +314,10 @@ func TestTunnelIODeadlineFollowsProgress(t *testing.T) {
 
 	t.Run("backend slower than the timeout", func(t *testing.T) {
 		forwarded := make(chan error, 1)
-		backend := backendFunc(func(outer *http.Request, _ types.TunnelRequest) (types.TunnelResponse, error) {
+		backend := backendFunc(func(outer *http.Request, _ types.TunnelRequest) (routing.TunnelResponse, error) {
 			time.Sleep(2 * ioTimeout)
 			forwarded <- outer.Context().Err()
-			return types.TunnelResponse{Status: http.StatusOK}, nil
+			return respond(http.StatusOK, ""), nil
 		})
 		_, ts, _ := newTestServerWith(t, func(srv *Server) {
 			srv.cfg.TunnelIOTimeout = ioTimeout
@@ -344,10 +337,10 @@ func TestTunnelIODeadlineFollowsProgress(t *testing.T) {
 
 	t.Run("undeclared record, backend slower than the timeout", func(t *testing.T) {
 		forwarded := make(chan error, 1)
-		backend := backendFunc(func(outer *http.Request, _ types.TunnelRequest) (types.TunnelResponse, error) {
+		backend := backendFunc(func(outer *http.Request, _ types.TunnelRequest) (routing.TunnelResponse, error) {
 			time.Sleep(2 * ioTimeout)
 			forwarded <- outer.Context().Err()
-			return types.TunnelResponse{Status: http.StatusOK}, nil
+			return respond(http.StatusOK, ""), nil
 		})
 		_, ts, _ := newTestServerWith(t, func(srv *Server) {
 			srv.cfg.TunnelIOTimeout = ioTimeout
@@ -365,4 +358,353 @@ func TestTunnelIODeadlineFollowsProgress(t *testing.T) {
 			t.Fatalf("request context while the backend answered = %v, want it uncancelled", err)
 		}
 	})
+}
+
+// TestTunnelStreamsTheResponse: the client opens the first body frame while
+// the backend has yet to send the last.
+func TestTunnelStreamsTheResponse(t *testing.T) {
+	body, backendWrites := io.Pipe()
+	ts := newBackendTestServer(t, backendFunc(func(*http.Request, types.TunnelRequest) (routing.TunnelResponse, error) {
+		return routing.TunnelResponse{Head: types.TunnelResponseHead{Status: http.StatusOK}, Body: body}, nil
+	}))
+	holder, sessionID := establishSession(t, ts.URL, testNonce(t))
+	sealed := sealTunnelRequest(t, holder, types.TunnelRequest{Method: "GET", Path: "/events"})
+	go func() {
+		_, _ = backendWrites.Write([]byte("data: one\n\n"))
+	}()
+
+	httpResp := postTunnelBody(t, ts.URL, sessionID, sealed.Body)
+	defer httpResp.Body.Close()
+	h, rest, err := sealed.OpenResponse(httpResp.Body)
+	if err != nil {
+		t.Fatalf("OpenResponse() = %v", err)
+	}
+	if h.Status != http.StatusOK {
+		t.Fatalf("response head = %+v, want status 200", h)
+	}
+	first := make([]byte, len("data: one\n\n"))
+	if _, err := io.ReadFull(rest, first); err != nil || string(first) != "data: one\n\n" {
+		t.Fatalf("first event = %q, %v, want it before the backend ends", first, err)
+	}
+	go func() {
+		_, _ = backendWrites.Write([]byte("data: two\n\n"))
+		backendWrites.Close()
+	}()
+	if tail, err := io.ReadAll(rest); err != nil || string(tail) != "data: two\n\n" {
+		t.Fatalf("rest of the stream = %q, %v, want the second event", tail, err)
+	}
+}
+
+// TestTunnelResponseEnds pins how a sealed response ends: a backend failure
+// after the head leaves no final frame and the holder reports truncation; a
+// head larger than one frame is sealed as a 502; a body the backend declared
+// empty ends with the head.
+func TestTunnelResponseEnds(t *testing.T) {
+	tests := []struct {
+		name       string
+		response   func() routing.TunnelResponse
+		wantStatus int
+		wantBody   string
+		wantErr    error
+	}{
+		{
+			name: "backend fails mid-body",
+			response: func() routing.TunnelResponse {
+				body, w := io.Pipe()
+				go func() {
+					_, _ = w.Write([]byte("partial"))
+					w.CloseWithError(errors.New("backend reset"))
+				}()
+				return routing.TunnelResponse{Head: types.TunnelResponseHead{Status: http.StatusOK}, Body: body}
+			},
+			wantStatus: http.StatusOK,
+			wantBody:   "partial",
+			wantErr:    overenc.ErrTruncated,
+		},
+		{
+			name: "head over one frame",
+			response: func() routing.TunnelResponse {
+				return respond(http.StatusOK, "unsent", types.HeaderField{Name: "X-Large", Value: strings.Repeat("a", 70<<10)})
+			},
+			wantStatus: http.StatusBadGateway,
+			wantBody:   "backend error",
+		},
+		{
+			name: "declared empty body",
+			response: func() routing.TunnelResponse {
+				return routing.TunnelResponse{Head: types.TunnelResponseHead{Status: http.StatusNoContent}, Body: http.NoBody}
+			},
+			wantStatus: http.StatusNoContent,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ts := newBackendTestServer(t, backendFunc(func(*http.Request, types.TunnelRequest) (routing.TunnelResponse, error) {
+				return tc.response(), nil
+			}))
+			holder, sessionID := establishSession(t, ts.URL, testNonce(t))
+			sealed := sealTunnelRequest(t, holder, types.TunnelRequest{Method: "GET", Path: "/"})
+			httpResp := postTunnelBody(t, ts.URL, sessionID, sealed.Body)
+			defer httpResp.Body.Close()
+			if httpResp.StatusCode != http.StatusOK {
+				t.Fatalf("tunnel HTTP status = %d, want 200", httpResp.StatusCode)
+			}
+			h, rest, err := sealed.OpenResponse(httpResp.Body)
+			if err != nil {
+				t.Fatalf("OpenResponse() = %v", err)
+			}
+			if h.Status != tc.wantStatus {
+				t.Fatalf("response head = %+v, want status %d", h, tc.wantStatus)
+			}
+			body, err := io.ReadAll(rest)
+			if string(body) != tc.wantBody || !errors.Is(err, tc.wantErr) {
+				t.Fatalf("response body = %q, %v, want %q, %v", body, err, tc.wantBody, tc.wantErr)
+			}
+		})
+	}
+}
+
+// TestTunnelEmptyBodyEndsWithTheHead: frame 0 is final when the backend
+// declared an empty body.
+func TestTunnelEmptyBodyEndsWithTheHead(t *testing.T) {
+	ts := newBackendTestServer(t, backendFunc(func(*http.Request, types.TunnelRequest) (routing.TunnelResponse, error) {
+		return routing.TunnelResponse{Head: types.TunnelResponseHead{Status: http.StatusNoContent}, Body: http.NoBody}, nil
+	}))
+	holder, sessionID := establishSession(t, ts.URL, testNonce(t))
+	resp := postTunnelBody(t, ts.URL, sessionID, sealedRecord(t, holder, types.TunnelRequest{Method: "GET", Path: "/"}))
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// response_id(16), then frame 0's final byte.
+	if len(raw) < 17 || raw[16] != 0x01 {
+		t.Fatalf("frame 0 final byte = %x, want 01", raw[16:min(len(raw), 17)])
+	}
+}
+
+// TestTunnelHoldersShareASession: holders built from one exported request
+// secret send on the same session concurrently.
+func TestTunnelHoldersShareASession(t *testing.T) {
+	ts := newBackendTestServer(t, echoBackend)
+	first, sessionID := establishSession(t, ts.URL, testNonce(t))
+	rawID, err := base64.RawURLEncoding.DecodeString(sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := overenc.NewHolderFromSecret(rawID, first.RequestSecret())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const perHolder = 8
+	var wg sync.WaitGroup
+	errs := make(chan error, 2*perHolder)
+	for h, holder := range []*overenc.Holder{first, second} {
+		for i := range perHolder {
+			path := fmt.Sprintf("/holder-%d/%d", h, i)
+			sealed := sealTunnelRequest(t, holder, types.TunnelRequest{Method: "GET", Path: path})
+			wg.Go(func() {
+				if err := echoes(ts.URL, sessionID, sealed, "GET "+path+": "); err != nil {
+					errs <- fmt.Errorf("%s: %w", path, err)
+				}
+			})
+		}
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Error(err)
+	}
+}
+
+// echoes posts sealed on session and checks that it answers 200 with want.
+func echoes(base, sessionID string, sealed *overenc.SealedRequest, want string) error {
+	req, err := http.NewRequest(http.MethodPost, base+tunnelEndpoint, bytes.NewReader(sealed.Body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set(sessionHeader, sessionID)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	h, rest, err := sealed.OpenResponse(resp.Body)
+	if err != nil {
+		return err
+	}
+	body, err := io.ReadAll(rest)
+	if err != nil {
+		return err
+	}
+	if h.Status != http.StatusOK || string(body) != want {
+		return fmt.Errorf("answered %d %q, want 200 %q", h.Status, body, want)
+	}
+	return nil
+}
+
+// TestTunnelRejectedRequestChangesNothing: a request that fails to
+// authenticate on a live session neither restarts its idle clock nor enters
+// its replay window, so the authentic request with the same ID still passes.
+func TestTunnelRejectedRequestChangesNothing(t *testing.T) {
+	srv, ts, _ := newTestServerWith(t, func(*Server) {})
+	holder, sessionID := establishSession(t, ts.URL, testNonce(t))
+	rawID, err := base64.RawURLEncoding.DecodeString(sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	idleSince := time.Now().Add(-time.Minute)
+	srv.mu.Lock()
+	srv.sessions[sessionID].lastUsed = idleSince
+	srv.mu.Unlock()
+	lastUsed := func() time.Time {
+		srv.mu.Lock()
+		defer srv.mu.Unlock()
+		return srv.sessions[sessionID].lastUsed
+	}
+
+	var id [16]byte
+	copy(id[:], "same request id!")
+	plain := mustCBOR(t, types.TunnelRequest{Method: "GET", Path: "/"})
+	forged := sealAt(t, rawID, make([]byte, overenc.RequestSecretBytes), id, 1_000_000, plain)
+	if resp := postTunnelBody(t, ts.URL, sessionID, forged); resp.StatusCode != http.StatusBadRequest {
+		resp.Body.Close()
+		t.Fatalf("forged request = %d, want 400", resp.StatusCode)
+	} else if e := decodeErr(t, resp); e.Error != types.ErrorCodeChannelError {
+		t.Fatalf("forged request error code = %q, want %q", e.Error, types.ErrorCodeChannelError)
+	}
+	if got := lastUsed(); !got.Equal(idleSince) {
+		t.Fatalf("idle clock after a forged request = %v, want %v", got, idleSince)
+	}
+
+	authentic := sealAt(t, rawID, holder.RequestSecret(), id, 1_000_000, plain)
+	resp := postTunnelBody(t, ts.URL, sessionID, authentic)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("authentic request with the forged one's ID = %d, want 200", resp.StatusCode)
+	}
+	if got := lastUsed(); !got.After(idleSince) {
+		t.Fatalf("idle clock after an accepted request = %v, want after %v", got, idleSince)
+	}
+}
+
+// TestTunnelReplayWindowFullIsBusy: a session whose replay window is at its
+// bound refuses with tunnel_busy.
+func TestTunnelReplayWindowFullIsBusy(t *testing.T) {
+	srv, ts, _ := newTestServerWith(t, func(*Server) {})
+	holder, sessionID := establishSession(t, ts.URL, testNonce(t))
+	srv.mu.Lock()
+	srv.sessions[sessionID].replay = overenc.NewReplayWindow(1)
+	srv.mu.Unlock()
+
+	if code := postTunnelRecord(t, ts.URL, sessionID, bytes.NewReader(sealedRecord(t, holder, types.TunnelRequest{Method: "GET", Path: "/"}))); code != http.StatusOK {
+		t.Fatalf("first request = %d, want 200", code)
+	}
+	resp := postTunnelBody(t, ts.URL, sessionID, sealedRecord(t, holder, types.TunnelRequest{Method: "GET", Path: "/"}))
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		resp.Body.Close()
+		t.Fatalf("request past the window's bound = %d, want 503", resp.StatusCode)
+	}
+	if e := decodeErr(t, resp); e.Error != types.ErrorCodeTunnelBusy {
+		t.Fatalf("error code = %q, want %q", e.Error, types.ErrorCodeTunnelBusy)
+	}
+}
+
+// TestAcceptRequestNeedsALiveSession: a request authenticated against a
+// session that ended or retired since it was looked up is not accepted.
+func TestAcceptRequestNeedsALiveSession(t *testing.T) {
+	tests := []struct {
+		name string
+		end  func(srv *Server, entry *establishedSession)
+	}{
+		{"ended", func(srv *Server, _ *establishedSession) { srv.endSession("s") }},
+		{"idle", func(srv *Server, entry *establishedSession) { entry.lastUsed = time.Now().Add(-2 * srv.cfg.SessionTTL) }},
+		{"over age", func(srv *Server, entry *establishedSession) {
+			entry.createdAt = time.Now().Add(-2 * srv.cfg.SessionMaxAge)
+		}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := NewServer(Config{})
+			if err := srv.addSession("client:x", "s", establishedSession{createdAt: time.Now(), lastUsed: time.Now()}); err != nil {
+				t.Fatal(err)
+			}
+			entry, ok := srv.lookupSession("s")
+			if !ok {
+				t.Fatal("lookupSession(s) = false, want the session just added")
+			}
+			tc.end(srv, entry)
+			if err := srv.acceptRequest("s", entry, overenc.OpenedRequest{Timestamp: 1}); !errors.Is(err, errSessionGone) {
+				t.Fatalf("acceptRequest() = %v, want %v", err, errSessionGone)
+			}
+			if _, live := srv.sessions["s"]; live {
+				t.Fatal("a retired session stayed in the store")
+			}
+		})
+	}
+}
+
+// TestAcceptRequestBoundsReplayIDs: a request that would grow the replay
+// windows past their client's or the replica's bound is refused and changes
+// nothing; one that forgets as many IDs as it adds passes; and an ended
+// session returns its IDs to both bounds.
+func TestAcceptRequestBoundsReplayIDs(t *testing.T) {
+	const client = "client:x"
+	maxClientReplayIDs := NewServer(Config{}).maxClientReplayIDs
+	tests := []struct {
+		name string
+		// held and total are IDs already counted against the client and the
+		// replica on top of the session's own.
+		held, total int
+		id          byte
+		timestamp   uint64
+		want        error
+	}{
+		{name: "room", id: 0xff, timestamp: 100},
+		{name: "replay at the bound", held: maxClientReplayIDs, total: maxReplayIDsTotal, id: 0, timestamp: 100, want: overenc.ErrRequestReplayed},
+		{name: "client at its bound", held: maxClientReplayIDs, total: maxClientReplayIDs, id: 0xff, timestamp: 100, want: overenc.ErrReplayWindowFull},
+		{name: "replica at its bound", total: maxReplayIDsTotal, id: 0xff, timestamp: 100, want: overenc.ErrReplayWindowFull},
+		{name: "at the bound, forgetting more than it adds", held: maxClientReplayIDs, total: maxReplayIDsTotal, id: 0xff, timestamp: 100 + overenc.ReplayWindowSeconds},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := NewServer(Config{})
+			if err := srv.addSession(client, "s", establishedSession{createdAt: time.Now(), lastUsed: time.Now()}); err != nil {
+				t.Fatal(err)
+			}
+			entry, _ := srv.lookupSession("s")
+			for i := range 2 {
+				if err := srv.acceptRequest("s", entry, overenc.OpenedRequest{ID: overenc.RequestID{byte(i)}, Timestamp: 100}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			srv.countReplayIDs(client, tc.held)
+			srv.replayIDs += tc.total - tc.held
+			before := srv.replayIDs
+
+			err := srv.acceptRequest("s", entry, overenc.OpenedRequest{ID: overenc.RequestID{tc.id}, Timestamp: tc.timestamp})
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("acceptRequest() = %v, want %v", err, tc.want)
+			}
+			if got, want := srv.replayIDs-before, entry.replay.Len()-2; got != want {
+				t.Fatalf("replica count moved by %d, want the window's change %d", got, want)
+			}
+			srv.endSession("s")
+			if entry.replay != nil {
+				t.Fatal("an ended session kept its replay window")
+			}
+			if srv.replayIDs != tc.total || srv.replayIDsBy[client] != tc.held {
+				t.Fatalf("counts after the session ended = %d in all, %d for the client, want %d and %d", srv.replayIDs, srv.replayIDsBy[client], tc.total, tc.held)
+			}
+		})
+	}
+}
+
+func mustCBOR(t *testing.T, v any) []byte {
+	t.Helper()
+	b, err := cbor.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
 }

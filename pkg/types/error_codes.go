@@ -20,9 +20,10 @@ const (
 	// ErrorCodeTooManyRequests: the caller holds as many sessions as one
 	// client may. Retrying once the sessions it holds expire succeeds.
 	ErrorCodeTooManyRequests = "too_many_requests"
-	// ErrorCodeTunnelBusy: the router's tunnel budget, or this client
-	// address's share of it, cannot cover another request (503). Retry after
-	// one of the client's requests completes.
+	// ErrorCodeTunnelBusy: the router's tunnel budget, this client address's
+	// share of it or its concurrent tunnel requests cannot cover another
+	// request, or the request IDs remembered for the session, its client or
+	// the replica are at their bound (503). Back off and retry.
 	ErrorCodeTunnelBusy = "tunnel_busy"
 	// ErrorCodeRequestReplayed: a sealed refusal (400) of a tunnel request
 	// whose request ID the session accepted before. An earlier copy was

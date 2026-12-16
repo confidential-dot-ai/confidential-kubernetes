@@ -57,7 +57,7 @@ func (k fixedKeys) OperatorKeys(context.Context) ([]*ecdsa.PublicKey, error) { r
 
 // tunnelGet sends GET / to app.example through the session and returns the
 // tunnel's HTTP status and error code, "" for a sealed answer.
-func tunnelGet(t *testing.T, base, sessionID string, channel *overenc.Channel) (int, string) {
+func tunnelGet(t *testing.T, base, sessionID string, channel *overenc.Holder) (int, string) {
 	t.Helper()
 	resp := postSealedTunnel(t, base, channel, sessionID, types.TunnelRequest{
 		Method: "GET", Path: "/", Headers: []types.HeaderField{{Name: "Host", Value: "app.example"}},

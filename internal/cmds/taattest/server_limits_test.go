@@ -388,10 +388,15 @@ func TestTimingsMeetTheirStatedRequirements(t *testing.T) {
 // constants themselves. A ceiling exists to bound memory, so raising it is the
 // dangerous direction and the one these bounds catch.
 const (
-	// An established session holds a channel: two AEAD keys, IV prefixes, an
-	// exporter, a session id and a replay window, about 1 KiB.
+	// An established session holds its request secret, exporter, session id
+	// and an empty replay window, about 1 KiB.
 	sessionEntryBytes = 1 << 10
 	sessionBudget     = 16 << 20
+	// A session's replay window grows with its accepted traffic, about 64
+	// bytes per remembered request ID.
+	replayIDBytes      = 64
+	replayWindowBudget = 2 << 20
+	replayPoolBudget   = 256 << 20
 )
 
 // TestStoresStayInsideTheirMemoryBudget pins the ceiling from above. A store
@@ -400,6 +405,12 @@ const (
 func TestStoresStayInsideTheirMemoryBudget(t *testing.T) {
 	if cost := maxSessions * sessionEntryBytes; cost > sessionBudget {
 		t.Fatalf("the session pool may cost %d bytes, over its budget of %d", cost, sessionBudget)
+	}
+	if cost := maxReplayIDs * replayIDBytes; cost > replayWindowBudget {
+		t.Fatalf("one session's replay window may cost %d bytes, over its budget of %d", cost, replayWindowBudget)
+	}
+	if cost := maxReplayIDsTotal * replayIDBytes; cost > replayPoolBudget {
+		t.Fatalf("the replay windows may cost %d bytes, over their budget of %d", cost, replayPoolBudget)
 	}
 	// And no single client may hold more than an eighth of the pool, however
 	// generous the per-client tier is to a crowd behind one address.
@@ -464,7 +475,7 @@ func TestSessionlessFloodCannotDenyALiveSession(t *testing.T) {
 // name a bucket of its own.
 func TestTunnelKeyChargesOnlyLiveSessions(t *testing.T) {
 	srv, _, _ := newMeteredTestServer(t)
-	srv.sessions["live"] = establishedSession{createdAt: time.Now(), lastUsed: time.Now()}
+	srv.sessions["live"] = &establishedSession{createdAt: time.Now(), lastUsed: time.Now(), replay: overenc.NewReplayWindow(1)}
 
 	req := httptest.NewRequest(http.MethodPost, "/", nil)
 	req.RemoteAddr = "127.0.0.1:5555"
@@ -789,7 +800,7 @@ func TestTheStoresHoldAFleet(t *testing.T) {
 // one in use.
 func TestEvictionPicksTheIdlestWithinAHolder(t *testing.T) {
 	now := time.Now()
-	sessions := map[string]establishedSession{
+	sessions := map[string]*establishedSession{
 		"busy":   {lastUsed: now},
 		"idle":   {lastUsed: now.Add(-time.Hour)},
 		"middle": {lastUsed: now.Add(-time.Minute)},
@@ -1336,7 +1347,7 @@ func waitFor(t *testing.T, what string, done func() bool) {
 }
 
 // tunnelStatus sends one sealed request over an established session.
-func tunnelStatus(t *testing.T, base, sessionID string, ch *overenc.Channel, seq int) int {
+func tunnelStatus(t *testing.T, base, sessionID string, ch *overenc.Holder, seq int) int {
 	t.Helper()
 	resp := postSealedTunnel(t, base, ch, sessionID, types.TunnelRequest{
 		Method: http.MethodGet,

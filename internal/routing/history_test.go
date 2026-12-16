@@ -94,7 +94,7 @@ func TestB8BackendEntry(t *testing.T) {
 			// A session bound to the router digest (#1059) sees the same.
 			f.proxy.log = slog.New(slog.DiscardHandler)
 			sealedHost := []types.HeaderField{{Name: "Host", Value: testHost}}
-			resp, err := f.proxy.Forward(outerRequest(testHost), types.TunnelRequest{Path: "/", Headers: sealedHost}, f.bound(t))
+			resp, err := forwardAll(f.proxy, outerRequest(testHost), types.TunnelRequest{Path: "/", Headers: sealedHost}, f.bound(t))
 			if err != nil || resp.Status != tc.want {
 				t.Fatalf("Forward(/) = %d %q, %v, want %d", resp.Status, resp.Body, err, tc.want)
 			}
