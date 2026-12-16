@@ -16,7 +16,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/util/validation"
@@ -215,26 +214,7 @@ func registerHex(s string) bool {
 func mustDecodeHex(s string) []byte { b, _ := hex.DecodeString(s); return b }
 
 func readBounded(path string, limit int64) ([]byte, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, fmt.Errorf("read %s: %w", path, err)
-	}
-	defer f.Close()
-	info, err := f.Stat()
-	if err != nil {
-		return nil, fmt.Errorf("stat %s: %w", path, err)
-	}
-	if !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > limit {
-		return nil, fmt.Errorf("%s must be a regular file containing 1..%d bytes", path, limit)
-	}
-	data, err := readutil.ReadAll(f, limit)
-	if err != nil {
-		return nil, fmt.Errorf("read %s: %w", path, err)
-	}
-	if len(data) == 0 {
-		return nil, fmt.Errorf("%s exceeded the bounded read", path)
-	}
-	return data, nil
+	return readutil.ReadRegularFile(path, limit)
 }
 
 // LoadStaged reads a root-owned boot artifact produced by Stage. It is not an

@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -18,6 +17,7 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/cmdsutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/taconn"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/fileutil"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/readutil"
 	haapi "github.com/confidential-dot-ai/confidential-kubernetes/internal/taha"
 	pkgallowlist "github.com/confidential-dot-ai/confidential-kubernetes/pkg/allowlist"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/cdschain"
@@ -364,21 +364,29 @@ func submitEncoded(ctx context.Context, client *http.Client, url string, body []
 		return cdschain.Head{}, fmt.Errorf("no answer to the write (%w): %w", err, ErrNotConfirmed)
 	}
 	defer resp.Body.Close()
-	answer, err := io.ReadAll(io.LimitReader(resp.Body, (1<<20)+1))
+	const maxSubmitAnswerBytes = 1 << 20
+	answer, err := readutil.ReadAll(resp.Body, maxSubmitAnswerBytes)
+	tooLarge := errors.Is(err, readutil.ErrTooLarge)
+	if err != nil && !tooLarge {
+		return cdschain.Head{}, fmt.Errorf("the answer to the write broke off (%w): %w", err, ErrNotConfirmed)
+	}
 	var head cdschain.Head
-	switch {
-	case err != nil:
-		return head, fmt.Errorf("the answer to the write broke off (%w): %w", err, ErrNotConfirmed)
-	case resp.StatusCode == http.StatusOK && len(answer) <= 1<<20 && cdschain.DecodeStrict(answer, &head) == nil && head == expected:
+	if !tooLarge && resp.StatusCode == http.StatusOK && cdschain.DecodeStrict(answer, &head) == nil && head == expected {
 		return head, nil
+	}
+	text := string(bytes.TrimSpace(answer))
+	if tooLarge {
+		text = err.Error()
+	}
+	switch {
 	case resp.StatusCode == http.StatusConflict:
-		return head, fmt.Errorf("the replica refused this request; earlier acceptance is unchanged: %d %s: %w", resp.StatusCode, bytes.TrimSpace(answer), errHeadMoved)
+		return head, fmt.Errorf("the replica refused this request; earlier acceptance is unchanged: %d %s: %w", resp.StatusCode, text, errHeadMoved)
 	// A replica answers 503 only before the swap (see taha.Replica.swap),
 	// and a 4xx before it takes the entry.
 	case resp.StatusCode >= 400 && resp.StatusCode < 500, resp.StatusCode == http.StatusServiceUnavailable:
-		return head, fmt.Errorf("the replica refused this request; earlier acceptance is unchanged: %d %s", resp.StatusCode, bytes.TrimSpace(answer))
+		return head, fmt.Errorf("the replica refused this request; earlier acceptance is unchanged: %d %s", resp.StatusCode, text)
 	}
-	return head, fmt.Errorf("%d %s: %w", resp.StatusCode, bytes.TrimSpace(answer), ErrNotConfirmed)
+	return head, fmt.Errorf("%d %s: %w", resp.StatusCode, text, ErrNotConfirmed)
 }
 
 // ErrPolicyChanged is a policy write whose read is no longer the chain's:

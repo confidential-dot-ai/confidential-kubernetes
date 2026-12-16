@@ -517,6 +517,8 @@ func TestFetchPolicyLimits(t *testing.T) {
 	} {
 		if _, err := fetchPolicy(context.Background(), policyClient("", 5*time.Second), srv.URL+tc.path); err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 			t.Errorf("fetchPolicy(%s) = %v, want error containing %q", tc.path, err, tc.wantErr)
+		} else if isConnectError(err) {
+			t.Errorf("fetchPolicy(%s) = %v, must not be a connectError", tc.path, err)
 		}
 	}
 }

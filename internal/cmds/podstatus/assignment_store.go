@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"syscall"
 
@@ -12,6 +11,7 @@ import (
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/fileutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/podassign"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/readutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/strictjson"
 )
 
@@ -97,12 +97,12 @@ func (s *fileAssignmentStore) Load() (*assignmentRecord, error) {
 		return nil, err
 	}
 	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, podassign.MaxBody+16385))
+	data, err := readutil.ReadAll(f, podassign.MaxBody+16384)
+	if errors.Is(err, readutil.ErrTooLarge) {
+		return nil, errors.New("assignment record exceeds size limit")
+	}
 	if err != nil {
 		return nil, err
-	}
-	if len(data) > podassign.MaxBody+16384 {
-		return nil, errors.New("assignment record exceeds size limit")
 	}
 	var record assignmentRecord
 	if err := strictjson.Unmarshal(data, &record); err != nil {

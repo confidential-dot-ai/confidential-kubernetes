@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/httputil"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/readutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/strictjson"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/taconfig"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/armtls"
@@ -190,12 +191,12 @@ func (k *kmsClient) Release(ctx context.Context, release secretbroker.ReleaseReq
 		return nil, err
 	}
 	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxKMSResponse+1))
+	raw, err := readutil.ReadAll(resp.Body, maxKMSResponse)
+	if errors.Is(err, readutil.ErrTooLarge) {
+		return nil, errors.New("KMS response is too large")
+	}
 	if err != nil {
 		return nil, err
-	}
-	if len(raw) > maxKMSResponse {
-		return nil, errors.New("KMS response is too large")
 	}
 	switch {
 	case resp.StatusCode == http.StatusOK:

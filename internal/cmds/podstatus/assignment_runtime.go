@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"os"
@@ -150,12 +149,12 @@ func readAssignmentOutput(root *os.Root, name string) ([]byte, error) {
 		return nil, err
 	}
 	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, maxBody+1))
+	data, err := readutil.ReadAll(f, maxBody)
+	if errors.Is(err, readutil.ErrTooLarge) {
+		return nil, errors.New("assignment output exceeds size limit")
+	}
 	if err != nil {
 		return nil, err
-	}
-	if len(data) > maxBody {
-		return nil, errors.New("assignment output exceeds size limit")
 	}
 	return data, nil
 }

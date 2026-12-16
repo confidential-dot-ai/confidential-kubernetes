@@ -3,7 +3,6 @@ package cmdsutil
 import (
 	"fmt"
 	"net"
-	"os"
 	"regexp"
 	"strings"
 
@@ -13,20 +12,8 @@ import (
 // ReadSANFile reads one fixed identity name from a regular, bounded file.
 // Callers apply the same SAN validation as their corresponding inline flag.
 func ReadSANFile(flag, path string) (string, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return "", fmt.Errorf("%s: %w", flag, err)
-	}
-	defer f.Close()
-	info, err := f.Stat()
-	if err != nil {
-		return "", fmt.Errorf("%s: %w", flag, err)
-	}
 	const maxSize = 1024
-	if !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > maxSize {
-		return "", fmt.Errorf("%s must be a regular file containing 1..%d bytes", flag, maxSize)
-	}
-	data, err := readutil.ReadAll(f, maxSize)
+	data, err := readutil.ReadRegularFile(path, maxSize)
 	if err != nil {
 		return "", fmt.Errorf("%s: %w", flag, err)
 	}
