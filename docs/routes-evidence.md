@@ -49,9 +49,10 @@ catches each:
 ## Session binding
 
 A handshake binds the route digest it reported and the router's own allowlist
-digest, empty while the router's leaf carries no stamp; the session routes by
-those two and nothing else — attest-pq by its session id, attest-lb by the
-public connection the front door names in `X-C8s-Connection`. A handshake that
+digest, empty while the router's leaf carries no stamp — attest-pq by its
+session id, attest-lb by the public connection the front door names in
+`X-C8s-Connection`. An attest-lb connection routes by those two and nothing
+else; an attest-pq request routes by them unless it names others. A handshake that
 reaches `ta-attest` without that header binds nothing.
 
 `ta-attest` then refuses that session's requests with 503 rather than forward
@@ -98,11 +99,13 @@ retrying. `binding_unavailable` means the router's leaf is renewing, or, when
 its stamp does not parse, that no handshake succeeds until the leaf is
 replaced.
 
-A routed request is refused with the bare code as a plain-text body; the
-handshake and tunnel endpoints return the JSON error envelope, except for a
-rate-limit 429 (plain text) and errors nginx answers itself, such as 413, 500,
-502 and 504 (its own page). When the body is not the envelope, act on the
-status ([the tunnel's status codes](#the-attest-pq-tunnel)).
+A routed request is refused with the bare code as a plain-text body. The
+handshake endpoints, and the tunnel endpoint for a request that did not
+authenticate, return the JSON error envelope, except for a rate-limit 429
+(plain text) and errors nginx answers itself, such as 413, 500, 502 and 504
+(its own page). When the body is not the envelope, act on the status. A tunnel
+answer with 200 and `application/octet-stream` is sealed: open it to learn
+whether it is a refusal ([the tunnel's answers](#the-attest-pq-tunnel)).
 
 ## The attest-pq tunnel
 
@@ -215,9 +218,13 @@ the handshake; with it, to any of the 1 to 8 digests (32 bytes each) it lists.
 the router's stamp: 1 to 8 byte strings, an empty one naming a router without
 a stamp. The router compares the route digest first, without reading
 credentials, then reads its published credential and compares the router
-digest. It retires backend connections of a replaced router digest before it
-refuses, and routes a request only over connections its current leaf
-established.
+digest. Before it refuses, it retires the workload-backend connections of a
+replaced router digest, and it sends a request to a workload backend only over
+a connection established under the router digest the request holds to. A leaf
+renewed under the same digest retires no connection, and address backends
+keep one pool across router digests, so their connections can outlive a
+renewal. A renewal between the check and the dial routes the request again
+under the new digest if the request names it.
 
 A holder names only digests it, or the client it got the session from,
 verified: a route digest as at the handshake (a pinned digest, or the
