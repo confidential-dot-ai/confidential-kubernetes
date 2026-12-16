@@ -129,3 +129,19 @@ func TestWriteAndClear(t *testing.T) {
 		t.Errorf("Clear without mirrors: %v", err)
 	}
 }
+
+func TestValidateRejectsMalformedBlockBeforeValidCA(t *testing.T) {
+	ca := testCA(t)
+	mirror := Mirror{
+		Registry:      "ghcr.io",
+		Endpoint:      "https://10.0.0.10:5000",
+		CACertificate: ca,
+	}
+	if err := Validate("registryMirrors", []Mirror{mirror}); err != nil {
+		t.Fatalf("Validate(valid): %v", err)
+	}
+	mirror.CACertificate = "-----BEGIN CERTIFICATE-----\n!!\n" + ca
+	if err := Validate("registryMirrors", []Mirror{mirror}); err == nil || !strings.Contains(err.Error(), "malformed PEM block") {
+		t.Fatalf("Validate = %v, want malformed PEM block refusal", err)
+	}
+}

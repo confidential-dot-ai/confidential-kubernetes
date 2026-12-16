@@ -9,7 +9,6 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/hex"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"net"
@@ -21,6 +20,7 @@ import (
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/readutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/strictjson"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/certutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/types"
 )
 
@@ -286,13 +286,9 @@ func bareHTTPSOrigin(raw string) (*url.URL, bool) {
 
 // tlsLeaf parses a profile field that holds exactly one certificate and nothing else.
 func tlsLeaf(pemText string) (*x509.Certificate, error) {
-	block, ok := solePEMBlock([]byte(pemText), "CERTIFICATE")
-	if !ok {
-		return nil, errors.New("site profile requires one PEM TLS leaf certificate")
-	}
-	leaf, err := x509.ParseCertificate(block.Bytes)
+	leaf, err := certutil.ParseCertificatePEMStrict([]byte(pemText))
 	if err != nil {
-		return nil, fmt.Errorf("parse site TLS certificate: %w", err)
+		return nil, fmt.Errorf("site TLS certificate: %w", err)
 	}
 	return leaf, nil
 }
@@ -336,9 +332,9 @@ func RefuseRedirect(*http.Request, []*http.Request) error {
 }
 
 func MediaKey(data []byte) (ed25519.PublicKey, error) {
-	block, ok := solePEMBlock(data, "PUBLIC KEY")
-	if !ok {
-		return nil, errors.New("expected one PEM media public key")
+	block, err := certutil.DecodePEMBlockStrict(data, "PUBLIC KEY")
+	if err != nil {
+		return nil, fmt.Errorf("expected one PEM media public key: %w", err)
 	}
 	key, err := x509.ParsePKIXPublicKey(block.Bytes)
 	if err != nil {
@@ -349,15 +345,6 @@ func MediaKey(data []byte) (ed25519.PublicKey, error) {
 		return nil, errors.New("media public key must be Ed25519")
 	}
 	return pub, nil
-}
-
-// solePEMBlock decodes data that holds exactly one PEM block of blockType and nothing after it.
-func solePEMBlock(data []byte, blockType string) (*pem.Block, bool) {
-	block, rest := pem.Decode(data)
-	if block == nil || block.Type != blockType || strings.TrimSpace(string(rest)) != "" {
-		return nil, false
-	}
-	return block, true
 }
 
 func Authenticate(
