@@ -46,6 +46,7 @@ type ReplayWindow struct {
 	started  bool
 	high     uint64
 	ids      map[RequestID]struct{}
+	peak     int                    // largest len(ids) since ids was allocated
 	bySecond map[uint64][]RequestID // at most ReplayWindowSeconds keys
 }
 
@@ -62,9 +63,9 @@ func NewReplayWindow(maxIDs int) *ReplayWindow {
 	}
 }
 
-// Accept records request id stamped at timestamp, or refuses it. now is the
-// service clock in Unix seconds.
-func (w *ReplayWindow) Accept(id RequestID, timestamp, now uint64) error {
+// Check returns the refusal the first three rules give request id stamped at
+// timestamp under service clock now, or nil, and records nothing.
+func (w *ReplayWindow) Check(id RequestID, timestamp, now uint64) error {
 	if _, seen := w.ids[id]; seen {
 		return ErrRequestReplayed
 	}
@@ -74,19 +75,31 @@ func (w *ReplayWindow) Accept(id RequestID, timestamp, now uint64) error {
 	if timestamp > now && timestamp-now > MaxClockAheadSeconds {
 		return fmt.Errorf("%w: timestamp %d, service clock %d", ErrClockSkew, timestamp, now)
 	}
-	high := timestamp
-	if w.started {
-		high = max(w.high, timestamp)
+	return nil
+}
+
+// Accept records request id stamped at timestamp, or refuses it. now is the
+// service clock in Unix seconds.
+func (w *ReplayWindow) Accept(id RequestID, timestamp, now uint64) error {
+	if err := w.Check(id, timestamp, now); err != nil {
+		return err
 	}
-	remaining := len(w.ids)
-	for second, ids := range w.bySecond {
-		if expired(second, high) {
-			remaining -= len(ids)
-		}
-	}
-	if remaining >= w.maxIDs {
+	high := w.raisedHigh(timestamp)
+	if len(w.ids)-w.expiring(high) >= w.maxIDs {
 		return ErrReplayWindowFull
 	}
+	w.forget(high)
+	w.started, w.high = true, high
+	w.ids[id] = struct{}{}
+	w.peak = max(w.peak, len(w.ids))
+	w.bySecond[timestamp] = append(w.bySecond[timestamp], id)
+	return nil
+}
+
+// forget drops the IDs high leaves behind the window. Deleting from a map
+// keeps its table, so once fewer than half its peak remain it copies them into
+// a new map: the memory held then tracks Len, which callers budget.
+func (w *ReplayWindow) forget(high uint64) {
 	for second, ids := range w.bySecond {
 		if expired(second, high) {
 			for _, old := range ids {
@@ -95,10 +108,42 @@ func (w *ReplayWindow) Accept(id RequestID, timestamp, now uint64) error {
 			delete(w.bySecond, second)
 		}
 	}
-	w.started, w.high = true, high
-	w.ids[id] = struct{}{}
-	w.bySecond[timestamp] = append(w.bySecond[timestamp], id)
-	return nil
+	if len(w.ids) >= w.peak/2 {
+		return
+	}
+	ids := make(map[RequestID]struct{}, len(w.ids))
+	for id := range w.ids {
+		ids[id] = struct{}{}
+	}
+	w.ids, w.peak = ids, len(ids)
+}
+
+// Len returns how many request IDs the window remembers.
+func (w *ReplayWindow) Len() int { return len(w.ids) }
+
+// Growth returns how many more request IDs the window would remember after
+// accepting a request stamped at timestamp: one, less those it would forget.
+func (w *ReplayWindow) Growth(timestamp uint64) int {
+	return 1 - w.expiring(w.raisedHigh(timestamp))
+}
+
+// raisedHigh is high after accepting a request stamped at timestamp.
+func (w *ReplayWindow) raisedHigh(timestamp uint64) uint64 {
+	if !w.started {
+		return timestamp
+	}
+	return max(w.high, timestamp)
+}
+
+// expiring counts the remembered IDs that high leaves behind the window.
+func (w *ReplayWindow) expiring(high uint64) int {
+	n := 0
+	for second, ids := range w.bySecond {
+		if expired(second, high) {
+			n += len(ids)
+		}
+	}
+	return n
 }
 
 // expired reports timestamp <= high - ReplayWindowSeconds without wrapping.
