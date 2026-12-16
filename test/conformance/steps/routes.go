@@ -35,6 +35,7 @@ const routesApplyTimeout = 3 * time.Minute
 // manifest it is describing, to apply.
 type routesState struct {
 	saved   bool
+	before  routesRead // the scenario's first read, once saved
 	sent    []byte
 	pending map[string]any
 }
@@ -159,7 +160,7 @@ func (w *world) readRoutes() (r routesRead, err error) {
 	}
 	r.next = max(r.stored+1, uint64(time.Now().Unix()))
 	if !w.routes.saved {
-		w.routes.saved = true
+		w.routes.saved, w.routes.before = true, r
 		before := r
 		w.onUndo(func() error { return w.restoreRoutes(before) })
 	}
