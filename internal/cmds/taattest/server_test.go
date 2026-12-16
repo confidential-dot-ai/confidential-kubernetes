@@ -573,7 +573,8 @@ func TestAttestationEvidenceUnavailable(t *testing.T) {
 // request id and timestamp, independently of overenc.
 func sealAt(t *testing.T, sessionID, requestSecret []byte, id [16]byte, timestamp uint64, plaintext []byte) []byte {
 	t.Helper()
-	key, err := hkdf.Key(sha256.New, requestSecret, id[:], "c8s-verify/v2/c2s", 32)
+	salt := binary.BigEndian.AppendUint64(append([]byte(nil), id[:]...), timestamp)
+	key, err := hkdf.Key(sha256.New, requestSecret, salt, "c8s-verify/v2/c2s", 32)
 	if err != nil {
 		t.Fatal(err)
 	}
