@@ -1,6 +1,7 @@
 package overenc
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"math"
@@ -149,7 +150,34 @@ func decodeMap(plaintext []byte) (envelopeMap, error) {
 	if err := envelopeDecoder.Unmarshal(plaintext, &m); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrMalformedEnvelope, err)
 	}
+	if err := checkTextKeys(plaintext, len(m)); err != nil {
+		return nil, err
+	}
 	return m, nil
+}
+
+// checkTextKeys refuses a map key that is not a text string: the CBOR library
+// decodes a null or undefined key as "" and strips a tag from a tagged one.
+// plaintext is a well-formed, definite-length map of n pairs.
+func checkTextKeys(plaintext []byte, n int) error {
+	header := 1
+	if ai := plaintext[0] & 0x1f; ai >= 24 {
+		header += 1 << (ai - 24)
+	}
+	dec := envelopeDecoder.NewDecoder(bytes.NewReader(plaintext[header:]))
+	for range n {
+		var key, value cbor.RawMessage
+		if err := dec.Decode(&key); err != nil {
+			return fmt.Errorf("%w: %w", ErrMalformedEnvelope, err)
+		}
+		if got := key[0] >> 5; got != cborText {
+			return fmt.Errorf("%w: map key has CBOR major type %d, want %d", ErrMalformedEnvelope, got, cborText)
+		}
+		if err := dec.Decode(&value); err != nil {
+			return fmt.Errorf("%w: %w", ErrMalformedEnvelope, err)
+		}
+	}
+	return nil
 }
 
 func (m envelopeMap) required(name string, major byte, v any) error {
