@@ -3,6 +3,7 @@ package overenc
 import (
 	"errors"
 	"math"
+	"reflect"
 	"testing"
 )
 
@@ -175,6 +176,13 @@ func TestReplayWindowAccept(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			w := NewReplayWindow(tt.maxIDs)
 			for i, s := range tt.steps {
+				wantChecked := s.want
+				if errors.Is(wantChecked, ErrReplayWindowFull) {
+					wantChecked = nil
+				}
+				if checked := w.Check(RequestID{s.id}, s.timestamp, s.now); !errors.Is(checked, wantChecked) {
+					t.Fatalf("step %d: Check(id %d, %d, now %d) = %v, want %v", i, s.id, s.timestamp, s.now, checked, wantChecked)
+				}
 				err := w.Accept(RequestID{s.id}, s.timestamp, s.now)
 				if !errors.Is(err, s.want) {
 					t.Fatalf("step %d: Accept(id %d, %d, now %d) = %v, want %v", i, s.id, s.timestamp, s.now, err, s.want)
@@ -184,6 +192,71 @@ func TestReplayWindowAccept(t *testing.T) {
 				t.Fatalf("remembered IDs = %d, want %d", got, tt.wantRemembered)
 			}
 		})
+	}
+}
+
+func TestReplayWindowGrowth(t *testing.T) {
+	tests := []struct {
+		name      string
+		accepted  []uint64
+		timestamp uint64
+		want      int
+	}{
+		{name: "empty window", timestamp: 100, want: 1},
+		{name: "same second", accepted: []uint64{100}, timestamp: 100, want: 1},
+		{name: "older within the window", accepted: []uint64{200}, timestamp: 81, want: 1},
+		{name: "one window later forgets two", accepted: []uint64{100, 100}, timestamp: 220, want: -1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			w := NewReplayWindow(8)
+			for i, timestamp := range tt.accepted {
+				if err := w.Accept(RequestID{byte(i + 1)}, timestamp, timestamp); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before := w.Len()
+			if got := w.Growth(tt.timestamp); got != tt.want {
+				t.Fatalf("Growth(%d) = %d, want %d", tt.timestamp, got, tt.want)
+			}
+			if err := w.Accept(RequestID{0xff}, tt.timestamp, tt.timestamp); err != nil {
+				t.Fatal(err)
+			}
+			if got := w.Len() - before; got != tt.want {
+				t.Fatalf("Len() grew by %d after Accept(%d), want %d", got, tt.timestamp, tt.want)
+			}
+		})
+	}
+}
+
+// TestReplayWindowShrinksItsTable: IDs expiring a few at a time still
+// reallocate the table once fewer than half its peak remain, and the IDs kept
+// are still refused.
+func TestReplayWindowShrinksItsTable(t *testing.T) {
+	w := NewReplayWindow(1000)
+	next := byte(0)
+	for second := uint64(1); second <= 4; second++ {
+		for range 10 {
+			if err := w.Accept(RequestID{next}, second, second); err != nil {
+				t.Fatalf("Accept(id %d, %d) = %v, want nil", next, second, err)
+			}
+			next++
+		}
+	}
+	table := reflect.ValueOf(w.ids).UnsafePointer()
+	// Each step expires one second's 10 IDs, so no step drops half of what
+	// it starts with; the third leaves 12 of the peak 40.
+	for step, timestamp := range []uint64{1 + ReplayWindowSeconds, 2 + ReplayWindowSeconds, 3 + ReplayWindowSeconds} {
+		if err := w.Accept(RequestID{next}, timestamp, timestamp); err != nil {
+			t.Fatalf("step %d: Accept(id %d, %d) = %v, want nil", step, next, timestamp, err)
+		}
+		next++
+	}
+	if reflect.ValueOf(w.ids).UnsafePointer() == table {
+		t.Fatalf("table kept after Len() fell to %d of a peak of 40, want a new one", w.Len())
+	}
+	if err := w.Accept(RequestID{30}, 4+ReplayWindowSeconds-1, 4+ReplayWindowSeconds); !errors.Is(err, ErrRequestReplayed) {
+		t.Fatalf("Accept(kept id 30) = %v, want ErrRequestReplayed", err)
 	}
 }
 
