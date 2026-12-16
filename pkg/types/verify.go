@@ -111,6 +111,12 @@ type AttestationBundle struct {
 	// proves only which manifest the router applied: to require one, a client
 	// pins the digest or verifies the operator-signed published manifest.
 	RouteDigest string `json:"route_digest,omitempty"`
+	// SessionIdleTTL and SessionMaxAge (attest-pq only) are the service's
+	// session idle TTL and maximum age in whole seconds, rounded down. Not
+	// part of any transcript: a holder uses them to know when to discard the
+	// session.
+	SessionIdleTTL uint64 `json:"session_idle_ttl,omitempty"`
+	SessionMaxAge  uint64 `json:"session_max_age,omitempty"`
 }
 
 // HeaderField is one HTTP header field in a tunnel envelope, on the wire a

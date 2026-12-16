@@ -186,6 +186,9 @@ func TestFullFlowOverEncryptedEcho(t *testing.T) {
 	if bundle.IdentityProof == nil {
 		t.Fatalf("bundle is not identity-bound: %+v", bundle)
 	}
+	if bundle.SessionIdleTTL != 300 || bundle.SessionMaxAge != uint64(defaultSessionMaxAge/time.Second) {
+		t.Fatalf("bundle lifetimes = %d s idle, %d s in all, want the defaults 300 and %d", bundle.SessionIdleTTL, bundle.SessionMaxAge, uint64(defaultSessionMaxAge/time.Second))
+	}
 	if bundle.Nonce != b64url(nonce) {
 		t.Fatal("nonce not echoed")
 	}

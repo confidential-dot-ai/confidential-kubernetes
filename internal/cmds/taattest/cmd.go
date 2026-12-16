@@ -109,6 +109,9 @@ func run(ctx context.Context, cfg config) error {
 	if err := loadFiles(&cfg); err != nil {
 		return err
 	}
+	if cfg.sessionMaxAge > maxSessionMaxAge {
+		return fmt.Errorf("--session-max-age %s exceeds %s", cfg.sessionMaxAge, maxSessionMaxAge)
+	}
 	if cfg.tunnelIOTimeout <= 0 {
 		return errors.New("--tunnel-io-timeout must be positive")
 	}
