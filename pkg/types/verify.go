@@ -134,6 +134,35 @@ type TunnelRequest struct {
 	Path    string        `cbor:"path"`
 	Headers []HeaderField `cbor:"headers,omitempty"`
 	Body    []byte        `cbor:"body,omitempty"` // raw body, CBOR byte string
+	// ExpectRoute lists the route digests (32 bytes each) the request may be
+	// routed under, in place of the one the session bound at the handshake.
+	ExpectRoute [][]byte `cbor:"expect_route,omitempty"`
+	// ExpectRouter lists the router digests the request may be routed under,
+	// in place of the bound one; an empty entry names the empty digest.
+	ExpectRouter [][]byte `cbor:"expect_router,omitempty"`
+}
+
+// TunnelResponseHead is the head of a backend response: the first sealed
+// frame of a tunnel response. The body streams in the frames after it.
+type TunnelResponseHead struct {
+	Status  int           `cbor:"status"`
+	Headers []HeaderField `cbor:"headers,omitempty"`
+}
+
+// TunnelRefusal is the whole of a sealed tunnel response that refuses a
+// request the service authenticated: frame 0, final, with no headers. Code is
+// one of the ErrorCode constants; the members after it go with one code each.
+type TunnelRefusal struct {
+	Status int    `cbor:"status"`
+	Code   string `cbor:"error"`
+	// Time is the service clock in Unix seconds, with ErrorCodeClockSkew.
+	Time uint64 `cbor:"time,omitempty"`
+	// RouteDigest is the applied route digest, with
+	// ErrorCodeRouteDigestChanged.
+	RouteDigest []byte `cbor:"route_digest,omitempty"`
+	// TACertPEM is the router's mesh leaf and mesh CA, in the attestation
+	// bundle's form, with ErrorCodeRouterDigestChanged.
+	TACertPEM string `cbor:"ta_cert_pem,omitempty"`
 }
 
 // TunnelResponse is the backend response, sealed back to the client.
