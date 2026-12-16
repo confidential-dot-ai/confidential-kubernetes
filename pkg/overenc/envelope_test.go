@@ -3,6 +3,7 @@ package overenc
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"reflect"
 	"testing"
 
@@ -77,6 +78,14 @@ func TestEncodeRequestRejectsWhatDecodeRejects(t *testing.T) {
 func TestDecodeRequest(t *testing.T) {
 	get := []any{"method", "GET", "path", "/"}
 	with := func(pairs ...any) []any { return append(append([]any{}, get...), pairs...) }
+	wide := map[string]any{"method": "GET", "path": "/"}
+	for i := range 22 {
+		wide[fmt.Sprintf("future%d", i)] = i
+	}
+	widePlaintext, err := cbor.Marshal(wide)
+	if err != nil {
+		t.Fatal(err)
+	}
 	tests := []struct {
 		name      string
 		plaintext []byte
@@ -86,6 +95,7 @@ func TestDecodeRequest(t *testing.T) {
 		{name: "unknown members ignored", plaintext: rawMap(t, with("future", map[string]int{"a": 1}, "other", cborNull)...)},
 		{name: "empty headers", plaintext: rawMap(t, with("headers", []any{})...)},
 		{name: "empty router digest", plaintext: rawMap(t, with("expect_router", [][]byte{{}})...)},
+		{name: "24 members", plaintext: widePlaintext},
 		{name: "empty input", plaintext: nil, wantErr: true},
 		{name: "array", plaintext: []byte{0x80}, wantErr: true},
 		{name: "null", plaintext: cborNull, wantErr: true},
@@ -95,6 +105,10 @@ func TestDecodeRequest(t *testing.T) {
 		{name: "duplicated key", plaintext: rawMap(t, with("method", "POST")...), wantErr: true},
 		{name: "integer key", plaintext: rawMap(t, with(1, "x")...), wantErr: true},
 		{name: "byte string key", plaintext: rawMap(t, with([]byte("k"), "x")...), wantErr: true},
+		{name: "null key", plaintext: rawMap(t, with(cborNull, 1)...), wantErr: true},
+		{name: "undefined key", plaintext: rawMap(t, with(cbor.RawMessage{0xf7}, 1)...), wantErr: true},
+		{name: "tagged known key", plaintext: rawMap(t, cbor.Tag{Number: 32, Content: "method"}, "GET", "path", "/"), wantErr: true},
+		{name: "tagged unknown key", plaintext: rawMap(t, with(cbor.Tag{Number: 32, Content: "future"}, 1)...), wantErr: true},
 		{name: "method missing", plaintext: rawMap(t, "path", "/"), wantErr: true},
 		{name: "path missing", plaintext: rawMap(t, "method", "GET"), wantErr: true},
 		{name: "method as bytes", plaintext: rawMap(t, "method", []byte("GET"), "path", "/"), wantErr: true},
@@ -152,6 +166,9 @@ func TestDecodeResponseHead(t *testing.T) {
 		{name: "status as text", plaintext: rawMap(t, "status", "200"), wantErr: true},
 		{name: "status beyond int32", plaintext: rawMap(t, "status", uint64(1)<<31), wantErr: true},
 		{name: "duplicated status", plaintext: rawMap(t, "status", 200, "status", 200), wantErr: true},
+		{name: "null key", plaintext: rawMap(t, "status", 200, cborNull, 1), wantErr: true},
+		{name: "tagged status key", plaintext: rawMap(t, cbor.Tag{Number: 32, Content: "status"}, 200), wantErr: true},
+		{name: "tagged error key", plaintext: rawMap(t, "status", 400, cbor.Tag{Number: 32, Content: "error"}, "x"), final: true, wantErr: true},
 		{name: "header null", plaintext: rawMap(t, "status", 200, "headers", []any{cborNull}), wantErr: true},
 	}
 	for _, tt := range tests {
