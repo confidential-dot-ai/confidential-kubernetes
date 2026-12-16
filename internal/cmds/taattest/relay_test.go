@@ -546,9 +546,11 @@ func TestRelayFailures(t *testing.T) {
 			if resp.StatusCode != tc.wantStatus || responseCode(t, resp) != tc.wantCode {
 				t.Fatalf("relayed tunnel = %d, want %d %s", resp.StatusCode, tc.wantStatus, tc.wantCode)
 			}
-			if _, held := b.router.state(); held != 0 {
-				t.Fatalf("B holds %d tunnel reservations after the answer, want 0", held)
-			}
+			// The handler flushes its answer before it releases the budget.
+			waitFor(t, "B to release its tunnel reservation", func() bool {
+				_, held := b.router.state()
+				return held == 0
+			})
 		})
 	}
 }
