@@ -3,13 +3,16 @@ package taattest
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/base64"
 	"errors"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -17,6 +20,7 @@ import (
 	"time"
 
 	"github.com/fxamacker/cbor/v2"
+	"golang.org/x/time/rate"
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/routing"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/overenc"
@@ -33,6 +37,14 @@ type relayNet struct {
 	mu        sync.Mutex
 	listeners map[netip.Addr]string
 	answer    []netip.Addr
+	// lookupFails fails every lookup; handshakeFails every mesh handshake.
+	lookupFails, handshakeFails bool
+}
+
+func (n *relayNet) set(field *bool, v bool) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	*field = v
 }
 
 func newRelayNet() *relayNet {
@@ -42,6 +54,9 @@ func newRelayNet() *relayNet {
 func (n *relayNet) lookup(context.Context, string) ([]netip.Addr, error) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
+	if n.lookupFails {
+		return nil, errors.New("server misbehaving")
+	}
 	return append([]netip.Addr(nil), n.answer...), nil
 }
 
@@ -54,11 +69,23 @@ func (n *relayNet) dial(ctx context.Context, network, addr string) (net.Conn, er
 	}
 	n.mu.Lock()
 	listener, ok := n.listeners[netip.MustParseAddr(host)]
+	handshakeFails := n.handshakeFails
 	n.mu.Unlock()
 	if !ok {
 		return nil, errors.New("connection refused")
 	}
-	return (&net.Dialer{}).DialContext(ctx, network, listener)
+	conn, err := (&net.Dialer{}).DialContext(ctx, network, listener)
+	if err != nil || !handshakeFails {
+		return conn, err
+	}
+	// A plain HTTP listener fails a TLS handshake, as a peer that is no mesh
+	// member fails the mesh one.
+	defer conn.Close()
+	err = tls.Client(conn, &tls.Config{ServerName: "peer"}).HandshakeContext(ctx)
+	if err == nil {
+		err = errors.New("handshake with a plain HTTP listener succeeded")
+	}
+	return nil, err
 }
 
 // join puts listener at addr and in the answer.
@@ -438,15 +465,22 @@ func TestRelayClientAddressIsTheFrontDoors(t *testing.T) {
 // TestRelayFailures maps the ways a relay to a known owner fails.
 func TestRelayFailures(t *testing.T) {
 	tests := []struct {
-		name       string
-		owner      http.HandlerFunc
-		wantStatus int
-		wantCode   string
+		name           string
+		owner          http.HandlerFunc
+		handshakeFails bool
+		wantStatus     int
+		wantCode       string
 	}{
 		{
 			name:       "owner refuses connections",
 			wantStatus: http.StatusServiceUnavailable,
 			wantCode:   types.ErrorCodeTunnelBusy,
+		},
+		{
+			name:           "owner fails the mesh handshake",
+			handshakeFails: true,
+			wantStatus:     http.StatusServiceUnavailable,
+			wantCode:       types.ErrorCodeTunnelBusy,
 		},
 		{
 			name: "owner closes before answering",
@@ -471,12 +505,17 @@ func TestRelayFailures(t *testing.T) {
 					writeJSON(w, http.StatusOK, tagResponse{Tag: ownerTag.String()})
 					return
 				}
+				if tc.owner == nil {
+					t.Error("the relay reached the owner")
+					return
+				}
 				tc.owner(w, r)
 			}))
 			t.Cleanup(owner.Close)
 			n.join(netip.MustParseAddr("192.0.2.1"), owner.Listener.Addr().String())
 			b.awaitRefresh(t)
-			if tc.owner == nil {
+			n.set(&n.handshakeFails, tc.handshakeFails)
+			if tc.owner == nil && !tc.handshakeFails {
 				owner.Close()
 			}
 
@@ -716,5 +755,349 @@ func TestRelayedSessionsAreMeteredByTheirOwner(t *testing.T) {
 		if resp := postAs(context.Background(), t, b.public.URL, session, sealed.Body); resp.StatusCode != http.StatusOK {
 			t.Fatalf("relayed tunnel status = %d, want 200", resp.StatusCode)
 		}
+	}
+}
+
+// TestRelayGivesUpOnASilentPeer: a peer, or the lookup, that stays silent past
+// the peer set's patience no longer holds a tag miss at 503, so the holder of
+// a session no replica serves attests again.
+func TestRelayGivesUpOnASilentPeer(t *testing.T) {
+	tests := []struct {
+		name       string
+		patience   time.Duration
+		silence    func(n *relayNet, owner *replica)
+		wantStatus int
+		wantCode   string
+	}{
+		{
+			name:       "owner silent, within patience",
+			patience:   time.Hour,
+			silence:    func(_ *relayNet, owner *replica) { owner.relay.Close() },
+			wantStatus: http.StatusServiceUnavailable,
+			wantCode:   types.ErrorCodeTunnelBusy,
+		},
+		{
+			name:       "owner silent, past patience",
+			silence:    func(_ *relayNet, owner *replica) { owner.relay.Close() },
+			wantStatus: http.StatusUnauthorized,
+			wantCode:   types.ErrorCodeChannelError,
+		},
+		{
+			name:     "lookup failing and owner silent, within patience",
+			patience: time.Hour,
+			silence: func(n *relayNet, owner *replica) {
+				n.set(&n.lookupFails, true)
+				owner.relay.Close()
+			},
+			wantStatus: http.StatusServiceUnavailable,
+			wantCode:   types.ErrorCodeTunnelBusy,
+		},
+		{
+			name: "lookup failing and owner silent, past patience",
+			silence: func(n *relayNet, owner *replica) {
+				n.set(&n.lookupFails, true)
+				owner.relay.Close()
+			},
+			wantStatus: http.StatusUnauthorized,
+			wantCode:   types.ErrorCodeChannelError,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			n := newRelayNet()
+			a := newReplica(t, n, "192.0.2.1", echoBackend)
+			b := newTunedReplica(t, n, "192.0.2.2", noBackend(t), func(s *Server) { s.peers.patience = tc.patience })
+			holder, session := establishSession(t, a.public.URL, testNonce(t))
+			b.awaitRefresh(t)
+			tc.silence(n, a)
+			b.awaitRefresh(t)
+
+			for name, id := range map[string]string{"the silent owner's session": session, "an unknown tag": sessionIDWithTag(t, replicaTag{1, 2, 3, 4})} {
+				resp := postAs(context.Background(), t, b.public.URL, id, sealTunnelRequest(t, holder, types.TunnelRequest{Method: "GET", Path: "/"}).Body)
+				if resp.StatusCode != tc.wantStatus || responseCode(t, resp) != tc.wantCode {
+					t.Errorf("tunnel for %s = %d, want %d %s", name, resp.StatusCode, tc.wantStatus, tc.wantCode)
+				}
+			}
+		})
+	}
+}
+
+// TestRelayKeepsThePeerSetWhenTheLookupFails: a failed lookup keeps the
+// addresses the last one gave, so their sessions are still relayed, and a tag
+// miss gets 503 rather than 401.
+func TestRelayKeepsThePeerSetWhenTheLookupFails(t *testing.T) {
+	n := newRelayNet()
+	a := newReplica(t, n, "192.0.2.1", echoBackend)
+	b := newReplica(t, n, "192.0.2.2", noBackend(t))
+	holder, session := establishSession(t, a.public.URL, testNonce(t))
+	b.awaitRefresh(t)
+	n.set(&n.lookupFails, true)
+	b.awaitRefresh(t)
+
+	if resp := postAs(context.Background(), t, b.public.URL, session, sealTunnelRequest(t, holder, types.TunnelRequest{Method: "GET", Path: "/"}).Body); resp.StatusCode != http.StatusOK {
+		t.Fatalf("relayed tunnel while the lookup fails = %d, want 200", resp.StatusCode)
+	}
+	resp := postAs(context.Background(), t, b.public.URL, sessionIDWithTag(t, replicaTag{1, 2, 3, 4}), []byte("sealed"))
+	if resp.StatusCode != http.StatusServiceUnavailable || responseCode(t, resp) != types.ErrorCodeTunnelBusy {
+		t.Fatalf("tag miss while the lookup fails = %d, want 503 %s", resp.StatusCode, types.ErrorCodeTunnelBusy)
+	}
+}
+
+// TestPeerSetResolve: the peer set leaves out this pod's own addresses and
+// queries at most maxPeers.
+func TestPeerSetResolve(t *testing.T) {
+	many := make([]netip.Addr, maxPeers+6)
+	for i := range many {
+		many[i] = netip.AddrFrom4([4]byte{198, 51, 100, byte(i)})
+	}
+	tests := []struct {
+		name   string
+		answer []netip.Addr
+		want   []netip.Addr
+	}{
+		{
+			name:   "own address left out",
+			answer: []netip.Addr{netip.MustParseAddr("127.0.0.1"), netip.MustParseAddr("192.0.2.7")},
+			want:   []netip.Addr{netip.MustParseAddr("192.0.2.7")},
+		},
+		{
+			name:   "own mapped address left out",
+			answer: []netip.Addr{netip.MustParseAddr("::ffff:127.0.0.1"), netip.MustParseAddr("192.0.2.7")},
+			want:   []netip.Addr{netip.MustParseAddr("192.0.2.7")},
+		},
+		{
+			name:   "capped",
+			answer: many,
+			want:   many[:maxPeers],
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newPeerSet(&RelayConfig{
+				Peers:  relayPeers,
+				Lookup: func(context.Context, string) ([]netip.Addr, error) { return tc.answer, nil },
+			}, replicaTag{}, nil, slog.New(slog.DiscardHandler))
+			got, err := p.resolve(context.Background())
+			if err != nil || !slices.Equal(got, tc.want) {
+				t.Fatalf("resolve() = %v, %v, want %v", got, err, tc.want)
+			}
+		})
+	}
+}
+
+// TestRelayRefusesBeforeLookingForTheOwner: the size check and the in-flight
+// budget refuse a request for another replica's session without a lookup.
+func TestRelayRefusesBeforeLookingForTheOwner(t *testing.T) {
+	tests := []struct {
+		name       string
+		length     int64
+		refuse     bool
+		wantStatus int
+		wantCode   string
+	}{
+		{name: "over 8 MiB", length: tunnelBodyLimit + 1, wantStatus: http.StatusRequestEntityTooLarge, wantCode: types.ErrorCodeChannelError},
+		{name: "budget spent", length: 6, refuse: true, wantStatus: http.StatusServiceUnavailable, wantCode: types.ErrorCodeTunnelBusy},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			n := newRelayNet()
+			b := newReplica(t, n, "192.0.2.2", noBackend(t))
+			b.awaitRefresh(t)
+			if tc.refuse {
+				b.router.mu.Lock()
+				b.router.refuse = "client:" + tunnelClientIP
+				b.router.mu.Unlock()
+			}
+			before := b.lookups.Load()
+
+			req := tunnelRequest(sessionIDWithTag(t, replicaTag{1, 2, 3, 4}), strings.NewReader("sealed"))
+			req.ContentLength = tc.length
+			req.RemoteAddr = "127.0.0.1:4000"
+			req.Header.Set("X-Real-IP", tunnelClientIP)
+			w := httptest.NewRecorder()
+			b.srv.Handler().ServeHTTP(w, req)
+			if w.Code != tc.wantStatus || refusalCode(t, w) != tc.wantCode {
+				t.Fatalf("tunnel = %d %q, want %d %s", w.Code, w.Body, tc.wantStatus, tc.wantCode)
+			}
+			if got := b.lookups.Load() - before; got != 0 {
+				t.Fatalf("lookups for a refused request = %d, want 0", got)
+			}
+		})
+	}
+}
+
+// failingReader yields some bytes, then fails as a client connection that
+// broke mid-upload does.
+type failingReader struct{ sent bool }
+
+func (f *failingReader) Read(p []byte) (int, error) {
+	if f.sent {
+		return 0, errors.New("connection reset by peer")
+	}
+	f.sent = true
+	return copy(p, "sealed"), nil
+}
+
+// TestRelayClientBodyFailures: a client body that fails or outgrows 8 MiB
+// while it is relayed is the client's fault, not relay_failed.
+func TestRelayClientBodyFailures(t *testing.T) {
+	tests := []struct {
+		name       string
+		body       io.Reader
+		wantStatus int
+	}{
+		{name: "client body breaks", body: &failingReader{}, wantStatus: http.StatusBadRequest},
+		{name: "chunked body over 8 MiB", body: bytes.NewReader(make([]byte, tunnelBodyLimit+1)), wantStatus: http.StatusRequestEntityTooLarge},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			n := newRelayNet()
+			b := newReplica(t, n, "192.0.2.2", noBackend(t))
+			owner := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.Copy(io.Discard, r.Body)
+				w.WriteHeader(http.StatusOK)
+			}))
+			t.Cleanup(owner.Close)
+			n.join(netip.MustParseAddr("192.0.2.1"), owner.Listener.Addr().String())
+
+			req := tunnelRequest(sessionIDWithTag(t, replicaTag{9, 9, 9, 9}), tc.body)
+			req.ContentLength = -1
+			w := deadlineRecorder{httptest.NewRecorder()}
+			resp, ok := b.srv.sendToOwner(context.Background(), w, req, http.NewResponseController(w), "192.0.2.1:9000", req.Header.Get(sessionHeader))
+			if ok {
+				resp.Body.Close()
+				t.Fatalf("sendToOwner() = %d from the owner, want a refusal", resp.StatusCode)
+			}
+			if w.Code != tc.wantStatus || refusalCode(t, w.ResponseRecorder) != types.ErrorCodeChannelError {
+				t.Fatalf("sendToOwner() refusal = %d %q, want %d %s", w.Code, w.Body, tc.wantStatus, types.ErrorCodeChannelError)
+			}
+		})
+	}
+}
+
+// TestRelayListenerNeedsTheClientAddress: a relayed request that names no
+// valid client address is refused.
+func TestRelayListenerNeedsTheClientAddress(t *testing.T) {
+	n := newRelayNet()
+	a := newReplica(t, n, "192.0.2.1", noBackend(t))
+	for name, realIP := range map[string]string{"missing": "", "not an address": "client"} {
+		t.Run(name, func(t *testing.T) {
+			req, err := http.NewRequest(http.MethodPost, a.relay.URL+relayTunnelPath, strings.NewReader("sealed"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set(sessionHeader, sessionIDWithTag(t, a.srv.tag))
+			if realIP != "" {
+				req.Header.Set("X-Real-IP", realIP)
+			}
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode != http.StatusBadRequest || responseCode(t, resp) != types.ErrorCodeInvalidRequest {
+				t.Fatalf("relayed request = %d, want 400 %s", resp.StatusCode, types.ErrorCodeInvalidRequest)
+			}
+		})
+	}
+}
+
+// TestRelayTimeoutEndsTheExchange: an owner that does not answer within the
+// relay timeout gets relay_failed, and its backend request is cancelled.
+func TestRelayTimeoutEndsTheExchange(t *testing.T) {
+	n := newRelayNet()
+	cancelled := make(chan struct{})
+	a := newReplica(t, n, "192.0.2.1", func(outer *http.Request, _ types.TunnelRequest) (routing.TunnelResponse, error) {
+		<-outer.Context().Done()
+		close(cancelled)
+		return routing.TunnelResponse{}, outer.Context().Err()
+	})
+	b := newTunedReplica(t, n, "192.0.2.2", noBackend(t), func(s *Server) { s.cfg.Relay.Timeout = 200 * time.Millisecond })
+	holder, session := establishSession(t, a.public.URL, testNonce(t))
+
+	resp := postAs(context.Background(), t, b.public.URL, session, sealTunnelRequest(t, holder, types.TunnelRequest{Method: "GET", Path: "/"}).Body)
+	if resp.StatusCode != http.StatusBadGateway || responseCode(t, resp) != types.ErrorCodeRelayFailed {
+		t.Fatalf("relayed tunnel past the timeout = %d, want 502 %s", resp.StatusCode, types.ErrorCodeRelayFailed)
+	}
+	select {
+	case <-cancelled:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the owner's backend request was not cancelled")
+	}
+}
+
+// TestRelayCarriesTheClientAddressHeaders: the owner's backend sees the
+// client address headers the relaying replica's front door set.
+func TestRelayCarriesTheClientAddressHeaders(t *testing.T) {
+	n := newRelayNet()
+	seen := make(chan http.Header, 1)
+	a := newReplica(t, n, "192.0.2.1", func(outer *http.Request, _ types.TunnelRequest) (routing.TunnelResponse, error) {
+		seen <- outer.Header.Clone()
+		return respond(http.StatusOK, ""), nil
+	})
+	b := newReplica(t, n, "192.0.2.2", noBackend(t))
+	holder, session := establishSession(t, a.public.URL, testNonce(t))
+
+	req, err := http.NewRequest(http.MethodPost, b.public.URL+tunnelEndpoint, bytes.NewReader(sealTunnelRequest(t, holder, types.TunnelRequest{Method: "GET", Path: "/"}).Body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set(sessionHeader, session)
+	req.Header.Set("X-Real-IP", tunnelClientIP)
+	req.Header.Set("X-Forwarded-For", tunnelClientIP)
+	req.Header.Set("X-Forwarded-Proto", "https")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("relayed tunnel status = %d, want 200", resp.StatusCode)
+	}
+	got := <-seen
+	for name, want := range map[string]string{"X-Real-IP": tunnelClientIP, "X-Forwarded-For": tunnelClientIP, "X-Forwarded-Proto": "https"} {
+		if got.Get(name) != want {
+			t.Errorf("owner's %s = %q, want %q", name, got.Get(name), want)
+		}
+	}
+}
+
+// TestRelayOwnerMetersTheForwardedClient: direct and relayed requests of one
+// client draw on one per-client bucket at the session's owner.
+func TestRelayOwnerMetersTheForwardedClient(t *testing.T) {
+	n := newRelayNet()
+	a := newTunedReplica(t, n, "192.0.2.1", echoBackend, func(s *Server) {
+		s.clientLimiter = newLimiter(rate.Every(time.Hour), 1, 16)
+	})
+	b := newReplica(t, n, "192.0.2.2", noBackend(t))
+	holder, session := establishSession(t, a.public.URL, testNonce(t))
+
+	if resp := postAs(context.Background(), t, a.public.URL, session, sealTunnelRequest(t, holder, types.TunnelRequest{Method: "GET", Path: "/"}).Body); resp.StatusCode != http.StatusOK {
+		t.Fatalf("direct tunnel status = %d, want 200", resp.StatusCode)
+	}
+	if resp := postAs(context.Background(), t, b.public.URL, session, sealTunnelRequest(t, holder, types.TunnelRequest{Method: "GET", Path: "/"}).Body); resp.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("relayed tunnel over the owner's client rate = %d, want 429", resp.StatusCode)
+	}
+}
+
+// TestRelayEnabledPublicPathIgnoresRelayHeaders: with the relay on, the public
+// tunnel path still charges a request from outside the front door to its own
+// address, whether its session is local or another replica's.
+func TestRelayEnabledPublicPathIgnoresRelayHeaders(t *testing.T) {
+	n := newRelayNet()
+	a := newReplica(t, n, "192.0.2.1", echoBackend)
+	_, local := establishSession(t, a.public.URL, testNonce(t))
+	for name, session := range map[string]string{"local session": local, "another replica's session": sessionIDWithTag(t, replicaTag{1, 2, 3, 4})} {
+		t.Run(name, func(t *testing.T) {
+			before, _ := a.router.state()
+			req := tunnelRequest(session, strings.NewReader("sealed"))
+			req.RemoteAddr = "192.0.2.50:4000"
+			req.Header.Set("X-Real-IP", tunnelClientIP)
+			a.srv.Handler().ServeHTTP(httptest.NewRecorder(), req)
+			charges, _ := a.router.state()
+			if got := charges[len(before):]; len(got) != 1 || got[0] != "addr:192.0.2.50" {
+				t.Fatalf("charges = %v, want one to addr:192.0.2.50", got)
+			}
+		})
 	}
 }
