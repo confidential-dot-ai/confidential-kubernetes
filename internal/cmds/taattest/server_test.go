@@ -20,6 +20,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -609,92 +610,173 @@ func sealedGet(t *testing.T, sessionID, requestSecret []byte, timestamp uint64) 
 	return sealAt(t, sessionID, requestSecret, id, timestamp, plain)
 }
 
-func TestTunnelRefusesBadRequests(t *testing.T) {
+// TestTunnelRefusesUnauthenticatedRequests: a request that fails before it
+// authenticates gets an unsealed error.
+func TestTunnelRefusesUnauthenticatedRequests(t *testing.T) {
 	ts := newTestServer(t)
 	defer ts.Close()
+	random := make([]byte, 64)
+	rand.Read(random)
 	tests := []struct {
 		name string
-		// build returns the requests the session accepts first, then the one
-		// under test.
-		build      func(t *testing.T, h *overenc.Holder, sessionID []byte) (accepted [][]byte, body []byte)
+		body []byte
+	}{
+		{name: "too short", body: []byte("short")},
+		{name: "does not authenticate", body: random},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, sessionID := establishSession(t, ts.URL, testNonce(t))
+			resp := postTunnelBody(t, ts.URL, sessionID, tc.body)
+			if resp.StatusCode != http.StatusBadRequest {
+				resp.Body.Close()
+				t.Fatalf("status = %d, want 400", resp.StatusCode)
+			}
+			if e := decodeErr(t, resp); e.Error != types.ErrorCodeChannelError {
+				t.Fatalf("error code = %q, want %q", e.Error, types.ErrorCodeChannelError)
+			}
+		})
+	}
+}
+
+// TestTunnelSealsRefusals: a request refused after it authenticates gets a
+// sealed refusal its holder opens as one, and the refusal changes nothing a
+// later request sees.
+func TestTunnelSealsRefusals(t *testing.T) {
+	getRoot := types.TunnelRequest{Method: "GET", Path: "/"}
+	tests := []struct {
+		name string
+		// refused returns the request under test, after sending whatever
+		// the session must accept first.
+		refused    func(t *testing.T, srv *Server, ts *httptest.Server, h *overenc.Holder, sessionID string) *overenc.SealedRequest
 		wantStatus int
 		wantCode   string
 	}{
 		{
-			name: "too short",
-			build: func(*testing.T, *overenc.Holder, []byte) ([][]byte, []byte) {
-				return nil, []byte("short")
-			},
-			wantStatus: http.StatusBadRequest,
-			wantCode:   types.ErrorCodeChannelError,
-		},
-		{
-			name: "does not authenticate",
-			build: func(*testing.T, *overenc.Holder, []byte) ([][]byte, []byte) {
-				body := make([]byte, 64)
-				rand.Read(body)
-				return nil, body
-			},
-			wantStatus: http.StatusBadRequest,
-			wantCode:   types.ErrorCodeChannelError,
-		},
-		{
 			name: "plaintext is not a request envelope",
-			build: func(t *testing.T, h *overenc.Holder, _ []byte) ([][]byte, []byte) {
-				plain, _ := cbor.Marshal(42)
-				sealed, err := h.SealRequest(plain)
+			refused: func(t *testing.T, _ *Server, _ *httptest.Server, h *overenc.Holder, _ string) *overenc.SealedRequest {
+				sealed, err := h.SealRequest(mustCBOR(t, 42))
 				if err != nil {
 					t.Fatal(err)
 				}
-				return nil, sealed.Body
+				return sealed
 			},
 			wantStatus: http.StatusBadRequest,
 			wantCode:   types.ErrorCodeChannelError,
 		},
 		{
 			name: "replayed",
-			build: func(t *testing.T, h *overenc.Holder, _ []byte) ([][]byte, []byte) {
-				body := sealTunnelRequest(t, h, types.TunnelRequest{Method: "GET", Path: "/"}).Body
-				return [][]byte{body}, body
+			refused: func(t *testing.T, _ *Server, ts *httptest.Server, h *overenc.Holder, sessionID string) *overenc.SealedRequest {
+				sealed := sealTunnelRequest(t, h, getRoot)
+				if reply, refusal := sendSealed(t, ts.URL, sessionID, sealed); refusal != nil || reply.Status != http.StatusOK {
+					t.Fatalf("first copy = %d, refusal %v, want 200", reply.Status, refusal)
+				}
+				return sealed
 			},
 			wantStatus: http.StatusBadRequest,
 			wantCode:   types.ErrorCodeRequestReplayed,
 		},
 		{
 			name: "timestamp a window behind the newest",
-			build: func(t *testing.T, h *overenc.Holder, sessionID []byte) ([][]byte, []byte) {
-				const newest = 1_000_000
-				return [][]byte{sealedGet(t, sessionID, h.RequestSecret(), newest)},
-					sealedGet(t, sessionID, h.RequestSecret(), newest-overenc.ReplayWindowSeconds)
+			refused: func(t *testing.T, srv *Server, ts *httptest.Server, h *overenc.Holder, sessionID string) *overenc.SealedRequest {
+				ahead := time.Now().Add(2 * overenc.ReplayWindowSeconds * time.Second)
+				srv.now = func() time.Time { return ahead }
+				rawID, err := base64.RawURLEncoding.DecodeString(sessionID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				resp := postTunnelBody(t, ts.URL, sessionID, sealedGet(t, rawID, h.RequestSecret(), uint64(ahead.Unix())))
+				resp.Body.Close()
+				return sealTunnelRequest(t, h, getRoot)
 			},
 			wantStatus: http.StatusBadRequest,
-			wantCode:   types.ErrorCodeRequestReplayed,
+			wantCode:   types.ErrorCodeRequestExpired,
+		},
+		{
+			name: "replay window full",
+			refused: func(t *testing.T, srv *Server, ts *httptest.Server, h *overenc.Holder, sessionID string) *overenc.SealedRequest {
+				srv.mu.Lock()
+				srv.sessions[sessionID].replay = overenc.NewReplayWindow(1)
+				srv.mu.Unlock()
+				if reply, refusal := sendSealed(t, ts.URL, sessionID, sealTunnelRequest(t, h, getRoot)); refusal != nil || reply.Status != http.StatusOK {
+					t.Fatalf("first request = %d, refusal %v, want 200", reply.Status, refusal)
+				}
+				return sealTunnelRequest(t, h, getRoot)
+			},
+			wantStatus: http.StatusServiceUnavailable,
+			wantCode:   types.ErrorCodeTunnelBusy,
 		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
+			srv, ts, _ := newTestServerWith(t, func(*Server) {})
 			holder, sessionID := establishSession(t, ts.URL, testNonce(t))
-			rawID, err := base64.RawURLEncoding.DecodeString(sessionID)
-			if err != nil {
-				t.Fatal(err)
-			}
-			accepted, body := tc.build(t, holder, rawID)
-			for i, prior := range accepted {
-				resp := postTunnelBody(t, ts.URL, sessionID, prior)
-				resp.Body.Close()
-				if resp.StatusCode != http.StatusOK {
-					t.Fatalf("request %d before the one under test = %d, want 200", i, resp.StatusCode)
-				}
-			}
-			resp := postTunnelBody(t, ts.URL, sessionID, body)
-			if resp.StatusCode != tc.wantStatus {
-				resp.Body.Close()
-				t.Fatalf("status = %d, want %d", resp.StatusCode, tc.wantStatus)
-			}
-			if e := decodeErr(t, resp); e.Error != tc.wantCode {
-				t.Fatalf("error code = %q, want %q", e.Error, tc.wantCode)
+			sealed := tc.refused(t, srv, ts, holder, sessionID)
+			_, refusal := sendSealed(t, ts.URL, sessionID, sealed)
+			if refusal == nil || refusal.Status != tc.wantStatus || refusal.Code != tc.wantCode {
+				t.Fatalf("refusal = %v, want %d %s", refusal, tc.wantStatus, tc.wantCode)
 			}
 		})
+	}
+}
+
+// TestTunnelRefusesAClockSkewedRequest: a request stamped more than
+// MaxClockAheadSeconds ahead of the service clock is refused with that clock,
+// leaves the window where it was, and another holder's request at the service
+// clock is then accepted.
+func TestTunnelRefusesAClockSkewedRequest(t *testing.T) {
+	srv, ts, _ := newTestServerWith(t, func(*Server) {})
+	start := time.Now().Unix()
+	service := time.Unix(start-overenc.MaxClockAheadSeconds-1, 0)
+	srv.now = func() time.Time { return service }
+	holder, sessionID := establishSession(t, ts.URL, testNonce(t))
+
+	_, refusal := sendSealed(t, ts.URL, sessionID, sealTunnelRequest(t, holder, types.TunnelRequest{Method: "GET", Path: "/"}))
+	if refusal == nil || refusal.Status != http.StatusBadRequest || refusal.Code != types.ErrorCodeClockSkew || refusal.Time != uint64(service.Unix()) {
+		t.Fatalf("refusal = %+v, want 400 %s with time %d", refusal, types.ErrorCodeClockSkew, service.Unix())
+	}
+	srv.mu.Lock()
+	// Behind the window had the refused timestamp raised it.
+	err := srv.sessions[sessionID].replay.Check(overenc.RequestID{1}, uint64(start-overenc.ReplayWindowSeconds-5), uint64(service.Unix()))
+	srv.mu.Unlock()
+	if err != nil {
+		t.Fatalf("replay window after the refusal refuses an older request: %v", err)
+	}
+
+	srv.now = time.Now
+	rawID, err := base64.RawURLEncoding.DecodeString(sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := overenc.NewHolderFromSecret(rawID, holder.RequestSecret())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reply, refusal := sendSealed(t, ts.URL, sessionID, sealTunnelRequest(t, other, types.TunnelRequest{Method: "GET", Path: "/"})); refusal != nil || reply.Status != http.StatusOK {
+		t.Fatalf("another holder at the service clock = %d, refusal %v, want 200", reply.Status, refusal)
+	}
+}
+
+// TestAcceptRefusal: each way acceptRequest refuses becomes its sealed
+// refusal.
+func TestAcceptRefusal(t *testing.T) {
+	const clock = 1_000
+	tests := []struct {
+		err  error
+		want *types.TunnelRefusal
+	}{
+		{err: nil, want: nil},
+		{err: errSessionGone, want: &types.TunnelRefusal{Status: http.StatusUnauthorized, Code: types.ErrorCodeChannelError}},
+		{err: overenc.ErrRequestReplayed, want: &types.TunnelRefusal{Status: http.StatusBadRequest, Code: types.ErrorCodeRequestReplayed}},
+		{err: fmt.Errorf("x: %w", overenc.ErrRequestExpired), want: &types.TunnelRefusal{Status: http.StatusBadRequest, Code: types.ErrorCodeRequestExpired}},
+		{err: fmt.Errorf("x: %w", overenc.ErrClockSkew), want: &types.TunnelRefusal{Status: http.StatusBadRequest, Code: types.ErrorCodeClockSkew, Time: clock}},
+		{err: overenc.ErrReplayWindowFull, want: &types.TunnelRefusal{Status: http.StatusServiceUnavailable, Code: types.ErrorCodeTunnelBusy}},
+	}
+	for _, tc := range tests {
+		got := acceptRefusal(tc.err, clock)
+		if (got == nil) != (tc.want == nil) || got != nil && !reflect.DeepEqual(*got, *tc.want) {
+			t.Errorf("acceptRefusal(%v) = %+v, want %+v", tc.err, got, tc.want)
+		}
 	}
 }
 

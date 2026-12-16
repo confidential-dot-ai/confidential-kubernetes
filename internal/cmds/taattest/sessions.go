@@ -117,10 +117,10 @@ func (s *Server) lookupSession(id string) (*establishedSession, bool) {
 // window and restarts the session's idle clock, in one step under the store
 // lock, so two copies of one request cannot both pass. It returns
 // errSessionGone if the session retired or ended since lookupSession, and the
-// window's refusal otherwise; a refusal changes nothing. The window is asked
-// before the replica makes room, so a request its own window refuses ends no
-// other session.
-func (s *Server) acceptRequest(id string, entry *establishedSession, req overenc.OpenedRequest) error {
+// window's refusal otherwise; a refusal changes nothing. clock is the service
+// clock in Unix seconds. The window is asked before the replica makes room, so
+// a request its own window refuses ends no other session.
+func (s *Server) acceptRequest(id string, entry *establishedSession, req overenc.OpenedRequest, clock uint64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := time.Now()
@@ -131,7 +131,6 @@ func (s *Server) acceptRequest(id string, entry *establishedSession, req overenc
 		s.dropSession(id)
 		return errSessionGone
 	}
-	clock := uint64(max(now.Unix(), 0))
 	if err := entry.replay.Check(req.ID, req.Timestamp, clock); err != nil {
 		return err
 	}
@@ -186,12 +185,6 @@ func (s *Server) countReplayIDs(client string, delta int) {
 	if s.replayIDsBy[client] += delta; s.replayIDsBy[client] == 0 {
 		delete(s.replayIDsBy, client)
 	}
-}
-
-func (s *Server) endSession(id string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.dropSession(id)
 }
 
 func (s *Server) dropSession(id string) {

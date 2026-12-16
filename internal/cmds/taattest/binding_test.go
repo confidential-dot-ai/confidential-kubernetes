@@ -27,6 +27,8 @@ import (
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/issuer"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/routing"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/armtls"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/certutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/overenc"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/routes"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/types"
@@ -55,58 +57,126 @@ type fixedKeys []*ecdsa.PublicKey
 
 func (k fixedKeys) OperatorKeys(context.Context) ([]*ecdsa.PublicKey, error) { return k, nil }
 
-// tunnelGet sends GET / to app.example through the session and returns the
-// tunnel's HTTP status and error code, "" for a sealed answer.
-func tunnelGet(t *testing.T, base, sessionID string, channel *overenc.Holder) (int, string) {
-	t.Helper()
-	resp := postSealedTunnel(t, base, channel, sessionID, types.TunnelRequest{
-		Method: "GET", Path: "/", Headers: []types.HeaderField{{Name: "Host", Value: "app.example"}},
-	})
-	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusOK {
-		return resp.StatusCode, ""
+// appGet is GET / to app.example holding to the digests expect names.
+func appGet(expect func(*types.TunnelRequest)) types.TunnelRequest {
+	req := types.TunnelRequest{Method: "GET", Path: "/", Headers: []types.HeaderField{{Name: "Host", Value: "app.example"}}}
+	if expect != nil {
+		expect(&req)
 	}
-	var e types.ErrorResponse
-	if err := json.NewDecoder(resp.Body).Decode(&e); err != nil {
-		t.Fatalf("tunnel status %d with undecodable body: %v", resp.StatusCode, err)
-	}
-	return resp.StatusCode, e.Error
+	return req
 }
 
-func TestTunnelRefusesAChangedBinding(t *testing.T) {
-	tests := []struct {
-		name   string
-		change func(*testing.T, *routedServer)
-		want   string
-	}{
-		{"manifest applied", func(t *testing.T, rs *routedServer) { rs.apply(t, 2, time.Hour) }, types.ErrorCodeRouteDigestChanged},
-		{"router digest changed", func(t *testing.T, rs *routedServer) {
-			publishLeaf(t, rs.meshDir, namedLeafUnder(t, rs.ca, "router", bytes.Repeat([]byte{0x43}, 32)), rs.ca)
-			rs.poll(t)
-		}, types.ErrorCodeRouterDigestChanged},
+// sendSealed posts sealed on sessionID and returns the sealed answer: a
+// response, or the refusal as a non-nil *overenc.RefusalError.
+func sendSealed(t *testing.T, base, sessionID string, sealed *overenc.SealedRequest) (tunnelReply, *overenc.RefusalError) {
+	t.Helper()
+	resp := postTunnelBody(t, base, sessionID, sealed.Body)
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Type") != "application/octet-stream" {
+		t.Fatalf("tunnel answer = HTTP %d %q, want a sealed 200 application/octet-stream", resp.StatusCode, resp.Header.Get("Content-Type"))
 	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			rs := newRoutedServer(t)
-			rs.apply(t, 1, time.Hour)
-			channel, sessionID := establishSession(t, rs.ts.URL, make([]byte, 32))
-			if status, code := tunnelGet(t, rs.ts.URL, sessionID, channel); status != http.StatusOK {
-				t.Fatalf("tunnel before the change = %d %q, want 200", status, code)
-			}
-			<-rs.lastHost
+	head, body, err := sealed.OpenResponse(resp.Body)
+	var refusal *overenc.RefusalError
+	if errors.As(err, &refusal) {
+		return tunnelReply{}, refusal
+	}
+	if err != nil {
+		t.Fatalf("OpenResponse() = %v, want a response or a refusal", err)
+	}
+	all, err := io.ReadAll(body)
+	if err != nil {
+		t.Fatalf("read tunnel response body: %v", err)
+	}
+	return tunnelReply{Status: head.Status, Headers: head.Headers, Body: all}, nil
+}
 
-			tc.change(t, rs)
-			if status, code := tunnelGet(t, rs.ts.URL, sessionID, channel); status != http.StatusServiceUnavailable || code != tc.want {
-				t.Fatalf("tunnel after the change = %d %q, want 503 %q", status, code, tc.want)
-			}
-			if status, code := tunnelGet(t, rs.ts.URL, sessionID, channel); status != http.StatusUnauthorized || code != types.ErrorCodeChannelError {
-				t.Fatalf("tunnel after the refusal = %d %q, want 401 %q: the session ends", status, code, types.ErrorCodeChannelError)
-			}
-			if len(rs.lastHost) != 0 {
-				t.Fatal("a refused request reached the backend")
-			}
-		})
+// requireRouted sends req and fails unless the backend answers it.
+func (rs *routedServer) requireRouted(t *testing.T, h *overenc.Holder, sessionID, what string, req types.TunnelRequest) {
+	t.Helper()
+	reply, refusal := sendSealed(t, rs.ts.URL, sessionID, sealTunnelRequest(t, h, req))
+	if refusal != nil || reply.Status != http.StatusOK {
+		t.Fatalf("%s = %d, refusal %v, want 200 from the backend", what, reply.Status, refusal)
 	}
+	<-rs.lastHost
+}
+
+// requireRefused sends sealed and fails unless it is refused with code.
+func (rs *routedServer) requireRefused(t *testing.T, sessionID, what string, sealed *overenc.SealedRequest, code string) *overenc.RefusalError {
+	t.Helper()
+	_, refusal := sendSealed(t, rs.ts.URL, sessionID, sealed)
+	if refusal == nil || refusal.Code != code {
+		t.Fatalf("%s = refusal %v, want %s", what, refusal, code)
+	}
+	if len(rs.lastHost) != 0 {
+		t.Fatalf("%s reached the backend", what)
+	}
+	return refusal
+}
+
+// TestTunnelHoldsToTheRouteDigestsItNames: a manifest change refuses a request
+// holding to the previous digest with the applied one and keeps the session;
+// a request naming the applied digest is routed, before and after the change.
+// A refused request is recorded: its copy is a replay.
+func TestTunnelHoldsToTheRouteDigestsItNames(t *testing.T) {
+	rs := newRoutedServer(t)
+	rs.apply(t, 1, time.Hour)
+	holder, sessionID := establishSession(t, rs.ts.URL, make([]byte, 32))
+	old := rs.state.Current().Signed.Digest()
+	next := routes.Digest(rs.manifest(t, 2, time.Hour))
+	both := func(r *types.TunnelRequest) { r.ExpectRoute = [][]byte{old[:], next[:]} }
+	rs.requireRouted(t, holder, sessionID, "naming both before the change", appGet(both))
+
+	rs.apply(t, 2, time.Hour)
+	refused := sealTunnelRequest(t, holder, appGet(nil))
+	refusal := rs.requireRefused(t, sessionID, "naming none after the change", refused, types.ErrorCodeRouteDigestChanged)
+	if refusal.Status != http.StatusServiceUnavailable || !bytes.Equal(refusal.RouteDigest, next[:]) {
+		t.Fatalf("refusal = %d with route_digest %x, want 503 with the applied %x", refusal.Status, refusal.RouteDigest, next)
+	}
+	rs.requireRouted(t, holder, sessionID, "naming the applied digest", appGet(func(r *types.TunnelRequest) { r.ExpectRoute = [][]byte{refusal.RouteDigest} }))
+	rs.requireRefused(t, sessionID, "naming only the old digest",
+		sealTunnelRequest(t, holder, appGet(func(r *types.TunnelRequest) { r.ExpectRoute = [][]byte{old[:]} })), types.ErrorCodeRouteDigestChanged)
+	rs.requireRouted(t, holder, sessionID, "naming both after the change", appGet(both))
+	rs.requireRefused(t, sessionID, "the refused request again", refused, types.ErrorCodeRequestReplayed)
+}
+
+// TestTunnelHoldsToTheRouterDigestsItNames: a router renewed under another
+// allowlist refuses a request holding to the previous digest with the
+// credential it renewed to and keeps the session; a request naming the digest
+// of that credential is routed over a connection the renewed leaf
+// established, and one naming both is routed before and after the renewal.
+func TestTunnelHoldsToTheRouterDigestsItNames(t *testing.T) {
+	rs := newRoutedServer(t)
+	rs.apply(t, 1, time.Hour)
+	holder, sessionID := establishSession(t, rs.ts.URL, make([]byte, 32))
+	old := bytes.Repeat([]byte{0x42}, 32)
+	// An unstamped router names the empty digest and still reaches the
+	// backend, which a router stamped under another digest would not.
+	both := func(r *types.TunnelRequest) { r.ExpectRouter = [][]byte{old, {}} }
+	rs.requireRouted(t, holder, sessionID, "naming both before the renewal", appGet(both))
+
+	renewed := namedLeafUnder(t, rs.ca, "", nil)
+	publishLeaf(t, rs.meshDir, renewed, rs.ca)
+	refused := sealTunnelRequest(t, holder, appGet(nil))
+	refusal := rs.requireRefused(t, sessionID, "naming none after the renewal", refused, types.ErrorCodeRouterDigestChanged)
+	if refusal.Status != http.StatusServiceUnavailable {
+		t.Fatalf("refusal status = %d, want 503", refusal.Status)
+	}
+	certs, err := certutil.ParsePEMCertificates([]byte(refusal.TACertPEM))
+	if err != nil || len(certs) != 2 || !bytes.Equal(certs[0].Raw, renewed.Certificate[0]) || !bytes.Equal(certs[1].Raw, rs.ca.Cert.Raw) {
+		t.Fatalf("refusal ta_cert_pem = %d certificates, %v, want the renewed leaf and its mesh CA", len(certs), err)
+	}
+	stamp, err := armtls.MatchedWorkloadFromCert(certs[0])
+	if err != nil || stamp != nil {
+		t.Fatalf("renewed leaf stamp = %v, %v, want none", stamp, err)
+	}
+	rs.requireRouted(t, holder, sessionID, "naming the renewed digest", appGet(func(r *types.TunnelRequest) { r.ExpectRouter = [][]byte{{}} }))
+	if peer := rs.lastPeer.Load(); peer == nil || !bytes.Equal(peer.Raw, renewed.Certificate[0]) {
+		t.Fatal("the request naming the renewed digest rode a connection the renewed leaf did not establish")
+	}
+	rs.requireRefused(t, sessionID, "naming only the old digest",
+		sealTunnelRequest(t, holder, appGet(func(r *types.TunnelRequest) { r.ExpectRouter = [][]byte{old} })), types.ErrorCodeRouterDigestChanged)
+	rs.requireRouted(t, holder, sessionID, "naming both after the renewal", appGet(both))
+	rs.requireRefused(t, sessionID, "the refused request again", refused, types.ErrorCodeRequestReplayed)
 }
 
 func TestTunnelRetainsItsSessionWhenRouterCredentialsAreUnreadable(t *testing.T) {

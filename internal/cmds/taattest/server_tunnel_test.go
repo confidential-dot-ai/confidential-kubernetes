@@ -589,28 +589,6 @@ func TestTunnelRejectedRequestChangesNothing(t *testing.T) {
 	}
 }
 
-// TestTunnelReplayWindowFullIsBusy: a session whose replay window is at its
-// bound refuses with tunnel_busy.
-func TestTunnelReplayWindowFullIsBusy(t *testing.T) {
-	srv, ts, _ := newTestServerWith(t, func(*Server) {})
-	holder, sessionID := establishSession(t, ts.URL, testNonce(t))
-	srv.mu.Lock()
-	srv.sessions[sessionID].replay = overenc.NewReplayWindow(1)
-	srv.mu.Unlock()
-
-	if code := postTunnelRecord(t, ts.URL, sessionID, bytes.NewReader(sealedRecord(t, holder, types.TunnelRequest{Method: "GET", Path: "/"}))); code != http.StatusOK {
-		t.Fatalf("first request = %d, want 200", code)
-	}
-	resp := postTunnelBody(t, ts.URL, sessionID, sealedRecord(t, holder, types.TunnelRequest{Method: "GET", Path: "/"}))
-	if resp.StatusCode != http.StatusServiceUnavailable {
-		resp.Body.Close()
-		t.Fatalf("request past the window's bound = %d, want 503", resp.StatusCode)
-	}
-	if e := decodeErr(t, resp); e.Error != types.ErrorCodeTunnelBusy {
-		t.Fatalf("error code = %q, want %q", e.Error, types.ErrorCodeTunnelBusy)
-	}
-}
-
 // TestAcceptRequestNeedsALiveSession: a request authenticated against a
 // session that ended or retired since it was looked up is not accepted.
 func TestAcceptRequestNeedsALiveSession(t *testing.T) {
@@ -635,7 +613,7 @@ func TestAcceptRequestNeedsALiveSession(t *testing.T) {
 				t.Fatal("lookupSession(s) = false, want the session just added")
 			}
 			tc.end(srv, entry)
-			if err := srv.acceptRequest("s", entry, overenc.OpenedRequest{Timestamp: 1}); !errors.Is(err, errSessionGone) {
+			if err := srv.acceptRequest("s", entry, overenc.OpenedRequest{Timestamp: 1}, testServiceClock); !errors.Is(err, errSessionGone) {
 				t.Fatalf("acceptRequest() = %v, want %v", err, errSessionGone)
 			}
 			if _, live := srv.sessions["s"]; live {
@@ -680,7 +658,7 @@ func TestAcceptRequestBoundsReplayIDs(t *testing.T) {
 			}
 			entry, _ := srv.lookupSession("s")
 			for i := range 2 {
-				if err := srv.acceptRequest("s", entry, overenc.OpenedRequest{ID: overenc.RequestID{byte(i)}, Timestamp: 100}); err != nil {
+				if err := srv.acceptRequest("s", entry, overenc.OpenedRequest{ID: overenc.RequestID{byte(i)}, Timestamp: 100}, testServiceClock); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -691,7 +669,7 @@ func TestAcceptRequestBoundsReplayIDs(t *testing.T) {
 			}
 			before := srv.replayIDs
 
-			err := srv.acceptRequest("s", entry, overenc.OpenedRequest{ID: overenc.RequestID{tc.id}, Timestamp: tc.timestamp})
+			err := srv.acceptRequest("s", entry, overenc.OpenedRequest{ID: overenc.RequestID{tc.id}, Timestamp: tc.timestamp}, testServiceClock)
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("acceptRequest() = %v, want %v", err, tc.want)
 			}
@@ -723,7 +701,7 @@ func fillReplayWindow(t *testing.T, srv *Server, id string, n int, timestamp uin
 		var rid overenc.RequestID
 		binary.BigEndian.PutUint32(rid[:], uint32(i))
 		copy(rid[4:], id)
-		if err := srv.acceptRequest(id, entry, overenc.OpenedRequest{ID: rid, Timestamp: timestamp}); err != nil {
+		if err := srv.acceptRequest(id, entry, overenc.OpenedRequest{ID: rid, Timestamp: timestamp}, testServiceClock); err != nil {
 			t.Fatalf("acceptRequest(%s, request %d) = %v", id, i, err)
 		}
 	}
@@ -774,7 +752,7 @@ func TestAcceptRequestRefusedByItsWindowEndsNoSession(t *testing.T) {
 	srv.countReplayIDs("client:y", maxReplayIDsTotal-srv.replayIDs)
 	before := srv.replayIDs
 
-	err := srv.acceptRequest("s", entry, overenc.OpenedRequest{ID: overenc.RequestID{0xff, 0xff, 0xff, 0xff}, Timestamp: 100})
+	err := srv.acceptRequest("s", entry, overenc.OpenedRequest{ID: overenc.RequestID{0xff, 0xff, 0xff, 0xff}, Timestamp: 100}, testServiceClock)
 	if !errors.Is(err, overenc.ErrReplayWindowFull) {
 		t.Fatalf("acceptRequest() = %v, want %v", err, overenc.ErrReplayWindowFull)
 	}
@@ -786,6 +764,16 @@ func TestAcceptRequestRefusedByItsWindowEndsNoSession(t *testing.T) {
 	if srv.replayIDs != before {
 		t.Fatalf("replica count moved by %d, want 0", srv.replayIDs-before)
 	}
+}
+
+// testServiceClock is a service clock no test timestamp leads.
+const testServiceClock = 1 << 40
+
+// endSession ends a session as its retirement does.
+func (s *Server) endSession(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.dropSession(id)
 }
 
 func mustCBOR(t *testing.T, v any) []byte {
