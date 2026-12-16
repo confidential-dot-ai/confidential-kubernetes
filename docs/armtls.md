@@ -226,9 +226,10 @@ spec, so it can drop the variable or list any names, and the pod still matches
 its entry.
 
 The injector copies the value to the pod's single mesh endpoint, so every
-workload container that declares the variable must declare the same value;
-containers that do not declare it are unaffected. The measured node binds the
-endpoint's final environment to the application's: before the application
+workload container that declares the variable must declare the same value. The
+restriction covers the captured outbound traffic of every container in the pod,
+including containers that do not declare the variable. The measured node binds
+the endpoint's final environment to the application's: before the application
 starts, on endpoint replacement, and during recovery. Removing the injected
 value does not remove the application's requirement. The node refuses:
 
