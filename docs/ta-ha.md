@@ -144,6 +144,7 @@ Notes on the rules:
 - A measured Pod launch key is no node or operator authority ([armTLS](armtls.md)). A replica checks this against the Pod launch keys of its own launch file, which every accepted build shares.
   - A `nodes` or `operator-keys` entry naming one is refused when submitted, and a replica whose chain's node images name one certifies no node.
   - A replica refuses a genesis, a handoff, and a chain from the store or a peer, in which the operator keys name one after any entry, even when a later entry removes that key. See [Failures](#failures).
+- A submitted `routes` entry passes the checks of `PUT /routes`, and its envelope verifies as a router verifies it: the token is signed by an operator key in force at the entry's position and binds the manifest bytes (no expiry is checked). A replica refuses one that fails with HTTP 422. A chain read from the store or a peer is not checked again.
 - There is no log key. A head is vouched for by the replica that serves it over attested TLS.
 - Gossip is signed with member keys.
 

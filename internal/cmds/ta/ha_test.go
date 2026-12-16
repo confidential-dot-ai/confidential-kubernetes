@@ -35,6 +35,8 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/armtls"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/cdschain"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/cdspin"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/operatorauth"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/routes"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/secretbroker"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/workloadclaims"
 )
@@ -490,7 +492,7 @@ func TestAPodLaunchKeyIsNoNodeOrOperatorAuthorityOnTheChain(t *testing.T) {
 		{"operator keys naming the Pod launch key", body(cdschain.TypeOperatorKeys, cdschain.OperatorKeys{Keys: otherKey + podKey}), true},
 		{"operator keys naming other keys", body(cdschain.TypeOperatorKeys, cdschain.OperatorKeys{Keys: otherKey}), false},
 	} {
-		if err := validateEntry(tc.body, pods, nil, nil); (err != nil) != tc.refused {
+		if err := validateEntry(tc.body, nil, pods, nil, nil); (err != nil) != tc.refused {
 			t.Errorf("%s: %v, refused want %v", tc.name, err, tc.refused)
 		}
 	}
@@ -699,16 +701,86 @@ func TestRoutesEntryGoesAboveTheRevisionRoutersHold(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	operator := operatorKey(t)
+	keys := []*ecdsa.PublicKey{&operator.PublicKey}
 	entry := func(revision int) cdschain.Body {
-		payload, _ := json.Marshal(cdschain.Routes{Manifest: manifest(t, revision, ""), Token: "token"})
-		return cdschain.Body{Cluster: "lane", Type: cdschain.TypeRoutes, Payload: payload}
+		m := manifest(t, revision, "")
+		return routesEntry(t, m, routeToken(t, operator, m))
 	}
-	if err := validateRoutes(entry(4), mesh, store); !errors.Is(err, allowlist.ErrRevisionNotGreater) {
+	if err := validateRoutes(entry(4), keys, mesh, store); !errors.Is(err, allowlist.ErrRevisionNotGreater) {
 		t.Fatalf("a routes entry below the revision routers hold: %v", err)
 	}
-	if err := validateRoutes(entry(6), mesh, store); err != nil {
+	if err := validateRoutes(entry(6), keys, mesh, store); err != nil {
 		t.Fatalf("negative control: %v", err)
 	}
+}
+
+// A routes entry's token must verify under the operator keys in force, as a
+// router verifies the envelope the replica serves: a replica refuses one an
+// operator key did not sign, or that another manifest's bytes bind.
+func TestRoutesEntryTokenVerifiesUnderTheOperatorKeys(t *testing.T) {
+	store := inMemoryStore(t)
+	mesh, err := issuer.NewMeshCA("lane", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	operator, other := operatorKey(t), operatorKey(t)
+	keys := []*ecdsa.PublicKey{&operator.PublicKey}
+	m, next := manifest(t, 1, ""), manifest(t, 2, "")
+	for _, tc := range []struct {
+		name  string
+		token string
+		ok    bool
+	}{
+		{"signed by an operator key", routeToken(t, operator, m), true},
+		{"signed by another key", routeToken(t, other, m), false},
+		{"binding another manifest", routeToken(t, operator, next), false},
+		{"empty", "", false},
+	} {
+		err := validateRoutes(routesEntry(t, m, tc.token), keys, mesh, store)
+		if (err == nil) != tc.ok {
+			t.Errorf("%s: %v, accepted want %v", tc.name, err, tc.ok)
+		}
+		// The replica's Validate checks it under the keys of the state the
+		// entry follows.
+		validate := entryValidator(nil, mesh, store)
+		if gotErr := validate(routesEntry(t, m, tc.token), &cdschain.State{OperatorKeys: keys}); (gotErr == nil) != tc.ok {
+			t.Errorf("%s through the replica's Validate: %v, accepted want %v", tc.name, gotErr, tc.ok)
+		}
+	}
+}
+
+func operatorKey(t *testing.T) *ecdsa.PrivateKey {
+	t.Helper()
+	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return k
+}
+
+// routeToken is the write token PUT /routes would carry for manifest.
+func routeToken(t *testing.T, key *ecdsa.PrivateKey, manifest []byte) string {
+	t.Helper()
+	signer, err := operatorauth.NewSigner(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	auth, err := signer.Authorization(http.MethodPut, routes.Path, manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, _ := strings.CutPrefix(auth, "Bearer ")
+	return token
+}
+
+func routesEntry(t *testing.T, manifest []byte, token string) cdschain.Body {
+	t.Helper()
+	payload, err := json.Marshal(cdschain.Routes{Manifest: manifest, Token: token})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cdschain.Body{Cluster: "lane", Type: cdschain.TypeRoutes, Payload: payload}
 }
 
 // failingStore is a chain store whose head reads fail while down is set.
