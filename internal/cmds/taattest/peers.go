@@ -27,6 +27,10 @@ const (
 	peerQueryTimeout = 5 * time.Second
 	// maxPeers bounds the addresses one lookup may name.
 	maxPeers = 64
+	// peerPatience is how long a silent peer, or a failing lookup, keeps a
+	// tag miss at 503. Past it, a session no answering replica owns gets 401,
+	// so its holder attests again instead of retrying forever.
+	peerPatience = 30 * time.Second
 )
 
 // replicaTag names the replica that issued a session.
@@ -37,8 +41,8 @@ func (t replicaTag) String() string { return hex.EncodeToString(t[:]) }
 var (
 	// errNoOwner: every peer's tag is known and none is the one asked for.
 	errNoOwner = errors.New("no replica owns the session")
-	// errOwnerUnknown: some peer's tag, or the peer set itself, is not
-	// current.
+	// errOwnerUnknown: some peer's tag, or the peer set itself, has been
+	// unknown for less than peerPatience.
 	errOwnerUnknown = errors.New("the replica that owns the session is not known yet")
 )
 
@@ -47,13 +51,13 @@ type tagResponse struct {
 	Tag string `json:"tag"`
 }
 
-// peerState is the tag a peer address last answered, and whether it answered
-// in the last refresh. A peer that did not may have restarted under another
-// tag.
+// peerState is the tag a peer address answered in the last refresh. A peer
+// that did not answer has no known tag: it may have restarted under another.
 type peerState struct {
-	tag     replicaTag
-	known   bool
-	current bool
+	tag   replicaTag
+	known bool
+	// silentSince is when the peer stopped answering.
+	silentSince time.Time
 }
 
 // peerSet is the other replicas of this router, by address, and the tag each
@@ -65,15 +69,16 @@ type peerSet struct {
 	client     *http.Client
 	log        *slog.Logger
 	every, gap time.Duration
+	patience   time.Duration
 
 	// wake asks run for a refresh.
 	wake chan struct{}
 
 	mu    sync.Mutex
 	peers map[netip.Addr]peerState
-	// lookupFailed is true while the last lookup failed, which leaves the
-	// peer set as it was.
-	lookupFailed bool
+	// lookupFailedSince is when lookups started failing, zero while they
+	// succeed. A failed lookup keeps the peer set's addresses.
+	lookupFailedSince time.Time
 	// started and finished count refreshes; changed is closed and replaced
 	// when one finishes.
 	started, finished uint64
@@ -93,17 +98,18 @@ func newPeerSet(cfg *RelayConfig, self replicaTag, client *http.Client, log *slo
 		}
 	}
 	return &peerSet{
-		host:    host,
-		port:    port,
-		self:    self,
-		lookup:  lookup,
-		client:  client,
-		log:     log,
-		every:   peerRefreshInterval,
-		gap:     peerRefreshGap,
-		wake:    make(chan struct{}, 1),
-		peers:   map[netip.Addr]peerState{},
-		changed: make(chan struct{}),
+		host:     host,
+		port:     port,
+		self:     self,
+		lookup:   lookup,
+		client:   client,
+		log:      log,
+		every:    peerRefreshInterval,
+		gap:      peerRefreshGap,
+		patience: peerPatience,
+		wake:     make(chan struct{}, 1),
+		peers:    map[netip.Addr]peerState{},
+		changed:  make(chan struct{}),
 	}
 }
 
@@ -131,8 +137,9 @@ func (p *peerSet) run(ctx context.Context) {
 
 // find returns the address of the peer whose tag is tag. When no known peer
 // has it, find waits for a refresh that starts after it was called and asks
-// again: errNoOwner then means every peer answered its tag in the last
-// refresh, errOwnerUnknown that some did not.
+// again: errNoOwner then means no peer that answered in the last refresh has
+// the tag, and none has been silent, nor the lookup failing, for less than
+// the set's patience; errOwnerUnknown that one has.
 func (p *peerSet) find(ctx context.Context, tag replicaTag) (string, error) {
 	p.mu.Lock()
 	if addr, ok := p.ownerLocked(tag); ok {
@@ -158,15 +165,21 @@ func (p *peerSet) find(ctx context.Context, tag replicaTag) (string, error) {
 	if addr, ok := p.ownerLocked(tag); ok {
 		return addr, nil
 	}
-	if p.lookupFailed {
+	now := time.Now()
+	if p.waiting(p.lookupFailedSince, now) {
 		return "", errOwnerUnknown
 	}
 	for _, peer := range p.peers {
-		if !peer.current {
+		if p.waiting(peer.silentSince, now) {
 			return "", errOwnerUnknown
 		}
 	}
 	return "", errNoOwner
+}
+
+// waiting reports whether something unknown since since may still turn up.
+func (p *peerSet) waiting(since, now time.Time) bool {
+	return !since.IsZero() && now.Sub(since) < p.patience
 }
 
 func (p *peerSet) ownerLocked(tag replicaTag) (string, bool) {
@@ -178,8 +191,8 @@ func (p *peerSet) ownerLocked(tag replicaTag) (string, bool) {
 	return "", false
 }
 
-// refresh resolves the peer set and asks every address for its tag. An
-// address keeps the tag it last gave while it does not answer.
+// refresh resolves the peer set and asks every address for its tag. When the
+// lookup fails it asks the addresses it had.
 func (p *peerSet) refresh(ctx context.Context) {
 	p.mu.Lock()
 	p.started++
@@ -191,20 +204,25 @@ func (p *peerSet) refresh(ctx context.Context) {
 	previous := p.peers
 	p.mu.Unlock()
 
-	var peers map[netip.Addr]peerState
 	addrs, err := p.resolve(ctx)
-	if err == nil {
-		peers = p.askTags(ctx, addrs, previous)
-	} else {
+	if err != nil {
 		p.log.Warn("relay peer lookup failed; keeping the previous peer set", "peers", p.host, "error", err)
+		addrs = make([]netip.Addr, 0, len(previous))
+		for addr := range previous {
+			addrs = append(addrs, addr)
+		}
 	}
+	peers := p.askTags(ctx, addrs, previous)
 
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.lookupFailed = err != nil
-	if err == nil {
-		p.peers = peers
+	switch {
+	case err == nil:
+		p.lookupFailedSince = time.Time{}
+	case p.lookupFailedSince.IsZero():
+		p.lookupFailedSince = time.Now()
 	}
+	p.peers = peers
 	p.finished = p.started
 	close(p.changed)
 	p.changed = make(chan struct{})
@@ -220,7 +238,11 @@ func (p *peerSet) resolve(ctx context.Context) ([]netip.Addr, error) {
 	if err != nil {
 		return nil, err
 	}
-	own := ownAddresses()
+	own, err := ownAddresses()
+	if err != nil {
+		// Without them this replica may count itself as a silent peer.
+		p.log.Warn("cannot list this pod's addresses", "error", err)
+	}
 	peers := make([]netip.Addr, 0, len(addrs))
 	for _, addr := range addrs {
 		addr = addr.Unmap()
@@ -253,11 +275,13 @@ func (p *peerSet) askTags(ctx context.Context, addrs []netip.Addr, previous map[
 		switch {
 		case a.err != nil:
 			p.log.Debug("relay peer did not give its tag", "addr", a.addr, "error", a.err)
-			peer := previous[a.addr]
-			peer.current = false
-			peers[a.addr] = peer
+			silentSince := previous[a.addr].silentSince
+			if silentSince.IsZero() {
+				silentSince = time.Now()
+			}
+			peers[a.addr] = peerState{silentSince: silentSince}
 		case a.tag != p.self:
-			peers[a.addr] = peerState{tag: a.tag, known: true, current: true}
+			peers[a.addr] = peerState{tag: a.tag, known: true}
 		}
 	}
 	return peers
@@ -297,16 +321,16 @@ func parseReplicaTag(s string) (replicaTag, error) {
 }
 
 // ownAddresses are the addresses of this pod's interfaces.
-func ownAddresses() map[netip.Addr]bool {
+func ownAddresses() (map[netip.Addr]bool, error) {
 	own := map[netip.Addr]bool{}
 	addrs, err := net.InterfaceAddrs()
 	if err != nil {
-		return own
+		return own, err
 	}
 	for _, a := range addrs {
 		if prefix, err := netip.ParsePrefix(a.String()); err == nil {
 			own[prefix.Addr().Unmap()] = true
 		}
 	}
-	return own
+	return own, nil
 }
