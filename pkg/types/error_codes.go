@@ -23,7 +23,8 @@ const (
 	// ErrorCodeTunnelBusy: the router's tunnel budget, this client address's
 	// share of it or its concurrent tunnel requests cannot cover another
 	// request, or the request IDs remembered for the session, its client or
-	// the replica are at their bound (503). Back off and retry.
+	// the replica are at their bound, or the replica that owns the session
+	// cannot be reached or is not yet known (503). Back off and retry.
 	ErrorCodeTunnelBusy = "tunnel_busy"
 	// ErrorCodeRequestReplayed: a sealed refusal (400) of a tunnel request
 	// whose request ID the session accepted before. An earlier copy was
@@ -37,6 +38,11 @@ const (
 	// too far ahead of the service clock, which the refusal's time member
 	// gives.
 	ErrorCodeClockSkew = "clock_skew"
+	// ErrorCodeRelayFailed: the replica that received a tunnel request lost
+	// the connection to the replica that owns its session after it began
+	// sending the request and before the response head arrived (502). The
+	// request may have run: seal it again only if repeating it is safe.
+	ErrorCodeRelayFailed = "relay_failed"
 	// ErrorCodeExternalTLS: attest-lb was requested on a front door whose
 	// serving credential was generated outside the TEE (an operator-supplied
 	// WebPKI Secret), so there is no TEE-held serving key to bind; that

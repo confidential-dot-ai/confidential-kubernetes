@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"strconv"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/confidential-dot-ai/attestation-go/attestation/teetypes"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/cmdsutil"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/routing"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/armtls"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/types"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/workloadclaims"
@@ -38,6 +40,8 @@ type config struct {
 	tunnelIOTimeout   time.Duration
 	establishRate     float64
 	establishBurst    int
+	relayPort         int
+	relayPeers        string
 
 	// Launch-driven inputs (node image): each file overrides its flag.
 	frontDoorModeFile   string
@@ -79,6 +83,8 @@ func NewCmd() *cobra.Command {
 	f.DurationVar(&cfg.tunnelIOTimeout, "tunnel-io-timeout", defaultTunnelIOTimeout, "how long a tunnel upload, or its sealed response download, may make no progress")
 	f.Float64Var(&cfg.establishRate, "establish-rate", defaultEstablishRate, "attest-pq and attest-lb requests per second each client address may make")
 	f.IntVar(&cfg.establishBurst, "establish-burst", defaultEstablishBurst, "attest-pq and attest-lb requests a client address may make at once before --establish-rate applies")
+	f.IntVar(&cfg.relayPort, "relay-port", 0, "port the relay listener answers other replicas on, on every pod address; a tunnel request for a session another replica issued is relayed to it. 0 turns relaying off")
+	f.StringVar(&cfg.relayPeers, "relay-peers", "", "HOST:PORT: a name that resolves to every replica's address, and the port their relay listeners answer on; required with --relay-port")
 	f.StringVar(&cfg.frontDoorModeFile, "front-door-mode-file", "", "file holding the front-door mode, read at start instead of --front-door-mode")
 	f.StringVar(&cfg.acmeServingCertFile, "acme-serving-cert-file", "", "serving-leaf PEM nginx presents in acme front-door mode; used instead of --serving-cert-file when --front-door-mode-file reads acme")
 	bindRoutingFlags(f, &cfg.routing)
@@ -117,6 +123,9 @@ func run(ctx context.Context, cfg config) error {
 	}
 	if cfg.establishRate <= 0 || cfg.establishBurst <= 0 {
 		return errors.New("--establish-rate and --establish-burst must be positive")
+	}
+	if err := checkRelayFlags(cfg); err != nil {
+		return err
 	}
 	taURL, fromNode, err := cmdsutil.ResolveTAURL(workloadclaims.TAAddressPath, cfg.routing.taURL)
 	if err != nil {
@@ -165,6 +174,13 @@ func run(ctx context.Context, cfg config) error {
 		EstablishRate:        rate.Limit(cfg.establishRate),
 		EstablishBurst:       cfg.establishBurst,
 	}
+	if cfg.relayPort != 0 {
+		identity, err := memberCredentials()
+		if err != nil {
+			return err
+		}
+		srvCfg.Relay = &RelayConfig{Peers: cfg.relayPeers, Dial: routing.ReplicaDialer(identity.Credential)}
+	}
 	srv := NewServer(srvCfg)
 
 	addr := cfg.host + ":" + strconv.Itoa(cfg.port)
@@ -174,15 +190,38 @@ func run(ctx context.Context, cfg config) error {
 		ReadHeaderTimeout: cfg.readHeaderTimeout,
 	}
 
-	errc := make(chan error, 2)
+	errc := make(chan error, 3)
 	if err := engine.start(ctx, cfg.readHeaderTimeout, errc); err != nil {
 		return err
+	}
+	if cfg.relayPort != 0 {
+		relayAddr := ":" + strconv.Itoa(cfg.relayPort)
+		relaySrv := &http.Server{Addr: relayAddr, Handler: srv.RelayHandler(), ReadHeaderTimeout: cfg.readHeaderTimeout}
+		logger.Info("relay listener listening", "addr", relayAddr, "peers", cfg.relayPeers)
+		go func() { errc <- srv.ServeRelay(ctx, relaySrv) }()
 	}
 	logger.Info("LB browser-facing endpoints listening", "addr", addr)
 	go func() { errc <- srv.Serve(ctx, httpSrv) }()
 	err = <-errc
 	stop()
 	return err
+}
+
+// checkRelayFlags requires --relay-port and --relay-peers together.
+func checkRelayFlags(cfg config) error {
+	if cfg.relayPort < 0 || cfg.relayPort > 65535 {
+		return fmt.Errorf("--relay-port must be between 0 and 65535, got %d", cfg.relayPort)
+	}
+	if (cfg.relayPort == 0) != (cfg.relayPeers == "") {
+		return errors.New("--relay-port and --relay-peers go together: set both to relay, or neither")
+	}
+	if cfg.relayPeers == "" {
+		return nil
+	}
+	if _, port, err := net.SplitHostPort(cfg.relayPeers); err != nil || port == "" {
+		return fmt.Errorf("--relay-peers %q is not HOST:PORT", cfg.relayPeers)
+	}
+	return nil
 }
 
 // attestProvider checks the flags the attestation endpoints need and returns

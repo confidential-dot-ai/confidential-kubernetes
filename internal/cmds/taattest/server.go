@@ -233,13 +233,21 @@ type Config struct {
 	// is never cut off and a stalled one cannot hold tunnel budget. Defaults
 	// to defaultTunnelIOTimeout.
 	TunnelIOTimeout time.Duration
+	// Relay passes a tunnel request for a session another replica issued to
+	// that replica. nil refuses it as a session this replica does not hold.
+	Relay *RelayConfig
 }
 
 // Server serves the c8s-verify endpoints.
 type Server struct {
-	cfg              Config
-	log              *slog.Logger
-	routes           Router
+	cfg    Config
+	log    *slog.Logger
+	routes Router
+	tag    replicaTag
+	// peers and relay find and reach the other replicas; nil without
+	// Config.Relay.
+	peers            *peerSet
+	relay            *http.Client
 	measuredPolicies *armtls.Journal
 	// now is the service clock a tunnel request's timestamp may lead by
 	// overenc.MaxClockAheadSeconds.
@@ -299,10 +307,11 @@ func NewServer(cfg Config) *Server {
 	if cfg.EstablishBurst <= 0 {
 		cfg.EstablishBurst = defaultEstablishBurst
 	}
-	return &Server{
+	s := &Server{
 		cfg:              cfg,
 		log:              cfg.Logger,
 		routes:           cfg.Routes,
+		tag:              newReplicaTag(),
 		measuredPolicies: armtls.NewJournal(cfg.MeasuredPoliciesFile),
 		now:              time.Now,
 		establishLimiter: newLimiter(cfg.EstablishRate, cfg.EstablishBurst, clientBuckets),
@@ -317,6 +326,11 @@ func NewServer(cfg Config) *Server {
 		bindings:         cfg.Bindings,
 		published:        newPublication(cfg.Log),
 	}
+	if cfg.Relay != nil {
+		s.relay = relayClient(cfg.Relay.Dial)
+		s.peers = newPeerSet(cfg.Relay, s.tag, s.relay, s.log)
+	}
+	return s
 }
 
 func newLimiter(limit rate.Limit, burst, buckets int) *issuer.IPRateLimiter {
@@ -343,6 +357,9 @@ func (s *Server) Serve(ctx context.Context, httpSrv *http.Server) error {
 func (s *Server) maintain(ctx context.Context) {
 	for _, limiter := range []*issuer.IPRateLimiter{s.establishLimiter, s.sessionLimiter, s.clientLimiter} {
 		go limiter.EvictionLoop(ctx, s.evictEvery, s.idleAfter)
+	}
+	if s.peers != nil {
+		go s.peers.run(ctx)
 	}
 	ticker := time.NewTicker(s.sweepEvery)
 	defer ticker.Stop()
@@ -421,19 +438,23 @@ func (s *Server) perClient(next http.Handler) http.Handler {
 	return issuer.RateLimitBy(s.clientLimiter, clientKey, next)
 }
 
-// tunnelKey charges tunnel traffic to the session the sidecar issued. A
-// request naming no live session is charged to its client, so a caller cannot
-// name a bucket by inventing a session id.
+// tunnelKey charges tunnel traffic to the session the sidecar issued.
 func (s *Server) tunnelKey(r *http.Request) string {
+	return s.sessionBucket(r, clientKey(r))
+}
+
+// sessionBucket is the bucket of the live session r names, else client, so a
+// caller cannot name a bucket by inventing a session id.
+func (s *Server) sessionBucket(r *http.Request, client string) string {
 	id := r.Header.Get(sessionHeader)
 	if id == "" {
-		return clientKey(r)
+		return client
 	}
 	s.mu.Lock()
 	_, live := s.sessions[id]
 	s.mu.Unlock()
 	if !live {
-		return clientKey(r)
+		return client
 	}
 	return "session:" + id
 }
@@ -442,18 +463,36 @@ func (s *Server) tunnelKey(r *http.Request) string {
 // the loopback hop. A request whose peer is not loopback did not come through
 // the front door and is charged to its own address.
 func clientKey(r *http.Request) string {
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		host = r.RemoteAddr
-	}
-	if peer := net.ParseIP(host); peer == nil || !peer.IsLoopback() {
-		return ""
-	}
-	client := net.ParseIP(r.Header.Get("X-Real-IP"))
+	client := frontDoorClient(r)
 	if client == nil {
 		return ""
 	}
 	return "client:" + issuer.ClientPrefix(client.String())
+}
+
+// frontDoorClient is the address nginx recorded in X-Real-IP, nil for a
+// request that did not come through it.
+func frontDoorClient(r *http.Request) net.IP {
+	if peer := net.ParseIP(remoteHost(r)); peer == nil || !peer.IsLoopback() {
+		return nil
+	}
+	return net.ParseIP(r.Header.Get("X-Real-IP"))
+}
+
+// clientAddress is the address clientBucket charges r to.
+func clientAddress(r *http.Request) string {
+	if client := frontDoorClient(r); client != nil {
+		return client.String()
+	}
+	return remoteHost(r)
+}
+
+func remoteHost(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
 }
 
 // clientBucket names the bucket a request's per-client state is counted in,
@@ -583,12 +622,7 @@ func (s *Server) handleAttestPQ(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer clear(sharedSecret)
-	sessionID, err := overenc.GenerateSessionID()
-	if err != nil {
-		s.log.Error("generate session id", "error", err)
-		writeErr(w, http.StatusInternalServerError, types.ErrorCodeInternal, "session id generation failed")
-		return
-	}
+	sessionID := s.newSessionID()
 
 	reportData, proof, err := identity.bind(s.cfg.FrontDoorMode, xwingEK, xwingCT, sessionID, nonce, digest[:])
 	if err != nil {
@@ -997,31 +1031,32 @@ func (s *Server) refuseSession(w http.ResponseWriter, err error) {
 // accepts it into its session's replay window, forwards it by the applied
 // route manifest, and streams the sealed response back as the backend sends
 // it. Failures before the request authenticates are unsealed JSON errors;
-// after it, refusals are sealed.
+// after it, refusals are sealed. A request for a session another replica
+// issued is relayed to it.
 func (s *Server) handleTunnel(w http.ResponseWriter, r *http.Request) {
 	id := r.Header.Get(sessionHeader)
-	session, release, ok := s.admitTunnelSession(w, r, id)
+	session, ok := s.lookupSession(id)
+	if !ok {
+		if tag, relayed := s.ownerTag(id); relayed {
+			s.relayTunnel(w, r, id, tag)
+			return
+		}
+		refuseUnread(w, http.StatusUnauthorized, types.ErrorCodeChannelError, "no over-encryption session")
+		return
+	}
+	s.serveTunnel(w, r, id, session, clientBucket(r))
+}
+
+// serveTunnel serves a tunnel request on a session this replica holds,
+// charging its in-flight budget to client.
+func (s *Server) serveTunnel(w http.ResponseWriter, r *http.Request, id string, session *establishedSession, client string) {
+	rc, release, ok := s.admitTunnel(w, r, client)
 	if !ok {
 		return
 	}
+	// Runs first: the budget stays held until the response is on the wire.
 	defer release()
-	rc := http.NewResponseController(w)
-	if err := errors.Join(rc.SetReadDeadline(s.tunnelIODeadline()), rc.SetWriteDeadline(s.tunnelIODeadline())); err != nil {
-		s.log.Error("tunnel deadlines unsupported", "error", err)
-		writeErr(w, http.StatusInternalServerError, types.ErrorCodeInternal, "tunnel deadlines unsupported")
-		return
-	}
-	// Runs before release: the budget stays held until the response is on the
-	// wire. The write deadline would otherwise outlive this request on a
-	// kept-alive connection; net/http resets the read deadline itself.
-	defer func() {
-		// A slow upload may have outlived the first write deadline, and an
-		// unsealed refusal is written only now. A failed flush has no one
-		// left to tell.
-		_ = rc.SetWriteDeadline(s.tunnelIODeadline())
-		_ = rc.Flush()
-		_ = rc.SetWriteDeadline(time.Time{})
-	}()
+	defer s.endTunnelResponse(rc)
 
 	opened, ok := s.openTunnelRequest(w, r, rc, session.server)
 	if !ok {
@@ -1061,36 +1096,40 @@ func (s *Server) tunnelIODeadline() time.Time {
 	return time.Now().Add(s.cfg.TunnelIOTimeout)
 }
 
-// admitTunnelSession returns the acquired tunnel budget's release, non-nil
+// admitTunnel checks r's declared size, reserves its tunnel budget for client
+// and sets its I/O deadlines. It returns the budget's release, non-nil
 // whenever it admits.
-func (s *Server) admitTunnelSession(w http.ResponseWriter, r *http.Request, id string) (*establishedSession, func(), bool) {
-	// A refusal before the body is read closes the connection, so net/http
-	// does not wait on the unread body.
-	refuse := func(status int, code, msg string) {
-		w.Header().Set("Connection", "close")
-		writeErr(w, status, code, msg)
-	}
-	session, ok := s.lookupSession(id)
-	if !ok {
-		refuse(http.StatusUnauthorized, types.ErrorCodeChannelError, "no over-encryption session")
-		return nil, nil, false
-	}
+func (s *Server) admitTunnel(w http.ResponseWriter, r *http.Request, client string) (*http.ResponseController, func(), bool) {
 	if r.ContentLength > tunnelBodyLimit {
-		refuse(http.StatusRequestEntityTooLarge, types.ErrorCodeChannelError, "tunnel record exceeds 8 MiB; send a smaller request")
+		refuseUnread(w, http.StatusRequestEntityTooLarge, types.ErrorCodeChannelError, "tunnel record exceeds 8 MiB; send a smaller request")
 		return nil, nil, false
 	}
-	// Budget goes only to a request naming a live session. Anyone can open
-	// one, so the per-client share is what bounds a single client.
+	// Anyone can open a session, so the per-client share is what bounds a
+	// single client.
 	recordBytes := r.ContentLength
 	if recordBytes < 0 {
 		recordBytes = tunnelBodyLimit
 	}
-	release, ok := s.routes.Acquire(clientBucket(r), recordBytes)
+	release, ok := s.routes.Acquire(client, recordBytes)
 	if !ok {
-		refuse(http.StatusServiceUnavailable, types.ErrorCodeTunnelBusy, "too many tunnelled requests in flight")
+		refuseUnread(w, http.StatusServiceUnavailable, types.ErrorCodeTunnelBusy, "too many tunnelled requests in flight")
 		return nil, nil, false
 	}
-	return session, release, true
+	rc := http.NewResponseController(w)
+	if err := errors.Join(rc.SetReadDeadline(s.tunnelIODeadline()), rc.SetWriteDeadline(s.tunnelIODeadline())); err != nil {
+		release()
+		s.log.Error("tunnel deadlines unsupported", "error", err)
+		writeErr(w, http.StatusInternalServerError, types.ErrorCodeInternal, "tunnel deadlines unsupported")
+		return nil, nil, false
+	}
+	return rc, release, true
+}
+
+// refuseUnread answers before the request body is read and closes the
+// connection, so net/http does not wait on the unread body.
+func refuseUnread(w http.ResponseWriter, status int, code, msg string) {
+	w.Header().Set("Connection", "close")
+	writeErr(w, status, code, msg)
 }
 
 // openTunnelRequest authenticates the sealed request. Nothing is recorded:
