@@ -429,7 +429,7 @@ func TestSharedSessionHolders(t *testing.T) {
 					return
 				}
 				mu.Lock()
-				err = window.Accept(req.ID, req.Timestamp)
+				err = window.Accept(req.ID, req.Timestamp, req.Timestamp)
 				mu.Unlock()
 				if err != nil {
 					t.Errorf("Accept(%q) = %v, want nil", msg, err)
