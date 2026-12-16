@@ -175,7 +175,7 @@ Unsealed errors, for a request that did not authenticate:
 
 | Status and code | Meaning |
 |---|---|
-| 401 `channel_error` | No live session on any replica: attest again. |
+| 401 `channel_error` | No live session on any replica, or its owner has not answered for 30 s: attest again. |
 | 400 `channel_error` | The request fails authentication. |
 | 413 | The request is over 8 MiB. nginx refuses it with its own page, without the JSON envelope, whether or not it declares its length: act on the status. |
 | 429 | The session's rate (200 requests a second, bursts of 400) or its client's (400 a second, bursts of 800) is spent. The body is plain text. The router did not accept the request: back off and retry. |
