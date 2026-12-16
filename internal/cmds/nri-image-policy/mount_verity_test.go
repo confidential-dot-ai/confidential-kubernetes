@@ -20,7 +20,10 @@ const (
 	verityTestDestination = "/usr/bin/tool"
 )
 
-var testVerityDigest = strings.Repeat("b", 64)
+var (
+	testVerityDigest  = strings.Repeat("b", 64)
+	otherVerityDigest = strings.Repeat("a", 64)
+)
 
 // stubMeasurement replaces the kernel measurement for the test and counts the
 // calls that reach it.
@@ -71,6 +74,7 @@ func newTestVerityCheck() *verityCheck {
 		},
 		budget:     time.Minute,
 		digests:    map[verityTarget]string{},
+		incomplete: map[verityTarget]bool{},
 		unmeasured: map[string][]string{},
 	}
 }
@@ -211,9 +215,11 @@ func TestFSVerityDecidedAtStart(t *testing.T) {
 			p, _ := newCachedPlugin(&config{Policy: policyConfig{Mode: tc.mode}, Allowlist: allowlistConfig{Pull: pullConfig{URL: "https://cds"}}}, al)
 			p.SetReady()
 			p.inventory = newAdmissionInventory(t.TempDir())
+			p.verityDigests = newVerityDigestRecords(filepath.Join(t.TempDir(), "digests"))
 			pod := makePod("default", "pod")
 			pod.Uid = "pod-uid"
 			ctr := makeCtrWithImage(pod.Id, "app", "registry/repo@"+pushDigestB)
+			ctr.Id = strings.Repeat("c", 64)
 			ctr.Args = []string{"/bin/app"}
 			ctr.Mounts = []*api.Mount{{Type: "bind", Source: verityTestSource, Destination: verityTestDestination, Options: []string{"rbind", "ro"}}}
 			if err := p.ValidateContainerAdjustment(t.Context(), &api.ValidateContainerAdjustmentRequest{Pod: pod, Container: ctr}); err != nil {
@@ -223,6 +229,19 @@ func TestFSVerityDecidedAtStart(t *testing.T) {
 			err := p.StartContainer(context.Background(), pod, ctr)
 			if (err == nil) != tc.want {
 				t.Fatalf("StartContainer(%s) = %v, want admitted %t", tc.name, err, tc.want)
+			}
+			wantRecord := ""
+			if tc.want && tc.measure == nil {
+				wantRecord = tc.digest
+			}
+			if got, err := recordedVerityDigest(p.verityDigests, ctr.Id, verityTestDestination); err != nil || got != wantRecord {
+				t.Fatalf("StartContainer(%s) recorded digest %q, %v, want %q", tc.name, got, err, wantRecord)
+			}
+			if err := p.RemoveContainer(t.Context(), pod, ctr); err != nil {
+				t.Fatal(err)
+			}
+			if got, _ := recordedVerityDigest(p.verityDigests, ctr.Id, verityTestDestination); got != "" {
+				t.Fatalf("RemoveContainer(%s) kept the digest record %q", tc.name, got)
 			}
 			_, containers, _, _ := p.inventory.DigestsForSandbox(pod.Id)
 			if !tc.want || tc.measure != nil {
@@ -437,6 +456,7 @@ func verityEnforcingPlugin(t *testing.T, extra ...allowlist.MountRule) (*plugin,
 
 func verityCtr(pod *api.PodSandbox, state api.ContainerState, pid uint32) *api.Container {
 	ctr := makeCtrWithImage(pod.Id, "app", "registry/repo@"+pushDigestB)
+	ctr.Id = strings.Repeat("c", 64)
 	ctr.Args = []string{"/bin/app"}
 	ctr.State, ctr.Pid = state, pid
 	ctr.Mounts = []*api.Mount{{Type: "bind", Source: verityTestSource, Destination: verityTestDestination, Options: []string{"rbind", "ro"}}}
@@ -478,7 +498,9 @@ func TestExistingChecksMeasureFSVerity(t *testing.T) {
 			measure error
 			busy    bool
 			hang    bool
-			kept    bool
+			// record is the digest the start check recorded.
+			record string
+			kept   bool
 		}{
 			{name: "pinned digest", digest: testVerityDigest, kept: true},
 			{name: "other digest", digest: strings.Repeat("a", 64)},
@@ -488,6 +510,13 @@ func TestExistingChecksMeasureFSVerity(t *testing.T) {
 			{name: "no free worker", busy: true, kept: true},
 			{name: "overran the budget", hang: true, kept: true},
 			{name: "no process", noPID: true, kept: true},
+			{name: "process gone, recorded pinned digest", measure: errNotContainerInit, record: testVerityDigest, kept: true},
+			{name: "process gone, recorded other digest", measure: errNotContainerInit, record: otherVerityDigest},
+			{name: "overran, recorded other digest", hang: true, record: otherVerityDigest},
+			{name: "no free worker, recorded other digest", busy: true, record: otherVerityDigest},
+			{name: "no process, recorded pinned digest", noPID: true, record: testVerityDigest, kept: true},
+			{name: "no process, recorded other digest", noPID: true, record: otherVerityDigest},
+			{name: "measured other digest over a pinned record", digest: otherVerityDigest, record: testVerityDigest},
 		} {
 			t.Run(entry.name+"/"+tc.name, func(t *testing.T) {
 				pid := uint32(42)
@@ -513,6 +542,12 @@ func TestExistingChecksMeasureFSVerity(t *testing.T) {
 				p, killed := verityEnforcingPlugin(t)
 				pod := makePod("default", "pod")
 				ctr := verityCtr(pod, api.ContainerState_CONTAINER_RUNNING, pid)
+				if tc.record != "" {
+					p.verityDigests = newVerityDigestRecords(filepath.Join(t.TempDir(), "digests"))
+					if err := p.verityDigests.note(ctr.Id, [][]string{{verityTestDestination, tc.record}}); err != nil {
+						t.Fatal(err)
+					}
+				}
 				entry.check(t, p, pod, ctr)
 
 				if kept := len(*killed) == 0; kept != tc.kept {
@@ -528,7 +563,7 @@ func TestExistingChecksMeasureFSVerity(t *testing.T) {
 						recorded = m.VerityDigest
 					}
 				}
-				want := ""
+				want := tc.record
 				if tc.measure == nil && !tc.busy && !tc.hang && !tc.noPID {
 					want = tc.digest
 				}
@@ -575,17 +610,60 @@ func TestExistingChecksDeferOnlyUnmeasuredFiles(t *testing.T) {
 }
 
 // A container stopped before the enforcer connected, such as a completed init
-// container, has no process to measure; the startup check leaves it be.
+// container, has no process to measure; the startup check leaves it be, and
+// its record carries the digest its start check recorded, if any.
 func TestStartupCheckSparesStoppedFSVerityContainer(t *testing.T) {
-	calls := stubMeasurement(t, func(uint32, string, string) (string, error) { return testVerityDigest, nil })
-	p, killed := verityEnforcingPlugin(t)
+	for _, record := range []string{"", testVerityDigest} {
+		t.Run("record="+record, func(t *testing.T) {
+			calls := stubMeasurement(t, func(uint32, string, string) (string, error) { return testVerityDigest, nil })
+			p, killed := verityEnforcingPlugin(t)
+			p.SetReady()
+			pod := makePod("default", "pod")
+			ctr := verityCtr(pod, api.ContainerState_CONTAINER_STOPPED, 0)
+			p.verityDigests = newVerityDigestRecords(filepath.Join(t.TempDir(), "digests"))
+			if record != "" {
+				if err := p.verityDigests.note(ctr.Id, [][]string{{verityTestDestination, record}}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := p.Synchronize(t.Context(), []*api.PodSandbox{pod}, []*api.Container{ctr}); err != nil {
+				t.Fatal(err)
+			}
+			if len(*killed) != 0 || calls.Load() != 0 {
+				t.Fatalf("Synchronize(stopped) stopped %v after %d measurements, want none", *killed, calls.Load())
+			}
+			_, containers, _, _ := p.inventory.DigestsForSandbox(pod.Id)
+			if len(containers) != 1 || len(containers[0].Mounts) != 1 || containers[0].Mounts[0].VerityDigest != record {
+				t.Fatalf("Synchronize(stopped, recorded %q) inventory = %+v, want that digest", record, containers)
+			}
+		})
+	}
+}
+
+// The startup check removes the digest records of containers the runtime no
+// longer lists.
+func TestSynchronizeSweepsVerityDigestRecords(t *testing.T) {
+	stubMeasurement(t, func(uint32, string, string) (string, error) { return testVerityDigest, nil })
+	p, _ := verityEnforcingPlugin(t)
 	p.SetReady()
 	pod := makePod("default", "pod")
-	if _, err := p.Synchronize(t.Context(), []*api.PodSandbox{pod}, []*api.Container{verityCtr(pod, api.ContainerState_CONTAINER_STOPPED, 0)}); err != nil {
+	listed := verityCtr(pod, api.ContainerState_CONTAINER_RUNNING, 42)
+	gone := verityCtr(pod, api.ContainerState_CONTAINER_RUNNING, 43)
+	gone.Id = strings.Repeat("d", 64)
+	p.verityDigests = newVerityDigestRecords(filepath.Join(t.TempDir(), "digests"))
+	for _, ctr := range []*api.Container{listed, gone} {
+		if err := p.verityDigests.note(ctr.Id, [][]string{{verityTestDestination, testVerityDigest}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := p.Synchronize(t.Context(), []*api.PodSandbox{pod}, []*api.Container{listed}); err != nil {
 		t.Fatal(err)
 	}
-	if len(*killed) != 0 || calls.Load() != 0 {
-		t.Fatalf("Synchronize(stopped) stopped %v after %d measurements, want none", *killed, calls.Load())
+	if got, _ := recordedVerityDigest(p.verityDigests, listed.Id, verityTestDestination); got != testVerityDigest {
+		t.Fatalf("Synchronize removed the listed container's record, got %q", got)
+	}
+	if got, _ := recordedVerityDigest(p.verityDigests, gone.Id, verityTestDestination); got != "" {
+		t.Fatalf("Synchronize kept the unlisted container's record %q", got)
 	}
 }
 
@@ -597,7 +675,12 @@ func TestStartRefusesUnmeasuredFSVerity(t *testing.T) {
 	p.SetReady()
 	pod := makePod("default", "pod")
 	pod.Uid = "pod-uid"
-	if err := p.StartContainer(t.Context(), pod, verityCtr(pod, api.ContainerState_CONTAINER_CREATED, 42)); err == nil {
-		t.Fatal("StartContainer(unmeasured) admitted, want refused")
+	ctr := verityCtr(pod, api.ContainerState_CONTAINER_CREATED, 42)
+	p.verityDigests = newVerityDigestRecords(filepath.Join(t.TempDir(), "digests"))
+	if err := p.verityDigests.note(ctr.Id, [][]string{{verityTestDestination, testVerityDigest}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.StartContainer(t.Context(), pod, ctr); err == nil {
+		t.Fatal("StartContainer(unmeasured, pinned digest recorded) admitted, want refused")
 	}
 }

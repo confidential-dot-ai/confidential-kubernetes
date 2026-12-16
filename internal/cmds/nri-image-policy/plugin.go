@@ -72,6 +72,9 @@ type plugin struct {
 	// startRecords records the containers whose start waits on the start
 	// check (startrecords.go).
 	startRecords *grantRecords
+	// verityDigests records the fs-verity digests start checks measured
+	// (veritydigests.go).
+	verityDigests *grantRecords
 
 	// mesh is the mesh gate (meshgate.go), under the mesh policy the measured
 	// config carries.
@@ -183,6 +186,7 @@ func newPlugin(
 	p.capGrants = newCapabilityGrantRecords(CapabilityGrantDir)
 	p.nodeServiceGrants = newNodeServiceGrantRecords(NodeServiceGrantDir)
 	p.startRecords = newStartRecords(StartRecordDir)
+	p.verityDigests = newVerityDigestRecords(verityDigestDir)
 
 	s, err := stub.New(p, p.stubOptions(cfg)...)
 	if err != nil {
@@ -305,6 +309,7 @@ func (p *plugin) RemoveContainer(ctx context.Context, pod *api.PodSandbox, ctr *
 	p.capGrants.remove(ctr.GetId())
 	p.nodeServiceGrants.remove(ctr.GetId())
 	p.startRecords.remove(ctr.GetId())
+	p.verityDigests.remove(ctr.GetId())
 	if p.inventory != nil {
 		p.inventory.remove(ctr.GetId())
 	}
