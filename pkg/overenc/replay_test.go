@@ -103,6 +103,12 @@ func TestReplayWindowAccept(t *testing.T) {
 			wantRemembered: 2,
 		},
 		{
+			name:           "high at one window expires timestamp zero",
+			maxIDs:         8,
+			steps:          []step{{1, 120, nil}, {2, 0, ErrRequestReplayed}},
+			wantRemembered: 1,
+		},
+		{
 			name:           "uint64 maximum",
 			maxIDs:         8,
 			steps:          []step{{1, math.MaxUint64, nil}, {2, math.MaxUint64 - 119, nil}, {3, math.MaxUint64 - 120, ErrRequestReplayed}},
