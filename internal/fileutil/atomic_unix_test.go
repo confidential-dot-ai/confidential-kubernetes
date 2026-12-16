@@ -96,8 +96,8 @@ func TestWriteNewWriteFailureCleansUpFile(t *testing.T) {
 
 func TestWriteTempWriteFailureCleansUpFile(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("TMPDIR", dir) // inherited by the child
-	withZeroFileSizeLimit(t, dir, func(string) error {
+	withZeroFileSizeLimit(t, dir, func(dir string) error {
+		t.Setenv("TMPDIR", dir) // runs in the child, aimed at the parent's dir
 		if path, err := WriteTemp("c8s-fail-*.json", []byte("payload")); path != "" || !errors.Is(err, syscall.EFBIG) {
 			return fmt.Errorf("WriteTemp = (%q, %v), want empty path and EFBIG", path, err)
 		}
