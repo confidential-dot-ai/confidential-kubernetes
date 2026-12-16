@@ -1714,16 +1714,22 @@ func TestChartRendersRouterAttestSidecar(t *testing.T) {
 	}
 
 	// The protocol endpoints take 16k bodies. Tunnel records up to 8 MiB
-	// spill to a sized tmpfs, capped per client address only.
+	// spill to a sized tmpfs, capped per client address only. Tunnel
+	// responses stream; the protocol endpoints' are buffered.
 	cfg := renderedRouterNginxConfig(t, out)
 	protocol := cfg.location(t, "prefix", "/.well-known/c8s/")
 	tunnel := cfg.location(t, "exact", "/.well-known/c8s/tunnel")
-	for _, loc := range []*nginxBlock{protocol, tunnel} {
-		for _, name := range []string{"proxy_buffering", "proxy_request_buffering"} {
-			if got := loc.directives[name]; len(got) != 1 || !slices.Equal(got[0], []string{"on"}) {
-				t.Fatalf("%s = %v, want exactly on", name, got)
+	for loc, want := range map[*nginxBlock]map[string]string{
+		protocol: {"proxy_buffering": "on", "proxy_request_buffering": "on"},
+		tunnel:   {"proxy_buffering": "off", "proxy_request_buffering": "on", "proxy_http_version": "1.1"},
+	} {
+		for name, value := range want {
+			if got := loc.directives[name]; len(got) != 1 || !slices.Equal(got[0], []string{value}) {
+				t.Fatalf("%s = %v, want exactly %s", name, got, value)
 			}
 		}
+	}
+	for _, loc := range []*nginxBlock{protocol, tunnel} {
 		loc.assertDirective(t, "proxy_pass", "http://127.0.0.1:8800")
 		loc.assertDirective(t, "proxy_max_temp_file_size", "0")
 		loc.assertDirective(t, "proxy_read_timeout", "3630s")
