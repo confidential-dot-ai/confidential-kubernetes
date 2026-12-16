@@ -28,9 +28,13 @@ import (
 func operatorTA(t *testing.T, store *allowlist.Store, dir string) (url, keyPath string) {
 	t.Helper()
 	keyPath, key, _ := certtest.WriteOperatorKey(t, dir)
+	v := operatorauth.Verifier{Keys: []*ecdsa.PublicKey{&key.PublicKey}, ClockSkew: 30 * time.Second}
 	h := allowlist.Handler{
-		Store:             store,
-		WriteAuthorizer:   operatorauth.Verifier{Keys: []*ecdsa.PublicKey{&key.PublicKey}, ClockSkew: 30 * time.Second}.Authorize,
+		Store: store,
+		WriteAuthorizer: func(r *http.Request, body []byte) error {
+			_, err := v.AuthorizeIssuedAt(r, body)
+			return err
+		},
 		MaxWriteBodyBytes: 1 << 20,
 	}
 	mux := http.NewServeMux()

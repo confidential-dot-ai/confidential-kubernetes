@@ -104,7 +104,7 @@ func TestSignerVerifierRoundTrip(t *testing.T) {
 			t.Fatalf("authorize: %v", err)
 		}
 		v := Verifier{Keys: []*ecdsa.PublicKey{pub}, ClockSkew: 30 * time.Second}
-		if err := v.Authorize(reqWith(auth), body); err != nil {
+		if _, err := v.AuthorizeIssuedAt(reqWith(auth), body); err != nil {
 			t.Fatalf("verify (%s): %v", curve.Params().Name, err)
 		}
 	}
@@ -120,7 +120,7 @@ func TestVerifyAcceptsAnyPinnedKey(t *testing.T) {
 	body := []byte("body")
 	auth, _ := signer.Authorization(http.MethodPost, "/allowlist", body)
 	v := Verifier{Keys: []*ecdsa.PublicKey{pub1, pub2}}
-	if err := v.Authorize(reqWith(auth), body); err != nil {
+	if _, err := v.AuthorizeIssuedAt(reqWith(auth), body); err != nil {
 		t.Fatalf("expected token signed by a pinned key to verify: %v", err)
 	}
 }
@@ -133,7 +133,7 @@ func TestVerifyRejectsUnpinnedKey(t *testing.T) {
 	body := []byte("body")
 	auth, _ := signer.Authorization(http.MethodPost, "/allowlist", body)
 	v := Verifier{Keys: []*ecdsa.PublicKey{otherPub}}
-	if err := v.Authorize(reqWith(auth), body); err == nil {
+	if _, err := v.AuthorizeIssuedAt(reqWith(auth), body); err == nil {
 		t.Fatal("expected a token signed by an unpinned key to be rejected")
 	}
 }
@@ -147,7 +147,7 @@ func TestVerifyRejectsBodyMismatch(t *testing.T) {
 		t.Fatalf("authorize: %v", err)
 	}
 	v := Verifier{Keys: []*ecdsa.PublicKey{pub}}
-	if err := v.Authorize(reqWith(auth), []byte("tampered-body")); err == nil {
+	if _, err := v.AuthorizeIssuedAt(reqWith(auth), []byte("tampered-body")); err == nil {
 		t.Fatal("expected pbh mismatch to be rejected")
 	}
 }
@@ -168,7 +168,7 @@ func TestWithTTLBoundsValidity(t *testing.T) {
 	if err != nil {
 		t.Fatalf("authorize: %v", err)
 	}
-	if err := v.Authorize(reqWith(auth), body); err == nil {
+	if _, err := v.AuthorizeIssuedAt(reqWith(auth), body); err == nil {
 		t.Fatal("expected a token valid for an hour to be rejected")
 	}
 
@@ -176,7 +176,7 @@ func TestWithTTLBoundsValidity(t *testing.T) {
 	if err != nil {
 		t.Fatalf("authorize: %v", err)
 	}
-	if err := v.Authorize(reqWith(auth), body); err != nil {
+	if _, err := v.AuthorizeIssuedAt(reqWith(auth), body); err != nil {
 		t.Fatalf("expected a token valid for MaxTokenValidity to verify: %v", err)
 	}
 
@@ -193,7 +193,7 @@ func TestVerifyRejectsExpiredToken(t *testing.T) {
 	claims["exp"] = time.Now().Add(-5 * time.Minute).Unix()
 	auth := mintCustom(t, keyPEM, claims)
 	v := Verifier{Keys: []*ecdsa.PublicKey{pub}, ClockSkew: 30 * time.Second}
-	if err := v.Authorize(reqWith(auth), body); err == nil {
+	if _, err := v.AuthorizeIssuedAt(reqWith(auth), body); err == nil {
 		t.Fatal("expected expired token to be rejected")
 	}
 }
@@ -205,7 +205,7 @@ func TestVerifyRejectsMissingExpiration(t *testing.T) {
 	delete(claims, "exp")
 	auth := mintCustom(t, keyPEM, claims)
 	v := Verifier{Keys: []*ecdsa.PublicKey{pub}}
-	if err := v.Authorize(reqWith(auth), body); err == nil {
+	if _, err := v.AuthorizeIssuedAt(reqWith(auth), body); err == nil {
 		t.Fatal("expected token without exp to be rejected")
 	}
 }
@@ -220,7 +220,7 @@ func TestVerifyRejectsMissingIssuedAt(t *testing.T) {
 	delete(claims, "iat")
 	auth := mintCustom(t, keyPEM, claims)
 	v := Verifier{Keys: []*ecdsa.PublicKey{pub}}
-	if err := v.Authorize(reqWith(auth), body); err == nil {
+	if _, err := v.AuthorizeIssuedAt(reqWith(auth), body); err == nil {
 		t.Fatal("expected token without iat to be rejected")
 	}
 }
@@ -234,7 +234,7 @@ func TestVerifyRejectsExcessiveValidity(t *testing.T) {
 	claims["exp"] = time.Now().Add(10 * 365 * 24 * time.Hour).Unix()
 	auth := mintCustom(t, keyPEM, claims)
 	v := Verifier{Keys: []*ecdsa.PublicKey{pub}}
-	if err := v.Authorize(reqWith(auth), body); err == nil {
+	if _, err := v.AuthorizeIssuedAt(reqWith(auth), body); err == nil {
 		t.Fatal("expected token with exp-iat beyond MaxTokenValidity to be rejected")
 	}
 }
@@ -246,7 +246,7 @@ func TestVerifyRejectsMethodMismatch(t *testing.T) {
 	auth, _ := signer.Authorization(http.MethodDelete, "/allowlist", body)
 	v := Verifier{Keys: []*ecdsa.PublicKey{pub}}
 	// reqWith builds a POST; a token minted for DELETE must not authorize it.
-	if err := v.Authorize(reqWith(auth), body); err == nil {
+	if _, err := v.AuthorizeIssuedAt(reqWith(auth), body); err == nil {
 		t.Fatal("expected token bound to another method to be rejected")
 	}
 }
@@ -257,7 +257,7 @@ func TestVerifyRejectsPathMismatch(t *testing.T) {
 	body := []byte("body")
 	auth, _ := signer.Authorization(http.MethodPost, "/other", body)
 	v := Verifier{Keys: []*ecdsa.PublicKey{pub}}
-	if err := v.Authorize(reqWith(auth), body); err == nil {
+	if _, err := v.AuthorizeIssuedAt(reqWith(auth), body); err == nil {
 		t.Fatal("expected token bound to another path to be rejected")
 	}
 }
@@ -269,7 +269,7 @@ func TestVerifyRejectsMissingPBH(t *testing.T) {
 	delete(claims, claimPayloadBodyHash)
 	auth := mintCustom(t, keyPEM, claims)
 	v := Verifier{Keys: []*ecdsa.PublicKey{pub}}
-	if err := v.Authorize(reqWith(auth), body); err == nil {
+	if _, err := v.AuthorizeIssuedAt(reqWith(auth), body); err == nil {
 		t.Fatal("expected token without pbh to be rejected")
 	}
 }
@@ -285,7 +285,7 @@ func TestVerifyRejectsAlgNone(t *testing.T) {
 		t.Fatalf("mint alg:none token: %v", err)
 	}
 	v := Verifier{Keys: []*ecdsa.PublicKey{pub}}
-	if err := v.Authorize(reqWith("Bearer "+s), body); err == nil {
+	if _, err := v.AuthorizeIssuedAt(reqWith("Bearer "+s), body); err == nil {
 		t.Fatal("expected alg:none token to be rejected")
 	}
 }
@@ -302,7 +302,7 @@ func TestVerifyRejectsHMACWithPinnedKeyBytes(t *testing.T) {
 		t.Fatalf("mint HS256 token: %v", err)
 	}
 	v := Verifier{Keys: []*ecdsa.PublicKey{pub}}
-	if err := v.Authorize(reqWith("Bearer "+s), body); err == nil {
+	if _, err := v.AuthorizeIssuedAt(reqWith("Bearer "+s), body); err == nil {
 		t.Fatal("expected HS256 token keyed with the public key to be rejected")
 	}
 }
@@ -310,14 +310,14 @@ func TestVerifyRejectsHMACWithPinnedKeyBytes(t *testing.T) {
 func TestVerifyRejectsMissingToken(t *testing.T) {
 	_, pub := genKey(t, elliptic.P256())
 	v := Verifier{Keys: []*ecdsa.PublicKey{pub}}
-	if err := v.Authorize(reqWith(""), []byte("body")); err == nil {
+	if _, err := v.AuthorizeIssuedAt(reqWith(""), []byte("body")); err == nil {
 		t.Fatal("expected request without Authorization to be rejected")
 	}
 }
 
 func TestVerifyRejectsNoPinnedKeys(t *testing.T) {
 	var v Verifier
-	if err := v.Authorize(reqWith("Bearer x"), []byte("body")); err == nil {
+	if _, err := v.AuthorizeIssuedAt(reqWith("Bearer x"), []byte("body")); err == nil {
 		t.Fatal("expected an empty pinned-key set to reject every request")
 	}
 }
@@ -433,7 +433,7 @@ func TestVerifyAcceptsMaxValidityToken(t *testing.T) {
 	claims["exp"] = iat.Add(MaxTokenValidity).Unix()
 	auth := mintCustom(t, keyPEM, claims)
 	v := Verifier{Keys: []*ecdsa.PublicKey{pub}, ClockSkew: 30 * time.Second}
-	if err := v.Authorize(reqWith(auth), body); err != nil {
+	if _, err := v.AuthorizeIssuedAt(reqWith(auth), body); err != nil {
 		t.Fatalf("token with exp-iat == MaxTokenValidity rejected: %v", err)
 	}
 }
@@ -449,7 +449,7 @@ func TestVerifyRejectsZeroValidityToken(t *testing.T) {
 	claims["exp"] = now
 	auth := mintCustom(t, keyPEM, claims)
 	v := Verifier{Keys: []*ecdsa.PublicKey{pub}, ClockSkew: time.Minute}
-	if err := v.Authorize(reqWith(auth), body); err == nil {
+	if _, err := v.AuthorizeIssuedAt(reqWith(auth), body); err == nil {
 		t.Fatal("expected token with exp == iat to be rejected")
 	}
 }
@@ -463,7 +463,7 @@ func TestVerifyUnpinnedKeyErrorKeepsCause(t *testing.T) {
 	body := []byte("body")
 	auth, _ := signer.Authorization(http.MethodPost, "/allowlist", body)
 	v := Verifier{Keys: []*ecdsa.PublicKey{otherPub}}
-	err := v.Authorize(reqWith(auth), body)
+	_, err := v.AuthorizeIssuedAt(reqWith(auth), body)
 	if err == nil {
 		t.Fatal("expected rejection")
 	}
@@ -503,8 +503,8 @@ func TestVerifyStored(t *testing.T) {
 		}
 	}
 	r := reqWith("Bearer " + token)
-	if err := (Verifier{Keys: []*ecdsa.PublicKey{pub}}).Authorize(r, body); err == nil {
-		t.Error("Authorize accepted an expired token")
+	if _, err := (Verifier{Keys: []*ecdsa.PublicKey{pub}}).AuthorizeIssuedAt(r, body); err == nil {
+		t.Error("AuthorizeIssuedAt accepted an expired token")
 	}
 }
 
@@ -539,8 +539,8 @@ func TestVerifyRejectsAlgorithmOfOtherCurve(t *testing.T) {
 	if err := VerifyStored(keys, token, http.MethodPost, "/allowlist", body); err == nil || !strings.Contains(err.Error(), "does not match the P-256 key") {
 		t.Errorf("VerifyStored(ES384 under P-256) = %v, want the curve mismatch refused", err)
 	}
-	if err := (Verifier{Keys: keys}).Authorize(reqWith("Bearer "+token), body); err == nil {
-		t.Error("Authorize(ES384 under P-256) = nil, want error")
+	if _, err := (Verifier{Keys: keys}).AuthorizeIssuedAt(reqWith("Bearer "+token), body); err == nil {
+		t.Error("AuthorizeIssuedAt(ES384 under P-256) = nil, want error")
 	}
 }
 
@@ -599,8 +599,8 @@ func TestSignerTokensAreDistinct(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := (Verifier{Keys: []*ecdsa.PublicKey{pub}}).Authorize(reqWith(auth), body); err != nil {
-			t.Fatalf("Authorize = %v", err)
+		if _, err := (Verifier{Keys: []*ecdsa.PublicKey{pub}}).AuthorizeIssuedAt(reqWith(auth), body); err != nil {
+			t.Fatalf("AuthorizeIssuedAt = %v", err)
 		}
 		token := strings.TrimPrefix(auth, "Bearer ")
 		if err := VerifyStored([]*ecdsa.PublicKey{pub}, token, http.MethodPost, "/allowlist", body); err != nil {

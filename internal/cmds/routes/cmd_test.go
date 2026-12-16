@@ -58,7 +58,7 @@ func (f *fakeTA) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			f.beforePut(f)
 		}
 		body, _ := io.ReadAll(r.Body)
-		if err := (operatorauth.Verifier{Keys: f.keys}).Authorize(r, body); err != nil {
+		if _, err := (operatorauth.Verifier{Keys: f.keys}).AuthorizeIssuedAt(r, body); err != nil {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}

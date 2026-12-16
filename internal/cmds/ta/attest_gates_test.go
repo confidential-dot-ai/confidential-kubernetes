@@ -55,7 +55,7 @@ func retiringSidecarEnv(t *testing.T) (AttestHandler, *workloadclaims.SandboxTok
 			workloadLaunch(wlDigestA),
 			sidecarLaunch(wlDigestB, pkgallowlist.RoleMesh),
 		}},
-		key: signer.PublicKey(),
+		key: signerPublicKey(t, signer),
 	}
 	return h, signer
 }
@@ -66,7 +66,7 @@ func unallowlistedImageEnv(t *testing.T) (AttestHandler, *workloadclaims.Sandbox
 	h, signer := newSandboxTestEnv(t, stub.URL())
 	h.SandboxDigests = fakeDigests{
 		digests: map[string][]string{testSandboxID: {wlDigestA, wlDigestB}},
-		key:     signer.PublicKey(),
+		key:     signerPublicKey(t, signer),
 	}
 	return h, signer
 }

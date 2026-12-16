@@ -9,9 +9,6 @@ import (
 	"slices"
 )
 
-// KeySetDigestSize is the size of a KeySetDigest result.
-const KeySetDigestSize = sha256.Size
-
 // keySetDomain separates the operator-key-set digest preimage from any other
 // SHA-256 input. Shared by KeySetDigest and KeySetHash so the two are one
 // commitment in two encodings.

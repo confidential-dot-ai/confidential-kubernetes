@@ -45,6 +45,14 @@ func operatorSigner(t *testing.T) (*operatorauth.Signer, *ecdsa.PublicKey) {
 	return signer, &key.PublicKey
 }
 
+// verifierAuthorizer adapts operatorauth.Verifier to allowlist.WriteAuthorizer.
+func verifierAuthorizer(v operatorauth.Verifier) allowlist.WriteAuthorizer {
+	return func(r *http.Request, body []byte) error {
+		_, err := v.AuthorizeIssuedAt(r, body)
+		return err
+	}
+}
+
 // newRouteFixture mounts the route handler on the production router with the
 // production operator verifier, over store.
 func newRouteFixture(t *testing.T, store *allowlist.Store) *routeFixture {
@@ -57,7 +65,7 @@ func newRouteFixture(t *testing.T, store *allowlist.Store) *routeFixture {
 	}
 	signer, key := operatorSigner(t)
 	rogue, _ := operatorSigner(t)
-	authorize := operatorauth.Verifier{Keys: []*ecdsa.PublicKey{key}, ClockSkew: 30 * time.Second}.Authorize
+	authorize := verifierAuthorizer(operatorauth.Verifier{Keys: []*ecdsa.PublicKey{key}, ClockSkew: 30 * time.Second})
 	return &routeFixture{
 		router: newRouter(dependencies{
 			Routes:           routeHandler{Store: store, Authorize: authorize, MeshCA: meshCert},
@@ -284,7 +292,7 @@ func TestRoutePutWithoutOperatorKeys(t *testing.T) {
 	auth := sign(t, f.signer, http.MethodPut, routes.Path, b)
 	for name, authorize := range map[string]allowlist.WriteAuthorizer{
 		"nil":      nil,
-		"disabled": operatorauth.Verifier{}.Authorize,
+		"disabled": verifierAuthorizer(operatorauth.Verifier{}),
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := routeHandler{Store: store, Authorize: authorize, MeshCA: f.meshCA}

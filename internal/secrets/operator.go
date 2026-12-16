@@ -49,7 +49,7 @@ type PutResponse struct {
 // body, so a captured one cannot be replayed against another path or value.
 type OperatorHandler struct {
 	Store Store
-	// Authorize is operatorauth.Verifier.Authorize. Nil rejects every request.
+	// Authorize validates the operator token for the request. Nil rejects every request.
 	Authorize func(r *http.Request, body []byte) error
 	// MaxBodyBytes caps the request body; zero means DefaultMaxOperatorBodyBytes.
 	MaxBodyBytes int64

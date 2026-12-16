@@ -156,7 +156,7 @@ func (s *Signer) Authorization(method, path string, body []byte) (string, error)
 // Verifier authorizes an allowlist mutation by validating the operator token on
 // the request against a set of pinned operator public keys: signature, exp−iat
 // within MaxTokenValidity, htm/htu against the request's method and path, and
-// pbh against the body. It satisfies allowlist.WriteAuthorizer via Authorize.
+// pbh against the body.
 type Verifier struct {
 	// Keys are the pinned operator public keys; a token is authorized if it
 	// verifies under any one of them. An empty set rejects every request.
@@ -165,15 +165,9 @@ type Verifier struct {
 	ClockSkew time.Duration
 }
 
-// Authorize returns nil when the request carries a valid, body-bound operator
-// token signed by one of the pinned keys. Any failure returns a non-nil error
-// and the caller must reject the mutation.
-func (v Verifier) Authorize(r *http.Request, body []byte) error {
-	_, err := v.AuthorizeIssuedAt(r, body)
-	return err
-}
-
-// AuthorizeIssuedAt is Authorize, also returning the verified token's iat.
+// AuthorizeIssuedAt validates the request's body-bound operator token against
+// the pinned keys and returns its verified iat. Any failure returns a non-nil
+// error and the caller must reject the mutation.
 func (v Verifier) AuthorizeIssuedAt(r *http.Request, body []byte) (time.Time, error) {
 	tokenStr, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	if !ok || tokenStr == "" {

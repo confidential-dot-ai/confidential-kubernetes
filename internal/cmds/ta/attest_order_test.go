@@ -103,7 +103,7 @@ func TestAttest_UnissuedChallengeRefusedBeforeTokenAndEvidence(t *testing.T) {
 	h, signer := newSandboxTestEnv(t, stub.URL())
 	keyFetches := 0
 	h.SandboxDigests = countingDigests{
-		fakeDigests: fakeDigests{key: signer.PublicKey()},
+		fakeDigests: fakeDigests{key: signerPublicKey(t, signer)},
 		keyFetches:  &keyFetches,
 	}
 	csrPEM := sandboxCSR(t)
@@ -187,7 +187,7 @@ func TestAttest_SandboxToken_InventoryOutsideNodeRangesIsNotDialed(t *testing.T)
 	h, signer := newSandboxTestEnv(t, stub.URL())
 	keyFetches := 0
 	h.SandboxDigests = countingDigests{
-		fakeDigests: fakeDigests{key: signer.PublicKey()},
+		fakeDigests: fakeDigests{key: signerPublicKey(t, signer)},
 		keyFetches:  &keyFetches,
 	}
 	hosts, err := workloadclaims.ParseInventoryHosts([]string{"192.168.99.0/24"})

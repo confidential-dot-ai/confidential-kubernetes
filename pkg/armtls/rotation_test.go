@@ -252,8 +252,8 @@ func TestSwapReleasesWorkerFromPreviousProvider(t *testing.T) {
 			<-release
 			return nil, 0, ctx.Err()
 		})
-		var failures atomic.Int32
-		m := &CertManager{state: &certState{provider: blocked, onRotationFail: func() { failures.Add(1) }}}
+		logger := &countingLogger{}
+		m := &CertManager{state: &certState{provider: blocked, logger: logger}}
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		defer close(release)
@@ -267,8 +267,8 @@ func TestSwapReleasesWorkerFromPreviousProvider(t *testing.T) {
 		}
 		time.Sleep(2 * time.Second)
 		synctest.Wait()
-		if replacement.calls.Load() != 2 || failures.Load() != 0 {
-			t.Fatalf("replacement attempts = %d, rotation failures = %d", replacement.calls.Load(), failures.Load())
+		if warns := logger.countWarns("background certificate rotation failed"); replacement.calls.Load() != 2 || warns != 0 {
+			t.Fatalf("replacement attempts = %d, rotation failure warnings = %d", replacement.calls.Load(), warns)
 		}
 	})
 }

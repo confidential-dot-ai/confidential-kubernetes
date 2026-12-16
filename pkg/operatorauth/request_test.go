@@ -23,7 +23,7 @@ func TestNewRequestBinding(t *testing.T) {
 		if err != nil {
 			t.Error(err)
 		}
-		if err := verifier.Authorize(r, body); err != nil {
+		if _, err := verifier.AuthorizeIssuedAt(r, body); err != nil {
 			t.Errorf("verify received request: %v", err)
 			w.WriteHeader(http.StatusForbidden)
 		}
@@ -62,7 +62,7 @@ func TestNewRequestBinding(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if err := verifier.Authorize(req, body); err != nil {
+				if _, err := verifier.AuthorizeIssuedAt(req, body); err != nil {
 					t.Fatalf("verify replay body: %v", err)
 				}
 			}

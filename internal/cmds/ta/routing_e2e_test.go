@@ -48,7 +48,7 @@ func startE2ETA(t *testing.T, stub *mockapi.Stub, pin []byte, mesh *issuer.MeshC
 	router := newRouter(dependencies{
 		Routes: routeHandler{
 			Store:     inMemoryStore(t),
-			Authorize: operatorauth.Verifier{Keys: []*ecdsa.PublicKey{key}, ClockSkew: 30 * time.Second}.Authorize,
+			Authorize: verifierAuthorizer(operatorauth.Verifier{Keys: []*ecdsa.PublicKey{key}, ClockSkew: 30 * time.Second}),
 			MeshCA:    mesh.Current().CA.Cert,
 		},
 		OperatorKeysPEM:  pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}),

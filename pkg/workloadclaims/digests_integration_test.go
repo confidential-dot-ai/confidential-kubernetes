@@ -133,30 +133,30 @@ func TestDigestsCallbackOverTLS(t *testing.T) {
 	if err != nil {
 		t.Fatalf("InventoryKey: %v", err)
 	}
-	if !pub.Equal(signer.PublicKey()) {
+	if !pub.Equal(&signer.key.PublicKey) {
 		t.Fatal("identity route served a key that is not the signer's")
 	}
 
-	digests, err := c.Fetch(ctx, host, "sandbox-1")
+	got, err := c.FetchSandbox(ctx, host, "sandbox-1")
 	if err != nil {
-		t.Fatalf("Fetch: %v", err)
+		t.Fatalf("FetchSandbox: %v", err)
 	}
-	if len(digests) != 2 || digests[0] != digestA || digests[1] != digestB {
-		t.Fatalf("digests = %v", digests)
+	if len(got.Digests) != 2 || got.Digests[0] != digestA || got.Digests[1] != digestB {
+		t.Fatalf("digests = %v", got.Digests)
 	}
 
 	// A known sandbox with nothing recorded answers [], which Trust Authority treats as
 	// fail-closed rather than an empty pass.
-	empty, err := c.Fetch(ctx, host, "sandbox-2")
+	empty, err := c.FetchSandbox(ctx, host, "sandbox-2")
 	if err != nil {
-		t.Fatalf("Fetch empty: %v", err)
+		t.Fatalf("FetchSandbox empty: %v", err)
 	}
-	if len(empty) != 0 {
-		t.Fatalf("digests = %v, want none", empty)
+	if len(empty.Digests) != 0 {
+		t.Fatalf("digests = %v, want none", empty.Digests)
 	}
 
 	// An unknown sandbox is distinguishable from a transport failure.
-	if _, err := c.Fetch(ctx, host, "nosuchsandbox"); err != ErrSandboxUnknown {
+	if _, err := c.FetchSandbox(ctx, host, "nosuchsandbox"); err != ErrSandboxUnknown {
 		t.Fatalf("err = %v, want ErrSandboxUnknown", err)
 	}
 }
@@ -171,8 +171,8 @@ func TestDigestsClientIgnoresCallerSuppliedPort(t *testing.T) {
 	c, host := serveDigestsTLS(t, &fakeResolver{digests: map[string][]string{"sandbox-1": {digestA}}}, signer.PublicKeyDER())
 
 	// A host:port pair is not a host, and is refused before any dial.
-	if _, err := c.Fetch(context.Background(), host+":1", "sandbox-1"); err == nil {
-		t.Fatal("Fetch accepted a host:port and may have dialed a caller-chosen port")
+	if _, err := c.FetchSandbox(context.Background(), host+":1", "sandbox-1"); err == nil {
+		t.Fatal("FetchSandbox accepted a host:port and may have dialed a caller-chosen port")
 	}
 }
 
@@ -353,8 +353,8 @@ func TestDigestsClientTransportAndProtocolFailures(t *testing.T) {
 		t.Cleanup(func() { dialPort = prev })
 
 		c := &DigestsClient{http: &http.Client{Timeout: time.Second}}
-		if _, err := c.Fetch(context.Background(), ip.String(), "sandbox-1"); err == nil {
-			t.Fatal("Fetch succeeded against a closed port")
+		if _, err := c.FetchSandbox(context.Background(), ip.String(), "sandbox-1"); err == nil {
+			t.Fatal("FetchSandbox succeeded against a closed port")
 		}
 		if _, err := c.InventoryKey(context.Background(), ip.String()); err == nil {
 			t.Fatal("InventoryKey succeeded against a closed port")
@@ -364,8 +364,8 @@ func TestDigestsClientTransportAndProtocolFailures(t *testing.T) {
 	t.Run("inventory returns an error status", func(t *testing.T) {
 		resolver := &erroringResolver{}
 		c, host := serveDigestsTLS(t, resolver, []byte("identity"))
-		if _, err := c.Fetch(context.Background(), host, "sandbox-1"); err == nil {
-			t.Fatal("Fetch accepted a 500 from the inventory")
+		if _, err := c.FetchSandbox(context.Background(), host, "sandbox-1"); err == nil {
+			t.Fatal("FetchSandbox accepted a 500 from the inventory")
 		} else if errors.Is(err, ErrSandboxUnknown) {
 			t.Fatal("a resolver error was reported as an unknown sandbox")
 		}
@@ -424,7 +424,7 @@ func TestDigestsClientRejectsMalformedAnswers(t *testing.T) {
 		c, host := clientAgainst(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			_, _ = w.Write([]byte("not json"))
 		}))
-		if _, err := c.Fetch(ctx, host, "sandbox-1"); err == nil {
+		if _, err := c.FetchSandbox(ctx, host, "sandbox-1"); err == nil {
 			t.Fatal("accepted a non-JSON digests body")
 		}
 	})
@@ -493,11 +493,11 @@ func TestDigestsClientAnswersMustBeOneDocument(t *testing.T) {
 	padding := bytes.Repeat([]byte(" "), maxResponseBytes)
 
 	c, host := answering(t, append(bytes.Clone(digests), digests...))
-	if _, err := c.Fetch(t.Context(), host, "sandbox-1"); err == nil {
+	if _, err := c.FetchSandbox(t.Context(), host, "sandbox-1"); err == nil {
 		t.Fatal("accepted a digests body with a second document after it")
 	}
 	c, host = answering(t, append(bytes.Clone(digests), padding...))
-	if _, err := c.Fetch(t.Context(), host, "sandbox-1"); !errors.Is(err, readutil.ErrTooLarge) {
+	if _, err := c.FetchSandbox(t.Context(), host, "sandbox-1"); !errors.Is(err, readutil.ErrTooLarge) {
 		t.Fatalf("digests body past the cap = %v, want a refused read", err)
 	}
 	c, host = answering(t, append(bytes.Clone(identity), identity...))

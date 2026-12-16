@@ -726,7 +726,7 @@ func TestVerifyAttestationUnsupportedKey(t *testing.T) {
 	_, att := testKeyAndAttestation(t)
 	stub := mockapi.New(t)
 
-	_, err := VerifyAttestation("not-a-key", att, pinnedPolicy(stub.URL()), nil)
+	_, err := verifyOnline(att, "not-a-key", pinnedPolicy(stub.URL()), nil)
 	if err == nil || !strings.Contains(err.Error(), "compute expected REPORTDATA") {
 		t.Fatalf("got %v, want REPORTDATA computation error", err)
 	}

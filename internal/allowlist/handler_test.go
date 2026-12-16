@@ -81,10 +81,18 @@ func testAllowlistApp(t *testing.T) (http.Handler, *readiness.Checker, *operator
 	// tests exercise the same auth path a deployment runs.
 	wh := allowlist.Handler{
 		Store:           store,
-		WriteAuthorizer: operatorauth.Verifier{Keys: []*ecdsa.PublicKey{pub}, ClockSkew: 30 * time.Second}.Authorize,
+		WriteAuthorizer: verifierAuthorizer(operatorauth.Verifier{Keys: []*ecdsa.PublicKey{pub}, ClockSkew: 30 * time.Second}),
 	}
 
 	return allowlistTestRouter(wh, checker.Ready), &checker, signer
+}
+
+// verifierAuthorizer adapts operatorauth.Verifier to allowlist.WriteAuthorizer.
+func verifierAuthorizer(v operatorauth.Verifier) allowlist.WriteAuthorizer {
+	return func(r *http.Request, body []byte) error {
+		_, err := v.AuthorizeIssuedAt(r, body)
+		return err
+	}
 }
 
 // allowlistTestRouter mounts the allowlist routes on a chi router, as the Trust
@@ -470,7 +478,7 @@ func TestReplaceRejectsBodyOverConfiguredCap(t *testing.T) {
 	checker := readiness.NewChecker(asClient, 10*time.Second)
 	wh := allowlist.Handler{
 		Store:             store,
-		WriteAuthorizer:   operatorauth.Verifier{Keys: []*ecdsa.PublicKey{pub}, ClockSkew: 30 * time.Second}.Authorize,
+		WriteAuthorizer:   verifierAuthorizer(operatorauth.Verifier{Keys: []*ecdsa.PublicKey{pub}, ClockSkew: 30 * time.Second}),
 		MaxWriteBodyBytes: 64,
 	}
 	srv := httptest.NewServer(allowlistTestRouter(wh, checker.Ready))
