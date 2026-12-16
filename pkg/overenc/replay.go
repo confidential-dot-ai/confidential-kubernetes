@@ -38,8 +38,11 @@ type ReplayWindow struct {
 }
 
 // NewReplayWindow returns an empty window that remembers at most maxIDs
-// request IDs.
+// request IDs. It panics if maxIDs < 1, a bound that refuses every request.
 func NewReplayWindow(maxIDs int) *ReplayWindow {
+	if maxIDs < 1 {
+		panic(fmt.Sprintf("overenc: replay window bound %d, want at least 1", maxIDs))
+	}
 	return &ReplayWindow{
 		maxIDs:   maxIDs,
 		ids:      make(map[RequestID]struct{}),
