@@ -1,0 +1,677 @@
+package taattest
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/fxamacker/cbor/v2"
+
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/routing"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/overenc"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/routes"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/types"
+)
+
+// relayPeers is the name every test replica's peer set resolves.
+const relayPeers = "router-relay.test:9000"
+
+// relayNet stands in for the cluster: the addresses relayPeers resolves to,
+// and the listener each address reaches.
+type relayNet struct {
+	mu        sync.Mutex
+	listeners map[netip.Addr]string
+	answer    []netip.Addr
+}
+
+func newRelayNet() *relayNet {
+	return &relayNet{listeners: map[netip.Addr]string{}}
+}
+
+func (n *relayNet) lookup(context.Context, string) ([]netip.Addr, error) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return append([]netip.Addr(nil), n.answer...), nil
+}
+
+// dial reaches the listener behind addr's host, and refuses an address that
+// has none.
+func (n *relayNet) dial(ctx context.Context, network, addr string) (net.Conn, error) {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, err
+	}
+	n.mu.Lock()
+	listener, ok := n.listeners[netip.MustParseAddr(host)]
+	n.mu.Unlock()
+	if !ok {
+		return nil, errors.New("connection refused")
+	}
+	return (&net.Dialer{}).DialContext(ctx, network, listener)
+}
+
+// join puts listener at addr and in the answer.
+func (n *relayNet) join(addr netip.Addr, listener string) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.listeners[addr] = listener
+	n.answer = append(n.answer, addr)
+}
+
+// leave takes addr out of the answer.
+func (n *relayNet) leave(addr netip.Addr) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	for i, a := range n.answer {
+		if a == addr {
+			n.answer = append(n.answer[:i], n.answer[i+1:]...)
+			return
+		}
+	}
+}
+
+// relayRouter is testRouter recording each tunnel budget charge and holding
+// the count of reservations not yet released.
+type relayRouter struct {
+	testRouter
+	mu      sync.Mutex
+	charges []string
+	held    int
+	// refuse names a client whose charges are refused.
+	refuse string
+}
+
+func (r *relayRouter) Acquire(client string, _ int64) (func(), bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.charges = append(r.charges, client)
+	if client == r.refuse {
+		return nil, false
+	}
+	r.held++
+	return func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.held--
+	}, true
+}
+
+func (r *relayRouter) state() (charges []string, held int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]string(nil), r.charges...), r.held
+}
+
+// replica is one router replica: its server, front door and relay listener.
+type replica struct {
+	srv    *Server
+	router *relayRouter
+	public *httptest.Server
+	relay  *httptest.Server
+	addr   netip.Addr
+	// relayed counts the tunnel requests its relay listener received, and
+	// lookups its peer set's lookups.
+	relayed atomic.Int32
+	lookups atomic.Int32
+}
+
+// newReplica starts a replica at addr in n, forwarding to backend, and joins
+// it to n.
+func newReplica(t *testing.T, n *relayNet, addr string, backend backendFunc) *replica {
+	t.Helper()
+	identity := writeTestMeshIdentity(t)
+	r := &replica{addr: netip.MustParseAddr(addr)}
+	r.router = &relayRouter{testRouter: testRouter{State: testRoutes(t).State, backendFunc: backend}}
+	r.srv = NewServer(Config{
+		Routes:               r.router,
+		Evidence:             fixedEvidence{},
+		FrontDoorMode:        types.FrontDoorModeTA,
+		MeshIdentityCertFile: identity.certFile,
+		MeshIdentityKeyFile:  identity.keyFile,
+		MeshIdentityCAFile:   identity.caFile,
+		Bindings:             NewBindings(),
+		Relay: &RelayConfig{
+			Peers: relayPeers,
+			Dial:  n.dial,
+			Lookup: func(ctx context.Context, host string) ([]netip.Addr, error) {
+				r.lookups.Add(1)
+				return n.lookup(ctx, host)
+			},
+		},
+	})
+	r.srv.peers.every = time.Hour
+	r.srv.peers.gap = time.Millisecond
+	r.public = httptest.NewServer(r.srv.Handler())
+	t.Cleanup(r.public.Close)
+	relay := r.srv.RelayHandler()
+	r.relay = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path == relayTunnelPath {
+			r.relayed.Add(1)
+		}
+		relay.ServeHTTP(w, req)
+	}))
+	t.Cleanup(r.relay.Close)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	go r.srv.maintain(ctx)
+	n.join(r.addr, r.relay.Listener.Addr().String())
+	return r
+}
+
+// awaitRefresh returns once r's peer set has refreshed after the call.
+func (r *replica) awaitRefresh(t *testing.T) {
+	t.Helper()
+	if _, err := r.srv.peers.find(context.Background(), replicaTag{0xff, 0xff, 0xff, 0xff}); err != nil && !errors.Is(err, errNoOwner) && !errors.Is(err, errOwnerUnknown) {
+		t.Fatal(err)
+	}
+}
+
+// postAs posts a sealed tunnel body to base as the front door names client
+// tunnelClientIP.
+func postAs(ctx context.Context, t *testing.T, base, session string, body []byte) *http.Response {
+	t.Helper()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+tunnelEndpoint, bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set(sessionHeader, session)
+	req.Header.Set("Content-Type", "application/octet-stream")
+	req.Header.Set("X-Real-IP", tunnelClientIP)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { resp.Body.Close() })
+	return resp
+}
+
+func responseCode(t *testing.T, resp *http.Response) string {
+	t.Helper()
+	return decodeErr(t, resp).Error
+}
+
+// noBackend fails a test whose replica should forward nothing.
+func noBackend(t *testing.T) backendFunc {
+	return func(*http.Request, types.TunnelRequest) (routing.TunnelResponse, error) {
+		t.Error("a replica that does not own the session forwarded a request")
+		return respond(http.StatusInternalServerError, ""), nil
+	}
+}
+
+// TestRelayStreamsTheOwnersResponse: a request for replica A's session sent
+// to replica B is answered by A through the relay, and the client opens the
+// first body frame before A's backend sends the last.
+func TestRelayStreamsTheOwnersResponse(t *testing.T) {
+	n := newRelayNet()
+	body, backendWrites := io.Pipe()
+	a := newReplica(t, n, "192.0.2.1", func(*http.Request, types.TunnelRequest) (routing.TunnelResponse, error) {
+		return routing.TunnelResponse{Head: types.TunnelResponseHead{Status: http.StatusOK}, Body: body}, nil
+	})
+	b := newReplica(t, n, "192.0.2.2", noBackend(t))
+	holder, session := establishSession(t, a.public.URL, testNonce(t))
+	sealed := sealTunnelRequest(t, holder, types.TunnelRequest{Method: "GET", Path: "/events"})
+	go func() { _, _ = backendWrites.Write([]byte("data: one\n\n")) }()
+
+	resp := postAs(context.Background(), t, b.public.URL, session, sealed.Body)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("relayed tunnel status = %d, want 200", resp.StatusCode)
+	}
+	head, rest, err := sealed.OpenResponse(resp.Body)
+	if err != nil {
+		t.Fatalf("OpenResponse() = %v", err)
+	}
+	var h types.TunnelResponseHead
+	if err := cbor.Unmarshal(head, &h); err != nil || h.Status != http.StatusOK {
+		t.Fatalf("response head = %+v, %v, want status 200", h, err)
+	}
+	first := make([]byte, len("data: one\n\n"))
+	if _, err := io.ReadFull(rest, first); err != nil || string(first) != "data: one\n\n" {
+		t.Fatalf("first event = %q, %v, want it before the backend ends", first, err)
+	}
+	go func() {
+		_, _ = backendWrites.Write([]byte("data: two\n\n"))
+		backendWrites.Close()
+	}()
+	if tail, err := io.ReadAll(rest); err != nil || string(tail) != "data: two\n\n" {
+		t.Fatalf("rest of the stream = %q, %v, want the second event", tail, err)
+	}
+	if got := a.relayed.Load(); got != 1 {
+		t.Fatalf("A's relay listener received %d requests, want 1", got)
+	}
+}
+
+// TestRelayedRequestSharesTheReplayWindow: a sealed request accepted by its
+// owner is refused as a replay when it comes again through another replica.
+func TestRelayedRequestSharesTheReplayWindow(t *testing.T) {
+	n := newRelayNet()
+	a := newReplica(t, n, "192.0.2.1", echoBackend)
+	b := newReplica(t, n, "192.0.2.2", noBackend(t))
+	holder, session := establishSession(t, a.public.URL, testNonce(t))
+	sealed := sealTunnelRequest(t, holder, types.TunnelRequest{Method: "GET", Path: "/"})
+
+	if resp := postAs(context.Background(), t, a.public.URL, session, sealed.Body); resp.StatusCode != http.StatusOK {
+		t.Fatalf("first copy status = %d, want 200", resp.StatusCode)
+	}
+	resp := postAs(context.Background(), t, b.public.URL, session, sealed.Body)
+	if resp.StatusCode != http.StatusBadRequest || responseCode(t, resp) != types.ErrorCodeRequestReplayed {
+		t.Fatalf("relayed copy = %d, want 400 %s", resp.StatusCode, types.ErrorCodeRequestReplayed)
+	}
+}
+
+// TestRelayListenerRefusesASessionItDoesNotHold: a relayed request for a
+// session the owner does not hold gets 401 and goes no further, even when
+// its tag names another replica.
+func TestRelayListenerRefusesASessionItDoesNotHold(t *testing.T) {
+	n := newRelayNet()
+	a := newReplica(t, n, "192.0.2.1", noBackend(t))
+	b := newReplica(t, n, "192.0.2.2", noBackend(t))
+	b.awaitRefresh(t)
+
+	for name, tag := range map[string]replicaTag{"its own tag": a.srv.tag, "another replica's tag": b.srv.tag} {
+		t.Run(name, func(t *testing.T) {
+			req, err := http.NewRequest(http.MethodPost, a.relay.URL+relayTunnelPath, strings.NewReader("sealed"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set(sessionHeader, sessionIDWithTag(t, tag))
+			req.Header.Set("X-Real-IP", tunnelClientIP)
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode != http.StatusUnauthorized || responseCode(t, resp) != types.ErrorCodeChannelError {
+				t.Fatalf("relayed request = %d, want 401 %s", resp.StatusCode, types.ErrorCodeChannelError)
+			}
+		})
+	}
+	if got := b.relayed.Load(); got != 0 {
+		t.Fatalf("B's relay listener received %d requests, want none", got)
+	}
+}
+
+// sessionIDWithTag is a well-formed session ID tag issued.
+func sessionIDWithTag(t *testing.T, tag replicaTag) string {
+	t.Helper()
+	id := make([]byte, overenc.SessionIDBytes)
+	copy(id, tag[:])
+	copy(id[replicaTagBytes:], testNonce(t))
+	return base64.RawURLEncoding.EncodeToString(id)
+}
+
+// TestRelayRefusesSessionsNoReplicaOwns pins the answers to a session this
+// replica does not hold and no known peer does.
+func TestRelayRefusesSessionsNoReplicaOwns(t *testing.T) {
+	tests := []struct {
+		name       string
+		session    func(self *replica) string
+		silentPeer bool
+		wantStatus int
+		wantCode   string
+	}{
+		{
+			name:       "own tag",
+			session:    func(self *replica) string { return sessionIDWithTag(t, self.srv.tag) },
+			wantStatus: http.StatusUnauthorized,
+			wantCode:   types.ErrorCodeChannelError,
+		},
+		{
+			name:       "malformed session ID",
+			session:    func(*replica) string { return "not-a-session" },
+			wantStatus: http.StatusUnauthorized,
+			wantCode:   types.ErrorCodeChannelError,
+		},
+		{
+			name:       "no peer has the tag, every tag known",
+			session:    func(*replica) string { return sessionIDWithTag(t, replicaTag{1, 2, 3, 4}) },
+			wantStatus: http.StatusUnauthorized,
+			wantCode:   types.ErrorCodeChannelError,
+		},
+		{
+			name:       "no known peer has the tag, one peer silent",
+			session:    func(*replica) string { return sessionIDWithTag(t, replicaTag{1, 2, 3, 4}) },
+			silentPeer: true,
+			wantStatus: http.StatusServiceUnavailable,
+			wantCode:   types.ErrorCodeTunnelBusy,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			n := newRelayNet()
+			self := newReplica(t, n, "192.0.2.1", noBackend(t))
+			newReplica(t, n, "192.0.2.2", noBackend(t))
+			if tc.silentPeer {
+				n.mu.Lock()
+				n.answer = append(n.answer, netip.MustParseAddr("192.0.2.9"))
+				n.mu.Unlock()
+			}
+
+			resp := postAs(context.Background(), t, self.public.URL, tc.session(self), []byte("sealed"))
+			if resp.StatusCode != tc.wantStatus || responseCode(t, resp) != tc.wantCode {
+				t.Fatalf("tunnel = %d, want %d %s", resp.StatusCode, tc.wantStatus, tc.wantCode)
+			}
+		})
+	}
+}
+
+// TestRelayForgetsAPeerThatLeft: once a peer leaves the peer set, a request
+// for its tag gets 401, not 503.
+func TestRelayForgetsAPeerThatLeft(t *testing.T) {
+	n := newRelayNet()
+	a := newReplica(t, n, "192.0.2.1", echoBackend)
+	b := newReplica(t, n, "192.0.2.2", noBackend(t))
+	holder, session := establishSession(t, a.public.URL, testNonce(t))
+	if resp := postAs(context.Background(), t, b.public.URL, session, sealTunnelRequest(t, holder, types.TunnelRequest{Method: "GET", Path: "/"}).Body); resp.StatusCode != http.StatusOK {
+		t.Fatalf("relayed tunnel status = %d, want 200", resp.StatusCode)
+	}
+
+	n.leave(a.addr)
+	b.awaitRefresh(t)
+
+	resp := postAs(context.Background(), t, b.public.URL, session, sealTunnelRequest(t, holder, types.TunnelRequest{Method: "GET", Path: "/"}).Body)
+	if resp.StatusCode != http.StatusUnauthorized || responseCode(t, resp) != types.ErrorCodeChannelError {
+		t.Fatalf("tunnel after the owner left = %d, want 401 %s", resp.StatusCode, types.ErrorCodeChannelError)
+	}
+}
+
+// TestRelayFindsAPeerThatJustAppeared: a tag miss refreshes the peer set once
+// and relays to the replica the refresh found.
+func TestRelayFindsAPeerThatJustAppeared(t *testing.T) {
+	n := newRelayNet()
+	b := newReplica(t, n, "192.0.2.2", noBackend(t))
+	b.awaitRefresh(t)
+	before := b.lookups.Load()
+
+	a := newReplica(t, n, "192.0.2.1", echoBackend)
+	holder, session := establishSession(t, a.public.URL, testNonce(t))
+	resp := postAs(context.Background(), t, b.public.URL, session, sealTunnelRequest(t, holder, types.TunnelRequest{Method: "GET", Path: "/"}).Body)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("relayed tunnel status = %d, want 200", resp.StatusCode)
+	}
+	if got := b.lookups.Load() - before; got != 1 {
+		t.Fatalf("B's lookups for the miss = %d, want 1", got)
+	}
+}
+
+// TestRelayClientAddressIsTheFrontDoors: the public tunnel path charges a
+// request to the address the router recorded, whatever headers it carries;
+// only the relay listener reads X-Real-IP from a non-loopback peer, and the
+// public listener does not serve the relay route.
+func TestRelayClientAddressIsTheFrontDoors(t *testing.T) {
+	budget := &budgetRouter{full: true}
+	srv := newTunnelServer(t, budget)
+	srv.bindings = NewBindings()
+	req := tunnelRequest(liveSession, strings.NewReader("record"))
+	req.RemoteAddr = "192.0.2.50:4000"
+	req.Header.Set("X-Real-IP", tunnelClientIP)
+	srv.Handler().ServeHTTP(httptest.NewRecorder(), req)
+	if len(budget.charges) != 1 || budget.charges[0].client != "addr:192.0.2.50" {
+		t.Fatalf("charges = %+v, want one to addr:192.0.2.50", budget.charges)
+	}
+
+	w := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodPost, relayTunnelPath, strings.NewReader("record")))
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("public POST %s = %d, want 404", relayTunnelPath, w.Code)
+	}
+}
+
+// TestRelayFailures maps the ways a relay to a known owner fails.
+func TestRelayFailures(t *testing.T) {
+	tests := []struct {
+		name       string
+		owner      http.HandlerFunc
+		wantStatus int
+		wantCode   string
+	}{
+		{
+			name:       "owner refuses connections",
+			wantStatus: http.StatusServiceUnavailable,
+			wantCode:   types.ErrorCodeTunnelBusy,
+		},
+		{
+			name: "owner closes before answering",
+			owner: func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.Copy(io.Discard, r.Body)
+				conn, _, err := http.NewResponseController(w).Hijack()
+				if err == nil {
+					conn.Close()
+				}
+			},
+			wantStatus: http.StatusBadGateway,
+			wantCode:   types.ErrorCodeRelayFailed,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			n := newRelayNet()
+			b := newReplica(t, n, "192.0.2.2", noBackend(t))
+			ownerTag := replicaTag{9, 9, 9, 9}
+			owner := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == relayTagPath {
+					writeJSON(w, http.StatusOK, tagResponse{Tag: ownerTag.String()})
+					return
+				}
+				tc.owner(w, r)
+			}))
+			t.Cleanup(owner.Close)
+			n.join(netip.MustParseAddr("192.0.2.1"), owner.Listener.Addr().String())
+			b.awaitRefresh(t)
+			if tc.owner == nil {
+				owner.Close()
+			}
+
+			resp := postAs(context.Background(), t, b.public.URL, sessionIDWithTag(t, ownerTag), []byte("sealed"))
+			if resp.StatusCode != tc.wantStatus || responseCode(t, resp) != tc.wantCode {
+				t.Fatalf("relayed tunnel = %d, want %d %s", resp.StatusCode, tc.wantStatus, tc.wantCode)
+			}
+			if _, held := b.router.state(); held != 0 {
+				t.Fatalf("B holds %d tunnel reservations after the answer, want 0", held)
+			}
+		})
+	}
+}
+
+// TestRelayClientDisconnectCancelsTheOwner: a client that leaves mid-stream
+// cancels the owner's backend request and both replicas release its budget.
+func TestRelayClientDisconnectCancelsTheOwner(t *testing.T) {
+	n := newRelayNet()
+	cancelled := make(chan struct{})
+	a := newReplica(t, n, "192.0.2.1", func(outer *http.Request, _ types.TunnelRequest) (routing.TunnelResponse, error) {
+		body, w := io.Pipe()
+		go func() {
+			for {
+				select {
+				case <-outer.Context().Done():
+					close(cancelled)
+					w.CloseWithError(outer.Context().Err())
+					return
+				case <-time.After(10 * time.Millisecond):
+					if _, err := w.Write([]byte("data: tick\n\n")); err != nil {
+						return
+					}
+				}
+			}
+		}()
+		return routing.TunnelResponse{Head: types.TunnelResponseHead{Status: http.StatusOK}, Body: body}, nil
+	})
+	b := newReplica(t, n, "192.0.2.2", noBackend(t))
+	holder, session := establishSession(t, a.public.URL, testNonce(t))
+	sealed := sealTunnelRequest(t, holder, types.TunnelRequest{Method: "GET", Path: "/events"})
+
+	ctx, leave := context.WithCancel(context.Background())
+	resp := postAs(ctx, t, b.public.URL, session, sealed.Body)
+	_, rest, err := sealed.OpenResponse(resp.Body)
+	if err != nil {
+		t.Fatalf("OpenResponse() = %v", err)
+	}
+	if _, err := io.ReadFull(rest, make([]byte, len("data: tick\n\n"))); err != nil {
+		t.Fatalf("first event: %v", err)
+	}
+	leave()
+
+	select {
+	case <-cancelled:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the owner's backend request was not cancelled")
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		_, heldA := a.router.state()
+		_, heldB := b.router.state()
+		if heldA == 0 && heldB == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("reservations held after the client left: A %d, B %d, want 0", heldA, heldB)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// TestRelayListenerServesOnlyTheRelay: the relay listener answers 404 to every
+// handshake, publication and front-door path.
+func TestRelayListenerServesOnlyTheRelay(t *testing.T) {
+	n := newRelayNet()
+	a := newReplica(t, n, "192.0.2.1", noBackend(t))
+	for _, path := range []struct{ method, path string }{
+		{http.MethodPost, wellKnownPrefix + "/attest-pq"},
+		{http.MethodGet, wellKnownPrefix + "/attest-pq"},
+		{http.MethodGet, wellKnownPrefix + "/attest-lb"},
+		{http.MethodPost, tunnelEndpoint},
+		{http.MethodGet, routes.PublicationPath},
+		{http.MethodGet, logPath},
+		{http.MethodGet, caEvidencePath},
+		{http.MethodGet, "/readyz"},
+		{http.MethodGet, "/healthz"},
+	} {
+		req, err := http.NewRequest(path.method, a.relay.URL+path.path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusNotFound {
+			t.Errorf("%s %s on the relay listener = %d, want 404", path.method, path.path, resp.StatusCode)
+		}
+	}
+}
+
+// TestRelayOwnerChargesTheForwardedClient: both replicas charge a relayed
+// request to the client the front door named, and the owner's in-flight bound
+// for that client refuses it.
+func TestRelayOwnerChargesTheForwardedClient(t *testing.T) {
+	n := newRelayNet()
+	a := newReplica(t, n, "192.0.2.1", echoBackend)
+	b := newReplica(t, n, "192.0.2.2", noBackend(t))
+	holder, session := establishSession(t, a.public.URL, testNonce(t))
+	client := "client:" + tunnelClientIP
+
+	if resp := postAs(context.Background(), t, b.public.URL, session, sealTunnelRequest(t, holder, types.TunnelRequest{Method: "GET", Path: "/"}).Body); resp.StatusCode != http.StatusOK {
+		t.Fatalf("relayed tunnel status = %d, want 200", resp.StatusCode)
+	}
+	for name, r := range map[string]*replica{"owner": a, "relaying replica": b} {
+		if charges, _ := r.router.state(); len(charges) != 1 || charges[0] != client {
+			t.Errorf("%s charges = %v, want one to %s", name, charges, client)
+		}
+	}
+
+	a.router.mu.Lock()
+	a.router.refuse = client
+	a.router.mu.Unlock()
+	resp := postAs(context.Background(), t, b.public.URL, session, sealTunnelRequest(t, holder, types.TunnelRequest{Method: "GET", Path: "/"}).Body)
+	if resp.StatusCode != http.StatusServiceUnavailable || responseCode(t, resp) != types.ErrorCodeTunnelBusy {
+		t.Fatalf("relayed tunnel over the owner's bound = %d, want 503 %s", resp.StatusCode, types.ErrorCodeTunnelBusy)
+	}
+}
+
+// TestSessionIDsCarryTheReplicaTag: every session a replica issues starts with
+// its tag.
+func TestSessionIDsCarryTheReplicaTag(t *testing.T) {
+	n := newRelayNet()
+	a := newReplica(t, n, "192.0.2.1", echoBackend)
+	for range 3 {
+		_, session := establishSession(t, a.public.URL, testNonce(t))
+		raw, err := base64.RawURLEncoding.DecodeString(session)
+		if err != nil || len(raw) != overenc.SessionIDBytes || !bytes.HasPrefix(raw, a.srv.tag[:]) {
+			t.Fatalf("session ID %x, %v, want %d bytes starting with %s", raw, err, overenc.SessionIDBytes, a.srv.tag)
+		}
+	}
+}
+
+// TestRelayOffKeepsTheLoneReplica: without a relay a session another replica
+// issued gets 401, as before.
+func TestRelayOffKeepsTheLoneReplica(t *testing.T) {
+	srv := newTunnelServer(t, &budgetRouter{})
+	srv.bindings = NewBindings()
+	if srv.peers != nil {
+		t.Fatal("a server without Relay has a peer set")
+	}
+	w := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w, tunnelRequest(sessionIDWithTag(t, replicaTag{1, 2, 3, 4}), strings.NewReader("record")))
+	if w.Code != http.StatusUnauthorized || refusalCode(t, w) != types.ErrorCodeChannelError {
+		t.Fatalf("tunnel = %d %q, want 401 %s", w.Code, w.Body, types.ErrorCodeChannelError)
+	}
+}
+
+func TestParseReplicaTag(t *testing.T) {
+	tests := []struct {
+		name    string
+		in      string
+		want    replicaTag
+		wantErr bool
+	}{
+		{name: "lower-case hex", in: "00ff10ab", want: replicaTag{0x00, 0xff, 0x10, 0xab}},
+		{name: "upper-case hex", in: "00FF10AB", wantErr: true},
+		{name: "short", in: "00ff10", wantErr: true},
+		{name: "long", in: "00ff10ab00", wantErr: true},
+		{name: "not hex", in: "00ff10zz", wantErr: true},
+		{name: "empty", in: "", wantErr: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := parseReplicaTag(tc.in)
+			if got != tc.want || (err != nil) != tc.wantErr {
+				t.Fatalf("parseReplicaTag(%q) = %s, %v, want %s, error %v", tc.in, got, err, tc.want, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestCheckRelayFlags(t *testing.T) {
+	tests := []struct {
+		name    string
+		port    int
+		peers   string
+		wantErr bool
+	}{
+		{name: "off", port: 0, peers: ""},
+		{name: "on", port: 8803, peers: "c8s-router-relay.c8s-router.svc.cluster.local:8803"},
+		{name: "port without peers", port: 8803, wantErr: true},
+		{name: "peers without port", peers: "relay:8803", wantErr: true},
+		{name: "peers without a port", port: 8803, peers: "relay", wantErr: true},
+		{name: "port out of range", port: 70000, peers: "relay:8803", wantErr: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := checkRelayFlags(config{relayPort: tc.port, relayPeers: tc.peers})
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("checkRelayFlags(%d, %q) = %v, want error %v", tc.port, tc.peers, err, tc.wantErr)
+			}
+		})
+	}
+}
