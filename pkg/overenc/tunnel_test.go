@@ -258,6 +258,12 @@ func TestResponseWriterOrder(t *testing.T) {
 	if wire.Len() != 0 {
 		t.Fatalf("oversized head wrote %d bytes, want 0", wire.Len())
 	}
+	if err := rw.writeFrame(nil, make([]byte, maxFramePlaintext+1), frameMore); !errors.Is(err, errFrameTooLarge) {
+		t.Fatalf("writeFrame(oversized) = %v, want %v", err, errFrameTooLarge)
+	}
+	if wire.Len() != 0 {
+		t.Fatalf("oversized frame wrote %d bytes, want 0", wire.Len())
+	}
 	if err := rw.WriteHead(make([]byte, maxFramePlaintext)); err != nil {
 		t.Fatalf("WriteHead(one full frame) = %v, want nil", err)
 	}
