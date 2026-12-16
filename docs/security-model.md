@@ -211,6 +211,12 @@ build, which `c8s measurements derive` turns into a measurements config
   about acceptance, and repeats a request by resending its sealed bytes, which
   the replay check refuses if a copy was accepted
   ([routes-evidence.md](routes-evidence.md#what-a-holder-concludes)).
+- **Read a session through another router replica**: a replica that relays a
+  tunnel request to the session's owner holds no session secret, so it can
+  drop, delay or misdirect the request but not read or change it. A mesh member
+  that reaches the relay port can submit sealed requests under any client
+  address, which moves only the limits they count against
+  ([routes-evidence.md](routes-evidence.md#relay-between-replicas)).
 - **Move a session after its handshake**: a session routes by the manifest and
   router allowlist digest that handshake bound, or by those an attest-pq
   request names; once neither holds the router answers 503 without forwarding

@@ -391,12 +391,15 @@ detectable only by pinning the route digest or the operator keys.
 - `--session-ttl` and `--session-max-age` (5 min and 5 h by default) bound an
   attest-pq session's idle time and lifetime; ta-attest refuses to start with a
   maximum age above 24 h. The bundle states both to clients.
-- An attest-pq session lives on the router replica that ran its handshake; any
-  other replica answers 401 `channel_error`. A load balancer in front of several
-  replicas cannot read the session ID, which travels inside TLS that nginx
-  terminates, so it can pin only by connection or client address. Holders that
-  share a session from different addresses must reach its replica another way,
-  for example through an address that names one replica. Tunnel responses
+- An attest-pq session lives on the router replica that ran its handshake, its
+  owner, and ends when that replica stops. Any other replica relays a tunnel
+  request for it to the owner over the mesh, so a load balancer needs no
+  stickiness ([routes-evidence.md](routes-evidence.md#relay-between-replicas)).
+  ta-attest finds the other replicas through `--relay-peers`, the headless
+  Service `<release>-router-relay`, and answers them on `--relay-port` (8803),
+  which a NetworkPolicy opens to router pods only. `--relay-port=0` turns the
+  relay off: another replica's session then gets 401 `channel_error`. The
+  charts run one router replica, so nothing is relayed. Tunnel responses
   stream, so `--backend-timeout` bounds a tunnelled request until its response
   ends ([routes-evidence.md](routes-evidence.md#the-attest-pq-tunnel)).
 - A router refuses, until it restarts, any revision below the highest it has
