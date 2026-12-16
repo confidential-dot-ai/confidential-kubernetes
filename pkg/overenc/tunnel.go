@@ -117,6 +117,10 @@ func checkSessionID(sessionID []byte) error {
 // Holder seals tunnel requests and opens their responses. A holder is anyone
 // with the session ID and request secret: it can read and forge all of the
 // session's traffic. A Holder is safe for concurrent use.
+//
+// The library sets no timer: the caller discards a Holder, and every copy of
+// its request secret, once it stops sending or the session ends, and no later
+// than the session's maximum age after it received the session.
 type Holder struct {
 	sessionID     []byte
 	requestSecret []byte
@@ -141,7 +145,7 @@ func NewHolder(sharedSecret, transcriptHash, sessionID []byte) (*Holder, error) 
 }
 
 // NewHolderFromSecret builds a holder from a session ID and a request secret
-// exported by [Holder.RequestSecret].
+// exported by [Holder.RequestSecret]. The discard duty of [Holder] applies.
 func NewHolderFromSecret(sessionID, requestSecret []byte) (*Holder, error) {
 	if err := checkSessionID(sessionID); err != nil {
 		return nil, err
@@ -153,7 +157,7 @@ func NewHolderFromSecret(sessionID, requestSecret []byte) (*Holder, error) {
 }
 
 // RequestSecret returns the secret that, with the session ID, lets another
-// sender use this session.
+// sender use this session. The receiver discards it as [Holder] requires.
 func (h *Holder) RequestSecret() []byte { return bytes.Clone(h.requestSecret) }
 
 // Exporter returns the session's channel-binding exporter, or nil for a holder
@@ -378,7 +382,9 @@ func (s *ServerSession) NewResponseWriter(w io.Writer, id RequestID) (*ResponseW
 }
 
 // ResponseWriter seals a response as frames: the head, then body frames, then
-// a final frame. Each frame reaches the underlying writer in one Write call,
+// a final frame. An empty body ends either with a final head
+// ([ResponseWriter.WriteHeadOnly]) or, when the caller learns it is empty only
+// after the head, with an empty final frame 1; holders accept both. Each frame reaches the underlying writer in one Write call,
 // so a writer that flushes per Write flushes per frame. A response abandoned
 // without [ResponseWriter.Finish] has no final frame, which the holder reports
 // as truncation. A ResponseWriter is not safe for concurrent use.

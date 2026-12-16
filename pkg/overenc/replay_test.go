@@ -118,3 +118,16 @@ func TestReplayWindowAccept(t *testing.T) {
 		})
 	}
 }
+
+func TestNewReplayWindowRejectsEmptyBound(t *testing.T) {
+	for _, maxIDs := range []int{0, -1} {
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Errorf("NewReplayWindow(%d) did not panic, want a panic", maxIDs)
+				}
+			}()
+			NewReplayWindow(maxIDs)
+		}()
+	}
+}
