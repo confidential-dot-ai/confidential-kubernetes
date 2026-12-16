@@ -119,10 +119,10 @@ func TestPatternRouteReachesTheAgentItsHostNames(t *testing.T) {
 	h, otherH := sha256.Sum256(doc), sha256.Sum256(otherDoc)
 	label := labelOf(doc)
 
-	agent := startBackend(t, "agent", issueAgentLeaf(t, f.mesh, "opencode", testDigest, h[:]))
-	impostor := startBackend(t, "impostor", issueAgentLeaf(t, f.mesh, "opencode", testDigest, otherH[:]))
-	unnamed := startBackend(t, "unnamed", issueLeaf(t, f.mesh, "opencode"))
-	wrongWorkload := startBackend(t, "wrong", issueAgentLeaf(t, f.mesh, "other", testDigest, h[:]))
+	agent := startAgentBackend(t, "agent", issueAgentLeaf(t, f.mesh, "opencode", testDigest, h[:]), 4096)
+	impostor := startAgentBackend(t, "impostor", issueAgentLeaf(t, f.mesh, "opencode", testDigest, otherH[:]), 4096)
+	unnamed := startAgentBackend(t, "unnamed", issueLeaf(t, f.mesh, "opencode"), 4096)
+	wrongWorkload := startAgentBackend(t, "wrong", issueAgentLeaf(t, f.mesh, "other", testDigest, h[:]), 4096)
 	web := startBackend(t, "web", issueLeaf(t, f.mesh, "web"))
 	f.apply(t, manifestSpec{
 		revision: 1,

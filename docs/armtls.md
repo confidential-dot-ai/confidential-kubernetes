@@ -219,8 +219,8 @@ the chain path alone. It accepts a peer only when the leaf chains to the mesh CA
 it holds at the current time, permits the purpose the peer's role needs
 (`serverAuth` for a server, `clientAuth` for a client), carries an ECDSA P-256
 or P-384 key, and carries exactly one well-formed sandbox-ID extension. Both
-roles require the ALPN protocol `c8s-mesh/1`, so no application byte moves on a
-peer that does not speak it. Either role may also decide on the identity the
+roles require a mesh ALPN protocol, `c8s-mesh/1` or its port form below, so no
+application byte moves on a peer that does not speak one. Either role may also decide on the identity the
 chain path read: the router's route authority, which holds the cluster's
 operator-signed route manifest, requires a route's backend to be the workload
 that manifest names, stamped under the allowlist digest on the router's own
@@ -228,6 +228,17 @@ leaf, or by name alone while that leaf carries no stamp
 ([operator.md](operator.md#route-manifest)), and for a pattern rule also
 carrying the agent's client document digest
 ([operator.md](operator.md#pattern-rules)).
+
+A mesh server also states which application port it delivers a connection to.
+For a connection captured for port `P`, it offers `c8s-mesh/1:P`, then
+`c8s-mesh/1`, and refuses a client that negotiates neither. `P` is in decimal
+with no leading zeros. Selecting `c8s-mesh/1:P` means the server delivers the
+connection's bytes, unchanged, to TCP port `P` on one of its pod's own
+addresses. A client that requires port `P` offers `c8s-mesh/1:P` alone and
+refuses any other result. The router requires it on every pattern route, for
+the port the pattern names. Pod-to-pod mesh clients and static workload routes
+require no port and negotiate `c8s-mesh/1`: the server delivers such a
+connection to the destination it captured, and nothing proves that port.
 
 ### No session resumption
 

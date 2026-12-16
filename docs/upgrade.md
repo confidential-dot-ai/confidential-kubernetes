@@ -148,6 +148,40 @@ reports for a pod match no entry, the TA issues the pod's next certificate
 without a workload name, so it gets no secret; a certificate issued before is
 not revoked.
 
+## Pattern routes need the new Pod image
+
+From this release, the router requires an agent's mesh endpoint to prove the
+port a [pattern rule](operator.md#pattern-rules) names
+([armtls.md](armtls.md#the-mesh-endpoint-profile)). A Pod image from an
+earlier release offers no such proof, so the new router answers 502 for every
+pattern route to it. The new Pod image still serves the previous router. Keep
+this order:
+
+1. Authorize the new release's Pod image in the TA's Pod image policy, beside
+   the image your Pods run now, and launch pod CVMs on it
+   ([pod-cvm-provider.md](pod-cvm-provider.md#platform-configuration)). A
+   policy change needs a new TA launch file and pin, a TA relaunch, and the
+   new pin on every client ([operator.md](operator.md#pod-cvm)).
+2. Recreate every Pod that a pattern routes to. Delete a Pod its controller
+   owns, and recreate a bare Pod from its source manifest. A running pod CVM
+   keeps the guest image it booted, so a Pod you do not recreate gets 502
+   under the new router. A label gets 404 from the time its Pod is deleted
+   until the replacement is Ready and publishes its annotations.
+3. Upgrade the router with [step 5](#5-run-the-upgrade).
+
+The port proof holds only once every earlier release's router measurements leave
+the allowlist: until then, a router that does not require it can still attest.
+On a cluster of workers, that is when every earlier component set has ended:
+the previous one at the `--retire` deadline of
+[step 3](#3-publish-the-ta-seed-and-the-component-set), and any older set
+still in force once you retire or remove it
+([allowlist-and-capabilities.md](allowlist-and-capabilities.md#component-sets)).
+On AKS and GKE, every earlier release's entries stay after
+[step 5](#5-run-the-upgrade), so the proof does not hold until you delete
+every router entry the new seed did not add. Once you plan no rollback, run
+`c8s allowlist delete <NAME>` for each `c8s-router-` entry in
+`c8s allowlist list` other than the one the new seed added.
+
 ## 1. Render the new release's TA seed
 
 Render from the values the upgrade will apply, or the entries you publish are
@@ -287,6 +321,10 @@ relaunch its VM instead; it stages the new policy at boot. Repeat step 2 until
 every node reports a version at or above this one.
 
 ## 5. Run the upgrade
+
+If a pattern routes to pod CVMs, finish
+[Pattern routes need the new Pod image](#pattern-routes-need-the-new-pod-image)
+first.
 
 Run the `c8s install` command you installed with, from the new release's CLI. It
 runs `helm upgrade --install` and, with `--wait` on by default, returns once the

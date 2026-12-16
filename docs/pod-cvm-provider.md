@@ -360,8 +360,11 @@ With shared public IPv4, Cloud translates ports. The provider records the
 application's explicit `{name, host, port}` endpoints in the
 `confidential.ai/pod-cvm-endpoints` annotation and leaves `status.podIP` empty.
 Ordinary Kubernetes Service/EndpointSlice routing therefore cannot use those
-shared endpoints. With `publicIP: "dedicated"`, a Pod IP is published only after
-all declared endpoints preserve their original ports on one address.
+shared endpoints. The annotation is a hint for the address and the port alike:
+the router reaches an endpoint only through a mesh handshake that proves the
+agent and the application port ([operator.md](operator.md#pattern-rules)).
+With `publicIP: "dedicated"`, a Pod IP is published only after all declared
+endpoints preserve their original ports on one address.
 
 Signed `meshPeers` enable authenticated TCP connections to known peer tuples.
 Other IPv4 TCP/UDP traffic uses the guest's internet egress and upstream DNS.

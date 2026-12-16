@@ -25,6 +25,7 @@ import (
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/cmdsutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/credvolume"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/armtls"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/certutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/workloadclaims"
 )
@@ -358,7 +359,8 @@ func (e *podEndpoint) handleOutbound(ctx context.Context, app net.Conn) {
 }
 
 // handleInbound delivers one authenticated mesh connection to the destination it
-// was captured for, which the kernel records and the peer never names.
+// was captured for, which the kernel records and the peer never names. The
+// handshake offers the peer that destination's port protocol.
 func (e *podEndpoint) handleInbound(ctx context.Context, peer net.Conn) {
 	log := e.logger.With("dir", "inbound")
 	g, err := e.credentials.usable(time.Now())
@@ -375,7 +377,13 @@ func (e *podEndpoint) handleInbound(ctx context.Context, peer net.Conn) {
 		log.Warn("refusing a mesh connection", "dst", dst, "error", err)
 		return
 	}
-	authenticated := tls.Server(peer, g.serverTLS)
+	// The port the handshake proves and the port deliverLocal dials are both dst's.
+	serverTLS, err := armtls.MeshServerConfigForPort(g.serverTLS, dst.Port())
+	if err != nil {
+		log.Warn("refusing a mesh connection", "dst", dst, "error", err)
+		return
+	}
+	authenticated := tls.Server(peer, serverTLS)
 	handshake, cancel := context.WithTimeout(ctx, podDialTimeout)
 	defer cancel()
 	if err := authenticated.HandshakeContext(handshake); err != nil {

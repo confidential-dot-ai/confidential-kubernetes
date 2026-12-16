@@ -18,9 +18,10 @@ import (
 
 // AgentIndex maps agent labels to the addresses of the pods that claim them,
 // for the routes a pattern rule gives. It is built from Kubernetes data the
-// router does not trust: a wrong address costs a refused dial, because the
-// dial requires the label of the peer's own client document digest in its
-// leaf. It is safe for concurrent use.
+// router does not trust: a wrong address or port costs a refused handshake,
+// because the dial requires the label of the peer's own client document
+// digest in its leaf and the peer endpoint's proof of the port. It is safe for
+// concurrent use.
 type AgentIndex struct {
 	mu      sync.RWMutex
 	pods    map[string]agentPod            // by namespace/name

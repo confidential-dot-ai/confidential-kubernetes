@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -115,6 +116,10 @@ var (
 	errBackendDial      = errors.New("routing: backend dial failed")
 	errBackendHandshake = errors.New("routing: backend handshake failed")
 )
+
+// errAgentPortMissing refuses a pattern backend that names an agent and no
+// port: the port proof is required of every agent, never skipped.
+var errAgentPortMissing = errors.New("routing: pattern backend names an agent and no port")
 
 // errRouterRenewed refuses a pinned workload dial whose router leaf carries
 // another digest than its pool's tag.
@@ -252,7 +257,7 @@ func (t *Transports) Retain(m *routes.Manifest) {
 }
 
 func backendKey(b routes.Backend) string {
-	return strings.Join([]string{b.Address, b.Workload, b.AgentLabel, b.ServerName, b.CA}, "\x00")
+	return strings.Join([]string{b.Address, b.Workload, b.AgentLabel, strconv.Itoa(int(b.AgentPort)), b.ServerName, b.CA}, "\x00")
 }
 
 func (t *Transports) build(b routes.Backend, pinned bool) *http.Transport {
@@ -269,7 +274,7 @@ func (t *Transports) build(b routes.Backend, pinned bool) *http.Transport {
 		// headers only when generation ends. The proxy bounds the request.
 	}
 	if b.Workload != "" {
-		transport.DialTLSContext = t.dialWorkload(b.Workload, b.AgentLabel, t.routerDigest, t.routerDigestKnown, pinned, dialer)
+		transport.DialTLSContext = t.dialWorkload(b.Workload, b.AgentLabel, b.AgentPort, t.routerDigest, t.routerDigestKnown, pinned, dialer)
 		return transport
 	}
 	// A fresh pool, never nil: a nil RootCAs means the system roots.
@@ -313,24 +318,30 @@ func dialAddress(config *tls.Config, dialer *net.Dialer) func(context.Context, s
 // dialWorkload reaches a workload backend as a mesh client of the member
 // behind it: the mesh profile's chain path authenticates the peer against the
 // published mesh CA, and the route's workload name is required of it before
-// any request is written, and so is the agent label of a pattern route. The
-// pod's ruleset leaves this identity's connections uncaptured, so this
-// handshake is the one that crosses the pod boundary, to a member pod or to a
-// pod CVM's published endpoint alike. A renewed digest retires the pools; only pinned
-// dials are refused. Unpinned dials complete under the generation they read.
+// any request is written. A pattern route also requires the agent label and
+// the peer endpoint's proof that it delivers to agentPort. The pod's ruleset
+// leaves this identity's connections uncaptured, so this handshake is the one
+// that crosses the pod boundary, to a member pod or to a pod CVM's published
+// endpoint alike. A static route's port is not proven. A renewed digest
+// retires the pools; only pinned dials are refused. Unpinned dials complete
+// under the generation they read.
 func (t *Transports) dialWorkload(
 	workload string,
 	agentLabel string,
+	agentPort uint16,
 	routerDigest string,
 	digestKnown bool,
 	pinned bool,
 	dialer *net.Dialer,
 ) func(context.Context, string, string) (net.Conn, error) {
 	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if agentLabel != "" && agentPort == 0 {
+			return nil, errAgentPortMissing
+		}
 		// Per connection: one resolution of what get-cert publishes, and a
 		// backend is dialled far less often than it is used.
 		var stamped []byte
-		dialConfig, dialDigest, err := t.meshClientConfig(workload, agentLabel, &stamped)
+		dialConfig, dialDigest, err := t.meshClientConfig(workload, agentLabel, agentPort, &stamped)
 		if err != nil {
 			return nil, fmt.Errorf("%w: %w", errRouterCredential, err)
 		}
@@ -368,8 +379,9 @@ func (t *Transports) dialWorkload(
 // backend, built on one published generation: the leaf it presents, the CA it
 // trusts and the allowlist digest it checks against are the ones published
 // together. A peer stamped under another digest whose entry is left to compare
-// gets its digest written to stamped.
-func (t *Transports) meshClientConfig(workload, agentLabel string, stamped *[]byte) (*tls.Config, []byte, error) {
+// gets its digest written to stamped. A non-zero agentPort is required of the
+// peer endpoint's handshake.
+func (t *Transports) meshClientConfig(workload, agentLabel string, agentPort uint16, stamped *[]byte) (*tls.Config, []byte, error) {
 	cred, err := t.cfg.MeshIdentity()
 	if err != nil {
 		return nil, nil, fmt.Errorf("routing: mesh credential: %w", err)
@@ -386,6 +398,7 @@ func (t *Transports) meshClientConfig(workload, agentLabel string, stamped *[]by
 		CertProvider: routerLeaf{cert: cred.Certificate},
 		MeshCA:       cred.MeshCAs[0],
 		AcceptPeer:   t.acceptWorkload(workload, agentLabel, digest, stamped),
+		RequirePort:  agentPort,
 	})
 	if err != nil {
 		return nil, nil, fmt.Errorf("routing: mesh client for workload %q: %w", workload, err)
@@ -434,7 +447,8 @@ func (t *Transports) meshCAs() ([]*x509.Certificate, error) {
 // is set, and the peer's client document digest must have that label. With an allowlist history, a peer
 // stamped under another digest passes the handshake with its digest written to
 // stamped: the dial then compares its entry with the router's, which needs a
-// fetch the handshake callback cannot bound.
+// fetch the handshake callback cannot bound. A pattern route's port is
+// proven by the handshake's protocol, not here.
 func (t *Transports) acceptWorkload(workload, agentLabel string, routerDigest []byte, stamped *[]byte) func(armtls.Peer) error {
 	router := "with no router allowlist digest"
 	if routerDigest != nil {

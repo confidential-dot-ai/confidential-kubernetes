@@ -109,8 +109,9 @@ pod must be recreated ([operator.md](operator.md#the-ta-runs-as-one-vm)).
 ## The pod network
 
 - **Read or alter pod traffic**: a member pod's TCP is captured into its mesh
-  endpoint and carried over armTLS, ALPN `c8s-mesh/1` required and session
-  resumption off ([armtls.md](armtls.md#the-mesh-endpoint-profile));
+  endpoint and carried over armTLS, with a `c8s-mesh/1` ALPN protocol required
+  (on a pattern route, the one naming the signed port) and session resumption
+  off ([armtls.md](armtls.md#the-mesh-endpoint-profile));
   [Data stays in the TEE](guarantees.md#data-stays-in-the-tee).
 - **Impersonate a peer**: the mesh admits a peer only on a leaf chaining to the
   mesh CA, which proves that peer's measurement at issuance, not at handshake
