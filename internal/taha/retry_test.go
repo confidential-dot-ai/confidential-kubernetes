@@ -38,18 +38,14 @@ func TestRetryAcceptedEntryPreservesState(t *testing.T) {
 			n := s.node(0)
 			store := &retryStore{Store: s.store}
 			n.setStore(store)
-			var applied, validated, unfollowed atomic.Int64
+			var applied, validated atomic.Int64
 			n.mu.Lock()
 			n.cfg.OnState = func(*cdschain.State) error {
 				applied.Add(1)
 				return nil
 			}
-			n.cfg.Validate = func(b cdschain.Body, followed *cdschain.State) error {
+			n.cfg.Validate = func(cdschain.Body) error {
 				validated.Add(1)
-				// Validate is given the state the entry follows.
-				if followed == nil || followed.Head.Seq+1 != b.Seq || followed.Head.Hash != b.Prev {
-					unfollowed.Add(1)
-				}
 				return nil
 			}
 			n.mu.Unlock()
@@ -93,9 +89,6 @@ func TestRetryAcceptedEntryPreservesState(t *testing.T) {
 			}
 			if store.writes.Load() != writes || applied.Load() != applies || validated.Load() != validates {
 				t.Fatal("retry wrote the store, applied state or validated the payload again")
-			}
-			if validated.Load() == 0 || unfollowed.Load() != 0 {
-				t.Fatalf("Validate ran %d times, %d of them without the state the entry follows", validated.Load(), unfollowed.Load())
 			}
 			if len(n.Status().Confirmed) != confirmed {
 				t.Fatal("retry added duplicate or redundant confirmation records")

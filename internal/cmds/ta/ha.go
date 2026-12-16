@@ -105,7 +105,7 @@ func startHA(ctx context.Context, cfg config, mesh *issuer.MeshCA, store *allowl
 		Attest:         attestReportData(cfg.attestationApiURL),
 		StoreTimeout:   cfg.ha.storeTimeout,
 		InputConfigMap: cfg.measured.HA.InputConfigMap,
-		Validate:       entryValidator(cfg.measured.PodImages, mesh, store),
+		Validate:       entryValidator(cfg.measured.OperatorKeys.Keys(), cfg.measured.PodImages, mesh, store),
 		// A genesis and a chain from the store, a peer or a handoff pass no Validate.
 		Writers: func(keys []*ecdsa.PublicKey) error {
 			return taconfig.ValidatePodOperatorAuthorities(cfg.measured.PodImages, keys)
@@ -254,11 +254,12 @@ func (c *chainNodes) values(measurements string) (refvalues.ReferenceValues, err
 	return values, nil
 }
 
-// entryValidator is the replica's Validate: an entry is checked under the
-// operator keys of the state it follows.
-func entryValidator(pods []remote.ImagePin, mesh *issuer.MeshCA, store *allowlist.Store) func(cdschain.Body, *cdschain.State) error {
-	return func(b cdschain.Body, s *cdschain.State) error {
-		return validateEntry(b, s.OperatorKeys, pods, mesh, store)
+// entryValidator is the replica's Validate. keys are the launch file's
+// operator keys, the ones GET /operator-keys serves routers: not the chain's
+// writers, which an operator-keys entry can change.
+func entryValidator(keys []*ecdsa.PublicKey, pods []remote.ImagePin, mesh *issuer.MeshCA, store *allowlist.Store) func(cdschain.Body) error {
+	return func(b cdschain.Body) error {
+		return validateEntry(b, keys, pods, mesh, store)
 	}
 }
 
@@ -322,8 +323,8 @@ func warnRoutesBelowFloor(store *allowlist.Store, revision uint64) {
 }
 
 // validateRoutes holds a routes entry to what PUT /routes checks. Its token
-// must verify under keys, the operator keys in force, as routers verify the
-// envelope the replica serves; like routers, it checks no expiry.
+// must verify under keys, the launch file's operator keys, under which routers
+// verify the envelope the replica serves; like routers, it checks no expiry.
 func validateRoutes(b cdschain.Body, keys []*ecdsa.PublicKey, mesh *issuer.MeshCA, store *allowlist.Store) error {
 	if b.Type != cdschain.TypeRoutes {
 		return nil

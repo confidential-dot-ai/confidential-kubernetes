@@ -715,9 +715,10 @@ func TestRoutesEntryGoesAboveTheRevisionRoutersHold(t *testing.T) {
 	}
 }
 
-// A routes entry's token must verify under the operator keys in force, as a
-// router verifies the envelope the replica serves: a replica refuses one an
-// operator key did not sign, or that another manifest's bytes bind.
+// A routes entry's token must verify under the launch file's operator keys,
+// as a router verifies the envelope the replica serves: a replica refuses one
+// another key signed (a chain writer that is no launch key included), or that
+// another manifest's bytes bind.
 func TestRoutesEntryTokenVerifiesUnderTheOperatorKeys(t *testing.T) {
 	store := inMemoryStore(t)
 	mesh, err := issuer.NewMeshCA("lane", time.Hour)
@@ -733,7 +734,7 @@ func TestRoutesEntryTokenVerifiesUnderTheOperatorKeys(t *testing.T) {
 		ok    bool
 	}{
 		{"signed by an operator key", routeToken(t, operator, m), true},
-		{"signed by another key", routeToken(t, other, m), false},
+		{"signed by a key that is no launch key", routeToken(t, other, m), false},
 		{"binding another manifest", routeToken(t, operator, next), false},
 		{"empty", "", false},
 	} {
@@ -741,10 +742,8 @@ func TestRoutesEntryTokenVerifiesUnderTheOperatorKeys(t *testing.T) {
 		if (err == nil) != tc.ok {
 			t.Errorf("%s: %v, accepted want %v", tc.name, err, tc.ok)
 		}
-		// The replica's Validate checks it under the keys of the state the
-		// entry follows.
-		validate := entryValidator(nil, mesh, store)
-		if gotErr := validate(routesEntry(t, m, tc.token), &cdschain.State{OperatorKeys: keys}); (gotErr == nil) != tc.ok {
+		validate := entryValidator(keys, nil, mesh, store)
+		if gotErr := validate(routesEntry(t, m, tc.token)); (gotErr == nil) != tc.ok {
 			t.Errorf("%s through the replica's Validate: %v, accepted want %v", tc.name, gotErr, tc.ok)
 		}
 	}

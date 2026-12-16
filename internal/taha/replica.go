@@ -61,9 +61,8 @@ type Config struct {
 	// While it fails for the held state, the replica serves nothing; each
 	// store read retries it.
 	OnState func(*cdschain.State) error
-	// Validate checks an entry's payload beyond the chain's rules, given the
-	// state the entry follows: its operator keys are the ones in force.
-	Validate func(cdschain.Body, *cdschain.State) error
+	// Validate checks an entry's payload beyond the chain's rules.
+	Validate func(cdschain.Body) error
 	// Attest is this replica's TEE evidence over 48 bytes of report data;
 	// nil serves no mesh CA evidence.
 	Attest func(ctx context.Context, reportData []byte) ([]byte, error)
@@ -759,7 +758,7 @@ func (r *Replica) swap(ctx context.Context, entry func(*cdschain.State) (cdschai
 		}
 		if err == nil && r.cfg.Validate != nil {
 			if err = derr; err == nil {
-				err = r.cfg.Validate(b, state)
+				err = r.cfg.Validate(b)
 			}
 		}
 		if err == nil {
