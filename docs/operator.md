@@ -382,9 +382,14 @@ detectable only by pinning the route digest or the operator keys.
 - With the front door in `ta` mode the serving certificate is the router's
   mesh certificate, so a client pinning it attests again at every renewal.
 - An attested session routes only by the manifest and the router allowlist
-  digest its handshake bound. Once either changes the router answers 503 and
-  the client attests again
-  ([routes-evidence.md](routes-evidence.md#session-binding)).
+  digest its handshake bound, or, for an attest-pq request, those the request
+  names. Once neither holds the router answers 503. An attest-pq session
+  survives that refusal; to change routes or the allowlist without one, have
+  clients name the next digest before you apply it
+  ([routes-evidence.md](routes-evidence.md#continue-across-a-change)).
+- `--session-ttl` and `--session-max-age` (5 min and 5 h by default) bound an
+  attest-pq session's idle time and lifetime; ta-attest refuses to start with a
+  maximum age above 24 h. The bundle states both to clients.
 - An attest-pq session lives on the router replica that ran its handshake; any
   other replica answers 401 `channel_error`. A load balancer in front of several
   replicas cannot read the session ID, which travels inside TLS that nginx

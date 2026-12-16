@@ -64,6 +64,7 @@ CVM mode is [overview.md](overview.md#cvm-modes-and-hardware-platforms).
 | attest-lb | Attested handshake that binds the serving leaf of the connection a client is already on. | [routes-evidence.md](routes-evidence.md) |
 | attest-pq | Attested handshake whose X-Wing key exchange lets a client over-encrypt requests inside ordinary TLS. | [routes-evidence.md](routes-evidence.md) |
 | session holder | Anyone with an attest-pq session's ID and request secret: it can send on the session, and read and forge its traffic. | [routes-evidence.md](routes-evidence.md#the-attest-pq-tunnel) |
+| sealed refusal | The router's sealed answer to an attest-pq request it authenticated and refuses; an unsealed answer says nothing about acceptance. | [routes-evidence.md](routes-evidence.md#sealed-refusals) |
 | public TLS mode | How the router gets its public certificate: `ta` or `acme`. | [operator.md](operator.md) |
 | route digest | The SHA-256 of the route manifest bytes, bound into the router's attestation. | [routes-evidence.md](routes-evidence.md) |
 | route manifest | Operator-signed hosts, paths, and backends. The router serves nothing else. | [operator.md](operator.md#route-manifest) |
