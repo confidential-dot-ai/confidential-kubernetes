@@ -19,7 +19,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fxamacker/cbor/v2"
 	"golang.org/x/time/rate"
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/routing"
@@ -266,9 +265,8 @@ func TestRelayStreamsTheOwnersResponse(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OpenResponse() = %v", err)
 	}
-	var h types.TunnelResponseHead
-	if err := cbor.Unmarshal(head, &h); err != nil || h.Status != http.StatusOK {
-		t.Fatalf("response head = %+v, %v, want status 200", h, err)
+	if head.Status != http.StatusOK {
+		t.Fatalf("response head = %+v, want status 200", head)
 	}
 	first := make([]byte, len("data: one\n\n"))
 	if _, err := io.ReadFull(rest, first); err != nil || string(first) != "data: one\n\n" {
@@ -287,7 +285,8 @@ func TestRelayStreamsTheOwnersResponse(t *testing.T) {
 }
 
 // TestRelayedRequestSharesTheReplayWindow: a sealed request accepted by its
-// owner is refused as a replay when it comes again through another replica.
+// owner is refused as a replay when it comes again through another replica,
+// and the owner's sealed refusal reaches the holder unchanged.
 func TestRelayedRequestSharesTheReplayWindow(t *testing.T) {
 	n := newRelayNet()
 	a := newReplica(t, n, "192.0.2.1", echoBackend)
@@ -299,8 +298,32 @@ func TestRelayedRequestSharesTheReplayWindow(t *testing.T) {
 		t.Fatalf("first copy status = %d, want 200", resp.StatusCode)
 	}
 	resp := postAs(context.Background(), t, b.public.URL, session, sealed.Body)
-	if resp.StatusCode != http.StatusBadRequest || responseCode(t, resp) != types.ErrorCodeRequestReplayed {
-		t.Fatalf("relayed copy = %d, want 400 %s", resp.StatusCode, types.ErrorCodeRequestReplayed)
+	if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Type") != "application/octet-stream" {
+		t.Fatalf("relayed copy = HTTP %d %q, want a sealed 200 application/octet-stream", resp.StatusCode, resp.Header.Get("Content-Type"))
+	}
+	_, _, err := sealed.OpenResponse(resp.Body)
+	var refusal *overenc.RefusalError
+	if !errors.As(err, &refusal) || refusal.Status != http.StatusBadRequest || refusal.Code != types.ErrorCodeRequestReplayed {
+		t.Fatalf("relayed copy OpenResponse() = %v, want a sealed 400 %s", err, types.ErrorCodeRequestReplayed)
+	}
+}
+
+// TestRelayPassesTheOwnersUnsealedErrors: a request that fails authentication
+// at the owner gets the owner's unsealed 400 through the relay.
+func TestRelayPassesTheOwnersUnsealedErrors(t *testing.T) {
+	n := newRelayNet()
+	a := newReplica(t, n, "192.0.2.1", noBackend(t))
+	b := newReplica(t, n, "192.0.2.2", noBackend(t))
+	holder, session := establishSession(t, a.public.URL, testNonce(t))
+	body := sealTunnelRequest(t, holder, types.TunnelRequest{Method: "GET", Path: "/"}).Body
+	body[len(body)-1] ^= 1
+
+	resp := postAs(context.Background(), t, b.public.URL, session, body)
+	if resp.StatusCode != http.StatusBadRequest || resp.Header.Get("Content-Type") != "application/json" || responseCode(t, resp) != types.ErrorCodeChannelError {
+		t.Fatalf("relayed tampered request = HTTP %d %q, want the owner's 400 %s", resp.StatusCode, resp.Header.Get("Content-Type"), types.ErrorCodeChannelError)
+	}
+	if got := a.relayed.Load(); got != 1 {
+		t.Fatalf("A's relay listener received %d requests, want 1", got)
 	}
 }
 
