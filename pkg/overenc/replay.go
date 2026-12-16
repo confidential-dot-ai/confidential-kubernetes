@@ -5,30 +5,42 @@ import (
 	"fmt"
 )
 
-// ReplayWindowSeconds is how far, in holder seconds, a request's timestamp may
-// trail the newest accepted one.
-const ReplayWindowSeconds = 120
+const (
+	// ReplayWindowSeconds is how far, in holder seconds, a request's timestamp
+	// may trail the newest accepted one.
+	ReplayWindowSeconds = 120
+	// MaxClockAheadSeconds is how far a request's timestamp may lead the
+	// service clock.
+	MaxClockAheadSeconds = 60
+)
 
 var (
-	// ErrRequestReplayed: the request ID was accepted before, or the timestamp
-	// fell a whole window behind the newest accepted one.
-	ErrRequestReplayed = errors.New("overenc: request replayed or outside the replay window")
+	// ErrRequestReplayed: the request ID was accepted before.
+	ErrRequestReplayed = errors.New("overenc: request replayed")
+	// ErrRequestExpired: the timestamp trails the newest accepted one by the
+	// whole window.
+	ErrRequestExpired = errors.New("overenc: request timestamp behind the replay window")
+	// ErrClockSkew: the timestamp leads the service clock by more than
+	// MaxClockAheadSeconds.
+	ErrClockSkew = errors.New("overenc: request timestamp ahead of the service clock")
 	// ErrReplayWindowFull: accepting the request would exceed the window's
 	// bound on remembered request IDs.
 	ErrReplayWindowFull = errors.New("overenc: replay window full")
 )
 
-// ReplayWindow is one session's replay state over the holders' timestamps,
-// never the server's clock. It keeps the newest accepted timestamp, high, and
-// the IDs of accepted requests stamped after high - ReplayWindowSeconds:
+// ReplayWindow is one session's replay state. It keeps the newest accepted
+// timestamp, high, and the IDs of accepted requests stamped after
+// high - ReplayWindowSeconds. The first rule that applies decides:
 //
-//	accepted before and timestamp <= high - window   refuse, ErrRequestReplayed
-//	ID remembered                                    refuse, ErrRequestReplayed
-//	IDs left after raising high are at the bound     refuse, ErrReplayWindowFull
-//	otherwise                                        accept, raise high, forget expired IDs
+//	ID remembered                                   refuse, ErrRequestReplayed
+//	accepted before and timestamp <= high - window  refuse, ErrRequestExpired
+//	timestamp > now + MaxClockAheadSeconds          refuse, ErrClockSkew
+//	IDs left after raising high are at the bound    refuse, ErrReplayWindowFull
+//	otherwise                                       accept, raise high, forget expired IDs
 //
-// A refusal changes nothing. Not safe for concurrent use: the caller makes
-// Accept atomic with whatever else must hold at acceptance.
+// The service clock, now, is used for the third rule only. A refusal changes
+// nothing. Not safe for concurrent use: the caller makes Accept atomic with
+// whatever else must hold at acceptance.
 type ReplayWindow struct {
 	maxIDs   int
 	started  bool
@@ -50,13 +62,17 @@ func NewReplayWindow(maxIDs int) *ReplayWindow {
 	}
 }
 
-// Accept records request id stamped at timestamp, or refuses it.
-func (w *ReplayWindow) Accept(id RequestID, timestamp uint64) error {
-	if w.started && expired(timestamp, w.high) {
-		return fmt.Errorf("%w: timestamp %d is a window behind %d", ErrRequestReplayed, timestamp, w.high)
-	}
+// Accept records request id stamped at timestamp, or refuses it. now is the
+// service clock in Unix seconds.
+func (w *ReplayWindow) Accept(id RequestID, timestamp, now uint64) error {
 	if _, seen := w.ids[id]; seen {
-		return fmt.Errorf("%w: request id seen", ErrRequestReplayed)
+		return ErrRequestReplayed
+	}
+	if w.started && expired(timestamp, w.high) {
+		return fmt.Errorf("%w: timestamp %d, newest %d", ErrRequestExpired, timestamp, w.high)
+	}
+	if timestamp > now && timestamp-now > MaxClockAheadSeconds {
+		return fmt.Errorf("%w: timestamp %d, service clock %d", ErrClockSkew, timestamp, now)
 	}
 	high := timestamp
 	if w.started {
