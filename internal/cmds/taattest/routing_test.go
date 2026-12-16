@@ -59,7 +59,8 @@ func (c *testClock) Advance(d time.Duration) {
 
 // routedServer is a ta-attest server whose tunnel routes by a manifest,
 // with a workload backend "web" holding a named leaf from the mesh CA. Its
-// /big answers with bigResponseBytes.
+// /big answers with bigResponseBytes, and its /forever streams until the
+// request is cancelled, then reports on foreverEnded.
 type routedServer struct {
 	ts         *httptest.Server
 	proxy      *routing.Proxy
@@ -74,6 +75,8 @@ type routedServer struct {
 	keys       []*ecdsa.PublicKey
 	backend    string
 	lastHost   chan string
+	// foreverEnded receives once per /forever request the backend stopped.
+	foreverEnded chan struct{}
 }
 
 const bigResponseBytes = 24 << 20
@@ -86,11 +89,23 @@ func newRoutedServer(t *testing.T, opts ...func(*routing.ProxyConfig, *Config)) 
 		t.Fatal(err)
 	}
 	routerLeaf := namedLeaf(t, ca, "router")
-	rs := &routedServer{clock: &testClock{now: time.Now()}, lastHost: make(chan string, 16)}
+	rs := &routedServer{clock: &testClock{now: time.Now()}, lastHost: make(chan string, 16), foreverEnded: make(chan struct{}, 1)}
 
 	backend := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/big" {
+		switch r.URL.Path {
+		case "/big":
 			_, _ = w.Write(make([]byte, bigResponseBytes))
+			return
+		case "/forever":
+			defer func() { rs.foreverEnded <- struct{}{} }()
+			rc := http.NewResponseController(w)
+			for r.Context().Err() == nil {
+				if _, err := io.WriteString(w, "data: tick\n\n"); err != nil {
+					return
+				}
+				_ = rc.Flush()
+				time.Sleep(10 * time.Millisecond)
+			}
 			return
 		}
 		rs.lastHost <- r.Host
@@ -418,6 +433,48 @@ func TestTunnelStalledClientFreesBudget(t *testing.T) {
 				time.Sleep(20 * time.Millisecond)
 			}
 		})
+	}
+}
+
+// TestTunnelClientDisconnectStopsTheBackend: a client that leaves mid-stream
+// stops the backend exchange and frees its tunnel budget well before the I/O
+// timeout, though the backend would stream forever.
+func TestTunnelClientDisconnectStopsTheBackend(t *testing.T) {
+	host := types.HeaderField{Name: "Host", Value: "app.example"}
+	rs := newRoutedServer(t, func(p *routing.ProxyConfig, s *Config) {
+		p.TunnelBudget = oneSmallRequestBudget
+		s.TunnelIOTimeout = time.Minute
+	})
+	rs.apply(t, 1, time.Hour)
+	holder, sessionID := establishSession(t, rs.ts.URL, make([]byte, 32))
+	sealed := sealTunnelRequest(t, holder, types.TunnelRequest{Method: "GET", Path: "/forever", Headers: []types.HeaderField{host}})
+	httpResp := postTunnelBody(t, rs.ts.URL, sessionID, sealed.Body)
+	_, rest, err := sealed.OpenResponse(httpResp.Body)
+	if err != nil {
+		t.Fatalf("OpenResponse() = %v", err)
+	}
+	if _, err := io.ReadFull(rest, make([]byte, 1)); err != nil {
+		t.Fatalf("first body byte = %v, want the stream started", err)
+	}
+
+	httpResp.Body.Close()
+
+	select {
+	case <-rs.foreverEnded:
+	case <-time.After(10 * time.Second):
+		t.Fatal("backend still streaming after the client left")
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		resp := postSealedTunnel(t, rs.ts.URL, holder, sessionID, types.TunnelRequest{Method: "GET", Path: "/", Headers: []types.HeaderField{host}})
+		resp.Body.Close()
+		if resp.StatusCode == http.StatusOK {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("tunnel after the client left = %d, want 200 once its budget is freed", resp.StatusCode)
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }
 

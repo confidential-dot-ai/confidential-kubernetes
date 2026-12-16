@@ -149,7 +149,7 @@ holder attests again.
 | 413 | The request is over 8 MiB. nginx refuses it with its own page, without the JSON envelope, whether or not it declares its length: act on the status. |
 | 429 | The session's rate (200 requests a second, bursts of 400) or its client's (400 a second, bursts of 800) is spent. The body is plain text. The router did not accept the request: back off and retry. |
 | 503 `route_digest_changed`, `router_digest_changed` | The router did not forward the request and ended the session: attest again ([session binding](#session-binding)). |
-| 503 `tunnel_busy` | The client address has 64 tunnel requests open, a streamed response holding its slot until it ends; or the replica's tunnel budget, or one client's share of it (a quarter, but at least one full-size request), is spent; or the request IDs the session, its client or the replica remember are at their bound. Back off and retry. |
+| 503 `tunnel_busy` | The client address has 64 tunnel requests open, a streamed response holding its slot until it ends; or the replica's tunnel budget, or one client's share of it (a quarter, but at least one full-size request), is spent; or the request IDs the session or the replica remembers are at their bound, and the session's client holds its share of the replica's. Back off and retry. |
 
 The wire format is the [`pkg/overenc`](../pkg/overenc/) package's, pinned by
 its golden vectors under `testdata/`. A client built for the earlier record
