@@ -218,6 +218,9 @@ func (s *Server) sendToOwner(w http.ResponseWriter, r *http.Request, rc *http.Re
 	if err == nil {
 		return resp, true
 	}
+	// The owner may have held the request far longer than the deadline set
+	// at admission.
+	_ = rc.SetWriteDeadline(s.tunnelIODeadline())
 	var tooLarge *http.MaxBytesError
 	bodyErr := body.err()
 	switch {
