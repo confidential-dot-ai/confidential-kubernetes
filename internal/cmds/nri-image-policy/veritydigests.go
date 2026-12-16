@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"sync"
 
 	"github.com/containerd/nri/pkg/api"
 
@@ -53,4 +54,53 @@ func recordedVerityDigest(records *grantRecords, containerID, destination string
 		}
 	}
 	return "", nil
+}
+
+// recordHolds counts, per container, the checks of running containers that
+// may still read its digest record. A record removed while held stays until
+// the last of them releases it.
+type recordHolds struct {
+	mu      sync.Mutex
+	held    map[string]int
+	removed map[string]bool
+}
+
+func (h *recordHolds) hold(ctrs []*api.Container) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.held == nil {
+		h.held, h.removed = map[string]int{}, map[string]bool{}
+	}
+	for _, ctr := range ctrs {
+		h.held[ctr.GetId()]++
+	}
+}
+
+func (h *recordHolds) release(records *grantRecords, ctrs []*api.Container) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, ctr := range ctrs {
+		id := ctr.GetId()
+		if h.held[id] > 1 {
+			h.held[id]--
+			continue
+		}
+		delete(h.held, id)
+		if h.removed[id] {
+			delete(h.removed, id)
+			records.remove(id)
+		}
+	}
+}
+
+// remove removes the container's record, or leaves it to the last release
+// while a check holds it.
+func (h *recordHolds) remove(records *grantRecords, containerID string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.held[containerID] > 0 {
+		h.removed[containerID] = true
+		return
+	}
+	records.remove(containerID)
 }

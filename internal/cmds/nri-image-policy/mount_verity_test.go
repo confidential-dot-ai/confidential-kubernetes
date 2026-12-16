@@ -724,3 +724,35 @@ func TestDeferredCheckReadsDigestOfRemovedContainer(t *testing.T) {
 		t.Fatalf("RunDeferredCheck kept the removed container's record %q", got)
 	}
 }
+
+// A record removed while checks hold it stays until the last one releases it.
+func TestRecordHoldsKeepARemovedRecord(t *testing.T) {
+	records := newVerityDigestRecords(filepath.Join(t.TempDir(), "digests"))
+	held := &api.Container{Id: strings.Repeat("c", 64)}
+	free := &api.Container{Id: strings.Repeat("d", 64)}
+	for _, ctr := range []*api.Container{held, free} {
+		if err := records.note(ctr.Id, [][]string{{verityTestDestination, testVerityDigest}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	recorded := func(ctr *api.Container) bool {
+		got, _ := recordedVerityDigest(records, ctr.Id, verityTestDestination)
+		return got != ""
+	}
+	var holds recordHolds
+	holds.hold([]*api.Container{held})
+	holds.hold([]*api.Container{held})
+	holds.remove(records, held.Id)
+	holds.remove(records, free.Id)
+	if !recorded(held) || recorded(free) {
+		t.Fatalf("after remove: held recorded %t, free recorded %t; want true, false", recorded(held), recorded(free))
+	}
+	holds.release(records, []*api.Container{held})
+	if !recorded(held) {
+		t.Fatal("the first of two releases removed the record")
+	}
+	holds.release(records, []*api.Container{held})
+	if recorded(held) {
+		t.Fatal("the last release kept a removed record")
+	}
+}

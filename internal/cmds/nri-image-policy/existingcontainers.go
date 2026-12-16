@@ -3,7 +3,6 @@ package nriimagepolicy
 import (
 	"context"
 	"errors"
-	"slices"
 	"time"
 
 	"github.com/containerd/nri/pkg/api"
@@ -27,6 +26,15 @@ func (p *plugin) Synchronize(ctx context.Context, pods []*api.PodSandbox, ctrs [
 	if err := p.cvm().refuseLapsedRuntime(); err != nil {
 		return nil, err
 	}
+	// The recovery and startup check below, or the deferred one, read these
+	// containers' digest records; a removal meanwhile waits for them.
+	p.digestHolds.hold(ctrs)
+	deferred := false
+	defer func() {
+		if !deferred {
+			p.digestHolds.release(p.verityDigests, ctrs)
+		}
+	}()
 	if err := p.sweepStartRecords(ctrs); err != nil {
 		p.logger.Warn("cannot remove the start records of containers the runtime no longer lists", "error", err)
 	}
@@ -69,8 +77,10 @@ func (p *plugin) Synchronize(ctx context.Context, pods []*api.PodSandbox, ctrs [
 	// store and leave the batch unhandled.
 	p.deferredMu.Lock()
 	if !p.Ready() {
+		p.digestHolds.release(p.verityDigests, p.deferredCtrs)
 		p.deferredPods = pods
 		p.deferredCtrs = ctrs
+		deferred = true
 		p.deferredMu.Unlock()
 		p.logger.Info("plugin not ready, deferring recovery and the startup check",
 			"pods", len(pods), "containers", len(ctrs))
@@ -613,16 +623,11 @@ func (p *plugin) RunDeferredCheck(ctx context.Context) {
 	p.deferredMu.Lock()
 	pods := p.deferredPods
 	ctrs := p.deferredCtrs
-	removed := p.deferredRemoved
 	p.deferredPods = nil
 	p.deferredCtrs = nil
-	p.deferredRemoved = nil
 	p.deferredMu.Unlock()
-	defer func() {
-		for _, id := range removed {
-			p.verityDigests.remove(id)
-		}
-	}()
+	// Synchronize held these containers' digest records for this check.
+	defer p.digestHolds.release(p.verityDigests, ctrs)
 
 	// Recovery runs even with the check off: a pod off the gate's record is
 	// refused for its life.
@@ -649,16 +654,4 @@ func (p *plugin) RunDeferredCheck(ctx context.Context) {
 
 	p.logger.Info("running deferred startup check", "pods", len(pods), "containers", len(ctrs))
 	p.checkExisting(ctx, cfg, pods, ctrs)
-}
-
-// deferRecordRemoval keeps the fs-verity digest record of a container the
-// deferred check still holds, for that check to remove once it has read it.
-func (p *plugin) deferRecordRemoval(containerID string) bool {
-	p.deferredMu.Lock()
-	defer p.deferredMu.Unlock()
-	if !slices.ContainsFunc(p.deferredCtrs, func(c *api.Container) bool { return c.GetId() == containerID }) {
-		return false
-	}
-	p.deferredRemoved = append(p.deferredRemoved, containerID)
-	return true
 }
