@@ -2,9 +2,11 @@ package routing
 
 import (
 	"bytes"
+	"crypto/x509"
 	"errors"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/certutil"
@@ -252,5 +254,94 @@ func TestTunnelHoldsToTheRouterDigestsItNames(t *testing.T) {
 				t.Fatal("backend connection presents another router leaf than the published one")
 			}
 		})
+	}
+}
+
+// TestTunnelRoutesAcrossARenewalBeforeTheDial: a leaf renewed after Forward
+// admitted a request and before its dial routes the request again under the
+// renewed digest if the request names it, and otherwise refuses it with the
+// renewed credential.
+func TestTunnelRoutesAcrossARenewalBeforeTheDial(t *testing.T) {
+	tests := []struct {
+		name    string
+		expect  [][]byte
+		refused bool
+	}{
+		{name: "both named", expect: [][]byte{testDigest, {}}},
+		{name: "only the old one named", expect: [][]byte{testDigest}, refused: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			web := startBackend(t, "web", issueLeaf(t, f.mesh, "web"))
+			f.apply(t, simpleManifest(1, web.addr()))
+			bound := f.bound(t)
+			before, err := f.identity.Credential()
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.renew(t, issueLeaf(t, f.mesh, ""))
+			var reads atomic.Int32
+			f.transports.cfg.MeshIdentity = func() (MeshCredential, error) {
+				if reads.Add(1) == 1 {
+					return before, nil
+				}
+				return f.identity.Credential()
+			}
+			req := types.TunnelRequest{
+				Method:       http.MethodPost,
+				Path:         "/",
+				Headers:      []types.HeaderField{{Name: "Host", Value: testHost}},
+				Body:         []byte("payload"),
+				ExpectRouter: tc.expect,
+			}
+			resp, err := forwardAll(f.proxy, outerRequest(testHost), req, bound)
+			if tc.refused {
+				var changed *BindingChangedError
+				if !errors.As(err, &changed) || changed.Code != types.ErrorCodeRouterDigestChanged {
+					t.Fatalf("Forward() = %v, want %s", err, types.ErrorCodeRouterDigestChanged)
+				}
+				certs, err := certutil.ParsePEMCertificates([]byte(changed.TACertPEM))
+				if err != nil || len(certs) != 2 || !bytes.Equal(certs[0].Raw, f.routerLeaf.Certificate[0]) {
+					t.Fatalf("refusal ta_cert_pem = %d certificates, %v, want the renewed leaf and the mesh CA", len(certs), err)
+				}
+				if hits := web.hits.Load(); hits != 0 {
+					t.Fatalf("backend requests = %d, want 0", hits)
+				}
+				return
+			}
+			if err != nil || resp.Status != http.StatusOK {
+				t.Fatalf("Forward() = %d, %v, want 200", resp.Status, err)
+			}
+			if seen := web.seen(); !bytes.Equal(seen.clientCert.Raw, f.routerLeaf.Certificate[0]) {
+				t.Fatal("backend connection presents another router leaf than the renewed one")
+			}
+		})
+	}
+}
+
+// TestTunnelRefusalNeedsTheLeafsIssuer: a router digest refusal carries the
+// mesh CA that issued the leaf, so a credential without it fails the request
+// as a credential failure, never as a refusal without that CA.
+func TestTunnelRefusalNeedsTheLeafsIssuer(t *testing.T) {
+	f := newFixture(t)
+	web := startBackend(t, "web", issueLeaf(t, f.mesh, "web"))
+	f.apply(t, simpleManifest(1, web.addr()))
+	bound := f.bound(t)
+	f.renew(t, issueLeaf(t, f.mesh, ""))
+	renewed, err := f.identity.Credential()
+	if err != nil {
+		t.Fatal(err)
+	}
+	renewed.MeshCAs = []*x509.Certificate{newCA(t, "other mesh").Cert}
+	f.transports.cfg.MeshIdentity = func() (MeshCredential, error) { return renewed, nil }
+	req := types.TunnelRequest{Path: "/", Headers: []types.HeaderField{{Name: "Host", Value: testHost}}}
+	_, err = forwardAll(f.proxy, outerRequest(testHost), req, bound)
+	var changed *BindingChangedError
+	if err == nil || errors.As(err, &changed) {
+		t.Fatalf("Forward() = %v, want a credential failure", err)
+	}
+	if hits := web.hits.Load(); hits != 0 {
+		t.Fatalf("backend requests = %d, want 0", hits)
 	}
 }

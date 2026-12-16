@@ -1026,6 +1026,8 @@ func (s *Server) handleTunnel(w http.ResponseWriter, r *http.Request) {
 	}
 	frames, err := session.server.NewResponseWriter(frameWriter{w: w, rc: rc, deadline: s.tunnelIODeadline}, opened)
 	if err != nil {
+		// Unsealed because there is nothing to seal with. Nothing is
+		// recorded yet, so the holder's "outcome unknown" is true.
 		s.log.Error("start tunnel response", "error", err)
 		writeErr(w, http.StatusInternalServerError, types.ErrorCodeInternal, "response sealing failed")
 		return

@@ -629,9 +629,32 @@ func (p *Proxy) forward(ctx context.Context, outer *http.Request, req types.Tunn
 		return textResponse(http.StatusNotFound, "404 page not found"), nil
 	}
 
+	for attempt := 1; ; attempt++ {
+		resp, err := p.forwardUnder(in, route, target, routerDigest)
+		if !errors.Is(err, errRouterRenewed) || attempt == renewalAttempts {
+			return resp, err
+		}
+		// The leaf renewed after routerDigest was read and before the dial,
+		// so nothing reached the backend: route again if req holds to the
+		// digest now published.
+		if routerDigest, err = p.tunnelRouterDigest(req, bound); err != nil {
+			return TunnelResponse{}, err
+		}
+		in.Body = io.NopCloser(bytes.NewReader(req.Body))
+	}
+}
+
+// renewalAttempts bounds how often Forward routes one request again after the
+// router leaf renews under it.
+const renewalAttempts = 3
+
+// forwardUnder sends in over a connection established under routerDigest. It
+// returns errRouterRenewed, having sent nothing, if the published leaf no
+// longer carries routerDigest.
+func (p *Proxy) forwardUnder(in *http.Request, route routes.Route, target *url.URL, routerDigest string) (TunnelResponse, error) {
 	transport, ok := p.transports.ForRouterDigest(route.Backend, routerDigest)
 	if !ok {
-		return TunnelResponse{}, p.routerDigestChanged()
+		return TunnelResponse{}, errRouterRenewed
 	}
 	var backendErr error
 	rp := p.reverseProxy(transport, route, target, func(err error) { backendErr = err })
@@ -651,7 +674,7 @@ func (p *Proxy) forward(ctx context.Context, outer *http.Request, req types.Tunn
 	rec := &capture{header: http.Header{}}
 	rp.ServeHTTP(rec, in)
 	if errors.Is(backendErr, errRouterRenewed) {
-		return TunnelResponse{}, p.routerDigestChanged()
+		return TunnelResponse{}, errRouterRenewed
 	}
 	if errors.Is(backendErr, errBackendDigestMismatch) || errors.Is(backendErr, errRouterStampDamaged) {
 		status, msg := p.backendFailure(in.Context(), backendErr, in.Host, target.RawPath, route.Backend.Address)
@@ -687,16 +710,6 @@ func (p *Proxy) tunnelRouterDigest(req types.TunnelRequest, bound Binding) (stri
 		return "", routerChangedError(cred)
 	}
 	return current, nil
-}
-
-// routerDigestChanged refuses a request whose router digest changed after
-// tunnelRouterDigest admitted it.
-func (p *Proxy) routerDigestChanged() error {
-	cred, _, err := p.transports.syncCredential()
-	if err != nil {
-		return err
-	}
-	return routerChangedError(cred)
 }
 
 func routerChangedError(cred MeshCredential) error {
