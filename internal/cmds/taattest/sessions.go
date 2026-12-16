@@ -11,20 +11,14 @@ import (
 // Bounds on the request IDs replay windows remember. A window forgets IDs only
 // as its holders' timestamps advance, so a holder pinning one timestamp grows
 // it until a bound refuses: one session's window holds what the session's rate
-// limit admits within the window, and the replica about 256 MiB. A client's
-// bound is clientReplayIDs.
+// limit admits within the window, and the replica about 256 MiB. A full
+// replica takes room from the client over its fair share, as the session store
+// does, with the floor scaled from minShare sessions.
 const (
 	maxReplayIDs      = sessionRateLimit*overenc.ReplayWindowSeconds + sessionRateBurst
 	maxReplayIDsTotal = 1 << 22
+	minReplayShare    = maxReplayIDsTotal / maxSessions * minShare
 )
-
-// clientReplayIDs bounds the IDs one client's sessions remember. A quiet
-// session keeps its window until it idles out, so the bound covers what the
-// client limit admits within the window and the idle timeout.
-func clientReplayIDs(sessionTTL time.Duration) int {
-	seconds := overenc.ReplayWindowSeconds + int(sessionTTL/time.Second)
-	return min(clientRateLimit*seconds+clientRateBurst, maxReplayIDsTotal)
-}
 
 // errSessionGone refuses a request whose session retired or ended after it
 // was looked up.
@@ -139,8 +133,7 @@ func (s *Server) acceptRequest(id string, entry *establishedSession, req overenc
 	if err := entry.replay.Check(req.ID, req.Timestamp, clock); err != nil {
 		return err
 	}
-	growth := entry.replay.Growth(req.Timestamp)
-	if growth > 0 && (s.replayIDs+growth > maxReplayIDsTotal || s.replayIDsBy[entry.client]+growth > s.maxClientReplayIDs) {
+	if growth := entry.replay.Growth(req.Timestamp); growth > 0 && s.replayIDs+growth > maxReplayIDsTotal && !s.makeReplayRoom(entry.client) {
 		return overenc.ErrReplayWindowFull
 	}
 	before := entry.replay.Len()
@@ -150,6 +143,39 @@ func (s *Server) acceptRequest(id string, entry *establishedSession, req overenc
 	s.countReplayIDs(entry.client, entry.replay.Len()-before)
 	entry.lastUsed = now
 	return nil
+}
+
+// makeReplayRoom ends the session with the largest replay window of the
+// client holding the most request IDs, so that client, a client under its
+// fair share, may grow by one. The share is the pool divided between the
+// clients holding IDs and client, floored at minReplayShare. It reports false,
+// ending nothing, when client is at its share or no other client is over it.
+func (s *Server) makeReplayRoom(client string) bool {
+	entitled := len(s.replayIDsBy)
+	if s.replayIDsBy[client] == 0 {
+		entitled++
+	}
+	share := max(maxReplayIDsTotal/entitled, minReplayShare)
+	if s.replayIDsBy[client] >= share {
+		return false
+	}
+	var top string
+	for c, n := range s.replayIDsBy {
+		if n > s.replayIDsBy[top] {
+			top = c
+		}
+	}
+	if s.replayIDsBy[top] <= share {
+		return false
+	}
+	var largest string
+	for id := range s.sessionsBy.keys(top) {
+		if largest == "" || s.sessions[id].replay.Len() > s.sessions[largest].replay.Len() {
+			largest = id
+		}
+	}
+	s.dropSession(largest)
+	return true
 }
 
 // countReplayIDs adds delta to the request IDs client's sessions remember.

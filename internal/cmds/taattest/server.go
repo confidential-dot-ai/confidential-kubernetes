@@ -252,10 +252,9 @@ type Server struct {
 	sessionsBy *holders                       // client -> its session ids
 	// replayIDs counts the request IDs every session's replay window
 	// remembers, and replayIDsBy those of each client's sessions.
-	replayIDs          int
-	replayIDsBy        map[string]int
-	maxClientReplayIDs int
-	bindings           *Bindings
+	replayIDs   int
+	replayIDsBy map[string]int
+	bindings    *Bindings
 	// unboundOnce logs the first attest-lb handshake without a connection
 	// identifier.
 	unboundOnce  sync.Once
@@ -296,22 +295,21 @@ func NewServer(cfg Config) *Server {
 		cfg.EstablishBurst = defaultEstablishBurst
 	}
 	return &Server{
-		cfg:                cfg,
-		log:                cfg.Logger,
-		routes:             cfg.Routes,
-		measuredPolicies:   armtls.NewJournal(cfg.MeasuredPoliciesFile),
-		establishLimiter:   newLimiter(cfg.EstablishRate, cfg.EstablishBurst, clientBuckets),
-		sessionLimiter:     newLimiter(sessionRateLimit, sessionRateBurst, sessionBuckets),
-		clientLimiter:      newLimiter(clientRateLimit, clientRateBurst, clientBuckets),
-		sweepEvery:         sweepInterval,
-		evictEvery:         limiterEvictInterval,
-		idleAfter:          limiterIdleTimeout,
-		sessions:           make(map[string]*establishedSession),
-		sessionsBy:         newHolders(),
-		replayIDsBy:        make(map[string]int),
-		maxClientReplayIDs: clientReplayIDs(cfg.SessionTTL),
-		bindings:           cfg.Bindings,
-		published:          newPublication(cfg.Log),
+		cfg:              cfg,
+		log:              cfg.Logger,
+		routes:           cfg.Routes,
+		measuredPolicies: armtls.NewJournal(cfg.MeasuredPoliciesFile),
+		establishLimiter: newLimiter(cfg.EstablishRate, cfg.EstablishBurst, clientBuckets),
+		sessionLimiter:   newLimiter(sessionRateLimit, sessionRateBurst, sessionBuckets),
+		clientLimiter:    newLimiter(clientRateLimit, clientRateBurst, clientBuckets),
+		sweepEvery:       sweepInterval,
+		evictEvery:       limiterEvictInterval,
+		idleAfter:        limiterIdleTimeout,
+		sessions:         make(map[string]*establishedSession),
+		sessionsBy:       newHolders(),
+		replayIDsBy:      make(map[string]int),
+		bindings:         cfg.Bindings,
+		published:        newPublication(cfg.Log),
 	}
 }
 
@@ -1115,7 +1113,7 @@ func (s *Server) acceptTunnelRequest(w http.ResponseWriter, id string, session *
 	case errors.Is(err, overenc.ErrRequestReplayed), errors.Is(err, overenc.ErrRequestExpired), errors.Is(err, overenc.ErrClockSkew):
 		writeErr(w, http.StatusBadRequest, types.ErrorCodeRequestReplayed, "request replayed or outside the replay window; the first copy may have run: seal it again only if repeating it is safe")
 	default: // overenc.ErrReplayWindowFull
-		writeErr(w, http.StatusServiceUnavailable, types.ErrorCodeTunnelBusy, "too many recent requests for this session, its client or this replica; retry")
+		writeErr(w, http.StatusServiceUnavailable, types.ErrorCodeTunnelBusy, "too many recent requests for this session or this replica; retry")
 	}
 	return false
 }

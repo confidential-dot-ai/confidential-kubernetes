@@ -645,32 +645,40 @@ func TestAcceptRequestNeedsALiveSession(t *testing.T) {
 }
 
 // TestAcceptRequestBoundsReplayIDs: a request that would grow the replay
-// windows past their client's or the replica's bound is refused and changes
-// nothing; one that forgets as many IDs as it adds passes; and an ended
-// session returns its IDs to both bounds.
+// windows past the replica's bound takes room from the client over its fair
+// share, or is refused and changes nothing; one that forgets as many IDs as it
+// adds passes; and an ended session returns its IDs. A client's own sessions
+// are bounded only by the replica, since holders on other addresses may drive
+// them.
 func TestAcceptRequestBoundsReplayIDs(t *testing.T) {
-	const client = "client:x"
-	maxClientReplayIDs := NewServer(Config{}).maxClientReplayIDs
+	const client, other = "client:x", "client:y"
 	tests := []struct {
 		name string
-		// held and total are IDs already counted against the client and the
-		// replica on top of the session's own.
-		held, total int
-		id          byte
-		timestamp   uint64
-		want        error
+		// held and others are IDs counted against client and against other,
+		// on top of the session's own; floor more clients each hold
+		// minReplayShare.
+		held, others, floor int
+		id                  byte
+		timestamp           uint64
+		want                error
+		// otherEnded: other's session is ended to make room.
+		otherEnded bool
 	}{
 		{name: "room", id: 0xff, timestamp: 100},
-		{name: "replay at the bound", held: maxClientReplayIDs, total: maxReplayIDsTotal, id: 0, timestamp: 100, want: overenc.ErrRequestReplayed},
-		{name: "client at its bound", held: maxClientReplayIDs, total: maxClientReplayIDs, id: 0xff, timestamp: 100, want: overenc.ErrReplayWindowFull},
-		{name: "replica at its bound", total: maxReplayIDsTotal, id: 0xff, timestamp: 100, want: overenc.ErrReplayWindowFull},
-		{name: "at the bound, forgetting more than it adds", held: maxClientReplayIDs, total: maxReplayIDsTotal, id: 0xff, timestamp: 100 + overenc.ReplayWindowSeconds},
+		{name: "client holding more than its own rate limit admits", held: 8 * maxReplayIDs, id: 0xff, timestamp: 100},
+		{name: "replay at the bound", others: maxReplayIDsTotal - 2, id: 0, timestamp: 100, want: overenc.ErrRequestReplayed},
+		{name: "replica at its bound, another client over its share", others: maxReplayIDsTotal - 2, id: 0xff, timestamp: 100, otherEnded: true},
+		{name: "replica at its bound, client over its share", held: maxReplayIDsTotal - 2, id: 0xff, timestamp: 100, want: overenc.ErrReplayWindowFull},
+		{name: "replica at its bound, no client over the floor", floor: maxReplayIDsTotal/minReplayShare - 1, held: minReplayShare - 3, others: 1, id: 0xff, timestamp: 100, want: overenc.ErrReplayWindowFull},
+		{name: "at the bound, forgetting more than it adds", held: maxReplayIDsTotal - 2, id: 0xff, timestamp: 100 + overenc.ReplayWindowSeconds},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := NewServer(Config{})
-			if err := srv.addSession(client, "s", establishedSession{createdAt: time.Now(), lastUsed: time.Now()}); err != nil {
-				t.Fatal(err)
+			for _, add := range []struct{ client, id string }{{client, "s"}, {other, "o"}} {
+				if err := srv.addSession(add.client, add.id, establishedSession{createdAt: time.Now(), lastUsed: time.Now()}); err != nil {
+					t.Fatal(err)
+				}
 			}
 			entry, _ := srv.lookupSession("s")
 			for i := range 2 {
@@ -679,12 +687,18 @@ func TestAcceptRequestBoundsReplayIDs(t *testing.T) {
 				}
 			}
 			srv.countReplayIDs(client, tc.held)
-			srv.replayIDs += tc.total - tc.held
+			srv.countReplayIDs(other, tc.others)
+			for i := range tc.floor {
+				srv.countReplayIDs(fmt.Sprintf("client:%d", i), minReplayShare)
+			}
 			before := srv.replayIDs
 
 			err := srv.acceptRequest("s", entry, overenc.OpenedRequest{ID: overenc.RequestID{tc.id}, Timestamp: tc.timestamp})
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("acceptRequest() = %v, want %v", err, tc.want)
+			}
+			if _, live := srv.sessions["o"]; live == tc.otherEnded {
+				t.Fatalf("other client's session live = %t, want %t", live, !tc.otherEnded)
 			}
 			if got, want := srv.replayIDs-before, entry.replay.Len()-2; got != want {
 				t.Fatalf("replica count moved by %d, want the window's change %d", got, want)
@@ -693,8 +707,8 @@ func TestAcceptRequestBoundsReplayIDs(t *testing.T) {
 			if entry.replay != nil {
 				t.Fatal("an ended session kept its replay window")
 			}
-			if srv.replayIDs != tc.total || srv.replayIDsBy[client] != tc.held {
-				t.Fatalf("counts after the session ended = %d in all, %d for the client, want %d and %d", srv.replayIDs, srv.replayIDsBy[client], tc.total, tc.held)
+			if total := tc.held + tc.others + tc.floor*minReplayShare; srv.replayIDs != total || srv.replayIDsBy[client] != tc.held {
+				t.Fatalf("counts after the session ended = %d in all, %d for the client, want %d and %d", srv.replayIDs, srv.replayIDsBy[client], total, tc.held)
 			}
 		})
 	}
