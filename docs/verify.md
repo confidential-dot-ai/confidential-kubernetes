@@ -321,11 +321,16 @@ digest their evidence has to bind:
 | `--routes-floor REV:HEX` | With `--operator-keys`: refuse a published manifest whose revision is below `REV`, or equal with another digest. |
 
 A verified session stays on what it attested: once the manifest or the router's
-own allowlist digest changes, the router answers 503 and the client attests
-again ([routes-evidence.md](routes-evidence.md#session-binding)).
+own allowlist digest changes, the router answers 503
+([routes-evidence.md](routes-evidence.md#session-binding)). An attest-lb client
+attests again. An attest-pq holder gets a sealed refusal carrying the new
+digest or the router's renewed credential, verifies it as it verified the
+handshake, and names that digest in its next requests on the same session
+([routes-evidence.md](routes-evidence.md#continue-across-a-change)).
 An attest-pq session may be shared: a client that verified it can hand the
 session ID and request secret to other senders, each of which can then read
-and forge the session's traffic
+and forge the session's traffic. The bundle's `session_idle_ttl` and
+`session_max_age` say, in seconds, when such a sender discards it
 ([routes-evidence.md](routes-evidence.md#the-attest-pq-tunnel)).
 
 Get a digest from the operator who wrote the manifest, from a manifest file

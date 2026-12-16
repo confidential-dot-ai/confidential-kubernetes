@@ -202,12 +202,18 @@ build, which `c8s measurements derive` turns into a measurements config
   ([operator.md](operator.md#route-manifest));
   [Routes are what the operator signed](guarantees.md#routes-are-what-the-operator-signed).
 - **Replay a tunnel request**: an attest-pq session refuses a request ID its
-  replay window remembers, and a timestamp a whole window behind the newest it
-  accepted
+  replay window remembers, a timestamp a whole window behind the newest it
+  accepted, and one more than a minute ahead of the router's clock
   ([routes-evidence.md](routes-evidence.md#the-attest-pq-tunnel)).
+- **Make a holder retry a request that ran**: once a request authenticates,
+  every answer, a refusal included, is sealed under its response key, so the
+  host cannot forge one. A holder treats an unsealed answer as saying nothing
+  about acceptance, and repeats a request by resending its sealed bytes, which
+  the replay check refuses if a copy was accepted
+  ([routes-evidence.md](routes-evidence.md#what-a-holder-concludes)).
 - **Move a session after its handshake**: a session routes by the manifest and
-  router allowlist digest that handshake bound; once either changes the router
-  answers 503 and the client attests again
+  router allowlist digest that handshake bound, or by those an attest-pq
+  request names; once neither holds the router answers 503 without forwarding
   ([routes-evidence.md](routes-evidence.md#session-binding));
   [Routes are what the operator signed](guarantees.md#routes-are-what-the-operator-signed).
 
