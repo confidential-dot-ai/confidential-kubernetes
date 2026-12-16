@@ -79,6 +79,12 @@ func TestReplayWindowAccept(t *testing.T) {
 			wantRemembered: 1,
 		},
 		{
+			name:           "full refusal keeps high",
+			maxIDs:         2,
+			steps:          []step{{1, 100, nil}, {2, 100, nil}, {3, 219, ErrReplayWindowFull}, {4, 99, ErrReplayWindowFull}},
+			wantRemembered: 2,
+		},
+		{
 			name:           "replay refusal keeps high",
 			maxIDs:         8,
 			steps:          []step{{1, 100, nil}, {1, 500, ErrRequestReplayed}, {2, 100, nil}},

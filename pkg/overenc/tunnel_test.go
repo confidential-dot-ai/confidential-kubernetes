@@ -137,6 +137,108 @@ func TestTunnelHeadOnlyResponse(t *testing.T) {
 	}
 }
 
+func TestTunnelEmptyBodyAfterHead(t *testing.T) {
+	server, holder := sessionPair(t)
+	sealed, err := holder.SealRequest(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wire := respond(t, server, sealed.Body, []byte("200"))
+	if _, frames := splitFrames(t, wire); len(frames) != 2 || frames[1][0] != frameFinal {
+		t.Fatalf("WriteHead then Finish = %d frames, want a head and an empty final frame", len(frames))
+	}
+	head, body, err := readResponse(sealed, wire)
+	if err != nil || string(head) != "200" || len(body) != 0 {
+		t.Fatalf("readResponse = %q, %q, %v, want %q, empty, nil", head, body, err, "200")
+	}
+}
+
+// failingWriter accepts ok writes, then fails every later one.
+type failingWriter struct {
+	ok     int
+	writes int
+	err    error
+}
+
+func (w *failingWriter) Write(p []byte) (int, error) {
+	w.writes++
+	if w.writes > w.ok {
+		return 0, w.err
+	}
+	return len(p), nil
+}
+
+func TestResponseWriterFailureIsSticky(t *testing.T) {
+	server, _ := sessionPair(t)
+	writeErr := errors.New("connection reset")
+	w := &failingWriter{ok: 1, err: writeErr}
+	rw, err := server.NewResponseWriter(w, RequestID{1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rw.WriteHead([]byte("200")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rw.Write([]byte("lost")); !errors.Is(err, writeErr) {
+		t.Fatalf("Write = %v, want %v", err, writeErr)
+	}
+	// A retry must not seal again: it would reuse the failed frame's nonce.
+	if _, err := rw.Write([]byte("retry")); !errors.Is(err, writeErr) {
+		t.Fatalf("Write after a failure = %v, want %v", err, writeErr)
+	}
+	if err := rw.Finish(); !errors.Is(err, writeErr) {
+		t.Fatalf("Finish after a failure = %v, want %v", err, writeErr)
+	}
+	if w.writes != 2 || rw.next != 2 {
+		t.Fatalf("after a failure: %d writes, next frame %d, want 2 and 2", w.writes, rw.next)
+	}
+}
+
+// errorAfter serves data, then fails with err instead of io.EOF.
+type errorAfter struct {
+	data []byte
+	err  error
+}
+
+func (r *errorAfter) Read(p []byte) (int, error) {
+	if len(r.data) == 0 {
+		return 0, r.err
+	}
+	n := copy(p, r.data)
+	r.data = r.data[n:]
+	return n, nil
+}
+
+func TestResponseBodyReportsReadErrors(t *testing.T) {
+	server, holder := sessionPair(t)
+	sealed, err := holder.SealRequest(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wire := respond(t, server, sealed.Body, []byte("head"), []byte("body"))
+	_, frames := splitFrames(t, wire)
+	readErr := errors.New("connection reset")
+	tests := []struct {
+		name string
+		data []byte
+	}{
+		{name: "inside a frame", data: wire[:len(wire)-1]},
+		{name: "after the final frame", data: wire},
+		{name: "before the final frame", data: wire[:len(wire)-len(frames[len(frames)-1])]},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			head, body, err := sealed.OpenResponse(&errorAfter{data: bytes.Clone(tt.data), err: readErr})
+			if err == nil {
+				_, err = io.ReadAll(body)
+			}
+			if string(head) != "head" || !errors.Is(err, readErr) || errors.Is(err, ErrTruncated) {
+				t.Fatalf("read with a failing reader = head %q, %v, want head %q, %v", head, err, "head", readErr)
+			}
+		})
+	}
+}
+
 func TestResponseWriterOrder(t *testing.T) {
 	server, _ := sessionPair(t)
 	var wire bytes.Buffer
