@@ -98,7 +98,63 @@ its stamp does not parse, that no handshake succeeds until the leaf is
 replaced.
 
 A routed request is refused with the bare code as a plain-text body; the
-handshake and tunnel endpoints return the JSON error envelope.
+handshake and tunnel endpoints return the JSON error envelope, except for a
+rate-limit 429 (plain text) and errors nginx answers itself, such as 413, 500,
+502 and 504 (its own page). When the body is not the envelope, act on the
+status ([the tunnel's status codes](#the-attest-pq-tunnel)).
+
+## The attest-pq tunnel
+
+An attest-pq handshake derives two session secrets from the X-Wing shared
+secret, with the transcript as the HKDF salt: a request secret, and the
+exporter the router forwards to backends as `X-C8s-Exporter`. A holder is
+anyone with the session ID and the request secret. The client that ran the
+handshake may hand both to other senders, such as stateless workers behind a
+router that attests once. Every holder can read and forge all of the session's
+traffic, and the router cannot tell holders apart, so share a session only
+with senders you trust as yourself.
+
+A holder sends each request to `POST /.well-known/c8s/tunnel` with the session
+ID in `X-C8s-Session`. A request carries a fresh random request ID and the
+holder's clock in whole seconds, and is sealed under a key derived from the
+request secret and that ID. The router refuses a sealed request it already
+accepted with 400 `request_replayed`: it remembers the request IDs within the
+window and refuses a timestamp 120 seconds or more behind the newest the
+session accepted. Always pick a fresh random request ID. Holders
+share no counter, but their clocks should agree within that window. The router
+never compares a timestamp with its own clock. A refused retry may mean the
+first copy already ran: seal it again under a new request ID only if the
+request is idempotent or you know the first copy was refused.
+
+A request is one sealed record: the router forwards it only once all of it has
+arrived, so requests do not stream. The response streams. The router seals the
+backend's status and headers as the first frame, then each piece of the body as
+the backend sends it, and marks the last frame final. A response that ends
+without a final frame was cut short, by the backend, the connection, or the
+router itself (once `--backend-timeout` passes, even while data flows, or once
+the reader stalls for `--tunnel-io-timeout`), and the holder reports it as
+truncated even after it delivered earlier bytes. Server-sent events pass
+through as they are sent. The tunnel drops response trailers.
+
+A session lives in the memory of the router replica that ran its handshake.
+Only an accepted request restarts its idle timeout; its maximum age does not
+move. Elsewhere, and once it ended, a request gets 401 `channel_error` and the
+holder attests again.
+
+| Status and code | Meaning |
+|---|---|
+| 401 `channel_error` | No live session on this replica: attest again. |
+| 400 `channel_error` | The request is malformed or fails authentication. |
+| 400 `request_replayed` | The request ID is one the window remembers, or its timestamp trails the window. |
+| 413 | The request is over 8 MiB. nginx refuses it with its own page, without the JSON envelope, whether or not it declares its length: act on the status. |
+| 429 | The session's rate (200 requests a second, bursts of 400) or its client's (400 a second, bursts of 800) is spent. The body is plain text. The router did not accept the request: back off and retry. |
+| 503 `route_digest_changed`, `router_digest_changed` | The router did not forward the request and ended the session: attest again ([session binding](#session-binding)). |
+| 503 `tunnel_busy` | The client address has 64 tunnel requests open, a streamed response holding its slot until it ends; or the replica's tunnel budget, or one client's share of it (a quarter, but at least one full-size request), is spent; or the request IDs the session, its client or the replica remember are at their bound. Back off and retry. |
+
+The wire format is the [`pkg/overenc`](../pkg/overenc/) package's, pinned by
+its golden vectors under `testdata/`. A client built for the earlier record
+layer gets 400 `channel_error` on every tunnel request and needs the matching
+c8s-verify-js release.
 
 ## The route digest
 
@@ -134,8 +190,8 @@ SHA-384( LP("c8s/attest-lb/v1") || LP(mode) || LP(nonce) ||
   router's ciphertext; X-Wing is the post-quantum KEM attest-pq uses.
 - `mode` is the front-door mode the router committed to
   ([operator.md](operator.md)). The attest-pq domain string `c8s-verify/v1` is
-  shared with the HKDF labels and the tunnel tags, and the attest-pq
-  transcript is also the HKDF salt.
+  shared with the exporter's HKDF label, and the attest-pq transcript is also
+  the HKDF salt ([The attest-pq tunnel](#the-attest-pq-tunnel)).
 - There is no negotiation. The bundle's `version` carries the binding id, and a
   client rejects any other value.
 - The bundle also carries `route_digest` in hex. A client may recompute the

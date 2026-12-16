@@ -201,6 +201,10 @@ build, which `c8s measurements derive` turns into a measurements config
   allowlist digest its own leaf carries, where the TA stamped one
   ([operator.md](operator.md#route-manifest));
   [Routes are what the operator signed](guarantees.md#routes-are-what-the-operator-signed).
+- **Replay a tunnel request**: an attest-pq session refuses a request ID its
+  replay window remembers, and a timestamp a whole window behind the newest it
+  accepted
+  ([routes-evidence.md](routes-evidence.md#the-attest-pq-tunnel)).
 - **Move a session after its handshake**: a session routes by the manifest and
   router allowlist digest that handshake bound; once either changes the router
   answers 503 and the client attests again
@@ -209,3 +213,7 @@ build, which `c8s measurements derive` turns into a measurements config
 
 A verdict covers one connection to one replica at one instant, so each client
 verifies its own connection rather than reusing another's receipt.
+An attest-pq session is the exception: its holder may hand the session ID and
+request secret to other senders. Each of them can then read and forge all of
+the session's traffic, and the router cannot tell them apart
+([routes-evidence.md](routes-evidence.md#the-attest-pq-tunnel)).
