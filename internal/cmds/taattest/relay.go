@@ -36,9 +36,9 @@ type RelayConfig struct {
 	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
 	// Lookup resolves Peers' host. nil uses the default resolver.
 	Lookup func(ctx context.Context, host string) ([]netip.Addr, error)
-	// Timeout bounds one relayed request until its answer ends. It exceeds
-	// the owner's own bound, --backend-timeout. Defaults to
-	// defaultRelayTimeout.
+	// Timeout bounds one exchange with the owner, which bounds its own by
+	// --backend-timeout; writing to the client keeps the tunnel I/O
+	// deadline, as a local response does. Defaults to defaultRelayTimeout.
 	Timeout time.Duration
 }
 
