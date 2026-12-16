@@ -151,6 +151,39 @@ func TestGenesisStartsThePendingReplicas(t *testing.T) {
 	}
 }
 
+// The replicas are verified against the pin entry 0 accepts, whatever the pin
+// file holds by the time genesis connects.
+func TestGenesisVerifiesTheReplicasAgainstThePinItSigns(t *testing.T) {
+	running := testutil.TAPinDocument(testutil.TestMeasurement, testutil.TALaunchFile)
+	other := testutil.TAPinDocument(testutil.NextTAImage, testutil.TALaunchFile)
+	mux := http.NewServeMux()
+	mux.HandleFunc(haapi.StatusPath, func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(haapi.Status{})
+	})
+	server := testutil.NewARMTLSServer(t, mux)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	keyPath, _, _ := certtest.WriteOperatorKey(t, t.TempDir())
+	for name, tc := range map[string]struct{ signed, onDisk, want string }{
+		"the file now names another build":     {running, other, "is not a genesis-pending replica"},
+		"the file now names the running build": {other, running, "does not answer its status"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "ta-pin.json")
+			if err := os.WriteFile(path, []byte(tc.onDisk), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			o := newOptions()
+			o.MeasurementsConfig, o.OperatorKey, o.Verifier, o.Timeout = path, keyPath, testutil.ApproveAll(), 5*time.Second
+			o.endpoints = []string{strings.TrimPrefix(server.URL, "https://")}
+			err := o.genesis(context.Background(), io.Discard, []string{server.URL}, "lane", "v1.0.0", []byte(tc.signed), "")
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("genesis signing one pin with another on disk: %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
 // A genesis the replica took whose answer was lost exits 3 and names the
 // hash, for --genesis to pin.
 func TestGenesisWithALostAnswer(t *testing.T) {
