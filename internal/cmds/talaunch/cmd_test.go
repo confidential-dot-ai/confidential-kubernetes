@@ -19,6 +19,12 @@ import (
 const componentSeed = `{"schema":"c8s.allowlist/v1","workloads":{"c8s-router":{"containers":[{"digest":"sha256:` +
 	"1111111111111111111111111111111111111111111111111111111111111111" + `"}]}}}`
 
+const componentSetSeed = `{"schema":"c8s.allowlist/v1","workloads":{},"components":{"0.43.0":{"entries":{"c8s-router":{` +
+	`"hostPorts":[{"protocol":"TCP","hostPort":443,"containerPort":8443}],"containers":[{"digest":"sha256:` +
+	"1111111111111111111111111111111111111111111111111111111111111111" +
+	`","role":"router","command":{"policy":"exact","argv":["/app/c8s","router"]},"args":{"policy":"deny"},"env":{"policy":"deny"},` +
+	`"mounts":{"policy":"exact","rules":[{"destination":"/etc/nginx","kind":"host","source":"/var/lib/c8s/nginx"}]}}]}}}}}`
+
 const tenantWorkloads = `{"schema":"c8s.allowlist/v1","workloads":{"tenant-app":{"containers":[{"digest":"sha256:` +
 	"2222222222222222222222222222222222222222222222222222222222222222" + `"}]}}}`
 
@@ -318,6 +324,18 @@ func TestNewEmbedsPodAuthorityInTheBoundConfiguration(t *testing.T) {
 				t.Fatal("measured Pod policy lost")
 			}
 		})
+	}
+}
+
+// A Trust Authority refuses such a seed at start, so none is written for one.
+func TestNewRefusesASeedCarryingComponentSets(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "ta")
+	args := append(inputs(t, out), "--allowlist-seed", writeInput(t, "sets.json", componentSetSeed))
+	if err := run(t, args...); err == nil || !strings.Contains(err.Error(), "components section") {
+		t.Fatalf("got %v", err)
+	}
+	if _, err := os.Stat(out); !os.IsNotExist(err) {
+		t.Fatal("the refused run still wrote its outputs")
 	}
 }
 

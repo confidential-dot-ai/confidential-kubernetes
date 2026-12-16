@@ -93,6 +93,9 @@ func MergeWorkloads(components, tenant []byte) (*allowlist.Allowlist, error) {
 	if err != nil {
 		return nil, fmt.Errorf("component entries: %w", err)
 	}
+	if err := CheckSeed(merged); err != nil {
+		return nil, fmt.Errorf("component entries: %w", err)
+	}
 	if tenant != nil {
 		if err := addTenantWorkloads(merged, tenant); err != nil {
 			return nil, err

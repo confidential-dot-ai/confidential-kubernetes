@@ -24,6 +24,11 @@ changes from the commit history between their tags.
 - The Trust Authority KMS client now applies the shared 5-minute `NotBefore`
   clock-skew allowance when validating the pinned KMS TLS certificate, while
   continuing to reject expired certificates immediately.
+- `c8s ta config new` refuses an `--allowlist-seed` whose `components`
+  section holds a component set, and every command that reads a Trust
+  Authority configuration refuses one whose seed does. Before, a
+  configuration and its pin were written for a Trust Authority that then
+  refused to start.
 - A Trust Authority replica refuses a genesis, a handoff, and a chain from the
   store or a peer in which the operator keys name a measured Pod launch key.
   Before, it refused only an `operator-keys` entry submitted to it.
