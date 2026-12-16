@@ -4,8 +4,9 @@ import (
 	"bytes"
 	"encoding/hex"
 	"encoding/json"
-	"io"
+	"errors"
 	"os"
+	"slices"
 	"testing"
 	"time"
 
@@ -16,25 +17,29 @@ import (
 
 const tunnelVectorsPath = "testdata/tunnel_v2_vectors.json"
 
-// tunnelVectors pins the session secrets and one request and response of the
-// v2 record layer. c8s-verify-js consumes the identical file.
+// tunnelVectors pins the session secrets, one request and its streamed
+// response, then further responses to that request, further requests and
+// inputs that must fail. c8s-verify-js consumes the identical file.
 type tunnelVectors struct {
-	Description       string        `json:"description"`
-	SharedSecret      string        `json:"shared_secret_hex"`
-	TranscriptHash    string        `json:"transcript_hash_hex"`
-	SessionID         string        `json:"session_id_hex"`
-	RequestSecret     string        `json:"request_secret_hex"`
-	Exporter          string        `json:"exporter_hex"`
-	RequestID         string        `json:"request_id_hex"`
-	Timestamp         uint64        `json:"timestamp"`
-	RequestKey        string        `json:"request_key_hex"`
-	RequestPlaintext  string        `json:"request_plaintext_hex"`
-	RequestBody       string        `json:"request_body_hex"`
-	ResponseID        string        `json:"response_id_hex"`
-	ResponseKey       string        `json:"response_key_hex"`
-	ResponseFrames    []frameVector `json:"response_frames"`
-	ResponseBody      string        `json:"response_body_hex"`
-	ResponseBodyBytes string        `json:"response_body_plaintext_hex"`
+	Description       string         `json:"description"`
+	SharedSecret      string         `json:"shared_secret_hex"`
+	TranscriptHash    string         `json:"transcript_hash_hex"`
+	SessionID         string         `json:"session_id_hex"`
+	RequestSecret     string         `json:"request_secret_hex"`
+	Exporter          string         `json:"exporter_hex"`
+	RequestID         string         `json:"request_id_hex"`
+	Timestamp         uint64         `json:"timestamp"`
+	RequestKey        string         `json:"request_key_hex"`
+	RequestPlaintext  string         `json:"request_plaintext_hex"`
+	RequestBody       string         `json:"request_body_hex"`
+	ResponseID        string         `json:"response_id_hex"`
+	ResponseKey       string         `json:"response_key_hex"`
+	ResponseFrames    []frameVector  `json:"response_frames"`
+	ResponseBody      string         `json:"response_body_hex"`
+	ResponseBodyBytes string         `json:"response_body_plaintext_hex"`
+	ResponseCases     []responseCase `json:"response_cases"`
+	RequestCases      []requestCase  `json:"request_cases"`
+	InvalidCases      []invalidCase  `json:"invalid_cases"`
 }
 
 // frameVector is one response frame: frame_hex is final || be32(len) || ciphertext.
@@ -42,6 +47,53 @@ type frameVector struct {
 	Final     bool   `json:"final"`
 	Plaintext string `json:"plaintext_hex"`
 	Frame     string `json:"frame_hex"`
+}
+
+// responseCase is another response to the main request. head_plaintext_hex
+// is frame 0's plaintext; a refusal has no body.
+type responseCase struct {
+	Name          string         `json:"name"`
+	ResponseID    string         `json:"response_id_hex"`
+	ResponseKey   string         `json:"response_key_hex"`
+	HeadPlaintext string         `json:"head_plaintext_hex"`
+	Status        int            `json:"status"`
+	Refusal       *refusalVector `json:"refusal,omitempty"`
+	BodyPlaintext string         `json:"body_plaintext_hex"`
+	ResponseBody  string         `json:"response_body_hex"`
+}
+
+type refusalVector struct {
+	Error       string `json:"error"`
+	Time        uint64 `json:"time,omitempty"`
+	RouteDigest string `json:"route_digest_hex,omitempty"`
+	TACertPEM   string `json:"ta_cert_pem,omitempty"`
+}
+
+type requestCase struct {
+	Name             string   `json:"name"`
+	RequestID        string   `json:"request_id_hex"`
+	Timestamp        uint64   `json:"timestamp"`
+	RequestKey       string   `json:"request_key_hex"`
+	RequestPlaintext string   `json:"request_plaintext_hex"`
+	RequestBody      string   `json:"request_body_hex"`
+	ExpectRoute      []string `json:"expect_route_hex"`
+	ExpectRouter     []string `json:"expect_router_hex"`
+}
+
+// invalidCase is a request body for the server or a response body to the main
+// request for the holder. want is authentication_failed, malformed (the
+// framing) or malformed_envelope (an authenticated plaintext).
+type invalidCase struct {
+	Name         string `json:"name"`
+	RequestBody  string `json:"request_body_hex,omitempty"`
+	ResponseBody string `json:"response_body_hex,omitempty"`
+	Want         string `json:"want"`
+}
+
+var invalidWants = map[string]error{
+	"authentication_failed": ErrAuthenticationFailed,
+	"malformed":             ErrMalformed,
+	"malformed_envelope":    ErrMalformedEnvelope,
 }
 
 // counting returns n bytes counting up from start, so a reversed or shifted
@@ -54,7 +106,70 @@ func counting(start byte, n int) []byte {
 	return out
 }
 
-// buildTunnelVectors derives the vectors from fixed inputs; nothing is random.
+func hexList(items [][]byte) []string {
+	out := make([]string, len(items))
+	for i, item := range items {
+		out[i] = hex.EncodeToString(item)
+	}
+	return out
+}
+
+// vectorBuilder seals with pinned randomness and clock; nothing is random.
+type vectorBuilder struct {
+	t      *testing.T
+	holder *Holder
+	server *ServerSession
+}
+
+func (b *vectorBuilder) seal(requestID []byte, timestamp uint64, plaintext []byte) *SealedRequest {
+	b.holder.random = bytes.NewReader(requestID)
+	b.holder.now = func() time.Time { return time.Unix(int64(timestamp), 0) }
+	sealed, err := b.holder.SealRequest(plaintext)
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	return sealed
+}
+
+// respond answers sealed under responseID through write.
+func (b *vectorBuilder) respond(sealed *SealedRequest, responseID []byte, write func(*ResponseWriter) error) []byte {
+	b.server.random = bytes.NewReader(responseID)
+	var wire bytes.Buffer
+	rw, err := b.server.NewResponseWriter(&wire, openedRequest(sealed))
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	if err := write(rw); err != nil {
+		b.t.Fatal(err)
+	}
+	return wire.Bytes()
+}
+
+func (b *vectorBuilder) requestKey(sealed *SealedRequest) string {
+	key, err := hkdfKey(b.holder.requestSecret, requestSalt(sealed.id, sealed.timestamp), hkdfInfoRequestKey, keyBytes)
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	return hex.EncodeToString(key)
+}
+
+func (b *vectorBuilder) responseKey(sealed *SealedRequest, responseID []byte) string {
+	key, err := hkdfKey(b.holder.requestSecret, append(requestSalt(sealed.id, sealed.timestamp), responseID...), hkdfInfoResponseKey, keyBytes)
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	return hex.EncodeToString(key)
+}
+
+func (b *vectorBuilder) encode(v any) []byte {
+	out, err := envelopeEncoder.Marshal(v)
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	return out
+}
+
+// buildTunnelVectors derives the vectors from fixed inputs.
 func buildTunnelVectors(t *testing.T) tunnelVectors {
 	t.Helper()
 	ss, th, sessionID := counting(0x00, 32), counting(0x20, 48), counting(0x50, SessionIDBytes)
@@ -65,15 +180,13 @@ func buildTunnelVectors(t *testing.T) tunnelVectors {
 	if err != nil {
 		t.Fatal(err)
 	}
-	holder.random = bytes.NewReader(requestID)
-	holder.now = func() time.Time { return time.Unix(timestamp, 0) }
 	server, err := NewServerSession(ss, th, sessionID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	server.random = bytes.NewReader(responseID)
+	b := &vectorBuilder{t: t, holder: holder, server: server}
 
-	requestPlaintext, err := cbor.Marshal(types.TunnelRequest{
+	requestPlaintext, err := EncodeRequest(types.TunnelRequest{
 		Method:  "POST",
 		Path:    "/v1/chat/completions",
 		Headers: []types.HeaderField{{Name: "Content-Type", Value: "application/json"}},
@@ -82,33 +195,24 @@ func buildTunnelVectors(t *testing.T) tunnelVectors {
 	if err != nil {
 		t.Fatal(err)
 	}
-	head, err := cbor.Marshal(struct {
-		Status  int                 `cbor:"status"`
-		Headers []types.HeaderField `cbor:"headers"`
-	}{
+	head := types.TunnelResponseHead{
 		Status:  200,
 		Headers: []types.HeaderField{{Name: "Content-Type", Value: "text/event-stream"}},
-	})
-	if err != nil {
-		t.Fatal(err)
 	}
 	event := []byte("data: hello\n\n")
 
-	sealed, err := holder.SealRequest(requestPlaintext)
-	if err != nil {
-		t.Fatal(err)
-	}
-	responseWire := respond(t, server, sealed.Body, head, event)
+	sealed := b.seal(requestID, timestamp, requestPlaintext)
+	responseWire := b.respond(sealed, responseID, func(rw *ResponseWriter) error {
+		if err := rw.WriteHead(head); err != nil {
+			return err
+		}
+		if _, err := rw.Write(event); err != nil {
+			return err
+		}
+		return rw.Finish()
+	})
 	_, frames := splitFrames(t, responseWire)
-	requestKey, err := hkdfKey(holder.requestSecret, requestID, hkdfInfoRequestKey, keyBytes)
-	if err != nil {
-		t.Fatal(err)
-	}
-	responseKey, err := hkdfKey(holder.requestSecret, append(bytes.Clone(requestID), responseID...), hkdfInfoResponseKey, keyBytes)
-	if err != nil {
-		t.Fatal(err)
-	}
-	plaintexts := [][]byte{head, event, nil}
+	plaintexts := [][]byte{b.encode(head), event, nil}
 	frameVectors := make([]frameVector, len(frames))
 	for i, frame := range frames {
 		frameVectors[i] = frameVector{
@@ -118,7 +222,7 @@ func buildTunnelVectors(t *testing.T) tunnelVectors {
 		}
 	}
 	return tunnelVectors{
-		Description:       "c8s attest-pq record layer v2 golden vector: session secrets, one request, one framed response (head, one body frame, empty final frame). Shared verbatim with c8s-verify-js.",
+		Description:       "c8s attest-pq record layer v2 golden vectors: session secrets; one request and its streamed response (head, one body frame, empty final frame); more responses to that request, including sealed refusals; more requests; and inputs that must fail. Shared verbatim with c8s-verify-js.",
 		SharedSecret:      hex.EncodeToString(ss),
 		TranscriptHash:    hex.EncodeToString(th),
 		SessionID:         hex.EncodeToString(sessionID),
@@ -126,14 +230,192 @@ func buildTunnelVectors(t *testing.T) tunnelVectors {
 		Exporter:          hex.EncodeToString(holder.exporter),
 		RequestID:         hex.EncodeToString(requestID),
 		Timestamp:         timestamp,
-		RequestKey:        hex.EncodeToString(requestKey),
+		RequestKey:        b.requestKey(sealed),
 		RequestPlaintext:  hex.EncodeToString(requestPlaintext),
 		RequestBody:       hex.EncodeToString(sealed.Body),
 		ResponseID:        hex.EncodeToString(responseID),
-		ResponseKey:       hex.EncodeToString(responseKey),
+		ResponseKey:       b.responseKey(sealed, responseID),
 		ResponseFrames:    frameVectors,
 		ResponseBody:      hex.EncodeToString(responseWire),
 		ResponseBodyBytes: hex.EncodeToString(event),
+		ResponseCases:     buildResponseCases(b, sealed),
+		RequestCases:      buildRequestCases(b),
+		InvalidCases:      buildInvalidCases(b, sealed, frames, responseWire),
+	}
+}
+
+func buildResponseCases(b *vectorBuilder, sealed *SealedRequest) []responseCase {
+	var cases []responseCase
+	add := func(name string, responseID []byte, frame0 any, body []byte, write func(*ResponseWriter) error) {
+		c := responseCase{
+			Name:          name,
+			ResponseID:    hex.EncodeToString(responseID),
+			ResponseKey:   b.responseKey(sealed, responseID),
+			HeadPlaintext: hex.EncodeToString(b.encode(frame0)),
+			BodyPlaintext: hex.EncodeToString(body),
+			ResponseBody:  hex.EncodeToString(b.respond(sealed, responseID, write)),
+		}
+		switch frame0 := frame0.(type) {
+		case types.TunnelResponseHead:
+			c.Status = frame0.Status
+		case types.TunnelRefusal:
+			c.Status = frame0.Status
+			c.Refusal = &refusalVector{
+				Error:       frame0.Code,
+				Time:        frame0.Time,
+				RouteDigest: hex.EncodeToString(frame0.RouteDigest),
+				TACertPEM:   frame0.TACertPEM,
+			}
+		}
+		cases = append(cases, c)
+	}
+
+	headOnly := types.TunnelResponseHead{Status: 204}
+	add("head_only", counting(0x80, responseIDBytes), headOnly, nil, func(rw *ResponseWriter) error {
+		return rw.WriteHeadOnly(headOnly)
+	})
+
+	stream := types.TunnelResponseHead{
+		Status:  200,
+		Headers: []types.HeaderField{{Name: "Content-Type", Value: "application/octet-stream"}},
+	}
+	large := counting(0x00, maxFramePlaintext+100)
+	add("body_across_a_full_frame", counting(0x81, responseIDBytes), stream, large, func(rw *ResponseWriter) error {
+		if err := rw.WriteHead(stream); err != nil {
+			return err
+		}
+		if _, err := rw.Write(large); err != nil {
+			return err
+		}
+		return rw.Finish()
+	})
+
+	for i, refusal := range []struct {
+		name    string
+		refusal types.TunnelRefusal
+	}{
+		{
+			name:    "refusal_plain",
+			refusal: types.TunnelRefusal{Status: 400, Code: types.ErrorCodeRequestReplayed},
+		},
+		{
+			name:    "refusal_clock_skew",
+			refusal: types.TunnelRefusal{Status: 400, Code: types.ErrorCodeClockSkew, Time: 1767225500},
+		},
+		{
+			name: "refusal_route_digest_changed",
+			refusal: types.TunnelRefusal{
+				Status:      503,
+				Code:        types.ErrorCodeRouteDigestChanged,
+				RouteDigest: counting(0xa0, routeDigestBytes),
+			},
+		},
+		{
+			name: "refusal_router_digest_changed",
+			refusal: types.TunnelRefusal{
+				Status:    503,
+				Code:      types.ErrorCodeRouterDigestChanged,
+				TACertPEM: "-----BEGIN CERTIFICATE-----\nAQID\n-----END CERTIFICATE-----\n-----BEGIN CERTIFICATE-----\nBAUG\n-----END CERTIFICATE-----\n",
+			},
+		},
+	} {
+		add(refusal.name, counting(0x90+byte(i), responseIDBytes), refusal.refusal, nil, func(rw *ResponseWriter) error {
+			return rw.WriteRefusal(refusal.refusal)
+		})
+	}
+	return cases
+}
+
+func buildRequestCases(b *vectorBuilder) []requestCase {
+	req := types.TunnelRequest{
+		Method:       "GET",
+		Path:         "/v1/models",
+		ExpectRoute:  [][]byte{counting(0xb0, routeDigestBytes), counting(0xc0, routeDigestBytes)},
+		ExpectRouter: [][]byte{counting(0xd0, 32), {}},
+	}
+	plaintext, err := EncodeRequest(req)
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	requestID := counting(0x61, RequestIDBytes)
+	const timestamp = 1767225601
+	sealed := b.seal(requestID, timestamp, plaintext)
+	return []requestCase{{
+		Name:             "expect_digests",
+		RequestID:        hex.EncodeToString(requestID),
+		Timestamp:        timestamp,
+		RequestKey:       b.requestKey(sealed),
+		RequestPlaintext: hex.EncodeToString(plaintext),
+		RequestBody:      hex.EncodeToString(sealed.Body),
+		ExpectRoute:      hexList(req.ExpectRoute),
+		ExpectRouter:     hexList(req.ExpectRouter),
+	}}
+}
+
+// rawMap encodes a definite-length CBOR map of fewer than 24 pairs, in the
+// order given and without checking for repeated keys.
+func rawMap(t *testing.T, pairs ...any) []byte {
+	t.Helper()
+	out := []byte{0xa0 | byte(len(pairs)/2)}
+	for _, item := range pairs {
+		encoded, err := cbor.Marshal(item)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, encoded...)
+	}
+	return out
+}
+
+func buildInvalidCases(b *vectorBuilder, sealed *SealedRequest, frames [][]byte, responseWire []byte) []invalidCase {
+	responseID := responseWire[:responseIDBytes]
+	lastFrame := bytes.Clone(frames[2])
+	lastFrame[0] = frameMore
+	// sealHead seals plaintext as a final frame 0, bypassing the encoder.
+	sealHead := func(responseID []byte, plaintext []byte) string {
+		return hex.EncodeToString(b.respond(sealed, responseID, func(rw *ResponseWriter) error {
+			return rw.writeFrame(rw.responseID[:], plaintext, frameFinal)
+		}))
+	}
+	sealRequest := func(requestID []byte, plaintext []byte) string {
+		return hex.EncodeToString(b.seal(requestID, 1767225602, plaintext).Body)
+	}
+	return []invalidCase{
+		{
+			Name:         "response_final_byte_flipped",
+			ResponseBody: hex.EncodeToString(bytes.Join([][]byte{responseID, frames[0], frames[1], lastFrame}, nil)),
+			Want:         "authentication_failed",
+		},
+		{
+			Name:         "response_frames_swapped",
+			ResponseBody: hex.EncodeToString(bytes.Join([][]byte{responseID, frames[0], frames[2], frames[1]}, nil)),
+			Want:         "authentication_failed",
+		},
+		{
+			Name:         "response_trailing_byte",
+			ResponseBody: hex.EncodeToString(append(bytes.Clone(responseWire), 0x00)),
+			Want:         "malformed",
+		},
+		{
+			Name:         "response_head_duplicated_key",
+			ResponseBody: sealHead(counting(0xe0, responseIDBytes), rawMap(b.t, "status", 200, "status", 204)),
+			Want:         "malformed_envelope",
+		},
+		{
+			Name:         "response_head_wrong_member_type",
+			ResponseBody: sealHead(counting(0xe1, responseIDBytes), rawMap(b.t, "status", "200")),
+			Want:         "malformed_envelope",
+		},
+		{
+			Name:        "request_duplicated_key",
+			RequestBody: sealRequest(counting(0xf0, RequestIDBytes), rawMap(b.t, "method", "GET", "path", "/", "method", "POST")),
+			Want:        "malformed_envelope",
+		},
+		{
+			Name:        "request_wrong_member_type",
+			RequestBody: sealRequest(counting(0xf1, RequestIDBytes), rawMap(b.t, "method", "GET", "path", "/", "body", "text")),
+			Want:        "malformed_envelope",
+		},
 	}
 }
 
@@ -161,10 +443,14 @@ func TestTunnelGoldenVectors(t *testing.T) {
 	got, _ := json.MarshalIndent(built, "", "  ")
 	want, _ := json.MarshalIndent(pinned, "", "  ")
 	if !bytes.Equal(got, want) {
-		t.Fatalf("derived vectors =\n%s\nwant\n%s", got, want)
+		t.Fatal("derived vectors differ from the pinned file; regenerate with -update after a deliberate contract change")
 	}
+	checkPinnedVectors(t, pinned)
+}
 
-	// The pinned wire bytes open with the API alone, as another client would.
+// checkPinnedVectors opens the pinned wire bytes with the API alone, as
+// another client would.
+func checkPinnedVectors(t *testing.T, pinned tunnelVectors) {
 	holder, err := NewHolderFromSecret(mustHex(t, pinned.SessionID), mustHex(t, pinned.RequestSecret))
 	if err != nil {
 		t.Fatal(err)
@@ -177,13 +463,61 @@ func TestTunnelGoldenVectors(t *testing.T) {
 	if err != nil || hex.EncodeToString(req.Plaintext) != pinned.RequestPlaintext || req.Timestamp != pinned.Timestamp {
 		t.Fatalf("OpenRequest(pinned) = %x at %d, %v, want %s at %d", req.Plaintext, req.Timestamp, err, pinned.RequestPlaintext, pinned.Timestamp)
 	}
-	sealed := &SealedRequest{id: req.ID, sessionID: holder.sessionID, requestSecret: holder.requestSecret}
-	head, body, err := sealed.OpenResponse(bytes.NewReader(mustHex(t, pinned.ResponseBody)))
-	if err != nil {
-		t.Fatal(err)
+	if _, err := DecodeRequest(req.Plaintext); err != nil {
+		t.Fatalf("DecodeRequest(pinned) = %v, want nil", err)
 	}
-	bodyBytes, err := io.ReadAll(body)
-	if err != nil || hex.EncodeToString(head) != pinned.ResponseFrames[0].Plaintext || hex.EncodeToString(bodyBytes) != pinned.ResponseBodyBytes {
-		t.Fatalf("OpenResponse(pinned) = head %x body %x, %v, want head %s body %s", head, bodyBytes, err, pinned.ResponseFrames[0].Plaintext, pinned.ResponseBodyBytes)
+	sealed := &SealedRequest{id: req.ID, timestamp: req.Timestamp, sessionID: holder.sessionID, requestSecret: holder.requestSecret}
+	open := func(wire string) (types.TunnelResponseHead, []byte, error) {
+		return readResponse(sealed, mustHex(t, wire))
+	}
+
+	head, body, err := open(pinned.ResponseBody)
+	if err != nil || head.Status != 200 || hex.EncodeToString(body) != pinned.ResponseBodyBytes {
+		t.Fatalf("OpenResponse(pinned) = status %d body %x, %v, want 200 body %s", head.Status, body, err, pinned.ResponseBodyBytes)
+	}
+
+	for _, c := range pinned.ResponseCases {
+		head, body, err := open(c.ResponseBody)
+		var refusal *RefusalError
+		switch {
+		case c.Refusal != nil:
+			if !errors.As(err, &refusal) || refusal.Status != c.Status || refusal.Code != c.Refusal.Error || refusal.Time != c.Refusal.Time ||
+				hex.EncodeToString(refusal.RouteDigest) != c.Refusal.RouteDigest || refusal.TACertPEM != c.Refusal.TACertPEM {
+				t.Errorf("%s: OpenResponse = %v, want refusal %+v", c.Name, err, *c.Refusal)
+			}
+		case err != nil || head.Status != c.Status || hex.EncodeToString(body) != c.BodyPlaintext:
+			t.Errorf("%s: OpenResponse = status %d, %d body bytes, %v, want status %d, %d body bytes", c.Name, head.Status, len(body), err, c.Status, len(c.BodyPlaintext)/2)
+		}
+	}
+
+	for _, c := range pinned.RequestCases {
+		opened, err := server.OpenRequest(mustHex(t, c.RequestBody))
+		if err != nil || hex.EncodeToString(opened.Plaintext) != c.RequestPlaintext {
+			t.Fatalf("%s: OpenRequest = %x, %v, want %s", c.Name, opened.Plaintext, err, c.RequestPlaintext)
+		}
+		decoded, err := DecodeRequest(opened.Plaintext)
+		if err != nil || !slices.Equal(hexList(decoded.ExpectRoute), c.ExpectRoute) || !slices.Equal(hexList(decoded.ExpectRouter), c.ExpectRouter) {
+			t.Errorf("%s: DecodeRequest = route %x router %x, %v, want %v and %v", c.Name, decoded.ExpectRoute, decoded.ExpectRouter, err, c.ExpectRoute, c.ExpectRouter)
+		}
+	}
+
+	for _, c := range pinned.InvalidCases {
+		want, ok := invalidWants[c.Want]
+		if !ok {
+			t.Fatalf("%s: unknown want %q", c.Name, c.Want)
+		}
+		if c.RequestBody != "" {
+			opened, err := server.OpenRequest(mustHex(t, c.RequestBody))
+			if err == nil {
+				_, err = DecodeRequest(opened.Plaintext)
+			}
+			if !errors.Is(err, want) {
+				t.Errorf("%s: open request = %v, want %v", c.Name, err, want)
+			}
+			continue
+		}
+		if _, _, err := open(c.ResponseBody); !errors.Is(err, want) {
+			t.Errorf("%s: OpenResponse = %v, want %v", c.Name, err, want)
+		}
 	}
 }

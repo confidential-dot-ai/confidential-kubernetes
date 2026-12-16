@@ -11,6 +11,8 @@ import (
 	"fmt"
 	"io"
 	"time"
+
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/types"
 )
 
 const (
@@ -71,16 +73,21 @@ func hkdfKey(secret, salt []byte, info string, size int) ([]byte, error) {
 	return key, nil
 }
 
-func requestAEAD(requestSecret []byte, id RequestID) (cipher.AEAD, error) {
-	key, err := hkdfKey(requestSecret, id[:], hkdfInfoRequestKey, keyBytes)
+// requestSalt is request_id || be64(timestamp).
+func requestSalt(id RequestID, timestamp uint64) []byte {
+	return binary.BigEndian.AppendUint64(append([]byte(nil), id[:]...), timestamp)
+}
+
+func requestAEAD(requestSecret []byte, id RequestID, timestamp uint64) (cipher.AEAD, error) {
+	key, err := hkdfKey(requestSecret, requestSalt(id, timestamp), hkdfInfoRequestKey, keyBytes)
 	if err != nil {
 		return nil, err
 	}
 	return newAEAD(key)
 }
 
-func responseAEAD(requestSecret []byte, id RequestID, responseID [responseIDBytes]byte) (cipher.AEAD, error) {
-	key, err := hkdfKey(requestSecret, append(id[:], responseID[:]...), hkdfInfoResponseKey, keyBytes)
+func responseAEAD(requestSecret []byte, id RequestID, timestamp uint64, responseID [responseIDBytes]byte) (cipher.AEAD, error) {
+	key, err := hkdfKey(requestSecret, append(requestSalt(id, timestamp), responseID[:]...), hkdfInfoResponseKey, keyBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -171,6 +178,7 @@ type SealedRequest struct {
 	Body []byte
 
 	id            RequestID
+	timestamp     uint64
 	sessionID     []byte
 	requestSecret []byte
 }
@@ -189,7 +197,7 @@ func (h *Holder) SealRequest(plaintext []byte) (*SealedRequest, error) {
 		return nil, fmt.Errorf("overenc: generate request id: %w", err)
 	}
 	timestamp := uint64(max(now().Unix(), 0))
-	aead, err := requestAEAD(h.requestSecret, id)
+	aead, err := requestAEAD(h.requestSecret, id, timestamp)
 	if err != nil {
 		return nil, err
 	}
@@ -197,26 +205,32 @@ func (h *Holder) SealRequest(plaintext []byte) (*SealedRequest, error) {
 	body = append(body, id[:]...)
 	body = binary.BigEndian.AppendUint64(body, timestamp)
 	body = aead.Seal(body, frameNonce(0), plaintext, requestAAD(h.sessionID, id, timestamp))
-	return &SealedRequest{Body: body, id: id, sessionID: h.sessionID, requestSecret: h.requestSecret}, nil
+	return &SealedRequest{Body: body, id: id, timestamp: timestamp, sessionID: h.sessionID, requestSecret: h.requestSecret}, nil
 }
 
 // OpenResponse reads the response ID and frame 0 from r and returns the
-// response head and a reader for the body that follows.
-func (s *SealedRequest) OpenResponse(r io.Reader) (head []byte, body *ResponseBody, err error) {
+// response head and a reader for the body that follows. A sealed refusal is a
+// [*RefusalError]; a frame 0 that is not a well-formed head or refusal is
+// [ErrMalformedEnvelope].
+func (s *SealedRequest) OpenResponse(r io.Reader) (types.TunnelResponseHead, *ResponseBody, error) {
 	var responseID [responseIDBytes]byte
 	if _, err := io.ReadFull(r, responseID[:]); err != nil {
-		return nil, nil, readError(err)
+		return types.TunnelResponseHead{}, nil, readError(err)
 	}
-	aead, err := responseAEAD(s.requestSecret, s.id, responseID)
+	aead, err := responseAEAD(s.requestSecret, s.id, s.timestamp, responseID)
 	if err != nil {
-		return nil, nil, err
+		return types.TunnelResponseHead{}, nil, err
 	}
-	body = &ResponseBody{r: r, aead: aead, aadPrefix: responseAADPrefix(s.sessionID, s.id, responseID)}
+	body := &ResponseBody{r: r, aead: aead, aadPrefix: responseAADPrefix(s.sessionID, s.id, responseID)}
 	body.err = body.readFrame()
 	if body.err != nil && body.err != io.EOF {
-		return nil, nil, body.err
+		return types.TunnelResponseHead{}, nil, body.err
 	}
-	head, body.buf = body.buf, nil
+	head, err := decodeResponseHead(body.buf, body.err == io.EOF)
+	if err != nil {
+		return types.TunnelResponseHead{}, nil, err
+	}
+	body.buf = nil
 	return head, body, nil
 }
 
@@ -330,8 +344,8 @@ func NewServerSession(sharedSecret, transcriptHash, sessionID []byte) (*ServerSe
 // credential bound to it is useless on any other session.
 func (s *ServerSession) Exporter() []byte { return bytes.Clone(s.exporter) }
 
-// OpenedRequest is an authenticated tunnel request. It is not yet checked
-// against replay.
+// OpenedRequest is an authenticated tunnel request. Its plaintext is not yet
+// decoded ([DecodeRequest]) nor checked against replay ([ReplayWindow]).
 type OpenedRequest struct {
 	ID        RequestID
 	Timestamp uint64
@@ -347,7 +361,7 @@ func (s *ServerSession) OpenRequest(body []byte) (OpenedRequest, error) {
 	var req OpenedRequest
 	copy(req.ID[:], body)
 	req.Timestamp = binary.BigEndian.Uint64(body[RequestIDBytes:])
-	aead, err := requestAEAD(s.requestSecret, req.ID)
+	aead, err := requestAEAD(s.requestSecret, req.ID, req.Timestamp)
 	if err != nil {
 		return OpenedRequest{}, err
 	}
@@ -358,9 +372,9 @@ func (s *ServerSession) OpenRequest(body []byte) (OpenedRequest, error) {
 	return req, nil
 }
 
-// NewResponseWriter starts the response to request id under a fresh response
-// ID. Nothing reaches w before the head.
-func (s *ServerSession) NewResponseWriter(w io.Writer, id RequestID) (*ResponseWriter, error) {
+// NewResponseWriter starts the response to req under a fresh response ID.
+// Nothing reaches w before frame 0.
+func (s *ServerSession) NewResponseWriter(w io.Writer, req OpenedRequest) (*ResponseWriter, error) {
 	random := s.random
 	if random == nil {
 		random = rand.Reader
@@ -369,14 +383,14 @@ func (s *ServerSession) NewResponseWriter(w io.Writer, id RequestID) (*ResponseW
 	if _, err := io.ReadFull(random, responseID[:]); err != nil {
 		return nil, fmt.Errorf("overenc: generate response id: %w", err)
 	}
-	aead, err := responseAEAD(s.requestSecret, id, responseID)
+	aead, err := responseAEAD(s.requestSecret, req.ID, req.Timestamp, responseID)
 	if err != nil {
 		return nil, err
 	}
 	return &ResponseWriter{
 		w:          w,
 		aead:       aead,
-		aadPrefix:  responseAADPrefix(s.sessionID, id, responseID),
+		aadPrefix:  responseAADPrefix(s.sessionID, req.ID, responseID),
 		responseID: responseID,
 	}, nil
 }
@@ -384,8 +398,10 @@ func (s *ServerSession) NewResponseWriter(w io.Writer, id RequestID) (*ResponseW
 // ResponseWriter seals a response as frames: the head, then body frames, then
 // a final frame. An empty body ends either with a final head
 // ([ResponseWriter.WriteHeadOnly]) or, when the caller learns it is empty only
-// after the head, with an empty final frame 1; holders accept both. Each frame reaches the underlying writer in one Write call,
-// so a writer that flushes per Write flushes per frame. A response abandoned
+// after the head, with an empty final frame 1; holders accept both. A refusal
+// ([ResponseWriter.WriteRefusal]) is a final frame 0. Each frame reaches the
+// underlying writer in one Write call, so a writer that flushes per Write
+// flushes per frame. A response abandoned
 // without [ResponseWriter.Finish] has no final frame, which the holder reports
 // as truncation. A ResponseWriter is not safe for concurrent use.
 type ResponseWriter struct {
@@ -403,25 +419,38 @@ var (
 )
 
 // WriteHead writes frame 0, the response head, ahead of a body. Nothing is
-// written when it returns [ErrHeadTooLarge].
-func (rw *ResponseWriter) WriteHead(head []byte) error {
+// written when it returns an error from encoding, such as [ErrHeadTooLarge].
+func (rw *ResponseWriter) WriteHead(head types.TunnelResponseHead) error {
 	return rw.writeHead(head, frameMore)
 }
 
 // WriteHeadOnly writes frame 0 as the final frame: a response with an empty
 // body.
-func (rw *ResponseWriter) WriteHeadOnly(head []byte) error {
+func (rw *ResponseWriter) WriteHeadOnly(head types.TunnelResponseHead) error {
 	return rw.writeHead(head, frameFinal)
 }
 
-func (rw *ResponseWriter) writeHead(head []byte, final byte) error {
+// WriteRefusal writes refusal as the whole response: a final frame 0 that the
+// holder opens as a [*RefusalError].
+func (rw *ResponseWriter) WriteRefusal(refusal types.TunnelRefusal) error {
+	if refusal.Code == "" {
+		return errors.New("overenc: refusal without an error code")
+	}
+	return rw.writeHead(refusal, frameFinal)
+}
+
+func (rw *ResponseWriter) writeHead(head any, final byte) error {
 	if rw.next != 0 {
 		return errResponseOrder
 	}
-	if len(head) > maxFramePlaintext {
-		return fmt.Errorf("%w: %d bytes", ErrHeadTooLarge, len(head))
+	plaintext, err := encodeResponseHead(head, final == frameFinal)
+	if err != nil {
+		return err
 	}
-	return rw.writeFrame(rw.responseID[:], head, final)
+	if len(plaintext) > maxFramePlaintext {
+		return fmt.Errorf("%w: %d bytes", ErrHeadTooLarge, len(plaintext))
+	}
+	return rw.writeFrame(rw.responseID[:], plaintext, final)
 }
 
 // Write seals p as body frames.
