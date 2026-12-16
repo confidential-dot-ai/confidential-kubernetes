@@ -397,7 +397,10 @@ type ResponseWriter struct {
 	err        error // sticky write failure
 }
 
-var errResponseOrder = errors.New("overenc: response frames written out of order")
+var (
+	errResponseOrder = errors.New("overenc: response frames written out of order")
+	errFrameTooLarge = errors.New("overenc: frame plaintext exceeds one frame")
+)
 
 // WriteHead writes frame 0, the response head, ahead of a body. Nothing is
 // written when it returns [ErrHeadTooLarge].
@@ -456,6 +459,9 @@ func (rw *ResponseWriter) writeFrame(prefix, plaintext []byte, final byte) error
 	}
 	if rw.aead == nil {
 		return errResponseOrder
+	}
+	if len(plaintext) > maxFramePlaintext {
+		return errFrameTooLarge
 	}
 	frame := make([]byte, 0, len(prefix)+frameHeaderBytes+len(plaintext)+gcmTagBytes)
 	frame = append(frame, prefix...)
