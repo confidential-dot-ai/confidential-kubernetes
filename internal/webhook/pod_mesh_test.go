@@ -402,7 +402,7 @@ func TestMeshInjectionCopiesPeerPolicy(t *testing.T) {
 
 	mutated := admit(t, m, pod, "tenant")
 
-	mesh := containerNamed(mutated, reservedMeshContainerName)
+	mesh := containerNamed(mutated, workloadclaims.MeshContainerName)
 	if !slices.Contains(mesh.Env, want) {
 		t.Fatalf("mesh env = %v, want it to carry %v", mesh.Env, want)
 	}
@@ -410,7 +410,7 @@ func TestMeshInjectionCopiesPeerPolicy(t *testing.T) {
 		t.Fatalf("validator denied the injected pod: %+v", resp.Result)
 	}
 	mesh.Env = slices.DeleteFunc(mesh.Env, func(e corev1.EnvVar) bool { return e.Name == want.Name })
-	denies(t, v, mutated, reservedMeshContainerName)
+	denies(t, v, mutated, workloadclaims.MeshContainerName)
 }
 
 // A peer policy the endpoint cannot carry is refused by both webhooks.
