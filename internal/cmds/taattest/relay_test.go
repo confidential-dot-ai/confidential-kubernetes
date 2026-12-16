@@ -130,6 +130,13 @@ type replica struct {
 // it to n.
 func newReplica(t *testing.T, n *relayNet, addr string, backend backendFunc) *replica {
 	t.Helper()
+	return newTunedReplica(t, n, addr, backend, func(*Server) {})
+}
+
+// newTunedReplica is newReplica with tune applied to the server before it
+// serves.
+func newTunedReplica(t *testing.T, n *relayNet, addr string, backend backendFunc, tune func(*Server)) *replica {
+	t.Helper()
 	identity := writeTestMeshIdentity(t)
 	r := &replica{addr: netip.MustParseAddr(addr)}
 	r.router = &relayRouter{testRouter: testRouter{State: testRoutes(t).State, backendFunc: backend}}
@@ -152,6 +159,7 @@ func newReplica(t *testing.T, n *relayNet, addr string, backend backendFunc) *re
 	})
 	r.srv.peers.every = time.Hour
 	r.srv.peers.gap = time.Millisecond
+	tune(r.srv)
 	r.public = httptest.NewServer(r.srv.Handler())
 	t.Cleanup(r.public.Close)
 	relay := r.srv.RelayHandler()
@@ -673,5 +681,40 @@ func TestCheckRelayFlags(t *testing.T) {
 				t.Fatalf("checkRelayFlags(%d, %q) = %v, want error %v", tc.port, tc.peers, err, tc.wantErr)
 			}
 		})
+	}
+}
+
+// TestRelayPeerThatStopsAnsweringIsNotCurrent: a peer that answered its tag
+// once and then stops may have restarted under another tag, so a tag no peer
+// has gets 503, not 401.
+func TestRelayPeerThatStopsAnsweringIsNotCurrent(t *testing.T) {
+	n := newRelayNet()
+	a := newReplica(t, n, "192.0.2.1", noBackend(t))
+	b := newReplica(t, n, "192.0.2.2", noBackend(t))
+	b.awaitRefresh(t)
+	a.relay.Close()
+
+	resp := postAs(context.Background(), t, b.public.URL, sessionIDWithTag(t, replicaTag{1, 2, 3, 4}), []byte("sealed"))
+	if resp.StatusCode != http.StatusServiceUnavailable || responseCode(t, resp) != types.ErrorCodeTunnelBusy {
+		t.Fatalf("tunnel = %d, want 503 %s", resp.StatusCode, types.ErrorCodeTunnelBusy)
+	}
+}
+
+// TestRelayedSessionsAreMeteredByTheirOwner: the relaying replica does not
+// meter relayed requests per session, so one client's sessions relayed
+// through it do not share a bucket there.
+func TestRelayedSessionsAreMeteredByTheirOwner(t *testing.T) {
+	n := newRelayNet()
+	a := newReplica(t, n, "192.0.2.1", echoBackend)
+	b := newTunedReplica(t, n, "192.0.2.2", noBackend(t), func(s *Server) {
+		s.sessionLimiter = newLimiter(1, 1, 16)
+	})
+
+	for range 2 {
+		holder, session := establishSession(t, a.public.URL, testNonce(t))
+		sealed := sealTunnelRequest(t, holder, types.TunnelRequest{Method: "GET", Path: "/"})
+		if resp := postAs(context.Background(), t, b.public.URL, session, sealed.Body); resp.StatusCode != http.StatusOK {
+			t.Fatalf("relayed tunnel status = %d, want 200", resp.StatusCode)
+		}
 	}
 }

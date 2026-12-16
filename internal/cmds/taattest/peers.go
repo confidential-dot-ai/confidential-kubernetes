@@ -37,7 +37,8 @@ func (t replicaTag) String() string { return hex.EncodeToString(t[:]) }
 var (
 	// errNoOwner: every peer's tag is known and none is the one asked for.
 	errNoOwner = errors.New("no replica owns the session")
-	// errOwnerUnknown: some peer's tag, or the peer set itself, is unknown.
+	// errOwnerUnknown: some peer's tag, or the peer set itself, is not
+	// current.
 	errOwnerUnknown = errors.New("the replica that owns the session is not known yet")
 )
 
@@ -46,10 +47,13 @@ type tagResponse struct {
 	Tag string `json:"tag"`
 }
 
-// peerState is what a peer address answered for its tag.
+// peerState is the tag a peer address last answered, and whether it answered
+// in the last refresh. A peer that did not may have restarted under another
+// tag.
 type peerState struct {
-	tag   replicaTag
-	known bool
+	tag     replicaTag
+	known   bool
+	current bool
 }
 
 // peerSet is the other replicas of this router, by address, and the tag each
@@ -127,8 +131,8 @@ func (p *peerSet) run(ctx context.Context) {
 
 // find returns the address of the peer whose tag is tag. When no known peer
 // has it, find waits for a refresh that starts after it was called and asks
-// again: errNoOwner then means every peer's tag is known, errOwnerUnknown
-// that some is not.
+// again: errNoOwner then means every peer answered its tag in the last
+// refresh, errOwnerUnknown that some did not.
 func (p *peerSet) find(ctx context.Context, tag replicaTag) (string, error) {
 	p.mu.Lock()
 	if addr, ok := p.ownerLocked(tag); ok {
@@ -158,7 +162,7 @@ func (p *peerSet) find(ctx context.Context, tag replicaTag) (string, error) {
 		return "", errOwnerUnknown
 	}
 	for _, peer := range p.peers {
-		if !peer.known {
+		if !peer.current {
 			return "", errOwnerUnknown
 		}
 	}
@@ -249,9 +253,11 @@ func (p *peerSet) askTags(ctx context.Context, addrs []netip.Addr, previous map[
 		switch {
 		case a.err != nil:
 			p.log.Debug("relay peer did not give its tag", "addr", a.addr, "error", a.err)
-			peers[a.addr] = previous[a.addr]
+			peer := previous[a.addr]
+			peer.current = false
+			peers[a.addr] = peer
 		case a.tag != p.self:
-			peers[a.addr] = peerState{tag: a.tag, known: true}
+			peers[a.addr] = peerState{tag: a.tag, known: true, current: true}
 		}
 	}
 	return peers

@@ -263,8 +263,11 @@ stickiness to one replica.
 
 A relaying replica holds none of the session's secrets: it can drop, delay or
 misdirect a request, but cannot read or change it. Any mesh member that reaches
-a router pod's relay port can submit sealed requests under any client address;
-that affects which client's limits a request counts against, and nothing else.
+a router pod's relay port can submit sealed requests under any client address.
+That address decides which client's limits the request counts against, and it
+reaches the backend in `X-Real-IP` and `X-Forwarded-For`: client address
+headers are metadata the host can forge on any path. The sealed request itself
+stays protected.
 
 ## The route digest
 

@@ -36,7 +36,14 @@ type RelayConfig struct {
 	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
 	// Lookup resolves Peers' host. nil uses the default resolver.
 	Lookup func(ctx context.Context, host string) ([]netip.Addr, error)
+	// Timeout bounds one relayed request until its answer ends. It exceeds
+	// the owner's own bound, --backend-timeout. Defaults to
+	// defaultRelayTimeout.
+	Timeout time.Duration
 }
+
+// defaultRelayTimeout exceeds the default --backend-timeout.
+const defaultRelayTimeout = time.Hour + time.Minute
 
 // errPeerUnreachable marks a relay that sent nothing: the owner could not be
 // dialled or its mesh handshake failed.
@@ -156,6 +163,7 @@ func (s *Server) relayTunnel(w http.ResponseWriter, r *http.Request, id string, 
 	defer release()
 	defer endTunnelResponse(rc)
 	owner, err := s.peers.find(r.Context(), tag)
+	_ = rc.SetWriteDeadline(s.tunnelIODeadline())
 	switch {
 	case errors.Is(err, errNoOwner):
 		refuseUnread(w, http.StatusUnauthorized, types.ErrorCodeChannelError, "no over-encryption session")
@@ -166,7 +174,9 @@ func (s *Server) relayTunnel(w http.ResponseWriter, r *http.Request, id string, 
 	case err != nil:
 		return // the client left
 	}
-	resp, ok := s.sendToOwner(w, r, rc, owner, id)
+	ctx, cancel := context.WithTimeout(r.Context(), s.cfg.Relay.Timeout)
+	defer cancel()
+	resp, ok := s.sendToOwner(ctx, w, r, rc, owner, id)
 	if !ok {
 		return
 	}
@@ -192,12 +202,12 @@ func (s *Server) relayTunnel(w http.ResponseWriter, r *http.Request, id string, 
 
 // sendToOwner posts r's body, streamed, to owner's relay listener and returns
 // the owner's response, or answers why there is none.
-func (s *Server) sendToOwner(w http.ResponseWriter, r *http.Request, rc *http.ResponseController, owner, id string) (*http.Response, bool) {
+func (s *Server) sendToOwner(ctx context.Context, w http.ResponseWriter, r *http.Request, rc *http.ResponseController, owner, id string) (*http.Response, bool) {
 	body := &readResult{r: http.MaxBytesReader(w, deadlineReader{
 		ReadCloser: r.Body,
 		extend:     func() error { return rc.SetReadDeadline(s.tunnelIODeadline()) },
 	}, tunnelBodyLimit)}
-	out, err := http.NewRequestWithContext(r.Context(), http.MethodPost, "http://"+owner+relayTunnelPath, body)
+	out, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+owner+relayTunnelPath, body)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, types.ErrorCodeInternal, "relay request")
 		return nil, false

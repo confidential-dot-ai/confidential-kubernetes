@@ -397,8 +397,8 @@ detectable only by pinning the route digest or the operator keys.
   stickiness ([routes-evidence.md](routes-evidence.md#relay-between-replicas)).
   ta-attest finds the other replicas through `--relay-peers`, the headless
   Service `<release>-router-relay`, and answers them on `--relay-port` (8803),
-  which a NetworkPolicy opens to router pods only. `--relay-port=0` turns the
-  relay off: another replica's session then gets 401 `channel_error`. The
+  which a NetworkPolicy opens to router pods only. Without either flag the relay
+  is off, and another replica's session gets 401 `channel_error`. The
   charts run one router replica, so nothing is relayed. Tunnel responses
   stream, so `--backend-timeout` bounds a tunnelled request until its response
   ends ([routes-evidence.md](routes-evidence.md#the-attest-pq-tunnel)).
