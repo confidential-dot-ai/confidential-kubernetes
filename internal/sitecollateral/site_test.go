@@ -3,11 +3,14 @@ package sitecollateral
 import (
 	"context"
 	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -293,4 +296,72 @@ func checkSelectedObject(t *testing.T, snap *Snapshot, obj []byte, siteTime time
 		t.Fatalf("issuer chain = %q, want %q", got, issuerChain)
 	}
 	return nil
+}
+
+func TestStrictPEMProfileParsingRejectsSmuggledBlocks(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubDER, err := x509.MarshalPKIXPublicKey(pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubPEM := string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: pubDER}))
+	if _, err := MediaKey([]byte(pubPEM)); err != nil {
+		t.Fatalf("MediaKey(valid): %v", err)
+	}
+	pubHeaders := string(pem.EncodeToMemory(&pem.Block{
+		Type:    "PUBLIC KEY",
+		Headers: map[string]string{"Proc-Type": "4,ENCRYPTED"},
+		Bytes:   pubDER,
+	}))
+	for name, tc := range map[string]struct {
+		data string
+		want string
+	}{
+		"leading text":   {"comment\n" + pubPEM, "nothing before it"},
+		"PEM headers":    {pubHeaders, "must carry no PEM headers"},
+		"skipped block":  {"-----BEGIN PUBLIC KEY-----\n!!\n" + pubPEM, "malformed PEM block"},
+		"trailing block": {pubPEM + pubPEM, "nothing after it"},
+		"wrong type":     {string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: pubDER})), "must be a PEM PUBLIC KEY block"},
+	} {
+		if _, err := MediaKey([]byte(tc.data)); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("MediaKey(%s) = %v, want error containing %q", name, err, tc.want)
+		}
+	}
+
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "site.example"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+	}
+	certDER, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, pub, priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certPEM := string(certutil.EncodeCertPEM(certDER))
+	if _, err := tlsLeaf(certPEM); err != nil {
+		t.Fatalf("tlsLeaf(valid): %v", err)
+	}
+	certHeaders := string(pem.EncodeToMemory(&pem.Block{
+		Type:    "CERTIFICATE",
+		Headers: map[string]string{"Proc-Type": "4,ENCRYPTED"},
+		Bytes:   certDER,
+	}))
+	for name, tc := range map[string]struct {
+		data string
+		want string
+	}{
+		"leading text":   {"subject=site\n" + certPEM, "nothing before it"},
+		"PEM headers":    {certHeaders, "must carry no PEM headers"},
+		"skipped block":  {"-----BEGIN CERTIFICATE-----\n!!\n" + certPEM, "malformed PEM block"},
+		"trailing block": {certPEM + certPEM, "nothing after it"},
+		"wrong type":     {pubPEM, "must be a PEM CERTIFICATE block"},
+	} {
+		if _, err := tlsLeaf(tc.data); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("tlsLeaf(%s) = %v, want error containing %q", name, err, tc.want)
+		}
+	}
 }

@@ -204,8 +204,8 @@ GKE's release mirror in whichever region the cluster runs in. Anything
 else is denied and audited `exempt_repository_miss`, so an add-on the prefixes
 do not cover is alertable from the log, and never killed retroactively —
 stopping a running kube-proxy or CoreDNS can cut the node. The exemption only
-downgrades a denial — the label rules and the allowlist still run and still
-audit — and never a host-privilege refusal
+downgrades a denial — the allowlist still runs and still audits — and never a
+host-privilege refusal
 ([allowlist-and-capabilities.md](allowlist-and-capabilities.md#host-privilege)).
 
 A repository is a name the pod's creator chooses too, and the bytes behind it

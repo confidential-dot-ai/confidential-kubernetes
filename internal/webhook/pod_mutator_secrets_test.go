@@ -7,6 +7,8 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/utils/ptr"
+
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/workloadclaims"
 )
 
 func secretsConfig() Config {
@@ -67,7 +69,7 @@ func TestFetcherIsANativeSidecarOrderedAfterCertWait(t *testing.T) {
 	for _, c := range pod.Spec.InitContainers {
 		names = append(names, c.Name)
 	}
-	want := []string{reservedMeshContainerName, reservedCertContainerName, reservedCertWaitContainerName, reservedSecretContainerName}
+	want := []string{workloadclaims.MeshContainerName, reservedCertContainerName, reservedCertWaitContainerName, reservedSecretContainerName}
 	if !slices.Equal(names[:4], want) {
 		t.Fatalf("init containers = %v, want %v first", names, want)
 	}

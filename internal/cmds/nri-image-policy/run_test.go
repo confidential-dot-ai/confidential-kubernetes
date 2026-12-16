@@ -40,7 +40,7 @@ import (
 // error.
 func bindDeadResolver(t *testing.T, p *plugin) {
 	t.Helper()
-	r, err := ctrdresolver.NewResolver(filepath.Join(t.TempDir(), "ctr.sock"), "k8s.io")
+	r, err := ctrdresolver.NewResolver(filepath.Join(testutil.SocketDir(t), "ctr.sock"), "k8s.io")
 	if err != nil {
 		t.Fatalf("NewResolver: %v", err)
 	}
@@ -357,7 +357,7 @@ logging:
 // continuing without it would leave every get-cert fetch unanswered.
 func TestRun_WorkloadClaimsListenFailureSurfaces(t *testing.T) {
 	t.Setenv("NRI_PLUGIN_NAME", "")
-	dir := t.TempDir()
+	dir := testutil.SocketDir(t)
 	// A directory where the socket belongs: the node can still hand an
 	// injected client its endpoint, and only the listen fails.
 	if err := os.WriteFile(filepath.Join(dir, NodeIPFile), []byte("10.0.0.7\n"), 0o644); err != nil {
@@ -814,7 +814,7 @@ func TestHealthListener_TCPInvalidAddr(t *testing.T) {
 }
 
 func TestHealthListener_Unix(t *testing.T) {
-	sock := filepath.Join(t.TempDir(), "health.sock")
+	sock := filepath.Join(testutil.SocketDir(t), "health.sock")
 	l, err := healthListener("unix://" + sock)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -826,7 +826,7 @@ func TestHealthListener_Unix(t *testing.T) {
 }
 
 func TestHealthListener_UnixRemovesStaleSocket(t *testing.T) {
-	sock := filepath.Join(t.TempDir(), "health.sock")
+	sock := filepath.Join(testutil.SocketDir(t), "health.sock")
 	// Bind once and close to leave a stale socket file behind.
 	l1, err := healthListener("unix://" + sock)
 	if err != nil {
@@ -842,7 +842,7 @@ func TestHealthListener_UnixRemovesStaleSocket(t *testing.T) {
 }
 
 func TestStartHealthServer_HealthzReflectsReadiness(t *testing.T) {
-	sock := filepath.Join(t.TempDir(), "health.sock")
+	sock := filepath.Join(testutil.SocketDir(t), "health.sock")
 	addr := "unix://" + sock
 
 	p := newTestPlugin(&config{Policy: policyConfig{Mode: ModeFailClosed}})
@@ -873,7 +873,7 @@ func TestStartHealthServer_HealthzReflectsReadiness(t *testing.T) {
 // The body reports the version admission decides with: what apply accepted,
 // unmoved by a pull it refused as a rollback.
 func TestStartHealthServer_HealthzReportsAppliedAllowlistVersion(t *testing.T) {
-	sock := filepath.Join(t.TempDir(), "health.sock")
+	sock := filepath.Join(testutil.SocketDir(t), "health.sock")
 	p := newTestPlugin(&config{Policy: policyConfig{Mode: ModeFailClosed}})
 	p.SetReady()
 	if err := startHealthServer(t.Context(), healthServerConfig{
@@ -1043,7 +1043,7 @@ func TestCreateSocketDir(t *testing.T) {
 // from a served allowlist without one, so an operator sees a node falling
 // behind before it falls back.
 func TestStartHealthServer_HealthzReportsFreshness(t *testing.T) {
-	sock := filepath.Join(t.TempDir(), "health.sock")
+	sock := filepath.Join(testutil.SocketDir(t), "health.sock")
 	p := newTestPlugin(&config{Policy: policyConfig{Mode: ModeFailClosed}})
 	p.SetReady()
 	if err := startHealthServer(t.Context(), healthServerConfig{

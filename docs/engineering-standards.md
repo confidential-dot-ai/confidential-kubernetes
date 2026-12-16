@@ -17,7 +17,8 @@ The key words MUST, SHOULD, and MAY are used as in RFC 2119.
   `SECURITY.md`.
 - Released repos (≥ `v0.1.0`) add: ≥ 1 approval via `CODEOWNERS`, digest/SHA pinning,
   vulnerability scanning, signed releases + SBOM + provenance.
-- Releases are SemVer, tag-driven, and fully automated.
+- Releases are SemVer and published by automation; a maintainer decides when to
+  cut one.
 - Docs live under `/docs`; a PR that changes behavior updates them in the same PR.
   carry no secrets or tenant data.
 - Use LLMs aggressively; the PR owner owns the output; secrets never go to a
@@ -65,7 +66,7 @@ Rules below apply to both tiers unless marked. Appendix A summarizes what change
   repo settings.
 - PR titles MUST follow [Conventional Commits](https://www.conventionalcommits.org)
   (`feat:`, `fix:`, `docs:`, with optional scope). On squash the title becomes the
-  commit message and drives release notes. A title-lint check SHOULD enforce this.
+  commit message. A title-lint check SHOULD enforce this.
 - Keep feature branches current by rebasing on `main`, not merging `main` in.
 
 ### Pull request shape
@@ -175,14 +176,16 @@ artifact digests, environment, skipped checks and workarounds for live runs.
 
 - Standard [SemVer](https://semver.org). Pre-releases use suffixes: `vX.Y.Z-rc1`,
   `-beta1`, etc.
-- Releases MUST be automated: pushing a semver tag produces the GitHub Release and
-  publishes to the ecosystem's public registry (crates.io, npmjs, GHCR/chart repo —
-  Go modules need no publish step). No hand-assembled artifacts.
+- Publication MUST be automated: a semver tag, or the merge that creates it,
+  produces the GitHub Release and publishes to the ecosystem's public registry
+  (crates.io, npmjs, GHCR/chart repo — Go modules need no publish step). No
+  hand-assembled artifacts.
 - Release tags MUST be annotated and SHOULD be signed. Only maintainers tag; tag
   protection SHOULD be enabled.
 - Released repos MUST ship signed artifacts (cosign/sigstore), an SBOM, and build
   provenance (`gh attestation` makes this nearly free). Incubating rc releases SHOULD.
-- Release notes come from the conventional-commit squash history.
+- Release notes come from `CHANGELOG.md`. A PR that changes what users or
+  operators can observe adds an entry under `[Unreleased]`.
 
 ## 7. Supply chain and secrets
 

@@ -68,10 +68,10 @@ func TestLogOmitsRuleAndErrorWhenEmpty(t *testing.T) {
 
 func TestLogIncludesRuleAndErrorWhenSet(t *testing.T) {
 	rec := captureLog(t, func() {
-		NewLogger().Log(Event{Action: "deny", Rule: "label-rule-1", Error: "boom"})
+		NewLogger().Log(Event{Action: "deny", Rule: "host_network", Error: "boom"})
 	})
-	if rec["rule"] != "label-rule-1" {
-		t.Errorf("rule = %v, want label-rule-1", rec["rule"])
+	if rec["rule"] != "host_network" {
+		t.Errorf("rule = %v, want host_network", rec["rule"])
 	}
 	if rec["error"] != "boom" {
 		t.Errorf("error = %v, want boom", rec["error"])

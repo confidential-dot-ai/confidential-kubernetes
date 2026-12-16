@@ -27,11 +27,9 @@ package routerdiscovery
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"crypto/sha512"
 	"crypto/tls"
 	"crypto/x509"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -148,10 +146,8 @@ func (f *frontDoor) verifyConnection(ctx context.Context, conn *tls.Conn, transp
 		return nil, fmt.Errorf("routerdiscovery: connection presented no peer certificate")
 	}
 	if !bytes.Equal(peers[0].Raw, cert.Raw) {
-		docSum := sha256.Sum256(cert.Raw)
-		connSum := sha256.Sum256(peers[0].Raw)
 		return nil, fmt.Errorf("routerdiscovery: discovery document attests serving cert sha256 %s but the connection presented %s — the router may be renewing its certificate, or a different router replica answered; re-run the command",
-			hex.EncodeToString(docSum[:]), hex.EncodeToString(connSum[:]))
+			certutil.CertFingerprint(cert.Raw), certutil.CertFingerprint(peers[0].Raw))
 	}
 	return cert, nil
 }
@@ -307,11 +303,9 @@ func (d *attestedDialer) dial(ctx context.Context, _, _ string) (net.Conn, error
 		conn.Close()
 		presented := "no certificate"
 		if len(peers) > 0 {
-			sum := sha256.Sum256(peers[0].Raw)
-			presented = "serving cert sha256 " + hex.EncodeToString(sum[:])
+			presented = "serving cert sha256 " + certutil.CertFingerprint(peers[0].Raw)
 		}
-		attested := sha256.Sum256(d.leaf)
-		return nil, &unattestedLeafError{presented: presented, attested: hex.EncodeToString(attested[:])}
+		return nil, &unattestedLeafError{presented: presented, attested: certutil.CertFingerprint(d.leaf)}
 	}
 	return conn, nil
 }
@@ -406,9 +400,8 @@ func (t *reattestingTransport) replaceSession(ctx context.Context) (*http.Transp
 	}
 	if !t.namesFirstIssuerKey(leaf) {
 		session.CloseIdleConnections()
-		sum := sha256.Sum256(leaf.Raw)
 		return nil, fmt.Errorf("routerdiscovery: serving cert sha256 %s names another mesh CA key than the first one this command attested — another c8s deployment answered, or its Trust Authority changed CA key; re-run the command",
-			hex.EncodeToString(sum[:]))
+			certutil.CertFingerprint(leaf.Raw))
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()

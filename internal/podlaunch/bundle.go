@@ -124,7 +124,7 @@ func podLaunchKey(opts PodBundleOptions) (key *ecdsa.PrivateKey, pub string, err
 		if err != nil {
 			return nil, "", err
 		}
-		if err := writeNew(filepath.Join(opts.Dir, podKeyFile), keyPEM, 0o600); err != nil {
+		if err := fileutil.WriteNew(filepath.Join(opts.Dir, podKeyFile), keyPEM, 0o600); err != nil {
 			return nil, "", err
 		}
 		pub, err = publicKeyPEM(key)
@@ -219,16 +219,4 @@ func publicKeyPEM(key *ecdsa.PrivateKey) (string, error) {
 		return "", fmt.Errorf("encode launch public key: %w", err)
 	}
 	return string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der})), nil
-}
-
-func writeNew(path string, data []byte, mode os.FileMode) error {
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
-	if err != nil {
-		return err
-	}
-	if _, err := f.Write(data); err != nil {
-		f.Close()
-		return fmt.Errorf("write %s: %w", path, err)
-	}
-	return f.Close()
 }

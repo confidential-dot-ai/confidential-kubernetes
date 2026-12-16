@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -496,5 +497,34 @@ func TestWorkloadDeleteEntryARuleNowRefuses(t *testing.T) {
 	}
 	if _, ok := ta.workload("keep"); !ok {
 		t.Fatal("an entry the delete did not name was lost")
+	}
+}
+
+func TestWriteTempFile(t *testing.T) {
+	backing := []byte(`{"a":1}!`)
+	payload := backing[:len(backing)-1]
+
+	path, err := writeTempFile("team/app*1", payload)
+	if err != nil {
+		t.Fatalf("writeTempFile: %v", err)
+	}
+	t.Cleanup(func() { os.Remove(path) })
+	if backing[len(backing)-1] != '!' {
+		t.Fatalf("writeTempFile overwrote byte past len(data): %q", backing)
+	}
+	base := filepath.Base(path)
+	if !strings.HasPrefix(base, "c8s-workload-team_app_1-") || !strings.HasSuffix(base, ".json") {
+		t.Errorf("base = %q, want sanitized c8s-workload-team_app_1-*.json", base)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil || string(got) != "{\"a\":1}\n" {
+		t.Fatalf("content = %q, %v", got, err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
+		t.Errorf("mode = %o, want 600", info.Mode().Perm())
 	}
 }

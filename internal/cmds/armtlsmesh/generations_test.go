@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/credvolume"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil/certtest"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/armtls"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/certutil"
 )
@@ -31,30 +32,13 @@ const testInstanceID = "3f2c1b0a9e8d7c6b5a493827160514f3e2d1c0b9a897868574635241
 
 // meshCA mints the generations a test publishes.
 type meshCA struct {
-	key  *ecdsa.PrivateKey
-	cert *x509.Certificate
+	*certtest.CA
 }
 
 func newMeshCA(t *testing.T, validFor time.Duration) meshCA {
 	t.Helper()
-	key := testKey(t)
-	serial, err := certutil.GenerateSerial()
-	if err != nil {
-		t.Fatal(err)
-	}
-	tmpl := certutil.NewCATemplate(serial, "c8s Mesh CA", time.Now().Add(validFor))
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, key.Public(), key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cert, err := x509.ParseCertificate(der)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return meshCA{
-		key:  key,
-		cert: cert,
-	}
+	now := time.Now()
+	return meshCA{CA: certtest.NewCAWithValidity(t, "c8s Mesh CA", now.Add(-time.Hour), now.Add(validFor))}
 }
 
 // leafSpec shapes the leaf a test publishes. Its zero value is the leaf
@@ -78,40 +62,16 @@ type leafSpec struct {
 // issue returns the published set of a generation issued by this CA.
 func (ca meshCA) issue(t *testing.T, spec leafSpec) credvolume.Set {
 	t.Helper()
-	key := spec.key
-	if key == nil {
-		key = testKey(t)
-	}
-	if spec.notBefore.IsZero() {
-		spec.notBefore = time.Now().Add(-time.Hour)
-	}
-	if spec.notAfter.IsZero() {
-		spec.notAfter = time.Now().Add(time.Hour)
-	}
-	if spec.purposes == nil {
-		spec.purposes = []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth}
-	}
-	serial, err := certutil.GenerateSerial()
-	if err != nil {
-		t.Fatal(err)
-	}
-	tmpl := &x509.Certificate{
-		SerialNumber: serial,
-		Subject:      pkix.Name{CommonName: "mesh-endpoint"},
-		NotBefore:    spec.notBefore,
-		NotAfter:     spec.notAfter,
-		KeyUsage:     x509.KeyUsageDigitalSignature,
-		ExtKeyUsage:  spec.purposes,
-	}
+	var exts []pkix.Extension
 	if !spec.omitInstanceID {
 		ext, err := armtls.MarshalSandboxIDExtension(cmp.Or(spec.instanceID, testInstanceID))
 		if err != nil {
 			t.Fatal(err)
 		}
-		tmpl.ExtraExtensions = []pkix.Extension{ext}
+		exts = append(exts, ext)
 	}
 	if spec.armtlsExt != nil {
-		tmpl.ExtraExtensions = append(tmpl.ExtraExtensions, *spec.armtlsExt)
+		exts = append(exts, *spec.armtlsExt)
 	}
 	if spec.workload != "" {
 		ext, err := armtls.MarshalMatchedWorkloadExtension(&armtls.MatchedWorkload{
@@ -122,16 +82,20 @@ func (ca meshCA) issue(t *testing.T, spec leafSpec) credvolume.Set {
 		if err != nil {
 			t.Fatal(err)
 		}
-		tmpl.ExtraExtensions = append(tmpl.ExtraExtensions, ext)
+		exts = append(exts, ext)
 	}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, ca.cert, key.Public(), ca.key)
-	if err != nil {
-		t.Fatal(err)
-	}
+	leaf := ca.IssueLeaf(t, certtest.LeafSpec{
+		CommonName:      "mesh-endpoint",
+		Key:             spec.key,
+		NotBefore:       spec.notBefore,
+		NotAfter:        spec.notAfter,
+		ExtKeyUsage:     spec.purposes,
+		ExtraExtensions: exts,
+	})
 	return credvolume.Set{
-		ChainPEM: certutil.EncodeCertPEM(der),
-		KeyPEM:   testKeyPEM(t, key),
-		CAPEM:    certutil.EncodeCertPEM(ca.cert.Raw),
+		ChainPEM: leaf.PEM,
+		KeyPEM:   leaf.KeyPEM,
+		CAPEM:    ca.PEM,
 	}
 }
 

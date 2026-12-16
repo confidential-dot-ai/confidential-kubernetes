@@ -59,7 +59,7 @@ func matchingRTMRs() map[string]any {
 // The manifest is one atomic pin: all three of its registers compare exactly,
 // so a full match verifies and reports what was enforced.
 func TestImageManifestPinVerifies(t *testing.T) {
-	cfg := config{imageManifest: writeTestManifest(t), expectedRTMR3Hex: testRTMR3}
+	cfg := config{imageManifest: writeTestManifest(t), rtmrs: []string{"3=" + testRTMR3}}
 	plan := mustPlan(t, cfg)
 
 	oc := newOutcome(cfg, &evidence{platform: "tdx"}, tdxResult(testMRTD, matchingRTMRs()), nil, plan)
@@ -208,19 +208,19 @@ func TestRTMRPinMismatchesFailClosed(t *testing.T) {
 		{"wrong rtmr2", config{imageManifest: manifest},
 			map[string]any{"rtmr_1": testRTMR1, "rtmr_2": strings.Repeat("00", 48)},
 			"RTMR[2] (guest rootfs)"},
-		{"wrong rtmr3", config{imageManifest: manifest, expectedRTMR3Hex: testRTMR3},
+		{"wrong rtmr3", config{imageManifest: manifest, rtmrs: []string{"3=" + testRTMR3}},
 			map[string]any{"rtmr_1": testRTMR1, "rtmr_2": testRTMR2, "rtmr_3": strings.Repeat("00", 48)},
 			"RTMR[3]"},
 		{"absent rtmr1 claim", config{imageManifest: manifest},
 			map[string]any{"rtmr_2": testRTMR2},
 			"carry no rtmr_1"},
-		{"absent rtmr3 claim", config{imageManifest: manifest, expectedRTMR3Hex: testRTMR3},
+		{"absent rtmr3 claim", config{imageManifest: manifest, rtmrs: []string{"3=" + testRTMR3}},
 			map[string]any{"rtmr_1": testRTMR1, "rtmr_2": testRTMR2},
 			"carry no rtmr_3"},
-		{"malformed claim", config{imageManifest: manifest, expectedRTMR3Hex: testRTMR3},
+		{"malformed claim", config{imageManifest: manifest, rtmrs: []string{"3=" + testRTMR3}},
 			map[string]any{"rtmr_1": testRTMR1, "rtmr_2": testRTMR2, "rtmr_3": "zz"},
 			"malformed"},
-		{"claim wrong length", config{imageManifest: manifest, expectedRTMR3Hex: testRTMR3},
+		{"claim wrong length", config{imageManifest: manifest, rtmrs: []string{"3=" + testRTMR3}},
 			map[string]any{"rtmr_1": testRTMR1, "rtmr_2": testRTMR2, "rtmr_3": "abcd"},
 			"malformed"},
 	} {
@@ -246,7 +246,7 @@ func TestRTMRPinRejectsNonTDXPlatform(t *testing.T) {
 	manifest := writeTestManifest(t)
 	for _, cfg := range []config{
 		{imageManifest: manifest},
-		{imageManifest: manifest, expectedRTMR3Hex: testRTMR3},
+		{imageManifest: manifest, rtmrs: []string{"3=" + testRTMR3}},
 	} {
 		result := &teetypes.VerificationResult{
 			SignatureValid: true,
@@ -283,7 +283,7 @@ func TestTDXPolicyDecisionsNormalizeThePlatformTag(t *testing.T) {
 		})
 
 		t.Run(tag+" is not falsely rejected by the TDX-only pin gate", func(t *testing.T) {
-			cfg := config{imageManifest: writeTestManifest(t), expectedRTMR3Hex: testRTMR3}
+			cfg := config{imageManifest: writeTestManifest(t), rtmrs: []string{"3=" + testRTMR3}}
 			result := tdxResult(testMRTD, matchingRTMRs())
 			result.Platform = teetypes.PlatformType(tag)
 			oc := newOutcome(cfg, &evidence{platform: tag}, result, nil, mustPlan(t, cfg))
@@ -404,14 +404,14 @@ func TestRTMRPinFlagErrors(t *testing.T) {
 		cfg     config
 		wantErr string
 	}{
-		{"rtmr3 not hex", config{expectedRTMR3Hex: strings.Repeat("zz", 48)}, "not hex"},
-		{"rtmr3 too short", config{expectedRTMR3Hex: "abcd"}, "want 48"},
-		{"rtmr3 too long", config{expectedRTMR3Hex: strings.Repeat("ab", 64)}, "want 48"},
+		{"rtmr3 not hex", config{rtmrs: []string{"3=" + strings.Repeat("zz", 48)}}, "not 96 lowercase hex"},
+		{"rtmr3 too short", config{rtmrs: []string{"3=abcd"}}, "want 96"},
+		{"rtmr3 too long", config{rtmrs: []string{"3=" + strings.Repeat("ab", 64)}}, "want 96"},
 		// RTMR[3] records events extended into a guest whose image the
 		// untrusted host chose, so alone it reports "(matched)" while proving
 		// nothing about what booted, which is why the manifest is mandatory.
-		{"rtmr3 without an image pin", config{expectedRTMR3Hex: testRTMR3}, "requires --image-manifest"},
-		{"rtmr3 with only a measurement allowlist", config{expectedRTMR3Hex: testRTMR3, measurements: []string{testMRTD}}, "requires --image-manifest"},
+		{"rtmr3 without an image pin", config{rtmrs: []string{"3=" + testRTMR3}}, "requires --image-manifest"},
+		{"rtmr3 with only a measurement allowlist", config{rtmrs: []string{"3=" + testRTMR3}, measurements: []string{testMRTD}}, "requires --image-manifest"},
 		{"manifest missing", config{imageManifest: filepath.Join(t.TempDir(), "absent.json")}, "read image manifest"},
 		{"generic artifact-hash manifest", config{imageManifest: badManifest}, "not it"},
 	} {

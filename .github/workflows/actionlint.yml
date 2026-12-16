@@ -37,6 +37,12 @@ jobs:
       - name: Test the release guest statement
         run: bash .github/scripts/tests/test-release-guests.sh
 
+      - name: Test the changelog roll
+        run: bash .github/scripts/tests/test-prepare-release.sh
+
+      - name: Test the release decision
+        run: bash .github/scripts/tests/test-calculate-release-version.sh
+
       - name: Test the confos mkosi pin reader
         run: bash .github/scripts/tests/test-confos-mkosi-pin.sh
 
@@ -64,6 +70,9 @@ jobs:
       - name: Test the release chart's digest stamp
         run: bash .github/scripts/tests/test-chart-stamp.sh
 
+      - name: Test in-place update classification
+        run: python3 -B .github/scripts/tests/test_in_place_update.py
+
       - name: Test repro-gate change classification
         run: bash .github/scripts/tests/test-repro-gate-changes.sh
 
@@ -85,16 +94,12 @@ jobs:
 
       - name: Lint workflows
         # Ignores the findings that pre-exist on origin/main so only new ones
-        # fail the gate: c8s-image.yml's undeclared workflow_call input, the
-        # loop variables and A && B || C in docker.yml's word-wise
-        # read and grype.yml's unquoted expansion.
+        # fail the gate: docker.yml's word-wise read (SC2013) and grype.yml's
+        # unquoted expansion (SC2086).
         run: |
           set -euo pipefail
           ./actionlint \
-            -ignore 'property "gate_intree" is not defined in object type' \
             -ignore 'SC2013' \
-            -ignore 'SC2015' \
-            -ignore 'SC2034' \
             -ignore 'SC2086'
 
       - name: Shellcheck scripts
@@ -127,4 +132,7 @@ jobs:
             .github/scripts/release-seeds.sh \
             .github/scripts/tests/test-release-seeds.sh \
             .github/scripts/release-guests.sh \
-            .github/scripts/tests/test-release-guests.sh
+            .github/scripts/tests/test-release-guests.sh \
+            .github/scripts/prepare-release.sh \
+            .github/scripts/tests/test-prepare-release.sh \
+            .github/scripts/tests/test-calculate-release-version.sh

@@ -2,6 +2,7 @@ package podstart
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -93,6 +94,37 @@ func TestHandlerRequiresSuccessfulUncancelledAuthority(t *testing.T) {
 			}
 			if out.Code != want || got != testStart {
 				t.Fatalf("status=%d identity=%+v; want %d and %+v", out.Code, got, want, testStart)
+			}
+		})
+	}
+}
+
+func TestHandlerRejectsOversizedAndDuplicateKeyBodies(t *testing.T) {
+	atLimit := testBody + strings.Repeat(" ", requestLimit-len(testBody))
+	oversized := atLimit + " "
+	duplicate := `{"containerId":"other","containerId":"container-123","sandboxId":"sandbox-456","pid":731}`
+	if !json.Valid([]byte(duplicate)) {
+		t.Fatalf("duplicate-key fixture is not valid JSON: %s", duplicate)
+	}
+	for _, tc := range []struct {
+		name       string
+		body       string
+		wantStatus int
+		wantCalls  int
+	}{
+		{name: "at request limit", body: atLimit, wantStatus: http.StatusNoContent, wantCalls: 1},
+		{name: "over request limit", body: oversized, wantStatus: http.StatusBadRequest, wantCalls: 0},
+		{name: "duplicate key", body: duplicate, wantStatus: http.StatusBadRequest, wantCalls: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			h := handler(func(context.Context, Request) error { calls++; return nil })
+			req := httptest.NewRequest(http.MethodPost, "/v1/consume", strings.NewReader(tc.body))
+			req = req.WithContext(context.WithValue(req.Context(), rootPeerKey{}, true))
+			out := httptest.NewRecorder()
+			h.ServeHTTP(out, req)
+			if out.Code != tc.wantStatus || calls != tc.wantCalls {
+				t.Fatalf("status=%d authority calls=%d; want %d and %d", out.Code, calls, tc.wantStatus, tc.wantCalls)
 			}
 		})
 	}

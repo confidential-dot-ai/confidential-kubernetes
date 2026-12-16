@@ -1,0 +1,99 @@
+# Opens the release pull request for a version you choose. It moves
+# CHANGELOG.md's [Unreleased] entries into a dated section
+# (.github/scripts/prepare-release.sh) and never merges: merging is the
+# release, which semver-tag.yml publishes from the push that adds the section.
+# See docs/releases.md.
+#
+# The pull request is opened by .github/scripts/pin-watch-pr.sh as one
+# GitHub-verified commit, with the pin-watch GitHub App token and no
+# GITHUB_TOKEN fallback: a pull request opened with GITHUB_TOKEN gets no CI
+# runs, so it could never merge.
+name: prepare release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to release, as X.Y.Z (no leading v)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: prepare-release
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Open the release pull request
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      VERSION: ${{ inputs.version }}
+    steps:
+      - name: Require main
+        run: |
+          if [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "::error::run this from main, not $GITHUB_REF"
+            exit 1
+          fi
+
+      - name: Create pin-watch GitHub App token
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.PIN_WATCH_APP_CLIENT_ID }}
+          private-key: ${{ secrets.PIN_WATCH_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Every tag: the new version must be newer than the newest release.
+          fetch-depth: 0
+          token: ${{ steps.app-token.outputs.token }}
+
+      - name: Roll the changelog
+        run: |
+          set -euo pipefail
+
+          previous="$(
+            git tag --list 'v*' \
+              | { grep -E '^v(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)$' || true; } \
+              | sort -V \
+              | tail -n 1
+          )"
+          if [ -z "$previous" ]; then
+            echo "::error::no release tag to follow"
+            exit 1
+          fi
+          bash .github/scripts/prepare-release.sh "$VERSION" "$(date -u +%F)" "${previous#v}"
+
+      # One open release pull request at a time.
+      - name: Open the release pull request
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: |
+          set -euo pipefail
+
+          section="$(awk -v heading="## [$VERSION] - " '
+            /^## \[/ { in_section = (index($0, heading) == 1); next }
+            /^\[[^]]*\]: / { in_section = 0 }
+            in_section { print }
+          ' CHANGELOG.md)"
+          # GitHub refuses a pull request body over 65536 characters.
+          if [ "${#section}" -gt 60000 ]; then
+            section="The section is too long to quote here; read it in the diff of \`CHANGELOG.md\`."
+          fi
+          body="$(printf '%s\n' \
+            "Moves the unreleased changelog entries into \`v$VERSION\`. Merging this pull request releases \`v$VERSION\` from the commit the merge puts on \`main\`." \
+            "$section")"
+          git add -- CHANGELOG.md
+          bash .github/scripts/pin-watch-pr.sh \
+            --branch "release/v$VERSION" \
+            --prefix release/v \
+            --allow CHANGELOG.md \
+            --title "chore(release): v$VERSION" \
+            --body "$body"

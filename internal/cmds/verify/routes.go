@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -16,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/readutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/operatorauth"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/overenc"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/routes"
@@ -247,12 +247,12 @@ func fetchPublishedRoutes(ctx context.Context, base, serverName string, timeout 
 	default:
 		return routes.Envelope{}, &connectError{err: fmt.Errorf("GET %s returned %d", u, resp.StatusCode)}
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxPublicationBytes+1))
+	data, err := readutil.ReadAll(resp.Body, maxPublicationBytes)
+	if errors.Is(err, readutil.ErrTooLarge) {
+		return routes.Envelope{}, fmt.Errorf("%s response exceeds %d bytes", u, maxPublicationBytes)
+	}
 	if err != nil {
 		return routes.Envelope{}, &connectError{err: fmt.Errorf("read %s: %w", u, err)}
-	}
-	if len(data) > maxPublicationBytes {
-		return routes.Envelope{}, fmt.Errorf("%s response exceeds %d bytes", u, maxPublicationBytes)
 	}
 	var env routes.Envelope
 	// A garbled envelope is unusable evidence, like a garbled bundle; only

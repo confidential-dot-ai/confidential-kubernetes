@@ -4,11 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
-	"crypto/x509"
 	"encoding/json"
-	"encoding/pem"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -21,6 +17,7 @@ import (
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/allowlist"
 	allowlistcmd "github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/allowlist"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil/certtest"
 	pkgallowlist "github.com/confidential-dot-ai/confidential-kubernetes/pkg/allowlist"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/allowlistclient"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/operatorauth"
@@ -30,21 +27,14 @@ import (
 // operator key it writes to dir, and returns its URL and that key's path.
 func operatorTA(t *testing.T, store *allowlist.Store, dir string) (url, keyPath string) {
 	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	der, err := x509.MarshalPKCS8PrivateKey(key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	keyPath = filepath.Join(dir, "operator.key")
-	if err := os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	keyPath, key, _ := certtest.WriteOperatorKey(t, dir)
+	v := operatorauth.Verifier{Keys: []*ecdsa.PublicKey{&key.PublicKey}, ClockSkew: 30 * time.Second}
 	h := allowlist.Handler{
-		Store:             store,
-		WriteAuthorizer:   operatorauth.Verifier{Keys: []*ecdsa.PublicKey{&key.PublicKey}, ClockSkew: 30 * time.Second}.Authorize,
+		Store: store,
+		WriteAuthorizer: func(r *http.Request, body []byte) error {
+			_, err := v.AuthorizeIssuedAt(r, body)
+			return err
+		},
 		MaxWriteBodyBytes: 1 << 20,
 	}
 	mux := http.NewServeMux()

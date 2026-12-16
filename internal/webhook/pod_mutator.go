@@ -153,10 +153,6 @@ const reservedCertContainerName = workloadclaims.CertContainerName
 // its own container under it.
 const reservedCertWaitContainerName = workloadclaims.CertWaitContainerName
 
-// reservedMeshContainerName is the injected mesh endpoint, operator-reserved
-// like the credential containers.
-const reservedMeshContainerName = workloadclaims.MeshContainerName
-
 // Config tunes the injector.
 type Config struct {
 	// PodCVMProviderEnabled routes explicitly opted-in Pods to the virtual node.

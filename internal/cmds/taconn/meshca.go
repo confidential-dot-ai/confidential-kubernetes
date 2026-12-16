@@ -3,7 +3,6 @@ package taconn
 import (
 	"context"
 	"crypto/x509"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -14,6 +13,7 @@ import (
 	"github.com/spf13/pflag"
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/attestclient"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/certutil"
 )
 
 // MeshCAGate is the --mesh-ca / --force pair every command that writes a value
@@ -86,8 +86,8 @@ func (g *MeshCAGate) Check(ctx context.Context, stderr io.Writer, hc *http.Clien
 	if len(served) == 0 {
 		return fmt.Errorf("the Trust Authority served no certificate at /ca, so its mesh CA cannot be checked against --mesh-ca")
 	}
-	for _, der := range served {
-		if !pinned[string(der)] {
+	for _, cert := range served {
+		if !pinned[string(cert.Raw)] {
 			return fmt.Errorf(
 				"%w: the Trust Authority at %s is not the Trust Authority that issued your workloads' certificates (--mesh-ca %s), "+
 					"and a %s written here would be released to whatever it admits", ErrMeshCAMismatch, rawURL, g.Bundle, g.what())
@@ -126,23 +126,23 @@ func pinnedCerts(path string) (map[string]bool, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read --mesh-ca: %w", err)
 	}
-	certs, err := parseCertsPEM(raw)
-	if err != nil {
-		return nil, fmt.Errorf("--mesh-ca %s: %w", path, err)
-	}
-	if len(certs) == 0 {
+	certs, err := certutil.ParsePEMCertificates(raw)
+	if errors.Is(err, certutil.ErrNoCertificates) {
 		return nil, fmt.Errorf("--mesh-ca %s contains no PEM certificates", path)
 	}
+	if err != nil {
+		return nil, fmt.Errorf("--mesh-ca %s: PEM CERTIFICATE block does not parse: %w", path, err)
+	}
 	out := make(map[string]bool, len(certs))
-	for _, der := range certs {
-		out[string(der)] = true
+	for _, cert := range certs {
+		out[string(cert.Raw)] = true
 	}
 	return out, nil
 }
 
 // fetchCA reads Trust Authority's mesh CA chain over hc with the client `c8s ta ca` uses,
 // so the two read /ca alike.
-func fetchCA(ctx context.Context, hc *http.Client, baseURL string) ([][]byte, error) {
+func fetchCA(ctx context.Context, hc *http.Client, baseURL string) ([]*x509.Certificate, error) {
 	raw, err := attestclient.NewClientWithHTTP(baseURL, hc).MeshCA(ctx)
 	var status *attestclient.StatusError
 	switch {
@@ -151,31 +151,12 @@ func fetchCA(ctx context.Context, hc *http.Client, baseURL string) ([][]byte, er
 	case err != nil:
 		return nil, fmt.Errorf("fetch the Trust Authority mesh CA: %w", err)
 	}
-	certs, err := parseCertsPEM(raw)
+	certs, err := certutil.ParsePEMCertificates(raw)
+	if errors.Is(err, certutil.ErrNoCertificates) {
+		return nil, nil
+	}
 	if err != nil {
-		return nil, fmt.Errorf("the Trust Authority /ca: %w", err)
+		return nil, fmt.Errorf("the Trust Authority /ca: PEM CERTIFICATE block does not parse: %w", err)
 	}
 	return certs, nil
-}
-
-// parseCertsPEM decodes every CERTIFICATE block in raw, returning their DER.
-// A block that does not parse as a certificate is an error rather than a skip:
-// a bundle half of which was understood is not a bundle an operator pinned.
-func parseCertsPEM(raw []byte) ([][]byte, error) {
-	var out [][]byte
-	for rest := raw; len(rest) > 0; {
-		var block *pem.Block
-		block, rest = pem.Decode(rest)
-		if block == nil {
-			break
-		}
-		if block.Type != "CERTIFICATE" {
-			continue
-		}
-		if _, err := x509.ParseCertificate(block.Bytes); err != nil {
-			return nil, fmt.Errorf("PEM CERTIFICATE block does not parse: %w", err)
-		}
-		out = append(out, block.Bytes)
-	}
-	return out, nil
 }

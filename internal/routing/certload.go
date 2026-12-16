@@ -84,8 +84,3 @@ func (m *MeshIdentity) MeshCAs() ([]*x509.Certificate, error) {
 	}
 	return cred.MeshCAs, nil
 }
-
-// PointerPath is where this identity resolves the generation pointer.
-func (m *MeshIdentity) PointerPath() string {
-	return m.volume.PointerPath()
-}

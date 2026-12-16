@@ -514,3 +514,36 @@ func TestTranscriptWithoutRouteDigestRejected(t *testing.T) {
 		}
 	})
 }
+
+func TestFetchPublishedRoutesOversizedAndTruncated(t *testing.T) {
+	t.Run("oversized is not a connectError", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write(make([]byte, maxPublicationBytes+1))
+		}))
+		defer srv.Close()
+		_, err := fetchPublishedRoutes(context.Background(), srv.URL, "", 5*time.Second)
+		if err == nil || !strings.Contains(err.Error(), "exceeds") || isConnectError(err) || isSecurityError(err) {
+			t.Fatalf("oversized routes = %v, want plain exceeds error", err)
+		}
+	})
+
+	t.Run("truncated read is a connectError", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Length", "100")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("partial"))
+			w.(http.Flusher).Flush()
+			conn, _, err := w.(http.Hijacker).Hijack()
+			if err != nil {
+				t.Errorf("hijack: %v", err)
+				return
+			}
+			_ = conn.Close()
+		}))
+		defer srv.Close()
+		_, err := fetchPublishedRoutes(context.Background(), srv.URL, "", 5*time.Second)
+		if err == nil || !isConnectError(err) || !strings.Contains(err.Error(), "read ") {
+			t.Fatalf("truncated routes = %v, want read connectError", err)
+		}
+	})
+}

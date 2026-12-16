@@ -26,26 +26,26 @@ func TestEnvironmentValueMatching(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			o, _ := ObserveEnv(tc.env)
-			if got := exact.admitsObservation(o); got != tc.want {
+			if got := admitsEnv(exact, o); got != tc.want {
 				t.Fatalf("match=%v want %v", got, tc.want)
 			}
 		})
 	}
 	empty, _ := ObserveEnv(nil)
 	for _, p := range []EnvPolicy{{Policy: PolicyDeny}, exact} {
-		if p.admitsObservation(nil) {
+		if admitsEnv(p, nil) {
 			t.Fatal("unknown evidence admitted")
 		}
 	}
-	if !(EnvPolicy{Policy: PolicyDeny}).admitsObservation(empty) {
+	if !admitsEnv(EnvPolicy{Policy: PolicyDeny}, empty) {
 		t.Fatal("observed empty denied")
 	}
-	if !(EnvPolicy{Policy: PolicyAny}).admitsObservation(nil) {
+	if !admitsEnv(EnvPolicy{Policy: PolicyAny}, nil) {
 		t.Fatal("any requires evidence")
 	}
 	invalid := *empty
 	invalid.Format = "future"
-	if (EnvPolicy{Policy: PolicyDeny}).admitsObservation(&invalid) {
+	if admitsEnv(EnvPolicy{Policy: PolicyDeny}, &invalid) {
 		t.Fatal("unknown format admitted")
 	}
 	for _, e := range []string{"=value", "A\x00=x", "A=x\x00", "A=\xff"} {
@@ -222,5 +222,26 @@ func TestObserveEnvNamesARepeatWithDifferentValues(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "HOME") || strings.Contains(err.Error(), "/root-secret") || strings.Contains(err.Error(), "/tmp") {
 		t.Errorf("error must name the variable and no value: %q", err)
+	}
+}
+
+func admitsEnv(p EnvPolicy, o *EnvObservation) bool {
+	return newEnvConstraint(&p).admits(RunningContainer{Env: o})
+}
+
+func TestParseEnvPoliciesJSONRejectsUnknownFieldsAndTrailingData(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		data string
+		want string
+	}{
+		{name: "unknown field", data: `{"app":{"policy":"deny","extra":1}}`, want: "invalid environment policy file"},
+		{name: "trailing document", data: `{"app":{"policy":"deny"}}{}`, want: "expected exactly one JSON document"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := ParseEnvPoliciesJSON([]byte(tc.data)); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("ParseEnvPoliciesJSON(%s) = %v, want %q", tc.name, err, tc.want)
+			}
+		})
 	}
 }

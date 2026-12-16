@@ -3,22 +3,15 @@ package routerdiscovery
 import (
 	"bytes"
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"crypto/sha256"
 	"crypto/sha512"
 	"crypto/tls"
 	"crypto/x509"
-	"crypto/x509/pkix"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
-	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -30,10 +23,10 @@ import (
 	"time"
 
 	"github.com/confidential-dot-ai/attestation-go/attestation/teetypes"
-	"github.com/confidential-dot-ai/attestation-go/remote"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/localverify"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/readutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil/certtest"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/armtls"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/types"
 )
@@ -42,50 +35,24 @@ import (
 // extension — the shape a router front door presents.
 func plainServingCert(t *testing.T) (tls.Certificate, *x509.Certificate) {
 	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tmpl := &x509.Certificate{
-		SerialNumber: big.NewInt(1),
-		Subject:      pkix.Name{CommonName: "router"},
-		NotBefore:    time.Now().Add(-time.Hour),
-		NotAfter:     time.Now().Add(time.Hour),
-		DNSNames:     []string{"127.0.0.1", "localhost"},
-	}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	leaf, err := x509.ParseCertificate(der)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key, Leaf: leaf}, leaf
+	leaf := certtest.NewSelfSignedLeaf(t, certtest.LeafSpec{
+		CommonName: "router",
+		DNSNames:   []string{"127.0.0.1", "localhost"},
+	})
+	return leaf.TLS(), leaf.Cert
 }
 
 // discoveryDoc builds a router discovery document embedding cert + challenge.
 // mode is the public_tls.mode field.
 func discoveryDoc(t *testing.T, cert *x509.Certificate, challenge []byte, mode, platform string, evidence string) []byte {
 	t.Helper()
-	doc, err := json.Marshal(types.DiscoveryDocument{
-		Version: "1",
-		PublicTLS: types.PublicTLSDiscovery{
-			Mode: types.FrontDoorMode(mode),
-		},
-		TATLS: types.TATLSDiscovery{
-			CertificatePEM: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw})),
-		},
-		Attestation: types.AttestationDiscovery{
-			Challenge: base64.StdEncoding.EncodeToString(challenge),
-			Platform:  platform,
-			Evidence:  json.RawMessage(evidence),
-		},
+	return testutil.DiscoveryDocument(t, testutil.DiscoverySpec{
+		CertDER:   cert.Raw,
+		Challenge: challenge,
+		Mode:      types.FrontDoorMode(mode),
+		Platform:  platform,
+		Evidence:  json.RawMessage(evidence),
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return doc
 }
 
 // fakeLB serves the discovery document plus a proxied /allowlist body over TLS
@@ -126,13 +93,7 @@ func lbServer(t *testing.T, cfg *tls.Config, h http.Handler) *httptest.Server {
 // approvingVerify stubs the verifier: approve, honoring the measurement-pin
 // contract for measurement (the pin itself is unit-tested in localverify).
 func approvingVerify(measurement []byte) localverify.VerifyFunc {
-	return func(ctx context.Context, platform string, evidence json.RawMessage, p localverify.Params) (*teetypes.VerificationResult, error) {
-		if len(p.Measurements) > 0 && !remote.MeasurementAllowed(measurement, p.Measurements) {
-			return nil, localverify.ErrMeasurementNotAllowed
-		}
-		match := true
-		return &teetypes.VerificationResult{SignatureValid: true, ReportDataMatch: &match}, nil
-	}
+	return localverify.VerifyFunc(testutil.ApproveMeasurement(measurement))
 }
 
 // TestNewVerifiedHTTPClient_EndToEnd is the regression test for the router
@@ -492,26 +453,14 @@ func TestNewVerifiedHTTPClient_RequiresVerifier(t *testing.T) {
 // has no other freshness bound, so an expired cert fails closed — before the
 // evidence verifier is even consulted — and never signals ErrNoDiscovery.
 func TestNewVerifiedHTTPClient_RejectsExpiredServingCert(t *testing.T) {
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tmpl := &x509.Certificate{
-		SerialNumber: big.NewInt(2),
-		Subject:      pkix.Name{CommonName: "router"},
-		NotBefore:    time.Now().Add(-2 * time.Hour),
-		NotAfter:     time.Now().Add(-time.Hour),
-		DNSNames:     []string{"127.0.0.1", "localhost"},
-	}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	leaf, err := x509.ParseCertificate(der)
-	if err != nil {
-		t.Fatal(err)
-	}
-	servingCert := tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key, Leaf: leaf}
+	now := time.Now()
+	expired := certtest.NewSelfSignedLeaf(t, certtest.LeafSpec{
+		CommonName: "router",
+		NotBefore:  now.Add(-2 * time.Hour),
+		NotAfter:   now.Add(-time.Hour),
+		DNSNames:   []string{"127.0.0.1", "localhost"},
+	})
+	servingCert, leaf := expired.TLS(), expired.Cert
 
 	doc := discoveryDoc(t, leaf, []byte("challenge"), "ta", string(teetypes.PlatformAzSNP), `{"hcl_report":"fake"}`)
 	lb := fakeLB(t, servingCert, doc)
@@ -522,7 +471,7 @@ func TestNewVerifiedHTTPClient_RejectsExpiredServingCert(t *testing.T) {
 		return approvingVerify(nil)(ctx, platform, evidence, p)
 	}
 
-	_, err = NewVerifiedHTTPClient(context.Background(), lb.URL, nil, verify)
+	_, err := NewVerifiedHTTPClient(context.Background(), lb.URL, nil, verify)
 	if err == nil || !bytes.Contains([]byte(err.Error()), []byte("expired")) {
 		t.Fatalf("want an expiry rejection of the attested serving cert, got: %v", err)
 	}

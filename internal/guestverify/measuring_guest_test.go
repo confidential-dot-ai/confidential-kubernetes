@@ -1,40 +1,17 @@
 package guestverify
 
 import (
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
-	"crypto/tls"
 	"encoding/hex"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/confidential-dot-ai/attestation-go/attestation/teetypes"
 	"github.com/confidential-dot-ai/attestation-go/runtimemeasure"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/armtls"
 )
-
-// attestedTDXServer serves a self-signed armTLS leaf whose TDX attestation
-// lists extensions as its runtime extensions.
-func attestedTDXServer(t *testing.T, extensions []string, handler http.Handler) *httptest.Server {
-	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	att := &armtls.Attestation{Family: armtls.TEETypeTDX, Report: []byte(tdxEnvelope), RuntimeExtensions: extensions}
-	der, err := armtls.CreateAttestedCert(key, att, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv := httptest.NewUnstartedServer(handler)
-	srv.TLS = &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}}
-	srv.StartTLS()
-	return srv
-}
 
 // The measuring-guest client binds the launch key through the
 // leaf's own list: a leaf whose list replays its quote's register opens the
@@ -66,10 +43,10 @@ func TestClientReplaysTheLeafList(t *testing.T) {
 				res.Claims.PlatformData["rtmr_3"] = hex.EncodeToString(reg[:])
 				return res, nil
 			}
-			srv := attestedTDXServer(t, tc.leaf, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			att := &armtls.Attestation{Family: armtls.TEETypeTDX, Report: []byte(tdxEnvelope), RuntimeExtensions: tc.leaf}
+			srv := testutil.NewARMTLSServerWithAttestation(t, att, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				_, _ = w.Write([]byte(`{"digests":[]}`))
 			}))
-			t.Cleanup(srv.Close)
 			client := NewClient(exp.WithMeasuredPolicies(nil), 5*time.Second)
 			resp, err := client.Get(srv.URL + "/v1/measurements")
 			if err == nil {

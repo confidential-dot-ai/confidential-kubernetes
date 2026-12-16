@@ -431,7 +431,7 @@ func TestTokenPrintsAuthorizationJSON(t *testing.T) {
 // Without the inventory there is no token, and the failure names the socket.
 func TestTokenFailsWithoutInventory(t *testing.T) {
 	h := newHarness(t, newFakeTA(0, ""))
-	absent := filepath.Join(t.TempDir(), "absent.sock")
+	absent := filepath.Join(testutil.SocketDir(t), "absent.sock")
 	code, out, errOut := h.run(t, "token", "--socket", absent)
 	if code != exitUsage || out != "" {
 		t.Fatalf("exit %d, stdout %q, stderr %q", code, out, errOut)

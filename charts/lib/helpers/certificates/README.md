@@ -33,9 +33,10 @@ The helper takes a dict with these fields:
 | `extraArgs` | Optional list of additional get-cert arguments |
 | `extraMounts` | Optional rendered volumeMount YAML |
 
-`c8s.getCertSecurityContext` uses the supplied UID/GID, drops all capabilities,
-requires a read-only root filesystem, and selects the RuntimeDefault seccomp
-profile. Both containers share it so they can access the consumer's cert volume.
+Both containers use `c8s.hardenedSecurityContext` from
+[_identities.tpl](../../templates/_identities.tpl) with `c8s.credentialsUID`.
+`c8s.certVolume` renders the memory-backed `c8s-certs` `emptyDir` volume
+(`1Mi`) that those containers mount.
 
 A leaf's DNS SANs are matched against the rules the TA configuration carries:
 the in-cluster `<service>.<namespace>.svc` pattern

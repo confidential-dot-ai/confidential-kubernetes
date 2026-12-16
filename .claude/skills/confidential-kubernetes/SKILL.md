@@ -90,9 +90,9 @@ image), `gke` or `aks`.
 ## Code map
 
 Every image ships the one binary built from `cmd/c8s`, each with its own
-entrypoint. `cmd/get-cert`, `cmd/armtls-mesh`, `cmd/nri-image-policy` and
-`cmd/c8s-runc` are thin mains over the same packages, and the directories under
-`cmd/` hold the role images' Dockerfiles. A command is a package under
+entrypoint. `cmd/c8s-runc` is a thin main over `internal/cmds/c8srunc` for a
+standalone debug wrapper, and the directories under `cmd/` hold the role
+images' Dockerfiles. A command is a package under
 `internal/cmds/<name>`. The exceptions are `launch-config` (`internal/podlaunch`)
 and the commands defined in `cmd/c8s` itself: `install`, `uninstall`, `operator`,
 `node-image`, `node-services` and `worker control-plane`.
@@ -105,7 +105,7 @@ and the commands defined in `cmd/c8s` itself: `install`, `uninstall`, `operator`
 | `c8s-runc`: privilege floor, exec denial | measured images | `internal/cmds/c8srunc` |
 | Sidecars: `get-cert` (`c8s-cert`), `armtls-mesh` (`c8s-mesh`), `probe-file` (`c8s-cert-wait`), and when a pod asks for them `get-secret` (`c8s-secret`) and `get-volume` (`c8s-volume`) | every member pod | `internal/cmds/{getcert,armtlsmesh,probefile,getsecret,getvolume,sidecar}` |
 | `ta-attest`, `allowlist-proxy`, `acme` | the router pod (the attestation container is named `ta-attest`) | `internal/cmds/{taattest,allowlistproxy,acme}`, `pkg/overenc`, `pkg/routes` |
-| `volumed`, `attest-proxy`, `volume attach\|detach` | the node | `internal/cmds/{volumed,attestproxy,volume}` |
+| `volumed`, `attestation-probes` (beside the cloud chart's attestation-api), `volume attach\|detach` | the node | `internal/cmds/{volumed,attestationprobes,volume}` |
 | `worker stage`, `launch-config stage`, `node-services`, `pod-status` | guest boot | `internal/cmds/{worker,nodeservices,podstatus}`, `internal/podlaunch` |
 | Operator CLIs: `keys`, `measurements`, `allowlist`, `routes`, `secrets`, `volume create`, `verify`, `ta verify\|ca\|config\|ha` | the operator's machine | `internal/cmds/{keys,measurements,allowlist,routes,secrets,volume,verify,taca,talaunch,ta,taha}`, with `internal/cmds/taconn` for the TA connection |
 
@@ -116,7 +116,10 @@ Shared libraries: `pkg/armtls` (TLS configs, pins, certificate extensions),
 `charts/embed.go`. Guest images are under `images/`, harnesses under `test/`.
 
 Hardware evidence is produced by the node-local `attestation-api`, which is built
-outside this repository. armTLS peers and the TA verify evidence through it. `c8s
+outside this repository. It binds
+`/run/nri-image-policy/attestation-api.sock` in the cloud chart's DaemonSet
+and on measured node images. armTLS peers verify evidence through their
+local API. `c8s
 verify`, the operator CLIs (through `taconn`) and the operator's Pod CVM
 provider verify in-process with the attestation-go library
 (`internal/localverify`, `internal/guestverify`).
@@ -305,9 +308,11 @@ to match. Production pins come from
 `scripts/check-doc-install-commands.sh` runs the `c8s` commands in `docs/DEMO.md`
 as far as they go without a cluster.
 
-**Releases.** The squashed PR title decides: `fix` cuts a patch release, `feat`
-or `!` a minor one while the project is on v0, any other type none
-(`docs/releases.md`).
+**Releases.** A merge releases only when it adds a dated version section to
+`CHANGELOG.md`. A maintainer runs the prepare release workflow, and merging
+the pull request it opens publishes the version; no other change adds one.
+A change users or operators can observe adds an entry under `[Unreleased]` in
+`CHANGELOG.md` (`docs/releases.md`).
 
 ## Renamed or removed
 
@@ -317,7 +322,7 @@ error strings. Do not reintroduce them.
 
 | Gone | Today |
 |---|---|
-| RA-TLS, `pkg/ratls`, the `ratls-mesh` node DaemonSet | armTLS, `pkg/armtls`, the per-pod `c8s-mesh` (`cmd/armtls-mesh`) |
+| RA-TLS, `pkg/ratls`, the `ratls-mesh` node DaemonSet | armTLS, `pkg/armtls`, the per-pod `c8s-mesh` (`internal/cmds/armtlsmesh`) |
 | A TA Deployment in the chart | The TA VM and `c8s ta --config`; a cloud install names it with `--ta-address` and `--ta-pin` |
 | `c8s install --cvm-mode` | `c8s install --platform`; bare metal is the worker image and `c8s worker` |
 | Server CVMs, a control plane in the guest, a signed `launch.yaml` for a node, `launch-config new\|add-agent` | A control plane outside every TEE and `worker.yaml`; `launch-config` and a signed `launch.yaml` serve the Pod CVM only |

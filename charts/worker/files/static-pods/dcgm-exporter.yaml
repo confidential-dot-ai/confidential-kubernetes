@@ -2,8 +2,7 @@
 # confidential.ai/gpu-only template elsewhere). It serves the image's default
 # counters as Prometheus metrics on :9400 of the pod's address, which the
 # control plane's dcgm-exporter Service selects; nothing listens on the node's
-# addresses. DCGM 4.6.1, dcgm-exporter 4.8.4, as confos's general-purpose-gpu
-# profile.
+# addresses. DCGM 4.8.0, dcgm-exporter 4.10.0.
 #
 # Privileged for the GPUs' device nodes: a static pod takes no device-plugin
 # allocation, and containerd ignores a pod's CDI annotations. NVML is the
@@ -20,7 +19,7 @@ spec:
   enableServiceLinks: false
   containers:
   - name: dcgm-exporter
-    image: nvcr.io/nvidia/k8s/dcgm-exporter:4.6.1-4.8.4@sha256:148b0c025e5f2850256816fa33754fbf4733b7a086697a95613fc0ba3db5b003
+    image: nvcr.io/nvidia/k8s/dcgm-exporter:4.8.0-4.10.0@sha256:6cb85cec88759cd5c71565db2dc9b77588ab3a43981bdc87ac5258589bdee1ed
     command: [/usr/bin/dcgm-exporter]
     env:
     # The image's.
@@ -32,6 +31,8 @@ spec:
     - {name: NVIDIA_DRIVER_CAPABILITIES, value: 'compute,utility,compat32'}
     - {name: NVIDIA_DISABLE_REQUIRE, value: 'true'}
     - {name: NVIDIA_VISIBLE_DEVICES, value: all}
+    - {name: NVIDIA_MIG_MONITOR_DEVICES, value: all}
+    - {name: DCGM_EXPORTER_CONFIG_FILE, value: /etc/dcgm-exporter/config.yaml}
     ports:
     - {name: metrics, containerPort: 9400, protocol: TCP}
     securityContext: {privileged: true}

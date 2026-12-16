@@ -4,18 +4,15 @@ import (
 	"bytes"
 	"context"
 	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
-	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
-	"encoding/pem"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil/certtest"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/operatorauth"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/types"
 )
@@ -180,7 +177,7 @@ func TestOperatorPutRejectsUnauthorized(t *testing.T) {
 	if w.Code != http.StatusUnauthorized {
 		t.Fatalf("status = %d, want 401", w.Code)
 	}
-	if oh.store.Len() != 0 {
+	if oh.store.pathCount() != 0 {
 		t.Fatal("an unauthorized request reached the store")
 	}
 }
@@ -231,7 +228,7 @@ func TestOperatorPutRejectsBadRequests(t *testing.T) {
 			if w.Code != tc.want {
 				t.Fatalf("status = %d, want %d: %s", w.Code, tc.want, w.Body)
 			}
-			if oh.store.Len() != 0 {
+			if oh.store.pathCount() != 0 {
 				t.Fatal("a rejected request reached the store")
 			}
 		})
@@ -257,7 +254,7 @@ func TestOperatorPutRespectsTheStoreValueBound(t *testing.T) {
 	if w.Code != http.StatusInternalServerError {
 		t.Fatalf("status = %d, want 500", w.Code)
 	}
-	if oh.store.Len() != 0 {
+	if oh.store.pathCount() != 0 {
 		t.Fatal("an oversized value was stored")
 	}
 }
@@ -280,8 +277,8 @@ func TestOperatorPutAtTheCeilingIsInsufficientStorage(t *testing.T) {
 	if code := errorCode(t, w); code != types.ErrorCodeSecretStoreFull {
 		t.Fatalf("error code = %q, want %q", code, types.ErrorCodeSecretStoreFull)
 	}
-	if oh.store.Len() != 2 {
-		t.Fatalf("store holds %d paths after a refusal, want 2", oh.store.Len())
+	if oh.store.pathCount() != 2 {
+		t.Fatalf("store holds %d paths after a refusal, want 2", oh.store.pathCount())
 	}
 	if w, _ := doPut(oh.h, putRequest(t, "/a", []byte("replaced"), true)); w.Code != http.StatusOK {
 		t.Fatalf("replacing an existing path at the ceiling = %d, want 200", w.Code)
@@ -307,22 +304,19 @@ func TestOperatorPutStoreFailureIsFiveHundred(t *testing.T) {
 // not just a stub: a captured write must not be replayable against another path,
 // and must not be editable into an overwrite.
 func TestOperatorPutAgainstRealOperatorAuth(t *testing.T) {
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	der, err := x509.MarshalPKCS8PrivateKey(key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	signer, err := operatorauth.NewSignerFromKeyPEM(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}))
+	key, _ := certtest.NewOperatorKey(t)
+	signer, err := operatorauth.NewSigner(key)
 	if err != nil {
 		t.Fatal(err)
 	}
 	store := NewMemoryStore(8, 7, 64)
+	verifier := operatorauth.Verifier{Keys: []*ecdsa.PublicKey{&key.PublicKey}}
 	h := OperatorHandler{
-		Store:     store,
-		Authorize: operatorauth.Verifier{Keys: []*ecdsa.PublicKey{&key.PublicKey}}.Authorize,
+		Store: store,
+		Authorize: func(r *http.Request, body []byte) error {
+			_, err := verifier.AuthorizeIssuedAt(r, body)
+			return err
+		},
 	}
 
 	create, _ := json.Marshal(PutRequest{Value: base64.StdEncoding.EncodeToString([]byte("v1"))})
@@ -393,5 +387,28 @@ func TestOperatorPutWithSealHoldsTheValueLimit(t *testing.T) {
 	}
 	if w, _ := doPut(oh.h, putRequest(t, "/tenant-a/db", bytes.Repeat([]byte("x"), 9), false)); w.Code != http.StatusRequestEntityTooLarge || sealed != 1 {
 		t.Fatalf("a value over the limit = %d after %d seals, want 413 and 1", w.Code, sealed)
+	}
+}
+
+func TestOperatorPutRejectsStrictJSONViolations(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{name: "trailing document", body: `{"value":"dg=="}{}`},
+		{name: "duplicate key", body: `{"value":"AA==","value":"dg=="}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			oh := newOperatorHarness(t)
+			req := httptest.NewRequest(http.MethodPut, "/secrets/a", strings.NewReader(tc.body))
+			w := httptest.NewRecorder()
+			oh.h.ServeHTTP(w, req)
+			if w.Code != http.StatusUnprocessableEntity {
+				t.Fatalf("status = %d, want %d: %s", w.Code, http.StatusUnprocessableEntity, w.Body)
+			}
+			if oh.store.pathCount() != 0 {
+				t.Fatal("a rejected request reached the store")
+			}
+		})
 	}
 }

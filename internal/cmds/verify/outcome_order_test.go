@@ -94,7 +94,7 @@ func TestRTMRMismatchKeepsEnforcedRegisters(t *testing.T) {
 		{"wrong rootfs", config{imageManifest: manifest},
 			map[string]any{"rtmr_1": testRTMR1, "rtmr_2": wrong},
 			[]string{"1:" + testRTMR1}},
-		{"wrong runtime chain", config{imageManifest: manifest, expectedRTMR3Hex: testRTMR3},
+		{"wrong runtime chain", config{imageManifest: manifest, rtmrs: []string{"3=" + testRTMR3}},
 			map[string]any{"rtmr_1": testRTMR1, "rtmr_2": testRTMR2, "rtmr_3": wrong},
 			[]string{"1:" + testRTMR1, "2:" + testRTMR2}},
 	} {

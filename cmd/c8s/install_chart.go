@@ -21,8 +21,8 @@ const releaseChartRepository = "oci://ghcr.io/confidential-dot-ai/charts/c8s-clo
 // releaseChartDir is where an install untars the release chart, apart from the bundled one.
 const releaseChartDir = "release-chart"
 
-// releaseVersion matches the tags semver-tag.yml releases, vX.Y.Z and
-// vX.Y.Z-beta.N; the submatch is the chart version.
+// releaseVersion matches a release tag, vX.Y.Z or the vX.Y.Z-beta.N of an
+// earlier beta; the submatch is the chart version.
 var releaseVersion = regexp.MustCompile(`^v(\d+\.\d+\.\d+(?:-beta\.\d+)?)$`)
 
 // renderChart is the chart an install renders, its component table, and the

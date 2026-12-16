@@ -2,6 +2,7 @@ package worker
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -46,7 +47,7 @@ Every output is removed first, and again if any step fails.`,
 		Args:         cobra.NoArgs,
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if err := stage(cmd.Context(), "", document, bootstrapTokenFile, DefaultAttestationAPIURL); err != nil {
+			if err := stage(cmd.Context(), "", document, bootstrapTokenFile, armtls.NodeAttestationAPIURL); err != nil {
 				return err
 			}
 			fmt.Fprintln(cmd.OutOrStdout(), "worker document staged")
@@ -136,10 +137,6 @@ func stageDocument(ctx context.Context, rootDir, documentPath, tokenPath, attest
 	return writeOutputs(rootDir, doc, token)
 }
 
-// DefaultAttestationAPIURL is the loopback attestation-api the worker image's
-// unit serves, which staging checks the launch binding against.
-const DefaultAttestationAPIURL = "http://127.0.0.1:8400"
-
 // writeOutputs checks the floor it writes before writing the node address and
 // the kubelet's inputs, the outputs clearOutputs removes first.
 func writeOutputs(
@@ -204,10 +201,30 @@ const (
 	tlsSANOutput       = "tls-san"
 )
 
+// nvidiaGPUModelsOutput is the GPU gate's model policy: the document's
+// nvidiaGPUModels as JSON, null when the document omits the key.
+const nvidiaGPUModelsOutput = "nvidia-gpu-models.json"
+
 // publicOutputs are the files stage publishes under /run/c8s-node beside the
-// Trust Authority pin: the router's settings, the operator keys it verifies
-// routes under, its front-door name, and the image cache choice.
+// Trust Authority pin: the router's, the image cache choice and the GPU gate's.
 func publicOutputs(doc *Document) (map[string][]byte, error) {
+	outputs, err := routerOutputs(doc)
+	if err != nil {
+		return nil, err
+	}
+	outputs[nodeservices.ImageCacheDiskOutput] = []byte(strconv.FormatBool(doc.ImageCacheDisk) + "\n")
+	models, err := json.Marshal(doc.NVIDIAGPUModels)
+	if err != nil {
+		return nil, fmt.Errorf("render nvidiaGPUModels: %w", err)
+	}
+	outputs[nvidiaGPUModelsOutput] = models
+	return outputs, nil
+}
+
+// routerOutputs are the files the router reads under /run/c8s-node: its
+// settings, the operator keys it verifies routes under and its front-door
+// name.
+func routerOutputs(doc *Document) (map[string][]byte, error) {
 	outputs, err := nodeservices.RouterOutputs(doc.router())
 	if err != nil {
 		return nil, err
@@ -218,7 +235,6 @@ func publicOutputs(doc *Document) (map[string][]byte, error) {
 	}
 	outputs[operatorKeysOutput] = keys
 	outputs[tlsSANOutput] = []byte(doc.TLSSAN + "\n")
-	outputs[nodeservices.ImageCacheDiskOutput] = []byte(strconv.FormatBool(doc.ImageCacheDisk) + "\n")
 	return outputs, nil
 }
 
@@ -228,7 +244,14 @@ func stagedPublicNames() ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	return append(slices.Collect(maps.Keys(router)), nodeservices.TAOutput, operatorKeysOutput, tlsSANOutput, nodeservices.ImageCacheDiskOutput), nil
+	return append(
+		slices.Collect(maps.Keys(router)),
+		nodeservices.TAOutput,
+		operatorKeysOutput,
+		tlsSANOutput,
+		nodeservices.ImageCacheDiskOutput,
+		nvidiaGPUModelsOutput,
+	), nil
 }
 
 func readDocument(path string) ([]byte, error) {

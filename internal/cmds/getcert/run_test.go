@@ -963,7 +963,7 @@ func TestObtainCertPublishesAValidatedGeneration(t *testing.T) {
 	if id, err := armtls.SandboxIDFromCert(creds.current.Leaf); err != nil || id != testInstanceID {
 		t.Fatalf("published leaf names instance %q, %v", id, err)
 	}
-	want, err := issuerKeyIDOf(ca.cert)
+	want, err := issuerKeyIDOf(ca.Cert)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1248,7 +1248,7 @@ func TestRunOnceReturnsInitialError(t *testing.T) {
 // points the package's inventoryEndpoint at it for the test's lifetime.
 func serveSandboxRoute(t *testing.T, handler http.HandlerFunc) {
 	t.Helper()
-	sock := filepath.Join(t.TempDir(), "inv.sock")
+	sock := filepath.Join(testutil.SocketDir(t), "inv.sock")
 	l, err := net.Listen("unix", sock)
 	if err != nil {
 		t.Fatal(err)

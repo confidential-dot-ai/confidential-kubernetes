@@ -1,23 +1,11 @@
 {{/* Images helpers. See ../helpers/images/README.md. */}}
 
 {{- define "c8s.image" -}}
-{{- if .Values.image.digest -}}
-{{ .Values.image.repository }}@{{ .Values.image.digest }}
-{{- else if .Values.image.tag -}}
-{{ .Values.image.repository }}:{{ .Values.image.tag }}
-{{- else -}}
-{{ fail "image.tag or image.digest must be set" }}
-{{- end -}}
+{{ include "c8s-common.image" (merge (dict "valuePath" "image") .Values.image) }}
 {{- end -}}
 
 {{- define "c8s.attestationApiImage" -}}
-{{- if .Values.attestationApi.image.digest -}}
-{{ .Values.attestationApi.image.repository }}@{{ .Values.attestationApi.image.digest }}
-{{- else if .Values.attestationApi.image.tag -}}
-{{ .Values.attestationApi.image.repository }}:{{ .Values.attestationApi.image.tag }}
-{{- else -}}
-{{ fail "attestationApi.image.tag or attestationApi.image.digest must be set" }}
-{{- end -}}
+{{ include "c8s-common.image" (merge (dict "valuePath" "attestationApi.image") .Values.attestationApi.image) }}
 {{- end -}}
 
 {{/* The chart-wide pull secrets, with imagePullSecret appended. Takes the
@@ -34,14 +22,15 @@ imagePullSecrets:
 {{- end -}}
 
 {{- define "volumed.image" -}}
-{{ include "c8s-common.image" .Values.volumed.image }}
+{{ include "c8s-common.image" (merge (dict "valuePath" "volumed.image") .Values.volumed.image) }}
 {{- end -}}
 
 {{- define "c8s-common.image" -}}
 {{- $img := . -}}
+{{- $path := $img.valuePath | default "image" -}}
 {{- if $img.digest -}}
 {{ $img.repository }}@{{ $img.digest }}
 {{- else -}}
-{{ $img.repository }}:{{ required (printf "image.tag or image.digest is required for %s" $img.repository) $img.tag }}
+{{ $img.repository }}:{{ required (printf "%s.tag or %s.digest is required for %s" $path $path $img.repository) $img.tag }}
 {{- end -}}
 {{- end }}

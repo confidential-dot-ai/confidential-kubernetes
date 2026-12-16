@@ -4,6 +4,8 @@ package nriimagepolicy
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -50,12 +52,7 @@ func assertPodBootstrap(t *testing.T, cfg *config, root string, podKey []byte, b
 
 func runPodBootstrap(t *testing.T, cfg *config, root string, podKey []byte, baseDigest, scenario string) {
 	t.Helper()
-	// Keep Unix socket paths below the kernel limit, including on long CI roots.
-	dir, err := os.MkdirTemp("", "pod-nri-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	dir := testutil.SocketDir(t)
 	cfg.WorkloadClaims.SocketDir = filepath.Join(dir, "journal")
 	cfg.Policy.BootMarkerPath = filepath.Join(dir, "registered")
 	cfg.Containerd.Socket = filepath.Join(dir, "containerd.sock")
@@ -137,10 +134,11 @@ func runPodBootstrap(t *testing.T, cfg *config, root string, podKey []byte, base
 	// Rebase the already validated Trust Authority location without bypassing armTLS.
 	// The prepared pin binds this independent SNP server's launch file.
 	cfg.Allowlist.Pull.URL = ta.URL
-	cfg.taAddress, err = cmdsutil.TAURLAddress(ta.URL)
+	addr, err := cmdsutil.TAURLAddress(ta.URL)
 	if err != nil {
 		t.Fatal(err)
 	}
+	cfg.taAddress = addr
 	verifier := mockapi.New(t)
 	verdict := mockapi.PassingVerdict(testutil.TestMeasurement)
 	binding := runtimemeasure.HostData([]byte(testutil.TALaunchFile))
@@ -220,8 +218,10 @@ func runPodBootstrap(t *testing.T, cfg *config, root string, podKey []byte, base
 		if err != nil {
 			t.Fatalf("create %s: %v", ctr.Name, err)
 		}
-		if len(response.GetAdjust().GetMounts()) != 0 {
-			t.Fatalf("container %s received guest service mounts: %v", ctr.Name, response.GetAdjust().GetMounts())
+		// The fixture has no runtime wrapper to consume the start record.
+		t.Cleanup(func() { newStartRecords(StartRecordDir).remove(ctr.Id) })
+		if mounts := response.GetAdjust().GetMounts(); !onlyConfinesOwnMounts(ctr, mounts) {
+			t.Fatalf("container %s received guest service mounts: %v", ctr.Name, mounts)
 		}
 		// The NRI runtime fixture commits the selected image before Start.
 		// Containerd content/snapshot verification has separate RPC coverage.
@@ -378,9 +378,26 @@ func runPodBootstrap(t *testing.T, cfg *config, root string, podKey []byte, base
 	}
 }
 
-func podBootstrapContainer(pod *api.PodSandbox, id, name, digest string) *api.Container {
+// onlyConfinesOwnMounts reports that each adjusted mount replaces one of
+// ctr's own, confined as a control-plane volume is, and adds nothing else.
+func onlyConfinesOwnMounts(ctr *api.Container, adjusted []*api.Mount) bool {
+	for _, m := range adjusted {
+		own := slices.ContainsFunc(ctr.GetMounts(), func(o *api.Mount) bool {
+			return o.GetDestination() == m.GetDestination() && o.GetSource() == m.GetSource() && o.GetType() == m.GetType()
+		})
+		if !own || !ConfinedVolumeOptions(m.GetOptions()) {
+			return false
+		}
+	}
+	return true
+}
+
+// podBootstrapContainer names a container by label; its ID is runtime-shaped,
+// as start records require, and fixed by the label.
+func podBootstrapContainer(pod *api.PodSandbox, label, name, digest string) *api.Container {
 	ctr := sandboxedContainer()
-	ctr.Id, ctr.Name, ctr.PodSandboxId = id, name, pod.Id
+	id := sha256.Sum256([]byte(label))
+	ctr.Id, ctr.Name, ctr.PodSandboxId = hex.EncodeToString(id[:]), name, pod.Id
 	ctr.Args = []string{"/app/workload", name}
 	ctr.Env = []string{}
 	ctr.User = &api.User{Uid: workloadclaims.CredentialsUID}

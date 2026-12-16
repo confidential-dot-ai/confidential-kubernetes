@@ -6,9 +6,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
-	"crypto/x509"
 	"encoding/json"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -27,6 +25,7 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/taconn"
 	haapi "github.com/confidential-dot-ai/confidential-kubernetes/internal/taha"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil/certtest"
 	pkgallowlist "github.com/confidential-dot-ai/confidential-kubernetes/pkg/allowlist"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/cdschain"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/operatorauth"
@@ -240,11 +239,7 @@ func TestWritePolicyLosingARaceIsRetried(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	entries, key := testChain(t, 1)
-	der, _ := x509.MarshalECPrivateKey(key)
-	keyPath := filepath.Join(t.TempDir(), "operator.pem")
-	if err := os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der}), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	keyPath := writeOperatorKey(t, key)
 	doc := func(label string) *pkgallowlist.Allowlist {
 		al, err := pkgallowlist.ParseJSON([]byte(`{"schema":"c8s.allowlist/v1","workloads":{"w":{"label":"` + label +
 			`","containers":[{"digest":"sha256:` + strings.Repeat("1", 64) + `","command":{"policy":"any"},"args":{"policy":"any"}}]}}}`))
@@ -290,11 +285,7 @@ func TestWritePolicyLosingARaceIsRetried(t *testing.T) {
 // keeps beating, until --retry-for has passed; then nothing was applied.
 func TestWriteBuildsRetriesALostRace(t *testing.T) {
 	entries, key := testChain(t, 1)
-	der, _ := x509.MarshalECPrivateKey(key)
-	keyPath := filepath.Join(t.TempDir(), "operator.pem")
-	if err := os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der}), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	keyPath := writeOperatorKey(t, key)
 	replica := &racedReplica{entries: entries, races: 7, race: func(head *cdschain.State) cdschain.Entry {
 		pub, _ := cdschain.PublicKeyPEM(&key.PublicKey)
 		payload, _ := json.Marshal(cdschain.OperatorKeys{Keys: pub})
@@ -498,12 +489,9 @@ func TestURLWithEndpointsIsRefused(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	_, key := testChain(t, 1)
-	der, _ := x509.MarshalECPrivateKey(key)
 	dir := t.TempDir()
 	keyPath, pinPath := filepath.Join(dir, "operator.pem"), filepath.Join(dir, "pin.json")
-	if err := os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der}), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	certtest.WritePrivateKey(t, keyPath, key)
 	if err := os.WriteFile(pinPath, []byte(testutil.TAPinDocument(testutil.TestMeasurement, "schemaVersion: c8s-ta/v1")), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -524,11 +512,7 @@ func TestWritePolicyWriterErrorIsHandled(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	entries, key := testChain(t, 1)
-	der, _ := x509.MarshalECPrivateKey(key)
-	keyPath := filepath.Join(t.TempDir(), "operator.pem")
-	if err := os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der}), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	keyPath := writeOperatorKey(t, key)
 	doc, err := pkgallowlist.ParseJSON([]byte(`{"schema":"c8s.allowlist/v1","workloads":{"w":{"label":"ghcr.io/x/w:v1",` +
 		`"containers":[{"digest":"sha256:` + strings.Repeat("1", 64) + `","command":{"policy":"any"},"args":{"policy":"any"}}]}}}`))
 	if err != nil {
@@ -554,12 +538,9 @@ func TestGenesisNamesWhyASlotDoesNotAnswer(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	_, key := testChain(t, 1)
-	der, _ := x509.MarshalECPrivateKey(key)
 	dir := t.TempDir()
 	keyPath, pinPath := filepath.Join(dir, "operator.pem"), filepath.Join(dir, "pin.json")
-	if err := os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der}), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	certtest.WritePrivateKey(t, keyPath, key)
 	if err := os.WriteFile(pinPath, []byte(testutil.TAPinDocument(testutil.TestMeasurement, "schemaVersion: c8s-ta/v1")), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -581,12 +562,9 @@ func TestWriteCommandsTakeEndpoints(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	_, key := testChain(t, 1)
-	der, _ := x509.MarshalECPrivateKey(key)
 	dir := t.TempDir()
 	keyPath, pinPath := filepath.Join(dir, "operator.pem"), filepath.Join(dir, "pin.json")
-	if err := os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der}), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	certtest.WritePrivateKey(t, keyPath, key)
 	if err := os.WriteFile(pinPath, []byte(testutil.TAPinDocument(testutil.TestMeasurement, "schemaVersion: c8s-ta/v1")), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -842,4 +820,64 @@ func TestACacheOfAnotherFormatIsReadAgain(t *testing.T) {
 	if got := sent.Load(); got != n {
 		t.Fatalf("after a cache of another format, the read was sent %d entries, want the whole chain of %d", got, n)
 	}
+}
+
+func TestSubmitOversizedAndTruncatedAnswers(t *testing.T) {
+	e := cdschain.Entry{
+		Body: []byte(`{"v":1,"cluster":"lane","seq":1}`),
+		Sig:  "x",
+	}
+	oversized := bytes.Repeat([]byte("a"), (1<<20)+1)
+	for _, tc := range []struct {
+		name         string
+		code         int
+		notConfirmed bool
+		headMoved    bool
+	}{
+		{"200 oversized", http.StatusOK, true, false},
+		{"409 oversized", http.StatusConflict, false, true},
+		{"400 oversized", http.StatusBadRequest, false, false},
+		{"503 oversized", http.StatusServiceUnavailable, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tc.code)
+				_, _ = w.Write(oversized)
+			}))
+			defer srv.Close()
+			_, err := Submit(context.Background(), srv.Client(), srv.URL, e)
+			if err == nil {
+				t.Fatal("oversized answer succeeded")
+			}
+			if errors.Is(err, ErrNotConfirmed) != tc.notConfirmed {
+				t.Errorf("ErrNotConfirmed = %v, want %v: %v", errors.Is(err, ErrNotConfirmed), tc.notConfirmed, err)
+			}
+			if errors.Is(err, errHeadMoved) != tc.headMoved {
+				t.Errorf("errHeadMoved = %v, want %v: %v", errors.Is(err, errHeadMoved), tc.headMoved, err)
+			}
+			if len(err.Error()) > 1024 {
+				t.Errorf("oversized error echoed body (%d bytes)", len(err.Error()))
+			}
+		})
+	}
+
+	t.Run("409 truncated body is unconfirmed", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Length", "100")
+			w.WriteHeader(http.StatusConflict)
+			_, _ = w.Write([]byte("partial"))
+			w.(http.Flusher).Flush()
+			conn, _, err := w.(http.Hijacker).Hijack()
+			if err != nil {
+				t.Errorf("hijack: %v", err)
+				return
+			}
+			_ = conn.Close()
+		}))
+		defer srv.Close()
+		_, err := Submit(context.Background(), srv.Client(), srv.URL, e)
+		if !errors.Is(err, ErrNotConfirmed) || errors.Is(err, errHeadMoved) || !strings.Contains(err.Error(), "broke off") {
+			t.Fatalf("truncated 409 = %v, want broke-off ErrNotConfirmed without errHeadMoved", err)
+		}
+	})
 }

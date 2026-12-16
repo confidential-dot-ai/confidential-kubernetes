@@ -1,6 +1,8 @@
 package secrets
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"testing"
 	"time"
@@ -114,6 +116,68 @@ func TestSecretRefusedWhenTheComponentSetHasEnded(t *testing.T) {
 		t.Fatalf("at the deadline: status = %d, want 403", w.Code)
 	}
 	assertNoRelease(t, w, value)
+}
+
+// A grant decided under a retiring set ends with it: a request still being
+// answered at the deadline asks again, and a create stores and charges nothing.
+func TestGrantEndsWithTheRetiringSetItWasDecidedUnder(t *testing.T) {
+	const never = 1 << 30
+	for name, tc := range map[string]struct {
+		method string
+		// before is how many readings of the clock precede the deadline.
+		before, want int
+	}{
+		"release answered before the deadline":       {http.MethodGet, never, http.StatusOK},
+		"release across the deadline":                {http.MethodGet, 1, http.StatusServiceUnavailable},
+		"create answered before the deadline":        {http.MethodPost, never, http.StatusCreated},
+		"create across the deadline at its check":    {http.MethodPost, 1, http.StatusServiceUnavailable},
+		"create across the deadline as it is stored": {http.MethodPost, 2, http.StatusServiceUnavailable},
+	} {
+		t.Run(name, func(t *testing.T) {
+			hn := newHarness(t)
+			al, err := hn.h.Policy.Allowlist()
+			if err != nil {
+				t.Fatal(err)
+			}
+			al.Components = map[string]pkgallowlist.ComponentSet{
+				"0.43.0": componentSet(t, true, map[string]pkgallowlist.Workload{
+					"c8s-mesh": pinnedEntry(t, testMeshImg, roleMesh, "/mesh"),
+				}),
+			}
+			hn.inv.containers = []workloadclaims.SandboxContainer{
+				{Digest: testAppImg, Argv: []string{"/serve"}},
+				{Digest: testAppImg2, Argv: []string{"/metrics"}},
+				reportedSidecar(testMeshImg, roleMesh, "/mesh"),
+			}
+			value := []byte("tenant-value")
+			if tc.method == http.MethodGet {
+				hn.seed(t, "/api/db", value)
+			}
+			readings := 0
+			hn.h.Now = func() time.Time {
+				if readings++; readings <= tc.before {
+					return setDeadline.Add(-time.Hour)
+				}
+				return setDeadline
+			}
+			w := do(hn.h, hn.request(t, tc.method, "/api/db"))
+			if w.Code != tc.want {
+				t.Fatalf("status = %d after %d readings of the clock, want %d; body = %s", w.Code, readings, tc.want, w.Body)
+			}
+			if tc.want != http.StatusServiceUnavailable {
+				return
+			}
+			assertNoRelease(t, w, value)
+			if tc.method == http.MethodPost {
+				if _, err := hn.store.Get(context.Background(), "/api/db"); !errors.Is(err, ErrNotFound) {
+					t.Fatalf("the refused create left the path readable: %v", err)
+				}
+				if top := hn.store.TopHolders(1); len(top) != 0 {
+					t.Fatalf("the refused create charged a holder: %+v", top)
+				}
+			}
+		})
+	}
 }
 
 // Release refuses a pod on an ended set, though a set in force lists its

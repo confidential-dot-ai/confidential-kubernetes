@@ -22,9 +22,7 @@ type world struct {
 	// entries the scenario describes, written to the Trust Authority when it says the plugin
 	// has applied the served allowlist; written and removed are undone after
 	// the scenario.
-	entries map[string]*entry
-	// bases holds, per scenario name, the name an entry is written under instead.
-	bases      map[string]string
+	entries    map[string]*entry
 	written    map[string]bool
 	removed    map[string]json.RawMessage
 	api        taAPIState
@@ -113,7 +111,6 @@ func initializeScenario(be backend) func(*godog.ScenarioContext) {
 				namespace:  "conf-" + hex.EncodeToString(suffix),
 				pods:       map[string]*pod{},
 				entries:    map[string]*entry{},
-				bases:      map[string]string{},
 				written:    map[string]bool{},
 				removed:    map[string]json.RawMessage{},
 				running:    map[string]*pod{},
@@ -381,6 +378,15 @@ type served struct {
 // served is the document Trust Authority serves at the moment of the call.
 func (w *world) served() (served, error) {
 	out, err := w.be.call("served_allowlist")
+	if err != nil {
+		return served{}, err
+	}
+	return parseServed(out)
+}
+
+// base is the served document read under the backend's pins: what a signed write starts from.
+func (w *world) base() (served, error) {
+	out, err := w.be.call("attested_allowlist")
 	if err != nil {
 		return served{}, err
 	}

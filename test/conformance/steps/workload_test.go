@@ -10,18 +10,16 @@ func TestWorkloadOf(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		entries map[string]*entry
-		bases   map[string]string
 		want    string
 	}{
 		{name: "no entry", want: "alpha"},
 		{name: "one entry declares the image", entries: map[string]*entry{"model-server": declaring(ref)}, want: "model-server-6f05"},
-		{name: "an entry written under another base", entries: map[string]*entry{"model-server": declaring(ref)}, bases: map[string]string{"model-server": "generated"}, want: "generated-6f05"},
 		{name: "two entries declare the image", entries: map[string]*entry{"model-server": declaring(ref), "copy": declaring(ref)}, want: "alpha"},
 		{name: "the entry declares another image", entries: map[string]*entry{"web": declaring("registry/web@sha256:bb")}, want: "alpha"},
 		{name: "the entry declares the image as an init container", entries: map[string]*entry{"model-server": {InitContainers: []entryContainer{{Image: ref}}}}, want: "alpha"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			w := &world{namespace: "conf-6f05", bases: tc.bases}
+			w := &world{namespace: "conf-6f05"}
 			w.entries = tc.entries
 			p := &pod{name: "alpha", containers: []*container{{ref: ref}}}
 			if got := w.workloadOf(p); got != tc.want {

@@ -13,28 +13,13 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil"
 )
 
-func writePEM(t *testing.T, name string, ders ...[]byte) string {
-	t.Helper()
-	var buf bytes.Buffer
-	for _, der := range ders {
-		if err := pem.Encode(&buf, &pem.Block{Type: "CERTIFICATE", Bytes: der}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	path := filepath.Join(t.TempDir(), name)
-	if err := os.WriteFile(path, buf.Bytes(), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	return path
-}
-
 // newAttestedTA serves the secrets API over armTLS, answering GET /ca with
 // caDER. Returns the fake and its https URL.
 func newAttestedTA(t *testing.T, caDER []byte) (*fakeTA, string) {
 	t.Helper()
 	var body []byte
 	if caDER != nil {
-		body = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER})
+		body = testutil.PEMCerts(caDER)
 	}
 	return newAttestedTAServingCA(t, http.StatusOK, body)
 }
@@ -94,7 +79,7 @@ func TestPutRefusesWithoutMeshCA(t *testing.T) {
 // genuine TEE at the same measurement is not your Trust Authority.
 func TestPutRefusesAnotherTAsMeshCA(t *testing.T) {
 	f, url := newAttestedTA(t, testutil.MeshCA(t, "ta-n"))
-	bundle := writePEM(t, "mesh-ca.pem", testutil.MeshCA(t, "ta-m"))
+	bundle := testutil.WritePEMCerts(t, "mesh-ca.pem", testutil.MeshCA(t, "ta-m"))
 	key := writeOperatorKey(t)
 
 	_, _, err := runAttested(t, "hunter2", "put", "/tenant-a/db", "--url", url,
@@ -114,7 +99,7 @@ func TestPutRefusesAnotherTAsMeshCA(t *testing.T) {
 func TestPutAcceptsThePinnedMeshCA(t *testing.T) {
 	ca := testutil.MeshCA(t, "ta-m")
 	f, url := newAttestedTA(t, ca)
-	bundle := writePEM(t, "mesh-ca.pem", ca)
+	bundle := testutil.WritePEMCerts(t, "mesh-ca.pem", ca)
 	key := writeOperatorKey(t)
 
 	out, _, err := runAttested(t, "hunter2", "put", "/tenant-a/db", "--url", url,
@@ -134,7 +119,7 @@ func TestPutAcceptsThePinnedMeshCA(t *testing.T) {
 // them, and still refuses one serving a CA outside the bundle.
 func TestPutAcceptsAnyCAInTheBundle(t *testing.T) {
 	old, current := testutil.MeshCA(t, "ta-old"), testutil.MeshCA(t, "ta-current")
-	bundle := writePEM(t, "mesh-ca.pem", old, current)
+	bundle := testutil.WritePEMCerts(t, "mesh-ca.pem", old, current)
 	key := writeOperatorKey(t)
 
 	for _, ca := range [][]byte{old, current} {
@@ -174,7 +159,7 @@ func TestPutForceSkipsTheCheckLoudly(t *testing.T) {
 // would vacuously satisfy a subset check.
 func TestPutRefusesEmptyServedCA(t *testing.T) {
 	_, url := newAttestedTA(t, nil)
-	bundle := writePEM(t, "mesh-ca.pem", testutil.MeshCA(t, "ta-m"))
+	bundle := testutil.WritePEMCerts(t, "mesh-ca.pem", testutil.MeshCA(t, "ta-m"))
 	key := writeOperatorKey(t)
 
 	_, _, err := runAttested(t, "hunter2", "put", "/tenant-a/db", "--url", url,
@@ -228,7 +213,7 @@ func TestPutPlaintextInsecureSkipsTheGate(t *testing.T) {
 // to a comparison against a set the CLI never actually received.
 func TestPutRefusesAnUnusableCAResponse(t *testing.T) {
 	good := testutil.MeshCA(t, "ta-m")
-	bundle := writePEM(t, "mesh-ca.pem", good)
+	bundle := testutil.WritePEMCerts(t, "mesh-ca.pem", good)
 	key := writeOperatorKey(t)
 
 	tests := []struct {
@@ -291,7 +276,7 @@ func TestPutRefusesAnUnusableCAResponse(t *testing.T) {
 // one.
 func TestPutRefusesWhenTheCAIsUnreachable(t *testing.T) {
 	_, url := newAttestedTA(t, testutil.MeshCA(t, "ta-m"))
-	bundle := writePEM(t, "mesh-ca.pem", testutil.MeshCA(t, "ta-m"))
+	bundle := testutil.WritePEMCerts(t, "mesh-ca.pem", testutil.MeshCA(t, "ta-m"))
 	key := writeOperatorKey(t)
 
 	// A port with nothing behind it: the URL parses and the scheme is https,
@@ -378,7 +363,7 @@ func TestPutRefusesAWriteThatRedialsToAnotherPeer(t *testing.T) {
 
 	_, _, err := runAttested(t, "hunter2", "put", "/tenant-a/db", "--url", url,
 		"--image-policy-file", testutil.TAPinFile(t), "--operator-key", writeOperatorKey(t),
-		"--mesh-ca", writePEM(t, "mesh-ca.pem", ca))
+		"--mesh-ca", testutil.WritePEMCerts(t, "mesh-ca.pem", ca))
 	if err == nil || !strings.Contains(err.Error(), "different serving certificate") {
 		t.Fatalf("got %v, want the redial refused for presenting another certificate", err)
 	}

@@ -188,21 +188,14 @@ func (o *EnvObservation) Clone() *EnvObservation {
 	return &c
 }
 
-func (p EnvPolicy) admitsObservation(o *EnvObservation) bool {
-	behavior, err := p.behavior()
-	return err == nil && behavior.admits(o)
-}
-
 // ParseEnvPoliciesJSON reads per-container policies for CLI derivation. Exact
 // literals are deliberately supplied by the operator, never fetched from a Pod.
 func ParseEnvPoliciesJSON(data []byte) (map[string]EnvPolicy, error) {
-	if err := strictjson.Validate(data); err != nil {
-		return nil, err
-	}
 	var policies map[string]EnvPolicy
-	dec := json.NewDecoder(strings.NewReader(string(data)))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&policies); err != nil {
+	if err := strictjson.Unmarshal(data, &policies); err != nil {
+		if vErr := strictjson.Validate(data); vErr != nil {
+			return nil, vErr
+		}
 		return nil, fmt.Errorf("invalid environment policy file")
 	}
 	for name, p := range policies {

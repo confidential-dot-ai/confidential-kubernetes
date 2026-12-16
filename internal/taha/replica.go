@@ -66,6 +66,10 @@ type Config struct {
 	// Attest is this replica's TEE evidence over 48 bytes of report data;
 	// nil serves no mesh CA evidence.
 	Attest func(ctx context.Context, reportData []byte) ([]byte, error)
+	// Writers checks an operator key set before the replica holds a state
+	// that names it: on every path that installs a chain, and on Submit
+	// before this replica writes the entry to the store.
+	Writers func([]*ecdsa.PublicKey) error
 }
 
 // Errors a write or a read maps to its HTTP status.
@@ -356,14 +360,11 @@ func (r *Replica) refreshRead(ctx context.Context) ([]byte, uint64, error) {
 	return raw, read, err
 }
 
-func (r *Replica) reconcile(ctx context.Context, st Store, raw []byte) ([]byte, error) {
-	out, _, err := r.reconcileRead(ctx, st, raw)
-	return out, err
-}
-
-// reconcileRead is reconcile, and also returns the seq of the head the store
-// held when read, if it verified; 0 for an empty store or a dropped branch.
-// A head this replica then wrote forward is not what the store held.
+// reconcileRead reconciles this replica with the store head raw and returns
+// the last head bytes this replica observed or wrote forward, plus the seq of
+// the head the store held when read if it verified (0 for an empty store or a
+// dropped branch; a head this replica wrote forward is not what the store
+// held).
 func (r *Replica) reconcileRead(ctx context.Context, st Store, raw []byte) ([]byte, uint64, error) {
 	if raw == nil {
 		// An empty store: wiped, or before entry 0 (written create-if-absent).
@@ -393,6 +394,9 @@ func (r *Replica) reconcileRead(ctx context.Context, st Store, raw []byte) ([]by
 		// The store is on a branch a resolve dropped: write ours over it.
 		out, err := r.writeForward(ctx, st, raw, from)
 		return out, 0, err
+	} else if errors.Is(err, ErrInvalid) {
+		// The store's entry is refused, not the caller's: a write waits.
+		return nil, 0, fmt.Errorf("%w: the Trust Authority store holds an entry this replica refuses: %v", ErrUnavailable, err)
 	} else if err != nil {
 		return nil, 0, err
 	}
@@ -508,6 +512,9 @@ func (r *Replica) adopt(entries []cdschain.Entry, source string) error {
 			r.haltLocked(Fork{Seq: r.state.Head.Seq, Mine: r.state.Head.Hash, Theirs: b.Prev, Source: source})
 			return ErrHalted
 		}
+		if err == nil {
+			err = r.writersAllowed(next)
+		}
 		if err != nil {
 			return fmt.Errorf("%w: %s: %w", ErrInvalid, source, err)
 		}
@@ -521,6 +528,42 @@ func (r *Replica) haltLocked(f Fork) {
 		r.fork = &f
 		slog.Error("Trust Authority replica HALTED; issuance and writes stop until an operator resolves the fork", "reason", r.refusalLocked())
 	}
+}
+
+// writersAllowed holds the operator keys of next to cfg.Writers. It runs
+// after every entry, which costs less than decoding one to learn its type.
+func (r *Replica) writersAllowed(next *cdschain.State) error {
+	if r.cfg.Writers == nil {
+		return nil
+	}
+	if err := r.cfg.Writers(next.OperatorKeys); err != nil {
+		return fmt.Errorf("the operator keys after entry %d: %w", next.Head.Seq, err)
+	}
+	return nil
+}
+
+// verify is cdschain.Verify with every operator key set held to cfg.Writers
+// before it authorizes a successor.
+func (r *Replica) verify(entries []cdschain.Entry) (*cdschain.State, error) {
+	if len(entries) == 0 {
+		return nil, errors.New("empty chain")
+	}
+	var s *cdschain.State
+	for i, e := range entries {
+		var err error
+		if i == 0 {
+			s, err = cdschain.VerifyGenesis(e)
+		} else {
+			s, err = s.Apply(e)
+		}
+		if err == nil {
+			err = r.writersAllowed(s)
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return s, nil
 }
 
 // adoptedLocked tells the Trust Authority the new state and warns as the chain grows
@@ -718,6 +761,9 @@ func (r *Replica) swap(ctx context.Context, entry func(*cdschain.State) (cdschai
 				err = r.cfg.Validate(b)
 			}
 		}
+		if err == nil {
+			err = r.writersAllowed(next)
+		}
 		if err != nil {
 			return cdschain.Head{}, e, fmt.Errorf("%w: %w", ErrInvalid, err)
 		}
@@ -832,7 +878,7 @@ func (r *Replica) Resolve(seq uint64, keep, drop cdschain.Hash) error {
 		for _, e := range r.chain[seq:] {
 			r.dropped[e.Hash()] = seq
 		}
-		state, err := cdschain.Verify(r.chain[:seq])
+		state, err := r.verify(r.chain[:seq])
 		if err != nil {
 			return err
 		}

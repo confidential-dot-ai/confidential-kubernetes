@@ -722,58 +722,57 @@ func TestRunRoutingListenerBeforeFirstApply(t *testing.T) {
 // credential generation on this pod's own volume: the paths are compiled, so
 // no argument redirects them to a CA the control plane chose.
 func TestMemberBackendCredentialComesFromTheCompiledVolume(t *testing.T) {
-	identity, err := memberCredentials()
+	vol, err := credvolume.For(memberCertPath, memberKeyPath, workloadclaims.MemberCAPath)
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := filepath.Join(workloadclaims.MemberCertDir, credvolume.PointerName)
-	if got := identity.PointerPath(); got != want {
-		t.Fatalf("memberCredentials() resolves the generation pointer at %q, want %q", got, want)
+	if got := vol.PointerPath(); got != want {
+		t.Fatalf("compiled member volume pointer = %q, want %q", got, want)
+	}
+	identity, err := memberCredentials()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, statErr := os.Lstat(want); statErr == nil {
+		return
+	}
+	_, err = identity.Credential()
+	var pathErr *os.PathError
+	if !errors.As(err, &pathErr) || pathErr.Path != want {
+		t.Fatalf("memberCredentials().Credential() err = %v, want path error at %q", err, want)
 	}
 }
 
 // The verifier this router weighs Trust Authority evidence with is the node's, and never
-// a plaintext endpoint this pod named: its connections into the cluster are
-// uncaptured, so such an endpoint could be a member pod. The node's own
-// address is compared as an address, after the expansion, so a host that
-// merely carries it is another host.
+// a plaintext endpoint beyond this pod: its connections into the cluster are
+// uncaptured, so such an endpoint could be a member pod.
 func TestCheckVerifierEndpoint(t *testing.T) {
-	const node = "172.18.0.7"
-	nodeIPPath := filepath.Join(t.TempDir(), "node-ip")
-	if err := os.WriteFile(nodeIPPath, []byte(node+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	tests := map[string]struct {
 		endpoint string
 		wantErr  bool
 	}{
-		"the node's socket":                     {"unix:///run/c8s/workload-claims/attestation-api.sock", false},
-		"the node's address":                    {"http://" + node + ":8400", false},
-		"the node's address, no port":           {"http://" + node, false},
-		"this pod's loopback":                   {"http://127.0.0.1:8400", false},
-		"this pod's loopback in brackets":       {"http://[::1]:8400", false},
-		"an https endpoint":                     {"https://verifier.example:8400", false},
-		"the node's address as userinfo":        {"http://" + node + "@evil.example:8400", true},
-		"the node's address as a suffix domain": {"http://" + node + ".evil.example:8400", true},
-		"another address":                       {"http://10.43.0.9:8400", true},
-		"a name, never resolved":                {"http://localhost:8400", true},
-		"a name of this node":                   {"http://node.cluster.local:8400", true},
-		"an IPv6 address of another host":       {"http://[fd00::9]:8400", true},
-		"a path on the node":                    {"http://" + node + ":8400/evidence", true},
-		"another scheme":                        {"ftp://" + node + ":8400", true},
+		"the node's socket":               {"unix:///run/c8s/workload-claims/attestation-api.sock", false},
+		"this pod's loopback":             {"http://127.0.0.1:8400", false},
+		"this pod's loopback, no port":    {"http://127.0.0.1", false},
+		"this pod's loopback in brackets": {"http://[::1]:8400", false},
+		"IPv4-mapped loopback":            {"http://[::ffff:127.0.0.1]:8400", false},
+		"an https endpoint":               {"https://verifier.example:8400", false},
+		"loopback as userinfo":            {"http://127.0.0.1@evil.example:8400", true},
+		"loopback as a suffix domain":     {"http://127.0.0.1.evil.example:8400", true},
+		"another address":                 {"http://10.43.0.9:8400", true},
+		"a name, never resolved":          {"http://localhost:8400", true},
+		"a reference nothing expands":     {"http://$(NODE_IP):8400", true},
+		"an IPv6 address of another host": {"http://[fd00::9]:8400", true},
+		"a path on loopback":              {"http://127.0.0.1:8400/evidence", true},
+		"another scheme":                  {"ftp://127.0.0.1:8400", true},
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			err := checkVerifierEndpoint(tc.endpoint, nodeIPPath)
+			err := checkVerifierEndpoint(tc.endpoint)
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("checkVerifierEndpoint(%q) = %v, wantErr %v", tc.endpoint, err, tc.wantErr)
 			}
 		})
-	}
-
-	// Without the enforcer's file there is no node address to admit, so a
-	// plaintext endpoint beyond this pod is refused whatever it names.
-	if err := checkVerifierEndpoint("http://"+node+":8400", filepath.Join(t.TempDir(), "absent")); err == nil {
-		t.Fatal("a plaintext verifier was admitted with no published node address")
 	}
 }

@@ -663,7 +663,7 @@ func TestSandboxConfigValidation(t *testing.T) {
 		},
 		{
 			name:    "node_tcb needs a floor",
-			yaml:    "allowlist:\n  node_tcb: true\npolicy:\n  label_rules:\n    - name: r\n      match_expressions:\n        - key: k\n          operator: Exists\n",
+			yaml:    "allowlist:\n  node_tcb: true\n",
 			wantErr: "allowlist.node_tcb needs a non-empty allowlist.base",
 		},
 	}

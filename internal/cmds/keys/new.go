@@ -7,10 +7,10 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"fmt"
-	"os"
 
 	"github.com/spf13/cobra"
 
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/fileutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/certutil"
 )
 
@@ -64,25 +64,12 @@ func run(cmd *cobra.Command, out, pubOut string) error {
 	// The private half is written first and O_EXCL: a keypair whose private
 	// half silently replaced an older one would strand whatever the older
 	// public half was pinned on.
-	if err := writeNew(out, keyPEM, 0o600); err != nil {
+	if err := fileutil.WriteNew(out, keyPEM, 0o600); err != nil {
 		return err
 	}
-	if err := writeNew(pubOut, pubPEM, 0o644); err != nil {
+	if err := fileutil.WriteNew(pubOut, pubPEM, 0o644); err != nil {
 		return err
 	}
 	fmt.Fprintf(cmd.OutOrStdout(), "wrote %s (private, 0600) and %s (public)\n", out, pubOut)
-	return nil
-}
-
-// writeNew writes p to path, O_EXCL with the given mode.
-func writeNew(path string, p []byte, mode os.FileMode) error {
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
-	if err != nil {
-		return fmt.Errorf("%s: %w", path, err)
-	}
-	defer f.Close()
-	if _, err := f.Write(p); err != nil {
-		return fmt.Errorf("write %s: %w", path, err)
-	}
 	return nil
 }

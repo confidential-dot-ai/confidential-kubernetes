@@ -10,6 +10,7 @@ import (
 	"encoding/pem"
 	"fmt"
 	"math/big"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -22,20 +23,14 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/cmdsutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/nodeservices"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/taconfig"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil/certtest"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/operatorauth"
 )
 
 func publicKeyPEM(t *testing.T) string {
 	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	der, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}))
+	_, pubPEM := certtest.NewOperatorKey(t)
+	return string(pubPEM)
 }
 
 // taConfig is a Trust Authority configuration the Trust Authority's own parser accepts.
@@ -364,5 +359,123 @@ func TestParseRefusesYAMLOutsideTheDocumentRules(t *testing.T) {
 				t.Fatalf("got %v, want %q", err, tc.want)
 			}
 		})
+	}
+}
+
+func gpuModels(models ...string) *[]string { return &models }
+
+// The model list reaches a worker as the operator wrote it: omitted, empty or
+// each raw string byte for byte.
+func TestParseKeepsNVIDIAGPUModelsAsWritten(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		models *[]string
+	}{
+		{"omitted", nil},
+		{"empty", gpuModels()},
+		{"one", gpuModels("GH100 A01 GSP BROM")},
+		{"several raw strings", gpuModels(
+			"GH100 A01 GSP BROM",
+			"gh100 a01 gsp brom",
+			" GB100 A01 GSP BROM ",
+			`"quoted", [bracketed] & #hashed: <punct>`,
+			"line one\nline two",
+			"Grafikprozessor Ü 型号",
+			"null", "~", "123", "true", "- item",
+		)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doc := testDocument(t)
+			doc.NVIDIAGPUModels = tc.models
+			data := marshalDocument(t, doc)
+			if written := bytes.Contains(data, []byte("nvidiaGPUModels:")); written != (tc.models != nil) {
+				t.Fatalf("key written = %t, want %t:\n%s", written, tc.models != nil, data)
+			}
+			got, err := Parse(data)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if (got.NVIDIAGPUModels == nil) != (tc.models == nil) {
+				t.Fatalf("parsed %v, want %v", got.NVIDIAGPUModels, tc.models)
+			}
+			if tc.models != nil && !slices.Equal(*got.NVIDIAGPUModels, *tc.models) {
+				t.Fatalf("parsed %q, want %q", *got.NVIDIAGPUModels, *tc.models)
+			}
+		})
+	}
+}
+
+func TestParseReadsAnExplicitlyTaggedStringModel(t *testing.T) {
+	data := append(marshalDocument(t, testDocument(t)), "nvidiaGPUModels: [!!str 100]\n"...)
+	got, err := Parse(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.NVIDIAGPUModels == nil || !slices.Equal(*got.NVIDIAGPUModels, []string{"100"}) {
+		t.Fatalf("parsed %v, want [\"100\"]", got.NVIDIAGPUModels)
+	}
+}
+
+// Only omission turns the model check off, and every model is a string the
+// document spells: anything YAML would coerce or drop is refused.
+func TestParseRefusesNVIDIAGPUModelsThatAreNotDistinctStrings(t *testing.T) {
+	const decodeRefusal = "cannot unmarshal"
+	for name, tc := range map[string]struct{ field, want string }{
+		"null by absence":       {"nvidiaGPUModels:\n", "nvidiaGPUModels on line"},
+		"null":                  {"nvidiaGPUModels: null\n", "nvidiaGPUModels on line"},
+		"tilde":                 {"nvidiaGPUModels: ~\n", "nvidiaGPUModels on line"},
+		"a scalar":              {"nvidiaGPUModels: GH100 A01 GSP BROM\n", decodeRefusal},
+		"a mapping":             {"nvidiaGPUModels: {GH100: A01}\n", decodeRefusal},
+		"a set":                 {"nvidiaGPUModels: !!set {GH100: null}\n", decodeRefusal},
+		"a custom-tagged list":  {"nvidiaGPUModels: !models [GH100]\n", "must be a list of strings"},
+		"an integer":            {"nvidiaGPUModels: [100]\n", "must hold only non-empty strings"},
+		"a float":               {"nvidiaGPUModels: [1.0]\n", "must hold only non-empty strings"},
+		"a boolean":             {"nvidiaGPUModels: [true]\n", "must hold only non-empty strings"},
+		"a null element":        {"nvidiaGPUModels: [GH100, ~]\n", "must hold only non-empty strings"},
+		"an empty element":      {"nvidiaGPUModels: [\"\"]\n", "must hold only non-empty strings"},
+		"a nested list":         {"nvidiaGPUModels: [[GH100]]\n", decodeRefusal},
+		"a custom-tagged model": {"nvidiaGPUModels: [!model GH100]\n", "must hold only non-empty strings"},
+		"a binary model":        {"nvidiaGPUModels: [!!binary R0gxMDA=]\n", "must hold only non-empty strings"},
+		"a duplicate":           {"nvidiaGPUModels: [GH100 A01 GSP BROM, GB100 A01 GSP BROM, GH100 A01 GSP BROM]\n", "lists \"GH100 A01 GSP BROM\" twice"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			data := append(marshalDocument(t, testDocument(t)), tc.field...)
+			if _, err := Parse(data); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("got %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestParseRefusesMalformedCABlockBeforeValidCA(t *testing.T) {
+	doc := testDocument(t)
+	doc.Kubernetes.CACertificate = "-----BEGIN CERTIFICATE-----\n!!\n" + doc.Kubernetes.CACertificate
+	if _, err := Parse(marshalDocument(t, doc)); err == nil || !strings.Contains(err.Error(), "malformed PEM block") {
+		t.Fatalf("got %v, want malformed PEM block refusal", err)
+	}
+}
+
+func TestParseRefusesIndentedCABeginLine(t *testing.T) {
+	for name, prefix := range map[string]string{
+		"leading space":          " ",
+		"leading tab after line": "\n\t",
+	} {
+		t.Run(name, func(t *testing.T) {
+			doc := testDocument(t)
+			doc.Kubernetes.CACertificate = prefix + doc.Kubernetes.CACertificate
+			if _, err := Parse(marshalDocument(t, doc)); err == nil {
+				t.Fatalf("Parse accepted indented CA PEM that x509.CertPool would not load")
+			}
+		})
+	}
+	doc := testDocument(t)
+	doc.Kubernetes.CACertificate = "\n" + doc.Kubernetes.CACertificate + "\n"
+	parsed, err := Parse(marshalDocument(t, doc))
+	if err != nil {
+		t.Fatalf("Parse(blank lines around CA): %v", err)
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM([]byte(parsed.Kubernetes.CACertificate)) {
+		t.Fatal("accepted worker CA PEM does not load into x509.CertPool")
 	}
 }

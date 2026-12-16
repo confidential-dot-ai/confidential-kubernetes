@@ -8,11 +8,7 @@
 package taca
 
 import (
-	"bytes"
-	"crypto/sha256"
 	"crypto/x509"
-	"encoding/hex"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -96,7 +92,7 @@ first.`,
 			}
 			report(cmd.ErrOrStderr(), certs)
 
-			bundle := encode(certs)
+			bundle := certutil.EncodePEMCertificates(certs)
 			if out == "" {
 				_, err = cmd.OutOrStdout().Write(bundle)
 				return err
@@ -115,25 +111,12 @@ first.`,
 	return cmd
 }
 
-// encode re-emits the parsed certificates. The bundle holds the DER the
-// --mesh-ca gate compares and nothing else, so a byte Trust Authority served outside a
-// CERTIFICATE block never reaches the anchor.
-func encode(certs []*x509.Certificate) []byte {
-	var out bytes.Buffer
-	for _, c := range certs {
-		// pem.Encode fails only on a writer error; bytes.Buffer has none.
-		_ = pem.Encode(&out, &pem.Block{Type: "CERTIFICATE", Bytes: c.Raw})
-	}
-	return out.Bytes()
-}
-
 // report names each certificate: the digest to record and compare on a later
 // read, and the validity window, which moves when the Trust Authority regenerates the CA.
 func report(w io.Writer, certs []*x509.Certificate) {
 	for _, c := range certs {
-		sum := sha256.Sum256(c.Raw)
 		fmt.Fprintf(w, "mesh CA  sha256=%s  subject=%q  not-before=%s  not-after=%s\n",
-			hex.EncodeToString(sum[:]), c.Subject.CommonName,
+			certutil.CertFingerprint(c.Raw), c.Subject.CommonName,
 			c.NotBefore.UTC().Format(time.RFC3339), c.NotAfter.UTC().Format(time.RFC3339))
 	}
 }

@@ -7,7 +7,6 @@
 package secretbroker
 
 import (
-	"bytes"
 	"crypto/ecdsa"
 	"crypto/rand"
 	"crypto/sha256"
@@ -18,6 +17,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/strictjson"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/armtls"
 )
 
@@ -168,9 +168,7 @@ func (v Verifier) Verify(req ReleaseRequest) (Statement, error) {
 		return Statement{}, errors.New("statement signature does not verify under the broker key")
 	}
 	var s Statement
-	dec := json.NewDecoder(bytes.NewReader(req.Statement))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&s); err != nil || dec.More() {
+	if err := strictjson.Unmarshal(req.Statement, &s); err != nil {
 		return Statement{}, errors.New("malformed statement")
 	}
 	if s.Version != StatementVersion {

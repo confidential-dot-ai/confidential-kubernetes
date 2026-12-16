@@ -102,14 +102,6 @@ func (l *Ledger) Lookup(sandboxID string) (string, bool) {
 	return b.host, true
 }
 
-// Len reports the number of live bindings, for metrics and tests.
-func (l *Ledger) Len() int {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.evictExpiredLocked(l.now())
-	return len(l.bindings)
-}
-
 func (l *Ledger) evictExpiredLocked(now time.Time) {
 	for id, b := range l.bindings {
 		if !now.Before(b.expires) {

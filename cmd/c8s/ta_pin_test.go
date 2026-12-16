@@ -3,17 +3,14 @@
 package main
 
 import (
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
-	"crypto/x509"
 	"encoding/json"
-	"encoding/pem"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil/certtest"
 )
 
 // testSeedContainers is the one container a component entry declares.
@@ -79,15 +76,8 @@ func writePin(t *testing.T, document string) string {
 // testOperatorPublicKey is a PEM public key the configuration parser accepts.
 func testOperatorPublicKey(t *testing.T) string {
 	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	der, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}))
+	_, pubPEM := certtest.NewOperatorKey(t)
+	return string(pubPEM)
 }
 
 func TestTAPinNamesOneConfiguration(t *testing.T) {

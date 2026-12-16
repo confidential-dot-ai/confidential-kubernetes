@@ -252,7 +252,7 @@ func (ca meshCA) meshConfigsWithoutInstanceID(t *testing.T) (server, client *tls
 	}
 	cfg := &armtls.MeshConfig{
 		CertProvider: provider,
-		MeshCA:       ca.cert,
+		MeshCA:       ca.Cert,
 	}
 	server, _, err = armtls.NewMeshServerTLSConfig(cfg)
 	if err != nil {

@@ -27,8 +27,8 @@ func TestKeySetDigestCanonical(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(ab) != KeySetDigestSize {
-		t.Fatalf("digest size = %d, want %d", len(ab), KeySetDigestSize)
+	if len(ab) != sha256.Size {
+		t.Fatalf("digest size = %d, want %d", len(ab), sha256.Size)
 	}
 
 	ba, err := KeySetDigest([]*ecdsa.PublicKey{b, a})
@@ -66,7 +66,7 @@ func TestKeySetDigestEmptySetIsDefined(t *testing.T) {
 		t.Fatalf("empty-set digest = %x, want SHA-256 of the domain %x", got, want)
 	}
 	// The empty set must stay distinct from the unset config-claims sentinel.
-	if bytes.Equal(got, make([]byte, KeySetDigestSize)) {
+	if bytes.Equal(got, make([]byte, sha256.Size)) {
 		t.Fatal("empty-set digest collides with the all-zero unset sentinel")
 	}
 }

@@ -3,6 +3,7 @@ package nriimagepolicy
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/containerd/nri/pkg/api"
 
@@ -140,8 +141,8 @@ func (p *plugin) stopUnchecked(ctx context.Context, cfg *config, pods []*api.Pod
 }
 
 // stopUncheckedStart stops a container that may run without a completed start
-// check, under checkExisting's gates, and leaves it marked for every recheck
-// if the stop fails.
+// check, under checkExisting's gates, and leaves it marked for
+// retryUncheckedStops and every recheck if the stop fails.
 func (p *plugin) stopUncheckedStart(ctx context.Context, cfg *config, pod *api.PodSandbox, ctr *api.Container) {
 	if cfg.isExemptNamespace(pod.GetNamespace()) || !cfg.allowlistRevokesRunning() {
 		p.logger.Warn("leaving a running container that started without a completed start check",
@@ -155,6 +156,42 @@ func (p *plugin) stopUncheckedStart(ctx context.Context, cfg *config, pod *api.P
 }
 
 const uncheckedStart = "started without a completed start check"
+
+// uncheckedStopRetryInterval paces retryUncheckedStops. No allowlist change
+// is awaited: the start record condemns the container under any policy.
+const uncheckedStopRetryInterval = 10 * time.Second
+
+// retryUncheckedStops stops again, every interval until ctx ends, each
+// running container whose unchecked start survived its stop. It leaves the
+// running set once a stop is delivered or the runtime reports it stopped.
+func (p *plugin) retryUncheckedStops(ctx context.Context, interval time.Duration) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			p.stopUncheckedAgain(ctx)
+		}
+	}
+}
+
+// stopUncheckedAgain makes one stop attempt per marked container, each under
+// its own timeout so a hung kill does not hold up the rest.
+func (p *plugin) stopUncheckedAgain(ctx context.Context) {
+	for _, c := range p.running.list() {
+		if ctx.Err() != nil {
+			return
+		}
+		if !c.unchecked {
+			continue
+		}
+		stopCtx, cancel := context.WithTimeout(ctx, abandonedStopTimeout)
+		p.stopUncheckedStart(stopCtx, p.cfg, c.pod, c.ctr)
+		cancel()
+	}
+}
 
 // recoverExisting takes every sandbox running when this enforcer connected
 // back under the mesh gate, or refuses it for its life.

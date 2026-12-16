@@ -2,7 +2,6 @@ package podstart
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -11,6 +10,8 @@ import (
 	"os"
 	"path/filepath"
 	"syscall"
+
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/strictjson"
 )
 
 // Listen keeps the authority in a root-owned directory that workloads cannot write.
@@ -99,15 +100,22 @@ func handler(consume func(context.Context, Request) error) http.Handler {
 			http.Error(w, "unsupported request", http.StatusBadRequest)
 			return
 		}
-		var start Request
-		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, requestLimit))
-		dec.DisallowUnknownFields()
-		if err := dec.Decode(&start); err != nil || start.Validate() != nil {
+		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, requestLimit))
+		if err != nil {
 			http.Error(w, "invalid start request", http.StatusBadRequest)
 			return
 		}
-		if dec.Decode(new(any)) != io.EOF {
-			http.Error(w, "invalid trailing data", http.StatusBadRequest)
+		var start Request
+		if err := strictjson.Unmarshal(body, &start); err != nil {
+			if errors.Is(err, strictjson.ErrTrailingData) {
+				http.Error(w, "invalid trailing data", http.StatusBadRequest)
+				return
+			}
+			http.Error(w, "invalid start request", http.StatusBadRequest)
+			return
+		}
+		if start.Validate() != nil {
+			http.Error(w, "invalid start request", http.StatusBadRequest)
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), Timeout)

@@ -36,7 +36,6 @@ confidential.ai/router-revision: {{ .Values.router.nodePorts.revision | quote }}
 {{- define "router.preStopSleepSeconds" -}}5{{- end -}}
 
 {{- define "router.podSpec" -}}
-{{- $inventoryURL := include "worker.attestationApiURL" (dict "dir" (include "worker.inventoryDir" .)) -}}
 # Keeps the env names fixed for the allowlist's env match (c8s.componentEnv).
 enableServiceLinks: false
 serviceAccountName: {{ include "router.fullname" . }}
@@ -50,7 +49,7 @@ initContainers:
   {{- include "c8s.meshEndpointContainer" . | nindent 2 }}
   {{- include "c8s.getCertContainers" (dict
     "root" .
-    "attestationApiURL" $inventoryURL
+    "attestationApiURL" (include "c8s.inventoryAttestationApiURL" .)
     "extraArgs" (include "router.getCertArgs" . | fromJsonArray)
     "extraMounts" (include "router.getCertMounts" .)
     "renewInterval" "1h"
@@ -59,9 +58,6 @@ initContainers:
   {{- include "router.acmeContainer" . | nindent 2 }}
 {{- $containers := include "c8s.routerContainers" (dict
     "root" .
-    "allowlistProxyMounts" (include "router.inventoryMount" .)
-    "attestationApiMounts" (include "router.attestationApiMount" .)
-    "attestationApiURL" $inventoryURL
     "certificateMounts" (include "router.acmeCertificateMounts" . | fromYamlArray)
     "taAttestArgs" (include "router.taAttestArgs" . | fromJsonArray)
     "taAttestMounts" (include "router.taAttestMounts" . | fromYamlArray)
@@ -87,10 +83,7 @@ volumes:
     hostPath:
       path: {{ include "c8s.nodeConfigDir" . }}
       type: Directory
-  - name: c8s-certs
-    emptyDir:
-      medium: Memory
-      sizeLimit: 1Mi
+  {{- include "c8s.certVolume" . | nindent 2 }}
   {{- /* Memory-medium and lost with the pod, so the sidecar re-issues. */}}
   - name: acme-tls
     emptyDir:
@@ -100,22 +93,7 @@ volumes:
     emptyDir:
       medium: Memory
       sizeLimit: 1Mi
-  - name: discovery
-    emptyDir:
-      medium: Memory
-      sizeLimit: 1Mi
-  - name: nginx-cache
-    emptyDir:
-      medium: Memory
-      sizeLimit: 16Mi
-  - name: nginx-tmp
-    emptyDir:
-      medium: Memory
-      sizeLimit: 16Mi
-  - name: nginx-tunnel-body
-    emptyDir:
-      medium: Memory
-      sizeLimit: 8Gi
+  {{- include "router.memoryVolumes" . | nindent 2 }}
   - name: nginx-config
     hostPath:
       path: {{ include "router.configDir" . }}
@@ -123,33 +101,14 @@ volumes:
   {{- /* The inventory and the attestation-api serve their sockets in one
          host directory, which get-cert and the allowlist proxy read at the
          path they compile and ta-attest at the node's own. */}}
-  - name: workload-claims
-    hostPath:
-      path: {{ include "worker.runtimeDir" . }}
-      type: Directory
+  {{- include "router.workloadClaimsVolume" . | nindent 2 }}
   - name: attestation-api-socket
     hostPath:
-      path: {{ include "worker.runtimeDir" . }}
+      path: {{ include "c8s.nodeRuntimeDir" . }}
       type: Directory
   {{- include "router.serviceAccountVolume" . | nindent 2 }}
 securityContext:
-  runAsNonRoot: true
-  fsGroup: {{ include "c8s.certFsGroup" "" }}
-  supplementalGroups: [{{ include "worker.inventorySocketGID" . }}]
-  seccompProfile:
-    type: RuntimeDefault
-{{- end -}}
-
-{{- define "router.inventoryMount" -}}
-- name: workload-claims
-  mountPath: {{ include "worker.inventoryDir" . }}
-  readOnly: true
-{{- end -}}
-
-{{- define "router.attestationApiMount" -}}
-- name: attestation-api-socket
-  mountPath: {{ include "worker.runtimeDir" . }}
-  readOnly: true
+  {{- include "router.podSecurityContext" . | nindent 2 }}
 {{- end -}}
 
 {{- define "router.nodeConfigMount" -}}
@@ -193,18 +152,17 @@ securityContext:
      from the launch staging, naming each so a missing file is fatal. */}}
 {{- define "router.taAttestArgs" -}}
 {{- $node := include "c8s.nodeConfigDir" . -}}
-{{- $runtimeDir := include "worker.runtimeDir" . -}}
 {{- list
   "ta-attest"
   "--host=127.0.0.1"
   (printf "--port=%s" (include "router.attestPort" .))
   (printf "--platform=%s" .Values.router.attest.platform)
   (printf "--generation=%s" .Values.router.attest.generation)
-  (printf "--attestation-api-url=%s" (include "worker.attestationApiURL" (dict "dir" $runtimeDir)))
+  (printf "--attestation-api-url=%s" (include "c8s.attestationApiURL" .))
   (printf "--front-door-mode-file=%s/front-door-mode" (include "c8s.routerWorkerSettingsDir" .))
   (printf "--serving-cert-file=%s" (include "c8s.certFile" .))
   (printf "--acme-serving-cert-file=%s/cert.pem" (include "router.acmeCertDir" .))
-  (printf "--measured-policies-file=%s/measured-policies" $runtimeDir)
+  (printf "--measured-policies-file=%s/measured-policies" (include "c8s.nodeRuntimeDir" .))
   (printf "--image-policy-file=%s/ta.json" $node)
   (printf "--operator-keys-file=%s/operator-pubkey" $node)
   "--routes-poll-interval=30s"
@@ -263,7 +221,7 @@ securityContext:
       readOnly: true
     {{- include "router.nodeConfigMount" . | nindent 4 }}
   securityContext:
-    {{- include "c8s.getCertSecurityContext" (dict
+    {{- include "c8s.hardenedSecurityContext" (dict
       "runAsUser" (include "c8s.acmeUID" .)
       "runAsGroup" (include "c8s.acmeUID" .)
     ) | nindent 4 }}

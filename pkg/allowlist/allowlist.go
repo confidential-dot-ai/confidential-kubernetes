@@ -756,21 +756,6 @@ func (c Container) declaresHostBind() bool {
 	return c.Mounts.Policy == PolicyExact && slices.ContainsFunc(c.Mounts.Rules, isHostRule)
 }
 
-// HostIndependent reports whether every runtime field that can change what a
-// container executes or reads is constrained independently of the host.
-func (w Workload) HostIndependent() bool {
-	containers := w.containers()
-	for i := range containers {
-		c := containers[i]
-		for _, constraint := range c.constraints() {
-			if !constraint.hostIndependent() {
-				return false
-			}
-		}
-	}
-	return true
-}
-
 // containers is the init containers followed by the main containers.
 func (w Workload) containers() []Container {
 	return slices.Concat(w.InitContainers, w.Containers)

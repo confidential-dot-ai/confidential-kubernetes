@@ -79,8 +79,8 @@ func TestSweepTearsDownAGonePod(t *testing.T) {
 	if got := r.Sweep(t.Context()); got != 2 {
 		t.Fatalf("swept %d volumes, want 2", got)
 	}
-	if o.Len() != 0 {
-		t.Fatalf("opener holds %d mounts after the sweep", o.Len())
+	if o.heldCount() != 0 {
+		t.Fatalf("opener holds %d mounts after the sweep", o.heldCount())
 	}
 	if c, v, m := ops.leaked(); c != 0 || v != 0 || m != 0 {
 		t.Fatalf("leaked crypt=%d verity=%d mounts=%d", c, v, m)
@@ -95,8 +95,8 @@ func TestSweepLeavesALivePodAlone(t *testing.T) {
 	if got := r.Sweep(t.Context()); got != 0 {
 		t.Fatalf("swept %d volumes from a live pod", got)
 	}
-	if o.Len() != 1 {
-		t.Fatalf("opener holds %d mounts, want 1", o.Len())
+	if o.heldCount() != 1 {
+		t.Fatalf("opener holds %d mounts, want 1", o.heldCount())
 	}
 }
 
@@ -110,7 +110,7 @@ func TestSweepLeavesVolumesOpenWhenLivenessIsUnknown(t *testing.T) {
 	if got := r.Sweep(t.Context()); got != 0 {
 		t.Fatalf("swept %d volumes on an unanswered lookup", got)
 	}
-	if o.Len() != 1 {
+	if o.heldCount() != 1 {
 		t.Fatal("an unanswered liveness lookup tore down a volume")
 	}
 }
@@ -144,8 +144,8 @@ func TestSweepIsPerPod(t *testing.T) {
 	if got := r.Sweep(t.Context()); got != 1 {
 		t.Fatalf("swept %d volumes, want 1", got)
 	}
-	if o.Len() != 1 {
-		t.Fatalf("opener holds %d mounts, want the surviving pod's 1", o.Len())
+	if o.heldCount() != 1 {
+		t.Fatalf("opener holds %d mounts, want the surviving pod's 1", o.heldCount())
 	}
 }
 
@@ -172,7 +172,7 @@ func TestSweepConfirmsGoneBeforeTearingDown(t *testing.T) {
 	if got := r.Sweep(t.Context()); got != 0 {
 		t.Fatalf("first sweep closed %d, want 0 pending confirmation", got)
 	}
-	if o.Len() != 1 {
+	if o.heldCount() != 1 {
 		t.Fatal("an unconfirmed sweep tore down a volume")
 	}
 	if got := r.Sweep(t.Context()); got != 1 {
@@ -195,7 +195,7 @@ func TestSweepForgetsAPodThatComesBack(t *testing.T) {
 	if got := r.Sweep(t.Context()); got != 0 {
 		t.Fatalf("sweep closed %d after the pod came back; the count was carried", got)
 	}
-	if o.Len() != 1 {
+	if o.heldCount() != 1 {
 		t.Fatal("a pod that came back lost its volume")
 	}
 }
@@ -235,7 +235,7 @@ func TestRunSweepsUntilContextIsDone(t *testing.T) {
 	go func() { defer close(done); r.Run(ctx) }()
 
 	deadline := time.After(2 * time.Second)
-	for o.Len() != 0 {
+	for o.heldCount() != 0 {
 		select {
 		case <-deadline:
 			cancel()
@@ -263,7 +263,7 @@ func TestClosePodIgnoresAnEmptyUID(t *testing.T) {
 	if got := o.ClosePod(t.Context(), ""); got != 0 {
 		t.Fatalf("closed %d volumes for an empty pod uid", got)
 	}
-	if o.Len() != 1 {
+	if o.heldCount() != 1 {
 		t.Fatal("an empty pod uid tore down a volume")
 	}
 }

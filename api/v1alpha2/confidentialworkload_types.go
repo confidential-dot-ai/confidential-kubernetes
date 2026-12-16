@@ -41,8 +41,7 @@ type AttestationSummary struct {
 
 // Condition types surfaced on ConfidentialWorkload.status.
 const (
-	ConditionAttested   = "Attested"
-	ConditionCertIssued = "CertIssued"
+	ConditionAttested = "Attested"
 )
 
 // ConfidentialWorkloadStatus is the observed state of a ConfidentialWorkload.

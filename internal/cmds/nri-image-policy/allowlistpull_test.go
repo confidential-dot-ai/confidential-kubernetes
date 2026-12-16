@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/allowlistclient"
 )
 
@@ -112,7 +113,7 @@ func TestPullLoopStallsOnATAItCannotReach(t *testing.T) {
 }
 
 func TestStartHealthServer_HealthzShowsTheAllowlistStall(t *testing.T) {
-	sock := filepath.Join(t.TempDir(), "health.sock")
+	sock := filepath.Join(testutil.SocketDir(t), "health.sock")
 	p := newTestPlugin(&config{Policy: policyConfig{Mode: ModeFailClosed}})
 	p.SetReady()
 	pull, advance := testPull(discardLogger())

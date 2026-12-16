@@ -278,6 +278,7 @@ func TestAccountKey(t *testing.T) {
 }
 
 func TestAccountKeyStoreErrors(t *testing.T) {
+	skipIfRoot(t)
 	// Key store dir not creatable.
 	ro := filepath.Join(t.TempDir(), "ro")
 	if err := os.Mkdir(ro, 0o555); err != nil {
@@ -425,6 +426,7 @@ func TestEnsureFailsWhenChallengeUnreachable(t *testing.T) {
 
 // A key-dir that turns read-only fails the key install closed.
 func TestIssueFailsOnReadOnlyKeyDir(t *testing.T) {
+	skipIfRoot(t)
 	ca := newTestCA(t)
 	mgr := newTestManager(t, ca, testDomains)
 	if _, err := mgr.accountKey(); err != nil {
@@ -444,6 +446,7 @@ func TestIssueFailsOnReadOnlyKeyDir(t *testing.T) {
 }
 
 func TestBootstrapFailsOnUncreatableDir(t *testing.T) {
+	skipIfRoot(t)
 	ro := filepath.Join(t.TempDir(), "ro")
 	if err := os.Mkdir(ro, 0o555); err != nil {
 		t.Fatal(err)
@@ -654,5 +657,14 @@ func TestPublicProbeRejectsOtherResponses(t *testing.T) {
 				t.Fatal("probe tokens remain")
 			}
 		})
+	}
+}
+
+// skipIfRoot skips a test that relies on directory permissions, which root
+// bypasses.
+func skipIfRoot(t *testing.T) {
+	t.Helper()
+	if os.Geteuid() == 0 {
+		t.Skip("root bypasses directory permissions")
 	}
 }

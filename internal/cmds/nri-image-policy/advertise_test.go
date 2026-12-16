@@ -6,6 +6,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/x509"
 	"errors"
 	"log/slog"
 	"net"
@@ -513,7 +514,15 @@ func TestFollowSandboxHost(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		verified, err := tok.Verify(first.PublicKey(), &requester.PublicKey, nonce)
+		pubAny, err := x509.ParsePKIXPublicKey(first.PublicKeyDER())
+		if err != nil {
+			t.Fatal(err)
+		}
+		pub, ok := pubAny.(*ecdsa.PublicKey)
+		if !ok {
+			t.Fatalf("signer public key = %T, want *ecdsa.PublicKey", pubAny)
+		}
+		verified, err := tok.Verify(pub, &requester.PublicKey, nonce)
 		if err != nil || verified.InventoryHost != tc.want {
 			t.Errorf("%s: token names %q, %v; want %s", tc.name, verified.InventoryHost, err, tc.want)
 		}

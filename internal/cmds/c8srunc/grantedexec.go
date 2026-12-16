@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -20,6 +19,7 @@ import (
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 
 	nriimagepolicy "github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/nri-image-policy"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/readutil"
 )
 
 // execRequest is a `runc exec` in the one form containerd's shim sends:
@@ -135,12 +135,12 @@ func readProcess(path string) (*specs.Process, error) {
 	if info, err := f.Stat(); err != nil || !info.Mode().IsRegular() {
 		return nil, errors.New("the exec process is not a regular file")
 	}
-	data, err := io.ReadAll(io.LimitReader(f, maxProcessSize+1))
+	data, err := readutil.ReadAll(f, maxProcessSize)
 	switch {
+	case errors.Is(err, readutil.ErrTooLarge):
+		return nil, errors.New("the exec process file is too large")
 	case err != nil:
 		return nil, fmt.Errorf("read the exec process: %w", err)
-	case len(data) > maxProcessSize:
-		return nil, errors.New("the exec process file is too large")
 	}
 	var process specs.Process
 	if err := json.Unmarshal(data, &process); err != nil {

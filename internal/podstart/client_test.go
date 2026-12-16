@@ -7,27 +7,18 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil"
 )
 
 func socketDir(t *testing.T) string {
 	t.Helper()
-	// Short names also fit Darwin's smaller sockaddr_un.sun_path.
-	dir, err := os.MkdirTemp("/tmp", "podstart-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if err := os.RemoveAll(dir); err != nil {
-			t.Error(err)
-		}
-	})
-	return dir
+	return testutil.SocketDir(t)
 }
 
 func mockUnixServer(t *testing.T, h http.Handler) string {

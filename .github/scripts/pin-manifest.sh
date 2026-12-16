@@ -166,12 +166,12 @@ export_pins() {
     '.builds[$domain].confos_ref' "$manifest")
   confos_tag=$(jq -er --arg domain "$domain" \
     '.builds[$domain].confos_tag' "$manifest")
-  attest=$(jq -r --arg domain "$domain" \
-    '.builds[$domain].attestation_rs_ref // ""' "$manifest")
-  attest_tag=$(jq -r --arg domain "$domain" \
-    '.builds[$domain].attestation_rs_tag // ""' "$manifest")
-  attest_digest=$(jq -r --arg domain "$domain" \
-    '.builds[$domain].attestation_api_digest // ""' "$manifest")
+  attest=$(jq -er --arg domain "$domain" \
+    '.builds[$domain].attestation_rs_ref' "$manifest")
+  attest_tag=$(jq -er --arg domain "$domain" \
+    '.builds[$domain].attestation_rs_tag' "$manifest")
+  attest_digest=$(jq -er --arg domain "$domain" \
+    '.builds[$domain].attestation_api_digest' "$manifest")
   mkosi=$(jq -er --arg domain "$domain" \
     '.builds[$domain].mkosi_ref' "$manifest")
   mkosi_version=$(jq -er --arg domain "$domain" \
@@ -180,12 +180,11 @@ export_pins() {
 
   if [[ "$format" == github-env ]]; then
     printf 'CONFOS_REF=%s\nCONFOS_TAG=%s\n' "$confos" "$confos_tag"
-    [[ -z "$attest" ]] || printf 'ATTESTATION_RS_REF=%s\nATTESTATION_RS_TAG=%s\nATTESTATION_API_DIGEST=%s\n' "$attest" "$attest_tag" "$attest_digest"
+    printf 'ATTESTATION_RS_REF=%s\nATTESTATION_RS_TAG=%s\nATTESTATION_API_DIGEST=%s\n' \
+      "$attest" "$attest_tag" "$attest_digest"
     printf 'MKOSI_REF=%s\nMKOSI_VERSION=%s\n' "$mkosi" "$mkosi_version"
   else
-    printf 'confos=%s\nconfos_tag=%s\n' "$confos" "$confos_tag"
-    [[ -z "$attest" ]] || printf 'attest=%s\nattest_tag=%s\nattest_digest=%s\n' "$attest" "$attest_tag" "$attest_digest"
-    printf 'mkosi=%s\nmkosi_version=%s\n' "$mkosi" "$mkosi_version"
+    printf 'confos=%s\nattest=%s\nmkosi=%s\n' "$confos" "$attest" "$mkosi"
   fi
 }
 
@@ -208,23 +207,21 @@ update_manifest() {
 
   tmp_path=$(mktemp "${manifest}.tmp.XXXXXX")
   cp -p -- "$manifest" "$tmp_path"
-  if [[ "$domain" == node-image ]]; then
-    jq \
-      --arg confos "$confos" --arg confos_tag "$confos_tag" \
-      --arg attest "$attest" --arg attest_tag "$attest_tag" \
-      --arg attest_digest "$attest_digest" \
-      --arg mkosi "$mkosi" --arg version "$mkosi_version" '
-        .builds["node-image"] = {
-          confos_ref: $confos,
-          confos_tag: $confos_tag,
-          attestation_rs_ref: $attest,
-          attestation_rs_tag: $attest_tag,
-          attestation_api_digest: $attest_digest,
-          mkosi_ref: $mkosi,
-          mkosi_version: $version
-        }
-      ' "$manifest" >"$tmp_path"
-  fi
+  jq \
+    --arg confos "$confos" --arg confos_tag "$confos_tag" \
+    --arg attest "$attest" --arg attest_tag "$attest_tag" \
+    --arg attest_digest "$attest_digest" \
+    --arg mkosi "$mkosi" --arg version "$mkosi_version" '
+      .builds["node-image"] = {
+        confos_ref: $confos,
+        confos_tag: $confos_tag,
+        attestation_rs_ref: $attest,
+        attestation_rs_tag: $attest_tag,
+        attestation_api_digest: $attest_digest,
+        mkosi_ref: $mkosi,
+        mkosi_version: $version
+      }
+    ' "$manifest" >"$tmp_path"
   # Same pins, same manifest: compare the documents, not the bytes, so a
   # hand-formatted manifest is not rewritten for nothing.
   if jq -e -s '.[0] == .[1]' "$manifest" "$tmp_path" >/dev/null; then

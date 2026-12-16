@@ -24,12 +24,12 @@ func TestCheckInitdataFamilyHoldsTheDeclaredDigestToTheFamily(t *testing.T) {
 		family    teetypes.Family
 		wantError bool
 	}{
-		{"sha256 on SEV-SNP", initdataDocument(t, InitdataAlgorithmSNP, entries), teetypes.FamilySNP, false},
-		{"sha384 on TDX", initdataDocument(t, InitdataAlgorithmTDX, entries), teetypes.FamilyTDX, false},
-		{"sha384 on SEV-SNP", initdataDocument(t, InitdataAlgorithmTDX, entries), teetypes.FamilySNP, true},
-		{"sha256 on TDX", initdataDocument(t, InitdataAlgorithmSNP, entries), teetypes.FamilyTDX, true},
+		{"sha256 on SEV-SNP", initdataDocument(t, initdata.AlgorithmSNP, entries), teetypes.FamilySNP, false},
+		{"sha384 on TDX", initdataDocument(t, initdata.AlgorithmTDX, entries), teetypes.FamilyTDX, false},
+		{"sha384 on SEV-SNP", initdataDocument(t, initdata.AlgorithmTDX, entries), teetypes.FamilySNP, true},
+		{"sha256 on TDX", initdataDocument(t, initdata.AlgorithmSNP, entries), teetypes.FamilyTDX, true},
 		{"the configuration itself", configuration, teetypes.FamilyTDX, false},
-		{"sha256 on an unknown family", initdataDocument(t, InitdataAlgorithmSNP, entries), teetypes.FamilyUnknown, true},
+		{"sha256 on an unknown family", initdataDocument(t, initdata.AlgorithmSNP, entries), teetypes.FamilyUnknown, true},
 		{"the configuration itself on an unknown family", configuration, teetypes.FamilyUnknown, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -79,7 +79,7 @@ func TestParseReadsTheConfigurationAnInitdataDocumentCarries(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The runtime's own entries ride in the same document.
-	for _, algorithm := range []string{InitdataAlgorithmSNP, InitdataAlgorithmTDX} {
+	for _, algorithm := range []string{initdata.AlgorithmSNP, initdata.AlgorithmTDX} {
 		got, err := Parse(initdataDocument(t, algorithm, map[string]string{
 			ConfigFile:    string(configuration),
 			"policy.rego": "package agent_policy\n",
@@ -105,10 +105,10 @@ func TestParseRefusesAnInitdataDocumentItCannotServe(t *testing.T) {
 	}{
 		{"digest the launch binding does not use", "sha512", map[string]string{ConfigFile: configuration}, "algorithm"},
 		{"no declared digest", "", map[string]string{ConfigFile: configuration}, "algorithm"},
-		{"no configuration entry", InitdataAlgorithmSNP, map[string]string{"policy.rego": "package agent_policy\n"}, ConfigFile},
-		{"configuration under another name", InitdataAlgorithmSNP, map[string]string{"config.yaml": configuration}, ConfigFile},
-		{"malformed configuration", InitdataAlgorithmSNP, map[string]string{ConfigFile: "clusterID: [\n"}, "YAML"},
-		{"undeclared setting", InitdataAlgorithmSNP, map[string]string{ConfigFile: configuration + "unknownSetting: true\n"}, "unknownSetting"},
+		{"no configuration entry", initdata.AlgorithmSNP, map[string]string{"policy.rego": "package agent_policy\n"}, ConfigFile},
+		{"configuration under another name", initdata.AlgorithmSNP, map[string]string{"config.yaml": configuration}, ConfigFile},
+		{"malformed configuration", initdata.AlgorithmSNP, map[string]string{ConfigFile: "clusterID: [\n"}, "YAML"},
+		{"undeclared setting", initdata.AlgorithmSNP, map[string]string{ConfigFile: configuration + "unknownSetting: true\n"}, "unknownSetting"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -213,7 +213,7 @@ func TestPinRefusesAnInitdataDigestOfAnotherFamily(t *testing.T) {
 	_, operatorPEM := testKey(t)
 	_, anchorPEM := testKey(t)
 	entries := map[string]string{ConfigFile: string(render(t, testDocument(t, operatorPEM, anchorPEM)))}
-	launchFile := initdataDocument(t, InitdataAlgorithmTDX, entries)
+	launchFile := initdataDocument(t, initdata.AlgorithmTDX, entries)
 	if _, err := Pin("unread-manifest.json", teetypes.FamilySNP, nil, launchFile); err == nil || !strings.Contains(err.Error(), "algorithm") {
 		t.Fatalf("got %v, want a refusal naming the algorithm", err)
 	}
@@ -225,7 +225,7 @@ func TestAnOversizedInitdataDocumentIsRefusedNamingTheCap(t *testing.T) {
 	_, operatorPEM := testKey(t)
 	_, anchorPEM := testKey(t)
 	configuration := render(t, testDocument(t, operatorPEM, anchorPEM))
-	launchFile := append(initdataDocument(t, InitdataAlgorithmSNP, map[string]string{ConfigFile: string(configuration)}),
+	launchFile := append(initdataDocument(t, initdata.AlgorithmSNP, map[string]string{ConfigFile: string(configuration)}),
 		[]byte("# "+strings.Repeat("x", maxInitdataSize)+"\n")...)
 	if _, err := Parse(launchFile); err == nil || !strings.Contains(err.Error(), "an initdata document may be") {
 		t.Fatalf("Parse = %v, want a refusal naming the cap", err)
@@ -250,7 +250,7 @@ func TestAnInitdataDocumentMustCarryAnAgentPolicy(t *testing.T) {
 		"the package after a rule": {map[string]string{ConfigFile: configuration, PolicyFile: "default x := false\npackage agent_policy\n"}, "package agent_policy"},
 		"a longer package name":    {map[string]string{ConfigFile: configuration, PolicyFile: "package agent_policy.extra\n"}, "package agent_policy"},
 	} {
-		launchFile := bareInitdataDocument(t, InitdataAlgorithmSNP, tc.entries)
+		launchFile := bareInitdataDocument(t, initdata.AlgorithmSNP, tc.entries)
 		if _, err := Parse(launchFile); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: Parse = %v, want a refusal naming %q", name, err, tc.want)
 		}
@@ -258,7 +258,7 @@ func TestAnInitdataDocumentMustCarryAnAgentPolicy(t *testing.T) {
 			t.Errorf("%s: a pin reader accepted the document", name)
 		}
 	}
-	withPolicy := bareInitdataDocument(t, InitdataAlgorithmSNP, map[string]string{
+	withPolicy := bareInitdataDocument(t, initdata.AlgorithmSNP, map[string]string{
 		ConfigFile: configuration,
 		PolicyFile: "# generated\n  package   agent_policy  # the agent's\ndefault CreateContainerRequest := false\n",
 	})

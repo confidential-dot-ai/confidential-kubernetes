@@ -28,6 +28,7 @@ import (
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/taha"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil/certtest"
 )
 
 // signingClientset is a clientset whose signer issues a certificate, with
@@ -170,6 +171,34 @@ func TestCheckIssuedRefusesAnotherKey(t *testing.T) {
 	}
 }
 
+func TestCheckIssuedValidatesFirstCertificateBlock(t *testing.T) {
+	mine, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	goodTmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: operatorUser}, NotAfter: time.Now().Add(time.Hour)}
+	goodDER, err := x509.CreateCertificate(rand.Reader, goodTmpl, goodTmpl, &mine.PublicKey, mine)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rogueTmpl := &x509.Certificate{SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: "admin", Organization: []string{"system:masters"}}, NotAfter: time.Now().Add(time.Hour)}
+	rogueDER, err := x509.CreateCertificate(rand.Reader, rogueTmpl, rogueTmpl, &other.PublicKey, other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	smuggled := append(
+		pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: goodDER}),
+		pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: rogueDER})...,
+	)
+	if err := checkIssued(smuggled, mine, operatorUser); err == nil {
+		t.Fatal("accepted a mislabeled leading block hiding a CERTIFICATE for another key")
+	}
+}
+
 // The admin kubeconfig's current cluster comes with its CA file inline.
 func TestKubeconfigClusterInlinesItsCA(t *testing.T) {
 	dir := t.TempDir()
@@ -241,7 +270,7 @@ func TestStoreKubeconfigIsACredentialTheStoreTakes(t *testing.T) {
 			Data:       map[string][]byte{corev1.ServiceAccountTokenKey: []byte("store-token")},
 		}
 	}
-	cluster := &clientcmdapi.Cluster{Server: "https://192.0.2.1:6443", CertificateAuthorityData: testCAPEM(t)}
+	cluster := &clientcmdapi.Cluster{Server: "https://192.0.2.1:6443", CertificateAuthorityData: certtest.NewCA(t, "cluster-ca").PEM}
 	cfg := workerCredentialsConfig{outputDir: t.TempDir(), duration: 48 * time.Hour}
 	if err := issueStoreKubeconfig(context.Background(), fake.NewClientset(secret("someone-else")), cluster, cfg, io.Discard); err == nil {
 		t.Fatal("took the token of another account")
@@ -272,18 +301,4 @@ func TestStoreKubeconfigIsACredentialTheStoreTakes(t *testing.T) {
 	if current.Namespace != cdsStoreNamespace || config.AuthInfos[current.AuthInfo].Token != "store-token" {
 		t.Fatalf("context %+v, want the store namespace and the account's token", current)
 	}
-}
-
-func testCAPEM(t *testing.T) []byte {
-	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	template := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "cluster-ca"}, NotAfter: time.Now().Add(time.Hour), IsCA: true, BasicConstraintsValid: true}
-	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 }

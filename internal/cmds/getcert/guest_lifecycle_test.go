@@ -127,7 +127,7 @@ func TestGuestRunRecoversRenewsAndWithdrawsOnShutdown(t *testing.T) {
 	}
 	outage.Store(false)
 	volume := credentialVolume{root: root, leafName: "tls.crt", keyName: "tls.key", caName: "ca.crt"}
-	bound, err := issuerKeyIDOf(ca.cert)
+	bound, err := issuerKeyIDOf(ca.Cert)
 	if err != nil {
 		t.Fatal(err)
 	}

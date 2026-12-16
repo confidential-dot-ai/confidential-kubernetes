@@ -41,7 +41,7 @@ type Handler struct {
 
 // WriteAuthorizer authorizes a mutation given the raw request body, so the
 // check binds the token to the body's SHA-256 (defeating captured-token replay
-// against a different payload). Production wires operatorauth.Verifier.Authorize.
+// against a different payload). Production wraps operatorauth.Verifier.AuthorizeIssuedAt.
 type WriteAuthorizer func(r *http.Request, body []byte) error
 
 // HandleList handles GET /allowlist: the document the store serves, tagged

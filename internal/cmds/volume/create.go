@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"path"
 	"strings"
 
@@ -16,6 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/taconn"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/fileutil"
 	pkgallowlist "github.com/confidential-dot-ai/confidential-kubernetes/pkg/allowlist"
 )
 
@@ -274,13 +274,8 @@ func writeEscrow(dest string, blob Blob) error {
 	if err != nil {
 		return err
 	}
-	f, err := os.OpenFile(dest, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
+	if err := fileutil.WriteNew(dest, raw, 0o600); err != nil {
 		return fmt.Errorf("--escrow-out: %w", err)
-	}
-	defer f.Close()
-	if _, err := f.Write(raw); err != nil {
-		return fmt.Errorf("write escrow: %w", err)
 	}
 	return nil
 }

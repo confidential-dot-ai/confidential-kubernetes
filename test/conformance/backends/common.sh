@@ -20,11 +20,18 @@
 #   image_digest <ref>               the digest the plugin compares for ref
 #   image_alias <ref> <name>         make the node resolve name to ref's bytes
 #   served_allowlist                 the allowlist document TA serves, as JSON
+#   attested_allowlist               that document read under the backend's
+#                                    pins, for what a signed write is built
+#                                    from (default: served_allowlist)
 #   allowlist_request                a write request through the path this
 #                                    backend writes over, taking ta_request's
 #                                    arguments (default: ta_request). The
 #                                    signed writes allowlist_put and
 #                                    allowlist_delete go through it.
+#   allowlist_base                   the document a signed write starts from,
+#                                    as allowlist_get answers it (default:
+#                                    allowlist_get - operator); its version
+#                                    is never newer than its document
 #   base_declares <node> <digest>    yes/no: the node's base allowlist names digest
 #   pull_interval                    how often the plugin pulls, as a Go duration
 #   allowlist_node_delay             how long after it is written an allowlist
@@ -93,7 +100,7 @@
 #                                    startup, PEM
 #   ta_restart_with <parameter> <value>
 #                                    restart the TA with one parameter
-#                                    changed: pins <digest>|none,
+#                                    changed: pins <digest>,
 #                                    operator-keys none,
 #                                    san-validation true|false, inventory-cidr
 #                                    <cidr>; default restores the installed
@@ -104,8 +111,6 @@
 #   private_keys <node>              every PEM private key held outside TA
 #                                    process memory: in Kubernetes objects and
 #                                    in the files of the node
-#   attest_direct                    one issuance against the TA process from
-#                                    an admitted TEE; prints the chain, PEM
 #   requester_manifest <name> <ns> <node>
 #                                    a pod on node that relays HTTP for the
 #                                    steps and can reach the node's sandbox
@@ -120,13 +125,18 @@
 #                                    TCP to the TA the node drops; as
 #                                    ta_request prints
 #   ta_pod_url                      the TA address a pod's requester dials
-#   ta_arg <flag>                   the value of --<flag>= the TA runs with,
-#                                    empty when it is not set
+#   ta_arg <flag>                   the value of --<flag> the TA runs with,
+#                                    empty when the backend cannot name it
 #   evidence <ns> <pod> <report-data-base64>
 #                                    evidence from the local attestation
 #                                    service of the pod's node over the report
-#                                    data, as the {platform, evidence} envelope
-#                                    the TA takes
+#                                    data: the service's /attest answer, of
+#                                    which the steps send the TA only the
+#                                    {platform, evidence} envelope. For TDX it
+#                                    adds measured_policies: the text of the
+#                                    node's measured-policy journal as the pod
+#                                    read it right after the quote, empty when
+#                                    the node has none
 #   evidence_signed                  yes/no: the TA checks the evidence's
 #                                    signature, so editing it breaks the
 #                                    evidence (yes) or makes evidence for
@@ -139,10 +149,8 @@
 #                                    function's
 #   agent_exec <ns> <pod> <container> <argv...>
 #                                    agent_run of the argv
-#   pod_cert_file <ns> <pod> <file> [container]
-#                                    tls.crt or tls.key from the pod's
-#                                    certificate volume, through the named
-#                                    container when given; nothing while absent
+#   pod_cert_file <ns> <pod> <file>  tls.crt or tls.key from the pod's
+#                                    certificate volume; nothing while absent
 #   pod_file <ns> <pod> <container> <path>
 #                                    the file in the container, base64;
 #                                    fails while it is absent
@@ -335,13 +343,9 @@ render_pod() {
         --node "$node" --pull-policy IfNotPresent ${flags[@]+"${flags[@]}"} "${extras[@]}" -- "${first[@]}"
 }
 
-# The webhook mounts the certificate volume here in every container of a pod
-# carrying a workload ID; read through one of them, once it runs.
-CERT_VOLUME_PATH=/etc/c8s/certs
 pod_exec() { echo kubectl; }
 pod_file() { local out; out="$(kubectl -n "$1" exec "$2" -c "$3" -- cat "$4" | base64)" && tr -d '\n' <<<"$out"; }
 pod_fstype() { kubectl -n "$1" exec "$2" -c "$3" -- stat -f -c %T "$4"; }
-pod_cert_file_in() { kubectl -n "$1" exec "$2" -c "$3" -- cat "$CERT_VOLUME_PATH/$4" 2>/dev/null || true; }
 
 # Sent by curl inside the requester, so the source address the TA sees is
 # the pod's. Status 000 when nothing answered; empty when the pod cannot run
@@ -450,6 +454,9 @@ secrets_explain() {
 
 # Raw reads, so the steps see the document the TA serves, as served.
 served_allowlist() { curl -sSfk "$(ta_url)/allowlist"; }
+attested_allowlist() {
+    served_allowlist
+}
 served_version() { allowlist_get - operator | awk 'NR == 1 {print $2}'; }
 
 # --- The harness's signed writes ---
@@ -458,12 +465,23 @@ served_version() { allowlist_get - operator | awk 'NR == 1 {print $2}'; }
 # it read (If-Match).
 allowlist_request() { ta_request "$@"; }
 
+allowlist_base() {
+    allowlist_get - operator
+}
+
 allowlist_put() { allowlist_replace "$1" "$2"; }
 allowlist_delete() { allowlist_replace "$1" ""; }
 
+# routes_put <manifest-file>: store the operator's route manifest where the
+# TA takes no write over its route. Elsewhere the steps write over the route,
+# so this is unsupported. A backend that routes a host of its own (remote.sh,
+# the collector) keeps that host's route, and writes nothing when the stored
+# manifest cannot be read.
+routes_put() { return "$UNSUPPORTED"; }
+
 # allowlist_replace <name> [<entry-file>]: write the served document with the
 # entry in the file put under name, or with name removed when no file is given.
-# The harness is the only writer, so a 412 is a harness fault, not a race.
+# A 412 is not retried: a harness fault, or another writer's change on a shared cluster.
 #
 # A TA without persistence refuses operator tokens minted before it started
 # for jwtClockSkew after each start (internal/cmds/ta/backend.go TokenFloor,
@@ -475,7 +493,7 @@ allowlist_replace() {
     local name="$1" entry="${2:-}" served version body token answer code reply
     body="$(scratch)/allowlist-write.json" || return
     for _ in $(seq 1 30); do
-        served="$(allowlist_get - operator)" || return
+        served="$(allowlist_base)" || return
         version="$(awk 'NR == 1 {print $2}' <<<"$served")"
         if [ -n "$entry" ]; then
             printf '%s' "${served#*$'\n'}" |
@@ -625,14 +643,28 @@ router_headers() {
 # served the request. Each call is bounded, so a wedged apiserver cannot hang
 # the failed step that reads it.
 router_logs() {
-    local selector pods p
+    local selector pods p out tried=0 undialled=0
     selector="$(kubectl --request-timeout=30s -n "$ROUTER_NS" get deploy "$ROUTER_DEPLOY" -o json |
         jq -r '.spec.selector.matchLabels | to_entries | map("\(.key)=\(.value)") | join(",")')" || return
     pods="$(kubectl --request-timeout=30s -n "$ROUTER_NS" get pods -l "$selector" -o name)" || return
     for p in $pods; do
+        tried=$((tried + 1))
         echo "# $p"
-        kubectl --request-timeout=30s -n "$ROUTER_NS" logs "$p" -c ta-attest --tail=200 2>&1 || true
+        if ! out="$(kubectl --request-timeout=30s -n "$ROUTER_NS" logs "$p" -c ta-attest --tail=200 2>&1)" &&
+            kubelet_undialled "$out"; then
+            undialled=$((undialled + 1))
+        fi
+        printf '%s\n' "$out"
     done
+    # Unsupported only when no router pod's log could be read at all.
+    [ "$tried" = 0 ] || [ "$undialled" != "$tried" ] || return "$UNSUPPORTED"
+}
+
+# kubelet_undialled <kubectl error>: whether it is the API server's own words
+# for a kubelet it could not dial, and no other error that happens to name
+# the port.
+kubelet_undialled() {
+    grep -Eq '^Error from server: Get "https://[^"]+:10250/containerLogs/[^"]+": dial ' <<<"$1"
 }
 
 # Off a node image the configuration is a ConfigMap, mounted directly or
@@ -737,6 +769,8 @@ exempt_namespace() { echo kube-system; }
 # cluster's DNS answers.
 api_service_name() { echo kubernetes.default.svc.cluster.local; }
 
+# The webhook mounts the certificate volume here in a pod carrying a workload ID.
+CERT_VOLUME_PATH=/etc/c8s/certs
 cert_paths() { printf '%s/tls.crt\n%s/tls.key\n' "$CERT_VOLUME_PATH" "$CERT_VOLUME_PATH"; }
 
 # The Pod CVM provider and the cloud API it launches into: unsupported unless

@@ -141,7 +141,9 @@ Notes on the rules:
 - Raising the build floor means writing an `accepted` set without the old builds. `c8s ta ha raise-floor` does that.
 - Until the first `nodes` entry, a replica certifies the launch file's `nodes`. After one, `/attest`, the sandbox-digests callback and `/measurements` all follow the newest entry.
 - A `nodes` entry replaces the whole set: removing an image means writing the set without it. The set must still name an image.
-- A measured Pod launch key is no node or operator authority ([armTLS](armtls.md)). A `nodes` or `operator-keys` entry naming one is refused when submitted, and a replica whose chain's node images name one certifies no node.
+- A measured Pod launch key is no node or operator authority ([armTLS](armtls.md)). A replica checks this against the Pod launch keys of its own launch file, which every accepted build shares.
+  - A `nodes` or `operator-keys` entry naming one is refused when submitted, and a replica whose chain's node images name one certifies no node.
+  - A replica refuses a genesis, a handoff, and a chain from the store or a peer, in which the operator keys name one after any entry, even when a later entry removes that key. See [Failures](#failures).
 - There is no log key. A head is vouched for by the replica that serves it over attested TLS.
 - Gossip is signed with member keys.
 
@@ -166,13 +168,25 @@ allowlist, the route manifest, the node pins, the replica endpoints and the
 paths and sealed-value hashes of operator secrets, so publishing the routes
 makes all of them public.
 
-- `GET /.well-known/c8s/log?from=N` answers the replica's `GET /ha/chain?from=N`: `{"entries":[{"body":"<base64>","sig":"<base64>"}],"head":{…}}`, at most 32 entries from seq `N` on (`from` defaults to 0). `head` is a hint; a client's verified head is the last entry it verified.
+- `GET /.well-known/c8s/log?from=N` answers the replica's `GET /ha/chain?from=N`: `{"entries":[{"body":"<base64>","sig":"<base64>"}],"head":{…}}`, at most 32 entries and 4 MiB of them from seq `N` on (`from` defaults to 0), and at least one entry when the chain holds one at or after `N`. The 4 MiB counts each body base64-encoded and its signature, so an encoded page stays well under the 16 MiB `c8s verify` reads. `head` is a hint; a client's verified head is the last entry it verified.
 - `GET /.well-known/c8s/ca-evidence` answers the replica's `GET /ha/ca-evidence`: `{"cluster":"…","ca_cert":"<PEM>","genesis":"<hex>","head":{"seq":n,"hash":"<hex>"},"issued_at":<unix seconds>,"evidence":"<base64>"}`, its TEE evidence over `SHA-384("c8s-mesh-ca/v1" || 0x00 || u8(len(cluster)) || cluster || SHA-256(SPKI DER of ca_cert's key) || genesis || u64be(head seq) || head hash || u64be(issued_at))`. `ca_cert` is the one mesh CA certificate in force. A replica takes it again every 10 minutes and whenever its head moves, and answers 503 until it holds a chain.
 
 The router's `ta-attest` sidecar serves a copy of both, refreshed from the
-replica on a request at most every 5 seconds, so its clients' reads do not
-reach the Trust Authority; it checks nothing, and serves the copy it holds
-while the replica does not answer. `c8s verify --ta-images` verifies them ([verify.md](verify.md#verify-with-nothing-but-the-routers-address)).
+replica on a request at most every 5 seconds, failed or not, so its clients'
+reads do not reach the Trust Authority. A refresh reads the evidence, then the
+chain, and keeps each read that succeeds, so a replica that cannot attest
+still has its chain published. A chain that no longer extends the copy
+replaces it: after a re-root at once, after a fork resolution once its
+replica writes past the cut. A replica serving a prefix of the copy, as one
+behind, leaves it as it is. Each copy is served however old while its
+reads fail: a client judges the evidence's age itself. Without a copy, a path
+answers its own read's failure: 404 when the Trust Authority is no replica
+set, 503 with `Retry-After: 5` when it serves nothing yet, and 502 otherwise.
+The router verifies nothing, but keeps its evidence copy naming a genesis and
+head its chain copy holds, as a client requires: other evidence, as from a
+replica ahead of the one that served the chain, is held back; while no evidence is held, the path answers the chain read's
+failure, or 502 when that read succeeded. A client reads the evidence before the
+chain, so the chain it reads holds that head too. `c8s verify --ta-images` verifies them ([verify.md](verify.md#verify-with-nothing-but-the-routers-address)).
 
 ## Reads, writes and gossip
 
@@ -463,6 +477,9 @@ After a `raise-floor`, a new worker needs a fresh worker document: an old one pi
 | store withholds from a replica that takes writes before gossip reaches it | its write can take a seq the set already took: at most one write is done, the replicas that see both halt, `resolve`. The host can halt the set this way at any time |
 | store accepts two swaps at one seq | at most one of the writes is done (two majorities intersect); the replicas that see both halt; `resolve` |
 | a store head that does not verify (or claims a huge seq) | refused, bounded work |
+| the store, or a peer's answer, extends the replica's chain with an entry after which the operator keys name a Pod launch key | the replica adopts the entries before it and stops there; no halt. While the store's head is at or past such an entry, its reads, issuance and writes refuse (a write gets 503), and `c8s ta ha status` names the entry's seq under `store_error`. It serves again once the store's head is an entry it holds. A peer's answer that carries such an entry does not count toward the majority. An entry at a seq the replica holds with another hash is a fork instead, as above |
+| a genesis in which the operator keys name a Pod launch key | refused; the replica stays pending and takes a corrected genesis |
+| a handoff of a chain in which the operator keys name a Pod launch key | refused; the replica holds no chain and waits for a handoff it accepts |
 | all replicas lost | the CA key is gone: re-root with a new cluster ID and re-pinned node launch documents |
 
 Accepted windows and residuals:
@@ -479,7 +496,7 @@ Accepted windows and residuals:
 A set of more than one replica holds only operator-written secrets; a workload that asks it to generate one is refused (501). A single replica keeps them as a single Trust Authority does. Either mounts its secret endpoints even with empty initial nodes; workload release still requires an admitted inventory and the usual [authorization checks](secrets.md#what-the-ta-checks).
 
 - `c8s secrets put` sends the value to a replica, which seals it (AES-256-GCM, under a key derived from the mesh CA key every replica holds) and keeps it in the store under a SHA-256 over a fixed prefix and the sealed bytes. The CLI then writes a `secret` entry naming the path and that hash. `c8s secrets delete` writes one with no hash.
-- A replica releases a value only if the allowlist and the node images are the ones its request was checked under (503, ask again, otherwise), and only if the store's bytes hash that way to what the newest `secret` entry of the path names and open under the key. A store that rolls a value back or withholds it is refused, never served; the chain's own rules cover rolling back the entries.
+- A replica releases a value only if the allowlist and the node images are the ones its request was checked under and no retiring component set then in force has reached its deadline (503, ask again, otherwise), and only if the store's bytes hash that way to what the newest `secret` entry of the path names and open under the key. A store that rolls a value back or withholds it is refused, never served; the chain's own rules cover rolling back the entries.
 - Release keeps no sandbox ledger: the replica asks the inventory the sandbox token names, bounded by the node addresses, as issuance does. It refuses a Pod CVM instance ID (`pcvm-`), which no node inventory vouches for; a Pod CVM takes its secrets as [pod-secrets.md](pod-secrets.md) describes. `c8s secrets explain` needs the ledger, so a set answers it with a refusal.
 - Secrets are bound to the set's CA key: losing every replica, or a re-root, loses them as it loses everything else. The sealed values are in the store alone, which no replica writes forward: a store that loses one loses that secret until `c8s secrets put --overwrite` writes it again.
 - A replica refuses a `secret` entry naming a value its store does not hold or that does not open for the path, so a path keeps the value it had.

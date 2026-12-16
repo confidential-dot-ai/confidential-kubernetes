@@ -5,6 +5,9 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -89,6 +92,91 @@ func TestReadAllInvalidLimitsDoNotRead(t *testing.T) {
 	for _, limit := range []int64{-1, math.MinInt64, math.MaxInt64} {
 		if body, err := ReadAll(r, limit); err == nil || body != nil {
 			t.Fatalf("limit %d: got %q, %v", limit, body, err)
+		}
+	}
+}
+
+func TestReadRegularFile(t *testing.T) {
+	dir := t.TempDir()
+	missing := filepath.Join(dir, "absent")
+	for _, limit := range []int64{0, -1, math.MinInt64, math.MaxInt64} {
+		if data, err := ReadRegularFile(missing, limit); data != nil || err == nil || errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), "invalid byte limit") {
+			t.Fatalf("limit %d: got %q, %v; want invalid byte limit before open", limit, data, err)
+		}
+	}
+
+	if data, err := ReadRegularFile(missing, 8); data != nil || !errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), "read ") {
+		t.Fatalf("missing: got %q, %v; want read error wrapping os.ErrNotExist", data, err)
+	}
+
+	write := func(name, content string) string {
+		t.Helper()
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+
+	for _, tc := range []struct {
+		name    string
+		content string
+	}{
+		{"one byte", "a"},
+		{"exact limit", "12345678"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := ReadRegularFile(write(strings.ReplaceAll(tc.name, " ", "_"), tc.content), 8)
+			if err != nil || string(got) != tc.content {
+				t.Fatalf("ReadRegularFile = %q, %v; want %q", got, err, tc.content)
+			}
+		})
+	}
+
+	for _, tc := range []struct {
+		name     string
+		path     string
+		tooLarge bool
+	}{
+		{"directory", dir, false},
+		{"empty", write("empty", ""), false},
+		{"over limit", write("big", "123456789"), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := ReadRegularFile(tc.path, 8)
+			if got != nil || err == nil || !strings.Contains(err.Error(), "must be a regular file containing 1..8 bytes") {
+				t.Fatalf("ReadRegularFile = %q, %v; want regular file size error", got, err)
+			}
+			if errors.Is(err, ErrTooLarge) != tc.tooLarge {
+				t.Fatalf("errors.Is(err, ErrTooLarge) = %v, want %v: %v", errors.Is(err, ErrTooLarge), tc.tooLarge, err)
+			}
+		})
+	}
+
+	if runtime.GOOS != "windows" {
+		target := write("target", "hello")
+		link := filepath.Join(dir, "link")
+		if err := os.Symlink(target, link); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := ReadRegularFile(link, 8); err != nil || string(got) != "hello" {
+			t.Fatalf("symlink to regular file = %q, %v; want hello", got, err)
+		}
+
+		dirLink := filepath.Join(dir, "dirlink")
+		if err := os.Symlink(dir, dirLink); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := ReadRegularFile(dirLink, 8); got != nil || err == nil {
+			t.Fatalf("symlink to dir = %q, %v; want error", got, err)
+		}
+
+		bigLink := filepath.Join(dir, "biglink")
+		if err := os.Symlink(filepath.Join(dir, "big"), bigLink); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := ReadRegularFile(bigLink, 8); got != nil || !errors.Is(err, ErrTooLarge) {
+			t.Fatalf("symlink to oversized file = %q, %v; want ErrTooLarge", got, err)
 		}
 	}
 }

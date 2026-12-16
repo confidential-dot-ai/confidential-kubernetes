@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil/certtest"
 )
 
 func genKey(t testing.TB) *ecdsa.PrivateKey {
@@ -158,7 +160,7 @@ func TestVerifySignedRejectsMeshCA(t *testing.T) {
 		t.Fatal(err)
 	}
 	mesh := m.Hosts["app.example"].Routes[1].Backend.Anchors()
-	_, other, _ := newCA(t, nil)
+	other := certtest.NewCA(t, "test CA").Cert
 	env := Envelope{body, mint(t, key, body, nil)}
 	keys := []*ecdsa.PublicKey{&key.PublicKey}
 	if _, err := VerifySigned(env, keys, []*x509.Certificate{other}); err != nil {

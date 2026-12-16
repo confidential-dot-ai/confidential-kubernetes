@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -20,6 +19,7 @@ import (
 	"github.com/containerd/ttrpc"
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/audit"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil"
 )
 
 // workerPluginName is the name the worker's containerd requires
@@ -75,11 +75,7 @@ func (u *unanswering) wait(event api.Event) {
 // plugin under that name with the stub options newPlugin uses, plus extra.
 func startWorkerNRI(t *testing.T, handler *unanswering, extra ...stub.Option) (*adaptation.Adaptation, stub.Stub) {
 	t.Helper()
-	dir, err := os.MkdirTemp("", "nri-unanswered-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	dir := testutil.SocketDir(t)
 	socket := filepath.Join(dir, "nri.sock")
 	synced := make(chan struct{}, 2)
 	runtime, err := adaptation.New("containerd", "test",

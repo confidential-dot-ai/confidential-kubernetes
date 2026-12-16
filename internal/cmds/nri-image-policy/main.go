@@ -65,18 +65,10 @@ func startupSourceMode(cfg *config) string {
 	if cfg.PullEnabled() {
 		return "pull"
 	}
-
-	sources := make([]string, 0, 2)
 	if cfg.baseEnabled() {
-		sources = append(sources, "base")
+		return "base"
 	}
-	if len(cfg.Policy.LabelRules) > 0 {
-		sources = append(sources, "label_rules")
-	}
-	if len(sources) == 0 {
-		return "none"
-	}
-	return strings.Join(sources, "+")
+	return "none"
 }
 
 // Run executes the nri-image-policy binary under ctx. args is the slice of
@@ -267,6 +259,9 @@ func runConfigured(ctx context.Context, cfg *config, logger *slog.Logger, health
 	}
 	workers.Add(1)
 	go func() { defer workers.Done(); pluginErrCh <- plugin.runWithPodStarts(ctx, startListener) }()
+	// Started ahead of the allowlist pull: an unchecked stop waits for none.
+	workers.Add(1)
+	go func() { defer workers.Done(); plugin.retryUncheckedStops(ctx, uncheckedStopRetryInterval) }()
 
 	if cfg.injectsCredentialClients() {
 		socketPath := filepath.Join(cfg.WorkloadClaims.SocketDir, workloadclaims.SocketName)

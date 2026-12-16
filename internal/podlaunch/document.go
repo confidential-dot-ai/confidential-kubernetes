@@ -14,10 +14,8 @@ import (
 	"crypto/ecdsa"
 	"crypto/sha512"
 	"encoding/hex"
-	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
-	"os"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/util/validation"
@@ -27,6 +25,7 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/cmdsutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/readutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/registrymirror"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/strictjson"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/yamlutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/armtls"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/cdschain"
@@ -34,7 +33,7 @@ import (
 
 const (
 	SchemaVersion            = "c8s-launch/v2"
-	DefaultAttestationAPIURL = "http://127.0.0.1:8400"
+	DefaultAttestationAPIURL = armtls.NodeAttestationAPIURL
 	// Dir holds the root-only artifacts Stage writes for the guest services.
 	Dir               = "/run/confos/launch"
 	DefaultStagedPath = Dir + "/config.json"
@@ -215,26 +214,7 @@ func registerHex(s string) bool {
 func mustDecodeHex(s string) []byte { b, _ := hex.DecodeString(s); return b }
 
 func readBounded(path string, limit int64) ([]byte, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, fmt.Errorf("read %s: %w", path, err)
-	}
-	defer f.Close()
-	info, err := f.Stat()
-	if err != nil {
-		return nil, fmt.Errorf("stat %s: %w", path, err)
-	}
-	if !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > limit {
-		return nil, fmt.Errorf("%s must be a regular file containing 1..%d bytes", path, limit)
-	}
-	data, err := readutil.ReadAll(f, limit)
-	if err != nil {
-		return nil, fmt.Errorf("read %s: %w", path, err)
-	}
-	if len(data) == 0 {
-		return nil, fmt.Errorf("%s exceeded the bounded read", path)
-	}
-	return data, nil
+	return readutil.ReadRegularFile(path, limit)
 }
 
 // LoadStaged reads a root-owned boot artifact produced by Stage. It is not an
@@ -245,15 +225,12 @@ func LoadStaged(path string) (*Document, error) {
 	if err != nil {
 		return nil, err
 	}
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.DisallowUnknownFields()
 	var doc Document
-	if err := dec.Decode(&doc); err != nil {
+	if err := strictjson.Unmarshal(data, &doc); err != nil {
+		if errors.Is(err, strictjson.ErrTrailingData) {
+			return nil, fmt.Errorf("staged launch configuration contains trailing data")
+		}
 		return nil, fmt.Errorf("decode staged launch configuration: %w", err)
-	}
-	var extra any
-	if err := dec.Decode(&extra); err != io.EOF {
-		return nil, fmt.Errorf("staged launch configuration contains trailing data")
 	}
 	if err := doc.validate(); err != nil {
 		return nil, err

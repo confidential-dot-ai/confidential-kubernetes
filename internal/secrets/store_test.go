@@ -12,6 +12,13 @@ import (
 	"testing"
 )
 
+// pathCount reports how many paths s holds.
+func (s *MemoryStore) pathCount() int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return len(s.values)
+}
+
 // holderTotal returns the sum of the per-holder counts and the number of paths,
 // which the store must keep equal.
 func holderTotal(s *MemoryStore) (total, paths int) {
@@ -27,6 +34,45 @@ func TestMemoryStoreGetMissing(t *testing.T) {
 	s := NewMemoryStore(10, 9, 64)
 	if _, err := s.Get(context.Background(), "/nope"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("err = %v, want ErrNotFound", err)
+	}
+}
+
+// The condition is asked under the write lock, so no call reaches the store
+// between its answer and the value; a false answer stores and charges nothing.
+func TestMemoryStorePutIfAbsentWhile(t *testing.T) {
+	s := NewMemoryStore(4, 2, 64)
+	ctx := context.Background()
+	api := WorkloadHolder("api")
+	answer := func(inForce bool) func() bool {
+		return func() bool {
+			if s.mu.TryRLock() {
+				s.mu.RUnlock()
+				t.Error("the condition was asked outside the store's write lock")
+			}
+			return inForce
+		}
+	}
+	if held, err := s.PutIfAbsentWhile(ctx, "/a", []byte("first"), api, answer(false)); !errors.Is(err, ErrNotCurrent) || held.Exists {
+		t.Fatalf("a write whose condition failed: %+v, %v", held, err)
+	}
+	if _, err := s.Get(ctx, "/a"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("a write whose condition failed left a value: %v", err)
+	}
+	if top := s.TopHolders(1); len(top) != 0 {
+		t.Fatalf("a write whose condition failed charged a holder: %+v", top)
+	}
+	if held, err := s.PutIfAbsentWhile(ctx, "/a", []byte("first"), api, answer(true)); err != nil || held.Exists {
+		t.Fatalf("a write whose condition holds: %+v, %v", held, err)
+	}
+	if got, err := s.Get(ctx, "/a"); err != nil || string(got) != "first" {
+		t.Fatalf("stored %q, %v", got, err)
+	}
+	// A held path answers the condition before it answers held.
+	if _, err := s.PutIfAbsentWhile(ctx, "/a", []byte("second"), api, answer(false)); !errors.Is(err, ErrNotCurrent) {
+		t.Fatalf("a held path under a failed condition: %v", err)
+	}
+	if held, err := s.PutIfAbsentWhile(ctx, "/a", []byte("second"), api, answer(true)); err != nil || !held.Exists || held.Origin != OriginWorkload {
+		t.Fatalf("a held path: %+v, %v", held, err)
 	}
 }
 
@@ -108,8 +154,8 @@ func TestMemoryStorePutBounds(t *testing.T) {
 	if _, err := s.Put(ctx, "/a", []byte("new")); err != nil {
 		t.Fatalf("replacing an existing path at the ceiling: %v", err)
 	}
-	if s.Len() != 2 {
-		t.Fatalf("Len = %d, want 2", s.Len())
+	if s.pathCount() != 2 {
+		t.Fatalf("pathCount = %d, want 2", s.pathCount())
 	}
 }
 
@@ -158,8 +204,8 @@ func TestMemoryStoreBounds(t *testing.T) {
 	if _, held, err := s.PutIfAbsent(ctx, "/one", []byte("ok"), WorkloadHolder("a")); err != nil || !held.Exists {
 		t.Fatalf("existing path at the cap: held=%+v err=%v", held, err)
 	}
-	if s.Len() != 2 {
-		t.Fatalf("Len = %d, want 2", s.Len())
+	if s.pathCount() != 2 {
+		t.Fatalf("pathCount = %d, want 2", s.pathCount())
 	}
 }
 
@@ -186,8 +232,8 @@ func TestMemoryStoreHolderQuota(t *testing.T) {
 			t.Fatalf("%s = %q %v, want %q still stored", p, got, err, v)
 		}
 	}
-	if s.Len() != len(stored) {
-		t.Fatalf("Len = %d, want %d unchanged by a refusal", s.Len(), len(stored))
+	if s.pathCount() != len(stored) {
+		t.Fatalf("pathCount = %d, want %d unchanged by a refusal", s.pathCount(), len(stored))
 	}
 	// An existing path still resolves for a holder at its quota: it grows
 	// nothing.
@@ -289,8 +335,8 @@ func TestHolderQuotaAnswersBeforeTheCeiling(t *testing.T) {
 	if _, _, err := s.PutIfAbsent(ctx, "/web/1", []byte("ok"), web); err != nil {
 		t.Fatal(err)
 	}
-	if s.Len() != 3 {
-		t.Fatalf("Len = %d, want the ceiling reached as well as api's quota", s.Len())
+	if s.pathCount() != 3 {
+		t.Fatalf("pathCount = %d, want the ceiling reached as well as api's quota", s.pathCount())
 	}
 	if _, _, err := s.PutIfAbsent(ctx, "/api/3", []byte("ok"), api); !errors.Is(err, ErrHolderQuota) {
 		t.Fatalf("both bounds exceeded = %v, want ErrHolderQuota", err)

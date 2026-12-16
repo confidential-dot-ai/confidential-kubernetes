@@ -16,6 +16,8 @@ on:
       - Scan for vulnerabilities
       - security-gate
     types: [completed]
+    # Only queue entries; PR and push completions would start a run that skips.
+    branches: ['gh-readonly-queue/**']
 
 permissions: {}
 

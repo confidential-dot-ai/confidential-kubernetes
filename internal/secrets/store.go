@@ -15,6 +15,9 @@ import (
 // ErrNotFound reports a path the store does not hold.
 var ErrNotFound = errors.New("secrets: no such path")
 
+// ErrNotCurrent refuses a PutIfAbsentWhile whose condition no longer holds.
+var ErrNotCurrent = errors.New("secrets: the write's condition no longer holds")
+
 // ErrOperatorOnly is a workload write to a store that holds only the values
 // an operator writes: a Trust Authority replica set's.
 var ErrOperatorOnly = errors.New("a Trust Authority replica set generates no secret: the operator writes the value (c8s secrets put)")
@@ -88,6 +91,10 @@ type Store interface {
 	// path holds afterwards and what was already there. held.Exists reports that
 	// the write did not happen.
 	PutIfAbsent(ctx context.Context, path string, value []byte, by Holder) (current []byte, held Held, err error)
+	// PutIfAbsentWhile is PutIfAbsent under a condition. current is asked where
+	// no other call reads or writes the store before the value is in it; on
+	// false nothing is stored and the error is ErrNotCurrent.
+	PutIfAbsentWhile(ctx context.Context, path string, value []byte, by Holder, current func() bool) (held Held, err error)
 	// Put stores value at path, replacing anything already there, and reports
 	// what it displaced. The path is charged to OperatorHolder, whose only
 	// bound is the ceiling.
@@ -163,11 +170,25 @@ func (s *MemoryStore) Get(_ context.Context, path string) ([]byte, error) {
 }
 
 func (s *MemoryStore) PutIfAbsent(_ context.Context, path string, value []byte, by Holder) ([]byte, Held, error) {
+	return s.putIfAbsent(path, value, by, nil)
+}
+
+// PutIfAbsentWhile asks current under the write lock: a slow answer holds up
+// every other call for as long as it takes.
+func (s *MemoryStore) PutIfAbsentWhile(_ context.Context, path string, value []byte, by Holder, current func() bool) (Held, error) {
+	_, held, err := s.putIfAbsent(path, value, by, current)
+	return held, err
+}
+
+func (s *MemoryStore) putIfAbsent(path string, value []byte, by Holder, current func() bool) ([]byte, Held, error) {
 	if err := s.checkValue(value); err != nil {
 		return nil, Held{}, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if current != nil && !current() {
+		return nil, Held{}, ErrNotCurrent
+	}
 	if e, ok := s.values[path]; ok {
 		return append([]byte(nil), e.value...), Held{Exists: true, Origin: e.holder.origin}, nil
 	}
@@ -228,13 +249,6 @@ func (s *MemoryStore) checkRoomLocked(by Holder) error {
 		return fmt.Errorf("%w: store holds %d paths, limit is %d", ErrStoreFull, len(s.values), s.maxPaths)
 	}
 	return nil
-}
-
-// Len reports how many paths the store holds, for metrics and tests.
-func (s *MemoryStore) Len() int {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return len(s.values)
 }
 
 // HolderPaths is one holder's share of the store.

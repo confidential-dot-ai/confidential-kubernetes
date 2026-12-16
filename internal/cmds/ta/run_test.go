@@ -36,6 +36,7 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/allowlist"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/issuer"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/secrets"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil/certtest"
 	pkgallowlist "github.com/confidential-dot-ai/confidential-kubernetes/pkg/allowlist"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/armtls"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/operatorauth"
@@ -110,15 +111,7 @@ func TestNormalizeHTTPServerConfig_PreservesNonZero(t *testing.T) {
 // bundle pinning its public half, as a Trust Authority configuration carries it.
 func operatorKeyPair(t *testing.T) (*ecdsa.PrivateKey, []byte) {
 	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatalf("gen operator key: %v", err)
-	}
-	der, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
-	if err != nil {
-		t.Fatalf("marshal operator key: %v", err)
-	}
-	return key, pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der})
+	return certtest.NewOperatorKey(t)
 }
 
 // operatorKeysPEM is a PEM bundle with one EC public key.
@@ -902,11 +895,7 @@ func TestRun_SecretsOperatorTokenSpendsOnce(t *testing.T) {
 	client := armTLSClient(nil)
 	startRunServerOn(t, cfg, base, client)
 
-	der, err := x509.MarshalPKCS8PrivateKey(operatorKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	signer, err := operatorauth.NewSignerFromKeyPEM(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}))
+	signer, err := operatorauth.NewSigner(operatorKey)
 	if err != nil {
 		t.Fatal(err)
 	}

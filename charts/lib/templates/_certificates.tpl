@@ -3,7 +3,7 @@
 {{- define "c8s.getCertContainers" -}}
 {{- $root := .root -}}
 {{- $certOut := include "c8s.certFile" $root -}}
-{{- $security := include "c8s.getCertSecurityContext" (dict
+{{- $security := include "c8s.hardenedSecurityContext" (dict
   "runAsUser" (include "c8s.credentialsUID" $root)
   "runAsGroup" (include "c8s.credentialsUID" $root)
 ) -}}
@@ -70,15 +70,9 @@
     {{- $security | nindent 4 }}
 {{- end -}}
 
-{{- define "c8s.getCertSecurityContext" -}}
-allowPrivilegeEscalation: false
-readOnlyRootFilesystem: true
-runAsNonRoot: true
-runAsUser: {{ .runAsUser }}
-runAsGroup: {{ .runAsGroup }}
-capabilities:
-  drop:
-    - ALL
-seccompProfile:
-  type: RuntimeDefault
+{{- define "c8s.certVolume" -}}
+- name: c8s-certs
+  emptyDir:
+    medium: Memory
+    sizeLimit: 1Mi
 {{- end -}}

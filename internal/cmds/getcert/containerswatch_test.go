@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/allowlistclient"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/attestclient"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/workloadclaims"
@@ -87,7 +88,7 @@ func TestNoContainersWatchWithoutANodeInventory(t *testing.T) {
 // package's inventory at it.
 func serveContainersVersion(t *testing.T, version func() string) {
 	t.Helper()
-	sock := filepath.Join(t.TempDir(), "inv.sock")
+	sock := filepath.Join(testutil.SocketDir(t), "inv.sock")
 	l, err := net.Listen("unix", sock)
 	if err != nil {
 		t.Fatal(err)

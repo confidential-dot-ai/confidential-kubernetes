@@ -7,9 +7,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
-	"crypto/x509"
 	"crypto/x509/pkix"
-	"encoding/pem"
 	"fmt"
 	"io"
 	"os"
@@ -24,11 +22,12 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/clientcmd"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
-	certutil "k8s.io/client-go/util/cert"
+	k8scert "k8s.io/client-go/util/cert"
 	"k8s.io/client-go/util/certificate/csr"
 	"k8s.io/client-go/util/keyutil"
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/fileutil"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/certutil"
 )
 
 // operatorUser is the user c8s's operator authenticates as, beside the
@@ -206,7 +205,7 @@ func issueClientCertificate(ctx context.Context, client kubernetes.Interface, us
 	if err != nil {
 		return nil, nil, err
 	}
-	request, err := certutil.MakeCSR(key, &pkix.Name{CommonName: user}, nil, nil)
+	request, err := k8scert.MakeCSR(key, &pkix.Name{CommonName: user}, nil, nil)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -251,14 +250,11 @@ func issueClientCertificate(ctx context.Context, client kubernetes.Interface, us
 
 // checkIssued holds an issued certificate to the key and user requested.
 func checkIssued(certPEM []byte, key *ecdsa.PrivateKey, user string) error {
-	block, _ := pem.Decode(certPEM)
-	if block == nil {
-		return fmt.Errorf("the signer issued no PEM certificate")
-	}
-	cert, err := x509.ParseCertificate(block.Bytes)
+	certs, err := certutil.ParsePEMCertificates(certPEM)
 	if err != nil {
-		return err
+		return fmt.Errorf("the signer did not issue a valid PEM certificate: %w", err)
 	}
+	cert := certs[0]
 	if pub, ok := cert.PublicKey.(*ecdsa.PublicKey); !ok || !pub.Equal(&key.PublicKey) {
 		return fmt.Errorf("the signer issued a certificate for another key")
 	}

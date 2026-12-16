@@ -2,7 +2,6 @@ package volumed
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -13,6 +12,7 @@ import (
 	"time"
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/volume"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/strictjson"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/workloadclaims"
 )
 
@@ -118,15 +118,18 @@ func (s *Server) handleOpen(w http.ResponseWriter, r *http.Request) {
 	peer := workloadclaims.PeerFromConn(conn)
 	defer peer.Close()
 
-	var req OpenRequest
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxRequestBytes))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&req); err != nil {
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxRequestBytes))
+	if err != nil {
 		http.Error(w, "invalid request body", http.StatusBadRequest)
 		return
 	}
-	if dec.Decode(new(any)) != io.EOF {
-		http.Error(w, "invalid trailing data", http.StatusBadRequest)
+	var req OpenRequest
+	if err := strictjson.Unmarshal(body, &req); err != nil {
+		if errors.Is(err, strictjson.ErrTrailingData) {
+			http.Error(w, "invalid trailing data", http.StatusBadRequest)
+			return
+		}
+		http.Error(w, "invalid request body", http.StatusBadRequest)
 		return
 	}
 

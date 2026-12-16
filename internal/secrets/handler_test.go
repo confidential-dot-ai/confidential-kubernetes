@@ -29,6 +29,20 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/workloadclaims"
 )
 
+// signerPublicKey parses the ECDSA public key from a signer's PKIX DER.
+func signerPublicKey(t *testing.T, s *workloadclaims.SandboxTokenSigner) *ecdsa.PublicKey {
+	t.Helper()
+	pubAny, err := x509.ParsePKIXPublicKey(s.PublicKeyDER())
+	if err != nil {
+		t.Fatalf("parse signer public key: %v", err)
+	}
+	pub, ok := pubAny.(*ecdsa.PublicKey)
+	if !ok {
+		t.Fatalf("signer public key = %T, want *ecdsa.PublicKey", pubAny)
+	}
+	return pub
+}
+
 const (
 	testSandbox = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	// testSandbox2 runs the same containers as testSandbox, so it matches the
@@ -251,7 +265,7 @@ func newHarness(t *testing.T) *harness {
 		},
 	}}
 	inv := &fakeInventory{
-		keys: map[string]*ecdsa.PublicKey{testHost: signer.PublicKey()},
+		keys: map[string]*ecdsa.PublicKey{testHost: signerPublicKey(t, signer)},
 		containers: []workloadclaims.SandboxContainer{
 			{Digest: testAppImg, Argv: []string{"/serve"}},
 			{Digest: testAppImg2, Argv: []string{"/metrics"}},
@@ -877,8 +891,8 @@ func TestQuotaIsPerWorkloadNotPerSandbox(t *testing.T) {
 	if w.Code != http.StatusInsufficientStorage {
 		t.Fatalf("POST from a second sandbox of the same workload = %d, want 507", w.Code)
 	}
-	if hn.store.Len() != 1 {
-		t.Fatalf("store holds %d paths, want 1", hn.store.Len())
+	if hn.store.pathCount() != 1 {
+		t.Fatalf("store holds %d paths, want 1", hn.store.pathCount())
 	}
 }
 
@@ -907,8 +921,8 @@ func TestCeilingRefusesAWorkloadUnderItsQuota(t *testing.T) {
 	if code := errorCode(t, w); code != types.ErrorCodeSecretStoreFull {
 		t.Fatalf("error code = %q, want %q", code, types.ErrorCodeSecretStoreFull)
 	}
-	if hn.store.Len() != 7 {
-		t.Fatalf("store holds %d paths after a refusal, want the 7 it started with", hn.store.Len())
+	if hn.store.pathCount() != 7 {
+		t.Fatalf("store holds %d paths after a refusal, want the 7 it started with", hn.store.pathCount())
 	}
 
 	want := []loggedHolder{

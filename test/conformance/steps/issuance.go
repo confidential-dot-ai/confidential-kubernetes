@@ -52,7 +52,6 @@ func registerIssuance(sc *godog.ScenarioContext) {
 	sc.Step(`^it does not chain to the mesh CA the Trust Authority now serves$`, leafDoesNotChainToServedCA)
 	sc.Step(`^its matched workload records the version of the served allowlist$`, matchedRecordsVersion)
 	sc.Step(`^its matched workload records the digest of the served allowlist$`, matchedRecordsDigest)
-	sc.Step(`^both containers of "([^"]*)" hold the same leaf$`, containersShareLeaf)
 	sc.Step(`^the leaf "([^"]*)" holds carries the address of "([^"]*)" as an IP SAN$`, leafIPSAN)
 	sc.Step(`^a relying party holds the mesh CA$`, relyingPartyHoldsMeshCA)
 	sc.Step(`^the relying party holds the served allowlist$`, relyingPartyHoldsAllowlist)
@@ -61,7 +60,6 @@ func registerIssuance(sc *godog.ScenarioContext) {
 	sc.Step(`^the relying party verifies the leaf "([^"]*)" holds$`, relyingPartyVerifies)
 	sc.Step(`^the relying party (accepts|rejects) that leaf$`, relyingPartyVerdict)
 	sc.Step(`^the Trust Authority pins launch digests$`, taPinsDigests)
-	sc.Step(`^the Trust Authority has an empty pin set$`, taEmptyPins)
 	sc.Step(`^IP SAN binding is (on|off)$`, ipSANBinding)
 	sc.Step(`^the configured node address range of the Trust Authority covers no node$`, inventoryRangeCoversNoNode)
 	sc.Step(`^the sandbox inventory on node "([^"]*)" restarts$`, inventoryRestarts)
@@ -201,13 +199,12 @@ func carriesWorkloadID(ctx context.Context, name string) error {
 	return nil
 }
 
-// certFile reads a file of the pod's certificate volume, through the named
-// container when given; nil while absent.
-func (w *world) certFile(p *pod, file string, container ...string) ([]byte, error) {
+// certFile reads a file of the pod's certificate volume; nil while absent.
+func (w *world) certFile(p *pod, file string) ([]byte, error) {
 	if !p.deployed {
 		return nil, fmt.Errorf("pod %q has not been deployed", p.name)
 	}
-	out, err := w.be.call("pod_cert_file", append([]string{p.namespace, p.name, file}, container...)...)
+	out, err := w.be.call("pod_cert_file", p.namespace, p.name, file)
 	if err != nil {
 		return nil, err
 	}
@@ -712,57 +709,6 @@ func matchedRecordsDigest(ctx context.Context) error {
 	return nil
 }
 
-// containersShareLeaf reads the chain through every container of the pod
-// and compares, until the reads agree: a renewal between two reads is not a
-// disagreement.
-func containersShareLeaf(ctx context.Context, name string) error {
-	w := getWorld(ctx)
-	p, err := w.injectedPod(name)
-	if err != nil {
-		return err
-	}
-	if len(p.containers) < 2 {
-		return fmt.Errorf("%q has one container", name)
-	}
-	out, err := kubectl(nil, "-n", p.namespace, "get", "pod", p.name, "-o", "jsonpath={.spec.containers[*].name}")
-	if err != nil {
-		return err
-	}
-	containers := strings.Fields(out)
-	var missing, differing string
-	same, err := poll(observe, func() (bool, error) {
-		var first []byte
-		missing, differing = "", ""
-		for i, container := range containers {
-			raw, err := w.certFile(p, "tls.crt", container)
-			if err != nil {
-				return false, err
-			}
-			if raw == nil {
-				missing = container
-				return false, nil
-			}
-			if i == 0 {
-				first = raw
-			} else if !bytes.Equal(first, raw) {
-				differing = container
-				return false, nil
-			}
-		}
-		return true, nil
-	})
-	if err != nil {
-		return err
-	}
-	if missing != "" {
-		return fmt.Errorf("container %s of %q holds no chain after %s", missing, name, observe)
-	}
-	if !same {
-		return fmt.Errorf("container %s of %q holds a different chain than its first container after %s", differing, name, observe)
-	}
-	return nil
-}
-
 func leafIPSAN(ctx context.Context, name, addressOf string) error {
 	w := getWorld(ctx)
 	l, err := w.leafOf(name)
@@ -902,10 +848,6 @@ func taPinsDigests(ctx context.Context) error {
 		return skipf("the Trust Authority pins no launch digests here")
 	}
 	return nil
-}
-
-func taEmptyPins(ctx context.Context) error {
-	return getWorld(ctx).reconfigure("pins", "none")
 }
 
 // ipSANBinding turns the Trust Authority's --san-validation on or off, restarting it

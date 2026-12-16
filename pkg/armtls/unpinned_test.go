@@ -35,7 +35,7 @@ func pinnedStub(t *testing.T) *mockapi.Stub {
 // floor narrow a guest a launch measurement or image pin already named, so on
 // their own they admit any attested TEE.
 func TestEvidencePathsRefuseAnUnpinnedPolicy(t *testing.T) {
-	key, att, cert := testAttestedCert(t, nil)
+	_, _, cert := testAttestedCert(t, nil)
 	paths := map[string]func(*VerifyPolicy) error{
 		"NewClientTLSConfig": func(policy *VerifyPolicy) error {
 			_, _, err := NewClientTLSConfig(&ClientConfig{Policy: policy})
@@ -49,10 +49,6 @@ func TestEvidencePathsRefuseAnUnpinnedPolicy(t *testing.T) {
 		},
 		"VerifyCert": func(policy *VerifyPolicy) error {
 			_, err := VerifyCert(cert, policy, nil)
-			return err
-		},
-		"VerifyAttestation": func(policy *VerifyPolicy) error {
-			_, err := VerifyAttestation(&key.PublicKey, att, policy, nil)
 			return err
 		},
 	}

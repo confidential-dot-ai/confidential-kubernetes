@@ -13,6 +13,7 @@ import (
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/worker"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/allowlist"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/workloadclaims"
 )
 
 // A pod's injected containers take their platform role from the component set
@@ -54,7 +55,7 @@ func TestComponentEntriesAdmitTheInjectedArgv(t *testing.T) {
 		entrypoint []string
 		container  string
 	}{
-		{"c8s-mesh-endpoint", meshRole, meshImageDigest, meshEntrypoint, reservedMeshContainerName},
+		{"c8s-mesh-endpoint", meshRole, meshImageDigest, meshEntrypoint, workloadclaims.MeshContainerName},
 		{"c8s-get-cert", credentialRole, operatorImageDigest, operatorEntrypoint, reservedCertContainerName},
 		{"c8s-probe-file", credentialRole, operatorImageDigest, operatorEntrypoint, reservedCertWaitContainerName},
 		{"c8s-get-secret", credentialRole, operatorImageDigest, operatorEntrypoint, reservedSecretContainerName},
@@ -88,7 +89,7 @@ func TestComponentEntriesAdmitTheInjectedArgv(t *testing.T) {
 // pins the mounts it takes the role with, not only its argv.
 func TestMeshEntryPinsTheInjectedMounts(t *testing.T) {
 	entry := componentEntries(t)["c8s-mesh-endpoint"].Containers[0]
-	mesh := containerNamed(injectedPod(t), reservedMeshContainerName)
+	mesh := containerNamed(injectedPod(t), workloadclaims.MeshContainerName)
 	want := make([]allowlist.MountRule, 0, len(mesh.VolumeMounts))
 	for _, mount := range mesh.VolumeMounts {
 		want = append(want, allowlist.MountRule{

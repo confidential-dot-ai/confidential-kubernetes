@@ -4,9 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"time"
+
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/readutil"
 )
 
 // maxPolicyBytes bounds one fetched policy object or signature.
@@ -38,12 +39,12 @@ func fetchPolicy(ctx context.Context, client *http.Client, url string) ([]byte, 
 	defer resp.Body.Close()
 	switch resp.StatusCode {
 	case http.StatusOK:
-		body, err := io.ReadAll(io.LimitReader(resp.Body, maxPolicyBytes+1))
+		body, err := readutil.ReadAll(resp.Body, maxPolicyBytes)
+		if errors.Is(err, readutil.ErrTooLarge) {
+			return nil, fmt.Errorf("response exceeds %d bytes", maxPolicyBytes)
+		}
 		if err != nil {
 			return nil, &connectError{err}
-		}
-		if len(body) > maxPolicyBytes {
-			return nil, fmt.Errorf("response exceeds %d bytes", maxPolicyBytes)
 		}
 		return body, nil
 	case http.StatusNotFound:

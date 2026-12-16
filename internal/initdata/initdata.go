@@ -115,21 +115,8 @@ func holdToFamily(algorithm string, family teetypes.Family) error {
 	return nil
 }
 
-// Check refuses a launch file a pin embeds that a Trust Authority of an
-// earlier release serves and one of this release does not: an initdata
-// document with no agent policy.
-//
-// INVARIANT: a pin reader need not repeat what a Trust Authority refuses at
-// start with or without this check. A configuration is at most the cap and
-// carries its schema, so no evidence matches a pin on a larger file or on
-// bytes that are no configuration, and neither is parsed here. The cap and
-// the family are held because the read yields them.
-func Check(launchFile []byte, family teetypes.Family) error {
-	_, err := checked(launchFile, family)
-	return err
-}
-
-// checked is Check, returning the configuration the launch file carries.
+// checked bounds launchFile to MaxSize and reads the configuration it carries
+// for family.
 func checked(launchFile []byte, family teetypes.Family) ([]byte, error) {
 	if len(launchFile) > MaxSize {
 		return nil, fmt.Errorf("launch file is %d bytes, over the %d one may be", len(launchFile), MaxSize)
@@ -140,10 +127,11 @@ func checked(launchFile []byte, family teetypes.Family) ([]byte, error) {
 // ConfigSchema is the schema a Trust Authority configuration declares.
 const ConfigSchema = "c8s-ta/v1"
 
-// CheckTrustAuthority is [Check] for a pin that names a Trust Authority and
-// nothing else: its launch file must also carry a configuration of the Trust
-// Authority's schema, so a pin on other bytes is refused before anything is
-// signed or written against it. The configuration is not otherwise parsed.
+// CheckTrustAuthority checks a launch file for a pin that names a Trust
+// Authority: it enforces MaxSize, checks the family digest and agent policy
+// when the launch file is an initdata document, and requires the carried
+// configuration to declare ConfigSchema. It does not parse the configuration
+// further.
 func CheckTrustAuthority(launchFile []byte, family teetypes.Family) error {
 	configuration, err := checked(launchFile, family)
 	if err != nil {
@@ -167,10 +155,10 @@ func CheckTrustAuthority(launchFile []byte, family teetypes.Family) error {
 	return nil
 }
 
-// CheckIfTrustAuthority is [Check] for a launch file that is an initdata
-// document carrying a Trust Authority configuration entry, and passes any
-// other. Another guest's launch file may be any bytes, a TOML document with a
-// data table included, and is held to none of these rules.
+// CheckIfTrustAuthority enforces the family digest and agent policy on a launch
+// file that is an initdata document carrying a Trust Authority configuration
+// entry, and passes any other. Another guest's launch file may be any bytes, a
+// TOML document with a data table included, and is not held to these rules.
 //
 // A file over the size cap is not decoded and passes: no Trust Authority
 // reads a document that large as initdata.

@@ -5,12 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/confidential-dot-ai/attestation-go/refvalues"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/readutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/strictjson"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/armtls"
 )
@@ -90,12 +90,12 @@ func (c *Checker) fetchPolicy(ctx context.Context) (refvalues.ReferenceValues, e
 	if response.StatusCode != http.StatusOK {
 		return values, fmt.Errorf("fetch worker policy: HTTP %d", response.StatusCode)
 	}
-	body, err := io.ReadAll(io.LimitReader(response.Body, maxPolicyBytes+1))
+	body, err := readutil.ReadAll(response.Body, maxPolicyBytes)
+	if errors.Is(err, readutil.ErrTooLarge) {
+		return values, fmt.Errorf("worker policy exceeds %d bytes", maxPolicyBytes)
+	}
 	if err != nil {
 		return values, err
-	}
-	if len(body) > maxPolicyBytes {
-		return values, fmt.Errorf("worker policy exceeds %d bytes", maxPolicyBytes)
 	}
 	if err := strictjson.Validate(body); err != nil {
 		return values, err

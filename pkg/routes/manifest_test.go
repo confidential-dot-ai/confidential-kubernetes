@@ -1,19 +1,15 @@
 package routes
 
 import (
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"crypto/x509"
-	"crypto/x509/pkix"
 	"encoding/hex"
 	"encoding/json"
-	"encoding/pem"
-	"math/big"
 	"os"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil/certtest"
 )
 
 // goldenDigest is the SHA-256 of testdata/example.json, the §5 example with
@@ -27,40 +23,6 @@ func readExample(t testing.TB) []byte {
 		t.Fatal(err)
 	}
 	return b
-}
-
-// newCA returns a self-signed CA certificate for key, or for a fresh key
-// when key is nil.
-func newCA(t testing.TB, key *ecdsa.PrivateKey) (string, *x509.Certificate, *ecdsa.PrivateKey) {
-	t.Helper()
-	if key == nil {
-		var err error
-		if key, err = ecdsa.GenerateKey(elliptic.P256(), rand.Reader); err != nil {
-			t.Fatal(err)
-		}
-	}
-	serial, err := rand.Int(rand.Reader, big.NewInt(1<<62))
-	if err != nil {
-		t.Fatal(err)
-	}
-	tmpl := &x509.Certificate{
-		SerialNumber:          serial,
-		Subject:               pkix.Name{CommonName: "test CA"},
-		NotBefore:             time.Now().Add(-time.Hour),
-		NotAfter:              time.Now().Add(time.Hour),
-		IsCA:                  true,
-		BasicConstraintsValid: true,
-		KeyUsage:              x509.KeyUsageCertSign,
-	}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cert, err := x509.ParseCertificate(der)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})), cert, key
 }
 
 // baseManifest returns a valid manifest as a JSON tree that tests edit.
@@ -154,7 +116,7 @@ func TestDigestExactBytes(t *testing.T) {
 }
 
 func TestParseAccepts(t *testing.T) {
-	ca, _, _ := newCA(t, nil)
+	ca := string(certtest.NewCA(t, "test CA").PEM)
 	tests := []struct {
 		name string
 		edit func(m map[string]any)
@@ -182,7 +144,7 @@ func TestParseAccepts(t *testing.T) {
 		{"D7 IPv6 address", func(m map[string]any) { backendOf(m, 0)["address"] = "[fd00::1]:443" }},
 		{"D7 mixed-case server name", func(m map[string]any) { backendOf(m, 1)["serverName"] = "Admin.Ops.svc" }},
 		{"D7 two anchors", func(m map[string]any) {
-			other, _, _ := newCA(t, nil)
+			other := string(certtest.NewCA(t, "test CA").PEM)
 			backendOf(m, 1)["ca"] = ca + "\n" + other + "\n"
 		}},
 		{"D8 same path, other match", func(m map[string]any) {
@@ -207,7 +169,7 @@ func TestParseAccepts(t *testing.T) {
 }
 
 func TestParseRejects(t *testing.T) {
-	ca, _, _ := newCA(t, nil)
+	ca := string(certtest.NewCA(t, "test CA").PEM)
 	certBody := strings.TrimSuffix(strings.TrimPrefix(ca, "-----BEGIN CERTIFICATE-----\n"), "-----END CERTIFICATE-----\n")
 	setHost := func(name string) func(m map[string]any) {
 		return func(m map[string]any) { m["hosts"] = map[string]any{name: hostOf(m)} }
@@ -370,10 +332,11 @@ func TestParseRejects(t *testing.T) {
 }
 
 func TestCheckAnchorsExclude(t *testing.T) {
-	ca, caCert, caKey := newCA(t, nil)
-	_, otherCert, _ := newCA(t, nil)
-	_, reissued, _ := newCA(t, caKey)
-	m, err := Parse(encode(t, baseManifest(ca)))
+	ca := certtest.NewCA(t, "test CA")
+	other := certtest.NewCA(t, "test CA")
+	now := time.Now()
+	reissued := ca.Renew(t, now.Add(-time.Hour), now.Add(time.Hour))
+	m, err := Parse(encode(t, baseManifest(string(ca.PEM))))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -383,9 +346,9 @@ func TestCheckAnchorsExclude(t *testing.T) {
 		wantErr  bool
 	}{
 		{"no exclusions", nil, false},
-		{"other CA", []*x509.Certificate{otherCert}, false},
-		{"same certificate", []*x509.Certificate{otherCert, caCert}, true},
-		{"same key, other certificate", []*x509.Certificate{reissued}, true},
+		{"other CA", []*x509.Certificate{other.Cert}, false},
+		{"same certificate", []*x509.Certificate{other.Cert, ca.Cert}, true},
+		{"same key, other certificate", []*x509.Certificate{reissued.Cert}, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -397,38 +360,15 @@ func TestCheckAnchorsExclude(t *testing.T) {
 	}
 
 	t.Run("intermediate issued by an excluded CA", func(t *testing.T) {
-		m, err := Parse(encode(t, baseManifest(newIntermediate(t, caCert, caKey))))
+		inter := ca.IssueIntermediate(t, "test intermediate CA")
+		m, err := Parse(encode(t, baseManifest(string(inter.PEM))))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := m.CheckAnchorsExclude([]*x509.Certificate{caCert}); err == nil || !strings.Contains(err.Error(), "issued by excluded CA") {
+		if err := m.CheckAnchorsExclude([]*x509.Certificate{ca.Cert}); err == nil || !strings.Contains(err.Error(), "issued by excluded CA") {
 			t.Errorf("CheckAnchorsExclude(root of ca) = %v, want error containing %q", err, "issued by excluded CA")
 		}
 	})
-}
-
-// newIntermediate returns an intermediate CA certificate, with a fresh key,
-// that parent and parentKey issued.
-func newIntermediate(t *testing.T, parent *x509.Certificate, parentKey *ecdsa.PrivateKey) string {
-	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tmpl := &x509.Certificate{
-		SerialNumber:          big.NewInt(2),
-		Subject:               pkix.Name{CommonName: "test intermediate CA"},
-		NotBefore:             time.Now().Add(-time.Hour),
-		NotAfter:              time.Now().Add(time.Hour),
-		IsCA:                  true,
-		BasicConstraintsValid: true,
-		KeyUsage:              x509.KeyUsageCertSign,
-	}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, parent, &key.PublicKey, parentKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
 }
 
 func FuzzParse(f *testing.F) {
@@ -491,5 +431,14 @@ func TestParseTimestampLeapSecond(t *testing.T) {
 		} else if err != nil || !got.Equal(tt.want) {
 			t.Errorf("parseTimestamp(%q) = %v, %v; want %v", tt.in, got, err, tt.want)
 		}
+	}
+}
+
+func TestParseAcceptsIndentedRouteAnchors(t *testing.T) {
+	ca1 := string(certtest.NewCA(t, "test CA").PEM)
+	ca2 := string(certtest.NewCA(t, "test CA").PEM)
+	m := baseManifest(" " + ca1 + "\n\t" + ca2 + " ")
+	if _, err := Parse(encode(t, m)); err != nil {
+		t.Fatalf("Parse rejected indented CA anchors allowed in v1 manifests: %v", err)
 	}
 }

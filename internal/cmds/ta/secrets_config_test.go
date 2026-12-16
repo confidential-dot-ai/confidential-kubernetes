@@ -59,8 +59,11 @@ func TestNewSecretsStoreCarriesEachBound(t *testing.T) {
 	if _, _, err := s.PutIfAbsent(ctx, "/api/big", make([]byte, 9), api); err == nil {
 		t.Fatal("a 9-byte value was stored under --secrets-max-value-bytes=8")
 	}
-	if s.Len() != 0 {
-		t.Fatalf("store holds %d paths after a refused value, want 0", s.Len())
+	if _, err := s.Get(ctx, "/api/big"); !errors.Is(err, secrets.ErrNotFound) {
+		t.Fatalf("Get(/api/big) after refused value = %v, want ErrNotFound", err)
+	}
+	if holders := s.TopHolders(1); len(holders) != 0 {
+		t.Fatalf("store holds paths after a refused value: %v", holders)
 	}
 
 	for _, p := range []string{"/api/1", "/api/2"} {

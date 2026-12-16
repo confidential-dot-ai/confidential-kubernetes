@@ -13,7 +13,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -27,6 +26,7 @@ import (
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/issuer"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil/certtest"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/armtls"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/certutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/operatorauth"
@@ -70,32 +70,16 @@ func newCA(t testing.TB, cn string) *issuer.CA {
 // newIntermediate returns a CA that parent issued.
 func newIntermediate(t testing.TB, parent *issuer.CA, cn string) *issuer.CA {
 	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	serial, err := certutil.GenerateSerial()
-	if err != nil {
-		t.Fatal(err)
-	}
-	tmpl := certutil.NewCATemplate(serial, cn, time.Now().Add(time.Hour))
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, parent.Cert, &key.PublicKey, parent.Key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cert, err := x509.ParseCertificate(der)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return &issuer.CA{Cert: cert, Key: key}
+	inter := (&certtest.CA{Cert: parent.Cert, Key: parent.Key}).IssueIntermediate(t, cn)
+	return &issuer.CA{Cert: inter.Cert, Key: inter.Key}
 }
 
 func caPEM(cas ...*issuer.CA) string {
-	var b bytes.Buffer
-	for _, ca := range cas {
-		b.Write(certutil.EncodeCertPEM(ca.Cert.Raw))
+	ders := make([][]byte, len(cas))
+	for i, ca := range cas {
+		ders[i] = ca.Cert.Raw
 	}
-	return b.String()
+	return string(certtest.PEMCerts(ders...))
 }
 
 // testSandboxID is the workload instance a member leaf names.
@@ -288,15 +272,8 @@ type operator struct {
 
 func newOperator(t testing.TB) operator {
 	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	keyPEM, err := certutil.MarshalECKeyPEM(key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	signer, err := operatorauth.NewSignerFromKeyPEM(keyPEM)
+	key, _ := certtest.NewOperatorKey(t)
+	signer, err := operatorauth.NewSigner(key)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -414,22 +391,10 @@ func newFixture(t testing.TB) *fixture {
 // does not parse.
 func damagedStampLeaf(t testing.TB) tls.Certificate {
 	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tmpl := &x509.Certificate{
-		SerialNumber:    big.NewInt(1),
-		Subject:         pkix.Name{CommonName: "router"},
-		NotBefore:       time.Now().Add(-time.Minute),
-		NotAfter:        time.Now().Add(time.Hour),
+	return certtest.NewSelfSignedLeaf(t, certtest.LeafSpec{
+		CommonName:      "router",
 		ExtraExtensions: []pkix.Extension{{Id: armtls.OIDMatchedWorkload, Value: []byte{0x05, 0x00}}},
-	}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
+	}).TLS()
 }
 
 // renew publishes leaf as the router's own, with the fixture's mesh CA.

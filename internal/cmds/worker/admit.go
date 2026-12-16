@@ -245,6 +245,7 @@ func (a Admission) Report(w io.Writer) error {
 		imageCache = "host disk, encrypted without integrity protection"
 	}
 	fact("image cache", imageCache)
+	fact("NVIDIA GPU models", nvidiaGPUModelsFact(a.document.NVIDIAGPUModels))
 	set, err := refvalues.Parse(a.Nodes)
 	if err != nil {
 		return err
@@ -259,4 +260,20 @@ func (a Admission) Report(w io.Writer) error {
 	}
 	_, err = io.WriteString(w, b.String())
 	return err
+}
+
+// nvidiaGPUModelsFact quotes each model in ASCII, so the confirmation shows
+// every byte a GPU's attested model must match.
+func nvidiaGPUModelsFact(models *[]string) string {
+	if models == nil {
+		return "not set: the image's GPU checks apply"
+	}
+	if len(*models) == 0 {
+		return "none: refuses any NVIDIA device"
+	}
+	quoted := make([]string, len(*models))
+	for i, model := range *models {
+		quoted[i] = strconv.QuoteToASCII(model)
+	}
+	return strings.Join(quoted, ", ")
 }

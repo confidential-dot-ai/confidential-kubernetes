@@ -1,14 +1,17 @@
 package secrets
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -23,6 +26,9 @@ type failingStore struct{ err error }
 func (f failingStore) Get(context.Context, string) ([]byte, error) { return nil, f.err }
 func (f failingStore) PutIfAbsent(context.Context, string, []byte, Holder) ([]byte, Held, error) {
 	return nil, Held{}, f.err
+}
+func (f failingStore) PutIfAbsentWhile(context.Context, string, []byte, Holder, func() bool) (Held, error) {
+	return Held{}, f.err
 }
 func (f failingStore) Put(context.Context, string, []byte) (Held, error) {
 	return Held{}, f.err
@@ -151,9 +157,9 @@ func TestReleaseWithoutABindingAsksTheTokensInventory(t *testing.T) {
 		}
 		// 203.0.113.5 answers with the token's key but is outside the bound;
 		// 10.0.0.9 is inside it but answers with another key.
-		hn.inv.keys[host] = signer.PublicKey()
+		hn.inv.keys[host] = signerPublicKey(t, signer)
 		if host == "10.0.0.9" {
-			hn.inv.keys[host] = other.PublicKey()
+			hn.inv.keys[host] = signerPublicKey(t, other)
 		}
 		nonce := []byte("nonce-" + host)
 		token := mintToken(t, signer, testSandbox, hn.leaf.PublicKey, nonce)
@@ -424,6 +430,28 @@ func TestCreateRefusedWhenTheNodeImagesChangeDuringTheRequest(t *testing.T) {
 	}
 }
 
+// A grant that leaves force after the handler's own check creates nothing:
+// the store asks once more as it writes, and charges no holder.
+func TestCreateRefusedWhenTheAllowlistChangesAsTheStoreWrites(t *testing.T) {
+	hn := newHarness(t)
+	al, err := hn.h.Policy.Allowlist()
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := *al
+	hn.h.Policy = &changingPolicy{als: []*pkgallowlist.Allowlist{al, al, &next}}
+	w := do(hn.h, hn.request(t, http.MethodPost, "/api/db"))
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("create across an allowlist change at the write = %d, want 503: %s", w.Code, w.Body)
+	}
+	if _, err := hn.store.Get(context.Background(), "/api/db"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("the refused create left the path readable: %v", err)
+	}
+	if top := hn.store.TopHolders(1); len(top) != 0 {
+		t.Fatalf("the refused create charged a holder: %+v", top)
+	}
+}
+
 // A path that is gone after the allowlist changed answers the change, not a
 // missing secret: the caller asks again instead of creating one.
 func TestMissingSecretAcrossAnAllowlistChangeAsksAgain(t *testing.T) {
@@ -436,5 +464,51 @@ func TestMissingSecretAcrossAnAllowlistChangeAsksAgain(t *testing.T) {
 	hn.h.Policy = &changingPolicy{als: []*pkgallowlist.Allowlist{al, &next}}
 	if w := do(hn.h, hn.request(t, http.MethodGet, "/api/db")); w.Code != http.StatusServiceUnavailable {
 		t.Fatalf("a missing secret across an allowlist change = %d, want 503: %s", w.Code, w.Body)
+	}
+}
+
+func TestTokenHeaderRejectsStrictJSONViolations(t *testing.T) {
+	tokenField := []byte(`"token":`)
+	for _, tc := range []struct {
+		name   string
+		mutate func([]byte) []byte
+	}{
+		{
+			name:   "trailing document",
+			mutate: func(valid []byte) []byte { return slices.Concat(valid, []byte("{}")) },
+		},
+		{
+			name: "duplicate key",
+			mutate: func(valid []byte) []byte {
+				dup := bytes.Replace(valid, tokenField, []byte(`"token":"AA==","token":`), 1)
+				if !json.Valid(dup) {
+					t.Fatalf("duplicate-key token fixture is not valid JSON: %s", dup)
+				}
+				return dup
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hn := newHarness(t)
+			r := hn.request(t, http.MethodGet, "/api/db")
+			rawHeader, ok := strings.CutPrefix(r.Header.Get("Authorization"), AuthScheme)
+			if !ok {
+				t.Fatalf("unexpected Authorization header %q", r.Header.Get("Authorization"))
+			}
+			validToken, err := base64.StdEncoding.DecodeString(rawHeader)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Contains(validToken, tokenField) {
+				t.Fatalf("encoded token %s does not contain %s", validToken, tokenField)
+			}
+			r.Header.Set("Authorization", AuthScheme+base64.StdEncoding.EncodeToString(tc.mutate(validToken)))
+			if _, err := hn.h.parseToken(r); err == nil || !strings.Contains(err.Error(), "decode sandbox token") {
+				t.Fatalf("parseToken(%s) = %v, want decode sandbox token", tc.name, err)
+			}
+			if w := do(hn.h, r); w.Code != http.StatusForbidden {
+				t.Fatalf("%s token = %d, want 403", tc.name, w.Code)
+			}
+		})
 	}
 }

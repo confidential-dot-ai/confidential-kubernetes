@@ -257,16 +257,12 @@ type DigestsClientConfig struct {
 	Platform          string
 	AttestFunc        func(ctx context.Context, customData string) (string, error)
 	AttestationAPIURL string
-	// Pins hold the launch digests (and any TDX RTMR pins) an inventory may
-	// present — the same allowlist Trust Authority pins for the inventory's armTLS
-	// certificate, so a sandbox token and the callback that follows it are
-	// held to one standard. Pins that name no guest are refused
+	// CurrentPins returns the launch digests (and any TDX RTMR pins) an
+	// inventory may present, read on every callback for a set that changes
+	// while Trust Authority runs (a replica set's nodes entry). A callback
+	// runs on a connection checked against the set in force when it started
+	// ([armtls.RetiringTransport]). A nil CurrentPins is refused
 	// ([armtls.ErrUnpinned]).
-	Pins armtls.Pins
-	// CurrentPins, when set, replaces Pins on every callback: for a set that
-	// changes while Trust Authority runs (a replica set's nodes entry). A
-	// callback runs on a connection checked against the set in force when it
-	// started ([armtls.RetiringTransport]).
 	CurrentPins func() armtls.Pins
 	// Timeout bounds one callback. Zero or negative means 10s.
 	Timeout time.Duration
@@ -276,21 +272,21 @@ type DigestsClientConfig struct {
 }
 
 func (c DigestsClientConfig) tlsConfig() *armtls.ClientConfig {
-	current := c.CurrentPins
-	if current == nil {
-		current = func() armtls.Pins { return c.Pins }
+	var pins armtls.Pins
+	if c.CurrentPins != nil {
+		pins = c.CurrentPins()
 	}
 	cfg := &armtls.ClientConfig{
-		Policy:               current().VerifyPolicy(c.AttestationAPIURL),
+		Policy:               pins.VerifyPolicy(c.AttestationAPIURL),
 		Platform:             c.Platform,
 		AttestFunc:           c.AttestFunc,
 		MeasuredPoliciesFile: c.MeasuredPoliciesFile,
 	}
-	// Current lets the client be built over a set that names no guest yet.
+	// Current lets the client be built over a set that does not name a guest yet.
 	// Its handshake check is the one each pool of digestsTransport replaces.
 	if c.CurrentPins != nil {
 		cfg.Current = func() (*armtls.VerifyPolicy, error) {
-			return current().VerifyPolicy(c.AttestationAPIURL), nil
+			return c.CurrentPins().VerifyPolicy(c.AttestationAPIURL), nil
 		}
 	}
 	return cfg
@@ -327,26 +323,28 @@ func NewDigestsClient(ctx context.Context, cfg DigestsClientConfig) (*DigestsCli
 	return &DigestsClient{http: &http.Client{Timeout: timeout, Transport: digestsTransport(cfg, tlsCfg)}}, nil
 }
 
-// digestsTransport is the client's transport over tlsCfg. With CurrentPins it
-// starts a new pool whenever the node set changes ([armtls.RetiringTransport]),
-// which is what holds a callback to the set in force when it started.
-func digestsTransport(cfg DigestsClientConfig, tlsCfg *tls.Config) http.RoundTripper {
-	// Fresh Transport, so Proxy stays nil: no HTTP_PROXY can interpose
-	// on a call whose whole point is to reach one attested peer. The
-	// idle pool is bounded because the dial target is chosen by the
-	// requester: unbounded, never-expiring idle conns would be a
-	// retention primitive rather than a reuse optimisation.
-	pool := &http.Transport{
+// digestsBaseTransport builds the pool digestsTransport clones per pin set.
+// Fresh Transport keeps Proxy nil so HTTP_PROXY cannot interpose on calls to
+// attested peers, and bounds idle connections because the dial target is
+// requester-chosen.
+func digestsBaseTransport(tlsCfg *tls.Config) *http.Transport {
+	return &http.Transport{
 		TLSClientConfig:     tlsCfg,
 		MaxIdleConns:        64,
 		MaxIdleConnsPerHost: 2,
 		IdleConnTimeout:     30 * time.Second,
 	}
-	current := cfg.CurrentPins
-	if current == nil {
-		return pool
-	}
-	return armtls.NewRetiringTransport(pool, func() (armtls.Pins, error) { return current(), nil }, cfg.AttestationAPIURL)
+}
+
+// digestsTransport is the client's transport over tlsCfg. It starts a new pool
+// whenever the node set changes ([armtls.RetiringTransport]), holding each
+// callback to the set in force when it started.
+func digestsTransport(cfg DigestsClientConfig, tlsCfg *tls.Config) http.RoundTripper {
+	return armtls.NewRetiringTransport(
+		digestsBaseTransport(tlsCfg),
+		func() (armtls.Pins, error) { return cfg.CurrentPins(), nil },
+		cfg.AttestationAPIURL,
+	)
 }
 
 const (
@@ -459,27 +457,15 @@ func (c *DigestsClient) get(ctx context.Context, host, route string) (*http.Resp
 	return resp, nil
 }
 
-// Fetch asks the inventory on host which image digests sandboxID is running.
-// host comes from the verified sandbox token, so it names the inventory that
-// vouched for the sandbox.
-func (c *DigestsClient) Fetch(ctx context.Context, host, sandboxID string) ([]string, error) {
-	out, err := c.FetchSandbox(ctx, host, sandboxID)
-	if err != nil {
-		return nil, err
-	}
-	return out.Digests, nil
-}
-
 // ErrSandboxContainersUnsupported reports an inventory that answers with digests
 // but no per-container detail — one older than the field. Distinguished so a
 // caller that needs (digest, argv) fails closed on it instead of silently
 // matching on digests alone.
 var ErrSandboxContainersUnsupported = fmt.Errorf("workloadclaims: inventory does not report per-container detail")
 
-// FetchSandbox is Fetch with the per-container (digest, argv) detail secret
-// release needs. It fails closed when the inventory reports containers it could
-// not fully resolve, and when it reports none at all for a sandbox that has
-// digests.
+// FetchSandbox asks the inventory on host for sandboxID's image digests and
+// per-container (digest, argv) detail. host comes from the verified sandbox
+// token, so it names the inventory that vouched for the sandbox.
 func (c *DigestsClient) FetchSandbox(ctx context.Context, host, sandboxID string) (SandboxDigestsResponse, error) {
 	var out SandboxDigestsResponse
 	if err := armtls.ValidateSandboxID(sandboxID); err != nil {

@@ -20,7 +20,7 @@ initContainers:
   {{- include "c8s.meshEndpointContainer" . | nindent 2 }}
   {{- include "c8s.getCertContainers" (dict
     "root" .
-    "attestationApiURL" (include "router.attestationApiURL" .)
+    "attestationApiURL" (include "c8s.inventoryAttestationApiURL" .)
     "extraArgs" (include "router.getCertArgs" . | fromJsonArray)
     "extraMounts" (include "router.getCertMounts" .)
     "renewInterval" "1h"
@@ -29,9 +29,6 @@ initContainers:
 containers:
   {{- include "c8s.routerContainers" (dict
     "root" .
-    "allowlistProxyMounts" (include "router.inventoryMount" .)
-    "attestationApiMounts" (include "c8s.attestationApiSocketMount" .)
-    "attestationApiURL" (include "router.attestationApiURL" .)
     "taAttestArgs" (include "router.taAttestArgs" . | fromJsonArray)
     "taAttestMounts" (include "router.taAttestMounts" . | fromYamlArray)
     "config" (include "router.configDir" .)
@@ -39,10 +36,7 @@ containers:
     "sandboxGateMounts" (include "router.pluginReadyGate" .)
   ) | nindent 2 }}
 volumes:
-  - name: c8s-certs
-    emptyDir:
-      medium: Memory
-      sizeLimit: 1Mi
+  {{- include "c8s.certVolume" . | nindent 2 }}
   - name: measurements-config
     projected:
       sources:
@@ -55,32 +49,13 @@ volumes:
         - configMap:
             name: {{ include "c8s.fullname" . }}-operator-keys
   {{- end }}
-  - name: discovery
-    emptyDir:
-      medium: Memory
-      sizeLimit: 1Mi
-  - name: nginx-cache
-    emptyDir:
-      medium: Memory
-      sizeLimit: 16Mi
-  - name: nginx-tmp
-    emptyDir:
-      medium: Memory
-      sizeLimit: 16Mi
-  - name: nginx-tunnel-body
-    emptyDir:
-      medium: Memory
-      sizeLimit: 8Gi
+  {{- include "router.memoryVolumes" . | nindent 2 }}
   - name: nginx-config
     projected:
       sources:
         - configMap:
             name: {{ include "router.fullname" . }}-nginx
-  # Read-only: get-cert and the allowlist proxy only connect.
-  - name: workload-claims
-    hostPath:
-      path: {{ include "nri-image-policy.runtimeDir" . }}
-      type: Directory
+  {{- include "router.workloadClaimsVolume" . | nindent 2 }}
   - name: plugin-ready-gate
     hostPath:
       path: {{ include "nri-image-policy.workloadClaimsSocket" . }}
@@ -88,14 +63,7 @@ volumes:
   {{- include "c8s.attestationApiSocketVolume" . | nindent 2 }}
   {{- include "router.serviceAccountVolume" . | nindent 2 }}
 securityContext:
-  runAsNonRoot: true
-  fsGroup: {{ include "c8s.certFsGroup" "" }}
-  # workloadclaims.InventorySocketGID: the inventory and attest-proxy
-  # chgrp their sockets to this group so the non-root get-cert sidecar
-  # can connect.
-  supplementalGroups: [65532]
-  seccompProfile:
-    type: RuntimeDefault
+  {{- include "router.podSecurityContext" . | nindent 2 }}
 {{- end -}}
 
 {{- $ta := .Values.ta | default dict }}

@@ -18,6 +18,7 @@ import (
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/fileutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/issuer"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/certutil"
 )
 
 // DefaultCertDir is controller-runtime's webhook-server default.
@@ -138,7 +139,7 @@ func appendCABundle(ctx context.Context, c client.Client, fetch webhookConfigFet
 		if len(out) > MaxCABundleCerts {
 			out = out[:MaxCABundleCerts]
 		}
-		return encodeBundle(out), nil
+		return certutil.EncodePEMCertificates(out), nil
 	})
 }
 
@@ -167,7 +168,7 @@ func pruneCABundle(ctx context.Context, c client.Client, fetch webhookConfigFetc
 		certs := parseBundle(bundle)
 		for i, cert := range certs {
 			if cert.Equal(ca) {
-				return encodeBundle(certs[:i+1]), nil
+				return certutil.EncodePEMCertificates(certs[:i+1]), nil
 			}
 		}
 		return nil, fmt.Errorf("webhook CA is not in the caBundle")
@@ -259,14 +260,6 @@ func parseBundle(bundle []byte) []*x509.Certificate {
 		}
 		certs = append(certs, cert)
 	}
-}
-
-func encodeBundle(certs []*x509.Certificate) []byte {
-	var out []byte
-	for _, cert := range certs {
-		out = append(out, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw})...)
-	}
-	return out
 }
 
 // clientConfigs alias the webhooks' client configs, for amending in place.

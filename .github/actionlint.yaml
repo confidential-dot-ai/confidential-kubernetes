@@ -3,8 +3,6 @@ self-hosted-runner:
   # check knows them.
   labels:
     - the-machine
-    - cvm-launcher-tdx
-    - cvm-launcher
     # Scale sets of the cloud-instances runner group: a fresh confidential VM
     # for each job.
     - cloud-tdx

@@ -122,7 +122,7 @@ func (w *world) putAnyArgv(name, image string) (write, error) {
 // documentWrite is the write of the served document with the named entry put
 // in, or taken out when raw is nil: a write replaces the whole document.
 func (w *world) documentWrite(name string, raw json.RawMessage) (write, error) {
-	served, err := w.served()
+	served, err := w.base()
 	if err != nil {
 		return write{}, err
 	}
@@ -216,6 +216,27 @@ func (w *world) operatorWrite(wr write) error {
 	}
 	w.api.lastToken = token
 	return w.send(wr, token)
+}
+
+// operatorPrecondition makes wr, an operator write the scenario only builds
+// on, take effect. A Trust Authority replica set takes no write over its
+// HTTP routes (ta_request skips one there), so the backend makes it as a
+// chain entry through via instead, and the write counts as stored.
+func (w *world) operatorPrecondition(wr write, via func() error) error {
+	viaUsed, err := precondition(func() error { return w.operatorWrite(wr) }, via)
+	if err == nil && viaUsed {
+		w.api.lastStatus = http.StatusNoContent
+	}
+	return err
+}
+
+// precondition tries write and, only when it skips, via. viaUsed reports
+// that via was called; err carries the outcome of whichever ran last.
+func precondition(write, via func() error) (viaUsed bool, err error) {
+	if err := write(); !errors.Is(err, godog.ErrSkip) {
+		return false, err
+	}
+	return true, via()
 }
 
 func taHasOperatorKey(ctx context.Context) error {
@@ -326,7 +347,22 @@ func operatorWritesAnyArgv(ctx context.Context, name, image string) error {
 func operatorHasWrittenAnyArgv(ctx context.Context, name, image string) error {
 	w := getWorld(ctx)
 	for attempt := 0; ; attempt++ {
-		if err := operatorWritesAnyArgv(ctx, name, image); err != nil {
+		wr, err := w.putAnyArgv(name, image)
+		if err != nil {
+			return err
+		}
+		if err := w.operatorPrecondition(wr, func() error {
+			var doc struct {
+				Workloads map[string]json.RawMessage `json:"workloads"`
+			}
+			if err := json.Unmarshal(wr.body, &doc); err != nil {
+				return err
+			}
+			// Recorded first: an entry a replica set confirms late is still
+			// the scenario's to remove.
+			w.written[wr.entry] = true
+			return w.putEntry(wr.entry, doc.Workloads[wr.entry])
+		}); err != nil {
 			return err
 		}
 		if w.api.lastStatus != http.StatusUnauthorized || !w.taRestarted || attempt == 30 {
@@ -369,7 +405,7 @@ func operatorWritesDescribed(ctx context.Context, name string) error {
 func operatorRemoves(ctx context.Context, name string) error {
 	w := getWorld(ctx)
 	written := w.writtenName(name)
-	s, err := w.served()
+	s, err := w.base()
 	if err != nil {
 		return err
 	}

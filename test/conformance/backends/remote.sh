@@ -3,8 +3,7 @@
 # TEE, reached as its operator and nothing more. No shell on a node or on the
 # TA: what needs one (ctr, crictl, a restart) answers unsupported. Needs the
 # c8s CLI on PATH, of the release the cluster runs. It reads what the e2e
-# scripts read (test/e2e/lib.sh), so a metal lane's extra-suite hook
-# (.github/actions/extra-suite) can run it as it is.
+# scripts read (test/e2e/lib.sh).
 # Interface: common.sh.
 
 : "${KUBECONFIG:?the operator kubeconfig of the cluster}"
@@ -55,6 +54,16 @@ al() {
     return "$rc"
 }
 
+# A route write's base under the front door's pins: version first, so a write in between is a 412.
+allowlist_base() {
+    local version
+    local -a to=(--url "$C8S_ALLOWLIST_URL" "${measurement_args[@]}")
+    version="$(c8s allowlist list "${to[@]}" | awk 'NR == 1 {sub(/:$/, "", $2); print $2}')" || return
+    [ -n "$version" ] || { echo "backend: the front door named no allowlist version" >&2; return 1; }
+    echo "200 $version"
+    c8s allowlist export "${to[@]}"
+}
+
 # The served allowlist the scenarios assume. The base allowlist names neither
 # fixture image; "nginx" gets an any-argv entry by a signed write (`add`
 # prints the entry's name), "rogue" gets none. The cluster is not the
@@ -71,7 +80,7 @@ setup() {
     teardown_backend || return
     # `add` names its entry after the digest's first 12 hex digits, so this
     # finds an entry of that name as well as one of that digest.
-    doc="$(served_allowlist)" || { echo "backend: the served allowlist could not be read" >&2; return 1; }
+    doc="$(attested_allowlist)" || { echo "backend: the allowlist could not be read under the front door's pins" >&2; return 1; }
     if grep -qF "${digest:7:12}" <<<"$doc"; then
         echo "backend: the served allowlist already names $digest; the suite needs a cluster where no entry does" >&2
         return 1
@@ -93,8 +102,8 @@ teardown_backend() {
     collector_remove || return
     [ -s "$written" ] || return 0
     listed="$(sort -u "$written")" || { echo "backend: $written could not be read" >&2; return 1; }
-    served="$(served_allowlist | jq -r '.workloads | keys[]')" ||
-        { echo "backend: the served allowlist could not be read, so $written stays" >&2; return 1; }
+    served="$(attested_allowlist | jq -r '.workloads | keys[]')" ||
+        { echo "backend: the allowlist could not be read under the front door's pins, so $written stays" >&2; return 1; }
     # grep answers 1 when none is left, which is no failure.
     left="$(grep -Fx -f <(echo "$served") <<<"$listed" || [ $? = 1 ])" || return
     # shellcheck disable=SC2086  # one argument per entry
@@ -139,6 +148,13 @@ scratch_encrypted() { echo yes; }
 # operator key; the token minter is built from the checkout on first use, with
 # the Go toolchain that built the CLI.
 ta_url() { echo "${C8S_ALLOWLIST_URL%/}"; }
+
+# shellcheck disable=SC2154  # measurement_args: set by ta_measurement_args above
+# The served document, read under the front door's pins.
+attested_allowlist() {
+    c8s allowlist export --url "$C8S_ALLOWLIST_URL" "${measurement_args[@]}"
+}
+
 # A replica set takes allowlist and route manifest writes as chain entries and
 # answers the route's own with 409, so a scenario's write over the route is
 # unsupported there, whichever address it is sent to.
@@ -161,9 +177,11 @@ ta_vm_url() { echo "${C8S_TA_URL%/}"; }
 ta_pod_url() { ta_vm_url; }
 # ta_pod_request <method> <route> [body-file] [authorization] [client-cert] [client-key] [header...]
 ta_pod_request() { local url; url="$(ta_vm_url)" || return; http_request "$url" "$@"; }
+# A plain read goes to ta_plain_url, as common.sh's ta_read sends it.
+eval "any_$(declare -f ta_read)"
 ta_read() {
     local path
-    [ "${2:-}" != plain ] || return "$UNSUPPORTED"
+    [ "${2:-}" != plain ] || { any_ta_read "$@"; return; }
     path="$(ta_document_path "$1")" || return
     ta_request GET "$path"
 }
@@ -198,7 +216,8 @@ optoken_bin() {
     echo "$bin"
 }
 
-ta_plain_url() { return "$UNSUPPORTED"; }
+# The TA's own listener over http://.
+ta_plain_url() { local url; url="$(ta_vm_url)" || return; echo "${url/https:/http:}"; }
 
 # What the TA runs with cannot be read here (ta_arg), so the delay is the
 # TA's default unless the run names the one its launch set.
@@ -224,19 +243,34 @@ ta_pins() {
 }
 
 # Reconfiguring or stopping node services, and searching the node, need a
-# shell on it; an issuance from the harness host needs a TEE it has not. The
-# TA VM is outside the cluster and outside the operator's reach, so what it
-# runs with cannot be read here either.
+# shell on it. The TA VM is outside the cluster and outside the operator's
+# reach, so it cannot be restarted with other flags.
 ta_restart_with() { return "$UNSUPPORTED"; }
-ta_arg() { return "$UNSUPPORTED"; }
+
+# ta_arg <flag>: the value the TA runs with, named from the release rather
+# than read from the TA, and only with C8S_TA_GUEST=release: the TA runs the
+# ta-guest image of the release this checkout is. Its unit fixes some flags;
+# the rest keep the default the release's c8s CLI prints. Any other TA (one
+# under Kata runs its operator's command) answers unsupported, as does a
+# secrets quota on a replica set, whose store generates no secret. That
+# includes a TA whose ha block names one endpoint: it keeps the quota, but
+# /ha/status does not tell it apart, so its quota scenario skips. Empty for
+# a flag with no default printed.
+ta_arg() {
+    local unit="$C8S_ROOT/images/ta-guest/ta/mkosi.extra/etc/systemd/system/ta.service" v
+    [ "${C8S_TA_GUEST:-}" = release ] && [ -r "$unit" ] || return "$UNSUPPORTED"
+    case "$1" in secrets-max-paths*) ! ta_replica_set || return "$UNSUPPORTED" ;; esac
+    v="$(sed -nE "s/^[[:space:]]*--$1=([^[:space:]\\\\]+).*/\1/p" "$unit" | tail -1)"
+    [ -n "$v" ] || v="$(c8s ta --help 2>&1 | sed -nE "s/^[[:space:]]*--$1 .*\(default ([^)]+)\)\$/\1/p" | tail -1)"
+    printf '%s\n' "$v"
+}
 attestation_service_stop() { return "$UNSUPPORTED"; }
 attestation_service_start() { return "$UNSUPPORTED"; }
 private_keys() { return "$UNSUPPORTED"; }
-attest_direct() { return "$UNSUPPORTED"; }
 # No namespace the mesh exempts (exempt_namespace), so a requester is always a
 # mesh member whose TA requests leave from the backend, not its own pod — the
 # TA never sees the requester's own address as the source. (The IP-SAN
-# scenarios already skip earlier here anyway, on ta_arg.)
+# scenarios that turn binding on skip earlier here anyway, on ta_restart_with.)
 requester_source_is_own_address() { return "$UNSUPPORTED"; }
 
 # The node's local attestation service, over the socket the plugin binds into
@@ -257,17 +291,30 @@ attestation_socket() {
     esac
 }
 
+# One agent round trip takes the quote and then reads the node's
+# measured-policy journal beside the socket, so the journal never lags the
+# quote and the challenge loses no second round trip: the status, the answer
+# as base64, then the journal.
 evidence() {
-    local socket body out
+    local socket body script out rc=0 status answer journal
     socket="$(attestation_socket "$1" "$2")" || return
     body="$(mktemp)"
     jq -n --arg rd "$3" '{report_data: $rd}' >"$body"
-    local rc=0
-    out="$(requester_request "$1" "$2" POST http://localhost/attest "$body" "$socket")" || rc=$?
+    script="$(embed "$body" /tmp/.agent-body)"
     rm -f "$body"
+    script+="s=\$(curl $(shq -sk --max-time 30 -o /tmp/.agent-evidence -w '%{http_code}' \
+        -H 'Content-Type: application/json' --data-binary @/tmp/.agent-body \
+        --unix-socket "$socket" -X POST http://localhost/attest)); echo \"\$s\"; "
+    script+="base64 /tmp/.agent-evidence 2>/dev/null | tr -d '\n'; echo; "
+    script+="f=$(shq "$(dirname "$socket")/measured-policies"); [ ! -e \"\$f\" ] || cat \"\$f\""
+    out="$(agent_run "$1" "$2" "$REQUESTER_CONTAINER" "$script")" || rc=$?
     [ "$rc" != "$UNSUPPORTED" ] || return "$UNSUPPORTED"
-    [ "$(head -1 <<<"$out")" = 200 ] || { echo "backend: attestation service: $out" >&2; return 1; }
-    tail -n +2 <<<"$out"
+    [ "$rc" = 0 ] || { echo "backend: evidence in $1/$2 exited $rc: $out" >&2; return 1; }
+    status="$(sed -n 1p <<<"$out")"
+    answer="$(sed -n 2p <<<"$out" | base64 -d 2>/dev/null)" || answer=""
+    journal="$(tail -n +3 <<<"$out")"
+    [ "$status" = 200 ] || { echo "backend: attestation service: $status $answer" >&2; return 1; }
+    jq -c --arg j "$journal" '. + {measured_policies: $j}' <<<"$answer"
 }
 
 evidence_signed() { echo yes; }
@@ -415,10 +462,38 @@ collector="${TMPDIR:-/tmp}/${written##*/}"; collector="${collector/entries/colle
 rt() {
     local -a to=("${measurement_args[@]}")
     # The TA's own pin where one is given: the front door's may be a router's.
-    if [ -n "${C8S_TA_PIN:-}" ] || { [ -n "${C8S_MEASUREMENTS_CONFIG:-}" ] && ta_replica_set; }; then
-        to=(--image-policy-file "$(ta_pin)")
-    fi
+    [ -z "${C8S_TA_PIN:-}" ] || to=(--image-policy-file "$C8S_TA_PIN")
     c8s routes "$@" --url "$(ta_vm_url)" "${to[@]}"
+}
+
+# A replica set takes a route manifest as a chain entry, which `c8s routes put`
+# writes. The collector's host, where the stored manifest routes it, is kept,
+# so a scenario's manifest does not cut off the agents' answers.
+routes_put() {
+    local stored merged err rc=0 try
+    ta_replica_set || return "$UNSUPPORTED"
+    stored="$(mktemp "$(scratch)/routes-stored.XXXXXX")" || return
+    merged="$(mktemp "$(scratch)/routes.XXXXXX")" || { rm -f "$stored"; return 1; }
+    # Only a store the TA says is empty is read as one: a failed read could
+    # hide the collector's route, so nothing is written after one. A read is
+    # tried five times, 3s apart, so a brief loss of quorum fails no write here.
+    for try in 1 2 3 4 5; do
+        if err="$(rt show --raw 2>&1 >"$stored")"; then
+            rc=0; break
+        elif grep -qF 'no route manifest stored' <<<"$err"; then
+            echo '{}' >"$stored"; rc=0; break
+        fi
+        rc=1
+        [ "$try" = 5 ] || sleep "${ROUTES_READ_PAUSE:-3}"
+    done
+    [ "$rc" = 0 ] || echo "backend: the stored routes were not read: $err" >&2
+    if [ "$rc" = 0 ]; then
+        jq -c --arg h "$COLLECTOR_HOST" --slurpfile s "$stored" \
+            '$s[0].hosts[$h] as $c | if $c != null and .hosts[$h] == null then .hosts[$h] = $c else . end' "$1" >"$merged" &&
+            rt put "$merged" --operator-key "$C8S_OPERATOR_KEY" >&2 || rc=$?
+    fi
+    rm -f "$stored" "$merged"
+    return "$rc"
 }
 
 # collector_get <id>: the answer posted under the ID, failing while there is
@@ -525,9 +600,7 @@ node_reach() {
     local err
     # Not a pipeline: under pipefail the failed read would hide the match.
     err="$(kubectl -n "$1" logs "$2" -c "$3" --tail=1 2>&1 >/dev/null)" || true
-    # The API server's own words for a kubelet it could not dial, and no
-    # other error that happens to name the port.
-    grep -Eq '^Error from server: Get "https://[^"]+:10250/containerLogs/[^"]+": dial ' <<<"$err" || return 0
+    kubelet_undialled "$err" || return 0
     echo "backend: the API server reaches no kubelet, so nothing is read from $1/$2" >&2
     return 1
 }
@@ -621,11 +694,11 @@ pod_fstype() { pod_read "$1" "$2" "$3" fstype "$4"; }
 # rejectCredentialMounts), so the chain is read from the discovery document
 # the credential client writes for a pod discovery_wrap shaped, through the
 # agent in its first container or from the reporter's log (pod_read):
-# tls.crt alone, and from that container alone; nothing while the document
-# is absent, as pod_cert_file answers elsewhere. The key never leaves the pod.
+# tls.crt alone; nothing while the document is absent, as pod_cert_file
+# answers elsewhere. The key never leaves the pod.
 pod_cert_file() {
     local out rc=0
-    [ "$3" = tls.crt ] && [ -z "${4:-}" ] || return "$UNSUPPORTED"
+    [ "$3" = tls.crt ] || return "$UNSUPPORTED"
     kubectl -n "$1" get pod "$2" -o json 2>/dev/null |
         jq -e --arg d "$DISCOVERY_MOUNT" '.spec.containers[0].volumeMounts // [] | any(.mountPath == $d)' >/dev/null ||
         return "$UNSUPPORTED"
@@ -683,8 +756,8 @@ image_env() {
 #
 # The document is read between two reads of the held head and signed only
 # if they agree, on that head, so an entry never drops another write's
-# change. The harness is the cluster's one writer; it reads the document as
-# the scenarios do, without a pin.
+# change. The harness is the cluster's one writer; the document it signs is
+# read from the TA under its pin (c8s allowlist export), never an open read.
 ta_pin() { echo "${C8S_TA_PIN:-${C8S_MEASUREMENTS_CONFIG:?the pin of the TA: C8S_TA_PIN or C8S_MEASUREMENTS_CONFIG}}"; }
 held_head() { curl -sSfk --max-time 15 "$(ta_vm_url)/ha/status" | jq -er '.held | "\(.cluster) \(.seq):\(.hash)"'; }
 ta_replica_set() {
@@ -706,12 +779,13 @@ allowlist_replace() {
     doc="$dir/allowlist.json"
     local -a ha=(--ta-url "$(ta_vm_url)" --ta-image-policy-file "$pin"
         --genesis "$C8S_TA_GENESIS" --state-dir "$(scratch)/ta-ha")
+    local -a ta=(--url "$(ta_vm_url)" --image-policy-file "$pin")
     for _ in 1 2 3 4 5; do
         held="$(held_head)" || return
         if [ -n "$entry" ]; then
-            served_allowlist | jq -c --arg n "$name" --slurpfile e "$entry" '.workloads[$n] = $e[0]'
+            c8s allowlist export "${ta[@]}" | jq -c --arg n "$name" --slurpfile e "$entry" '.workloads[$n] = $e[0]'
         else
-            served_allowlist | jq -c --arg n "$name" 'del(.workloads[$n])'
+            c8s allowlist export "${ta[@]}" | jq -c --arg n "$name" 'del(.workloads[$n])'
         fi | (cd "$C8S_ROOT" && go run ./test/conformance/tools/allowlist-canonical) > "$doc" || return
         [ "$(held_head)" = "$held" ] || continue
         cluster="${held%% *}" head="${held#* }" out="$dir/entry.$RANDOM"

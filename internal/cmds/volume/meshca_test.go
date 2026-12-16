@@ -14,15 +14,6 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil"
 )
 
-func writeBundle(t *testing.T, der []byte) string {
-	t.Helper()
-	path := filepath.Join(t.TempDir(), "mesh-ca.pem")
-	if err := os.WriteFile(path, testutil.PEMCerts(der), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	return path
-}
-
 // keyStore counts the secret writes a fake Trust Authority receives.
 type keyStore struct {
 	mu     sync.Mutex
@@ -108,7 +99,7 @@ func TestRunCreateRefusesBeforeBuilding(t *testing.T) {
 			o := attestedOptions(t, srv.URL, f.dir)
 			mutate(o)
 			cfg := f.config(newFake())
-			cfg.gate = taconn.MeshCAGate{What: "volume key", Bundle: writeBundle(t, ca)}
+			cfg.gate = taconn.MeshCAGate{What: "volume key", Bundle: testutil.WritePEMCerts(t, "mesh-ca.pem", ca)}
 
 			cmd, _ := captureCmd()
 			if err := runCreate(cmd, o, cfg); err == nil {
@@ -125,7 +116,7 @@ func TestRunCreateRefusesARouterBeforeBuilding(t *testing.T) {
 	f := newFlowFixture(t)
 	ca := testutil.MeshCA(t, "ta-m")
 	cfg := f.config(newFake())
-	cfg.gate = taconn.MeshCAGate{What: "volume key", Bundle: writeBundle(t, ca)}
+	cfg.gate = taconn.MeshCAGate{What: "volume key", Bundle: testutil.WritePEMCerts(t, "mesh-ca.pem", ca)}
 	router := testutil.NewRouterServer(t)
 
 	cmd, _ := captureCmd()
@@ -142,7 +133,7 @@ func TestRunCreateRefusesAnotherTAsMeshCA(t *testing.T) {
 	f := newFlowFixture(t)
 	keys, srv := newAttestedTA(t, testutil.MeshCA(t, "ta-n"))
 	cfg := f.config(newFake())
-	cfg.gate = taconn.MeshCAGate{What: "volume key", Bundle: writeBundle(t, testutil.MeshCA(t, "ta-m"))}
+	cfg.gate = taconn.MeshCAGate{What: "volume key", Bundle: testutil.WritePEMCerts(t, "mesh-ca.pem", testutil.MeshCA(t, "ta-m"))}
 
 	cmd, _ := captureCmd()
 	err := runCreate(cmd, attestedOptions(t, srv.URL, f.dir), cfg)
@@ -169,7 +160,7 @@ func TestRunCreateUnreadableCAHintsARetry(t *testing.T) {
 	ca := testutil.MeshCA(t, "ta-m")
 	srv := testutil.NewARMTLSServer(t, http.NotFoundHandler())
 	cfg := f.config(newFake())
-	cfg.gate = taconn.MeshCAGate{What: "volume key", Bundle: writeBundle(t, ca)}
+	cfg.gate = taconn.MeshCAGate{What: "volume key", Bundle: testutil.WritePEMCerts(t, "mesh-ca.pem", ca)}
 
 	cmd, _ := captureCmd()
 	err := runCreate(cmd, attestedOptions(t, srv.URL, f.dir), cfg)
@@ -183,7 +174,7 @@ func TestRunCreateAcceptsThePinnedMeshCA(t *testing.T) {
 	ca := testutil.MeshCA(t, "ta-m")
 	keys, srv := newAttestedTA(t, ca)
 	cfg := f.config(newFake())
-	cfg.gate = taconn.MeshCAGate{What: "volume key", Bundle: writeBundle(t, ca)}
+	cfg.gate = taconn.MeshCAGate{What: "volume key", Bundle: testutil.WritePEMCerts(t, "mesh-ca.pem", ca)}
 
 	cmd, out := captureCmd()
 	if err := runCreate(cmd, attestedOptions(t, srv.URL, f.dir), cfg); err != nil {
@@ -214,7 +205,7 @@ func TestRunCreateRefusesAWriteThatRedialsToAnotherPeer(t *testing.T) {
 	})
 	proxy = testutil.NewReroutingProxy(t, testutil.NewARMTLSServer(t, mux))
 	cfg := f.config(newFake())
-	cfg.gate = taconn.MeshCAGate{What: "volume key", Bundle: writeBundle(t, ca)}
+	cfg.gate = taconn.MeshCAGate{What: "volume key", Bundle: testutil.WritePEMCerts(t, "mesh-ca.pem", ca)}
 
 	cmd, _ := captureCmd()
 	err := runCreate(cmd, attestedOptions(t, proxy.URL, f.dir), cfg)

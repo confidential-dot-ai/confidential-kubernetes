@@ -7,6 +7,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -31,6 +32,7 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/taha"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil"
 	pkgallowlist "github.com/confidential-dot-ai/confidential-kubernetes/pkg/allowlist"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/armtls"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/cdschain"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/cdspin"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/secretbroker"
@@ -562,6 +564,68 @@ func TestStartHAUsesTheMeasuredPolicyInput(t *testing.T) {
 		if input != "" && (err == nil || !strings.Contains(err.Error(), "requires the Kubernetes chain store")) {
 			t.Fatalf("measured input did not reach consumer validation: %v", err)
 		}
+	}
+}
+
+// A replica the Trust Authority starts holds a genesis to the launch file's
+// Pod launch keys: one naming such a key as an operator key is refused and
+// leaves the replica pending, and one naming another key is taken.
+func TestStartHARefusesAGenesisNamingAPodLaunchKey(t *testing.T) {
+	mesh, err := issuer.NewMeshCA("lane", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	operator, operatorPEM := operatorKeyPair(t)
+	_, podPEM := operatorKeyPair(t)
+	_, otherPEM := operatorKeyPair(t)
+	measured := measuredConfig(t, cluster{operatorPEM: operatorPEM, workloads: map[string]string{"ta": digestA}})
+	measured.HA = &taconfig.HA{Endpoints: []string{"ta.example.com:8443"}}
+	measured.PodImages = []remote.ImagePin{{Name: "pod", Anchor: podPEM}}
+	cfg := withMeasuredConfig(config{ha: haConfig{storeMemory: true, storeTimeout: time.Second, gossip: time.Second}}, measured, teetypes.FamilySNP)
+	store, err := allowlist.OpenInMemory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	nodes, err := newNodeSet(measured.Nodes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The replica's loop still makes one pass under a cancelled context, and
+	// may check its own build once the genesis is held: that gets no answer.
+	serving := &tls.Config{GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+		return nil, errors.New("no serving certificate")
+	}}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	replica, err := startHA(ctx, cfg, mesh, &store, serving, &armtls.CertManager{},
+		&chainNodes{set: nodes, launch: measured.Nodes, pods: measured.PodImages, retire: func() {}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending, err := replica.Pending(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	genesis := func(second []byte) cdschain.Entry {
+		payload, _ := json.Marshal(cdschain.Genesis{
+			Endpoints: measured.HA.Endpoints, Members: []string{pending.Member}, CAKey: pending.CAKey,
+			OperatorKeys: string(operatorPEM) + string(second),
+			Accepted:     []cdschain.Build{{Measurements: testutil.TAPinDocument(strings.Repeat("a1", 48), "schemaVersion: c8s-ta/v1"), Version: "v1.0.0"}},
+		})
+		e, err := cdschain.Sign(operator, cdschain.Body{Cluster: measured.ClusterID, Type: cdschain.TypeGenesis, Payload: payload})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return e
+	}
+	if err := replica.Start(taha.Handoff{Entries: []cdschain.Entry{genesis(podPEM)}}); !errors.Is(err, taha.ErrInvalid) {
+		t.Fatalf("a genesis naming a Pod launch key as an operator key: %v", err)
+	}
+	if p, _ := replica.Pending(true); p == nil {
+		t.Fatal("the refused genesis did not leave the replica pending")
+	}
+	if err := replica.Start(taha.Handoff{Entries: []cdschain.Entry{genesis(otherPEM)}}); err != nil {
+		t.Fatalf("negative control, a genesis naming another key: %v", err)
 	}
 }
 

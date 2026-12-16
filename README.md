@@ -113,7 +113,9 @@ that satisfy its admission, image, and network policies.
   SEV-SNP and TDX hosts, with GPU CC mode. Before a node sets the GPU CC
   Ready state it attests every GPU through its baked attestation service
   (SPDM evidence verified via NRAS, nonce-bound to the CPU TEE evidence) and
-  powers off on any failure. That verdict stays inside the node; it is not
+  powers off on any failure. A [worker document](docs/launch-configuration.md#gpu-models)
+  can also exclude NVIDIA PCI functions or restrict NVIDIA GPUs to listed models.
+  That verdict stays inside the node; it is not
   wired into the C8s certificate flow, see
   [Known gaps](#known-gaps-and-open-items).
 
@@ -349,9 +351,9 @@ attestation and reports the operator keys it pins.
 |---|---|---|
 | [`cmd/ta`](cmd/ta/) | Trust Authority - verifies TEE attestation evidence, signs workload CSRs with an in-process mesh CA, and serves the allowlist and secret-release APIs | [operator docs](docs/operator.md) |
 | [`cmd/c8s`](cmd/c8s/) | Operator and install CLI for CRDs, status mirroring, webhook injection, and the embedded Helm charts | [operator docs](docs/operator.md) |
-| [`cmd/get-cert`](cmd/get-cert/) | CLI tool and init-container for TEE-attested certificate provisioning | [README](cmd/get-cert/README.md) |
-| [`cmd/armtls-mesh`](cmd/armtls-mesh/) | Mesh endpoint of one pod (`c8s-mesh`) — carries the pod's captured TCP over armTLS | [README](cmd/armtls-mesh/README.md) |
-| [`cmd/nri-image-policy`](cmd/nri-image-policy/) | NRI plugin enforcing the image and argv allowlist on the host; also the node's admission inventory | [allowlist](docs/allowlist-and-capabilities.md) |
+| [`internal/cmds/getcert`](internal/cmds/getcert/) | `c8s get-cert` subcommand and container image (`cmd/get-cert/`) for TEE-attested certificate provisioning | [README](cmd/get-cert/README.md) |
+| [`internal/cmds/armtlsmesh`](internal/cmds/armtlsmesh/) | `c8s armtls-mesh` mesh endpoint (`c8s-mesh`, image in `cmd/armtls-mesh/`) — carries the pod's captured TCP over armTLS | [README](cmd/armtls-mesh/README.md) |
+| [`internal/cmds/nri-image-policy`](internal/cmds/nri-image-policy/) | `c8s nri-image-policy` NRI plugin (image in `cmd/nri-image-policy/`) enforcing the image and argv allowlist on the host; also the node's admission inventory | [allowlist](docs/allowlist-and-capabilities.md) |
 | [`internal/cmds/volumed`](internal/cmds/volumed/) | Encrypted-volume agent — opens volumes into a pod's mount namespace; a DaemonSet on `aks` and `gke`, a systemd service on the measured node image | [volumes](docs/volumes.md) |
 
 ## Libraries
@@ -375,10 +377,8 @@ attestation and reports the operator keys it pins.
 api/               CRD types
 charts/            Helm charts, embedded into the c8s binary: c8s-cloud,
                    c8s-worker, c8s-control-plane and the c8s-lib library
-cmd/               Binaries: c8s, get-cert, armtls-mesh, nri-image-policy
-                   (cmd/ta is only
-                   the Dockerfile for the `c8s ta` subcommand,
-                   internal/cmds/ta)
+cmd/               Binaries (c8s, c8s-runc) and per-role image Dockerfiles
+                   for the `c8s` subcommands
 internal/          Operator, webhook, attestation, mesh CA, secret store,
                    chart extraction
 pkg/               Public Go libraries (see Libraries above)
@@ -518,8 +518,9 @@ accepted routes. See [Route manifest](docs/operator.md#route-manifest).
 
 ## Docker images
 
-All images are published to GHCR on pushes to `main`. Release-worthy merges also
-receive stable `vX.Y.Z`, `X.Y.Z`, and `X.Y` aliases in that same workflow run.
+All images are published to GHCR on pushes to `main`. The push that merges a
+release pull request also gives them `vX.Y.Z`, `X.Y.Z`, and `X.Y` aliases in
+that same workflow run.
 Per-role image names remain stable, but each image copies the same multi-mode
 `c8s` binary and sets an appropriate entrypoint. See
 [docs/releases.md](docs/releases.md) for the version policy.

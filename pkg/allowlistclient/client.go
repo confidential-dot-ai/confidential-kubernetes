@@ -1,6 +1,6 @@
 // Package allowlistclient is the HTTP client for the Trust Authority allowlist API.
 //
-// Reads (List, Fetch) are unauthenticated; the attested armTLS channel to the Trust Authority
+// Reads (List, FetchServed) are unauthenticated; the attested armTLS channel to the Trust Authority
 // provides their integrity. Writes bind an operator credential to the exact
 // method, path, and body via Authorizer, so a captured token cannot be replayed
 // against a different payload.
@@ -62,14 +62,6 @@ func (c Client) List(ctx context.Context) (*allowlist.Allowlist, string, error) 
 	return served.Allowlist, served.Version, nil
 }
 
-// Fetch issues GET /allowlist with If-None-Match. notModified is true on a 304
-// (allowlist nil, etag ""); on 200 the parsed allowlist and new ETag are
-// returned. Used by enforcers polling for changes.
-func (c Client) Fetch(ctx context.Context, ifNoneMatch string) (*allowlist.Allowlist, string, bool, error) {
-	served, notModified, err := c.FetchServed(ctx, ifNoneMatch)
-	return served.Allowlist, served.ETag, notModified, err
-}
-
 // Served is an allowlist as Trust Authority served it.
 type Served struct {
 	Allowlist *allowlist.Allowlist
@@ -90,9 +82,9 @@ type Served struct {
 	CertificateLifetime time.Duration
 }
 
-// FetchServed is Fetch that also returns the digest of the served bytes and
-// the version. On a 304 only the version is set: the one Trust Authority now serves the
-// document the request named at.
+// FetchServed issues GET /allowlist with If-None-Match and returns the served
+// allowlist, ETag, digest, and version. On a 304, notModified is true and only
+// Version, Date, and CertificateLifetime are populated.
 func (c Client) FetchServed(ctx context.Context, ifNoneMatch string) (Served, bool, error) {
 	return c.fetch(ctx, ifNoneMatch, nil)
 }

@@ -17,6 +17,9 @@ import (
 // maxDepth is encoding/json's nesting limit.
 const maxDepth = 10000
 
+// ErrTrailingData reports unexpected data after the first JSON document.
+var ErrTrailingData = errors.New("expected exactly one JSON document")
+
 // Validate returns an error unless data is exactly one UTF-8 JSON document
 // with no duplicate object keys, no unpaired surrogate escapes and at most
 // 10000 levels of nesting. Run it before encoding/json, which keeps the last
@@ -90,7 +93,7 @@ func Validate(data []byte) error {
 		return err
 	}
 	if _, err := dec.Token(); err != io.EOF {
-		return fmt.Errorf("expected exactly one JSON document")
+		return ErrTrailingData
 	}
 	return nil
 }

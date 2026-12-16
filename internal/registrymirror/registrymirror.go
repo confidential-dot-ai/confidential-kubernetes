@@ -4,7 +4,6 @@
 package registrymirror
 
 import (
-	"crypto/x509"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -170,27 +169,8 @@ func checkCACertificate(text string) error {
 	if len(text) > MaxCACertificateSize {
 		return fmt.Errorf("is %d bytes, at most %d", len(text), MaxCACertificateSize)
 	}
-	rest := strings.TrimSpace(text)
-	if rest == "" {
-		return errors.New("must hold a PEM block")
-	}
-	for rest != "" {
-		if !strings.HasPrefix(rest, "-----BEGIN ") {
-			return errors.New("must hold only PEM CERTIFICATE blocks")
-		}
-		block, after := pem.Decode([]byte(rest))
-		switch {
-		case block == nil:
-			return errors.New("must hold only PEM CERTIFICATE blocks")
-		case block.Type != "CERTIFICATE":
-			return fmt.Errorf("must hold PEM CERTIFICATE blocks, not %s", block.Type)
-		case len(block.Headers) != 0:
-			return errors.New("must carry no PEM headers")
-		}
-		if _, err := x509.ParseCertificate(block.Bytes); err != nil {
-			return fmt.Errorf("must hold X.509 certificates: %w", err)
-		}
-		rest = strings.TrimSpace(string(after))
+	if _, err := certutil.ParsePEMCertificatesStrict([]byte(text)); err != nil {
+		return fmt.Errorf("must hold only PEM CERTIFICATE blocks: %w", err)
 	}
 	return nil
 }

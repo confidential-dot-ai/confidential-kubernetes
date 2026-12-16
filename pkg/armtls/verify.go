@@ -42,7 +42,7 @@ type VerifyPolicy struct {
 	// SECURITY: the /verify response is currently not signed; the verifier
 	// trusts whatever this URL returns. Operators MUST point this at an
 	// attestation-api inside the same TCB (e.g. the node-local Unix socket
-	// the DaemonSet's attest-proxy serves, or an in-guest loopback service).
+	// the DaemonSet's attestation-api binds, or an in-guest loopback service).
 	// A response-signing scheme would lift this constraint.
 	AttestationApiURL string
 
@@ -65,30 +65,6 @@ type VerifyResult struct {
 	// PlatformInfo contains platform-specific metadata from the
 	// attestation-api response. Only set on the SNP path.
 	PlatformInfo []byte
-}
-
-// VerifyAttestation verifies a raw attestation report against a public key by
-// forwarding the evidence to the attestation-api /verify endpoint
-// (policy.AttestationApiURL, required):
-//  1. The attestation-api verifies the hardware signature chain and that
-//     REPORTDATA == hash(pub || nonce), proving the key was generated inside
-//     the TEE (and the report is fresh if nonce is set), plus the debug and
-//     minimum-TCB policy.
-//  2. The launch measurement it returns is checked against policy.Policy here,
-//     by the same enforcement every attestation-go caller gets.
-//
-// A policy that names no guest fails with [ErrUnpinned] before any request.
-func VerifyAttestation(pub crypto.PublicKey, att *Attestation, policy *VerifyPolicy, nonce []byte) (*VerifyResult, error) {
-	if policy == nil {
-		policy = &VerifyPolicy{}
-	}
-	if err := requirePins(policy.Policy); err != nil {
-		return nil, err
-	}
-	if err := policy.requireAttestationApi(); err != nil {
-		return nil, err
-	}
-	return verifyOnline(att, pub, policy, nonce)
 }
 
 // VerifyCert verifies an armTLS certificate: it extracts the TEE attestation
