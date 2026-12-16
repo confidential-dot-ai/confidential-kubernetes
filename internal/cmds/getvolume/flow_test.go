@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/volume"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/credvolume"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/secrets"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/types"
@@ -259,4 +261,79 @@ func TestOpenOneRejectsAnotherVolumeBeforeCallingDaemon(t *testing.T) {
 	if called.Load() {
 		t.Fatal("sent another volume's blob to the daemon")
 	}
+}
+
+func TestRunReleaseReadinessMarkers(t *testing.T) {
+	t.Run("clears stale marker and keeps absent on denial", func(t *testing.T) {
+		readyDir := t.TempDir()
+		if err := credvolume.MarkReady(readyDir, credvolume.VolumesReady); err != nil {
+			t.Fatal(err)
+		}
+		cfg := flowConfig(t, "")
+		cfg.Attempts, cfg.SignalReady, cfg.readyDir = 2, true, readyDir
+		called := false
+		err := runRelease(context.Background(), cfg, func(context.Context) error {
+			if !called {
+				called = true
+				if ready, err := credvolume.Ready(readyDir, credvolume.VolumesReady); err != nil || ready {
+					t.Errorf("stale marker present before retry: ready=%v err=%v", ready, err)
+				}
+			}
+			return errors.New("403 forbidden")
+		})
+		if err == nil || !called {
+			t.Fatalf("err=%v called=%v, want failure after open", err, called)
+		}
+		if ready, err := credvolume.Ready(readyDir, credvolume.VolumesReady); err != nil || ready {
+			t.Fatalf("marker present after failure: ready=%v err=%v", ready, err)
+		}
+	})
+
+	t.Run("marks ready before idling when enabled", func(t *testing.T) {
+		readyDir := t.TempDir()
+		cfg := flowConfig(t, "")
+		cfg.SignalReady, cfg.readyDir = true, readyDir
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() {
+			done <- runRelease(ctx, cfg, func(context.Context) error { return nil })
+		}()
+		for deadline := time.Now().Add(2 * time.Second); ; time.Sleep(time.Millisecond) {
+			if ready, err := credvolume.Ready(readyDir, credvolume.VolumesReady); err != nil {
+				t.Fatal(err)
+			} else if ready {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("marker never appeared while idling")
+			}
+		}
+		cancel()
+		if err := <-done; err != nil {
+			t.Fatalf("runRelease: %v", err)
+		}
+	})
+
+	t.Run("writes no marker when disabled", func(t *testing.T) {
+		readyDir := t.TempDir()
+		cfg := flowConfig(t, "")
+		cfg.readyDir = readyDir
+		ctx, cancel := context.WithCancel(context.Background())
+		opened := make(chan struct{})
+		done := make(chan error, 1)
+		go func() {
+			done <- runRelease(ctx, cfg, func(context.Context) error {
+				close(opened)
+				return nil
+			})
+		}()
+		<-opened
+		cancel()
+		if err := <-done; err != nil {
+			t.Fatalf("runRelease: %v", err)
+		}
+		if ready, err := credvolume.Ready(readyDir, credvolume.VolumesReady); err != nil || ready {
+			t.Fatalf("marker written with signaling disabled: ready=%v err=%v", ready, err)
+		}
+	})
 }

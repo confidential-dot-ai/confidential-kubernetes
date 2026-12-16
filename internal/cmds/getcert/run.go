@@ -248,6 +248,9 @@ func run(ctx context.Context, cfg config) error {
 	if err != nil {
 		return err
 	}
+	if err := volume.validateDiscoveryOut(cfg.DiscoveryOutPath); err != nil {
+		return err
+	}
 	// One directory holds the whole generation, so one writability check and
 	// one memory-backing check cover it.
 	if err := validateOutputPaths(cfg.CertPath, cfg.DiscoveryOutPath); err != nil {

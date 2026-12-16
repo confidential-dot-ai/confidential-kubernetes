@@ -5,6 +5,7 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/util/intstr"
 )
 
 func TestReleaseContainerDefinitions(t *testing.T) {
@@ -110,6 +111,15 @@ func TestReleaseContainerDefinitions(t *testing.T) {
 					SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
 				},
 			}
+			wantProbe := func(path string) *corev1.Probe {
+				return &corev1.Probe{
+					ProbeHandler:     corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: path, Port: intstr.FromInt32(15021), Scheme: corev1.URISchemeHTTP}},
+					PeriodSeconds:    5,
+					TimeoutSeconds:   1,
+					SuccessThreshold: 1,
+					FailureThreshold: 3,
+				}
+			}
 			wantVolume := *wantCommon.DeepCopy()
 			wantVolume.Name = "c8s-volume"
 			wantVolume.Args = []string{
@@ -117,9 +127,11 @@ func TestReleaseContainerDefinitions(t *testing.T) {
 				"--attestation-api-url=" + tc.wantEndpoint,
 				"--cert=/etc/c8s/certs/tls.crt",
 				"--key=/etc/c8s/certs/tls.key",
+				"--signal-ready",
 				"--volume=weights=/api/weights",
 				"--volume=cache=/api/cache",
 			}
+			wantVolume.ReadinessProbe = wantProbe("/volume-readyz")
 			wantSecret := *wantCommon.DeepCopy()
 			wantSecret.Name = "c8s-secret"
 			wantSecret.Args = []string{
@@ -127,10 +139,12 @@ func TestReleaseContainerDefinitions(t *testing.T) {
 				"--attestation-api-url=" + tc.wantEndpoint,
 				"--cert=/etc/c8s/certs/tls.crt",
 				"--key=/etc/c8s/certs/tls.key",
+				"--signal-ready",
 				"--out-dir=/run/fixture-secrets",
 				"--secret=DB=/api/db",
 				"--secret=TOKEN=/api/token",
 			}
+			wantSecret.ReadinessProbe = wantProbe("/secret-readyz")
 			wantSecret.VolumeMounts = append(wantSecret.VolumeMounts, corev1.VolumeMount{
 				Name:      "c8s-secrets",
 				MountPath: "/run/fixture-secrets",
