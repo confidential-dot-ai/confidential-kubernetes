@@ -35,59 +35,100 @@ func (p *plugin) ValidateContainerAdjustment(ctx context.Context, req *api.Valid
 	if err := refuseSourceEdit(req.GetAdjust()); err != nil {
 		return p.denyContainerCreation(req.GetPod().GetId(), req.GetContainer().GetName(), err)
 	}
+	observed, err := p.observedAdjustment(ctx, req)
+	if err != nil {
+		return p.denyContainerCreation(req.GetPod().GetId(), req.GetContainer().GetName(), err)
+	}
+	snap := p.policy.current()
+	if err := p.admitAdjustment(ctx, req, snap, observed); err != nil {
+		return err
+	}
+	return p.recordValidatedCreate(ctx, snap, observed)
+}
+
+func (p *plugin) observedAdjustment(ctx context.Context, req *api.ValidateContainerAdjustmentRequest) (observedContainer, error) {
 	ctr, env := adjustedLaunchContainer(req)
 	imageRef, err := p.cvm().imageOf(req.GetPod(), ctr)
 	if err != nil {
-		return p.denyContainerCreation(req.GetPod().GetId(), ctr.GetName(), err)
+		return observedContainer{}, err
 	}
 	mounts := p.adjustedMounts(ctx, req, ctr)
-	observed := observedContainer{
+	return observedContainer{
 		pod:         req.GetPod(),
 		ctr:         ctr,
 		imageRef:    imageRef,
 		env:         env,
 		mounts:      mounts,
 		deferVerity: bindDestinations(mounts),
-		// The gate and the static-pod check run ahead of admission; all three
-		// share one lookup, so they judge one digest.
-		lookup: p.digestLookup(ctx, imageRef),
-	}
-	// The gate runs ahead of the admission check and independently of
-	// policy.mode: a protected pod's container runs only once it is verified.
-	if err := p.gateMesh(ctx, req, observed); err != nil {
-		// A pre-existing pod recovery has not yet reached is off the gate's
-		// record: refuse the create, but transiently, so the retry after
-		// recovery is not met by a denial recorded for the pod's life. A
-		// sandbox still off the record once recovery has run is unknown, and
-		// its refusal stands.
-		if errors.Is(err, errSandboxOffRecord) && !p.mesh.recoveryDone() {
+		lookup:      p.digestLookup(ctx, imageRef),
+	}, nil
+}
+
+func (p *plugin) admitAdjustment(ctx context.Context, req *api.ValidateContainerAdjustmentRequest, snap *policySnapshot, observed observedContainer) error {
+	pod, ctr := observed.pod, observed.ctr
+	if p.mesh.gates(pod) {
+		if err := p.admitMeshAdjustment(ctx, req, snap, observed); err != nil {
 			return err
 		}
-		return p.denyContainer(req.GetPod().GetId(), err)
+	} else {
+		if err := p.unpinnedStaticPod(ctx, p.cfg, observed); err != nil {
+			return p.denyContainerCreation(pod.GetId(), ctr.GetName(), err)
+		}
+		if err := p.expiredComponentSetRefusal(ctx, p.cfg, snap, observed); err != nil {
+			return p.denyContainerCreation(pod.GetId(), ctr.GetName(), err)
+		}
 	}
-	if err := p.unpinnedStaticPod(ctx, p.cfg, observed); err != nil {
-		return p.denyContainerCreation(req.GetPod().GetId(), ctr.GetName(), err)
-	}
-	snap := p.policy.current()
+	return p.admitContainerPolicy(ctx, snap, observed)
+}
+
+func (p *plugin) admitContainerPolicy(ctx context.Context, snap *policySnapshot, observed observedContainer) error {
+	pod, ctr := observed.pod, observed.ctr
 	verdict, reason := p.checkContainerObserved(ctx, p.cfg, snap, observed, launchFinal)
 	if verdict == verdictDeny && p.cfg.Policy.Mode != ModeAudit {
-		return p.denyContainerCreation(req.GetPod().GetId(), ctr.GetName(), fmt.Errorf("%s", reason))
+		return p.denyContainerCreation(pod.GetId(), ctr.GetName(), fmt.Errorf("%s", reason))
 	}
 	if err := p.noteNodeService(ctx, p.cfg, snap, observed); err != nil {
-		// Transient: the kubelet retries the create once recovery has run.
 		if errors.Is(err, errNodeServiceAwaitsRecovery) {
 			return err
 		}
-		return p.denyContainerCreation(req.GetPod().GetId(), ctr.GetName(), err)
+		return p.denyContainerCreation(pod.GetId(), ctr.GetName(), err)
 	}
+	return nil
+}
+
+func (p *plugin) admitMeshAdjustment(ctx context.Context, req *api.ValidateContainerAdjustmentRequest, snap *policySnapshot, observed observedContainer) error {
+	pod, ctr := observed.pod, observed.ctr
+	launch, declared := p.meshLaunch(ctx, req, observed)
+	role, err := p.cvm().adjustmentRole(snap, pod, ctr, launch, declared, observed.mounts)
+	if err != nil {
+		return p.denyContainer(pod.GetId(), err)
+	}
+	if err := p.expiredComponentSetLaunch(ctx, snap, observed); err != nil {
+		if sandboxErr := p.mesh.verifySandbox(pod, ctr); sandboxErr != nil {
+			return p.denyMeshGate(pod, sandboxErr)
+		}
+		return p.denyContainerCreation(pod.GetId(), ctr.GetName(), err)
+	}
+	if err := p.admitGatedContainer(req, snap, observed, launch, declared, role); err != nil {
+		return p.denyMeshGate(pod, err)
+	}
+	return nil
+}
+
+func (p *plugin) denyMeshGate(pod *api.PodSandbox, err error) error {
+	if errors.Is(err, errSandboxOffRecord) && !p.mesh.recoveryDone() {
+		return err
+	}
+	return p.denyContainer(pod.GetId(), err)
+}
+
+func (p *plugin) recordValidatedCreate(ctx context.Context, snap *policySnapshot, observed observedContainer) error {
 	// INVARIANT: the last check that can refuse, so a refused create leaves
 	// no record.
-	if err := p.holdStart(ctr); err != nil {
-		return p.denyContainerCreation(req.GetPod().GetId(), ctr.GetName(), fmt.Errorf("record that the start waits on the start check: %w", err))
+	if err := p.holdStart(observed.ctr); err != nil {
+		return p.denyContainerCreation(observed.pod.GetId(), observed.ctr.GetName(), fmt.Errorf("record that the start waits on the start check: %w", err))
 	}
 	p.noteCapabilityGrant(ctx, p.cfg, snap, observed)
-	// No inventory record here: later validators can still reject creation, and
-	// CDI transformations under an any policy have not happened yet.
 	return nil
 }
 
@@ -176,29 +217,18 @@ func (p *plugin) unpinnedStaticPod(ctx context.Context, cfg *config, observed ob
 	return errors.New("a worker runs a static pod only on a launch a base entry pins")
 }
 
-// gateMesh applies the mesh startup gate at the one hook whose error always
-// rejects a creation: a create notification can time out and a closed plugin
-// lets the create proceed, while a validator's refusal is the answer.
-func (p *plugin) gateMesh(ctx context.Context, req *api.ValidateContainerAdjustmentRequest, observed observedContainer) error {
-	pod := observed.pod
-	ctr := observed.ctr
-	if !p.mesh.hosts(pod) {
-		return nil
-	}
-	launch := p.observedLaunch(ctx, observed)
+func (p *plugin) meshLaunch(ctx context.Context, req *api.ValidateContainerAdjustmentRequest, observed observedContainer) (launch, declared allowlist.RunningContainer) {
+	launch = p.observedLaunch(ctx, observed)
+	declared = launch
+	declared.Mounts = p.observedMounts(ctx, observed.pod, req.GetContainer())
+	return launch, declared
+}
+
+func (p *plugin) admitGatedContainer(req *api.ValidateContainerAdjustmentRequest, snap *policySnapshot, observed observedContainer, launch, declared allowlist.RunningContainer, role string) error {
 	adjusted := req.GetAdjust().GetLinux()
-	// The role, and the mount set a declaration pins, are read from the mounts
-	// the pod itself asks for: a credential client of any pod also carries the
-	// binds this enforcer adds (credentialMounts), which no declaration names.
-	declared := launch
-	declared.Mounts = p.observedMounts(ctx, pod, req.GetContainer())
-	role, err := p.cvm().adjustmentRole(pod, ctr, launch, declared, observed.mounts)
-	if err != nil {
-		return err
-	}
-	return p.mesh.admit(pod, ctr, gatedContainer{
+	return p.mesh.admit(observed.pod, observed.ctr, gatedContainer{
 		role:         role,
-		mountsPinned: p.bindsRoleMounts(declared, role),
+		mountsPinned: p.policy.bindsRoleMountsSnapshot(snap, declared, role),
 		digest:       launch.Digest,
 		argv:         launch.Argv,
 		namespaces:   adjusted.GetNamespaces(),

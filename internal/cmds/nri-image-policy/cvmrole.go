@@ -29,7 +29,7 @@ type cvmRole interface {
 	// finishStart issues the start permission the runtime redeems.
 	finishStart(ctx context.Context, pod *api.PodSandbox, ctr *api.Container, source string) error
 	// adjustmentRole is the mesh role the validation hook judges, after the boundary checks that role clears.
-	adjustmentRole(pod *api.PodSandbox, ctr *api.Container, launch, declared allowlist.RunningContainer, mounts []allowlist.ObservedMount) (string, error)
+	adjustmentRole(snap *policySnapshot, pod *api.PodSandbox, ctr *api.Container, launch, declared allowlist.RunningContainer, mounts []allowlist.ObservedMount) (string, error)
 
 	admitSandbox(pod *api.PodSandbox) error
 	// admitUnprotected decides a sandbox whose packet protection failed to install.
@@ -92,8 +92,8 @@ func (nodeCVM) finishStart(context.Context, *api.PodSandbox, *api.Container, str
 	return nil
 }
 
-func (c nodeCVM) adjustmentRole(_ *api.PodSandbox, _ *api.Container, _, declared allowlist.RunningContainer, _ []allowlist.ObservedMount) (string, error) {
-	return c.p.roleOf(declared), nil
+func (c nodeCVM) adjustmentRole(snap *policySnapshot, _ *api.PodSandbox, _ *api.Container, _, declared allowlist.RunningContainer, _ []allowlist.ObservedMount) (string, error) {
+	return c.p.policy.roleOfSnapshot(snap, declared), nil
 }
 
 func (nodeCVM) admitSandbox(*api.PodSandbox) error {
@@ -198,8 +198,8 @@ func (c podCVM) gateStart(ctx context.Context, pod *api.PodSandbox, ctr *api.Con
 }
 
 // The Pod endpoint's final mounts must still carry the exact private RAM volume.
-func (c podCVM) adjustmentRole(pod *api.PodSandbox, ctr *api.Container, launch, _ allowlist.RunningContainer, mounts []allowlist.ObservedMount) (string, error) {
-	role := c.p.roleOf(launch)
+func (c podCVM) adjustmentRole(snap *policySnapshot, pod *api.PodSandbox, ctr *api.Container, launch, _ allowlist.RunningContainer, mounts []allowlist.ObservedMount) (string, error) {
+	role := c.p.policy.roleOfSnapshot(snap, launch)
 	if _, err := c.p.podCredentialSource(pod, ctr, role, mounts); err != nil {
 		return "", err
 	}
