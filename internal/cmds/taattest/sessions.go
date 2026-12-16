@@ -1,18 +1,43 @@
 package taattest
 
 import (
+	"errors"
 	"time"
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/routing"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/overenc"
 )
 
+// Bounds on the request IDs replay windows remember. A window forgets IDs only
+// as its holders' timestamps advance, so a holder pinning one timestamp grows
+// it until a bound refuses: one session's window holds what the session's rate
+// limit admits within the window, and the replica about 256 MiB. A client's
+// bound is clientReplayIDs.
+const (
+	maxReplayIDs      = sessionRateLimit*overenc.ReplayWindowSeconds + sessionRateBurst
+	maxReplayIDsTotal = 1 << 22
+)
+
+// clientReplayIDs bounds the IDs one client's sessions remember. A quiet
+// session keeps its window until it idles out, so the bound covers what the
+// client limit admits within the window and the idle timeout.
+func clientReplayIDs(sessionTTL time.Duration) int {
+	seconds := overenc.ReplayWindowSeconds + int(sessionTTL/time.Second)
+	return min(clientRateLimit*seconds+clientRateBurst, maxReplayIDsTotal)
+}
+
+// errSessionGone refuses a request whose session retired or ended after it
+// was looked up.
+var errSessionGone = errors.New("the session ended")
+
 type establishedSession struct {
-	channel   *overenc.Channel
+	server    *overenc.ServerSession
 	bound     routing.Binding
 	createdAt time.Time
-	lastUsed  time.Time
 	client    string
+	// Guarded by Server.mu.
+	lastUsed time.Time
+	replay   *overenc.ReplayWindow
 }
 
 // sweep evicts idle and over-age established sessions and expired attest-lb
@@ -23,10 +48,17 @@ func (s *Server) sweep() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for k, v := range s.sessions {
-		if now.Sub(v.lastUsed) > s.cfg.SessionTTL || now.Sub(v.createdAt) > s.cfg.SessionMaxAge {
+		if s.retired(v, now) {
 			s.dropSession(k)
 		}
 	}
+}
+
+// retired reports whether entry is idle past SessionTTL or older than
+// SessionMaxAge. Only an accepted request restarts the idle clock, so no
+// amount of traffic keeps one request secret alive past SessionMaxAge.
+func (s *Server) retired(entry *establishedSession, now time.Time) bool {
+	return now.Sub(entry.lastUsed) > s.cfg.SessionTTL || now.Sub(entry.createdAt) > s.cfg.SessionMaxAge
 }
 
 // sessionRoom reports why a session for client may not be admitted.
@@ -46,7 +78,7 @@ func (s *Server) sessionRoom(client string) error {
 	return nil
 }
 
-// addSession stores an established channel under id. An established session is
+// addSession stores an established session under id. An established session is
 // never evicted for a new one; a client at its own bound is refused.
 func (s *Server) addSession(client, id string, entry establishedSession) error {
 	s.mu.Lock()
@@ -65,30 +97,67 @@ func (s *Server) addSession(client, id string, entry establishedSession) error {
 		s.dropSession(idlestSessionOf(s.sessions, s.sessionsBy.keys(over)))
 	}
 	entry.client = client
-	s.sessions[id] = entry
+	entry.replay = overenc.NewReplayWindow(maxReplayIDs)
+	s.sessions[id] = &entry
 	s.sessionsBy.add(client, id)
 	return nil
 }
 
-// useSession returns the session id names, refreshing its idle deadline. An
-// idle-expired or over-age session is dropped and reported as absent: use
-// refreshes the idle deadline but never the absolute one, so no amount of
-// traffic keeps one key schedule alive past SessionMaxAge.
-func (s *Server) useSession(id string) (establishedSession, bool) {
+// lookupSession returns the live session id names, dropping it if it retired.
+// It does not restart the idle clock: only acceptRequest does.
+func (s *Server) lookupSession(id string) (*establishedSession, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	entry, ok := s.sessions[id]
 	if !ok {
-		return establishedSession{}, false
+		return nil, false
 	}
-	now := time.Now()
-	if now.Sub(entry.lastUsed) > s.cfg.SessionTTL || now.Sub(entry.createdAt) > s.cfg.SessionMaxAge {
+	if s.retired(entry, time.Now()) {
 		s.dropSession(id)
-		return establishedSession{}, false
+		return nil, false
 	}
-	entry.lastUsed = now
-	s.sessions[id] = entry
 	return entry, true
+}
+
+// acceptRequest records an authenticated request in its session's replay
+// window and restarts the session's idle clock, in one step under the store
+// lock, so two copies of one request cannot both pass. It returns
+// errSessionGone if the session retired or ended since lookupSession, and the
+// window's refusal otherwise; a refusal changes nothing.
+func (s *Server) acceptRequest(id string, entry *establishedSession, req overenc.OpenedRequest) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now()
+	if s.sessions[id] != entry {
+		return errSessionGone
+	}
+	if s.retired(entry, now) {
+		s.dropSession(id)
+		return errSessionGone
+	}
+	clock := uint64(max(now.Unix(), 0))
+	if err := entry.replay.Check(req.ID, req.Timestamp, clock); err != nil {
+		return err
+	}
+	growth := entry.replay.Growth(req.Timestamp)
+	if growth > 0 && (s.replayIDs+growth > maxReplayIDsTotal || s.replayIDsBy[entry.client]+growth > s.maxClientReplayIDs) {
+		return overenc.ErrReplayWindowFull
+	}
+	before := entry.replay.Len()
+	if err := entry.replay.Accept(req.ID, req.Timestamp, clock); err != nil {
+		return err
+	}
+	s.countReplayIDs(entry.client, entry.replay.Len()-before)
+	entry.lastUsed = now
+	return nil
+}
+
+// countReplayIDs adds delta to the request IDs client's sessions remember.
+func (s *Server) countReplayIDs(client string, delta int) {
+	s.replayIDs += delta
+	if s.replayIDsBy[client] += delta; s.replayIDsBy[client] == 0 {
+		delete(s.replayIDsBy, client)
+	}
 }
 
 func (s *Server) endSession(id string) {
@@ -104,9 +173,13 @@ func (s *Server) dropSession(id string) {
 	}
 	delete(s.sessions, id)
 	s.sessionsBy.remove(entry.client, id)
+	s.countReplayIDs(entry.client, -entry.replay.Len())
+	// A handler still holding entry finds it gone and must not keep the
+	// uncounted window alive.
+	entry.replay = nil
 }
 
-func idlestSessionOf(sessions map[string]establishedSession, held map[string]struct{}) string {
+func idlestSessionOf(sessions map[string]*establishedSession, held map[string]struct{}) string {
 	var chosen string
 	var at time.Time
 	for id := range held {

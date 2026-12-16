@@ -189,7 +189,7 @@ func TestIdentityBoundAttestationAndChannel(t *testing.T) {
 		t.Fatal("mesh identity proof signature did not verify")
 	}
 
-	clientChannel, sessionID := clientChannelFromBundle(t, bundle, ck, nonce)
+	clientChannel, sessionID := holderFromBundle(t, bundle, ck, nonce)
 	got := tunnel(t, ts.URL, clientChannel, sessionID, types.TunnelRequest{Method: "GET", Path: "/identity"})
 	if got.Status != http.StatusOK {
 		t.Fatalf("identity-bound tunnel response status = %d", got.Status)

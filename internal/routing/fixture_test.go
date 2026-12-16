@@ -171,8 +171,8 @@ type testBackend struct {
 	name string
 	ts   *httptest.Server
 	hits atomic.Int64
-	// slow, when set, holds requests to /slow: each sends on entered and
-	// waits for release.
+	// Requests to /slow, and to /stream after the first part of its body,
+	// send on entered and wait for release.
 	entered, release chan struct{}
 	// bigDone receives the outcome of each /big response, bigBytes long, and
 	// the error that ends each /endless one.
@@ -212,6 +212,29 @@ func startBackend(t testing.TB, name string, leaf tls.Certificate, opts ...func(
 				}
 				brw.WriteString(line)
 			}
+			return
+		case "/stream":
+			_, _ = w.Write([]byte("first,"))
+			_ = http.NewResponseController(w).Flush()
+			b.entered <- struct{}{}
+			<-b.release
+			_, _ = w.Write([]byte("second"))
+			return
+		case "/broken":
+			// Ends short of the length it declared.
+			w.Header().Set("Content-Length", "100")
+			_, _ = w.Write([]byte("partial"))
+			return
+		case "/large-head":
+			w.Header().Set("X-Large", strings.Repeat("a", maxResponseHeadBytes))
+			return
+		case "/trailer":
+			w.Header().Set("Trailer", "X-Checksum")
+			_, _ = w.Write([]byte("body"))
+			w.Header().Set("X-Checksum", "sum")
+			return
+		case "/empty":
+			w.WriteHeader(http.StatusNoContent)
 			return
 		case "/endless":
 			chunk := make([]byte, 1<<20)

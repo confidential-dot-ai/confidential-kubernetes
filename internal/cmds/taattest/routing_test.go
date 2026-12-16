@@ -26,8 +26,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fxamacker/cbor/v2"
-
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/credvolume"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/issuer"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/routing"
@@ -378,17 +376,12 @@ func TestTunnelStalledClientFreesBudget(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			rs := newRoutedServer(t, func(p *routing.ProxyConfig, s *Config) {
-				p.TunnelBudget = oneRequestBudget
+				p.TunnelBudget = oneSmallRequestBudget
 				s.TunnelIOTimeout = 2 * time.Second
 			})
 			rs.apply(t, 1, time.Hour)
 			channel, sessionID := establishSession(t, rs.ts.URL, make([]byte, 32))
-			plain, _ := cbor.Marshal(types.TunnelRequest{Method: "GET", Path: "/big", Headers: []types.HeaderField{host}})
-			rec, err := channel.SealRequest(plain)
-			if err != nil {
-				t.Fatal(err)
-			}
-			recBody, _ := cbor.Marshal(rec)
+			recBody := sealTunnelRequest(t, channel, types.TunnelRequest{Method: "GET", Path: "/big", Headers: []types.HeaderField{host}}).Body
 			conn, err := net.Dial("tcp", rs.ts.Listener.Addr().String())
 			if err != nil {
 				t.Fatal(err)
@@ -444,53 +437,30 @@ func TestTunnelSlowClientGetsWholeResponse(t *testing.T) {
 	rs := newRoutedServer(t, func(_ *routing.ProxyConfig, s *Config) { s.TunnelIOTimeout = timeout })
 	rs.apply(t, 1, time.Hour)
 	channel, sessionID := establishSession(t, rs.ts.URL, make([]byte, 32))
-	plain, _ := cbor.Marshal(types.TunnelRequest{Method: "GET", Path: "/big", Headers: []types.HeaderField{{Name: "Host", Value: "app.example"}}})
-	rec, err := channel.SealRequest(plain)
-	if err != nil {
-		t.Fatal(err)
-	}
-	recBody, _ := cbor.Marshal(rec)
-	req, _ := http.NewRequest(http.MethodPost, rs.ts.URL+"/.well-known/c8s/tunnel", bytes.NewReader(recBody))
-	req.Header.Set("X-C8s-Session", sessionID)
-	req.Header.Set("Content-Type", "application/cbor")
+	sealed := sealTunnelRequest(t, channel, types.TunnelRequest{Method: "GET", Path: "/big", Headers: []types.HeaderField{{Name: "Host", Value: "app.example"}}})
 	start := time.Now()
-	httpResp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
+	httpResp := postTunnelBody(t, rs.ts.URL, sessionID, sealed.Body)
 	defer httpResp.Body.Close()
-	sealed, err := io.ReadAll(slowReader{httpResp.Body})
-	if err != nil {
-		t.Fatalf("slow read of the sealed response after %d bytes: %v", len(sealed), err)
-	}
+	resp := openTunnelReply(t, sealed, slowReader{httpResp.Body})
 	if elapsed := time.Since(start); elapsed < 2*timeout {
 		t.Fatalf("slow read took %v, want over %v for the test to mean anything", elapsed, 2*timeout)
-	}
-	var out overenc.Record
-	if err := cbor.Unmarshal(sealed, &out); err != nil {
-		t.Fatal(err)
-	}
-	respCBOR, err := channel.OpenResponse(out, rec.Seq)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var resp types.TunnelResponse
-	if err := cbor.Unmarshal(respCBOR, &resp); err != nil {
-		t.Fatal(err)
 	}
 	if resp.Status != http.StatusOK || len(resp.Body) != bigResponseBytes {
 		t.Fatalf("slowly read tunnel GET /big = %d with %d bytes, want 200 with %d", resp.Status, len(resp.Body), bigResponseBytes)
 	}
 }
 
-// oneRequestBudget admits one tunnelled request at a time.
-const oneRequestBudget = 3*tunnelBodyLimit + 4*routing.MaxTunnelResponseBytes
+// oneRequestBudget covers one full-size tunnelled request.
+var oneRequestBudget = routing.TunnelReservation(tunnelBodyLimit)
+
+// oneSmallRequestBudget admits one tunnelled request of up to 1 KiB at a time.
+var oneSmallRequestBudget = routing.TunnelReservation(1 << 10)
 
 // TestTunnelBudgetNeedsSession: a request naming no live session, or
 // declaring an oversized record, is refused before it reads the body, so a
 // slow sender holds no budget while a session's request gets through.
 func TestTunnelBudgetNeedsSession(t *testing.T) {
-	rs := newRoutedServer(t, func(p *routing.ProxyConfig, _ *Config) { p.TunnelBudget = oneRequestBudget })
+	rs := newRoutedServer(t, func(p *routing.ProxyConfig, _ *Config) { p.TunnelBudget = oneSmallRequestBudget })
 	rs.apply(t, 1, time.Hour)
 	channel, sessionID := establishSession(t, rs.ts.URL, make([]byte, 32))
 	tests := []struct {

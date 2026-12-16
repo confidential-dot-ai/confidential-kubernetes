@@ -109,7 +109,7 @@ func TestTunnelRefusesRenewalOnAWarmBackend(t *testing.T) {
 	bound := bindings.entries["bound"]
 	req := types.TunnelRequest{Path: "/", Headers: []types.HeaderField{{Name: "Host", Value: testHost}}}
 	connection := web.seen().remoteAddr
-	resp, err := f.proxy.Forward(outerRequest(testHost), req, bound)
+	resp, err := forwardAll(f.proxy, outerRequest(testHost), req, bound)
 	if err != nil || resp.Status != http.StatusOK {
 		t.Fatalf("tunnel request = %d, %v, want 200", resp.Status, err)
 	}
@@ -117,7 +117,7 @@ func TestTunnelRefusesRenewalOnAWarmBackend(t *testing.T) {
 		t.Fatalf("tunnel backend connection = %q, want reused %q", got, connection)
 	}
 	f.renew(t, issueStampedLeaf(t, f.mesh, "router", digestOf(0x43)))
-	_, err = f.proxy.Forward(outerRequest(testHost), req, bound)
+	_, err = forwardAll(f.proxy, outerRequest(testHost), req, bound)
 	var changed *BindingChangedError
 	if !errors.As(err, &changed) || changed.Code != types.ErrorCodeRouterDigestChanged {
 		t.Fatalf("tunnel after renewal = %v, want router_digest_changed", err)
@@ -132,7 +132,7 @@ func TestTunnelWaitsForReadableCredentialsOnAWarmBackend(t *testing.T) {
 	bound := bindings.entries["bound"]
 	req := types.TunnelRequest{Path: "/", Headers: []types.HeaderField{{Name: "Host", Value: testHost}}}
 	f.publish(t, "garbage")
-	_, err := f.proxy.Forward(outerRequest(testHost), req, bound)
+	_, err := forwardAll(f.proxy, outerRequest(testHost), req, bound)
 	var changed *BindingChangedError
 	if err == nil || errors.As(err, &changed) {
 		t.Fatalf("tunnel with unreadable credentials = %v, want a temporary failure", err)
@@ -141,7 +141,7 @@ func TestTunnelWaitsForReadableCredentialsOnAWarmBackend(t *testing.T) {
 		t.Fatalf("backend requests = %d, want only the two warmup requests", hits)
 	}
 	f.publish(t, caPEM(f.mesh))
-	resp, err := f.proxy.Forward(outerRequest(testHost), req, bound)
+	resp, err := forwardAll(f.proxy, outerRequest(testHost), req, bound)
 	if err != nil || resp.Status != http.StatusOK {
 		t.Fatalf("tunnel after restoring credentials = %d, %v, want 200", resp.Status, err)
 	}
