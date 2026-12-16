@@ -1,0 +1,406 @@
+package overenc
+
+import (
+	"bytes"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+)
+
+func sessionPair(t *testing.T) (*ServerSession, *Holder) {
+	t.Helper()
+	ss := bytes.Repeat([]byte{0x3C}, 32)
+	th, id := testTranscriptHash(0xA5), testSessionID(0x0F)
+	server, err := NewServerSession(ss, th, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	holder, err := NewHolder(ss, th, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return server, holder
+}
+
+// respond opens body at server and seals head plus bodyParts as its response.
+func respond(t *testing.T, server *ServerSession, body []byte, head []byte, bodyParts ...[]byte) []byte {
+	t.Helper()
+	req, err := server.OpenRequest(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wire bytes.Buffer
+	rw, err := server.NewResponseWriter(&wire, req.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rw.WriteHead(head); err != nil {
+		t.Fatal(err)
+	}
+	for _, part := range bodyParts {
+		if _, err := rw.Write(part); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := rw.Finish(); err != nil {
+		t.Fatal(err)
+	}
+	return wire.Bytes()
+}
+
+func readResponse(sealed *SealedRequest, wire []byte) (head, body []byte, err error) {
+	head, reader, err := sealed.OpenResponse(bytes.NewReader(wire))
+	if err != nil {
+		return nil, nil, err
+	}
+	body, err = io.ReadAll(reader)
+	return head, body, err
+}
+
+// splitFrames splits a response wire body into its response ID and frames,
+// each frame with its header.
+func splitFrames(t *testing.T, wire []byte) (responseID []byte, frames [][]byte) {
+	t.Helper()
+	responseID, rest := wire[:responseIDBytes], wire[responseIDBytes:]
+	for len(rest) > 0 {
+		size := frameHeaderBytes + int(binary.BigEndian.Uint32(rest[1:frameHeaderBytes]))
+		frames, rest = append(frames, rest[:size]), rest[size:]
+	}
+	return responseID, frames
+}
+
+func TestTunnelRoundTrip(t *testing.T) {
+	server, holder := sessionPair(t)
+	sealed, err := holder.SealRequest([]byte("GET /"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := server.OpenRequest(sealed.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(req.Plaintext) != "GET /" || req.ID != sealed.id {
+		t.Fatalf("OpenRequest = %q id %x, want %q id %x", req.Plaintext, req.ID, "GET /", sealed.id)
+	}
+
+	large := bytes.Repeat([]byte{'e'}, maxFramePlaintext+1)
+	wire := respond(t, server, sealed.Body, []byte("200"), []byte("first"), large)
+	_, frames := splitFrames(t, wire)
+	if len(frames) != 5 {
+		t.Fatalf("response frames = %d, want 5 (head, first, large split in two, final)", len(frames))
+	}
+	for i, frame := range frames {
+		if len(frame)-frameHeaderBytes > maxFrameCiphertext {
+			t.Fatalf("frame %d ciphertext = %d bytes, want at most %d", i, len(frame)-frameHeaderBytes, maxFrameCiphertext)
+		}
+	}
+	head, body, err := readResponse(sealed, wire)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := append([]byte("first"), large...); string(head) != "200" || !bytes.Equal(body, want) {
+		t.Fatalf("response = head %q body %d bytes, want head %q body %d bytes", head, len(body), "200", len(want))
+	}
+	if !bytes.Equal(holder.Exporter(), server.Exporter()) || len(server.Exporter()) != ExporterBytes {
+		t.Fatalf("exporters = %x and %x, want equal %d bytes", holder.Exporter(), server.Exporter(), ExporterBytes)
+	}
+}
+
+func TestTunnelHeadOnlyResponse(t *testing.T) {
+	server, holder := sessionPair(t)
+	sealed, err := holder.SealRequest(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wire bytes.Buffer
+	rw, err := server.NewResponseWriter(&wire, sealed.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rw.WriteHeadOnly([]byte("204")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rw.Write([]byte("late")); err == nil {
+		t.Fatal("Write after WriteHeadOnly = nil, want an error")
+	}
+	if err := rw.Finish(); err != nil {
+		t.Fatalf("Finish after WriteHeadOnly = %v, want nil", err)
+	}
+	head, body, err := readResponse(sealed, wire.Bytes())
+	if err != nil || string(head) != "204" || len(body) != 0 {
+		t.Fatalf("readResponse = %q, %q, %v, want %q, empty, nil", head, body, err, "204")
+	}
+}
+
+func TestResponseWriterOrder(t *testing.T) {
+	server, _ := sessionPair(t)
+	var wire bytes.Buffer
+	rw, err := server.NewResponseWriter(&wire, RequestID{1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rw.Write([]byte("body")); err == nil {
+		t.Fatal("Write before the head = nil, want an error")
+	}
+	if err := rw.Finish(); err == nil {
+		t.Fatal("Finish before the head = nil, want an error")
+	}
+	if err := rw.WriteHead(make([]byte, maxFramePlaintext+1)); !errors.Is(err, ErrHeadTooLarge) {
+		t.Fatalf("WriteHead(oversized) = %v, want %v", err, ErrHeadTooLarge)
+	}
+	if wire.Len() != 0 {
+		t.Fatalf("oversized head wrote %d bytes, want 0", wire.Len())
+	}
+	if err := rw.WriteHead(make([]byte, maxFramePlaintext)); err != nil {
+		t.Fatalf("WriteHead(one full frame) = %v, want nil", err)
+	}
+}
+
+func TestOpenRequestRejectsTampering(t *testing.T) {
+	server, holder := sessionPair(t)
+	sealed, err := holder.SealRequest([]byte("payload"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	flip := func(i int) []byte {
+		body := bytes.Clone(sealed.Body)
+		body[i] ^= 0x01
+		return body
+	}
+	tests := []struct {
+		name string
+		body []byte
+		want error
+	}{
+		{name: "request id", body: flip(0), want: ErrAuthenticationFailed},
+		{name: "timestamp", body: flip(RequestIDBytes + timestampBytes - 1), want: ErrAuthenticationFailed},
+		{name: "ciphertext", body: flip(len(sealed.Body) - 1), want: ErrAuthenticationFailed},
+		{name: "ciphertext truncated", body: sealed.Body[:len(sealed.Body)-1], want: ErrAuthenticationFailed},
+		{name: "shorter than a tag", body: sealed.Body[:RequestIDBytes+timestampBytes+gcmTagBytes-1], want: ErrMalformed},
+		{name: "empty", body: nil, want: ErrMalformed},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if _, err := server.OpenRequest(tt.body); !errors.Is(err, tt.want) {
+				t.Fatalf("OpenRequest = %v, want %v", err, tt.want)
+			}
+		})
+	}
+}
+
+func TestOpenResponseRejectsTampering(t *testing.T) {
+	server, holder := sessionPair(t)
+	sealed, err := holder.SealRequest([]byte("GET /"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wire := respond(t, server, sealed.Body, []byte("head"), []byte("one"), []byte("two"))
+	responseID, frames := splitFrames(t, wire)
+	join := func(frames ...[]byte) []byte {
+		return bytes.Join(append([][]byte{responseID}, frames...), nil)
+	}
+	edit := func(frame int, change func([]byte)) []byte {
+		edited := slices.Clone(frames)
+		edited[frame] = bytes.Clone(frames[frame])
+		change(edited[frame])
+		return join(edited...)
+	}
+	setSize := func(size uint32) func([]byte) {
+		return func(f []byte) { binary.BigEndian.PutUint32(f[1:], size) }
+	}
+	otherID := bytes.Clone(responseID)
+	otherID[0] ^= 0x01
+
+	tests := []struct {
+		name string
+		wire []byte
+		want error
+	}{
+		{name: "response id", wire: append(otherID, wire[responseIDBytes:]...), want: ErrAuthenticationFailed},
+		{name: "head final byte set", wire: edit(0, func(f []byte) { f[0] = frameFinal }), want: ErrAuthenticationFailed},
+		{name: "final byte cleared", wire: edit(3, func(f []byte) { f[0] = frameMore }), want: ErrAuthenticationFailed},
+		{name: "final byte invalid", wire: edit(1, func(f []byte) { f[0] = 0x02 }), want: ErrMalformed},
+		{name: "frame length grown", wire: edit(1, setSize(uint32(len(frames[1])-frameHeaderBytes+1))), want: ErrAuthenticationFailed},
+		{name: "frame length shrunk", wire: edit(1, setSize(uint32(len(frames[1])-frameHeaderBytes-1))), want: ErrAuthenticationFailed},
+		{name: "frame length below a tag", wire: edit(1, setSize(gcmTagBytes-1)), want: ErrMalformed},
+		{name: "frame length oversized", wire: edit(1, setSize(maxFrameCiphertext+1)), want: ErrMalformed},
+		{name: "ciphertext", wire: edit(2, func(f []byte) { f[frameHeaderBytes] ^= 0x01 }), want: ErrAuthenticationFailed},
+		{name: "frames swapped", wire: join(frames[0], frames[2], frames[1], frames[3]), want: ErrAuthenticationFailed},
+		{name: "frame dropped", wire: join(frames[0], frames[2], frames[3]), want: ErrAuthenticationFailed},
+		{name: "final frame missing", wire: join(frames[:3]...), want: ErrTruncated},
+		{name: "cut inside a frame", wire: wire[:len(wire)-1], want: ErrTruncated},
+		{name: "cut inside the response id", wire: wire[:responseIDBytes-1], want: ErrTruncated},
+		{name: "trailing byte", wire: append(bytes.Clone(wire), 0x00), want: ErrMalformed},
+		{name: "trailing frame", wire: join(append(frames, frames[3])...), want: ErrMalformed},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if _, _, err := readResponse(sealed, tt.wire); !errors.Is(err, tt.want) {
+				t.Fatalf("readResponse = %v, want %v", err, tt.want)
+			}
+		})
+	}
+}
+
+func TestResponseBodyDeliversBytesBeforeTruncation(t *testing.T) {
+	server, holder := sessionPair(t)
+	sealed, err := holder.SealRequest(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wire := respond(t, server, sealed.Body, []byte("head"), []byte("delivered"))
+	_, frames := splitFrames(t, wire)
+	truncated := wire[:len(wire)-len(frames[len(frames)-1])]
+	_, body, err := readResponse(sealed, truncated)
+	if string(body) != "delivered" || !errors.Is(err, ErrTruncated) {
+		t.Fatalf("readResponse = %q, %v, want %q, %v", body, err, "delivered", ErrTruncated)
+	}
+}
+
+func TestResponseBoundToItsRequest(t *testing.T) {
+	server, holder := sessionPair(t)
+	a, err := holder.SealRequest([]byte("a"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := holder.SealRequest([]byte("b"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wireA := respond(t, server, a.Body, []byte("head a"))
+	if _, _, err := readResponse(b, wireA); !errors.Is(err, ErrAuthenticationFailed) {
+		t.Fatalf("response to a opened for b = %v, want %v", err, ErrAuthenticationFailed)
+	}
+}
+
+func TestRequestDoesNotOpenAsResponse(t *testing.T) {
+	_, holder := sessionPair(t)
+	sealed, err := holder.SealRequest([]byte("reflected"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ciphertext := sealed.Body[RequestIDBytes+timestampBytes:]
+	wire := make([]byte, responseIDBytes, responseIDBytes+frameHeaderBytes+len(ciphertext))
+	wire = append(wire, frameFinal)
+	wire = binary.BigEndian.AppendUint32(wire, uint32(len(ciphertext)))
+	wire = append(wire, ciphertext...)
+	if _, _, err := readResponse(sealed, wire); !errors.Is(err, ErrAuthenticationFailed) {
+		t.Fatalf("request reflected as response = %v, want %v", err, ErrAuthenticationFailed)
+	}
+}
+
+func TestSharedSessionHolders(t *testing.T) {
+	server, origin := sessionPair(t)
+	var mu sync.Mutex
+	window := NewReplayWindow(1024)
+	var wg sync.WaitGroup
+	for h := range 2 {
+		holder, err := NewHolderFromSecret(testSessionID(0x0F), origin.RequestSecret())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if holder.Exporter() != nil {
+			t.Fatalf("Exporter() of an exported holder = %x, want nil", holder.Exporter())
+		}
+		wg.Go(func() {
+			for i := range 50 {
+				msg := fmt.Sprintf("holder %d request %d", h, i)
+				sealed, err := holder.SealRequest([]byte(msg))
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				req, err := server.OpenRequest(sealed.Body)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				mu.Lock()
+				err = window.Accept(req.ID, req.Timestamp)
+				mu.Unlock()
+				if err != nil {
+					t.Errorf("Accept(%q) = %v, want nil", msg, err)
+					return
+				}
+				var wire bytes.Buffer
+				rw, err := server.NewResponseWriter(&wire, req.ID)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				if err := rw.WriteHeadOnly(req.Plaintext); err != nil {
+					t.Error(err)
+					return
+				}
+				head, _, err := readResponse(sealed, wire.Bytes())
+				if err != nil || string(head) != msg {
+					t.Errorf("readResponse = %q, %v, want %q, nil", head, err, msg)
+					return
+				}
+			}
+		})
+	}
+	wg.Wait()
+}
+
+func TestSessionConstructorsRejectWrongSizes(t *testing.T) {
+	ss, th, id := bytes.Repeat([]byte{1}, 32), testTranscriptHash(0xA5), testSessionID(0x0F)
+	tests := []struct {
+		name    string
+		run     func() error
+		wantErr string
+	}{
+		{
+			name: "holder session id short",
+			run: func() error {
+				_, err := NewHolder(ss, th, id[:8])
+				return err
+			},
+			wantErr: "session id must be 16 bytes, got 8",
+		},
+		{
+			name: "holder shared secret short",
+			run: func() error {
+				_, err := NewHolder(ss[:16], th, id)
+				return err
+			},
+			wantErr: "shared secret must be 32 bytes, got 16",
+		},
+		{
+			name: "request secret short",
+			run: func() error {
+				_, err := NewHolderFromSecret(id, ss[:31])
+				return err
+			},
+			wantErr: "request secret must be 32 bytes, got 31",
+		},
+		{
+			name: "server session id short",
+			run: func() error {
+				_, err := NewServerSession(ss, th, id[:8])
+				return err
+			},
+			wantErr: "session id must be 16 bytes, got 8",
+		},
+		{
+			name: "server transcript hash short",
+			run: func() error {
+				_, err := NewServerSession(ss, th[:32], id)
+				return err
+			},
+			wantErr: "identity transcript hash must be 48 bytes, got 32",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if err := tt.run(); err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("err = %v, want %q", err, tt.wantErr)
+			}
+		})
+	}
+}
