@@ -28,6 +28,13 @@ changes from the commit history between their tags.
   store or a peer in which the operator keys name a measured Pod launch key.
   Before, it refused only an `operator-keys` entry submitted to it.
   [docs/ta-ha.md](docs/ta-ha.md#failures) describes what a replica does then.
+- Trust Authority creates or releases no secret for a workload whose grant
+  ended while the request was being answered: an allowlist write removed it,
+  or a component set it was decided under reached its retirement deadline.
+  Before, a create could pass its last check, land after that write, and
+  answer 201, and a request was decided as of its start however long its
+  answer took. Such a request now answers 503, and a create leaves the path
+  empty.
 
 ## [0.140.0] - 2026-12-12
 

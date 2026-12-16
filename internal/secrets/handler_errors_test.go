@@ -27,6 +27,9 @@ func (f failingStore) Get(context.Context, string) ([]byte, error) { return nil,
 func (f failingStore) PutIfAbsent(context.Context, string, []byte, Holder) ([]byte, Held, error) {
 	return nil, Held{}, f.err
 }
+func (f failingStore) PutIfAbsentWhile(context.Context, string, []byte, Holder, func() bool) (Held, error) {
+	return Held{}, f.err
+}
 func (f failingStore) Put(context.Context, string, []byte) (Held, error) {
 	return Held{}, f.err
 }
@@ -424,6 +427,28 @@ func TestCreateRefusedWhenTheNodeImagesChangeDuringTheRequest(t *testing.T) {
 	}
 	if _, err := hn.store.Get(context.Background(), "/api/db"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("the refused create left a value: %v", err)
+	}
+}
+
+// A grant that leaves force after the handler's own check creates nothing:
+// the store asks once more as it writes, and charges no holder.
+func TestCreateRefusedWhenTheAllowlistChangesAsTheStoreWrites(t *testing.T) {
+	hn := newHarness(t)
+	al, err := hn.h.Policy.Allowlist()
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := *al
+	hn.h.Policy = &changingPolicy{als: []*pkgallowlist.Allowlist{al, al, &next}}
+	w := do(hn.h, hn.request(t, http.MethodPost, "/api/db"))
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("create across an allowlist change at the write = %d, want 503: %s", w.Code, w.Body)
+	}
+	if _, err := hn.store.Get(context.Background(), "/api/db"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("the refused create left the path readable: %v", err)
+	}
+	if top := hn.store.TopHolders(1); len(top) != 0 {
+		t.Fatalf("the refused create charged a holder: %+v", top)
 	}
 }
 

@@ -76,6 +76,12 @@ container set, an ambiguous match, an entry with no grant. The client learns
 only that it was refused; the reason goes to the TA log. An ungranted path
 answers `404`, as one holding nothing does, so the API cannot enumerate it.
 
+A decision holds only while what it was made under is in force. A request
+answers `503` when an allowlist write or a node-image change lands while it is
+being answered, or when a retiring component set in force at the decision
+reaches its deadline first: ask again. A create asks once more as the store
+writes, so a grant that ended by then stores nothing.
+
 The containers C8s injects are the sidecars the pod-injector webhook adds to
 every confidential pod ([Fixed sidecar mounts](#fixed-sidecar-mounts)). They are
 dropped before matching, so an entry never enumerates them. One is dropped only

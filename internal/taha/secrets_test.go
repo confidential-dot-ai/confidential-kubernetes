@@ -144,6 +144,19 @@ func TestASetGeneratesNoSecret(t *testing.T) {
 		t.Fatalf("a create over the operator's value: %+v %v", held, err)
 	}
 	s.released("/app/key", []byte("operator"))
+
+	// The condition is asked once the path was looked up, and a failed one
+	// answers for neither a held path nor a missing one.
+	asked := 0
+	late := func() bool { asked++; s.putSecret(0, "/app/late", []byte("operator")); return true }
+	if _, err := st.PutIfAbsentWhile(ctx, "/app/late", []byte("generated"), secrets.WorkloadHolder("app"), late); !errors.Is(err, secrets.ErrOperatorOnly) || asked != 1 {
+		t.Fatalf("a create whose condition was asked %d times, the path written as it was: %v, want the answer of the lookup before it", asked, err)
+	}
+	for _, path := range []string{"/app/key", "/app/none"} {
+		if held, err := st.PutIfAbsentWhile(ctx, path, []byte("generated"), secrets.WorkloadHolder("app"), func() bool { return false }); !errors.Is(err, secrets.ErrNotCurrent) || held.Exists {
+			t.Fatalf("a create at %s whose condition failed: %+v %v", path, held, err)
+		}
+	}
 }
 
 // A replica that does not serve, here cut off from a majority, releases
