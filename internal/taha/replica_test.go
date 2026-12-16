@@ -916,6 +916,123 @@ func TestSlowStoreBlocksNoPendingAnswer(t *testing.T) {
 	}
 }
 
+// downStore fails every head read while down is set.
+type downStore struct {
+	Store
+	down atomic.Bool
+}
+
+func (d *downStore) GetHead(ctx context.Context) ([]byte, error) {
+	if d.down.Load() {
+		return nil, errors.New("connection refused")
+	}
+	return d.Store.GetHead(ctx)
+}
+
+// abandonedStore holds a head read whose context carries abandonKey until
+// that context ends, after closing the channel the key names.
+type abandonedStore struct{ Store }
+
+type abandonKey struct{}
+
+func (a abandonedStore) GetHead(ctx context.Context) ([]byte, error) {
+	if entered, ok := ctx.Value(abandonKey{}).(chan struct{}); ok {
+		close(entered)
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return a.Store.GetHead(ctx)
+}
+
+// A read its caller abandons says nothing about the store: the caller is
+// refused, and the replica still reports that it serves. A store that fails
+// for a reason of its own is a fault whoever asked.
+func TestAnAbandonedReadIsNoStoreFault(t *testing.T) {
+	s := newSet(t, 1)
+	s.bootstrap()
+	n := s.node(0)
+	n.setStore(abandonedStore{s.store})
+	entered := make(chan struct{})
+	ctx, cancel := context.WithCancel(context.WithValue(context.Background(), abandonKey{}, entered))
+	go func() {
+		<-entered
+		cancel()
+	}()
+	if _, err := n.Current(ctx); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("a read its caller abandoned: %v", err)
+	}
+	if st := n.Status(); st.Serving != "" || st.StoreError != "" {
+		t.Fatalf("status after an abandoned read: serving %q, store_error %q", st.Serving, st.StoreError)
+	}
+
+	down := &downStore{Store: s.store}
+	down.down.Store(true)
+	n.setStore(down)
+	gone, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := n.Current(gone); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("a failed read whose caller had gone: %v", err)
+	}
+	if st := n.Status(); !strings.Contains(st.Serving, "connection refused") {
+		t.Fatalf("status after a failed read whose caller had gone: serving %q", st.Serving)
+	}
+}
+
+// A replica whose store read fails, or that has no store credential, refuses
+// every read, and its status says so: a reader takes no head from it.
+func TestStatusNamesAStoreFault(t *testing.T) {
+	s := newSet(t, 1)
+	s.bootstrap()
+	n := s.node(0)
+	pin := cdschain.Head{Seq: 0, Hash: s.genesis.Hash()}
+	store := &downStore{Store: s.store}
+	n.setStore(store)
+	if _, err := s.follow(&pin, nil); err != nil {
+		t.Fatalf("negative control: follow before the fault: %v", err)
+	}
+
+	store.down.Store(true)
+	var st Status
+	s.waitFor("the store fault in status", func() bool {
+		st = n.Status()
+		return st.StoreError != ""
+	})
+	if st.Serving != st.StoreError {
+		t.Fatalf("status during the fault: serving %q, store_error %q", st.Serving, st.StoreError)
+	}
+	if st.Held == nil || st.Halted != "" || st.Fork != nil {
+		t.Fatalf("a store fault halted the replica or dropped its head: %+v", st)
+	}
+	if _, err := s.serves(0); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("a read during the fault: %v", err)
+	}
+	if _, err := s.follow(&pin, nil); err == nil || !strings.Contains(err.Error(), "connection refused") {
+		t.Fatalf("a reader followed a replica whose store read fails: %v", err)
+	}
+
+	// A read begun before the store answered again may still report its failure.
+	store.down.Store(false)
+	s.waitFor("the replica to report that it serves", func() bool {
+		st = n.Status()
+		return st.Serving == "" && st.StoreError == ""
+	})
+	s.waitFor("a reader to follow again", func() bool {
+		_, err := s.follow(&pin, nil)
+		return err == nil
+	})
+
+	n.setStore(nil)
+	if _, err := s.serves(0); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("a read without a store credential: %v", err)
+	}
+	if st := n.Status(); !strings.Contains(st.Serving, "no store credential yet") {
+		t.Fatalf("status without a store credential: serving %q", st.Serving)
+	}
+	if _, err := s.follow(&pin, nil); err == nil {
+		t.Fatal("a reader followed a replica without a store credential")
+	}
+}
+
 // A replica still on the dropped branch, which never saw the kept entry, is
 // resolved too: it drops its entry rather than refusing, so the set
 // converges. One holding a third entry refuses.
@@ -1259,7 +1376,7 @@ func TestWritersCheckedOnEveryInstalledChain(t *testing.T) {
 	if _, err := s.serves(0); !errors.Is(err, ErrUnavailable) || errors.Is(err, ErrInvalid) {
 		t.Errorf("serving under a store head that names a refused operator key: %v", err)
 	}
-	if st := s.node(0).Status(); st.Fork != nil || !strings.Contains(st.StoreError, "after entry 1") || st.Held.Hash != g.Hash() {
+	if st := s.node(0).Status(); st.Fork != nil || !strings.Contains(st.StoreError, "after entry 1") || st.Serving != st.StoreError || st.Held.Hash != g.Hash() {
 		t.Errorf("status under the refused store head: %+v", st)
 	}
 	s.setHead(held)

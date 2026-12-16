@@ -28,6 +28,14 @@ changes from the commit history between their tags.
   store or a peer in which the operator keys name a measured Pod launch key.
   Before, it refused only an `operator-keys` entry submitted to it.
   [docs/ta-ha.md](docs/ta-ha.md#failures) describes what a replica does then.
+- A Trust Authority replica whose last store read failed, or that has no store
+  credential yet, says so under `serving` in `c8s ta ha status`. Before,
+  `serving` was empty while the replica refused issuance, policy reads and
+  writes, so a node could confirm a head with it, `c8s ta ha verify-policy`
+  could pass, and a write through `--endpoints` could pick it over a replica
+  that serves. A request its client abandons no longer counts as a store
+  fault. [docs/ta-ha.md](docs/ta-ha.md#failures) describes what a store fault
+  does.
 
 ## [0.140.0] - 2026-12-12
 
