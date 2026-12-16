@@ -240,3 +240,55 @@ kubectl() {
 		})
 	}
 }
+
+// A route write starts from the backend's base read: remote.sh's is attested.
+func TestRouteWriteStartsFromTheBackendsBaseRead(t *testing.T) {
+	if _, err := exec.LookPath("jq"); err != nil {
+		t.Skip("no jq")
+	}
+	base := shellFunc(t, "common.sh", "allowlist_base")
+	remote := shellFunc(t, "remote.sh", "allowlist_base")
+	for _, tc := range []struct{ name, override, pins, wantBody, wantMatch, wantCalls string }{
+		{"the default reads the served route", "", "abc", "fixture unauthenticated", `If-Match: "9"`, "get"},
+		{"remote.sh reads under the pins, version first", remote, "abc", "attested fixture", `If-Match: "7"`, "list export"},
+		{"remote.sh writes nothing the pins refuse", remote, "other", "", "", "list"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "entry.json"), []byte(`{"containers":[]}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			script := `set -u -o pipefail
+C8S_ALLOWLIST_URL=https://door.test:8443
+measurement_args=(--measurements ` + tc.pins + `)
+scratch() { pwd; }
+allowlist_get() { echo get >>calls; printf '200 9 etag\n{"workloads":{"unauthenticated":{}}}\n'; }
+c8s() {
+    echo "$2" >>calls
+    [ "$*" = "allowlist $2 --url https://door.test:8443 --measurements abc" ] || return 1
+    case "$2" in
+    list) printf 'version 7: 1 workload(s)\n\n  attested\n' ;;
+    export) echo '{"workloads":{"attested":{}}}' ;;
+    esac
+}
+write_token() { echo token; }
+allowlist_request() { cp "$3" put.json; echo "$7" >if-match; echo 204; }
+` + base + "\n" + tc.override + "\n" + shellFunc(t, "common.sh", "allowlist_replace") + `
+allowlist_replace fixture entry.json`
+			out, status := runShell(t, dir, script)
+			if (status != 0) != (tc.wantBody == "") {
+				t.Fatalf("status %d:\n%s", status, out)
+			}
+			got, _ := runShell(t, dir, `[ ! -e put.json ] || jq -r '.workloads | keys | join(" ")' put.json
+[ ! -e if-match ] || cat if-match
+tr '\n' ' ' <calls`)
+			want := tc.wantBody + "\n" + tc.wantMatch + "\n" + tc.wantCalls + " "
+			if tc.wantBody == "" {
+				want = tc.wantCalls + " "
+			}
+			if got != want {
+				t.Fatalf("wrote, matched and read:\n%s\nwant:\n%s", got, want)
+			}
+		})
+	}
+}
