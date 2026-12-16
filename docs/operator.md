@@ -356,8 +356,9 @@ detectable only by pinning the route digest or the operator keys.
   bounds that; with the watch off it lasts until the next scheduled renewal.
   A backend under an entry the write added is accepted once the router's
   leaf renews under it. A router renewal under another allowlist digest refuses
-  pinned requests: bound sessions and requests carrying `X-C8s-Expect-Allowlist`
-  get 503 `router_digest_changed`. Other requests are forwarded under the renewed
+  pinned requests: bound sessions, except attest-pq requests that name the new
+  digest, and requests carrying `X-C8s-Expect-Allowlist` get 503
+  `router_digest_changed`. Other requests are forwarded under the renewed
   digest, subject to the per-backend entry check.
 - An allowlist write takes effect on nodes `--allowlist-node-delay` (TA flag,
   90s) after the TA adopted it, timed on the TA's monotonic clock. The TA

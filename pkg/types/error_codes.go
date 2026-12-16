@@ -63,13 +63,15 @@ const (
 	// automated ingress service refuses new attested sessions (route policy
 	// F2).
 	ErrorCodeRoutesStale = "routes_stale"
-	// ErrorCodeRouteDigestChanged: a manifest other than the one the
-	// session's handshake bound is applied. Attest again.
+	// ErrorCodeRouteDigestChanged: a manifest other than the one the request
+	// holds to is applied. An attest-lb client attests again; an attest-pq
+	// holder verifies the applied digest and names it on the same session.
 	ErrorCodeRouteDigestChanged = "route_digest_changed"
 	// ErrorCodeRouterDigestChanged: the router's mesh leaf renewed under
-	// another allowlist digest than the session's handshake bound, or while
-	// the request was reaching a workload. Attest again; a request outside an
-	// attested session can retry.
+	// another allowlist digest than the request holds to, or while the
+	// request was reaching a workload. An attest-lb client attests again; an
+	// attest-pq holder verifies the digest in the refusal's leaf and names it
+	// on the same session; a request outside an attested session can retry.
 	ErrorCodeRouterDigestChanged = "router_digest_changed"
 	// ErrorCodeSessionsBusy: the router holds as many attest-lb bindings as
 	// it may, for this client or in all. Retry shortly.

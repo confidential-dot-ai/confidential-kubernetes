@@ -180,7 +180,8 @@ The router is the front door for application traffic. It answers 503 until a
 manifest is applied, refuses one whose write token does not verify, and binds
 the digest of the manifest it applied into the attested handshakes its front
 door offers, so a session routes by the two digests that handshake bound — the
-manifest's and the router's own allowlist digest — and nothing else.
+manifest's and the router's own allowlist digest — unless an attest-pq request
+names others it verified.
 The TA's own API is reachable separately, at the address the install named with
 `--ta-address`.
 
@@ -191,8 +192,10 @@ The TA's own API is reachable separately, at the address the install named with
   certificate while that carries a stamp — the name alone while it does not —
   so a redefined entry does not inherit the route —
   [routes-evidence.md](routes-evidence.md).
-- **Session binding**: once the manifest or the router's own stamp changes, the
-  session's requests get 503 and the client attests again —
+- **Session binding**: once the manifest or the router's own stamp changes, a
+  request that does not name the new digest is refused with 503. An attest-lb
+  client attests again; an attest-pq holder verifies the new digest and names
+  it on the same session —
   [routes-evidence.md](routes-evidence.md#session-binding).
 
 A baked node takes the operator keys from the TA configuration its document
