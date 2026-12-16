@@ -9,7 +9,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/runtime"
 	psaapi "k8s.io/pod-security-admission/api"
 	psapolicy "k8s.io/pod-security-admission/policy"
@@ -1501,4 +1503,83 @@ func TestCertContainerExpectsTheNamedWorkload(t *testing.T) {
 			t.Fatalf("c8s-cert of a pod naming no workload carries %q", arg)
 		}
 	}
+}
+
+func fullInjection() *injection {
+	return &injection{
+		WorkloadID: "api",
+		Secrets:    secretsSpec{Specs: []string{"DB=/api/db"}},
+		Volumes:    volumesSpec{Specs: []string{"weights=/tenant-a/volumes/weights"}},
+	}
+}
+
+func assertContainerResources(t *testing.T, c *corev1.Container, want corev1.ResourceRequirements) {
+	t.Helper()
+	if c == nil {
+		t.Fatal("expected injected container")
+	}
+	if diff := cmp.Diff(want, c.Resources); diff != "" {
+		t.Fatalf("%s resources (-want +got):\n%s", c.Name, diff)
+	}
+}
+
+func assertAllInjectedResources(t *testing.T, pod *corev1.Pod) {
+	t.Helper()
+	wantMesh := sidecarResources("10m", "32Mi", "500m", "256Mi")
+	wantControl := sidecarResources("10m", "32Mi", "100m", "128Mi")
+	assertContainerResources(t, containerNamed(pod, workloadclaims.MeshContainerName), wantMesh)
+	for _, name := range []string{
+		reservedCertContainerName,
+		reservedCertWaitContainerName,
+		reservedSecretContainerName,
+		reservedVolumeContainerName,
+	} {
+		assertContainerResources(t, containerNamed(pod, name), wantControl)
+	}
+}
+
+func TestMutatePodSetsInjectedContainerResources(t *testing.T) {
+	appResources := sidecarResources("250m", "512Mi", "1", "1Gi")
+	pod := &corev1.Pod{
+		Spec: corev1.PodSpec{
+			InitContainers: []corev1.Container{{Name: "seed"}},
+			Containers: []corev1.Container{
+				{
+					Name:      "app",
+					Resources: *appResources.DeepCopy(),
+				},
+			},
+		},
+	}
+
+	mutatePod(pod, fullInjection(), meshConfig())
+
+	assertAllInjectedResources(t, pod)
+	assertContainerResources(t, appContainerNamed(t, pod, "app"), appResources)
+	assertContainerResources(t, appContainerNamed(t, pod, "seed"), corev1.ResourceRequirements{})
+}
+
+func clobberResources(c *corev1.Container) {
+	c.Resources.Requests[corev1.ResourceCPU] = resource.MustParse("9")
+	c.Resources.Limits[corev1.ResourceMemory] = resource.MustParse("9Gi")
+}
+
+func TestInjectedResourcesAreNotAliased(t *testing.T) {
+	t.Run("intra-pod siblings", func(t *testing.T) {
+		pod := podWithApp()
+		mutatePod(pod, fullInjection(), meshConfig())
+		clobberResources(containerNamed(pod, reservedCertContainerName))
+		wantControl := sidecarResources("10m", "32Mi", "100m", "128Mi")
+		for _, sibling := range []string{reservedCertWaitContainerName, reservedSecretContainerName, reservedVolumeContainerName} {
+			assertContainerResources(t, containerNamed(pod, sibling), wantControl)
+		}
+	})
+	t.Run("cross-pod injections", func(t *testing.T) {
+		first, second := podWithApp(), podWithApp()
+		mutatePod(first, fullInjection(), meshConfig())
+		mutatePod(second, fullInjection(), meshConfig())
+		clobberResources(containerNamed(first, workloadclaims.MeshContainerName))
+		clobberResources(containerNamed(first, reservedCertContainerName))
+		assertAllInjectedResources(t, second)
+	})
 }

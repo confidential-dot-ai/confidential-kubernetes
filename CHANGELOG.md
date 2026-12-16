@@ -55,6 +55,14 @@ changes from the commit history between their tags.
 - The Trust Authority KMS client now applies the shared 5-minute `NotBefore`
   clock-skew allowance when validating the pinned KMS TLS certificate, while
   continuing to reject expired certificates immediately.
+- Webhook-injected platform containers on node-CVM pods (`c8s-mesh`,
+  `c8s-cert`, `c8s-cert-wait`, `c8s-secret`, and `c8s-volume`) now declare
+  default CPU and memory requests and limits (`c8s-mesh`: `10m`/`32Mi`
+  requests, `500m`/`256Mi` limits; other injected containers: `10m`/`32Mi`
+  requests, `100m`/`128Mi` limits), so injected sidecars no longer block
+  pod-level `Resource` HPA or namespace `ResourceQuota` without a `LimitRange`.
+  Pod CVM pods leave their guest-injected `c8s-mesh` endpoint resources unset
+  because the Pod CVM provider sizes each VM.
 - A Trust Authority replica refuses a genesis, a handoff, and a chain from the
   store or a peer in which the operator keys name a measured Pod launch key.
   Before, it refused only an `operator-keys` entry submitted to it.
