@@ -123,9 +123,9 @@ func deriveFromLog(ctx context.Context, cfg config, status io.Writer) (config, f
 	if state.Nodes == "" {
 		return cfg, nil, errors.New("the chain holds no nodes entry: no node image is pinned by it")
 	}
-	// The policies a node applied count only as replayed on its launch seed.
-	if nodes, err := refvalues.Parse([]byte(state.Nodes)); err != nil || !slices.ContainsFunc(nodes.Images, anchored) {
-		return cfg, nil, errors.New("no node image of the chain binds a launch file digest or approver key, so no node's policy history can be replayed")
+	history, err := derivePolicyHistory(state.Nodes, chain.Policies)
+	if err != nil {
+		return cfg, nil, err
 	}
 	if state.Routes == nil {
 		return cfg, nil, errors.New("the chain holds no routes entry: no route digest is pinned by it")
@@ -150,10 +150,47 @@ func deriveFromLog(ctx context.Context, cfg config, status io.Writer) (config, f
 	cfg.allowlistFile = filepath.Join(dir, "allowlist.json")
 	cfg.measurementsConfig = filepath.Join(dir, "nodes.json")
 	cfg.routeDigests = []string{hex.EncodeToString(routeDigest[:])}
-	cfg.pinPolicies = chain.Policies
+	cfg.pinPolicies = history.pins
+	cfg.unmeasuredPolicyHistory = history.unmeasured
 	fmt.Fprintf(status, "log: cluster %s, genesis %s, head %d %s; mesh CA held by a Trust Authority of an accepted image, evidence taken %s\n",
 		state.Cluster, chain.Hashes[0], state.Head.Seq, state.Head.Hash, time.Unix(e.IssuedAt, 0).UTC().Format(time.RFC3339))
 	return cfg, cleanup, nil
+}
+
+type policyHistoryPlan struct {
+	pins       []string
+	unmeasured bool
+}
+
+func derivePolicyHistory(rawNodes string, policies []string) (policyHistoryPlan, error) {
+	nodes, err := refvalues.Parse([]byte(rawNodes))
+	if err != nil {
+		return policyHistoryPlan{}, fmt.Errorf("the chain's nodes entry: %w", err)
+	}
+	if nodes.Empty() {
+		return policyHistoryPlan{}, errors.New("the chain's nodes entry names no image")
+	}
+	switch nodes.Family {
+	case teetypes.FamilyTDX:
+		if !slices.ContainsFunc(nodes.Images, anchored) {
+			return policyHistoryPlan{}, errors.New("no node image of the chain binds a launch file digest or approver key, so no node's policy history can be replayed")
+		}
+		return policyHistoryPlan{pins: policies}, nil
+	case teetypes.FamilySNP:
+		return policyHistoryPlan{unmeasured: true}, nil
+	default:
+		return policyHistoryPlan{}, fmt.Errorf("the chain's nodes entry names unsupported TEE family %q", nodes.Family)
+	}
+}
+
+const unmeasuredHistoryNote = "the node's policy history: AMD SEV-SNP has no runtime measurement register, so which allowlists the node enforced since boot is not shown; the leaf's allowlist stamp was checked against the chain's current allowlist"
+
+// demoteUnmeasuredHistory leaves a verdict on a node that cannot measure its
+// policy history partial at best.
+func demoteUnmeasuredHistory(oc *Outcome, cfg config) {
+	if cfg.unmeasuredPolicyHistory {
+		demoteNaming(oc, unmeasuredHistoryNote)
+	}
 }
 
 // verifyTAEvidence requires e to hold to the chain and to be evidence of a

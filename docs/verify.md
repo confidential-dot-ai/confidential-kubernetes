@@ -153,7 +153,8 @@ deployment:
 
 ```sh
 c8s measurements derive --tee tdx --out ta-images.json ta-guest
-c8s verify https://ROUTER_HOST --mode attest-lb --ta-images ta-images.json
+c8s verify https://ROUTER_HOST --mode attest-lb --ta-images ta-images.json \
+    --operator-keys operator-keys.pem
 ```
 
 `ta-guest` is the directory holding the `manifest.json` of the release's
@@ -170,9 +171,26 @@ a build the chain accepts whose image `--ta-images` names, and to be at most
 ([ta-ha.md](ta-ha.md#public-chain-and-mesh-ca-evidence)). It then runs the router check above
 with the mesh CA, node image pins, allowlist and route digest of the chain in
 place of `--mesh-ca`, `--image-policy-file`, `--allowlist` and
-`--route-digest`, which it refuses beside `--ta-images`. The verdict says the
-router is your operator's cluster's and runs code its Trust Authority, of an
-accepted image, admits.
+`--route-digest`, which it refuses beside `--ta-images`. On Intel TDX it also
+pins the node's RTMR[3] allowlist policy history to the chain's policies. The
+verdict says the router is your operator's cluster's and runs code its Trust
+Authority, of an accepted image, admits.
+
+AMD SEV-SNP has no runtime register, so a node does not measure its policy
+history and `--fetch-allowlists` is refused: the leaf's allowlist stamp is
+checked against the chain's current allowlist, and nothing shows which
+allowlists the node enforced since boot. A verdict that passes every other
+check is therefore partial: exit 4, `verified: false`, `partial: true`, and
+this `not_proven` entry:
+
+```text
+the node's policy history: AMD SEV-SNP has no runtime measurement register, so which allowlists the node enforced since boot is not shown; the leaf's allowlist stamp was checked against the chain's current allowlist
+```
+
+A failed check still fails the verdict (exit 2). A gate that accepts SEV-SNP
+routers accepts exit 4 only when that entry is the only one in `not_proven`.
+No SEV-SNP TCB floor applies unless you pass `--min-tcb-*`, which `--ta-images`
+also applies to the Trust Authority's evidence.
 
 ## Require a current Intel TCB on TDX
 
