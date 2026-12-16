@@ -399,7 +399,10 @@ detectable only by pinning the route digest or the operator keys.
   Service `<release>-router-relay`, and answers them on `--relay-port` (8803),
   which a NetworkPolicy opens to router pods only. Without either flag the relay
   is off, and another replica's session gets 401 `channel_error`. The
-  charts run one router replica, so nothing is relayed. Tunnel responses
+  charts run one router replica, so requests are relayed only while a rolling
+  update of the worker chart (`router.rollingUpdate` or `router.nodePorts`)
+  runs the old and new pods side by side; the old pod's sessions end when it
+  stops. A `Recreate` rollout relays nothing. Tunnel responses
   stream, so `--backend-timeout` bounds a tunnelled request until its response
   ends ([routes-evidence.md](routes-evidence.md#the-attest-pq-tunnel)).
 - A router refuses, until it restarts, any revision below the highest it has
