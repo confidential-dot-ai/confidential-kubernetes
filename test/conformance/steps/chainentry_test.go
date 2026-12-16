@@ -11,6 +11,8 @@ import (
 	"testing"
 
 	"github.com/cucumber/godog"
+
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/routes"
 )
 
 // chainStub is a replica set whose chain_entry records its arguments and
@@ -104,6 +106,43 @@ func TestChainEntryAnswers(t *testing.T) {
 			t.Fatal("an answer with no entry sent passed")
 		}
 	})
+}
+
+// The manifest served before a routes entry is the one read right before it
+// was sent, not the scenario's first read: a manifest an earlier step stored
+// is no change the entry made.
+func TestChainEntryRouteManifestServedBefore(t *testing.T) {
+	stub := twoReads + `
+ta_request() { printf '200\n'; cat "$(dirname "$0")/stored"; }
+chain_entry() { cat "$(dirname "$0")/answer"; }
+`
+	// store makes GET /routes answer a manifest at revision.
+	store := func(t *testing.T, dir string, revision int) {
+		t.Helper()
+		env := routes.Envelope{Manifest: mustJSON(map[string]any{"revision": revision}), Token: "t"}
+		if err := os.WriteFile(filepath.Join(dir, "stored"), mustJSON(env), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w, ctx, dir := chainWorld(t, stub, "422 9:abc\nentry 9: empty signature\n")
+	store(t, dir, 1)
+	if _, err := w.readRoutes(); err != nil { // the scenario's first read
+		t.Fatal(err)
+	}
+	store(t, dir, 2) // "the operator has written a route manifest"
+	if err := taServesEarlierManifest(ctx); err == nil {
+		t.Fatal("passed with no routes entry sent")
+	}
+	if err := callerSubmitsRoutes(ctx, "with no signature"); err != nil {
+		t.Fatal(err)
+	}
+	if err := taServesEarlierManifest(ctx); err != nil {
+		t.Fatalf("a refused entry changed the manifest: %v", err)
+	}
+	store(t, dir, 3) // what an entry the replica set took would do
+	if err := taServesEarlierManifest(ctx); err == nil {
+		t.Fatal("a manifest the entry changed passed")
+	}
 }
 
 // The entry that wrote a workload entry is the head after the operator's

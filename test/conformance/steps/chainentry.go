@@ -61,6 +61,9 @@ type chainEntryState struct {
 	status int
 	entry  string // "<seq>:<hash>"
 	answer []byte
+	// routesBefore is the route manifest read right before a routes entry
+	// was sent, nil before one.
+	routesBefore *routesRead
 }
 
 func taIsReplicaSet(ctx context.Context) error {
@@ -226,12 +229,17 @@ func operatorSubmitsUnknownMember(ctx context.Context, name, image string) error
 	return w.submitPolicy(wr, faultPayload)
 }
 
-// submitRoutes sends manifest as a routes entry carrying fault. readRoutes
-// has kept the manifest stored before for the scenario's undo, which writes
-// it back over one the replica set took.
-func (w *world) submitRoutes(manifest map[string]any, fault string) error {
+// submitRoutes sends manifest as a routes entry carrying fault; before is
+// the read the manifest was built from. readRoutes has kept the manifest
+// stored before the scenario for its undo, which writes it back over one the
+// replica set took.
+func (w *world) submitRoutes(before routesRead, manifest map[string]any, fault string) error {
 	return withBodyFile(mustJSON(manifest), func(path string) error {
-		return w.submitEntry("submit", "routes", fault, path)
+		if err := w.submitEntry("submit", "routes", fault, path); err != nil {
+			return err
+		}
+		w.chain.routesBefore = &before
+		return nil
 	})
 }
 
@@ -241,7 +249,7 @@ func callerSubmitsRoutes(ctx context.Context, signature string) error {
 	if err != nil {
 		return err
 	}
-	return w.submitRoutes(w.appManifest(r.next, closedBackend()), callerFault(signature))
+	return w.submitRoutes(r, w.appManifest(r.next, closedBackend()), callerFault(signature))
 }
 
 func operatorSubmitsBadRoutes(ctx context.Context, fault string) error {
@@ -254,14 +262,14 @@ func operatorSubmitsBadRoutes(ctx context.Context, fault string) error {
 	case "carrying an unknown member":
 		m := w.appManifest(r.next, closedBackend())
 		m["comment"] = "not a manifest member"
-		return w.submitRoutes(m, faultPayload)
+		return w.submitRoutes(r, m, faultPayload)
 	case "with the revision of the stored one":
 		if !r.found {
 			return errors.New("the Trust Authority stores no route manifest")
 		}
-		return w.submitRoutes(w.appManifest(r.stored, closedBackend()), faultRevision)
+		return w.submitRoutes(r, w.appManifest(r.stored, closedBackend()), faultRevision)
 	}
-	return w.submitRoutes(w.appManifest(r.next, map[string]any{"address": "127.0.0.1:1"}), faultPayload)
+	return w.submitRoutes(r, w.appManifest(r.next, map[string]any{"address": "127.0.0.1:1"}), faultPayload)
 }
 
 // entryAnswered asserts the answer to the last entry sent. Done names the
@@ -291,16 +299,18 @@ func (w *world) entryAnswered(status int, what string) error {
 	return nil
 }
 
+// taServesEarlierManifest asserts that the manifest served now is the one
+// served right before the last routes entry was sent.
 func taServesEarlierManifest(ctx context.Context) error {
 	w := getWorld(ctx)
-	if !w.routes.saved {
-		return errors.New("the scenario read no route manifest before")
+	before := w.chain.routesBefore
+	if before == nil {
+		return errors.New("the scenario has sent the Trust Authority no routes entry")
 	}
 	now, err := w.readRoutes()
 	if err != nil {
 		return err
 	}
-	before := w.routes.before
 	if now.found != before.found || !bytes.Equal(now.env.Manifest, before.env.Manifest) || now.env.Token != before.env.Token {
 		return fmt.Errorf("the Trust Authority serves another route manifest than it served before:\n%s", tail(string(now.env.Manifest), 5))
 	}

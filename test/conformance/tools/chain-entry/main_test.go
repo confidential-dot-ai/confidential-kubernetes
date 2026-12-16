@@ -289,10 +289,21 @@ func TestHeadAndGenesisPin(t *testing.T) {
 	if want := "1 " + f.state.Head.Hash.String(); first != want {
 		t.Fatalf("head %q, want %q", first, want)
 	}
-	other := newFakeReplica(t)
-	f.entries[0] = other.entries[0] // the genesis --genesis names is f's own
 	srv := httptest.NewServer(f)
 	defer srv.Close()
+	other := newFakeReplica(t)
+	// A chain that verifies, from another genesis than the one pinned: no
+	// entry is built on it.
+	args := []string{"--url", srv.URL, "--insecure", "--genesis", other.entries[0].Hash().String(), "--operator-key", keyFile(t, f.op)}
+	if err := run(context.Background(), append([]string{"head"}, args...), &bytes.Buffer{}); err == nil {
+		t.Fatal("a chain of another genesis was read")
+	}
+	submit := append([]string{"submit", "--type", "policy", "--fault", faultUnsigned, "--payload", writeFile(t, "doc", []byte(doc))}, args...)
+	if err := run(context.Background(), submit, &bytes.Buffer{}); err == nil || f.posts != 0 {
+		t.Fatalf("an entry on a chain of another genesis: %v, %d posted", err, f.posts)
+	}
+	// A chain that does not verify.
+	f.entries[0] = other.entries[0]
 	if err := run(context.Background(), []string{"head", "--url", srv.URL, "--insecure", "--genesis", other.entries[0].Hash().String()}, &bytes.Buffer{}); err == nil {
 		t.Fatal("a chain that does not verify was read")
 	}
