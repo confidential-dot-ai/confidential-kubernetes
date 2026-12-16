@@ -17,7 +17,9 @@
 //     the holder's timestamp, and its own AES-256-GCM key; each response has
 //     a server-chosen ID and its own key, and streams as numbered frames whose
 //     last is marked final. The server refuses replays with a timestamp
-//     window, so holders need no shared counter.
+//     window, so holders need no shared counter. Plaintexts are strict CBOR
+//     envelopes ([EncodeRequest], [DecodeRequest]); a request the server
+//     authenticated and refuses gets a sealed refusal ([RefusalError]).
 //   - v1 ([Channel], being replaced by v2) derives one key and IV prefix per
 //     direction for a single sender, with a per-session sequence number and a
 //     response that echoes its request's sequence.

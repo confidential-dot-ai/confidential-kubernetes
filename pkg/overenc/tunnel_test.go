@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/types"
 )
 
 func sessionPair(t *testing.T) (*ServerSession, *Holder) {
@@ -27,15 +29,24 @@ func sessionPair(t *testing.T) (*ServerSession, *Holder) {
 	return server, holder
 }
 
+func statusHead(status int) types.TunnelResponseHead {
+	return types.TunnelResponseHead{Status: status}
+}
+
+// openedRequest is what the server opens from sealed.
+func openedRequest(sealed *SealedRequest) OpenedRequest {
+	return OpenedRequest{ID: sealed.id, Timestamp: sealed.timestamp}
+}
+
 // respond opens body at server and seals head plus bodyParts as its response.
-func respond(t *testing.T, server *ServerSession, body []byte, head []byte, bodyParts ...[]byte) []byte {
+func respond(t *testing.T, server *ServerSession, body []byte, head types.TunnelResponseHead, bodyParts ...[]byte) []byte {
 	t.Helper()
 	req, err := server.OpenRequest(body)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var wire bytes.Buffer
-	rw, err := server.NewResponseWriter(&wire, req.ID)
+	rw, err := server.NewResponseWriter(&wire, req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,10 +64,10 @@ func respond(t *testing.T, server *ServerSession, body []byte, head []byte, body
 	return wire.Bytes()
 }
 
-func readResponse(sealed *SealedRequest, wire []byte) (head, body []byte, err error) {
+func readResponse(sealed *SealedRequest, wire []byte) (head types.TunnelResponseHead, body []byte, err error) {
 	head, reader, err := sealed.OpenResponse(bytes.NewReader(wire))
 	if err != nil {
-		return nil, nil, err
+		return head, nil, err
 	}
 	body, err = io.ReadAll(reader)
 	return head, body, err
@@ -74,6 +85,23 @@ func splitFrames(t *testing.T, wire []byte) (responseID []byte, frames [][]byte)
 	return responseID, frames
 }
 
+// headOfSize returns a head whose encoding is size bytes.
+func headOfSize(t *testing.T, size int) types.TunnelResponseHead {
+	t.Helper()
+	for n := size; n > 0; n-- {
+		head := types.TunnelResponseHead{Status: 200, Headers: []types.HeaderField{{Name: "X", Value: strings.Repeat("a", n)}}}
+		encoded, err := envelopeEncoder.Marshal(head)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(encoded) == size {
+			return head
+		}
+	}
+	t.Fatalf("no head encodes to %d bytes", size)
+	return types.TunnelResponseHead{}
+}
+
 func TestTunnelRoundTrip(t *testing.T) {
 	server, holder := sessionPair(t)
 	sealed, err := holder.SealRequest([]byte("GET /"))
@@ -89,7 +117,7 @@ func TestTunnelRoundTrip(t *testing.T) {
 	}
 
 	large := bytes.Repeat([]byte{'e'}, maxFramePlaintext+1)
-	wire := respond(t, server, sealed.Body, []byte("200"), []byte("first"), large)
+	wire := respond(t, server, sealed.Body, statusHead(200), []byte("first"), large)
 	_, frames := splitFrames(t, wire)
 	if len(frames) != 5 {
 		t.Fatalf("response frames = %d, want 5 (head, first, large split in two, final)", len(frames))
@@ -103,8 +131,8 @@ func TestTunnelRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := append([]byte("first"), large...); string(head) != "200" || !bytes.Equal(body, want) {
-		t.Fatalf("response = head %q body %d bytes, want head %q body %d bytes", head, len(body), "200", len(want))
+	if want := append([]byte("first"), large...); head.Status != 200 || !bytes.Equal(body, want) {
+		t.Fatalf("response = status %d body %d bytes, want status 200 body %d bytes", head.Status, len(body), len(want))
 	}
 	if !bytes.Equal(holder.Exporter(), server.Exporter()) || len(server.Exporter()) != ExporterBytes {
 		t.Fatalf("exporters = %x and %x, want equal %d bytes", holder.Exporter(), server.Exporter(), ExporterBytes)
@@ -118,11 +146,11 @@ func TestTunnelHeadOnlyResponse(t *testing.T) {
 		t.Fatal(err)
 	}
 	var wire bytes.Buffer
-	rw, err := server.NewResponseWriter(&wire, sealed.id)
+	rw, err := server.NewResponseWriter(&wire, openedRequest(sealed))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := rw.WriteHeadOnly([]byte("204")); err != nil {
+	if err := rw.WriteHeadOnly(statusHead(204)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := rw.Write([]byte("late")); err == nil {
@@ -132,8 +160,8 @@ func TestTunnelHeadOnlyResponse(t *testing.T) {
 		t.Fatalf("Finish after WriteHeadOnly = %v, want nil", err)
 	}
 	head, body, err := readResponse(sealed, wire.Bytes())
-	if err != nil || string(head) != "204" || len(body) != 0 {
-		t.Fatalf("readResponse = %q, %q, %v, want %q, empty, nil", head, body, err, "204")
+	if err != nil || head.Status != 204 || len(body) != 0 {
+		t.Fatalf("readResponse = status %d, %q, %v, want 204, empty, nil", head.Status, body, err)
 	}
 }
 
@@ -143,13 +171,13 @@ func TestTunnelEmptyBodyAfterHead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wire := respond(t, server, sealed.Body, []byte("200"))
+	wire := respond(t, server, sealed.Body, statusHead(200))
 	if _, frames := splitFrames(t, wire); len(frames) != 2 || frames[1][0] != frameFinal {
 		t.Fatalf("WriteHead then Finish = %d frames, want a head and an empty final frame", len(frames))
 	}
 	head, body, err := readResponse(sealed, wire)
-	if err != nil || string(head) != "200" || len(body) != 0 {
-		t.Fatalf("readResponse = %q, %q, %v, want %q, empty, nil", head, body, err, "200")
+	if err != nil || head.Status != 200 || len(body) != 0 {
+		t.Fatalf("readResponse = status %d, %q, %v, want 200, empty, nil", head.Status, body, err)
 	}
 }
 
@@ -172,11 +200,11 @@ func TestResponseWriterFailureIsSticky(t *testing.T) {
 	server, _ := sessionPair(t)
 	writeErr := errors.New("connection reset")
 	w := &failingWriter{ok: 1, err: writeErr}
-	rw, err := server.NewResponseWriter(w, RequestID{1})
+	rw, err := server.NewResponseWriter(w, OpenedRequest{ID: RequestID{1}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := rw.WriteHead([]byte("200")); err != nil {
+	if err := rw.WriteHead(statusHead(200)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := rw.Write([]byte("lost")); !errors.Is(err, writeErr) {
@@ -215,7 +243,7 @@ func TestResponseBodyReportsReadErrors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wire := respond(t, server, sealed.Body, []byte("head"), []byte("body"))
+	wire := respond(t, server, sealed.Body, statusHead(200), []byte("body"))
 	_, frames := splitFrames(t, wire)
 	readErr := errors.New("connection reset")
 	tests := []struct {
@@ -232,8 +260,8 @@ func TestResponseBodyReportsReadErrors(t *testing.T) {
 			if err == nil {
 				_, err = io.ReadAll(body)
 			}
-			if string(head) != "head" || !errors.Is(err, readErr) || errors.Is(err, ErrTruncated) {
-				t.Fatalf("read with a failing reader = head %q, %v, want head %q, %v", head, err, "head", readErr)
+			if head.Status != 200 || !errors.Is(err, readErr) || errors.Is(err, ErrTruncated) {
+				t.Fatalf("read with a failing reader = status %d, %v, want 200, %v", head.Status, err, readErr)
 			}
 		})
 	}
@@ -242,7 +270,7 @@ func TestResponseBodyReportsReadErrors(t *testing.T) {
 func TestResponseWriterOrder(t *testing.T) {
 	server, _ := sessionPair(t)
 	var wire bytes.Buffer
-	rw, err := server.NewResponseWriter(&wire, RequestID{1})
+	rw, err := server.NewResponseWriter(&wire, OpenedRequest{ID: RequestID{1}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -252,7 +280,7 @@ func TestResponseWriterOrder(t *testing.T) {
 	if err := rw.Finish(); err == nil {
 		t.Fatal("Finish before the head = nil, want an error")
 	}
-	if err := rw.WriteHead(make([]byte, maxFramePlaintext+1)); !errors.Is(err, ErrHeadTooLarge) {
+	if err := rw.WriteHead(headOfSize(t, maxFramePlaintext+1)); !errors.Is(err, ErrHeadTooLarge) {
 		t.Fatalf("WriteHead(oversized) = %v, want %v", err, ErrHeadTooLarge)
 	}
 	if wire.Len() != 0 {
@@ -264,7 +292,7 @@ func TestResponseWriterOrder(t *testing.T) {
 	if wire.Len() != 0 {
 		t.Fatalf("oversized frame wrote %d bytes, want 0", wire.Len())
 	}
-	if err := rw.WriteHead(make([]byte, maxFramePlaintext)); err != nil {
+	if err := rw.WriteHead(headOfSize(t, maxFramePlaintext)); err != nil {
 		t.Fatalf("WriteHead(one full frame) = %v, want nil", err)
 	}
 }
@@ -307,7 +335,7 @@ func TestOpenResponseRejectsTampering(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wire := respond(t, server, sealed.Body, []byte("head"), []byte("one"), []byte("two"))
+	wire := respond(t, server, sealed.Body, statusHead(200), []byte("one"), []byte("two"))
 	responseID, frames := splitFrames(t, wire)
 	join := func(frames ...[]byte) []byte {
 		return bytes.Join(append([][]byte{responseID}, frames...), nil)
@@ -361,7 +389,7 @@ func TestResponseBodyDeliversBytesBeforeTruncation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wire := respond(t, server, sealed.Body, []byte("head"), []byte("delivered"))
+	wire := respond(t, server, sealed.Body, statusHead(200), []byte("delivered"))
 	_, frames := splitFrames(t, wire)
 	truncated := wire[:len(wire)-len(frames[len(frames)-1])]
 	_, body, err := readResponse(sealed, truncated)
@@ -380,9 +408,25 @@ func TestResponseBoundToItsRequest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wireA := respond(t, server, a.Body, []byte("head a"))
+	wireA := respond(t, server, a.Body, statusHead(200))
 	if _, _, err := readResponse(b, wireA); !errors.Is(err, ErrAuthenticationFailed) {
 		t.Fatalf("response to a opened for b = %v, want %v", err, ErrAuthenticationFailed)
+	}
+}
+
+// TestResponseBoundToItsTimestamp: the response key's salt carries the
+// request's timestamp, which the response AAD does not.
+func TestResponseBoundToItsTimestamp(t *testing.T) {
+	server, holder := sessionPair(t)
+	sealed, err := holder.SealRequest(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wire := respond(t, server, sealed.Body, statusHead(200))
+	other := *sealed
+	other.timestamp++
+	if _, _, err := readResponse(&other, wire); !errors.Is(err, ErrAuthenticationFailed) {
+		t.Fatalf("response opened for another timestamp = %v, want %v", err, ErrAuthenticationFailed)
 	}
 }
 
@@ -436,18 +480,19 @@ func TestSharedSessionHolders(t *testing.T) {
 					return
 				}
 				var wire bytes.Buffer
-				rw, err := server.NewResponseWriter(&wire, req.ID)
+				rw, err := server.NewResponseWriter(&wire, req)
 				if err != nil {
 					t.Error(err)
 					return
 				}
-				if err := rw.WriteHeadOnly(req.Plaintext); err != nil {
+				head := types.TunnelResponseHead{Status: 200, Headers: []types.HeaderField{{Name: "X-Echo", Value: string(req.Plaintext)}}}
+				if err := rw.WriteHeadOnly(head); err != nil {
 					t.Error(err)
 					return
 				}
-				head, _, err := readResponse(sealed, wire.Bytes())
-				if err != nil || string(head) != msg {
-					t.Errorf("readResponse = %q, %v, want %q, nil", head, err, msg)
+				got, _, err := readResponse(sealed, wire.Bytes())
+				if err != nil || len(got.Headers) != 1 || got.Headers[0].Value != msg {
+					t.Errorf("readResponse = %v, %v, want X-Echo %q, nil", got, err, msg)
 					return
 				}
 			}
