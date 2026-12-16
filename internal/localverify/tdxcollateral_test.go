@@ -5,7 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -281,4 +284,88 @@ func TestPCSFetchRecovery(t *testing.T) {
 	if _, _, err := fetch.Get(pcs.QeIdentityURL()); err != nil || fetch.failure() != nil {
 		t.Fatalf("successful response must clear the earlier fetch failure: %v", err)
 	}
+}
+
+func TestIntelCollateralMirror(t *testing.T) {
+	t.Run("rewrites Intel URLs under the mirror", func(t *testing.T) {
+		for base, want := range map[string]string{
+			"http://10.0.0.10:8455":       "http://10.0.0.10:8455/api.trustedservices.intel.com/tdx/certification/v4/tcb?fmspc=b0c06f000000",
+			"https://mirror.example/pcs/": "https://mirror.example/pcs/api.trustedservices.intel.com/tdx/certification/v4/tcb?fmspc=b0c06f000000",
+		} {
+			u, err := ParseIntelCollateralMirror(base)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := mirrorGetter{base: u}.rewrite(pcs.TcbInfoURL("b0c06f000000"))
+			if err != nil || got != want {
+				t.Fatalf("rewrite under %s = %q, %v; want %q", base, got, err, want)
+			}
+		}
+	})
+
+	t.Run("refuses mirrors that are not a plain http(s) base", func(t *testing.T) {
+		for _, bad := range []string{
+			"10.0.0.10:8455",
+			"ftp://10.0.0.10",
+			"http://",
+			"http://user:pass@10.0.0.10",
+			"http://10.0.0.10/?x=1",
+			"http://10.0.0.10/?",
+			"http://10.0.0.10/#frag",
+		} {
+			if _, err := ParseIntelCollateralMirror(bad); err == nil {
+				t.Errorf("ParseIntelCollateralMirror(%q) accepted", bad)
+			}
+		}
+	})
+
+	t.Run("verification reads collateral from the mirror", func(t *testing.T) {
+		platform, evidence := envelopeFixture(t, "tdx-evidence.json")
+		recorded := loadRecordedPCS(t, recordedPCSPath)
+		var mu sync.Mutex
+		var served []string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			resp, ok := recorded.responses["https:/"+r.URL.RequestURI()]
+			if !ok {
+				http.NotFound(w, r)
+				return
+			}
+			mu.Lock()
+			served = append(served, r.URL.RequestURI())
+			mu.Unlock()
+			for k, v := range resp.Header {
+				w.Header()[k] = v
+			}
+			_, _ = w.Write(resp.Body)
+		}))
+		t.Cleanup(srv.Close)
+		prev := tdxCollateralTime
+		tdxCollateralTime = recordedPCSTime
+		t.Cleanup(func() { tdxCollateralTime = prev })
+
+		res, _, err := VerifyWithCollateralExpiry(t.Context(), platform, evidence, Params{
+			TDXTCBStatuses:        []teetypes.TdxTcbStatus{teetypes.TdxUpToDate, teetypes.TdxOutOfDate},
+			IntelCollateralMirror: srv.URL,
+		})
+		if err != nil {
+			t.Fatalf("verification through the mirror: %v", err)
+		}
+		if res.TCBStatus == nil || res.TCBStatus.TCBStatus != teetypes.TdxOutOfDate {
+			t.Fatalf("TCB status = %+v, want OutOfDate", res.TCBStatus)
+		}
+		if len(served) != 4 || !slices.Contains(served, "/api.trustedservices.intel.com/tdx/certification/v4/qe/identity") {
+			t.Fatalf("mirror served %v, want the four Intel objects under their host paths", served)
+		}
+	})
+
+	t.Run("an invalid mirror fails before any fetch", func(t *testing.T) {
+		platform, evidence := envelopeFixture(t, "tdx-evidence.json")
+		_, _, err := VerifyWithCollateralExpiry(t.Context(), platform, evidence, Params{
+			TDXTCBStatuses:        []teetypes.TdxTcbStatus{teetypes.TdxUpToDate},
+			IntelCollateralMirror: "http://user@10.0.0.10",
+		})
+		if err == nil || !strings.Contains(err.Error(), "credentials") {
+			t.Fatalf("want a refused mirror, got %v", err)
+		}
+	})
 }

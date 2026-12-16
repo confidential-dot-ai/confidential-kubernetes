@@ -246,3 +246,30 @@ func assertMissingStatusDiagnostic(t *testing.T, profile, want string) {
 		t.Errorf("profile %q: verified %v, error %q, want %q", profile, oc.Verified, oc.Error, want)
 	}
 }
+
+func TestVerifyPassesIntelCollateralMirror(t *testing.T) {
+	var got string
+	stubVerifyLocally(t, func(_ context.Context, _ string, _ json.RawMessage, p localverify.Params) (*teetypes.VerificationResult, *time.Time, error) {
+		got = p.IntelCollateralMirror
+		return nil, nil, errors.New("stop")
+	})
+
+	t.Setenv(envIntelCollateralMirror, "http://10.0.0.10:8455")
+	runVerify(t, t.Context(), tdxFixtureConfig("json"))
+	if got != "http://10.0.0.10:8455" {
+		t.Fatalf("mirror from the environment = %q", got)
+	}
+
+	cfg := tdxFixtureConfig("json")
+	cfg.intelCollateralMirror = "https://mirror.example"
+	runVerify(t, t.Context(), cfg)
+	if got != "https://mirror.example" {
+		t.Fatalf("the flag must override the environment, got %q", got)
+	}
+
+	cfg.intelCollateralMirror = "http://user:pass@mirror.example"
+	code, _, text := runVerify(t, t.Context(), cfg)
+	if code != exitUsage || !strings.Contains(text, "--intel-collateral-mirror") {
+		t.Fatalf("exit %d, output %s; want a refused mirror", code, text)
+	}
+}
