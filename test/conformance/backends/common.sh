@@ -20,6 +20,9 @@
 #   image_digest <ref>               the digest the plugin compares for ref
 #   image_alias <ref> <name>         make the node resolve name to ref's bytes
 #   served_allowlist                 the allowlist document TA serves, as JSON
+#   attested_allowlist               that document read under the backend's
+#                                    pins, for what a signed write is built
+#                                    from (default: served_allowlist)
 #   allowlist_request                a write request through the path this
 #                                    backend writes over, taking ta_request's
 #                                    arguments (default: ta_request). The
@@ -447,6 +450,9 @@ secrets_explain() {
 
 # Raw reads, so the steps see the document the TA serves, as served.
 served_allowlist() { curl -sSfk "$(ta_url)/allowlist"; }
+attested_allowlist() {
+    served_allowlist
+}
 served_version() { allowlist_get - operator | awk 'NR == 1 {print $2}'; }
 
 # --- The harness's signed writes ---

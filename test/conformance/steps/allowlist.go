@@ -427,7 +427,7 @@ func entriesRemoved(ctx context.Context, image string) error {
 	if err != nil {
 		return err
 	}
-	s, err := w.served()
+	s, err := w.base()
 	if err != nil {
 		return err
 	}
