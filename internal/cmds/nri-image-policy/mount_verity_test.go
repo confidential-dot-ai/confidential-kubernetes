@@ -75,6 +75,7 @@ func newTestVerityCheck() *verityCheck {
 		budget:     time.Minute,
 		digests:    map[verityTarget]string{},
 		incomplete: map[verityTarget]bool{},
+		records:    map[verityTarget]string{},
 		unmeasured: map[string][]string{},
 	}
 }
@@ -517,6 +518,8 @@ func TestExistingChecksMeasureFSVerity(t *testing.T) {
 			{name: "no process, recorded pinned digest", noPID: true, record: testVerityDigest, kept: true},
 			{name: "no process, recorded other digest", noPID: true, record: otherVerityDigest},
 			{name: "measured other digest over a pinned record", digest: otherVerityDigest, record: testVerityDigest},
+			{name: "not fs-verity over a pinned record", measure: errVerityFilesystem, record: testVerityDigest},
+			{name: "process gone, malformed record", measure: errNotContainerInit, record: "not-a-digest", kept: true},
 		} {
 			t.Run(entry.name+"/"+tc.name, func(t *testing.T) {
 				pid := uint32(42)
@@ -563,9 +566,14 @@ func TestExistingChecksMeasureFSVerity(t *testing.T) {
 						recorded = m.VerityDigest
 					}
 				}
-				want := tc.record
-				if tc.measure == nil && !tc.busy && !tc.hang && !tc.noPID {
-					want = tc.digest
+				// A measurement that completed decides; only one that did not
+				// falls back on the start check's record.
+				want := tc.digest
+				if tc.busy || tc.hang || tc.noPID || errors.Is(tc.measure, errNotContainerInit) {
+					want = tc.record
+				}
+				if !allowlist.CanonicalVerityDigest(want) {
+					want = ""
 				}
 				if recorded != want {
 					t.Fatalf("%s(%s) recorded digest %q, want %q", entry.name, tc.name, recorded, want)

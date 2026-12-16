@@ -59,6 +59,9 @@ type verityCheck struct {
 	// incomplete holds the targets whose measurement said nothing about the
 	// file: the process was gone or the measurement never ran to its end.
 	incomplete map[verityTarget]bool
+	// records caches each record read, keyed by container and destination
+	// (the pid is 0), so one check reads one record.
+	records map[verityTarget]string
 	// unmeasured holds, per container, the destinations of the files whose
 	// measurement did not run to its end.
 	unmeasured map[string][]string
@@ -94,6 +97,7 @@ func (p *plugin) newVerityCheck(deferUnmeasured bool) *verityCheck {
 		budget:          verityBudget,
 		digests:         map[verityTarget]string{},
 		incomplete:      map[verityTarget]bool{},
+		records:         map[verityTarget]string{},
 		unmeasured:      map[string][]string{},
 	}
 }
@@ -152,9 +156,15 @@ func (c *verityCheck) recordedDigest(container, destination string) string {
 	if !c.deferUnmeasured {
 		return ""
 	}
-	digest, err := recordedVerityDigest(c.recorded, container, destination)
-	if err != nil {
-		c.logger.Warn("fs-verity digest record unreadable", "container", container, "destination", destination, "error", err)
+	key := verityTarget{container: container, destination: destination}
+	digest, read := c.records[key]
+	if !read {
+		var err error
+		digest, err = recordedVerityDigest(c.recorded, container, destination)
+		if err != nil {
+			c.logger.Warn("fs-verity digest record unreadable", "container", container, "destination", destination, "error", err)
+		}
+		c.records[key] = digest
 	}
 	if digest == "" {
 		c.unmeasuredLocked(container, destination)
