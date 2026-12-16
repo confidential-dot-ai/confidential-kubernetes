@@ -74,6 +74,7 @@
   (printf "--routing-port=%s" (include "router.routingPort" .))
   (printf "--backend-timeout=%s" (include "router.backendTimeout" .))
   (printf "--reserved-paths=%s" (include "router.reservedPaths" .))) -}}
+{{- $args = concat $args (include "router.relayArgs" . | fromJsonArray) -}}
 {{- if .Values.router.routePublication.enabled -}}
 {{- $args = append $args "--publish-routes" -}}
 {{- end -}}

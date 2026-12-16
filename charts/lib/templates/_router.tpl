@@ -69,6 +69,7 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- define "router.attestPort" -}}8800{{- end -}}
 {{- define "router.allowlistProxyPort" -}}8801{{- end -}}
 {{- define "router.routingPort" -}}8802{{- end -}}
+{{- define "router.relayPort" -}}8803{{- end -}}
 {{- define "router.acmeHTTPPort" -}}8080{{- end -}}
 {{- define "router.acmeHTTPProxyPort" -}}8081{{- end -}}
 {{- define "router.acmeChallengePort" -}}8402{{- end -}}
@@ -176,6 +177,12 @@ workload-claims. Takes:
   command: {{ include "c8s.entrypoint" (dict "root" $root "valuePath" "image") }}
   args:
     {{- toYaml .taAttestArgs | nindent 4 }}
+  {{- /* No host port: only other router pods reach it, through their mesh
+         endpoints (router.relayPolicy). */}}
+  ports:
+    - name: relay
+      containerPort: {{ include "router.relayPort" $root }}
+      protocol: TCP
   volumeMounts:
     - name: c8s-certs
       mountPath: {{ include "c8s.certDir" $root }}
@@ -396,4 +403,65 @@ spec:
         - protocol: TCP
           port: {{ .containerPort }}
         {{- end }}
+{{- end -}}
+
+{{/* The headless Service every router pod's address resolves under, and
+     ta-attest's relay arguments, which name it. Not-ready pods are included:
+     a pod owns its sessions whether or not it takes new clients. */}}
+{{- define "router.relayServiceName" -}}
+{{- printf "%s-relay" (include "router.fullname" .) -}}
+{{- end -}}
+
+{{- define "router.relayArgs" -}}
+{{- list
+  (printf "--relay-port=%s" (include "router.relayPort" .))
+  (printf "--relay-peers=%s.%s.svc:%s" (include "router.relayServiceName" .) (include "c8s.routerMeshNamespace" .) (include "router.relayPort" .))
+  | toJson -}}
+{{- end -}}
+
+{{- define "router.relayService" -}}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "router.relayServiceName" . }}
+  namespace: {{ include "c8s.routerMeshNamespace" . }}
+  labels:
+    {{- include "router.labels" . | nindent 4 }}
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  ports:
+    - port: {{ include "router.relayPort" . }}
+      targetPort: relay
+      protocol: TCP
+      name: relay
+  selector:
+    {{- include "router.selectorLabels" . | nindent 4 }}
+{{- end -}}
+
+{{/* Lets router pods reach each other's relay port; the mesh endpoint of the
+     receiving pod authenticates the peer. */}}
+{{- define "router.relayPolicy" -}}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "router.relayServiceName" . }}
+  namespace: {{ include "c8s.routerMeshNamespace" . }}
+  labels:
+    {{- include "router.labels" . | nindent 4 }}
+    app.kubernetes.io/component: relay-policy
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "router.selectorLabels" . | nindent 6 }}
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "router.selectorLabels" . | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: {{ include "router.relayPort" . }}
 {{- end -}}
