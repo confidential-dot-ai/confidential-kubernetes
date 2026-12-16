@@ -19,8 +19,8 @@ const (
 	hkdfInfoRequestSecret = "c8s-verify/v2/request"
 	hkdfInfoRequestKey    = "c8s-verify/v2/c2s"
 	hkdfInfoResponseKey   = "c8s-verify/v2/s2c"
-	requestAADTagV2       = "c8s-verify/v2/tunnel-request"
-	responseAADTagV2      = "c8s-verify/v2/tunnel-response"
+	requestAADTag         = "c8s-verify/v2/tunnel-request"
+	responseAADTag        = "c8s-verify/v2/tunnel-response"
 
 	// RequestSecretBytes is the length of a session's request secret.
 	RequestSecretBytes = 32
@@ -101,7 +101,7 @@ func frameNonce(frame uint64) []byte {
 }
 
 func requestAAD(sessionID []byte, id RequestID, timestamp uint64) []byte {
-	aad := append([]byte(requestAADTagV2), sessionID...)
+	aad := append([]byte(requestAADTag), sessionID...)
 	aad = append(aad, id[:]...)
 	aad = binary.BigEndian.AppendUint64(aad, timestamp)
 	return append(aad, frameFinal)
@@ -109,7 +109,7 @@ func requestAAD(sessionID []byte, id RequestID, timestamp uint64) []byte {
 
 // responseAADPrefix is the response AAD without its trailing final byte.
 func responseAADPrefix(sessionID []byte, id RequestID, responseID [responseIDBytes]byte) []byte {
-	aad := append([]byte(responseAADTagV2), sessionID...)
+	aad := append([]byte(responseAADTag), sessionID...)
 	aad = append(aad, id[:]...)
 	return append(aad, responseID[:]...)
 }
