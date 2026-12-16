@@ -23,6 +23,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -75,6 +76,8 @@ type routedServer struct {
 	keys       []*ecdsa.PublicKey
 	backend    string
 	lastHost   chan string
+	// lastPeer is the router leaf the backend last saw on its mesh connection.
+	lastPeer atomic.Pointer[x509.Certificate]
 	// foreverEnded receives once per /forever request the backend stopped.
 	foreverEnded chan struct{}
 }
@@ -108,6 +111,7 @@ func newRoutedServer(t *testing.T, opts ...func(*routing.ProxyConfig, *Config)) 
 			}
 			return
 		}
+		rs.lastPeer.Store(testutil.MeshPeer(r))
 		rs.lastHost <- r.Host
 		_, _ = io.WriteString(w, "web saw "+r.RequestURI)
 	}))
@@ -171,7 +175,8 @@ func namedLeaf(t *testing.T, ca *issuer.CA, workload string) tls.Certificate {
 	return namedLeafUnder(t, ca, workload, bytes.Repeat([]byte{0x42}, 32))
 }
 
-// namedLeafUnder is namedLeaf stamped under allowlist digest.
+// namedLeafUnder is namedLeaf stamped under allowlist digest; an empty
+// workload stamps nothing.
 func namedLeafUnder(t *testing.T, ca *issuer.CA, workload string, digest []byte) tls.Certificate {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -186,9 +191,11 @@ func namedLeafUnder(t *testing.T, ca *issuer.CA, workload string, digest []byte)
 	if err != nil {
 		t.Fatal(err)
 	}
-	certPEM, _, _, err := ca.SignCSR(issuer.SignCSRParams{CSR: csr, TTL: 30 * time.Minute, SandboxID: testSandboxID, MatchedWorkload: &armtls.MatchedWorkload{
-		Name: workload, AllowlistVersion: "1", AllowlistDigest: digest,
-	}})
+	params := issuer.SignCSRParams{CSR: csr, TTL: 30 * time.Minute, SandboxID: testSandboxID}
+	if workload != "" {
+		params.MatchedWorkload = &armtls.MatchedWorkload{Name: workload, AllowlistVersion: "1", AllowlistDigest: digest}
+	}
+	certPEM, _, _, err := ca.SignCSR(params)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -263,6 +270,21 @@ func publishLeaf(t *testing.T, dir string, leaf tls.Certificate, ca *issuer.CA) 
 // apply signs a manifest routing app.example to the web backend.
 func (rs *routedServer) apply(t *testing.T, revision uint64, maxAge time.Duration) {
 	t.Helper()
+	manifest := rs.manifest(t, revision, maxAge)
+	auth, err := rs.signer.Authorization(http.MethodPut, routes.Path, manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := routes.Envelope{Manifest: manifest, Token: strings.TrimPrefix(auth, "Bearer ")}
+	if _, err := rs.state.Accept(env, rs.keys); err != nil {
+		t.Fatalf("Accept(revision %d) = %v, want nil", revision, err)
+	}
+	rs.env = env
+}
+
+// manifest is the manifest apply signs.
+func (rs *routedServer) manifest(t *testing.T, revision uint64, maxAge time.Duration) []byte {
+	t.Helper()
 	manifest, err := json.Marshal(map[string]any{
 		"schema":        routes.Schema,
 		"revision":      revision,
@@ -275,15 +297,7 @@ func (rs *routedServer) apply(t *testing.T, revision uint64, maxAge time.Duratio
 	if err != nil {
 		t.Fatal(err)
 	}
-	auth, err := rs.signer.Authorization(http.MethodPut, routes.Path, manifest)
-	if err != nil {
-		t.Fatal(err)
-	}
-	env := routes.Envelope{Manifest: manifest, Token: strings.TrimPrefix(auth, "Bearer ")}
-	if _, err := rs.state.Accept(env, rs.keys); err != nil {
-		t.Fatalf("Accept(revision %d) = %v, want nil", revision, err)
-	}
-	rs.env = env
+	return manifest
 }
 
 // handshakeCodes returns the error code each attested handshake answers with,
