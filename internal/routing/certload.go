@@ -3,6 +3,7 @@ package routing
 import (
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"time"
 
@@ -15,6 +16,24 @@ import (
 type MeshCredential struct {
 	Certificate *tls.Certificate
 	MeshCAs     []*x509.Certificate
+}
+
+// bundlePEM is the leaf and the mesh CA that issued it, in PEM, as an
+// attestation bundle's ta_cert_pem carries them.
+func (c MeshCredential) bundlePEM() (string, error) {
+	leaf := c.Certificate.Leaf
+	if leaf == nil {
+		var err error
+		if leaf, err = x509.ParseCertificate(c.Certificate.Certificate[0]); err != nil {
+			return "", fmt.Errorf("routing: parse router leaf: %w", err)
+		}
+	}
+	for _, ca := range c.MeshCAs {
+		if leaf.CheckSignatureFrom(ca) == nil {
+			return string(certutil.EncodePEMCertificates([]*x509.Certificate{leaf, ca})), nil
+		}
+	}
+	return "", errors.New("routing: no published mesh CA issued the router leaf")
 }
 
 // CredentialSource returns the router's mesh credential. It is called on every
