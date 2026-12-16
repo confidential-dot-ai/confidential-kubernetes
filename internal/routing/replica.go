@@ -18,7 +18,17 @@ import (
 // compared: replicas may be stamped under different allowlists while a write
 // rolls out, and a relay carries sealed bytes only.
 func ReplicaDialer(identity CredentialSource) func(ctx context.Context, network, addr string) (net.Conn, error) {
-	dialer := &net.Dialer{Timeout: dialTimeout, KeepAlive: 30 * time.Second}
+	// A replica that vanishes mid-request is noticed within a minute; one
+	// that is slow is the owner's to bound.
+	dialer := &net.Dialer{
+		Timeout: dialTimeout,
+		KeepAliveConfig: net.KeepAliveConfig{
+			Enable:   true,
+			Idle:     15 * time.Second,
+			Interval: 15 * time.Second,
+			Count:    3,
+		},
+	}
 	return func(ctx context.Context, network, addr string) (net.Conn, error) {
 		config, err := replicaClientConfig(identity)
 		if err != nil {

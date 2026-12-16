@@ -179,7 +179,11 @@ func run(ctx context.Context, cfg config) error {
 		if err != nil {
 			return err
 		}
-		srvCfg.Relay = &RelayConfig{Peers: cfg.relayPeers, Dial: routing.ReplicaDialer(identity.Credential)}
+		srvCfg.Relay = &RelayConfig{
+			Peers:   cfg.relayPeers,
+			Dial:    routing.ReplicaDialer(identity.Credential),
+			Timeout: cfg.routing.backendTimeout + cfg.tunnelIOTimeout,
+		}
 	}
 	srv := NewServer(srvCfg)
 

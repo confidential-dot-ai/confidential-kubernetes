@@ -307,6 +307,11 @@ func NewServer(cfg Config) *Server {
 	if cfg.EstablishBurst <= 0 {
 		cfg.EstablishBurst = defaultEstablishBurst
 	}
+	if cfg.Relay != nil && cfg.Relay.Timeout <= 0 {
+		relay := *cfg.Relay
+		relay.Timeout = defaultRelayTimeout
+		cfg.Relay = &relay
+	}
 	s := &Server{
 		cfg:              cfg,
 		log:              cfg.Logger,
@@ -400,7 +405,7 @@ func (s *Server) Handler() http.Handler {
 	// method/path/headers/body are sealed inside the request envelope, so nginx
 	// only needs to route this one fixed path to the sidecar.
 	r.Method(http.MethodPost, wellKnownPrefix+"/tunnel",
-		s.perClient(issuer.RateLimitBy(s.sessionLimiter, s.tunnelKey, http.HandlerFunc(s.handleTunnel))))
+		s.perClient(s.perSession(http.HandlerFunc(s.handleTunnel))))
 	if s.cfg.PublishRoutes {
 		r.Method(http.MethodGet, routes.PublicationPath, s.perClient(http.HandlerFunc(s.handleRoutePublication)))
 	}
@@ -436,6 +441,32 @@ func (s *Server) establishing(next http.Handler) http.Handler {
 // store lock that keying on a session needs.
 func (s *Server) perClient(next http.Handler) http.Handler {
 	return issuer.RateLimitBy(s.clientLimiter, clientKey, next)
+}
+
+// perSession rate-limits a tunnel request by its session, except one this
+// replica relays: the owner meters that session, and sessions of one client
+// relayed through this replica must not share one bucket here.
+func (s *Server) perSession(next http.Handler) http.Handler {
+	limited := issuer.RateLimitBy(s.sessionLimiter, s.tunnelKey, next)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s.relaysOut(r.Header.Get(sessionHeader)) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		limited.ServeHTTP(w, r)
+	})
+}
+
+// relaysOut reports whether a tunnel request naming id goes to another
+// replica.
+func (s *Server) relaysOut(id string) bool {
+	if _, relayed := s.ownerTag(id); !relayed {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, local := s.sessions[id]
+	return !local
 }
 
 // tunnelKey charges tunnel traffic to the session the sidecar issued.
