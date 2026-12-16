@@ -122,7 +122,7 @@ func (w *world) putAnyArgv(name, image string) (write, error) {
 // documentWrite is the write of the served document with the named entry put
 // in, or taken out when raw is nil: a write replaces the whole document.
 func (w *world) documentWrite(name string, raw json.RawMessage) (write, error) {
-	served, err := w.served()
+	served, err := w.base()
 	if err != nil {
 		return write{}, err
 	}
@@ -405,7 +405,7 @@ func operatorWritesDescribed(ctx context.Context, name string) error {
 func operatorRemoves(ctx context.Context, name string) error {
 	w := getWorld(ctx)
 	written := w.writtenName(name)
-	s, err := w.served()
+	s, err := w.base()
 	if err != nil {
 		return err
 	}

@@ -70,7 +70,7 @@ setup() {
     teardown_backend || return
     # `add` names its entry after the digest's first 12 hex digits, so this
     # finds an entry of that name as well as one of that digest.
-    doc="$(served_allowlist)" || { echo "backend: the served allowlist could not be read" >&2; return 1; }
+    doc="$(attested_allowlist)" || { echo "backend: the allowlist could not be read under the front door's pins" >&2; return 1; }
     if grep -qF "${digest:7:12}" <<<"$doc"; then
         echo "backend: the served allowlist already names $digest; the suite needs a cluster where no entry does" >&2
         return 1
@@ -92,8 +92,8 @@ teardown_backend() {
     collector_remove || return
     [ -s "$written" ] || return 0
     listed="$(sort -u "$written")" || { echo "backend: $written could not be read" >&2; return 1; }
-    served="$(served_allowlist | jq -r '.workloads | keys[]')" ||
-        { echo "backend: the served allowlist could not be read, so $written stays" >&2; return 1; }
+    served="$(attested_allowlist | jq -r '.workloads | keys[]')" ||
+        { echo "backend: the allowlist could not be read under the front door's pins, so $written stays" >&2; return 1; }
     # grep answers 1 when none is left, which is no failure.
     left="$(grep -Fx -f <(echo "$served") <<<"$listed" || [ $? = 1 ])" || return
     # shellcheck disable=SC2086  # one argument per entry
@@ -138,6 +138,13 @@ scratch_encrypted() { echo yes; }
 # operator key; the token minter is built from the checkout on first use, with
 # the Go toolchain that built the CLI.
 ta_url() { echo "${C8S_ALLOWLIST_URL%/}"; }
+
+# shellcheck disable=SC2154  # measurement_args: set by ta_measurement_args above
+# The served document, read under the front door's pins.
+attested_allowlist() {
+    c8s allowlist export --url "$C8S_ALLOWLIST_URL" "${measurement_args[@]}"
+}
+
 # A replica set takes allowlist and route manifest writes as chain entries and
 # answers the route's own with 409, so a scenario's write over the route is
 # unsupported there, whichever address it is sent to.

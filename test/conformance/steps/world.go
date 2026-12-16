@@ -384,6 +384,15 @@ func (w *world) served() (served, error) {
 	return parseServed(out)
 }
 
+// base is the served document read under the backend's pins: what a signed write starts from.
+func (w *world) base() (served, error) {
+	out, err := w.be.call("attested_allowlist")
+	if err != nil {
+		return served{}, err
+	}
+	return parseServed(out)
+}
+
 func parseServed(out string) (served, error) {
 	var doc struct {
 		Schema    string                     `json:"schema"`
