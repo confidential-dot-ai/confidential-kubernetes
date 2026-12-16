@@ -63,6 +63,7 @@ CVM mode is [overview.md](overview.md#cvm-modes-and-hardware-platforms).
 | **Ingress and routing** | | |
 | attest-lb | Attested handshake that binds the serving leaf of the connection a client is already on. | [routes-evidence.md](routes-evidence.md) |
 | attest-pq | Attested handshake whose X-Wing key exchange lets a client over-encrypt requests inside ordinary TLS. | [routes-evidence.md](routes-evidence.md) |
+| relay | The path by which a router replica passes a tunnel request, still sealed, to the replica that owns its session, named by the tag the session ID starts with. | [routes-evidence.md](routes-evidence.md#relay-between-replicas) |
 | session holder | Anyone with an attest-pq session's ID and request secret: it can send on the session, and read and forge its traffic. | [routes-evidence.md](routes-evidence.md#the-attest-pq-tunnel) |
 | sealed refusal | The router's sealed answer to an attest-pq request it authenticated and refuses; an unsealed answer says nothing about acceptance. | [routes-evidence.md](routes-evidence.md#sealed-refusals) |
 | public TLS mode | How the router gets its public certificate: `ta` or `acme`. | [operator.md](operator.md) |

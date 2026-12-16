@@ -157,12 +157,13 @@ truncated even after it delivered earlier bytes. Server-sent events pass
 through as they are sent. The tunnel drops response trailers. A backend head
 too large for one frame is sealed as the router's own 502 `backend error`.
 
-A session lives in the memory of the router replica that ran its handshake.
-Only an accepted request restarts its idle timeout; its maximum age does not
-move. The attest-pq bundle states both, in seconds, as `session_idle_ttl` and
-`session_max_age`; a holder that received the session from another discards it
-by then. Elsewhere, and once it ended, a request gets 401 `channel_error` and
-the holder attests again. A replica that remembers as many request IDs as it
+A session lives in the memory of the router replica that ran its handshake,
+its owner. Only an accepted request restarts its idle timeout; its maximum age
+does not move. The attest-pq bundle states both, in seconds, as
+`session_idle_ttl` and `session_max_age`; a holder that received the session
+from another discards it by then. Once it ended, a request gets 401
+`channel_error` and the holder attests again. A session also ends when its
+owner stops. A replica that remembers as many request IDs as it
 may admits a client under its share by ending one session of the client that
 holds the most: the one remembering the most IDs. A share is never less than
 one session's full window, so a client's one session is never ended for
@@ -174,11 +175,12 @@ Unsealed errors, for a request that did not authenticate:
 
 | Status and code | Meaning |
 |---|---|
-| 401 `channel_error` | No live session on this replica: attest again. |
+| 401 `channel_error` | No live session on any replica: attest again. |
 | 400 `channel_error` | The request fails authentication. |
 | 413 | The request is over 8 MiB. nginx refuses it with its own page, without the JSON envelope, whether or not it declares its length: act on the status. |
 | 429 | The session's rate (200 requests a second, bursts of 400) or its client's (400 a second, bursts of 800) is spent. The body is plain text. The router did not accept the request: back off and retry. |
-| 503 `tunnel_busy` | The client address has 64 tunnel requests open, a streamed response holding its slot until it ends; or the replica's tunnel budget, or one client's share of it (a quarter, but at least one full-size request), is spent. Back off and retry. |
+| 502 `relay_failed` | The connection to the session's owner broke after the relaying replica began sending the request and before the answer began. The request may have run: seal it again under a new request ID only if repeating it is safe. |
+| 503 `tunnel_busy` | The session's owner cannot be reached, or its tag is not known yet; or the client address has 64 tunnel requests open, a streamed response holding its slot until it ends; or the replica's tunnel budget, or one client's share of it (a quarter, but at least one full-size request), is spent. Back off and retry. |
 
 ### Sealed refusals
 
@@ -253,6 +255,20 @@ The wire format is the [`pkg/overenc`](../pkg/overenc/) package's, pinned by
 its golden vectors under `testdata/`. A client built for the earlier record
 layer gets 400 `channel_error` on every tunnel request and needs the matching
 c8s-verify-js release.
+
+### Relay between replicas
+
+Any replica takes a tunnel request for any session. The session ID starts with
+4 bytes, the tag its owner picked at start. A replica that does not hold the
+session passes the request, still sealed, to the replica with that tag over the
+mesh, and streams the owner's answer back unchanged. The owner applies every
+check to the relayed request as to one it received itself, so holders need no
+stickiness to one replica.
+
+A relaying replica holds none of the session's secrets: it can drop, delay or
+misdirect a request, but cannot read or change it. Any mesh member that reaches
+a router pod's relay port can submit sealed requests under any client address;
+that affects which client's limits a request counts against, and nothing else.
 
 ## The route digest
 
