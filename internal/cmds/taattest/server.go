@@ -1031,18 +1031,25 @@ func (s *Server) handleTunnel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")
-	env, refusal := s.acceptTunnelRequest(id, session, opened)
-	if refusal == nil {
-		var resp routing.TunnelResponse
-		if resp, refusal = s.forwardTunnelRequest(r, env, session.bound); refusal == nil {
-			defer resp.Body.Close()
-			s.streamTunnelResponse(frames, resp)
-			return
+	resp, refusal := s.routeTunnelRequest(r, id, session, opened)
+	if refusal != nil {
+		if err := frames.WriteRefusal(*refusal); err != nil {
+			s.log.Warn("tunnel refusal not sent", "code", refusal.Code, "error", err)
 		}
+		return
 	}
-	if err := frames.WriteRefusal(*refusal); err != nil {
-		s.log.Warn("tunnel refusal not sent", "code", refusal.Code, "error", err)
+	defer resp.Body.Close()
+	s.streamTunnelResponse(frames, resp)
+}
+
+// routeTunnelRequest accepts opened and forwards it, or returns the refusal to
+// seal.
+func (s *Server) routeTunnelRequest(r *http.Request, id string, session *establishedSession, opened overenc.OpenedRequest) (routing.TunnelResponse, *types.TunnelRefusal) {
+	env, refusal := s.acceptTunnelRequest(id, session, opened)
+	if refusal != nil {
+		return routing.TunnelResponse{}, refusal
 	}
+	return s.forwardTunnelRequest(r, env, session.bound)
 }
 
 func (s *Server) tunnelIODeadline() time.Time {
