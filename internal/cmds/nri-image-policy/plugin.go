@@ -132,6 +132,9 @@ type plugin struct {
 	deferredMu   sync.Mutex
 	deferredPods []*api.PodSandbox
 	deferredCtrs []*api.Container
+	// deferredRemoved are the deferred containers removed before the check
+	// ran, whose fs-verity digest records the check still reads.
+	deferredRemoved []string
 }
 
 func newPlugin(
@@ -309,7 +312,9 @@ func (p *plugin) RemoveContainer(ctx context.Context, pod *api.PodSandbox, ctr *
 	p.capGrants.remove(ctr.GetId())
 	p.nodeServiceGrants.remove(ctr.GetId())
 	p.startRecords.remove(ctr.GetId())
-	p.verityDigests.remove(ctr.GetId())
+	if !p.deferRecordRemoval(ctr.GetId()) {
+		p.verityDigests.remove(ctr.GetId())
+	}
 	if p.inventory != nil {
 		p.inventory.remove(ctr.GetId())
 	}

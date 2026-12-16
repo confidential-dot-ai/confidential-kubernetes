@@ -3,6 +3,7 @@ package nriimagepolicy
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/containerd/nri/pkg/api"
@@ -612,9 +613,16 @@ func (p *plugin) RunDeferredCheck(ctx context.Context) {
 	p.deferredMu.Lock()
 	pods := p.deferredPods
 	ctrs := p.deferredCtrs
+	removed := p.deferredRemoved
 	p.deferredPods = nil
 	p.deferredCtrs = nil
+	p.deferredRemoved = nil
 	p.deferredMu.Unlock()
+	defer func() {
+		for _, id := range removed {
+			p.verityDigests.remove(id)
+		}
+	}()
 
 	// Recovery runs even with the check off: a pod off the gate's record is
 	// refused for its life.
@@ -641,4 +649,16 @@ func (p *plugin) RunDeferredCheck(ctx context.Context) {
 
 	p.logger.Info("running deferred startup check", "pods", len(pods), "containers", len(ctrs))
 	p.checkExisting(ctx, cfg, pods, ctrs)
+}
+
+// deferRecordRemoval keeps the fs-verity digest record of a container the
+// deferred check still holds, for that check to remove once it has read it.
+func (p *plugin) deferRecordRemoval(containerID string) bool {
+	p.deferredMu.Lock()
+	defer p.deferredMu.Unlock()
+	if !slices.ContainsFunc(p.deferredCtrs, func(c *api.Container) bool { return c.GetId() == containerID }) {
+		return false
+	}
+	p.deferredRemoved = append(p.deferredRemoved, containerID)
+	return true
 }

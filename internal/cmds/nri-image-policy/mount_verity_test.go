@@ -684,3 +684,35 @@ func TestStartRefusesUnmeasuredFSVerity(t *testing.T) {
 		t.Fatal("StartContainer(unmeasured, pinned digest recorded) admitted, want refused")
 	}
 }
+
+// A container removed while the startup check waits for readiness keeps its
+// digest record until that check has read it.
+func TestDeferredCheckReadsDigestOfRemovedContainer(t *testing.T) {
+	stubMeasurement(t, func(uint32, string, string) (string, error) { return "", errNotContainerInit })
+	p, killed := verityEnforcingPlugin(t)
+	pod := makePod("default", "pod")
+	ctr := verityCtr(pod, api.ContainerState_CONTAINER_STOPPED, 0)
+	p.verityDigests = newVerityDigestRecords(filepath.Join(t.TempDir(), "digests"))
+	if err := p.verityDigests.note(ctr.Id, [][]string{{verityTestDestination, testVerityDigest}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Synchronize(t.Context(), []*api.PodSandbox{pod}, []*api.Container{ctr}); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.RemoveContainer(t.Context(), pod, ctr); err != nil {
+		t.Fatal(err)
+	}
+	p.SetReady()
+	p.RunDeferredCheck(t.Context())
+
+	if len(*killed) != 0 {
+		t.Fatalf("RunDeferredCheck stopped %v, want none", *killed)
+	}
+	_, containers, _, _ := p.inventory.DigestsForSandbox(pod.Id)
+	if len(containers) != 1 || len(containers[0].Mounts) != 1 || containers[0].Mounts[0].VerityDigest != testVerityDigest {
+		t.Fatalf("RunDeferredCheck inventory = %+v, want the recorded digest", containers)
+	}
+	if got, _ := recordedVerityDigest(p.verityDigests, ctr.Id, verityTestDestination); got != "" {
+		t.Fatalf("RunDeferredCheck kept the removed container's record %q", got)
+	}
+}
