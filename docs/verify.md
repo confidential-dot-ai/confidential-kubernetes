@@ -323,6 +323,10 @@ digest their evidence has to bind:
 A verified session stays on what it attested: once the manifest or the router's
 own allowlist digest changes, the router answers 503 and the client attests
 again ([routes-evidence.md](routes-evidence.md#session-binding)).
+An attest-pq session may be shared: a client that verified it can hand the
+session ID and request secret to other senders, each of which can then read
+and forge the session's traffic
+([routes-evidence.md](routes-evidence.md#the-attest-pq-tunnel)).
 
 Get a digest from the operator who wrote the manifest, from a manifest file
 with `c8s routes digest FILE`, or from the TA, which refuses an unpinned endpoint:

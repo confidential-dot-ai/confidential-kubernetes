@@ -9,6 +9,15 @@ changes from the commit history between their tags.
 
 ## [Unreleased]
 
+### Changed
+- **Breaking:** the attest-pq tunnel uses a new record layer. Any sender
+  holding a session's ID and request secret can use the session, each request
+  carries a random ID and a timestamp, and responses stream frame by frame. A
+  replayed request gets 400 `request_replayed`. Clients on the earlier record
+  layer get 400 `channel_error` and need the matching c8s-verify-js release
+  ([docs/routes-evidence.md](docs/routes-evidence.md#the-attest-pq-tunnel)).
+- The router's nginx passes tunnel responses on unbuffered.
+
 ### Removed
 - **Breaking:** `pkg/allowlist` removes the unused `Workload.HostIndependent`
   method, which does not have a direct replacement. Use `PinnedForGrant` for

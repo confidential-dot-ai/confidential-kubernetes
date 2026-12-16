@@ -385,6 +385,14 @@ detectable only by pinning the route digest or the operator keys.
   digest its handshake bound. Once either changes the router answers 503 and
   the client attests again
   ([routes-evidence.md](routes-evidence.md#session-binding)).
+- An attest-pq session lives on the router replica that ran its handshake; any
+  other replica answers 401 `channel_error`. A load balancer in front of several
+  replicas cannot read the session ID, which travels inside TLS that nginx
+  terminates, so it can pin only by connection or client address. Holders that
+  share a session from different addresses must reach its replica another way,
+  for example through an address that names one replica. Tunnel responses
+  stream, so `--backend-timeout` bounds a tunnelled request until its response
+  ends ([routes-evidence.md](routes-evidence.md#the-attest-pq-tunnel)).
 - A router refuses, until it restarts, any revision below the highest it has
   accepted — one waiting for its `notBefore` included — and the same revision
   with different bytes. A TA reset lets a lower revision be stored, so write
