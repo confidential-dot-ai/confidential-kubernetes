@@ -122,6 +122,9 @@ const (
 	// The idle TTL alone would let whoever keeps records flowing keep one key
 	// alive indefinitely.
 	defaultSessionMaxAge = 5 * time.Hour
+	// maxSessionMaxAge bounds --session-max-age, and so how long a holder
+	// keeps a request secret.
+	maxSessionMaxAge = 24 * time.Hour
 	// defaultTunnelIOTimeout is how long a tunnel upload or download may
 	// make no progress.
 	defaultTunnelIOTimeout = 30 * time.Second
@@ -626,6 +629,8 @@ func (s *Server) handleAttestPQ(w http.ResponseWriter, r *http.Request) {
 		IdentityProof:    proof,
 		MeasuredPolicies: s.measuredPolicies.Policies(),
 		RouteDigest:      hex.EncodeToString(digest[:]),
+		SessionIdleTTL:   uint64(s.cfg.SessionTTL / time.Second),
+		SessionMaxAge:    uint64(s.cfg.SessionMaxAge / time.Second),
 	})
 }
 

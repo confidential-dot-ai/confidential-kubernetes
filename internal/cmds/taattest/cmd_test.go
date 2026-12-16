@@ -184,6 +184,14 @@ func TestRunRejectsNonPositiveTunnelIOTimeout(t *testing.T) {
 	}
 }
 
+func TestRunRejectsASessionMaxAgeOverADay(t *testing.T) {
+	cfg := routedRunConfig(t, freePort(t))
+	cfg.sessionMaxAge = maxSessionMaxAge + time.Second
+	if err := run(t.Context(), cfg); err == nil || !strings.Contains(err.Error(), "--session-max-age") {
+		t.Fatalf("run() with --session-max-age=%s = %v, want the session-max-age error", cfg.sessionMaxAge, err)
+	}
+}
+
 func TestRunRejectsNonPositiveEstablishRate(t *testing.T) {
 	for _, zero := range []func(*config){
 		func(c *config) { c.establishRate = 0 },
