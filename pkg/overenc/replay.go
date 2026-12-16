@@ -63,7 +63,7 @@ func NewReplayWindow(maxIDs int) *ReplayWindow {
 	}
 }
 
-// Check returns the refusal the first three rules give request id stamped at
+// Check returns the refusal Accept would give request id stamped at
 // timestamp under service clock now, or nil, and records nothing.
 func (w *ReplayWindow) Check(id RequestID, timestamp, now uint64) error {
 	if _, seen := w.ids[id]; seen {
@@ -75,6 +75,9 @@ func (w *ReplayWindow) Check(id RequestID, timestamp, now uint64) error {
 	if timestamp > now && timestamp-now > MaxClockAheadSeconds {
 		return fmt.Errorf("%w: timestamp %d, service clock %d", ErrClockSkew, timestamp, now)
 	}
+	if len(w.ids)-w.expiring(w.raisedHigh(timestamp)) >= w.maxIDs {
+		return ErrReplayWindowFull
+	}
 	return nil
 }
 
@@ -85,9 +88,6 @@ func (w *ReplayWindow) Accept(id RequestID, timestamp, now uint64) error {
 		return err
 	}
 	high := w.raisedHigh(timestamp)
-	if len(w.ids)-w.expiring(high) >= w.maxIDs {
-		return ErrReplayWindowFull
-	}
 	w.forget(high)
 	w.started, w.high = true, high
 	w.ids[id] = struct{}{}
