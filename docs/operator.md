@@ -260,7 +260,8 @@ The two attested handshakes, attest-pq and attest-lb, are
 `ta-attest` commits it into both transcripts and refuses attest-lb unless the
 serving key is TEE-held, since a host holding the key could terminate a client's
 TLS with the same leaf. For the same reason `c8s allowlist` and `c8s routes`
-refuse a front door outside mode `ta`, wanting a direct TA URL.
+refuse a front door outside mode `ta`, wanting a direct TA URL, which they reach
+only under the TA's own pin (`--image-policy-file`).
 In mode `ta` attest-lb binds the mesh identity leaf, which is the leaf nginx
 serves; a mesh leaf or CA outside its validity window is a credential failure,
 503 `binding_unavailable`. In mode `acme` it binds the leaf

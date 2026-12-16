@@ -9,6 +9,15 @@ changes from the commit history between their tags.
 
 ## [Unreleased]
 
+### Changed
+- **Breaking:** `c8s allowlist` and `c8s routes` reach a `--url` that serves no
+  router discovery document only with `--image-policy-file` naming one Trust
+  Authority's pin, which binds its launch file. Before, a launch digest from
+  `--measurements` or `--measurements-file`, an image-only policy, or an
+  `init_data` pin that leaves RTMR[3] unread also connected there, and
+  accepted any Trust Authority VM of that build whatever configuration it ran.
+  A router front door, which is verified through discovery, is unaffected.
+
 ### Removed
 - **Breaking:** `pkg/allowlist` removes the unused `Workload.HostIndependent`
   method, which does not have a direct replacement. Use `PinnedForGrant` for

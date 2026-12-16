@@ -193,8 +193,8 @@ func (o *Options) checkPins(pins refvalues.ReferenceValues) error {
 		}
 		return nil
 	}
-	// A router's pins embed no launch file; a set that embeds a Trust
-	// Authority's may reach one through the direct fallback.
+	// A router's pins embed no launch file; only a set that is one Trust
+	// Authority's identity reaches one through the direct fallback (httpsClient).
 	if err := cmdsutil.CheckLaunchFiles(pins); err != nil {
 		return fmt.Errorf("--image-policy-file: %w", err)
 	}
@@ -226,6 +226,12 @@ func (o *Options) httpsClient(ctx context.Context, pins refvalues.ReferenceValue
 		fmt.Fprintln(os.Stderr, "note: target is a router front door; verified its discovery attestation and bound this session to its Trust Authority")
 		return hc, nil
 	case errors.Is(err, routerdiscovery.ErrNoDiscovery):
+		// With no discovery document the peer is held as Trust Authority
+		// itself, whichever command asked: by its launch file, not its image.
+		if _, pinErr := cmdsutil.TALaunchFile(pins); pinErr != nil {
+			return nil, fmt.Errorf("no router discovery document could be read from --url %s (%w), so it is reached only as a Trust Authority, and for one the pin set %w. "+
+				"Pass --image-policy-file <pin.json>, the pin naming this cluster's Trust Authority; for a router, check that it is reachable", o.URL, err, pinErr)
+		}
 		return pinFirstPeer(localverify.NewARMTLSHTTPClient(pins.Digests(), verify.Verify, o.Timeout))
 	default:
 		return nil, err
