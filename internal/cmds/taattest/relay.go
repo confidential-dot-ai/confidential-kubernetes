@@ -1,16 +1,15 @@
 package taattest
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"net/netip"
-	"sync"
 	"time"
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/cmdsutil"
@@ -163,7 +162,7 @@ func (s *Server) ownerTag(id string) (replicaTag, bool) {
 // and streams that replica's answer back. It holds tunnel budget for r as a
 // local request does, from before it looks for the owner until the answer
 // ends.
-func (s *Server) relayTunnel(w http.ResponseWriter, r *http.Request, id string, tag replicaTag) {
+func (s *Server) relayTunnel(w http.ResponseWriter, r *http.Request, tag replicaTag) {
 	rc, release, ok := s.admitTunnel(w, r, clientBucket(r))
 	if !ok {
 		return
@@ -184,7 +183,11 @@ func (s *Server) relayTunnel(w http.ResponseWriter, r *http.Request, id string, 
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), s.cfg.Relay.Timeout)
 	defer cancel()
-	resp, ok := s.sendToOwner(ctx, w, r, rc, owner, id)
+	record, ok := s.readTunnelRecord(w, r, rc)
+	if !ok {
+		return
+	}
+	resp, ok := s.sendToOwner(ctx, w, r, owner, record)
 	if !ok {
 		return
 	}
@@ -208,48 +211,25 @@ func (s *Server) relayTunnel(w http.ResponseWriter, r *http.Request, id string, 
 	}
 }
 
-// sendToOwner posts r's body, streamed, to owner's relay listener and returns
-// the owner's response, or answers why there is none.
-func (s *Server) sendToOwner(ctx context.Context, w http.ResponseWriter, r *http.Request, rc *http.ResponseController, owner, id string) (*http.Response, bool) {
-	body := &readResult{r: http.MaxBytesReader(w, deadlineReader{
-		ReadCloser: r.Body,
-		extend:     func() error { return rc.SetReadDeadline(s.tunnelIODeadline()) },
-	}, tunnelBodyLimit)}
-	out, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+owner+relayTunnelPath, body)
+// sendToOwner posts record, r's sealed body, to owner's relay listener and
+// returns the owner's response, or answers why there is none.
+func (s *Server) sendToOwner(ctx context.Context, w http.ResponseWriter, r *http.Request, owner string, record []byte) (*http.Response, bool) {
+	out, err := ownerRequest(ctx, r, owner, record)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, types.ErrorCodeInternal, "relay request")
 		return nil, false
-	}
-	out.ContentLength = r.ContentLength
-	if r.ContentLength == 0 {
-		out.Body = http.NoBody
-	}
-	out.Header.Set(sessionHeader, id)
-	out.Header.Set("Content-Type", r.Header.Get("Content-Type"))
-	out.Header.Set("X-Real-IP", clientAddress(r))
-	for _, name := range []string{"X-Forwarded-For", "X-Forwarded-Proto"} {
-		if v := r.Header.Values(name); len(v) > 0 {
-			out.Header[name] = v
-		}
 	}
 	resp, err := s.relay.Do(out)
 	if err == nil {
 		return resp, true
 	}
-	// The owner may have held the request far longer than the deadline set
-	// at admission.
-	_ = rc.SetWriteDeadline(s.tunnelIODeadline())
-	var tooLarge *http.MaxBytesError
-	bodyErr := body.err()
+	// The upload and the owner may have outlasted the last write deadline.
+	_ = http.NewResponseController(w).SetWriteDeadline(s.tunnelIODeadline())
 	switch {
 	case r.Context().Err() != nil:
-	case errors.As(bodyErr, &tooLarge):
-		writeErr(w, http.StatusRequestEntityTooLarge, types.ErrorCodeChannelError, "tunnel record exceeds 8 MiB; send a smaller request")
-	case bodyErr != nil:
-		writeErr(w, http.StatusBadRequest, types.ErrorCodeChannelError, "read record")
 	case errors.Is(err, routing.ErrNotReplica):
 		s.log.Info("relay owner is not a replica of this router", "peer", owner, "error", err)
-		refuseUnread(w, http.StatusUnauthorized, types.ErrorCodeChannelError, "no over-encryption session")
+		writeErr(w, http.StatusUnauthorized, types.ErrorCodeChannelError, "no over-encryption session")
 	case errors.Is(err, errPeerUnreachable):
 		s.log.Warn("relay peer unreachable", "peer", owner, "error", err)
 		writeErr(w, http.StatusServiceUnavailable, types.ErrorCodeTunnelBusy, "the replica that owns this session cannot be reached; retry")
@@ -260,30 +240,22 @@ func (s *Server) sendToOwner(ctx context.Context, w http.ResponseWriter, r *http
 	return nil, false
 }
 
-// readResult is a reader that keeps its first error other than io.EOF. The
-// transport reads it on its own goroutine, which may outlive the round trip.
-type readResult struct {
-	r     io.Reader
-	mu    sync.Mutex
-	first error
-}
-
-func (b *readResult) Read(p []byte) (int, error) {
-	n, err := b.r.Read(p)
-	if err != nil && !errors.Is(err, io.EOF) {
-		b.mu.Lock()
-		if b.first == nil {
-			b.first = err
-		}
-		b.mu.Unlock()
+// ownerRequest is the relayed copy of r for owner, carrying record and the
+// headers the owner reads.
+func ownerRequest(ctx context.Context, r *http.Request, owner string, record []byte) (*http.Request, error) {
+	out, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+owner+relayTunnelPath, bytes.NewReader(record))
+	if err != nil {
+		return nil, err
 	}
-	return n, err
-}
-
-func (b *readResult) err() error {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.first
+	out.Header.Set(sessionHeader, r.Header.Get(sessionHeader))
+	out.Header.Set("Content-Type", r.Header.Get("Content-Type"))
+	out.Header.Set("X-Real-IP", clientAddress(r))
+	for _, name := range []string{"X-Forwarded-For", "X-Forwarded-Proto"} {
+		if v := r.Header.Values(name); len(v) > 0 {
+			out.Header[name] = v
+		}
+	}
+	return out, nil
 }
 
 // endTunnelResponse flushes what remains on a fresh write deadline, since a

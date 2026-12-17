@@ -1070,7 +1070,7 @@ func (s *Server) handleTunnel(w http.ResponseWriter, r *http.Request) {
 	session, ok := s.lookupSession(id)
 	if !ok {
 		if tag, relayed := s.ownerTag(id); relayed {
-			s.relayTunnel(w, r, id, tag)
+			s.relayTunnel(w, r, tag)
 			return
 		}
 		refuseUnread(w, http.StatusUnauthorized, types.ErrorCodeChannelError, "no over-encryption session")
@@ -1169,6 +1169,20 @@ func refuseUnread(w http.ResponseWriter, status int, code, msg string) {
 // openTunnelRequest authenticates the sealed request. Nothing is recorded:
 // acceptTunnelRequest decides on replay.
 func (s *Server) openTunnelRequest(w http.ResponseWriter, r *http.Request, rc *http.ResponseController, server *overenc.ServerSession) (overenc.OpenedRequest, bool) {
+	sealed, ok := s.readTunnelRecord(w, r, rc)
+	if !ok {
+		return overenc.OpenedRequest{}, false
+	}
+	opened, err := server.OpenRequest(sealed)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, types.ErrorCodeChannelError, "decrypt failed")
+		return overenc.OpenedRequest{}, false
+	}
+	return opened, true
+}
+
+// readTunnelRecord reads r's whole sealed record, or answers why it cannot.
+func (s *Server) readTunnelRecord(w http.ResponseWriter, r *http.Request, rc *http.ResponseController) ([]byte, bool) {
 	// MaxBytesReader, unlike a LimitReader, fails an oversized body and makes
 	// net/http close the connection rather than drain the rest with no
 	// deadline while the budget is held.
@@ -1183,17 +1197,12 @@ func (s *Server) openTunnelRequest(w http.ResponseWriter, r *http.Request, rc *h
 	switch {
 	case errors.As(err, &tooLarge):
 		writeErr(w, http.StatusRequestEntityTooLarge, types.ErrorCodeChannelError, "tunnel record exceeds 8 MiB; send a smaller request")
-		return overenc.OpenedRequest{}, false
+		return nil, false
 	case err != nil:
 		writeErr(w, http.StatusBadRequest, types.ErrorCodeChannelError, "read record")
-		return overenc.OpenedRequest{}, false
+		return nil, false
 	}
-	opened, err := server.OpenRequest(sealed)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, types.ErrorCodeChannelError, "decrypt failed")
-		return overenc.OpenedRequest{}, false
-	}
-	return opened, true
+	return sealed, true
 }
 
 // acceptTunnelRequest decodes the opened request and records it as accepted,

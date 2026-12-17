@@ -996,7 +996,7 @@ func (f *failingReader) Read(p []byte) (int, error) {
 }
 
 // TestRelayClientBodyFailures: a client body that fails or outgrows 8 MiB
-// while it is relayed is the client's fault, not relay_failed.
+// is the client's fault, not relay_failed, and never reaches the owner.
 func TestRelayClientBodyFailures(t *testing.T) {
 	tests := []struct {
 		name       string
@@ -1010,25 +1010,79 @@ func TestRelayClientBodyFailures(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			n := newRelayNet()
 			b := newReplica(t, n, "192.0.2.2", noBackend(t))
-			owner := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				_, _ = io.Copy(io.Discard, r.Body)
-				w.WriteHeader(http.StatusOK)
-			}))
-			t.Cleanup(owner.Close)
-			n.join(netip.MustParseAddr("192.0.2.1"), owner.Listener.Addr().String())
+			ownerTag := replicaTag{9, 9, 9, 9}
+			joinOwnerStub(t, n, ownerTag, func(http.ResponseWriter, *http.Request) {
+				t.Error("the relay reached the owner")
+			})
+			b.awaitRefresh(t)
 
-			req := tunnelRequest(sessionIDWithTag(t, replicaTag{9, 9, 9, 9}), tc.body)
+			req := tunnelRequest(sessionIDWithTag(t, ownerTag), tc.body)
 			req.ContentLength = -1
 			w := deadlineRecorder{httptest.NewRecorder()}
-			resp, ok := b.srv.sendToOwner(context.Background(), w, req, http.NewResponseController(w), "192.0.2.1:9000", req.Header.Get(sessionHeader))
-			if ok {
-				resp.Body.Close()
-				t.Fatalf("sendToOwner() = %d from the owner, want a refusal", resp.StatusCode)
-			}
+			b.srv.relayTunnel(w, req, ownerTag)
 			if w.Code != tc.wantStatus || refusalCode(t, w.ResponseRecorder) != types.ErrorCodeChannelError {
-				t.Fatalf("sendToOwner() refusal = %d %q, want %d %s", w.Code, w.Body, tc.wantStatus, types.ErrorCodeChannelError)
+				t.Fatalf("relayTunnel() refusal = %d %q, want %d %s", w.Code, w.Body, tc.wantStatus, types.ErrorCodeChannelError)
 			}
 		})
+	}
+}
+
+// joinOwnerStub joins to n, at 192.0.2.1, an owner that answers tag queries
+// with tag and relayed tunnel requests with tunnel.
+func joinOwnerStub(t *testing.T, n *relayNet, tag replicaTag, tunnel http.HandlerFunc) *httptest.Server {
+	t.Helper()
+	owner := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == relayTagPath {
+			writeJSON(w, http.StatusOK, tagResponse{Tag: tag.String()})
+			return
+		}
+		tunnel(w, r)
+	}))
+	t.Cleanup(owner.Close)
+	n.join(netip.MustParseAddr("192.0.2.1"), owner.Listener.Addr().String())
+	return owner
+}
+
+// watchedUpload is a slow client upload that records a read that returns
+// after its handler has.
+type watchedUpload struct {
+	trickleReader
+	handlerReturned atomic.Bool
+	readAfterReturn atomic.Bool
+}
+
+func (u *watchedUpload) Read(p []byte) (int, error) {
+	n, err := u.trickleReader.Read(p)
+	if u.handlerReturned.Load() {
+		u.readAfterReturn.Store(true)
+	}
+	return n, err
+}
+
+// TestRelayReadsTheRecordBeforeSending: an owner that answers before a slow
+// upload ends leaves nothing reading the client's body once the relaying
+// handler has returned, as net/http requires.
+func TestRelayReadsTheRecordBeforeSending(t *testing.T) {
+	const pause = 20 * time.Millisecond
+	n := newRelayNet()
+	b := newReplica(t, n, "192.0.2.2", noBackend(t))
+	ownerTag := replicaTag{9, 9, 9, 9}
+	joinOwnerStub(t, n, ownerTag, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	})
+	b.awaitRefresh(t)
+	upload := &watchedUpload{trickleReader: trickleReader{payload: []byte("sealed record"), chunk: 1, pause: pause}}
+	req := tunnelRequest(sessionIDWithTag(t, ownerTag), upload)
+	w := deadlineRecorder{httptest.NewRecorder()}
+
+	b.srv.relayTunnel(w, req, ownerTag)
+	upload.handlerReturned.Store(true)
+	time.Sleep(3 * pause)
+	if upload.readAfterReturn.Load() {
+		t.Fatal("the client's body was read after the relaying handler returned")
+	}
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("relayTunnel() = %d, want the owner's 401", w.Code)
 	}
 }
 
