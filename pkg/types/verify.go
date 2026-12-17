@@ -16,6 +16,10 @@ import "encoding/json"
 type AttestPQRequest struct {
 	Nonce   string `json:"nonce"`    // base64url, 32 bytes
 	XWingEK string `json:"xwing_ek"` // base64url, 1216 bytes
+	// FollowDigests asks for a following session, whose requests may name
+	// the route and router digests they hold to. The server refuses any
+	// value but true or false, null included.
+	FollowDigests bool `json:"follow_digests,omitempty"`
 }
 
 const (
@@ -117,6 +121,10 @@ type AttestationBundle struct {
 	// session later discards it at most SessionMaxAge after it received it.
 	SessionIdleTTL uint64 `json:"session_idle_ttl,omitempty"`
 	SessionMaxAge  uint64 `json:"session_max_age,omitempty"`
+	// FollowDigests (attest-pq only) is true for a following session and
+	// absent for a strict one. Not part of any transcript: the request
+	// secret's derivation binds the kind.
+	FollowDigests bool `json:"follow_digests,omitempty"`
 }
 
 // HeaderField is one HTTP header field in a tunnel envelope, on the wire a
