@@ -26,8 +26,20 @@ func (p *plugin) Synchronize(ctx context.Context, pods []*api.PodSandbox, ctrs [
 	if err := p.cvm().refuseLapsedRuntime(); err != nil {
 		return nil, err
 	}
+	// The recovery and startup check below, or the deferred one, read these
+	// containers' digest records; a removal meanwhile waits for them.
+	p.digestHolds.hold(ctrs)
+	deferred := false
+	defer func() {
+		if !deferred {
+			p.digestHolds.release(p.verityDigests, ctrs)
+		}
+	}()
 	if err := p.sweepStartRecords(ctrs); err != nil {
 		p.logger.Warn("cannot remove the start records of containers the runtime no longer lists", "error", err)
+	}
+	if err := p.verityDigests.sweep(ctrs); err != nil {
+		p.logger.Warn("cannot remove the fs-verity digest records of containers the runtime no longer lists", "error", err)
 	}
 	// Seed the inventory's sandbox set now, even when the container check is
 	// deferred: sandbox existence needs no allowlist.
@@ -65,8 +77,10 @@ func (p *plugin) Synchronize(ctx context.Context, pods []*api.PodSandbox, ctrs [
 	// store and leave the batch unhandled.
 	p.deferredMu.Lock()
 	if !p.Ready() {
+		p.digestHolds.release(p.verityDigests, p.deferredCtrs)
 		p.deferredPods = pods
 		p.deferredCtrs = ctrs
+		deferred = true
 		p.deferredMu.Unlock()
 		p.logger.Info("plugin not ready, deferring recovery and the startup check",
 			"pods", len(pods), "containers", len(ctrs))
@@ -612,6 +626,8 @@ func (p *plugin) RunDeferredCheck(ctx context.Context) {
 	p.deferredPods = nil
 	p.deferredCtrs = nil
 	p.deferredMu.Unlock()
+	// Synchronize held these containers' digest records for this check.
+	defer p.digestHolds.release(p.verityDigests, ctrs)
 
 	// Recovery runs even with the check off: a pod off the gate's record is
 	// refused for its life.

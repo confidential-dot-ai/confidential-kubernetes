@@ -3,7 +3,6 @@ package nriimagepolicy
 import (
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -70,40 +69,7 @@ func (p *plugin) startUnchecked(ctr *api.Container) (bool, error) {
 // under restartPolicy Always or OnFailure, after its backoff. Under Never the
 // container stays exited, and the pod fails once its other containers end.
 func (p *plugin) sweepStartRecords(ctrs []*api.Container) error {
-	if p.startRecords == nil {
-		return nil
-	}
-	dir := p.startRecords.dir
-	if err := requireOwnerOnly(dir, true); err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return nil
-		}
-		return err
-	}
-	listed := make(map[string]bool, len(ctrs))
-	for _, ctr := range ctrs {
-		listed[ctr.GetId()] = true
-	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return err
-	}
-	var errs []error
-	for _, entry := range entries {
-		id := entry.Name()
-		if listed[id] || !validContainerID(id) || !entry.Type().IsRegular() {
-			continue
-		}
-		path := filepath.Join(dir, id)
-		if err := requireOwnerOnly(path, false); err != nil {
-			errs = append(errs, err)
-			continue
-		}
-		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			errs = append(errs, err)
-		}
-	}
-	return errors.Join(errs...)
+	return p.startRecords.sweep(ctrs)
 }
 
 // StartRecorded reports whether dir holds, or may hold, a start record for

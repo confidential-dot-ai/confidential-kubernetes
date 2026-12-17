@@ -138,6 +138,7 @@ func (p *plugin) admitStart(ctx context.Context, pod *api.PodSandbox, ctr *api.C
 	// unresolved digest closes the sandbox's inventory answer for its life.
 	p.noteMeshStarted(ctx, pod, ctr, imageRef)
 	p.recordForInventory(ctx, pod, ctr, imageRef)
+	p.noteVerityDigests(ctx, ctr)
 	if err := p.cvm().finishStart(ctx, pod, ctr, credentialSource); err != nil {
 		return err
 	}

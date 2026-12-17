@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -48,10 +49,19 @@ type verityCheck struct {
 	// measure (deferred): a file is only denied for what a measurement found.
 	// The start check refuses such a container.
 	deferUnmeasured bool
+	// recorded holds the digests start checks measured (veritydigests.go),
+	// which a check of running containers reads for a file it cannot measure.
+	recorded *grantRecords
 
 	mu      sync.Mutex
 	budget  time.Duration
 	digests map[verityTarget]string
+	// incomplete holds the targets whose measurement said nothing about the
+	// file: the process was gone or the measurement never ran to its end.
+	incomplete map[verityTarget]bool
+	// records caches each record read, keyed by container and destination
+	// (the pid is 0), so one check reads one record.
+	records map[verityTarget]string
 	// unmeasured holds, per container, the destinations of the files whose
 	// measurement did not run to its end.
 	unmeasured map[string][]string
@@ -83,8 +93,11 @@ func (p *plugin) newVerityCheck(deferUnmeasured bool) *verityCheck {
 		logger:          p.logger,
 		declared:        p.policy.declaresFSVerityFile,
 		deferUnmeasured: deferUnmeasured,
+		recorded:        p.verityDigests,
 		budget:          verityBudget,
 		digests:         map[verityTarget]string{},
+		incomplete:      map[verityTarget]bool{},
+		records:         map[verityTarget]string{},
 		unmeasured:      map[string][]string{},
 	}
 }
@@ -101,39 +114,80 @@ func (c *verityCheck) attach(ctr *api.Container, m *api.Mount, mount allowlist.O
 	if c == nil || mount.Provenance != "" || !mount.ReadOnly || mount.HostSourceDigest == "" || !fileBind(m) || !c.declared(m.GetSource(), m.GetDestination()) {
 		return mount
 	}
-	if ctr.GetPid() == 0 {
-		c.noteUnmeasured(ctr.GetId(), m.GetDestination())
-		return mount
+	digest, complete := "", false
+	if ctr.GetPid() != 0 {
+		digest, complete = c.digest(verityTarget{container: ctr.GetId(), pid: ctr.GetPid(), destination: m.GetDestination()})
 	}
-	if digest := c.digest(verityTarget{container: ctr.GetId(), pid: ctr.GetPid(), destination: m.GetDestination()}); digest != "" {
+	if !complete {
+		digest = c.recordedDigest(ctr.GetId(), m.GetDestination())
+	}
+	if digest != "" {
 		mount.Provenance, mount.VerityDigest = allowlist.ProvenanceFSVerity, digest
 	}
 	return mount
 }
 
-func (c *verityCheck) digest(target verityTarget) string {
+// digest measures target once per check. complete is false when the process
+// is gone or the measurement never ran to its end, which says nothing about
+// the file.
+func (c *verityCheck) digest(target verityTarget) (digest string, complete bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if digest, ok := c.digests[target]; ok {
-		return digest
+		return digest, !c.incomplete[target]
 	}
 	digest, err := c.measure(target)
 	if err != nil {
 		c.logger.Warn("fs-verity digest not measured", "container", target.container, "destination", target.destination, "reason", err)
 	}
-	// A process that is gone, or a measurement that never ran to its end,
-	// says nothing about the file.
-	if errors.Is(err, errNotContainerInit) || errors.Is(err, errVerityOverrun) || errors.Is(err, errVerityBusy) {
-		c.unmeasuredLocked(target.container, target.destination)
-	}
+	complete = !errors.Is(err, errNotContainerInit) && !errors.Is(err, errVerityOverrun) && !errors.Is(err, errVerityBusy)
+	c.incomplete[target] = !complete
 	c.digests[target] = digest
+	return digest, complete
+}
+
+// recordedDigest is, for a check of running containers, the digest the start
+// check recorded for a file this check could not measure. A file with no
+// record stays unmeasured, so its rule is deferred. The start check reads no
+// record: it measures, or refuses the start.
+func (c *verityCheck) recordedDigest(container, destination string) string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.deferUnmeasured {
+		return ""
+	}
+	key := verityTarget{container: container, destination: destination}
+	digest, read := c.records[key]
+	if !read {
+		var err error
+		digest, err = recordedVerityDigest(c.recorded, container, destination)
+		if err != nil {
+			c.logger.Warn("fs-verity digest record unreadable", "container", container, "destination", destination, "error", err)
+		}
+		c.records[key] = digest
+	}
+	if digest == "" {
+		c.unmeasuredLocked(container, destination)
+	}
 	return digest
 }
 
-func (c *verityCheck) noteUnmeasured(container, destination string) {
+// measured is the destination and digest of every file of container this
+// check measured.
+func (c *verityCheck) measured(container string) [][]string {
+	if c == nil {
+		return nil
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.unmeasuredLocked(container, destination)
+	var pairs [][]string
+	for target, digest := range c.digests {
+		if target.container == container && digest != "" {
+			pairs = append(pairs, []string{target.destination, digest})
+		}
+	}
+	slices.SortFunc(pairs, func(a, b []string) int { return strings.Compare(a[0], b[0]) })
+	return pairs
 }
 
 func (c *verityCheck) unmeasuredLocked(container, destination string) {
