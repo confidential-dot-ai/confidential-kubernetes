@@ -95,6 +95,8 @@ func TestDecodeRequest(t *testing.T) {
 		{name: "unknown members ignored", plaintext: rawMap(t, with("future", map[string]int{"a": 1}, "other", cborNull)...)},
 		{name: "empty headers", plaintext: rawMap(t, with("headers", []any{})...)},
 		{name: "empty router digest", plaintext: rawMap(t, with("expect_router", [][]byte{{}})...)},
+		{name: "eight route digests", plaintext: rawMap(t, with("expect_route", nineBytes[:maxExpectedDigests])...)},
+		{name: "eight router digests", plaintext: rawMap(t, with("expect_router", nineBytes[:maxExpectedDigests])...)},
 		{name: "24 members", plaintext: widePlaintext},
 		{name: "empty input", plaintext: nil, wantErr: true},
 		{name: "array", plaintext: []byte{0x80}, wantErr: true},
