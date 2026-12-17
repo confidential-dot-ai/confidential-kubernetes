@@ -160,9 +160,12 @@ the router's own 502 `backend error`.
 
 A session lives in the memory of the router replica that ran its handshake,
 its owner. Only an accepted request restarts its idle timeout; its maximum age
-does not move. The attest-pq bundle states both, in seconds, as
-`session_idle_ttl` and `session_max_age`; a holder that received the session
-from another discards it by then. Once it ended, a request gets 401
+counts from the handshake. The attest-pq bundle states both, in seconds, as
+`session_idle_ttl` and `session_max_age`. A holder that received the session
+from another sees neither the handshake nor the other holders' requests: it
+discards the session at most `session_max_age` after it received it, and a 401
+`channel_error` before then is the session's normal end. Once it ended, a
+request gets 401
 `channel_error` and the holder attests again. A session also ends when its
 owner stops. A replica that remembers as many request IDs as it
 may admits a client under its share by ending one session of the client that

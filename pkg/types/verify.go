@@ -112,9 +112,9 @@ type AttestationBundle struct {
 	// pins the digest or verifies the operator-signed published manifest.
 	RouteDigest string `json:"route_digest,omitempty"`
 	// SessionIdleTTL and SessionMaxAge (attest-pq only) are the service's
-	// session idle TTL and maximum age in whole seconds, rounded down. Not
-	// part of any transcript: a holder uses them to know when to discard the
-	// session.
+	// session idle TTL and maximum age from the handshake, in whole seconds,
+	// rounded down. Not part of any transcript: a holder that received the
+	// session later discards it at most SessionMaxAge after it received it.
 	SessionIdleTTL uint64 `json:"session_idle_ttl,omitempty"`
 	SessionMaxAge  uint64 `json:"session_max_age,omitempty"`
 }
