@@ -36,6 +36,13 @@ func NewServerSession(sharedSecret, transcriptHash, sessionID []byte) (*ServerSe
 // credential bound to it is useless on any other session.
 func (s *ServerSession) Exporter() []byte { return bytes.Clone(s.exporter) }
 
+// Erase overwrites the session's request secret and exporter. Callers must
+// not use the session after it.
+func (s *ServerSession) Erase() {
+	clear(s.requestSecret)
+	clear(s.exporter)
+}
+
 // OpenedRequest is an authenticated tunnel request. Its plaintext is not yet
 // decoded ([DecodeRequest]) nor checked against replay ([ReplayWindow]).
 type OpenedRequest struct {

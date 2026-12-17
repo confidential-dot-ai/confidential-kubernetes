@@ -140,6 +140,7 @@ func (s *Server) handleRelayedTunnel(w http.ResponseWriter, r *http.Request) {
 		refuseUnread(w, http.StatusUnauthorized, types.ErrorCodeChannelError, "no over-encryption session")
 		return
 	}
+	defer s.releaseSession(session)
 	s.serveTunnel(w, r, id, session, client)
 }
 

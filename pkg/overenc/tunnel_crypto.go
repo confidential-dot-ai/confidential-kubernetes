@@ -47,7 +47,7 @@ func requestAEAD(requestSecret []byte, id RequestID, timestamp uint64) (cipher.A
 	if err != nil {
 		return nil, err
 	}
-	return newAEAD(key)
+	return newAEADErasingKey(key)
 }
 
 func responseAEAD(requestSecret []byte, id RequestID, timestamp uint64, responseID [responseIDBytes]byte) (cipher.AEAD, error) {
@@ -55,7 +55,7 @@ func responseAEAD(requestSecret []byte, id RequestID, timestamp uint64, response
 	if err != nil {
 		return nil, err
 	}
-	return newAEAD(key)
+	return newAEADErasingKey(key)
 }
 
 // frameNonce is unique per frame because every request and response has its

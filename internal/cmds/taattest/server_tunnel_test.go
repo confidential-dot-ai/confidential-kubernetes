@@ -95,7 +95,7 @@ func (t *trickleReader) Read(p []byte) (int, error) {
 func newTunnelServer(t *testing.T, router Router) *Server {
 	t.Helper()
 	srv := NewServer(Config{Routes: router})
-	srv.sessions[liveSession] = &establishedSession{createdAt: time.Now(), lastUsed: time.Now(), replay: overenc.NewReplayWindow(1)}
+	srv.sessions[liveSession] = &establishedSession{server: &overenc.ServerSession{}, createdAt: time.Now(), lastUsed: time.Now(), replay: overenc.NewReplayWindow(1)}
 	return srv
 }
 
@@ -623,7 +623,7 @@ func TestAcceptRequestNeedsALiveSession(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := NewServer(Config{})
-			if err := srv.addSession("client:x", "s", establishedSession{createdAt: time.Now(), lastUsed: time.Now()}); err != nil {
+			if err := srv.addSession("client:x", "s", establishedSession{server: &overenc.ServerSession{}, createdAt: time.Now(), lastUsed: time.Now()}); err != nil {
 				t.Fatal(err)
 			}
 			entry, ok := srv.lookupSession("s")
@@ -639,6 +639,55 @@ func TestAcceptRequestNeedsALiveSession(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestEndedSessionKeepsItsSecretWhileARequestHoldsIt: a session that ends
+// while a request holds it is erased when that request releases it.
+func TestEndedSessionKeepsItsSecretWhileARequestHoldsIt(t *testing.T) {
+	srv, ts, _ := newTestServerWith(t, func(*Server) {})
+	holder, id := establishSession(t, ts.URL, testNonce(t))
+	entry, ok := srv.lookupSession(id)
+	if !ok {
+		t.Fatalf("lookupSession(%s) = false, want the session just established", id)
+	}
+	srv.endSession(id)
+	if !sessionOpens(t, srv, entry, holder) {
+		t.Fatal("an ended session was erased while a request held it")
+	}
+	srv.releaseSession(entry)
+	if sessionOpens(t, srv, entry, holder) {
+		t.Fatal("an ended session kept its secret after its last request")
+	}
+}
+
+// TestTunnelErasesAnEndedSession: a session that ends after its response is
+// erased, so the tunnel released the session when the response ended.
+func TestTunnelErasesAnEndedSession(t *testing.T) {
+	srv, ts, _ := newTestServerWith(t, func(*Server) {})
+	holder, id := establishSession(t, ts.URL, testNonce(t))
+	srv.mu.Lock()
+	entry := srv.sessions[id]
+	srv.mu.Unlock()
+	resp := postTunnelBody(t, ts.URL, id, sealedRecord(t, holder, types.TunnelRequest{Method: "GET", Path: "/"}))
+	_, _ = io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("tunnel request = %d, want 200", resp.StatusCode)
+	}
+	srv.endSession(id)
+	waitFor(t, "the ended session to be erased", func() bool {
+		return !sessionOpens(t, srv, entry, holder)
+	})
+}
+
+// sessionOpens reports whether entry still opens a request holder seals.
+func sessionOpens(t *testing.T, srv *Server, entry *establishedSession, holder *overenc.Holder) bool {
+	t.Helper()
+	sealed := sealedRecord(t, holder, types.TunnelRequest{Method: "GET", Path: "/"})
+	srv.mu.Lock()
+	defer srv.mu.Unlock()
+	_, err := entry.server.OpenRequest(sealed)
+	return err == nil
 }
 
 // TestAcceptRequestBoundsReplayIDs: a request that would grow the replay
@@ -671,7 +720,7 @@ func TestAcceptRequestBoundsReplayIDs(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := NewServer(Config{})
 			for _, add := range []struct{ client, id string }{{client, "s"}, {other, "o"}} {
-				if err := srv.addSession(add.client, add.id, establishedSession{createdAt: time.Now(), lastUsed: time.Now()}); err != nil {
+				if err := srv.addSession(add.client, add.id, establishedSession{server: &overenc.ServerSession{}, createdAt: time.Now(), lastUsed: time.Now()}); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -733,7 +782,7 @@ func replayServer(t *testing.T) *Server {
 	t.Helper()
 	srv := NewServer(Config{})
 	for _, add := range []struct{ client, id string }{{"client:x", "s"}, {"client:y", "small"}, {"client:y", "large"}} {
-		if err := srv.addSession(add.client, add.id, establishedSession{createdAt: time.Now(), lastUsed: time.Now()}); err != nil {
+		if err := srv.addSession(add.client, add.id, establishedSession{server: &overenc.ServerSession{}, createdAt: time.Now(), lastUsed: time.Now()}); err != nil {
 			t.Fatal(err)
 		}
 	}

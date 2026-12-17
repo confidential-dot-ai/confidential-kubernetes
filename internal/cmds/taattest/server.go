@@ -679,6 +679,7 @@ func (s *Server) handleAttestPQ(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
 	bound := routing.Binding{RouteDigest: digest, RouterDigest: routerDigest}
 	if err := s.addSession(client, id, establishedSession{server: server, bound: bound, createdAt: now, lastUsed: now}); err != nil {
+		server.Erase()
 		s.refuseSession(w, err)
 		return
 	}
@@ -1075,6 +1076,7 @@ func (s *Server) handleTunnel(w http.ResponseWriter, r *http.Request) {
 		refuseUnread(w, http.StatusUnauthorized, types.ErrorCodeChannelError, "no over-encryption session")
 		return
 	}
+	defer s.releaseSession(session)
 	s.serveTunnel(w, r, id, session, clientBucket(r))
 }
 

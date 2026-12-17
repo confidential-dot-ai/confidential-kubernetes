@@ -2,6 +2,8 @@ package overenc
 
 import (
 	"bytes"
+	"crypto/aes"
+	"crypto/cipher"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -499,6 +501,42 @@ func TestSharedSessionHolders(t *testing.T) {
 		})
 	}
 	wg.Wait()
+}
+
+func TestServerSessionEraseOverwritesItsSecrets(t *testing.T) {
+	server, _ := sessionPair(t)
+	server.Erase()
+	if !bytes.Equal(server.requestSecret, make([]byte, RequestSecretBytes)) {
+		t.Fatalf("request secret after Erase = %x, want zeros", server.requestSecret)
+	}
+	if !bytes.Equal(server.exporter, make([]byte, ExporterBytes)) {
+		t.Fatalf("exporter after Erase = %x, want zeros", server.exporter)
+	}
+}
+
+// TestNewAEADErasingKey: the key is overwritten, and the AEAD still seals as
+// one built from a copy of it.
+func TestNewAEADErasingKey(t *testing.T) {
+	key := bytes.Repeat([]byte{0x5A}, keyBytes)
+	block, err := aes.NewCipher(bytes.Clone(key))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reference, err := cipher.NewGCM(block)
+	if err != nil {
+		t.Fatal(err)
+	}
+	aead, err := newAEADErasingKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(key, make([]byte, keyBytes)) {
+		t.Fatalf("key after newAEADErasingKey = %x, want zeros", key)
+	}
+	got := aead.Seal(nil, frameNonce(0), []byte("frame"), nil)
+	if want := reference.Seal(nil, frameNonce(0), []byte("frame"), nil); !bytes.Equal(got, want) {
+		t.Fatalf("sealed under the erased key's cipher = %x, want %x", got, want)
+	}
 }
 
 func TestSessionConstructorsRejectWrongSizes(t *testing.T) {

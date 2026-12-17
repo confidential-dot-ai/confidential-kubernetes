@@ -120,7 +120,10 @@ func checkKeyScheduleInputs(sharedSecret, transcriptHash []byte) error {
 	return nil
 }
 
-func newAEAD(key []byte) (cipher.AEAD, error) {
+// newAEADErasingKey returns AES-GCM under key and overwrites key: the cipher
+// keeps its own key schedule.
+func newAEADErasingKey(key []byte) (cipher.AEAD, error) {
+	defer clear(key)
 	block, err := aes.NewCipher(key)
 	if err != nil {
 		return nil, fmt.Errorf("overenc: AES cipher: %w", err)

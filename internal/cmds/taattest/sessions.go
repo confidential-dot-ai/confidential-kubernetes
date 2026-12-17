@@ -26,6 +26,7 @@ const (
 var errSessionGone = errors.New("the session ended")
 
 type establishedSession struct {
+	// server is non-nil: ending the session erases it.
 	server    *overenc.ServerSession
 	bound     routing.Binding
 	createdAt time.Time
@@ -33,6 +34,9 @@ type establishedSession struct {
 	// Guarded by Server.mu.
 	lastUsed time.Time
 	replay   *overenc.ReplayWindow
+	// inFlight counts the requests looked up and not yet released.
+	inFlight int
+	ended    bool
 }
 
 // sweep evicts idle and over-age established sessions and expired attest-lb
@@ -98,8 +102,10 @@ func (s *Server) addSession(client, id string, entry establishedSession) error {
 	return nil
 }
 
-// lookupSession returns the live session id names, dropping it if it retired.
-// It does not restart the idle clock: only acceptRequest does.
+// lookupSession returns the live session id names for one request, dropping
+// it if it retired. The caller releases it with releaseSession once the
+// request's response ends. It does not restart the idle clock: only
+// acceptRequest does.
 func (s *Server) lookupSession(id string) (*establishedSession, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -111,7 +117,24 @@ func (s *Server) lookupSession(id string) (*establishedSession, bool) {
 		s.dropSession(id)
 		return nil, false
 	}
+	entry.inFlight++
 	return entry, true
+}
+
+// releaseSession ends a request lookupSession returned entry for.
+func (s *Server) releaseSession(entry *establishedSession) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	entry.inFlight--
+	eraseIfDone(entry)
+}
+
+// eraseIfDone erases entry's secrets once it has ended and no request holds
+// it. The caller holds s.mu.
+func eraseIfDone(entry *establishedSession) {
+	if entry.ended && entry.inFlight == 0 {
+		entry.server.Erase()
+	}
 }
 
 // acceptRequest records an authenticated request in its session's replay
@@ -210,6 +233,8 @@ func (s *Server) dropSession(id string) {
 	// A handler still holding entry finds it gone and must not keep the
 	// uncounted window alive.
 	entry.replay = nil
+	entry.ended = true
+	eraseIfDone(entry)
 }
 
 func idlestSessionOf(sessions map[string]*establishedSession, held map[string]struct{}) string {

@@ -295,6 +295,27 @@ func TestRelayStreamsTheOwnersResponse(t *testing.T) {
 	}
 }
 
+// TestRelayOwnerErasesAnEndedSession: a session that ends after a relayed
+// response is erased on its owner.
+func TestRelayOwnerErasesAnEndedSession(t *testing.T) {
+	n := newRelayNet()
+	a := newReplica(t, n, "192.0.2.1", echoBackend)
+	b := newReplica(t, n, "192.0.2.2", noBackend(t))
+	holder, session := establishSession(t, a.public.URL, testNonce(t))
+	a.srv.mu.Lock()
+	entry := a.srv.sessions[session]
+	a.srv.mu.Unlock()
+	resp := tunnelGET(t, b.public.URL, holder, session)
+	_, _ = io.Copy(io.Discard, resp.Body)
+	if resp.StatusCode != http.StatusOK || a.relayed.Load() != 1 {
+		t.Fatalf("relayed tunnel = %d after %d relayed requests, want 200 after 1", resp.StatusCode, a.relayed.Load())
+	}
+	a.srv.endSession(session)
+	waitFor(t, "the owner to erase the ended session", func() bool {
+		return !sessionOpens(t, a.srv, entry, holder)
+	})
+}
+
 // TestRelayedRequestSharesTheReplayWindow: a sealed request accepted by its
 // owner is refused as a replay when it comes again through another replica,
 // and the owner's sealed refusal reaches the holder unchanged.
