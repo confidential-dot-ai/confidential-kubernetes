@@ -7,9 +7,9 @@ import (
 	"testing"
 )
 
-// TestReplicaDialerAcceptsTheRouterWorkload: a replica is any mesh member
-// naming the router's own workload, whatever allowlist stamped it; an
-// unstamped router accepts any mesh member.
+// TestReplicaDialerAcceptsTheRouterWorkload: a replica is a mesh member naming
+// the router's own workload, whatever allowlist stamped it; an unstamped router
+// accepts no peer.
 func TestReplicaDialerAcceptsTheRouterWorkload(t *testing.T) {
 	tests := []struct {
 		name       string
@@ -40,14 +40,18 @@ func TestReplicaDialerAcceptsTheRouterWorkload(t *testing.T) {
 			peerLeaf:   func(f *fixture) tls.Certificate { return issueLeaf(t, f.mesh, "") },
 		},
 		{
-			name:       "unstamped router, any member",
+			name:       "unstamped router, another workload",
 			routerLeaf: func(f *fixture) tls.Certificate { return issueLeaf(t, f.mesh, "") },
 			peerLeaf:   func(f *fixture) tls.Certificate { return issueLeaf(t, f.mesh, "other") },
-			wantDial:   true,
+		},
+		{
+			name:       "unstamped router, unstamped peer",
+			routerLeaf: func(f *fixture) tls.Certificate { return issueLeaf(t, f.mesh, "") },
+			peerLeaf:   func(f *fixture) tls.Certificate { return issueLeaf(t, f.mesh, "") },
 		},
 		{
 			name:       "not a mesh member",
-			routerLeaf: func(f *fixture) tls.Certificate { return issueLeaf(t, f.mesh, "") },
+			routerLeaf: func(f *fixture) tls.Certificate { return issueLeaf(t, f.mesh, "router") },
 			peerLeaf:   func(*fixture) tls.Certificate { return issueLeaf(t, newCA(t, "other mesh"), "router") },
 		},
 	}
@@ -66,6 +70,24 @@ func TestReplicaDialerAcceptsTheRouterWorkload(t *testing.T) {
 				t.Fatalf("ReplicaDialer()(%s) = %v, want dialled %v", peer.addr(), err, tc.wantDial)
 			}
 		})
+	}
+}
+
+// TestReplicaDialerSendsNothingFromAnUnstampedRouter: a mesh member at a
+// replica's address gets no request from a router whose leaf names no workload.
+func TestReplicaDialerSendsNothingFromAnUnstampedRouter(t *testing.T) {
+	f := newFixture(t)
+	f.renew(t, issueLeaf(t, f.mesh, ""))
+	peer := startBackend(t, "peer", issueLeaf(t, f.mesh, "router"))
+	client := &http.Client{Transport: &http.Transport{DialContext: ReplicaDialer(f.identity.Credential)}}
+
+	resp, err := client.Get("http://" + peer.addr() + "/")
+	if err == nil {
+		resp.Body.Close()
+		t.Fatalf("GET through an unstamped router = %s, want a refused dial", resp.Status)
+	}
+	if hits := peer.hits.Load(); hits != 0 {
+		t.Fatalf("peer served %d requests, want 0", hits)
 	}
 }
 

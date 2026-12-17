@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"net"
 	"time"
@@ -12,9 +13,9 @@ import (
 )
 
 // ReplicaDialer returns a dial function that reaches another replica of this
-// router as a mesh client, as a workload backend is reached. It accepts any
-// mesh member when this router's leaf names no workload, and otherwise only a
-// peer whose leaf names the same one. The peer's allowlist digest is not
+// router as a mesh client, as a workload backend is reached. It accepts only a
+// peer whose leaf names the same workload as this router's leaf, and does not
+// dial while this router's leaf names none. The peer's allowlist digest is not
 // compared: replicas may be stamped under different allowlists while a write
 // rolls out, and a relay carries sealed bytes only.
 func ReplicaDialer(identity CredentialSource) func(ctx context.Context, network, addr string) (net.Conn, error) {
@@ -57,31 +58,44 @@ func replicaClientConfig(identity CredentialSource) (*tls.Config, error) {
 	if len(cred.MeshCAs) != 1 {
 		return nil, fmt.Errorf("mesh CA bundle holds %d certificates, want one", len(cred.MeshCAs))
 	}
-	leaf := cred.Certificate.Leaf
-	if leaf == nil {
-		if leaf, err = x509.ParseCertificate(cred.Certificate.Certificate[0]); err != nil {
-			return nil, fmt.Errorf("parse router leaf: %w", err)
-		}
-	}
-	stamp, err := armtls.MatchedWorkloadFromCert(leaf)
+	workload, err := routerWorkload(cred.Certificate)
 	if err != nil {
-		return nil, fmt.Errorf("router stamp: %w", err)
+		return nil, err
 	}
 	config, _, err := armtls.NewMeshClientTLSConfig(&armtls.MeshConfig{
 		CertProvider: routerLeaf{cert: cred.Certificate},
 		MeshCA:       cred.MeshCAs[0],
-		AcceptPeer:   acceptReplica(stamp),
+		AcceptPeer:   acceptReplica(workload),
 	})
 	return config, err
 }
 
-// acceptReplica admits a peer naming the workload stamp names, and any mesh
-// member when stamp is nil.
-func acceptReplica(stamp *armtls.MatchedWorkload) func(armtls.Peer) error {
+// routerWorkload returns the workload name stamped on the router's leaf, which
+// a replica's leaf must also name.
+func routerWorkload(cert *tls.Certificate) (string, error) {
+	leaf := cert.Leaf
+	if leaf == nil {
+		var err error
+		if leaf, err = x509.ParseCertificate(cert.Certificate[0]); err != nil {
+			return "", fmt.Errorf("parse router leaf: %w", err)
+		}
+	}
+	stamp, err := armtls.MatchedWorkloadFromCert(leaf)
+	if err != nil {
+		return "", fmt.Errorf("router stamp: %w", err)
+	}
+	if stamp == nil {
+		return "", errors.New("router leaf names no workload to recognise a replica by")
+	}
+	return stamp.Name, nil
+}
+
+// acceptReplica admits only a peer whose leaf names workload.
+func acceptReplica(workload string) func(armtls.Peer) error {
 	return func(peer armtls.Peer) error {
-		if stamp == nil || peer.WorkloadName == stamp.Name {
+		if peer.WorkloadName == workload {
 			return nil
 		}
-		return fmt.Errorf("routing: replica leaf names workload %q, and this router is %q", peer.WorkloadName, stamp.Name)
+		return fmt.Errorf("routing: replica leaf names workload %q, and this router is %q", peer.WorkloadName, workload)
 	}
 }
