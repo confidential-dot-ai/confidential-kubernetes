@@ -845,13 +845,6 @@ func TestAcceptRequestRefusedByItsWindowEndsNoSession(t *testing.T) {
 // testServiceClock is a service clock no test timestamp leads.
 const testServiceClock = 1 << 40
 
-// endSession ends a session as its retirement does.
-func (s *Server) endSession(id string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.dropSession(id)
-}
-
 func mustCBOR(t *testing.T, v any) []byte {
 	t.Helper()
 	b, err := cbor.Marshal(v)
