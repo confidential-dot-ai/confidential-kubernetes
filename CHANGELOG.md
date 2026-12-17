@@ -52,6 +52,10 @@ changes from the commit history between their tags.
   pods with refused grants out of Service readiness. Roll out the
   operator/webhook, `get-cert`, and `armtls-mesh` images together; see
   [docs/upgrade.md](docs/upgrade.md#secret-and-volume-readiness-needs-matching-images).
+- `nri-image-policy` now refuses container creation for an expired component set
+  with a liftable creation denial and explicit component-set reason after
+  verifying sandbox integrity, so replacement pods created during a retirement
+  window recover automatically after `c8s allowlist components unretire`.
 - The Trust Authority KMS client now applies the shared 5-minute `NotBefore`
   clock-skew allowance when validating the pinned KMS TLS certificate, while
   continuing to reject expired certificates immediately.

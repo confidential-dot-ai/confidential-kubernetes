@@ -308,11 +308,15 @@ func (s *policyStore) nodeServiceOf(snap *policySnapshot, r allowlist.RunningCon
 // applied document holds in force, binds to this launch. Two of them binding
 // different roles bind none, as two declarations within one index do.
 func (s *policyStore) roleOf(r allowlist.RunningContainer) string {
+	return s.roleOfSnapshot(s.current(), r)
+}
+
+func (s *policyStore) roleOfSnapshot(snap *policySnapshot, r allowlist.RunningContainer) string {
 	if s == nil {
 		return ""
 	}
 	served := ""
-	if snap := s.current(); snap != nil {
+	if snap != nil {
 		served = snap.index.RoleOf(r)
 	}
 	return agreedRole(s.base.RoleOf(r), served)
@@ -335,13 +339,16 @@ func agreedRole(base, served string) string {
 // set in force grants r the role and pins its mount set
 // (allowlist.Index.BindsRoleMounts).
 func (s *policyStore) bindsRoleMounts(r allowlist.RunningContainer, role string) bool {
+	return s.bindsRoleMountsSnapshot(s.current(), r, role)
+}
+
+func (s *policyStore) bindsRoleMountsSnapshot(snap *policySnapshot, r allowlist.RunningContainer, role string) bool {
 	if s == nil {
 		return false
 	}
 	if s.base.BindsRoleMounts(r, role) {
 		return true
 	}
-	snap := s.current()
 	return snap != nil && snap.index.BindsRoleMounts(r, role)
 }
 

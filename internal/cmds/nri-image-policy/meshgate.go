@@ -54,6 +54,7 @@ type meshGate struct {
 	nodeAddress func() (netip.Addr, error)
 	// extend adds granted exits to a pod's live ruleset.
 	extend func(podNamespace, meshPolicy, string, []exit) error
+	verify func(podNamespace, meshPolicy, string, []exit) error
 	// guards lists the namespace inodes the node holds an exit guard for, and
 	// release removes the guard of one.
 	guards  func() ([]uint64, error)
@@ -149,6 +150,7 @@ func newMeshGate(policy meshPolicy, logger *slog.Logger) *meshGate {
 			return netip.Addr{}, errors.New("this node's own address is unknown")
 		},
 		extend:  extendPodRuleset,
+		verify:  verifyPodRuleset,
 		guards:  exitGuards,
 		release: releaseExitGuard,
 	}
@@ -288,7 +290,7 @@ func (g *meshGate) recovered(pod *api.PodSandbox, ctrs []recoveredContainer, exi
 	if err != nil {
 		return nil, err
 	}
-	if err := verifyPodRuleset(netns, g.rulesetPolicy(), pod.GetNamespace(), exits.exits); err != nil {
+	if err := g.verify(netns, g.rulesetPolicy(), pod.GetNamespace(), exits.exits); err != nil {
 		if exits.cause != nil {
 			return nil, fmt.Errorf("%w; the pod was granted no exits: %v", err, exits.cause)
 		}
@@ -473,22 +475,61 @@ func (g *meshGate) update(sandboxID string, change func(*protectedPod)) {
 	}
 }
 
+func (g *meshGate) gates(pod *api.PodSandbox) bool {
+	return g.hosts(pod) || g.recorded(pod.GetId())
+}
+
+func (g *meshGate) recorded(sandboxID string) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	_, ok := g.pods[sandboxID]
+	return ok
+}
+
 // admit is the startup gate: a container of a protected pod is created only
 // after the live ruleset in that pod's namespace is the one trusted policy
 // defines, independently of admission mode, ordering and probes.
 func (g *meshGate) admit(pod *api.PodSandbox, ctr *api.Container, launch gatedContainer) error {
-	if !g.hosts(pod) {
+	if !g.gates(pod) {
 		return nil
 	}
 	netns, kubeNamespace, err := g.admissible(pod, ctr, launch)
 	if err != nil {
-		return fmt.Errorf("mesh gate: container %s of pod %s/%s: %w", ctr.GetName(), pod.GetNamespace(), pod.GetName(), err)
+		return meshGateError(pod, ctr, err)
 	}
-	if err := verifyPodRuleset(netns, g.rulesetPolicy(), kubeNamespace, g.grantedExits(pod.GetId())); err != nil {
-		return fmt.Errorf("mesh gate: container %s of pod %s/%s: %w", ctr.GetName(), pod.GetNamespace(), pod.GetName(), err)
+	if err := g.verify(netns, g.rulesetPolicy(), kubeNamespace, g.grantedExits(pod.GetId())); err != nil {
+		return meshGateError(pod, ctr, err)
 	}
 	g.noteLaunched(pod.GetId(), launch)
 	return nil
+}
+
+func (g *meshGate) verifySandbox(pod *api.PodSandbox, ctr *api.Container) error {
+	if !g.gates(pod) {
+		return nil
+	}
+	netns, kubeNamespace, err := g.sandboxNamespace(pod)
+	if err != nil {
+		return meshGateError(pod, ctr, err)
+	}
+	if err := g.verify(netns, g.rulesetPolicy(), kubeNamespace, g.grantedExits(pod.GetId())); err != nil {
+		return meshGateError(pod, ctr, err)
+	}
+	return nil
+}
+
+func (g *meshGate) sandboxNamespace(pod *api.PodSandbox) (podNamespace, string, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	state, err := g.checkOrRefuseSandboxState(pod)
+	if err != nil {
+		return podNamespace{}, "", err
+	}
+	return state.netns, state.kubeNamespace, nil
+}
+
+func meshGateError(pod *api.PodSandbox, ctr *api.Container, err error) error {
+	return fmt.Errorf("mesh gate: container %s of pod %s/%s: %w", ctr.GetName(), pod.GetNamespace(), pod.GetName(), err)
 }
 
 // grantedExits are the exits a protected sandbox was granted. A grant happens
@@ -648,27 +689,35 @@ func ipFamily(p netip.Prefix) string {
 	return "IPv6"
 }
 
-// admissible answers from the enforcer's record, and returns the namespace
-// whose live ruleset is still to verify.
-func (g *meshGate) admissible(pod *api.PodSandbox, ctr *api.Container, launch gatedContainer) (podNamespace, string, error) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
+func (g *meshGate) checkOrRefuseSandboxState(pod *api.PodSandbox) (*protectedPod, error) {
 	state, err := g.state(pod.GetId())
 	if err != nil {
-		return podNamespace{}, "", err
+		return nil, err
 	}
 	// Protection a pod never had cannot be established by a later check, so a
 	// namespace that moved refuses the sandbox for its life.
 	if reported := podNetworkNamespace(pod); reported != state.netns.path {
 		state.refusal = fmt.Errorf("the reported network namespace moved from %s to %s", state.netns.path, reported)
-		return podNamespace{}, "", state.refusal
+		return nil, state.refusal
 	}
 	// The installed ruleset was built for the namespace the sandbox started
 	// in, so a container reported in another one is a container this pod's
 	// rules say nothing about.
 	if reported := pod.GetNamespace(); reported != state.kubeNamespace {
 		state.refusal = fmt.Errorf("the reported namespace moved from %s to %s", state.kubeNamespace, reported)
-		return podNamespace{}, "", state.refusal
+		return nil, state.refusal
+	}
+	return state, nil
+}
+
+// admissible answers from the enforcer's record, and returns the namespace
+// whose live ruleset is still to verify.
+func (g *meshGate) admissible(pod *api.PodSandbox, ctr *api.Container, launch gatedContainer) (podNamespace, string, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	state, err := g.checkOrRefuseSandboxState(pod)
+	if err != nil {
+		return podNamespace{}, "", err
 	}
 	for _, check := range []func() error{
 		func() error { return state.requireRoleOrder(launch) },
@@ -699,7 +748,7 @@ func (g *meshGate) verifyMemberRuleset(sandboxID string) error {
 	if err != nil {
 		return err
 	}
-	return verifyPodRuleset(netns, g.rulesetPolicy(), kubeNamespace, g.grantedExits(sandboxID))
+	return g.verify(netns, g.rulesetPolicy(), kubeNamespace, g.grantedExits(sandboxID))
 }
 
 // memberNamespace is the network namespace of a protected sandbox whose

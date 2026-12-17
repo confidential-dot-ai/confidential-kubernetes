@@ -689,7 +689,7 @@ func TestPodAdjustmentRoleComesFromTheFinalMountSet(t *testing.T) {
 			env:      env,
 			mounts:   p.adjustedMounts(t.Context(), req, ctr),
 		}
-		return p.gateMesh(t.Context(), req, observed)
+		return p.admitMeshAdjustment(t.Context(), req, p.policy.current(), observed)
 	}
 	moved := &api.ContainerAdjustment{Mounts: []*api.Mount{readOnlyBind(source, "/tenant/certs")}}
 

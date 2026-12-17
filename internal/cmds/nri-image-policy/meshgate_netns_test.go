@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/containerd/nri/pkg/api"
 	"github.com/vishvananda/netlink"
@@ -407,6 +408,63 @@ func TestRecoverMatchesTheSandboxNamespaceByIdentity(t *testing.T) {
 	}
 	if err := state.requireSandboxNetwork(moved, true); err == nil {
 		t.Fatal("a container in another network namespace was taken as the sandbox's")
+	}
+}
+
+func TestExpiredComponentSetRecoveryInTheNamespace(t *testing.T) {
+	taTime := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	deadline := taTime.Add(time.Hour)
+	p, _ := componentSetPlugin(t, func() time.Time { return taTime }, componentBase(), retiringDocument(t, deadline))
+	procRoot := t.TempDir()
+	p.inventory = newAdmissionInventory(procRoot)
+	p.mesh = newMeshGate(*meshRoles(), discardLogger())
+	p.mesh.noteRecovered()
+
+	pod := sandboxPod(t, "tenant", "inference-0")
+	pod.Uid = "inference-0-uid"
+	protectInNamespace(t, p, pod)
+	mesh := meshComponentCtr(pod, "c8s-mesh", pushDigestA, meshArgv, testMeshUID)
+	taTime = deadline
+	if !p.policy.rebuildEndedSets() {
+		t.Fatal("retiring set stayed in force past its deadline")
+	}
+	req := &api.ValidateContainerAdjustmentRequest{Pod: pod, Container: mesh}
+	assertLiftableExpiredRefusal(t, p, pod, "c8s-mesh", p.ValidateContainerAdjustment(t.Context(), req))
+
+	assertGoneNamespaceRefusedForLife(t, p)
+
+	p.policy.apply(unretiredDocument(t), 2)
+	assertMeshRecovers(t, p, procRoot, pod, mesh)
+}
+
+func protectInNamespace(t *testing.T, p *plugin, pod *api.PodSandbox) {
+	t.Helper()
+	if err := p.RunPodSandbox(t.Context(), pod); err != nil {
+		t.Fatalf("RunPodSandbox: %v", err)
+	}
+	if state := p.mesh.pods[pod.GetId()]; state == nil || state.refusal != nil {
+		t.Fatalf("RunPodSandbox did not protect %s: %+v", pod.GetName(), state)
+	}
+}
+
+func assertGoneNamespaceRefusedForLife(t *testing.T, p *plugin) {
+	t.Helper()
+	tampered := sandboxPod(t, "tenant", "tampered")
+	tampered.Uid = "tampered-uid"
+	protectInNamespace(t, p, tampered)
+	if err := unix.Kill(int(tampered.GetPid()), unix.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	if err := waitForNamespaceGone(sandboxNetNSPath(tampered.GetPid())); err != nil {
+		t.Fatal(err)
+	}
+	ctr := meshComponentCtr(tampered, "c8s-mesh", pushDigestA, meshArgv, testMeshUID)
+	err := p.ValidateContainerAdjustment(t.Context(), &api.ValidateContainerAdjustmentRequest{Pod: tampered, Container: ctr})
+	if err == nil || !strings.Contains(err.Error(), "mesh gate") {
+		t.Fatalf("ValidateContainerAdjustment(gone netns) = %v, want mesh gate refusal", err)
+	}
+	if d := p.inventory.denied[tampered.GetId()]; d.permanent == nil {
+		t.Fatalf("gone netns recorded no permanent denial: %+v", d)
 	}
 }
 

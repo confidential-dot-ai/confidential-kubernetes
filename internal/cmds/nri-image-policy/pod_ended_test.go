@@ -5,12 +5,15 @@ import (
 	"errors"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/containerd/nri/pkg/api"
 
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/podmesh"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/allowlist"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/workloadclaims"
 )
 
 // An ended pod identity outlives the plugin that ended it: the next plugin of
@@ -291,4 +294,357 @@ func retiringDocument(t *testing.T, deadline time.Time) *allowlist.Allowlist {
 	return componentSetsDocument(t, map[string]string{pushDigestB: "app"}, map[string]allowlist.ComponentSet{
 		"0.43.0": componentSet(retiring, componentContainer(t, pushDigestA, allowlist.RoleMesh, meshArgv)),
 	})
+}
+
+func TestExpiredComponentSetRecoveryAfterUnretire(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		rebuild bool
+	}{{"after rebuildEndedSets", true}, {"before rebuildEndedSets", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			taTime := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+			deadline := taTime.Add(time.Hour)
+			pod := meshPod("tenant", "inference-0", testNetNS)
+			pod.Uid = "inference-0-uid"
+			p, procRoot := protectedMeshPlugin(t, func() time.Time { return taTime }, retiringDocument(t, deadline), pod)
+			mesh := meshComponentCtr(pod, "c8s-mesh", pushDigestA, meshArgv, testMeshUID)
+
+			taTime = deadline
+			if tc.rebuild && !p.policy.rebuildEndedSets() {
+				t.Fatal("retiring set stayed in force past its deadline")
+			}
+			req := &api.ValidateContainerAdjustmentRequest{Pod: pod, Container: mesh}
+			assertLiftableExpiredRefusal(t, p, pod, "c8s-mesh", p.ValidateContainerAdjustment(t.Context(), req))
+
+			p.policy.apply(unretiredDocument(t), 2)
+			assertMeshRecovers(t, p, procRoot, pod, mesh)
+		})
+	}
+}
+
+func TestExpiredComponentSetDoesNotMaskSandboxIntegrityRefusals(t *testing.T) {
+	deadline := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	cases := []struct {
+		name    string
+		arrange func(*plugin, *api.PodSandbox)
+		wantErr string
+	}{
+		{"off-record sandbox after recovery", func(p *plugin, pod *api.PodSandbox) { delete(p.mesh.pods, pod.GetId()) }, "installed no packet protection"},
+		{"existing sandbox refusal", func(p *plugin, pod *api.PodSandbox) { p.mesh.pods[pod.GetId()].refusal = errors.New("install failed") }, "refused for its life"},
+		{"moved network namespace", func(p *plugin, pod *api.PodSandbox) { p.mesh.pods[pod.GetId()].netns.path = "/run/netns/cni-other" }, "moved"},
+		{"moved kubernetes namespace", func(p *plugin, pod *api.PodSandbox) { p.mesh.pods[pod.GetId()].kubeNamespace = "other" }, "moved"},
+		{"tampered live ruleset", func(p *plugin, _ *api.PodSandbox) {
+			p.mesh.verify = func(podNamespace, meshPolicy, string, []exit) error { return errors.New("ruleset tampered") }
+		}, "ruleset tampered"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			pod := meshPod("tenant", "inference-0", testNetNS)
+			pod.Uid = "inference-0-uid"
+			p, _ := protectedMeshPlugin(t, func() time.Time { return deadline }, retiringDocument(t, deadline), pod)
+			tc.arrange(p, pod)
+			mesh := meshComponentCtr(pod, "c8s-mesh", pushDigestA, meshArgv, testMeshUID)
+			err := p.ValidateContainerAdjustment(t.Context(), &api.ValidateContainerAdjustmentRequest{Pod: pod, Container: mesh})
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("ValidateContainerAdjustment = %v, want %q", err, tc.wantErr)
+			}
+			if d := p.inventory.denied[pod.GetId()]; d.permanent == nil {
+				t.Fatalf("tampered sandbox recorded no permanent denial: %+v", d)
+			}
+		})
+	}
+}
+
+func TestExpiredComponentSetDoesNotMaskPodCVMMountViolation(t *testing.T) {
+	deadline := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	pod := meshPod("tenant", "assigned-pod", testNetNS)
+	pod.Uid = "runtime-uid"
+	p, _ := protectedMeshPlugin(t, func() time.Time { return deadline }, podCertRetiringDocument(t, deadline), pod)
+	p.cfg.Pod = &podConfig{UID: "signed-uid", Namespace: pod.Namespace, Name: pod.Name, Images: map[string]string{"c8s-mesh": pushDigestA}}
+	mesh := meshComponentCtr(pod, "c8s-mesh", pushDigestA, meshArgv, testMeshUID)
+	mesh.Mounts = []*api.Mount{readOnlyBind(kubeletRoot+"/pods/"+pod.Uid+"/volumes/"+emptyDirPlugin+"/"+podmesh.CertVolumeName, podmesh.CertDir)}
+	err := p.ValidateContainerAdjustment(t.Context(), &api.ValidateContainerAdjustmentRequest{Pod: pod, Container: mesh})
+	if err == nil || !strings.Contains(err.Error(), "private credential volume") {
+		t.Fatalf("ValidateContainerAdjustment = %v, want private credential volume refusal", err)
+	}
+	if d := p.inventory.denied[pod.GetId()]; d.permanent == nil || !p.podEnded.Load() {
+		t.Fatalf("podCVM mount violation left identity intact: denial=%+v podEnded=%t", d, p.podEnded.Load())
+	}
+}
+
+func TestExpiredComponentSetPreservesDeferVerity(t *testing.T) {
+	taTime := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	deadline := taTime.Add(time.Hour)
+	retiring := &allowlist.Retirement{Deadline: allowlist.Deadline{Time: deadline}}
+	pod := meshPod(routerNamespace, "c8s-router", testNetNS)
+	pod.Uid = "router-uid"
+	p, _ := protectedMeshPlugin(t, func() time.Time { return taTime }, routerFSVerityDocument(t, retiring), pod)
+	p.mesh.pods[pod.GetId()].meshStarted = true
+	p.mesh.policy.Roles = append(p.mesh.policy.Roles, roleBinding{Name: allowlist.RoleRouter, UID: testRouterUID})
+	router := meshComponentCtr(pod, "c8s-router", pushDigestA, []string{"/usr/sbin/nginx"}, testRouterUID)
+	router.Mounts = []*api.Mount{readOnlyBind(verityTestSource, verityTestDestination)}
+
+	taTime = deadline
+	if !p.policy.rebuildEndedSets() {
+		t.Fatal("retiring set stayed in force past its deadline")
+	}
+	req := &api.ValidateContainerAdjustmentRequest{Pod: pod, Container: router}
+	assertLiftableExpiredRefusal(t, p, pod, "c8s-router", p.ValidateContainerAdjustment(t.Context(), req))
+	p.policy.apply(routerFSVerityDocument(t, nil), 2)
+	if err := p.ValidateContainerAdjustment(t.Context(), req); err != nil {
+		t.Fatalf("ValidateContainerAdjustment after unretire = %v", err)
+	}
+}
+
+func TestAuditModeAdmitsExpiredComponentSetCreation(t *testing.T) {
+	taTime := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	deadline := taTime.Add(time.Hour)
+	p, _ := componentSetPlugin(t, func() time.Time { return taTime }, componentBase(), retiringDocument(t, deadline))
+	p.cfg.Policy.Mode = ModeAudit
+	pod := componentPod("inference-0")
+	mesh := componentCtr(pod, "c8s-mesh", pushDigestA, meshArgv)
+
+	taTime = deadline
+	if err := p.ValidateContainerAdjustment(t.Context(), &api.ValidateContainerAdjustmentRequest{Pod: pod, Container: mesh}); err != nil {
+		t.Fatalf("audit mode refused expired component set creation: %v", err)
+	}
+	if refusal := p.inventory.denial(pod.GetId()); refusal != nil {
+		t.Fatalf("audit mode recorded denial %v", refusal)
+	}
+}
+
+func TestAuditModeProtectedMeshPodRecoversAfterUnretire(t *testing.T) {
+	taTime := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	deadline := taTime.Add(time.Hour)
+	pod := meshPod("tenant", "inference-0", testNetNS)
+	pod.Uid = "inference-0-uid"
+	p, procRoot := protectedMeshPlugin(t, func() time.Time { return taTime }, retiringDocument(t, deadline), pod)
+	p.cfg.Policy.Mode = ModeAudit
+	mesh := meshComponentCtr(pod, "c8s-mesh", pushDigestA, meshArgv, testMeshUID)
+
+	taTime = deadline
+	if !p.policy.rebuildEndedSets() {
+		t.Fatal("retiring set stayed in force past its deadline")
+	}
+	req := &api.ValidateContainerAdjustmentRequest{Pod: pod, Container: mesh}
+	assertLiftableExpiredRefusal(t, p, pod, "c8s-mesh", p.ValidateContainerAdjustment(t.Context(), req))
+
+	p.policy.apply(unretiredDocument(t), 2)
+	assertMeshRecovers(t, p, procRoot, pod, mesh)
+
+	tampered := meshPod("tenant", "tampered", testNetNS)
+	tampered.Uid = "tampered-uid"
+	p.policy.apply(retiringDocument(t, deadline), 3)
+	err := p.ValidateContainerAdjustment(t.Context(), &api.ValidateContainerAdjustmentRequest{Pod: tampered, Container: meshComponentCtr(tampered, "c8s-mesh", pushDigestA, meshArgv, testMeshUID)})
+	if err == nil || !strings.Contains(err.Error(), "installed no packet protection") || p.inventory.denied[tampered.GetId()].permanent == nil {
+		t.Fatalf("audit mode off-record sandbox = %v, denial=%+v", err, p.inventory.denied[tampered.GetId()])
+	}
+}
+
+func TestMeshAdjustmentUsesOneConsistentPolicySnapshot(t *testing.T) {
+	taTime := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	pod := meshPod("tenant", "inference-0", testNetNS)
+	pod.Uid = "inference-0-uid"
+	p, _ := protectedMeshPlugin(t, func() time.Time { return taTime }, unretiredDocument(t), pod)
+	snap := p.policy.current()
+	p.policy.apply(retiringDocument(t, taTime), 2)
+
+	mesh := meshComponentCtr(pod, "c8s-mesh", pushDigestA, meshArgv, testMeshUID)
+	req := &api.ValidateContainerAdjustmentRequest{Pod: pod, Container: mesh}
+	observed, err := p.observedAdjustment(t.Context(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.admitMeshAdjustment(t.Context(), req, snap, observed); err != nil {
+		t.Fatalf("admitMeshAdjustment with pre-refresh snapshot = %v, want admitted", err)
+	}
+	if refusal := p.inventory.denial(pod.GetId()); refusal != nil {
+		t.Fatalf("denial = %v, want none", refusal)
+	}
+}
+
+func TestProtectedSandboxReportedAsNonMeshIsRefusedForLife(t *testing.T) {
+	taTime := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	cases := []struct {
+		name    string
+		expired bool
+		mutate  func(*api.PodSandbox)
+	}{
+		{"empty netns expired", true, func(p *api.PodSandbox) { p.Linux = nil }},
+		{"exempt namespace expired", true, func(p *api.PodSandbox) { p.Namespace = "kube-system" }},
+		{"empty netns active", false, func(p *api.PodSandbox) { p.Linux = nil }},
+		{"exempt namespace active", false, func(p *api.PodSandbox) { p.Namespace = "kube-system" }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			doc := unretiredDocument(t)
+			if tc.expired {
+				doc = retiringDocument(t, taTime)
+			}
+			pod := meshPod("tenant", "inference-0", testNetNS)
+			pod.Uid = "inference-0-uid"
+			p, _ := protectedMeshPlugin(t, func() time.Time { return taTime }, doc, pod)
+			reported := meshPod("tenant", "inference-0", testNetNS)
+			reported.Uid = pod.Uid
+			tc.mutate(reported)
+			mesh := meshComponentCtr(reported, "c8s-mesh", pushDigestA, meshArgv, testMeshUID)
+			err := p.ValidateContainerAdjustment(t.Context(), &api.ValidateContainerAdjustmentRequest{Pod: reported, Container: mesh})
+			if err == nil || !strings.Contains(err.Error(), "moved") {
+				t.Fatalf("ValidateContainerAdjustment = %v, want moved refusal", err)
+			}
+			if d := p.inventory.denied[pod.GetId()]; d.permanent == nil || p.mesh.pods[pod.GetId()].refusal == nil {
+				t.Fatalf("expected permanent refusal: denial=%+v state=%+v", d, p.mesh.pods[pod.GetId()])
+			}
+		})
+	}
+}
+
+func TestExpiredComponentSetFastPathSkipsActiveSets(t *testing.T) {
+	taTime := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	deadline := taTime.Add(time.Hour)
+	p, _ := componentSetPlugin(t, func() time.Time { return taTime }, componentBase(), retiringDocument(t, deadline))
+	resolves := 0
+	p.containerd = &fakeContainerd{resolve: func(context.Context, string) (string, error) {
+		resolves++
+		return pushDigestA, nil
+	}}
+	pod := componentPod("inference-0")
+	ctr := componentCtr(pod, "c8s-mesh", pushDigestA, meshArgv)
+	observed := observedContainer{
+		pod:      pod,
+		ctr:      ctr,
+		imageRef: "registry/repo:tag",
+		mounts:   p.observedMounts(t.Context(), pod, ctr),
+		lookup:   p.digestLookup(t.Context(), "registry/repo:tag"),
+	}
+
+	if err := p.expiredComponentSetLaunch(t.Context(), p.policy.current(), observed); err != nil || resolves != 0 {
+		t.Fatalf("before deadline: err=%v resolves=%d, want nil and 0", err, resolves)
+	}
+	taTime = deadline
+	if err := p.expiredComponentSetLaunch(t.Context(), p.policy.current(), observed); err == nil || resolves != 1 {
+		t.Fatalf("at deadline: err=%v resolves=%d, want refusal and 1", err, resolves)
+	}
+}
+
+func TestExpiredHostNetworkNodeServiceRecoversAfterUnretire(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		rebuild bool
+	}{{"after rebuildEndedSets", true}, {"before rebuildEndedSets", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			taTime := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+			deadline := taTime.Add(time.Hour)
+			retiring := &allowlist.Retirement{Deadline: allowlist.Deadline{Time: deadline}}
+			p := nodeServicePluginWith(t, nodeServiceDocument(t, retiring))
+			p.policy = newPolicyStore(p.cfg.Allowlist.Base, newTAClock(func() time.Time { return taTime }))
+			p.policy.apply(nodeServiceDocument(t, retiring), 1)
+			pod := nodeServicePod(testSandboxID, testPodUID)
+			ctr := nodeServiceLaunch(pod)
+			req := &api.ValidateContainerAdjustmentRequest{Pod: pod, Container: ctr}
+
+			taTime = deadline
+			if tc.rebuild && !p.policy.rebuildEndedSets() {
+				t.Fatal("retiring node-service set stayed in force past its deadline")
+			}
+			assertLiftableExpiredRefusal(t, p, pod, nodeServiceEntry, p.ValidateContainerAdjustment(t.Context(), req))
+			if grant, err := ReadNodeServiceGrant(p.nodeServiceGrants.dir, ctr.GetId()); err != nil || grant.Granted() {
+				t.Fatalf("ReadNodeServiceGrant = %+v, %v, want no grant", grant, err)
+			}
+			p.policy.apply(nodeServiceDocument(t, nil), 2)
+			assertNodeServiceRecovers(t, p, pod, ctr)
+		})
+	}
+}
+
+func assertNodeServiceRecovers(t *testing.T, p *plugin, pod *api.PodSandbox, ctr *api.Container) {
+	t.Helper()
+	if err := p.ValidateContainerAdjustment(t.Context(), &api.ValidateContainerAdjustmentRequest{Pod: pod, Container: ctr}); err != nil {
+		t.Fatalf("ValidateContainerAdjustment after unretire = %v", err)
+	}
+	if grant, err := ReadNodeServiceGrant(p.nodeServiceGrants.dir, ctr.GetId()); err != nil || grant.Entry != nodeServiceEntry {
+		t.Fatalf("ReadNodeServiceGrant = %+v, %v, want %q", grant, err, nodeServiceEntry)
+	}
+	if err := p.StartContainer(t.Context(), pod, ctr); err != nil {
+		t.Fatalf("StartContainer after unretire = %v", err)
+	}
+	if refusal := p.inventory.denial(pod.GetId()); refusal != nil {
+		t.Fatalf("denial = %v, want lifted", refusal)
+	}
+}
+
+func meshComponentCtr(pod *api.PodSandbox, name, digest string, argv []string, uid uint32) *api.Container {
+	ctr := componentCtr(pod, name, digest, argv)
+	ctr.Id = cidGetCert
+	ctr.User = &api.User{Uid: uid}
+	ctr.Linux = &api.LinuxContainer{Namespaces: []*api.LinuxNamespace{{Type: pidNamespace}}}
+	return ctr
+}
+
+func protectedMeshPlugin(t *testing.T, now func() time.Time, document *allowlist.Allowlist, pod *api.PodSandbox) (*plugin, string) {
+	t.Helper()
+	p, _ := componentSetPlugin(t, now, componentBase(), document)
+	procRoot := t.TempDir()
+	p.inventory = newAdmissionInventory(procRoot)
+	p.inventory.recordSandbox(pod.GetId())
+	gate, _ := gateWithPod(pod)
+	gate.verify = func(podNamespace, meshPolicy, string, []exit) error { return nil }
+	gate.noteRecovered()
+	p.mesh = gate
+	return p, procRoot
+}
+
+func assertLiftableExpiredRefusal(t *testing.T, p *plugin, pod *api.PodSandbox, ctrName string, err error) {
+	t.Helper()
+	if err == nil || !strings.Contains(err.Error(), "no component set in force") || strings.Contains(err.Error(), "mesh gate") {
+		t.Fatalf("ValidateContainerAdjustment = %v, want expired component set refusal", err)
+	}
+	denial := p.inventory.denied[pod.GetId()]
+	if denial.permanent != nil || denial.creations[ctrName] == nil {
+		t.Fatalf("denial = %+v, want liftable creation denial for %s", denial, ctrName)
+	}
+}
+
+func assertMeshRecovers(t *testing.T, p *plugin, procRoot string, pod *api.PodSandbox, mesh *api.Container) {
+	t.Helper()
+	if err := p.ValidateContainerAdjustment(t.Context(), &api.ValidateContainerAdjustmentRequest{Pod: pod, Container: mesh}); err != nil {
+		t.Fatalf("ValidateContainerAdjustment after unretire = %v", err)
+	}
+	if err := p.StartContainer(t.Context(), pod, mesh); err != nil {
+		t.Fatalf("StartContainer after unretire = %v", err)
+	}
+	if refusal := p.inventory.denial(pod.GetId()); refusal != nil {
+		t.Fatalf("denial = %v, want lifted", refusal)
+	}
+	writeCgroup(t, procRoot, 4242, mesh.GetId())
+	caller, err := p.SandboxForPeer(workloadclaims.PeerForPID(4242))
+	if err != nil || caller.SandboxID != pod.GetId() || caller.Refusal != nil {
+		t.Fatalf("SandboxForPeer = %+v, %v, want verified sandbox", caller, err)
+	}
+}
+
+func unretiredDocument(t *testing.T) *allowlist.Allowlist {
+	t.Helper()
+	return componentSetsDocument(t, map[string]string{pushDigestB: "app"}, map[string]allowlist.ComponentSet{
+		"0.43.0": componentSet(nil, componentContainer(t, pushDigestA, allowlist.RoleMesh, meshArgv)),
+	})
+}
+
+func podCertRetiringDocument(t *testing.T, deadline time.Time) *allowlist.Allowlist {
+	t.Helper()
+	mesh := componentContainer(t, pushDigestA, allowlist.RoleMesh, meshArgv)
+	mesh.Mounts = allowlist.MountPolicy{Policy: allowlist.PolicyExact, Rules: []allowlist.MountRule{{Destination: podmesh.CertDir, Kind: allowlist.MountEmptyDir, Source: podmesh.CertVolumeName}}}
+	return componentDocument(t, &allowlist.Retirement{Deadline: allowlist.Deadline{Time: deadline}}, mesh)
+}
+
+func routerFSVerityDocument(t *testing.T, retire *allowlist.Retirement) *allowlist.Allowlist {
+	t.Helper()
+	router := allowlist.Container{
+		Digest:  mustDigest(t, pushDigestA),
+		Role:    allowlist.RoleRouter,
+		Command: allowlist.ArgvPolicy{Policy: allowlist.PolicyExact, Argv: []string{"/usr/sbin/nginx"}},
+		Args:    allowlist.ArgvPolicy{Policy: allowlist.PolicyAny},
+		Mounts:  allowlist.MountPolicy{Policy: allowlist.PolicyExact, Rules: []allowlist.MountRule{{Destination: verityTestDestination, Kind: allowlist.MountFSVerityFile, Source: verityTestSource, ReadOnly: true, VerityDigest: testVerityDigest}}},
+	}
+	return componentDocument(t, retire, router)
 }
