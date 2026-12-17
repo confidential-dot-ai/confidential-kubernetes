@@ -10,11 +10,19 @@
 // key-exchange messages, the session id, and the mesh identity into the hardware
 // report — so the evidence covers the complete exchange.
 //
-// The record layer derives one AES-256-GCM key and IV prefix per direction and
-// binds each record's direction, session id, and sequence number into its nonce
-// and AAD. A response must echo its request's sequence, so the untrusted TLS
-// terminator can neither replay a record nor cross the responses of two
-// concurrent requests.
+// Two record layers protect tunnel traffic:
+//
+//   - v2 ([Holder], [ServerSession], [ReplayWindow]) derives a request secret
+//     that any number of holders may share. Each request has a random ID and
+//     the holder's timestamp, and its own AES-256-GCM key; each response has
+//     a server-chosen ID and its own key, and streams as numbered frames whose
+//     last is marked final. The server refuses replays with a timestamp
+//     window, so holders need no shared counter. Plaintexts are strict CBOR
+//     envelopes ([EncodeRequest], [DecodeRequest]); a request the server
+//     authenticated and refuses gets a sealed refusal ([RefusalError]).
+//   - v1 ([Channel], being replaced by v2) derives one key and IV prefix per
+//     direction for a single sender, with a per-session sequence number and a
+//     response that echoes its request's sequence.
 package overenc
 
 import (
@@ -141,12 +149,19 @@ type channelKeys struct {
 	exporter       []byte
 }
 
-func deriveKeys(sharedSecret, transcriptHash []byte) (*channelKeys, error) {
+func checkKeyScheduleInputs(sharedSecret, transcriptHash []byte) error {
 	if len(sharedSecret) != xwing.SharedKeySize {
-		return nil, fmt.Errorf("overenc: shared secret must be %d bytes, got %d", xwing.SharedKeySize, len(sharedSecret))
+		return fmt.Errorf("overenc: shared secret must be %d bytes, got %d", xwing.SharedKeySize, len(sharedSecret))
 	}
 	if len(transcriptHash) != sha512.Size384 {
-		return nil, fmt.Errorf("overenc: identity transcript hash must be %d bytes, got %d", sha512.Size384, len(transcriptHash))
+		return fmt.Errorf("overenc: identity transcript hash must be %d bytes, got %d", sha512.Size384, len(transcriptHash))
+	}
+	return nil
+}
+
+func deriveKeys(sharedSecret, transcriptHash []byte) (*channelKeys, error) {
+	if err := checkKeyScheduleInputs(sharedSecret, transcriptHash); err != nil {
+		return nil, err
 	}
 	var keys channelKeys
 	for _, output := range []struct {

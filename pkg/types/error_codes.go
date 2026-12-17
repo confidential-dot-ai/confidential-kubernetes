@@ -24,6 +24,18 @@ const (
 	// address's share of it, cannot cover another request (503). Retry after
 	// one of the client's requests completes.
 	ErrorCodeTunnelBusy = "tunnel_busy"
+	// ErrorCodeRequestReplayed: a sealed refusal (400) of a tunnel request
+	// whose request ID the session accepted before. An earlier copy was
+	// accepted and its response is lost.
+	ErrorCodeRequestReplayed = "request_replayed"
+	// ErrorCodeRequestExpired: a sealed refusal (400) of a tunnel request
+	// whose timestamp trails the newest accepted one by the whole replay
+	// window. It says nothing about an earlier copy.
+	ErrorCodeRequestExpired = "request_expired"
+	// ErrorCodeClockSkew: a sealed refusal (400) of a tunnel request stamped
+	// too far ahead of the service clock, which the refusal's time member
+	// gives.
+	ErrorCodeClockSkew = "clock_skew"
 	// ErrorCodeExternalTLS: attest-lb was requested on a front door whose
 	// serving credential was generated outside the TEE (an operator-supplied
 	// WebPKI Secret), so there is no TEE-held serving key to bind; that

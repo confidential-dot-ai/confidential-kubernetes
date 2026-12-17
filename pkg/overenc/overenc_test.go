@@ -16,7 +16,7 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/types"
 )
 
-var update = flag.Bool("update", false, "regenerate testdata/attest_pq_channel_vectors.json")
+var update = flag.Bool("update", false, "regenerate the golden vector files under testdata")
 
 func testTranscriptHash(fill byte) []byte {
 	return bytes.Repeat([]byte{fill}, sha512.Size384)
