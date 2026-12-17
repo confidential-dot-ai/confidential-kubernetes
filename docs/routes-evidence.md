@@ -218,8 +218,11 @@ seals itself when it cannot route a request, keep the response form.
   (which says nothing about an earlier copy).
 - A request sealed again is a new request, and the earlier one can still be
   delivered. After a digest refusal the earlier request is recorded and will
-  not be routed, so sealing it again is safe. After anything else, seal again
-  only when the request may run twice.
+  not be routed, so sealing it again is safe, except for a request HTTP lets
+  the router resend (GET, HEAD, OPTIONS, TRACE, or one with an
+  `Idempotency-Key` or `X-Idempotency-Key` header): that one may have reached
+  the backend once before the refusal. After anything else, seal again only
+  when the request may run twice.
 - On `clock_skew` a holder may correct its timestamps by `time`.
 - 401 `channel_error`, sealed or not, ends the session for the holder. Digest
   refusals do not.
