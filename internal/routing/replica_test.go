@@ -103,6 +103,29 @@ func TestReplicaDialerSendsNothingFromAnUnstampedRouter(t *testing.T) {
 	}
 }
 
+// TestReplicaDialerParsesTheRouterLeaf: a router credential whose leaf is not
+// yet parsed still names the router's workload.
+func TestReplicaDialerParsesTheRouterLeaf(t *testing.T) {
+	f := newFixture(t)
+	peer := startBackend(t, "peer", issueLeaf(t, f.mesh, "router"))
+	unparsed := func() (MeshCredential, error) {
+		cred, err := f.identity.Credential()
+		if err != nil {
+			return MeshCredential{}, err
+		}
+		cert := *cred.Certificate
+		cert.Leaf = nil
+		cred.Certificate = &cert
+		return cred, nil
+	}
+
+	conn, err := ReplicaDialer(unparsed)(context.Background(), "tcp", peer.addr())
+	if err != nil {
+		t.Fatalf("ReplicaDialer()(%s) with an unparsed router leaf = %v, want a dial", peer.addr(), err)
+	}
+	conn.Close()
+}
+
 // TestReplicaDialerCarriesHTTP: an http.Transport speaks plain HTTP inside the
 // mesh connection the dialer returns.
 func TestReplicaDialerCarriesHTTP(t *testing.T) {
