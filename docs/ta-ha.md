@@ -260,11 +260,35 @@ Other answers:
 
 A giver hands the keys to a replica that answers "pending" at a slot's endpoint:
 1. It checks the joiner's attestation against the builds accepted at its head.
-2. It writes the `member` entry, which must be done.
-3. It checks the joiner again, with a new attested connection, under the builds accepted at the new head.
-4. It sends the chain, the CA key, any dropped branches and the store credential.
+2. If the slot names a different key, it writes a `member` entry and waits for it to be done.
+3. It refreshes from the store and pins the accepted builds for a fresh attested connection to the joiner.
+4. After the handshake it refreshes again. If the accepted builds now differ from the pinned set, it stops. An intervening change reversed before this check is invisible.
+5. It sends the chain at that last head, the sealed CA key, any dropped branches and the store credential.
 
-A giver whose own build is no longer accepted still gives. A halted replica gives nothing.
+At **each** refresh the giver checks under its lock that it holds the
+refreshed head, the slot names the joiner and it has no fork. Recent gossip
+from a member above the head the store held **when read**, before the giver
+wrote it forward, stops the attempt. This guards against a store withholding
+a newer entry. Even a member at the giver's own written-forward head can
+therefore force a retry on a later round.
+
+The head can advance between checks. The final check takes the handoff
+snapshot under the same lock, so an unrelated entry can travel with the
+keys. A giver removed from the accepted builds before step 3 can still
+help a replacement join. A later build removal, slot reassignment or fork
+learned after the final check does not cancel a handoff already in progress.
+
+Each attempt needs a fresh connection. The transport must finish attestation
+before reading the body and must never replay it on a retry.
+
+Allow for the handshake within the joiner's `--read-header-timeout`
+(default 5s). Set both `--read-timeout` and `--write-timeout` (default 10s
+each) above the giver's `--ha-store-timeout` (default 5s). The final refresh
+has one store timeout for walking the chain and writing it forward. Budget
+extra time for the handshake, sealing, encoding and transferring the full
+body, starting the joiner and returning its response. A write timeout can
+hide success from the giver. It does not undo a completed `Start`, and the
+joiner will no longer answer as pending on the next attempt.
 
 ## Fork recovery
 
@@ -494,6 +518,8 @@ After a `raise-floor`, a new worker needs a fresh worker document: an old one pi
 | all replicas lost | the CA key is gone: re-root with a new cluster ID and re-pinned node launch documents |
 
 Accepted windows and residuals:
+- If the joiner's build is removed after the final store read, the joiner can still receive the CA key and store credential. Learning of the change stops it serving but cannot revoke those secrets.
+- If a `member` entry reassigns the slot after that read, the old member can likewise receive and retain both secrets even after it stops serving.
 - Under withholding, a replica may serve a stale head for at most T of its own monotonic time.
 - If the host pauses a VM whose clock stops, the window is unbounded in wall time.
 - A host that withholds the store from every replica but the writer, and cuts the writer off, can keep the others stale until an outside check notices (the CLI's acknowledged head).

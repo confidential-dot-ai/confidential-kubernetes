@@ -14,6 +14,7 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"sync/atomic"
 	"time"
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/readutil"
@@ -347,7 +348,8 @@ type Handoff struct {
 // handoff gives the keys to the pending replica at slot. Its attested
 // build must be accepted at the head the member entry follows and again at
 // the head the keys leave at: a new client, so a new handshake, under the
-// pins of that head. The giver's own build is not checked.
+// pins read before the handshake. A change to those pins seen on the
+// final read defers this attempt, even if it removes only the giver's build.
 func (r *Replica) handoff(ctx context.Context, slot int) {
 	r.mu.Lock()
 	busy := r.handing[slot]
@@ -383,49 +385,76 @@ func (r *Replica) give(ctx context.Context, slot int, state *cdschain.State) err
 	}
 	// The keys leave at the store's head, which may hold an entry gossip
 	// has not brought yet.
-	raw, readSeq, err := r.refreshRead(ctx)
+	state, err := r.leaving(ctx, slot, p.Member, nil)
 	if err != nil {
 		return err
 	}
-	var read cdschain.Head
-	if raw != nil {
-		if err := cdschain.DecodeStrict(raw, &read); err != nil {
-			return err
+	client, err := r.cfg.Attested(armtls.Pins(state.Pins().Policy()))
+	if err != nil {
+		return err
+	}
+	defer client.CloseIdleConnections()
+	var head atomic.Uint64
+	body := &held{make: func() ([]byte, error) {
+		// Read again: the head may have moved while the joiner was attested.
+		var h Handoff
+		at, err := r.leaving(ctx, slot, p.Member, &h)
+		switch {
+		case err != nil:
+			return nil, err
+		case !slices.Equal(at.Accepted, state.Accepted):
+			return nil, errors.New("the accepted builds changed after the joiner was attested")
 		}
+		certPEM, keyPEM, err := r.cfg.Mesh.Current().CA.PEM()
+		if err != nil {
+			return nil, err
+		}
+		// The key is sealed to the member key the joiner showed on the attested
+		// join call: only that instance can open it, whichever instance the
+		// host routes this connection to.
+		h.CACert = certPEM
+		h.CAKey, err = sealToMember(p.Member, r.cfg.Cluster, keyPEM)
+		clear(keyPEM)
+		if err != nil {
+			return nil, err
+		}
+		head.Store(at.Head.Seq)
+		return json.Marshal(h)
+	}}
+	if err := send(ctx, client, http.MethodPost, r.url(slot, HandoffPath), body, nil, maxAnswer); err != nil {
+		return err
+	}
+	slog.Info("Trust Authority handed the keys to a joiner", "audit", true, "slot", slot, "head", head.Load())
+	return nil
+}
+
+// leaving rechecks the store and, when requested, takes the handoff
+// snapshot under the same lock as the membership and head checks.
+func (r *Replica) leaving(ctx context.Context, slot int, member string, out *Handoff) (*cdschain.State, error) {
+	var read cdschain.Head
+	raw, readSeq, err := r.refreshRead(ctx)
+	if err == nil && raw != nil {
+		err = cdschain.DecodeStrict(raw, &read)
+	}
+	if err != nil {
+		return nil, err
 	}
 	r.mu.Lock()
-	h := Handoff{Entries: slices.Clone(r.chain), Dropped: maps.Clone(r.dropped), Credential: r.credential}
-	state, halted := r.state, r.fork != nil
-	ahead := r.memberAheadSeqLocked(readSeq)
-	r.mu.Unlock()
-	if ahead > 0 || read != state.Head {
-		// The store may withhold from this replica: the joiner would be
-		// judged by builds the set may no longer accept.
-		return fmt.Errorf("the keys do not leave at head %d: the store held %d when read and a member gossiped %d", state.Head.Seq, readSeq, ahead)
+	defer r.mu.Unlock()
+	switch ahead := r.memberAheadSeqLocked(readSeq); {
+	case ahead > 0:
+		// The store may withhold an entry that evicts the joiner's build.
+		return nil, fmt.Errorf("the keys do not leave at head %d: the store held %d when read and a member gossiped %d", r.state.Head.Seq, readSeq, ahead)
+	case r.state.Head != read:
+		return nil, fmt.Errorf("the keys do not leave at head %d: the store holds head %d", r.state.Head.Seq, read.Seq)
+	case r.fork != nil || r.state.Members[slot] != member:
+		// A halted replica hands nothing over.
+		return nil, errors.New("the joiner is not the member at the head the keys would leave at")
 	}
-	// A halted replica hands nothing over.
-	if halted || state.Members[slot] != p.Member {
-		return errors.New("the joiner is not the member at the head the keys would leave at")
+	if out != nil {
+		*out = Handoff{Entries: slices.Clone(r.chain), Dropped: maps.Clone(r.dropped), Credential: r.credential}
 	}
-	certPEM, keyPEM, err := r.cfg.Mesh.Current().CA.PEM()
-	if err != nil {
-		return err
-	}
-	// The key is sealed to the member key the joiner showed on the attested
-	// join call: only that instance can open it, whichever instance the
-	// host routes this connection to.
-	h.CACert = certPEM
-	sealed, err := sealToMember(p.Member, r.cfg.Cluster, keyPEM)
-	clear(keyPEM)
-	if err != nil {
-		return err
-	}
-	h.CAKey = sealed
-	if err := r.attestedCall(ctx, state, http.MethodPost, r.url(slot, HandoffPath), h, nil); err != nil {
-		return err
-	}
-	slog.Info("Trust Authority handed the keys to a joiner", "audit", true, "slot", slot, "head", state.Head.Seq)
-	return nil
+	return r.state, nil
 }
 
 // writeMember makes key the member of slot. The entry is signed at the head
@@ -586,6 +615,30 @@ func call(ctx context.Context, client *http.Client, method, url string, in, out 
 		}
 		body = bytes.NewReader(data)
 	}
+	return send(ctx, client, method, url, body, out, limit)
+}
+
+// held is a request body made when the connection first reads it, so after
+// the handshake that attests the peer; one that is not made never leaves.
+type held struct {
+	make func() ([]byte, error)
+	data *bytes.Reader
+	err  error
+}
+
+func (b *held) Read(p []byte) (int, error) {
+	if b.data == nil && b.err == nil {
+		data, err := b.make()
+		b.data, b.err = bytes.NewReader(data), err
+	}
+	if b.err != nil {
+		return 0, b.err
+	}
+	return b.data.Read(p)
+}
+
+// send is call with the body given as it is sent.
+func send(ctx context.Context, client *http.Client, method, url string, body io.Reader, out any, limit int64) error {
 	req, err := http.NewRequestWithContext(ctx, method, url, body)
 	if err != nil {
 		return err
