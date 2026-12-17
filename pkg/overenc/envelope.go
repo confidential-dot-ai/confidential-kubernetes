@@ -140,6 +140,8 @@ func decodeResponseHead(plaintext []byte, final bool) (types.TunnelResponseHead,
 	return types.TunnelResponseHead{Status: status, Headers: headers}, nil
 }
 
+// envelopeMap keeps members raw for per-member checks: unmarshalling into the
+// cbor-tagged types accepts a missing or null member as the zero value.
 type envelopeMap map[string]cbor.RawMessage
 
 func decodeMap(plaintext []byte) (envelopeMap, error) {
