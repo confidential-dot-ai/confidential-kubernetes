@@ -485,7 +485,7 @@ func (p podAddresses) contains(addr netip.Addr) bool {
 	return slices.Contains(p, addr.Unmap())
 }
 
-// probeServer serves the endpoint's own two probes and the application probes
+// probeServer serves the endpoint's own probes and the application probes
 // the injector moved onto this port. A permanent listener failure ends the
 // process, so an answer reports working listeners and carries no body of the
 // endpoint's own: a probe discloses no forwarding destination and no credential
@@ -494,6 +494,8 @@ func (e *podEndpoint) probeServer() *http.Server {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /startupz", e.handleStartup)
 	mux.HandleFunc("GET /readyz", e.handleReady)
+	mux.HandleFunc("GET /secret-readyz", e.handleMarkerReady(credvolume.SecretsReady, "secrets not ready"))
+	mux.HandleFunc("GET /volume-readyz", e.handleMarkerReady(credvolume.VolumesReady, "volumes not ready"))
 	mux.HandleFunc("GET "+workloadclaims.MeshProbePrefix, e.forwardProbe)
 	return &http.Server{
 		Handler:      mux,
@@ -605,6 +607,24 @@ func (e *podEndpoint) handleReady(w http.ResponseWriter, _ *http.Request) {
 		return
 	}
 	w.Write([]byte("ready\n"))
+}
+
+func (e *podEndpoint) handleMarkerReady(marker credvolume.ReadyMarker, unready string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		if !e.initialized.Load() {
+			http.Error(w, "initializing", http.StatusServiceUnavailable)
+			return
+		}
+		ready, err := credvolume.Ready(e.credentials.volume.Dir(), marker)
+		if err != nil {
+			e.logger.Debug("reporting unready", "marker", marker, "error", err)
+		}
+		if err != nil || !ready {
+			http.Error(w, unready, http.StatusServiceUnavailable)
+			return
+		}
+		w.Write([]byte("ready\n"))
+	}
 }
 
 // dialMesh opens the transport to dst and completes the armTLS handshake on

@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/fileutil"
 )
 
 // PointerName is the pointer get-cert flips onto a published generation.
@@ -19,6 +21,13 @@ const PointerName = "current"
 // entry its pod expects its leaf to be stamped with (--expected-workload). The
 // mesh endpoint reports the pod unready until the published leaf names it.
 const ExpectedWorkloadName = "expected-workload"
+
+type ReadyMarker string
+
+const (
+	SecretsReady ReadyMarker = "secrets-ready"
+	VolumesReady ReadyMarker = "volumes-ready"
+)
 
 // ErrMissingPointer reports a volume that publishes no generation, which is
 // how get-cert withdraws one.
@@ -68,6 +77,54 @@ func (v Volume) ExpectedWorkload() (string, error) {
 // PointerPath is where the pointer at the published generation lives.
 func (v Volume) PointerPath() string {
 	return filepath.Join(v.dir, PointerName)
+}
+
+func (v Volume) Dir() string {
+	return v.dir
+}
+
+func Ready(dir string, marker ReadyMarker) (bool, error) {
+	root, err := openMarkerRoot(dir, marker)
+	if err != nil {
+		return false, err
+	}
+	defer root.Close()
+	info, err := root.Lstat(string(marker))
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return info.Mode().IsRegular(), nil
+}
+
+func MarkReady(dir string, marker ReadyMarker) error {
+	root, err := openMarkerRoot(dir, marker)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	return fileutil.WriteAtomicRoot(root, string(marker), nil, 0o644)
+}
+
+func ClearReady(dir string, marker ReadyMarker) error {
+	root, err := openMarkerRoot(dir, marker)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	if err := root.Remove(string(marker)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+func openMarkerRoot(dir string, marker ReadyMarker) (*os.Root, error) {
+	if marker != SecretsReady && marker != VolumesReady {
+		return nil, fmt.Errorf("unknown readiness marker %q", marker)
+	}
+	return os.OpenRoot(dir)
 }
 
 // Read resolves the pointer once and reads the three files of the generation

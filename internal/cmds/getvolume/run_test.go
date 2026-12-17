@@ -100,15 +100,21 @@ func TestValidateTrimsURL(t *testing.T) {
 
 func TestNewCmdHasTheSidecarFlags(t *testing.T) {
 	cmd := NewCmd()
-	for _, flag := range []string{"ta-url", "attestation-api-url", "cert", "key", "volume", "attempts"} {
+	for _, flag := range []string{"ta-url", "attestation-api-url", "cert", "key", "volume", "attempts", "signal-ready"} {
 		if cmd.Flags().Lookup(flag) == nil {
 			t.Errorf("missing --%s", flag)
 		}
+	}
+	if got := cmd.Flags().Lookup("signal-ready").DefValue; got != "false" {
+		t.Errorf("--signal-ready default = %q, want false", got)
 	}
 	// The socket directory is baked in: a flag would let a pod author redirect
 	// the key handoff.
 	if cmd.Flags().Lookup("socket-dir") != nil {
 		t.Error("--socket-dir is a flag; the node agent's socket directory must be baked in")
+	}
+	if cmd.Flags().Lookup("ready-dir") != nil {
+		t.Error("--ready-dir is a flag; the credential volume directory must be baked in")
 	}
 }
 
