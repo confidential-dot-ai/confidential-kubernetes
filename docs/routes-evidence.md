@@ -264,8 +264,9 @@ written again has its earlier digest.
 For routes, write the next manifest with a future `notBefore`: routers stage
 it until then, and clients read it from the Trust Authority with
 `c8s routes show`. An allowlist write reaches the router's stamp within one
-router certificate lifetime (`--router-cert-ttl`), so clients need the next
-allowlist digest, the SHA-256 of its canonical bytes, before the write.
+router certificate lifetime (`--router-cert-ttl`), so the operator gives
+clients the next allowlist digest, the SHA-256 of its canonical bytes, out of
+band before the write.
 
 The wire format is the [`pkg/overenc`](../pkg/overenc/) package's, pinned by
 its golden vectors under `testdata/`. A client built for the earlier record
