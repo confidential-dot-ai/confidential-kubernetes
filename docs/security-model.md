@@ -213,8 +213,10 @@ build, which `c8s measurements derive` turns into a measurements config
   ([routes-evidence.md](routes-evidence.md#what-a-holder-concludes)).
 - **Read a session through another router replica**: a replica that relays a
   tunnel request to the session's owner holds no session secret, so it can
-  drop, delay or misdirect the request but not read or change it. A mesh member
-  that reaches the relay port can submit sealed requests under any client
+  drop, delay or misdirect the request but not read or change it. It relays
+  only to a peer whose mesh leaf names the router's own workload, so a mesh
+  member under another workload cannot pose as the session's owner. A mesh
+  member that reaches the relay port can submit sealed requests under any client
   address, which moves the limits they count against and the client address
   headers the backend receives, never the sealed request
   ([routes-evidence.md](routes-evidence.md#relay-between-replicas)).

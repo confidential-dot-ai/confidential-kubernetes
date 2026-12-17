@@ -268,7 +268,9 @@ c8s-verify-js release.
 Any replica takes a tunnel request for any session. The session ID starts with
 4 bytes, the tag its owner picked at start. A replica that does not hold the
 session passes the request, still sealed, to the replica with that tag over the
-mesh, and streams the owner's answer back unchanged. The owner applies every
+mesh, and streams the owner's answer back unchanged. It relays only to a peer
+whose mesh leaf names the same workload as its own, and relays nothing while
+its own names none. The owner applies every
 check to the relayed request as to one it received itself, so holders need no
 stickiness to one replica.
 
