@@ -20,9 +20,11 @@ const (
 	// ErrorCodeTooManyRequests: the caller holds as many sessions as one
 	// client may. Retrying once the sessions it holds expire succeeds.
 	ErrorCodeTooManyRequests = "too_many_requests"
-	// ErrorCodeTunnelBusy: the router's tunnel budget, or this client
-	// address's share of it, cannot cover another request (503). Retry after
-	// one of the client's requests completes.
+	// ErrorCodeTunnelBusy: the router's tunnel budget, this client address's
+	// share of it or its concurrent tunnel requests cannot cover another
+	// request, or the request IDs remembered for the session, its client or
+	// the replica are at their bound, or the replica that owns the session
+	// cannot be reached or is not yet known (503). Back off and retry.
 	ErrorCodeTunnelBusy = "tunnel_busy"
 	// ErrorCodeRequestReplayed: a sealed refusal (400) of a tunnel request
 	// whose request ID the session accepted before. An earlier copy was
@@ -36,6 +38,11 @@ const (
 	// too far ahead of the service clock, which the refusal's time member
 	// gives.
 	ErrorCodeClockSkew = "clock_skew"
+	// ErrorCodeRelayFailed: the replica that received a tunnel request lost
+	// the connection to the replica that owns its session after it began
+	// sending the request and before the response head arrived (502). The
+	// request may have run: seal it again only if repeating it is safe.
+	ErrorCodeRelayFailed = "relay_failed"
 	// ErrorCodeExternalTLS: attest-lb was requested on a front door whose
 	// serving credential was generated outside the TEE (an operator-supplied
 	// WebPKI Secret), so there is no TEE-held serving key to bind; that
@@ -62,13 +69,15 @@ const (
 	// automated ingress service refuses new attested sessions (route policy
 	// F2).
 	ErrorCodeRoutesStale = "routes_stale"
-	// ErrorCodeRouteDigestChanged: a manifest other than the one the
-	// session's handshake bound is applied. Attest again.
+	// ErrorCodeRouteDigestChanged: a manifest other than the one the request
+	// holds to is applied. An attest-lb client attests again; an attest-pq
+	// holder verifies the applied digest and names it on the same session.
 	ErrorCodeRouteDigestChanged = "route_digest_changed"
 	// ErrorCodeRouterDigestChanged: the router's mesh leaf renewed under
-	// another allowlist digest than the session's handshake bound, or while
-	// the request was reaching a workload. Attest again; a request outside an
-	// attested session can retry.
+	// another allowlist digest than the request holds to, or while the
+	// request was reaching a workload. An attest-lb client attests again; an
+	// attest-pq holder verifies the digest in the refusal's leaf and names it
+	// on the same session; a request outside an attested session can retry.
 	ErrorCodeRouterDigestChanged = "router_digest_changed"
 	// ErrorCodeSessionsBusy: the router holds as many attest-lb bindings as
 	// it may, for this client or in all. Retry shortly.

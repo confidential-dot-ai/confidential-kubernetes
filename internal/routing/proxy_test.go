@@ -240,7 +240,7 @@ func TestA7M1TunnelHost(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			resp, err := f.proxy.Forward(outerRequest(tc.outerHost), types.TunnelRequest{Method: "GET", Path: "/x?q=1", Headers: tc.headers}, f.bound(t))
+			resp, err := forwardAll(f.proxy, outerRequest(tc.outerHost), types.TunnelRequest{Method: "GET", Path: "/x?q=1", Headers: tc.headers}, f.bound(t))
 			if err != nil {
 				t.Fatalf("Forward() = %v, want nil", err)
 			}
@@ -263,15 +263,15 @@ func TestA7M1TunnelHost(t *testing.T) {
 func TestA7TunnelPaths(t *testing.T) {
 	f := newFixture(t)
 	sealedHost := []types.HeaderField{{Name: "Host", Value: testHost}}
-	if resp, err := f.proxy.Forward(outerRequest(testHost), types.TunnelRequest{Path: "/", Headers: sealedHost}, f.bound(t)); err != nil || resp.Status != http.StatusServiceUnavailable {
+	if resp, err := forwardAll(f.proxy, outerRequest(testHost), types.TunnelRequest{Path: "/", Headers: sealedHost}, f.bound(t)); err != nil || resp.Status != http.StatusServiceUnavailable {
 		t.Fatalf("Forward() before the first apply = %d, %v, want %d, nil (A2)", resp.Status, err, http.StatusServiceUnavailable)
 	}
 	bad := startBackend(t, "bad", issueLeaf(t, f.mesh, "impostor"))
 	f.apply(t, simpleManifest(1, bad.addr()))
-	if _, err := f.proxy.Forward(outerRequest(testHost), types.TunnelRequest{Path: "/", Headers: sealedHost}, f.bound(t)); err == nil {
+	if _, err := forwardAll(f.proxy, outerRequest(testHost), types.TunnelRequest{Path: "/", Headers: sealedHost}, f.bound(t)); err == nil {
 		t.Fatal("Forward() to a backend failing B1 = nil error, want one (B5)")
 	}
-	resp, err := f.proxy.Forward(outerRequest(testHost), types.TunnelRequest{Path: "/x|%2F..%2Fadmin", Headers: sealedHost}, f.bound(t))
+	resp, err := forwardAll(f.proxy, outerRequest(testHost), types.TunnelRequest{Path: "/x|%2F..%2Fadmin", Headers: sealedHost}, f.bound(t))
 	if err != nil || resp.Status != http.StatusNotFound {
 		t.Fatalf("Forward(/x|%%2F..%%2Fadmin) = %d, %v, want %d, nil (M4)", resp.Status, err, http.StatusNotFound)
 	}
@@ -353,13 +353,105 @@ func outerRequest(host string) *http.Request {
 	return r
 }
 
+// tunnelled is a tunnel response read whole.
+type tunnelled struct {
+	Status  int
+	Headers []types.HeaderField
+	Body    []byte
+}
+
+// forwardAll is Forward with the response body read whole.
+func forwardAll(p *Proxy, outer *http.Request, req types.TunnelRequest, bound Binding) (tunnelled, error) {
+	resp, err := p.Forward(outer, req, bound)
+	if err != nil {
+		return tunnelled{}, err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	return tunnelled{Status: resp.Head.Status, Headers: resp.Head.Headers, Body: body}, err
+}
+
+// TestForwardStreamsTheBody: Forward returns the head and the first part of
+// the body while the backend is still sending.
+func TestForwardStreamsTheBody(t *testing.T) {
+	f := newFixture(t)
+	web := startBackend(t, "web", issueLeaf(t, f.mesh, "web"))
+	f.apply(t, simpleManifest(1, web.addr()))
+	sealedHost := []types.HeaderField{{Name: "Host", Value: testHost}}
+
+	resp, err := f.proxy.Forward(outerRequest(testHost), types.TunnelRequest{Path: "/stream", Headers: sealedHost}, f.bound(t))
+	if err != nil {
+		t.Fatalf("Forward(/stream) = %v, want nil", err)
+	}
+	defer resp.Body.Close()
+	<-web.entered
+	first := make([]byte, len("first,"))
+	if _, err := io.ReadFull(resp.Body, first); err != nil || string(first) != "first," {
+		t.Fatalf("body before the backend finished = %q, %v, want %q", first, err, "first,")
+	}
+	web.release <- struct{}{}
+	rest, err := io.ReadAll(resp.Body)
+	if err != nil || string(rest) != "second" {
+		t.Fatalf("rest of the body = %q, %v, want %q", rest, err, "second")
+	}
+}
+
+// TestForwardRefusesALargeResponseHead: a backend head over what the tunnel
+// reserves fails the exchange, which the tunnel seals as 502.
+func TestForwardRefusesALargeResponseHead(t *testing.T) {
+	f := newFixture(t)
+	web := startBackend(t, "web", issueLeaf(t, f.mesh, "web"))
+	f.apply(t, simpleManifest(1, web.addr()))
+	sealedHost := []types.HeaderField{{Name: "Host", Value: testHost}}
+	if resp, err := f.proxy.Forward(outerRequest(testHost), types.TunnelRequest{Path: "/large-head", Headers: sealedHost}, f.bound(t)); err == nil {
+		resp.Body.Close()
+		t.Fatalf("Forward(/large-head) = %d, nil, want a backend error", resp.Head.Status)
+	}
+}
+
+// TestForwardBodyEnds pins how a body ends: one the backend declared empty is
+// http.NoBody, one the backend cuts short fails the read, and trailers are
+// dropped without the head announcing them.
+func TestForwardBodyEnds(t *testing.T) {
+	f := newFixture(t)
+	web := startBackend(t, "web", issueLeaf(t, f.mesh, "web"))
+	f.apply(t, simpleManifest(1, web.addr()))
+	sealedHost := []types.HeaderField{{Name: "Host", Value: testHost}}
+	forward := func(path string) TunnelResponse {
+		t.Helper()
+		resp, err := f.proxy.Forward(outerRequest(testHost), types.TunnelRequest{Path: path, Headers: sealedHost}, f.bound(t))
+		if err != nil {
+			t.Fatalf("Forward(%s) = %v, want nil", path, err)
+		}
+		t.Cleanup(func() { resp.Body.Close() })
+		return resp
+	}
+
+	if resp := forward("/empty"); resp.Head.Status != http.StatusNoContent || resp.Body != http.NoBody {
+		t.Fatalf("Forward(/empty) = %d with body %T, want 204 with http.NoBody", resp.Head.Status, resp.Body)
+	}
+	resp := forward("/broken")
+	if body, err := io.ReadAll(resp.Body); err == nil {
+		t.Fatalf("reading a body cut short = %q, nil, want an error", body)
+	}
+	resp = forward("/trailer")
+	if body, err := io.ReadAll(resp.Body); err != nil || string(body) != "body" {
+		t.Fatalf("Forward(/trailer) body = %q, %v, want %q", body, err, "body")
+	}
+	for _, h := range resp.Head.Headers {
+		if strings.EqualFold(h.Name, "Trailer") || strings.EqualFold(h.Name, "X-Checksum") {
+			t.Fatalf("Forward(/trailer) head carries %s: %s, want trailers dropped", h.Name, h.Value)
+		}
+	}
+}
+
 func TestA7TunnelSealedHeaders(t *testing.T) {
 	f := newFixture(t)
 	web := startBackend(t, "web", issueLeaf(t, f.mesh, "web"))
 	f.apply(t, simpleManifest(1, web.addr()))
-	forward := func(headers ...types.HeaderField) types.TunnelResponse {
+	forward := func(headers ...types.HeaderField) tunnelled {
 		t.Helper()
-		resp, err := f.proxy.Forward(outerRequest(testHost), types.TunnelRequest{Method: "GET", Path: "/", Headers: headers}, f.bound(t))
+		resp, err := forwardAll(f.proxy, outerRequest(testHost), types.TunnelRequest{Method: "GET", Path: "/", Headers: headers}, f.bound(t))
 		if err != nil {
 			t.Fatalf("Forward() = %v, want nil", err)
 		}
@@ -426,10 +518,10 @@ func TestAcquireAdmitsManyRequests(t *testing.T) {
 	}
 }
 
-// TestAcquireChargesCopies ties the reservation to the copies a request
-// holds: three of its record and four of the largest response.
+// TestAcquireChargesCopies ties the reservation to what a request holds:
+// three copies of its record and the buffers of its streamed response.
 func TestAcquireChargesCopies(t *testing.T) {
-	if got, want := TunnelReservation(MaxTunnelRecordBytes), int64(3*MaxTunnelRecordBytes+4*MaxTunnelResponseBytes); got != want {
+	if got, want := TunnelReservation(MaxTunnelRecordBytes), int64(3*MaxTunnelRecordBytes+256<<10); got != want {
 		t.Fatalf("TunnelReservation(%d) = %d, want %d", MaxTunnelRecordBytes, got, want)
 	}
 	p := NewProxy(ProxyConfig{TunnelBudget: TunnelReservation(512) + TunnelReservation(0)})
@@ -612,7 +704,7 @@ func TestB8WorkloadBackendDigest(t *testing.T) {
 				var logs bytes.Buffer
 				f.proxy.log = slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
 				sealedHost := []types.HeaderField{{Name: "Host", Value: testHost}}
-				resp, err := f.proxy.Forward(outerRequest(testHost), types.TunnelRequest{Path: "/", Headers: sealedHost}, f.bound(t))
+				resp, err := forwardAll(f.proxy, outerRequest(testHost), types.TunnelRequest{Path: "/", Headers: sealedHost}, f.bound(t))
 				if err != nil || resp.Status != tc.want || !strings.Contains(string(resp.Body), tc.wantBody) {
 					t.Fatalf("Forward(/) = %d %q, %v, want %d %q, nil", resp.Status, resp.Body, err, tc.want, tc.wantBody)
 				}
@@ -663,7 +755,7 @@ func TestB9UnnamedRouter(t *testing.T) {
 				t.Fatalf("GET / = %d %q, want %d", w.Code, w.Body.String(), tc.want)
 			}
 			sealedHost := []types.HeaderField{{Name: "Host", Value: testHost}}
-			if resp, err := f.proxy.Forward(outerRequest(testHost), types.TunnelRequest{Path: "/", Headers: sealedHost}, f.bound(t)); err != nil || resp.Status != tc.want {
+			if resp, err := forwardAll(f.proxy, outerRequest(testHost), types.TunnelRequest{Path: "/", Headers: sealedHost}, f.bound(t)); err != nil || resp.Status != tc.want {
 				t.Fatalf("Forward(/) = %d, %v, want %d, nil", resp.Status, err, tc.want)
 			}
 			if tc.want != http.StatusOK {

@@ -612,9 +612,8 @@ than let you discover them:
   require GPU evidence at certificate issuance, so no positive GPU
   attestation reaches the relying party.
 
-- **The browser over-encryption channel does not stream.** Requests and
-  responses are buffered per envelope; responses over 32 MiB fail rather than
-  stream.
+- **Over-encrypted requests do not stream.** Each is buffered whole and
+  limited to 8 MiB. Responses stream.
 
 - **Operator key revocation requires a measured configuration change.**
   Update the TA's measured configuration and the client pins that bind it.

@@ -23,10 +23,9 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/fxamacker/cbor/v2"
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/credvolume"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/issuer"
@@ -61,7 +60,8 @@ func (c *testClock) Advance(d time.Duration) {
 
 // routedServer is a ta-attest server whose tunnel routes by a manifest,
 // with a workload backend "web" holding a named leaf from the mesh CA. Its
-// /big answers with bigResponseBytes.
+// /big answers with bigResponseBytes, and its /forever streams until the
+// request is cancelled, then reports on foreverEnded.
 type routedServer struct {
 	ts         *httptest.Server
 	proxy      *routing.Proxy
@@ -76,6 +76,10 @@ type routedServer struct {
 	keys       []*ecdsa.PublicKey
 	backend    string
 	lastHost   chan string
+	// lastPeer is the router leaf the backend last saw on its mesh connection.
+	lastPeer atomic.Pointer[x509.Certificate]
+	// foreverEnded receives once per /forever request the backend stopped.
+	foreverEnded chan struct{}
 }
 
 const bigResponseBytes = 24 << 20
@@ -88,13 +92,26 @@ func newRoutedServer(t *testing.T, opts ...func(*routing.ProxyConfig, *Config)) 
 		t.Fatal(err)
 	}
 	routerLeaf := namedLeaf(t, ca, "router")
-	rs := &routedServer{clock: &testClock{now: time.Now()}, lastHost: make(chan string, 16)}
+	rs := &routedServer{clock: &testClock{now: time.Now()}, lastHost: make(chan string, 16), foreverEnded: make(chan struct{}, 1)}
 
 	backend := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/big" {
+		switch r.URL.Path {
+		case "/big":
 			_, _ = w.Write(make([]byte, bigResponseBytes))
 			return
+		case "/forever":
+			defer func() { rs.foreverEnded <- struct{}{} }()
+			rc := http.NewResponseController(w)
+			for r.Context().Err() == nil {
+				if _, err := io.WriteString(w, "data: tick\n\n"); err != nil {
+					return
+				}
+				_ = rc.Flush()
+				time.Sleep(10 * time.Millisecond)
+			}
+			return
 		}
+		rs.lastPeer.Store(testutil.MeshPeer(r))
 		rs.lastHost <- r.Host
 		_, _ = io.WriteString(w, "web saw "+r.RequestURI)
 	}))
@@ -158,7 +175,8 @@ func namedLeaf(t *testing.T, ca *issuer.CA, workload string) tls.Certificate {
 	return namedLeafUnder(t, ca, workload, bytes.Repeat([]byte{0x42}, 32))
 }
 
-// namedLeafUnder is namedLeaf stamped under allowlist digest.
+// namedLeafUnder is namedLeaf stamped under allowlist digest; an empty
+// workload stamps nothing.
 func namedLeafUnder(t *testing.T, ca *issuer.CA, workload string, digest []byte) tls.Certificate {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -173,9 +191,11 @@ func namedLeafUnder(t *testing.T, ca *issuer.CA, workload string, digest []byte)
 	if err != nil {
 		t.Fatal(err)
 	}
-	certPEM, _, _, err := ca.SignCSR(issuer.SignCSRParams{CSR: csr, TTL: 30 * time.Minute, SandboxID: testSandboxID, MatchedWorkload: &armtls.MatchedWorkload{
-		Name: workload, AllowlistVersion: "1", AllowlistDigest: digest,
-	}})
+	params := issuer.SignCSRParams{CSR: csr, TTL: 30 * time.Minute, SandboxID: testSandboxID}
+	if workload != "" {
+		params.MatchedWorkload = &armtls.MatchedWorkload{Name: workload, AllowlistVersion: "1", AllowlistDigest: digest}
+	}
+	certPEM, _, _, err := ca.SignCSR(params)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -250,6 +270,21 @@ func publishLeaf(t *testing.T, dir string, leaf tls.Certificate, ca *issuer.CA) 
 // apply signs a manifest routing app.example to the web backend.
 func (rs *routedServer) apply(t *testing.T, revision uint64, maxAge time.Duration) {
 	t.Helper()
+	manifest := rs.manifest(t, revision, maxAge)
+	auth, err := rs.signer.Authorization(http.MethodPut, routes.Path, manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := routes.Envelope{Manifest: manifest, Token: strings.TrimPrefix(auth, "Bearer ")}
+	if _, err := rs.state.Accept(env, rs.keys); err != nil {
+		t.Fatalf("Accept(revision %d) = %v, want nil", revision, err)
+	}
+	rs.env = env
+}
+
+// manifest is the manifest apply signs.
+func (rs *routedServer) manifest(t *testing.T, revision uint64, maxAge time.Duration) []byte {
+	t.Helper()
 	manifest, err := json.Marshal(map[string]any{
 		"schema":        routes.Schema,
 		"revision":      revision,
@@ -262,15 +297,7 @@ func (rs *routedServer) apply(t *testing.T, revision uint64, maxAge time.Duratio
 	if err != nil {
 		t.Fatal(err)
 	}
-	auth, err := rs.signer.Authorization(http.MethodPut, routes.Path, manifest)
-	if err != nil {
-		t.Fatal(err)
-	}
-	env := routes.Envelope{Manifest: manifest, Token: strings.TrimPrefix(auth, "Bearer ")}
-	if _, err := rs.state.Accept(env, rs.keys); err != nil {
-		t.Fatalf("Accept(revision %d) = %v, want nil", revision, err)
-	}
-	rs.env = env
+	return manifest
 }
 
 // handshakeCodes returns the error code each attested handshake answers with,
@@ -378,17 +405,12 @@ func TestTunnelStalledClientFreesBudget(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			rs := newRoutedServer(t, func(p *routing.ProxyConfig, s *Config) {
-				p.TunnelBudget = oneRequestBudget
+				p.TunnelBudget = oneSmallRequestBudget
 				s.TunnelIOTimeout = 2 * time.Second
 			})
 			rs.apply(t, 1, time.Hour)
 			channel, sessionID := establishSession(t, rs.ts.URL, make([]byte, 32))
-			plain, _ := cbor.Marshal(types.TunnelRequest{Method: "GET", Path: "/big", Headers: []types.HeaderField{host}})
-			rec, err := channel.SealRequest(plain)
-			if err != nil {
-				t.Fatal(err)
-			}
-			recBody, _ := cbor.Marshal(rec)
+			recBody := sealTunnelRequest(t, channel, types.TunnelRequest{Method: "GET", Path: "/big", Headers: []types.HeaderField{host}}).Body
 			conn, err := net.Dial("tcp", rs.ts.Listener.Addr().String())
 			if err != nil {
 				t.Fatal(err)
@@ -428,6 +450,48 @@ func TestTunnelStalledClientFreesBudget(t *testing.T) {
 	}
 }
 
+// TestTunnelClientDisconnectStopsTheBackend: a client that leaves mid-stream
+// stops the backend exchange and frees its tunnel budget well before the I/O
+// timeout, though the backend would stream forever.
+func TestTunnelClientDisconnectStopsTheBackend(t *testing.T) {
+	host := types.HeaderField{Name: "Host", Value: "app.example"}
+	rs := newRoutedServer(t, func(p *routing.ProxyConfig, s *Config) {
+		p.TunnelBudget = oneSmallRequestBudget
+		s.TunnelIOTimeout = time.Minute
+	})
+	rs.apply(t, 1, time.Hour)
+	holder, sessionID := establishSession(t, rs.ts.URL, make([]byte, 32))
+	sealed := sealTunnelRequest(t, holder, types.TunnelRequest{Method: "GET", Path: "/forever", Headers: []types.HeaderField{host}})
+	httpResp := postTunnelBody(t, rs.ts.URL, sessionID, sealed.Body)
+	_, rest, err := sealed.OpenResponse(httpResp.Body)
+	if err != nil {
+		t.Fatalf("OpenResponse() = %v", err)
+	}
+	if _, err := io.ReadFull(rest, make([]byte, 1)); err != nil {
+		t.Fatalf("first body byte = %v, want the stream started", err)
+	}
+
+	httpResp.Body.Close()
+
+	select {
+	case <-rs.foreverEnded:
+	case <-time.After(10 * time.Second):
+		t.Fatal("backend still streaming after the client left")
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		resp := postSealedTunnel(t, rs.ts.URL, holder, sessionID, types.TunnelRequest{Method: "GET", Path: "/", Headers: []types.HeaderField{host}})
+		resp.Body.Close()
+		if resp.StatusCode == http.StatusOK {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("tunnel after the client left = %d, want 200 once its budget is freed", resp.StatusCode)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
 // slowReader hands out at most 32 KiB per Read, after a pause.
 type slowReader struct{ r io.Reader }
 
@@ -444,53 +508,30 @@ func TestTunnelSlowClientGetsWholeResponse(t *testing.T) {
 	rs := newRoutedServer(t, func(_ *routing.ProxyConfig, s *Config) { s.TunnelIOTimeout = timeout })
 	rs.apply(t, 1, time.Hour)
 	channel, sessionID := establishSession(t, rs.ts.URL, make([]byte, 32))
-	plain, _ := cbor.Marshal(types.TunnelRequest{Method: "GET", Path: "/big", Headers: []types.HeaderField{{Name: "Host", Value: "app.example"}}})
-	rec, err := channel.SealRequest(plain)
-	if err != nil {
-		t.Fatal(err)
-	}
-	recBody, _ := cbor.Marshal(rec)
-	req, _ := http.NewRequest(http.MethodPost, rs.ts.URL+"/.well-known/c8s/tunnel", bytes.NewReader(recBody))
-	req.Header.Set("X-C8s-Session", sessionID)
-	req.Header.Set("Content-Type", "application/cbor")
+	sealed := sealTunnelRequest(t, channel, types.TunnelRequest{Method: "GET", Path: "/big", Headers: []types.HeaderField{{Name: "Host", Value: "app.example"}}})
 	start := time.Now()
-	httpResp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
+	httpResp := postTunnelBody(t, rs.ts.URL, sessionID, sealed.Body)
 	defer httpResp.Body.Close()
-	sealed, err := io.ReadAll(slowReader{httpResp.Body})
-	if err != nil {
-		t.Fatalf("slow read of the sealed response after %d bytes: %v", len(sealed), err)
-	}
+	resp := openTunnelReply(t, sealed, slowReader{httpResp.Body})
 	if elapsed := time.Since(start); elapsed < 2*timeout {
 		t.Fatalf("slow read took %v, want over %v for the test to mean anything", elapsed, 2*timeout)
-	}
-	var out overenc.Record
-	if err := cbor.Unmarshal(sealed, &out); err != nil {
-		t.Fatal(err)
-	}
-	respCBOR, err := channel.OpenResponse(out, rec.Seq)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var resp types.TunnelResponse
-	if err := cbor.Unmarshal(respCBOR, &resp); err != nil {
-		t.Fatal(err)
 	}
 	if resp.Status != http.StatusOK || len(resp.Body) != bigResponseBytes {
 		t.Fatalf("slowly read tunnel GET /big = %d with %d bytes, want 200 with %d", resp.Status, len(resp.Body), bigResponseBytes)
 	}
 }
 
-// oneRequestBudget admits one tunnelled request at a time.
-const oneRequestBudget = 3*tunnelBodyLimit + 4*routing.MaxTunnelResponseBytes
+// oneRequestBudget covers one full-size tunnelled request.
+var oneRequestBudget = routing.TunnelReservation(tunnelBodyLimit)
+
+// oneSmallRequestBudget admits one tunnelled request of up to 1 KiB at a time.
+var oneSmallRequestBudget = routing.TunnelReservation(1 << 10)
 
 // TestTunnelBudgetNeedsSession: a request naming no live session, or
 // declaring an oversized record, is refused before it reads the body, so a
 // slow sender holds no budget while a session's request gets through.
 func TestTunnelBudgetNeedsSession(t *testing.T) {
-	rs := newRoutedServer(t, func(p *routing.ProxyConfig, _ *Config) { p.TunnelBudget = oneRequestBudget })
+	rs := newRoutedServer(t, func(p *routing.ProxyConfig, _ *Config) { p.TunnelBudget = oneSmallRequestBudget })
 	rs.apply(t, 1, time.Hour)
 	channel, sessionID := establishSession(t, rs.ts.URL, make([]byte, 32))
 	tests := []struct {

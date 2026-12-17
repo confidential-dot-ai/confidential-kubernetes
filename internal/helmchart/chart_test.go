@@ -1714,16 +1714,22 @@ func TestChartRendersRouterAttestSidecar(t *testing.T) {
 	}
 
 	// The protocol endpoints take 16k bodies. Tunnel records up to 8 MiB
-	// spill to a sized tmpfs, capped per client address only.
+	// spill to a sized tmpfs, capped per client address only. Tunnel
+	// responses stream; the protocol endpoints' are buffered.
 	cfg := renderedRouterNginxConfig(t, out)
 	protocol := cfg.location(t, "prefix", "/.well-known/c8s/")
 	tunnel := cfg.location(t, "exact", "/.well-known/c8s/tunnel")
-	for _, loc := range []*nginxBlock{protocol, tunnel} {
-		for _, name := range []string{"proxy_buffering", "proxy_request_buffering"} {
-			if got := loc.directives[name]; len(got) != 1 || !slices.Equal(got[0], []string{"on"}) {
-				t.Fatalf("%s = %v, want exactly on", name, got)
+	for loc, want := range map[*nginxBlock]map[string]string{
+		protocol: {"proxy_buffering": "on", "proxy_request_buffering": "on"},
+		tunnel:   {"proxy_buffering": "off", "proxy_request_buffering": "on", "proxy_http_version": "1.1"},
+	} {
+		for name, value := range want {
+			if got := loc.directives[name]; len(got) != 1 || !slices.Equal(got[0], []string{value}) {
+				t.Fatalf("%s = %v, want exactly %s", name, got, value)
 			}
 		}
+	}
+	for _, loc := range []*nginxBlock{protocol, tunnel} {
 		loc.assertDirective(t, "proxy_pass", "http://127.0.0.1:8800")
 		loc.assertDirective(t, "proxy_max_temp_file_size", "0")
 		loc.assertDirective(t, "proxy_read_timeout", "3630s")
@@ -1899,6 +1905,63 @@ func TestChartRefusesUnpinnedTA(t *testing.T) {
 				t.Fatalf("validation kind = %q, want %s\n%s", got, tc.want, out)
 			}
 		})
+	}
+}
+
+// TestRouterIsOneReplica: relayed tunnel traffic and peer tag queries grow
+// with router replicas, so each chart runs one, plus one surge pod in a roll.
+// See docs/routes-evidence.md#relay-between-replicas.
+func TestRouterIsOneReplica(t *testing.T) {
+	t.Parallel()
+	t.Run("cloud", func(t *testing.T) {
+		t.Parallel()
+		out, err := helmTemplateRouter(t)
+		if err != nil {
+			t.Fatalf("helm template: %v\n%s", err, out)
+		}
+		assertOneRouterReplica(t, renderedDeployment(t, out, "c8s-router"))
+	})
+	t.Run("worker rolling update", func(t *testing.T) {
+		t.Parallel()
+		out, err := helmTemplateWorker(t, "--set", "router.rollingUpdate=true")
+		if err != nil {
+			t.Fatalf("helm template: %v\n%s", err, out)
+		}
+		router := renderedDeployment(t, out, "c8s-router")
+		assertOneRouterReplica(t, router)
+		assertOneRouterSurgePod(t, router)
+	})
+	t.Run("worker node ports", func(t *testing.T) {
+		t.Parallel()
+		out, err := helmTemplateWorker(t,
+			"--set-string", "router.nodePorts.revision=r2",
+			"--set", "router.nodePorts.https=30443,router.nodePorts.acme=30080,router.nodePorts.candidate=30444",
+		)
+		if err != nil {
+			t.Fatalf("helm template: %v\n%s", err, out)
+		}
+		router := renderedDeployment(t, out, "c8s-router")
+		assertOneRouterReplica(t, router)
+		assertOneRouterSurgePod(t, router)
+	})
+}
+
+func assertOneRouterReplica(t *testing.T, router appsv1.Deployment) {
+	t.Helper()
+	replicas := router.Spec.Replicas
+	if replicas == nil {
+		t.Fatal("router replicas unset, want 1")
+	}
+	if *replicas != 1 {
+		t.Fatalf("router replicas = %d, want 1", *replicas)
+	}
+}
+
+func assertOneRouterSurgePod(t *testing.T, router appsv1.Deployment) {
+	t.Helper()
+	rolling := router.Spec.Strategy.RollingUpdate
+	if rolling == nil || rolling.MaxSurge == nil || rolling.MaxSurge.String() != "1" {
+		t.Fatalf("router rolling update = %+v, want maxSurge 1", rolling)
 	}
 }
 

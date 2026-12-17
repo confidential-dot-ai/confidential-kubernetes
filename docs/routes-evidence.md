@@ -39,31 +39,33 @@ catches each:
   pinning the digest sees the stamp missing and fails closed. A write takes
   effect on nodes only after router certificates have rolled over under it
   ([allowlist-and-capabilities.md](allowlist-and-capabilities.md#refresh-and-anti-rollback)),
-  so sessions bound to the old digest get `router_digest_changed` before any
+  so requests held to the old digest get `router_digest_changed` before any
   node runs code it admits. Requests in flight or queued at that moment can
   still reach the new code.
 - **Post-handshake update.** A manifest applied after the handshake, or a
-  router leaf renewed under another allowlist digest, does not route the
-  session — [Session binding](#session-binding).
+  router leaf renewed under another allowlist digest, routes no request the
+  client did not verify it for — [Session binding](#session-binding).
 
 ## Session binding
 
 A handshake binds the route digest it reported and the router's own allowlist
-digest, empty while the router's leaf carries no stamp; the session routes by
-those two and nothing else — attest-pq by its session id, attest-lb by the
-public connection the front door names in `X-C8s-Connection`. A handshake that
+digest, empty while the router's leaf carries no stamp — attest-pq by its
+session id, attest-lb by the public connection the front door names in
+`X-C8s-Connection`. An attest-lb connection routes by those two and nothing
+else; an attest-pq request routes by them unless it names others. A handshake that
 reaches `ta-attest` without that header binds nothing.
 
 `ta-attest` then refuses that session's requests with 503 rather than forward
 them: `route_digest_changed` once another manifest is applied,
 `router_digest_changed` once the router's leaf renewed under another allowlist
 digest, and `binding_expired` once an attest-lb connection has carried no
-request for two minutes. The client attests again: the first refusal ends an
-attest-pq session, whose later requests get 401 `channel_error`, while an
-attest-lb connection keeps answering 503. Each bound request reads the published
+request for two minutes. An attest-lb connection keeps answering 503 and its
+client attests again. An attest-pq session stays: its refusal is sealed and
+carries what changed, and its requests may name the digests they hold to
+([Continue across a change](#continue-across-a-change)). Each bound request reads the published
 router credential before forwarding, including when reusing a backend connection.
 An unreadable credential blocks forwarding with 502 while retaining the binding;
-an attest-pq request receives that 502 inside its encrypted response. The check
+an attest-pq request receives that 502 inside its sealed response. The check
 runs as a request is admitted, so a response already streaming runs to its end.
 
 A client that attests on one connection and forwards on others can send
@@ -97,8 +99,218 @@ retrying. `binding_unavailable` means the router's leaf is renewing, or, when
 its stamp does not parse, that no handshake succeeds until the leaf is
 replaced.
 
-A routed request is refused with the bare code as a plain-text body; the
-handshake and tunnel endpoints return the JSON error envelope.
+A routed request is refused with the bare code as a plain-text body. The
+handshake endpoints, and the tunnel endpoint for a request that did not
+authenticate, return the JSON error envelope, except for a rate-limit 429
+(plain text) and errors nginx answers itself, such as 413, 500, 502 and 504
+(its own page). When the body is not the envelope, act on the status. A tunnel
+answer with 200 and `application/octet-stream` is sealed: open it to learn
+whether it is a refusal ([the tunnel's answers](#the-attest-pq-tunnel)).
+
+## The attest-pq tunnel
+
+An attest-pq handshake derives two session secrets from the X-Wing shared
+secret, with the transcript as the HKDF salt: a request secret, and the
+exporter the router forwards to backends as `X-C8s-Exporter`. A holder is
+anyone with the session ID and the request secret. The client that ran the
+handshake may hand both to other senders, such as stateless workers behind a
+router that attests once. Every holder can read and forge all of the session's
+traffic, and the router cannot tell holders apart, so share a session only
+with senders you trust as yourself.
+
+A holder sends each request to `POST /.well-known/c8s/tunnel` with the session
+ID in `X-C8s-Session` and `Content-Type: application/octet-stream`. A request
+carries a fresh random request ID and the holder's clock in whole seconds, and
+is sealed under a key derived from the request secret, that ID and that
+timestamp. Its plaintext is a CBOR map: `method` and `path` (text), `headers`
+(`[name, value]` pairs of text), `body` (bytes), and the optional
+`expect_route` and `expect_router` ([Continue across a
+change](#continue-across-a-change)). A map that repeats a key or gives one of
+these members another type is refused; members the router does not know are
+ignored.
+
+A replica relaying a request to its owner first checks the declared size and
+its own in-flight bounds. The owner checks a request in this order: it names a
+live session on this replica; the tunnel's in-flight bounds; its size; it
+authenticates; its
+plaintext is well formed; its replay check, which accepts it; the digests it
+holds to. A request refused before it authenticates gets an unsealed JSON
+error. From then on every answer is sealed under the request's response key
+with HTTP 200, a refusal included, so the host in between can neither forge a
+refusal nor make a holder believe a request was refused.
+
+The replay check refuses, in this order, a request ID the session accepted
+before (`request_replayed`), a timestamp 120 seconds or more behind the newest
+the session accepted (`request_expired`), a timestamp more than 60 seconds
+ahead of the router's clock (`clock_skew`), and a request that would take the
+session past the request IDs it may remember (`tunnel_busy`). Holders share no
+counter, but their clocks should agree with each other and with the router's
+within those bounds. A refused request changes nothing. An accepted one is
+recorded before it is routed, and no later failure undoes that.
+
+A request is one sealed record: the router forwards it only once all of it has
+arrived, so requests do not stream. The response streams. The router seals the
+backend's status and headers as the first frame, then each piece of the body as
+the backend sends it, and marks the last frame final. Frames are not padded:
+their sizes show anyone on the path how much the backend sent at a time, such
+as each server-sent event's length. A response that ends
+without a final frame was cut short, by the backend, the connection, or the
+router itself (once `--backend-timeout` passes, even while data flows, or once
+the reader stalls for `--tunnel-io-timeout`), and the holder reports it as
+truncated even after it delivered earlier bytes. Server-sent events pass
+through as they are sent. The tunnel drops response trailers. A backend head
+too large for one frame, or whose status is outside 100 to 999, is sealed as
+the router's own 502 `backend error`.
+
+A session lives in the memory of the router replica that ran its handshake,
+its owner. Only an accepted request restarts its idle timeout; its maximum age
+counts from the handshake. The attest-pq bundle states both, in seconds, as
+`session_idle_ttl` and `session_max_age`. A holder that received the session
+from another sees neither the handshake nor the other holders' requests: it
+discards the session at most `session_max_age` after it received it, and a 401
+`channel_error` before then is the session's normal end. Once it ended, a
+request gets 401
+`channel_error` and the holder attests again. A session also ends when its
+owner stops. A replica that remembers as many request IDs as it
+may admits a client under its share by ending one session of the client that
+holds the most: the one remembering the most IDs. A share is never less than
+one session's full window, so a client's one session is never ended for
+another client; that session's holders get 401 `channel_error` on their next
+request, and the refused newcomer gets `tunnel_busy`. One session's rate is
+bounded; a sender that needs more holds several sessions.
+
+Unsealed errors, for a request that did not authenticate:
+
+| Status and code | Meaning |
+|---|---|
+| 401 `channel_error` | No live session on any replica, its owner has not answered for 30 s, or its owner's mesh leaf names another workload than the answering replica's, as during a rollout that changes the router: attest again. |
+| 400 `channel_error` | The request fails authentication. |
+| 413 | The request is over 8 MiB. nginx refuses it with its own page, without the JSON envelope, whether or not it declares its length: act on the status. |
+| 429 | The session's rate (200 requests a second, bursts of 400) or its client's (400 a second, bursts of 800) is spent. The body is plain text. Says nothing about whether the request was accepted: back off, then send the same sealed bytes again, which get `request_replayed` if the router had accepted them, or seal it again only if repeating it is safe. |
+| 502 `relay_failed` | The connection to the session's owner broke after the relaying replica began sending the request and before the answer began. The request may have run: seal it again under a new request ID only if repeating it is safe. |
+| 503 `tunnel_busy` | The session's owner cannot be reached, or its tag is not known yet because a replica or the replica lookup has failed to answer for less than 30 s; or the client address has 64 tunnel requests open, a streamed response holding its slot until it ends; or the replica's tunnel budget, or one client's share of it (a quarter, but at least one full-size request), is spent. Says nothing about whether the request was accepted: back off, then send the same sealed bytes again, which get `request_replayed` if the router had accepted them, or seal it again only if repeating it is safe. |
+
+### Sealed refusals
+
+A refusal is a sealed response of one frame, frame 0 marked final, whose CBOR
+map has `status` and `error` (the code) and no `headers`. No other sealed
+response has `error`: a backend's answer, and the 400, 404 and 502 the router
+seals itself when it cannot route a request, keep the response form.
+
+| `status` | `error` | Extra members | Meaning |
+|---|---|---|---|
+| 400 | `channel_error` | | The plaintext is not a well-formed request. |
+| 401 | `channel_error` | | The session ended after the request authenticated: attest again. |
+| 400 | `request_replayed` | | An earlier copy of this request was accepted; its response is lost. |
+| 400 | `request_expired` | | The timestamp trails the window. Says nothing about an earlier copy. |
+| 400 | `clock_skew` | `time`: the router's clock in Unix seconds | The timestamp leads the router's clock. |
+| 503 | `tunnel_busy` | | The session remembers as many request IDs as it may; or the replica does, and the session's client holds its share of them or no other client holds more than its share. Back off and retry. |
+| 503 | `route_digest_changed` | `route_digest`: the applied route digest | The request holds to another route digest. The session stays. |
+| 503 | `router_digest_changed` | `ta_cert_pem`: the router's mesh leaf and mesh CA, as in the bundle | The request holds to another router digest. The session stays. |
+
+### What a holder concludes
+
+- An answer that is not sealed says nothing about whether the request was
+  accepted.
+- To repeat a request that must not run twice, send the same sealed bytes
+  again; never seal it again. The repeat gets the response, `request_replayed`
+  (an earlier copy was accepted and its response is lost), or `request_expired`
+  (which says nothing about an earlier copy).
+- A request sealed again is a new request, and the earlier one can still be
+  delivered. After a digest refusal the earlier request is recorded and will
+  not be routed, so sealing it again is safe, except for a request HTTP lets
+  the router resend (GET, HEAD, OPTIONS, TRACE, or one with an
+  `Idempotency-Key` or `X-Idempotency-Key` header): that one may have reached
+  the backend once before the refusal. After anything else, seal again only
+  when the request may run twice.
+- On `clock_skew` a holder may correct its timestamps by `time`.
+- 401 `channel_error`, sealed or not, ends the session for the holder. Digest
+  refusals do not.
+
+### Continue across a change
+
+A request without `expect_route` holds to the route digest its session bound at
+the handshake; with it, to any of the 1 to 8 digests (32 bytes each) it lists.
+`expect_router` does the same for the router digest, the allowlist digest of
+the router's stamp: 1 to 8 byte strings, an empty one naming a router without
+a stamp. A router whose stamp does not parse matches no digest a request
+names. The router compares the route digest first, without reading
+credentials, then reads its published credential and compares the router
+digest. Before it refuses, it retires the workload-backend connections of a
+replaced router digest, and it sends a request to a workload backend only over
+a connection established under the router digest the request holds to. A leaf
+renewed under the same digest retires no connection, and address backends
+keep one pool across router digests, so their connections can outlive a
+renewal. A renewal between the check and the dial routes the request again
+under the new digest if the request names it.
+
+A holder names only digests it, or the client it got the session from,
+verified: a route digest as at the handshake (a pinned digest, or the
+published manifest under pinned operator keys), and a router digest from the
+stamp on a refusal's `ta_cert_pem` exactly as from the bundle's. After a
+digest refusal the holder verifies the new value, then names it in its next
+requests on the same session.
+
+To change routes or the allowlist with no refusal at all:
+
+1. Publish the next manifest or allowlist before it applies.
+2. Have clients verify it and name both the current and the next digest.
+3. Apply it.
+
+To undo a change, follow the same steps with the earlier content. A manifest
+needs a revision above the one it replaces, so its digest is new; an allowlist
+written again has its earlier digest.
+
+For routes, write the next manifest with a future `notBefore`: routers stage
+it until then, and clients read it from the Trust Authority with
+`c8s routes show`. An allowlist write reaches the router's stamp within one
+router certificate lifetime (`--router-cert-ttl`), so the operator gives
+clients the next allowlist digest, the SHA-256 of its canonical bytes, out of
+band before the write.
+
+The wire format is the [`pkg/overenc`](../pkg/overenc/) package's, pinned by
+its golden vectors under `testdata/`. A client built for the earlier record
+layer gets 400 `channel_error` on every tunnel request and needs the matching
+c8s-verify-js release.
+
+### Relay between replicas
+
+Any replica takes a tunnel request for any session. The session ID starts with
+4 bytes, the tag its owner picked at start. A replica that does not hold the
+session passes the request, still sealed, to the replica with that tag over the
+mesh, and streams the owner's answer back unchanged. It relays only to a peer
+whose mesh leaf names the same workload as its own, and relays nothing while
+its own names none. The owner applies every
+check to the relayed request as to one it received itself, so holders need no
+stickiness to one replica. The relaying replica meters the request only by its
+client's rate; the owner meters it by both the session's and the client's. A
+413 or 429 may come from either replica.
+
+The relay's cost grows with the number of replicas, N:
+
+- Data plane: a relayed request takes one extra hop, never more, since only
+  the owner answers it. With requests spread evenly, (N-1)/N of them take it.
+  The sealed body and the streamed answer then cross two replicas, count
+  against both replicas' tunnel budgets, and use a new mesh connection.
+- Control plane: every 10 s each replica resolves the relay Service and asks
+  every other replica for its tag, each over a new mesh connection: N(N-1)
+  queries per round. A request naming a tag no known replica has starts a
+  round early, at most once a second per replica. The replica reads the tag
+  from the session ID before it authenticates the request, so any client can
+  force those rounds. One round asks at most 64 replicas.
+
+Both charts run one router replica. A rolling update of the worker chart
+(`router.rollingUpdate` or `router.nodePorts`) adds one surge pod while it runs,
+so at most two replicas relay, and only during the roll. A chart test enforces
+both bounds.
+
+A relaying replica holds none of the session's secrets: it can drop, delay or
+misdirect a request, but cannot read or change it. Any mesh member that reaches
+a router pod's relay port can submit sealed requests under any client address.
+That address decides which client's limits the request counts against, and it
+reaches the backend in `X-Real-IP` and `X-Forwarded-For`: client address
+headers are metadata the host can forge on any path. The sealed request itself
+stays protected.
 
 ## The route digest
 
@@ -134,8 +346,8 @@ SHA-384( LP("c8s/attest-lb/v1") || LP(mode) || LP(nonce) ||
   router's ciphertext; X-Wing is the post-quantum KEM attest-pq uses.
 - `mode` is the front-door mode the router committed to
   ([operator.md](operator.md)). The attest-pq domain string `c8s-verify/v1` is
-  shared with the HKDF labels and the tunnel tags, and the attest-pq
-  transcript is also the HKDF salt.
+  shared with the exporter's HKDF label, and the attest-pq transcript is also
+  the HKDF salt ([The attest-pq tunnel](#the-attest-pq-tunnel)).
 - There is no negotiation. The bundle's `version` carries the binding id, and a
   client rejects any other value.
 - The bundle also carries `route_digest` in hex. A client may recompute the

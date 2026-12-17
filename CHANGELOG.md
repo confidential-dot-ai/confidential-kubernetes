@@ -9,6 +9,31 @@ changes from the commit history between their tags.
 
 ## [Unreleased]
 
+### Changed
+- **Breaking:** the attest-pq tunnel uses a new record layer. Any sender
+  holding a session's ID and request secret can use the session, each request
+  carries a random ID and a timestamp, and responses stream frame by frame. A
+  replayed request gets 400 `request_replayed`. Clients on the earlier record
+  layer get 400 `channel_error` and need the matching c8s-verify-js release
+  ([docs/routes-evidence.md](docs/routes-evidence.md#the-attest-pq-tunnel)).
+- The router's nginx passes tunnel responses on unbuffered.
+- **Breaking:** the attest-pq tunnel seals every answer to a request that
+  authenticated, refusals included, as HTTP 200. A request's key is salted
+  with its timestamp, its plaintext is decoded strictly, and it is refused
+  with `request_expired` behind the replay window and `clock_skew` more than
+  60 s ahead of the router's clock
+  ([docs/routes-evidence.md](docs/routes-evidence.md#sealed-refusals)).
+- A route or router digest change no longer ends an attest-pq session. A
+  request may name the digests it holds to, so clients can continue across a
+  change, or avoid the refusal by naming the next digest first
+  ([docs/routes-evidence.md](docs/routes-evidence.md#continue-across-a-change)).
+- The attest-pq bundle states `session_idle_ttl` and `session_max_age`, and
+  `ta-attest` refuses a `--session-max-age` above 24 h.
+- A session ID starts with a tag naming the router replica that issued it, and
+  any replica relays a tunnel request to that replica. A relay that breaks
+  after sending begins gets 502 `relay_failed`; the request may have run
+  ([docs/routes-evidence.md](docs/routes-evidence.md#relay-between-replicas)).
+
 ### Removed
 - **Breaking:** `pkg/allowlist` removes the unused `Workload.HostIndependent`
   method, which does not have a direct replacement. Use `PinnedForGrant` for
