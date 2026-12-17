@@ -605,6 +605,37 @@ OUT="$(kubectl apply -f "$WORKDIR/bad-hostnet.yaml" 2>&1 || true)"
 echo "$OUT" | grep -q "must not set hostNetwork" || fail "hostNetwork tenant pod not rejected: $OUT"
 pass "hostNetwork tenant pod rejected at admission"
 
+log "ResourceQuota admission"
+kubectl create namespace quota-test >/dev/null
+kubectl -n quota-test create quota compute --hard=requests.cpu=2,requests.memory=2Gi,limits.cpu=4,limits.memory=4Gi >/dev/null
+for _ in $(seq 1 30); do
+    [ -n "$(kubectl -n quota-test get resourcequota compute -o jsonpath='{.status.hard.limits\.cpu}')" ] && break
+    sleep 1
+done
+[ -n "$(kubectl -n quota-test get resourcequota compute -o jsonpath='{.status.hard.limits\.cpu}')" ] \
+    || fail "ResourceQuota status.hard never populated"
+kubectl create -f - -o json >"$WORKDIR/quota-pod.json" 2>"$WORKDIR/quota-pod.err" <<EOF \
+    || fail "mutated pod rejected under ResourceQuota: $(cat "$WORKDIR/quota-pod.err")"
+apiVersion: v1
+kind: Pod
+metadata:
+  name: quota-check
+  namespace: quota-test
+  annotations: {confidential.ai/cw: quota-check, confidential.ai/c8s-secrets: DB=/api/db, confidential.ai/c8s-volumes: weights=/tenant-a/volumes/weights}
+spec:
+  securityContext: {runAsNonRoot: true, runAsUser: 1000, seccompProfile: {type: RuntimeDefault}}
+  containers:
+    - name: app
+      image: $WORKLOAD_IMAGE
+      resources: {requests: {cpu: 50m, memory: 64Mi}, limits: {cpu: 100m, memory: 128Mi}}
+      securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+EOF
+python3 -c 'import json,sys; cs={c["name"] for c in json.load(open(sys.argv[1]))["spec"].get("initContainers",[])}; assert {"c8s-mesh","c8s-cert","c8s-cert-wait","c8s-secret","c8s-volume"}.issubset(cs), cs' "$WORKDIR/quota-pod.json" \
+    || fail "quota-bound pod missing injected sidecars"
+kubectl -n quota-test delete pod quota-check --force --grace-period=0 >/dev/null 2>&1 || true
+kubectl delete namespace quota-test --wait=false >/dev/null
+pass "mutated pod with all injected sidecars admitted under ResourceQuota without LimitRange"
+
 log "Dynamic provisioning (issue #210)"
 # kind's default class is local-path, the node cluster's shape: the provisioner's
 # hostPath helper runs in VAP-exempt local-path-storage. If the exemption

@@ -449,3 +449,43 @@ func TestValidatorEnforcesReleaseSidecarReadiness(t *testing.T) {
 		})
 	}
 }
+
+func overrideSidecarResources(pod *corev1.Pod, resources corev1.ResourceRequirements) {
+	for i := range pod.Spec.InitContainers {
+		if workloadclaims.IsInjectedContainerName(pod.Spec.InitContainers[i].Name) {
+			pod.Spec.InitContainers[i].Resources = *resources.DeepCopy()
+		}
+	}
+}
+
+func marshalPod(t *testing.T, pod *corev1.Pod) []byte {
+	t.Helper()
+	raw, err := json.Marshal(pod)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+func TestValidatorAllowsAlteredSidecarResources(t *testing.T) {
+	m, v := meshHandlers(t, meshConfig())
+	pod := podWithApp()
+	pod.Annotations = map[string]string{
+		AnnotationWorkload: "api",
+		AnnotationSecrets:  "token=/store/token",
+		AnnotationVolumes:  "weights=/store/weights",
+	}
+	stored := defaulted(admit(t, m, pod, "tenant"))
+	override := sidecarResources("50m", "64Mi", "1", "512Mi")
+
+	created := stored.DeepCopy()
+	overrideSidecarResources(created, override)
+	if resp := validate(t, v, created, "tenant"); !resp.Allowed {
+		t.Fatalf("validator denied CREATE with overridden sidecar resources: %+v", resp.Result)
+	}
+
+	req := podUpdateRequest("tenant", marshalPod(t, stored), marshalPod(t, created))
+	if resp := v.Handle(context.Background(), req); !resp.Allowed {
+		t.Fatalf("validator denied UPDATE with resized sidecar resources: %+v", resp.Result)
+	}
+}
