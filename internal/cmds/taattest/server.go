@@ -1015,7 +1015,10 @@ func (s *Server) handleTunnel(w http.ResponseWriter, r *http.Request) {
 	// wire. The write deadline would otherwise outlive this request on a
 	// kept-alive connection; net/http resets the read deadline itself.
 	defer func() {
-		// A failed flush has no one left to tell.
+		// A slow upload may have outlived the first write deadline, and an
+		// unsealed refusal is written only now. A failed flush has no one
+		// left to tell.
+		_ = rc.SetWriteDeadline(s.tunnelIODeadline())
 		_ = rc.Flush()
 		_ = rc.SetWriteDeadline(time.Time{})
 	}()
