@@ -344,6 +344,47 @@ func TestTunnelRoutesAcrossARenewalBeforeTheDial(t *testing.T) {
 	}
 }
 
+// TestTunnelGivesUpOnARouterLeafThatKeepsRenewing: a request whose router
+// leaf renews before every dial ends unsent after renewalAttempts tries.
+func TestTunnelGivesUpOnARouterLeafThatKeepsRenewing(t *testing.T) {
+	f := newFixture(t)
+	web := startBackend(t, "web", issueLeaf(t, f.mesh, "web"))
+	f.apply(t, simpleManifest(1, web.addr()))
+	bound := f.bound(t)
+	stamped, err := f.identity.Credential()
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.renew(t, issueLeaf(t, f.mesh, ""))
+	f.transports.cfg.MeshIdentity = renewingCredential(stamped, f.identity, 4*renewalAttempts)
+	req := types.TunnelRequest{
+		Method:       http.MethodGet,
+		Path:         "/",
+		Headers:      []types.HeaderField{{Name: "Host", Value: testHost}},
+		ExpectRouter: [][]byte{testDigest, {}},
+	}
+
+	_, err = forwardAll(f.proxy, outerRequest(testHost), req, bound)
+	if !errors.Is(err, errRouterRenewed) {
+		t.Fatalf("Forward() = %v, want %v", err, errRouterRenewed)
+	}
+	if hits := web.hits.Load(); hits != 0 {
+		t.Fatalf("backend requests = %d, want 0", hits)
+	}
+}
+
+// renewingCredential alternates between before and the identity's current
+// credential on each read, then settles on the current one after reads reads.
+func renewingCredential(before MeshCredential, identity *MeshIdentity, reads int32) CredentialSource {
+	var n atomic.Int32
+	return func() (MeshCredential, error) {
+		if read := n.Add(1); read <= reads && read%2 == 1 {
+			return before, nil
+		}
+		return identity.Credential()
+	}
+}
+
 // TestTunnelRefusalNeedsTheLeafsIssuer: a router digest refusal carries the
 // mesh CA that issued the leaf, so a credential without it fails the request
 // as a credential failure, never as a refusal without that CA.
