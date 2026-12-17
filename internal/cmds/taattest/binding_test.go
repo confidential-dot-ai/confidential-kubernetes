@@ -113,14 +113,14 @@ func (rs *routedServer) requireRefused(t *testing.T, sessionID, what string, sea
 	return refusal
 }
 
-// TestTunnelHoldsToTheRouteDigestsItNames: a manifest change refuses a request
-// holding to the previous digest with the applied one and keeps the session;
-// a request naming the applied digest is routed, before and after the change.
-// A refused request is recorded: its copy is a replay.
+// TestTunnelHoldsToTheRouteDigestsItNames: on a following session, a manifest
+// change refuses a request holding to the previous digest with the applied one
+// and keeps the session; a request naming the applied digest is routed, before
+// and after the change. A refused request is recorded: its copy is a replay.
 func TestTunnelHoldsToTheRouteDigestsItNames(t *testing.T) {
 	rs := newRoutedServer(t)
 	rs.apply(t, 1, time.Hour)
-	holder, sessionID := establishSession(t, rs.ts.URL, make([]byte, 32))
+	holder, sessionID := establishFollowingSession(t, rs.ts.URL, make([]byte, 32))
 	old := rs.state.Current().Signed.Digest()
 	next := routes.Digest(rs.manifest(t, 2, time.Hour))
 	both := func(r *types.TunnelRequest) { r.ExpectRoute = [][]byte{old[:], next[:]} }
@@ -139,15 +139,16 @@ func TestTunnelHoldsToTheRouteDigestsItNames(t *testing.T) {
 	rs.requireRefused(t, sessionID, "the refused request again", refused, types.ErrorCodeRequestReplayed)
 }
 
-// TestTunnelHoldsToTheRouterDigestsItNames: a router renewed under another
-// allowlist refuses a request holding to the previous digest with the
-// credential it renewed to and keeps the session; a request naming the digest
-// of that credential is routed over a connection the renewed leaf
-// established, and one naming both is routed before and after the renewal.
+// TestTunnelHoldsToTheRouterDigestsItNames: on a following session, a router
+// renewed under another allowlist refuses a request holding to the previous
+// digest with the credential it renewed to and keeps the session; a request
+// naming the digest of that credential is routed over a connection the
+// renewed leaf established, and one naming both is routed before and after
+// the renewal.
 func TestTunnelHoldsToTheRouterDigestsItNames(t *testing.T) {
 	rs := newRoutedServer(t)
 	rs.apply(t, 1, time.Hour)
-	holder, sessionID := establishSession(t, rs.ts.URL, make([]byte, 32))
+	holder, sessionID := establishFollowingSession(t, rs.ts.URL, make([]byte, 32))
 	old := bytes.Repeat([]byte{0x42}, 32)
 	// An unstamped router names the empty digest and still reaches the
 	// backend, which a router stamped under another digest would not.

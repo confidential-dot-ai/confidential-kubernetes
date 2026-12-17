@@ -99,10 +99,16 @@ func postAttestPQ(t *testing.T, base string, body []byte) *http.Response {
 // nonce and returns the decoded bundle.
 func fetchBundle(t *testing.T, base string, ck *overenc.ClientKey, nonce []byte) types.AttestationBundle {
 	t.Helper()
-	body, err := json.Marshal(types.AttestPQRequest{
+	return fetchBundleFor(t, base, types.AttestPQRequest{
 		Nonce:   b64url(nonce),
 		XWingEK: b64url(ck.EncapsulationKey()),
 	})
+}
+
+// fetchBundleFor posts req to attest-pq and returns the decoded bundle.
+func fetchBundleFor(t *testing.T, base string, req types.AttestPQRequest) types.AttestationBundle {
+	t.Helper()
+	body, err := json.Marshal(req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,6 +128,13 @@ func fetchBundle(t *testing.T, base string, ck *overenc.ClientKey, nonce []byte)
 // recompute the identity transcript from the served chain, decapsulate the
 // server's ciphertext, and derive the session's holder end.
 func holderFromBundle(t *testing.T, bundle types.AttestationBundle, ck *overenc.ClientKey, nonce []byte) (*overenc.Holder, string) {
+	t.Helper()
+	return holderOfKind(t, bundle, ck, nonce, overenc.NewHolder)
+}
+
+// holderOfKind is holderFromBundle deriving the holder with newHolder: a
+// client derives the kind it asked for, never the one the bundle states.
+func holderOfKind(t *testing.T, bundle types.AttestationBundle, ck *overenc.ClientKey, nonce []byte, newHolder func(sharedSecret, transcriptHash, sessionID []byte) (*overenc.Holder, error)) (*overenc.Holder, string) {
 	t.Helper()
 	ct, err := base64.RawURLEncoding.DecodeString(bundle.XWingCT)
 	if err != nil {
@@ -152,7 +165,7 @@ func holderFromBundle(t *testing.T, bundle types.AttestationBundle, ck *overenc.
 	if err != nil {
 		t.Fatal(err)
 	}
-	holder, err := overenc.NewHolder(ss, transcript, sessionID)
+	holder, err := newHolder(ss, transcript, sessionID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -167,6 +180,24 @@ func establishSession(t *testing.T, base string, nonce []byte) (*overenc.Holder,
 	}
 	bundle := fetchBundle(t, base, ck, nonce)
 	return holderFromBundle(t, bundle, ck, nonce)
+}
+
+// establishFollowingSession is establishSession for a following session.
+func establishFollowingSession(t *testing.T, base string, nonce []byte) (*overenc.Holder, string) {
+	t.Helper()
+	ck, err := overenc.GenerateClientKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	bundle := fetchBundleFor(t, base, types.AttestPQRequest{
+		Nonce:         b64url(nonce),
+		XWingEK:       b64url(ck.EncapsulationKey()),
+		FollowDigests: true,
+	})
+	if !bundle.FollowDigests {
+		t.Fatal("the bundle of a following session does not say so")
+	}
+	return holderOfKind(t, bundle, ck, nonce, overenc.NewFollowingHolder)
 }
 
 func TestFullFlowOverEncryptedEcho(t *testing.T) {
