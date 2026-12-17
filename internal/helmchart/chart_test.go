@@ -1908,17 +1908,47 @@ func TestChartRefusesUnpinnedTA(t *testing.T) {
 	}
 }
 
-// TestRouterIsOneReplica: attest-pq sessions and their replay windows live in
-// the router pod's memory, and any other replica answers a session's requests
-// with 401, so the router stays one replica until sessions follow requests.
+// TestRouterIsOneReplica: relayed tunnel traffic and peer tag queries grow
+// with router replicas, so each chart runs one, plus one surge pod in a roll.
+// See docs/routes-evidence.md#relay-between-replicas.
 func TestRouterIsOneReplica(t *testing.T) {
 	t.Parallel()
-	out, err := helmTemplateRouter(t)
-	if err != nil {
-		t.Fatalf("helm template: %v\n%s", err, out)
+	t.Run("cloud", func(t *testing.T) {
+		t.Parallel()
+		out, err := helmTemplateRouter(t)
+		if err != nil {
+			t.Fatalf("helm template: %v\n%s", err, out)
+		}
+		assertOneRouterReplica(t, renderedDeployment(t, out, "c8s-router"))
+	})
+	t.Run("worker rolling update", func(t *testing.T) {
+		t.Parallel()
+		out, err := helmTemplateWorker(t, "--set", "router.rollingUpdate=true")
+		if err != nil {
+			t.Fatalf("helm template: %v\n%s", err, out)
+		}
+		router := renderedDeployment(t, out, "c8s-router")
+		assertOneRouterReplica(t, router)
+		assertOneRouterSurgePod(t, router)
+	})
+}
+
+func assertOneRouterReplica(t *testing.T, router appsv1.Deployment) {
+	t.Helper()
+	replicas := router.Spec.Replicas
+	if replicas == nil {
+		t.Fatal("router replicas unset, want 1")
 	}
-	if replicas := renderedDeployment(t, out, "c8s-router").Spec.Replicas; replicas == nil || *replicas != 1 {
-		t.Fatalf("router replicas = %v, want 1", replicas)
+	if *replicas != 1 {
+		t.Fatalf("router replicas = %d, want 1", *replicas)
+	}
+}
+
+func assertOneRouterSurgePod(t *testing.T, router appsv1.Deployment) {
+	t.Helper()
+	rolling := router.Spec.Strategy.RollingUpdate
+	if rolling == nil || rolling.MaxSurge == nil || rolling.MaxSurge.String() != "1" {
+		t.Fatalf("router rolling update = %+v, want maxSurge 1", rolling)
 	}
 }
 

@@ -265,6 +265,24 @@ mesh, and streams the owner's answer back unchanged. The owner applies every
 check to the relayed request as to one it received itself, so holders need no
 stickiness to one replica.
 
+The relay's cost grows with the number of replicas, N:
+
+- Data plane: a relayed request takes one extra hop, never more, since only
+  the owner answers it. With requests spread evenly, (N-1)/N of them take it.
+  The sealed body and the streamed answer then cross two replicas, count
+  against both replicas' tunnel budgets, and use a new mesh connection.
+- Control plane: every 10 s each replica resolves the relay Service and asks
+  every other replica for its tag, each over a new mesh connection: N(N-1)
+  queries per round. A request naming a tag no known replica has starts a
+  round early, at most once a second per replica. The replica reads the tag
+  from the session ID before it authenticates the request, so any client can
+  force those rounds. One round asks at most 64 replicas.
+
+Both charts run one router replica. A rolling update of the worker chart
+(`router.rollingUpdate` or `router.nodePorts`) adds one surge pod while it runs,
+so at most two replicas relay, and only during the roll. A chart test enforces
+both bounds.
+
 A relaying replica holds none of the session's secrets: it can drop, delay or
 misdirect a request, but cannot read or change it. Any mesh member that reaches
 a router pod's relay port can submit sealed requests under any client address.
