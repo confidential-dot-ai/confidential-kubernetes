@@ -534,7 +534,17 @@ Creating `refs/tags/vX.Y.Z` reserves the version before any registry write.
 Registry publication is not a transaction, so a failure after that can leave a
 release incomplete. Re-run the failed **Docker** workflow to repair component
 and chart publication, the CLI assets, the allowlist seeds and the signed
-statement. A re-run
+statement. Once that run has staged its build of an image, the next push
+does not copy the image from the release commit until the run has ended and
+pointed the commit's tag at that build: when the next push's **Retag
+unchanged** job failed waiting, re-run that job afterwards. If the release
+run cannot succeed, or a later dispatch at the release commit moved its tags
+on purpose, dispatch the **Docker** workflow at the next push's commit, which
+publishes every image under its tags, then re-run the job, which keeps them.
+A release run that failed before it staged an image is not seen, so a push
+that landed before the re-run may have copied the first build: after the
+re-run, dispatch the **Docker** workflow at that push's commit to publish its
+images again. A re-run
 rebuilds the CLI with the toolchain of the published binary and requires each
 published binary and seed and the published statement to equal what it built;
 it uploads only what is missing. If an interrupted first run left a draft

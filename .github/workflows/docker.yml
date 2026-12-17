@@ -352,15 +352,17 @@ jobs:
   #
   # Source = `:<short before>`: `changes` diffs this push against that commit,
   # so an unchanged component's image is the one that commit was tagged with,
-  # built or retagged by its own run. That tag moves only if a dispatch at
-  # that commit, or a rerun of its build, rebuilds it, so the source cannot
-  # move under a slow run or a newer push, as `:main` can. `oras tag` only mutates the registry's tag index — no layer
+  # built or retagged by its own run. That tag moves only in a Docker run at
+  # that commit (its build, its release promotion, a dispatch or a rerun), and
+  # is copied once none is in flight and it names what a release there staged,
+  # so not after a dispatch moved it off a release's build.
+  # A release that failed before it staged the image is not seen. `oras tag` only mutates the registry's tag index — no layer
   # upload, no manifest rewrite.
   retag-unchanged:
     name: Retag unchanged
     runs-on: ubuntu-latest
-    # The wait below is an hour at most.
-    timeout-minutes: 75
+    # The wait below is two hours at most.
+    timeout-minutes: 135
     needs: [changes, images]
     # Run when `images` either succeeded or was skipped (has_images=false
     # means nothing was rebuilt this run, so every component needs
@@ -375,6 +377,7 @@ jobs:
     # Job-level permissions REPLACE the workflow-level block for this job, so
     # packages: write has to be restated here or `oras tag` loses its push scope.
     permissions:
+      actions: read # List the Docker runs at the commit before.
       contents: read
       packages: write
     steps:
@@ -386,17 +389,22 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Setup ORAS
         uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2.0.4
-      # The commit before may still be building or retagging in its own run,
-      # which can wait for its confidential VM: its tag is waited for, an hour
-      # at most. One that never appears is a failed run before this one; a
-      # dispatch of this workflow at that commit publishes every image.
+      # The commit before may still be building, retagging or releasing in its
+      # own run, which can wait for its confidential VM: its tag is waited for,
+      # an hour at most once no run there is in flight, and the end of its
+      # Docker runs for two. A tag that never appears is a failed run before
+      # this one; a dispatch of this workflow at that commit publishes every
+      # image.
       - name: Retag :<before> -> :${{ github.sha }} (short)
         env:
+          GH_TOKEN: ${{ github.token }}
           MATRIX: ${{ needs.changes.outputs.retag_matrix }}
           # metadata-action's `type=sha,prefix=` emits the 7-char prefix of
           # the commit SHA. Match it.
           FULL_SHA: ${{ github.sha }}
           BEFORE_SHA: ${{ github.event.before }}
+          TAG_WAIT_SECONDS: "3600"
+          SETTLE_WAIT_SECONDS: "7200"
         run: |
           set -euo pipefail
           SHORT_SHA="${FULL_SHA:0:7}"
@@ -405,25 +413,86 @@ jobs:
             exit 1
           fi
           BEFORE="${BEFORE_SHA:0:7}"
-          deadline=$((SECONDS + 3600))
-          failed=""
-          for IMAGE in $(jq -er '.include[].image' <<<"$MATRIX"); do
+          tag_deadline=$((SECONDS + TAG_WAIT_SECONDS))
+          settle_deadline=$((SECONDS + SETTLE_WAIT_SECONDS))
+          IMAGES="$(jq -er '.include[].image' <<<"$MATRIX")"
+          tagged() { oras manifest fetch "$1" > /dev/null 2>&1; }
+          # A Docker run at the commit before that has not completed may still
+          # move its tags; runs that cannot be listed count as one.
+          before_settled() {
+            local in_flight
+            in_flight="$(timeout --kill-after=5s 30s gh api -H "X-GitHub-Api-Version: 2026-03-10" \
+              "/repos/${GITHUB_REPOSITORY}/actions/workflows/docker.yml/runs?head_sha=${BEFORE_SHA}&per_page=100" \
+              --jq '[.workflow_runs[] | select(.status != "completed")] | length')" || return 1
+            [ "$in_flight" = 0 ]
+          }
+          # A release stages its rebuild at release-<sha>, then points the commit's tag at it; 2 is a failed read.
+          before_promoted() {
+            local tags staged current
+            tags="$(oras repo tags "$1")" || return 2
+            grep -Fxq -- "release-${BEFORE_SHA}" <<<"$tags" || return 0
+            staged="$(oras resolve "$1:release-${BEFORE_SHA}")" || return 2
+            current="$(oras resolve "$1:${BEFORE}")" || return 2
+            [ "$current" = "$staged" ]
+          }
+          # Every image is waited for before any is copied: a release moves them one at a time.
+          missed=""
+          while :; do
             # Tagged already, by an earlier attempt or by a dispatch at this
             # commit that rebuilt it, before or during the wait: kept.
-            kept=false
-            until oras manifest fetch "${IMAGE}:${BEFORE}" > /dev/null 2>&1; do
-              if oras manifest fetch "${IMAGE}:${SHORT_SHA}" > /dev/null 2>&1; then
-                kept=true
+            todo=""
+            for IMAGE in $IMAGES; do
+              tagged "${IMAGE}:${SHORT_SHA}" || todo="$todo $IMAGE"
+            done
+            waiting=""
+            limit="$settle_deadline"
+            repeated="$missed"
+            missed=""
+            for IMAGE in $todo; do
+              if ! tagged "${IMAGE}:${BEFORE}"; then
+                waiting="${IMAGE}:${BEFORE}"
+                # A run still in flight there may yet tag it.
+                if before_settled; then
+                  # One failed read is not an absent tag: the miss must repeat.
+                  [ -z "$repeated" ] || limit="$tag_deadline"
+                  missed=1
+                  expired="${IMAGE}:${BEFORE} did not appear within $((TAG_WAIT_SECONDS / 60))m; dispatch this workflow at ${BEFORE_SHA} to publish it"
+                else
+                  expired="${IMAGE}:${BEFORE} did not appear, and the Docker runs at ${BEFORE_SHA} had not ended or could not be listed, after $((SETTLE_WAIT_SECONDS / 60))m; re-run this job once they have"
+                fi
                 break
               fi
-              if [ "$SECONDS" -ge "$deadline" ]; then
-                echo "::error::${IMAGE}:${BEFORE} did not appear within 60m; dispatch this workflow at ${BEFORE_SHA} to publish it"
-                exit 1
-              fi
-              echo "waiting for ${IMAGE}:${BEFORE}"
-              sleep 30
             done
-            if [ "$kept" = true ] || oras manifest fetch "${IMAGE}:${SHORT_SHA}" > /dev/null 2>&1; then
+            if [ -z "$waiting" ] && [ -n "$todo" ] && ! before_settled; then
+              waiting="the Docker runs at ${BEFORE_SHA} to end"
+              expired="the Docker runs at ${BEFORE_SHA} had not ended, or could not be listed, after $((SETTLE_WAIT_SECONDS / 60))m; re-run this job once they have"
+            fi
+            if [ -z "$waiting" ]; then
+              for IMAGE in $todo; do
+                promoted=0
+                before_promoted "$IMAGE" || promoted=$?
+                if [ "$promoted" = 1 ]; then
+                  waiting="the release at ${BEFORE_SHA} to point ${IMAGE}:${BEFORE} at its rebuild"
+                  expired="${IMAGE}:${BEFORE} is not the image the release at ${BEFORE_SHA} staged; re-run the Docker run of the push at ${BEFORE_SHA} to point it there, or, if that run cannot succeed or a dispatch moved the tag on purpose, dispatch this workflow at ${FULL_SHA} to publish every image, then re-run this job"
+                  break
+                elif [ "$promoted" != 0 ]; then
+                  waiting="the tags of ${IMAGE} to be read"
+                  expired="the tags of ${IMAGE} could not be read after $((SETTLE_WAIT_SECONDS / 60))m; re-run this job"
+                  break
+                fi
+              done
+            fi
+            [ -n "$waiting" ] || break
+            if [ "$SECONDS" -ge "$limit" ]; then
+              echo "::error::$expired"
+              exit 1
+            fi
+            echo "waiting for $waiting"
+            sleep 30
+          done
+          failed=""
+          for IMAGE in $IMAGES; do
+            if tagged "${IMAGE}:${SHORT_SHA}"; then
               echo "==> ${IMAGE}:${SHORT_SHA} exists; kept"
               continue
             fi
