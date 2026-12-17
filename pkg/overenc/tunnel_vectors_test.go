@@ -18,8 +18,9 @@ import (
 const tunnelVectorsPath = "testdata/tunnel_v2_vectors.json"
 
 // tunnelVectors pins the session secrets, one request and its streamed
-// response, then further responses to that request, further requests and
-// inputs that must fail. c8s-verify-js consumes the identical file.
+// response, then further responses to that request, further requests, inputs
+// that must fail, and the following session of the same handshake.
+// c8s-verify-js consumes the identical file.
 type tunnelVectors struct {
 	Description       string         `json:"description"`
 	SharedSecret      string         `json:"shared_secret_hex"`
@@ -40,6 +41,23 @@ type tunnelVectors struct {
 	ResponseCases     []responseCase `json:"response_cases"`
 	RequestCases      []requestCase  `json:"request_cases"`
 	InvalidCases      []invalidCase  `json:"invalid_cases"`
+	Following         followingCase  `json:"following_session"`
+}
+
+// followingCase is the following session of the same handshake: its request
+// secret, and one request and its response sealed under it.
+type followingCase struct {
+	RequestSecret    string `json:"request_secret_hex"`
+	RequestID        string `json:"request_id_hex"`
+	Timestamp        uint64 `json:"timestamp"`
+	RequestKey       string `json:"request_key_hex"`
+	RequestPlaintext string `json:"request_plaintext_hex"`
+	RequestBody      string `json:"request_body_hex"`
+	ResponseID       string `json:"response_id_hex"`
+	ResponseKey      string `json:"response_key_hex"`
+	HeadPlaintext    string `json:"head_plaintext_hex"`
+	BodyPlaintext    string `json:"body_plaintext_hex"`
+	ResponseBody     string `json:"response_body_hex"`
 }
 
 // frameVector is one response frame: frame_hex is final || be32(len) || ciphertext.
@@ -241,6 +259,44 @@ func buildTunnelVectors(t *testing.T) tunnelVectors {
 		ResponseCases:     buildResponseCases(b, sealed),
 		RequestCases:      buildRequestCases(b),
 		InvalidCases:      buildInvalidCases(b, sealed, frames, responseWire),
+		Following:         buildFollowingCase(t, ss, th, sessionID, requestPlaintext, head, event),
+	}
+}
+
+func buildFollowingCase(t *testing.T, ss, th, sessionID, requestPlaintext []byte, head types.TunnelResponseHead, event []byte) followingCase {
+	holder, err := NewFollowingHolder(ss, th, sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server, err := NewFollowingServerSession(ss, th, sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := &vectorBuilder{t: t, holder: holder, server: server}
+	requestID, responseID := counting(0x62, RequestIDBytes), counting(0x72, responseIDBytes)
+	const timestamp = 1767225603
+	sealed := b.seal(requestID, timestamp, requestPlaintext)
+	wire := b.respond(sealed, responseID, func(rw *ResponseWriter) error {
+		if err := rw.WriteHead(head); err != nil {
+			return err
+		}
+		if _, err := rw.Write(event); err != nil {
+			return err
+		}
+		return rw.Finish()
+	})
+	return followingCase{
+		RequestSecret:    hex.EncodeToString(holder.requestSecret),
+		RequestID:        hex.EncodeToString(requestID),
+		Timestamp:        timestamp,
+		RequestKey:       b.requestKey(sealed),
+		RequestPlaintext: hex.EncodeToString(requestPlaintext),
+		RequestBody:      hex.EncodeToString(sealed.Body),
+		ResponseID:       hex.EncodeToString(responseID),
+		ResponseKey:      b.responseKey(sealed, responseID),
+		HeadPlaintext:    hex.EncodeToString(b.encode(head)),
+		BodyPlaintext:    hex.EncodeToString(event),
+		ResponseBody:     hex.EncodeToString(wire),
 	}
 }
 
@@ -446,6 +502,45 @@ func TestTunnelGoldenVectors(t *testing.T) {
 		t.Fatal("derived vectors differ from the pinned file; regenerate with -update after a deliberate contract change")
 	}
 	checkPinnedVectors(t, pinned)
+	checkPinnedFollowing(t, pinned)
+}
+
+// checkPinnedFollowing opens the following session's pinned request and
+// response, and checks that the strict session opens neither.
+func checkPinnedFollowing(t *testing.T, pinned tunnelVectors) {
+	f := pinned.Following
+	if f.RequestSecret == pinned.RequestSecret {
+		t.Fatal("the following and the strict request secrets are equal")
+	}
+	ss, th, sessionID := mustHex(t, pinned.SharedSecret), mustHex(t, pinned.TranscriptHash), mustHex(t, pinned.SessionID)
+	strict, err := NewServerSession(ss, th, sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := strict.OpenRequest(mustHex(t, f.RequestBody)); !errors.Is(err, ErrAuthenticationFailed) {
+		t.Fatalf("strict OpenRequest(following request) = %v, want %v", err, ErrAuthenticationFailed)
+	}
+	server, err := NewFollowingServerSession(ss, th, sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := server.OpenRequest(mustHex(t, f.RequestBody))
+	if err != nil || hex.EncodeToString(req.Plaintext) != f.RequestPlaintext || req.Timestamp != f.Timestamp {
+		t.Fatalf("following OpenRequest(pinned) = %x at %d, %v, want %s at %d", req.Plaintext, req.Timestamp, err, f.RequestPlaintext, f.Timestamp)
+	}
+	holder, err := NewHolderFromSecret(sessionID, mustHex(t, f.RequestSecret))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealed := &SealedRequest{id: req.ID, timestamp: req.Timestamp, sessionID: holder.sessionID, requestSecret: holder.requestSecret}
+	head, body, err := readResponse(sealed, mustHex(t, f.ResponseBody))
+	if err != nil || head.Status != 200 || hex.EncodeToString(body) != f.BodyPlaintext {
+		t.Fatalf("following OpenResponse(pinned) = status %d body %x, %v, want 200 body %s", head.Status, body, err, f.BodyPlaintext)
+	}
+	sealed.requestSecret = mustHex(t, pinned.RequestSecret)
+	if _, _, err := readResponse(sealed, mustHex(t, f.ResponseBody)); !errors.Is(err, ErrAuthenticationFailed) {
+		t.Fatalf("strict OpenResponse(following response) = %v, want %v", err, ErrAuthenticationFailed)
+	}
 }
 
 // checkPinnedVectors opens the pinned wire bytes with the API alone, as

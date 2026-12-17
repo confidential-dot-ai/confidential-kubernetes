@@ -15,21 +15,42 @@ type ServerSession struct {
 	sessionID     []byte
 	requestSecret []byte
 	exporter      []byte
+	following     bool
 	random        io.Reader // nil means crypto/rand; golden vectors pin it
 }
 
-// NewServerSession derives the server end of a session from the X-Wing shared
-// secret and the identity transcript hash. It keeps neither.
+// NewServerSession derives the server end of a strict session from the X-Wing
+// shared secret and the identity transcript hash. It keeps neither.
 func NewServerSession(sharedSecret, transcriptHash, sessionID []byte) (*ServerSession, error) {
+	return newServerSession(sharedSecret, transcriptHash, sessionID, hkdfInfoRequestSecret)
+}
+
+// NewFollowingServerSession is [NewServerSession] for a following session.
+// Its request secret differs from a strict session's of the same handshake, so
+// a holder of the other kind authenticates no request.
+func NewFollowingServerSession(sharedSecret, transcriptHash, sessionID []byte) (*ServerSession, error) {
+	return newServerSession(sharedSecret, transcriptHash, sessionID, hkdfInfoFollowingRequestSecret)
+}
+
+func newServerSession(sharedSecret, transcriptHash, sessionID []byte, requestInfo string) (*ServerSession, error) {
 	if err := checkSessionID(sessionID); err != nil {
 		return nil, err
 	}
-	requestSecret, exporter, err := deriveSessionSecrets(sharedSecret, transcriptHash)
+	requestSecret, exporter, err := deriveSessionSecrets(sharedSecret, transcriptHash, requestInfo)
 	if err != nil {
 		return nil, err
 	}
-	return &ServerSession{sessionID: bytes.Clone(sessionID), requestSecret: requestSecret, exporter: exporter}, nil
+	return &ServerSession{
+		sessionID:     bytes.Clone(sessionID),
+		requestSecret: requestSecret,
+		exporter:      exporter,
+		following:     requestInfo == hkdfInfoFollowingRequestSecret,
+	}, nil
 }
+
+// Following reports whether the session is a following one: its requests may
+// name the digests they hold to. A strict session holds to its handshake's.
+func (s *ServerSession) Following() bool { return s.following }
 
 // Exporter returns the session's channel-binding exporter, never sent on the
 // wire. The router forwards it to the backend as X-C8s-Exporter so a bearer

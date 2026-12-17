@@ -26,10 +26,20 @@ type Holder struct {
 	now           func() time.Time // nil means time.Now; golden vectors pin it
 }
 
-// NewHolder derives the holder end of a session from the X-Wing shared secret
-// and the verified identity transcript hash. It keeps neither.
+// NewHolder derives the holder end of a strict session from the X-Wing shared
+// secret and the verified identity transcript hash. It keeps neither.
 func NewHolder(sharedSecret, transcriptHash, sessionID []byte) (*Holder, error) {
-	requestSecret, exporter, err := deriveSessionSecrets(sharedSecret, transcriptHash)
+	return newHolder(sharedSecret, transcriptHash, sessionID, hkdfInfoRequestSecret)
+}
+
+// NewFollowingHolder is [NewHolder] for a following session: one whose
+// handshake request carried follow_digests.
+func NewFollowingHolder(sharedSecret, transcriptHash, sessionID []byte) (*Holder, error) {
+	return newHolder(sharedSecret, transcriptHash, sessionID, hkdfInfoFollowingRequestSecret)
+}
+
+func newHolder(sharedSecret, transcriptHash, sessionID []byte, requestInfo string) (*Holder, error) {
+	requestSecret, exporter, err := deriveSessionSecrets(sharedSecret, transcriptHash, requestInfo)
 	if err != nil {
 		return nil, err
 	}

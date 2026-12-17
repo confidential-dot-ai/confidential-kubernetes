@@ -18,6 +18,10 @@
 // holders need no shared counter. Plaintexts are strict CBOR envelopes
 // ([EncodeRequest], [DecodeRequest]); a request the server authenticated and
 // refuses gets a sealed refusal ([RefusalError]).
+//
+// A session is strict or following, fixed by its handshake request. The two
+// kinds derive their request secrets under different labels, so a host that
+// changes the kind in transit leaves the ends unable to authenticate each other.
 package overenc
 
 import (

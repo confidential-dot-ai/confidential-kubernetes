@@ -199,7 +199,7 @@ func deriveHandshakeVectors(t *testing.T, seed, ct []byte) handshakeVectors {
 	if err != nil {
 		t.Fatal(err)
 	}
-	requestSecret, exporter, err := deriveSessionSecrets(ss, th)
+	requestSecret, exporter, err := deriveSessionSecrets(ss, th, hkdfInfoRequestSecret)
 	if err != nil {
 		t.Fatal(err)
 	}
