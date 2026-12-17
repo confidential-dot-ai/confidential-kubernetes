@@ -167,7 +167,7 @@ func (s *Server) relayTunnel(w http.ResponseWriter, r *http.Request, id string, 
 		return
 	}
 	defer release()
-	defer endTunnelResponse(rc)
+	defer s.endTunnelResponse(rc)
 	owner, err := s.peers.find(r.Context(), tag)
 	_ = rc.SetWriteDeadline(s.tunnelIODeadline())
 	switch {
@@ -281,9 +281,11 @@ func (b *readResult) err() error {
 	return b.first
 }
 
-// endTunnelResponse flushes what remains and clears the write deadline, which
+// endTunnelResponse flushes what remains on a fresh write deadline, since a
+// slow upload may have outlived the last one, then clears the deadline, which
 // would otherwise outlive the request on a kept-alive connection.
-func endTunnelResponse(rc *http.ResponseController) {
+func (s *Server) endTunnelResponse(rc *http.ResponseController) {
+	_ = rc.SetWriteDeadline(s.tunnelIODeadline())
 	_ = rc.Flush() // a failed flush has no one left to tell
 	_ = rc.SetWriteDeadline(time.Time{})
 }

@@ -313,6 +313,24 @@ func TestTunnelIODeadlineFollowsProgress(t *testing.T) {
 		}
 	})
 
+	t.Run("upload slower than the timeout, then refused unsealed", func(t *testing.T) {
+		_, ts, _ := newTestServerWith(t, func(srv *Server) {
+			srv.cfg.TunnelIOTimeout = ioTimeout
+		})
+		channel, sessionID := establishSession(t, ts.URL, make([]byte, 32))
+		record := sealedRecord(t, channel, types.TunnelRequest{Method: "GET", Path: "/trickled"})
+		record[len(record)-1] ^= 1
+		body := &trickleReader{
+			payload: record,
+			chunk:   len(record)/6 + 1,
+			pause:   ioTimeout / 3,
+		}
+
+		if code := postTunnelRecord(t, ts.URL, sessionID, body); code != http.StatusBadRequest {
+			t.Fatalf("trickled tampered record = %d, want 400", code)
+		}
+	})
+
 	t.Run("backend slower than the timeout", func(t *testing.T) {
 		forwarded := make(chan error, 1)
 		backend := backendFunc(func(outer *http.Request, _ types.TunnelRequest) (routing.TunnelResponse, error) {
@@ -645,7 +663,8 @@ func TestAcceptRequestBoundsReplayIDs(t *testing.T) {
 		{name: "client holding more than its own rate limit admits", held: 8 * maxReplayIDs, id: 0xff, timestamp: 100},
 		{name: "replay at the bound", others: maxReplayIDsTotal - 2, id: 0, timestamp: 100, want: overenc.ErrRequestReplayed},
 		{name: "replica at its bound, client over its share", held: maxReplayIDsTotal - 2, id: 0xff, timestamp: 100, want: overenc.ErrReplayWindowFull},
-		{name: "replica at its bound, no client over the floor", floor: maxReplayIDsTotal/minReplayShare - 1, held: minReplayShare - 3, others: 1, id: 0xff, timestamp: 100, want: overenc.ErrReplayWindowFull},
+		{name: "replica at its bound, no client over the floor", floor: maxReplayIDsTotal / minReplayShare, held: minReplayShare - 3, others: 1, id: 0xff, timestamp: 100, want: overenc.ErrReplayWindowFull},
+		{name: "replica at its bound, the other client's one session at its own bound", others: maxReplayIDs, floor: maxReplayIDsTotal / minReplayShare, id: 0xff, timestamp: 100, want: overenc.ErrReplayWindowFull},
 		{name: "at the bound, forgetting more than it adds", held: maxReplayIDsTotal - 2, id: 0xff, timestamp: 100 + overenc.ReplayWindowSeconds},
 	}
 	for _, tc := range tests {

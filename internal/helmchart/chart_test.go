@@ -1908,6 +1908,20 @@ func TestChartRefusesUnpinnedTA(t *testing.T) {
 	}
 }
 
+// TestRouterIsOneReplica: attest-pq sessions and their replay windows live in
+// the router pod's memory, and any other replica answers a session's requests
+// with 401, so the router stays one replica until sessions follow requests.
+func TestRouterIsOneReplica(t *testing.T) {
+	t.Parallel()
+	out, err := helmTemplateRouter(t)
+	if err != nil {
+		t.Fatalf("helm template: %v\n%s", err, out)
+	}
+	if replicas := renderedDeployment(t, out, "c8s-router").Spec.Replicas; replicas == nil || *replicas != 1 {
+		t.Fatalf("router replicas = %v, want 1", replicas)
+	}
+}
+
 func TestRouterCORSAllowsSessionHeaderByDefault(t *testing.T) {
 	t.Parallel()
 	// Browser clients send X-C8s-Session on the /tunnel request, so the

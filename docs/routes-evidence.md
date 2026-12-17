@@ -154,7 +154,8 @@ without a final frame was cut short, by the backend, the connection, or the
 router itself (once `--backend-timeout` passes, even while data flows, or once
 the reader stalls for `--tunnel-io-timeout`), and the holder reports it as
 truncated even after it delivered earlier bytes. Server-sent events pass
-through as they are sent. The tunnel drops response trailers.
+through as they are sent. The tunnel drops response trailers. A backend head
+too large for one frame is sealed as the router's own 502 `backend error`.
 
 A session lives in the memory of the router replica that ran its handshake,
 its owner. Only an accepted request restarts its idle timeout; its maximum age
@@ -164,7 +165,10 @@ from another discards it by then. Once it ended, a request gets 401
 `channel_error` and the holder attests again. A session also ends when its
 owner stops. A replica that remembers as many request IDs as it
 may admits a client under its share by ending one session of the client that
-holds the most: the one remembering the most IDs. One session's rate is
+holds the most: the one remembering the most IDs. A share is never less than
+one session's full window, so a client's one session is never ended for
+another client; that session's holders get 401 `channel_error` on their next
+request, and the refused newcomer gets `tunnel_busy`. One session's rate is
 bounded; a sender that needs more holds several sessions.
 
 Unsealed errors, for a request that did not authenticate:

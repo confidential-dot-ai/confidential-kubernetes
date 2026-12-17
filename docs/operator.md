@@ -391,18 +391,20 @@ detectable only by pinning the route digest or the operator keys.
 - `--session-ttl` and `--session-max-age` (5 min and 5 h by default) bound an
   attest-pq session's idle time and lifetime; ta-attest refuses to start with a
   maximum age above 24 h. The bundle states both to clients.
-- An attest-pq session lives on the router replica that ran its handshake, its
-  owner, and ends when that replica stops. Any other replica relays a tunnel
-  request for it to the owner over the mesh, so a load balancer needs no
-  stickiness ([routes-evidence.md](routes-evidence.md#relay-between-replicas)).
+- An attest-pq session and its replay window live in the memory of the router
+  replica that ran its handshake, its owner, and end when that replica stops;
+  its holders then attest again. Any other replica relays a tunnel request for
+  it to the owner over the mesh, so a load balancer needs no stickiness
+  ([routes-evidence.md](routes-evidence.md#relay-between-replicas)).
   ta-attest finds the other replicas through `--relay-peers`, the headless
   Service `<release>-router-relay`, and answers them on `--relay-port` (8803),
   which a NetworkPolicy opens to router pods only. Without either flag the relay
-  is off, and another replica's session gets 401 `channel_error`. The
-  charts run one router replica, so requests are relayed only while a rolling
-  update of the worker chart (`router.rollingUpdate` or `router.nodePorts`)
-  runs the old and new pods side by side; the old pod's sessions end when it
-  stops. A `Recreate` rollout relays nothing. Tunnel responses
+  is off, and another replica's session gets 401 `channel_error`. The charts
+  run the router as one replica, which a chart test enforces, so requests are
+  relayed only while a rolling update of the worker chart
+  (`router.rollingUpdate` or `router.nodePorts`) runs the old and new pods side
+  by side; the old pod's sessions end when it stops. A `Recreate` rollout
+  relays nothing. Tunnel responses
   stream, so `--backend-timeout` bounds a tunnelled request until its response
   ends ([routes-evidence.md](routes-evidence.md#the-attest-pq-tunnel)).
 - A router refuses, until it restarts, any revision below the highest it has

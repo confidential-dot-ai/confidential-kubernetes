@@ -1088,7 +1088,7 @@ func (s *Server) serveTunnel(w http.ResponseWriter, r *http.Request, id string, 
 	defer release()
 	// Runs before release: the budget stays held until the response is on
 	// the wire.
-	defer endTunnelResponse(rc)
+	defer s.endTunnelResponse(rc)
 
 	opened, ok := s.openTunnelRequest(w, r, rc, session.server)
 	if !ok {
