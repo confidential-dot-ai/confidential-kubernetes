@@ -368,6 +368,10 @@ their change to it, and write it back under the version they read; on a 412
 they re-read, print what the other write changed, and make the change to the
 newer document, for a bounded number of attempts. `upload` instead fails,
 since its file is the whole document: run it again to see the new diff.
+Against a Trust Authority replica set the write is also conditional on the
+document that was read, and is refused the same way when the live one
+differs: after `c8s ta ha resolve` the kept allowlist can have the version the
+dropped one had.
 
 ## Component sets
 

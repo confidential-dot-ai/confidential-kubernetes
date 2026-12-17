@@ -264,7 +264,12 @@ func TestWritePolicyLosingARaceIsRetried(t *testing.T) {
 		return state
 	}
 	for attempt := 1; ; attempt++ {
-		handled, err := WritePolicy(context.Background(), opts, doc("ghcr.io/x/w:v1"), head().CurrentPolicyVersion())
+		state := head()
+		var read *pkgallowlist.Allowlist
+		if state.Policy != nil {
+			read, _ = pkgallowlist.ParseJSON(state.Policy)
+		}
+		handled, err := WritePolicy(context.Background(), opts, doc("ghcr.io/x/w:v1"), read, state.CurrentPolicyVersion())
 		if !handled {
 			t.Fatal("a replica set was not handled")
 		}
@@ -276,8 +281,77 @@ func TestWritePolicyLosingARaceIsRetried(t *testing.T) {
 		}
 	}
 	// A write read at the seed's version is refused before it is sent.
-	if _, err := WritePolicy(context.Background(), opts, doc("ghcr.io/x/w:v2"), "1"); !errors.Is(err, ErrPolicyChanged) || head().Head.Seq != 2 {
+	if _, err := WritePolicy(context.Background(), opts, doc("ghcr.io/x/w:v2"), nil, "1"); !errors.Is(err, ErrPolicyChanged) || head().Head.Seq != 2 {
 		t.Fatalf("a write read at an older version: %v, head %d", err, head().Head.Seq)
+	}
+}
+
+// The policy a fork resolution keeps has the version the dropped one had: an
+// edit made from the dropped document is refused as changed, and one made from
+// the kept document lands.
+func TestWritePolicyMadeFromAnotherDocumentAtTheSameVersionIsRefused(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	entries, key := testChain(t, 1)
+	keyPath := writeOperatorKey(t, key)
+	kept, dropped := policyDocument(t, "ghcr.io/x/kept:v1"), policyDocument(t, "ghcr.io/x/dropped:v1")
+	canonical, _ := kept.Canonical()
+	payload, _ := json.Marshal(cdschain.Policy{Allowlist: canonical})
+	e, err := cdschain.Sign(key, cdschain.Body{Cluster: "lane", Seq: 1, Prev: entries[0].Hash(), Type: cdschain.TypePolicy, Payload: payload})
+	if err != nil {
+		t.Fatal(err)
+	}
+	replica := &racedReplica{entries: append(entries, e)}
+	srv := httptest.NewServer(replica)
+	defer srv.Close()
+	opts := &taconn.Options{URL: srv.URL, Insecure: true, OperatorKey: keyPath, Timeout: 5 * time.Second}
+	head := func() *cdschain.State {
+		replica.mu.Lock()
+		defer replica.mu.Unlock()
+		state, _ := cdschain.Verify(replica.entries)
+		return state
+	}
+	version, edit := head().CurrentPolicyVersion(), policyDocument(t, "ghcr.io/x/w:v2")
+	if handled, err := WritePolicy(context.Background(), opts, edit, dropped, version); !handled || !errors.Is(err, ErrPolicyChanged) || head().Head.Seq != 1 {
+		t.Fatalf("an edit made from the dropped policy: handled=%v %v, head %d; want it refused as changed at head 1", handled, err, head().Head.Seq)
+	}
+	if handled, err := WritePolicy(context.Background(), opts, edit, kept, version); !handled || err != nil || head().Head.Seq != 2 {
+		t.Fatalf("an edit made from the kept policy: handled=%v %v, head %d; want it written at head 2", handled, err, head().Head.Seq)
+	}
+}
+
+// A replica serves a policy that has no workloads section with an empty one:
+// an edit made from that read lands.
+func TestWritePolicyMadeFromAPolicyWithNoWorkloadsLands(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	entries, key := testChain(t, 1)
+	keyPath := writeOperatorKey(t, key)
+	bare, err := pkgallowlist.ParseJSON([]byte(`{"schema":"` + pkgallowlist.Schema + `"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	canonical, _ := bare.Canonical()
+	payload, _ := json.Marshal(cdschain.Policy{Allowlist: canonical})
+	e, err := cdschain.Sign(key, cdschain.Body{Cluster: "lane", Seq: 1, Prev: entries[0].Hash(), Type: cdschain.TypePolicy, Payload: payload})
+	if err != nil {
+		t.Fatal(err)
+	}
+	replica := &racedReplica{entries: append(entries, e)}
+	srv := httptest.NewServer(replica)
+	defer srv.Close()
+	opts := &taconn.Options{URL: srv.URL, Insecure: true, OperatorKey: keyPath, Timeout: 5 * time.Second}
+	read, err := pkgallowlist.ParseServedJSON([]byte(`{"schema":"` + pkgallowlist.Schema + `","workloads":{}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if handled, err := WritePolicy(context.Background(), opts, policyDocument(t, "ghcr.io/x/w:v1"), read, "2"); !handled || err != nil {
+		t.Fatalf("an edit made from the read of a policy with no workloads: handled=%v %v, want it written", handled, err)
+	}
+	replica.mu.Lock()
+	defer replica.mu.Unlock()
+	if len(replica.entries) != 3 {
+		t.Fatalf("the chain holds %d entries, want the edit as its third", len(replica.entries))
 	}
 }
 
@@ -521,13 +595,13 @@ func TestWritePolicyWriterErrorIsHandled(t *testing.T) {
 	replica := httptest.NewServer(&racedReplica{entries: entries})
 	defer replica.Close()
 	missing := &taconn.Options{URL: replica.URL, Insecure: true, OperatorKey: filepath.Join(t.TempDir(), "none.pem"), Timeout: 5 * time.Second}
-	if handled, err := WritePolicy(context.Background(), missing, doc, "1"); !handled || err == nil {
+	if handled, err := WritePolicy(context.Background(), missing, doc, nil, "1"); !handled || err == nil {
 		t.Fatalf("a writer error: handled=%v %v, want handled with the error", handled, err)
 	}
 	single := httptest.NewServer(http.NotFoundHandler())
 	defer single.Close()
 	opts := &taconn.Options{URL: single.URL, Insecure: true, OperatorKey: keyPath, Timeout: 5 * time.Second}
-	if handled, err := WritePolicy(context.Background(), opts, doc, "1"); handled || err != nil {
+	if handled, err := WritePolicy(context.Background(), opts, doc, nil, "1"); handled || err != nil {
 		t.Fatalf("a single Trust Authority: handled=%v %v, want the old write", handled, err)
 	}
 }
