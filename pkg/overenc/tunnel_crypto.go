@@ -16,11 +16,17 @@ const (
 	responseAADTag        = "c8s-verify/v2/tunnel-response"
 )
 
-func deriveSessionSecrets(sharedSecret, transcriptHash []byte) (requestSecret, exporter []byte, err error) {
+// hkdfInfoFollowingRequestSecret derives a following session's request secret.
+// The label, not the transcript, binds the session's kind.
+const hkdfInfoFollowingRequestSecret = "c8s-verify/v2/request-follow"
+
+// deriveSessionSecrets derives the request secret under requestInfo, the
+// label of the session's kind, and the exporter.
+func deriveSessionSecrets(sharedSecret, transcriptHash []byte, requestInfo string) (requestSecret, exporter []byte, err error) {
 	if err := checkKeyScheduleInputs(sharedSecret, transcriptHash); err != nil {
 		return nil, nil, err
 	}
-	if requestSecret, err = hkdfKey(sharedSecret, transcriptHash, hkdfInfoRequestSecret, RequestSecretBytes); err != nil {
+	if requestSecret, err = hkdfKey(sharedSecret, transcriptHash, requestInfo, RequestSecretBytes); err != nil {
 		return nil, nil, err
 	}
 	if exporter, err = hkdfKey(sharedSecret, transcriptHash, hkdfInfoExporter, ExporterBytes); err != nil {
