@@ -252,6 +252,10 @@ To change routes or the allowlist with no refusal at all:
 2. Have clients verify it and name both the current and the next digest.
 3. Apply it.
 
+To undo a change, follow the same steps with the earlier content. A manifest
+needs a revision above the one it replaces, so its digest is new; an allowlist
+written again has its earlier digest.
+
 For routes, write the next manifest with a future `notBefore`: routers stage
 it until then, and clients read it from the Trust Authority with
 `c8s routes show`. An allowlist write reaches the router's stamp within one
