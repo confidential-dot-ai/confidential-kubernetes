@@ -46,6 +46,10 @@ changes from the commit history between their tags.
   managed configurations before upgrading.
 
 ### Fixed
+- `c8s verify --ta-images` verifies routers on AMD SEV-SNP workers. Their
+  verdict is at best partial (exit 4): `not_proven` names the node's policy
+  history, which SEV-SNP does not measure. Intel TDX workers keep the RTMR[3]
+  policy-history pin.
 - Injected `c8s-secret` and `c8s-volume` sidecars now probe `/secret-readyz`
   and `/volume-readyz` on the pod mesh endpoint (`:15021`) and stay unready
   until every requested secret is written or encrypted volume is opened, keeping
