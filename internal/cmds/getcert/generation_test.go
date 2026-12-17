@@ -182,12 +182,47 @@ func TestCredentialVolumeForRejects(t *testing.T) {
 		"the pointer name":           {path("current"), path("tls.key"), path("ca.crt")},
 		"the issuer record name":     {path("tls.crt"), path("issuer"), path("ca.crt")},
 		"the expected-workload name": {path("tls.crt"), path("tls.key"), path("expected-workload")},
+		"the secrets-ready name":     {path("tls.crt"), path("tls.key"), path("secrets-ready")},
+		"the volumes-ready name":     {path("tls.crt"), path("tls.key"), path("volumes-ready")},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := credentialVolumeFor(paths[0], paths[1], paths[2]); err == nil {
 				t.Fatalf("accepted %v", paths)
 			}
 		})
+	}
+}
+
+func TestValidateDiscoveryOutRejectsCredentialVolumeCollisions(t *testing.T) {
+	volDir := t.TempDir()
+	otherDir := t.TempDir()
+	linkDir := filepath.Join(t.TempDir(), "certs-link")
+	if err := os.Symlink(volDir, linkDir); err != nil {
+		t.Fatal(err)
+	}
+	v, err := credentialVolumeFor(filepath.Join(volDir, "tls.crt"), filepath.Join(volDir, "tls.key"), filepath.Join(volDir, "ca.crt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rejected := range []string{
+		filepath.Join(volDir, "secrets-ready"),
+		filepath.Join(volDir, "volumes-ready"),
+		filepath.Join(volDir, "sub", "..", "secrets-ready"),
+		filepath.Join(linkDir, "volumes-ready"),
+	} {
+		if err := v.validateDiscoveryOut(rejected); err == nil {
+			t.Errorf("validateDiscoveryOut(%q) accepted", rejected)
+		}
+	}
+	for _, accepted := range []string{
+		"",
+		filepath.Join(volDir, "discovery.json"),
+		filepath.Join(otherDir, "secrets-ready"),
+		filepath.Join(otherDir, "volumes-ready"),
+	} {
+		if err := v.validateDiscoveryOut(accepted); err != nil {
+			t.Errorf("validateDiscoveryOut(%q) rejected: %v", accepted, err)
+		}
 	}
 }
 

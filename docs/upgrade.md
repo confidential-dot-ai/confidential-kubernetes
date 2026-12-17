@@ -148,6 +148,19 @@ reports for a pod match no entry, the TA issues the pod's next certificate
 without a workload name, so it gets no secret; a certificate issued before is
 not revoked.
 
+## Secret and volume readiness needs matching images
+
+From this release, the operator webhook injects `--signal-ready` and a
+`/secret-readyz` or `/volume-readyz` readiness probe onto each `c8s-secret` and
+`c8s-volume` sidecar
+([secrets.md](secrets.md#the-file-appears-after-your-container-starts),
+[volumes.md](volumes.md#opening-a-volume)). Roll out the operator/webhook image,
+the `get-cert` image (`get-secret` and `get-volume`), and the `armtls-mesh`
+image together in the same component set. If the webhook rolls out ahead of
+`armtls-mesh`, older mesh images answer `404` on `/secret-readyz` and
+`/volume-readyz`, leaving pods permanently `NotReady`. If it rolls out ahead of
+`get-cert`, older `get-cert` images reject `--signal-ready` at start.
+
 ## 1. Render the new release's TA seed
 
 Render from the values the upgrade will apply, or the entries you publish are

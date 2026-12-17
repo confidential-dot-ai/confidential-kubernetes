@@ -113,7 +113,12 @@ until [ -f /run/c8s/secrets/DB ]; do sleep 1; done
 ```
 
 Retries back off from 5 to 30 seconds and never stop by default: a large image
-pull can delay the main containers for many minutes.
+pull can delay the main containers for many minutes. A readiness-only probe
+keeps `c8s-secret` `NotReady` until every requested secret is written, so a
+pod with a refused grant stays out of Service readiness. It does not restart
+the sidecar or block application containers from starting; operators see
+`Unhealthy` probe events on `c8s-secret`, and the pod recovers in place once
+granted.
 
 The first pod to ask for a store path that holds no value has the TA generate one
 there and then, provided the entry's grant covers that path for write, so no

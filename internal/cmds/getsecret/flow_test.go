@@ -8,15 +8,19 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/sidecar"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/credvolume"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/secrets"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/types"
@@ -35,6 +39,7 @@ type reply struct {
 	status int
 	value  string // raw value; encoded as base64 in the response
 	code   string // C8s error-envelope code, for a non-2xx body
+	raw    string // raw body when testing malformed responses
 }
 
 func newFakeTA(t *testing.T, replies map[string][]reply) (*fakeTA, string) {
@@ -72,6 +77,11 @@ func (f *fakeTA) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	next := queue[0]
 	f.replies[key] = queue[1:]
+	if next.raw != "" {
+		w.WriteHeader(next.status)
+		_, _ = w.Write([]byte(next.raw))
+		return
+	}
 	if next.status != http.StatusOK && next.status != http.StatusCreated {
 		w.WriteHeader(next.status)
 		if next.code != "" {
@@ -398,4 +408,145 @@ func equal(a, b []string) bool {
 		}
 	}
 	return true
+}
+
+func TestRunReleaseReadinessMarkers(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		blockOut bool
+		fetchErr error
+	}{
+		{"denied retry", false, errors.New("403 forbidden")},
+		{"write target obstructed", true, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			readyDir := t.TempDir()
+			if err := credvolume.MarkReady(readyDir, credvolume.SecretsReady); err != nil {
+				t.Fatal(err)
+			}
+			cfg := validConfig(t)
+			cfg.RetryInterval, cfg.Attempts = time.Millisecond, 2
+			cfg.SignalReady, cfg.readyDir = true, readyDir
+			if tc.blockOut {
+				if err := os.Mkdir(filepath.Join(cfg.OutDir, "DB"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			called := false
+			err := runRelease(context.Background(), cfg, openOutRoot(t, cfg.OutDir), func(context.Context) (map[string][]byte, error) {
+				if !called {
+					called = true
+					if ready, err := credvolume.Ready(readyDir, credvolume.SecretsReady); err != nil || ready {
+						t.Errorf("stale marker present before retry: ready=%v err=%v", ready, err)
+					}
+				}
+				return map[string][]byte{"DB": []byte("secret")}, tc.fetchErr
+			})
+			if err == nil || !called {
+				t.Fatalf("err=%v called=%v, want failure after fetch", err, called)
+			}
+			if ready, err := credvolume.Ready(readyDir, credvolume.SecretsReady); err != nil || ready {
+				t.Fatalf("marker present after failure: ready=%v err=%v", ready, err)
+			}
+		})
+	}
+
+	t.Run("marks ready before idling when enabled", func(t *testing.T) {
+		readyDir := t.TempDir()
+		cfg := validConfig(t)
+		cfg.SignalReady, cfg.readyDir = true, readyDir
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() {
+			done <- runRelease(ctx, cfg, openOutRoot(t, cfg.OutDir), func(context.Context) (map[string][]byte, error) {
+				return map[string][]byte{"DB": []byte("val")}, nil
+			})
+		}()
+		for deadline := time.Now().Add(2 * time.Second); ; time.Sleep(time.Millisecond) {
+			if ready, err := credvolume.Ready(readyDir, credvolume.SecretsReady); err != nil {
+				t.Fatal(err)
+			} else if ready {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("marker never appeared while idling")
+			}
+		}
+		if got, err := os.ReadFile(filepath.Join(cfg.OutDir, "DB")); err != nil || string(got) != "val" {
+			t.Fatalf("written secret = %q, %v", got, err)
+		}
+		cancel()
+		if err := <-done; err != nil {
+			t.Fatalf("runRelease: %v", err)
+		}
+	})
+
+	t.Run("writes no marker when disabled", func(t *testing.T) {
+		readyDir := t.TempDir()
+		cfg := validConfig(t)
+		cfg.readyDir = readyDir
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() {
+			done <- runRelease(ctx, cfg, openOutRoot(t, cfg.OutDir), func(context.Context) (map[string][]byte, error) {
+				return map[string][]byte{"DB": []byte("val")}, nil
+			})
+		}()
+		for deadline := time.Now().Add(2 * time.Second); ; time.Sleep(time.Millisecond) {
+			if _, err := os.Stat(filepath.Join(cfg.OutDir, "DB")); err == nil {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("secret file never appeared")
+			}
+		}
+		cancel()
+		if err := <-done; err != nil {
+			t.Fatalf("runRelease: %v", err)
+		}
+		if ready, err := credvolume.Ready(readyDir, credvolume.SecretsReady); err != nil || ready {
+			t.Fatalf("marker written with signaling disabled: ready=%v err=%v", ready, err)
+		}
+	})
+}
+
+func TestFetchOneRejectsMalformedCreateAndConflictBodies(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		replies map[string][]reply
+	}{
+		{
+			name: "malformed 201",
+			replies: map[string][]reply{
+				"GET /secrets/api/db":  {{status: http.StatusNotFound}},
+				"POST /secrets/api/db": {{status: http.StatusCreated, raw: "{truncated"}},
+			},
+		},
+		{
+			name: "malformed 409 reread 200",
+			replies: map[string][]reply{
+				"GET /secrets/api/db":  {{status: http.StatusNotFound}, {status: http.StatusOK, raw: `{"value":"***not-base64***"}`}},
+				"POST /secrets/api/db": {{status: http.StatusConflict}},
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			endpoint := "unix://" + testutil.StartInventory(t)
+			_, url := newFakeTA(t, tc.replies)
+			cfg := flowConfig(t, url)
+			cfg.RetryInterval, cfg.Attempts = time.Millisecond, 1
+			cfg.SignalReady, cfg.readyDir = true, t.TempDir()
+			pub := testKey(t)
+
+			err := runRelease(context.Background(), cfg, openOutRoot(t, cfg.OutDir), func(ctx context.Context) (map[string][]byte, error) {
+				return fetchAllWith(ctx, cfg, http.DefaultClient, pub, endpoint)
+			})
+			if err == nil {
+				t.Fatal("malformed response was accepted")
+			}
+			if ready, err := credvolume.Ready(cfg.readyDir, credvolume.SecretsReady); err != nil || ready {
+				t.Fatalf("marker present after malformed response: ready=%v err=%v", ready, err)
+			}
+		})
+	}
 }

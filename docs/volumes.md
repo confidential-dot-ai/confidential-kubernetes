@@ -162,6 +162,11 @@ another pod and have the plaintext mounted there. And the device opens only if
 the key fits and, for an immutable volume, the root hash matches.
 
 So the volume appears after the workload starts, on the same gate as a secret.
+A readiness-only probe keeps `c8s-volume` `NotReady` until every requested
+volume is opened, so a pod with a refused grant stays out of Service readiness.
+It does not restart the sidecar or block application containers from starting;
+operators see `Unhealthy` probe events on `c8s-volume`, and the pod recovers in
+place once granted.
 If one is already open under the pod, a second request must present the same
 key, mode, and root hash. Without that check the volume's name alone would open
 it, and the name is a label in an annotation the host writes.

@@ -261,7 +261,7 @@ func remountAll(pod *corev1.Pod, mount corev1.VolumeMount) {
 }
 
 func volumeContainer(inj *injection, cfg Config) corev1.Container {
-	container := releaseSidecar(inj, cfg, reservedVolumeContainerName, "get-volume")
+	container := releaseSidecar(inj, cfg, reservedVolumeContainerName, "get-volume", "/volume-readyz")
 	for _, spec := range inj.Volumes.Specs {
 		container.Args = append(container.Args, "--volume="+spec)
 	}
@@ -269,7 +269,7 @@ func volumeContainer(inj *injection, cfg Config) corev1.Container {
 }
 
 func secretContainer(inj *injection, cfg Config) corev1.Container {
-	container := releaseSidecar(inj, cfg, reservedSecretContainerName, "get-secret")
+	container := releaseSidecar(inj, cfg, reservedSecretContainerName, "get-secret", "/secret-readyz")
 	container.Args = append(container.Args, "--out-dir="+inj.Secrets.Dir)
 	for _, spec := range inj.Secrets.Specs {
 		container.Args = append(container.Args, "--secret="+spec)
@@ -288,6 +288,7 @@ func releaseSidecar(
 	cfg Config,
 	name string,
 	command string,
+	readyPath string,
 ) corev1.Container {
 	always := corev1.ContainerRestartPolicyAlways
 	return corev1.Container{
@@ -300,10 +301,12 @@ func releaseSidecar(
 			"--attestation-api-url=" + cfg.sidecarAttestationApiURL(),
 			"--cert=" + certPath(certFile),
 			"--key=" + certPath(keyFile),
+			"--signal-ready",
 		},
 		Env:             getCertEnv(inj),
 		VolumeMounts:    getCertVolumeMounts(inj),
 		SecurityContext: getCertSecurityContext(),
+		ReadinessProbe:  podmesh.EndpointProbe(readyPath, 5, 3),
 	}
 }
 

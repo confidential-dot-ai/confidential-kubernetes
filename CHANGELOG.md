@@ -46,6 +46,12 @@ changes from the commit history between their tags.
   managed configurations before upgrading.
 
 ### Fixed
+- Injected `c8s-secret` and `c8s-volume` sidecars now probe `/secret-readyz`
+  and `/volume-readyz` on the pod mesh endpoint (`:15021`) and stay unready
+  until every requested secret is written or encrypted volume is opened, keeping
+  pods with refused grants out of Service readiness. Roll out the
+  operator/webhook, `get-cert`, and `armtls-mesh` images together; see
+  [docs/upgrade.md](docs/upgrade.md#secret-and-volume-readiness-needs-matching-images).
 - The Trust Authority KMS client now applies the shared 5-minute `NotBefore`
   clock-skew allowance when validating the pinned KMS TLS certificate, while
   continuing to reject expired certificates immediately.
