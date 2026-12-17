@@ -193,9 +193,11 @@ The TA's own API is reachable separately, at the address the install named with
   so a redefined entry does not inherit the route —
   [routes-evidence.md](routes-evidence.md).
 - **Session binding**: once the manifest or the router's own stamp changes, a
-  request that does not name the new digest is refused with 503. An attest-lb
-  client attests again; an attest-pq holder verifies the new digest and names
-  it on the same session —
+  request held to the old digest is refused with 503. An attest-lb client and
+  the client of a strict attest-pq session, the default, attest again: the
+  refusal ends a strict session. The holder of a following session, one whose
+  handshake request carried `"follow_digests": true`, verifies the new digest
+  and names it on the same session —
   [routes-evidence.md](routes-evidence.md#session-binding).
 
 A baked node takes the operator keys from the TA configuration its document
