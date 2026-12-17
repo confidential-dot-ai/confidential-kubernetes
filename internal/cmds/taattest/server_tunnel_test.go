@@ -645,7 +645,8 @@ func TestAcceptRequestBoundsReplayIDs(t *testing.T) {
 		{name: "client holding more than its own rate limit admits", held: 8 * maxReplayIDs, id: 0xff, timestamp: 100},
 		{name: "replay at the bound", others: maxReplayIDsTotal - 2, id: 0, timestamp: 100, want: overenc.ErrRequestReplayed},
 		{name: "replica at its bound, client over its share", held: maxReplayIDsTotal - 2, id: 0xff, timestamp: 100, want: overenc.ErrReplayWindowFull},
-		{name: "replica at its bound, no client over the floor", floor: maxReplayIDsTotal/minReplayShare - 1, held: minReplayShare - 3, others: 1, id: 0xff, timestamp: 100, want: overenc.ErrReplayWindowFull},
+		{name: "replica at its bound, no client over the floor", floor: maxReplayIDsTotal / minReplayShare, held: minReplayShare - 3, others: 1, id: 0xff, timestamp: 100, want: overenc.ErrReplayWindowFull},
+		{name: "replica at its bound, the other client's one session at its own bound", others: maxReplayIDs, floor: maxReplayIDsTotal / minReplayShare, id: 0xff, timestamp: 100, want: overenc.ErrReplayWindowFull},
 		{name: "at the bound, forgetting more than it adds", held: maxReplayIDsTotal - 2, id: 0xff, timestamp: 100 + overenc.ReplayWindowSeconds},
 	}
 	for _, tc := range tests {
