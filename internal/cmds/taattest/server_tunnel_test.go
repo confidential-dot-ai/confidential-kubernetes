@@ -313,6 +313,24 @@ func TestTunnelIODeadlineFollowsProgress(t *testing.T) {
 		}
 	})
 
+	t.Run("upload slower than the timeout, then refused unsealed", func(t *testing.T) {
+		_, ts, _ := newTestServerWith(t, func(srv *Server) {
+			srv.cfg.TunnelIOTimeout = ioTimeout
+		})
+		channel, sessionID := establishSession(t, ts.URL, make([]byte, 32))
+		record := sealedRecord(t, channel, types.TunnelRequest{Method: "GET", Path: "/trickled"})
+		record[len(record)-1] ^= 1
+		body := &trickleReader{
+			payload: record,
+			chunk:   len(record)/6 + 1,
+			pause:   ioTimeout / 3,
+		}
+
+		if code := postTunnelRecord(t, ts.URL, sessionID, body); code != http.StatusBadRequest {
+			t.Fatalf("trickled tampered record = %d, want 400", code)
+		}
+	})
+
 	t.Run("backend slower than the timeout", func(t *testing.T) {
 		forwarded := make(chan error, 1)
 		backend := backendFunc(func(outer *http.Request, _ types.TunnelRequest) (routing.TunnelResponse, error) {
