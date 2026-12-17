@@ -36,9 +36,10 @@ type RelayConfig struct {
 	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
 	// Lookup resolves Peers' host. nil uses the default resolver.
 	Lookup func(ctx context.Context, host string) ([]netip.Addr, error)
-	// Timeout bounds one exchange with the owner, which bounds its own by
-	// --backend-timeout; writing to the client keeps the tunnel I/O
-	// deadline, as a local response does. Defaults to defaultRelayTimeout.
+	// Timeout bounds one exchange with the owner from when the client's
+	// record has been read, as the owner's --backend-timeout counts from
+	// then; writing to the client keeps the tunnel I/O deadline, as a local
+	// response does. Defaults to defaultRelayTimeout.
 	Timeout time.Duration
 }
 
@@ -181,12 +182,12 @@ func (s *Server) relayTunnel(w http.ResponseWriter, r *http.Request, tag replica
 	case err != nil:
 		return // the client left
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), s.cfg.Relay.Timeout)
-	defer cancel()
 	record, ok := s.readTunnelRecord(w, r, rc)
 	if !ok {
 		return
 	}
+	ctx, cancel := context.WithTimeout(r.Context(), s.cfg.Relay.Timeout)
+	defer cancel()
 	resp, ok := s.sendToOwner(ctx, w, r, owner, record)
 	if !ok {
 		return

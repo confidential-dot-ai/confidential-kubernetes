@@ -1137,6 +1137,38 @@ func TestRelayTimeoutEndsTheExchange(t *testing.T) {
 	}
 }
 
+// TestRelayTimeoutStartsOnceTheRecordIsRead: an upload and an owner's answer
+// that together outlast the relay timeout, each within it, are relayed.
+func TestRelayTimeoutStartsOnceTheRecordIsRead(t *testing.T) {
+	const timeout = 2 * time.Second
+	n := newRelayNet()
+	a := newReplica(t, n, "192.0.2.1", func(*http.Request, types.TunnelRequest) (routing.TunnelResponse, error) {
+		time.Sleep(timeout * 3 / 5)
+		return respond(http.StatusOK, "late"), nil
+	})
+	b := newTunedReplica(t, n, "192.0.2.2", noBackend(t), func(s *Server) { s.cfg.Relay.Timeout = timeout })
+	holder, session := establishSession(t, a.public.URL, testNonce(t))
+	sealed := sealTunnelRequest(t, holder, types.TunnelRequest{Method: "GET", Path: "/"}).Body
+	chunk := len(sealed)/10 + 1
+	upload := &trickleReader{payload: sealed, chunk: chunk, pause: timeout * 3 / 5 / time.Duration(len(sealed)/chunk+1)}
+	req, err := http.NewRequest(http.MethodPost, b.public.URL+tunnelEndpoint, upload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.ContentLength = int64(len(sealed))
+	req.Header.Set(sessionHeader, session)
+	req.Header.Set("X-Real-IP", tunnelClientIP)
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("relayed tunnel after a slow upload = %d, want 200", resp.StatusCode)
+	}
+}
+
 // TestRelayCarriesTheClientAddressHeaders: the owner's backend sees the
 // client address headers the relaying replica's front door set.
 func TestRelayCarriesTheClientAddressHeaders(t *testing.T) {
