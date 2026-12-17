@@ -1931,6 +1931,19 @@ func TestRouterIsOneReplica(t *testing.T) {
 		assertOneRouterReplica(t, router)
 		assertOneRouterSurgePod(t, router)
 	})
+	t.Run("worker node ports", func(t *testing.T) {
+		t.Parallel()
+		out, err := helmTemplateWorker(t,
+			"--set-string", "router.nodePorts.revision=r2",
+			"--set", "router.nodePorts.https=30443,router.nodePorts.acme=30080,router.nodePorts.candidate=30444",
+		)
+		if err != nil {
+			t.Fatalf("helm template: %v\n%s", err, out)
+		}
+		router := renderedDeployment(t, out, "c8s-router")
+		assertOneRouterReplica(t, router)
+		assertOneRouterSurgePod(t, router)
+	})
 }
 
 func assertOneRouterReplica(t *testing.T, router appsv1.Deployment) {
