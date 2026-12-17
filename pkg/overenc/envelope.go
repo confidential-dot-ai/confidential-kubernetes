@@ -300,6 +300,8 @@ func (m envelopeMap) refusal(status int, final bool) error {
 		return err
 	}
 	switch {
+	case refusal.Code == "":
+		return fmt.Errorf("%w: refusal with an empty error", ErrMalformedEnvelope)
 	case refusal.Code == types.ErrorCodeClockSkew && !hasTime:
 		return fmt.Errorf("%w: %s refusal without time", ErrMalformedEnvelope, refusal.Code)
 	case refusal.Code == types.ErrorCodeRouteDigestChanged && (!hasRoute || len(refusal.RouteDigest) != routeDigestBytes):
