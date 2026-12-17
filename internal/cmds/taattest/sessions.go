@@ -222,6 +222,14 @@ func (s *Server) countReplayIDs(client string, delta int) {
 	}
 }
 
+// endSession ends the session id names as its lifetime would: requests holding
+// it finish, and its secrets are erased after the last.
+func (s *Server) endSession(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.dropSession(id)
+}
+
 func (s *Server) dropSession(id string) {
 	entry, ok := s.sessions[id]
 	if !ok {

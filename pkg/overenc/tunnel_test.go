@@ -595,3 +595,55 @@ func TestSessionConstructorsRejectWrongSizes(t *testing.T) {
 		})
 	}
 }
+
+// TestSessionKinds: each kind's holder opens its own server's requests and
+// responses, and authenticates nothing at a server of the other kind.
+func TestSessionKinds(t *testing.T) {
+	ss, th, id := bytes.Repeat([]byte{0x3C}, 32), testTranscriptHash(0xA5), testSessionID(0x0F)
+	servers := map[string]func([]byte, []byte, []byte) (*ServerSession, error){
+		"strict":    NewServerSession,
+		"following": NewFollowingServerSession,
+	}
+	holders := map[string]func([]byte, []byte, []byte) (*Holder, error){
+		"strict":    NewHolder,
+		"following": NewFollowingHolder,
+	}
+	for serverKind, newServer := range servers {
+		for holderKind, newHolder := range holders {
+			t.Run(holderKind+" holder at a "+serverKind+" server", func(t *testing.T) {
+				server, err := newServer(ss, th, id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got, want := server.Following(), serverKind == "following"; got != want {
+					t.Fatalf("Following() = %v, want %v", got, want)
+				}
+				holder, err := newHolder(ss, th, id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !bytes.Equal(holder.Exporter(), server.Exporter()) {
+					t.Fatal("the exporter depends on the session kind")
+				}
+				sealed, err := holder.SealRequest([]byte("request"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, err = server.OpenRequest(sealed.Body)
+				if serverKind != holderKind {
+					if !errors.Is(err, ErrAuthenticationFailed) {
+						t.Fatalf("OpenRequest(other kind) = %v, want %v", err, ErrAuthenticationFailed)
+					}
+					return
+				}
+				if err != nil {
+					t.Fatalf("OpenRequest(same kind) = %v, want nil", err)
+				}
+				head, body, err := readResponse(sealed, respond(t, server, sealed.Body, statusHead(200), []byte("body")))
+				if err != nil || head.Status != 200 || string(body) != "body" {
+					t.Fatalf("OpenResponse(same kind) = %d %q, %v, want 200 \"body\"", head.Status, body, err)
+				}
+			})
+		}
+	}
+}

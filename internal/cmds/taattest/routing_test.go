@@ -64,6 +64,7 @@ func (c *testClock) Advance(d time.Duration) {
 // request is cancelled, then reports on foreverEnded.
 type routedServer struct {
 	ts         *httptest.Server
+	srv        *Server
 	proxy      *routing.Proxy
 	transports *routing.Transports
 	bindings   *Bindings
@@ -162,7 +163,8 @@ func newRoutedServer(t *testing.T, opts ...func(*routing.ProxyConfig, *Config)) 
 	}
 	rs.proxy = routing.NewProxy(proxyCfg)
 	srvCfg.Routes = rs.proxy
-	rs.ts = httptest.NewServer(NewServer(srvCfg).Handler())
+	rs.srv = NewServer(srvCfg)
+	rs.ts = httptest.NewServer(rs.srv.Handler())
 	t.Cleanup(rs.ts.Close)
 	return rs
 }

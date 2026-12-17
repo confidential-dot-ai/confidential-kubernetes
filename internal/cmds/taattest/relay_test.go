@@ -316,6 +316,49 @@ func TestRelayOwnerErasesAnEndedSession(t *testing.T) {
 	})
 }
 
+// TestRelayedDigestRefusalFollowsTheSessionKind: the owner applies the session
+// kind to a relayed request. A digest refusal reaches the holder sealed, and
+// ends a strict session but not a following one.
+func TestRelayedDigestRefusalFollowsTheSessionKind(t *testing.T) {
+	tests := []struct {
+		name      string
+		establish func(*testing.T, string, []byte) (*overenc.Holder, string)
+		wantEnded bool
+	}{
+		{name: "strict", establish: establishSession, wantEnded: true},
+		{name: "following", establish: establishFollowingSession},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			n := newRelayNet()
+			a := newReplica(t, n, "192.0.2.1", func(*http.Request, types.TunnelRequest) (routing.TunnelResponse, error) {
+				return routing.TunnelResponse{}, &routing.BindingChangedError{Code: types.ErrorCodeRouteDigestChanged, RouteDigest: bytes.Repeat([]byte{0x42}, overenc.RouteDigestBytes)}
+			})
+			b := newReplica(t, n, "192.0.2.2", noBackend(t))
+			holder, session := tt.establish(t, a.public.URL, testNonce(t))
+
+			sealed := sealTunnelRequest(t, holder, types.TunnelRequest{Method: "GET", Path: "/"})
+			resp := postAs(context.Background(), t, b.public.URL, session, sealed.Body)
+			_, _, err := sealed.OpenResponse(resp.Body)
+			var refusal *overenc.RefusalError
+			if !errors.As(err, &refusal) || refusal.Code != types.ErrorCodeRouteDigestChanged {
+				t.Fatalf("relayed OpenResponse() = %v, want a sealed %s", err, types.ErrorCodeRouteDigestChanged)
+			}
+			if ended := a.srv.storedSession(session) == nil; ended != tt.wantEnded {
+				t.Fatalf("owner's session ended = %v, want %v", ended, tt.wantEnded)
+			}
+			next := tunnelGET(t, b.public.URL, holder, session)
+			if tt.wantEnded {
+				requireUnsealed(t, "the next relayed request", next, http.StatusUnauthorized, types.ErrorCodeChannelError)
+				return
+			}
+			if next.StatusCode != http.StatusOK || next.Header.Get("Content-Type") != "application/octet-stream" {
+				t.Fatalf("next relayed request = HTTP %d %q, want a sealed answer", next.StatusCode, next.Header.Get("Content-Type"))
+			}
+		})
+	}
+}
+
 // TestRelayedRequestSharesTheReplayWindow: a sealed request accepted by its
 // owner is refused as a replay when it comes again through another replica,
 // and the owner's sealed refusal reaches the holder unchanged.

@@ -540,8 +540,22 @@ func clientBucket(r *http.Request) string {
 // nil. There is no version, binding, or suite parameter: the endpoint serves
 // exactly one construction, so there is nothing to negotiate.
 func parseAttestPQRequest(w http.ResponseWriter, r *http.Request) (req types.AttestPQRequest, nonce, xwingEK []byte) {
-	if err := json.NewDecoder(io.LimitReader(r.Body, attestBodyLimit)).Decode(&req); err != nil {
+	var body struct {
+		types.AttestPQRequest
+		// Raw, because a bool decodes null as false without an error.
+		FollowDigests json.RawMessage `json:"follow_digests"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, attestBodyLimit)).Decode(&body); err != nil {
 		writeErr(w, http.StatusBadRequest, types.ErrorCodeInvalidRequest, "invalid JSON")
+		return types.AttestPQRequest{}, nil, nil
+	}
+	req = body.AttestPQRequest
+	switch string(body.FollowDigests) {
+	case "", "false":
+	case "true":
+		req.FollowDigests = true
+	default:
+		writeErr(w, http.StatusBadRequest, types.ErrorCodeInvalidRequest, "follow_digests must be true or false")
 		return types.AttestPQRequest{}, nil, nil
 	}
 	nonce, err := base64.RawURLEncoding.DecodeString(req.Nonce)
@@ -669,7 +683,11 @@ func (s *Server) handleAttestPQ(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	server, err := overenc.NewServerSession(sharedSecret, reportData, sessionID)
+	newSession := overenc.NewServerSession
+	if req.FollowDigests {
+		newSession = overenc.NewFollowingServerSession
+	}
+	server, err := newSession(sharedSecret, reportData, sessionID)
 	if err != nil {
 		s.log.Error("derive session secrets", "error", err)
 		writeErr(w, http.StatusInternalServerError, types.ErrorCodeInternal, "channel derivation failed")
@@ -700,6 +718,7 @@ func (s *Server) handleAttestPQ(w http.ResponseWriter, r *http.Request) {
 		RouteDigest:      hex.EncodeToString(digest[:]),
 		SessionIdleTTL:   uint64(s.cfg.SessionTTL / time.Second),
 		SessionMaxAge:    uint64(s.cfg.SessionMaxAge / time.Second),
+		FollowDigests:    server.Following(),
 	})
 }
 
@@ -1123,7 +1142,13 @@ func (s *Server) routeTunnelRequest(r *http.Request, id string, session *establi
 	if refusal != nil {
 		return routing.TunnelResponse{}, refusal
 	}
-	return s.forwardTunnelRequest(r, env, session.bound)
+	resp, refusal := s.forwardTunnelRequest(r, env, session.bound)
+	if refusal != nil && !session.server.Following() {
+		// Ended before the refusal is written, so no request after it is
+		// routed; the refusal's response key is already derived.
+		s.endSession(id)
+	}
+	return resp, refusal
 }
 
 func (s *Server) tunnelIODeadline() time.Time {
@@ -1207,10 +1232,14 @@ func (s *Server) readTunnelRecord(w http.ResponseWriter, r *http.Request, rc *ht
 
 // acceptTunnelRequest decodes the opened request and records it as accepted,
 // or returns the refusal to seal. The decoded request carries the session's
-// exporter.
+// exporter. A strict session's request that names digests is refused, not
+// routed with them dropped: a named digest restricts where the request may go.
 func (s *Server) acceptTunnelRequest(id string, session *establishedSession, opened overenc.OpenedRequest) (types.TunnelRequest, *types.TunnelRefusal) {
 	env, err := overenc.DecodeRequest(opened.Plaintext)
 	if err != nil {
+		return types.TunnelRequest{}, &types.TunnelRefusal{Status: http.StatusBadRequest, Code: types.ErrorCodeChannelError}
+	}
+	if !session.server.Following() && (len(env.ExpectRoute) > 0 || len(env.ExpectRouter) > 0) {
 		return types.TunnelRequest{}, &types.TunnelRefusal{Status: http.StatusBadRequest, Code: types.ErrorCodeChannelError}
 	}
 	clock := uint64(max(s.now().Unix(), 0))
@@ -1245,7 +1274,7 @@ func acceptRefusal(err error, clock uint64) *types.TunnelRefusal {
 
 // forwardTunnelRequest returns the response to seal: the backend's, or the 502
 // a forwarding failure becomes; or the refusal of a request a digest it holds
-// to no longer admits. That refusal leaves the session as it is.
+// to no longer admits.
 func (s *Server) forwardTunnelRequest(r *http.Request, env types.TunnelRequest, bound routing.Binding) (routing.TunnelResponse, *types.TunnelRefusal) {
 	resp, err := s.routes.Forward(r, env, bound)
 	var changed *routing.BindingChangedError
