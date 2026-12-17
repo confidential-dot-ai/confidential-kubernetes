@@ -52,6 +52,12 @@ changes from the commit history between their tags.
   managed configurations before upgrading.
 
 ### Fixed
+- A Trust Authority replica reads the store again once a joiner's connection
+  is attested, as the keys leave. It gives nothing if the accepted builds
+  changed, the joiner is no longer the member of its slot, or a member
+  gossiped a head above the store's; before, it did not see an entry that
+  arrived while the joiner was being attested
+  ([docs/ta-ha.md](docs/ta-ha.md#genesis-joining-handoff)).
 - `c8s verify --ta-images` verifies routers on AMD SEV-SNP workers. Their
   verdict is at best partial (exit 4): `not_proven` names the node's policy
   history, which SEV-SNP does not measure. Intel TDX workers keep the RTMR[3]

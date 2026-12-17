@@ -3,6 +3,7 @@ package taha
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -381,5 +384,116 @@ func TestNoHandoffBelowAGossipedHead(t *testing.T) {
 	giver.mu.Unlock()
 	if err := giver.give(context.Background(), 2, giver.State()); err != nil || joiner.State() == nil {
 		t.Fatalf("negative control: %v", err)
+	}
+}
+
+// A held body is made only once the connection's handshake is done, and one
+// refused then never reaches the peer.
+func TestHeldBodyLeavesAfterTheHandshakeOnlyIfReleased(t *testing.T) {
+	refused := errors.New("refused")
+	for _, release := range []error{nil, refused} {
+		var mu sync.Mutex
+		var took []string
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(_ http.ResponseWriter, req *http.Request) {
+			if data, err := io.ReadAll(req.Body); err == nil {
+				mu.Lock()
+				took = append(took, string(data))
+				mu.Unlock()
+			}
+		}))
+		var shook, early atomic.Bool
+		client := srv.Client()
+		client.Transport.(*http.Transport).TLSClientConfig.VerifyConnection = func(tls.ConnectionState) error {
+			shook.Store(true)
+			return nil
+		}
+		body := &held{make: func() ([]byte, error) {
+			if !shook.Load() {
+				early.Store(true)
+			}
+			return []byte(`{"keys":1}`), release
+		}}
+		err := send(context.Background(), client, http.MethodPost, srv.URL, body, nil, maxAnswer)
+		srv.Close()
+		mu.Lock()
+		switch {
+		case early.Load():
+			t.Fatal("the body was made before the handshake was done")
+		case release == nil && (err != nil || len(took) != 1 || took[0] != `{"keys":1}`):
+			t.Fatalf("a body that was made: %v, the peer took %q", err, took)
+		case release != nil && (!errors.Is(err, refused) || len(took) != 0):
+			t.Fatalf("a refused body: %v, the peer took %q", err, took)
+		}
+		mu.Unlock()
+	}
+}
+
+// The keys leave only if they may still leave once the joiner is attested for
+// them: the giver reads the store again then. What arrived while the joiner
+// was being attested refuses them if it leaves the joiner no member of an
+// accepted build, or is a pong above the store's head; another entry is
+// handed over with the rest of the chain.
+func TestHandoffRechecksOnceTheJoinerIsAttested(t *testing.T) {
+	for name, tc := range map[string]struct {
+		arrive  func(*set, *node)
+		refused bool
+	}{
+		"a member's pong above the giver's head": {refused: true, arrive: func(_ *set, giver *node) {
+			giver.mu.Lock()
+			defer giver.mu.Unlock()
+			giver.heard[1] = heard{key: giver.state.Members[1], at: time.Now(), seq: giver.state.Head.Seq + 1}
+		}},
+		"an entry on the store alone that evicts the joiner's build": {refused: true, arrive: func(s *set, _ *node) {
+			s.storeWrite(s.accepted(s.storeHead(), buildB))
+		}},
+		"an entry on the store alone that gives the joiner's slot to another key": {refused: true, arrive: func(s *set, _ *node) {
+			other, _ := cdschain.PublicKeyPEM(&newKey(s.t).PublicKey)
+			payload, _ := json.Marshal(cdschain.Member{Slot: 2, Key: other})
+			head := s.storeHead()
+			s.storeWrite(s.sign(cdschain.Body{Cluster: "lane", Seq: head.Seq + 1, Prev: head.Hash, Type: cdschain.TypeMember, Payload: payload}))
+		}},
+		"an entry on the store alone that changes neither": {arrive: func(s *set, _ *node) {
+			s.storeWrite(s.entry(s.storeHead(), 1))
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, joiner := givingSet(t)
+			giver := s.node(0)
+			// As handoff does, so a round's pending pong starts no handoff here.
+			giver.mu.Lock()
+			giver.handing[2] = true
+			giver.mu.Unlock()
+			var once sync.Once
+			var sent bytes.Buffer
+			arrived := false
+			s.mu.Lock()
+			s.onAttested = func(req *http.Request) {
+				if req.URL.Path == HandoffPath {
+					once.Do(func() {
+						tc.arrive(s, giver)
+						arrived = true
+					})
+					req.Body = io.NopCloser(io.TeeReader(req.Body, &sent))
+				}
+			}
+			s.mu.Unlock()
+			err := giver.give(context.Background(), 2, giver.State())
+			if !arrived {
+				t.Fatalf("no handoff call was made: %v", err)
+			}
+			if tc.refused {
+				if err == nil || sent.Len() != 0 || joiner.State() != nil {
+					t.Fatalf("%d bytes of the keys left: %v", sent.Len(), err)
+				}
+				return
+			}
+			var h Handoff
+			if err != nil || json.Unmarshal(sent.Bytes(), &h) != nil {
+				t.Fatalf("the keys did not leave: %v", err)
+			}
+			if head := s.storeHead(); uint64(len(h.Entries)) != head.Seq+1 || h.Entries[head.Seq].Hash() != head.Hash {
+				t.Fatalf("the keys left with %d entries, want the chain up to the store's head %d", len(h.Entries), head.Seq)
+			}
+		})
 	}
 }
