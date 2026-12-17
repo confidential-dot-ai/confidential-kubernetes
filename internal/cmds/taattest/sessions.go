@@ -13,11 +13,12 @@ import (
 // it until a bound refuses: one session's window holds what the session's rate
 // limit admits within the window, and the replica about 256 MiB. A full
 // replica takes room from the client over its fair share, as the session store
-// does, with the floor scaled from minShare sessions.
+// does, with the floor scaled from minShare sessions and never below one full
+// window, so a client's one session at its own bound is never taken from.
 const (
 	maxReplayIDs      = sessionRateLimit*overenc.ReplayWindowSeconds + sessionRateBurst
 	maxReplayIDsTotal = 1 << 22
-	minReplayShare    = maxReplayIDsTotal / maxSessions * minShare
+	minReplayShare    = max(maxReplayIDsTotal/maxSessions*minShare, maxReplayIDs)
 )
 
 // errSessionGone refuses a request whose session retired or ended after it
