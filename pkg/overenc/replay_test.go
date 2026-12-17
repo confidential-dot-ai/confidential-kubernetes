@@ -256,6 +256,45 @@ func TestReplayWindowShrinksItsTable(t *testing.T) {
 	}
 }
 
+// TestReplayWindowKeepsItsTableWhileHalfRemains: forgetting IDs keeps the
+// table while at least half the peak remains, exactly half included.
+func TestReplayWindowKeepsItsTableWhileHalfRemains(t *testing.T) {
+	w := NewReplayWindow(1000)
+	next := byte(0)
+	accept := func(timestamp uint64) {
+		t.Helper()
+		if err := w.Accept(RequestID{next}, timestamp, timestamp); err != nil {
+			t.Fatalf("Accept(id %d, %d) = %v, want nil", next, timestamp, err)
+		}
+		next++
+	}
+	// Seconds 1 to 4 hold 10, 11, 10 and 9 IDs: a peak of 40.
+	for i, n := range []int{10, 11, 10, 9} {
+		for range n {
+			accept(uint64(i + 1))
+		}
+	}
+	table := reflect.ValueOf(w.ids).UnsafePointer()
+	steps := []struct {
+		timestamp uint64
+		remaining int
+		kept      bool
+	}{
+		{timestamp: 1 + ReplayWindowSeconds, remaining: 30, kept: true},
+		{timestamp: 2 + ReplayWindowSeconds, remaining: 20, kept: true},
+		{timestamp: 3 + ReplayWindowSeconds, remaining: 11, kept: false},
+	}
+	for _, step := range steps {
+		accept(step.timestamp)
+		if w.Len() != step.remaining+1 {
+			t.Fatalf("Len() after accepting at %d = %d, want %d", step.timestamp, w.Len(), step.remaining+1)
+		}
+		if kept := reflect.ValueOf(w.ids).UnsafePointer() == table; kept != step.kept {
+			t.Fatalf("table kept with %d of a peak of 40 remaining = %t, want %t", step.remaining, kept, step.kept)
+		}
+	}
+}
+
 func TestNewReplayWindowRejectsEmptyBound(t *testing.T) {
 	for _, maxIDs := range []int{0, -1} {
 		func() {
