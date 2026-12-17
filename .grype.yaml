@@ -22,3 +22,23 @@ ignore:
       upstream-name: busybox
       version: 1.37.0-r31
       type: apk
+  # CVE-2026-38754 is an out-of-bounds read in ash's ifsbreakup() when it
+  # word-splits crafted input. The router container runs only serve.sh,
+  # whose one unquoted expansion is a list of constant paths. Remove when
+  # the router image includes busybox >= 1.37.0-r33.
+  - vulnerability: CVE-2026-38754
+    reason: The router's shell word-splits no attacker-controlled input.
+    package:
+      upstream-name: busybox
+      version: 1.37.0-r31
+      type: apk
+  # CVE-2026-38753 is a use-after-free in awk's sub() under a crafted AWK
+  # script. The router container runs serve.sh in place of the image
+  # entrypoint, so nothing in it runs awk. Remove when the router image
+  # includes busybox >= 1.37.0-r34.
+  - vulnerability: CVE-2026-38753
+    reason: Nothing in the router container runs awk.
+    package:
+      upstream-name: busybox
+      version: 1.37.0-r31
+      type: apk
