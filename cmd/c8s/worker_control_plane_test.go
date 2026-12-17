@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -17,21 +18,30 @@ import (
 	"strings"
 	"testing"
 
+	admissionregv1 "k8s.io/api/admissionregistration/v1"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	k8syaml "k8s.io/apimachinery/pkg/util/yaml"
 	"sigs.k8s.io/yaml"
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/worker"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil/certtest"
 	pkgallowlist "github.com/confidential-dot-ai/confidential-kubernetes/pkg/allowlist"
 )
 
 const (
-	routerDeploymentKey = "Deployment/c8s-router/c8s-router"
-	volumedDaemonSetKey = "DaemonSet/c8s-system/c8s-volumed"
-	routerRevisionLabel = "confidential.ai/router-revision"
+	routerDeploymentKey  = "Deployment/c8s-router/c8s-router"
+	volumedDaemonSetKey  = "DaemonSet/c8s-system/c8s-volumed"
+	routerRevisionLabel  = "confidential.ai/router-revision"
+	mutatingWebhookKey   = "MutatingWebhookConfiguration//c8s-pod-injector"
+	validatingWebhookKey = "ValidatingWebhookConfiguration//c8s-pod-validator"
 )
+
+var defaultWebhookExcludedNamespaces = []string{
+	"c8s-system", "c8s-router", "kube-system", "kube-public", "kube-node-lease",
+}
 
 // workerChartDir is the c8s-worker chart in the repository layout.
 var workerChartDir = filepath.Join("..", "..", "charts", "worker")
@@ -557,4 +567,180 @@ func seededEntry(t *testing.T, seed *pkgallowlist.Allowlist, prefix string) (str
 		t.Fatalf("the seed holds the %s* entries %v, want one", prefix, names)
 	}
 	return names[0], seed.Workloads[names[0]]
+}
+
+func TestWorkerClusterExtraExcludedNamespaces(t *testing.T) {
+	stock := renderTestWorkerCluster(t, "sev-snp")
+	delete(stock, mutatingWebhookKey)
+	delete(stock, validatingWebhookKey)
+	for _, tc := range []struct {
+		name  string
+		extra []string
+		want  []string
+	}{
+		{"default", nil, nil},
+		{"single", []string{"cert-manager"}, []string{"cert-manager"}},
+		{"multiple", []string{"cert-manager", "argocd"}, []string{"cert-manager", "argocd"}},
+		{"duplicates and system overlap", []string{"kube-system", "cert-manager", "cert-manager"}, []string{"cert-manager"}},
+		{"yaml coercible", []string{"123", "true", "null"}, []string{"123", "true", "null"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			want := slices.Concat(defaultWebhookExcludedNamespaces, tc.want)
+			assertExtraExcludedRender(t, tc.extra, want, stock)
+		})
+	}
+}
+
+func assertExtraExcludedRender(t *testing.T, extra, want []string, stock map[string]unstructured.Unstructured) {
+	t.Helper()
+	cfg := workerControlPlaneTestConfig()
+	cfg.extraExcluded = extra
+	doc := &worker.Document{Kubernetes: worker.Kubernetes{ClusterDNS: "10.53.0.10"}}
+	cluster, err := renderWorkerCluster(context.Background(), cfg, doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertWebhookExcludedNamespaces(t, cluster, want)
+	objects := renderedObjects(t, cluster)
+	delete(objects, mutatingWebhookKey)
+	delete(objects, validatingWebhookKey)
+	if !reflect.DeepEqual(objects, stock) {
+		t.Error("--extra-excluded changed objects other than the admission webhooks")
+	}
+}
+
+func TestWorkerControlPlaneCmdRepeatsExtraExcluded(t *testing.T) {
+	outDir := t.TempDir()
+	if err := runWorkerControlPlaneRender(writeTestWorkerDocument(t), outDir, "--extra-excluded", "cert-manager", "--extra-excluded", "argocd"); err != nil {
+		t.Fatal(err)
+	}
+	cluster, err := os.ReadFile(filepath.Join(outDir, "cluster.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := slices.Concat(defaultWebhookExcludedNamespaces, []string{"cert-manager", "argocd"})
+	assertWebhookExcludedNamespaces(t, cluster, want)
+}
+
+func TestWorkerControlPlaneRejectsInvalidExtraExcluded(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		value string
+	}{
+		{"empty", ""},
+		{"uppercase", "Ops"},
+		{"underscore", "a_b"},
+		{"slash", "a/b"},
+		{"comma", "a,b"},
+		{"leading space", " cert-manager"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fakeHelm := newFakeBin(t)
+			fakeHelm.tool(t, "helm", "exit 99")
+			missingDocument := filepath.Join(t.TempDir(), "missing.yaml")
+			err := runWorkerControlPlaneRender(missingDocument, t.TempDir(), "--extra-excluded", tc.value)
+			if err == nil || errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), "--extra-excluded") {
+				t.Fatalf("--extra-excluded %q: err = %v, want --extra-excluded error before reading document", tc.value, err)
+			}
+			if calls := fakeHelm.calls(t); len(calls) != 0 {
+				t.Fatalf("invoked helm before rejecting --extra-excluded: %v", calls)
+			}
+		})
+	}
+}
+
+func runWorkerControlPlaneRender(docPath, outDir string, extraArgs ...string) error {
+	cmd := newWorkerControlPlaneCmd()
+	cmd.SetOut(io.Discard)
+	cmd.SetErr(io.Discard)
+	args := []string{
+		"render",
+		"--document", docPath,
+		"--hardware-platform", "sev-snp",
+		"--kube-version", "v1.36.7",
+		"--image-digest", testDigest,
+		"--armtls-mesh-image-digest", nodeImageTestMeshDigest,
+		"--volumed-image-digest", nodeImageTestVolumedDigest,
+		"--chart-dir", workerChartDir,
+		"--output-dir", outDir,
+	}
+	cmd.SetArgs(append(args, extraArgs...))
+	return cmd.Execute()
+}
+
+func writeTestWorkerDocument(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	pinPath := filepath.Join(dir, "ta-pin.json")
+	caPath := filepath.Join(dir, "ca.crt")
+	docPath := filepath.Join(dir, "worker.yaml")
+	if err := os.WriteFile(pinPath, []byte(bootstrapTAPin(t)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(caPath, certtest.NewCA(t, "cluster-ca").PEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := worker.NewNewCmd()
+	cmd.SetOut(io.Discard)
+	cmd.SetErr(io.Discard)
+	cmd.SetArgs([]string{
+		"--out", docPath, "--ta-address", "ta.example:8443", "--ta-pin", pinPath, "--tls-san", "c8s.local",
+		"--api-server", "api.example:6443", "--ca-certificate", caPath,
+		"--pod-cidr", "10.52.0.0/16", "--service-cidr", "10.53.0.0/16", "--cluster-dns", "10.53.0.10",
+	})
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	return docPath
+}
+
+func assertWebhookExcludedNamespaces(t *testing.T, cluster []byte, want []string) {
+	t.Helper()
+	var mutating admissionregv1.MutatingWebhookConfiguration
+	if err := yaml.UnmarshalStrict(renderedDocument(t, cluster, mutatingWebhookKey), &mutating); err != nil || len(mutating.Webhooks) != 1 {
+		t.Fatalf("decode %s: %v", mutatingWebhookKey, err)
+	}
+	if got := selectorNotInValues(t, mutatingWebhookKey, mutating.Webhooks[0].NamespaceSelector); !slices.Equal(got, want) {
+		t.Fatalf("%s values = %q, want %q", mutatingWebhookKey, got, want)
+	}
+	var validating admissionregv1.ValidatingWebhookConfiguration
+	if err := yaml.UnmarshalStrict(renderedDocument(t, cluster, validatingWebhookKey), &validating); err != nil || len(validating.Webhooks) != 1 {
+		t.Fatalf("decode %s: %v", validatingWebhookKey, err)
+	}
+	if got := selectorNotInValues(t, validatingWebhookKey, validating.Webhooks[0].NamespaceSelector); !slices.Equal(got, want) {
+		t.Fatalf("%s values = %q, want %q", validatingWebhookKey, got, want)
+	}
+}
+
+func selectorNotInValues(t *testing.T, name string, sel *metav1.LabelSelector) []string {
+	t.Helper()
+	if sel == nil || len(sel.MatchExpressions) != 1 {
+		t.Fatalf("%s: namespaceSelector = %+v, want one matchExpression", name, sel)
+	}
+	expr := sel.MatchExpressions[0]
+	if expr.Key != "kubernetes.io/metadata.name" || expr.Operator != metav1.LabelSelectorOpNotIn {
+		t.Fatalf("%s: matchExpression = %+v", name, expr)
+	}
+	return expr.Values
+}
+
+func renderedDocument(t *testing.T, cluster []byte, wantKey string) []byte {
+	t.Helper()
+	reader := k8syaml.NewYAMLReader(bufio.NewReader(bytes.NewReader(cluster)))
+	for {
+		doc, err := reader.Read()
+		if errors.Is(err, io.EOF) {
+			t.Fatalf("rendered cluster lacks %s", wantKey)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		key, err := renderedObjectKey(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if key == wantKey {
+			return doc
+		}
+	}
 }

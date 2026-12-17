@@ -9,6 +9,14 @@ changes from the commit history between their tags.
 
 ## [Unreleased]
 
+### Added
+- `c8s worker control-plane render` accepts repeatable `--extra-excluded` to
+  exclude additional namespaces from the rendered `c8s-pod-injector` and
+  `c8s-pod-validator` webhooks alongside the default system namespaces. On
+  hybrid clusters, pair it with `c8s operator --exclude-namespaces` and
+  `--confidential-node-selector`
+  ([docs/launch-configuration.md](docs/launch-configuration.md#a-workers-control-plane)).
+
 ### Removed
 - **Breaking:** `pkg/allowlist` removes the unused `Workload.HostIndependent`
   method, which does not have a direct replacement. Use `PinnedForGrant` for

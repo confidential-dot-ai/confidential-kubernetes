@@ -272,6 +272,17 @@ c8s-cert sidecar uses with no in-cluster service account to fall back to. An
 external webhook host requires the injection images; missing either stops
 the operator at startup.
 
+On a hybrid cluster that runs non-confidential ops or control-plane controllers
+alongside measured workers, pass repeatable `--extra-excluded <namespace>` to
+`c8s worker control-plane render` to exclude those namespaces from the
+`c8s-pod-injector` and `c8s-pod-validator` webhooks alongside the default
+system namespaces (`c8s-system`, `c8s-router`, `kube-system`, `kube-public`,
+`kube-node-lease`). Pair it on `c8s operator` with `--exclude-namespaces` for
+the same namespaces so the startup reinjection sweep and workload-service
+reconciler skip them, and
+`--confidential-node-selector=confidential.ai/worker=true` so injected pods
+schedule only onto measured workers.
+
 Copy `/usr/bin/cilium-operator-generic` from `quay.io/cilium/operator-generic`
 to the same path on each control-plane host, matching the worker static pod's
 Cilium version. Run one supervised instance beside each external control-plane

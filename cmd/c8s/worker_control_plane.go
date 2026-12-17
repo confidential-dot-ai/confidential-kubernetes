@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -84,8 +85,9 @@ var (
 
 type workerControlPlaneConfig struct {
 	nodeImageRenderConfig
-	document    string
-	webhookHost string
+	document      string
+	webhookHost   string
+	extraExcluded []string
 	// podCVMProvider grants the operator what its Pod CVM provider needs.
 	podCVMProvider bool
 	// routerRollingUpdate rolls the router with a surge pod instead of Recreate.
@@ -128,6 +130,31 @@ func (p routerNodePorts) validate() error {
 	return nil
 }
 
+func validateExtraExcluded(namespaces []string) error {
+	for _, ns := range namespaces {
+		if errs := validation.IsDNS1123Label(ns); len(errs) != 0 {
+			return fmt.Errorf("--extra-excluded %q: %s", ns, strings.Join(errs, "; "))
+		}
+	}
+	return nil
+}
+
+func (cfg workerControlPlaneConfig) validate() error {
+	if err := validateExtraExcluded(cfg.extraExcluded); err != nil {
+		return err
+	}
+	if err := cfg.nodeImageRenderConfig.validate(); err != nil {
+		return err
+	}
+	if cfg.document == "" || cfg.webhookHost == "" {
+		return fmt.Errorf("--document and --webhook-host are required")
+	}
+	if cfg.routerNodePorts != nil {
+		return cfg.routerNodePorts.validate()
+	}
+	return nil
+}
+
 func newWorkerControlPlaneCmd() *cobra.Command {
 	var cfg workerControlPlaneConfig
 	var nodePorts bool
@@ -141,7 +168,10 @@ the c8s-worker chart's CRD, its cluster templates and its control-plane
 subchart, with the operator's webhooks at https://<--webhook-host>:9443, its
 grants bound to the user c8s-operator, and the kube-dns Service at the
 document's clusterDNS. The image flags must be the worker image build's, so the
-router this renders is the one its floor pins. --pod-cvm-provider adds the
+router this renders is the one its floor pins. --extra-excluded adds namespaces
+to the pod injection and validation webhooks' exclusion list alongside the
+default system namespaces (pair with c8s operator --exclude-namespaces and
+--confidential-node-selector on hybrid clusters). --pod-cvm-provider adds the
 grants the operator's Pod CVM provider needs (run the operator with
 --pod-cvm-provider-config); its records are Secrets in c8s-system.
 --router-rolling-update rolls the router onto another router-eligible worker
@@ -178,6 +208,7 @@ condition is True, which nothing in c8s sets.`,
 	f.StringVar(&cfg.volumedImageRepository, "volumed-image-repository", "", "volumed container repository; empty uses the chart default")
 	f.StringVar(&cfg.chartDir, "chart-dir", "", "c8s-worker chart directory; empty uses the chart bundled in this binary")
 	f.StringVar(&cfg.outputDir, "output-dir", "", "directory for cluster.yaml (required)")
+	f.StringArrayVar(&cfg.extraExcluded, "extra-excluded", nil, "additional namespace excluded from the pod injection and validation webhooks; repeatable")
 	f.BoolVar(&cfg.podCVMProvider, "pod-cvm-provider", false, "grant the operator's Pod CVM provider its nodes, pods/status and c8s-system Secrets")
 	f.BoolVar(&cfg.routerRollingUpdate, "router-rolling-update", false, "roll the router with maxSurge 1 and maxUnavailable 0 instead of Recreate, its containers sleeping 5s before they stop; needs a second router-eligible worker")
 	f.BoolVar(&nodePorts, "router-node-ports", false, "publish the router on NodePorts instead of host ports and roll it with a surge pod, on one router-eligible worker as well")
@@ -192,14 +223,6 @@ condition is True, which nothing in c8s sets.`,
 func renderWorkerControlPlane(ctx context.Context, cfg workerControlPlaneConfig) error {
 	if err := cfg.validate(); err != nil {
 		return err
-	}
-	if cfg.document == "" || cfg.webhookHost == "" {
-		return fmt.Errorf("--document and --webhook-host are required")
-	}
-	if cfg.routerNodePorts != nil {
-		if err := cfg.routerNodePorts.validate(); err != nil {
-			return err
-		}
 	}
 	data, err := os.ReadFile(cfg.document)
 	if err != nil {
@@ -228,31 +251,52 @@ func renderWorkerControlPlane(ctx context.Context, cfg workerControlPlaneConfig)
 // renderWorkerCluster renders the objects a cluster of workers holds for doc,
 // with the operator's webhooks at cfg.webhookHost.
 func renderWorkerCluster(ctx context.Context, cfg workerControlPlaneConfig, doc *worker.Document) ([]byte, error) {
-	args := []string{
-		"--include-crds",
-		"--set-string", "clusterDNS=" + doc.Kubernetes.ClusterDNS,
-		"--set-string", "controlPlane.webhook.url=" + operatorWebhookBaseURL(cfg.webhookHost),
-	}
-	held := workerClusterObjects
-	if cfg.podCVMProvider {
-		args = append(args, "--set", "operator.podCVMProvider.enabled=true")
-		held = slices.Sorted(slices.Values(slices.Concat(held, workerClusterPodCVMProviderObjects)))
-	}
-	if cfg.routerRollingUpdate {
-		args = append(args, "--set", "router.rollingUpdate=true")
-	}
-	if p := cfg.routerNodePorts; p != nil {
-		args = append(args,
-			"--set-string", "router.nodePorts.revision="+p.revision,
-			"--set", fmt.Sprintf("router.nodePorts.https=%d,router.nodePorts.acme=%d,router.nodePorts.candidate=%d", p.https, p.acme, p.candidate),
-		)
-		held = slices.Sorted(slices.Values(slices.Concat(held, workerClusterRouterNodePortObjects)))
+	args, err := workerClusterHelmArgs(cfg, doc)
+	if err != nil {
+		return nil, err
 	}
 	rendered, err := templateWorkerChart(ctx, cfg.nodeImageRenderConfig, args...)
 	if err != nil {
 		return nil, err
 	}
-	return selectWorkerClusterObjects(rendered, held)
+	return selectWorkerClusterObjects(rendered, workerClusterHeldObjects(cfg))
+}
+
+func workerClusterHelmArgs(cfg workerControlPlaneConfig, doc *worker.Document) ([]string, error) {
+	args := []string{
+		"--include-crds",
+		"--set-string", "clusterDNS=" + doc.Kubernetes.ClusterDNS,
+		"--set-string", "controlPlane.webhook.url=" + operatorWebhookBaseURL(cfg.webhookHost),
+	}
+	if len(cfg.extraExcluded) > 0 {
+		raw, err := json.Marshal(cfg.extraExcluded)
+		if err != nil {
+			return nil, fmt.Errorf("encode --extra-excluded: %w", err)
+		}
+		args = append(args, "--set-json", "controlPlane.webhook.extraExcluded="+string(raw))
+	}
+	if cfg.podCVMProvider {
+		args = append(args, "--set", "operator.podCVMProvider.enabled=true")
+	}
+	if cfg.routerRollingUpdate {
+		args = append(args, "--set", "router.rollingUpdate=true")
+	}
+	if p := cfg.routerNodePorts; p != nil {
+		args = append(args, "--set-string", "router.nodePorts.revision="+p.revision,
+			"--set", fmt.Sprintf("router.nodePorts.https=%d,router.nodePorts.acme=%d,router.nodePorts.candidate=%d", p.https, p.acme, p.candidate))
+	}
+	return args, nil
+}
+
+func workerClusterHeldObjects(cfg workerControlPlaneConfig) []string {
+	held := workerClusterObjects
+	if cfg.podCVMProvider {
+		held = slices.Concat(held, workerClusterPodCVMProviderObjects)
+	}
+	if cfg.routerNodePorts != nil {
+		held = slices.Concat(held, workerClusterRouterNodePortObjects)
+	}
+	return slices.Sorted(slices.Values(held))
 }
 
 // selectWorkerClusterObjects is the render's documents a cluster of workers
