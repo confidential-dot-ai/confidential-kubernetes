@@ -356,8 +356,9 @@ detectable only by pinning the route digest or the operator keys.
   bounds that; with the watch off it lasts until the next scheduled renewal.
   A backend under an entry the write added is accepted once the router's
   leaf renews under it. A router renewal under another allowlist digest refuses
-  pinned requests: bound sessions, except attest-pq requests that name the new
-  digest, and requests carrying `X-C8s-Expect-Allowlist` get 503
+  pinned requests: bound sessions, except requests of following attest-pq
+  sessions that name the new digest, and requests carrying
+  `X-C8s-Expect-Allowlist` get 503
   `router_digest_changed`. Other requests are forwarded under the renewed
   digest, subject to the per-backend entry check.
 - An allowlist write takes effect on nodes `--allowlist-node-delay` (TA flag,
@@ -383,10 +384,12 @@ detectable only by pinning the route digest or the operator keys.
 - With the front door in `ta` mode the serving certificate is the router's
   mesh certificate, so a client pinning it attests again at every renewal.
 - An attested session routes only by the manifest and the router allowlist
-  digest its handshake bound, or, for an attest-pq request, those the request
-  names. Once neither holds the router answers 503. An attest-pq session
-  survives that refusal; to change routes or the allowlist without one, have
-  clients name the next digest before you apply it
+  digest its handshake bound, or, for a request of a following attest-pq
+  session, those the request names. Once neither holds the router answers
+  503. That refusal ends a strict attest-pq session, the default, and its
+  clients attest again. A following session survives it; to change routes or
+  the allowlist without one, have its clients name the next digest before you
+  apply it
   ([routes-evidence.md](routes-evidence.md#continue-across-a-change)).
 - `--session-ttl` and `--session-max-age` (5 min and 5 h by default) bound an
   attest-pq session's idle time and lifetime; ta-attest refuses to start with a

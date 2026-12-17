@@ -52,7 +52,8 @@ A handshake binds the route digest it reported and the router's own allowlist
 digest, empty while the router's leaf carries no stamp — attest-pq by its
 session id, attest-lb by the public connection the front door names in
 `X-C8s-Connection`. An attest-lb connection routes by those two and nothing
-else; an attest-pq request routes by them unless it names others. A handshake that
+else; an attest-pq request routes by them unless its session is following and
+it names others. A handshake that
 reaches `ta-attest` without that header binds nothing.
 
 `ta-attest` then refuses that session's requests with 503 rather than forward
@@ -60,8 +61,10 @@ them: `route_digest_changed` once another manifest is applied,
 `router_digest_changed` once the router's leaf renewed under another allowlist
 digest, and `binding_expired` once an attest-lb connection has carried no
 request for two minutes. An attest-lb connection keeps answering 503 and its
-client attests again. An attest-pq session stays: its refusal is sealed and
-carries what changed, and its requests may name the digests they hold to
+client attests again. An attest-pq refusal is sealed and carries what changed.
+A strict session, the default, ends with that refusal: its next request gets
+401 `channel_error` and its client attests again. A following session stays,
+and its requests may name the digests they hold to
 ([Continue across a change](#continue-across-a-change)). Each bound request reads the published
 router credential before forwarding, including when reusing a backend connection.
 An unreadable credential blocks forwarding with 502 while retaining the binding;
@@ -124,10 +127,10 @@ carries a fresh random request ID and the holder's clock in whole seconds, and
 is sealed under a key derived from the request secret, that ID and that
 timestamp. Its plaintext is a CBOR map: `method` and `path` (text), `headers`
 (`[name, value]` pairs of text), `body` (bytes), and the optional
-`expect_route` and `expect_router` ([Continue across a
-change](#continue-across-a-change)). A map that repeats a key or gives one of
-these members another type is refused; members the router does not know are
-ignored.
+`expect_route` and `expect_router`, which only a following session uses
+([Continue across a change](#continue-across-a-change)). A map that repeats a
+key or gives one of these members another type is refused; members the router
+does not know are ignored.
 
 A replica relaying a request to its owner first checks the declared size and
 its own in-flight bounds. The owner checks a request in this order: it names a
@@ -205,8 +208,8 @@ seals itself when it cannot route a request, keep the response form.
 | 400 | `request_expired` | | The timestamp trails the window. Says nothing about an earlier copy. |
 | 400 | `clock_skew` | `time`: the router's clock in Unix seconds | The timestamp leads the router's clock. |
 | 503 | `tunnel_busy` | | The session remembers as many request IDs as it may; or the replica does, and the session's client holds its share of them or no other client holds more than its share. Back off and retry. |
-| 503 | `route_digest_changed` | `route_digest`: the applied route digest | The request holds to another route digest. The session stays. |
-| 503 | `router_digest_changed` | `ta_cert_pem`: the router's mesh leaf and mesh CA, as in the bundle | The request holds to another router digest. The session stays. |
+| 503 | `route_digest_changed` | `route_digest`: the applied route digest | The request holds to another route digest. A following session stays; a strict one has ended. |
+| 503 | `router_digest_changed` | `ta_cert_pem`: the router's mesh leaf and mesh CA, as in the bundle | The request holds to another router digest. A following session stays; a strict one has ended. |
 
 ### What a holder concludes
 
@@ -224,13 +227,23 @@ seals itself when it cannot route a request, keep the response form.
   the backend once before the refusal. After anything else, seal again only
   when the request may run twice.
 - On `clock_skew` a holder may correct its timestamps by `time`.
-- 401 `channel_error`, sealed or not, ends the session for the holder. Digest
-  refusals do not.
+- 401 `channel_error`, sealed or not, ends the session for the holder. A
+  digest refusal ends a strict session and not a following one.
 
 ### Continue across a change
 
-A request without `expect_route` holds to the route digest its session bound at
-the handshake; with it, to any of the 1 to 8 digests (32 bytes each) it lists.
+Only a following session continues across a change. A client asks for one
+with `"follow_digests": true` in the attest-pq request body; any value other
+than `true` or `false` gets 400 `invalid_request`. The bundle of a following
+session carries `"follow_digests": true`, and its request secret is derived
+under its own label, so a host that adds or removes the member in transit
+leaves no request authenticating. The client derives the kind it asked for,
+never the one the bundle states. A session without the member is strict: the
+router routes its requests by the digests the handshake bound whatever they
+name, and ends the session with its first digest refusal.
+
+On a following session, a request without `expect_route` holds to the route
+digest its session bound at the handshake; with it, to any of the 1 to 8 digests (32 bytes each) it lists.
 `expect_router` does the same for the router digest, the allowlist digest of
 the router's stamp: 1 to 8 byte strings, an empty one naming a router without
 a stamp. A router whose stamp does not parse matches no digest a request
@@ -251,7 +264,7 @@ stamp on a refusal's `ta_cert_pem` exactly as from the bundle's. After a
 digest refusal the holder verifies the new value, then names it in its next
 requests on the same session.
 
-To change routes or the allowlist with no refusal at all:
+To change routes or the allowlist with no refusal on following sessions:
 
 1. Publish the next manifest or allowlist before it applies.
 2. Have clients verify it and name both the current and the next digest.

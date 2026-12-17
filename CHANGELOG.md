@@ -23,9 +23,14 @@ changes from the commit history between their tags.
   with `request_expired` behind the replay window and `clock_skew` more than
   60 s ahead of the router's clock
   ([docs/routes-evidence.md](docs/routes-evidence.md#sealed-refusals)).
-- A route or router digest change no longer ends an attest-pq session. A
-  request may name the digests it holds to, so clients can continue across a
-  change, or avoid the refusal by naming the next digest first
+- An attest-pq client may ask for a following session with
+  `"follow_digests": true` in its handshake request. A route or router digest
+  change does not end a following session, and its requests may name the
+  digests they hold to, so its clients can continue across a change, or avoid
+  the refusal by naming the next digest first. A strict session, the default,
+  holds to its handshake's digests and ends with its first digest refusal.
+  A client that names digests asks for a following session and derives its
+  request secret under `c8s-verify/v2/request-follow`
   ([docs/routes-evidence.md](docs/routes-evidence.md#continue-across-a-change)).
 - The attest-pq bundle states `session_idle_ttl` and `session_max_age`, and
   `ta-attest` refuses a `--session-max-age` above 24 h.

@@ -180,8 +180,8 @@ The router is the front door for application traffic. It answers 503 until a
 manifest is applied, refuses one whose write token does not verify, and binds
 the digest of the manifest it applied into the attested handshakes its front
 door offers, so a session routes by the two digests that handshake bound — the
-manifest's and the router's own allowlist digest — unless an attest-pq request
-names others it verified.
+manifest's and the router's own allowlist digest — unless the client asked for
+a following attest-pq session and a request names others it verified.
 The TA's own API is reachable separately, at the address the install named with
 `--ta-address`.
 

@@ -324,8 +324,11 @@ A verified session stays on what it attested: once the manifest or the router's
 own allowlist digest changes, the router answers 503
 ([routes-evidence.md](routes-evidence.md#session-binding)). An attest-lb client
 attests again. An attest-pq holder gets a sealed refusal carrying the new
-digest or the router's renewed credential, verifies it as it verified the
-handshake, and names that digest in its next requests on the same session
+digest or the router's renewed credential. On a strict session, the default,
+the refusal ends the session and the client attests again. On a following
+session, one whose handshake request carried `"follow_digests": true`, the
+holder verifies the new value as it verified the handshake and names that
+digest in its next requests on the same session
 ([routes-evidence.md](routes-evidence.md#continue-across-a-change)).
 An attest-pq session may be shared: a client that verified it can hand the
 session ID and request secret to other senders, each of which can then read
