@@ -245,6 +245,69 @@ jobs:
               gh api -X DELETE "repos/$REPO/actions/caches/$id" || true
             done
 
+  gate-build-cache:
+    name: Gate build cache
+    # Seeds the build cache the image repro gate restores for `make
+    # build-c8s`. One entry per Go version and go.sum: the dependencies are
+    # most of the compile, and our own packages drifting between go.sum
+    # changes costs seconds. Built cold, so stale objects never carry over.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # Deletes superseded go-gate-build-* entries.
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - id: go
+        uses: ./.github/actions/setup-go-c8s
+        with:
+          cache: "false"
+          build-cache: gate
+
+      - id: lookup
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/go-build
+          key: ${{ steps.go.outputs.gate-build-cache-key }}
+          lookup-only: true
+
+      # Modules only: they are verified against go.sum, while the build
+      # cache stays cold.
+      - name: Restore Go modules
+        if: steps.lookup.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/go/pkg/mod
+          key: go-mod-${{ hashFiles('**/go.sum') }}
+          restore-keys: |
+            go-mod-
+
+      - if: steps.lookup.outputs.cache-hit != 'true'
+        run: make build-c8s
+
+      - if: steps.lookup.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/go-build
+          key: ${{ steps.go.outputs.gate-build-cache-key }}
+
+      - name: Prune superseded gate build caches
+        if: steps.lookup.outputs.cache-hit != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CURRENT: ${{ steps.go.outputs.gate-build-cache-key }}
+          REPO: ${{ github.repository }}
+        run: |
+          gh api --paginate "repos/$REPO/actions/caches?key=go-gate-build-&per_page=100" \
+            --jq '.actions_caches[] | select(.key != env.CURRENT) | .id' |
+            while read -r id; do
+              gh api -X DELETE "repos/$REPO/actions/caches/$id" || true
+            done
+
   integration:
     name: Integration
     runs-on: ubuntu-latest

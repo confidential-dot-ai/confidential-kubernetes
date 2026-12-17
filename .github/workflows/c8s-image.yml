@@ -253,6 +253,7 @@ jobs:
         with:
           go-version-file: c8s/go.mod
           cache-dependency-path: c8s/go.sum
+          build-cache: gate
 
       - name: Build c8s from the gated checkout
         if: env.GATE_CORE_IMAGES == 'true'
