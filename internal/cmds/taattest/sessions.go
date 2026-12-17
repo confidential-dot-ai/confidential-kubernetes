@@ -135,7 +135,7 @@ func (s *Server) acceptRequest(id string, entry *establishedSession, req overenc
 	if err := entry.replay.Check(req.ID, req.Timestamp, clock); err != nil {
 		return err
 	}
-	if growth := entry.replay.Growth(req.Timestamp); growth > 0 && s.replayIDs+growth > maxReplayIDsTotal && !s.makeReplayRoom(entry.client) {
+	if !s.ensureReplayRoom(entry, req.Timestamp) {
 		return overenc.ErrReplayWindowFull
 	}
 	before := entry.replay.Len()
@@ -145,6 +145,17 @@ func (s *Server) acceptRequest(id string, entry *establishedSession, req overenc
 	s.countReplayIDs(entry.client, entry.replay.Len()-before)
 	entry.lastUsed = now
 	return nil
+}
+
+// ensureReplayRoom reports whether the replica can remember what entry's
+// window grows by on accepting a request stamped at timestamp, ending another
+// client's session to make room if needed. The caller holds s.mu.
+func (s *Server) ensureReplayRoom(entry *establishedSession, timestamp uint64) bool {
+	growth := entry.replay.Growth(timestamp)
+	if growth <= 0 || s.replayIDs+growth <= maxReplayIDsTotal {
+		return true
+	}
+	return s.makeReplayRoom(entry.client)
 }
 
 // makeReplayRoom ends the session with the largest replay window of the
