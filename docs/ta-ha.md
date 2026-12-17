@@ -105,7 +105,8 @@ requires initial node pins.
 1. Generate the Trust Authority configuration with `--node-pins empty-nodes.json` and one
    `--ha-endpoint`. Boot that measured Trust Authority with a reachable chain store; for a
    disposable bootstrap test, `--ha-store-memory` supplies the store.
-2. Run `c8s ta ha genesis` with the generated `ta-pin.json`. Genesis establishes
+2. Run `c8s ta ha genesis` with the generated `ta-pin.json` and `--endpoints` set to
+   every replica's `<host>:<port>` in slot order. Genesis establishes
    the chain and accepted Trust Authority build; it admits no workers.
 3. Create the worker document with that Trust Authority pin and the genesis entry in
    `ta.chain`. Run [`c8s ta ha accept-node`](launch-configuration.md#admitting-a-worker-document)
@@ -306,7 +307,8 @@ The clients that do this: get-cert, the sidecars, allowlist-proxy, ta-attest and
 | `resolve --seq --keep [--assume-lost --lost-head] [--settle-timeout]` | settles a fork |
 
 Notes:
-- Every command takes `--endpoints`; a write goes through the first replica that serves. `--url` names one replica instead.
+- Pass either `--endpoints` or `--url`, not both. `--endpoints` lists every replica in slot order; a write goes through the first replica that serves. `--url` names one replica.
+- `genesis` and `resolve` act on every replica, so they take only `--endpoints` and refuse `--url`.
 - A set that a majority of the members' running builds are not in is refused without `--force` (U2).
 - `accept-image` and `raise-floor` re-read the chain and retry a write another write beat (409) for up to `--retry-for` (default 1m).
 - `c8s allowlist` and `c8s routes` write to a replica set as chain entries. A replica answers the old `PUT /allowlist` and `PUT /routes` with 409. `c8s secrets put` and `c8s secrets delete` write `secret` entries (see Secrets); `PUT /secrets` is checked like its `/ha` requests under the operator keys its chain names, from the genesis on.
