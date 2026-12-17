@@ -15,6 +15,7 @@ import (
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/cmdsutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/issuer"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/routing"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/server"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/overenc"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/types"
@@ -245,6 +246,9 @@ func (s *Server) sendToOwner(ctx context.Context, w http.ResponseWriter, r *http
 		writeErr(w, http.StatusRequestEntityTooLarge, types.ErrorCodeChannelError, "tunnel record exceeds 8 MiB; send a smaller request")
 	case bodyErr != nil:
 		writeErr(w, http.StatusBadRequest, types.ErrorCodeChannelError, "read record")
+	case errors.Is(err, routing.ErrNotReplica):
+		s.log.Info("relay owner is not a replica of this router", "peer", owner, "error", err)
+		refuseUnread(w, http.StatusUnauthorized, types.ErrorCodeChannelError, "no over-encryption session")
 	case errors.Is(err, errPeerUnreachable):
 		s.log.Warn("relay peer unreachable", "peer", owner, "error", err)
 		writeErr(w, http.StatusServiceUnavailable, types.ErrorCodeTunnelBusy, "the replica that owns this session cannot be reached; retry")

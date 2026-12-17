@@ -13,6 +13,8 @@ import (
 	"net/netip"
 	"sync"
 	"time"
+
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/routing"
 )
 
 const (
@@ -256,6 +258,8 @@ func (p *peerSet) resolve(ctx context.Context) ([]netip.Addr, error) {
 	return peers, nil
 }
 
+// askTags asks addrs for their tags, and leaves out an address whose mesh leaf
+// shows it is not a replica of this router.
 func (p *peerSet) askTags(ctx context.Context, addrs []netip.Addr, previous map[netip.Addr]peerState) map[netip.Addr]peerState {
 	type answer struct {
 		addr netip.Addr
@@ -273,6 +277,8 @@ func (p *peerSet) askTags(ctx context.Context, addrs []netip.Addr, previous map[
 	for range addrs {
 		a := <-answers
 		switch {
+		case errors.Is(a.err, routing.ErrNotReplica):
+			p.log.Info("relay peer is not a replica of this router", "addr", a.addr, "error", a.err)
 		case a.err != nil:
 			p.log.Debug("relay peer did not give its tag", "addr", a.addr, "error", a.err)
 			silentSince := previous[a.addr].silentSince

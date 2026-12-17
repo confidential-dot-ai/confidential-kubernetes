@@ -3,6 +3,7 @@ package routing
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"net/http"
 	"testing"
 )
@@ -12,10 +13,11 @@ import (
 // accepts no peer.
 func TestReplicaDialerAcceptsTheRouterWorkload(t *testing.T) {
 	tests := []struct {
-		name       string
-		routerLeaf func(f *fixture) tls.Certificate
-		peerLeaf   func(f *fixture) tls.Certificate
-		wantDial   bool
+		name           string
+		routerLeaf     func(f *fixture) tls.Certificate
+		peerLeaf       func(f *fixture) tls.Certificate
+		wantDial       bool
+		wantNotReplica bool
 	}{
 		{
 			name:       "same workload, same allowlist",
@@ -30,24 +32,28 @@ func TestReplicaDialerAcceptsTheRouterWorkload(t *testing.T) {
 			wantDial:   true,
 		},
 		{
-			name:       "another workload",
-			routerLeaf: func(f *fixture) tls.Certificate { return issueLeaf(t, f.mesh, "router") },
-			peerLeaf:   func(f *fixture) tls.Certificate { return issueLeaf(t, f.mesh, "other") },
+			name:           "another workload",
+			routerLeaf:     func(f *fixture) tls.Certificate { return issueLeaf(t, f.mesh, "router") },
+			peerLeaf:       func(f *fixture) tls.Certificate { return issueLeaf(t, f.mesh, "other") },
+			wantNotReplica: true,
 		},
 		{
-			name:       "unstamped peer",
-			routerLeaf: func(f *fixture) tls.Certificate { return issueLeaf(t, f.mesh, "router") },
-			peerLeaf:   func(f *fixture) tls.Certificate { return issueLeaf(t, f.mesh, "") },
+			name:           "unstamped peer",
+			routerLeaf:     func(f *fixture) tls.Certificate { return issueLeaf(t, f.mesh, "router") },
+			peerLeaf:       func(f *fixture) tls.Certificate { return issueLeaf(t, f.mesh, "") },
+			wantNotReplica: true,
 		},
 		{
-			name:       "unstamped router, another workload",
-			routerLeaf: func(f *fixture) tls.Certificate { return issueLeaf(t, f.mesh, "") },
-			peerLeaf:   func(f *fixture) tls.Certificate { return issueLeaf(t, f.mesh, "other") },
+			name:           "unstamped router, another workload",
+			routerLeaf:     func(f *fixture) tls.Certificate { return issueLeaf(t, f.mesh, "") },
+			peerLeaf:       func(f *fixture) tls.Certificate { return issueLeaf(t, f.mesh, "other") },
+			wantNotReplica: true,
 		},
 		{
-			name:       "unstamped router, unstamped peer",
-			routerLeaf: func(f *fixture) tls.Certificate { return issueLeaf(t, f.mesh, "") },
-			peerLeaf:   func(f *fixture) tls.Certificate { return issueLeaf(t, f.mesh, "") },
+			name:           "unstamped router, unstamped peer",
+			routerLeaf:     func(f *fixture) tls.Certificate { return issueLeaf(t, f.mesh, "") },
+			peerLeaf:       func(f *fixture) tls.Certificate { return issueLeaf(t, f.mesh, "") },
+			wantNotReplica: true,
 		},
 		{
 			name:       "not a mesh member",
@@ -69,6 +75,9 @@ func TestReplicaDialerAcceptsTheRouterWorkload(t *testing.T) {
 			if got := err == nil; got != tc.wantDial {
 				t.Fatalf("ReplicaDialer()(%s) = %v, want dialled %v", peer.addr(), err, tc.wantDial)
 			}
+			if got := errors.Is(err, ErrNotReplica); got != tc.wantNotReplica {
+				t.Fatalf("ReplicaDialer()(%s) = %v, want ErrNotReplica %v", peer.addr(), err, tc.wantNotReplica)
+			}
 		})
 	}
 }
@@ -85,6 +94,9 @@ func TestReplicaDialerSendsNothingFromAnUnstampedRouter(t *testing.T) {
 	if err == nil {
 		resp.Body.Close()
 		t.Fatalf("GET through an unstamped router = %s, want a refused dial", resp.Status)
+	}
+	if !errors.Is(err, ErrNotReplica) {
+		t.Fatalf("GET through an unstamped router = %v, want ErrNotReplica", err)
 	}
 	if hits := peer.hits.Load(); hits != 0 {
 		t.Fatalf("peer served %d requests, want 0", hits)

@@ -404,7 +404,10 @@ detectable only by pinning the route digest or the operator keys.
   relayed only while a rolling update of the worker chart
   (`router.rollingUpdate` or `router.nodePorts`) runs the old and new pods side
   by side; the old pod's sessions end when it stops. A `Recreate` rollout
-  relays nothing. Tunnel responses
+  relays nothing. A replica relays only to replicas whose mesh leaf names the
+  same workload as its own, so a rollout that changes the router's image,
+  arguments or mounts relays nothing either: each pod answers the other's
+  sessions with 401 `channel_error` at once. Tunnel responses
   stream, so `--backend-timeout` bounds a tunnelled request until its response
   ends ([routes-evidence.md](routes-evidence.md#the-attest-pq-tunnel)).
 - A router refuses, until it restarts, any revision below the highest it has

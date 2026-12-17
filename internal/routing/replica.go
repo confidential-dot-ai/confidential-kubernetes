@@ -12,6 +12,10 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/armtls"
 )
 
+// ErrNotReplica marks a dial refused because the peer's leaf does not name the
+// workload this router's leaf names, or this router's names none.
+var ErrNotReplica = errors.New("routing: peer is not a replica of this router")
+
 // ReplicaDialer returns a dial function that reaches another replica of this
 // router as a mesh client, as a workload backend is reached. It accepts only a
 // peer whose leaf names the same workload as this router's leaf, and does not
@@ -85,7 +89,7 @@ func routerWorkload(cert *tls.Certificate) (string, error) {
 		return "", fmt.Errorf("router stamp: %w", err)
 	}
 	if stamp == nil {
-		return "", errors.New("router leaf names no workload to recognise a replica by")
+		return "", fmt.Errorf("%w: router leaf names no workload to recognise a replica by", ErrNotReplica)
 	}
 	return stamp.Name, nil
 }
@@ -96,6 +100,6 @@ func acceptReplica(workload string) func(armtls.Peer) error {
 		if peer.WorkloadName == workload {
 			return nil
 		}
-		return fmt.Errorf("routing: replica leaf names workload %q, and this router is %q", peer.WorkloadName, workload)
+		return fmt.Errorf("%w: its leaf names workload %q, and this router is %q", ErrNotReplica, peer.WorkloadName, workload)
 	}
 }

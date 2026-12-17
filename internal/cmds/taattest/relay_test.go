@@ -62,17 +62,13 @@ func (n *relayNet) lookup(context.Context, string) ([]netip.Addr, error) {
 // dial reaches the listener behind addr's host, and refuses an address that
 // has none.
 func (n *relayNet) dial(ctx context.Context, network, addr string) (net.Conn, error) {
-	host, _, err := net.SplitHostPort(addr)
+	listener, err := n.listenerAt(addr)
 	if err != nil {
 		return nil, err
 	}
 	n.mu.Lock()
-	listener, ok := n.listeners[netip.MustParseAddr(host)]
 	handshakeFails := n.handshakeFails
 	n.mu.Unlock()
-	if !ok {
-		return nil, errors.New("connection refused")
-	}
 	conn, err := (&net.Dialer{}).DialContext(ctx, network, listener)
 	if err != nil || !handshakeFails {
 		return conn, err
@@ -85,6 +81,21 @@ func (n *relayNet) dial(ctx context.Context, network, addr string) (net.Conn, er
 		err = errors.New("handshake with a plain HTTP listener succeeded")
 	}
 	return nil, err
+}
+
+// listenerAt is the listener behind addr's host.
+func (n *relayNet) listenerAt(addr string) (string, error) {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return "", err
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	listener, ok := n.listeners[netip.MustParseAddr(host)]
+	if !ok {
+		return "", errors.New("connection refused")
+	}
+	return listener, nil
 }
 
 // join puts listener at addr and in the answer.
