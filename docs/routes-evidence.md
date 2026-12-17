@@ -223,7 +223,8 @@ A request without `expect_route` holds to the route digest its session bound at
 the handshake; with it, to any of the 1 to 8 digests (32 bytes each) it lists.
 `expect_router` does the same for the router digest, the allowlist digest of
 the router's stamp: 1 to 8 byte strings, an empty one naming a router without
-a stamp. The router compares the route digest first, without reading
+a stamp. A router whose stamp does not parse matches no digest a request
+names. The router compares the route digest first, without reading
 credentials, then reads its published credential and compares the router
 digest. Before it refuses, it retires the workload-backend connections of a
 replaced router digest, and it sends a request to a workload backend only over

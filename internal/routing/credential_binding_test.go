@@ -257,6 +257,30 @@ func TestTunnelHoldsToTheRouterDigestsItNames(t *testing.T) {
 	}
 }
 
+// TestHoldsToRouterRefusesTheDamagedStampMarker: the value a damaged router
+// stamp is tracked under matches no digest a request names.
+func TestHoldsToRouterRefusesTheDamagedStampMarker(t *testing.T) {
+	bound := Binding{RouterDigest: string(testDigest)}
+	tests := []struct {
+		name    string
+		expect  [][]byte
+		current string
+		want    bool
+	}{
+		{name: "the damaged marker named", expect: [][]byte{[]byte(damagedRouterStamp)}, current: damagedRouterStamp},
+		{name: "the current digest named", expect: [][]byte{testDigest}, current: string(testDigest), want: true},
+		{name: "none named, bound to the current digest", current: string(testDigest), want: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			req := types.TunnelRequest{ExpectRouter: tc.expect}
+			if got := holdsToRouter(req, bound, tc.current); got != tc.want {
+				t.Fatalf("holdsToRouter() = %t, want %t", got, tc.want)
+			}
+		})
+	}
+}
+
 // TestTunnelRoutesAcrossARenewalBeforeTheDial: a leaf renewed after Forward
 // admitted a request and before its dial routes the request again under the
 // renewed digest if the request names it, and otherwise refuses it with the

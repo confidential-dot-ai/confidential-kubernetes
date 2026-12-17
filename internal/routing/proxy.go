@@ -706,10 +706,19 @@ func (p *Proxy) tunnelRouterDigest(req types.TunnelRequest, bound Binding) (stri
 	if err != nil {
 		return "", err
 	}
-	if !holdsTo(req.ExpectRouter, []byte(bound.RouterDigest), []byte(current)) {
+	if !holdsToRouter(req, bound, current) {
 		return "", routerChangedError(cred)
 	}
 	return current, nil
+}
+
+// holdsToRouter reports whether req may be routed under the router digest
+// current. A damaged stamp matches no digest a request names.
+func holdsToRouter(req types.TunnelRequest, bound Binding, current string) bool {
+	if current == damagedRouterStamp && len(req.ExpectRouter) > 0 {
+		return false
+	}
+	return holdsTo(req.ExpectRouter, []byte(bound.RouterDigest), []byte(current))
 }
 
 func routerChangedError(cred MeshCredential) error {
