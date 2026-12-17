@@ -416,8 +416,8 @@ func TestTunnelStreamsTheResponse(t *testing.T) {
 
 // TestTunnelResponseEnds pins how a sealed response ends: a backend failure
 // after the head leaves no final frame and the holder reports truncation; a
-// head larger than one frame is sealed as a 502; a body the backend declared
-// empty ends with the head.
+// head larger than one frame, or with a status below 100, is sealed as a 502;
+// a body the backend declared empty ends with the head.
 func TestTunnelResponseEnds(t *testing.T) {
 	tests := []struct {
 		name       string
@@ -444,6 +444,14 @@ func TestTunnelResponseEnds(t *testing.T) {
 			name: "head over one frame",
 			response: func() routing.TunnelResponse {
 				return respond(http.StatusOK, "unsent", types.HeaderField{Name: "X-Large", Value: strings.Repeat("a", 70<<10)})
+			},
+			wantStatus: http.StatusBadGateway,
+			wantBody:   "backend error",
+		},
+		{
+			name: "status below 100",
+			response: func() routing.TunnelResponse {
+				return respond(99, "unsent")
 			},
 			wantStatus: http.StatusBadGateway,
 			wantBody:   "backend error",

@@ -1263,13 +1263,13 @@ func backendError() routing.TunnelResponse {
 }
 
 // streamTunnelResponse seals resp into frames as the backend body arrives. A
-// head too large for one frame is sealed as a 502. A body that fails after the
+// head the holder would refuse is sealed as a 502. A body that fails after the
 // head ends the response without its final frame, which the holder reports as
 // truncation.
 func (s *Server) streamTunnelResponse(frames *overenc.ResponseWriter, resp routing.TunnelResponse) {
 	err := writeTunnelHead(frames, resp)
-	if errors.Is(err, overenc.ErrHeadTooLarge) {
-		s.log.Warn("backend response head exceeds one tunnel frame", "status", resp.Head.Status, "headers", len(resp.Head.Headers))
+	if isUnsealableHead(err) {
+		s.log.Warn("backend response head cannot be sealed", "status", resp.Head.Status, "headers", len(resp.Head.Headers), "error", err)
 		resp = backendError()
 		err = writeTunnelHead(frames, resp)
 	}
@@ -1293,6 +1293,12 @@ func (s *Server) streamTunnelResponse(frames *overenc.ResponseWriter, resp routi
 			return
 		}
 	}
+}
+
+// isUnsealableHead reports whether err refused a backend head before writing
+// it: too large for one frame, or one the holder would not open.
+func isUnsealableHead(err error) bool {
+	return errors.Is(err, overenc.ErrHeadTooLarge) || errors.Is(err, overenc.ErrMalformedEnvelope)
 }
 
 // writeTunnelHead seals resp's head as frame 0, the final frame when the body

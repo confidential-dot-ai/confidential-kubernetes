@@ -155,7 +155,8 @@ router itself (once `--backend-timeout` passes, even while data flows, or once
 the reader stalls for `--tunnel-io-timeout`), and the holder reports it as
 truncated even after it delivered earlier bytes. Server-sent events pass
 through as they are sent. The tunnel drops response trailers. A backend head
-too large for one frame is sealed as the router's own 502 `backend error`.
+too large for one frame, or whose status is outside 100 to 999, is sealed as
+the router's own 502 `backend error`.
 
 A session lives in the memory of the router replica that ran its handshake,
 its owner. Only an accepted request restarts its idle timeout; its maximum age

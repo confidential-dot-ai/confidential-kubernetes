@@ -133,11 +133,19 @@ func decodeResponseHead(plaintext []byte, final bool) (types.TunnelResponseHead,
 	if _, ok := m["error"]; ok {
 		return types.TunnelResponseHead{}, m.refusal(status, final)
 	}
+	if !isHTTPStatus(status) {
+		return types.TunnelResponseHead{}, fmt.Errorf("%w: response status %d", ErrMalformedEnvelope, status)
+	}
 	headers, err := m.headers()
 	if err != nil {
 		return types.TunnelResponseHead{}, err
 	}
 	return types.TunnelResponseHead{Status: status, Headers: headers}, nil
+}
+
+// isHTTPStatus reports whether status has three digits, as an HTTP status does.
+func isHTTPStatus(status int) bool {
+	return status >= 100 && status <= 999
 }
 
 // envelopeMap keeps members raw for per-member checks: unmarshalling into the
