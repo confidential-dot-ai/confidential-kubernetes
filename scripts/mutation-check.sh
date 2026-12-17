@@ -20,11 +20,12 @@ cmd="${1:-}"
 
 run_mutation() { # $1=base-ref ("" mutates everything) $2=out-prefix
   local base="$1" out="$2"
+  # A mutant's tests may run as long as the whole-suite coverage pass took.
   if [[ -n "$base" ]]; then
-    go tool gremlins unleash --diff "$base" \
+    go tool gremlins unleash --timeout-coefficient 1 --diff "$base" \
       --output "${out}.json" --output-statuses lc 2>&1 | tee "${out}.log"
   else
-    go tool gremlins unleash \
+    go tool gremlins unleash --timeout-coefficient 1 \
       --output "${out}.json" --output-statuses lc 2>&1 | tee "${out}.log"
   fi
 }

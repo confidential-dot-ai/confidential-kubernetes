@@ -420,7 +420,7 @@ jobs:
     needs: [changes, test]
     # Diff-based vs the base branch, reported on the PR; the queue gains nothing from it.
     if: needs.changes.outputs.relevant == 'true' && github.event_name == 'pull_request'
-    timeout-minutes: 20
+    timeout-minutes: 36
     # Advisory: never blocks the PR, even if the tool itself breaks.
     continue-on-error: true
     permissions:
@@ -444,9 +444,9 @@ jobs:
         env:
           BASE_REF: ${{ github.base_ref }}
         run: |
-          # Leave time for reporting and cleanup before the 20-minute job limit.
+          # Leave time for reporting and cleanup before the 36-minute job limit.
           status=0
-          timeout --kill-after=30s 12m ./scripts/mutation-check.sh run "origin/$BASE_REF" || status=$?
+          timeout --kill-after=30s 30m ./scripts/mutation-check.sh run "origin/$BASE_REF" || status=$?
           {
             if [ "$status" -ne 0 ]; then
               echo "::notice::Mutation testing stopped (exit $status; advisory)." >&2
