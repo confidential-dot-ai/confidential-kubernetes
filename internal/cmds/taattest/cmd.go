@@ -222,7 +222,7 @@ func checkRelayFlags(cfg config) error {
 	if cfg.relayPeers == "" {
 		return nil
 	}
-	if _, port, err := net.SplitHostPort(cfg.relayPeers); err != nil || port == "" {
+	if host, port, err := net.SplitHostPort(cfg.relayPeers); err != nil || host == "" || port == "" {
 		return fmt.Errorf("--relay-peers %q is not HOST:PORT", cfg.relayPeers)
 	}
 	return nil

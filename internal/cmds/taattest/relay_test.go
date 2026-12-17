@@ -768,6 +768,7 @@ func TestCheckRelayFlags(t *testing.T) {
 		{name: "port without peers", port: 8803, wantErr: true},
 		{name: "peers without port", peers: "relay:8803", wantErr: true},
 		{name: "peers without a port", port: 8803, peers: "relay", wantErr: true},
+		{name: "peers without a host", port: 8803, peers: ":8803", wantErr: true},
 		{name: "port out of range", port: 70000, peers: "relay:8803", wantErr: true},
 	}
 	for _, tc := range tests {
