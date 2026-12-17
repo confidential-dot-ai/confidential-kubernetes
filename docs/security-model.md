@@ -211,6 +211,10 @@ build, which `c8s measurements derive` turns into a measurements config
   about acceptance, and repeats a request by resending its sealed bytes, which
   the replay check refuses if a copy was accepted
   ([routes-evidence.md](routes-evidence.md#what-a-holder-concludes)).
+- **Learn the sizes of a backend's answer**: the router seals each piece of a
+  response body as the backend sends it, without padding, so anyone on the path
+  sees how much the backend sent at a time, such as each server-sent event's
+  length ([routes-evidence.md](routes-evidence.md#the-attest-pq-tunnel)).
 - **Read a session through another router replica**: a replica that relays a
   tunnel request to the session's owner holds no session secret, so it can
   drop, delay or misdirect the request but not read or change it. It relays

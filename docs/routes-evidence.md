@@ -151,7 +151,9 @@ recorded before it is routed, and no later failure undoes that.
 A request is one sealed record: the router forwards it only once all of it has
 arrived, so requests do not stream. The response streams. The router seals the
 backend's status and headers as the first frame, then each piece of the body as
-the backend sends it, and marks the last frame final. A response that ends
+the backend sends it, and marks the last frame final. Frames are not padded:
+their sizes show anyone on the path how much the backend sent at a time, such
+as each server-sent event's length. A response that ends
 without a final frame was cut short, by the backend, the connection, or the
 router itself (once `--backend-timeout` passes, even while data flows, or once
 the reader stalls for `--tunnel-io-timeout`), and the holder reports it as
