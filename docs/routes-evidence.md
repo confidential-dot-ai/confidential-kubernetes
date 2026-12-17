@@ -202,7 +202,7 @@ seals itself when it cannot route a request, keep the response form.
 
 | `status` | `error` | Extra members | Meaning |
 |---|---|---|---|
-| 400 | `channel_error` | | The plaintext is not a well-formed request. |
+| 400 | `channel_error` | | The plaintext is not a well-formed request, or it names digests on a strict session. |
 | 401 | `channel_error` | | The session ended after the request authenticated: attest again. |
 | 400 | `request_replayed` | | An earlier copy of this request was accepted; its response is lost. |
 | 400 | `request_expired` | | The timestamp trails the window. Says nothing about an earlier copy. |
@@ -239,8 +239,9 @@ session carries `"follow_digests": true`, and its request secret is derived
 under its own label, so a host that adds or removes the member in transit
 leaves no request authenticating. The client derives the kind it asked for,
 never the one the bundle states. A session without the member is strict: the
-router routes its requests by the digests the handshake bound whatever they
-name, and ends the session with its first digest refusal.
+router routes its requests by the digests the handshake bound, refuses with a
+sealed 400 `channel_error` a request that names any, and ends the session with
+its first digest refusal.
 
 On a following session, a request without `expect_route` holds to the route
 digest its session bound at the handshake; with it, to any of the 1 to 8 digests (32 bytes each) it lists.

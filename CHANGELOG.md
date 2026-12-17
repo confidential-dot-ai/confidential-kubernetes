@@ -28,7 +28,8 @@ changes from the commit history between their tags.
   change does not end a following session, and its requests may name the
   digests they hold to, so its clients can continue across a change, or avoid
   the refusal by naming the next digest first. A strict session, the default,
-  holds to its handshake's digests and ends with its first digest refusal.
+  holds to its handshake's digests, refuses a request that names any, and ends
+  with its first digest refusal.
   A client that names digests asks for a following session and derives its
   request secret under `c8s-verify/v2/request-follow`
   ([docs/routes-evidence.md](docs/routes-evidence.md#continue-across-a-change)).

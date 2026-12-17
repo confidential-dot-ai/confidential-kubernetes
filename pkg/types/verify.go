@@ -150,13 +150,13 @@ type TunnelRequest struct {
 	Body    []byte        `cbor:"body,omitempty"` // raw body, CBOR byte string
 	// ExpectRoute lists the route digests (32 bytes each) a request of a
 	// following session may be routed under, in place of the one the session
-	// bound at the handshake. A strict session routes by its handshake's
-	// digests whatever it names.
+	// bound at the handshake. The server refuses a strict session's request
+	// that names any.
 	ExpectRoute [][]byte `cbor:"expect_route,omitempty"`
 	// ExpectRouter lists the router digests a request of a following session
 	// may be routed under, in place of the bound one; an empty entry names the
-	// empty digest. A strict session routes by its handshake's digests
-	// whatever it names.
+	// empty digest. The server refuses a strict session's request that names
+	// any.
 	ExpectRouter [][]byte `cbor:"expect_router,omitempty"`
 }
 

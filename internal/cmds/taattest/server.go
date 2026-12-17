@@ -1232,14 +1232,15 @@ func (s *Server) readTunnelRecord(w http.ResponseWriter, r *http.Request, rc *ht
 
 // acceptTunnelRequest decodes the opened request and records it as accepted,
 // or returns the refusal to seal. The decoded request carries the session's
-// exporter, and names digests only on a following session.
+// exporter. A strict session's request that names digests is refused, not
+// routed with them dropped: a named digest restricts where the request may go.
 func (s *Server) acceptTunnelRequest(id string, session *establishedSession, opened overenc.OpenedRequest) (types.TunnelRequest, *types.TunnelRefusal) {
 	env, err := overenc.DecodeRequest(opened.Plaintext)
 	if err != nil {
 		return types.TunnelRequest{}, &types.TunnelRefusal{Status: http.StatusBadRequest, Code: types.ErrorCodeChannelError}
 	}
-	if !session.server.Following() {
-		env.ExpectRoute, env.ExpectRouter = nil, nil
+	if !session.server.Following() && (len(env.ExpectRoute) > 0 || len(env.ExpectRouter) > 0) {
+		return types.TunnelRequest{}, &types.TunnelRefusal{Status: http.StatusBadRequest, Code: types.ErrorCodeChannelError}
 	}
 	clock := uint64(max(s.now().Unix(), 0))
 	if refusal := acceptRefusal(s.acceptRequest(id, session, opened, clock), clock); refusal != nil {
