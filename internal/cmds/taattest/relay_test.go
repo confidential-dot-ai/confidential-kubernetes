@@ -587,6 +587,38 @@ func TestRelayFailures(t *testing.T) {
 	}
 }
 
+// TestRelayRefusalOutlivesASlowUpload: an upload that outlasts the write
+// deadline set before it still gets the 503 for an owner that cannot be
+// reached.
+func TestRelayRefusalOutlivesASlowUpload(t *testing.T) {
+	const ioTimeout = 200 * time.Millisecond
+	n := newRelayNet()
+	b := newTunedReplica(t, n, "192.0.2.2", noBackend(t), func(s *Server) { s.cfg.TunnelIOTimeout = ioTimeout })
+	ownerTag := replicaTag{9, 9, 9, 9}
+	owner := joinOwnerStub(t, n, ownerTag, func(http.ResponseWriter, *http.Request) {
+		t.Error("the relay reached the owner")
+	})
+	b.awaitRefresh(t)
+	owner.Close()
+	upload := &trickleReader{payload: []byte("sealed record"), chunk: 1, pause: ioTimeout / 4}
+	req, err := http.NewRequest(http.MethodPost, b.public.URL+tunnelEndpoint, upload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.ContentLength = int64(len(upload.payload))
+	req.Header.Set(sessionHeader, sessionIDWithTag(t, ownerTag))
+	req.Header.Set("X-Real-IP", tunnelClientIP)
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("relayed tunnel after a slow upload: %v, want 503", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusServiceUnavailable || responseCode(t, resp) != types.ErrorCodeTunnelBusy {
+		t.Fatalf("relayed tunnel after a slow upload = %d, want 503 %s", resp.StatusCode, types.ErrorCodeTunnelBusy)
+	}
+}
+
 // TestRelayClientDisconnectCancelsTheOwner: a client that leaves mid-stream
 // cancels the owner's backend request and both replicas release its budget.
 func TestRelayClientDisconnectCancelsTheOwner(t *testing.T) {
