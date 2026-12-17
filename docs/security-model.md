@@ -225,8 +225,9 @@ build, which `c8s measurements derive` turns into a measurements config
   headers the backend receives, never the sealed request
   ([routes-evidence.md](routes-evidence.md#relay-between-replicas)).
 - **Move a session after its handshake**: a session routes by the manifest and
-  router allowlist digest that handshake bound, or by those an attest-pq
-  request names; once neither holds the router answers 503 without forwarding
+  router allowlist digest that handshake bound, or by those a request of a
+  following attest-pq session names; once neither holds the router answers 503
+  without forwarding, and a strict attest-pq session ends
   ([routes-evidence.md](routes-evidence.md#session-binding));
   [Routes are what the operator signed](guarantees.md#routes-are-what-the-operator-signed).
 
