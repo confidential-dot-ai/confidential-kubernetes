@@ -129,8 +129,10 @@ change](#continue-across-a-change)). A map that repeats a key or gives one of
 these members another type is refused; members the router does not know are
 ignored.
 
-The router checks a request in this order: it names a live session on this
-replica; the tunnel's in-flight bounds; its size; it authenticates; its
+A replica relaying a request to its owner first checks the declared size and
+its own in-flight bounds. The owner checks a request in this order: it names a
+live session on this replica; the tunnel's in-flight bounds; its size; it
+authenticates; its
 plaintext is well formed; its replay check, which accepts it; the digests it
 holds to. A request refused before it authenticates gets an unsealed JSON
 error. From then on every answer is sealed under the request's response key
