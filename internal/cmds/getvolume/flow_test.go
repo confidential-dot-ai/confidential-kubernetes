@@ -137,7 +137,7 @@ func flowConfig(t *testing.T, url string) config {
 		RetryInterval:    time.Millisecond,
 		RequestTimeout:   5 * time.Second,
 		InventoryTimeout: 5 * time.Second,
-		SocketDir:        t.TempDir(),
+		SocketDir:        testutil.SocketDir(t),
 		Volumes:          []volumeRequest{{Name: "weights", Path: "/tenant-a/volumes/weights"}},
 	}
 }

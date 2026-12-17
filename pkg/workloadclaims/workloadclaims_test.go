@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/readutil"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil/pathtest"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/armtls"
 )
 
@@ -68,7 +69,7 @@ func (r *fakeResolver) DigestsForSandbox(sandboxID string) ([]string, []SandboxC
 // serveTokens runs the token socket and returns its path.
 func serveTokens(t *testing.T, resolver SandboxResolver, signer *SandboxTokenSigner) string {
 	t.Helper()
-	sock := filepath.Join(t.TempDir(), "wc.sock")
+	sock := filepath.Join(pathtest.SocketDir(t), "wc.sock")
 	l, err := net.Listen("unix", sock)
 	if err != nil {
 		t.Fatal(err)
@@ -84,7 +85,7 @@ func serveTokens(t *testing.T, resolver SandboxResolver, signer *SandboxTokenSig
 // listener is a mutually-attested TLS listener (see ServeDigests).
 func serveDigestsOnUnix(t *testing.T, resolver SandboxResolver) string {
 	t.Helper()
-	sock := filepath.Join(t.TempDir(), "digests.sock")
+	sock := filepath.Join(pathtest.SocketDir(t), "digests.sock")
 	l, err := net.Listen("unix", sock)
 	if err != nil {
 		t.Fatal(err)
@@ -642,7 +643,7 @@ func TestListenUnixSetsModeAndGroup(t *testing.T) {
 	if os.Getuid() == 0 {
 		gid = InventorySocketGID
 	}
-	sock := filepath.Join(t.TempDir(), "b.sock")
+	sock := filepath.Join(pathtest.SocketDir(t), "b.sock")
 	l, err := ListenUnix(sock, gid)
 	if err != nil {
 		t.Fatalf("ListenUnix: %v", err)
@@ -675,7 +676,7 @@ func TestListenUnixGidZeroLeavesGroup(t *testing.T) {
 	if os.Getuid() != 0 {
 		t.Skip("requires root to set up a setgid directory with a foreign group")
 	}
-	dir := t.TempDir()
+	dir := pathtest.SocketDir(t)
 	if err := os.Chown(dir, -1, InventorySocketGID); err != nil {
 		t.Fatal(err)
 	}
@@ -715,7 +716,7 @@ func TestServeSurfacesListenerError(t *testing.T) {
 }
 
 func TestListenUnixNoChgrpWhenGIDNonPositive(t *testing.T) {
-	sock := filepath.Join(t.TempDir(), "b.sock")
+	sock := filepath.Join(pathtest.SocketDir(t), "b.sock")
 	l, err := ListenUnix(sock, 0)
 	if err != nil {
 		t.Fatalf("ListenUnix: %v", err)
@@ -776,7 +777,7 @@ func TestDigestsCallbackRefusesEmptyMeasurements(t *testing.T) {
 // ListenUnix must leave the socket reachable by the non-root get-cert sidecar
 // and must not fail on a stale socket file from a previous run.
 func TestListenUnixReplacesStaleSocket(t *testing.T) {
-	sock := filepath.Join(t.TempDir(), "wc.sock")
+	sock := filepath.Join(pathtest.SocketDir(t), "wc.sock")
 	first, err := ListenUnix(sock, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -803,7 +804,7 @@ func TestListenUnixReplacesStaleSocket(t *testing.T) {
 // An unwritable directory fails closed rather than leaving the inventory
 // silently unreachable.
 func TestListenUnixFailsOnBadPath(t *testing.T) {
-	if _, err := ListenUnix(filepath.Join(t.TempDir(), "no-such-dir", "wc.sock"), 0); err == nil {
+	if _, err := ListenUnix(filepath.Join(pathtest.SocketDir(t), "no-such-dir", "wc.sock"), 0); err == nil {
 		t.Fatal("listen succeeded on a nonexistent directory")
 	}
 }
@@ -937,7 +938,7 @@ func TestSandboxContainerKeyIsInjective(t *testing.T) {
 
 // Temporary HTTP errors must fail issuance, not fall back to an unbound leaf.
 func TestSandboxTokenUnavailableFailsClosed(t *testing.T) {
-	sock := filepath.Join(t.TempDir(), "wc.sock")
+	sock := filepath.Join(pathtest.SocketDir(t), "wc.sock")
 	listener, err := net.Listen("unix", sock)
 	if err != nil {
 		t.Fatal(err)
@@ -970,7 +971,7 @@ func TestIsInjectedContainerName(t *testing.T) {
 // Until the signer initializes the route must not answer 404: get-cert would
 // read that as "no tokens here" and issue without a sandbox ID.
 func TestServePendingTokens(t *testing.T) {
-	sock := filepath.Join(t.TempDir(), "wc.sock")
+	sock := filepath.Join(pathtest.SocketDir(t), "wc.sock")
 	l, err := net.Listen("unix", sock)
 	if err != nil {
 		t.Fatal(err)
@@ -1008,7 +1009,7 @@ func tokenRequest(t *testing.T) string {
 // maxResponseBytes, is refused rather than read as the token.
 func TestSandboxTokenAnswerMustBeOneDocument(t *testing.T) {
 	var answer atomic.Pointer[[]byte]
-	sock := filepath.Join(t.TempDir(), "wc.sock")
+	sock := filepath.Join(pathtest.SocketDir(t), "wc.sock")
 	listener, err := net.Listen("unix", sock)
 	if err != nil {
 		t.Fatal(err)

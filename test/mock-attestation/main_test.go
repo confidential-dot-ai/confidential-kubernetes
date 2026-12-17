@@ -18,6 +18,7 @@ import (
 	"github.com/confidential-dot-ai/attestation-go/attestation/teetypes"
 	"github.com/confidential-dot-ai/attestation-go/remote"
 	"github.com/confidential-dot-ai/attestation-go/runtimemeasure"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil/pathtest"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/types"
 )
 
@@ -219,7 +220,7 @@ func verify(t *testing.T, evidence json.RawMessage) teetypes.VerificationResult 
 // The mock binds the socket the chart's config names, with its mode and group,
 // so the chart's probes and consumers reach it as they reach the real api.
 func TestListenHonoursUnixBind(t *testing.T) {
-	dir := t.TempDir()
+	dir := pathtest.SocketDir(t)
 	sock := filepath.Join(dir, "api.sock")
 	config := filepath.Join(dir, "config.toml")
 	body := fmt.Sprintf("[server]\nbind = \"unix://%s\"\nsocket_mode = \"0640\"\nsocket_group = %d\n\n[attestation]\nenabled = true\n", sock, os.Getgid())
