@@ -272,7 +272,9 @@ mesh, and streams the owner's answer back unchanged. It relays only to a peer
 whose mesh leaf names the same workload as its own, and relays nothing while
 its own names none. The owner applies every
 check to the relayed request as to one it received itself, so holders need no
-stickiness to one replica.
+stickiness to one replica. The relaying replica meters the request only by its
+client's rate; the owner meters it by both the session's and the client's. A
+413 or 429 may come from either replica.
 
 The relay's cost grows with the number of replicas, N:
 
