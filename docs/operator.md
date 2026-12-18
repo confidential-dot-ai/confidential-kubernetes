@@ -349,8 +349,11 @@ detectable only by pinning the route digest or the operator keys.
   entry together with the document's `components` section. A failed check is
   502 `backend_digest_mismatch`: the entry or components were redefined, the
   entry is missing from either document, or a document cannot be
-  fetched. No backend is reached in plaintext. A router whose own leaf carries
-  no stamp binds no policy digest and checks the name alone.
+  fetched. No backend is reached in plaintext. When `--expected-workload` is
+  set, a router leaf without a matching stamp is refused with 503
+  `binding_unavailable` before handshakes, key requests, or readiness succeed;
+  only when `--expected-workload` is unset does an unstamped router leaf bind
+  no policy digest and check the name alone.
 - An allowlist write therefore refuses only the backends whose entry it
   removed or redefined (or all workload backends while a `components`-section
   change rolls through leaves), from the router's renewal or the backend's, whichever
