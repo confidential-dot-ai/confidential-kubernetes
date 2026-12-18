@@ -4,7 +4,7 @@ go 1.27.4
 
 require (
 	github.com/confidential-dot-ai/attestation-go v0.8.5
-	github.com/confidential-dot-ai/confidential-kubernetes v0.104.0
+	github.com/confidential-dot-ai/confidential-kubernetes v0.140.0
 	github.com/cucumber/godog v0.16.0
 	github.com/google/go-sev-guest v0.15.0
 	github.com/google/go-tdx-guest v0.3.2-0.20261003001058-b0a2dd8100a0
@@ -32,6 +32,7 @@ require (
 	go.uber.org/multierr v1.11.0 // indirect
 	go.yaml.in/yaml/v2 v2.4.4 // indirect
 	golang.org/x/crypto v0.61.0 // indirect
+	golang.org/x/mod v0.43.0 // indirect
 	golang.org/x/net v0.65.0 // indirect
 	golang.org/x/sys v0.51.0 // indirect
 	golang.org/x/text v0.45.0 // indirect
