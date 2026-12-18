@@ -3,6 +3,7 @@ package ta
 import (
 	"context"
 	"crypto/ecdsa"
+	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
@@ -62,10 +63,7 @@ func run(ctx context.Context, cfg config) error {
 	if err := logOperatorAuthorization(operatorKeys.Keys()); err != nil {
 		return err
 	}
-	verifier := operatorauth.Verifier{
-		Keys:      operatorKeys.Keys(),
-		ClockSkew: time.Duration(cfg.jwtClockSkew) * time.Second,
-	}
+	verifier := operatorVerifier(operatorKeys.Keys(), time.Duration(cfg.jwtClockSkew)*time.Second, cfg.measured.HA != nil)
 
 	allowlistStore, err := openAllowlistStore(cfg)
 	if err != nil {
@@ -166,6 +164,7 @@ func run(ctx context.Context, cfg config) error {
 	deps := dependencies{
 		HA:          replica,
 		HAAuthorize: haAuthorize,
+		Instance:    verifier.Audience,
 		AttestHandler: AttestHandler{
 			Challenges:        &challengeStore,
 			AttestationClient: asClient,
@@ -409,6 +408,20 @@ func checkStoredRoutes(store *allowlist.Store) error {
 		return nil
 	}
 	return err
+}
+
+// operatorVerifier checks operator tokens under keys. A single Trust Authority
+// also requires them to name this process by a random instance that a restart
+// or another Trust Authority does not share: it serves spent tokens back as
+// document signatures, and a restart forgets the spends and dates its start
+// by a clock the host sets. A replica set refuses these routes or checks its
+// tokens under the chain's keys (haAuthorizer), so it names no instance.
+func operatorVerifier(keys []*ecdsa.PublicKey, skew time.Duration, replicaSet bool) operatorauth.Verifier {
+	v := operatorauth.Verifier{Keys: keys, ClockSkew: skew}
+	if !replicaSet {
+		v.Audience = rand.Text()
+	}
+	return v
 }
 
 func newHTTPServer(addr string, handler http.Handler, cfg config) *http.Server {

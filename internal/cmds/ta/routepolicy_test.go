@@ -144,7 +144,7 @@ func (f *routeFixture) get(t *testing.T) *httptest.ResponseRecorder {
 	return w
 }
 
-func sign(t *testing.T, s *operatorauth.Signer, method, path string, body []byte) string {
+func sign(t *testing.T, s operatorauth.Authorizer, method, path string, body []byte) string {
 	t.Helper()
 	h, err := s.Authorization(method, path, body)
 	if err != nil {

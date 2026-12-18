@@ -643,3 +643,48 @@ func TestAuthorizeIssuedAt(t *testing.T) {
 		}
 	}
 }
+
+// A Verifier with an Audience takes only tokens whose aud names it, whichever
+// pinned key signed them; VerifyStored ignores aud.
+func TestVerifyAudience(t *testing.T) {
+	keyPEM, pub := genKey(t, elliptic.P256())
+	_, other := genKey(t, elliptic.P256())
+	signer, err := NewSignerFromKeyPEM(keyPEM)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := []byte("body")
+	mint := func(a Authorizer) string {
+		t.Helper()
+		auth, err := a.Authorization(http.MethodPost, "/allowlist", body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return auth
+	}
+	twoAudiences := baseClaims(body)
+	twoAudiences["aud"] = []string{"ta-1", "ta-2"}
+	for _, tc := range []struct {
+		name     string
+		auth     string
+		audience string
+		want     error
+	}{
+		{"same instance", mint(signer.WithAudience("ta-1")), "ta-1", nil},
+		{"other instance", mint(signer.WithAudience("ta-2")), "ta-1", ErrTokenOtherInstance},
+		{"no aud", mint(signer), "ta-1", ErrTokenOtherInstance},
+		{"two audiences", mintCustom(t, keyPEM, twoAudiences), "ta-1", ErrTokenOtherInstance},
+		{"no audience expected", mint(signer.WithAudience("ta-1")), "", nil},
+	} {
+		for _, keys := range [][]*ecdsa.PublicKey{{pub}, {pub, other}, {other, pub}} {
+			err := Verifier{Keys: keys, Audience: tc.audience}.Authorize(reqWith(tc.auth), body)
+			if !errors.Is(err, tc.want) || (tc.want == nil) != (err == nil) {
+				t.Errorf("%s, %d keys: Authorize = %v, want %v", tc.name, len(keys), err, tc.want)
+			}
+		}
+	}
+	token := strings.TrimPrefix(mint(signer.WithAudience("ta-1")), "Bearer ")
+	if err := VerifyStored([]*ecdsa.PublicKey{pub}, token, http.MethodPost, "/allowlist", body); err != nil {
+		t.Errorf("VerifyStored(token with aud) = %v", err)
+	}
+}

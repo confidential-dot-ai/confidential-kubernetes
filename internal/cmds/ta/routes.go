@@ -12,6 +12,7 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/secrets"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/server"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/taha"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/operatorauth"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/routes"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/secretbroker"
 )
@@ -21,6 +22,9 @@ type dependencies struct {
 	// HA, set for a replica of a set, serves the HA API and gates the rest.
 	HA          *taha.Replica
 	HAAuthorize taha.Authorizer
+	// Instance, set for a single Trust Authority, is named in
+	// operatorauth.InstanceHeader on every response.
+	Instance string
 
 	AttestHandler     AttestHandler
 	AllowlistHandler  allowlist.Handler
@@ -60,6 +64,9 @@ func newRouter(deps dependencies) http.Handler {
 	deps.AttestHandler.MeshCA = deps.MeshCA
 	r := chi.NewRouter()
 	r.Use(server.RequestLogger)
+	if deps.Instance != "" {
+		r.Use(nameInstance(deps.Instance))
+	}
 	if deps.HA != nil {
 		r.Use(haGate(deps.HA))
 		r.Handle("/ha/*", deps.HA.Handler(deps.HAAuthorize))
@@ -118,6 +125,17 @@ func newRouter(deps dependencies) http.Handler {
 	r.Get("/measurements", handleMeasurements(deps.Measurements))
 
 	return r
+}
+
+// nameInstance tells an operator client which instance to sign its tokens
+// for, on every answer: a 401 to a token signed for an earlier instance too.
+func nameInstance(instance string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set(operatorauth.InstanceHeader, instance)
+			next.ServeHTTP(w, r)
+		})
+	}
 }
 
 // allowlistWriteBodyCap bounds an allowlist mutation body. A workload document

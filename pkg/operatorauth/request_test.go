@@ -103,3 +103,99 @@ func TestNewRequestErrors(t *testing.T) {
 		})
 	}
 }
+
+// instanceServer is a Trust Authority that names instance on every answer and
+// takes only tokens for it.
+func instanceServer(t *testing.T, pub *ecdsa.PublicKey, instance *string, writes *int) *httptest.Server {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set(InstanceHeader, *instance)
+		if r.URL.Path == "/operator-keys" {
+			return
+		}
+		*writes++
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+		}
+		if r.Header.Get("Content-Type") != "application/json" {
+			t.Errorf("Content-Type = %q, want application/json", r.Header.Get("Content-Type"))
+		}
+		if err := (Verifier{Keys: []*ecdsa.PublicKey{pub}, Audience: *instance}).Authorize(r, body); err != nil {
+			http.Error(w, err.Error(), http.StatusUnauthorized)
+		}
+	}))
+	t.Cleanup(server.Close)
+	return server
+}
+
+func TestDoSignsForTheInstance(t *testing.T) {
+	key, pub := genKey(t, elliptic.P256())
+	signer, err := NewSignerFromKeyPEM(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	instance, writes := "ta-1", 0
+	server := instanceServer(t, pub, &instance, &writes)
+	header := http.Header{"Content-Type": {"application/json"}}
+	resp, err := Do(t.Context(), server.Client(), http.MethodPut, server.URL+"/allowlist", header, []byte("{}"), signer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || writes != 1 {
+		t.Fatalf("Do = %d after %d writes, want 200 after 1", resp.StatusCode, writes)
+	}
+}
+
+// A Trust Authority that restarts between the instance read and the write
+// refuses the token; Do signs once more, for the instance the refusal names.
+func TestDoRetriesForANewInstance(t *testing.T) {
+	key, pub := genKey(t, elliptic.P256())
+	signer, err := NewSignerFromKeyPEM(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	instance, writes := "ta-1", 0
+	server := instanceServer(t, pub, &instance, &writes)
+	restart := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path != "/operator-keys" {
+			instance = "ta-2"
+		}
+		return server.Client().Transport.RoundTrip(r)
+	})}
+	header := http.Header{"Content-Type": {"application/json"}}
+	resp, err := Do(t.Context(), restart, http.MethodPut, server.URL+"/allowlist", header, []byte("{}"), signer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || writes != 2 {
+		t.Fatalf("Do = %d after %d writes, want 200 after 2", resp.StatusCode, writes)
+	}
+}
+
+// A 401 that names the instance the token was signed for is final.
+func TestDoDoesNotRetryTheSameInstance(t *testing.T) {
+	key, _ := genKey(t, elliptic.P256())
+	signer, err := NewSignerFromKeyPEM(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, unpinned := genKey(t, elliptic.P256())
+	instance, writes := "ta-1", 0
+	server := instanceServer(t, unpinned, &instance, &writes)
+	header := http.Header{"Content-Type": {"application/json"}}
+	resp, err := Do(t.Context(), server.Client(), http.MethodPut, server.URL+"/allowlist", header, []byte("{}"), signer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized || writes != 1 {
+		t.Fatalf("Do = %d after %d writes, want 401 after 1", resp.StatusCode, writes)
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
