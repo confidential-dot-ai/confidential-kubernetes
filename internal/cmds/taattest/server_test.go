@@ -10,7 +10,6 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
-	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -29,7 +28,6 @@ import (
 	"github.com/fxamacker/cbor/v2"
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/routing"
-	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/certutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/overenc"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/types"
 )
@@ -145,23 +143,7 @@ func holderOfKind(t *testing.T, bundle types.AttestationBundle, ck *overenc.Clie
 	if err != nil {
 		t.Fatal(err)
 	}
-	certs, err := certutil.ParsePEMCertificates([]byte(bundle.TACertPEM))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(certs) != 2 {
-		t.Fatalf("bundle chain has %d certs, want leaf + issuing CA", len(certs))
-	}
-	// The served field stands in for a client's pin here; the handshake tests
-	// assert report_data against the digest they applied.
-	routeDigest, err := hex.DecodeString(bundle.RouteDigest)
-	if err != nil {
-		t.Fatal(err)
-	}
-	transcript, err := overenc.IdentityTranscriptHash(bundle.FrontDoorMode, ck.EncapsulationKey(), ct, sessionID, nonce, certs[0].Raw, certs[1].Raw, routeDigest)
-	if err != nil {
-		t.Fatal(err)
-	}
+	transcript := bundleTranscript(t, bundle, ck, nonce)
 	ss, err := ck.Decapsulate(ct)
 	if err != nil {
 		t.Fatal(err)

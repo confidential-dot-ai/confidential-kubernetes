@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"github.com/containerd/nri/pkg/api"
+
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/workloadclaims"
 )
 
 // --- F2: a create landing in the deferral window records a LIFETIME denial that
@@ -50,6 +52,34 @@ func TestDeferredWindowCreateDoesNotRefuseAPodForLife(t *testing.T) {
 	}
 	if d := p.inventory.denied[pod.GetId()]; d.permanent != nil {
 		t.Fatalf("a create in the deferral window recorded a LIFETIME denial (%v); recovery cannot lift it", d.permanent)
+	}
+}
+
+// A start requiring peers in the deferral window is refused transiently, like a
+// create; once recovery has run, the same refusal is for the pod's life.
+func TestDeferredWindowPeerRequirementStartDoesNotRefuseAPodForLife(t *testing.T) {
+	cfg := &config{Policy: policyConfig{Mode: ModeFailClosed, EnforceExisting: true}}
+	p, _ := newCachedPlugin(cfg, exitsAllowlist(t, ""))
+	p.inventory = newAdmissionInventory(t.TempDir())
+	pod := meshPod("default", "pod", testNetNS)
+	if _, err := p.Synchronize(context.Background(), []*api.PodSandbox{pod}, nil); err != nil {
+		t.Fatalf("Synchronize: %v", err)
+	}
+	p.SetReady()
+	ctr := makeCtr(pod.Id, "app")
+	ctr.Env = []string{workloadclaims.MeshPeerWorkloadsEnv + "=worker"}
+	if err := p.StartContainer(context.Background(), pod, ctr); err == nil {
+		t.Fatal("a container requiring peers started in the deferral window")
+	}
+	if d := p.inventory.denied[pod.GetId()]; d.permanent != nil {
+		t.Fatalf("a start in the deferral window recorded a lifetime denial: %v", d.permanent)
+	}
+	p.mesh.noteRecovered()
+	if err := p.StartContainer(context.Background(), pod, ctr); err == nil {
+		t.Fatal("a container requiring peers started on a pod off the record after recovery")
+	}
+	if d := p.inventory.denied[pod.GetId()]; d.permanent == nil {
+		t.Fatal("a pod still off the record after recovery was not refused for its life")
 	}
 }
 

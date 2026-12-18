@@ -21,7 +21,8 @@ type AttestPQRequest struct {
 	// value but true or false, null included.
 	FollowDigests bool `json:"follow_digests,omitempty"`
 	// RouterKey asks for the replica's router key in the bundle, under the
-	// same rules as FollowDigests.
+	// same rules as FollowDigests. The transcript then commits the key
+	// (overenc.RouterKeyTranscriptHash).
 	RouterKey bool `json:"router_key,omitempty"`
 }
 
@@ -82,7 +83,8 @@ const (
 // endpoints, POST /.well-known/c8s/attest-pq and
 // GET /.well-known/c8s/attest-lb?nonce=<b64url>. attest-pq binds report_data
 // to the complete X-Wing key exchange, the session id, and the mesh identity
-// (overenc.IdentityTranscriptHash); attest-lb binds it to the exact outer
+// (overenc.IdentityTranscriptHash), and the router key when asked
+// (overenc.RouterKeyTranscriptHash); attest-lb binds it to the exact outer
 // serving leaf plus the mesh identity (overenc.LBTranscriptHash) for native
 // clients that ride ordinary nginx TLS. Version carries the endpoint's
 // binding identifier (BindingAttestPQ / BindingAttestLB); a client requires

@@ -159,6 +159,9 @@ type attestationResponse struct {
 	// RouteDigest is informational: resolveRoute only selects or rejects on it.
 	RouteDigest      string   `json:"route_digest"`
 	MeasuredPolicies []string `json:"measured_policies,omitempty"`
+	// RouterKey is present when the handshake asked for the router key,
+	// which its transcript then commits. Only a saved response may carry it.
+	RouterKey *types.RouterKey `json:"router_key,omitempty"`
 }
 
 // leafTrust is what a caller can offer to authenticate a leaf body that is
@@ -447,6 +450,11 @@ func evidenceFromEndpointJSON(data, expectNonce, expectEK []byte, route *boundRo
 		return nil, fmt.Errorf("attestation response has no xwing_ct; pass --expected-report-data to verify bare evidence")
 	}
 
+	// The live gather never asks for the router key.
+	if expectNonce != nil && r.RouterKey != nil {
+		return nil, &securityError{err: fmt.Errorf("attestation response carries a router_key the client did not ask for")}
+	}
+
 	route, err = resolveRoute(r.RouteDigest, route)
 	if err != nil {
 		return nil, err
@@ -458,7 +466,7 @@ func evidenceFromEndpointJSON(data, expectNonce, expectEK []byte, route *boundRo
 	// The transcript rejects wrong-size keys and nonces: report_data framing is
 	// length-prefixed, so a wrong-size field can never reproduce the served
 	// hash — refuse it here instead of failing report-data match downstream.
-	erd, err := overenc.IdentityTranscriptHash(r.FrontDoorMode, xwingEK, xwingCT, sessionID, nonce, leaf.Raw, ca.Raw, route.digest)
+	erd, err := identityTranscript(&r, xwingEK, xwingCT, sessionID, nonce, leaf, ca, route.digest)
 	if err != nil {
 		return nil, fmt.Errorf("compute identity transcript: %w", err)
 	}
@@ -475,11 +483,20 @@ func evidenceFromEndpointJSON(data, expectNonce, expectEK []byte, route *boundRo
 	if err := verifyCommittedChain(leaf, ca); err != nil {
 		return nil, &securityError{err: err}
 	}
+	if r.RouterKey != nil {
+		if err := verifyRouterKeyProof(r.RouterKey, leaf, erd); err != nil {
+			return nil, &securityError{err: err}
+		}
+	}
 
 	// The CA-vouched leaf stamps, read off the transcript-committed mesh leaf.
 	// --mesh-ca / --workload enforce them downstream exactly as in cert modes.
 	sandboxID, sandboxErr := armtls.SandboxIDFromCert(leaf)
 	workload, workloadErr := armtls.MatchedWorkloadFromCert(leaf)
+	bindingNote := "REPORTDATA binds the identity transcript: front-door mode + session keys + nonce + the exact mesh leaf and its transcript-committed issuing CA + the route digest (leaf proof of possession verified)"
+	if r.RouterKey != nil {
+		bindingNote = "REPORTDATA binds the identity transcript: front-door mode + session keys + nonce + the exact mesh leaf and its transcript-committed issuing CA + the route digest + the router key (leaf proof of possession and router key proof verified)"
+	}
 	return &evidence{
 		platform:         platformOrDefault(r.Platform),
 		rawEvidence:      r.Evidence,
@@ -487,7 +504,7 @@ func evidenceFromEndpointJSON(data, expectNonce, expectEK []byte, route *boundRo
 		fresh:            fresh,
 		measured:         r.MeasuredPolicies,
 		source:           source,
-		bindingNote:      "REPORTDATA binds the identity transcript: front-door mode + session keys + nonce + the exact mesh leaf and its transcript-committed issuing CA + the route digest (leaf proof of possession verified)",
+		bindingNote:      bindingNote,
 		leaf:             leaf,
 		leafChainDerived: true,
 		frontDoor:        frontDoorNone,
@@ -497,6 +514,55 @@ func evidenceFromEndpointJSON(data, expectNonce, expectEK []byte, route *boundRo
 		workloadErr:      workloadErr,
 		route:            route,
 	}, nil
+}
+
+// identityTranscript is the transcript r's handshake bound: with the router
+// key r carries when the handshake asked for one.
+func identityTranscript(r *attestationResponse, xwingEK, xwingCT, sessionID, nonce []byte, leaf, ca *x509.Certificate, routeDigest []byte) ([]byte, error) {
+	if r.RouterKey == nil {
+		return overenc.IdentityTranscriptHash(r.FrontDoorMode, xwingEK, xwingCT, sessionID, nonce, leaf.Raw, ca.Raw, routeDigest)
+	}
+	keyID, routerEK, err := decodeRouterKey(r.RouterKey)
+	if err != nil {
+		return nil, err
+	}
+	return overenc.RouterKeyTranscriptHash(r.FrontDoorMode, xwingEK, xwingCT, sessionID, nonce, leaf.Raw, ca.Raw, routeDigest, keyID, routerEK)
+}
+
+func decodeRouterKey(key *types.RouterKey) (keyID, ek []byte, err error) {
+	if keyID, err = base64.RawURLEncoding.DecodeString(key.KeyID); err != nil {
+		return nil, nil, fmt.Errorf("decode router_key key_id: %w", err)
+	}
+	if ek, err = base64.RawURLEncoding.DecodeString(key.XWingEK); err != nil {
+		return nil, nil, fmt.Errorf("decode router_key xwing_ek: %w", err)
+	}
+	return keyID, ek, nil
+}
+
+// verifyRouterKeyProof checks key's proof: the leaf's ECDSA-SHA384 signature
+// over the key statement for transcript.
+func verifyRouterKeyProof(key *types.RouterKey, leaf *x509.Certificate, transcript []byte) error {
+	keyID, ek, err := decodeRouterKey(key)
+	if err != nil {
+		return err
+	}
+	statement, err := overenc.RouterKeyStatement(keyID, ek, transcript)
+	if err != nil {
+		return err
+	}
+	pub, ok := leaf.PublicKey.(*ecdsa.PublicKey)
+	if !ok {
+		return fmt.Errorf("mesh leaf public key is %T, want ECDSA", leaf.PublicKey)
+	}
+	signature, err := base64.RawURLEncoding.DecodeString(key.Proof)
+	if err != nil {
+		return fmt.Errorf("decode router_key proof: %w", err)
+	}
+	digest := sha512.Sum384(statement)
+	if !ecdsa.VerifyASN1(pub, digest[:], signature) {
+		return fmt.Errorf("router_key proof did not verify over the key statement")
+	}
+	return nil
 }
 
 // committedMeshChain parses the served mesh chain and returns the leaf plus

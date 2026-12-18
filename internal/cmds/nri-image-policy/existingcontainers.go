@@ -7,6 +7,7 @@ import (
 
 	"github.com/containerd/nri/pkg/api"
 
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/allowlist"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/workloadclaims"
 )
 
@@ -214,10 +215,11 @@ func (p *plugin) recoverExisting(ctx context.Context, pods []*api.PodSandbox, ct
 		bySandbox[pod.GetId()] = append(bySandbox[pod.GetId()], recoveredContainer{
 			ctr: ctr,
 			launch: gatedContainer{
-				role:         role,
-				mountsPinned: p.bindsRoleMounts(launch, role),
-				digest:       launch.Digest,
-				argv:         launch.Argv,
+				role:          role,
+				enforcesPeers: role == allowlist.RoleMesh && p.enforcesPeerPolicy(p.policy.current(), launch),
+				mountsPinned:  p.bindsRoleMounts(launch, role),
+				digest:        launch.Digest,
+				argv:          launch.Argv,
 			},
 			running: running,
 		})

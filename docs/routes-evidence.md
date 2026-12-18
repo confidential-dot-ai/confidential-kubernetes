@@ -320,7 +320,8 @@ it.
 
 To get the key, a client adds `"router_key": true` to its attest-pq request
 body. Any value other than `true` or `false` gets 400 `invalid_request`. The
-handshake is otherwise unchanged and still admits a session. The bundle then
+handshake's transcript, and so its report data, then also commits the key
+([Transcripts](#transcripts)); the handshake still admits a session. The bundle
 carries `router_key`, an object of three unpadded base64url members:
 
 | Member | Content |
@@ -331,10 +332,12 @@ carries `router_key`, an object of three unpadded base64url members:
 
 The key statement is SHA-384 over four fields, each preceded by its length as 4
 big-endian bytes: `c8s/router-key/v1`, the key ID, the encapsulation key, and
-the handshake's transcript hash. After its checks of the bundle pass, the
-client checks both sizes, recomputes the statement from the transcript it
-verified, and verifies `proof` with the leaf it verified `identity_proof` with.
-A client uses a `router_key` only when it asked for one.
+the handshake's transcript hash. The client checks both sizes and recomputes
+the transcript with the bundle's key ID and encapsulation key, so the evidence
+and `identity_proof` verify only for the key the bundle carries. It then
+recomputes the statement from that transcript and verifies `proof` with the
+leaf it verified `identity_proof` with. A client uses a `router_key` only when
+it asked for one.
 
 The client then publishes a key record: the key ID, the encapsulation key, the
 route digests and router digests it verified, and an expiry. Make the expiry no
@@ -485,7 +488,8 @@ characters, the form `c8s verify --route-digest` takes.
 
 Each transcript is SHA-384 over length-prefixed fields, where `LP(x)` is the
 4-byte big-endian length of `x` followed by `x`. The route digest is the last
-field of both.
+field of attest-lb, and of attest-pq unless the request asks for the router
+key.
 
 attest-pq, binding id `c8s/attest-pq/v1`:
 
@@ -494,6 +498,18 @@ SHA-384( LP("c8s-verify/v1") || LP(mode) || LP(SHA-256(mesh_CA_DER)) ||
          LP(SHA-256(mesh_leaf_DER)) || LP(xwing_ek) || LP(xwing_ct) ||
          LP(session_id) || LP(nonce) || LP(route_digest) )
 ```
+
+When the request asks for the router key, three fields follow the route
+digest:
+
+```text
+... || LP(route_digest) || LP("c8s/router-key-commit/v1") ||
+       LP(key_id) || LP(router_xwing_ek) )
+```
+
+`key_id` is the router key's 16-byte ID and `router_xwing_ek` its 1216-byte
+encapsulation key, the bytes the key statement commits. A request without
+`router_key` keeps the nine fields above.
 
 attest-lb, binding id `c8s/attest-lb/v1`:
 

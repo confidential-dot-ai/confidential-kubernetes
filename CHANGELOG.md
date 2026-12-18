@@ -20,6 +20,16 @@ changes from the commit history between their tags.
   carries. No listener serves them yet
   ([docs/routes-evidence.md](docs/routes-evidence.md#tunnel-metrics)).
 
+### Changed
+- **Breaking:** when an attest-pq request asks for the router key, the
+  handshake's transcript, and so its report data, also commits the key ID and
+  encapsulation key
+  ([docs/routes-evidence.md](docs/routes-evidence.md#transcripts)). A
+  handshake without `router_key` is unchanged. A client that asks for the
+  router key needs a c8s-verify-js release with the same rule.
+- `c8s verify` of a saved attest-pq response that carries `router_key` also
+  verifies the key's `proof`.
+
 ### Fixed
 - The cloud chart refuses `router.tunnel` limits under which `ta-attest`
   exits at start (`clientRate * 300 + clientBurst` over 2097152, or
