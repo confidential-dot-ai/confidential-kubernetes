@@ -287,6 +287,9 @@ func faulted(entries []cdschain.Entry, state *cdschain.State, op *ecdsa.PrivateK
 		if fault == faultRevision && !errors.Is(honestErr, errRevision) {
 			return cdschain.Entry{}, fmt.Errorf("the manifest fails for another reason than its revision: %w", honestErr)
 		}
+		if fault == faultPayload && errors.Is(honestErr, errRevision) {
+			return cdschain.Entry{}, errors.New("the manifest fails its revision, not its payload checks")
+		}
 		return e, nil
 	}
 	if honestErr != nil {

@@ -241,6 +241,7 @@ func TestSubmitRefusesAnEntryThatFailsOtherwise(t *testing.T) {
 		{name: "a payload fault whose payload is valid", typ: "policy", fault: faultPayload, payload: []byte(doc)},
 		{name: "a revision fault whose manifest is invalid", typ: "routes", fault: faultRevision, payload: []byte(`{"revision":1}`)},
 		{name: "a revision fault whose revision is above", typ: "routes", fault: faultRevision, payload: manifestAt(6)},
+		{name: "a payload fault whose manifest fails only its revision", typ: "routes", fault: faultPayload, payload: manifestAt(5)},
 		{name: "a routes fault whose revision is stale", typ: "routes", fault: faultForeign, payload: manifestAt(5)},
 		{name: "a captured signature from no entry", typ: "policy", fault: faultCaptured, payload: []byte(doc)},
 		{name: "another entry type", typ: "nodes", fault: faultUnsigned, payload: []byte(doc)},
