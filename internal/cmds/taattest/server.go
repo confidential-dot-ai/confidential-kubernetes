@@ -14,6 +14,7 @@ package taattest
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
@@ -244,6 +245,9 @@ type Server struct {
 	log    *slog.Logger
 	routes Router
 	tag    replicaTag
+	// random fills session IDs: crypto/rand outside tests.
+	random    io.Reader
+	routerKey *routerKey
 	// peers and relay find and reach the other replicas; nil without
 	// Config.Relay.
 	peers            *peerSet
@@ -317,6 +321,7 @@ func NewServer(cfg Config) *Server {
 		log:              cfg.Logger,
 		routes:           cfg.Routes,
 		tag:              newReplicaTag(),
+		random:           rand.Reader,
 		measuredPolicies: armtls.NewJournal(cfg.MeasuredPoliciesFile),
 		now:              time.Now,
 		establishLimiter: newLimiter(cfg.EstablishRate, cfg.EstablishBurst, clientBuckets),
@@ -331,6 +336,7 @@ func NewServer(cfg Config) *Server {
 		bindings:         cfg.Bindings,
 		published:        newPublication(cfg.Log),
 	}
+	s.routerKey = newRouterKey(s.newSessionID())
 	if cfg.Relay != nil {
 		s.relay = relayClient(cfg.Relay.Dial)
 		s.peers = newPeerSet(cfg.Relay, s.tag, s.relay, s.log)
@@ -347,8 +353,10 @@ func newLimiter(limit rate.Limit, burst, buckets int) *issuer.IPRateLimiter {
 }
 
 // Serve runs the sidecar until ctx is cancelled: the listener, its graceful
-// shutdown, and the maintenance its stores need.
+// shutdown, and the maintenance its stores need. It erases the router key
+// when it returns.
 func (s *Server) Serve(ctx context.Context, httpSrv *http.Server) error {
+	defer s.routerKey.erase()
 	go cmdsutil.ShutdownOnDone(ctx, httpSrv, shutdownGrace)
 	go s.maintain(ctx)
 	if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -544,18 +552,20 @@ func parseAttestPQRequest(w http.ResponseWriter, r *http.Request) (req types.Att
 		types.AttestPQRequest
 		// Raw, because a bool decodes null as false without an error.
 		FollowDigests json.RawMessage `json:"follow_digests"`
+		RouterKey     json.RawMessage `json:"router_key"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, attestBodyLimit)).Decode(&body); err != nil {
 		writeErr(w, http.StatusBadRequest, types.ErrorCodeInvalidRequest, "invalid JSON")
 		return types.AttestPQRequest{}, nil, nil
 	}
 	req = body.AttestPQRequest
-	switch string(body.FollowDigests) {
-	case "", "false":
-	case "true":
-		req.FollowDigests = true
-	default:
+	var ok bool
+	if req.FollowDigests, ok = parseFlag(body.FollowDigests); !ok {
 		writeErr(w, http.StatusBadRequest, types.ErrorCodeInvalidRequest, "follow_digests must be true or false")
+		return types.AttestPQRequest{}, nil, nil
+	}
+	if req.RouterKey, ok = parseFlag(body.RouterKey); !ok {
+		writeErr(w, http.StatusBadRequest, types.ErrorCodeInvalidRequest, "router_key must be true or false")
 		return types.AttestPQRequest{}, nil, nil
 	}
 	nonce, err := base64.RawURLEncoding.DecodeString(req.Nonce)
@@ -579,6 +589,18 @@ func parseAttestPQRequest(w http.ResponseWriter, r *http.Request) (req types.Att
 		return types.AttestPQRequest{}, nil, nil
 	}
 	return req, nonce, xwingEK
+}
+
+// parseFlag reads an optional JSON boolean member: absent is false, and any
+// other type, null included, is not ok.
+func parseFlag(raw json.RawMessage) (value, ok bool) {
+	switch string(raw) {
+	case "", "false":
+		return false, true
+	case "true":
+		return true, true
+	}
+	return false, false
 }
 
 // attestNonce validates the attest-lb request shape and returns the decoded
@@ -683,6 +705,15 @@ func (s *Server) handleAttestPQ(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	var routerKey *types.RouterKey
+	if req.RouterKey {
+		if routerKey, err = s.routerKey.bundle(identity, reportData); err != nil {
+			s.log.Error("sign router key", "error", err)
+			writeErr(w, http.StatusInternalServerError, types.ErrorCodeInternal, "mesh identity binding failed")
+			return
+		}
+	}
+
 	newSession := overenc.NewServerSession
 	if req.FollowDigests {
 		newSession = overenc.NewFollowingServerSession
@@ -719,6 +750,7 @@ func (s *Server) handleAttestPQ(w http.ResponseWriter, r *http.Request) {
 		SessionIdleTTL:   uint64(s.cfg.SessionTTL / time.Second),
 		SessionMaxAge:    uint64(s.cfg.SessionMaxAge / time.Second),
 		FollowDigests:    server.Following(),
+		RouterKey:        routerKey,
 	})
 }
 
@@ -820,13 +852,18 @@ func (s *Server) handleAttestLB(w http.ResponseWriter, r *http.Request) {
 // the handshake loads no other (E2). Later requests in the session route only
 // while that manifest is still the applied one.
 func (s *Server) routesAdmit(w http.ResponseWriter) (*routing.Applied, bool) {
+	return s.admitRoutes(w, writeErr)
+}
+
+// admitRoutes is routesAdmit answering a refusal through refuse.
+func (s *Server) admitRoutes(w http.ResponseWriter, refuse func(w http.ResponseWriter, status int, code, msg string)) (*routing.Applied, bool) {
 	applied, err := s.routes.Session()
 	switch {
 	case errors.Is(err, routing.ErrStale):
-		writeErr(w, http.StatusServiceUnavailable, types.ErrorCodeRoutesStale, "the applied route manifest is stale")
+		refuse(w, http.StatusServiceUnavailable, types.ErrorCodeRoutesStale, "the applied route manifest is stale")
 		return nil, false
 	case err != nil || applied == nil:
-		writeErr(w, http.StatusServiceUnavailable, types.ErrorCodeRoutesUnavailable, "no route manifest is applied yet")
+		refuse(w, http.StatusServiceUnavailable, types.ErrorCodeRoutesUnavailable, "no route manifest is applied yet")
 		return nil, false
 	}
 	return applied, true
@@ -1082,12 +1119,17 @@ func (s *Server) refuseSession(w http.ResponseWriter, err error) {
 // accepts it into its session's replay window, forwards it by the applied
 // route manifest, and streams the sealed response back as the backend sends
 // it. Failures before the request authenticates are unsealed JSON errors;
-// after it, refusals are sealed. A request for a session another replica
-// issued is relayed to it.
+// after it, refusals are sealed. A request for a session or key another
+// replica issued is relayed to it; one for this replica's key is a key
+// request.
 func (s *Server) handleTunnel(w http.ResponseWriter, r *http.Request) {
 	id := r.Header.Get(sessionHeader)
 	session, ok := s.lookupSession(id)
 	if !ok {
+		if s.routerKey.names(id) {
+			s.serveKeyTunnel(w, r, clientBucket(r))
+			return
+		}
 		if tag, relayed := s.ownerTag(id); relayed {
 			s.relayTunnel(w, r, tag)
 			return
