@@ -517,7 +517,7 @@ func (s *slowReader) Read(p []byte) (int, error) {
 // response slower than it could cross within the I/O timeout, but never
 // stops, receives it whole.
 func TestTunnelSlowClientGetsWholeResponse(t *testing.T) {
-	const timeout = 150 * time.Millisecond
+	const timeout = 400 * time.Millisecond
 	rs := newRoutedServer(t, func(_ *routing.ProxyConfig, s *Config) { s.TunnelIOTimeout = timeout })
 	rs.apply(t, 1, time.Hour)
 	channel, sessionID := establishSession(t, rs.ts.URL, make([]byte, 32))
@@ -525,7 +525,7 @@ func TestTunnelSlowClientGetsWholeResponse(t *testing.T) {
 	start := time.Now()
 	httpResp := postTunnelBody(t, rs.ts.URL, sessionID, sealed.Body)
 	defer httpResp.Body.Close()
-	resp := openTunnelReply(t, sealed, &slowReader{r: httpResp.Body, pause: time.Millisecond})
+	resp := openTunnelReply(t, sealed, &slowReader{r: httpResp.Body, pause: 3 * time.Millisecond})
 	if elapsed := time.Since(start); elapsed < 2*timeout {
 		t.Fatalf("slow read took %v, want over %v for the test to mean anything", elapsed, 2*timeout)
 	}

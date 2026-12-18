@@ -175,7 +175,8 @@ func TestClusterHarnessKeepsImageAndBackendRoutingAligned(t *testing.T) {
 	t.Parallel()
 	harness := clusterFixtureHarness(t)
 	for _, required := range []string{
-		`images pull "docker.io/$WORKLOAD_IMAGE"`,
+		`for ref in "docker.io/$CURL_IMAGE" "docker.io/$WORKLOAD_IMAGE"`,
+		`ctr -n k8s.io images pull "$ref"`,
 		`grep -Fq "docker.io/$WORKLOAD_IMAGE" "$WORKDIR/floor.tsv"`,
 		`--workload-ref web=adopted/deployment/web:8080`,
 		`--upstream web`,
