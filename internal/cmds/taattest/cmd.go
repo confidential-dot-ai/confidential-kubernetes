@@ -19,6 +19,7 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/cmdsutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/routing"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/armtls"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/overenc"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/types"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/workloadclaims"
 )
@@ -40,6 +41,10 @@ type config struct {
 	tunnelIOTimeout   time.Duration
 	establishRate     float64
 	establishBurst    int
+	sessionRate       float64
+	sessionBurst      int
+	clientRate        float64
+	clientBurst       int
 	relayPort         int
 	relayPeers        string
 
@@ -83,12 +88,35 @@ func NewCmd() *cobra.Command {
 	f.DurationVar(&cfg.tunnelIOTimeout, "tunnel-io-timeout", defaultTunnelIOTimeout, "how long a tunnel upload, or its sealed response download, may make no progress")
 	f.Float64Var(&cfg.establishRate, "establish-rate", defaultEstablishRate, "attest-pq and attest-lb requests per second each client address may make")
 	f.IntVar(&cfg.establishBurst, "establish-burst", defaultEstablishBurst, "attest-pq and attest-lb requests a client address may make at once before --establish-rate applies")
+	f.Float64Var(&cfg.sessionRate, "session-rate", defaultSessionRate, "authenticated tunnel requests per second one attest-pq session may make; also sizes the session's replay window")
+	f.IntVar(&cfg.sessionBurst, "session-burst", defaultSessionBurst, "authenticated tunnel requests one session may make at once before --session-rate applies")
+	f.Float64Var(&cfg.clientRate, "client-rate", defaultClientRate, "tunnel, route publication and chain requests per second each client address may make, across its sessions")
+	f.IntVar(&cfg.clientBurst, "client-burst", defaultClientBurst, "tunnel, route publication and chain requests a client address may make at once before --client-rate applies")
 	f.IntVar(&cfg.relayPort, "relay-port", 0, "port the relay listener answers other replicas on, on every pod address; a tunnel request for a session another replica issued is relayed to it. 0 turns relaying off")
 	f.StringVar(&cfg.relayPeers, "relay-peers", "", "HOST:PORT: a name that resolves to every replica's address, and the port their relay listeners answer on; required with --relay-port")
 	f.StringVar(&cfg.frontDoorModeFile, "front-door-mode-file", "", "file holding the front-door mode, read at start instead of --front-door-mode")
 	f.StringVar(&cfg.acmeServingCertFile, "acme-serving-cert-file", "", "serving-leaf PEM nginx presents in acme front-door mode; used instead of --serving-cert-file when --front-door-mode-file reads acme")
 	bindRoutingFlags(f, &cfg.routing)
 	return cmd
+}
+
+// checkRateFlags refuses a non-positive limit, and a session limit whose
+// replay window would take more than its share of the replica's pool.
+func checkRateFlags(cfg config) error {
+	if cfg.establishRate <= 0 || cfg.establishBurst <= 0 {
+		return errors.New("--establish-rate and --establish-burst must be positive")
+	}
+	if cfg.sessionRate <= 0 || cfg.sessionBurst <= 0 {
+		return errors.New("--session-rate and --session-burst must be positive")
+	}
+	if cfg.clientRate <= 0 || cfg.clientBurst <= 0 {
+		return errors.New("--client-rate and --client-burst must be positive")
+	}
+	if ids := cfg.sessionRate*overenc.ReplayWindowSeconds + float64(cfg.sessionBurst); ids > maxReplayIDsPerSession {
+		return fmt.Errorf("--session-rate and --session-burst admit %.0f requests in a %ds replay window, over the %d one session's window may hold",
+			ids, overenc.ReplayWindowSeconds, maxReplayIDsPerSession)
+	}
+	return nil
 }
 
 // loadFiles applies the launch-driven file inputs over their flags.
@@ -121,8 +149,8 @@ func run(ctx context.Context, cfg config) error {
 	if cfg.tunnelIOTimeout <= 0 {
 		return errors.New("--tunnel-io-timeout must be positive")
 	}
-	if cfg.establishRate <= 0 || cfg.establishBurst <= 0 {
-		return errors.New("--establish-rate and --establish-burst must be positive")
+	if err := checkRateFlags(cfg); err != nil {
+		return err
 	}
 	if err := checkRelayFlags(cfg); err != nil {
 		return err
@@ -173,6 +201,10 @@ func run(ctx context.Context, cfg config) error {
 		TunnelIOTimeout:      cfg.tunnelIOTimeout,
 		EstablishRate:        rate.Limit(cfg.establishRate),
 		EstablishBurst:       cfg.establishBurst,
+		SessionRate:          rate.Limit(cfg.sessionRate),
+		SessionBurst:         cfg.sessionBurst,
+		ClientRate:           rate.Limit(cfg.clientRate),
+		ClientBurst:          cfg.clientBurst,
 	}
 	if cfg.relayPort != 0 {
 		identity, err := memberCredentials()

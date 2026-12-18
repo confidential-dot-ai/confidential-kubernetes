@@ -393,9 +393,10 @@ const (
 	sessionEntryBytes = 1 << 10
 	sessionBudget     = 16 << 20
 	// A session's replay window grows with its accepted traffic, about 64
-	// bytes per remembered request ID.
+	// bytes per remembered request ID. The flags bound it to a share of the
+	// pool (maxReplayIDsPerSession).
 	replayIDBytes      = 64
-	replayWindowBudget = 2 << 20
+	replayWindowBudget = 32 << 20
 	replayPoolBudget   = 256 << 20
 )
 
@@ -406,8 +407,11 @@ func TestStoresStayInsideTheirMemoryBudget(t *testing.T) {
 	if cost := maxSessions * sessionEntryBytes; cost > sessionBudget {
 		t.Fatalf("the session pool may cost %d bytes, over its budget of %d", cost, sessionBudget)
 	}
-	if cost := maxReplayIDs * replayIDBytes; cost > replayWindowBudget {
+	if cost := maxReplayIDsPerSession * replayIDBytes; cost > replayWindowBudget {
 		t.Fatalf("one session's replay window may cost %d bytes, over its budget of %d", cost, replayWindowBudget)
+	}
+	if ids := replayWindowIDs(defaultSessionRate, defaultSessionBurst); ids > maxReplayIDsPerSession {
+		t.Fatalf("the default session limits admit %d IDs in a window, over the %d one window may hold", ids, maxReplayIDsPerSession)
 	}
 	if cost := maxReplayIDsTotal * replayIDBytes; cost > replayPoolBudget {
 		t.Fatalf("the replay windows may cost %d bytes, over their budget of %d", cost, replayPoolBudget)
@@ -420,16 +424,12 @@ func TestStoresStayInsideTheirMemoryBudget(t *testing.T) {
 }
 
 // TestLimiterMapsHoldTheirWholeKeySpace pins the relationship between the
-// store and the maps that meter it. A limiter refuses a key it has no
-// bucket for, and the session limiter is keyed by session as well as by
-// client, so a map smaller than the session store turns a full store into a
-// denial on live sessions.
+// store and the maps that meter it. A full limiter gives a new key the least
+// recently seen bucket, resetting that key's allowance, so a map no larger
+// than the session store lets session churn reset a live session's budget.
 func TestLimiterMapsHoldTheirWholeKeySpace(t *testing.T) {
 	if sessionBuckets <= maxSessions {
 		t.Fatalf("the session limiter holds %d buckets for a store of %d sessions", sessionBuckets, maxSessions)
-	}
-	if sessionBuckets < maxSessions+clientBuckets {
-		t.Fatalf("the session limiter holds %d buckets, want room for %d sessions and %d clients", sessionBuckets, maxSessions, clientBuckets)
 	}
 	if clientBuckets <= maxSessions/maxSessionsPerClient {
 		t.Fatalf("the client limiter holds %d buckets, fewer than the %d clients that can fill the session store", clientBuckets, maxSessions/maxSessionsPerClient)
@@ -471,27 +471,40 @@ func TestSessionlessFloodCannotDenyALiveSession(t *testing.T) {
 	}
 }
 
-// TestTunnelKeyChargesOnlyLiveSessions pins that an invented session id cannot
-// name a bucket of its own.
-func TestTunnelKeyChargesOnlyLiveSessions(t *testing.T) {
-	srv, _, _ := newMeteredTestServer(t)
-	srv.sessions["live"] = &establishedSession{server: &overenc.ServerSession{}, createdAt: time.Now(), lastUsed: time.Now(), replay: overenc.NewReplayWindow(1)}
+// TestUnauthenticatedTunnelSpendsNoSessionBudget pins that the session
+// limiter charges a request only once it authenticates: junk naming a live
+// session id, from any address, leaves the session its whole burst.
+func TestUnauthenticatedTunnelSpendsNoSessionBudget(t *testing.T) {
+	const burst = 2
+	_, ts, _ := newTestServerWith(t, func(srv *Server) {
+		srv.sessionLimiter = newLimiter(0.001, burst, sessionBuckets)
+	})
+	channel, sessionID := establishSession(t, ts.URL, testNonce(t))
 
-	req := httptest.NewRequest(http.MethodPost, "/", nil)
-	req.RemoteAddr = "127.0.0.1:5555"
-	req.Header.Set("X-Real-IP", "203.0.113.7")
-
-	req.Header.Set(sessionHeader, "live")
-	if got := srv.tunnelKey(req); got != "session:live" {
-		t.Fatalf("tunnelKey for a live session = %q", got)
+	for i := range 3 * burst {
+		req, err := http.NewRequest(http.MethodPost, ts.URL+"/.well-known/c8s/tunnel", bytes.NewReader([]byte("junk")))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("X-Real-IP", fmt.Sprintf("203.0.113.%d", i))
+		req.Header.Set(sessionHeader, sessionID)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("junk naming a live session: got %d, want 400", resp.StatusCode)
+		}
 	}
-	req.Header.Set(sessionHeader, "invented")
-	if got := srv.tunnelKey(req); got != "client:203.0.113.7" {
-		t.Fatalf("tunnelKey for an invented session = %q, want the client bucket", got)
+	for i := range burst {
+		if code := tunnelStatus(t, ts.URL, sessionID, channel, i); code != http.StatusOK {
+			t.Fatalf("authenticated request %d after the junk: got %d, want 200", i, code)
+		}
 	}
-	req.Header.Del(sessionHeader)
-	if got := srv.tunnelKey(req); got != "client:203.0.113.7" {
-		t.Fatalf("tunnelKey without a session = %q, want the client bucket", got)
+	if code := tunnelStatus(t, ts.URL, sessionID, channel, burst); code != http.StatusTooManyRequests {
+		t.Fatalf("authenticated request past the session burst: got %d, want 429", code)
 	}
 }
 

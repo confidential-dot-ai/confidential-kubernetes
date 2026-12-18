@@ -231,6 +231,22 @@ router:
   routePublication:
     enabled: false
 
+  # -- Per-client and per-session limits on the over-encrypted tunnel. A
+  # client is one IPv4 address or IPv6 /64, which may front many callers: a
+  # CDN or serverless platform sends a whole tenant's traffic from a few shared
+  # egress addresses. maxConnectionsPerClient caps the tunnel requests one
+  # client holds open at nginx (1 to 65535), a streamed response holding its
+  # slot until it ends. clientRate and clientBurst meter a client's tunnel
+  # requests across its sessions; sessionRate and sessionBurst meter one
+  # session's authenticated requests and size its replay window, which caps
+  # sessionRate * 120 + sessionBurst at 524288. See docs/routes-evidence.md.
+  tunnel:
+    maxConnectionsPerClient: 512
+    clientRate: 2000
+    clientBurst: 4000
+    sessionRate: 2000
+    sessionBurst: 4000
+
   # -- Attestation + over-encryption endpoints (the c8s-verify protocol),
   # served by the in-pod `ta-attest` container, which also carries
   # application routing (see `routing`): the *dynamic* client-facing endpoints

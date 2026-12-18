@@ -62,19 +62,26 @@ const (
 	// --establish-burst.
 	defaultEstablishRate  = 50 // requests per second per client
 	defaultEstablishBurst = 100
-	// One established session's application traffic, charged to the session.
-	sessionRateLimit = 200
-	sessionRateBurst = 400
+	// One established session's application traffic, charged to the session
+	// once a request authenticates. Its holders may send from many
+	// addresses, so it may exceed one client's rate. Defaults for
+	// --session-rate and --session-burst.
+	defaultSessionRate  = 2000
+	defaultSessionBurst = 4000
 	// Tunnel traffic across all of a client's sessions, charged to the client
-	// on top of its per-session budget.
-	clientRateLimit = 400
-	clientRateBurst = 800
+	// on top of its per-session budget. A client is an address, and one
+	// address may front many callers: a CDN or serverless platform sends a
+	// whole tenant's traffic from a few shared egress addresses. Defaults for
+	// --client-rate and --client-burst.
+	defaultClientRate  = 2000
+	defaultClientBurst = 4000
 
 	// A full limiter evicts its least recently seen bucket for a new key, so
 	// the map size is how many callers it meters at once. clientBuckets
-	// covers the distinct clients a front door sees inside one idle timeout;
-	// the session limiter also carries one bucket per live session, so its
-	// map holds the whole session store on top of them.
+	// covers the distinct clients a front door sees inside one idle timeout.
+	// The session limiter carries one bucket per session; its map holds the
+	// whole session store with room for the buckets ended sessions leave
+	// until they go idle.
 	clientBuckets        = 1 << 16
 	sessionBuckets       = maxSessions + clientBuckets
 	limiterEvictInterval = time.Minute
@@ -227,6 +234,16 @@ type Config struct {
 	// client. Default to defaultEstablishRate and defaultEstablishBurst.
 	EstablishRate  rate.Limit
 	EstablishBurst int
+	// SessionRate and SessionBurst meter one session's authenticated tunnel
+	// requests; they also size its replay window (replayWindowIDs). Default
+	// to defaultSessionRate and defaultSessionBurst.
+	SessionRate  rate.Limit
+	SessionBurst int
+	// ClientRate and ClientBurst meter a client's tunnel requests across its
+	// sessions, and its route publication and chain reads. Default to
+	// defaultClientRate and defaultClientBurst.
+	ClientRate  rate.Limit
+	ClientBurst int
 	// TunnelIOTimeout is how long reading a tunnel request body, or writing
 	// its sealed response, may make no progress before the handler gives up.
 	// It restarts after every read and every written chunk, so a slow client
@@ -253,12 +270,16 @@ type Server struct {
 	// overenc.MaxClockAheadSeconds.
 	now func() time.Time
 	// establishLimiter meters attest-pq and attest-lb per client;
-	// sessionLimiter meters one session's tunnel traffic; and clientLimiter
-	// is the per-client aggregate over every session a client holds, plus
-	// readiness.
+	// sessionLimiter meters one session's authenticated tunnel traffic; and
+	// clientLimiter is the per-client aggregate over every session a client
+	// holds, plus readiness.
 	establishLimiter *issuer.IPRateLimiter
 	sessionLimiter   *issuer.IPRateLimiter
 	clientLimiter    *issuer.IPRateLimiter
+	// maxReplayIDs bounds one session's replay window and minReplayShare is
+	// the floor under a client's share of the replay pool (sessions.go).
+	maxReplayIDs   int
+	minReplayShare int
 
 	mu         sync.Mutex
 	sessions   map[string]*establishedSession // session id -> session
@@ -307,6 +328,19 @@ func NewServer(cfg Config) *Server {
 	if cfg.EstablishBurst <= 0 {
 		cfg.EstablishBurst = defaultEstablishBurst
 	}
+	if cfg.SessionRate <= 0 {
+		cfg.SessionRate = defaultSessionRate
+	}
+	if cfg.SessionBurst <= 0 {
+		cfg.SessionBurst = defaultSessionBurst
+	}
+	if cfg.ClientRate <= 0 {
+		cfg.ClientRate = defaultClientRate
+	}
+	if cfg.ClientBurst <= 0 {
+		cfg.ClientBurst = defaultClientBurst
+	}
+	windowIDs := replayWindowIDs(cfg.SessionRate, cfg.SessionBurst)
 	if cfg.Relay != nil && cfg.Relay.Timeout <= 0 {
 		relay := *cfg.Relay
 		relay.Timeout = defaultRelayTimeout
@@ -320,8 +354,10 @@ func NewServer(cfg Config) *Server {
 		measuredPolicies: armtls.NewJournal(cfg.MeasuredPoliciesFile),
 		now:              time.Now,
 		establishLimiter: newLimiter(cfg.EstablishRate, cfg.EstablishBurst, clientBuckets),
-		sessionLimiter:   newLimiter(sessionRateLimit, sessionRateBurst, sessionBuckets),
-		clientLimiter:    newLimiter(clientRateLimit, clientRateBurst, clientBuckets),
+		sessionLimiter:   newLimiter(cfg.SessionRate, cfg.SessionBurst, sessionBuckets),
+		clientLimiter:    newLimiter(cfg.ClientRate, cfg.ClientBurst, clientBuckets),
+		maxReplayIDs:     windowIDs,
+		minReplayShare:   max(maxReplayIDsTotal/maxSessions*minShare, windowIDs),
 		sweepEvery:       sweepInterval,
 		evictEvery:       limiterEvictInterval,
 		idleAfter:        limiterIdleTimeout,
@@ -405,7 +441,7 @@ func (s *Server) Handler() http.Handler {
 	// method/path/headers/body are sealed inside the request envelope, so nginx
 	// only needs to route this one fixed path to the sidecar.
 	r.Method(http.MethodPost, wellKnownPrefix+"/tunnel",
-		s.perClient(s.perSession(http.HandlerFunc(s.handleTunnel))))
+		s.perClient(http.HandlerFunc(s.handleTunnel)))
 	if s.cfg.PublishRoutes {
 		r.Method(http.MethodGet, routes.PublicationPath, s.perClient(http.HandlerFunc(s.handleRoutePublication)))
 	}
@@ -436,58 +472,11 @@ func (s *Server) establishing(next http.Handler) http.Handler {
 	return issuer.RateLimitBy(s.establishLimiter, clientKey, next)
 }
 
-// perClient rate-limits on the client alone. It wraps the session limiter on
-// the tunnel, so a request the client aggregate refuses never reaches the
-// store lock that keying on a session needs.
+// perClient rate-limits on the client alone. On the tunnel it runs before the
+// session lookup, so a request the client aggregate refuses never reaches the
+// store lock.
 func (s *Server) perClient(next http.Handler) http.Handler {
 	return issuer.RateLimitBy(s.clientLimiter, clientKey, next)
-}
-
-// perSession rate-limits a tunnel request by its session, except one this
-// replica relays: the owner meters that session, and sessions of one client
-// relayed through this replica must not share one bucket here.
-func (s *Server) perSession(next http.Handler) http.Handler {
-	limited := issuer.RateLimitBy(s.sessionLimiter, s.tunnelKey, next)
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if s.relaysOut(r.Header.Get(sessionHeader)) {
-			next.ServeHTTP(w, r)
-			return
-		}
-		limited.ServeHTTP(w, r)
-	})
-}
-
-// relaysOut reports whether a tunnel request naming id goes to another
-// replica.
-func (s *Server) relaysOut(id string) bool {
-	if _, relayed := s.ownerTag(id); !relayed {
-		return false
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	_, local := s.sessions[id]
-	return !local
-}
-
-// tunnelKey charges tunnel traffic to the session the sidecar issued.
-func (s *Server) tunnelKey(r *http.Request) string {
-	return s.sessionBucket(r, clientKey(r))
-}
-
-// sessionBucket is the bucket of the live session r names, else client, so a
-// caller cannot name a bucket by inventing a session id.
-func (s *Server) sessionBucket(r *http.Request, client string) string {
-	id := r.Header.Get(sessionHeader)
-	if id == "" {
-		return client
-	}
-	s.mu.Lock()
-	_, live := s.sessions[id]
-	s.mu.Unlock()
-	if !live {
-		return client
-	}
-	return "session:" + id
 }
 
 // clientKey charges a request to the address nginx recorded in X-Real-IP on
@@ -1113,6 +1102,14 @@ func (s *Server) serveTunnel(w http.ResponseWriter, r *http.Request, id string, 
 
 	opened, ok := s.openTunnelRequest(w, r, rc, session.server)
 	if !ok {
+		return
+	}
+	// Charged only once the request authenticates, so a caller that knows a
+	// session id but not its keys cannot spend the session's budget. Every
+	// request the replay window accepts is charged first, which is what
+	// bounds the window (replayWindowIDs).
+	if !s.sessionLimiter.Allow("session:" + id) {
+		writeErr(w, http.StatusTooManyRequests, types.ErrorCodeTooManyRequests, "the session's request rate is exceeded")
 		return
 	}
 	frames, err := session.server.NewResponseWriter(frameWriter{w: w, rc: rc, deadline: s.tunnelIODeadline}, opened)
