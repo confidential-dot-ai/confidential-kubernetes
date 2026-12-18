@@ -182,7 +182,7 @@ func newPlugin(
 	// records are kept whatever the base declares.
 	p.capGrants = newCapabilityGrantRecords(CapabilityGrantDir)
 	p.nodeServiceGrants = newNodeServiceGrantRecords(NodeServiceGrantDir)
-	p.startRecords = newStartRecords(StartRecordDir)
+	p.startRecords = newStartRecords(startRecordDir)
 
 	s, err := stub.New(p, p.stubOptions(cfg)...)
 	if err != nil {
