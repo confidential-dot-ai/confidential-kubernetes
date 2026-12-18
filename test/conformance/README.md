@@ -214,7 +214,10 @@ signature, another key, a captured signature, an old head, an invalid
 payload) or an entry held already through `chain_entry`, which runs
 [`tools/chain-entry`](tools/chain-entry). The tool checks locally that the
 entry fails for the one fault the sentence names, so a refusal is that
-fault's. Elsewhere `chain_entry` is unsupported and those scenarios skip.
+fault's. Every routes entry is one of those faults: a refused one is judged
+against the manifest read just before it was sent. An entry a replica wrongly
+took is undone like any write of the scenario. Elsewhere `chain_entry` is
+unsupported and those scenarios skip.
 
 The Pod CVM sentences drive the operator's provider against a cloud API the
 backend scripts: `cloud_behaviour` sets how it answers, and `cloud_calls` and

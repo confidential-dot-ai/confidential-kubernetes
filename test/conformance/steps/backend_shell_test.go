@@ -368,3 +368,46 @@ tr '\n' ' ' <calls`)
 		})
 	}
 }
+
+// tool_bin builds a tool the backend hands the operator key into a directory
+// only this account can write, and refuses one another account could have
+// planted: a writable directory, a symlink, or none it could create.
+func TestToolBin(t *testing.T) {
+	fn := shellFunc(t, "remote.sh", "tool_bin")
+	for _, tc := range []struct {
+		name string
+		// setup prepares $S/c8s-conformance-tools before tool_bin runs.
+		setup      string
+		wantStatus int
+		wantBuilds int
+	}{
+		{name: "builds into a new private directory", wantBuilds: 1},
+		{name: "reuses its own build", setup: `mkdir -m 700 "$S/c8s-conformance-tools" && printf '#!/bin/sh\n' > "$S/c8s-conformance-tools/tool" && chmod +x "$S/c8s-conformance-tools/tool"`},
+		{name: "a directory others can write", setup: `mkdir -m 777 "$S/c8s-conformance-tools" && chmod 777 "$S/c8s-conformance-tools"`, wantStatus: 1},
+		{name: "a symlink", setup: `mkdir -m 700 "$S/elsewhere" && ln -s "$S/elsewhere" "$S/c8s-conformance-tools"`, wantStatus: 1},
+		{name: "a file", setup: `: > "$S/c8s-conformance-tools"`, wantStatus: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			script := `set -u
+S=` + strconv.Quote(dir) + `
+scratch() { echo "$S"; }
+C8S_ROOT=.
+go() { echo build >> "$S/builds"; printf '#!/bin/sh\n' > "${5}"; chmod +x "${5}"; }
+` + tc.setup + `
+` + fn + `
+tool_bin tool ./pkg`
+			out, status := runShell(t, dir, script)
+			if status != tc.wantStatus {
+				t.Fatalf("status %d, want %d: %s", status, tc.wantStatus, out)
+			}
+			builds, _ := os.ReadFile(filepath.Join(dir, "builds"))
+			if got := strings.Count(string(builds), "build"); got != tc.wantBuilds {
+				t.Fatalf("%d builds, want %d: %s", got, tc.wantBuilds, out)
+			}
+			if status == 0 && strings.TrimSpace(out) != filepath.Join(dir, "c8s-conformance-tools", "tool") {
+				t.Fatalf("answered %q", out)
+			}
+		})
+	}
+}

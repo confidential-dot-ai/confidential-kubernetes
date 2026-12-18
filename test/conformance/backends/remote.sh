@@ -206,15 +206,27 @@ ta_relay_unblock() { return "$UNSUPPORTED"; }
 operator_keys() { echo yes; }
 operator_key() { echo "$C8S_OPERATOR_KEY"; }
 scratch() { echo "${SUITE_RESULTS:-${TMPDIR:-/tmp}}"; }
-optoken_bin() {
-    local bin
-    bin="$(scratch)/optoken"
-    if [ ! -x "$bin" ]; then
-        command -v go >/dev/null || return $UNSUPPORTED
-        go build -C "$C8S_ROOT" -o "$bin" ./test/integration/cluster/optoken >&2 || return 1
+# tool_bin NAME PACKAGE: the tool, built once into a directory only this
+# account can write, since the tools are handed the operator key. scratch can
+# be a shared /tmp: a directory or binary another account could have placed
+# there is refused, never run.
+tool_bin() {
+    local dir bin
+    dir="$(scratch)/c8s-conformance-tools"
+    bin="$dir/$1"
+    mkdir -m 700 "$dir" 2>/dev/null || true
+    if [ ! -d "$dir" ] || [ -L "$dir" ] || [ ! -O "$dir" ] ||
+        [ -n "$(find "$dir" -maxdepth 0 \( -perm -g=w -o -perm -o=w \))" ]; then
+        echo "$dir: not a directory only this account owns and can write" >&2
+        return 1
+    fi
+    if [ ! -x "$bin" ] || [ ! -O "$bin" ]; then
+        command -v go >/dev/null || return "$UNSUPPORTED"
+        go build -C "$C8S_ROOT" -o "$bin" "$2" >&2 || return 1
     fi
     echo "$bin"
 }
+optoken_bin() { tool_bin optoken ./test/integration/cluster/optoken; }
 
 # The TA's own listener over http://.
 ta_plain_url() { local url; url="$(ta_vm_url)" || return; echo "${url/https:/http:}"; }
@@ -506,19 +518,11 @@ routes_keep_collector() {
 }
 
 # A replica set's entries the c8s CLI would not sign are sent with
-# tools/chain-entry, built once like optoken; it reads the chain from the
-# genesis the run pins, over the TA's attested address. A route manifest
-# keeps the collector's host, as routes_put's does, so an entry a replica
-# wrongly took would not cut off the agents' answers.
-chain_entry_bin() {
-    local bin
-    bin="$(scratch)/chain-entry"
-    if [ ! -x "$bin" ]; then
-        command -v go >/dev/null || return "$UNSUPPORTED"
-        go build -C "$C8S_ROOT" -o "$bin" ./test/conformance/tools/chain-entry >&2 || return 1
-    fi
-    echo "$bin"
-}
+# tools/chain-entry, built once like optoken (tool_bin); it reads the chain
+# from the genesis the run pins, over the TA's attested address. A route
+# manifest keeps the collector's host, as routes_put's does, so an entry a
+# replica wrongly took would not cut off the agents' answers.
+chain_entry_bin() { tool_bin chain-entry ./test/conformance/tools/chain-entry; }
 chain_entry() {
     local cmd="$1" bin pin merged rc=0
     ta_replica_set || return "$UNSUPPORTED"

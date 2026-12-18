@@ -176,10 +176,14 @@ func (r replica) verified(ctx context.Context, genesis string) ([]cdschain.Entry
 	return entries, state, nil
 }
 
+// The pause between sends, and how long a 202 or 503 is sent again.
+var retryPause, retryFor = 2 * time.Second, 90 * time.Second
+
 // send posts the entry build makes and prints the answer. A 503 (an
 // inactive replica) or a 202 (not yet confirmed) is sent again, the same
-// entry; with rebuildOn409, a 409 builds the entry again on the head read
-// then, since a write the harness did not make moved the head.
+// entry, for up to retryFor: a quorum that confirms late is not a refusal.
+// With rebuildOn409, a 409 builds the entry again on the head read then, at
+// most twice, since a write the harness did not make moved the head.
 func (r replica) send(ctx context.Context, out io.Writer, build func() (cdschain.Entry, error), rebuildOn409 bool) error {
 	e, err := build()
 	if err != nil {
@@ -187,17 +191,19 @@ func (r replica) send(ctx context.Context, out io.Writer, build func() (cdschain
 	}
 	var status int
 	var answer []byte
-	for attempt := 1; ; attempt++ {
+	deadline, rebuilds := time.Now().Add(retryFor), 0
+	for {
 		if status, answer, err = r.post(ctx, e); err != nil {
 			return err
 		}
-		retry := status == http.StatusServiceUnavailable || status == http.StatusAccepted ||
-			(status == http.StatusConflict && rebuildOn409)
-		if !retry || attempt == 3 {
+		pending := status == http.StatusServiceUnavailable || status == http.StatusAccepted
+		rebuild := status == http.StatusConflict && rebuildOn409 && rebuilds < 2
+		if again := pending && time.Now().Before(deadline) || rebuild; !again {
 			break
 		}
-		time.Sleep(2 * time.Second)
-		if status == http.StatusConflict {
+		time.Sleep(retryPause)
+		if rebuild {
+			rebuilds++
 			if e, err = build(); err != nil {
 				return err
 			}

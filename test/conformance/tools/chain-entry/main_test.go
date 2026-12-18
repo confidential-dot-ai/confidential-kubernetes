@@ -34,6 +34,8 @@ type fakeReplica struct {
 	entries []cdschain.Entry
 	state   *cdschain.State
 	posts   int
+	// pending is how many posts are answered 202, not yet confirmed.
+	pending int
 }
 
 func newFakeReplica(t *testing.T) *fakeReplica {
@@ -77,6 +79,11 @@ func (f *fakeReplica) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"head": f.state.Head, "entries": f.entries[from:]})
 	case r.Method == http.MethodPost && r.URL.Path == "/ha/entries":
 		f.posts++
+		if f.pending > 0 {
+			f.pending--
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
 		var e cdschain.Entry
 		if err := json.NewDecoder(r.Body).Decode(&e); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
@@ -306,5 +313,32 @@ func TestHeadAndGenesisPin(t *testing.T) {
 	f.entries[0] = other.entries[0]
 	if err := run(context.Background(), []string{"head", "--url", srv.URL, "--insecure", "--genesis", other.entries[0].Hash().String()}, &bytes.Buffer{}); err == nil {
 		t.Fatal("a chain that does not verify was read")
+	}
+}
+
+// An entry answered 202 is sent again, the same entry, until it is confirmed
+// or retryFor runs out: more than the three sends a late quorum used to get.
+func TestSendRetriesAnUnconfirmedEntry(t *testing.T) {
+	pause, retry := retryPause, retryFor
+	t.Cleanup(func() { retryPause, retryFor = pause, retry })
+	retryPause = time.Millisecond
+
+	f := newFakeReplica(t)
+	f.pending, retryFor = 5, time.Minute
+	got, err := f.command(t, "submit", "--type", "policy", "--fault", faultUnsigned, "--payload", writeFile(t, "doc", []byte(doc)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(got, "422 ") || f.posts != 6 {
+		t.Fatalf("after 5 answers of 202: %q, %d posts; want the refusal on the 6th", got, f.posts)
+	}
+
+	f.pending, f.posts, retryFor = 1000, 0, 20*time.Millisecond
+	got, err = f.command(t, "submit", "--type", "policy", "--fault", faultUnsigned, "--payload", writeFile(t, "doc", []byte(doc)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(got, "202 ") || f.posts < 2 {
+		t.Fatalf("never confirmed: %q after %d posts; want 202 once retryFor ran out", got, f.posts)
 	}
 }

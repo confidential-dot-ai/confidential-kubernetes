@@ -33,7 +33,10 @@ type importRules struct {
 	// commands, so any command may import them.
 	librariesUnderCmds []string
 	subcommandMounts   []string
-	knownDebt          []string
+	// testToolImports are imports by test tools under test/, never shipped,
+	// that reuse a library under internal/cmds/ instead of copying it.
+	testToolImports []string
+	knownDebt       []string
 }
 
 var commandImportRules = importRules{
@@ -48,6 +51,9 @@ var commandImportRules = importRules{
 		"internal/cmds/ta imports internal/cmds/taha",
 		"internal/cmds/ta imports internal/cmds/talaunch",
 		"internal/cmds/ta imports internal/cmds/verify",
+	},
+	testToolImports: []string{
+		"test/conformance/tools/chain-entry imports internal/cmds/taconn",
 	},
 	knownDebt: []string{
 		"internal/taconfig imports internal/cmds/cmdsutil",
@@ -91,6 +97,7 @@ func (r importRules) problems(graph map[string][]string) []string {
 	imports := importsIn(graph)
 	problems := r.unlistedViolations(imports)
 	problems = append(problems, unmatched("knownDebt", r.knownDebt, describeMatching(imports, r.breaksRule))...)
+	problems = append(problems, unmatched("testToolImports", r.testToolImports, describeMatching(imports, r.breaksRule))...)
 	problems = append(problems, unmatched("subcommandMounts", r.subcommandMounts, describeMatching(imports, r.importsCommandFromCmds))...)
 	problems = append(problems, unmatched("librariesUnderCmds", r.librariesUnderCmds, packagesUnderCmds(graph))...)
 	return problems
@@ -99,7 +106,7 @@ func (r importRules) problems(graph map[string][]string) []string {
 func (r importRules) unlistedViolations(imports []packageImport) []string {
 	var failures []string
 	for _, i := range imports {
-		if failure := r.brokenRule(i); failure != "" && !slices.Contains(r.knownDebt, i.String()) {
+		if failure := r.brokenRule(i); failure != "" && !slices.Contains(r.knownDebt, i.String()) && !slices.Contains(r.testToolImports, i.String()) {
 			failures = append(failures, failure)
 		}
 	}
