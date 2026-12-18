@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/fxamacker/cbor/v2"
+	"golang.org/x/time/rate"
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/routing"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/overenc"
@@ -706,6 +707,8 @@ func sessionOpens(t *testing.T, srv *Server, entry *establishedSession, holder *
 // them.
 func TestAcceptRequestBoundsReplayIDs(t *testing.T) {
 	const client, other = "client:x", "client:y"
+	shipped := NewServer(Config{})
+	maxReplayIDs, minReplayShare := shipped.maxReplayIDs, shipped.minReplayShare
 	tests := []struct {
 		name string
 		// held and others are IDs counted against client and against other,
@@ -763,6 +766,25 @@ func TestAcceptRequestBoundsReplayIDs(t *testing.T) {
 				t.Fatalf("counts after the session ended = %d in all, %d for the client, want %d and %d", srv.replayIDs, srv.replayIDsBy[client], total, tc.held)
 			}
 		})
+	}
+}
+
+// TestSessionLimitsSizeTheReplayWindow: a session's window holds what its
+// configured limits admit within the window, and the floor under a client's
+// share of the pool never falls below one full window, however the limits are
+// set, so a client's one session at its own bound is never taken from.
+func TestSessionLimitsSizeTheReplayWindow(t *testing.T) {
+	for _, tc := range []struct {
+		rate  rate.Limit
+		burst int
+	}{{10, 5}, {defaultSessionRate, defaultSessionBurst}, {4000, 1}} {
+		srv := NewServer(Config{SessionRate: tc.rate, SessionBurst: tc.burst})
+		if want := int(tc.rate)*overenc.ReplayWindowSeconds + tc.burst; srv.maxReplayIDs != want {
+			t.Errorf("limits %v/%d: window bound %d, want %d", tc.rate, tc.burst, srv.maxReplayIDs, want)
+		}
+		if srv.minReplayShare < srv.maxReplayIDs {
+			t.Errorf("limits %v/%d: share floor %d under one window of %d", tc.rate, tc.burst, srv.minReplayShare, srv.maxReplayIDs)
+		}
 	}
 }
 
@@ -824,7 +846,7 @@ func TestAcceptRequestTakesRoomFromTheLargestWindow(t *testing.T) {
 
 func TestAcceptRequestRefusedByItsWindowEndsNoSession(t *testing.T) {
 	srv := replayServer(t)
-	entry := fillReplayWindow(t, srv, "s", maxReplayIDs, 100)
+	entry := fillReplayWindow(t, srv, "s", srv.maxReplayIDs, 100)
 	srv.countReplayIDs("client:y", maxReplayIDsTotal-srv.replayIDs)
 	before := srv.replayIDs
 

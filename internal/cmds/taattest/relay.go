@@ -83,8 +83,7 @@ func (s *Server) RelayHandler() http.Handler {
 	mux.HandleFunc("GET "+relayTagPath, func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, tagResponse{Tag: s.tag.String()})
 	})
-	mux.Handle("POST "+relayTunnelPath, issuer.RateLimitBy(s.clientLimiter, relayedClientKey,
-		issuer.RateLimitBy(s.sessionLimiter, s.relayedTunnelKey, http.HandlerFunc(s.handleRelayedTunnel))))
+	mux.Handle("POST "+relayTunnelPath, issuer.RateLimitBy(s.clientLimiter, relayedClientKey, http.HandlerFunc(s.handleRelayedTunnel)))
 	return server.RequestLogger(mux)
 }
 
@@ -109,11 +108,6 @@ func relayedClient(r *http.Request) (string, bool) {
 func relayedClientKey(r *http.Request) string {
 	client, _ := relayedClient(r)
 	return client
-}
-
-func (s *Server) relayedTunnelKey(r *http.Request) string {
-	client, _ := relayedClient(r)
-	return s.sessionBucket(r, client)
 }
 
 // handleRelayedTunnel serves a tunnel request another replica relayed, as

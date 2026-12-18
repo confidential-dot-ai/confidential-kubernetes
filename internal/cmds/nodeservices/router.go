@@ -24,6 +24,10 @@ type Router struct {
 	// MaxRequestBodyBytes caps an application request body on the public
 	// listener; 0 keeps DefaultMaxRequestBodyBytes.
 	MaxRequestBodyBytes uint64 `yaml:"maxRequestBodyBytes,omitempty" json:"max_request_body_bytes,omitempty"`
+	// MaxTunnelConnectionsPerClient caps the attest-pq tunnel requests one
+	// client address may hold open; 0 keeps
+	// DefaultMaxTunnelConnectionsPerClient.
+	MaxTunnelConnectionsPerClient uint64 `yaml:"maxTunnelConnectionsPerClient,omitempty" json:"max_tunnel_connections_per_client,omitempty"`
 	// ProxyProtocolPeers are the CIDRs of the L4 proxies whose PROXY header
 	// nginx takes the client address from; empty trusts none. The address
 	// feeds only rate limits and forwarded headers.
@@ -42,10 +46,29 @@ func (r Router) RequestBodyLimit() uint64 {
 	return r.MaxRequestBodyBytes
 }
 
+// DefaultMaxTunnelConnectionsPerClient is the router's cap on one client
+// address's open tunnel requests when the launch document sets none. A
+// request holds its slot until its response ends, and one address may front
+// a whole tenant of a CDN or serverless platform. At 512 full-size records
+// one address holds at most half the 8 GiB tunnel body spool.
+const DefaultMaxTunnelConnectionsPerClient = 512
+
+// maxTunnelConnectionsPerClient is the largest limit nginx's limit_conn takes.
+const maxTunnelConnectionsPerClient = 65535
+
+// TunnelConnectionLimit is the per-client tunnel request cap the router
+// applies.
+func (r Router) TunnelConnectionLimit() uint64 {
+	if r.MaxTunnelConnectionsPerClient == 0 {
+		return DefaultMaxTunnelConnectionsPerClient
+	}
+	return r.MaxTunnelConnectionsPerClient
+}
+
 // Empty reports whether the block sets no field.
 func (r Router) Empty() bool {
 	return len(r.Hostnames) == 0 && r.ACMEEmail == "" && r.ACMEDirectoryURL == "" && r.MaxRequestBodyBytes == 0 &&
-		len(r.ProxyProtocolPeers) == 0
+		r.MaxTunnelConnectionsPerClient == 0 && len(r.ProxyProtocolPeers) == 0
 }
 
 // maxStagedHostnames bounds the hostnames file staging writes, and with it
@@ -89,6 +112,9 @@ func (r Router) Validate() (ValidRouter, error) {
 		if err := validateACMEDirectory(r.ACMEDirectoryURL); err != nil {
 			return ValidRouter{}, fmt.Errorf("router.acmeDirectoryURL %w", err)
 		}
+	}
+	if r.MaxTunnelConnectionsPerClient > maxTunnelConnectionsPerClient {
+		return ValidRouter{}, fmt.Errorf("router.maxTunnelConnectionsPerClient is over %d", maxTunnelConnectionsPerClient)
 	}
 	peers, err := parseProxyProtocolPeers(r.ProxyProtocolPeers)
 	if err != nil {
@@ -161,6 +187,7 @@ func BindRouterFlags(f *pflag.FlagSet, router *Router) {
 	f.StringVar(&router.ACMEEmail, "acme-email", "", "contact email for the router's ACME account (requires --router-hostname)")
 	f.StringVar(&router.ACMEDirectoryURL, "acme-directory-url", "", "ACME directory URL, e.g. a staging directory for tests (requires --router-hostname; default Let's Encrypt)")
 	f.Uint64Var(&router.MaxRequestBodyBytes, "router-max-request-body-bytes", 0, "largest application request body the router accepts, in bytes (default 1048576)")
+	f.Uint64Var(&router.MaxTunnelConnectionsPerClient, "router-max-tunnel-connections-per-client", 0, "attest-pq tunnel requests one client address may hold open at the router (default 512, at most 65535)")
 	f.StringArrayVar(&router.ProxyProtocolPeers, "router-proxy-protocol-peer", nil, "CIDR of an L4 proxy whose PROXY header the router's PROXY listeners trust for the client address; repeatable")
 }
 
@@ -186,6 +213,7 @@ const (
 	routerACMEDirectoryOutput = "router/acme-directory-url"
 	routerModeOutput          = "router/front-door-mode"
 	routerRequestBodyOutput   = "router/request-body.conf"
+	routerTunnelConnsOutput   = "router/tunnel-connections.conf"
 	routerProxyProtocolOutput = "router/proxy-protocol.conf"
 )
 
@@ -198,6 +226,7 @@ var routerOutputNames = []string{
 	routerACMEDirectoryOutput,
 	routerModeOutput,
 	routerRequestBodyOutput,
+	routerTunnelConnsOutput,
 	routerProxyProtocolOutput,
 }
 
@@ -232,6 +261,8 @@ func (v ValidRouter) outputs() map[string][]byte {
 		routerModeOutput:          []byte(string(mode) + "\n"),
 		// nginx includes this in its application location.
 		routerRequestBodyOutput: []byte(fmt.Sprintf("client_max_body_size %d;\n", router.RequestBodyLimit())),
+		// nginx includes this in its tunnel location.
+		routerTunnelConnsOutput: []byte(fmt.Sprintf("limit_conn c8s_tunnel_per_client %d;\n", router.TunnelConnectionLimit())),
 		// nginx includes this at http level.
 		routerProxyProtocolOutput: proxyProtocolConf(v.peers),
 	}

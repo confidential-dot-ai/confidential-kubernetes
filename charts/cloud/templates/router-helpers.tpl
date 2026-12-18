@@ -24,6 +24,7 @@
 {{- $dir := include "router.configDir" . -}}
 {{- $files := include "c8s.routerNginxFiles" (dict "root" . "dir" $dir) | fromJson -}}
 {{- $_ := set $files "request-body.conf" "client_max_body_size 1048576;\n" -}}
+{{- $_ := set $files "tunnel-connections.conf" (printf "limit_conn c8s_tunnel_per_client %d;\n" (int .Values.router.tunnel.maxConnectionsPerClient)) -}}
 {{- $_ := set $files "tls.conf" (printf "include %s/tls-ta.conf;\n" $dir) -}}
 {{- $_ := set $files "proxy-protocol.conf" "geo $realip_remote_addr $trusted_proxy_peer {\n    default 0;\n}\n" -}}
 {{- $files | toJson -}}
@@ -73,7 +74,11 @@
   "--routing-host=127.0.0.1"
   (printf "--routing-port=%s" (include "router.routingPort" .))
   (printf "--backend-timeout=%s" (include "router.backendTimeout" .))
-  (printf "--reserved-paths=%s" (include "router.reservedPaths" .))) -}}
+  (printf "--reserved-paths=%s" (include "router.reservedPaths" .))
+  (printf "--client-rate=%v" .Values.router.tunnel.clientRate)
+  (printf "--client-burst=%d" (int .Values.router.tunnel.clientBurst))
+  (printf "--session-rate=%v" .Values.router.tunnel.sessionRate)
+  (printf "--session-burst=%d" (int .Values.router.tunnel.sessionBurst))) -}}
 {{- $args = concat $args (include "router.relayArgs" . | fromJsonArray) -}}
 {{- if .Values.router.routePublication.enabled -}}
 {{- $args = append $args "--publish-routes" -}}
