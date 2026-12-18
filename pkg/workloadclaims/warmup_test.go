@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil/pathtest"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/attestclient"
 )
 
@@ -98,7 +99,7 @@ func TestWarmUpCertDoesNotRetryARefusingPeer(t *testing.T) {
 // hand-built here: if any wrapper between the lstat and warmUpCert stops using
 // %w, this fails rather than the retry silently never firing again.
 func TestPeerNotUpYetMatchesARealMissingSocketError(t *testing.T) {
-	missing := "unix://" + t.TempDir() + "/attestation-api.sock"
+	missing := "unix://" + pathtest.SocketDir(t) + "/attestation-api.sock"
 
 	_, err := attestclient.MakeSNPARMTLSAttestFunc(attestclient.NewClient(""), missing)(
 		context.Background(), hexReportData())

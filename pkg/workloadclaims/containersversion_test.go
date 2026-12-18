@@ -9,6 +9,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil/pathtest"
 )
 
 // growingSandbox is the caller's sandbox, whose containers the test admits
@@ -80,7 +82,7 @@ func TestSandboxContainersVersionRefusesAnUnverifiedCaller(t *testing.T) {
 // An inventory from before the route answers 404, which the caller reads as
 // the route being absent.
 func TestSandboxContainersVersionUnsupported(t *testing.T) {
-	sock := filepath.Join(t.TempDir(), "old.sock")
+	sock := filepath.Join(pathtest.SocketDir(t), "old.sock")
 	l, err := net.Listen("unix", sock)
 	if err != nil {
 		t.Fatal(err)

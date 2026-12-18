@@ -200,7 +200,7 @@ func runWithDeadline(t *testing.T, timeout time.Duration, args []string) error {
 // so a full Run always ends with the plugin failing to register.
 func baseConfigYAML(t *testing.T) string {
 	t.Helper()
-	dir := t.TempDir()
+	dir := testutil.SocketDir(t)
 	return fmt.Sprintf(`
 plugin:
   health_addr: unix://%s/health.sock
@@ -432,7 +432,7 @@ func TestRun_PluginDeathDuringInitialPullIsFatal(t *testing.T) {
 		allowlistApiMaxRetries = origRetries
 	}()
 
-	dir := t.TempDir()
+	dir := testutil.SocketDir(t)
 	cfgYAML := fmt.Sprintf(`
 plugin:
   health_addr: unix://%s/health.sock
@@ -497,7 +497,7 @@ func TestRun_SlowTADuringInitialPullIsNotShutdown(t *testing.T) {
 	defer stalledAttestation.Close()
 	stalledTA := stalledListener(t, blocked)
 
-	dir := t.TempDir()
+	dir := testutil.SocketDir(t)
 	cfgYAML := fmt.Sprintf(`
 plugin:
   health_addr: unix://%s/health.sock
