@@ -1,7 +1,6 @@
 package helmchart
 
 import (
-	"os/exec"
 	"path/filepath"
 	"testing"
 
@@ -19,11 +18,11 @@ func helmTemplateControlPlane(t *testing.T, args ...string) string {
 		"--kube-version", "1.30.0",
 		"--namespace", "c8s-system",
 	}
-	out, err := helmOutput(exec.Command("helm", append(base, args...)...))
+	out, err := runHelmTemplate(controlPlaneChartDir, append(base, args...))
 	if err != nil {
 		t.Fatalf("helm template: %v\n%s", err, out)
 	}
-	return string(out)
+	return out
 }
 
 // renderedWebhookConfigurations decodes the injector and the validator.

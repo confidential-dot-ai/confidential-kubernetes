@@ -42,6 +42,7 @@ import (
 // A replica of a set signs a leaf only while it serves, checked right
 // before signing (and the negative control: it signs when serving).
 func TestAttestRefusedWhileTheReplicaServesNothing(t *testing.T) {
+	t.Parallel()
 	stub := newStubAttestationApi(t, testLaunchDigest)
 	for _, serving := range []error{nil, errors.New("unconfirmed: no gossip")} {
 		h := newTestAttestHandler(t, stub.URL(), nil)
@@ -58,6 +59,7 @@ func TestAttestRefusedWhileTheReplicaServesNothing(t *testing.T) {
 // old PUT routes answer 409 whatever the replica's state, and /readyz and
 // /ha pass the gate.
 func TestHAGateRefusesOldWrites(t *testing.T) {
+	t.Parallel()
 	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTeapot) })
 	mesh, err := issuer.NewMeshCA("gate", time.Hour)
 	if err != nil {
@@ -94,6 +96,7 @@ func TestHAGateRefusesOldWrites(t *testing.T) {
 
 // A replica VM's runtime disk may carry the etcd client file of its store.
 func TestRuntimeDiskSelectsTheEtcdStore(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "etcd.yaml"), []byte("endpoints: [\"http://127.0.0.1:1\"]\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -111,6 +114,7 @@ func TestRuntimeDiskSelectsTheEtcdStore(t *testing.T) {
 // A replica, alone or of a larger set, may acquire node identities after
 // startup.
 func TestReplicaSecretsWithoutInitialNodes(t *testing.T) {
+	t.Parallel()
 	images := []remote.ImagePin{{Name: "node"}}
 	hosts, err := workloadclaims.ParseInventoryHosts([]string{"10.0.0.0/24"})
 	if err != nil {
@@ -150,6 +154,7 @@ func TestReplicaSecretsWithoutInitialNodes(t *testing.T) {
 // A replica set of more than one replica keeps no sandbox ledger; a single
 // replica keeps the existing rule.
 func TestReplicaSetKeepsNoSandboxLedger(t *testing.T) {
+	t.Parallel()
 	ledger := sandboxledger.New(time.Hour, 10)
 	if haLedger(&taconfig.HA{Endpoints: []string{"a:1", "b:1", "c:1"}}, ledger) != nil {
 		t.Fatal("a set of three keeps a sandbox ledger")
@@ -164,6 +169,7 @@ func TestReplicaSetKeepsNoSandboxLedger(t *testing.T) {
 // that pulled the seed is never answered 304 for the first policy; every
 // replica gives it the same version, the chain's.
 func TestReplicaServesEachAllowlistAtANewVersion(t *testing.T) {
+	t.Parallel()
 	store, err := allowlist.OpenInMemory()
 	if err != nil {
 		t.Fatal(err)
@@ -198,6 +204,7 @@ func TestReplicaServesEachAllowlistAtANewVersion(t *testing.T) {
 // on to the kept branch, whose policy has the version the dropped one had:
 // secrets release reads the kept document, with no request in between.
 func TestSecretsPolicyFollowsAForkToTheKeptDocument(t *testing.T) {
+	t.Parallel()
 	store, err := allowlist.OpenInMemory()
 	if err != nil {
 		t.Fatal(err)
@@ -251,6 +258,7 @@ func TestSecretsPolicyFollowsAForkToTheKeptDocument(t *testing.T) {
 // then a node pull is told to retry, never handed the launch seed the history
 // starts with.
 func TestAdoptedPolicyWaitsOutTheNodeDelay(t *testing.T) {
+	t.Parallel()
 	store, err := allowlist.OpenInMemory()
 	if err != nil {
 		t.Fatal(err)
@@ -299,6 +307,7 @@ func TestAdoptedPolicyWaitsOutTheNodeDelay(t *testing.T) {
 // replica has restarted, or while one is not confirmed, the stamps must
 // still resolve.
 func TestReplicaServesEveryChainPolicyByDigest(t *testing.T) {
+	t.Parallel()
 	store, err := allowlist.OpenInMemory()
 	if err != nil {
 		t.Fatal(err)
@@ -410,6 +419,7 @@ func TestReplicaServesEveryChainPolicyByDigest(t *testing.T) {
 // from the next request on, and the launch file's again once the chain holds
 // none (a resolve dropped it).
 func TestReplicaCertifiesTheChainsNodeImages(t *testing.T) {
+	t.Parallel()
 	stub := newStubAttestationApi(t, testLaunchDigest)
 	h := newTestAttestHandler(t, stub.URL(), nil)
 	launch := refvalues.ReferenceValues{Family: teetypes.FamilySNP, Images: []remote.ImagePin{imagePin(t, "node-next", otherLaunchDigest)}}
@@ -453,6 +463,7 @@ func TestReplicaCertifiesTheChainsNodeImages(t *testing.T) {
 // naming one is refused, and a nodes entry naming one certifies no node on
 // any replica.
 func TestAPodLaunchKeyIsNoNodeOrOperatorAuthorityOnTheChain(t *testing.T) {
+	t.Parallel()
 	keyPEM := func() string {
 		k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 		if err != nil {
@@ -512,6 +523,7 @@ func TestAPodLaunchKeyIsNoNodeOrOperatorAuthorityOnTheChain(t *testing.T) {
 // The replica flags take only values a replica runs with, and only on a Trust Authority
 // whose configuration has an ha block.
 func TestValidateHAConfig(t *testing.T) {
+	t.Parallel()
 	valid := haConfig{gossip: 2 * time.Second, peerTimeout: 2 * time.Second, storeTimeout: 5 * time.Second}
 	set := &taconfig.Config{HA: &taconfig.HA{Endpoints: []string{"a:1"}}}
 	if err := validateHAConfig(config{measured: set, ha: valid}); err != nil {
@@ -544,6 +556,7 @@ func TestValidateHAConfig(t *testing.T) {
 }
 
 func TestStartHAUsesTheMeasuredPolicyInput(t *testing.T) {
+	t.Parallel()
 	mesh, err := issuer.NewMeshCA("input", time.Hour)
 	if err != nil {
 		t.Fatal(err)
@@ -571,6 +584,7 @@ func TestStartHAUsesTheMeasuredPolicyInput(t *testing.T) {
 // Pod launch keys: one naming such a key as an operator key is refused and
 // leaves the replica pending, and one naming another key is taken.
 func TestStartHARefusesAGenesisNamingAPodLaunchKey(t *testing.T) {
+	t.Parallel()
 	mesh, err := issuer.NewMeshCA("lane", time.Hour)
 	if err != nil {
 		t.Fatal(err)
@@ -640,6 +654,7 @@ func TestPolicyInputCannotBeOverriddenByRuntimeFlag(t *testing.T) {
 // The serving check before signing runs under the request timeout: a check
 // still running when it expires answers 504 and signs nothing.
 func TestAttestServingCheckHasTheRequestTimeout(t *testing.T) {
+	t.Parallel()
 	stub := newStubAttestationApi(t, testLaunchDigest)
 	h := newTestAttestHandler(t, stub.URL(), nil)
 	h.RequestTimeout = time.Minute
@@ -666,6 +681,7 @@ func TestAttestServingCheckHasTheRequestTimeout(t *testing.T) {
 // A replica serves its chain's route manifest, also when a resolve moved the
 // chain back to a lower revision or to none.
 func TestReplicaServesTheChainsRouteManifest(t *testing.T) {
+	t.Parallel()
 	store := inMemoryStore(t)
 	for _, revision := range []int{2, 1, 0} {
 		s := &cdschain.State{}
@@ -689,6 +705,7 @@ func TestReplicaServesTheChainsRouteManifest(t *testing.T) {
 // go above the highest revision served: a router keeps the highest one it
 // accepted and refuses anything at or below it.
 func TestRoutesEntryGoesAboveTheRevisionRoutersHold(t *testing.T) {
+	t.Parallel()
 	store := inMemoryStore(t)
 	mesh, err := issuer.NewMeshCA("lane", time.Hour)
 	if err != nil {
@@ -726,6 +743,7 @@ func (f *failingStore) GetHead(ctx context.Context) ([]byte, error) {
 
 // /readyz fails while the replica's store reads fail, as its gated reads do.
 func TestReadyzFailsDuringAStoreOutage(t *testing.T) {
+	t.Parallel()
 	operator, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -799,6 +817,7 @@ func TestReadyzFailsDuringAStoreOutage(t *testing.T) {
 // A single replica's secrets routes are checked under the keys its HA
 // requests are: the launch file's until it holds a chain.
 func TestChainOperatorUsesTheReplicasKeys(t *testing.T) {
+	t.Parallel()
 	mesh, err := issuer.NewMeshCA("keys", time.Hour)
 	if err != nil {
 		t.Fatal(err)
@@ -831,6 +850,7 @@ func TestChainOperatorUsesTheReplicasKeys(t *testing.T) {
 // pin back when the replica's chain holds it, the genesis otherwise, and
 // nothing before the replica holds a chain.
 func TestPinnedClientThroughTheGate(t *testing.T) {
+	t.Parallel()
 	operator, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -892,6 +912,7 @@ func TestPinnedClientThroughTheGate(t *testing.T) {
 // After the chain names other operator keys than the launch file, a single
 // replica's secrets routes are checked under the chain's keys only.
 func TestSecretsRoutesFollowAnOperatorKeyChange(t *testing.T) {
+	t.Parallel()
 	launch, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)

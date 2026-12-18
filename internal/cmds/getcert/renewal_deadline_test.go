@@ -9,11 +9,44 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/allowlistclient"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/attestclient"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/workloadclaims"
 )
+
+type roundTripperFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripperFunc) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
+}
+
+func inMemoryHTTPClient(h http.Handler) *http.Client {
+	return &http.Client{Transport: roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, r)
+		if err := r.Context().Err(); err != nil {
+			return nil, err
+		}
+		return rec.Result(), nil
+	})}
+}
+
+func inMemoryClients(h http.Handler) (attestclient.Client, allowlistclient.Client) {
+	c := inMemoryHTTPClient(h)
+	return attestclient.NewClientWithHTTP("http://ta.invalid", c), allowlistclient.NewClientWithHTTP("http://ta.invalid", c)
+}
+
+func stubNoContainersVersion(t *testing.T) {
+	t.Helper()
+	old := fetchContainersVersionFn
+	fetchContainersVersionFn = func(context.Context, config) (string, error) {
+		return "", workloadclaims.ErrSandboxUnsupported
+	}
+	t.Cleanup(func() { fetchContainersVersionFn = old })
+}
 
 func TestRenewalWithdrawsAtExpiryDuringBlockedOperations(t *testing.T) {
 	for _, tt := range []struct {
@@ -67,203 +100,224 @@ func TestRenewalWithdrawsAtExpiryDuringBlockedOperations(t *testing.T) {
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			ca := newTestCA(t)
-			if tt.caTTL > 0 {
-				ca = ca.issueSelf(t, tt.caTTL)
-			}
-			creds := publishedCredentials(t, ca, tt.leafTTL)
-			if tt.named {
-				g, err := issueNamedFor(ca, creds, tt.leafTTL)
-				if err != nil {
-					t.Fatal(err)
+			synctest.Test(t, func(t *testing.T) {
+				ca := newTestCA(t)
+				if tt.caTTL > 0 {
+					ca = ca.issueSelf(t, tt.caTTL)
 				}
-				if err := creds.publish(g, time.Now()); err != nil {
-					t.Fatal(err)
+				creds := publishedCredentials(t, ca, tt.leafTTL)
+				if tt.named {
+					g, err := issueNamedFor(ca, creds, tt.leafTTL)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := creds.publish(g, time.Now()); err != nil {
+						t.Fatal(err)
+					}
 				}
-			}
-			expiry := generationExpiry(creds.current)
-			cfg := config{
-				RenewInterval:   tt.renewInterval,
-				CAWatchInterval: tt.watchInterval,
-				CAPath:          filepath.Join(creds.volume.dir, creds.volume.caName),
-			}
-			started := make(chan struct{}, 1)
-			old := obtainCertFn
-			obtainCertFn = func(ctx context.Context, _ config, _ attestclient.Client, _ *credentials) error {
+				expiry := generationExpiry(creds.current)
+				cfg := config{
+					RenewInterval:   tt.renewInterval,
+					CAWatchInterval: tt.watchInterval,
+					CAPath:          filepath.Join(creds.volume.dir, creds.volume.caName),
+				}
+				started := make(chan struct{}, 1)
+				old := obtainCertFn
+				obtainCertFn = func(ctx context.Context, _ config, _ attestclient.Client, _ *credentials) error {
+					select {
+					case started <- struct{}{}:
+					default:
+					}
+					if tt.blockIssuance {
+						<-ctx.Done()
+						return ctx.Err()
+					}
+					return errors.New("issuance unavailable")
+				}
+				t.Cleanup(func() { obtainCertFn = old })
+				pem := ca.pem(t)
+				taClient, policyClient := inMemoryClients(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if tt.named && r.URL.Path == "/ca" {
+						_, _ = w.Write([]byte(pem))
+						return
+					}
+					select {
+					case started <- struct{}{}:
+					default:
+					}
+					<-r.Context().Done()
+				}))
+				ctx, cancel := context.WithCancel(t.Context())
+				done := make(chan error, 1)
+				go func() {
+					if tt.startupRetry {
+						cfg.InitialRetryTimeout = time.Minute
+						cfg.InitialRetryInterval = 5 * time.Second
+						done <- obtainCertWithRetry(ctx, cfg, taClient, creds)
+						return
+					}
+					done <- renewLoop(ctx, cfg, taClient, policyClient, creds)
+				}()
+				defer func() {
+					cancel()
+					<-done
+				}()
 				select {
-				case started <- struct{}{}:
-				default:
+				case <-started:
+				case <-time.After(6 * time.Second):
+					t.Fatal("operation did not start")
 				}
-				if tt.blockIssuance {
-					<-ctx.Done()
-					return ctx.Err()
-				}
-				return errors.New("issuance unavailable")
-			}
-			t.Cleanup(func() { obtainCertFn = old })
-			pem := ca.pem(t)
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if tt.named && r.URL.Path == "/ca" {
-					_, _ = w.Write([]byte(pem))
-					return
-				}
-				select {
-				case started <- struct{}{}:
-				default:
-				}
-				<-r.Context().Done()
-			}))
-			defer srv.Close()
-			ctx, cancel := context.WithCancel(t.Context())
-			done := make(chan error, 1)
-			go func() {
-				if tt.startupRetry {
-					cfg.InitialRetryTimeout = time.Minute
-					cfg.InitialRetryInterval = 5 * time.Second
-					done <- obtainCertWithRetry(ctx, cfg, plaintextTAClient(srv.URL), creds)
-					return
-				}
-				done <- renewLoop(ctx, cfg, plaintextTAClient(srv.URL), plaintextPolicyClient(srv.URL), creds)
-			}()
-			defer func() {
-				cancel()
-				<-done
-			}()
-			select {
-			case <-started:
-			case <-time.After(6 * time.Second):
-				t.Fatal("operation did not start")
-			}
-			// The withdrawal lands milliseconds after expiry; a loaded machine
-			// schedules it later. The bound stays well under the retry floor
-			// the loop must not wait for.
-			time.Sleep(time.Until(expiry))
-			deadline := time.Now().Add(time.Second)
-			for {
-				_, err := os.Stat(cfg.CAPath)
-				if errors.Is(err, os.ErrNotExist) {
-					break
-				}
-				if time.Now().After(deadline) {
+				time.Sleep(time.Until(expiry))
+				synctest.Wait()
+				if _, err := os.Stat(cfg.CAPath); !errors.Is(err, os.ErrNotExist) {
 					t.Fatalf("expired generation still readable during %s: %v", tt.name, err)
 				}
-				time.Sleep(10 * time.Millisecond)
-			}
+			})
 		})
 	}
 }
 
 func TestForeignCAWatchPreservesRenewalBackoff(t *testing.T) {
-	ca := newTestCA(t)
-	creds := publishedCredentials(t, ca, time.Hour)
-	foreignPEM := newTestCA(t).pem(t)
-	url := startFakeCAServer(t, func() string {
-		return foreignPEM
+	synctest.Test(t, func(t *testing.T) {
+		ca := newTestCA(t)
+		creds := publishedCredentials(t, ca, time.Hour)
+		foreignPEM := newTestCA(t).pem(t)
+		taClient, policyClient := inMemoryClients(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/ca" {
+				http.NotFound(w, r)
+				return
+			}
+			_, _ = w.Write([]byte(foreignPEM))
+		}))
+		cfg := config{
+			RenewInterval:   200 * time.Millisecond,
+			CAWatchInterval: 10 * time.Millisecond,
+			CAPath:          filepath.Join(creds.volume.dir, creds.volume.caName),
+		}
+		attempts := stubObtainCertFailing(t)
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() {
+			done <- renewLoop(ctx, cfg, taClient, policyClient, creds)
+		}()
+		defer func() {
+			cancel()
+			if err := <-done; err != nil {
+				t.Error(err)
+			}
+		}()
+		at := waitForAttempts(t, attempts, 3)
+		for i := 1; i < len(at); i++ {
+			if gap := at[i].Sub(at[i-1]); gap < 150*time.Millisecond {
+				t.Fatalf("foreign CA watch shortened retry interval to %v", gap)
+			}
+		}
 	})
-	cfg := config{
-		RenewInterval:   200 * time.Millisecond,
-		CAWatchInterval: 10 * time.Millisecond,
-		CAPath:          filepath.Join(creds.volume.dir, creds.volume.caName),
-	}
-	attempts := stubObtainCertFailing(t)
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan error, 1)
-	go func() {
-		done <- renewLoop(ctx, cfg, plaintextTAClient(url), plaintextPolicyClient(url), creds)
-	}()
-	defer func() {
-		cancel()
-		if err := <-done; err != nil {
-			t.Error(err)
-		}
-	}()
-	at := waitForAttempts(t, attempts, 3)
-	for i := 1; i < len(at); i++ {
-		if gap := at[i].Sub(at[i-1]); gap < 150*time.Millisecond {
-			t.Fatalf("foreign CA watch shortened retry interval to %v", gap)
-		}
-	}
 }
 
 func TestRenewalRefreshesGenerationDeadline(t *testing.T) {
-	ca := newTestCA(t)
-	creds := publishedCredentials(t, ca, 2*time.Second)
-	oldExpiry := generationExpiry(creds.current)
-	renewedCA := ca.issueSelf(t, 48*time.Hour)
-	attempts := stubObtainCert(t, renewedCA, func(int) (time.Duration, error) {
-		return time.Hour, nil
-	})
-	cfg := config{
-		RenewInterval:   time.Hour,
-		CAWatchInterval: 10 * time.Millisecond,
-		CAPath:          filepath.Join(creds.volume.dir, creds.volume.caName),
-	}
-	renewedPEM := renewedCA.pem(t)
-	url := startFakeCAServer(t, func() string {
-		return renewedPEM
-	})
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan error, 1)
-	go func() {
-		done <- renewLoop(ctx, cfg, plaintextTAClient(url), plaintextPolicyClient(url), creds)
-	}()
-	defer func() {
-		cancel()
-		if err := <-done; err != nil {
-			t.Error(err)
+	synctest.Test(t, func(t *testing.T) {
+		ca := newTestCA(t)
+		creds := publishedCredentials(t, ca, 2*time.Second)
+		oldExpiry := generationExpiry(creds.current)
+		renewedCA := ca.issueSelf(t, 48*time.Hour)
+		attempts := stubObtainCert(t, renewedCA, func(int) (time.Duration, error) {
+			return time.Hour, nil
+		})
+		cfg := config{
+			RenewInterval:   time.Hour,
+			CAWatchInterval: 10 * time.Millisecond,
+			CAPath:          filepath.Join(creds.volume.dir, creds.volume.caName),
 		}
-	}()
-	waitForAttempts(t, attempts, 1)
-	time.Sleep(time.Until(oldExpiry) + 100*time.Millisecond)
-	if _, err := os.Stat(cfg.CAPath); err != nil {
-		t.Fatalf("renewed generation withdrawn at predecessor expiry: %v", err)
-	}
-	if got := len(attempts()); got != 1 {
-		t.Fatalf("renewed %d times after the generation deadline changed, want 1", got)
-	}
+		renewedPEM := renewedCA.pem(t)
+		taClient, policyClient := inMemoryClients(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/ca" {
+				http.NotFound(w, r)
+				return
+			}
+			_, _ = w.Write([]byte(renewedPEM))
+		}))
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() {
+			done <- renewLoop(ctx, cfg, taClient, policyClient, creds)
+		}()
+		defer func() {
+			cancel()
+			if err := <-done; err != nil {
+				t.Error(err)
+			}
+		}()
+		waitForAttempts(t, attempts, 1)
+		time.Sleep(time.Until(oldExpiry) + 100*time.Millisecond)
+		synctest.Wait()
+		if _, err := os.Stat(cfg.CAPath); err != nil {
+			t.Fatalf("renewed generation withdrawn at predecessor expiry: %v", err)
+		}
+		if got := len(attempts()); got != 1 {
+			t.Fatalf("renewed %d times after the generation deadline changed, want 1", got)
+		}
+	})
 }
 
 // A renewed CA under the bound key renews at once, even while a failed renewal
 // is backing off.
 func TestRenewLoopRenewsOnBoundCAWhileBackingOff(t *testing.T) {
-	oldBase := renewalRetryBase
-	renewalRetryBase = 10 * time.Second
-	t.Cleanup(func() { renewalRetryBase = oldBase })
+	synctest.Test(t, func(t *testing.T) {
+		stubNoContainersVersion(t)
+		oldBase := renewalRetryBase
+		renewalRetryBase = 10 * time.Second
+		t.Cleanup(func() { renewalRetryBase = oldBase })
 
-	ca := newTestCA(t)
-	creds := publishedCredentials(t, ca, time.Hour)
-	renewedPEM := ca.issueSelf(t, 48*time.Hour).pem(t)
-	var mu sync.Mutex
-	servedPEM := ca.pem(t)
-	url := startFakeCAServer(t, func() string {
+		ca := newTestCA(t)
+		creds := publishedCredentials(t, ca, time.Hour)
+		renewedPEM := ca.issueSelf(t, 48*time.Hour).pem(t)
+		var mu sync.Mutex
+		servedPEM := ca.pem(t)
+		taClient, policyClient := inMemoryClients(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/ca" {
+				http.NotFound(w, r)
+				return
+			}
+			mu.Lock()
+			pem := servedPEM
+			mu.Unlock()
+			_, _ = w.Write([]byte(pem))
+		}))
+		attempts := stubObtainCertFailing(t)
+		cfg := config{
+			RenewInterval:        time.Hour,
+			UnnamedRenewInterval: 30 * time.Second,
+			CAWatchInterval:      10 * time.Millisecond,
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() { done <- renewLoop(ctx, cfg, taClient, policyClient, creds) }()
+		defer func() {
+			cancel()
+			if err := <-done; err != nil {
+				t.Error(err)
+			}
+		}()
+
+		// The fast poll renews the unnamed leaf; that renewal fails and the loop
+		// backs off renewalRetryBase.
+		waitForAttempts(t, attempts, 1)
 		mu.Lock()
-		defer mu.Unlock()
-		return servedPEM
+		servedPEM = renewedPEM
+		mu.Unlock()
+		changed := time.Now()
+
+		at := waitForAttempts(t, attempts, 2)
+		if gap := at[1].Sub(changed); gap < 0 || gap > time.Second {
+			t.Fatalf("renewed %v after the Trust Authority served the renewed CA, want within a second of it", gap)
+		}
 	})
-	attempts := stubObtainCertFailing(t)
-	cfg := config{
-		RenewInterval:        time.Hour,
-		UnnamedRenewInterval: 30 * time.Second,
-		CAWatchInterval:      10 * time.Millisecond,
-	}
-	startRenewLoop(t, cfg, url, creds)
-
-	// The fast poll renews the unnamed leaf; that renewal fails and the loop
-	// backs off renewalRetryBase.
-	waitForAttempts(t, attempts, 1)
-	mu.Lock()
-	servedPEM = renewedPEM
-	mu.Unlock()
-	changed := time.Now()
-
-	at := waitForAttempts(t, attempts, 2)
-	if gap := at[1].Sub(changed); gap < 0 || gap > time.Second {
-		t.Fatalf("renewed %v after the Trust Authority served the renewed CA, want within a second of it", gap)
-	}
 }
 
 // A generation the loop cannot withdraw fails closed instead of being retried.
 func TestRenewLoopFailsClosedWhenWithdrawalFails(t *testing.T) {
+	t.Parallel()
 	v := credentialVolume{dir: t.TempDir(), leafName: "tls.crt", keyName: "tls.key", caName: "ca.crt"}
 	if err := os.MkdirAll(filepath.Join(v.pointerPath(), "held"), 0o755); err != nil {
 		t.Fatal(err)

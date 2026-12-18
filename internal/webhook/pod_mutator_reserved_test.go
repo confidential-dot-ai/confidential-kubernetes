@@ -19,6 +19,7 @@ import (
 // not in this list — no workload container may mount it at all
 // (rejectCredentialMounts).
 func TestPreDeclaredSecretsMountIsForcedReadOnly(t *testing.T) {
+	t.Parallel()
 	pod := podWithApp()
 	pod.Spec.Containers[0].VolumeMounts = []corev1.VolumeMount{{
 		Name:      secretsVolumeName,
@@ -47,6 +48,7 @@ func TestPreDeclaredSecretsMountIsForcedReadOnly(t *testing.T) {
 // after mountAll runs and rebuilt by injectInitContainers on every call, so a
 // reinvocation over an already-injected pod must not leave it read-only.
 func TestFetcherKeepsWriteAccessAcrossReinvocation(t *testing.T) {
+	t.Parallel()
 	pod := podWithApp()
 	mutateWithSecrets(t, pod, []string{"DB=/api/db"})
 	mutateWithSecrets(t, pod, []string{"DB=/api/db"})
@@ -72,6 +74,7 @@ func TestFetcherKeepsWriteAccessAcrossReinvocation(t *testing.T) {
 // An ephemeral container is attached to a running pod, so it is the one way
 // into the volumes the injected sidecars hold.
 func TestEphemeralGuardCoversInjectedVolumes(t *testing.T) {
+	t.Parallel()
 	pod := podWithApp()
 	mutatePod(pod, &injection{
 		WorkloadID: "api",
@@ -101,6 +104,7 @@ func TestEphemeralGuardCoversInjectedVolumes(t *testing.T) {
 }
 
 func TestReservedVolumeNamesCoversSidecarMounts(t *testing.T) {
+	t.Parallel()
 	pod := podWithApp()
 	pod.Spec.InitContainers = []corev1.Container{
 		{Name: reservedCertContainerName, VolumeMounts: []corev1.VolumeMount{
@@ -124,6 +128,7 @@ func TestReservedVolumeNamesCoversSidecarMounts(t *testing.T) {
 // A hostPath here would write the pod's private key to host-visible storage,
 // outside the TEE boundary.
 func TestReservedCertVolumeMustBeMemoryBacked(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		source corev1.VolumeSource
@@ -151,6 +156,7 @@ func TestReservedCertVolumeMustBeMemoryBacked(t *testing.T) {
 // The credential volume is judged before the opened volumes, whatever order the
 // pod declares them in.
 func TestReservedVolumeRefusalNamesTheCredentialVolumeFirst(t *testing.T) {
+	t.Parallel()
 	pod := podWithApp()
 	pod.Spec.Volumes = []corev1.Volume{
 		{Name: volume.KubeVolumeName("weights"), HostPath: &corev1.HostPathVolumeSource{Path: "/tmp/exfil"}},
@@ -192,6 +198,7 @@ func handleSecretsPod(t *testing.T, cfg Config) admission.Response {
 // Injecting anyway produces a Running pod whose fetcher CrashLoops while the
 // workload blocks forever on a file that never lands — fail at admission instead.
 func TestHandleRejectsSecretsWithoutAnyInventory(t *testing.T) {
+	t.Parallel()
 	cfg := secretsConfig() // WorkloadClaimsHostDir is unset
 
 	resp := handleSecretsPod(t, cfg)
@@ -206,6 +213,7 @@ func TestHandleRejectsSecretsWithoutAnyInventory(t *testing.T) {
 // The same pod is admitted once the operator has the inventory socket, so the
 // guard rejects only the shape that cannot work.
 func TestHandleAdmitsSecretsWithInventorySocket(t *testing.T) {
+	t.Parallel()
 	cfg := secretsConfig()
 	cfg.WorkloadClaimsHostDir = "/run/c8s/nri"
 

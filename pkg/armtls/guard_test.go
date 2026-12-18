@@ -20,6 +20,7 @@ import (
 // module may call the raw report/quote parsers or their field getters.
 // (Test files are exempt — fixtures parse reports legitimately.)
 func TestNoRawReportFieldReads(t *testing.T) {
+	t.Parallel()
 	if hits := rawReportFieldReads(t, pathtest.RepoPath()); len(hits) > 0 {
 		t.Fatalf("report fields must be read from a verifier's claims, never parsed off a raw report:\n  %s",
 			strings.Join(hits, "\n  "))
@@ -29,6 +30,7 @@ func TestNoRawReportFieldReads(t *testing.T) {
 // The guard must be able to fire: a poisoned tree is caught, at the right
 // line, for every banned accessor — SNP and TDX alike.
 func TestRawReportFieldReadsFires(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ needle, call string }{
 		{"ReportToProto", "_, _ = abi.ReportToProto(report)"},
 		{"QuoteToProto", "_, _ = abi.QuoteToProto(quote)"},
@@ -52,6 +54,7 @@ func TestRawReportFieldReadsFires(t *testing.T) {
 // Test files are exempt — fixtures parse reports legitimately and a production
 // build omits them — so a banned call in a _test.go is not a hit.
 func TestRawReportFieldReadsExemptsTestFiles(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	src := "package x\n\nfunc f(report any) {\n\t_ = report.GetHostData()\n}\n"
 	if err := os.WriteFile(filepath.Join(dir, "x_test.go"), []byte(src), 0o600); err != nil {
@@ -93,12 +96,14 @@ func rawReportFieldReads(t *testing.T, root string) []string {
 // attest names the node's measured-policy journal, so none silently omits the
 // list a peer replays RTMR[3] with.
 func TestProducersNameTheJournal(t *testing.T) {
+	t.Parallel()
 	if hits := producersWithoutJournal(t, pathtest.RepoPath()); len(hits) > 0 {
 		t.Fatalf("producers must set MeasuredPoliciesFile:\n  %s", strings.Join(hits, "\n  "))
 	}
 }
 
 func TestProducersWithoutJournalFires(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, literal string
 		want          bool

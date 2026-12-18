@@ -22,6 +22,7 @@ func validTestConfig() config {
 }
 
 func TestValidateConfig(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name    string
 		mutate  func(*config)
@@ -63,6 +64,7 @@ func TestValidateConfig(t *testing.T) {
 }
 
 func TestNewLogger(t *testing.T) {
+	t.Parallel()
 	for _, level := range []string{"debug", "info", "warn", "error"} {
 		if _, err := newLogger(level); err != nil {
 			t.Fatalf("newLogger(%q): %v", level, err)
@@ -90,6 +92,7 @@ func TestCmdRunEReportsRunError(t *testing.T) {
 // nginx's startup probe reads this endpoint instead of exec'ing probe-file:
 // it must stay 503 until both files exist and carry bytes.
 func TestReadyHandler(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	cert := filepath.Join(dir, "cert.pem")
 	key := filepath.Join(dir, "key.pem")
@@ -132,6 +135,7 @@ func TestReadyHandler(t *testing.T) {
 // /servingz is the pod's readiness: nginx serves the self-signed placeholder
 // until the first issuance, so written files alone are not ready.
 func TestServingzWaitsForIssuedCertificate(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	cert := filepath.Join(dir, "cert.pem")
 	key := filepath.Join(dir, "key.pem")

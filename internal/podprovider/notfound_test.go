@@ -46,6 +46,7 @@ func failReads[T client.Object](r *Reconciler, err error) {
 }
 
 func TestNotFoundIsTheAPIServersOwnAnswer(t *testing.T) {
+	t.Parallel()
 	r, _ := fixtureReconciler(t, fixturePod())
 	missing := r.client.Get(t.Context(), client.ObjectKey{Namespace: r.cfg.Namespace, Name: "missing"}, &corev1.Secret{})
 	if !notFound(missing) {
@@ -62,6 +63,7 @@ func TestNotFoundIsTheAPIServersOwnAnswer(t *testing.T) {
 // The record sweep destroys the instance of a record whose pod is gone. A pod
 // read that fails is not a pod that is gone.
 func TestRecordSweepKeepsAnInstanceWhosePodReadAnswersABare404(t *testing.T) {
+	t.Parallel()
 	pod := fixturePod()
 	r, cloud := fixtureReconciler(t, pod)
 	runToRunning(t, r, pod)
@@ -76,6 +78,7 @@ func TestRecordSweepKeepsAnInstanceWhosePodReadAnswersABare404(t *testing.T) {
 // record read that fails is not a missing record: the pod keeps its finalizer
 // until its instance is destroyed.
 func TestDeletionKeepsThePodWhenItsRecordReadAnswersABare404(t *testing.T) {
+	t.Parallel()
 	pod := fixturePod()
 	r, cloud := fixtureReconciler(t, pod)
 	runToRunning(t, r, pod)
@@ -98,6 +101,7 @@ func TestDeletionKeepsThePodWhenItsRecordReadAnswersABare404(t *testing.T) {
 // A write that fails has not happened: the deletion is retried, not taken as
 // finished because the object was already gone.
 func TestDeletionRetriesAWriteThatAnswersABare404(t *testing.T) {
+	t.Parallel()
 	for name, fail := range map[string]func(error) interceptor.Funcs{
 		"terminal status": func(err error) interceptor.Funcs {
 			return interceptor.Funcs{SubResourcePatch: func(context.Context, client.Client, string, client.Object, client.Patch, ...client.SubResourcePatchOption) error {

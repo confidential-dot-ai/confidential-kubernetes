@@ -106,6 +106,7 @@ func mintForgedIssuerLeaf(t *testing.T, holder *ecdsa.PublicKey, notAfter time.T
 // file, a discovery document and a live armTLS dial must all fail closed, as a
 // security verdict rather than an "evidence unavailable".
 func TestUnauthenticatedCertBodyRejected(t *testing.T) {
+	t.Parallel()
 	holder := testKey(t)
 	forged := mintForgedIssuerLeaf(t, &holder.PublicKey, time.Now().Add(500000*time.Hour))
 
@@ -202,6 +203,7 @@ func mintCurveLeaf(t *testing.T, curve elliptic.Curve, usages []x509.ExtKeyUsage
 // The operator's evidence path holds a serving leaf to the same shape as the
 // in-cluster paths: the serverAuth purpose and an ECDSA P-256/P-384 key.
 func TestEvidenceFromCertRequiresServerAuthAndSupportedCurve(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		curve  elliptic.Curve
@@ -286,6 +288,7 @@ func mintCAIssuedLeaf(t *testing.T, usages []x509.ExtKeyUsage) (*x509.Certificat
 // CA issued for serving TLS: a clientAuth-only leaf under the same CA is a
 // chain failure.
 func TestMeshCAChainRequiresServerAuth(t *testing.T) {
+	t.Parallel()
 	clientOnly, _, pool := mintCAIssuedLeaf(t, []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth})
 	_, err := evidenceFromCert(clientOnly, "test", leafTrust{meshCA: pool})
 	if err == nil || !strings.Contains(err.Error(), "does not chain") {
@@ -309,6 +312,7 @@ func TestMeshCAChainRequiresServerAuth(t *testing.T) {
 // that a CA anchor stands behind the leaf — which is what downgrades the
 // deployment-class measurement rule to a warning.
 func TestMeshCAAuthenticatesCAIssuedCertBody(t *testing.T) {
+	t.Parallel()
 	leaf, _, pool := mintCAIssuedLeaf(t, serverAuthOnly)
 
 	measured := []string{"sha256:" + strings.Repeat("1", 64)}
@@ -341,6 +345,7 @@ func TestMeshCAAuthenticatesCAIssuedCertBody(t *testing.T) {
 // produce evidence: the extension binds only the key, so the self-signature
 // is the only thing authenticating subject/serial/validity.
 func TestEvidenceFromCertRejectsResignedBody(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	holder, signer := testKey(t), testKey(t)
 	cert := mintAttestedLeaf(t, &holder.PublicKey, signer, now.Add(-time.Hour), now.Add(time.Hour))
@@ -355,6 +360,7 @@ func TestEvidenceFromCertRejectsResignedBody(t *testing.T) {
 }
 
 func TestEvidenceFromCertValidity(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	key := testKey(t)
 
@@ -406,6 +412,7 @@ func TestEvidenceFromCertValidity(t *testing.T) {
 // The discovery path parses the same class of certificate and must apply the
 // same body rules, and its retained leaf unlocks the CA-vouched pins.
 func TestEvidenceFromDiscoveryAuthenticatesCertBody(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	key := testKey(t)
 
@@ -450,6 +457,7 @@ func TestEvidenceFromDiscoveryAuthenticatesCertBody(t *testing.T) {
 // only claims validity was enforced where the bytes carrying it are signed
 // for by something.
 func TestDescribeCertBody(t *testing.T) {
+	t.Parallel()
 	self := &evidence{leafBody: certutil.BodySelfSigned}
 	if got := describeCertBody(config{}, self); !strings.Contains(got, "own attested key") ||
 		!strings.Contains(got, "validity enforced") {
@@ -486,6 +494,7 @@ func TestDescribeCertBody(t *testing.T) {
 // A TDX certificate's runtime extensions become the list replayed against
 // RTMR[3].
 func TestEvidenceFromCertRuntimeExtensions(t *testing.T) {
+	t.Parallel()
 	report, err := json.Marshal(teetypes.AttestationEvidence{Platform: teetypes.PlatformTDX, Evidence: json.RawMessage(`{"quote":"AA=="}`)})
 	if err != nil {
 		t.Fatal(err)

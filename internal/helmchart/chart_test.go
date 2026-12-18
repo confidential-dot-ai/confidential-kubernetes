@@ -2857,9 +2857,7 @@ func renderCloudChart(t *testing.T, chartDir string, args ...string) (string, er
 		// different, deliberately-uncovered component digest.
 		"--set", "nriImagePolicy.image.digest=" + baseNRIDigest,
 	}
-	cmd := exec.Command("helm", append(base, args...)...)
-	out, err := helmOutput(cmd)
-	return string(out), err
+	return runHelmTemplate(chartDir, append(base, args...))
 }
 
 // basePlatformArgs set the platform keys a stock file sets, for a node that
@@ -3540,9 +3538,7 @@ func helmTemplateRouter(t *testing.T, args ...string) (string, error) {
 		"--show-only", "templates/router-deployment.yaml",
 	)
 	base = append(base, baseTAPolicy(t)...)
-	cmd := exec.Command("helm", append(base, prefixRouterSetArgs(args)...)...)
-	out, err := helmOutput(cmd)
-	return string(out), err
+	return runHelmTemplate(cloudChartDir, append(base, prefixRouterSetArgs(args)...))
 }
 
 // prefixRouterSetArgs rewrites the value path of each --set/--set-string pair to

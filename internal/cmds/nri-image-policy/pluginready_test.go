@@ -75,6 +75,7 @@ func with(tree map[int]fakeProcess, extra map[int]fakeProcess) map[int]fakeProce
 }
 
 func TestPluginRunning(t *testing.T) {
+	t.Parallel()
 	shim := fakeProcess{cmdline: "/usr/bin/containerd-shim-runc-v2\x00", comm: "containerd-shim", ppid: 1}
 	for _, tc := range []struct {
 		name  string
@@ -147,6 +148,7 @@ func TestPluginRunning(t *testing.T) {
 // comm may hold spaces and parentheses; ppid is the second field after the
 // last ')'.
 func TestParentPIDParsesHostileComm(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	dir := filepath.Join(root, "7")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -163,6 +165,7 @@ func TestParentPIDParsesHostileComm(t *testing.T) {
 // The scan reads no more of a cmdline than the plugin path needs: any process
 // sets its own, to any length.
 func TestArgv0IsBoundedRead(t *testing.T) {
+	t.Parallel()
 	long := testPluginPath + "\x00" + strings.Repeat("x", 4<<20)
 	root := fakeProc(t, map[int]fakeProcess{5: {cmdline: long, comm: "x", ppid: 1}})
 	if !argv0Is(root, 5, testPluginPath) {
@@ -171,6 +174,7 @@ func TestArgv0IsBoundedRead(t *testing.T) {
 }
 
 func TestCachedPluginScan(t *testing.T) {
+	t.Parallel()
 	root := fakeProc(t, kubeadmTree)
 	now := time.Unix(1000, 0)
 	scan := cachedPluginScan(root, testPluginPath, time.Second, func() time.Time { return now })
@@ -190,6 +194,7 @@ func TestCachedPluginScan(t *testing.T) {
 }
 
 func TestPluginReadyHandler(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		procRoot func(t *testing.T) string
@@ -211,6 +216,7 @@ func TestPluginReadyHandler(t *testing.T) {
 
 // End to end: the served endpoint answers over TCP.
 func TestServePluginReady(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		procs map[int]fakeProcess
@@ -273,6 +279,7 @@ func TestRunPluginReadyCheck(t *testing.T) {
 // is not containerd's child, so it does not count — the spoof a container could
 // attempt.
 func TestPluginRunningRejectsSpoofOnRealProc(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS != "linux" {
 		t.Skip("needs procfs")
 	}

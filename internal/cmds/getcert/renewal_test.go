@@ -59,6 +59,7 @@ func paced(p pacing) *generation {
 }
 
 func TestRenewalInterval(t *testing.T) {
+	t.Parallel()
 	base := config{
 		RenewInterval:        6 * time.Hour,
 		RenewJitterPercent:   defaultRenewJitterPercent,
@@ -159,6 +160,7 @@ func TestShortGenerationRenewsWithTimeForIssuance(t *testing.T) {
 // to the named-leaf TTL, so pacing on the flag alone would fire exactly at (or
 // after) expiry.
 func TestRenewalIntervalFiresBeforeLeafExpiry(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		cfg config
 		gen *generation
@@ -222,6 +224,7 @@ func TestRenewalIntervalFiresBeforeLeafExpiry(t *testing.T) {
 // An already-expired leaf must not spin the loop, and the floor must never
 // override a shorter operator-chosen --renew-interval.
 func TestRenewalIntervalFloor(t *testing.T) {
+	t.Parallel()
 	cfg := config{RenewInterval: time.Hour, RenewJitterPercent: defaultRenewJitterPercent}
 	if got := renewalInterval(cfg, paced(pacing{
 		leaf:    &x509.Certificate{},
@@ -241,6 +244,7 @@ func TestRenewalIntervalFloor(t *testing.T) {
 }
 
 func TestRenewalIntervalSpreadsDefaultRefreshes(t *testing.T) {
+	t.Parallel()
 	cfg := config{RenewInterval: 2 * time.Hour, RenewJitterPercent: defaultRenewJitterPercent}
 	seen := map[time.Duration]bool{}
 	for range 100 {
@@ -258,6 +262,7 @@ func TestRenewalIntervalSpreadsDefaultRefreshes(t *testing.T) {
 // Jitter is added before the clamp, so no delay may exceed --renew-interval —
 // the probe that found this used 31s/30s, where +25% jitter overshot.
 func TestRenewalIntervalJitterIsClamped(t *testing.T) {
+	t.Parallel()
 	cfg := config{
 		RenewInterval:        31 * time.Second,
 		RenewJitterPercent:   defaultRenewJitterPercent,
@@ -277,6 +282,7 @@ func TestRenewalIntervalJitterIsClamped(t *testing.T) {
 // A sub-4ns interval makes the jitter divisor zero, which mrand.Int64N panics
 // on. validateConfig rejects such a value, but the pacer must not panic on one.
 func TestRenewalIntervalTinyUnnamedIntervalDoesNotPanic(t *testing.T) {
+	t.Parallel()
 	for _, iv := range []time.Duration{1, 2, 3, 4} {
 		cfg := config{
 			RenewInterval:        time.Hour,
@@ -297,6 +303,7 @@ func TestRenewalIntervalTinyUnnamedIntervalDoesNotPanic(t *testing.T) {
 // its whole lifetime: the fast poll backs off, but only to
 // maxUnnamedPollInterval, so a container that starts late is named soon after.
 func TestRenewalIntervalUnnamedBacksOff(t *testing.T) {
+	t.Parallel()
 	cfg := config{
 		RenewInterval:        time.Hour,
 		RenewJitterPercent:   defaultRenewJitterPercent,
@@ -371,6 +378,7 @@ func TestRenewalRetryInterval(t *testing.T) {
 }
 
 func TestValidateConfigUnnamedRenewInterval(t *testing.T) {
+	t.Parallel()
 	base := config{
 		TAURL:             "https://ta:8443",
 		AttestationApiURL: "http://localhost:8400",
@@ -395,6 +403,7 @@ func TestValidateConfigUnnamedRenewInterval(t *testing.T) {
 // A leaf stamped while the sandbox was still starting can name a subset
 // entry; with --expected-workload it keeps fast-polling instead of settling.
 func TestRenewalIntervalExpectedWorkload(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		expected string

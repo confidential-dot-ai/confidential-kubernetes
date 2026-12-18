@@ -52,6 +52,7 @@ func labelOf(doc []byte) string {
 }
 
 func TestAgentIndexUpdates(t *testing.T) {
+	t.Parallel()
 	x := NewAgentIndex()
 	doc := []byte("agent one")
 	label := labelOf(doc)
@@ -114,6 +115,7 @@ func (f *fixture) getHost(host, target string) *httptest.ResponseRecorder {
 // leaf carries the workload and that agent's client document digest: the
 // address discovery reports is never trusted.
 func TestPatternRouteReachesTheAgentItsHostNames(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	doc, otherDoc := []byte("agent one"), []byte("agent two")
 	h, otherH := sha256.Sum256(doc), sha256.Sum256(otherDoc)
@@ -165,6 +167,7 @@ func TestPatternRouteReachesTheAgentItsHostNames(t *testing.T) {
 // Retain keeps an agent's pool only while a pattern gives it and discovery
 // still reports it at that address.
 func TestRetainDropsAgentPoolsDiscoveryNoLongerReports(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	doc := []byte("agent one")
 	b := routes.Backend{Address: "192.0.2.1:30001", Workload: "opencode", AgentLabel: labelOf(doc), AgentPort: 4096}

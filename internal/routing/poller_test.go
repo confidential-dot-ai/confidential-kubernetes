@@ -87,6 +87,7 @@ func publicKeysPEM(t *testing.T, o operator) []byte {
 }
 
 func TestA1A3PollAppliesFromTA(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	ta := startTA(t)
 	ta.keysPEM = publicKeysPEM(t, f.op)
@@ -106,6 +107,7 @@ func TestA1A3PollAppliesFromTA(t *testing.T) {
 }
 
 func TestA6PollFailuresKeepApplied(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	ta := startTA(t)
 	client := ta.client(t)
@@ -148,6 +150,7 @@ func TestA6PollFailuresKeepApplied(t *testing.T) {
 }
 
 func TestW6TAKeySourceWithoutKeys(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	ta := startTA(t)
 	client := ta.client(t)
@@ -185,6 +188,7 @@ func (d duringFetch) Routes(ctx context.Context) (routes.Envelope, error) {
 // pooled connection to the now-forbidden address backend must not survive
 // the poll.
 func TestB3PollRetiresPoolsOnBundleChangeDuringFetch(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	external := newCA(t, "external")
 	b := startBackend(t, "admin", issueLeaf(t, external, "", "admin.ops.svc"), webPKI)
@@ -224,6 +228,7 @@ func TestB3PollRetiresPoolsOnBundleChangeDuringFetch(t *testing.T) {
 // TestPollRetainsOnUnchanged: a transport rebuilt for a backend the applied
 // manifest no longer names is dropped by the next poll, even an unchanged one.
 func TestPollRetainsOnUnchanged(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	ta := startTA(t)
 	ta.serve(t, f.op.sign(t, simpleManifest(1, "127.0.0.1:1").bytes(t)))

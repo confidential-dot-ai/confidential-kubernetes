@@ -64,6 +64,7 @@ func componentsTA(t *testing.T) (*fakeTA, []string) {
 const futureDeadline = "2099-12-01T00:00:00Z"
 
 func TestComponentsAddPutsTheSetIn(t *testing.T) {
+	t.Parallel()
 	ta, args := componentsTA(t)
 	file := writeFile(t, "set.json", componentSetDoc("0.43.0", digA))
 
@@ -87,6 +88,7 @@ func TestComponentsAddPutsTheSetIn(t *testing.T) {
 }
 
 func TestComponentsAddRetiresAndRemoves(t *testing.T) {
+	t.Parallel()
 	ta, args := componentsTA(t)
 	ta.seedSet("0.41.0", mustSet(t, "0.41.0", digB))
 	ta.seedSet("0.42.1", mustSet(t, "0.42.1", digC))
@@ -120,6 +122,7 @@ func TestComponentsAddRetiresAndRemoves(t *testing.T) {
 }
 
 func TestComponentsAddRefusals(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name  string
 		flags []string
@@ -192,6 +195,7 @@ func TestComponentsAddRefusals(t *testing.T) {
 }
 
 func TestComponentsAddRetiringEverySetBefore(t *testing.T) {
+	t.Parallel()
 	ta, args := componentsTA(t)
 	ta.seedSet("0.42.1", mustSet(t, "0.42.1", digC))
 	file := writeFile(t, "set.json", componentSetDoc("0.43.0", digA))
@@ -210,6 +214,7 @@ func TestComponentsAddRetiringEverySetBefore(t *testing.T) {
 }
 
 func TestComponentsRetireUnretireRemove(t *testing.T) {
+	t.Parallel()
 	ta, args := componentsTA(t)
 	ta.seedSet("0.42.1", mustSet(t, "0.42.1", digC))
 	ta.seedSet("0.43.0", mustSet(t, "0.43.0", digA))
@@ -235,6 +240,7 @@ func TestComponentsRetireUnretireRemove(t *testing.T) {
 }
 
 func TestComponentsSingleSetRefusals(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name string
 		args []string
@@ -267,6 +273,7 @@ func TestComponentsSingleSetRefusals(t *testing.T) {
 // A write that landed since the read does not change what the command means:
 // it makes the same change to the newer allowlist, keeping that write.
 func TestComponentsAddAfterARacingWrite(t *testing.T) {
+	t.Parallel()
 	ta, args := componentsTA(t)
 	ta.seedSet("0.42.1", mustSet(t, "0.42.1", digC))
 	raced := raceWrites(ta, 1, func(int) string { return "racer" }, workloadOf(t, 6))
@@ -297,6 +304,7 @@ func TestComponentsAddAfterARacingWrite(t *testing.T) {
 }
 
 func TestComponentsList(t *testing.T) {
+	t.Parallel()
 	al := mustParseAllowlist(t, componentSetDoc("0.43.0", digA))
 	al.Components["0.42.1"] = retiring(t, mustSet(t, "0.42.1", digC), futureDeadline)
 	al.Components["0.41.0"] = retiring(t, mustSet(t, "0.41.0", digB), "2020-01-01T00:00:00Z")
@@ -332,6 +340,7 @@ func TestComponentsList(t *testing.T) {
 // Every write rebuilds the document from what it read, so a workload write
 // keeps the component sets it does not name.
 func TestWorkloadWritesKeepTheComponentSets(t *testing.T) {
+	t.Parallel()
 	ta, args := componentsTA(t)
 	ta.seedSet("0.43.0", mustSet(t, "0.43.0", digA))
 	want := ta.sets()["0.43.0"].DigestString()
@@ -354,6 +363,7 @@ func TestWorkloadWritesKeepTheComponentSets(t *testing.T) {
 // export writes the served bytes, component sets included, so a re-upload
 // writes the same document.
 func TestExportCarriesTheComponentSets(t *testing.T) {
+	t.Parallel()
 	al := mustParseAllowlist(t, componentSetDoc("0.43.0", digA))
 	url, _ := servingAllowlistTA(t, al)
 	canonical, err := al.Canonical()
@@ -375,6 +385,7 @@ func TestExportCarriesTheComponentSets(t *testing.T) {
 }
 
 func TestDiffShowsComponentSetChanges(t *testing.T) {
+	t.Parallel()
 	live := mustParseAllowlist(t, componentSetDoc("0.42.1", digC))
 	live.Components["0.41.0"] = mustSet(t, "0.41.0", digB)
 	url, _ := servingAllowlistTA(t, live)
@@ -407,6 +418,7 @@ func TestDiffShowsComponentSetChanges(t *testing.T) {
 // A missing FILE is reported as the command's usage line, which the root
 // command silences.
 func TestComponentsAddWithoutAFileReportsUsage(t *testing.T) {
+	t.Parallel()
 	_, _, err := runCmd("components", "add")
 	if err == nil || !strings.Contains(err.Error(), "usage: ") || !strings.Contains(err.Error(), "components add FILE") {
 		t.Fatalf("err = %v, want a usage line naming FILE", err)
@@ -443,6 +455,7 @@ func raceSetWrite(ta *fakeTA, change func(sets map[string]pkgallowlist.Component
 // The version a racing write published is not overwritten: add is refused
 // against the newer document as it would have been against the one it read.
 func TestComponentsAddRefusedWhenARacingWritePublishedTheVersion(t *testing.T) {
+	t.Parallel()
 	ta, args := componentsTA(t)
 	ta.seedSet("0.42.1", mustSet(t, "0.42.1", digC))
 	racer := mustSet(t, "0.43.0", digB)
@@ -464,6 +477,7 @@ func TestComponentsAddRefusedWhenARacingWritePublishedTheVersion(t *testing.T) {
 // A set a racing write removed cannot be retired: the no-op result is refused
 // instead of reported as the change.
 func TestComponentsRetireRefusedWhenARacingWriteRemovedTheSet(t *testing.T) {
+	t.Parallel()
 	ta, args := componentsTA(t)
 	ta.seedSet("0.42.1", mustSet(t, "0.42.1", digC))
 	ta.seedSet("0.43.0", mustSet(t, "0.43.0", digA))
@@ -482,6 +496,7 @@ func TestComponentsRetireRefusedWhenARacingWriteRemovedTheSet(t *testing.T) {
 // The set remove drops is gone, whether this command's write or the racing one
 // dropped it, so the command reports the result it asked for.
 func TestComponentsRemoveWhenARacingWriteRemovedTheSame(t *testing.T) {
+	t.Parallel()
 	ta, args := componentsTA(t)
 	ta.seedSet("0.42.1", mustSet(t, "0.42.1", digC))
 	ta.seedSet("0.43.0", mustSet(t, "0.43.0", digA))
@@ -510,6 +525,7 @@ func TestComponentsRemoveWhenARacingWriteRemovedTheSame(t *testing.T) {
 // it reads back. The newer document holds the set it added, so it reports
 // success without writing again.
 func TestComponentsAddUnconfirmedWriteThatLandedUnderAnother(t *testing.T) {
+	t.Parallel()
 	ta, args := componentsTA(t)
 	ta.lost500 = 1
 	ta.afterReplace = func() {
@@ -537,6 +553,7 @@ func listing(t *testing.T, digest string) pkgallowlist.Workload {
 }
 
 func TestComponentsRemoveKeepsASetWhileAWorkloadEntryListsItsImages(t *testing.T) {
+	t.Parallel()
 	ta, args := componentsTA(t)
 	ta.seedSet("0.42.1", mustSet(t, "0.42.1", digC))
 	ta.seedSet("0.43.0", mustSet(t, "0.43.0", digA))
@@ -579,6 +596,7 @@ func TestComponentsRemoveKeepsASetWhileAWorkloadEntryListsItsImages(t *testing.T
 }
 
 func TestComponentsAddRemoveEndsARetiringSetAWorkloadEntryLists(t *testing.T) {
+	t.Parallel()
 	ta, args := componentsTA(t)
 	ta.seedSet("0.42.1", retiring(t, mustSet(t, "0.42.1", digC), futureDeadline))
 	ta.put("c8s-get-cert-old", listing(t, digC))
@@ -608,6 +626,7 @@ func setWithRolelessImage(t *testing.T, version, digest, rolelessDigest string) 
 
 // Only a role image another set shares keeps the removed set.
 func TestComponentsRemoveAndTheOtherSets(t *testing.T) {
+	t.Parallel()
 	t.Run("a role image is shared", func(t *testing.T) {
 		ta, args := componentsTA(t)
 		ta.seedSet("0.42.1", mustSet(t, "0.42.1", digC))
@@ -639,6 +658,7 @@ func TestComponentsRemoveAndTheOtherSets(t *testing.T) {
 }
 
 func TestComponentsRemoveKeepsAnEndedSetsDeadline(t *testing.T) {
+	t.Parallel()
 	const pastDeadline = "2020-01-01T00:00:00Z"
 	ta, args := componentsTA(t)
 	ta.seedSet("0.42.1", retiring(t, mustSet(t, "0.42.1", digC), pastDeadline))
@@ -659,6 +679,7 @@ func TestComponentsRemoveKeepsAnEndedSetsDeadline(t *testing.T) {
 
 // The drop is judged against the document written.
 func TestComponentsRemoveAfterARacingWriteListsItsImages(t *testing.T) {
+	t.Parallel()
 	ta, args := componentsTA(t)
 	ta.seedSet("0.42.1", mustSet(t, "0.42.1", digC))
 	ta.seedSet("0.43.0", mustSet(t, "0.43.0", digA))
@@ -677,6 +698,7 @@ func TestComponentsRemoveAfterARacingWriteListsItsImages(t *testing.T) {
 
 // Sets removed together do not keep each other.
 func TestComponentsAddRemovesSetsSharingARoleImage(t *testing.T) {
+	t.Parallel()
 	ta, args := componentsTA(t)
 	ta.seedSet("0.41.0", mustSet(t, "0.41.0", digC))
 	ta.seedSet("0.42.1", mustSet(t, "0.42.1", digC))

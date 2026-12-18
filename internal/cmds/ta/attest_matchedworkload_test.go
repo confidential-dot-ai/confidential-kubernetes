@@ -92,6 +92,7 @@ func completeAPIStore(t *testing.T) fakeStore {
 }
 
 func TestAttest_MatchedWorkload_StampsUniqueMatch(t *testing.T) {
+	t.Parallel()
 	store := completeAPIStore(t)
 	matched := issueWithInventory(t, store, []string{wlDigestA}, containersView(wlDigestA), nil)
 	if matched == nil {
@@ -121,6 +122,7 @@ func TestAttest_MatchedWorkload_StampsUniqueMatch(t *testing.T) {
 // pod running its workload, its mesh endpoint and the cert sidecar is stamped
 // with its own entry rather than one of theirs.
 func TestAttest_MatchedWorkload_DropsPlatformContainers(t *testing.T) {
+	t.Parallel()
 	store := completeAPIStore(t)
 	store.workloads["c8s-mesh-endpoint"] = pkgallowlist.Workload{
 		Containers: []pkgallowlist.Container{{
@@ -151,6 +153,7 @@ func TestAttest_MatchedWorkload_DropsPlatformContainers(t *testing.T) {
 // Every failure to establish a name issues the membership-only leaf unnamed —
 // never a refusal, never a wrong name.
 func TestAttest_MatchedWorkload_UnnamedCases(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		store      fakeStore
 		digests    []string
@@ -228,6 +231,7 @@ func (s racedStore) LoadAll() (*pkgallowlist.Allowlist, string, error) {
 }
 
 func TestAttest_MatchedWorkload_RacedPolicyStampsOneSnapshot(t *testing.T) {
+	t.Parallel()
 	first := completeAPIStore(t)
 	later := fakeStore{workloads: map[string]pkgallowlist.Workload{"renamed": namedEntry(t, wlDigestA)}}
 	calls := 0
@@ -259,6 +263,7 @@ func TestAttest_MatchedWorkload_RacedPolicyStampsOneSnapshot(t *testing.T) {
 // A named leaf gets the dedicated shorter TTL; a membership-only leaf keeps
 // the ordinary one.
 func TestAttest_MatchedWorkload_NamedLeafTTL(t *testing.T) {
+	t.Parallel()
 	store := completeAPIStore(t)
 	tune := func(h *AttestHandler) {
 		h.CertTTL = 12 * time.Hour
@@ -279,6 +284,7 @@ func TestAttest_MatchedWorkload_NamedLeafTTL(t *testing.T) {
 // A sandbox the inventory reports a router-role container in gets the router
 // TTL; the same pod without the role keeps the named one.
 func TestAttest_RouterLeafTTL(t *testing.T) {
+	t.Parallel()
 	store := completeAPIStore(t)
 	tune := func(h *AttestHandler) {
 		h.CertTTL = 12 * time.Hour
@@ -298,6 +304,7 @@ func TestAttest_RouterLeafTTL(t *testing.T) {
 // RouterCertTTL caps a router leaf, so a router cap longer than the configured
 // TTL leaves it where it was.
 func TestAttest_RouterTTLOnlyShortens(t *testing.T) {
+	t.Parallel()
 	router := containersView(wlDigestA)
 	router[0].Role = pkgallowlist.RoleRouter
 	leaf := leafFromInventory(t, completeAPIStore(t), []string{wlDigestA}, router, func(h *AttestHandler) {
@@ -360,6 +367,7 @@ func TestAttest_IssuanceRecordNamesTheGrantedIdentity(t *testing.T) {
 // default: NamedCertTTL can only shorten it. A handler configured above it — or
 // with the zero value — must still cap at the ceiling.
 func TestAttest_MatchedWorkload_NamedLeafTTLCeiling(t *testing.T) {
+	t.Parallel()
 	store := completeAPIStore(t)
 	for name, namedTTL := range map[string]time.Duration{
 		"above the ceiling": 24 * time.Hour,
@@ -379,6 +387,7 @@ func TestAttest_MatchedWorkload_NamedLeafTTLCeiling(t *testing.T) {
 }
 
 func TestAttest_WorkloadStampRequiresEnv(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, value string
 		known, want bool
@@ -401,6 +410,7 @@ func TestAttest_WorkloadStampRequiresEnv(t *testing.T) {
 }
 
 func TestAttest_WorkloadStampRequiresMountEvidence(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		mounts []pkgallowlist.ObservedMount

@@ -1353,6 +1353,7 @@ func TestInstallReadsNodesThroughTheConfidentialSelector(t *testing.T) {
 // Cancelling a helm run interrupts helm rather than killing it, so helm's own
 // SIGINT handling runs.
 func TestInterruptOnCancelSendsSIGINT(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	helm := exec.CommandContext(ctx, "/bin/sh", "-c", `trap 'echo interrupted; exit 0' INT; echo ready; while :; do sleep 0.01; done`)

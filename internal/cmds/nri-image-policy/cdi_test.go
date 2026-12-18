@@ -93,6 +93,7 @@ func cdiViolations(t *testing.T, ctr *api.Container, dirs []string) []string {
 }
 
 func TestCDIExpansionSetsAsideExactlyTheRequestedDevices(t *testing.T) {
+	t.Parallel()
 	dirs := writeCDISpecs(t, map[string]string{"k8s.device-plugin.nvidia.com-gpu.json": gpuSpec, "other.yaml": otherSpec})
 	tests := []struct {
 		name string
@@ -203,6 +204,7 @@ func TestCDIExpansionSetsAsideExactlyTheRequestedDevices(t *testing.T) {
 
 // A device two specs define, or a spec that does not parse, expands nothing.
 func TestCDIExpansionFailsClosed(t *testing.T) {
+	t.Parallel()
 	for name, specs := range map[string]map[string]string{
 		"defined twice":   {"a.json": gpuSpec, "b.json": gpuSpec},
 		"unparsable spec": {"a.json": gpuSpec, "b.yaml": "kind: [unterminated"},
@@ -223,6 +225,7 @@ func TestCDIExpansionFailsClosed(t *testing.T) {
 // Under enforce, the GPU container is admitted with its injection and
 // refused once it carries anything more.
 func TestCheckSandboxAdmitsTrustedCDIInjection(t *testing.T) {
+	t.Parallel()
 	dirs := writeCDISpecs(t, map[string]string{"gpu.json": gpuSpec})
 	cfg := &config{Policy: policyConfig{Mode: ModeFailClosed, Sandbox: SandboxEnforce}}
 	p := newTestPlugin(cfg)

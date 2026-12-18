@@ -12,6 +12,7 @@ import (
 // embedding an initdata document with no agent policy is refused whatever
 // --kind says. Pins that embed no launch file are another guest's and pass.
 func TestAPinEmbeddingAnInitdataDocumentNeedsItsPolicyInEveryKind(t *testing.T) {
+	t.Parallel()
 	hex96 := func(b string) string { return strings.Repeat(b, 48) }
 	pin := func(launchFile string) refvalues.ReferenceValues {
 		t.Helper()

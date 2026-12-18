@@ -82,6 +82,7 @@ func containerEnvValue(c *corev1.Container, name string) string {
 // an application probe is moved onto the endpoint's health port and named to
 // the endpoint, which forwards it inside the pod.
 func TestInjectionMovesApplicationProbesOntoTheHealthPort(t *testing.T) {
+	t.Parallel()
 	m, _ := meshHandlers(t, meshConfig())
 
 	mutated := admit(t, m, podWithProbedApp(), "tenant")
@@ -108,6 +109,7 @@ func TestInjectionMovesApplicationProbesOntoTheHealthPort(t *testing.T) {
 }
 
 func TestValidatorAcceptsGeneratedProbes(t *testing.T) {
+	t.Parallel()
 	m, v := meshHandlers(t, meshConfig())
 	injected := admit(t, m, podWithProbedApp(), "tenant")
 	if resp := validate(t, v, defaulted(injected), "tenant"); !resp.Allowed {
@@ -119,6 +121,7 @@ func TestValidatorAcceptsGeneratedProbes(t *testing.T) {
 // probes, so a target added behind the injector is refused rather than
 // forwarded into the pod's loopback.
 func TestValidatorRefusesAProbeTargetThePodDoesNotProbe(t *testing.T) {
+	t.Parallel()
 	m, v := meshHandlers(t, meshConfig())
 	injected := defaulted(admit(t, m, podWithProbedApp(), "tenant"))
 
@@ -137,6 +140,7 @@ func TestValidatorRefusesAProbeTargetThePodDoesNotProbe(t *testing.T) {
 // A probe moved back onto the application port after injection would probe
 // the port the mesh listener answers in plaintext, so the pod is refused.
 func TestValidatorRefusesAProbeRestoredAfterInjection(t *testing.T) {
+	t.Parallel()
 	m, v := meshHandlers(t, meshConfig())
 	injected := defaulted(admit(t, m, podWithProbedApp(), "tenant"))
 	for name, tc := range map[string]struct {
@@ -160,6 +164,7 @@ func TestValidatorRefusesAProbeRestoredAfterInjection(t *testing.T) {
 // A member pod carrying a probe the endpoint cannot forward is refused: its
 // probe would otherwise never pass once the ruleset is installed.
 func TestInjectionRefusesAnUnforwardableProbe(t *testing.T) {
+	t.Parallel()
 	m, _ := meshHandlers(t, meshConfig())
 	for _, tc := range []struct {
 		name  string
@@ -211,6 +216,7 @@ func TestInjectionRefusesAnUnforwardableProbe(t *testing.T) {
 // Probes the kubelet does not aim into the pod's network namespace, or does not
 // carry over HTTP, are left as they are: the endpoint forwards nothing for them.
 func TestInjectionLeavesOtherProbesAlone(t *testing.T) {
+	t.Parallel()
 	m, _ := meshHandlers(t, meshConfig())
 	pod := podWithApp()
 	app := &pod.Spec.Containers[0]
@@ -239,6 +245,7 @@ func TestInjectionLeavesOtherProbesAlone(t *testing.T) {
 // The pod's own restartable init containers are probed like its containers,
 // and the platform containers keep the probes the injector gives them.
 func TestInjectionMovesOwnInitContainerProbesOnly(t *testing.T) {
+	t.Parallel()
 	m, _ := meshHandlers(t, meshConfig())
 	pod := podWithProbedApp()
 	always := corev1.ContainerRestartPolicyAlways

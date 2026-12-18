@@ -19,6 +19,7 @@ func raceRounds() int {
 }
 
 func TestCreateReturns32Bytes(t *testing.T) {
+	t.Parallel()
 	store := NewChallengeStore(5 * time.Minute)
 	challenge := store.Create()
 	if got := len(challenge[:]); got != 32 {
@@ -27,6 +28,7 @@ func TestCreateReturns32Bytes(t *testing.T) {
 }
 
 func TestConsumeValidChallenge(t *testing.T) {
+	t.Parallel()
 	store := NewChallengeStore(5 * time.Minute)
 	challenge := store.Create()
 
@@ -36,6 +38,7 @@ func TestConsumeValidChallenge(t *testing.T) {
 }
 
 func TestConsumeUnknownChallenge(t *testing.T) {
+	t.Parallel()
 	store := NewChallengeStore(5 * time.Minute)
 
 	unknown := [32]byte{0xff}
@@ -45,6 +48,7 @@ func TestConsumeUnknownChallenge(t *testing.T) {
 }
 
 func TestConsumeReusedChallenge(t *testing.T) {
+	t.Parallel()
 	store := NewChallengeStore(5 * time.Minute)
 	challenge := store.Create()
 
@@ -59,6 +63,7 @@ func TestConsumeReusedChallenge(t *testing.T) {
 // TestCreateEvictsExpiredChallenges backdates a stored challenge past the TTL
 // and checks the next Create removes it, so the map cannot grow unbounded.
 func TestCreateEvictsExpiredChallenges(t *testing.T) {
+	t.Parallel()
 	store := NewChallengeStore(time.Hour)
 	old := store.Create()
 	store.mu.Lock()
@@ -102,6 +107,7 @@ const (
 // to stop unauthenticated traffic becoming memory, so it has to stay small
 // enough to do that.
 func TestChallengeStoreStaysInsideItsBudget(t *testing.T) {
+	t.Parallel()
 	// The queue may carry twice the map between compactions.
 	if cost := 2 * maxChallenges * challengeEntryBytes; cost > challengeBudget {
 		t.Fatalf("the challenge store may cost %d bytes, over its budget of %d", cost, challengeBudget)
@@ -112,6 +118,7 @@ func TestChallengeStoreStaysInsideItsBudget(t *testing.T) {
 // below it, a cluster-wide restart would have callers' challenges dropped
 // before they could redeem them.
 func TestAStoreHoldsAFleetsWorthOfChallenges(t *testing.T) {
+	t.Parallel()
 	store := NewChallengeStore(time.Minute)
 	first := store.Create()
 	for i := 1; i < entitledChallenges; i++ {
@@ -133,6 +140,7 @@ func TestAStoreHoldsAFleetsWorthOfChallenges(t *testing.T) {
 // minting keeps working there, that the store stays at the bound, and that the
 // challenge dropped is the oldest.
 func TestCreateEvictsTheOldestAtCapacity(t *testing.T) {
+	t.Parallel()
 	store := NewChallengeStore(time.Hour)
 	oldest := store.Create()
 	second := store.Create()
@@ -177,6 +185,7 @@ func TestCreateEvictsTheOldestAtCapacity(t *testing.T) {
 // must be one critical section, or a round where two of them read the same
 // free slot leaves the store over its bound for good.
 func TestCreateHoldsTheBoundUnderConcurrency(t *testing.T) {
+	t.Parallel()
 	const minters = 256
 	store := NewChallengeStore(time.Hour)
 	for range maxChallenges {
@@ -218,6 +227,7 @@ func TestCreateHoldsTheBoundUnderConcurrency(t *testing.T) {
 // a live one. Deciding that on a count read before the reclaim costs a caller
 // a challenge that the expiry had already made room for.
 func TestCreateReclaimsBeforeEvicting(t *testing.T) {
+	t.Parallel()
 	store := NewChallengeStore(time.Hour)
 	expiring := store.Create()
 	survivor := store.Create()
@@ -248,6 +258,7 @@ func TestCreateReclaimsBeforeEvicting(t *testing.T) {
 // one costs a caller a challenge it holds, and reordering makes the oldest no
 // longer the one at the front.
 func TestCompactionKeepsLiveChallengesInOrder(t *testing.T) {
+	t.Parallel()
 	store := NewChallengeStore(time.Hour)
 
 	// A live challenge often enough that a compaction retains thousands of
@@ -310,6 +321,7 @@ func TestCompactionKeepsLiveChallengesInOrder(t *testing.T) {
 // keeps its slot would fill the store with nothing, and the one live challenge
 // would be evicted to make room for a mint.
 func TestConsumedChallengesDoNotOccupyCapacity(t *testing.T) {
+	t.Parallel()
 	store := NewChallengeStore(time.Hour)
 	kept := store.Create()
 
@@ -348,6 +360,7 @@ func TestConsumedChallengesDoNotOccupyCapacity(t *testing.T) {
 // TestConsumedChallengesLeaveNoResidue pins the same reclaim from the other
 // side: consuming everything leaves neither the map nor the queue holding it.
 func TestConsumedChallengesLeaveNoResidue(t *testing.T) {
+	t.Parallel()
 	store := NewChallengeStore(time.Hour)
 	for i := range 3 * maxChallenges {
 		challenge := store.Create()
@@ -370,6 +383,7 @@ func TestConsumedChallengesLeaveNoResidue(t *testing.T) {
 }
 
 func TestConsumeExpiredChallenge(t *testing.T) {
+	t.Parallel()
 	store := NewChallengeStore(1 * time.Millisecond)
 	challenge := store.Create()
 

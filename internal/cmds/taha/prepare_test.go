@@ -51,6 +51,7 @@ func prepareFixture(t *testing.T) (*writer, policyTarget) {
 }
 
 func TestPreparePolicyPreservesBytesAndAcceptedState(t *testing.T) {
+	t.Parallel()
 	w, target := prepareFixture(t)
 	policy := preparedPolicy(t, "<reviewed>&")
 	input := filepath.Join(t.TempDir(), "policy.json")
@@ -104,6 +105,7 @@ func TestPreparePolicyPreservesBytesAndAcceptedState(t *testing.T) {
 }
 
 func TestPreparePolicyChecksBeforeLocalSideEffects(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"cluster", "genesis", "head seq", "head hash", "existing pin conflict", "record genesis", "rollback", "fork"} {
 		t.Run(name, func(t *testing.T) {
 			w, target := prepareFixture(t)
@@ -150,6 +152,7 @@ func TestPreparePolicyChecksBeforeLocalSideEffects(t *testing.T) {
 }
 
 func TestPreparePolicyRefusesSignerAndOutputFailures(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"unauthorized", "existing", "missing directory", "encoded size"} {
 		t.Run(name, func(t *testing.T) {
 			w, target := prepareFixture(t)
@@ -187,6 +190,7 @@ func TestPreparePolicyRefusesSignerAndOutputFailures(t *testing.T) {
 }
 
 func TestPreparePolicyCommandRequiresTrustAndInputs(t *testing.T) {
+	t.Parallel()
 	base := map[string]string{
 		"url":               "http://127.0.0.1:1",
 		"image-policy-file": "pins.json",
@@ -239,6 +243,7 @@ func TestPreparePolicyCommandRequiresTrustAndInputs(t *testing.T) {
 }
 
 func TestNewOutputRefusesBeforeAnythingIsSigned(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	existing := filepath.Join(dir, "entry.json")
 	if err := os.WriteFile(existing, nil, 0o600); err != nil {

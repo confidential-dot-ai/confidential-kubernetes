@@ -165,6 +165,7 @@ func observedSidecarMounts(t *testing.T, pod *corev1.Pod, c corev1.Container, in
 // name, so this is what keeps the webhook's fixed destinations and variables
 // and the chart's in step.
 func TestChartSeedAdmitsInjectedSidecars(t *testing.T) {
+	t.Parallel()
 	seed := chartSeed(t)
 	index := seed.BuildIndex()
 	imageEnv := chartImageEnv(t, "image")
@@ -245,6 +246,7 @@ func TestChartSeedAdmitsInjectedSidecars(t *testing.T) {
 // NRI plugin's own bind, so the seed refuses the sidecar and keeps it in
 // workload matching.
 func TestChartSeedRefusesHostSocketMount(t *testing.T) {
+	t.Parallel()
 	seed := chartSeed(t)
 	index := seed.BuildIndex()
 	imageEnv := chartImageEnv(t, "image")
@@ -284,6 +286,7 @@ func TestChartSeedRefusesHostSocketMount(t *testing.T) {
 // admission rather than by the node at container creation. A disk-backed
 // emptyDir passes: encrypted scratch admits it.
 func TestRejectUnpinnableSidecarVolumes(t *testing.T) {
+	t.Parallel()
 	memory := corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory}}
 	secret := corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "public-tls"}}
 	hostPath := corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/srv/tls"}}

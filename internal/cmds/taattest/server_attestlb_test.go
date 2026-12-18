@@ -90,6 +90,7 @@ func newAttestLBServer(t *testing.T, identity testMeshIdentity) (*httptest.Serve
 }
 
 func TestAttestLBBindsServingLeafAndMeshIdentity(t *testing.T) {
+	t.Parallel()
 	identity := writeTestMeshIdentity(t)
 	servingDER := identity.leaf.Raw
 	ts, prov := newAttestLBServer(t, identity)
@@ -167,6 +168,7 @@ func TestAttestLBBindsServingLeafAndMeshIdentity(t *testing.T) {
 // --serving-cert-file names, and in acme mode the leaf that file names, only
 // inside its validity window. A refusal requests no evidence.
 func TestAttestLBServingLeafAdmission(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	meshLeaf := func(_ *testing.T, identity testMeshIdentity) string { return identity.certFile }
 	otherLeaf := func(t *testing.T, _ testMeshIdentity) string {
@@ -312,6 +314,7 @@ func readTestCertDER(t *testing.T, path string) []byte {
 // A pq-transcript signature must never verify against the lb transcript for
 // the same nonce and identity: the domain tags separate the two endpoints.
 func TestAttestLBTranscriptDiffersFromPQ(t *testing.T) {
+	t.Parallel()
 	identity := writeTestMeshIdentity(t)
 	_, servingDER := writeTestServingLeaf(t)
 	nonce := make([]byte, 32)
@@ -331,6 +334,7 @@ func TestAttestLBTranscriptDiffersFromPQ(t *testing.T) {
 }
 
 func TestAttestLBRefusedOnWebPKIFrontDoor(t *testing.T) {
+	t.Parallel()
 	identity := writeTestMeshIdentity(t)
 	certPath, _ := writeTestServingLeaf(t)
 	srv := NewServer(Config{
@@ -378,6 +382,7 @@ func TestAttestLBRefusedOnWebPKIFrontDoor(t *testing.T) {
 }
 
 func TestAttestLBMissingServingCertFailsClosed(t *testing.T) {
+	t.Parallel()
 	identity := writeTestMeshIdentity(t)
 	// No ServingCertFile on an acme front door: attest-lb must fail closed
 	// rather than silently bind something else.
@@ -407,6 +412,7 @@ func TestAttestLBMissingServingCertFailsClosed(t *testing.T) {
 }
 
 func TestAttestLBMeshIdentityUnavailableFailsClosed(t *testing.T) {
+	t.Parallel()
 	// Without a loadable mesh identity there is nothing to bind or to sign
 	// the transcript, so the endpoint must 503 rather than serve an unsigned
 	// binding.
@@ -430,6 +436,7 @@ func TestAttestLBMeshIdentityUnavailableFailsClosed(t *testing.T) {
 }
 
 func TestAttestLBWrongSizeNonce(t *testing.T) {
+	t.Parallel()
 	identity := writeTestMeshIdentity(t)
 	ts, _ := newAttestLBServer(t, identity)
 	for _, size := range []int{16, 31, 33} {
@@ -484,6 +491,7 @@ func getReadyz(t *testing.T, base string) (int, string) {
 }
 
 func TestReadyzGatesOnMatchedWorkloadStamp(t *testing.T) {
+	t.Parallel()
 	newReadyzServer := func(t *testing.T, identity testMeshIdentity, expected string) *httptest.Server {
 		t.Helper()
 		srv := NewServer(Config{
@@ -638,6 +646,7 @@ func (r *syncedDigestRouter) SyncRouterDigest(leaf string) (string, error) {
 // binding_unavailable before minting evidence, while a matching stamped leaf
 // succeeds and binds its stamp's allowlist digest.
 func TestHandshakesRequireExpectedWorkloadStamp(t *testing.T) {
+	t.Parallel()
 	newHandshakeServer := func(t *testing.T, identity testMeshIdentity, expected string) (*httptest.Server, *capturingProvider, *syncedDigestRouter) {
 		t.Helper()
 		prov := &capturingProvider{}
@@ -781,6 +790,7 @@ func TestHandshakesRequireExpectedWorkloadStamp(t *testing.T) {
 // door's attest-lb: /readyz and attest-pq keep working, and attest-lb answers
 // binding_unavailable rather than binding a leaf nginx will not load.
 func TestMalformedChainBlockOnlyRefusesAttestLB(t *testing.T) {
+	t.Parallel()
 	identity := writeTestMeshIdentity(t)
 	appendTestPEMBlock(t, identity.certFile, []byte("not a certificate"))
 	ts, _ := newAttestLBServer(t, identity)

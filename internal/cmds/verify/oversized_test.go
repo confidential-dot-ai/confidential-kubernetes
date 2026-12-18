@@ -16,6 +16,7 @@ import (
 // refused where the body is read, so no verdict rests on the prefix that
 // arrived.
 func TestGathersRefuseADocumentOverTheCap(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write(bytes.Repeat([]byte("x"), 1<<20+1))
 	}))
@@ -62,6 +63,7 @@ func TestGathersRefuseADocumentOverTheCap(t *testing.T) {
 // A complete document followed by trailing data is over the cap too: the
 // trailing bytes a parser refuses must not fall off the read.
 func TestADocumentPaddedToTheCapWithTrailingDataIsRefused(t *testing.T) {
+	t.Parallel()
 	document := discoveryDocWith(t, "", []byte("challenge"), `{"hcl_report":"fake"}`)
 	padded := append(document, bytes.Repeat([]byte(" "), 1<<20-len(document))...)
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

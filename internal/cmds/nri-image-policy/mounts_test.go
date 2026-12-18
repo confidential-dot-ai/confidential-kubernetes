@@ -15,6 +15,7 @@ type fixedStorage allowlist.MountStorage
 func (s fixedStorage) Inspect(string) allowlist.MountStorage { return allowlist.MountStorage(s) }
 
 func TestMountObserverBindsSourcesToCurrentPodAndSandbox(t *testing.T) {
+	t.Parallel()
 	pod := &api.PodSandbox{Id: "sandbox-a", Uid: "pod-a"}
 	ctr := &api.Container{Name: "app", PodSandboxId: pod.Id, Mounts: []*api.Mount{
 		{Source: kubeletRoot + "/pods/pod-a/etc-hosts", Destination: "/etc/hosts"},
@@ -32,6 +33,7 @@ func TestMountObserverBindsSourcesToCurrentPodAndSandbox(t *testing.T) {
 }
 
 func TestMountObserverClassifiesOnlyCurrentPodEmptyDir(t *testing.T) {
+	t.Parallel()
 	pod := &api.PodSandbox{Id: "sandbox-a", Uid: "pod-a"}
 	ctr := &api.Container{Name: "app", PodSandboxId: pod.Id, Mounts: []*api.Mount{
 		{Source: kubeletRoot + "/pods/pod-a/volumes/" + emptyDirPlugin + "/cache", Destination: "/cache"},
@@ -52,6 +54,7 @@ func TestMountObserverClassifiesOnlyCurrentPodEmptyDir(t *testing.T) {
 
 // A mount observation retains its readOnly access mode.
 func TestMountObserverRetainsEmptyDirReadOnlyEvidence(t *testing.T) {
+	t.Parallel()
 	pod := &api.PodSandbox{Id: "sandbox-a", Uid: "pod-a"}
 	for _, tc := range []struct {
 		name     string
@@ -76,6 +79,7 @@ func TestMountObserverRetainsEmptyDirReadOnlyEvidence(t *testing.T) {
 // source: a mount of a directory inside another volume names that other
 // volume, whatever its path ends in.
 func TestMountObserverNamesTheVolumeBehindAMount(t *testing.T) {
+	t.Parallel()
 	pod := &api.PodSandbox{Id: "sandbox-a", Uid: "pod-a"}
 	ctr := &api.Container{Name: "app", PodSandboxId: pod.Id, Mounts: []*api.Mount{
 		{Source: kubeletRoot + "/pods/pod-a/volumes/" + emptyDirPlugin + "/acme-tls", Destination: "/etc/c8s-acme-tls"},
@@ -98,6 +102,7 @@ func TestMountObserverNamesTheVolumeBehindAMount(t *testing.T) {
 }
 
 func TestMountObserverClassifiesVolumePlaceholdersAsData(t *testing.T) {
+	t.Parallel()
 	pod := &api.PodSandbox{Id: "sandbox-a", Uid: "pod-a"}
 	for _, storage := range []allowlist.MountStorage{allowlist.MountMemory, allowlist.MountEncrypted, allowlist.MountUnknown} {
 		t.Run(string(storage), func(t *testing.T) {
@@ -130,6 +135,7 @@ func TestMountObserverClassifiesVolumePlaceholdersAsData(t *testing.T) {
 }
 
 func TestMountObserverBindsSubpathToPodAndContainer(t *testing.T) {
+	t.Parallel()
 	pod := &api.PodSandbox{Id: "sandbox-a", Uid: "pod-a"}
 	ctr := &api.Container{Name: "app", PodSandboxId: pod.Id, Mounts: []*api.Mount{
 		{Source: kubeletRoot + "/pods/pod-a/volume-subpaths/config/app/0", Destination: "/config"},
@@ -153,6 +159,7 @@ func TestMountObserverBindsSubpathToPodAndContainer(t *testing.T) {
 }
 
 func TestMountObserverRejectsUncleanAndLookalikePaths(t *testing.T) {
+	t.Parallel()
 	pod := &api.PodSandbox{Id: "sandbox-a", Uid: "pod-a"}
 	ctr := &api.Container{PodSandboxId: pod.Id, Mounts: []*api.Mount{
 		{Source: kubeletRoot + "/pods/pod-a/x/../etc-hosts", Destination: "/etc/hosts"},
@@ -166,6 +173,7 @@ func TestMountObserverRejectsUncleanAndLookalikePaths(t *testing.T) {
 }
 
 func TestHostMountSourceAndAccess(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, source    string
 		options         []string
@@ -197,6 +205,7 @@ func TestHostMountSourceAndAccess(t *testing.T) {
 }
 
 func TestMountObserverClassifiesItsOwnSocketDirAsPlatform(t *testing.T) {
+	t.Parallel()
 	const socketDir = "/run/nri-image-policy"
 	injected := &api.PodSandbox{Id: "sandbox-a", Uid: "pod-a", Annotations: map[string]string{workloadclaims.AnnotationInjected: "true"}}
 	plain := &api.PodSandbox{Id: "sandbox-a", Uid: "pod-a"}
@@ -238,6 +247,7 @@ func TestMountObserverClassifiesItsOwnSocketDirAsPlatform(t *testing.T) {
 // The service-account path holds whatever volume the pod spec puts there, so
 // a container receives it only where its entry declares it.
 func TestServiceAccountVolumeNeedsADeclaration(t *testing.T) {
+	t.Parallel()
 	serviceAccount := &api.Mount{
 		Source:      kubeletRoot + "/pods/pod-a/volumes/kubernetes.io~projected/kube-api-access-chosen-by-the-pod",
 		Destination: allowlist.ServiceAccountDestination,
@@ -283,6 +293,7 @@ func appEntry(t *testing.T, mounts string) *allowlist.Workload {
 }
 
 func TestMountOriginWithin(t *testing.T) {
+	t.Parallel()
 	volume := mountOrigin{"0:21", "/lib/kubelet/pods/p/volumes/kubernetes.io~empty-dir/c"}
 	for _, tc := range []struct {
 		name   string
@@ -329,6 +340,7 @@ func subpathSource(volume string) string {
 // pod's own volumes: the kubelet stages every subPath under the pod's
 // directory, a hostPath one included.
 func TestMountObserverClassifiesSubpathByItsBacking(t *testing.T) {
+	t.Parallel()
 	const diskEmptyDir = "/lib/kubelet/pods/pod-a/volumes/kubernetes.io~empty-dir/cache"
 	origins := fakeOrigins{
 		paths: map[string]mountOrigin{
@@ -387,6 +399,7 @@ func TestMountObserverClassifiesSubpathByItsBacking(t *testing.T) {
 // Only kubelet-filled plugins hold the pod's own data under its volumes
 // directory: a local PV's directory is a bind of a node path.
 func TestMountObserverClassifiesVolumesByPlugin(t *testing.T) {
+	t.Parallel()
 	pod := &api.PodSandbox{Id: "sandbox-a", Uid: "pod-a"}
 	for _, tc := range []struct {
 		volume string
@@ -413,6 +426,7 @@ func TestMountObserverClassifiesVolumesByPlugin(t *testing.T) {
 }
 
 func TestClassifyBundleMountTreatsASubpathAsHost(t *testing.T) {
+	t.Parallel()
 	m := &api.Mount{Source: subpathSource("cache"), Destination: "/sub", Type: "bind", Options: []string{"rbind", "rw"}}
 	if class, ok := ClassifyBundleMount("pod-a", "sandbox-a", "app", m); !ok || class != allowlist.MountHost {
 		t.Fatalf("ClassifyBundleMount(subPath) = %q, %v; want host", class, ok)

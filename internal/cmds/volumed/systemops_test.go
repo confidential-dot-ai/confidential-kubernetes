@@ -34,6 +34,7 @@ func hasFlag(args []string, flag string) bool {
 // the image was written with and the key it is opened with would differ, and
 // the volume would decrypt to noise with nothing to say why.
 func TestCryptOpenUsesTheKeyBytesDirectly(t *testing.T) {
+	t.Parallel()
 	args := cryptOpenArgs("/dev/vdb", "c8s-crypt-x", true)
 	if got := argsAfter(args, "--hash"); got != "plain" {
 		t.Fatalf("--hash = %q, want plain", got)
@@ -46,6 +47,7 @@ func TestCryptOpenUsesTheKeyBytesDirectly(t *testing.T) {
 // The tweak is the sector index; at a larger sector size dm-crypt's numbering
 // depends on iv_large_sectors, so this must match what wrote the image.
 func TestCryptOpenMatchesTheWriterCipherAndSectorSize(t *testing.T) {
+	t.Parallel()
 	args := cryptOpenArgs("/dev/vdb", "c8s-crypt-x", true)
 	if got := argsAfter(args, "--cipher"); got != "aes-xts-plain64" {
 		t.Errorf("--cipher = %q", got)
@@ -62,6 +64,7 @@ func TestCryptOpenMatchesTheWriterCipherAndSectorSize(t *testing.T) {
 }
 
 func TestCryptOpenIsReadOnlyAndTakesTheKeyByFD(t *testing.T) {
+	t.Parallel()
 	args := cryptOpenArgs("/dev/vdb", "c8s-crypt-x", true)
 	if !hasFlag(args, "--readonly") {
 		t.Error("mapping is not opened read-only")
@@ -87,6 +90,7 @@ func TestCryptOpenIsReadOnlyAndTakesTheKeyByFD(t *testing.T) {
 // A mutable volume's mapping is the writable one by design: no --readonly,
 // and no read-only assertion to fail it afterwards.
 func TestCryptOpenMutableOmitsReadOnly(t *testing.T) {
+	t.Parallel()
 	args := cryptOpenArgs("/dev/vdb", "c8s-crypt-x", false)
 	if hasFlag(args, "--readonly") {
 		t.Error("a writable mapping carries --readonly")
@@ -106,6 +110,7 @@ func TestCryptOpenMutableOmitsReadOnly(t *testing.T) {
 }
 
 func TestMountFlags(t *testing.T) {
+	t.Parallel()
 	if mountROFlags&unix.MS_RDONLY == 0 {
 		t.Error("read-only mount without MS_RDONLY")
 	}
@@ -122,6 +127,7 @@ func TestMountFlags(t *testing.T) {
 // Reading geometry from an on-disk superblock would reintroduce exactly the
 // host-controlled metadata parse that omitting a LUKS header removed.
 func TestVerityOpenPassesGeometryAndNoSuperblock(t *testing.T) {
+	t.Parallel()
 	v := volume.Verity{
 		RootHash:   strings.Repeat("ab", 32),
 		Salt:       strings.Repeat("cd", 16),
@@ -163,6 +169,7 @@ func TestVerityOpenPassesGeometryAndNoSuperblock(t *testing.T) {
 // The tree was appended to the filesystem before encryption, so it lives at
 // HashOffset inside the same device.
 func TestVerityOpenUsesOneDeviceForDataAndHash(t *testing.T) {
+	t.Parallel()
 	v := volume.Verity{
 		RootHash: strings.Repeat("ab", 32), Salt: "cd",
 		DataBlocks: 4, HashOffset: 4 * volume.VerityBlockSize,
@@ -179,6 +186,7 @@ func TestVerityOpenUsesOneDeviceForDataAndHash(t *testing.T) {
 // The key goes in an anonymous file: not argv, not a temp file on a
 // filesystem, and not stdin, which cryptsetup would treat as a passphrase.
 func TestKeyMemfdHoldsTheKeyAndNothingElse(t *testing.T) {
+	t.Parallel()
 	key := make([]byte, volume.KeyBytes)
 	for i := range key {
 		key[i] = byte(i)
@@ -210,6 +218,7 @@ func TestKeyMemfdHoldsTheKeyAndNothingElse(t *testing.T) {
 }
 
 func TestKeyMemfdRejectsAWrongLengthKey(t *testing.T) {
+	t.Parallel()
 	if _, err := keyMemfd(make([]byte, 32)); err == nil {
 		t.Fatal("accepted a 32-byte key")
 	}
@@ -218,6 +227,7 @@ func TestKeyMemfdRejectsAWrongLengthKey(t *testing.T) {
 // A mapping that is not there cannot be confirmed read-only, so the open
 // failure is reported rather than treated as a pass.
 func TestAssertReadOnlyReportsAnAbsentDevice(t *testing.T) {
+	t.Parallel()
 	if err := assertReadOnly(t.TempDir(), "c8s-crypt-absent"); err == nil {
 		t.Fatal("accepted a mapping that does not exist")
 	}
@@ -225,6 +235,7 @@ func TestAssertReadOnlyReportsAnAbsentDevice(t *testing.T) {
 
 // Something that opens but is not a block device has no read-only flag to read.
 func TestAssertReadOnlyRejectsANonBlockDevice(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	f, err := os.Create(filepath.Join(dir, "c8s-crypt-x"))
 	if err != nil {
@@ -241,6 +252,7 @@ var _ DeviceOps = SystemOps{}
 // Teardown races kubelet removing the pod directory, so arriving after it is
 // the normal case; anything else is a real failure.
 func TestUnmountedToleratesAnAlreadyGoneTarget(t *testing.T) {
+	t.Parallel()
 	for _, err := range []error{nil, unix.EINVAL, unix.ENOENT} {
 		if !unmounted(err) {
 			t.Errorf("%v treated as a failure", err)
@@ -256,6 +268,7 @@ func TestUnmountedToleratesAnAlreadyGoneTarget(t *testing.T) {
 // A missing tool is reported, never swallowed: silently continuing would leave
 // the caller believing a mapping exists.
 func TestRunReportsAMissingTool(t *testing.T) {
+	t.Parallel()
 	if err := (SystemOps{}).run(context.Background(), "c8s-no-such-tool-exists", nil); err == nil {
 		t.Fatal("a missing tool reported success")
 	}
@@ -287,6 +300,7 @@ func (f *fakeRunner) run(_ context.Context, name string, extra []*os.File, args 
 }
 
 func TestOpsDelegateToTheRunner(t *testing.T) {
+	t.Parallel()
 	r := &fakeRunner{}
 	ops := SystemOps{Run: r.run}
 	ctx := context.Background()
@@ -315,6 +329,7 @@ func TestOpsDelegateToTheRunner(t *testing.T) {
 // The key reaches cryptsetup on fd 3 and never through argv, where
 // /proc/<pid>/cmdline would expose it node-wide.
 func TestCryptOpenPassesTheKeyOutOfBand(t *testing.T) {
+	t.Parallel()
 	r := &fakeRunner{}
 	key := make([]byte, volume.KeyBytes)
 	// assertReadOnly fails here: there is no real mapping to inspect. The open
@@ -335,6 +350,7 @@ func TestCryptOpenPassesTheKeyOutOfBand(t *testing.T) {
 // A mapping that cannot be confirmed read-only is torn down rather than left
 // for the caller to mount.
 func TestCryptOpenClosesAMappingItCannotVerify(t *testing.T) {
+	t.Parallel()
 	r := &fakeRunner{}
 	err := SystemOps{Run: r.run}.CryptOpen(context.Background(), "/dev/vdb", "c8s-crypt-absent", make([]byte, volume.KeyBytes), true)
 	if err == nil {
@@ -346,6 +362,7 @@ func TestCryptOpenClosesAMappingItCannotVerify(t *testing.T) {
 }
 
 func TestCryptOpenReportsAFailedTool(t *testing.T) {
+	t.Parallel()
 	r := &fakeRunner{failOn: "open"}
 	err := SystemOps{Run: r.run}.CryptOpen(context.Background(), "/dev/vdb", "c8s-crypt-x", make([]byte, volume.KeyBytes), true)
 	if err == nil || !strings.Contains(err.Error(), "tool said no") {
@@ -354,6 +371,7 @@ func TestCryptOpenReportsAFailedTool(t *testing.T) {
 }
 
 func TestExecRunnerDisablesUdevSync(t *testing.T) {
+	t.Parallel()
 	out, err := execRunner(context.Background(), "printenv", nil, "DM_DISABLE_UDEV")
 	if err != nil || strings.TrimSpace(string(out)) != "1" {
 		t.Fatalf("DM_DISABLE_UDEV = %q, err = %v", out, err)
@@ -361,6 +379,7 @@ func TestExecRunnerDisablesUdevSync(t *testing.T) {
 }
 
 func TestExecRunnerWiresOutputAndFailure(t *testing.T) {
+	t.Parallel()
 	out, err := execRunner(context.Background(), "sh", nil, "-c", "echo hello")
 	if err != nil || strings.TrimSpace(string(out)) != "hello" {
 		t.Fatalf("out = %q, err = %v", out, err)
@@ -372,6 +391,7 @@ func TestExecRunnerWiresOutputAndFailure(t *testing.T) {
 
 // The child opens the memfd afresh, but the handle must not be left mid-file.
 func TestKeyMemfdRewindsItsHandle(t *testing.T) {
+	t.Parallel()
 	f, err := keyMemfd(make([]byte, volume.KeyBytes))
 	if err != nil {
 		t.Fatalf("memfd: %v", err)
@@ -385,6 +405,7 @@ func TestKeyMemfdRewindsItsHandle(t *testing.T) {
 // The mapper name becomes a path opened as root. Callers validate the volume
 // name it is built from, but the shape is enforced here too.
 func TestAssertReadOnlyRefusesAnythingButABareName(t *testing.T) {
+	t.Parallel()
 	for _, mapper := range []string{"", "../../etc/shadow", "nested/name", `back\\slash`, "a..b/../c"} {
 		if err := assertReadOnly(t.TempDir(), mapper); err == nil || !strings.Contains(err.Error(), "bare name") {
 			t.Errorf("assertReadOnly(%q) = %v, want a rejection", mapper, err)
@@ -395,6 +416,7 @@ func TestAssertReadOnlyRefusesAnythingButABareName(t *testing.T) {
 // The kernel names each of its device-mapper targets in sysfs, whatever
 // /dev/mapper still holds.
 func TestMappingOfReadsTheKernelsOwnNames(t *testing.T) {
+	t.Parallel()
 	sysBlock := t.TempDir()
 	sysBlockEntry(t, sysBlock, "dm-0", map[string]string{
 		"dm/name": "c8s-crypt-pod-weights\n",
@@ -420,6 +442,7 @@ func TestMappingOfReadsTheKernelsOwnNames(t *testing.T) {
 }
 
 func TestMountedDeviceTellsAMountPointFromAPlainDirectory(t *testing.T) {
+	t.Parallel()
 	plain := filepath.Join(t.TempDir(), "volume")
 	if err := os.Mkdir(plain, 0o755); err != nil {
 		t.Fatal(err)
@@ -468,6 +491,7 @@ func sysBlockEntry(t *testing.T, sysBlock, device string, files map[string]strin
 }
 
 func TestMappingOfReadsTheDeviceUnderATarget(t *testing.T) {
+	t.Parallel()
 	sysBlock := t.TempDir()
 	sysBlockEntry(t, sysBlock, "dm-0", map[string]string{
 		"dm/name": "writable\n",
@@ -521,6 +545,7 @@ func TestMappingOfReadsTheDeviceUnderATarget(t *testing.T) {
 
 // Every file of a filesystem carries the number of the device it is on.
 func TestMappingOfReadsTheDeviceNumberAFilesystemOnItCarries(t *testing.T) {
+	t.Parallel()
 	target := t.TempDir()
 	var at unix.Stat_t
 	if err := unix.Stat(target, &at); err != nil {
@@ -564,6 +589,7 @@ func TestMappingOfReadsTheDeviceNumberAFilesystemOnItCarries(t *testing.T) {
 // The kernel is asked, not /dev/mapper: a node that has not used device-mapper
 // has no targets, and a tree that cannot be read is no answer.
 func TestMappingNamesListsEveryTargetTheKernelNames(t *testing.T) {
+	t.Parallel()
 	sysBlock := t.TempDir()
 	sysBlockEntry(t, sysBlock, "dm-1", map[string]string{"dm/name": "c8s-verity-pod-weights\n"})
 	sysBlockEntry(t, sysBlock, "dm-0", map[string]string{"dm/name": "c8s-crypt-pod-weights\n"})

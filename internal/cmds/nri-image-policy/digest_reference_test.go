@@ -12,6 +12,7 @@ import (
 // time, not bound to the image the runtime created the container from. The
 // base keeps its tags, which the node's own manifests use.
 func TestCheckImage_ServedAdmitsOnlyDigestReferences(t *testing.T) {
+	t.Parallel()
 	served := anyAllowlist(map[string]string{pushDigestA: "image-a"})
 	base := anyAllowlist(map[string]string{pushDigestB: "image-b"})
 	resolveTo := map[string]string{"registry/app:v1": pushDigestA, "registry/base:v1": pushDigestB}

@@ -139,6 +139,7 @@ var testNonce = []byte("c8s-test-challenge-nonce")
 // requester-key digest, and the request nonce — verifiable against the
 // inventory signing key and that nonce.
 func TestSandboxTokenRoute(t *testing.T) {
+	t.Parallel()
 	resolver := &fakeResolver{sandboxID: "sandbox-1"}
 	signer := testSigner(t)
 	sock := serveTokens(t, resolver, signer)
@@ -188,6 +189,7 @@ func TestSandboxTokenRoute(t *testing.T) {
 // a verified protected mesh member is refused, whatever nonce or consumer the
 // request is for.
 func TestTokenRouteRefusesAnUnverifiedCaller(t *testing.T) {
+	t.Parallel()
 	resolver := &fakeResolver{
 		sandboxID:   "sandbox-1",
 		unprotected: true,
@@ -208,6 +210,7 @@ func TestTokenRouteRefusesAnUnverifiedCaller(t *testing.T) {
 // and the node-CVM inventory rejects it. This is why the token socket must stay
 // unix-only.
 func TestTokenRouteLoopbackHasNoPeerPID(t *testing.T) {
+	t.Parallel()
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -239,6 +242,7 @@ func TestTokenRouteLoopbackHasNoPeerPID(t *testing.T) {
 // embedded nonce differs from the request's challenge fails the freshness
 // check even with a valid signature.
 func TestSandboxTokenVerifyFailsClosed(t *testing.T) {
+	t.Parallel()
 	signer := testSigner(t)
 	requester := testRequesterKey(t)
 	keyDigest, err := RequesterKeyDigest(&requester.PublicKey)
@@ -303,6 +307,7 @@ func TestSandboxTokenVerifyFailsClosed(t *testing.T) {
 // Sign rejects an empty or over-long nonce so a hostile POST /sandbox body
 // cannot mint a nonce-free token or bloat the signed structure.
 func TestSignRejectsBadNonce(t *testing.T) {
+	t.Parallel()
 	signer := testSigner(t)
 	keyDigest := []byte("00000000000000000000000000000000")
 	if _, err := signer.Sign("sandbox-1", keyDigest, nil); err == nil {
@@ -316,6 +321,7 @@ func TestSignRejectsBadNonce(t *testing.T) {
 // NewSandboxTokenSigner refuses a host Trust Authority could not dial, so the failure
 // surfaces at startup rather than as an unreachable callback at issuance.
 func TestNewSandboxTokenSignerValidatesHost(t *testing.T) {
+	t.Parallel()
 	for _, host := range []string{"", "nohost", "127.0.0.1", "10.0.0.1:9443"} {
 		if _, err := NewSandboxTokenSigner(host); err == nil {
 			t.Fatalf("host %q accepted", host)
@@ -327,6 +333,7 @@ func TestNewSandboxTokenSignerValidatesHost(t *testing.T) {
 // Serving it on the same privileged-port listener as the digests is what makes
 // it an identity: a workload cannot bind the node's netns to answer here.
 func TestServeDigestsServesIdentity(t *testing.T) {
+	t.Parallel()
 	signer := testSigner(t)
 	sock := serveDigestsOnUnix(t, &fakeResolver{sandboxID: "sandbox-1"})
 	status, body := inventoryGetRaw(t, sock, IdentityPath)
@@ -348,6 +355,7 @@ func TestServeDigestsServesIdentity(t *testing.T) {
 // without a sandbox ID instead of failing closed (an unverifiable token is
 // worse than none).
 func TestSandboxRouteUnsupportedWithoutSigner(t *testing.T) {
+	t.Parallel()
 	requester := testRequesterKey(t)
 	sock := serveTokens(t, &fakeResolver{sandboxID: "sandbox-1"}, nil)
 	if _, err := FetchSandboxToken(context.Background(), "unix://"+sock, 5*time.Second, &requester.PublicKey, testNonce); !errors.Is(err, ErrSandboxUnsupported) {
@@ -359,6 +367,7 @@ func TestSandboxRouteUnsupportedWithoutSigner(t *testing.T) {
 // bound for one caller, and answering for arbitrary sandboxes there would let
 // any pod enumerate the node.
 func TestTokenSocketDoesNotServeDigests(t *testing.T) {
+	t.Parallel()
 	sock := serveTokens(t, &fakeResolver{sandboxID: "sandbox-1", digests: map[string][]string{"sandbox-1": {digestA}}}, testSigner(t))
 	if status, _ := inventoryGetRaw(t, sock, SandboxDigestsPrefix+"sandbox-1"); status != http.StatusNotFound {
 		t.Fatalf("digests route on the token socket = %d, want 404", status)
@@ -368,6 +377,7 @@ func TestTokenSocketDoesNotServeDigests(t *testing.T) {
 // A resolution failure (unknown caller) stays fail-closed, distinct from the
 // route-absent case above.
 func TestSandboxTokenFailuresAreClosed(t *testing.T) {
+	t.Parallel()
 	requester := testRequesterKey(t)
 
 	sock := serveTokens(t, &fakeResolver{sandboxErr: fmt.Errorf("unknown caller")}, testSigner(t))
@@ -379,6 +389,7 @@ func TestSandboxTokenFailuresAreClosed(t *testing.T) {
 
 // A caller that sends no nonce is rejected at the route, before signing.
 func TestSandboxTokenRouteRejectsMissingNonce(t *testing.T) {
+	t.Parallel()
 	requester := testRequesterKey(t)
 	sock := serveTokens(t, &fakeResolver{sandboxID: "sandbox-1"}, testSigner(t))
 	if _, err := FetchSandboxToken(context.Background(), "unix://"+sock, 5*time.Second, &requester.PublicKey, nil); err == nil {
@@ -387,6 +398,7 @@ func TestSandboxTokenRouteRejectsMissingNonce(t *testing.T) {
 }
 
 func TestSandboxDigestsRoute(t *testing.T) {
+	t.Parallel()
 	resolver := &fakeResolver{digests: map[string][]string{
 		"sandbox-1": {digestA, digestB},
 		"sandbox-2": nil,
@@ -422,6 +434,7 @@ func TestSandboxDigestsRoute(t *testing.T) {
 // The digests endpoint must not mint tokens: it answers for any sandbox and is
 // reachable over the network, so identity issuance there would be unbound.
 func TestDigestsEndpointDoesNotServeTokens(t *testing.T) {
+	t.Parallel()
 	sock := serveDigestsOnUnix(t, &fakeResolver{sandboxID: "sandbox-1"})
 	requester := testRequesterKey(t)
 	if _, err := FetchSandboxToken(context.Background(), "unix://"+sock, 5*time.Second, &requester.PublicKey, testNonce); !errors.Is(err, ErrSandboxUnsupported) {
@@ -431,6 +444,7 @@ func TestDigestsEndpointDoesNotServeTokens(t *testing.T) {
 
 // Endpoint validation must reject redirects before dialing the inventory.
 func TestFetchRejectsNonCompiledEndpoint(t *testing.T) {
+	t.Parallel()
 	requester := testRequesterKey(t)
 	for _, ep := range []string{
 		"http://127.0.0.1:9999",
@@ -448,6 +462,7 @@ func TestFetchRejectsNonCompiledEndpoint(t *testing.T) {
 }
 
 func TestValidateInventoryHost(t *testing.T) {
+	t.Parallel()
 	for _, ok := range []string{"10.0.0.1", "192.0.2.5", "2001:db8::1"} {
 		if err := ValidateInventoryHost(ok); err != nil {
 			t.Fatalf("host %q rejected: %v", ok, err)
@@ -465,6 +480,7 @@ func TestValidateInventoryHost(t *testing.T) {
 // that must never be dialable: the cloud metadata service, Trust Authority's own loopback,
 // and names that let DNS pick the destination after the check.
 func TestInventoryAddrRejectsRequestForgeryTargets(t *testing.T) {
+	t.Parallel()
 	for _, bad := range []string{
 		"169.254.169.254", // cloud metadata (IMDS)
 		"fe80::1",         // IPv6 link-local
@@ -486,6 +502,7 @@ func TestInventoryAddrRejectsRequestForgeryTargets(t *testing.T) {
 // What gets dialed is rebuilt from the parsed IP and port, not passed through
 // from the caller's bytes.
 func TestParseInventoryHostNormalizes(t *testing.T) {
+	t.Parallel()
 	got, err := ParseInventoryHost("2001:0db8:0000::1")
 	if err != nil {
 		t.Fatal(err)
@@ -498,6 +515,7 @@ func TestParseInventoryHostNormalizes(t *testing.T) {
 // The node CIDRs are the boundary that stops a workload answering as its own
 // node's inventory: a pod IP is outside them, so the Trust Authority never dials it.
 func TestInventoryHostsBoundsTheCallback(t *testing.T) {
+	t.Parallel()
 	hosts, err := ParseInventoryHosts([]string{"10.0.0.0/24", "192.168.1.0/24"})
 	if err != nil {
 		t.Fatal(err)
@@ -521,6 +539,7 @@ func TestInventoryHostsBoundsTheCallback(t *testing.T) {
 
 // FetchSandbox must reject a forged address before it opens any connection.
 func TestFetchRejectsForgedAddrBeforeDialing(t *testing.T) {
+	t.Parallel()
 	c := &DigestsClient{}
 	if _, err := c.FetchSandbox(context.Background(), "169.254.169.254", "sandbox-1"); err == nil {
 		t.Fatal("FetchSandbox dialed the metadata service")
@@ -531,6 +550,7 @@ func TestFetchRejectsForgedAddrBeforeDialing(t *testing.T) {
 }
 
 func TestResolveAdvertiseHostPrefersExplicitHost(t *testing.T) {
+	t.Parallel()
 	host, err := ResolveAdvertiseHost(context.Background(), "10.1.2.3", "ta.invalid:8443")
 	if err != nil {
 		t.Fatal(err)
@@ -544,6 +564,7 @@ func TestResolveAdvertiseHostPrefersExplicitHost(t *testing.T) {
 // the inventory fails at startup instead of minting tokens that steer Trust Authority
 // somewhere useless.
 func TestResolveAdvertiseHostRejectsUnreachableHost(t *testing.T) {
+	t.Parallel()
 	for _, host := range []string{"127.0.0.1", "::1", "169.254.169.254", "inventory.example"} {
 		if _, err := ResolveAdvertiseHost(context.Background(), host, "ta.invalid:8443"); err == nil {
 			t.Fatalf("advertise host %q accepted", host)
@@ -567,6 +588,7 @@ func itoaTest(i int) string {
 }
 
 func TestContainerIDCandidatesForPID(t *testing.T) {
+	t.Parallel()
 	procRoot := t.TempDir()
 	id := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	for name, cgroup := range map[string]string{
@@ -639,6 +661,7 @@ func TestContainerIDCandidatesForPID(t *testing.T) {
 // permission the same-process inventory tests can't exercise. Chgrp to our own gid
 // (InventorySocketGID needs root); this still proves ListenUnix applies the group.
 func TestListenUnixSetsModeAndGroup(t *testing.T) {
+	t.Parallel()
 	gid := os.Getgid()
 	if os.Getuid() == 0 {
 		gid = InventorySocketGID
@@ -673,6 +696,7 @@ func TestListenUnixSetsModeAndGroup(t *testing.T) {
 // assigned it. A setgid parent directory makes that observable even as root:
 // the socket inherits the directory's group, and any chown would change it.
 func TestListenUnixGidZeroLeavesGroup(t *testing.T) {
+	t.Parallel()
 	if os.Getuid() != 0 {
 		t.Skip("requires root to set up a setgid directory with a foreign group")
 	}
@@ -704,6 +728,7 @@ func TestListenUnixGidZeroLeavesGroup(t *testing.T) {
 
 // A listener failing for any reason other than shutdown must surface the error.
 func TestServeSurfacesListenerError(t *testing.T) {
+	t.Parallel()
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -716,6 +741,7 @@ func TestServeSurfacesListenerError(t *testing.T) {
 }
 
 func TestListenUnixNoChgrpWhenGIDNonPositive(t *testing.T) {
+	t.Parallel()
 	sock := filepath.Join(pathtest.SocketDir(t), "b.sock")
 	l, err := ListenUnix(sock, 0)
 	if err != nil {
@@ -755,6 +781,7 @@ func testPins() armtls.Pins {
 // against; without one armtls fails closed per connection, so it is rejected at
 // construction instead of at the first issuance.
 func TestDigestsCallbackRequiresAttestationApi(t *testing.T) {
+	t.Parallel()
 	attest := func(context.Context, string) (string, error) { return "", nil }
 	if _, _, err := DigestsServerTLSConfig("sev-snp", attest, "", testPins(), 0, ""); err == nil {
 		t.Fatal("server config built with no attestation-api URL")
@@ -767,6 +794,7 @@ func TestDigestsCallbackRequiresAttestationApi(t *testing.T) {
 // Pins that name no guest would disclose what a node runs to any attested TEE
 // on the network, so the endpoint refuses to come up.
 func TestDigestsCallbackRefusesEmptyMeasurements(t *testing.T) {
+	t.Parallel()
 	attest := func(context.Context, string) (string, error) { return "", nil }
 	_, _, err := DigestsServerTLSConfig("sev-snp", attest, "http://127.0.0.1:8400", armtls.Pins{}, 0, "")
 	if !errors.Is(err, armtls.ErrUnpinned) {
@@ -777,6 +805,7 @@ func TestDigestsCallbackRefusesEmptyMeasurements(t *testing.T) {
 // ListenUnix must leave the socket reachable by the non-root get-cert sidecar
 // and must not fail on a stale socket file from a previous run.
 func TestListenUnixReplacesStaleSocket(t *testing.T) {
+	t.Parallel()
 	sock := filepath.Join(pathtest.SocketDir(t), "wc.sock")
 	first, err := ListenUnix(sock, 0)
 	if err != nil {
@@ -804,6 +833,7 @@ func TestListenUnixReplacesStaleSocket(t *testing.T) {
 // An unwritable directory fails closed rather than leaving the inventory
 // silently unreachable.
 func TestListenUnixFailsOnBadPath(t *testing.T) {
+	t.Parallel()
 	if _, err := ListenUnix(filepath.Join(pathtest.SocketDir(t), "no-such-dir", "wc.sock"), 0); err == nil {
 		t.Fatal("listen succeeded on a nonexistent directory")
 	}
@@ -812,6 +842,7 @@ func TestListenUnixFailsOnBadPath(t *testing.T) {
 // The host is read from unverified bytes purely to pick a dial target, so it
 // must fail rather than return garbage when the token does not parse.
 func TestUnverifiedInventoryHostRejectsGarbage(t *testing.T) {
+	t.Parallel()
 	if _, err := UnverifiedInventoryHost([]byte("not-der")); err == nil {
 		t.Fatal("garbage token yielded a host")
 	}
@@ -820,6 +851,7 @@ func TestUnverifiedInventoryHostRejectsGarbage(t *testing.T) {
 // The token route rejects every malformed request before it reaches the
 // resolver, so a hostile caller cannot drive the signer with garbage.
 func TestServeTokensRejectsMalformedRequests(t *testing.T) {
+	t.Parallel()
 	sock := serveTokens(t, &fakeResolver{sandboxID: "sandbox-1"}, testSigner(t))
 	for _, tc := range []struct {
 		name string
@@ -849,6 +881,7 @@ func TestServeTokensRejectsMalformedRequests(t *testing.T) {
 // it binds, so an oversized challenge is refused rather than truncated into a
 // token Trust Authority would read as fresh.
 func TestServeTokensRefusesANonceItCannotBind(t *testing.T) {
+	t.Parallel()
 	sock := serveTokens(t, &fakeResolver{sandboxID: "sandbox-1"}, testSigner(t))
 	key, err := x509.MarshalPKIXPublicKey(&testRequesterKey(t).PublicKey)
 	if err != nil {
@@ -885,6 +918,7 @@ func TestServeTokensRefusesANonceItCannotBind(t *testing.T) {
 // to the Trust Authority because it removes the container from both the digests and the
 // containers view at once.
 func TestSandboxContainerKeyIsInjective(t *testing.T) {
+	t.Parallel()
 	const digest = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	const other = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 
@@ -938,6 +972,7 @@ func TestSandboxContainerKeyIsInjective(t *testing.T) {
 
 // Temporary HTTP errors must fail issuance, not fall back to an unbound leaf.
 func TestSandboxTokenUnavailableFailsClosed(t *testing.T) {
+	t.Parallel()
 	sock := filepath.Join(pathtest.SocketDir(t), "wc.sock")
 	listener, err := net.Listen("unix", sock)
 	if err != nil {
@@ -956,6 +991,7 @@ func TestSandboxTokenUnavailableFailsClosed(t *testing.T) {
 }
 
 func TestIsInjectedContainerName(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{CertContainerName, CertWaitContainerName, SecretContainerName, VolumeContainerName} {
 		if !IsInjectedContainerName(name) {
 			t.Errorf("%q is injected by the webhook but not recognized", name)
@@ -971,6 +1007,7 @@ func TestIsInjectedContainerName(t *testing.T) {
 // Until the signer initializes the route must not answer 404: get-cert would
 // read that as "no tokens here" and issue without a sandbox ID.
 func TestServePendingTokens(t *testing.T) {
+	t.Parallel()
 	sock := filepath.Join(pathtest.SocketDir(t), "wc.sock")
 	l, err := net.Listen("unix", sock)
 	if err != nil {
@@ -1008,6 +1045,7 @@ func tokenRequest(t *testing.T) string {
 // A token answer is one document: a second document after it, or a body past
 // maxResponseBytes, is refused rather than read as the token.
 func TestSandboxTokenAnswerMustBeOneDocument(t *testing.T) {
+	t.Parallel()
 	var answer atomic.Pointer[[]byte]
 	sock := filepath.Join(pathtest.SocketDir(t), "wc.sock")
 	listener, err := net.Listen("unix", sock)
@@ -1045,6 +1083,7 @@ func TestSandboxTokenAnswerMustBeOneDocument(t *testing.T) {
 // Trust Authority's client certificate lists the node's measured policies, or the
 // inventory's TDX pins reject it once the node measures one.
 func TestDigestsClientCertificateListsMeasuredPolicies(t *testing.T) {
+	t.Parallel()
 	const journal = "/run/custom-nri/measured-policies"
 	got := DigestsClientConfig{Platform: "tdx", MeasuredPoliciesFile: journal}.tlsConfig().MeasuredPoliciesFile
 	if got != journal {
@@ -1053,6 +1092,7 @@ func TestDigestsClientCertificateListsMeasuredPolicies(t *testing.T) {
 }
 
 func TestDigestsClientEmptyPins(t *testing.T) {
+	t.Parallel()
 	cfg := DigestsClientConfig{AttestationAPIURL: "http://127.0.0.1:1"}
 	if _, _, err := armtls.NewClientTLSConfig(cfg.tlsConfig()); !errors.Is(err, armtls.ErrUnpinned) {
 		t.Fatalf("static empty pins = %v, want ErrUnpinned", err)
@@ -1067,6 +1107,7 @@ func TestDigestsClientEmptyPins(t *testing.T) {
 // it can be built before the set names a guest. What holds a callback to the
 // set in force is the transport (TestDigestsTransportFollowsTheNodeSetInForce).
 func TestDigestsClientFollowsCurrentPins(t *testing.T) {
+	t.Parallel()
 	current := testPins()
 	cfg := DigestsClientConfig{
 		Platform:          "sev-snp",
@@ -1089,6 +1130,7 @@ func TestDigestsClientFollowsCurrentPins(t *testing.T) {
 // The base pool does not read proxy settings from the environment, and a client
 // over CurrentPins holds each callback to the set in force.
 func TestDigestsTransportFollowsTheNodeSetInForce(t *testing.T) {
+	t.Parallel()
 	if base := digestsBaseTransport(&tls.Config{MinVersion: tls.VersionTLS13}); base.Proxy != nil {
 		t.Fatal("base transport must not read proxy settings from the environment")
 	}
@@ -1123,6 +1165,7 @@ func TestDigestsTransportFollowsTheNodeSetInForce(t *testing.T) {
 // The injector renders a probe target and the endpoint recovers it, so one
 // encoding carries the pod's probe shape between them.
 func TestMeshProbePathRoundTrip(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		port int32
 		path string
@@ -1147,6 +1190,7 @@ func TestMeshProbePathRoundTrip(t *testing.T) {
 }
 
 func TestParseMeshProbePathRefusesUnrenderablePaths(t *testing.T) {
+	t.Parallel()
 	for _, rendered := range []string{
 		"", "/readyz", MeshProbePrefix, MeshProbePrefix + "8080", MeshProbePrefix + "http/healthz", MeshProbePrefix + "0/healthz", MeshProbePrefix + "70000/healthz",
 		"/probe/08080/healthz", "/probe/+8080/healthz", "/probe/8080/a,b", "/probe/8080/a//b", "/probe/8080//", "/probe/8080/a/../b", "/probe/8080/a%2Fb", "/probe/8080/a?b", "/probe/8080/a b",
@@ -1160,6 +1204,7 @@ func TestParseMeshProbePathRefusesUnrenderablePaths(t *testing.T) {
 
 // The injector's value and the endpoint's reading of it are one format.
 func TestMeshProbesEnvRoundTrip(t *testing.T) {
+	t.Parallel()
 	paths := []string{MeshProbePath(8080, "/healthz"), MeshProbePath(9000, "/live")}
 	if got := SplitMeshProbePaths(JoinMeshProbePaths(paths)); !slices.Equal(got, paths) {
 		t.Fatalf("SplitMeshProbePaths(JoinMeshProbePaths(%v)) = %v", paths, got)
@@ -1170,6 +1215,7 @@ func TestMeshProbesEnvRoundTrip(t *testing.T) {
 }
 
 func TestSplitList(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name  string
 		value string

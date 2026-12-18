@@ -9,6 +9,7 @@ import (
 )
 
 func TestEnvironmentValueMatching(t *testing.T) {
+	t.Parallel()
 	exact := EnvPolicy{Policy: PolicyExact, Values: map[string]string{"A": "one=two", "B": ""}}
 	for _, tc := range []struct {
 		name string
@@ -56,6 +57,7 @@ func TestEnvironmentValueMatching(t *testing.T) {
 }
 
 func TestEnvEncodingAndPrivacy(t *testing.T) {
+	t.Parallel()
 	o, _ := ObserveEnv([]string{"B=", "A=one=two"})
 	// Independent fixed vector pins domain, encoding, and hash across producers.
 	if o.Digest != "2ca95b966d05cb4c862d7900e3a342caf052531fe89ba5f1a8e4c806d770eb73" {
@@ -68,6 +70,7 @@ func TestEnvEncodingAndPrivacy(t *testing.T) {
 }
 
 func TestEnvPolicyParsing(t *testing.T) {
+	t.Parallel()
 	doc := func(schema, env string) []byte {
 		return []byte(`{"schema":"` + schema + `","workloads":{"w":{"containers":[{"digest":"` + digestA + `","env":` + env + `}]}}}`)
 	}
@@ -99,6 +102,7 @@ func TestEnvPolicyParsing(t *testing.T) {
 }
 
 func TestEnvDistinguishesWorkloadsAndHistory(t *testing.T) {
+	t.Parallel()
 	al := mustParse(t, `{"schema":"c8s.allowlist/v1","workloads":{
  "a":{"containers":[{"digest":"`+digestA+`","command":{"policy":"any"},"args":{"policy":"any"},"env":{"policy":"exact","values":{"MODE":"a"}}}]},
  "b":{"containers":[{"digest":"`+digestA+`","command":{"policy":"any"},"args":{"policy":"any"},"env":{"policy":"exact","values":{"MODE":"b"}}}]}}}`)
@@ -120,6 +124,7 @@ func TestEnvDistinguishesWorkloadsAndHistory(t *testing.T) {
 }
 
 func TestEnvCanonicalOrder(t *testing.T) {
+	t.Parallel()
 	c := `{"digest":"` + digestA + `","env":{"policy":"exact","values":{"A":"VALUE"}}}`
 	a, b := strings.ReplaceAll(c, "VALUE", "a"), strings.ReplaceAll(c, "VALUE", "b")
 	parse := func(cs string) []byte {
@@ -133,6 +138,7 @@ func TestEnvCanonicalOrder(t *testing.T) {
 }
 
 func TestEnvUnicodeAndDuplicatePolicyKeys(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		value string
 		want  bool
@@ -157,6 +163,7 @@ func TestEnvUnicodeAndDuplicatePolicyKeys(t *testing.T) {
 }
 
 func TestObserveLaunchEnvResolvesDuplicatesLikeTheRuntime(t *testing.T) {
+	t.Parallel()
 	// runc keeps the last value for a repeated name (libcontainer, prepareEnv),
 	// which is how a CDI edit that sets a name the image already set resolves.
 	obs, err := ObserveLaunchEnv([]string{"PATH=/usr/bin", "NVIDIA_VISIBLE_DEVICES=all", "NVIDIA_VISIBLE_DEVICES=void"})
@@ -173,6 +180,7 @@ func TestObserveLaunchEnvResolvesDuplicatesLikeTheRuntime(t *testing.T) {
 }
 
 func TestObserveLaunchEnvKeepsRejectingMalformedEntries(t *testing.T) {
+	t.Parallel()
 	for _, bad := range [][]string{
 		{"PATH=/usr/bin", "NOEQUALS"},
 		{"PATH=/usr/bin", "=novalue"},
@@ -185,6 +193,7 @@ func TestObserveLaunchEnvKeepsRejectingMalformedEntries(t *testing.T) {
 }
 
 func TestObserveLaunchEnvMatchesObserveEnvWithoutDuplicates(t *testing.T) {
+	t.Parallel()
 	entries := []string{"PATH=/usr/bin", "MODE=production"}
 	a, err := ObserveLaunchEnv(entries)
 	if err != nil {
@@ -202,6 +211,7 @@ func TestObserveLaunchEnvMatchesObserveEnvWithoutDuplicates(t *testing.T) {
 // An image ENV and a pod env setting the same name to the same value reach the
 // runtime as two entries; either one the process reads gives the same value.
 func TestObserveEnvCollapsesRepeatsWithTheSameValue(t *testing.T) {
+	t.Parallel()
 	repeated, err := ObserveEnv([]string{"HOME=/tmp", "PATH=/usr/bin", "HOME=/tmp"})
 	if err != nil {
 		t.Fatalf("same-value repeat refused: %v", err)
@@ -216,6 +226,7 @@ func TestObserveEnvCollapsesRepeatsWithTheSameValue(t *testing.T) {
 }
 
 func TestObserveEnvNamesARepeatWithDifferentValues(t *testing.T) {
+	t.Parallel()
 	_, err := ObserveEnv([]string{"HOME=/tmp", "HOME=/root-secret"})
 	if err == nil {
 		t.Fatal("a repeat with different values was accepted")
@@ -230,6 +241,7 @@ func admitsEnv(p EnvPolicy, o *EnvObservation) bool {
 }
 
 func TestParseEnvPoliciesJSONRejectsUnknownFieldsAndTrailingData(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		data string

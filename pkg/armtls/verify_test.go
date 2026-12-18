@@ -14,6 +14,7 @@ import (
 
 // VerifyCert requires an attestation-api and fails closed without one.
 func TestVerifyRequiresAttestationApi(t *testing.T) {
+	t.Parallel()
 	_, _, cert := testAttestedCert(t, nil)
 	if _, err := VerifyCert(cert, pinnedPolicy(""), nil); err == nil {
 		t.Fatal("VerifyCert ran with no attestation-api URL")
@@ -25,6 +26,7 @@ func TestVerifyRequiresAttestationApi(t *testing.T) {
 // CheckSandboxPin is the one implementation both the mesh CA path and C8s
 // verify use. Empty is a no-op so callers can invoke it unconditionally.
 func TestCheckSandboxPin(t *testing.T) {
+	t.Parallel()
 	withID, err := certWithSandboxID(t, "sandbox-abc")
 	if err != nil {
 		t.Fatal(err)
@@ -55,6 +57,7 @@ func certWithSandboxID(t *testing.T, id string) (*x509.Certificate, error) {
 // A guest image is its launch digest plus the registers its platform measures
 // into, which is one table every pin path reads.
 func TestImageRegistersIdentifyAGuestImage(t *testing.T) {
+	t.Parallel()
 	if registers, identified := ImageRegisters(teetypes.FamilyTDX); !identified || !slices.Equal(registers, []int{1, 2}) {
 		t.Fatalf("TDX registers = %v (identified %v), want RTMR[1] and RTMR[2]", registers, identified)
 	}
@@ -69,6 +72,7 @@ func TestImageRegistersIdentifyAGuestImage(t *testing.T) {
 // An evidence refusal is terminal; other statuses and transport failures
 // must not carry a terminal sentinel.
 func TestMapVerifyError(t *testing.T) {
+	t.Parallel()
 	sentinels := []error{ErrSignatureInvalid, ErrKeyBinding, ErrPolicyViolation, ErrInvalidReport, ErrUnsupportedTEE}
 	tests := []struct {
 		name string

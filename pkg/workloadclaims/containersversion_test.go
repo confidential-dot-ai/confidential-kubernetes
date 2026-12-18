@@ -44,6 +44,7 @@ func (s *growingSandbox) DigestsForSandbox(string) ([]string, []SandboxContainer
 // admits another container into the sandbox and not with the order of
 // admission.
 func TestSandboxContainersVersion(t *testing.T) {
+	t.Parallel()
 	sandbox := &growingSandbox{digests: []string{digestA}}
 	sock := serveTokens(t, sandbox, testSigner(t))
 	read := func() string {
@@ -70,6 +71,7 @@ func TestSandboxContainersVersion(t *testing.T) {
 }
 
 func TestSandboxContainersVersionRefusesAnUnverifiedCaller(t *testing.T) {
+	t.Parallel()
 	sock := serveTokens(t, &fakeResolver{sandboxID: "sandbox-1", unprotected: true}, testSigner(t))
 	if status, _ := inventoryGetRaw(t, sock, SandboxContainersPath); status != http.StatusForbidden {
 		t.Fatalf("containers version for an unverified caller = %d, want 403", status)
@@ -82,6 +84,7 @@ func TestSandboxContainersVersionRefusesAnUnverifiedCaller(t *testing.T) {
 // An inventory from before the route answers 404, which the caller reads as
 // the route being absent.
 func TestSandboxContainersVersionUnsupported(t *testing.T) {
+	t.Parallel()
 	sock := filepath.Join(pathtest.SocketDir(t), "old.sock")
 	l, err := net.Listen("unix", sock)
 	if err != nil {

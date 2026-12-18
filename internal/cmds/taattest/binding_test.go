@@ -118,6 +118,7 @@ func (rs *routedServer) requireRefused(t *testing.T, sessionID, what string, sea
 // and keeps the session; a request naming the applied digest is routed, before
 // and after the change. A refused request is recorded: its copy is a replay.
 func TestTunnelHoldsToTheRouteDigestsItNames(t *testing.T) {
+	t.Parallel()
 	rs := newRoutedServer(t)
 	rs.apply(t, 1, time.Hour)
 	holder, sessionID := establishFollowingSession(t, rs.ts.URL, make([]byte, 32))
@@ -146,6 +147,7 @@ func TestTunnelHoldsToTheRouteDigestsItNames(t *testing.T) {
 // renewed leaf established, and one naming both is routed before and after
 // the renewal.
 func TestTunnelHoldsToTheRouterDigestsItNames(t *testing.T) {
+	t.Parallel()
 	rs := newRoutedServer(t)
 	rs.apply(t, 1, time.Hour)
 	holder, sessionID := establishFollowingSession(t, rs.ts.URL, make([]byte, 32))
@@ -354,6 +356,7 @@ func attestedServingLeaf(t *testing.T, base, connection string) string {
 // expired one is not found, and a connection bound to it is attested with the
 // leaf on disk, which its client then refuses.
 func TestServedLeavesKeepsTheLastFew(t *testing.T) {
+	t.Parallel()
 	var l servedLeaves
 	now := time.Now()
 	var hashes [][sha256.Size]byte
@@ -379,6 +382,7 @@ func TestServedLeavesKeepsTheLastFew(t *testing.T) {
 // A served leaf expires with the first certificate of its chain to expire, as
 // get-cert expires a generation when its CA does.
 func TestServingLeafExpiresWithItsChain(t *testing.T) {
+	t.Parallel()
 	t.Run("acme", func(t *testing.T) {
 		_, leafDER := writeTestServingLeaf(t)
 		ca := &x509.Certificate{
@@ -511,6 +515,7 @@ func TestServingLeafExpiresWithItsChain(t *testing.T) {
 // nginx's ssl_certificate skips a leading key block and serves the first
 // certificate in the file, so the sidecar commits that same leaf.
 func TestServingLeafReadsAFileWhoseKeyComesFirst(t *testing.T) {
+	t.Parallel()
 	_, leafDER := writeTestServingLeaf(t)
 	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -554,6 +559,7 @@ func TestServingLeafReadsAFileWhoseKeyComesFirst(t *testing.T) {
 }
 
 func TestServingLeafRefusesAnUnusableFile(t *testing.T) {
+	t.Parallel()
 	_, leafDER := writeTestServingLeaf(t)
 	leafPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leafDER})
 	truncated := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leafDER[:len(leafDER)/2]})
@@ -630,6 +636,7 @@ func TestBindingCapRefusesHandshakes(t *testing.T) {
 // TestPerClientBindingCap: one client's attest-lb bindings are capped
 // below the store's bound, and another client still binds.
 func TestPerClientBindingCap(t *testing.T) {
+	t.Parallel()
 	clock := &testClock{now: time.Now()}
 	b := NewBindings()
 	b.now, b.maxClient = clock.Now, 1
@@ -664,6 +671,7 @@ func TestPerClientBindingCap(t *testing.T) {
 // handshakes and idling to hold more than its share, and a handshake without
 // a client key is bounded only globally.
 func TestLapsedBindingsKeepTheirClientShare(t *testing.T) {
+	t.Parallel()
 	clock := &testClock{now: time.Now()}
 	b := NewBindings()
 	b.now, b.maxClient = clock.Now, 1
@@ -692,6 +700,7 @@ func TestLapsedBindingsKeepTheirClientShare(t *testing.T) {
 // location on a bound connection keeps the binding live for as long as it
 // runs, so a long tunnel request cannot let the sweep drop it.
 func TestWellKnownRequestHoldsTheBinding(t *testing.T) {
+	t.Parallel()
 	clock := &testClock{now: time.Now()}
 	b := NewBindings()
 	b.now = clock.Now
@@ -734,6 +743,7 @@ func TestWellKnownRequestHoldsTheBinding(t *testing.T) {
 // held an earlier binding does not mark the binding a later handshake on the
 // same connection installed meanwhile.
 func TestRefuseSkipsAReplacedBinding(t *testing.T) {
+	t.Parallel()
 	b := NewBindings()
 	first := lbHandshake{bound: routing.Binding{RouterDigest: "a"}}
 	second := lbHandshake{bound: routing.Binding{RouterDigest: "b"}}
@@ -775,6 +785,7 @@ func holdRefusal(t *testing.T, b *Bindings, connection string) string {
 // TestRefuseSurvivesAnotherConnectionsHandshake: handshakes on other
 // connections before a hold and before its refusal leave the refusal in force.
 func TestRefuseSurvivesAnotherConnectionsHandshake(t *testing.T) {
+	t.Parallel()
 	b := NewBindings()
 	for _, c := range []string{"1.1", "1.2"} {
 		if err := b.bind(c, "c", lbHandshake{}); err != nil {
@@ -798,6 +809,7 @@ func TestRefuseSurvivesAnotherConnectionsHandshake(t *testing.T) {
 // TestReleaseIsIdempotent: a second Release of one hold leaves the binding
 // free to lapse.
 func TestReleaseIsIdempotent(t *testing.T) {
+	t.Parallel()
 	clock := &testClock{now: time.Now()}
 	b := NewBindings()
 	b.now = clock.Now
@@ -820,6 +832,7 @@ func TestReleaseIsIdempotent(t *testing.T) {
 }
 
 func TestBindingIdleLifetime(t *testing.T) {
+	t.Parallel()
 	clock := &testClock{now: time.Now()}
 	b := NewBindings()
 	b.now = clock.Now
@@ -861,6 +874,7 @@ func TestBindingIdleLifetime(t *testing.T) {
 // TestBindingHeldByARequestInFlight: a request outlasting the idle lifetime
 // keeps its connection bound, and its end restarts the lifetime.
 func TestBindingHeldByARequestInFlight(t *testing.T) {
+	t.Parallel()
 	clock := &testClock{now: time.Now()}
 	b := NewBindings()
 	b.now = clock.Now
@@ -893,6 +907,7 @@ func TestBindingHeldByARequestInFlight(t *testing.T) {
 // TestInsertPrunesExpiredBindings: an insert drops expired bindings without
 // waiting for the sweep or the cap.
 func TestInsertPrunesExpiredBindings(t *testing.T) {
+	t.Parallel()
 	clock := &testClock{now: time.Now()}
 	b := NewBindings()
 	b.now = clock.Now
@@ -919,6 +934,7 @@ func TestInsertPrunesExpiredBindings(t *testing.T) {
 // room of a binding past its life wherever it sits in the store; below the
 // bound an insert ages only pruneOnInsert entries.
 func TestInsertAtTheBoundPrunesFully(t *testing.T) {
+	t.Parallel()
 	const live = 31
 	clock := &testClock{now: time.Now()}
 	b := NewBindings()
@@ -958,6 +974,7 @@ func TestInsertAtTheBoundPrunesFully(t *testing.T) {
 // refused before any evidence, rather than admit a session every request of
 // which is refused.
 func TestHandshakeWaitsForTheRouterDigest(t *testing.T) {
+	t.Parallel()
 	rs := newRoutedServer(t, func(_ *routing.ProxyConfig, cfg *Config) {
 		unstamped := writeTestMeshIdentity(t)
 		cfg.MeshIdentityCertFile, cfg.MeshIdentityKeyFile, cfg.MeshIdentityCAFile = unstamped.certFile, unstamped.keyFile, unstamped.caFile
@@ -973,6 +990,7 @@ func TestHandshakeWaitsForTheRouterDigest(t *testing.T) {
 // another digest than the router's own credential is refused, and admitted
 // once the router holds it.
 func TestHandshakeWaitsForARenewalToReachTheRouter(t *testing.T) {
+	t.Parallel()
 	var renewed tls.Certificate
 	var renewedCA *issuer.CA
 	rs := newRoutedServer(t, func(_ *routing.ProxyConfig, cfg *Config) {

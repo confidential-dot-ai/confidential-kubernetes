@@ -94,6 +94,7 @@ func (f *observationTest) observe(t *testing.T) error {
 }
 
 func TestObservePolicyConfirmationAndCurrentPolicy(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []string{"exact", "rotation", "new policy", "unconfirmed newer policy", "concurrent higher floor"} {
 		t.Run(kind, func(t *testing.T) {
 			f := newObservationTest(t)
@@ -156,6 +157,7 @@ func TestObservePolicyConfirmationAndCurrentPolicy(t *testing.T) {
 }
 
 func TestObservePolicyRefusesWithoutChangingLocalState(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []string{
 		"not held", "same body different signature", "wrong genesis", "wrong cluster", "wrong predecessor", "corrupt tail",
 		"no confirmation", "older confirmation", "foreign confirmation", "wrong confirmed hash", "confirmed past head",
@@ -246,6 +248,7 @@ func TestObservePolicyRefusesWithoutChangingLocalState(t *testing.T) {
 }
 
 func TestObservePolicyPersistenceFailureWithholdsOutput(t *testing.T) {
+	t.Parallel()
 	f := newObservationTest(t)
 	f.w.o.persist = func(string, []byte, os.FileMode) error { return errors.New("sync failed") }
 	err := f.observe(t)
@@ -255,6 +258,7 @@ func TestObservePolicyPersistenceFailureWithholdsOutput(t *testing.T) {
 }
 
 func TestObservePolicyConcurrentRecordConflict(t *testing.T) {
+	t.Parallel()
 	f := newObservationTest(t)
 	f.onRead = func() {
 		if f.reads > 0 {
@@ -271,6 +275,7 @@ func TestObservePolicyConcurrentRecordConflict(t *testing.T) {
 }
 
 func TestObservePolicyRequiresPins(t *testing.T) {
+	t.Parallel()
 	f := newObservationTest(t)
 	base := map[string]string{
 		"image-policy-file": "independent.json",
@@ -300,6 +305,7 @@ func TestObservePolicyRequiresPins(t *testing.T) {
 }
 
 func TestObservePolicyChecksReplicaEndpoints(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []string{"second confirms", "neither confirms", "invalid first chain", "invalid confirmation", "record failure", "cancelled"} {
 		t.Run(kind, func(t *testing.T) {
 			f := newObservationTest(t)

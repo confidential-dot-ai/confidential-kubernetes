@@ -28,6 +28,7 @@ func (f *fixture) getExpecting(digest []byte) *httptest.ResponseRecorder {
 }
 
 func TestHeaderRefusesRenewalBetweenAdmissionAndDial(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	web := startBackend(t, "web", issueStampedLeaf(t, f.mesh, "web", digestOf(0x43)))
 	f.apply(t, simpleManifest(1, web.addr()))
@@ -62,6 +63,7 @@ func TestHeaderRefusesRenewalBetweenAdmissionAndDial(t *testing.T) {
 }
 
 func TestHeaderRefusesAPoolUnderAnotherDigest(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	web := startBackend(t, "web", issueLeaf(t, f.mesh, "web"))
 	f.apply(t, simpleManifest(1, web.addr()))
@@ -86,6 +88,7 @@ func TestHeaderRefusesAPoolUnderAnotherDigest(t *testing.T) {
 }
 
 func TestBindingAndHeaderMustPinTheSameDigest(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	web := startBackend(t, "web", issueStampedLeaf(t, f.mesh, "web", digestOf(0x43)))
 	f.apply(t, simpleManifest(1, web.addr()))
@@ -120,6 +123,7 @@ func TestBindingAndHeaderMustPinTheSameDigest(t *testing.T) {
 }
 
 func TestUnpinnedRequestsSurviveRepeatedRenewals(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name      string
 		closeIdle bool
@@ -180,6 +184,7 @@ func TestUnpinnedRequestsSurviveRepeatedRenewals(t *testing.T) {
 }
 
 func TestRenewalKeepsPinnedAndUnpinnedConnectionsSeparate(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	renewedDigest := digestOf(0x43)
 	web := startBackend(t, "web", issueStampedLeaf(t, f.mesh, "web", renewedDigest))
@@ -239,6 +244,7 @@ func TestRenewalKeepsPinnedAndUnpinnedConnectionsSeparate(t *testing.T) {
 }
 
 func TestUnpinnedRenewalChecksTheBackendEntry(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	web := startBackend(t, "web", issueLeaf(t, f.mesh, "web"))
 	f.apply(t, simpleManifest(1, web.addr()))
@@ -263,6 +269,7 @@ func TestUnpinnedRenewalChecksTheBackendEntry(t *testing.T) {
 }
 
 func TestAddressBackendSharesOnePoolForEveryPin(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	ca := newCA(t, "address backend")
 	web := startBackend(t, "web", issueLeaf(t, ca, "", "backend.example"), webPKI)
@@ -283,6 +290,7 @@ func TestAddressBackendSharesOnePoolForEveryPin(t *testing.T) {
 }
 
 func TestPinnedPoolChecksItsTagBeforeTheFirstCredentialRead(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	web := startBackend(t, "web", issueLeaf(t, f.mesh, "web"))
 	f.apply(t, simpleManifest(1, web.addr()))
@@ -302,6 +310,7 @@ func TestPinnedPoolChecksItsTagBeforeTheFirstCredentialRead(t *testing.T) {
 }
 
 func TestWorkloadPoolRetirementCoversBothPools(t *testing.T) {
+	t.Parallel()
 	for _, event := range []string{"expiry", "mesh CA", "router digest", "manifest removal", "read failure", "damaged stamp"} {
 		t.Run(event, func(t *testing.T) {
 			f := newFixture(t)

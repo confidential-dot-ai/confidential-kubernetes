@@ -54,6 +54,7 @@ func entryOf(t testing.TB, b byte) allowlist.Workload {
 // both, and is refused when the entry differs, is missing from either, or the
 // stamped document cannot be fetched. Each document is fetched once.
 func TestB8BackendEntry(t *testing.T) {
+	t.Parallel()
 	web, api := entryOf(t, 1), entryOf(t, 2)
 	doc := func(workloads map[string]allowlist.Workload) *allowlist.Allowlist {
 		return &allowlist.Allowlist{Schema: allowlist.Schema, Workloads: workloads}
@@ -111,6 +112,7 @@ func TestB8BackendEntry(t *testing.T) {
 // TestB8RouterEntryMissing: a backend whose entry the router's own document
 // lacks is refused, even when the stamped document has it.
 func TestB8RouterEntryMissing(t *testing.T) {
+	t.Parallel()
 	hist := &fakeHistory{calls: map[[sha256.Size]byte]int{}, docs: map[[sha256.Size]byte]*allowlist.Allowlist{
 		[sha256.Size]byte(testDigest):     {Schema: allowlist.Schema, Workloads: map[string]allowlist.Workload{"api": entryOf(t, 2)}},
 		[sha256.Size]byte(digestOf(0x43)): {Schema: allowlist.Schema, Workloads: map[string]allowlist.Workload{"web": entryOf(t, 1)}},
@@ -130,6 +132,7 @@ func TestB8RouterEntryMissing(t *testing.T) {
 // treated as the same entry; digests with identical Components and unchanged
 // workload entry still pass.
 func TestB8ComponentsDifference(t *testing.T) {
+	t.Parallel()
 	web, api := entryOf(t, 1), entryOf(t, 2)
 	compA := map[string]allowlist.ComponentSet{
 		"0.44.0": {Entries: map[string]allowlist.Workload{"c8s-mesh": entryOf(t, 10)}},

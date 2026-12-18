@@ -3,6 +3,7 @@ package nriimagepolicy
 import "testing"
 
 func TestExemptRepositoriesAdmits(t *testing.T) {
+	t.Parallel()
 	exempt := ExemptRepositories{"kube-system": {
 		"mcr.microsoft.com/oss/kubernetes/",
 		"mcr.microsoft.com/azurelinux/distroless/base/",

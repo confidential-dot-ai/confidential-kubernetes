@@ -218,6 +218,7 @@ func TestInputWaitsForServingAndCancels(t *testing.T) {
 }
 
 func TestInputConfiguration(t *testing.T) {
+	t.Parallel()
 	cfg := Config{Cluster: "lane", InputConfigMap: "policy-input", StoreTimeout: time.Second}
 	if err := validateInput(cfg, nil); err != nil {
 		t.Fatal(err)
@@ -329,6 +330,7 @@ func TestInputRetriesBehindARefusedStoreHead(t *testing.T) {
 }
 
 func TestInputConfirmationOutlivesInputReadDeadline(t *testing.T) {
+	t.Parallel()
 	s := newSetWith(t, 3, 10*time.Millisecond, T)
 	s.bootstrap()
 	store, _ := inputStore(t, s)

@@ -55,6 +55,7 @@ func (f *fixture) postUnresendable() (status int) {
 // A backend closes a connection that has idled for its keep-alive timeout
 // without saying so, and a POST the router sent on it is lost.
 func TestPostAfterBackendKeepAliveTakesANewConnection(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	f.apply(t, simpleManifest(1, closingOnReuse(t, f)))
 	if got := f.postUnresendable(); got != http.StatusOK {

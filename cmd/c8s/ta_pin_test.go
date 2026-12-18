@@ -81,6 +81,7 @@ func testOperatorPublicKey(t *testing.T) string {
 }
 
 func TestTAPinNamesOneConfiguration(t *testing.T) {
+	t.Parallel()
 	config, err := taPinConfig(taPinDocument(t, []string{"app"}, "192.0.2.0/24"))
 	if err != nil {
 		t.Fatalf("taPinConfig: %v", err)
@@ -94,6 +95,7 @@ func TestTAPinNamesOneConfiguration(t *testing.T) {
 }
 
 func TestTAPinRefusesWhatNoClientCouldHold(t *testing.T) {
+	t.Parallel()
 	for name, document := range map[string]string{
 		"no launch file": `{"schema_version":"2","tee":"sev-snp","measurements":[{"name":"ta","measurement":"` + strings.Repeat("cd", 48) + `"}]}`,
 		"not a pin":      `{}`,
@@ -183,6 +185,7 @@ func mustJSONString(s string) string {
 // The pin is written by hand: taconfig.Pin refuses this launch file itself, so
 // only a pin from another writer can carry it here.
 func TestTAPinRefusesAnInitdataDigestOfAnotherFamily(t *testing.T) {
+	t.Parallel()
 	launchFile, err := json.Marshal("algorithm = \"sha384\"\n[data]\n\"ta-config.yaml\" = \"clusterID: test\"\n\"policy.rego\" = \"package agent_policy\"\n")
 	if err != nil {
 		t.Fatal(err)

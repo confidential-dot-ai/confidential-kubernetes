@@ -16,6 +16,7 @@ import (
 )
 
 func TestTrustedC8sCryptDeviceThroughVerity(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, mapper, uuid string
 		want               bool
@@ -55,6 +56,7 @@ func TestTrustedC8sCryptDeviceThroughVerity(t *testing.T) {
 }
 
 func TestTrustedEncryptedDeviceRejectsSlaveCycle(t *testing.T) {
+	t.Parallel()
 	device := t.TempDir()
 	if err := os.Mkdir(filepath.Join(device, "slaves"), 0700); err != nil {
 		t.Fatal(err)
@@ -68,6 +70,7 @@ func TestTrustedEncryptedDeviceRejectsSlaveCycle(t *testing.T) {
 }
 
 func TestContainingOverlayDoesNotInheritHiddenAncestor(t *testing.T) {
+	t.Parallel()
 	for _, nested := range []struct {
 		name string
 		fs   string
@@ -105,6 +108,7 @@ func TestContainingOverlayDoesNotInheritHiddenAncestor(t *testing.T) {
 }
 
 func TestTrustedScratchRejectsIncompleteProvenance(t *testing.T) {
+	t.Parallel()
 	for _, missing := range []string{"version", "boot_id", "device", "name", "uuid"} {
 		t.Run(missing, func(t *testing.T) {
 			root := t.TempDir()
@@ -138,6 +142,7 @@ func TestTrustedScratchRejectsIncompleteProvenance(t *testing.T) {
 }
 
 func TestContainingOverlayUsesMostSpecificMount(t *testing.T) {
+	t.Parallel()
 	file := filepath.Join(t.TempDir(), "mountinfo")
 	data := "20 1 0:1 / / rw - ext4 /dev/root rw\n" +
 		"21 20 0:2 / /var rw - overlay overlay rw,lowerdir=/lower,upperdir=/scratch\\040upper,workdir=/work\n"
@@ -151,6 +156,7 @@ func TestContainingOverlayUsesMostSpecificMount(t *testing.T) {
 }
 
 func TestContainingOverlayEscapedPaths(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, encoded, decoded string
 	}{
@@ -178,6 +184,7 @@ func TestContainingOverlayEscapedPaths(t *testing.T) {
 }
 
 func TestTrustedScratchRequiresCryptAndBackingSerial(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	dev, class := filepath.Join(root, "dev", "dm-0"), filepath.Join(root, "class")
 	for _, dir := range []string{filepath.Join(dev, "dm"), filepath.Join(dev, "slaves"), filepath.Join(class, "vda", "device")} {
@@ -304,6 +311,7 @@ func writeFixture(t *testing.T, name, content string) {
 // synthetic-tree tests cannot reproduce, because they only ever record an
 // upperdir they just created.
 func TestOverlayStorageClassifiesInitrdStateOverlay(t *testing.T) {
+	t.Parallel()
 	const source = "/var/lib/kubelet/pods/pod-a/volumes/kubernetes.io~empty-dir/cache"
 	if _, err := os.Stat(deadUpperDir); err == nil {
 		t.Skipf("%s resolves in this root", deadUpperDir)
@@ -318,6 +326,7 @@ func TestOverlayStorageClassifiesInitrdStateOverlay(t *testing.T) {
 }
 
 func TestOverlayStorageFailsClosed(t *testing.T) {
+	t.Parallel()
 	const source = "/var/lib/kubelet/pods/pod-a/volumes/kubernetes.io~empty-dir/cache"
 	roOverlay := "21 20 0:33 / /var ro - overlay overlay ro,lowerdir=/sysroot/var\n"
 	for _, tc := range []struct {
@@ -400,6 +409,7 @@ func fakeDevice(t *testing.T, dir, name, uuid, ro string, slaves ...string) stri
 // still an encrypted volume, and anything stacked above verity, or a verity
 // mapping that is not read-only, proves nothing.
 func TestInspectClassifiesVerityMappings(t *testing.T) {
+	t.Parallel()
 	source := t.TempDir()
 	var fs unix.Statfs_t
 	if err := unix.Statfs(source, &fs); err != nil {
@@ -459,6 +469,7 @@ func TestInspectClassifiesVerityMappings(t *testing.T) {
 }
 
 func TestOriginOfReadsTheContainingMount(t *testing.T) {
+	t.Parallel()
 	const base = "20 1 0:20 / / rw - ext4 /dev/root rw\n" +
 		"21 20 0:21 / /var rw - overlay overlay rw,upperdir=/scratch/upper\n" +
 		"22 21 0:22 / /var/lib/kubelet/pods/p/volumes/kubernetes.io~secret/s rw - tmpfs tmpfs rw\n" +
@@ -497,6 +508,7 @@ func TestOriginOfReadsTheContainingMount(t *testing.T) {
 
 // The origin of a path follows binds and symlinks to the filesystem behind it.
 func TestMountInfoOriginsFollowsABind(t *testing.T) {
+	t.Parallel()
 	if os.Geteuid() != 0 {
 		t.Skip("needs root to mount")
 	}
@@ -539,6 +551,7 @@ func TestMountInfoOriginsFollowsABind(t *testing.T) {
 // kubelet-filled plugin, and every CSI volume, whose directory is named after
 // its PV, never a symlink or another plugin's directory.
 func TestVolumeOriginsReadsThePodsOwnVolumes(t *testing.T) {
+	t.Parallel()
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)

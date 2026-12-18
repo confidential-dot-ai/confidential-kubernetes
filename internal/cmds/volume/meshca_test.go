@@ -70,6 +70,7 @@ func assertNothingWritten(t *testing.T, f flowFixture) {
 // A measurement pin does not identify a Trust Authority, so a volume key is refused with
 // no --mesh-ca — and refused before the build, so nothing is left on disk.
 func TestRunCreateRefusesWithoutMeshCA(t *testing.T) {
+	t.Parallel()
 	f := newFlowFixture(t)
 	keys, srv := newAttestedTA(t, testutil.MeshCA(t, "ta-m"))
 
@@ -113,6 +114,7 @@ func TestRunCreateRefusesBeforeBuilding(t *testing.T) {
 // A router front door does not relay /secrets, so it is refused before the
 // build rather than after the image and escrow exist.
 func TestRunCreateRefusesARouterBeforeBuilding(t *testing.T) {
+	t.Parallel()
 	f := newFlowFixture(t)
 	ca := testutil.MeshCA(t, "ta-m")
 	cfg := f.config(newFake())
@@ -130,6 +132,7 @@ func TestRunCreateRefusesARouterBeforeBuilding(t *testing.T) {
 // An attested Trust Authority serving a CA the operator never pinned is not their Trust Authority: the
 // key is withheld, and the error says how to store the escrowed key later.
 func TestRunCreateRefusesAnotherTAsMeshCA(t *testing.T) {
+	t.Parallel()
 	f := newFlowFixture(t)
 	keys, srv := newAttestedTA(t, testutil.MeshCA(t, "ta-n"))
 	cfg := f.config(newFake())
@@ -156,6 +159,7 @@ func TestRunCreateRefusesAnotherTAsMeshCA(t *testing.T) {
 
 // A /ca that cannot be read is not a mismatch; the hint says to retry.
 func TestRunCreateUnreadableCAHintsARetry(t *testing.T) {
+	t.Parallel()
 	f := newFlowFixture(t)
 	ca := testutil.MeshCA(t, "ta-m")
 	srv := testutil.NewARMTLSServer(t, http.NotFoundHandler())
@@ -170,6 +174,7 @@ func TestRunCreateUnreadableCAHintsARetry(t *testing.T) {
 }
 
 func TestRunCreateAcceptsThePinnedMeshCA(t *testing.T) {
+	t.Parallel()
 	f := newFlowFixture(t)
 	ca := testutil.MeshCA(t, "ta-m")
 	keys, srv := newAttestedTA(t, ca)
@@ -192,6 +197,7 @@ func TestRunCreateAcceptsThePinnedMeshCA(t *testing.T) {
 // reaches another attested server at the same measurement is refused at the
 // handshake, before the key is sent.
 func TestRunCreateRefusesAWriteThatRedialsToAnotherPeer(t *testing.T) {
+	t.Parallel()
 	f := newFlowFixture(t)
 	ca := testutil.MeshCA(t, "ta-m")
 	impostor, impostorSrv := newAttestedTA(t, ca)
@@ -219,6 +225,7 @@ func TestRunCreateRefusesAWriteThatRedialsToAnotherPeer(t *testing.T) {
 
 // --force writes, and says on stderr that it skipped the check.
 func TestRunCreateForceSkipsTheCheckLoudly(t *testing.T) {
+	t.Parallel()
 	f := newFlowFixture(t)
 	keys, srv := newAttestedTA(t, testutil.MeshCA(t, "ta-n"))
 	cfg := f.config(newFake())
@@ -238,6 +245,7 @@ func TestRunCreateForceSkipsTheCheckLoudly(t *testing.T) {
 
 // A bundle that names no certificate is caught before the build too.
 func TestRunCreateRefusesAnUnusableBundleBeforeBuilding(t *testing.T) {
+	t.Parallel()
 	f := newFlowFixture(t)
 	_, srv := newAttestedTA(t, testutil.MeshCA(t, "ta-m"))
 	cfg := f.config(newFake())
@@ -254,6 +262,7 @@ func TestRunCreateRefusesAnUnusableBundleBeforeBuilding(t *testing.T) {
 // is exempt as it is for `secrets put` (TestRunCreateStoresBlobAndPrintsGuidance
 // covers it, with --insecure and no bundle).
 func TestCreateBindsTheGateFlags(t *testing.T) {
+	t.Parallel()
 	cmd := newCreateCmd(&options{})
 	for _, name := range []string{"mesh-ca", "force"} {
 		if cmd.Flags().Lookup(name) == nil {

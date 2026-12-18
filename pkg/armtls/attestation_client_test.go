@@ -11,6 +11,7 @@ import (
 
 // Each online verification builds a client; they must share one pool.
 func TestAttestationClientsReuseConnections(t *testing.T) {
+	t.Parallel()
 	var conns atomic.Int32
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

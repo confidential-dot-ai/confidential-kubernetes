@@ -35,6 +35,7 @@ func pinnedStub(t *testing.T) *mockapi.Stub {
 // floor narrow a guest a launch measurement or image pin already named, so on
 // their own they admit any attested TEE.
 func TestEvidencePathsRefuseAnUnpinnedPolicy(t *testing.T) {
+	t.Parallel()
 	_, _, cert := testAttestedCert(t, nil)
 	paths := map[string]func(*VerifyPolicy) error{
 		"NewClientTLSConfig": func(policy *VerifyPolicy) error {
@@ -71,6 +72,7 @@ func TestEvidencePathsRefuseAnUnpinnedPolicy(t *testing.T) {
 }
 
 func TestDynamicClientStartsEmptyAndChecksCurrentPolicy(t *testing.T) {
+	t.Parallel()
 	stub := pinnedStub(t)
 	key, _, cert := testAttestedCert(t, nil)
 	empty := &VerifyPolicy{AttestationApiURL: stub.URL()}

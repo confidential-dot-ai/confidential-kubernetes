@@ -58,6 +58,7 @@ func TestInstallChartFlagNamesNoChart(t *testing.T) {
 }
 
 func TestReleaseImagePinsReadOnlyRepositoryAndDigest(t *testing.T) {
+	t.Parallel()
 	components := []c8sComponent{
 		{valuesPath: "image", repository: "ghcr.io/x/op"},
 		{valuesPath: "volumed.image", repository: "ghcr.io/x/volumed"},

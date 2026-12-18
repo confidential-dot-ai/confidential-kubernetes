@@ -37,6 +37,7 @@ func denies(t *testing.T, v *podValidator, pod *corev1.Pod, want string) {
 
 // The mutator's own output is admitted: the two webhooks agree on the shape.
 func TestValidatorAdmitsInjectedPod(t *testing.T) {
+	t.Parallel()
 	m, v := meshHandlers(t, meshConfig())
 	pod := podWithApp()
 	pod.Annotations = map[string]string{AnnotationWorkload: "api"}
@@ -51,6 +52,7 @@ func TestValidatorAdmitsInjectedPod(t *testing.T) {
 // (whose fields the API server has defaulted) is admitted while the same pod
 // with a swapped mesh image is not.
 func TestValidatorJudgesStoredPodOnUpdate(t *testing.T) {
+	t.Parallel()
 	m, v := meshHandlers(t, meshConfig())
 	stored := defaulted(admit(t, m, podWithApp(), "tenant"))
 
@@ -70,6 +72,7 @@ func TestValidatorJudgesStoredPodOnUpdate(t *testing.T) {
 // renames it, or renames the SAN its credential clients hold, is refused even
 // though the spec is untouched.
 func TestValidatorRejectsAnIdentityChangeOnUpdate(t *testing.T) {
+	t.Parallel()
 	m, v := meshHandlers(t, meshConfig())
 	for _, annotation := range []string{AnnotationWorkload, AnnotationSAN} {
 		t.Run(annotation, func(t *testing.T) {
@@ -147,12 +150,14 @@ func defaulted(pod *corev1.Pod) *corev1.Pod {
 // A pod in scope that reached the API server without injection is refused:
 // deleting the mutating webhook removes injection, not admission.
 func TestValidatorRejectsUninjectedPod(t *testing.T) {
+	t.Parallel()
 	_, v := meshHandlers(t, meshConfig())
 	denies(t, v, podWithApp(), "containers are")
 }
 
 // Each way of weakening a platform container is refused on its own.
 func TestValidatorRejectsWeakenedPlatformContainers(t *testing.T) {
+	t.Parallel()
 	m, v := meshHandlers(t, meshConfig())
 	injected := admit(t, m, podWithApp(), "tenant")
 
@@ -239,6 +244,7 @@ func TestValidatorRejectsWeakenedPlatformContainers(t *testing.T) {
 
 // Resources the injector owns cannot be occupied by the pod itself.
 func TestValidatorRejectsReservedResources(t *testing.T) {
+	t.Parallel()
 	m, v := meshHandlers(t, meshConfig())
 	injected := admit(t, m, podWithApp(), "tenant")
 
@@ -284,6 +290,7 @@ func TestValidatorRejectsReservedResources(t *testing.T) {
 // An ephemeral container may not reach the pod's credentials, whichever
 // webhook sees it.
 func TestValidatorRejectsEphemeralCredentialMount(t *testing.T) {
+	t.Parallel()
 	m, v := meshHandlers(t, meshConfig())
 	pod := admit(t, m, podWithApp(), "tenant")
 	pod.Spec.EphemeralContainers = []corev1.EphemeralContainer{{
@@ -312,6 +319,7 @@ func TestValidatorRejectsEphemeralCredentialMount(t *testing.T) {
 // writer, so a container able to write the directory could replace a value
 // another container has yet to read.
 func TestValidatorRejectsWritableSecretsMount(t *testing.T) {
+	t.Parallel()
 	cfg := meshConfig()
 	cfg.WorkloadClaimsHostDir = "/run/c8s-node"
 	m, v := meshHandlers(t, cfg)
@@ -334,6 +342,7 @@ func TestValidatorRejectsWritableSecretsMount(t *testing.T) {
 // An ephemeral container may not borrow a platform container's namespaces or
 // the mesh role's UID: both read the credentials without mounting anything.
 func TestValidatorRejectsEphemeralReach(t *testing.T) {
+	t.Parallel()
 	m, v := meshHandlers(t, meshConfig())
 	injected := admit(t, m, podWithApp(), "tenant")
 
@@ -365,6 +374,7 @@ func TestValidatorRejectsEphemeralReach(t *testing.T) {
 // admitted before it: an UPDATE that leaves the spec alone is admitted, while
 // one that changes it is judged against the new shape.
 func TestValidatorAdmitsUnchangedSpecAfterImageBump(t *testing.T) {
+	t.Parallel()
 	m, v := meshHandlers(t, meshConfig())
 	stored := admit(t, m, podWithApp(), "tenant")
 	raw, err := json.Marshal(stored)
@@ -400,6 +410,7 @@ func TestValidatorAdmitsUnchangedSpecAfterImageBump(t *testing.T) {
 // The cw label is refused without its annotation even where the webhook injects
 // nothing: the managed Services select on that label.
 func TestValidatorRejectsCWLabelOutsideScope(t *testing.T) {
+	t.Parallel()
 	_, v := meshHandlers(t, secretsConfig().withDefaults())
 	pod := podWithApp()
 	pod.Labels = map[string]string{LabelWorkload: "api"}
@@ -408,6 +419,7 @@ func TestValidatorRejectsCWLabelOutsideScope(t *testing.T) {
 }
 
 func TestValidatorEnforcesReleaseSidecarReadiness(t *testing.T) {
+	t.Parallel()
 	cfg := meshConfig()
 	cfg.WorkloadClaimsHostDir = "/run/c8s-node"
 	m, v := meshHandlers(t, cfg)
@@ -468,6 +480,7 @@ func marshalPod(t *testing.T, pod *corev1.Pod) []byte {
 }
 
 func TestValidatorAllowsAlteredSidecarResources(t *testing.T) {
+	t.Parallel()
 	m, v := meshHandlers(t, meshConfig())
 	pod := podWithApp()
 	pod.Annotations = map[string]string{

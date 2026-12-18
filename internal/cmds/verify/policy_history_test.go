@@ -47,6 +47,7 @@ func countingObjects(h http.Handler) (*httptest.Server, func() map[string]int) {
 
 // A token that verifies over another policy's bytes signs neither policy.
 func TestTrustOperatorCrossSignedHistory(t *testing.T) {
+	t.Parallel()
 	v := loadSignatureVector(t)
 	signedSum := sha256.Sum256(v.Policy)
 	crossBody := []byte(`{"version":"2"}`)
@@ -85,6 +86,7 @@ func TestTrustOperatorCrossSignedHistory(t *testing.T) {
 
 // A signature the target never answers is an unreachable target, not an unsigned policy.
 func TestTrustOperatorSignatureUnreachable(t *testing.T) {
+	t.Parallel()
 	v := loadSignatureVector(t)
 	sum := sha256.Sum256(v.Policy)
 	digest := "sha256:" + hex.EncodeToString(sum[:])
@@ -129,6 +131,7 @@ func dropConnection(w http.ResponseWriter, _ *http.Request) {
 
 // A --fetch-allowlists directory that cannot be created fails as a fetch.
 func TestTrustOperatorAllowlistDirUnusable(t *testing.T) {
+	t.Parallel()
 	v := loadSignatureVector(t)
 	sum := sha256.Sum256(v.Policy)
 	digest := "sha256:" + hex.EncodeToString(sum[:])
@@ -153,6 +156,7 @@ func TestTrustOperatorAllowlistDirUnusable(t *testing.T) {
 
 // A verdict that already failed keeps its error and reaches no target.
 func TestPolicyHistorySkipsFailedVerdict(t *testing.T) {
+	t.Parallel()
 	v := loadSignatureVector(t)
 	sum := sha256.Sum256(v.Policy)
 	digest := "sha256:" + hex.EncodeToString(sum[:])
@@ -174,6 +178,7 @@ func TestPolicyHistorySkipsFailedVerdict(t *testing.T) {
 
 // The leaf's policy is already in the history, so it is not fetched twice.
 func TestTrustOperatorFetchesEachPolicyOnce(t *testing.T) {
+	t.Parallel()
 	v := loadSignatureVector(t)
 	sum := sha256.Sum256(v.Policy)
 	digest := "sha256:" + hex.EncodeToString(sum[:])

@@ -22,8 +22,26 @@ build_core_image() {
         | jq -e --arg digest "$digest" '.digest == $digest' >/dev/null
 }
 
-build_core_image c8s-operator cmd/c8s/Dockerfile
-build_core_image armtls-mesh cmd/armtls-mesh/Dockerfile
-build_core_image volumed cmd/volumed/Dockerfile
+pids=()
+names=()
+for entry in \
+    "c8s-operator:cmd/c8s/Dockerfile" \
+    "armtls-mesh:cmd/armtls-mesh/Dockerfile" \
+    "volumed:cmd/volumed/Dockerfile"; do
+    image="${entry%%:*}"
+    dockerfile="${entry#*:}"
+    names+=("$image")
+    build_core_image "$image" "$dockerfile" >"$work/$image.log" 2>&1 &
+    pids+=("$!")
+done
+
+failed=""
+for i in "${!names[@]}"; do
+    if ! wait "${pids[$i]}"; then
+        failed="$failed ${names[$i]}"
+    fi
+    cat "$work/${names[$i]}.log"
+done
+[ -z "$failed" ] || { echo "build-gate-images failed:$failed" >&2; exit 1; }
 
 tar -cf "$output" -C "$work/layouts" .

@@ -21,6 +21,7 @@ import (
 )
 
 func TestSingleUse(t *testing.T) {
+	t.Parallel()
 	store, err := allowlist.OpenInMemory()
 	if err != nil {
 		t.Fatal(err)
@@ -55,6 +56,7 @@ func TestSingleUse(t *testing.T) {
 // Every token verifying as the same signed header.payload is one token: the
 // (r, n-s) twin of an ECDSA signature verifies too.
 func TestSingleUseRejectsSignatureTwin(t *testing.T) {
+	t.Parallel()
 	store, err := allowlist.OpenInMemory()
 	if err != nil {
 		t.Fatal(err)
@@ -106,6 +108,7 @@ func TestSingleUseRejectsSignatureTwin(t *testing.T) {
 // have been spent before Trust Authority started: AuthorizeIssuedAt accepts an iat up to the clock
 // skew ahead.
 func TestSingleUseRefusesTokensBeforeStart(t *testing.T) {
+	t.Parallel()
 	store, err := allowlist.OpenInMemory()
 	if err != nil {
 		t.Fatal(err)
@@ -135,6 +138,7 @@ func TestSingleUseRefusesTokensBeforeStart(t *testing.T) {
 // on a fresh in-memory store, and the replay is refused although the record of
 // the spend is gone.
 func TestSingleUseRefusesReplayAfterRestart(t *testing.T) {
+	t.Parallel()
 	const skew = 30 * time.Second
 	start := time.Unix(1_700_000_000, 0)
 	iat := start.Add(5 * time.Second)
@@ -163,6 +167,7 @@ func TestSingleUseRefusesReplayAfterRestart(t *testing.T) {
 // A token Trust Authority cannot record as spent is refused as a store failure, not as a
 // bad credential.
 func TestSingleUseReportsStoreFailure(t *testing.T) {
+	t.Parallel()
 	store, err := allowlist.OpenInMemory()
 	if err != nil {
 		t.Fatal(err)

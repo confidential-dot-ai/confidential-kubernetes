@@ -83,6 +83,9 @@ func sandboxPod(t *testing.T, namespace, name string) *api.PodSandbox {
 	return pod
 }
 
+// These tests stay serial: installing a ruleset switches network namespace,
+// which another test reading /proc/self/ns/net would see.
+
 // The ruleset is installed into the pod's own namespace only when the path the
 // runtime reports is proven to be that sandbox's: anything else would protect
 // a namespace that carries none of the pod's traffic.

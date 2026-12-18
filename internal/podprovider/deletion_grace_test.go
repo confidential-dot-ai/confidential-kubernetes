@@ -28,6 +28,7 @@ func deleteWithGraceLeft(t *testing.T, r *Reconciler, pod *corev1.Pod, left time
 }
 
 func TestDeletionLeavesTheInstanceUntilTheGracePeriodHasPassed(t *testing.T) {
+	t.Parallel()
 	pod := fixturePod()
 	r, cloud := fixtureReconciler(t, pod)
 	runToRunning(t, r, pod)
@@ -59,6 +60,7 @@ func TestDeletionLeavesTheInstanceUntilTheGracePeriodHasPassed(t *testing.T) {
 // A grace period lets running containers stop. A Pod that already ended has
 // none, so its deletion is not held.
 func TestDeletionDoesNotWaitForAPodThatHasEnded(t *testing.T) {
+	t.Parallel()
 	pod := fixturePod()
 	r, cloud := fixtureReconciler(t, pod)
 	runToRunning(t, r, pod)
@@ -81,6 +83,7 @@ func TestDeletionDoesNotWaitForAPodThatHasEnded(t *testing.T) {
 // A guest that was never sent the Pod runs no containers, so a grace period
 // has nothing to wait for.
 func TestDeletionDoesNotWaitForAPodItsGuestNeverReceived(t *testing.T) {
+	t.Parallel()
 	pod := fixturePod()
 	r, cloud := fixtureReconciler(t, pod)
 	cloud.create = func(_ string, req createRequest) (*instance, error) {
@@ -106,6 +109,7 @@ func TestDeletionDoesNotWaitForAPodItsGuestNeverReceived(t *testing.T) {
 // The assignment is saved before it is sent. A Pod deleted between the two
 // reached no guest, so its grace period has nothing to wait for either.
 func TestDeletionDoesNotWaitForAnAssignmentThatWasNeverSent(t *testing.T) {
+	t.Parallel()
 	pod := fixturePod()
 	r, cloud, guest := fixture(t, pod)
 	guest.afterPrepare = func() {
@@ -135,6 +139,7 @@ func TestDeletionDoesNotWaitForAnAssignmentThatWasNeverSent(t *testing.T) {
 // The mark is cleared before the send. A Pod deleted while it is being
 // cleared is caught by the check that follows, and nothing was sent.
 func TestDeletionDoesNotWaitWhenTheLastCheckStoppedTheSend(t *testing.T) {
+	t.Parallel()
 	pod := fixturePod()
 	r, cloud, guest := fixture(t, pod)
 	inner := r.client.(client.WithWatch)
@@ -171,6 +176,7 @@ func TestDeletionDoesNotWaitWhenTheLastCheckStoppedTheSend(t *testing.T) {
 // A send whose answer was lost may have reached the guest, so the Pod is
 // held like one the guest acknowledged.
 func TestDeletionWaitsForAnAssignmentWhoseSendWasNotAnswered(t *testing.T) {
+	t.Parallel()
 	pod := fixturePod()
 	r, cloud, guest := fixture(t, pod)
 	guest.lostResponse = true
@@ -196,6 +202,7 @@ func TestDeletionWaitsForAnAssignmentWhoseSendWasNotAnswered(t *testing.T) {
 // ended the wait: the earlier of the verification deadline and the end of the
 // grace period, bounded by the maximum.
 func TestDeletionResumedLateReportsWhatEndedTheWait(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		grace    int64
@@ -251,6 +258,7 @@ func TestDeletionResumedLateReportsWhatEndedTheWait(t *testing.T) {
 // A status the API server refused is published again before the Pod is
 // released, so a missed deadline is not lost with the first attempt.
 func TestDeletionPublishesTheMissedDeadlineAfterARefusedAttempt(t *testing.T) {
+	t.Parallel()
 	pod := fixturePod()
 	pod.Finalizers = []string{"example.invalid/hold"}
 	// No application port, so no endpoints annotation whose withdrawal would
@@ -293,6 +301,7 @@ func TestDeletionPublishesTheMissedDeadlineAfterARefusedAttempt(t *testing.T) {
 // Deleting a Pod must not keep an unverified guest longer than leaving it
 // would: a verification deadline inside the grace period ends the wait.
 func TestVerificationDeadlineEndsTheGracePeriod(t *testing.T) {
+	t.Parallel()
 	pod := fixturePod()
 	pod.Finalizers = []string{"example.invalid/hold"}
 	r, cloud := fixtureReconciler(t, pod)
@@ -343,6 +352,7 @@ func TestVerificationDeadlineEndsTheGracePeriod(t *testing.T) {
 // The Pod's author chooses its grace period, so a long one must not keep the
 // instance past the operator's maximum.
 func TestDeletionGraceIsBoundedByTheConfiguredMaximum(t *testing.T) {
+	t.Parallel()
 	deleted := time.Now()
 	r := &Reconciler{cfg: &Config{MaxDeletionGraceSeconds: 300}, now: func() time.Time { return deleted }}
 	rec := &record{Assignment: []byte("sent")}
@@ -358,6 +368,7 @@ func TestDeletionGraceIsBoundedByTheConfiguredMaximum(t *testing.T) {
 }
 
 func TestMaxDeletionGraceBoundsAndDefault(t *testing.T) {
+	t.Parallel()
 	for _, seconds := range []int64{-1, 0, 1, 300, 3600, 3601} {
 		cfg := fixtureConfig(t)
 		cfg.MaxDeletionGraceSeconds = seconds

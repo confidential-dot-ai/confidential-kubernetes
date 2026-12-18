@@ -71,6 +71,7 @@ func routedLBServer(t *testing.T, id *endpointIdentity, bindLeaf, routeDigest, p
 }
 
 func TestGatherFromAttestLB(t *testing.T) {
+	t.Parallel()
 	id := mintEndpointIdentity(t)
 
 	ts := attestLBServer(t, id, nil)
@@ -94,6 +95,7 @@ func TestGatherFromAttestLB(t *testing.T) {
 }
 
 func TestEvidenceFromAttestLBJSONRejects(t *testing.T) {
+	t.Parallel()
 	nonce := bytes.Repeat([]byte{0x07}, nonceSize)
 	leaf := []byte("serving leaf")
 	for _, tc := range []struct {
@@ -121,6 +123,7 @@ func TestEvidenceFromAttestLBJSONRejects(t *testing.T) {
 }
 
 func TestGatherAttestLBFromFile(t *testing.T) {
+	t.Parallel()
 	id := mintEndpointIdentity(t)
 	ts := attestLBServer(t, id, nil)
 	defer ts.Close()

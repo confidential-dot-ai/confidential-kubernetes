@@ -20,6 +20,7 @@ import (
 
 // A component entry the Trust Authority does not serve is a component no node would admit.
 func TestCheckSeedServed(t *testing.T) {
+	t.Parallel()
 	seed, err := pkgallowlist.ParseJSON([]byte(testSeedDocument("app")))
 	if err != nil {
 		t.Fatal(err)

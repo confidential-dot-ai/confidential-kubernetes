@@ -35,6 +35,7 @@ func roleIndex(t *testing.T, role string, argv []string) *Index {
 
 // A role is bound to the whole verified launch, not to the bytes alone.
 func TestRoleOfBindsAVerifiedLaunch(t *testing.T) {
+	t.Parallel()
 	argv := []string{"/usr/local/bin/c8s", "get-cert"}
 	index := roleIndex(t, "get-cert", argv)
 
@@ -82,6 +83,7 @@ func TestRoleOfBindsAVerifiedLaunch(t *testing.T) {
 // Two declarations binding different roles to one launch bind none: an
 // ambiguous role is no role.
 func TestRoleOfRefusesAnAmbiguousRole(t *testing.T) {
+	t.Parallel()
 	argv := []string{"/usr/local/bin/c8s", "get-cert"}
 	digest, err := types.ParseDigest(digestA)
 	if err != nil {
@@ -120,6 +122,7 @@ func TestRoleOfRefusesAnAmbiguousRole(t *testing.T) {
 // document naming one is refused, and a served document naming one yields no
 // role.
 func TestRoleIsBoundByBootConfigAlone(t *testing.T) {
+	t.Parallel()
 	index := roleIndex(t, "mesh", []string{"/usr/local/bin/armtls-mesh"})
 	launch := RunningContainer{
 		Digest: digestA,

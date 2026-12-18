@@ -9,6 +9,7 @@ import (
 // Only a measured boot config marks a static pod's entry: the strict JSON
 // ingest refuses the key and a served document's is ignored.
 func TestStaticPodIsYAMLOnly(t *testing.T) {
+	t.Parallel()
 	doc := `{"schema":"` + Schema + `","workloads":{"entry":{"staticPod":true,"containers":[{"digest":"` + digestA + `","command":{"policy":"exact","argv":["/x"]},"args":{"policy":"deny"}}]}}}`
 	if _, err := ParseJSON([]byte(doc)); err == nil || !strings.Contains(err.Error(), "staticPod") {
 		t.Fatalf("ParseJSON = %v, want the staticPod key refused", err)
@@ -25,6 +26,7 @@ func TestStaticPodIsYAMLOnly(t *testing.T) {
 // A static pod's entry grants no host ports or capabilities, so a boot config
 // whose static-pod entry declares either is refused.
 func TestStaticPodEntryDeclaresNoHostPortsOrCapabilities(t *testing.T) {
+	t.Parallel()
 	ports := grantingEntry(t, []string{"/app"}, HostPort{Protocol: "TCP", HostPort: 443, ContainerPort: 8443})
 	capabilities := grantingEntry(t, []string{"/app"})
 	capabilities.Containers[0].Capabilities = CapabilityList{"SYS_PTRACE"}

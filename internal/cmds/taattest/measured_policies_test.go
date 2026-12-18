@@ -42,6 +42,7 @@ func (p *journalingProvider) Evidence(ctx context.Context, reportData []byte) (j
 // Both bundles carry the journal as read after the evidence, and omit it when
 // no journal is configured or it cannot be read.
 func TestBundlesCarryMeasuredPolicies(t *testing.T) {
+	t.Parallel()
 	p := "sha256:" + strings.Repeat("1", 64)
 	q := "sha256:" + strings.Repeat("2", 64)
 	for _, tc := range []struct {

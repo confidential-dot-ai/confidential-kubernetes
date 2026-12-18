@@ -157,6 +157,7 @@ func sign(t *testing.T, s *operatorauth.Signer, method, path string, body []byte
 // each row fails at exactly one step, and the earlier step wins when two
 // would fail.
 func TestRoutePutStatus(t *testing.T) {
+	t.Parallel()
 	type input struct {
 		body []byte
 		auth string
@@ -250,6 +251,7 @@ func TestRoutePutStatus(t *testing.T) {
 
 // C3: If-Match must name the stored route digest, after the revision check.
 func TestRoutePutIfMatch(t *testing.T) {
+	t.Parallel()
 	seed := manifest(t, 5, "")
 	d := routes.Digest(seed)
 	stored := hex.EncodeToString(d[:])
@@ -286,6 +288,7 @@ func TestRoutePutIfMatch(t *testing.T) {
 // O8 via W1: a Trust Authority without operator keys refuses route writes, whether the
 // authorizer is unset or the one run wires when --operator-keys is empty.
 func TestRoutePutWithoutOperatorKeys(t *testing.T) {
+	t.Parallel()
 	store := inMemoryStore(t)
 	f := newRouteFixture(t, store)
 	b := manifest(t, 1, "")
@@ -308,6 +311,7 @@ func TestRoutePutWithoutOperatorKeys(t *testing.T) {
 }
 
 func TestRouteGetNotFound(t *testing.T) {
+	t.Parallel()
 	f := newRouteFixture(t, inMemoryStore(t))
 	if w := f.get(t); w.Code != http.StatusNotFound {
 		t.Fatalf("GET /routes = %d, want 404", w.Code)
@@ -317,6 +321,7 @@ func TestRouteGetNotFound(t *testing.T) {
 // C1, C2: GET serves the PUT bytes and token verbatim in the two-member
 // envelope, and the envelope verifies as W2 requires.
 func TestRoutePutThenGetRoundTrips(t *testing.T) {
+	t.Parallel()
 	f := newRouteFixture(t, inMemoryStore(t))
 	// Formatting a re-serializer would change: indentation and member order.
 	b := []byte("{\n  \"revision\": 3, \"schema\": \"c8s.routes/v1\",\n  \"notBefore\": \"2026-09-01T00:00:00Z\", \"maxAgeSeconds\": 60, \"hosts\": {}\n}\n")
@@ -353,6 +358,7 @@ func TestRoutePutThenGetRoundTrips(t *testing.T) {
 
 // C4: concurrent writes of one revision cannot both land.
 func TestRoutePutConcurrentSameRevision(t *testing.T) {
+	t.Parallel()
 	f := newRouteFixture(t, inMemoryStore(t))
 	const writers = 8
 	bodies := make([][]byte, writers)
@@ -401,6 +407,7 @@ func TestRoutePutConcurrentSameRevision(t *testing.T) {
 // C5: with a persistent database file, a Trust Authority restart keeps the manifest and
 // its revision floor.
 func TestRoutesSurviveRestart(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "allowlist.db")
 	open := func() *allowlist.Store {
 		s, err := allowlist.OpenStore(path)
@@ -433,6 +440,7 @@ func TestRoutesSurviveRestart(t *testing.T) {
 }
 
 func TestRouteHandlersReturn500OnStoreFailure(t *testing.T) {
+	t.Parallel()
 	store, err := allowlist.OpenInMemory()
 	if err != nil {
 		t.Fatal(err)
@@ -453,6 +461,7 @@ func TestRouteHandlersReturn500OnStoreFailure(t *testing.T) {
 // C3 cannot run its mesh-CA check without the mesh CA, so writes fail closed,
 // after authorization.
 func TestRoutePutWithoutMeshCA(t *testing.T) {
+	t.Parallel()
 	store := inMemoryStore(t)
 	f := newRouteFixture(t, store)
 	h := routeHandler{Store: store, Authorize: func(*http.Request, []byte) error { return nil }}
@@ -478,6 +487,7 @@ func TestRoutePutWithoutMeshCA(t *testing.T) {
 // replaying its published token against cluster B (even when both clusters pin
 // the same operator key) is refused.
 func TestRoutePutRejectsOtherClusterToken(t *testing.T) {
+	t.Parallel()
 	signer, key := operatorSigner(t)
 	newCluster := func(cluster string) (*routeFixture, *allowlist.Store) {
 		store := inMemoryStore(t)

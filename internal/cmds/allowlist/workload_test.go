@@ -90,6 +90,7 @@ func writeFile(t *testing.T, name, data string) string {
 // --- workload list / get ---
 
 func TestWorkloadListJSON(t *testing.T) {
+	t.Parallel()
 	al := mustParseAllowlist(t, `{"schema":"c8s.allowlist/v1","workloads":{
 		"web":{"containers":[`+ctrJSON(digA, "/app")+`]}}}`)
 	url, _ := servingAllowlistTA(t, al)
@@ -104,6 +105,7 @@ func TestWorkloadListJSON(t *testing.T) {
 }
 
 func TestWorkloadGet(t *testing.T) {
+	t.Parallel()
 	al := mustParseAllowlist(t, `{"schema":"c8s.allowlist/v1","workloads":{
 		"web":{"label":"registry/app","containers":[`+ctrJSON(digA, "/app")+`]}}}`)
 	url, _ := servingAllowlistTA(t, al)
@@ -125,6 +127,7 @@ func TestWorkloadGet(t *testing.T) {
 // --- workload apply ---
 
 func TestWorkloadApplyDryRunDiff(t *testing.T) {
+	t.Parallel()
 	live := mustParseAllowlist(t, `{"schema":"c8s.allowlist/v1","workloads":{
 		"same":{"containers":[`+ctrJSON(digA, "/app")+`]},
 		"web":{"containers":[`+ctrJSON(digB, "/old")+`]}}}`)
@@ -155,6 +158,7 @@ func TestWorkloadApplyDryRunDiff(t *testing.T) {
 }
 
 func TestWorkloadApplyWrites(t *testing.T) {
+	t.Parallel()
 	live := mustParseAllowlist(t, `{"schema":"c8s.allowlist/v1"}`)
 	url, methods := servingAllowlistTA(t, live)
 	keyPath := writeOperatorKey(t, t.TempDir())
@@ -171,6 +175,7 @@ func TestWorkloadApplyWrites(t *testing.T) {
 }
 
 func TestWorkloadApplyFromStdinBareMap(t *testing.T) {
+	t.Parallel()
 	live := mustParseAllowlist(t, `{"schema":"c8s.allowlist/v1"}`)
 	url, _ := servingAllowlistTA(t, live)
 
@@ -186,6 +191,7 @@ func TestWorkloadApplyFromStdinBareMap(t *testing.T) {
 }
 
 func TestWorkloadApplyRejectsEmptyAndBadInput(t *testing.T) {
+	t.Parallel()
 	url, _ := servingTA(t, nil)
 
 	empty := writeFile(t, "empty.json", `{"schema":"c8s.allowlist/v1"}`)
@@ -215,6 +221,7 @@ func TestWorkloadApplyRejectsEmptyAndBadInput(t *testing.T) {
 // unconstrained entry for the same image — so apply checks against the live
 // document too.
 func TestWorkloadApplyRefusesEntryShadowedByLive(t *testing.T) {
+	t.Parallel()
 	live := mustParseAllowlist(t, `{"schema":"c8s.allowlist/v1","workloads":{
 		"app-aaaaaaaaaaaa":{"containers":[{"digest":"`+digA+`","command":{"policy":"any"},"args":{"policy":"any"},"mounts":{"policy":"any"}}]}}}`)
 	url, methods := servingAllowlistTA(t, live)
@@ -234,6 +241,7 @@ func TestWorkloadApplyRefusesEntryShadowedByLive(t *testing.T) {
 }
 
 func TestParseWorkloadEntriesBadEntry(t *testing.T) {
+	t.Parallel()
 	// Valid JSON map, but the entry body fails workload validation (no digest).
 	_, err := parseWorkloadEntries([]byte(`{"w1":{"containers":[{"command":{"policy":"any"},"args":{"policy":"any"}}]}}`))
 	if err == nil || !strings.Contains(err.Error(), `workload "w1"`) {
@@ -374,6 +382,7 @@ func savedEditPath(t *testing.T, stderr string) string {
 // Every named entry goes in one write, and an entry the command does not name
 // stays.
 func TestWorkloadDelete(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	keyPath, pub := newOperatorKeypair(t, dir, "op.key")
 	srv, ta := taTestServer(t, []*ecdsa.PublicKey{pub})
@@ -396,6 +405,7 @@ func TestWorkloadDelete(t *testing.T) {
 
 // A name the allowlist does not hold stops the whole delete before it writes.
 func TestWorkloadDeleteNotFound(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	keyPath, pub := newOperatorKeypair(t, dir, "op.key")
 	srv, ta := taTestServer(t, []*ecdsa.PublicKey{pub})
@@ -413,6 +423,7 @@ func TestWorkloadDeleteNotFound(t *testing.T) {
 // --- small helpers ---
 
 func TestSanitizeFileName(t *testing.T) {
+	t.Parallel()
 	if got := sanitizeFileName("web-1_A.b/..\\x y"); got != "web-1_A_b____x_y" {
 		t.Fatalf("sanitizeFileName = %q", got)
 	}
@@ -421,6 +432,7 @@ func TestSanitizeFileName(t *testing.T) {
 // Boundary characters of every allowed range must pass through untouched, and
 // their immediate ASCII neighbours must map to underscores.
 func TestSanitizeFileNameBoundaries(t *testing.T) {
+	t.Parallel()
 	if got := sanitizeFileName("azAZ09-_"); got != "azAZ09-_" {
 		t.Fatalf("in-range characters mangled: %q", got)
 	}
@@ -430,6 +442,7 @@ func TestSanitizeFileNameBoundaries(t *testing.T) {
 }
 
 func TestArgvPolicyName(t *testing.T) {
+	t.Parallel()
 	if got := argvPolicyName(pkgallowlist.ArgvPolicy{}); got != pkgallowlist.PolicyDeny {
 		t.Fatalf("empty policy = %q, want %q", got, pkgallowlist.PolicyDeny)
 	}
@@ -442,6 +455,7 @@ func TestArgvPolicyName(t *testing.T) {
 }
 
 func TestValidateRequiresURL(t *testing.T) {
+	t.Parallel()
 	_, _, err := runCmd("list")
 	if err == nil || !strings.Contains(err.Error(), "--url is required") {
 		t.Fatalf("expected a missing --url error, got %v", err)
@@ -449,6 +463,7 @@ func TestValidateRequiresURL(t *testing.T) {
 }
 
 func TestArgvSummary(t *testing.T) {
+	t.Parallel()
 	if got := argvSummary(pkgallowlist.ArgvPolicy{Policy: pkgallowlist.PolicyExact, Argv: []string{"/bin/sh", "-c"}}); got != "exact[/bin/sh -c]" {
 		t.Fatalf("exact summary = %q", got)
 	}
@@ -461,6 +476,7 @@ func TestArgvSummary(t *testing.T) {
 }
 
 func TestSecretsSummary(t *testing.T) {
+	t.Parallel()
 	if got := secretsSummary(&pkgallowlist.SecretsPolicy{Policy: pkgallowlist.PolicyAllow, Read: []string{"/a"}, Write: []string{"/b", "/c"}}); got != "allow(r=1,w=2)" {
 		t.Fatalf("allow summary = %q", got)
 	}
@@ -472,6 +488,7 @@ func TestSecretsSummary(t *testing.T) {
 // An entry stored before a rule refused it (exits without a pinned env) does
 // not block the delete that removes it, and a write that keeps it names it.
 func TestWorkloadDeleteEntryARuleNowRefuses(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	keyPath, pub := newOperatorKeypair(t, dir, "op.key")
 	srv, ta := taTestServer(t, []*ecdsa.PublicKey{pub})
@@ -501,6 +518,7 @@ func TestWorkloadDeleteEntryARuleNowRefuses(t *testing.T) {
 }
 
 func TestWriteTempFile(t *testing.T) {
+	t.Parallel()
 	backing := []byte(`{"a":1}!`)
 	payload := backing[:len(backing)-1]
 

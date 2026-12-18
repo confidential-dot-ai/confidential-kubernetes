@@ -15,6 +15,7 @@ const podInstance = "pcvm-5ac26a2af8d068221a3001879b991e7d95b620edc116e93c4ff7f9
 // A Pod CVM leaf carries no hardware evidence: it is accepted by its chain to
 // --mesh-ca alone, and refused without one or under another CA.
 func TestPodLeafEvidence(t *testing.T) {
+	t.Parallel()
 	leaf, caPath := caSignedLeaf(t, podInstance, serverAuthOnly)
 	pool, err := meshCAPool(caPath)
 	if err != nil {

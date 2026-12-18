@@ -71,6 +71,7 @@ func testPodCSR(t *testing.T) (string, *ecdsa.PublicKey) {
 // the canonical claims, and carries the claims to the Trust Authority in place of a sandbox
 // token and a top-level runtime extension list.
 func TestObtainPodCertificateBindsTheClaimsIntoTheQuote(t *testing.T) {
+	t.Parallel()
 	const certPEM = "-----BEGIN CERTIFICATE-----\npod\n-----END CERTIFICATE-----\n"
 	claims := testPodClaims(t)
 	canonical, err := claims.Canonical()
@@ -109,6 +110,7 @@ func TestObtainPodCertificateBindsTheClaimsIntoTheQuote(t *testing.T) {
 
 // Evidence from any platform but TDX ends the round before Trust Authority is asked.
 func TestObtainPodCertificateRefusesNonTDXEvidenceBeforeTA(t *testing.T) {
+	t.Parallel()
 	claims := testPodClaims(t)
 	csrPEM, _ := testPodCSR(t)
 	challenge := base64.StdEncoding.EncodeToString(make([]byte, 32))

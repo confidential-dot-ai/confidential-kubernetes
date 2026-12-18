@@ -14,6 +14,7 @@ var testClusterDNS = netip.MustParseAddr("10.53.0.10")
 var undialableDNS = netip.MustParseAddrPort("[fe80::1]:53")
 
 func TestClusterFirstDialerResolvesThroughTheClusterDNS(t *testing.T) {
+	t.Parallel()
 	ta := acceptOn(t, "127.0.0.1")
 	service := startClusterDNS(t, map[string][]netip.Addr{
 		"ta.private.": {netip.MustParseAddr("127.0.0.1")},
@@ -30,6 +31,7 @@ func TestClusterFirstDialerResolvesThroughTheClusterDNS(t *testing.T) {
 }
 
 func TestClusterFirstDialerTriesEveryAddressTheNameAnswers(t *testing.T) {
+	t.Parallel()
 	ta := acceptOn(t, "127.0.0.9")
 	service := startClusterDNS(t, map[string][]netip.Addr{
 		"ta.replicas.": {
@@ -49,6 +51,7 @@ func TestClusterFirstDialerTriesEveryAddressTheNameAnswers(t *testing.T) {
 }
 
 func TestClusterResolverFallsBackToTheNodeServer(t *testing.T) {
+	t.Parallel()
 	nodeServer := startClusterDNS(t, nil)
 
 	conn, err := clusterResolver(undialableDNS).Dial(t.Context(), "udp", nodeServer.String())

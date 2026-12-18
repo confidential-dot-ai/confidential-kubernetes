@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/attestclient"
@@ -391,55 +392,65 @@ func TestServedCAStale(t *testing.T) {
 
 // A renewed certificate under the bound CA key triggers an immediate renewal.
 func TestRenewLoopRenewsWhenTAMeshCAChanges(t *testing.T) {
-	ca := newTestCA(t)
-	caA := ca.pem(t)
-	caB := ca.issueSelf(t, 48*time.Hour).pem(t)
+	synctest.Test(t, func(t *testing.T) {
+		ca := newTestCA(t)
+		caA := ca.pem(t)
+		caB := ca.issueSelf(t, 48*time.Hour).pem(t)
 
-	var mu sync.Mutex
-	current := caA
-	url := startFakeCAServer(t, func() string {
-		mu.Lock()
-		defer mu.Unlock()
-		return current
-	})
+		var mu sync.Mutex
+		current := caA
+		taClient, policyClient := inMemoryClients(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/ca" {
+				http.NotFound(w, r)
+				return
+			}
+			mu.Lock()
+			pem := current
+			mu.Unlock()
+			_, _ = io.WriteString(w, pem)
+		}))
 
-	caPath := filepath.Join(t.TempDir(), "ca.pem")
-	if err := os.WriteFile(caPath, []byte(caA), 0644); err != nil {
-		t.Fatal(err)
-	}
-
-	attempts := stubObtainCert(t, ca, func(int) (time.Duration, error) { return time.Hour, nil })
-
-	cfg := unreachableRenewalConfig(t)
-	cfg.CAPath = caPath
-	cfg.CAWatchInterval = 10 * time.Millisecond
-
-	creds := publishedCredentials(t, ca, time.Hour)
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	done := make(chan error, 1)
-	go func() { done <- renewLoop(ctx, cfg, plaintextTAClient(url), plaintextPolicyClient(url), creds) }()
-
-	// A matching CA: many watch ticks must pass without a renewal.
-	time.Sleep(100 * time.Millisecond)
-	if got := attempts(); len(got) != 0 {
-		t.Fatalf("%d renewals while the CA matched, want 0", len(got))
-	}
-
-	mu.Lock()
-	current = caB
-	mu.Unlock()
-	waitForAttempts(t, attempts, 1)
-
-	cancel()
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("renewLoop returned %v, want nil on shutdown", err)
+		caPath := filepath.Join(t.TempDir(), "ca.pem")
+		if err := os.WriteFile(caPath, []byte(caA), 0644); err != nil {
+			t.Fatal(err)
 		}
-	case <-time.After(15 * time.Second):
-		t.Fatal("renewLoop did not shut down when the context was cancelled")
-	}
+
+		attempts := stubObtainCert(t, ca, func(int) (time.Duration, error) { return time.Hour, nil })
+
+		cfg := config{
+			RenewInterval:   time.Hour,
+			CAPath:          caPath,
+			CAWatchInterval: 10 * time.Millisecond,
+		}
+
+		creds := publishedCredentials(t, ca, time.Hour)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		done := make(chan error, 1)
+		go func() { done <- renewLoop(ctx, cfg, taClient, policyClient, creds) }()
+
+		// A matching CA: many watch ticks must pass without a renewal.
+		time.Sleep(100 * time.Millisecond)
+		synctest.Wait()
+		if got := attempts(); len(got) != 0 {
+			t.Fatalf("%d renewals while the CA matched, want 0", len(got))
+		}
+
+		mu.Lock()
+		current = caB
+		mu.Unlock()
+		waitForAttempts(t, attempts, 1)
+
+		cancel()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatalf("renewLoop returned %v, want nil on shutdown", err)
+			}
+		case <-time.After(15 * time.Second):
+			t.Fatal("renewLoop did not shut down when the context was cancelled")
+		}
+	})
 }
 
 // A generation whose leaf expires while every renewal fails is withdrawn, and
@@ -538,33 +549,37 @@ func TestRunRenewalLoopRetainsAValidGeneration(t *testing.T) {
 // seconds, not after a whole --unnamed-renew-interval, so the pod is named
 // soon after its main container starts.
 func TestRenewLoopPicksUpNameWithinSeconds(t *testing.T) {
-	ca := newTestCA(t)
-	attempts := stubObtainCertNaming(t, ca)
+	synctest.Test(t, func(t *testing.T) {
+		stubNoContainersVersion(t)
+		ca := newTestCA(t)
+		attempts := stubObtainCertNaming(t, ca)
 
-	cfg := config{
-		RenewInterval:        time.Hour,
-		UnnamedRenewInterval: 30 * time.Second,
-	}
-	creds := publishedCredentials(t, ca, time.Hour)
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	done := make(chan error, 1)
-	start := time.Now()
-	go func() {
-		done <- renewLoop(ctx, cfg, plaintextTAClient("http://127.0.0.1:1"), plaintextPolicyClient("http://127.0.0.1:1"), creds)
-	}()
+		cfg := config{
+			RenewInterval:        time.Hour,
+			UnnamedRenewInterval: 30 * time.Second,
+		}
+		creds := publishedCredentials(t, ca, time.Hour)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		done := make(chan error, 1)
+		start := time.Now()
+		go func() {
+			done <- renewLoop(ctx, cfg, plaintextTAClient("http://127.0.0.1:1"), plaintextPolicyClient("http://127.0.0.1:1"), creds)
+		}()
 
-	at := waitForAttempts(t, attempts, 1)
-	if gap := at[0].Sub(start); gap > 3*time.Second {
-		t.Fatalf("renewed the unnamed leaf %v after publication, want within 3s", gap)
-	}
-	// Named now: no further fast polls.
-	time.Sleep(3 * time.Second)
-	if n := len(attempts()); n != 1 {
-		t.Fatalf("%d renewals after the leaf was named, want 1", n)
-	}
-	cancel()
-	if err := <-done; err != nil {
-		t.Fatalf("renewLoop returned %v, want nil on shutdown", err)
-	}
+		at := waitForAttempts(t, attempts, 1)
+		if gap := at[0].Sub(start); gap > 3*time.Second {
+			t.Fatalf("renewed the unnamed leaf %v after publication, want within 3s", gap)
+		}
+		// Named now: no further fast polls.
+		time.Sleep(3 * time.Second)
+		synctest.Wait()
+		if n := len(attempts()); n != 1 {
+			t.Fatalf("%d renewals after the leaf was named, want 1", n)
+		}
+		cancel()
+		if err := <-done; err != nil {
+			t.Fatalf("renewLoop returned %v, want nil on shutdown", err)
+		}
+	})
 }

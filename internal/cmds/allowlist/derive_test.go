@@ -63,6 +63,7 @@ func runDeriveStderr(t *testing.T, stdin string, args ...string) (map[string]pkg
 }
 
 func TestDeriveCoversInitContainers(t *testing.T) {
+	t.Parallel()
 	got, err := runDerive(t, deployJSON(), "dynamo", "-", "--env=any")
 	if err != nil {
 		t.Fatalf("derive: %v", err)
@@ -83,6 +84,7 @@ func TestDeriveCoversInitContainers(t *testing.T) {
 }
 
 func TestDeriveArgvPolicies(t *testing.T) {
+	t.Parallel()
 	got, _ := runDerive(t, deployJSON(), "dynamo", "-", "--env=any")
 	w := got["dynamo"]
 
@@ -104,6 +106,7 @@ func TestDeriveArgvPolicies(t *testing.T) {
 }
 
 func TestDeriveSecretsOnlyWhenAsked(t *testing.T) {
+	t.Parallel()
 	got, _ := runDerive(t, deployJSON(), "dynamo", "-", "--env=any")
 	if got["dynamo"].Secrets != nil {
 		t.Errorf("secrets block emitted without --secret-read")
@@ -120,6 +123,7 @@ func TestDeriveSecretsOnlyWhenAsked(t *testing.T) {
 }
 
 func TestDeriveMountPolicies(t *testing.T) {
+	t.Parallel()
 	file := t.TempDir() + "/mounts.json"
 	data := `{"seed":{"policy":"deny"},"frontend":{"policy":"exact","rules":[{"destination":"/config","kind":"emptyDir"}]},"worker":{"policy":"deny"}}`
 	if err := os.WriteFile(file, []byte(data), 0600); err != nil {
@@ -135,6 +139,7 @@ func TestDeriveMountPolicies(t *testing.T) {
 }
 
 func TestDeriveMountShorthand(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"any", "deny"} {
 		got, err := runDerive(t, deployJSON(), "dynamo", "-", "--env=any", "--mounts="+mode)
 		if err != nil {
@@ -188,6 +193,7 @@ func TestDeriveMountShorthand(t *testing.T) {
 }
 
 func TestDeriveWarnsWhenNoMountPolicyIsGiven(t *testing.T) {
+	t.Parallel()
 	_, stderr, err := runDeriveStderr(t, deployJSON(), "dynamo", "-", "--env=any")
 	if err != nil {
 		t.Fatal(err)
@@ -204,6 +210,7 @@ func TestDeriveWarnsWhenNoMountPolicyIsGiven(t *testing.T) {
 }
 
 func TestDeriveAcceptsABarePod(t *testing.T) {
+	t.Parallel()
 	pod := `{"kind":"Pod","spec":{"containers":[{"name":"c","image":"` + testImage + `","command":["sleep","inf"]}]}}`
 	got, err := runDerive(t, pod, "p", "-", "--env=any")
 	if err != nil {
@@ -215,6 +222,7 @@ func TestDeriveAcceptsABarePod(t *testing.T) {
 }
 
 func TestDeriveRejectsUnpinnedImage(t *testing.T) {
+	t.Parallel()
 	bad := `{"kind":"Pod","spec":{"containers":[{"name":"c","image":"busybox:latest","command":["sh"]}]}}`
 	if _, err := runDerive(t, bad, "p", "-"); err == nil {
 		t.Fatal("accepted an image with no digest")
@@ -224,6 +232,7 @@ func TestDeriveRejectsUnpinnedImage(t *testing.T) {
 }
 
 func TestDeriveRejectsObjectWithoutContainers(t *testing.T) {
+	t.Parallel()
 	if _, err := runDerive(t, `{"kind":"ConfigMap","spec":{}}`, "x", "-"); err == nil {
 		t.Fatal("accepted an object with no pod spec")
 	} else if !strings.Contains(err.Error(), "carries no containers") {
@@ -267,6 +276,7 @@ func admittedPodJSON() string {
 }
 
 func TestDeriveDropsInjectedContainers(t *testing.T) {
+	t.Parallel()
 	got, stderr, err := runDeriveStderr(t, admittedPodJSON(), "app", "-", "--env=any")
 	if err != nil {
 		t.Fatalf("derive: %v", err)
@@ -291,6 +301,7 @@ func TestDeriveDropsInjectedContainers(t *testing.T) {
 // The policy files describe only the containers that survive the drop, so an
 // operator is never asked to write a mount policy for C8s's own sidecars.
 func TestDeriveDropsInjectedBeforePolicyFiles(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	mounts := dir + "/mounts.json"
 	if err := os.WriteFile(mounts, []byte(`{"seed":{"policy":"deny"},"app":{"policy":"deny"}}`), 0600); err != nil {
@@ -306,6 +317,7 @@ func TestDeriveDropsInjectedBeforePolicyFiles(t *testing.T) {
 }
 
 func TestDeriveRejectsPolicyForDroppedContainer(t *testing.T) {
+	t.Parallel()
 	file := t.TempDir() + "/mounts.json"
 	data := `{"seed":{"policy":"deny"},"app":{"policy":"deny"},"c8s-cert":{"policy":"deny"}}`
 	if err := os.WriteFile(file, []byte(data), 0600); err != nil {
@@ -323,6 +335,7 @@ func TestDeriveRejectsPolicyForDroppedContainer(t *testing.T) {
 // An input with nothing C8s injected is derived without a report, so the
 // message only appears when it says something.
 func TestDeriveReportsNothingWhenNothingIsDropped(t *testing.T) {
+	t.Parallel()
 	_, stderr, err := runDeriveStderr(t, deployJSON(), "dynamo", "-", "--env=any", "--mounts=any")
 	if err != nil {
 		t.Fatalf("derive: %v", err)
@@ -333,6 +346,7 @@ func TestDeriveReportsNothingWhenNothingIsDropped(t *testing.T) {
 }
 
 func TestDeriveWarnsAboutAContainerThatMayRunAsUIDZero(t *testing.T) {
+	t.Parallel()
 	nonzeroUID := map[string]any{"runAsUser": 1000}
 	rootUID := map[string]any{"runAsUser": 0}
 	nonRoot := map[string]any{"runAsNonRoot": true}
@@ -433,6 +447,7 @@ func podJSON(t *testing.T, pod, init, main map[string]any) string {
 }
 
 func TestDeriveRejectsEnvPolicyForUnknownContainer(t *testing.T) {
+	t.Parallel()
 	file := t.TempDir() + "/env.json"
 	if err := os.WriteFile(file, []byte(`{"seed":{"policy":"deny"},"frontend":{"policy":"any"},"worker":{"policy":"any"},"ghost":{"policy":"any"}}`), 0600); err != nil {
 		t.Fatal(err)
@@ -447,6 +462,7 @@ func TestDeriveRejectsEnvPolicyForUnknownContainer(t *testing.T) {
 }
 
 func TestDerivePreservesVerifiedFileKinds(t *testing.T) {
+	t.Parallel()
 	digest := strings.Repeat("b", 64)
 	for _, tc := range []struct {
 		kind   pkgallowlist.MountClass
@@ -474,6 +490,7 @@ func TestDerivePreservesVerifiedFileKinds(t *testing.T) {
 }
 
 func TestDeriveContainersResolvesImageArgv(t *testing.T) {
+	t.Parallel()
 	resolve := func(string) ([]string, []string, error) {
 		return []string{"/docker-entrypoint.sh"}, []string{"nginx", "-g", "daemon off;"}, nil
 	}
@@ -498,6 +515,7 @@ func TestDeriveContainersResolvesImageArgv(t *testing.T) {
 }
 
 func TestDeriveContainersNamesUnresolvableImage(t *testing.T) {
+	t.Parallel()
 	resolve := func(string) ([]string, []string, error) { return nil, nil, errors.New("registry unreachable") }
 	_, err := deriveContainers([]templateContainer{{Name: "app", Image: testImage}}, resolve)
 	if err == nil || !strings.Contains(err.Error(), `container "app" sets no command`) || !strings.Contains(err.Error(), "registry unreachable") {
@@ -509,6 +527,7 @@ func TestDeriveContainersNamesUnresolvableImage(t *testing.T) {
 // entry against the matcher: an image with only a Cmd runs that Cmd (or the
 // pod's args) as its whole argv, and only that argv is admitted.
 func TestDeriveContainersAdmitsArgvOfImageWithoutEntrypoint(t *testing.T) {
+	t.Parallel()
 	resolve := func(string) ([]string, []string, error) { return nil, []string{"/bin/bash"}, nil }
 	for _, tc := range []struct {
 		name string
@@ -542,6 +561,7 @@ func annotatedDeployJSON(annotations string) string {
 }
 
 func TestDeriveAddsInjectedMounts(t *testing.T) {
+	t.Parallel()
 	const withSecrets = `"confidential.ai/c8s-secrets": "db=/db/password"`
 	secrets := pkgallowlist.MountRule{Destination: "/run/c8s/secrets", Kind: pkgallowlist.MountEmptyDir}
 	config := pkgallowlist.MountRule{Destination: "/config", Kind: pkgallowlist.MountEmptyDir}

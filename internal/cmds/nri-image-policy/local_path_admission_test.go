@@ -9,6 +9,7 @@ import (
 )
 
 func TestRemovedLocalPathContainersDenied(t *testing.T) {
+	t.Parallel()
 	cfg, err := parseConfig([]byte(renderWorkerImagePolicy(t)))
 	if err != nil {
 		t.Fatal(err)

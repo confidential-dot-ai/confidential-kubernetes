@@ -211,6 +211,7 @@ func e2eNamedLeaf(t *testing.T, ca *issuer.CA, workload string) tls.Certificate 
 // backend it names. A substituted operator key set or a wrong Trust Authority pin applies
 // nothing.
 func TestRoutesEndToEnd(t *testing.T) {
+	t.Parallel()
 	measurement := bytes.Repeat([]byte{0x42}, 48)
 	stub := mockapi.New(t)
 	stub.SetVerdict(mockapi.PassingVerdict(hex.EncodeToString(measurement)))

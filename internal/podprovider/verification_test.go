@@ -34,6 +34,7 @@ func assertVerificationFailed(t *testing.T, r *Reconciler, pod *corev1.Pod) {
 }
 
 func TestVerificationDeadlineSurvivesRestartAndRejectsLateRecovery(t *testing.T) {
+	t.Parallel()
 	pod := fixturePod()
 	r, cloud := fixtureReconciler(t, pod)
 	now := time.Now()
@@ -77,6 +78,7 @@ func TestVerificationDeadlineSurvivesRestartAndRejectsLateRecovery(t *testing.T)
 }
 
 func TestLateOrCancelledVerifiedReplyCannotPublishReady(t *testing.T) {
+	t.Parallel()
 	for _, cancelled := range []bool{false, true} {
 		t.Run(map[bool]string{false: "deadline", true: "leader-cancelled"}[cancelled], func(t *testing.T) {
 			pod := fixturePod()
@@ -119,6 +121,7 @@ func TestLateOrCancelledVerifiedReplyCannotPublishReady(t *testing.T) {
 }
 
 func TestVerifiedPendingAndTransientRecoveryResetOnlyTheOutage(t *testing.T) {
+	t.Parallel()
 	pod := fixturePod()
 	r, cloud := fixtureReconciler(t, pod)
 	now := time.Now()
@@ -162,6 +165,7 @@ func TestVerifiedPendingAndTransientRecoveryResetOnlyTheOutage(t *testing.T) {
 }
 
 func TestVerificationStateWriteFailureCannotGrantReadinessOrDelete(t *testing.T) {
+	t.Parallel()
 	for _, outcome := range []string{"verified", "expired"} {
 		t.Run(outcome, func(t *testing.T) {
 			pod := fixturePod()
@@ -213,6 +217,7 @@ func TestVerificationStateWriteFailureCannotGrantReadinessOrDelete(t *testing.T)
 // A Cloud or node outage on a verified pod keeps its last status with
 // readiness unknown and starts no deadline; only the guest's own failures do.
 func TestDependencyOutageOnAVerifiedPodStartsNoDeadline(t *testing.T) {
+	t.Parallel()
 	for _, outage := range []string{"cloud", "cloud-bare-404", "cloud-bare-403", "node"} {
 		t.Run(outage, func(t *testing.T) {
 			pod := fixturePod()

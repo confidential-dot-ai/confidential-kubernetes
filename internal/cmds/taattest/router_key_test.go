@@ -213,6 +213,7 @@ func (s *Server) keyReplayLen() int {
 // statement of that handshake's transcript and no other's. Any other value
 // is refused before any key work.
 func TestAttestPQRouterKey(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name string
 		// value is the member's JSON value; empty leaves the member out.
@@ -530,6 +531,7 @@ func TestKeyRequestRefusals(t *testing.T) {
 // back to the sealing time, and one beyond the clock lead is clock_skew.
 // Neither is recorded.
 func TestKeyRequestTimestamps(t *testing.T) {
+	t.Parallel()
 	const margin = 5 * time.Second
 	tests := []struct {
 		name    string
@@ -742,6 +744,7 @@ func isRefusal(err error, code string) bool {
 // TestSessionIDNeverEqualsTheKeyID: a session ID drawn equal to the key ID is
 // drawn again.
 func TestSessionIDNeverEqualsTheKeyID(t *testing.T) {
+	t.Parallel()
 	srv, _, _ := newMeteredTestServer(t)
 	keyID := srv.routerKey.key.ID()
 	if !bytes.Equal(keyID[:replicaTagBytes], srv.tag[:]) {

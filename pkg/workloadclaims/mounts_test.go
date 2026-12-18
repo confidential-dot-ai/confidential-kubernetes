@@ -10,6 +10,7 @@ import (
 )
 
 func TestMountEvidenceAffectsContainerKey(t *testing.T) {
+	t.Parallel()
 	base := SandboxContainer{Digest: "sha256:" + strings.Repeat("a", 64), Argv: []string{"/app"}}
 	observedEmpty := base
 	observedEmpty.Mounts = []allowlist.ObservedMount{}
@@ -29,6 +30,7 @@ func TestMountEvidenceAffectsContainerKey(t *testing.T) {
 }
 
 func TestMountSourceStaysNodeLocal(t *testing.T) {
+	t.Parallel()
 	c := SandboxContainer{Mounts: []allowlist.ObservedMount{{Destination: "/config", Source: "/var/lib/kubelet/pods/private", Class: allowlist.MountData, Storage: allowlist.MountMemory}}}
 	b, err := json.Marshal(c)
 	if err != nil {
@@ -40,6 +42,7 @@ func TestMountSourceStaysNodeLocal(t *testing.T) {
 }
 
 func TestMountEvidenceJSONRoundTrip(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		input string
@@ -91,6 +94,7 @@ func TestMountEvidenceJSONRoundTrip(t *testing.T) {
 }
 
 func TestHostMountIdentityRoundTrip(t *testing.T) {
+	t.Parallel()
 	sourceDigest, err := allowlist.HostSourceDigest("/etc/service")
 	if err != nil {
 		t.Fatal(err)
@@ -125,6 +129,7 @@ func TestHostMountIdentityRoundTrip(t *testing.T) {
 }
 
 func TestContainerKeyDistinguishesMissingEnvironment(t *testing.T) {
+	t.Parallel()
 	missing := SandboxContainer{}
 	empty := SandboxContainer{Env: &allowlist.EnvObservation{}}
 	if missing.Key() == empty.Key() {
@@ -133,6 +138,7 @@ func TestContainerKeyDistinguishesMissingEnvironment(t *testing.T) {
 }
 
 func TestProvenanceSurvivesInventoryAndChangesIdentity(t *testing.T) {
+	t.Parallel()
 	mount := allowlist.ObservedMount{Destination: "/usr/bin/nvidia-smi", Class: allowlist.MountHost, ReadOnly: true, Provenance: allowlist.ProvenanceNodeRoot}
 	c := SandboxContainer{Mounts: []allowlist.ObservedMount{mount}}
 	encoded, err := json.Marshal(c)
@@ -154,6 +160,7 @@ func TestProvenanceSurvivesInventoryAndChangesIdentity(t *testing.T) {
 }
 
 func TestVerityDigestSurvivesInventoryAndChangesIdentity(t *testing.T) {
+	t.Parallel()
 	mount := allowlist.ObservedMount{Destination: "/usr/bin/tool", Class: allowlist.MountHost, ReadOnly: true, Provenance: allowlist.ProvenanceFSVerity, VerityDigest: strings.Repeat("b", 64)}
 	c := SandboxContainer{Mounts: []allowlist.ObservedMount{mount}}
 	encoded, err := json.Marshal(c)
@@ -177,6 +184,7 @@ func TestVerityDigestSurvivesInventoryAndChangesIdentity(t *testing.T) {
 }
 
 func TestVariableEvidenceRoundTrip(t *testing.T) {
+	t.Parallel()
 	observation, err := allowlist.ObserveEnv([]string{"MODE=production", "GPU_SERIAL=device-1"})
 	if err != nil {
 		t.Fatal(err)
@@ -198,6 +206,7 @@ func TestVariableEvidenceRoundTrip(t *testing.T) {
 // The aggregate digest fixes the per-variable digests, so they stay out of the
 // key that every inventory sort compares.
 func TestContainerKeyOmitsVariableDigests(t *testing.T) {
+	t.Parallel()
 	env, err := allowlist.ObserveEnv([]string{"MODE=production"})
 	if err != nil || env.VariableDigests == nil {
 		t.Fatalf("ObserveEnv() = %v, %v; want per-variable evidence", env, err)

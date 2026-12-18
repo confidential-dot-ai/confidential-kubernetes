@@ -69,6 +69,7 @@ func reissueWithSandboxID(t *testing.T, key *ecdsa.PrivateKey, sandboxID string)
 }
 
 func TestEvidenceFromCertReadsSandboxID(t *testing.T) {
+	t.Parallel()
 	const id = "8d9f6c2b1a0e"
 	ev, err := evidenceFromCert(attestedCert(t, id), "test", leafTrust{})
 	if err != nil {
@@ -97,6 +98,7 @@ func TestEvidenceFromCertReadsSandboxID(t *testing.T) {
 // The reported ID is always qualified by what authenticates it: unqualified it
 // would read as attested, which it is not.
 func TestApplySandboxPolicyReportsProvenance(t *testing.T) {
+	t.Parallel()
 	const id = "8d9f6c2b1a0e"
 	ev, err := evidenceFromCert(attestedCert(t, id), "test", leafTrust{})
 	if err != nil {
@@ -123,6 +125,7 @@ func TestApplySandboxPolicyReportsProvenance(t *testing.T) {
 // A self-signed leaf cannot satisfy --sandbox-id: it does not chain to the mesh
 // CA, and Trust Authority's signature is the only thing that vouches for the ID.
 func TestApplySandboxPolicySelfSignedFailsMeshCA(t *testing.T) {
+	t.Parallel()
 	const id = "8d9f6c2b1a0e"
 	cert := attestedCert(t, id)
 	ev, err := evidenceFromCert(cert, "test", leafTrust{})
@@ -166,6 +169,7 @@ func TestApplySandboxPolicySelfSignedFailsMeshCA(t *testing.T) {
 
 // A malformed sandbox-ID extension fails the verdict rather than being ignored.
 func TestApplySandboxPolicyUnparseableIDFailsClosed(t *testing.T) {
+	t.Parallel()
 	oc := Outcome{Verified: true}
 	applySandboxPolicy(&oc, config{}, &evidence{sandboxErr: errSandboxTest}, operatorKeysReport{}, &verifyPlan{}, measurementsReport{})
 	if oc.Verified {
@@ -247,6 +251,7 @@ func caSignedLeaf(t *testing.T, sandboxID string, usages []x509.ExtKeyUsage) (*x
 // With a mesh CA the leaf chains to, the pin holds and the note says the ID was
 // actually verified rather than merely reported.
 func TestApplySandboxPolicyVerifiedAgainstMeshCA(t *testing.T) {
+	t.Parallel()
 	const id = "8d9f6c2b1a0e"
 	leaf, caPath := caSignedLeaf(t, id, serverAuthOnly)
 	ev := &evidence{leaf: leaf, sandboxID: id}
@@ -285,6 +290,7 @@ func TestApplySandboxPolicyVerifiedAgainstMeshCA(t *testing.T) {
 // --mesh-ca authenticates a leaf the CA issued for serving TLS: the same CA
 // over a clientAuth-only leaf fails the chain check.
 func TestApplySandboxPolicyMeshCARequiresServerAuth(t *testing.T) {
+	t.Parallel()
 	const id = "8d9f6c2b1a0e"
 	leaf, caPath := caSignedLeaf(t, id, []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth})
 
@@ -304,6 +310,7 @@ func TestApplySandboxPolicyMeshCARequiresServerAuth(t *testing.T) {
 // accepts it; an expected sandbox ID does not, and the refusal says the ID is
 // missing rather than blaming the chain.
 func TestApplySandboxPolicyPinFailsChainedLeafWithNoSandboxID(t *testing.T) {
+	t.Parallel()
 	leaf, caPath := caSignedWorkloadLeaf(t, nil)
 	ev := &evidence{leaf: leaf}
 
@@ -328,6 +335,7 @@ func TestApplySandboxPolicyPinFailsChainedLeafWithNoSandboxID(t *testing.T) {
 // --mesh-ca asks a question; with no leaf to ask it of, that is an error rather
 // than a silently skipped check reported as success.
 func TestApplySandboxPolicyMeshCANeedsALeaf(t *testing.T) {
+	t.Parallel()
 	_, caPath := caSignedLeaf(t, "abc", serverAuthOnly)
 	cfg := config{meshCA: caPath}
 	oc := Outcome{Verified: true}
@@ -340,6 +348,7 @@ func TestApplySandboxPolicyMeshCANeedsALeaf(t *testing.T) {
 // --sandbox-id needs a leaf to read the ID from; evidence without one (a
 // discovery target) must fail the pin rather than skip it.
 func TestApplySandboxPolicyPinNeedsALeaf(t *testing.T) {
+	t.Parallel()
 	oc := Outcome{Verified: true}
 	applySandboxPolicy(&oc, config{sandboxID: "8d9f6c2b1a0e"}, &evidence{}, operatorKeysReport{}, &verifyPlan{}, measurementsReport{})
 	if oc.Verified {
@@ -354,6 +363,7 @@ func TestApplySandboxPolicyPinNeedsALeaf(t *testing.T) {
 // way that can fail must demote the verdict, and an unfetched list must say so
 // rather than compare against nothing.
 func TestApplySandboxPolicyOperatorKeys(t *testing.T) {
+	t.Parallel()
 	pubPEM, _ := operatorPubPEM(t)
 	keysPath := filepath.Join(t.TempDir(), "op.pub")
 	if err := os.WriteFile(keysPath, pubPEM, 0o600); err != nil {
@@ -403,6 +413,7 @@ func TestApplySandboxPolicyOperatorKeys(t *testing.T) {
 // --operator-keys was supplied, so a mistyped flag name leaves a run that
 // compared nothing looking exactly like one that compared and matched.
 func TestApplySandboxPolicyOperatorKeysVerdictDistinguishesPinning(t *testing.T) {
+	t.Parallel()
 	pubPEM, fp := operatorPubPEM(t)
 	keysPath := filepath.Join(t.TempDir(), "op.pub")
 	if err := os.WriteFile(keysPath, pubPEM, 0o600); err != nil {
@@ -437,6 +448,7 @@ func TestApplySandboxPolicyOperatorKeysVerdictDistinguishesPinning(t *testing.T)
 // Without keys to list there is nothing for an unpinned run to qualify: the
 // gather's own note (a 404, a skipped kind) already says why the set is absent.
 func TestApplySandboxPolicyOperatorKeysUnpinnedNeedsKeys(t *testing.T) {
+	t.Parallel()
 	oc := Outcome{Verified: true}
 	applySandboxPolicy(&oc, config{}, &evidence{}, operatorKeysReport{digest: []byte("empty-set")}, &verifyPlan{}, measurementsReport{})
 	if oc.OperatorKeysNote != "" {
@@ -448,6 +460,7 @@ func TestApplySandboxPolicyOperatorKeysUnpinnedNeedsKeys(t *testing.T) {
 // would compare the served set against a file the plan never validated, so a
 // bundle swapped mid-run would be judged in the verdict and not in the plan.
 func TestOperatorKeysAreReadOnce(t *testing.T) {
+	t.Parallel()
 	pubPEM, _ := operatorPubPEM(t)
 	keysPath := filepath.Join(t.TempDir(), "op.pub")
 	if err := os.WriteFile(keysPath, pubPEM, 0o600); err != nil {
@@ -479,6 +492,7 @@ func TestOperatorKeysAreReadOnce(t *testing.T) {
 // An unreadable or empty --mesh-ca bundle is a usage error rather than
 // "no CA supplied", which would silently downgrade the check.
 func TestMeshCABundleErrors(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 
 	missing := filepath.Join(dir, "absent.pem")
@@ -498,6 +512,7 @@ func TestMeshCABundleErrors(t *testing.T) {
 // The --mesh-ca bundle is read exactly once, in the plan. A second read would
 // check the leaf's chain against an anchor the plan never saw.
 func TestMeshCABundleIsReadOnce(t *testing.T) {
+	t.Parallel()
 	const id = "8d9f6c2b1a0e"
 	leaf, caPath := caSignedLeaf(t, id, serverAuthOnly)
 	cfg := config{sandboxID: id, meshCA: caPath}

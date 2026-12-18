@@ -22,6 +22,7 @@ import (
 )
 
 func TestB1WorkloadBackend(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	other := newCA(t, "other")
 	tests := []struct {
@@ -49,6 +50,7 @@ func TestB1WorkloadBackend(t *testing.T) {
 }
 
 func TestB1RequiresTLS13(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	web := startBackend(t, "web", issueLeaf(t, f.mesh, "web"), func(c *tls.Config) {
 		c.MinVersion = tls.VersionTLS12
@@ -64,6 +66,7 @@ func TestB1RequiresTLS13(t *testing.T) {
 }
 
 func TestB1PicksUpRotatedMeshCA(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	rotated := newCA(t, "mesh-2")
 	b := startBackend(t, "web", issueLeaf(t, rotated, "web"))
@@ -91,6 +94,7 @@ func TestB1PicksUpRotatedMeshCA(t *testing.T) {
 }
 
 func TestB3AddressBackend(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	external := newCA(t, "external")
 	b := startBackend(t, "admin", issueLeaf(t, external, "", "admin.ops.svc"), webPKI)
@@ -117,6 +121,7 @@ func TestB3AddressBackend(t *testing.T) {
 }
 
 func TestB4PresentsMeshLeaf(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	external := newCA(t, "external")
 	web := startBackend(t, "web", issueLeaf(t, f.mesh, "web"))
@@ -140,6 +145,7 @@ func TestB4PresentsMeshLeaf(t *testing.T) {
 }
 
 func TestB5NoFallback(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	good := startBackend(t, "good", issueLeaf(t, f.mesh, "web"))
 	bad := startBackend(t, "bad", issueLeaf(t, f.mesh, "impostor"))
@@ -156,6 +162,7 @@ func TestB5NoFallback(t *testing.T) {
 }
 
 func TestB6M4M5Paths(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	web := startBackend(t, "web", issueLeaf(t, f.mesh, "web"))
 	admin := startBackend(t, "admin", issueLeaf(t, f.mesh, "admin"))
@@ -197,6 +204,7 @@ func TestB6M4M5Paths(t *testing.T) {
 }
 
 func TestM1HostSelection(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	web := startBackend(t, "web", issueLeaf(t, f.mesh, "web"))
 	f.apply(t, simpleManifest(1, web.addr()))
@@ -218,6 +226,7 @@ func TestM1HostSelection(t *testing.T) {
 }
 
 func TestA7M1TunnelHost(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	web := startBackend(t, "web", issueLeaf(t, f.mesh, "web"))
 	admin := startBackend(t, "admin", issueLeaf(t, f.mesh, "admin"))
@@ -261,6 +270,7 @@ func TestA7M1TunnelHost(t *testing.T) {
 }
 
 func TestA7TunnelPaths(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	sealedHost := []types.HeaderField{{Name: "Host", Value: testHost}}
 	if resp, err := forwardAll(f.proxy, outerRequest(testHost), types.TunnelRequest{Method: http.MethodGet, Path: "/", Headers: sealedHost}, f.bound(t)); err != nil || resp.Status != http.StatusServiceUnavailable {
@@ -374,6 +384,7 @@ func forwardAll(p *Proxy, outer *http.Request, req types.TunnelRequest, bound Bi
 // TestForwardStreamsTheBody: Forward returns the head and the first part of
 // the body while the backend is still sending.
 func TestForwardStreamsTheBody(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	web := startBackend(t, "web", issueLeaf(t, f.mesh, "web"))
 	f.apply(t, simpleManifest(1, web.addr()))
@@ -399,6 +410,7 @@ func TestForwardStreamsTheBody(t *testing.T) {
 // TestForwardRefusesALargeResponseHead: a backend head over what the tunnel
 // reserves fails the exchange, which the tunnel seals as 502.
 func TestForwardRefusesALargeResponseHead(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	web := startBackend(t, "web", issueLeaf(t, f.mesh, "web"))
 	f.apply(t, simpleManifest(1, web.addr()))
@@ -413,6 +425,7 @@ func TestForwardRefusesALargeResponseHead(t *testing.T) {
 // http.NoBody, one the backend cuts short fails the read, and trailers are
 // dropped without the head announcing them.
 func TestForwardBodyEnds(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	web := startBackend(t, "web", issueLeaf(t, f.mesh, "web"))
 	f.apply(t, simpleManifest(1, web.addr()))
@@ -446,6 +459,7 @@ func TestForwardBodyEnds(t *testing.T) {
 }
 
 func TestA7TunnelSealedHeaders(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	web := startBackend(t, "web", issueLeaf(t, f.mesh, "web"))
 	f.apply(t, simpleManifest(1, web.addr()))
@@ -495,6 +509,7 @@ func TestA7TunnelSealedHeaders(t *testing.T) {
 // tunnelled requests from many clients at once, refuses the one it cannot
 // cover, and takes it once another releases.
 func TestAcquireAdmitsManyRequests(t *testing.T) {
+	t.Parallel()
 	const record = 1 << 10
 	p := NewProxy(ProxyConfig{})
 	want := DefaultTunnelBudget / TunnelReservation(record)
@@ -521,6 +536,7 @@ func TestAcquireAdmitsManyRequests(t *testing.T) {
 // TestAcquireChargesCopies ties the reservation to what a request holds:
 // three copies of its record and the buffers of its streamed response.
 func TestAcquireChargesCopies(t *testing.T) {
+	t.Parallel()
 	if got, want := TunnelReservation(MaxTunnelRecordBytes), int64(3*MaxTunnelRecordBytes+256<<10); got != want {
 		t.Fatalf("TunnelReservation(%d) = %d, want %d", MaxTunnelRecordBytes, got, want)
 	}
@@ -541,6 +557,7 @@ func TestAcquireChargesCopies(t *testing.T) {
 // TestAcquireBoundsOneClientsShare: one client holds at most a quarter of
 // the budget, so the others still get in.
 func TestAcquireBoundsOneClientsShare(t *testing.T) {
+	t.Parallel()
 	p := NewProxy(ProxyConfig{TunnelBudget: 8 * TunnelReservation(MaxTunnelRecordBytes)})
 	var releases []func()
 	for range 2 {
@@ -565,6 +582,7 @@ func TestAcquireBoundsOneClientsShare(t *testing.T) {
 // TestListenerDropsClientExporter: only the tunnel sets X-C8s-Exporter, which
 // TestA7TunnelSealedHeaders shows it forwarding.
 func TestListenerDropsClientExporter(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	web := startBackend(t, "web", issueLeaf(t, f.mesh, "web"))
 	f.apply(t, simpleManifest(1, web.addr()))
@@ -581,19 +599,29 @@ func TestListenerDropsClientExporter(t *testing.T) {
 	}
 }
 
-// slowReader hands out at most 32 KiB per Read, after a pause.
-type slowReader struct{ r io.Reader }
+// slowReader pauses after every 64 KiB so a 24 MiB response paces steadily
+// above the idle timeout regardless of how the OS chunks TCP reads.
+type slowReader struct {
+	r     io.Reader
+	since int
+	pause time.Duration
+}
 
-func (s slowReader) Read(p []byte) (int, error) {
-	time.Sleep(4 * time.Millisecond)
-	return s.r.Read(p[:min(len(p), 32<<10)])
+func (s *slowReader) Read(p []byte) (int, error) {
+	n, err := s.r.Read(p[:min(len(p), 64<<10)])
+	s.since += n
+	if s.since >= 64<<10 {
+		s.since -= 64 << 10
+		time.Sleep(s.pause)
+	}
+	return n, err
 }
 
 // TestListenerTimeoutIsIdle: the routing listener's timeout spares a client
 // that reads slower than the whole response could cross within it, and cuts
 // off one that stops reading.
 func TestListenerTimeoutIsIdle(t *testing.T) {
-	const timeout = time.Second
+	const timeout = 150 * time.Millisecond
 	f := newFixture(t)
 	f.proxy = NewProxy(ProxyConfig{State: f.state, Transports: f.transports, Bindings: newFakeBindings(nil), Timeout: timeout})
 	web := startBackend(t, "web", issueLeaf(t, f.mesh, "web"))
@@ -610,7 +638,7 @@ func TestListenerTimeoutIsIdle(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer resp.Body.Close()
-		n, err := io.Copy(io.Discard, slowReader{resp.Body})
+		n, err := io.Copy(io.Discard, &slowReader{r: resp.Body, pause: time.Millisecond})
 		if err != nil || n != bigBytes {
 			t.Fatalf("slow read of /big = %d bytes, %v, want %d bytes", n, err, bigBytes)
 		}
@@ -639,7 +667,7 @@ func TestListenerTimeoutIsIdle(t *testing.T) {
 // TestListenerUpgradeIsIdle: an upgraded connection carrying traffic outlives
 // the timeout, and one that goes quiet is closed after it.
 func TestListenerUpgradeIsIdle(t *testing.T) {
-	const timeout = 500 * time.Millisecond
+	const timeout = 150 * time.Millisecond
 	f := newFixture(t)
 	f.proxy = NewProxy(ProxyConfig{State: f.state, Transports: f.transports, Bindings: newFakeBindings(nil), Timeout: timeout})
 	web := startBackend(t, "web", issueLeaf(t, f.mesh, "web"))
@@ -681,6 +709,7 @@ func TestListenerUpgradeIsIdle(t *testing.T) {
 }
 
 func TestB8WorkloadBackendDigest(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	tests := []struct {
 		name     string
@@ -727,6 +756,7 @@ func TestB8WorkloadBackendDigest(t *testing.T) {
 // forwards to a stamped backend under any allowlist digest. A damaged router
 // stamp is never read as absence: the dial fails.
 func TestB9UnnamedRouter(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name string
 		leaf func(testing.TB, *fixture) tls.Certificate
@@ -801,6 +831,7 @@ func TestB9UnnamedRouter(t *testing.T) {
 // stamp retires the pools it filled while unstamped, and a later good leaf
 // counts as a change too.
 func TestB9DamagedStampRetiresPools(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	f.renew(t, issueLeaf(t, f.mesh, ""))
 	b := startBackend(t, "web", issueStampedLeaf(t, f.mesh, "web", digestOf(0x43)))
@@ -833,6 +864,7 @@ func TestB9DamagedStampRetiresPools(t *testing.T) {
 // TestExpiredRouterLeafRetiresPools: once a leaf a pooled connection
 // presented expires, every pool retires, address backends' too.
 func TestExpiredRouterLeafRetiresPools(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	web := startBackend(t, "web", issueLeaf(t, f.mesh, "web"))
 	f.apply(t, simpleManifest(1, web.addr()))
@@ -862,6 +894,7 @@ func TestExpiredRouterLeafRetiresPools(t *testing.T) {
 // another digest, the next poll retires the workload connection pooled under
 // the old one and keeps the address backend's.
 func TestB10RenewedRouterLeafRetiresPools(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	old := startBackend(t, "old", issueLeaf(t, f.mesh, "web"))
 	external := newCA(t, "external")
@@ -908,6 +941,7 @@ func TestB10RenewedRouterLeafRetiresPools(t *testing.T) {
 }
 
 func TestTunnelRequestValidation(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	web := startBackend(t, "web", issueLeaf(t, f.mesh, "web"))
 	f.apply(t, simpleManifest(1, web.addr()))

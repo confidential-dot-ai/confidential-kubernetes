@@ -36,6 +36,7 @@ func createAndStart(p *plugin, ctx context.Context, pod *api.PodSandbox, ctr *ap
 }
 
 func TestEnvAdmissionUsesFinalStartSpec(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name           string
 		initial, final []string
@@ -80,6 +81,7 @@ func TestEnvAdmissionUsesFinalStartSpec(t *testing.T) {
 }
 
 func TestIncompleteProcessIsNotEmptyEnv(t *testing.T) {
+	t.Parallel()
 	if containerEnv(&api.Container{}) != nil {
 		t.Fatal("missing OCI process looks like empty env")
 	}
@@ -90,6 +92,7 @@ func TestIncompleteProcessIsNotEmptyEnv(t *testing.T) {
 }
 
 func TestEnvCreationValidatorChecksCumulativeEdits(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		initial []string
@@ -160,6 +163,7 @@ func TestEnvCreationValidatorChecksCumulativeEdits(t *testing.T) {
 }
 
 func TestMountCreationValidatorChecksCumulativeEdits(t *testing.T) {
+	t.Parallel()
 	pod := makePod("default", "pod")
 	pod.Uid = "pod-a"
 	platform := &api.Mount{Source: kubeletRoot + "/pods/pod-a/etc-hosts", Destination: "/etc/hosts"}
@@ -223,6 +227,7 @@ func TestMountCreationValidatorChecksCumulativeEdits(t *testing.T) {
 }
 
 func TestMountCreationValidatorContainerdBaseline(t *testing.T) {
+	t.Parallel()
 	const (
 		root  = "/var/lib/containerd"
 		state = "/run/containerd"
@@ -254,6 +259,7 @@ func TestMountCreationValidatorContainerdBaseline(t *testing.T) {
 }
 
 func TestInventoryServesVariableEvidenceOnlyForMatchPolicies(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		policy string
@@ -292,6 +298,7 @@ func TestInventoryServesVariableEvidenceOnlyForMatchPolicies(t *testing.T) {
 // A container recorded before the plugin holds a match policy, as before Ready
 // or after a failed initial pull, is served its evidence once one applies.
 func TestInventoryServesEvidenceRecordedBeforeMatchPolicy(t *testing.T) {
+	t.Parallel()
 	p, store := newCachedPlugin(&config{Policy: policyConfig{Mode: ModeFailClosed}}, &allowlist.Allowlist{Schema: allowlist.Schema})
 	p.inventory = newAdmissionInventory(t.TempDir())
 	p.inventory.needsVariableEvidence = store.needsVariableEvidence
@@ -318,6 +325,7 @@ func TestInventoryServesEvidenceRecordedBeforeMatchPolicy(t *testing.T) {
 // container keeps its digests while stopped sidecars churn past the budget, and
 // is served them once the match policy applies.
 func TestInventoryKeepsRunningEvidenceUntilMatchPolicyApplies(t *testing.T) {
+	t.Parallel()
 	p, store := newCachedPlugin(&config{Policy: policyConfig{Mode: ModeFailClosed}}, &allowlist.Allowlist{Schema: allowlist.Schema})
 	p.inventory = newAdmissionInventory(t.TempDir())
 	p.inventory.needsVariableEvidence = store.needsVariableEvidence
@@ -396,6 +404,7 @@ func matchWorkloadAtLimits(t *testing.T, n int) ([]byte, [][]string) {
 // A workload the authoring check accepts keeps every container's evidence in a
 // fresh sandbox, so it matches; one container more is rejected.
 func TestMatchWorkloadAtEvidenceCeiling(t *testing.T) {
+	t.Parallel()
 	probe, err := allowlist.ObserveEnv(func() []string { _, envs := matchWorkloadAtLimits(t, 1); return envs[0] }())
 	if err != nil {
 		t.Fatal(err)
@@ -469,6 +478,7 @@ func sharedMatchWorkload(t *testing.T, n int) []byte {
 // the match size. A fresh sandbox of that many distinct large environments
 // keeps every record's evidence and matches.
 func TestSharedDigestMatchWorkloadAtEvidenceCeiling(t *testing.T) {
+	t.Parallel()
 	_, envs := matchWorkloadAtLimits(t, 1)
 	variant := func(value string) *allowlist.EnvObservation {
 		env := slices.Clone(envs[0])
@@ -512,6 +522,7 @@ func TestSharedDigestMatchWorkloadAtEvidenceCeiling(t *testing.T) {
 // A stopped or removed container is no longer running, so churning sidecar
 // variants lose their evidence before the live main container does.
 func TestInventoryEvictsExitedContainersEvidenceFirst(t *testing.T) {
+	t.Parallel()
 	_, envs := matchWorkloadAtLimits(t, 1)
 	observe := func(value string) *allowlist.EnvObservation {
 		env := slices.Clone(envs[0])
@@ -565,6 +576,7 @@ func TestInventoryEvictsExitedContainersEvidenceFirst(t *testing.T) {
 // Startup recovery records a container that exited before or during it as
 // exited, so it cannot outrank a live container for per-variable evidence.
 func TestStartupRecoveryRecordsExitedContainersAsExited(t *testing.T) {
+	t.Parallel()
 	_, envs := matchWorkloadAtLimits(t, 1)
 	variant := func(value string) []string {
 		env := slices.Clone(envs[0])
@@ -635,6 +647,7 @@ func TestStartupRecoveryRecordsExitedContainersAsExited(t *testing.T) {
 // A node that starts after publication logs only the initial pull, so the
 // match rollout must accept either message that applies a version.
 func TestMatchRolloutNamesEveryApplyLog(t *testing.T) {
+	t.Parallel()
 	doc, err := os.ReadFile("../../../docs/allowlist-and-capabilities.md")
 	if err != nil {
 		t.Fatal(err)
@@ -657,6 +670,7 @@ func TestMatchRolloutNamesEveryApplyLog(t *testing.T) {
 
 // The Pod endpoint's role comes from the mount set it finally launches with.
 func TestPodAdjustmentRoleComesFromTheFinalMountSet(t *testing.T) {
+	t.Parallel()
 	pod := meshPod("default", "pod", testNetNS)
 	pod.Uid = "runtime-uid"
 	source := kubeletRoot + "/pods/" + pod.Uid + "/volumes/" + emptyDirPlugin + "/" + podmesh.CertVolumeName
@@ -725,6 +739,7 @@ func TestPodAdjustmentRoleComesFromTheFinalMountSet(t *testing.T) {
 // the node service already running, then refuses a second node-service pod by
 // the rule.
 func TestASecondNodeServiceWaitsUntilTheRunningOneIsRecorded(t *testing.T) {
+	t.Parallel()
 	p := nodeServicePlugin(t, nil)
 	// Starting: Synchronize defers recording the containers that run.
 	p.ready.Store(false)

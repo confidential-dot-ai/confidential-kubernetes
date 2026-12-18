@@ -123,6 +123,7 @@ func (f *submissionTest) run(t *testing.T) error {
 }
 
 func TestSubmitPolicyExactRetryAndFloor(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"new", "held", "rotated with higher floor"} {
 		t.Run(name, func(t *testing.T) {
 			f := newSubmissionTest(t)
@@ -173,6 +174,7 @@ func TestSubmitPolicyExactRetryAndFloor(t *testing.T) {
 }
 
 func TestSubmitPolicyRefusesBeforePosting(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"cluster", "predecessor seq", "predecessor hash", "signature", "malformed"} {
 		t.Run(name, func(t *testing.T) {
 			f := newSubmissionTest(t)
@@ -205,6 +207,7 @@ func TestSubmitPolicyRefusesBeforePosting(t *testing.T) {
 }
 
 func TestSubmitPolicyUnconfirmedResponsesPreserveState(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{
 		"202", "500", "503", "409", "400", "lost", "record failure", "version",
 		"cluster", "seq", "hash", "malformed", "duplicate", "unknown", "trailing", "oversized",

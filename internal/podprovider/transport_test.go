@@ -19,6 +19,7 @@ import (
 )
 
 func TestCloudWireContractAndFailureRedaction(t *testing.T) {
+	t.Parallel()
 	cfg := fixtureConfig(t)
 	req, _, _, err := cfg.launch(fixturePod())
 	if err != nil {
@@ -82,6 +83,7 @@ func TestCloudWireContractAndFailureRedaction(t *testing.T) {
 }
 
 func TestCloudRefusesRedirect(t *testing.T) {
+	t.Parallel()
 	var followed atomic.Int32
 	destination := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { followed.Add(1); _, _ = io.WriteString(w, `{}`) }))
 	defer destination.Close()
@@ -102,6 +104,7 @@ func TestCloudRefusesRedirect(t *testing.T) {
 }
 
 func TestOwnedNodeRefusesReplacementAndPinsStatusPatch(t *testing.T) {
+	t.Parallel()
 	cfg := fixtureConfig(t)
 	node := nodeObject(cfg)
 	node.UID = "original-node"
@@ -152,6 +155,7 @@ func TestOwnedNodeRefusesReplacementAndPinsStatusPatch(t *testing.T) {
 }
 
 func TestCloudStartupOutageKeepsProviderRunnableAlive(t *testing.T) {
+	t.Parallel()
 	cfg := fixtureConfig(t)
 	node := nodeObject(cfg)
 	node.UID = "provider-node"

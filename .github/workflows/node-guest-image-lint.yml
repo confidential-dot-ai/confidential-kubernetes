@@ -84,6 +84,8 @@ jobs:
           path: confos
 
       - uses: ./.github/actions/setup-go-c8s
+        with:
+          build-cache: none
 
       - name: The worker image's kernel, runtime wrapper and unit ordering
         env:
@@ -130,6 +132,8 @@ jobs:
           persist-credentials: false
 
       - uses: ./.github/actions/setup-go-c8s
+        with:
+          build-cache: none
 
       - name: Check the baked containerd configuration's handlers
         run: make test-node-guest-image-containerd
@@ -165,6 +169,8 @@ jobs:
           bash .github/scripts/tests/test-ta-guest-image-invariants.sh
 
       - uses: ./.github/actions/setup-go-c8s
+        with:
+          build-cache: none
 
       - name: The unit's arguments are the ones `c8s ta` accepts
         # ci.yml is gated on Go paths, so a unit-only change reaches this

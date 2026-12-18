@@ -18,6 +18,7 @@ import (
 // The store credential is a kubeconfig cut down to data; anything that
 // runs a program, reads a file or skips TLS verification is refused.
 func TestKubeCredentialRefusesKubeconfigFeatures(t *testing.T) {
+	t.Parallel()
 	mesh, err := issuer.NewMeshCA("store-ca", time.Hour)
 	if err != nil {
 		t.Fatal(err)

@@ -34,6 +34,7 @@ func (s *Server) storedSession(id string) *establishedSession {
 // digests is refused, never routed with them dropped, whether or not they
 // include the bound one. The refusal records nothing and leaves the session.
 func TestStrictSessionRefusesNamedDigests(t *testing.T) {
+	t.Parallel()
 	rs := newRoutedServer(t)
 	rs.apply(t, 1, time.Hour)
 	holder, id := establishSession(t, rs.ts.URL, testNonce(t))
@@ -201,6 +202,7 @@ func TestSessionKindMismatch(t *testing.T) {
 // meaning false, and the bundle states it exactly for a following session.
 // Any other value is refused before any key work.
 func TestAttestPQFollowDigests(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name string
 		// value is the member's JSON value; empty leaves the member out.

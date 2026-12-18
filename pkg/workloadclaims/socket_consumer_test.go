@@ -3,6 +3,7 @@ package workloadclaims
 import "testing"
 
 func TestSocketConsumers(t *testing.T) {
+	t.Parallel()
 	for name, want := range map[string]bool{
 		CertContainerName:     true,
 		SecretContainerName:   true,

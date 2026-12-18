@@ -25,6 +25,7 @@ import (
 // plugin schema. A pod measures its images: the rewrite must keep the baked
 // workload_claims.socket_dir the measure.rtmr3 validation requires.
 func TestNodeImagePodRoleConfig_LoadsBaseAndPullAndEnforces(t *testing.T) {
+	t.Parallel()
 	root, assigned := podRoleInputs(t)
 	assigned.ClientDocument = []byte("\x00client document")
 	installPodRole(t, root, assigned)

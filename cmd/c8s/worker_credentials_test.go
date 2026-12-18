@@ -75,6 +75,7 @@ func signingClientset(t *testing.T, subject func(*x509.CertificateRequest) pkix.
 // earlier file, at the admin kubeconfig's cluster, whose key is the
 // certificate's; each request is approved as made and deleted once issued.
 func TestControllerKubeconfigsCarryTheirOwnCertificates(t *testing.T) {
+	t.Parallel()
 	client := signingClientset(t, func(r *x509.CertificateRequest) pkix.Name { return r.Subject })
 	cluster := &clientcmdapi.Cluster{Server: "https://127.0.0.1:6443", CertificateAuthorityData: []byte("ca")}
 	dir := filepath.Join(t.TempDir(), "credentials")
@@ -138,6 +139,7 @@ func TestControllerKubeconfigsCarryTheirOwnCertificates(t *testing.T) {
 
 // A certificate the signer issues to anyone but the user alone fails.
 func TestControllerCredentialsRefuseAnotherSubject(t *testing.T) {
+	t.Parallel()
 	client := signingClientset(t, func(r *x509.CertificateRequest) pkix.Name {
 		return pkix.Name{CommonName: r.Subject.CommonName, Organization: []string{"system:masters"}}
 	})
@@ -153,6 +155,7 @@ func TestControllerCredentialsRefuseAnotherSubject(t *testing.T) {
 
 // A certificate for another key fails.
 func TestCheckIssuedRefusesAnotherKey(t *testing.T) {
+	t.Parallel()
 	mine, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -172,6 +175,7 @@ func TestCheckIssuedRefusesAnotherKey(t *testing.T) {
 }
 
 func TestCheckIssuedValidatesFirstCertificateBlock(t *testing.T) {
+	t.Parallel()
 	mine, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -201,6 +205,7 @@ func TestCheckIssuedValidatesFirstCertificateBlock(t *testing.T) {
 
 // The admin kubeconfig's current cluster comes with its CA file inline.
 func TestKubeconfigClusterInlinesItsCA(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	ca := filepath.Join(dir, "ca.crt")
 	if err := os.WriteFile(ca, []byte("ca"), 0o600); err != nil {
@@ -234,6 +239,7 @@ func parseECKey(t *testing.T, data []byte) *ecdsa.PrivateKey {
 // A request replaced between its creation and approval is neither approved nor
 // deleted.
 func TestControllerCredentialsApproveOnlyTheirOwnRequest(t *testing.T) {
+	t.Parallel()
 	client := signingClientset(t, func(r *x509.CertificateRequest) pkix.Name { return r.Subject })
 	var deletes []metav1.DeleteOptions
 	client.PrependReactor("delete", "certificatesigningrequests", func(action k8stesting.Action) (bool, runtime.Object, error) {
@@ -263,6 +269,7 @@ func TestControllerCredentialsApproveOnlyTheirOwnRequest(t *testing.T) {
 // file only its owner reads, in the form the replicas' store accepts. A Secret
 // that is not that account's token is refused.
 func TestStoreKubeconfigIsACredentialTheStoreTakes(t *testing.T) {
+	t.Parallel()
 	secret := func(account string) *corev1.Secret {
 		return &corev1.Secret{
 			ObjectMeta: metav1.ObjectMeta{Name: cdsStoreTokenSecret, Namespace: cdsStoreNamespace, Annotations: map[string]string{corev1.ServiceAccountNameKey: account}},

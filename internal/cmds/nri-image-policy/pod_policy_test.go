@@ -19,6 +19,7 @@ func newPodPolicyPlugin(t *testing.T, registered bool) *plugin {
 }
 
 func TestApplyPodPolicy(t *testing.T) {
+	t.Parallel()
 	doc := &allowlist.Allowlist{}
 
 	for _, tc := range []struct {
@@ -69,6 +70,7 @@ func TestApplyPodPolicy(t *testing.T) {
 // through: it waits for admission, stales the issuance in flight and wakes the
 // broker, and a set still in force changes nothing.
 func TestEndPodSetsUnderAdmissionLock(t *testing.T) {
+	t.Parallel()
 	taTime := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
 	deadline := taTime.Add(time.Hour)
 	argv := []string{"/usr/local/bin/c8s", "armtls-mesh"}

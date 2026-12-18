@@ -96,6 +96,7 @@ func requireARMTLSExtension(t *testing.T, cert *x509.Certificate) {
 }
 
 func TestGenerateKeyPair(t *testing.T) {
+	t.Parallel()
 	key, reportData, err := GenerateKeyPair()
 	if err != nil {
 		t.Fatal(err)
@@ -115,6 +116,7 @@ func TestGenerateKeyPair(t *testing.T) {
 }
 
 func TestCreateAttestedCert(t *testing.T) {
+	t.Parallel()
 	_, _, cert := testAttestedCert(t, &CertOptions{
 		TTL:      1 * time.Hour,
 		DNSNames: []string{"test.local"},
@@ -131,6 +133,7 @@ func TestCreateAttestedCert(t *testing.T) {
 }
 
 func TestCreateAttestedCertDefaultOpts(t *testing.T) {
+	t.Parallel()
 	_, _, cert := testAttestedCert(t, nil)
 
 	actualDuration := cert.NotAfter.Sub(cert.NotBefore)
@@ -140,6 +143,7 @@ func TestCreateAttestedCertDefaultOpts(t *testing.T) {
 }
 
 func TestSentinelErrors(t *testing.T) {
+	t.Parallel()
 	t.Run("ErrNoAttestation", func(t *testing.T) {
 		// Certificate without armTLS extension.
 		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -170,6 +174,7 @@ func TestSentinelErrors(t *testing.T) {
 }
 
 func TestSNPMeasurementSizeConstant(t *testing.T) {
+	t.Parallel()
 	if SNPMeasurementSize != 48 {
 		t.Errorf("SNPMeasurementSize = %d, want 48", SNPMeasurementSize)
 	}
@@ -212,6 +217,7 @@ func embeddedAzureCert(t *testing.T) (*x509.Certificate, [64]byte) {
 }
 
 func TestVerifyCertEmbeddedAzureEvidenceUsesAttestationApi(t *testing.T) {
+	t.Parallel()
 	key, expectedReportData, err := GenerateKeyPair()
 	if err != nil {
 		t.Fatal(err)
@@ -280,6 +286,7 @@ func TestVerifyCertEmbeddedAzureEvidenceUsesAttestationApi(t *testing.T) {
 }
 
 func TestVerifyCertEmbeddedTDXEvidenceEnforcesMRTD(t *testing.T) {
+	t.Parallel()
 	cert, expectedReportData := embeddedEnvelopeCert(t, teetypes.PlatformTDX, json.RawMessage(`{"quote":"fake"}`))
 	mrtd := bytes.Repeat([]byte{0x42}, sha512.Size384)
 
@@ -351,6 +358,7 @@ func TestVerifyCertEmbeddedTDXEvidenceEnforcesMRTD(t *testing.T) {
 // gate and is forwarded to the attestation-api /verify endpoint, not rejected
 // as an unsupported TEE. (Evidence unwrapping is covered by the az-snp test.)
 func TestVerifyCertEmbeddedGcpSnpEvidenceUsesAttestationApi(t *testing.T) {
+	t.Parallel()
 	cert, _ := embeddedEnvelopeCert(t, teetypes.PlatformGcpSNP, json.RawMessage(`{"attestation_report":"fake"}`))
 
 	measurement := bytes.Repeat([]byte{0x42}, SNPMeasurementSize)
@@ -380,6 +388,7 @@ func TestVerifyCertEmbeddedGcpSnpEvidenceUsesAttestationApi(t *testing.T) {
 // error. A bug that flipped any of these to a "pass" would be silent
 // downgrade of the attestation policy.
 func TestVerifyCertEmbeddedAzureNegativePaths(t *testing.T) {
+	t.Parallel()
 	cert, _ := embeddedAzureCert(t)
 	measurement := bytes.Repeat([]byte{0x42}, SNPMeasurementSize)
 	allowedMeasurements := [][]byte{measurement}
@@ -498,7 +507,11 @@ func TestVerifyCertEmbeddedAzureNegativePaths(t *testing.T) {
 			Claims:          teetypes.Claims{LaunchDigest: hex.EncodeToString(measurement)},
 		}}
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			time.Sleep(200 * time.Millisecond)
+			select {
+			case <-r.Context().Done():
+				return
+			case <-time.After(200 * time.Millisecond):
+			}
 			_ = json.NewEncoder(w).Encode(slow)
 		}))
 		defer srv.Close()
@@ -583,6 +596,7 @@ func TestVerifyCertEmbeddedAzureNegativePaths(t *testing.T) {
 // envelope under the TDX TEE type, and the verifier binds the key through the
 // 48-byte vTPM nonce (like az-snp) while enforcing the MRTD as launch digest.
 func TestVerifyCertEmbeddedAzTdxEvidence(t *testing.T) {
+	t.Parallel()
 	cert, expectedReportData := embeddedEnvelopeCert(t, teetypes.PlatformAzTDX,
 		json.RawMessage(`{"hcl_report":"fake","td_quote":"fake","tpm_quote":{"message":"fake"}}`))
 	mrtd := bytes.Repeat([]byte{0x42}, sha512.Size384)
@@ -628,6 +642,7 @@ func TestVerifyCertEmbeddedAzTdxEvidence(t *testing.T) {
 // in-process verification, so without an AttestationApiURL the verifier must
 // fail closed rather than fall back.
 func TestVerifyCertBareSNPUsesAttestationApi(t *testing.T) {
+	t.Parallel()
 	key, att, cert := testAttestedCert(t, nil)
 	expectedReportData, err := ReportDataForKey(&key.PublicKey, nil)
 	if err != nil {
@@ -685,6 +700,7 @@ func TestVerifyCertBareSNPUsesAttestationApi(t *testing.T) {
 }
 
 func TestCheckPeerKeyTypeCurves(t *testing.T) {
+	t.Parallel()
 	makeCert := func(t *testing.T, curve elliptic.Curve) *x509.Certificate {
 		t.Helper()
 		key, err := ecdsa.GenerateKey(curve, rand.Reader)
@@ -723,6 +739,7 @@ func TestCheckPeerKeyTypeCurves(t *testing.T) {
 }
 
 func TestVerifyAttestationUnsupportedKey(t *testing.T) {
+	t.Parallel()
 	_, att := testKeyAndAttestation(t)
 	stub := mockapi.New(t)
 
@@ -733,6 +750,7 @@ func TestVerifyAttestationUnsupportedKey(t *testing.T) {
 }
 
 func TestVerifyResultPlatformInfo(t *testing.T) {
+	t.Parallel()
 	measurement := bytes.Repeat([]byte{0x42}, SNPMeasurementSize)
 	newPolicy := func(url string) *VerifyPolicy {
 		return &VerifyPolicy{AttestationApiURL: url, Policy: remote.Policy{Measurements: [][]byte{measurement}}}

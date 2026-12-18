@@ -29,6 +29,7 @@ func getPublication(t *testing.T, srv *Server) (*http.Response, []byte) {
 }
 
 func TestE4RoutePublication(t *testing.T) {
+	t.Parallel()
 	state := routing.NewState(routing.StateConfig{MeshCAs: noMeshCAs})
 	newServer := func(publish bool) *Server {
 		return NewServer(Config{Routes: testRouter{State: state, backendFunc: echoBackend}, PublishRoutes: publish, Bindings: NewBindings()})

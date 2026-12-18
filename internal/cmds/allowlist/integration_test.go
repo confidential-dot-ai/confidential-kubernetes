@@ -202,6 +202,7 @@ func taTestServer(t *testing.T, pinned []*ecdsa.PublicKey) (*httptest.Server, *f
 // real verifier. It proves the operator token the client mints is accepted
 // (signature under the pinned key + body binding) and the replace lands.
 func TestUploadEndToEndWithPinnedKey(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	keyPath, pub := newOperatorKeypair(t, dir, "op.key")
 	srv, ta := taTestServer(t, []*ecdsa.PublicKey{pub})
@@ -220,6 +221,7 @@ func TestUploadEndToEndWithPinnedKey(t *testing.T) {
 // TestUploadRejectedWhenKeyNotPinned proves the auth boundary: an operator key
 // whose public half Trust Authority has not pinned is rejected, and the store is untouched.
 func TestUploadRejectedWhenKeyNotPinned(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	_, pinnedPub := newOperatorKeypair(t, dir, "pinned.key") // pinned on the Trust Authority
 	unpinnedKeyPath, _ := newOperatorKeypair(t, dir, "unpinned.key")
@@ -238,6 +240,7 @@ func TestUploadRejectedWhenKeyNotPinned(t *testing.T) {
 // verifier: apply a workload entry, then read it back via 'workload get'
 // and from the store. The write's body binding is the fragile path.
 func TestWorkloadApplyGetRoundTrip(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	keyPath, pub := newOperatorKeypair(t, dir, "op.key")
 	srv, ta := taTestServer(t, []*ecdsa.PublicKey{pub})
@@ -283,6 +286,7 @@ func TestWorkloadApplyGetRoundTrip(t *testing.T) {
 }
 
 func TestVerifiedExecutableWritesRemainAuthorized(t *testing.T) {
+	t.Parallel()
 	for _, command := range []string{"upload", "apply"} {
 		for _, mode := range []string{"node-root", "fs-verity", "path only", "unpinned operator key"} {
 			t.Run(command+"/"+mode, func(t *testing.T) {

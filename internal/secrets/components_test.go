@@ -49,6 +49,7 @@ func reportedSidecar(digest, role, argv0 string) workloadclaims.SandboxContainer
 // Release runs on the same membership issuance does: a pod whose component
 // containers come from two sets is on neither, and its secret is refused.
 func TestSecretRefusedWhenComponentContainersMixSets(t *testing.T) {
+	t.Parallel()
 	hn := newHarness(t)
 	al, err := hn.h.Policy.Allowlist()
 	if err != nil {
@@ -87,6 +88,7 @@ func TestSecretRefusedWhenComponentContainersMixSets(t *testing.T) {
 // A pod whose component set has ended gets no secret: its sidecars are listed
 // by no entry in force, whatever its workload containers match.
 func TestSecretRefusedWhenTheComponentSetHasEnded(t *testing.T) {
+	t.Parallel()
 	hn := newHarness(t)
 	al, err := hn.h.Policy.Allowlist()
 	if err != nil {
@@ -121,6 +123,7 @@ func TestSecretRefusedWhenTheComponentSetHasEnded(t *testing.T) {
 // A grant decided under a retiring set ends with it: a request still being
 // answered at the deadline asks again, and a create stores and charges nothing.
 func TestGrantEndsWithTheRetiringSetItWasDecidedUnder(t *testing.T) {
+	t.Parallel()
 	const never = 1 << 30
 	for name, tc := range map[string]struct {
 		method string
@@ -183,6 +186,7 @@ func TestGrantEndsWithTheRetiringSetItWasDecidedUnder(t *testing.T) {
 // Release refuses a pod on an ended set, though a set in force lists its
 // sidecar's image under another launch.
 func TestSecretRefusedOnAnEndedSetsLaunch(t *testing.T) {
+	t.Parallel()
 	hn := newHarness(t)
 	al, err := hn.h.Policy.Allowlist()
 	if err != nil {

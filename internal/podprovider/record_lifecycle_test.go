@@ -40,6 +40,7 @@ func editRecord(t *testing.T, r *Reconciler, pod *corev1.Pod, edit func(*record)
 }
 
 func TestPodWhoseInstanceDestructionIsDecidedIsNeverRunAgain(t *testing.T) {
+	t.Parallel()
 	for name, decide := range decidedDestructions {
 		t.Run(name, func(t *testing.T) {
 			pod := fixturePod()
@@ -69,6 +70,7 @@ func TestPodWhoseInstanceDestructionIsDecidedIsNeverRunAgain(t *testing.T) {
 }
 
 func TestDeletionDoesNotWaitOnceTheInstanceDestructionIsDecided(t *testing.T) {
+	t.Parallel()
 	for name, decide := range decidedDestructions {
 		t.Run(name, func(t *testing.T) {
 			pod := fixturePod()
@@ -89,6 +91,7 @@ func TestDeletionDoesNotWaitOnceTheInstanceDestructionIsDecided(t *testing.T) {
 }
 
 func TestPodWhoseInstanceDestructionIsDecidedIsCleanedUpWhileItsVirtualNodeIsUnavailable(t *testing.T) {
+	t.Parallel()
 	for name, decide := range decidedDestructions {
 		t.Run(name, func(t *testing.T) {
 			pod := fixturePod()
@@ -111,6 +114,7 @@ func TestPodWhoseInstanceDestructionIsDecidedIsCleanedUpWhileItsVirtualNodeIsUna
 }
 
 func TestRecordThatAppearsBetweenTwoReadsIsNotRunAgain(t *testing.T) {
+	t.Parallel()
 	for name, decide := range decidedDestructions {
 		t.Run(name, func(t *testing.T) {
 			pod := fixturePod()
