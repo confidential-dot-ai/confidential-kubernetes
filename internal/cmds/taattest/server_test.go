@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -664,6 +665,7 @@ func TestTunnelSealsRefusals(t *testing.T) {
 		refused    func(t *testing.T, srv *Server, ts *httptest.Server, h *overenc.Holder, sessionID string) *overenc.SealedRequest
 		wantStatus int
 		wantCode   string
+		wantReason string
 	}{
 		{
 			name: "plaintext is not a request envelope",
@@ -676,6 +678,7 @@ func TestTunnelSealsRefusals(t *testing.T) {
 			},
 			wantStatus: http.StatusBadRequest,
 			wantCode:   types.ErrorCodeChannelError,
+			wantReason: "malformed_request",
 		},
 		{
 			name: "replayed",
@@ -688,6 +691,7 @@ func TestTunnelSealsRefusals(t *testing.T) {
 			},
 			wantStatus: http.StatusBadRequest,
 			wantCode:   types.ErrorCodeRequestReplayed,
+			wantReason: "request_replayed",
 		},
 		{
 			name: "timestamp a window behind the newest",
@@ -704,6 +708,7 @@ func TestTunnelSealsRefusals(t *testing.T) {
 			},
 			wantStatus: http.StatusBadRequest,
 			wantCode:   types.ErrorCodeRequestExpired,
+			wantReason: "request_expired",
 		},
 		{
 			name: "replay window full",
@@ -718,6 +723,7 @@ func TestTunnelSealsRefusals(t *testing.T) {
 			},
 			wantStatus: http.StatusServiceUnavailable,
 			wantCode:   types.ErrorCodeTunnelBusy,
+			wantReason: "replay_window_full",
 		},
 	}
 	for _, tc := range tests {
@@ -728,6 +734,10 @@ func TestTunnelSealsRefusals(t *testing.T) {
 			_, refusal := sendSealed(t, ts.URL, sessionID, sealed)
 			if refusal == nil || refusal.Status != tc.wantStatus || refusal.Code != tc.wantCode {
 				t.Fatalf("refusal = %v, want %d %s", refusal, tc.wantStatus, tc.wantCode)
+			}
+			want := map[string]float64{refusalSeries("session", tc.wantReason): 1}
+			if got := refusalsCounted(t, srv); !maps.Equal(got, want) {
+				t.Errorf("refusals counted = %v, want %v", got, want)
 			}
 		})
 	}
@@ -747,6 +757,9 @@ func TestTunnelRefusesAClockSkewedRequest(t *testing.T) {
 	_, refusal := sendSealed(t, ts.URL, sessionID, sealTunnelRequest(t, holder, types.TunnelRequest{Method: "GET", Path: "/"}))
 	if refusal == nil || refusal.Status != http.StatusBadRequest || refusal.Code != types.ErrorCodeClockSkew || refusal.Time != uint64(service.Unix()) {
 		t.Fatalf("refusal = %+v, want 400 %s with time %d", refusal, types.ErrorCodeClockSkew, service.Unix())
+	}
+	if got, want := refusalsCounted(t, srv), map[string]float64{refusalSeries("session", "clock_skew"): 1}; !maps.Equal(got, want) {
+		t.Errorf("refusals counted = %v, want %v", got, want)
 	}
 	srv.mu.Lock()
 	// Behind the window had the refused timestamp raised it.

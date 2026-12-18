@@ -61,8 +61,9 @@ func TestRouterNginxProxyProtocolListeners(t *testing.T) {
 		}
 	}
 
-	if got := serverRefusals(t, conf); !slices.Equal(got, []bool{true, true}) {
-		t.Errorf("servers open with the 444 refusal = %v, want both", got)
+	// The loopback stub_status server takes no PROXY header to refuse.
+	if got := serverRefusals(t, conf); !slices.Equal(got, []bool{true, true, false}) {
+		t.Errorf("servers open with the 444 refusal = %v, want the two public ones", got)
 	}
 }
 
