@@ -10,7 +10,7 @@ changes from the commit history between their tags.
 ## [Unreleased]
 
 ### Changed
-- Wire change: when an attest-pq request asks for the router key, the
+- **Breaking:** when an attest-pq request asks for the router key, the
   handshake's transcript, and so its report data, also commits the key ID and
   encapsulation key
   ([docs/routes-evidence.md](docs/routes-evidence.md#transcripts)). A
