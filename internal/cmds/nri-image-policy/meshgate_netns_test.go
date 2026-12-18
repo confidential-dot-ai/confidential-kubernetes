@@ -83,11 +83,13 @@ func sandboxPod(t *testing.T, namespace, name string) *api.PodSandbox {
 	return pod
 }
 
+// These tests stay serial: installing a ruleset switches network namespace,
+// which another test reading /proc/self/ns/net would see.
+
 // The ruleset is installed into the pod's own namespace only when the path the
 // runtime reports is proven to be that sandbox's: anything else would protect
 // a namespace that carries none of the pod's traffic.
 func TestProveSandboxNamespaceInTheNamespace(t *testing.T) {
-	t.Parallel()
 	pid := sandboxProcess(t)
 	other := sandboxProcess(t)
 	regular := t.TempDir() + "/not-a-namespace"
@@ -130,7 +132,6 @@ func TestProveSandboxNamespaceInTheNamespace(t *testing.T) {
 // even while it exists: the rules of another namespace say nothing about this
 // pod.
 func TestVerifyRejectsAReplacedNamespaceInTheNamespace(t *testing.T) {
-	t.Parallel()
 	pid := sandboxProcess(t)
 	other := sandboxProcess(t)
 	proven, err := proveSandboxNamespace(sandboxNetNSPath(pid), pid)
@@ -152,7 +153,6 @@ func TestVerifyRejectsAReplacedNamespaceInTheNamespace(t *testing.T) {
 // an assertion needs the live ruleset, and a namespace that is gone refuses
 // everything.
 func TestProtectAndGateAPodInTheNamespace(t *testing.T) {
-	t.Parallel()
 	pod := sandboxPod(t, "default", "pod")
 	gate := newMeshGate(*meshRoles(), discardLogger())
 
@@ -232,7 +232,6 @@ func verifierGate() *meshGate {
 // whose verifier its ruleset admits, so recovery reads back a ruleset the
 // measured document alone does not describe.
 func TestRecoverAProtectedPodInTheNamespace(t *testing.T) {
-	t.Parallel()
 	pod := sandboxPod(t, "default", "pod")
 	before := verifierGate()
 	if err := before.protect(pod); err != nil {
@@ -354,7 +353,6 @@ func TestRecoverAPodHoldingExitsInTheNamespace(t *testing.T) {
 // A sandbox that started before this enforcer connected holds no pod ruleset:
 // recovery refuses it, stops nothing, and deletes the pod.
 func TestRecoveryRefusesAPrePluginSandboxInTheNamespace(t *testing.T) {
-	t.Parallel()
 	pod := sandboxPod(t, "default", "pod")
 	pod.Uid = refusedPodUID
 	p, logs, killed, deleted := prePluginPlugin()
@@ -375,7 +373,6 @@ func TestRecoveryRefusesAPrePluginSandboxInTheNamespace(t *testing.T) {
 // A container's network namespace is matched to the sandbox's by kernel
 // identity, not path; a different namespace is refused.
 func TestRecoverMatchesTheSandboxNamespaceByIdentity(t *testing.T) {
-	t.Parallel()
 	requireNetNS(t)
 	// The test's own namespace, named two ways.
 	proven, err := namespaceFile("/proc/self/ns/net")
@@ -418,7 +415,6 @@ func TestRecoverMatchesTheSandboxNamespaceByIdentity(t *testing.T) {
 }
 
 func TestExpiredComponentSetRecoveryInTheNamespace(t *testing.T) {
-	t.Parallel()
 	taTime := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
 	deadline := taTime.Add(time.Hour)
 	p, _ := componentSetPlugin(t, func() time.Time { return taTime }, componentBase(), retiringDocument(t, deadline))
