@@ -796,6 +796,65 @@ func TestEvidenceFromEndpointJSON(t *testing.T) {
 	})
 }
 
+// TestEvidenceFromEndpointJSONRouterKey: a response carrying a router key is
+// verified against the transcript that commits the key; a response whose key
+// ID or key was replaced fails the identity proof, and so the report data.
+func TestEvidenceFromEndpointJSONRouterKey(t *testing.T) {
+	nonce := bytes.Repeat([]byte{0x07}, nonceSize)
+	report := bytes.Repeat([]byte{0x01}, 64)
+	sess := fakeSession(0x02)
+	id := mintEndpointIdentity(t)
+	keyID, routerEK := bytes.Repeat([]byte{0x0a}, overenc.KeyIDBytes), bytes.Repeat([]byte{0x0b}, overenc.XWingEKBytes)
+	erd, err := overenc.RouterKeyTranscriptHash("ta", sess.ek, sess.ct, sess.sid, nonce, id.leaf.Raw, id.ca.Raw, testRouteDigest, keyID, routerEK)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b64u := base64.RawURLEncoding.EncodeToString
+	// withKey rebuilds the response with the router key keyID, ek and an
+	// identity proof over the transcript committing keyID and routerEK.
+	withKey := func(t *testing.T, keyID, ek []byte) []byte {
+		t.Helper()
+		var obj map[string]any
+		if err := json.Unmarshal(buildEndpointJSON(t, id, nonce, report, []byte("vcek"), sess), &obj); err != nil {
+			t.Fatal(err)
+		}
+		obj["identity_proof"] = id.proofJSON(t, erd)
+		obj["router_key"] = map[string]any{"key_id": b64u(keyID), "xwing_ek": b64u(ek), "proof": b64u([]byte("proof"))}
+		data, err := json.Marshal(obj)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+
+	ev, err := evidenceFromEndpointJSON(withKey(t, keyID, routerEK), nonce, sess.ek, testRoute, "test")
+	if err != nil {
+		t.Fatalf("evidenceFromEndpointJSON(router key) = %v, want nil", err)
+	}
+	if !bytes.Equal(ev.erd, erd) || bytes.Equal(ev.erd, id.transcript(t, nonce, sess)) {
+		t.Fatalf("erd = %x, want the router key transcript %x", ev.erd, erd)
+	}
+
+	for _, tt := range []struct {
+		name      string
+		keyID, ek []byte
+	}{
+		{name: "another key ID", keyID: bytes.Repeat([]byte{0x0c}, overenc.KeyIDBytes), ek: routerEK},
+		{name: "another key", keyID: keyID, ek: bytes.Repeat([]byte{0x0d}, overenc.XWingEKBytes)},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if _, err := evidenceFromEndpointJSON(withKey(t, tt.keyID, tt.ek), nil, nil, testRoute, "file"); err == nil || !isSecurityError(err) {
+				t.Fatalf("evidenceFromEndpointJSON(%s) = %v, want a security error", tt.name, err)
+			}
+		})
+	}
+	t.Run("short key ID", func(t *testing.T) {
+		if _, err := evidenceFromEndpointJSON(withKey(t, keyID[1:], routerEK), nil, nil, testRoute, "file"); err == nil || !strings.Contains(err.Error(), "key id") {
+			t.Fatalf("evidenceFromEndpointJSON(short key ID) = %v, want a key id size error", err)
+		}
+	})
+}
+
 // TestEvidenceFromEndpointJSON_RealShape feeds a literal JSON document in the
 // exact shape the attestation endpoint emits (per c8s-verify-js PROTOCOL.md),
 // rather than one built from this package's own structs — so a renamed or

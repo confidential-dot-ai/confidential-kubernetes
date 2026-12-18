@@ -159,6 +159,9 @@ type attestationResponse struct {
 	// RouteDigest is informational: resolveRoute only selects or rejects on it.
 	RouteDigest      string   `json:"route_digest"`
 	MeasuredPolicies []string `json:"measured_policies,omitempty"`
+	// RouterKey is present when the handshake asked for the router key,
+	// which its transcript then commits.
+	RouterKey *types.RouterKey `json:"router_key,omitempty"`
 }
 
 // leafTrust is what a caller can offer to authenticate a leaf body that is
@@ -458,7 +461,7 @@ func evidenceFromEndpointJSON(data, expectNonce, expectEK []byte, route *boundRo
 	// The transcript rejects wrong-size keys and nonces: report_data framing is
 	// length-prefixed, so a wrong-size field can never reproduce the served
 	// hash — refuse it here instead of failing report-data match downstream.
-	erd, err := overenc.IdentityTranscriptHash(r.FrontDoorMode, xwingEK, xwingCT, sessionID, nonce, leaf.Raw, ca.Raw, route.digest)
+	erd, err := identityTranscript(&r, xwingEK, xwingCT, sessionID, nonce, leaf, ca, route.digest)
 	if err != nil {
 		return nil, fmt.Errorf("compute identity transcript: %w", err)
 	}
@@ -480,6 +483,10 @@ func evidenceFromEndpointJSON(data, expectNonce, expectEK []byte, route *boundRo
 	// --mesh-ca / --workload enforce them downstream exactly as in cert modes.
 	sandboxID, sandboxErr := armtls.SandboxIDFromCert(leaf)
 	workload, workloadErr := armtls.MatchedWorkloadFromCert(leaf)
+	bindingNote := "REPORTDATA binds the identity transcript: front-door mode + session keys + nonce + the exact mesh leaf and its transcript-committed issuing CA + the route digest (leaf proof of possession verified)"
+	if r.RouterKey != nil {
+		bindingNote = "REPORTDATA binds the identity transcript: front-door mode + session keys + nonce + the exact mesh leaf and its transcript-committed issuing CA + the route digest + the router key (leaf proof of possession verified)"
+	}
 	return &evidence{
 		platform:         platformOrDefault(r.Platform),
 		rawEvidence:      r.Evidence,
@@ -487,7 +494,7 @@ func evidenceFromEndpointJSON(data, expectNonce, expectEK []byte, route *boundRo
 		fresh:            fresh,
 		measured:         r.MeasuredPolicies,
 		source:           source,
-		bindingNote:      "REPORTDATA binds the identity transcript: front-door mode + session keys + nonce + the exact mesh leaf and its transcript-committed issuing CA + the route digest (leaf proof of possession verified)",
+		bindingNote:      bindingNote,
 		leaf:             leaf,
 		leafChainDerived: true,
 		frontDoor:        frontDoorNone,
@@ -497,6 +504,23 @@ func evidenceFromEndpointJSON(data, expectNonce, expectEK []byte, route *boundRo
 		workloadErr:      workloadErr,
 		route:            route,
 	}, nil
+}
+
+// identityTranscript is the transcript r's handshake bound: with the router
+// key r carries when the handshake asked for one.
+func identityTranscript(r *attestationResponse, xwingEK, xwingCT, sessionID, nonce []byte, leaf, ca *x509.Certificate, routeDigest []byte) ([]byte, error) {
+	if r.RouterKey == nil {
+		return overenc.IdentityTranscriptHash(r.FrontDoorMode, xwingEK, xwingCT, sessionID, nonce, leaf.Raw, ca.Raw, routeDigest)
+	}
+	keyID, err := base64.RawURLEncoding.DecodeString(r.RouterKey.KeyID)
+	if err != nil {
+		return nil, fmt.Errorf("decode router_key key_id: %w", err)
+	}
+	routerEK, err := base64.RawURLEncoding.DecodeString(r.RouterKey.XWingEK)
+	if err != nil {
+		return nil, fmt.Errorf("decode router_key xwing_ek: %w", err)
+	}
+	return overenc.RouterKeyTranscriptHash(r.FrontDoorMode, xwingEK, xwingCT, sessionID, nonce, leaf.Raw, ca.Raw, routeDigest, keyID, routerEK)
 }
 
 // committedMeshChain parses the served mesh chain and returns the leaf plus
