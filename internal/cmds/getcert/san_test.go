@@ -9,6 +9,7 @@ import (
 )
 
 func TestResolveSANFile(t *testing.T) {
+	t.Parallel()
 	for _, want := range []string{"c8s.example.com", "192.0.2.1", "2001:db8::1"} {
 		path := filepath.Join(t.TempDir(), "tls-san")
 		if err := os.WriteFile(path, []byte(want+"\n"), 0644); err != nil {

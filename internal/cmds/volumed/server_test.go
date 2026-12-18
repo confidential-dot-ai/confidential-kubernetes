@@ -108,6 +108,7 @@ func resolvedIdentity() fakeIdentity {
 }
 
 func TestServerOpensForAResolvedCaller(t *testing.T) {
+	t.Parallel()
 	f := newServerFixture(t, resolvedIdentity())
 	resp := f.post(t, openBody(t))
 	if resp.StatusCode != http.StatusNoContent {
@@ -121,6 +122,7 @@ func TestServerOpensForAResolvedCaller(t *testing.T) {
 // A caller the kernel cannot place in a pod is refused before anything
 // privileged happens: there is no directory to mount into.
 func TestServerRefusesUnresolvableCaller(t *testing.T) {
+	t.Parallel()
 	f := newServerFixture(t, fakeIdentity{err: errors.New("no pod cgroup")})
 	resp := f.post(t, openBody(t))
 	if resp.StatusCode != http.StatusForbidden {
@@ -134,6 +136,7 @@ func TestServerRefusesUnresolvableCaller(t *testing.T) {
 // The volume name is a label in a host-written annotation, so a caller naming
 // one already open must still present its key.
 func TestServerRefusesAWrongKeyForAnOpenVolume(t *testing.T) {
+	t.Parallel()
 	f := newServerFixture(t, resolvedIdentity())
 	if got := f.post(t, openBody(t)).StatusCode; got != http.StatusNoContent {
 		t.Fatalf("first open: status %d", got)
@@ -157,6 +160,7 @@ func TestServerRefusesAWrongKeyForAnOpenVolume(t *testing.T) {
 // The caller never names its own pod; a body field claiming to is rejected
 // rather than ignored.
 func TestServerRejectsUnknownRequestFields(t *testing.T) {
+	t.Parallel()
 	f := newServerFixture(t, resolvedIdentity())
 	raw := map[string]any{"name": "weights", "pod_uid": "someone-else"}
 	resp := f.post(t, raw)
@@ -166,6 +170,7 @@ func TestServerRejectsUnknownRequestFields(t *testing.T) {
 }
 
 func TestServerReportsAMissingDevice(t *testing.T) {
+	t.Parallel()
 	f := newServerFixture(t, resolvedIdentity())
 	f.srv.Devices = fakeDevices{err: errors.New("no such serial")}
 	resp := f.post(t, openBody(t))
@@ -178,6 +183,7 @@ func TestServerReportsAMissingDevice(t *testing.T) {
 }
 
 func TestServerReportsAFailedOpen(t *testing.T) {
+	t.Parallel()
 	f := newServerFixture(t, resolvedIdentity())
 	f.ops.failOn = "CryptOpen"
 	resp := f.post(t, openBody(t))
@@ -199,6 +205,7 @@ func TestServerReportsAFailedOpen(t *testing.T) {
 // A restarted sidecar re-sends its request; the repeat must not open a second
 // mapping or fail.
 func TestServerIsIdempotentForARepeatedRequest(t *testing.T) {
+	t.Parallel()
 	f := newServerFixture(t, resolvedIdentity())
 	for i := range 3 {
 		if got := f.post(t, openBody(t)).StatusCode; got != http.StatusNoContent {
@@ -216,6 +223,7 @@ func TestServerIsIdempotentForARepeatedRequest(t *testing.T) {
 // A second open of a device already held answers 409: the workload backing
 // off and being rescheduled is the recovery, not a retry.
 func TestServerReportsAConflictingOpen(t *testing.T) {
+	t.Parallel()
 	f := newServerFixture(t, resolvedIdentity())
 	f.srv.Devices = fakeDevices{device: "/dev/vdb"}
 	body := openBody(t)
@@ -255,6 +263,7 @@ func mustKey(t *testing.T, body OpenRequest) []byte {
 // The node cap answers differently from a refusal: a caller turned away here
 // may succeed once something else is torn down.
 func TestServerReportsTheNodeMountCap(t *testing.T) {
+	t.Parallel()
 	f := newServerFixture(t, resolvedIdentity())
 	f.opener.MaxMounts = 1
 	if got := f.post(t, openBody(t)).StatusCode; got != http.StatusNoContent {
@@ -271,6 +280,7 @@ func TestServerReportsTheNodeMountCap(t *testing.T) {
 
 // Only POST is served; the route exists for one verb.
 func TestServerServesOnlyPost(t *testing.T) {
+	t.Parallel()
 	f := newServerFixture(t, resolvedIdentity())
 	resp, err := f.client.Get("http://volumed" + VolumePath)
 	if err != nil {
@@ -283,6 +293,7 @@ func TestServerServesOnlyPost(t *testing.T) {
 }
 
 func TestServerBoundsTheRequestBody(t *testing.T) {
+	t.Parallel()
 	f := newServerFixture(t, resolvedIdentity())
 	body := openBody(t)
 	body.Name = strings.Repeat("a", maxRequestBytes)
@@ -294,6 +305,7 @@ func TestServerBoundsTheRequestBody(t *testing.T) {
 // The open request is one document: the handler refuses anything following it
 // rather than opening the volume the first document names.
 func TestServerRefusesTrailingDataAfterTheRequest(t *testing.T) {
+	t.Parallel()
 	f := newServerFixture(t, resolvedIdentity())
 	raw, err := json.Marshal(openBody(t))
 	if err != nil {
@@ -313,6 +325,7 @@ func TestServerRefusesTrailingDataAfterTheRequest(t *testing.T) {
 }
 
 func TestAcquireBoundsConcurrentOpensPerPod(t *testing.T) {
+	t.Parallel()
 	s := &Server{}
 	var releases []func()
 	for i := range maxInFlightPerPod {
@@ -338,6 +351,7 @@ func TestAcquireBoundsConcurrentOpensPerPod(t *testing.T) {
 }
 
 func TestAcquireIsRaceFree(t *testing.T) {
+	t.Parallel()
 	s := &Server{}
 	var wg sync.WaitGroup
 	for range 32 {
@@ -367,6 +381,7 @@ func (f *serverFixture) postClose(t *testing.T) *http.Response {
 }
 
 func TestServerClosesTheCallingPodsVolumes(t *testing.T) {
+	t.Parallel()
 	f := newServerFixture(t, resolvedIdentity())
 	if got := f.post(t, openBody(t)).StatusCode; got != http.StatusNoContent {
 		t.Fatalf("open: status %d", got)
@@ -384,6 +399,7 @@ func TestServerClosesTheCallingPodsVolumes(t *testing.T) {
 
 // A close is not refused for the opens it is there to stop.
 func TestServerClosesAPodWhoseOpensFillItsRequestBudget(t *testing.T) {
+	t.Parallel()
 	f := newServerFixture(t, resolvedIdentity())
 	for range maxInFlightPerPod {
 		if _, ok := f.srv.acquire(testPodUID); !ok {
@@ -397,6 +413,7 @@ func TestServerClosesAPodWhoseOpensFillItsRequestBudget(t *testing.T) {
 
 // An open that its pod's close stopped is a conflict, not a failure of the node.
 func TestServerReportsAnOpenItsPodClosedMeanwhile(t *testing.T) {
+	t.Parallel()
 	f := newServerFixture(t, resolvedIdentity())
 	closeWhileOpening := func() {
 		f.ops.afterCryptOpen = nil
@@ -410,6 +427,7 @@ func TestServerReportsAnOpenItsPodClosedMeanwhile(t *testing.T) {
 
 // Closing with nothing open is success: teardown races pod deletion by design.
 func TestServerCloseWithNothingOpenIsANoOp(t *testing.T) {
+	t.Parallel()
 	f := newServerFixture(t, resolvedIdentity())
 	if got := f.postClose(t).StatusCode; got != http.StatusNoContent {
 		t.Fatalf("status = %d, want %d", got, http.StatusNoContent)
@@ -417,6 +435,7 @@ func TestServerCloseWithNothingOpenIsANoOp(t *testing.T) {
 }
 
 func TestServerRefusesUnresolvableCloseCaller(t *testing.T) {
+	t.Parallel()
 	f := newServerFixture(t, fakeIdentity{err: errors.New("no pod cgroup")})
 	if got := f.postClose(t).StatusCode; got != http.StatusForbidden {
 		t.Fatalf("status = %d, want %d", got, http.StatusForbidden)
@@ -444,6 +463,7 @@ func (s *switchIdentity) set(pod PodCgroup) {
 // A close releases the caller's own volumes and nobody else's: the pod comes
 // from peer credentials, and the request has no say.
 func TestServerCloseIsScopedToTheCallingPod(t *testing.T) {
+	t.Parallel()
 	ident := &switchIdentity{pod: testPod(testPodUID)}
 	f := newServerFixture(t, ident)
 	if got := f.post(t, openBody(t)).StatusCode; got != http.StatusNoContent {
@@ -460,6 +480,7 @@ func TestServerCloseIsScopedToTheCallingPod(t *testing.T) {
 
 // A restarted sidecar whose close already ran re-opens and mounts afresh.
 func TestServerReopensAfterClose(t *testing.T) {
+	t.Parallel()
 	f := newServerFixture(t, resolvedIdentity())
 	if got := f.post(t, openBody(t)).StatusCode; got != http.StatusNoContent {
 		t.Fatalf("open: status %d", got)
@@ -476,6 +497,7 @@ func TestServerReopensAfterClose(t *testing.T) {
 }
 
 func TestServerRejectsAnotherVolumeBlob(t *testing.T) {
+	t.Parallel()
 	f := newServerFixture(t, resolvedIdentity())
 	body := openBody(t)
 	body.Blob.Name = "other"
@@ -488,6 +510,7 @@ func TestServerRejectsAnotherVolumeBlob(t *testing.T) {
 }
 
 func TestServerRejectsDuplicateKeyRequest(t *testing.T) {
+	t.Parallel()
 	f := newServerFixture(t, resolvedIdentity())
 	raw, err := json.Marshal(openBody(t))
 	if err != nil {

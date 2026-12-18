@@ -13,6 +13,7 @@ import (
 // copy that adds noexec, nosuid and nodev and drops what would undo them; the
 // pod's own emptyDirs, the node's binds and other pods' paths are left alone.
 func TestCreateConfinesControlPlaneVolumes(t *testing.T) {
+	t.Parallel()
 	const volumes = "/var/lib/kubelet/pods/pod-uid/volumes/"
 	confined := []string{"rbind", "rprivate", "ro", "nodev", "noexec", "nosuid", "rnodev", "rnoexec", "rnosuid"}
 	for _, tc := range []struct {
@@ -74,6 +75,7 @@ func TestCreateConfinesControlPlaneVolumes(t *testing.T) {
 
 // A node bind at a volume's destination leaves that volume no replacement.
 func TestNodeBindLeavesNoReplacementAtItsDestination(t *testing.T) {
+	t.Parallel()
 	node := readOnlyBind("/run/node/pins", "/etc/c8s/pins")
 	replacement := withConfinementOptions(volumeMount("/etc/c8s/pins", "/var/lib/kubelet/pods/pod-uid/volumes/kubernetes.io~configmap/pins"))
 	adjustment := withConfinedVolumes(&api.ContainerAdjustment{Mounts: []*api.Mount{node}}, []*api.Mount{replacement})

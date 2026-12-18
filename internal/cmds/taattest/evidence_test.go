@@ -20,6 +20,7 @@ func (fixedEvidence) Evidence(context.Context, []byte) (json.RawMessage, string,
 }
 
 func TestLiveEvidenceProvider(t *testing.T) {
+	t.Parallel()
 	var gotReq remote.AttestRequest
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost || r.URL.Path != "/attest" {
@@ -53,6 +54,7 @@ func TestLiveEvidenceProvider(t *testing.T) {
 }
 
 func TestLiveEvidenceProviderPlatformFallback(t *testing.T) {
+	t.Parallel()
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		// No platform in the response: the provider must fall back to its own.
 		json.NewEncoder(w).Encode(remote.AttestResponse{Evidence: json.RawMessage(`{}`)})
@@ -70,6 +72,7 @@ func TestLiveEvidenceProviderPlatformFallback(t *testing.T) {
 }
 
 func TestLiveEvidenceProviderDropsGenerationOffSNP(t *testing.T) {
+	t.Parallel()
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		json.NewEncoder(w).Encode(remote.AttestResponse{Platform: teetypes.PlatformTDX, Evidence: json.RawMessage(`{}`)})
 	}))
@@ -86,6 +89,7 @@ func TestLiveEvidenceProviderDropsGenerationOffSNP(t *testing.T) {
 }
 
 func TestLiveEvidenceProviderError(t *testing.T) {
+	t.Parallel()
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, "boom", http.StatusInternalServerError)
 	}))

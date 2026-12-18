@@ -68,6 +68,7 @@ func TestNormalizeArgvAlias(t *testing.T) {
 }
 
 func TestWrapFlagBinary(t *testing.T) {
+	t.Parallel()
 	t.Run("forwards its context and args verbatim and succeeds", func(t *testing.T) {
 		var (
 			got    []string
@@ -110,6 +111,7 @@ func TestWrapFlagBinary(t *testing.T) {
 }
 
 func TestIsRuncAlias(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		argv0 string
 		want  bool

@@ -46,6 +46,7 @@ func leafPEM(t *testing.T, ca *issuer.CA, notBefore, notAfter time.Time) (certPE
 // TestMeshIdentityReloadsAndEnforcesValidity covers B4 across rotation: the
 // mesh credential is get-cert-managed and rotates under a long-lived process.
 func TestMeshIdentityReloadsAndEnforcesValidity(t *testing.T) {
+	t.Parallel()
 	ca := newCA(t, "mesh")
 	now := time.Now()
 	dir := t.TempDir()
@@ -76,6 +77,7 @@ func TestMeshIdentityReloadsAndEnforcesValidity(t *testing.T) {
 // renewal reaches them before the pointer names the generation it belongs to;
 // that CA anchors nothing until it does.
 func TestMeshIdentityTakesLeafAndCAFromOneGeneration(t *testing.T) {
+	t.Parallel()
 	published := newCA(t, "mesh")
 	renewed := newCA(t, "mesh-2")
 	now := time.Now()
@@ -116,6 +118,7 @@ func TestMeshIdentityTakesLeafAndCAFromOneGeneration(t *testing.T) {
 // A withdrawn pointer leaves the router with no credential, even while the
 // reader paths of the withdrawn generation are still readable.
 func TestMeshIdentityRefusesAWithdrawnGeneration(t *testing.T) {
+	t.Parallel()
 	ca := newCA(t, "mesh")
 	now := time.Now()
 	dir := t.TempDir()
@@ -139,6 +142,7 @@ func TestMeshIdentityRefusesAWithdrawnGeneration(t *testing.T) {
 // TestRouterBundleParsesAnUnparsedLeaf: a credential whose leaf is not yet
 // parsed still yields the router leaf and the mesh CA that issued it.
 func TestRouterBundleParsesAnUnparsedLeaf(t *testing.T) {
+	t.Parallel()
 	mesh := newCA(t, "mesh")
 	leaf := issueLeaf(t, mesh, "router")
 	leaf.Leaf = nil

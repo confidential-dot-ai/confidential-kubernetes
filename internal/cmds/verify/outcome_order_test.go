@@ -14,6 +14,7 @@ import (
 // Half an image tuple is still MRTD only: the kernel pin leaves the rootfs
 // unmeasured, and the rootfs pin leaves the kernel unmeasured.
 func TestPartialImagePolicyEntryIsNotAFullImage(t *testing.T) {
+	t.Parallel()
 	reg := hexBytes(t)
 	for _, tc := range []struct {
 		name      string
@@ -40,6 +41,7 @@ func TestPartialImagePolicyEntryIsNotAFullImage(t *testing.T) {
 // The pins are enforced in one fixed order, so a run failing several at once
 // reports the first unmet one rather than whichever check noticed.
 func TestFirstUnmetPinDecidesTheError(t *testing.T) {
+	t.Parallel()
 	manifest := writeTestManifest(t)
 	snpLaunch := strings.Repeat("ab", 48)
 	wrongMRTD, wrongRTMR1 := strings.Repeat("ee", 48), strings.Repeat("00", 48)
@@ -83,6 +85,7 @@ func TestFirstUnmetPinDecidesTheError(t *testing.T) {
 // A register mismatch keeps what was already compared, in ascending index
 // order, so the verdict says how far enforcement got.
 func TestRTMRMismatchKeepsEnforcedRegisters(t *testing.T) {
+	t.Parallel()
 	manifest := writeTestManifest(t)
 	wrong := strings.Repeat("00", 48)
 	for _, tc := range []struct {
@@ -114,6 +117,7 @@ func TestRTMRMismatchKeepsEnforcedRegisters(t *testing.T) {
 // A history the operator key replays is checked, so the verdict passes with
 // nothing left to warn about.
 func TestOperatorPkeyReplayedHistoryVerifiesWithoutWarnings(t *testing.T) {
+	t.Parallel()
 	plan, seed := historyPlan(t, config{})
 	measured := []string{testPolicyP, testPolicyQ}
 	ev := &evidence{platform: "tdx", measured: measured}
@@ -133,6 +137,7 @@ func TestOperatorPkeyReplayedHistoryVerifiesWithoutWarnings(t *testing.T) {
 // The MRTD-only rule judges a measurement pin, so a TDX run that sets none
 // verifies and reports itself unpinned.
 func TestUnpinnedTDXRunVerifies(t *testing.T) {
+	t.Parallel()
 	ev := &evidence{platform: "tdx"}
 	oc := newOutcome(config{}, ev, tdxResult(testMRTD, matchingRTMRs()), nil, mustPlan(t, config{}))
 	if !oc.Verified || oc.Pinned {

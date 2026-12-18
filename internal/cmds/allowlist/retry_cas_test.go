@@ -60,6 +60,7 @@ func workloadOf(t *testing.T, n int) pkgallowlist.Workload {
 // A file larger than the rate limiter's burst is applied in one write, so the
 // limiter never refuses it halfway.
 func TestApplyLargeFileThroughRateLimit(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	keyPath, pub := newOperatorKeypair(t, dir, "op.key")
 	srv, ta := rateLimitedTA(t, []*ecdsa.PublicKey{pub})
@@ -83,6 +84,7 @@ func TestApplyLargeFileThroughRateLimit(t *testing.T) {
 
 // Deleting more entries than the limiter's burst is one write too.
 func TestDeleteManyThroughRateLimit(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	keyPath, pub := newOperatorKeypair(t, dir, "op.key")
 	srv, ta := rateLimitedTA(t, []*ecdsa.PublicKey{pub})
@@ -109,6 +111,7 @@ func TestDeleteManyThroughRateLimit(t *testing.T) {
 // it was built from. upload does not retry: its file is the whole document,
 // so writing it onto the newer one would remove the racing entry.
 func TestUploadKeepsARacingWrite(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	keyPath, pub := newOperatorKeypair(t, dir, "op.key")
 	srv, ta := taTestServer(t, []*ecdsa.PublicKey{pub})
@@ -150,6 +153,7 @@ func raceWrites(ta *fakeTA, n int, name func(i int) string, w pkgallowlist.Workl
 // other entries, does not change what that means: apply re-reads and puts the
 // entries into the newer document, keeping the other write.
 func TestApplyAfterRacingWritesToOtherEntries(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	keyPath, pub := newOperatorKeypair(t, dir, "op.key")
 	srv, ta := taTestServer(t, []*ecdsa.PublicKey{pub})
@@ -181,6 +185,7 @@ func TestApplyAfterRacingWritesToOtherEntries(t *testing.T) {
 // When the racing write changed an entry the file also sets, the file's value
 // is what apply leaves, as a second apply run after that write would.
 func TestApplyOverARacingWriteToTheSameEntry(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	keyPath, pub := newOperatorKeypair(t, dir, "op.key")
 	srv, ta := taTestServer(t, []*ecdsa.PublicKey{pub})
@@ -200,6 +205,7 @@ func TestApplyOverARacingWriteToTheSameEntry(t *testing.T) {
 // apply gives up after maxApplyAttempts writes that all lost a race, and then
 // nothing it wrote is served.
 func TestApplyGivesUpWhenEveryWriteLosesARace(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	keyPath, pub := newOperatorKeypair(t, dir, "op.key")
 	srv, ta := taTestServer(t, []*ecdsa.PublicKey{pub})
@@ -223,6 +229,7 @@ func TestApplyGivesUpWhenEveryWriteLosesARace(t *testing.T) {
 // sends it again, which the version it was conditional on now refuses; the
 // allowlist holds exactly what was sent, so the write succeeded.
 func TestWholeDocumentWriteAfterALost503(t *testing.T) {
+	t.Parallel()
 	for _, command := range []string{"upload", "apply"} {
 		t.Run(command, func(t *testing.T) {
 			dir := t.TempDir()
@@ -247,6 +254,7 @@ func TestWholeDocumentWriteAfterALost503(t *testing.T) {
 // A write Trust Authority applied but answered 500 for is not sent again by the client;
 // reading the allowlist back finds it served, so the command reports success.
 func TestWholeDocumentWriteAfterALost500(t *testing.T) {
+	t.Parallel()
 	for _, command := range []string{"upload", "apply"} {
 		t.Run(command, func(t *testing.T) {
 			dir := t.TempDir()
@@ -269,6 +277,7 @@ func TestWholeDocumentWriteAfterALost500(t *testing.T) {
 // another write lands: the command says so, with the version, and does not
 // claim nothing was written.
 func TestWholeDocumentWriteUnconfirmed(t *testing.T) {
+	t.Parallel()
 	for _, command := range []string{"upload", "apply"} {
 		t.Run(command, func(t *testing.T) {
 			dir := t.TempDir()
@@ -293,6 +302,7 @@ func TestWholeDocumentWriteUnconfirmed(t *testing.T) {
 // A write answered 500 whose read-back fails too may have landed: it exits
 // as unconfirmed, not as refused.
 func TestWholeDocumentWriteUnconfirmedWhenTheReadBackFails(t *testing.T) {
+	t.Parallel()
 	for _, command := range []string{"upload", "apply"} {
 		t.Run(command, func(t *testing.T) {
 			dir := t.TempDir()
@@ -320,6 +330,7 @@ func TestWholeDocumentWriteUnconfirmedWhenTheReadBackFails(t *testing.T) {
 // before apply reads back. apply re-merges onto the newer document, which
 // already holds its entries, so it reports success without writing again.
 func TestApplyUnconfirmedWriteThatLandedUnderAnother(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	keyPath, pub := newOperatorKeypair(t, dir, "op.key")
 	srv, ta := taTestServer(t, []*ecdsa.PublicKey{pub})

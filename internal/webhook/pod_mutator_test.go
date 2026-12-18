@@ -24,6 +24,7 @@ import (
 )
 
 func TestMutatePodInjectsCertSidecar(t *testing.T) {
+	t.Parallel()
 	pod := &corev1.Pod{
 		Annotations: map[string]string{},
 		Spec: corev1.PodSpec{
@@ -127,6 +128,7 @@ func TestMutatePodInjectsCertSidecar(t *testing.T) {
 // own node so the sidecar reaches the node-baked host attestation-api wherever
 // it lands. The env is unconditional (harmless when the URL has no placeholder).
 func TestMutatePodCertSidecarCarriesHostIPEnv(t *testing.T) {
+	t.Parallel()
 	pod := &corev1.Pod{
 		Annotations: map[string]string{},
 		Spec:        corev1.PodSpec{Containers: []corev1.Container{{Name: "app"}}},
@@ -156,6 +158,7 @@ func TestMutatePodCertSidecarCarriesHostIPEnv(t *testing.T) {
 }
 
 func TestMutatePodDisablesServiceLinks(t *testing.T) {
+	t.Parallel()
 	for name, links := range map[string]*bool{
 		"unset":       nil,
 		"enabled":     ptr.To(true),
@@ -178,6 +181,7 @@ func TestMutatePodDisablesServiceLinks(t *testing.T) {
 // author learns the variables are gone. The API server defaults the field to
 // true, so only an explicit false stays quiet in a cluster.
 func TestHandleWarnsWhenDisablingServiceLinks(t *testing.T) {
+	t.Parallel()
 	scheme := runtime.NewScheme()
 	if err := corev1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
@@ -223,6 +227,7 @@ func TestHandleWarnsWhenDisablingServiceLinks(t *testing.T) {
 }
 
 func TestMutatePodPreservesExistingFSGroup(t *testing.T) {
+	t.Parallel()
 	existing := int64(1234)
 	pod := &corev1.Pod{
 		Annotations: map[string]string{},
@@ -243,6 +248,7 @@ func TestMutatePodPreservesExistingFSGroup(t *testing.T) {
 }
 
 func TestMutatePodUsesConfiguredCertAndInitSecurity(t *testing.T) {
+	t.Parallel()
 	pod := &corev1.Pod{
 		Annotations: map[string]string{},
 		Spec: corev1.PodSpec{
@@ -270,6 +276,7 @@ func TestMutatePodUsesConfiguredCertAndInitSecurity(t *testing.T) {
 }
 
 func TestMutatePodSupportsRouterProfile(t *testing.T) {
+	t.Parallel()
 	pod := &corev1.Pod{
 		Annotations: map[string]string{
 			AnnotationWorkload:               "c8s-router.c8s-system.svc",
@@ -340,6 +347,7 @@ func TestMutatePodSupportsRouterProfile(t *testing.T) {
 }
 
 func TestMutatePodStampsWorkloadLabel(t *testing.T) {
+	t.Parallel()
 	pod := &corev1.Pod{
 		Annotations: map[string]string{},
 		Spec: corev1.PodSpec{
@@ -357,6 +365,7 @@ func TestMutatePodStampsWorkloadLabel(t *testing.T) {
 }
 
 func TestParseAnnotationsRejectsWorkloadIDInvalidAsLabelValue(t *testing.T) {
+	t.Parallel()
 	for _, id := range []string{
 		"has spaces",
 		"-leading-dash",
@@ -374,6 +383,7 @@ func TestParseAnnotationsRejectsWorkloadIDInvalidAsLabelValue(t *testing.T) {
 }
 
 func TestParseAnnotationsRejectsInvalidRenewInterval(t *testing.T) {
+	t.Parallel()
 	_, err := parseAnnotations(&corev1.Pod{
 		Annotations: map[string]string{
 			AnnotationWorkload:      "api",
@@ -386,6 +396,7 @@ func TestParseAnnotationsRejectsInvalidRenewInterval(t *testing.T) {
 }
 
 func TestParseAnnotationsRejectsInjectionDetailsWithoutWorkloadAnnotation(t *testing.T) {
+	t.Parallel()
 	_, err := parseAnnotations(&corev1.Pod{
 		Annotations: map[string]string{
 			AnnotationRenewInterval: "1h",
@@ -397,6 +408,7 @@ func TestParseAnnotationsRejectsInjectionDetailsWithoutWorkloadAnnotation(t *tes
 }
 
 func TestParseAnnotationsRejectsIncompleteDiscovery(t *testing.T) {
+	t.Parallel()
 	_, err := parseAnnotations(&corev1.Pod{
 		Annotations: map[string]string{
 			AnnotationWorkload:           "api",
@@ -411,6 +423,7 @@ func TestParseAnnotationsRejectsIncompleteDiscovery(t *testing.T) {
 // The injected sidecar only ever serves ta or webpki, so the annotation
 // refuses acme even though get-cert accepts it.
 func TestParseAnnotationsRefusesACMEDiscoveryPublicTLSMode(t *testing.T) {
+	t.Parallel()
 	_, err := parseAnnotations(&corev1.Pod{
 		Annotations: map[string]string{
 			AnnotationWorkload:               "api",
@@ -429,6 +442,7 @@ func TestParseAnnotationsRefusesACMEDiscoveryPublicTLSMode(t *testing.T) {
 }
 
 func TestParseAnnotationsRejectsInvalidDiscoveryPublicTLSMode(t *testing.T) {
+	t.Parallel()
 	_, err := parseAnnotations(&corev1.Pod{
 		Annotations: map[string]string{
 			AnnotationWorkload:               "api",
@@ -447,6 +461,7 @@ func TestParseAnnotationsRejectsInvalidDiscoveryPublicTLSMode(t *testing.T) {
 // that used to move a sidecar mount are refused unless they name the fixed
 // destination, and the sidecars mount there whatever the pod says.
 func TestParseAnnotationsPinsSidecarDestinations(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		annotation, value string
 		ok                bool
@@ -475,6 +490,7 @@ func TestParseAnnotationsPinsSidecarDestinations(t *testing.T) {
 
 // The files get-cert writes and watches must sit in the volumes it mounts.
 func TestParseAnnotationsKeepsSidecarFilesInTheirMounts(t *testing.T) {
+	t.Parallel()
 	discovery := map[string]string{
 		AnnotationDiscoveryVolume:        "discovery",
 		AnnotationDiscoveryTACertURL:     "/.well-known/ta-cert.pem",
@@ -507,6 +523,7 @@ func TestParseAnnotationsKeepsSidecarFilesInTheirMounts(t *testing.T) {
 // get-cert writes the discovery document into the discovery volume, so that
 // volume must not be one holding the key or released values.
 func TestParseAnnotationsRejectsDiscoveryVolumeAliases(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name        string
 		volume      string
@@ -551,6 +568,7 @@ func hasMount(mounts []corev1.VolumeMount, name, path string, readOnly bool) boo
 }
 
 func TestWorkloadSAN(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name      string
 		cwID      string
@@ -575,6 +593,7 @@ func TestWorkloadSAN(t *testing.T) {
 // TestHandleDerivesServiceSAN proves the request namespace, not the pod
 // object's (empty for template-created pods), feeds the injected --san.
 func TestHandleDerivesServiceSAN(t *testing.T) {
+	t.Parallel()
 	scheme := runtime.NewScheme()
 	if err := corev1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
@@ -618,6 +637,7 @@ func TestHandleDerivesServiceSAN(t *testing.T) {
 // denied: it shares the node IP so it cannot be mesh-intercepted or covered by
 // the cw inbound guard, and must not onboard silently unprotected.
 func TestHandleRejectsCWHostNetwork(t *testing.T) {
+	t.Parallel()
 	scheme := runtime.NewScheme()
 	if err := corev1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
@@ -652,6 +672,7 @@ func TestHandleRejectsCWHostNetwork(t *testing.T) {
 // A hostNetwork pod WITHOUT the cw annotation is untouched: the guardrail is
 // scoped to opted-in workloads, not every hostNetwork pod on the cluster.
 func TestHandleAllowsPlainHostNetwork(t *testing.T) {
+	t.Parallel()
 	scheme := runtime.NewScheme()
 	if err := corev1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
@@ -691,6 +712,7 @@ func initContainersPatch(t *testing.T, resp admission.Response) []corev1.Contain
 }
 
 func TestParseAnnotationsSANOverride(t *testing.T) {
+	t.Parallel()
 	pod := &corev1.Pod{Annotations: map[string]string{
 		AnnotationWorkload: "api",
 		AnnotationSAN:      "api.default.svc",
@@ -710,6 +732,7 @@ func TestParseAnnotationsSANOverride(t *testing.T) {
 }
 
 func TestHandleSANOverrideWinsOverDerivation(t *testing.T) {
+	t.Parallel()
 	scheme := runtime.NewScheme()
 	if err := corev1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
@@ -755,6 +778,7 @@ func TestHandleSANOverrideWinsOverDerivation(t *testing.T) {
 // shed the real one does not win — the operator-built sidecar replaces the
 // decoy rather than being skipped.
 func TestMutatePodReplacesPreexistingCertContainer(t *testing.T) {
+	t.Parallel()
 	decoy := int64(0)
 	pod := &corev1.Pod{
 		Annotations: map[string]string{},
@@ -806,6 +830,7 @@ func TestMutatePodReplacesPreexistingCertContainer(t *testing.T) {
 // twice, as reinvocationPolicy: IfNeeded can trigger) converges: one sidecar,
 // one cert volume, one mount per container.
 func TestMutatePodInjectionIsIdempotent(t *testing.T) {
+	t.Parallel()
 	pod := &corev1.Pod{
 		Annotations: map[string]string{},
 		Spec:        corev1.PodSpec{Containers: []corev1.Container{{Name: "app"}}},
@@ -857,6 +882,7 @@ func TestMutatePodInjectionIsIdempotent(t *testing.T) {
 // its own container under the reserved c8s-cert name (in the regular list) to
 // shadow the injected sidecar — the collision is rejected at admission.
 func TestHandleRejectsReservedCertContainerName(t *testing.T) {
+	t.Parallel()
 	scheme := runtime.NewScheme()
 	if err := corev1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
@@ -891,6 +917,7 @@ func TestHandleRejectsReservedCertContainerName(t *testing.T) {
 }
 
 func TestHandleRejectsReservedCertVolumeCollision(t *testing.T) {
+	t.Parallel()
 	scheme := runtime.NewScheme()
 	if err := corev1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
@@ -957,6 +984,7 @@ func TestHandleRejectsReservedCertVolumeCollision(t *testing.T) {
 // that presets it (with no real sidecar) is still given the c8s-cert sidecar,
 // so the marker cannot be used to skip attestation-bound injection.
 func TestHandleInjectsDespitePresetInjectedMarker(t *testing.T) {
+	t.Parallel()
 	scheme := runtime.NewScheme()
 	if err := corev1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
@@ -1013,6 +1041,7 @@ func runtimeClassPatch(t *testing.T, resp admission.Response) string {
 
 // Get-cert injection must not touch runtimeClassName.
 func TestHandleGetCertOnlyLeavesRuntimeClassUnset(t *testing.T) {
+	t.Parallel()
 	scheme := runtime.NewScheme()
 	if err := corev1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
@@ -1048,6 +1077,7 @@ func TestHandleGetCertOnlyLeavesRuntimeClassUnset(t *testing.T) {
 }
 
 func TestWorkloadServiceFQDN(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name, cwID, namespace, want string
 	}{
@@ -1068,6 +1098,7 @@ func TestWorkloadServiceFQDN(t *testing.T) {
 // fsGroup 0 (root group) is a valid configuration and must still be applied;
 // only negative values disable the mutation.
 func TestMutatePodAppliesZeroFSGroup(t *testing.T) {
+	t.Parallel()
 	pod := &corev1.Pod{
 		Annotations: map[string]string{},
 		Spec:        corev1.PodSpec{Containers: []corev1.Container{{Name: "app"}}},
@@ -1085,6 +1116,7 @@ func TestMutatePodAppliesZeroFSGroup(t *testing.T) {
 }
 
 func TestMutatePodInitializesNilAnnotationsAndLabels(t *testing.T) {
+	t.Parallel()
 	pod := &corev1.Pod{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "app"}}}}
 	mutatePod(pod, &injection{WorkloadID: "api"}, Config{GetCertImage: "image"})
 	if pod.Annotations[AnnotationInjected] != "true" {
@@ -1096,6 +1128,7 @@ func TestMutatePodInitializesNilAnnotationsAndLabels(t *testing.T) {
 }
 
 func TestConfigWithDefaultsPreservesExplicitValues(t *testing.T) {
+	t.Parallel()
 	def := Config{}.withDefaults()
 	// Pinned against the constant, not a literal: the default must stay
 	// strictly below issuer.MaxNamedLeafTTL so a named leaf always has a
@@ -1110,6 +1143,7 @@ func TestConfigWithDefaultsPreservesExplicitValues(t *testing.T) {
 }
 
 func TestEnsureSupplementalGroup(t *testing.T) {
+	t.Parallel()
 	const gid int64 = 4242
 	tests := []struct {
 		name     string
@@ -1140,6 +1174,7 @@ func TestEnsureSupplementalGroup(t *testing.T) {
 // ensureSupplementalGroup must not replace an existing pod security context;
 // mutatePod sets fsGroup first and the broker-socket group is added alongside.
 func TestMutatePodKeepsFSGroupWithWorkloadClaims(t *testing.T) {
+	t.Parallel()
 	pod := &corev1.Pod{
 		Annotations: map[string]string{},
 		Spec:        corev1.PodSpec{Containers: []corev1.Container{{Name: "app"}}},
@@ -1160,6 +1195,7 @@ func TestMutatePodKeepsFSGroupWithWorkloadClaims(t *testing.T) {
 // The wait gate's timeout must comfortably exceed get-cert's initial retry so
 // a slow Trust Authority cold start is absorbed in one wait.
 func TestCertWaitContainerTimeout(t *testing.T) {
+	t.Parallel()
 	pod := &corev1.Pod{
 		Annotations: map[string]string{},
 		Spec:        corev1.PodSpec{Containers: []corev1.Container{{Name: "app"}}},
@@ -1178,6 +1214,7 @@ func TestCertWaitContainerTimeout(t *testing.T) {
 // policy from the path the enforcer mounts, which neither the pod nor the
 // control plane can choose.
 func TestInjectedClientsCarryNoTAPins(t *testing.T) {
+	t.Parallel()
 	cfg := secretsConfig()
 	cfg.WorkloadClaimsHostDir = "/var/run/nri-image-policy"
 	pod := podWithApp()
@@ -1199,6 +1236,7 @@ func TestInjectedClientsCarryNoTAPins(t *testing.T) {
 }
 
 func TestSidecarAttestationApiURLRebase(t *testing.T) {
+	t.Parallel()
 	const hostDir = "/run/nri-image-policy"
 	for _, tc := range []struct {
 		name    string
@@ -1253,6 +1291,7 @@ func TestSidecarAttestationApiURLRebase(t *testing.T) {
 
 // The rebased endpoint must be what the injected containers actually receive.
 func TestCertContainerGetsRebasedAttestationURL(t *testing.T) {
+	t.Parallel()
 	cfg := secretsConfig()
 	cfg.WorkloadClaimsHostDir = "/run/nri-image-policy"
 	cfg.AttestationApiURL = "unix:///run/nri-image-policy/attestation-api.sock"
@@ -1266,6 +1305,7 @@ func TestCertContainerGetsRebasedAttestationURL(t *testing.T) {
 }
 
 func TestFetchersPreserveAnHTTPEndpoint(t *testing.T) {
+	t.Parallel()
 	cfg := secretsConfig()
 	cfg.WorkloadClaimsHostDir = "/var/run/nri-image-policy"
 	cfg.AttestationApiURL = "http://$(HOST_IP):8400"
@@ -1291,6 +1331,7 @@ func TestFetchersPreserveAnHTTPEndpoint(t *testing.T) {
 // own at that path — the pod spec stays free of hostPath so PodSecurity
 // restricted admits it.
 func TestFetchersCarryRebasedURLAsNRIMountTargets(t *testing.T) {
+	t.Parallel()
 	cfg := secretsConfig()
 	cfg.WorkloadClaimsHostDir = "/run/nri-image-policy"
 	cfg.AttestationApiURL = "unix:///run/nri-image-policy/attestation-api.sock"
@@ -1340,6 +1381,7 @@ func TestFetchersCarryRebasedURLAsNRIMountTargets(t *testing.T) {
 // names a platform container itself is refused rather than passed through: the
 // name is the injector's, and the marker is scoping, not a security boundary.
 func TestHandleRefusesAForgedPlatformContainer(t *testing.T) {
+	t.Parallel()
 	scheme := runtime.NewScheme()
 	if err := corev1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
@@ -1389,6 +1431,7 @@ func evaluateRestricted(t *testing.T, pod *corev1.Pod) psapolicy.AggregateCheckR
 // Default injection shape only: a pod overriding c8s-get-cert-run-as-* to root
 // fails restricted by its own choice.
 func TestMutatePodStaysRestrictedAdmissible(t *testing.T) {
+	t.Parallel()
 	pod := &corev1.Pod{
 		Annotations: map[string]string{AnnotationWorkload: "api"},
 		Spec: corev1.PodSpec{
@@ -1441,6 +1484,7 @@ func TestMutatePodStaysRestrictedAdmissible(t *testing.T) {
 // here without the predicate learning its name would be silently derived into
 // every workload entry.
 func TestInjectedContainersMatchThePublishedNameSet(t *testing.T) {
+	t.Parallel()
 	cfg := secretsConfig()
 	pod := podWithApp()
 	pod.Spec.InitContainers = []corev1.Container{{Name: "seed"}}
@@ -1465,6 +1509,7 @@ func TestInjectedContainersMatchThePublishedNameSet(t *testing.T) {
 
 // A pod the webhook selected no SAN for asks for none explicitly.
 func TestCertContainerSANArgs(t *testing.T) {
+	t.Parallel()
 	pod := podWithApp()
 	mutatePod(pod, &injection{
 		WorkloadID: "api",
@@ -1491,6 +1536,7 @@ func TestCertContainerSANArgs(t *testing.T) {
 // endpoint stays unready until the leaf carries it; a pod without
 // confidential.ai/cw expects none and may stay unnamed.
 func TestCertContainerExpectsTheNamedWorkload(t *testing.T) {
+	t.Parallel()
 	pod := podWithApp()
 	mutatePod(pod, &injection{WorkloadID: "api", SAN: "api"}, secretsConfig())
 	if args := containerNamed(pod, reservedCertContainerName).Args; !hasArg(args, "--expected-workload=api") {
@@ -1539,6 +1585,7 @@ func assertAllInjectedResources(t *testing.T, pod *corev1.Pod) {
 }
 
 func TestMutatePodSetsInjectedContainerResources(t *testing.T) {
+	t.Parallel()
 	appResources := sidecarResources("250m", "512Mi", "1", "1Gi")
 	pod := &corev1.Pod{
 		Spec: corev1.PodSpec{
@@ -1565,6 +1612,7 @@ func clobberResources(c *corev1.Container) {
 }
 
 func TestInjectedResourcesAreNotAliased(t *testing.T) {
+	t.Parallel()
 	t.Run("intra-pod siblings", func(t *testing.T) {
 		pod := podWithApp()
 		mutatePod(pod, fullInjection(), meshConfig())

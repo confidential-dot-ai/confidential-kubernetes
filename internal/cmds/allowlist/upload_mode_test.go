@@ -8,6 +8,7 @@ import (
 )
 
 func TestUploadDeploymentMode(t *testing.T) {
+	t.Parallel()
 	for _, tt := range []struct {
 		name    string
 		flags   []string
@@ -60,6 +61,7 @@ func TestUploadDeploymentMode(t *testing.T) {
 }
 
 func TestBareMetalRequirementsLeaveDefaultGuardIntact(t *testing.T) {
+	t.Parallel()
 	if _, err := requiredComponentsForMode("bare-metal"); err != nil {
 		t.Fatal(err)
 	}

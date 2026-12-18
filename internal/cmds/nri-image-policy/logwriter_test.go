@@ -14,6 +14,7 @@ import (
 
 // With logging.syslog set, records reach that socket, not stdout.
 func TestLogWriterSendsRecordsToSyslog(t *testing.T) {
+	t.Parallel()
 	dir := testutil.SocketDir(t)
 	path := filepath.Join(dir, "log")
 	conn, err := net.ListenUnixgram("unixgram", &net.UnixAddr{Name: path, Net: "unixgram"})

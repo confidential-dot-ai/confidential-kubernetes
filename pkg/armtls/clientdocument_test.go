@@ -33,6 +33,7 @@ func certWithExtensions(t *testing.T, exts ...pkix.Extension) *x509.Certificate 
 }
 
 func TestClientDocumentDigestRoundTrip(t *testing.T) {
+	t.Parallel()
 	h := sha256.Sum256([]byte("client document"))
 	ext, err := MarshalClientDocumentDigestExtension(h[:])
 	if err != nil {
@@ -55,6 +56,7 @@ func TestClientDocumentDigestRoundTrip(t *testing.T) {
 
 // A damaged or repeated extension names no client document.
 func TestClientDocumentDigestRefusesMalformedExtensions(t *testing.T) {
+	t.Parallel()
 	h := sha256.Sum256([]byte("client document"))
 	good, err := MarshalClientDocumentDigestExtension(h[:])
 	if err != nil {
@@ -87,6 +89,7 @@ func TestClientDocumentDigestRefusesMalformedExtensions(t *testing.T) {
 // The label is the lowercase unpadded base32 of the digest's first 16 bytes,
 // so it changes with any change of the document.
 func TestAgentLabel(t *testing.T) {
+	t.Parallel()
 	h := make([]byte, 32)
 	if got := AgentLabel(h); got != "aaaaaaaaaaaaaaaaaaaaaaaaaa" {
 		t.Fatalf("label = %q", got)

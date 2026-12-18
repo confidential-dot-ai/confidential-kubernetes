@@ -26,6 +26,7 @@ func confidentialNodeConfig() Config {
 // An injected pod selects a confidential node and keeps the placement it
 // declared itself.
 func TestInjectedPodSelectsAConfidentialNode(t *testing.T) {
+	t.Parallel()
 	zone := &corev1.Affinity{NodeAffinity: &corev1.NodeAffinity{
 		RequiredDuringSchedulingIgnoredDuringExecution: &corev1.NodeSelector{NodeSelectorTerms: []corev1.NodeSelectorTerm{{
 			MatchExpressions: []corev1.NodeSelectorRequirement{{
@@ -69,6 +70,7 @@ func TestInjectedPodSelectsAConfidentialNode(t *testing.T) {
 // A release that marks no confidential node leaves placement to the pod: on
 // the measured image every node is a CVM.
 func TestInjectedPodKeepsItsPlacementWithoutConfidentialNodeLabels(t *testing.T) {
+	t.Parallel()
 	m, _ := meshHandlers(t, meshConfig())
 
 	mutated := admit(t, m, podWithApp(), "tenant")
@@ -81,6 +83,7 @@ func TestInjectedPodKeepsItsPlacementWithoutConfidentialNodeLabels(t *testing.T)
 // Both webhooks refuse a pod that selects a confidential-node label under
 // another value, so the injector replaces no value a pod chose.
 func TestWebhooksRefuseAContradictingNodeSelector(t *testing.T) {
+	t.Parallel()
 	m, v := meshHandlers(t, confidentialNodeConfig())
 	pod := podWithApp()
 	pod.Spec.NodeSelector = map[string]string{confidentialNodeLabel: "false"}
@@ -98,6 +101,7 @@ func TestWebhooksRefuseAContradictingNodeSelector(t *testing.T) {
 // An injected pod whose confidential-node labels are gone is refused: the
 // scheduler would place it on a node running no C8s agent.
 func TestValidatorRefusesAnInjectedPodOffTheConfidentialNodes(t *testing.T) {
+	t.Parallel()
 	m, v := meshHandlers(t, confidentialNodeConfig())
 	injected := admit(t, m, podWithApp(), "tenant")
 

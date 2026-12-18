@@ -56,6 +56,7 @@ func TestNewCmdHasNoMeshIdentityFlags(t *testing.T) {
 }
 
 func TestRunErrors(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name    string
 		cfg     config
@@ -251,6 +252,7 @@ func TestRunReturnsRoutingListenError(t *testing.T) {
 }
 
 func TestAttestProviderAsksTheAttestationAPI(t *testing.T) {
+	t.Parallel()
 	var asked remote.AttestRequest
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if err := json.NewDecoder(r.Body).Decode(&asked); err != nil {
@@ -282,6 +284,7 @@ func TestAttestProviderAsksTheAttestationAPI(t *testing.T) {
 }
 
 func TestNewLoggerLevels(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	if !newLogger("debug").Enabled(ctx, slog.LevelDebug) {
 		t.Fatal("newLogger(debug) does not enable debug logging")

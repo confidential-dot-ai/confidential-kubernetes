@@ -11,6 +11,7 @@ import (
 // absent: a 404 without Cloud's code on the read, or any 404 on the lookup
 // by idempotency key, which Cloud answers with a list.
 func TestDeletionKeepsTheRecordOnA404ThatIsNotCloudsAnswer(t *testing.T) {
+	t.Parallel()
 	t.Run("read without a code", func(t *testing.T) {
 		pod := fixturePod()
 		r, cloud := fixtureReconciler(t, pod)

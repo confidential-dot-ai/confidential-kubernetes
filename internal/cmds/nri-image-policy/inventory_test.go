@@ -24,6 +24,7 @@ func (b *admissionInventory) record(containerID, sandboxID, name, digest string,
 }
 
 func TestInventoryPreservesUnavailableMountEvidence(t *testing.T) {
+	t.Parallel()
 	digest, err := types.ParseDigest(digestApp)
 	if err != nil {
 		t.Fatal(err)
@@ -81,6 +82,7 @@ func TestInventoryPreservesUnavailableMountEvidence(t *testing.T) {
 // so a consumer drops the platform's own containers without reading a command
 // line. A launch the base names no role for is reported with none.
 func TestInventoryReportsTheMeasuredRole(t *testing.T) {
+	t.Parallel()
 	argv := []string{"/app/c8s", "armtls-mesh"}
 	base := roleBase(t, pushDigestB, allowlist.RoleMesh, argv)
 	p, _ := newCachedPlugin(&config{
@@ -120,6 +122,7 @@ func TestInventoryReportsTheMeasuredRole(t *testing.T) {
 }
 
 func TestInventoryKeepsEveryUnresolvedCreationDenial(t *testing.T) {
+	t.Parallel()
 	inv := newAdmissionInventory(t.TempDir())
 	first, second := errors.New("first image not admitted"), errors.New("second image not admitted")
 	inv.recordCreationDenial("pod", "first", first)
@@ -142,6 +145,7 @@ func TestInventoryKeepsEveryUnresolvedCreationDenial(t *testing.T) {
 }
 
 func TestInventoryPermanentDenialDominatesCreationRetries(t *testing.T) {
+	t.Parallel()
 	for _, permanentFirst := range []bool{false, true} {
 		t.Run(fmt.Sprintf("permanent-first=%v", permanentFirst), func(t *testing.T) {
 			inv := newAdmissionInventory(t.TempDir())
@@ -224,6 +228,7 @@ func itoa(i int) string {
 // A get-cert caller in pod P resolves to P's sandbox, whose inventory is P's
 // containers — the injected sidecar included, and never another pod's.
 func TestInventoryResolvesPodAndIsolatesOtherPods(t *testing.T) {
+	t.Parallel()
 	procRoot := t.TempDir()
 	b := newAdmissionInventory(procRoot)
 
@@ -253,6 +258,7 @@ func TestInventoryResolvesPodAndIsolatesOtherPods(t *testing.T) {
 }
 
 func TestInventoryRejectsUntrackedAndZeroPID(t *testing.T) {
+	t.Parallel()
 	procRoot := t.TempDir()
 	b := newAdmissionInventory(procRoot)
 	b.record(cidApp1, "sandbox-1", "app", digestApp, nil, nil)
@@ -271,6 +277,7 @@ func TestInventoryRejectsUntrackedAndZeroPID(t *testing.T) {
 // shallowest tracked container (pod2's own get-cert), NOT the nested pod1 ID,
 // so it returns pod2's digests — never pod1's.
 func TestInventoryRejectsNestedVictimCgroup(t *testing.T) {
+	t.Parallel()
 	procRoot := t.TempDir()
 	b := newAdmissionInventory(procRoot)
 
@@ -305,6 +312,7 @@ func TestInventoryRejectsNestedVictimCgroup(t *testing.T) {
 // An unresolved digest must fail the whole answer: serving the siblings that
 // did resolve would pass a subset off as the sandbox's whole image set.
 func TestInventoryRefusesUnresolvedDigest(t *testing.T) {
+	t.Parallel()
 	procRoot := t.TempDir()
 	b := newAdmissionInventory(procRoot)
 
@@ -324,6 +332,7 @@ func TestInventoryRefusesUnresolvedDigest(t *testing.T) {
 // for it to be absent when asked — kubelet removes and recreates a container
 // across a CrashLoopBackOff, so that window is free (docs/secrets.md).
 func TestInventoryRemoveKeepsAdmissionRecord(t *testing.T) {
+	t.Parallel()
 	procRoot := t.TempDir()
 	b := newAdmissionInventory(procRoot)
 	b.record(cidGetCert, "sandbox-1", "c8s-cert", digestOther, nil, nil)
@@ -356,6 +365,7 @@ func TestInventoryRemoveKeepsAdmissionRecord(t *testing.T) {
 // sandboxForPeer binds the caller by kernel PID → cgroup → tracked container
 // → its sandbox. An untracked caller fails.
 func TestInventorySandboxForPeer(t *testing.T) {
+	t.Parallel()
 	procRoot := t.TempDir()
 	b := newAdmissionInventory(procRoot)
 	b.record(cidGetCert, "sandbox-1", "c8s-cert", digestOther, nil, nil)
@@ -379,6 +389,7 @@ func TestInventorySandboxForPeer(t *testing.T) {
 }
 
 func TestInventoryDigestsForSandbox(t *testing.T) {
+	t.Parallel()
 	b := newAdmissionInventory(t.TempDir())
 
 	if _, _, known, err := b.DigestsForSandbox("nope"); err != nil || known {
@@ -418,6 +429,7 @@ func slicesSorted(in []string) []string {
 // An unresolved digest fails the whole inventory rather than serve a subset:
 // the inventory covers every running container, injected ones included.
 func TestInventoryDigestsForSandboxRefusesUnresolved(t *testing.T) {
+	t.Parallel()
 	b := newAdmissionInventory(t.TempDir())
 	b.record(cidGetCert, "sandbox-1", "c8s-cert", "", nil, nil)
 	b.record(cidApp1, "sandbox-1", "app", digestApp, nil, nil)
@@ -430,6 +442,7 @@ func TestInventoryDigestsForSandboxRefusesUnresolved(t *testing.T) {
 // removeSandbox evicts the sandbox and its containers; recording a container
 // alone (no pod event) still makes its sandbox known.
 func TestInventorySandboxLifecycle(t *testing.T) {
+	t.Parallel()
 	b := newAdmissionInventory(t.TempDir())
 
 	b.record(cidApp1, "sandbox-1", "app", digestApp, nil, nil)
@@ -458,6 +471,7 @@ func TestInventorySandboxLifecycle(t *testing.T) {
 // Trust Authority's cross-check between the two views still agreed and the sandbox stayed
 // eligible to be named for a workload it had not run.
 func TestInventoryArgvSeparatorDoesNotEraseAdmissions(t *testing.T) {
+	t.Parallel()
 	b := newAdmissionInventory(t.TempDir())
 	const sandbox = "sandbox-1"
 
@@ -483,6 +497,7 @@ func TestInventoryArgvSeparatorDoesNotEraseAdmissions(t *testing.T) {
 // A container recorded without a digest closes its sandbox's answer; a later
 // record that resolves that same container reopens it.
 func TestInventory_UnresolvedClearsWhenTheContainerResolves(t *testing.T) {
+	t.Parallel()
 	inv := newAdmissionInventory(t.TempDir())
 	inv.record("ctr-1", "sbx-1", "app", "", nil, nil)
 	inv.record("ctr-2", "sbx-1", "side", pushDigestA, nil, nil)
@@ -512,6 +527,7 @@ func TestInventory_UnresolvedClearsWhenTheContainerResolves(t *testing.T) {
 // unresolved is keyed on the runtime-assigned container ID: two containers in a
 // sandbox can share a name, and one resolving must not clear the other.
 func TestInventory_UnresolvedIsKeyedOnContainerID(t *testing.T) {
+	t.Parallel()
 	inv := newAdmissionInventory(t.TempDir())
 	inv.record("ctr-1", "sbx-1", "app", "", nil, nil)
 	inv.record("ctr-2", "sbx-1", "app", pushDigestA, nil, nil)

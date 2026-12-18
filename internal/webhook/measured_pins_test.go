@@ -44,6 +44,7 @@ const (
 )
 
 func TestComponentEntriesAdmitTheInjectedArgv(t *testing.T) {
+	t.Parallel()
 	entries := componentEntries(t)
 	pod := injectedPod(t)
 	meshEntrypoint := imageEntrypoint(t, meshDockerfile)
@@ -88,6 +89,7 @@ func TestComponentEntriesAdmitTheInjectedArgv(t *testing.T) {
 // The endpoint holds the UID the pod ruleset lets out unwrapped, so its entry
 // pins the mounts it takes the role with, not only its argv.
 func TestMeshEntryPinsTheInjectedMounts(t *testing.T) {
+	t.Parallel()
 	entry := componentEntries(t)["c8s-mesh-endpoint"].Containers[0]
 	mesh := containerNamed(injectedPod(t), workloadclaims.MeshContainerName)
 	want := make([]allowlist.MountRule, 0, len(mesh.VolumeMounts))
@@ -112,6 +114,7 @@ func TestMeshEntryPinsTheInjectedMounts(t *testing.T) {
 // same invocation with a mount of the pod's choosing holds none, with or
 // without the pod's discovery volume.
 func TestCredentialEntriesPinTheInjectedMounts(t *testing.T) {
+	t.Parallel()
 	entries := componentEntries(t)
 	operatorEntrypoint := imageEntrypoint(t, operatorDockerfile)
 	for _, discovery := range []string{"", "disco"} {

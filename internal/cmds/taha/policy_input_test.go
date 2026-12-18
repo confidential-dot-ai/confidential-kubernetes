@@ -50,6 +50,7 @@ func prepareFiles(t *testing.T, dir string) map[string]string {
 }
 
 func TestReadPreparedPolicyRefusesUncheckedBytes(t *testing.T) {
+	t.Parallel()
 	canonical := preparedPolicy(t, "reviewed")
 	matching := func(data []byte) string { return cdschain.Hash(sha256.Sum256(data)).String() }
 	for name, tc := range map[string]struct {
@@ -75,6 +76,7 @@ func TestReadPreparedPolicyRefusesUncheckedBytes(t *testing.T) {
 }
 
 func TestReadPreparedPolicySizeLimit(t *testing.T) {
+	t.Parallel()
 	baseSize := len(preparedPolicy(t, "x"))
 	for _, size := range []int{maxPolicyBytes, maxPolicyBytes + 1} {
 		policy := preparedPolicy(t, strings.Repeat("x", size-baseSize+1))
@@ -149,6 +151,7 @@ func newPolicyHistoryTest(t *testing.T) *policyHistoryTest {
 }
 
 func TestReadPolicyPreservesState(t *testing.T) {
+	t.Parallel()
 	f := newPolicyHistoryTest(t)
 	before := prepareFiles(t, f.w.o.stateDir)
 	history, err := f.w.readPolicy(context.Background(), f.target, f.entry)
@@ -164,6 +167,7 @@ func TestReadPolicyPreservesState(t *testing.T) {
 }
 
 func TestReadPolicyRefusesInvalidHistory(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{
 		"cluster", "genesis", "predecessor seq", "predecessor hash", "record genesis",
 		"rollback", "fork", "missing predecessor", "signature", "held signature", "held body", "corrupt tail", "invalid policy", "empty log",
@@ -235,6 +239,7 @@ func TestReadPolicyRefusesInvalidHistory(t *testing.T) {
 }
 
 func TestReadSubmittedPolicyRefusesInvalidInput(t *testing.T) {
+	t.Parallel()
 	for name, encoded := range map[string][]byte{
 		"malformed":        []byte("{"),
 		"duplicate":        []byte(`{"body":"","body":"","sig":""}`),

@@ -98,6 +98,7 @@ func admit(t *testing.T, m *podMutator, pod *corev1.Pod, namespace string) *core
 // Every pod in a covered namespace is injected, annotated or not, and the mesh
 // endpoint leads the platform containers.
 func TestMeshInjectionOrdersEndpointFirst(t *testing.T) {
+	t.Parallel()
 	m, _ := meshHandlers(t, meshConfig())
 	pod := podWithApp()
 	pod.Spec.InitContainers = []corev1.Container{{Name: "migrate"}}
@@ -120,6 +121,7 @@ func TestMeshInjectionOrdersEndpointFirst(t *testing.T) {
 // The endpoint runs as the reserved mesh role with no capabilities, probed over
 // HTTP on the health port, with the credential paths the injector chose.
 func TestMeshContainerShape(t *testing.T) {
+	t.Parallel()
 	m, _ := meshHandlers(t, meshConfig())
 	mesh := containerNamed(admit(t, m, podWithApp(), "tenant"), workloadclaims.MeshContainerName)
 
@@ -167,6 +169,7 @@ func TestMeshContainerShape(t *testing.T) {
 // The credential volume reaches the platform containers only: no workload
 // container holds the pod's key, CA or issuer record.
 func TestMeshInjectionKeepsCredentialsOffWorkloads(t *testing.T) {
+	t.Parallel()
 	m, _ := meshHandlers(t, meshConfig())
 	pod := podWithApp()
 	pod.Annotations = map[string]string{
@@ -206,6 +209,7 @@ func TestMeshInjectionKeepsCredentialsOffWorkloads(t *testing.T) {
 
 // A pod requesting a SAN without opting in gets injection and no SAN.
 func TestMeshInjectionAdmitsSANWithoutWorkloadAnnotation(t *testing.T) {
+	t.Parallel()
 	m, _ := meshHandlers(t, meshConfig())
 	pod := podWithApp()
 	pod.Annotations = map[string]string{AnnotationSAN: "api.tenant.svc"}
@@ -227,6 +231,7 @@ func TestMeshInjectionAdmitsSANWithoutWorkloadAnnotation(t *testing.T) {
 // endpoint runs non-root with no capabilities, so a hardened namespace does not
 // have to choose between the mesh and its own policy.
 func TestMeshInjectionStaysRestrictedAdmissible(t *testing.T) {
+	t.Parallel()
 	m, _ := meshHandlers(t, meshConfig())
 	pod := &corev1.Pod{
 		Spec: corev1.PodSpec{
@@ -258,6 +263,7 @@ func TestMeshInjectionStaysRestrictedAdmissible(t *testing.T) {
 // by the injector and refused by the validator: it would otherwise sit behind
 // the real containers and mount the pod's credentials.
 func TestPlatformNameImpostorIsDroppedAndRefused(t *testing.T) {
+	t.Parallel()
 	m, v := meshHandlers(t, meshConfig())
 	impostor := corev1.Container{
 		Name:    reservedSecretContainerName,
@@ -287,6 +293,7 @@ func TestPlatformNameImpostorIsDroppedAndRefused(t *testing.T) {
 // authored with the path pointing at the key, or with the log fallback, would
 // copy a credential into pod status, which the control plane reads.
 func TestValidatorRejectsTerminationMessageEscape(t *testing.T) {
+	t.Parallel()
 	m, v := meshHandlers(t, meshConfig())
 	injected := admit(t, m, podWithApp(), "tenant")
 
@@ -322,6 +329,7 @@ func TestValidatorRejectsTerminationMessageEscape(t *testing.T) {
 // The credential paths are the injector's, so a pod naming them is refused by
 // both webhooks rather than admitted with paths nothing writes.
 func TestMeshInjectionRefusesCredentialPathAnnotations(t *testing.T) {
+	t.Parallel()
 	m, v := meshHandlers(t, meshConfig())
 	for _, annotation := range []string{
 		AnnotationCertVolume,
@@ -357,6 +365,7 @@ func TestMeshInjectionRefusesCredentialPathAnnotations(t *testing.T) {
 // configuration's namespaceSelector, and no label, no role-like name and no
 // pre-stamped marker is read as an exemption.
 func TestMeshInjectionIgnoresPodSuppliedExemptions(t *testing.T) {
+	t.Parallel()
 	m, _ := meshHandlers(t, meshConfig())
 	cases := []struct {
 		name     string

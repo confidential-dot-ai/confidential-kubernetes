@@ -20,6 +20,7 @@ import (
 // the boot reports it from the marker beside the boot gate's, and a node
 // plugin, which has no pod, records nothing.
 func TestEndedPodIdentityIsRetainedAcrossAPluginRestart(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	cfg := gatedConfig(filepath.Join(dir, "registered"))
 	cfg.Pod = &podConfig{UID: "assigned"}
@@ -49,6 +50,7 @@ func TestEndedPodIdentityIsRetainedAcrossAPluginRestart(t *testing.T) {
 // still ends the whole pod. The pod stays ended: the set that admitted its
 // containers is out of force, so admission refuses them again.
 func TestARestartRecomputesComponentSetMembership(t *testing.T) {
+	t.Parallel()
 	taTime := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
 	deadline := taTime.Add(time.Hour)
 	p, killed := componentSetPlugin(t, func() time.Time { return taTime }, componentBase(), retiringDocument(t, deadline))
@@ -82,6 +84,7 @@ func TestARestartRecomputesComponentSetMembership(t *testing.T) {
 // no role, and its startup check alone still ends the pod: the served document
 // declares its component container in the set that ended.
 func TestARestartAfterItsSetEndedEndsThePod(t *testing.T) {
+	t.Parallel()
 	deadline := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
 	for name, startupCheck := range startupChecks {
 		t.Run(name, func(t *testing.T) {
@@ -95,6 +98,7 @@ func TestARestartAfterItsSetEndedEndsThePod(t *testing.T) {
 // container that the served document neither admits nor declares. The startup
 // check cannot tell which sets the pod was on, so it ends the pod.
 func TestARestartAfterItsSetWasRemovedEndsThePod(t *testing.T) {
+	t.Parallel()
 	document := withoutTheMeshSet(t)
 	for name, startupCheck := range startupChecks {
 		t.Run(name, func(t *testing.T) {
@@ -110,6 +114,7 @@ func TestARestartAfterItsSetWasRemovedEndsThePod(t *testing.T) {
 // lands, the recovered pod beside the c8s-mesh no entry admits is ended, and the
 // kubelet starting the tenant container again is refused.
 func TestARestartOnTheBaseAllowlistEndsThePodOnceItsDocumentLands(t *testing.T) {
+	t.Parallel()
 	document := withoutTheMeshSet(t)
 	p, killed := componentSetPlugin(t, time.Now, componentBase(), document)
 	// The base allowlist alone, as a failed first pull leaves it.
@@ -153,6 +158,7 @@ func TestARestartOnTheBaseAllowlistEndsThePodOnceItsDocumentLands(t *testing.T) 
 // pod beside a container no entry admits is still refused the kubelet starting
 // its tenant container again.
 func TestARestartWithoutEnforceExistingRefusesARecoveredPodsRestart(t *testing.T) {
+	t.Parallel()
 	for name, startupCheck := range startupChecks {
 		t.Run(name, func(t *testing.T) {
 			p, killed := componentSetPlugin(t, time.Now, componentBase(), withoutTheMeshSet(t))
@@ -188,6 +194,7 @@ func TestARestartWithoutEnforceExistingRefusesARecoveredPodsRestart(t *testing.T
 // The startup check never stops a platform pod: a recovered pod in an exempt
 // namespace runs on beside a container no entry admits.
 func TestTheStartupCheckLeavesAnExemptPodRunning(t *testing.T) {
+	t.Parallel()
 	document := componentSetsDocument(t, map[string]string{pushDigestB: "app"}, nil)
 	p, killed := componentSetPlugin(t, time.Now, componentBase(), document)
 	p.cfg.Policy.ExemptNamespaces = []string{"kube-system"}
@@ -206,6 +213,7 @@ func TestTheStartupCheckLeavesAnExemptPodRunning(t *testing.T) {
 // Audit mode refuses nothing: after a restart, a container of a recovered pod
 // beside one no entry admits starts again.
 func TestAuditModeAdmitsARestartInARecoveredPod(t *testing.T) {
+	t.Parallel()
 	document := componentSetsDocument(t, map[string]string{pushDigestB: "app"}, nil)
 	p, _ := componentSetPlugin(t, time.Now, componentBase(), document)
 	p.cfg.Policy.Mode = ModeAudit
@@ -297,6 +305,7 @@ func retiringDocument(t *testing.T, deadline time.Time) *allowlist.Allowlist {
 }
 
 func TestExpiredComponentSetRecoveryAfterUnretire(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		rebuild bool
@@ -323,6 +332,7 @@ func TestExpiredComponentSetRecoveryAfterUnretire(t *testing.T) {
 }
 
 func TestExpiredComponentSetDoesNotMaskSandboxIntegrityRefusals(t *testing.T) {
+	t.Parallel()
 	deadline := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
 	cases := []struct {
 		name    string
@@ -356,6 +366,7 @@ func TestExpiredComponentSetDoesNotMaskSandboxIntegrityRefusals(t *testing.T) {
 }
 
 func TestExpiredComponentSetDoesNotMaskPodCVMMountViolation(t *testing.T) {
+	t.Parallel()
 	deadline := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
 	pod := meshPod("tenant", "assigned-pod", testNetNS)
 	pod.Uid = "runtime-uid"
@@ -373,6 +384,7 @@ func TestExpiredComponentSetDoesNotMaskPodCVMMountViolation(t *testing.T) {
 }
 
 func TestExpiredComponentSetPreservesDeferVerity(t *testing.T) {
+	t.Parallel()
 	taTime := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
 	deadline := taTime.Add(time.Hour)
 	retiring := &allowlist.Retirement{Deadline: allowlist.Deadline{Time: deadline}}
@@ -397,6 +409,7 @@ func TestExpiredComponentSetPreservesDeferVerity(t *testing.T) {
 }
 
 func TestAuditModeAdmitsExpiredComponentSetCreation(t *testing.T) {
+	t.Parallel()
 	taTime := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
 	deadline := taTime.Add(time.Hour)
 	p, _ := componentSetPlugin(t, func() time.Time { return taTime }, componentBase(), retiringDocument(t, deadline))
@@ -414,6 +427,7 @@ func TestAuditModeAdmitsExpiredComponentSetCreation(t *testing.T) {
 }
 
 func TestAuditModeProtectedMeshPodRecoversAfterUnretire(t *testing.T) {
+	t.Parallel()
 	taTime := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
 	deadline := taTime.Add(time.Hour)
 	pod := meshPod("tenant", "inference-0", testNetNS)
@@ -442,6 +456,7 @@ func TestAuditModeProtectedMeshPodRecoversAfterUnretire(t *testing.T) {
 }
 
 func TestMeshAdjustmentUsesOneConsistentPolicySnapshot(t *testing.T) {
+	t.Parallel()
 	taTime := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
 	pod := meshPod("tenant", "inference-0", testNetNS)
 	pod.Uid = "inference-0-uid"
@@ -464,6 +479,7 @@ func TestMeshAdjustmentUsesOneConsistentPolicySnapshot(t *testing.T) {
 }
 
 func TestProtectedSandboxReportedAsNonMeshIsRefusedForLife(t *testing.T) {
+	t.Parallel()
 	taTime := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
 	cases := []struct {
 		name    string
@@ -500,6 +516,7 @@ func TestProtectedSandboxReportedAsNonMeshIsRefusedForLife(t *testing.T) {
 }
 
 func TestExpiredComponentSetFastPathSkipsActiveSets(t *testing.T) {
+	t.Parallel()
 	taTime := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
 	deadline := taTime.Add(time.Hour)
 	p, _ := componentSetPlugin(t, func() time.Time { return taTime }, componentBase(), retiringDocument(t, deadline))
@@ -528,6 +545,7 @@ func TestExpiredComponentSetFastPathSkipsActiveSets(t *testing.T) {
 }
 
 func TestExpiredHostNetworkNodeServiceRecoversAfterUnretire(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		rebuild bool

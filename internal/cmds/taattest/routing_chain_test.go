@@ -16,6 +16,7 @@ import (
 // C-ID: the router's route-manifest read refuses a Trust Authority that does not name
 // the chain entry the node pins, and reads from one that does.
 func TestRouterCDSClientHoldsToTheNodePin(t *testing.T) {
+	t.Parallel()
 	for answer, refused := range map[string]bool{"0:other": true, "3:abc": false} {
 		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set(cdspin.Header, answer)

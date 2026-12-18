@@ -16,6 +16,7 @@ import (
 )
 
 func TestCloudProblemCodes(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		status          int
 		body, code      string
@@ -48,6 +49,7 @@ func TestCloudProblemCodes(t *testing.T) {
 }
 
 func TestInsufficientCapacityRetriesWithinTheDeadline(t *testing.T) {
+	t.Parallel()
 	pod := fixturePod()
 	r, cloud := fixtureReconciler(t, pod)
 	now := time.Now()
@@ -80,6 +82,7 @@ func TestInsufficientCapacityRetriesWithinTheDeadline(t *testing.T) {
 }
 
 func TestCapacityLimitAndLaunchRefusalAreDistinct(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ name, reason, message string }{
 		{"unlaunchable", "LaunchRefused", "The provider refused to launch the Pod"},
 		{"over-maxPods", "CapacityLimit", "The provider's maxPods limit is reached"},
@@ -125,6 +128,7 @@ func deleteUnresolvedCreate(t *testing.T, replay error) (*Reconciler, *fakeCloud
 }
 
 func TestDeletionReleasesAPodWhoseCreateReplayIsRefused(t *testing.T) {
+	t.Parallel()
 	for _, code := range []string{"insufficient_capacity", "invalid_request", "unsupported_combination", "not_found"} {
 		t.Run(code, func(t *testing.T) {
 			status := map[string]int{"insufficient_capacity": 409, "invalid_request": 400, "unsupported_combination": 422, "not_found": 404}[code]
@@ -146,6 +150,7 @@ func TestDeletionReleasesAPodWhoseCreateReplayIsRefused(t *testing.T) {
 }
 
 func TestDeletionHoldsAPodWhoseCreateReplayIsUnresolved(t *testing.T) {
+	t.Parallel()
 	for name, replay := range map[string]error{
 		"transport":             errors.New("connection reset"),
 		"idempotency_in_flight": &cloudProblem{status: http.StatusConflict, code: "idempotency_in_flight"},

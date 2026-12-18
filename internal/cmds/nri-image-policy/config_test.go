@@ -68,6 +68,7 @@ func baseYAML(digest, image string) string {
 }
 
 func TestValidate_Valid(t *testing.T) {
+	t.Parallel()
 	cfg := validConfig()
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -77,6 +78,7 @@ func TestValidate_Valid(t *testing.T) {
 // A config built in code names no sandbox policy, and sandboxMode reads an
 // unset one as off.
 func TestValidate_DefaultsTheSandboxPolicy(t *testing.T) {
+	t.Parallel()
 	cfg := validConfig()
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -87,6 +89,7 @@ func TestValidate_DefaultsTheSandboxPolicy(t *testing.T) {
 }
 
 func TestValidate_AuditMode(t *testing.T) {
+	t.Parallel()
 	cfg := validConfig()
 	cfg.Policy.Mode = "audit"
 	if err := cfg.Validate(); err != nil {
@@ -97,6 +100,7 @@ func TestValidate_AuditMode(t *testing.T) {
 // The enforcer verifies a member pod's protection before the inventory signs
 // its identity, so a configuration carrying no mesh policy starts none.
 func TestValidate_MeshRequired(t *testing.T) {
+	t.Parallel()
 	cfg := validConfig()
 	cfg.Mesh = nil
 	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "mesh is required") {
@@ -105,6 +109,7 @@ func TestValidate_MeshRequired(t *testing.T) {
 }
 
 func TestValidate_NoEnforcementMechanism(t *testing.T) {
+	t.Parallel()
 	cfg := config{
 		Mesh:   meshRoles(),
 		Policy: policyConfig{Mode: "fail-closed"},
@@ -115,6 +120,7 @@ func TestValidate_NoEnforcementMechanism(t *testing.T) {
 }
 
 func TestValidate_ZeroTimeout(t *testing.T) {
+	t.Parallel()
 	cfg := validConfig()
 	cfg.Allowlist.Pull.Timeout = 0
 	if err := cfg.Validate(); err == nil {
@@ -123,6 +129,7 @@ func TestValidate_ZeroTimeout(t *testing.T) {
 }
 
 func TestValidate_NegativeTimeout(t *testing.T) {
+	t.Parallel()
 	cfg := validConfig()
 	cfg.Allowlist.Pull.Timeout = -1 * time.Second
 	if err := cfg.Validate(); err == nil {
@@ -131,6 +138,7 @@ func TestValidate_NegativeTimeout(t *testing.T) {
 }
 
 func TestValidate_PullRequiresAttestationApi(t *testing.T) {
+	t.Parallel()
 	cfg := validConfig()
 	cfg.Allowlist.Pull.AttestationApiURL = ""
 	if err := cfg.Validate(); err == nil {
@@ -139,6 +147,7 @@ func TestValidate_PullRequiresAttestationApi(t *testing.T) {
 }
 
 func TestValidate_PullRejectsPlaintextScheme(t *testing.T) {
+	t.Parallel()
 	cfg := validConfig()
 	cfg.Allowlist.Pull.URL = "http://localhost:8080"
 	if err := cfg.Validate(); err == nil {
@@ -147,6 +156,7 @@ func TestValidate_PullRejectsPlaintextScheme(t *testing.T) {
 }
 
 func TestValidate_PullRejectsUnsupportedScheme(t *testing.T) {
+	t.Parallel()
 	cfg := validConfig()
 	cfg.Allowlist.Pull.URL = "ftp://127.0.0.1/allowlist"
 	if err := cfg.Validate(); err == nil {
@@ -155,6 +165,7 @@ func TestValidate_PullRejectsUnsupportedScheme(t *testing.T) {
 }
 
 func TestValidate_BaseRequiredWithPull(t *testing.T) {
+	t.Parallel()
 	cfg := validConfig()
 	cfg.Allowlist.Base = nil
 	if err := cfg.Validate(); err == nil {
@@ -165,6 +176,7 @@ func TestValidate_BaseRequiredWithPull(t *testing.T) {
 // A malformed base allowlist fails at load: the digest type validates on
 // decode, and the document's own validation catches a bad policy or schema.
 func TestLoadConfig_RejectsMalformedBase(t *testing.T) {
+	t.Parallel()
 	good := "sha256:0000000000000000000000000000000000000000000000000000000000000001"
 	for _, tc := range []struct {
 		name string
@@ -194,6 +206,7 @@ func TestLoadConfig_RejectsMalformedBase(t *testing.T) {
 }
 
 func TestValidate_InvalidMode(t *testing.T) {
+	t.Parallel()
 	cfg := validConfig()
 	cfg.Policy.Mode = "permissive"
 	if err := cfg.Validate(); err == nil {
@@ -202,6 +215,7 @@ func TestValidate_InvalidMode(t *testing.T) {
 }
 
 func TestLoadConfig_Defaults(t *testing.T) {
+	t.Parallel()
 	yaml := "allowlist:" + baseYAML("sha256:0000000000000000000000000000000000000000000000000000000000000001", "installer") + `
   pull:
     url: https://127.0.0.1:30808
@@ -233,6 +247,7 @@ func TestLoadConfig_Defaults(t *testing.T) {
 
 // exempt_namespaces and its repository set reach the policy config.
 func TestLoadConfig_ExemptNamespacesParsed(t *testing.T) {
+	t.Parallel()
 	body := "allowlist:" + baseYAML("sha256:0000000000000000000000000000000000000000000000000000000000000001", "installer") + `
   pull:
     url: https://127.0.0.1:30808
@@ -292,6 +307,7 @@ policy:
 // made to require the plugin that reads it: the same keys and the same
 // refusals the plugin applies at start.
 func TestCheckBootConfig(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, config, want string
 	}{
@@ -329,6 +345,7 @@ func TestCheckBootConfig(t *testing.T) {
 }
 
 func TestLoadConfigRejectsUnknownKeys(t *testing.T) {
+	t.Parallel()
 	base := bootConfigDocument("[kube-system]", "[kube-system]")
 	for _, tc := range []struct {
 		name, config, want string
@@ -376,6 +393,7 @@ func TestLoadConfigRejectsUnknownKeys(t *testing.T) {
 // prefix admission could match half a path segment of, or wildcards anything
 // but the start of its registry host, is refused.
 func TestValidate_ExemptRepositories(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name         string
 		namespaces   []string
@@ -448,6 +466,7 @@ func TestValidate_ExemptRepositories(t *testing.T) {
 }
 
 func TestLoadConfig_InvalidYAML(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	if err := os.WriteFile(path, []byte(":::bad"), 0o644); err != nil {
 		t.Fatal(err)
@@ -460,6 +479,7 @@ func TestLoadConfig_InvalidYAML(t *testing.T) {
 }
 
 func TestLoadConfig_MissingFile(t *testing.T) {
+	t.Parallel()
 	_, err := loadConfig("/nonexistent/config.yaml")
 	if err == nil {
 		t.Fatal("expected error for missing file")
@@ -469,6 +489,7 @@ func TestLoadConfig_MissingFile(t *testing.T) {
 // --- AllowlistEnabled tests ---
 
 func TestAllowlistEnabled_WithURL(t *testing.T) {
+	t.Parallel()
 	cfg := validConfig()
 	if !cfg.AllowlistEnabled() {
 		t.Fatal("expected allowlist to be enabled")
@@ -476,6 +497,7 @@ func TestAllowlistEnabled_WithURL(t *testing.T) {
 }
 
 func TestAllowlistEnabled_WithoutURL(t *testing.T) {
+	t.Parallel()
 	cfg := validConfig()
 	cfg.Allowlist.Pull.URL = ""
 	cfg.Allowlist.Base = nil
@@ -485,6 +507,7 @@ func TestAllowlistEnabled_WithoutURL(t *testing.T) {
 }
 
 func TestValidate_WorkloadClaimsRequireAllowlist(t *testing.T) {
+	t.Parallel()
 	cfg := config{
 		Mesh:           meshRoles(),
 		Policy:         policyConfig{Mode: "fail-closed"},
@@ -496,6 +519,7 @@ func TestValidate_WorkloadClaimsRequireAllowlist(t *testing.T) {
 }
 
 func TestValidate_WorkloadClaimsWithAllowlist(t *testing.T) {
+	t.Parallel()
 	cfg := validConfig()
 	cfg.WorkloadClaims.SocketDir = "/run/nri-image-policy"
 	if err := cfg.Validate(); err != nil {
@@ -508,6 +532,7 @@ func TestValidate_WorkloadClaimsWithAllowlist(t *testing.T) {
 // validation and driving the evidence client over a real socket (the
 // construction path main.go uses for the Trust Authority pull handshake).
 func TestLoadConfig_UnixAttestationAPIURL(t *testing.T) {
+	t.Parallel()
 	sock := filepath.Join(testutil.SocketDir(t), "attestation-api.sock")
 	ln, err := net.Listen("unix", sock)
 	if err != nil {
@@ -552,6 +577,7 @@ func TestLoadConfig_UnixAttestationAPIURL(t *testing.T) {
 // TDX node, and the resulting error names the evidence platform rather than this
 // setting, so the cause sits several hops from the symptom.
 func TestConfigPlatform(t *testing.T) {
+	t.Parallel()
 	base := "allowlist:" + baseYAML(
 		"sha256:0000000000000000000000000000000000000000000000000000000000000000",
 		"example.com/img@sha256:0000000000000000000000000000000000000000000000000000000000000000") + meshYAML
@@ -608,6 +634,7 @@ func writeAndLoad(t *testing.T, body string) *config {
 // An unreadable pin document fails the pull-client build rather than silently
 // unpinning Trust Authority.
 func TestAllowlistPullHTTPClientRejectsAnUnreadablePin(t *testing.T) {
+	t.Parallel()
 	cfg := validConfig()
 	cfg.Allowlist.Pull.TAMeasurementsConfig = "missing-file"
 	if _, err := allowlistPullHTTPClient(cfg.Allowlist.Pull, testClusterDNS); err == nil {
@@ -640,6 +667,7 @@ func podRoleConfig(t *testing.T) config {
 // A signed peer or ingress port the guest ruleset would refuse fails at load,
 // not at the first sandbox.
 func TestPodRoleRefusesTuplesTheGuestRulesetWouldRefuse(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		pod  podMeshPolicy
@@ -666,6 +694,7 @@ func TestPodRoleRefusesTuplesTheGuestRulesetWouldRefuse(t *testing.T) {
 // The register has no writer besides the plugin's measured launches;
 // The journal lives where its readers look.
 func TestPodRoleRefusesMeasurePolicies(t *testing.T) {
+	t.Parallel()
 	cfg := podRoleConfig(t)
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("one writer: %v", err)
@@ -682,6 +711,7 @@ func TestPodRoleRefusesMeasurePolicies(t *testing.T) {
 }
 
 func TestPodRoleConfigRefusals(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		change func(*config)
@@ -708,6 +738,7 @@ func TestPodRoleConfigRefusals(t *testing.T) {
 }
 
 func TestValidate_PullSourceRefusals(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		change func(*config)

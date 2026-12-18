@@ -87,6 +87,7 @@ func renderImagePolicyTemplateForWorkload(t *testing.T, routerWorkload string) s
 // scratch. The enforcer resolves the role from the entry that admits the
 // launch, so that shape must hold the router role on its own.
 func TestWorkerImageBaseGrantsTheFrontDoorShape(t *testing.T) {
+	t.Parallel()
 	cfg, err := parseConfig([]byte(renderWorkerImagePolicy(t)))
 	if err != nil {
 		t.Fatalf("the rendered worker floor template does not parse: %v", err)
@@ -117,6 +118,7 @@ func TestWorkerImageBaseGrantsTheFrontDoorShape(t *testing.T) {
 // the volume the pod's annotation names there, so the rule pins the
 // destination and the storage alone.
 func TestWorkerImageBaseBindsEveryRoleVolume(t *testing.T) {
+	t.Parallel()
 	cfg, err := parseConfig([]byte(renderWorkerImagePolicy(t)))
 	if err != nil {
 		t.Fatalf("the rendered worker floor template does not parse: %v", err)
@@ -143,6 +145,7 @@ func TestWorkerImageBaseBindsEveryRoleVolume(t *testing.T) {
 // sidecar's chain destination: that swap would hand the serving key to the
 // pod's route authority.
 func TestWorkerImageBaseRefusesASwappedVolume(t *testing.T) {
+	t.Parallel()
 	cfg, err := parseConfig([]byte(renderWorkerImagePolicy(t)))
 	if err != nil {
 		t.Fatalf("the rendered worker floor template does not parse: %v", err)
@@ -189,6 +192,7 @@ func TestWorkerImageBaseRefusesASwappedVolume(t *testing.T) {
 // mounts, and a role container of the router's namespace runs only under one
 // (requireRoleOnlyPod).
 func TestWorkerImageBaseRefusesAComposedKeyReader(t *testing.T) {
+	t.Parallel()
 	cfg, err := parseConfig([]byte(renderWorkerImagePolicy(t)))
 	if err != nil {
 		t.Fatalf("the rendered worker floor template does not parse: %v", err)

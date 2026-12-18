@@ -24,6 +24,7 @@ func mutateWithVolumes(t *testing.T, pod *corev1.Pod, specs []string, dir string
 }
 
 func TestNoVolumesRequestedInjectsNothing(t *testing.T) {
+	t.Parallel()
 	pod := podWithApp()
 	mutateWithVolumes(t, pod, nil, "")
 	if c := containerNamed(pod, reservedVolumeContainerName); c != nil {
@@ -39,6 +40,7 @@ func TestNoVolumesRequestedInjectsNothing(t *testing.T) {
 // The fetcher runs alongside the workload, after the sidecar that writes the
 // leaf it authenticates with.
 func TestVolumeFetcherIsANativeSidecarAfterTheCertContainers(t *testing.T) {
+	t.Parallel()
 	pod := podWithApp()
 	mutateWithVolumes(t, pod, []string{"weights=/tenant-a/volumes/weights"}, "")
 
@@ -70,6 +72,7 @@ func TestVolumeFetcherIsANativeSidecarAfterTheCertContainers(t *testing.T) {
 // daemon's mount flags (ro for immutable, rw for mutable), and a container-side
 // flag would not narrow a propagated mount anyway.
 func TestVolumeMountIsPropagated(t *testing.T) {
+	t.Parallel()
 	pod := podWithApp()
 	mutateWithVolumes(t, pod, []string{"weights=/tenant-a/volumes/weights"}, "")
 
@@ -90,6 +93,7 @@ func TestVolumeMountIsPropagated(t *testing.T) {
 }
 
 func TestVolumeDirOverride(t *testing.T) {
+	t.Parallel()
 	pod := podWithApp()
 	mutateWithVolumes(t, pod, []string{"weights=/tenant-a/volumes/weights"}, "/mnt/c8s-data/models")
 
@@ -106,6 +110,7 @@ func TestVolumeDirOverride(t *testing.T) {
 // mount target with RESOLVE_NO_XDEV, and a memory-backed placeholder is a
 // tmpfs boundary it refuses to cross.
 func TestInjectedVolumePlaceholderSharesPodFilesystem(t *testing.T) {
+	t.Parallel()
 	pod := podWithApp()
 	mutateWithVolumes(t, pod, []string{"weights=/tenant-a/volumes/weights"}, "")
 	name := volume.KubeVolumeName("weights")
@@ -125,6 +130,7 @@ func TestInjectedVolumePlaceholderSharesPodFilesystem(t *testing.T) {
 }
 
 func TestPreDeclaredVolumeAndMountAreOverwritten(t *testing.T) {
+	t.Parallel()
 	pod := podWithApp()
 	name := volume.KubeVolumeName("weights")
 	pod.Spec.Volumes = []corev1.Volume{{
@@ -171,6 +177,7 @@ func TestPreDeclaredVolumeAndMountAreOverwritten(t *testing.T) {
 // annotation is host-written, so a guard reading it can be steered off the name
 // it is meant to protect.
 func TestReservedVolumePrefixMustBeMemoryBacked(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{
 		volume.KubeVolumeName("weights"),
 		volume.KubeVolumePrefix + "not-even-requested",
@@ -200,6 +207,7 @@ func TestReservedVolumePrefixMustBeMemoryBacked(t *testing.T) {
 // volume straight out of a live pod: the release check gates the fetch, and by
 // then the mount already exists.
 func TestEphemeralContainerMayNotMountAnOpenedVolume(t *testing.T) {
+	t.Parallel()
 	pod := podWithApp()
 	pod.Spec.EphemeralContainers = []corev1.EphemeralContainer{{
 		Name:         "debug",
@@ -211,6 +219,7 @@ func TestEphemeralContainerMayNotMountAnOpenedVolume(t *testing.T) {
 }
 
 func TestEphemeralContainerMayNotTakeTheFetcherName(t *testing.T) {
+	t.Parallel()
 	pod := podWithApp()
 	pod.Spec.EphemeralContainers = []corev1.EphemeralContainer{{
 		Name: reservedVolumeContainerName,
@@ -221,6 +230,7 @@ func TestEphemeralContainerMayNotTakeTheFetcherName(t *testing.T) {
 }
 
 func TestVolumesAnnotationValidation(t *testing.T) {
+	t.Parallel()
 	for name, specs := range map[string][]string{
 		"no pair":        {"weights"},
 		"no name":        {"=/tenant-a/volumes/weights"},
@@ -250,6 +260,7 @@ func TestVolumesAnnotationValidation(t *testing.T) {
 // mount pinned by an exact rule; a data rule only names destinations below
 // the data prefix. A volume dir elsewhere could never receive its key.
 func TestVolumeDirMustBePinnable(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		dir     string
 		wantErr bool
@@ -279,6 +290,7 @@ func TestVolumeDirMustBePinnable(t *testing.T) {
 }
 
 func TestVolumesAnnotationRequiresOptIn(t *testing.T) {
+	t.Parallel()
 	pod := podWithApp()
 	pod.Annotations = map[string]string{AnnotationVolumes: "weights=/tenant-a/volumes/weights"}
 	if _, err := parseAnnotations(pod, ""); err == nil {
@@ -287,6 +299,7 @@ func TestVolumesAnnotationRequiresOptIn(t *testing.T) {
 }
 
 func TestVolumesAnnotationParsing(t *testing.T) {
+	t.Parallel()
 	pod := podWithApp()
 	pod.Annotations = map[string]string{
 		AnnotationWorkload:  "api",
@@ -309,6 +322,7 @@ func TestVolumesAnnotationParsing(t *testing.T) {
 // admission refuses rather than leaving the workload waiting on a mount that
 // can never land.
 func TestHandleRejectsVolumesWithoutAnyDaemon(t *testing.T) {
+	t.Parallel()
 	cfg := secretsConfig() // WorkloadClaimsHostDir is unset
 
 	resp := handleVolumesPod(t, cfg)
@@ -323,6 +337,7 @@ func TestHandleRejectsVolumesWithoutAnyDaemon(t *testing.T) {
 // The placeholder's medium is load-bearing: a memory-backed emptyDir is
 // unreachable to volumed's RESOLVE_NO_XDEV on node-CVM.
 func TestOpenedVolumeMediumFollowsTheShape(t *testing.T) {
+	t.Parallel()
 	if got := openedVolume("weights").EmptyDir.Medium; got != corev1.StorageMediumDefault {
 		t.Errorf("node-CVM medium = %q, want default", got)
 	}
@@ -338,6 +353,7 @@ func TestOpenedVolumeMediumFollowsTheShape(t *testing.T) {
 }
 
 func TestHandleAdmitsVolumesWithTheNodeAgent(t *testing.T) {
+	t.Parallel()
 	cfg := secretsConfig()
 	cfg.WorkloadClaimsHostDir = "/run/c8s/nri"
 

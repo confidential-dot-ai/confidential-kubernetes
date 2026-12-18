@@ -205,6 +205,7 @@ func TestRunMeasuredConfigReadsAnInitdataDocumentFromMRCONFIGID(t *testing.T) {
 // resolver that reads it, and the platform must be the one the hardware proved
 // rather than one an argument claimed.
 func TestMeasuredConfigDecidesEverySetting(t *testing.T) {
+	t.Parallel()
 	operatorPEM := operatorKeysPEM(t)
 	measured := measuredConfig(t, cluster{operatorPEM: operatorPEM, workloads: map[string]string{"attestation-api": digestA}})
 	cfg := withMeasuredConfig(config{}, measured, teetypes.FamilySNP)

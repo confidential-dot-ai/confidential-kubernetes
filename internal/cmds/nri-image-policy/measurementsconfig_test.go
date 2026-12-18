@@ -26,6 +26,7 @@ func taPinFile(t *testing.T, document string) string {
 }
 
 func TestPullAndInventoryUseTheTAPinDocument(t *testing.T) {
+	t.Parallel()
 	cfg := validConfig()
 	cfg.Platform = "tdx"
 	cfg.Allowlist.Pull.TAMeasurementsConfig = testTAPinFile(t)

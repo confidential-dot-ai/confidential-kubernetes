@@ -146,6 +146,7 @@ func nodeServiceRelaunch(pod *api.PodSandbox) *api.Container {
 // The entry pins the whole launch, so a pod that changes one argument, one
 // variable or one mount holds the node's privilege no longer.
 func TestNodeServiceNeedsTheLaunchItsEntryPins(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		change func(*api.Container)
@@ -184,6 +185,7 @@ func TestNodeServiceNeedsTheLaunchItsEntryPins(t *testing.T) {
 // starts first and whatever it calls it: the rules read the launches admission
 // cleared in the sandbox, not the names the control plane chose.
 func TestNodeServiceRunsAloneInItsPod(t *testing.T) {
+	t.Parallel()
 	sidecar := func(name string) func(*api.PodSandbox) *api.Container {
 		return func(pod *api.PodSandbox) *api.Container {
 			ctr := nodeServiceLaunch(pod)
@@ -220,6 +222,7 @@ func TestNodeServiceRunsAloneInItsPod(t *testing.T) {
 // A second container of the node service's own launch is refused too: it has a
 // container ID of its own, which the launch the sandbox recorded does not show.
 func TestASecondContainerOfTheNodeServiceIsRefused(t *testing.T) {
+	t.Parallel()
 	p := nodeServicePlugin(t, nil)
 	pod := nodeServicePod(testSandboxID, testPodUID)
 	if verdict, reason := admitNodeService(t, p, pod, nodeServiceLaunch(pod)); verdict != verdictAllow {
@@ -235,6 +238,7 @@ func TestASecondContainerOfTheNodeServiceIsRefused(t *testing.T) {
 // The kubelet starts the entry's container again under a new ID once the
 // first is gone, in the pod that holds the node service.
 func TestTheNodeServiceStartsAgainUnderANewContainerID(t *testing.T) {
+	t.Parallel()
 	p := nodeServicePlugin(t, nil)
 	pod := nodeServicePod(testSandboxID, testPodUID)
 	first := nodeServiceLaunch(pod)
@@ -253,6 +257,7 @@ func TestTheNodeServiceStartsAgainUnderANewContainerID(t *testing.T) {
 // The kubelet keeps a crashed container until its replacement runs, so the
 // stopped predecessor does not keep the node service from starting again.
 func TestTheNodeServiceStartsAgainBesideItsStoppedPredecessor(t *testing.T) {
+	t.Parallel()
 	p := nodeServicePlugin(t, nil)
 	pod := nodeServicePod(testSandboxID, testPodUID)
 	crashed := nodeServiceLaunch(pod)
@@ -272,6 +277,7 @@ func TestTheNodeServiceStartsAgainBesideItsStoppedPredecessor(t *testing.T) {
 // A stop reported before the container started leaves it on the running set,
 // so a second copy of the node service stays refused.
 func TestAStopBeforeTheStartKeepsASecondCopyRefused(t *testing.T) {
+	t.Parallel()
 	p := nodeServicePlugin(t, nil)
 	pod := nodeServicePod(testSandboxID, testPodUID)
 	first := nodeServiceLaunch(pod)
@@ -292,6 +298,7 @@ func TestAStopBeforeTheStartKeepsASecondCopyRefused(t *testing.T) {
 // One pod on the node runs a node service, and its removal lets the next one
 // take over.
 func TestNodeServiceRunsInOnePodOnTheNode(t *testing.T) {
+	t.Parallel()
 	p := nodeServicePlugin(t, nil)
 	running := nodeServicePod(testSandboxID, testPodUID)
 	if verdict, reason := admitNodeService(t, p, running, nodeServiceLaunch(running)); verdict != verdictAllow {
@@ -314,6 +321,7 @@ func TestNodeServiceRunsInOnePodOnTheNode(t *testing.T) {
 // release that renames the entry, as one naming it by its content does, still
 // waits for the previous release's pod to go.
 func TestOnePodOnTheNodeRunsANodeServiceWhateverItsEntryIsNamed(t *testing.T) {
+	t.Parallel()
 	const retiring, current = "0.43.0", "0.44.0"
 	// releases is a document with a retiring set and a current one, whose
 	// node-service entries are named oldName and newName and pin the launch
@@ -381,6 +389,7 @@ func TestOnePodOnTheNodeRunsANodeServiceWhateverItsEntryIsNamed(t *testing.T) {
 // resolved digest, or a node that keeps no inventory. Another pod's unreadable
 // records leave an ordinary container admitted.
 func TestNodeServiceRulesRefuseRecordsTheyCannotRead(t *testing.T) {
+	t.Parallel()
 	sidecar := func(pod *api.PodSandbox) *api.Container {
 		ctr := nodeServiceLaunch(pod)
 		ctr.Id = "2" + nodeServiceContainerID[1:]
@@ -461,6 +470,7 @@ func TestNodeServiceRulesRefuseRecordsTheyCannotRead(t *testing.T) {
 // Admission records the node service's grant at the validation check, the hook
 // whose failure fails the create, and drops the record with the container.
 func TestValidationRecordsTheNodeServiceGrant(t *testing.T) {
+	t.Parallel()
 	p := nodeServicePlugin(t, nil)
 	pod := nodeServicePod(testSandboxID, testPodUID)
 	ctr := nodeServiceLaunch(pod)
@@ -483,6 +493,7 @@ func TestValidationRecordsTheNodeServiceGrant(t *testing.T) {
 // A retiring set admits its node service until its deadline, so a crashed node
 // service starts again, and nothing past it.
 func TestNodeServiceEndsWithItsSet(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		deadline time.Duration
@@ -508,6 +519,7 @@ func TestNodeServiceEndsWithItsSet(t *testing.T) {
 // containerd is already running, so the node's one pod keeps them, and a pod
 // that is gone holds nothing.
 func TestARestartKeepsTheNodeServiceWithItsPod(t *testing.T) {
+	t.Parallel()
 	p := nodeServicePlugin(t, nil)
 	running := nodeServicePod(testSandboxID, testPodUID)
 	existing := nodeServiceLaunch(running)
@@ -530,6 +542,7 @@ func TestARestartKeepsTheNodeServiceWithItsPod(t *testing.T) {
 // An enforcer that restarts after the node service crashed once leaves the
 // replacement running beside its stopped predecessor.
 func TestARestartKeepsTheNodeServiceThatReplacedAStoppedOne(t *testing.T) {
+	t.Parallel()
 	p := nodeServicePlugin(t, nil)
 	p.cfg.Policy.EnforceExisting = true
 	var killed []string
@@ -554,6 +567,7 @@ func TestARestartKeepsTheNodeServiceThatReplacedAStoppedOne(t *testing.T) {
 // The mark is what excuses the privilege: the same launch under a set entry
 // that does not carry it is held to the host-privilege rules.
 func TestOnlyTheNodeServiceMarkExcusesThePrivilege(t *testing.T) {
+	t.Parallel()
 	document := nodeServiceDocument(t, nil)
 	set := document.Components[nodeServiceSet]
 	entry := set.Entries[nodeServiceEntry]
@@ -572,6 +586,7 @@ func TestOnlyTheNodeServiceMarkExcusesThePrivilege(t *testing.T) {
 // A pod CVM admits no node service: a launch a node-service entry pins is held
 // to the host-privilege rules, and admission records no grant for the floor.
 func TestAPodCVMAdmitsNoNodeService(t *testing.T) {
+	t.Parallel()
 	p := nodeServicePlugin(t, nil)
 	pod := nodeServicePod(testSandboxID, testPodUID)
 	p.cfg.Allowlist.NodeTCB = false
@@ -600,6 +615,7 @@ func TestAPodCVMAdmitsNoNodeService(t *testing.T) {
 // enforcer has recorded the node service already running, as after. A refused
 // create leaves no start record.
 func TestNodeServiceRefusalFollowsThePolicyModes(t *testing.T) {
+	t.Parallel()
 	running := nodeServicePod(testSandboxID, testPodUID)
 	recorded := func(t *testing.T, p *plugin) {
 		if verdict, reason := admitNodeService(t, p, running, nodeServiceLaunch(running)); verdict != verdictAllow {
@@ -658,6 +674,7 @@ func TestNodeServiceRefusalFollowsThePolicyModes(t *testing.T) {
 // An audited sandbox policy admits a second node-service pod at its start and
 // holds it to the host-privilege rules, which it audits too.
 func TestSandboxAuditAdmitsASecondNodeServiceAtItsStart(t *testing.T) {
+	t.Parallel()
 	p := nodeServicePlugin(t, nil)
 	running := nodeServicePod(testSandboxID, testPodUID)
 	if verdict, reason := admitNodeService(t, p, running, nodeServiceLaunch(running)); verdict != verdictAllow {

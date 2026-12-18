@@ -11,6 +11,7 @@ import (
 // The mutator meets the privilege floor for the author's containers, init and
 // regular, and leaves what the author already stated.
 func TestMutatePodDefaultsThePrivilegeFloor(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		given    *corev1.SecurityContext

@@ -10,6 +10,7 @@ import (
 // one the record created: the pod ends with InstanceIdentityMismatch at
 // once, not with the verification timeout later.
 func TestForeignInstanceLabelsEndThePodAsIdentityMismatch(t *testing.T) {
+	t.Parallel()
 	pod := fixturePod()
 	r, cloud := fixtureReconciler(t, pod)
 	cloud.create = func(_ string, req createRequest) (*instance, error) {
@@ -38,6 +39,7 @@ func TestForeignInstanceLabelsEndThePodAsIdentityMismatch(t *testing.T) {
 // Before the record holds an instance identity, a foreign result of the
 // create is retried as unavailable, not treated as a mismatch.
 func TestForeignCreateResultBeforeIdentityIsRecordedIsUnavailable(t *testing.T) {
+	t.Parallel()
 	pod := fixturePod()
 	r, cloud := fixtureReconciler(t, pod)
 	cloud.create = func(_ string, req createRequest) (*instance, error) {
@@ -59,6 +61,7 @@ func TestForeignCreateResultBeforeIdentityIsRecordedIsUnavailable(t *testing.T) 
 // keeps its phase and the read is retried as unavailable. Another identity
 // under the recorded one ends the pod.
 func TestAnswerNamingNoInstanceIsRetriedAndAnotherIdentityEndsThePod(t *testing.T) {
+	t.Parallel()
 	pod := fixturePod()
 	r, cloud := fixtureReconciler(t, pod)
 	cloud.create = func(_ string, req createRequest) (*instance, error) {

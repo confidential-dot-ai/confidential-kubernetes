@@ -82,6 +82,7 @@ func candidateDigest(t *testing.T, f *observationTest) string {
 }
 
 func TestVerifyPolicySuccessorWithoutConfirmation(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []string{"ordinary", "genesis", "outer whitespace", "existing state", "absent directory", "rotated key", "held policy and routes"} {
 		t.Run(kind, func(t *testing.T) {
 			f := verificationFixture(t)
@@ -160,6 +161,7 @@ func TestVerifyPolicySuccessorWithoutConfirmation(t *testing.T) {
 }
 
 func TestVerifyPolicyRejectsWithoutSuccess(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []string{
 		"digest", "malformed digest", "noncanonical", "signature", "retired signer", "already held", "competing entry",
 		"wrong genesis", "saved genesis", "saved fork", "rollback", "corrupt record", "not serving", "not fresh",
@@ -253,6 +255,7 @@ func TestVerifyPolicyRejectsWithoutSuccess(t *testing.T) {
 }
 
 func TestVerifyPolicyRequiresIndependentInputs(t *testing.T) {
+	t.Parallel()
 	f := verificationFixture(t)
 	base := map[string]string{
 		"image-policy-file": "independent.json",

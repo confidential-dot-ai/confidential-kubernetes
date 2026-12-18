@@ -105,6 +105,7 @@ func pinsOf(b byte) Pins { return Pins{Measurements: [][]byte{{b}}} }
 // A request in flight when the pins change finishes on its connection, and
 // no later request runs on it.
 func TestRetiredConnectionCarriesNoLaterRequest(t *testing.T) {
+	t.Parallel()
 	r := newRetiring(t, pinsOf(1))
 	first := r.mustConn(t)
 	if again := r.mustConn(t); again != first {
@@ -153,6 +154,7 @@ func TestRetiredConnectionCarriesNoLaterRequest(t *testing.T) {
 // Every connection is checked against the pins its request started under, so
 // pins that change and change back share no connection with the set between.
 func TestAConnectionServesOnlyThePinsItWasCheckedAgainst(t *testing.T) {
+	t.Parallel()
 	a, b := pinsOf(1), pinsOf(2)
 	r := newRetiring(t, a)
 	underA := r.mustConn(t)
@@ -178,6 +180,7 @@ func TestAConnectionServesOnlyThePinsItWasCheckedAgainst(t *testing.T) {
 // A request is not sent while the pins cannot be read, and the pool is kept
 // for when they can.
 func TestUnreadablePinsSendNothing(t *testing.T) {
+	t.Parallel()
 	r := newRetiring(t, pinsOf(1))
 	first := r.mustConn(t)
 	unreadable := errors.New("unreadable")
@@ -194,6 +197,7 @@ func TestUnreadablePinsSendNothing(t *testing.T) {
 // The retiring client is refused where the following one is, and its pools
 // refuse a set that names no guest.
 func TestNewRetiringHTTPClient(t *testing.T) {
+	t.Parallel()
 	pins := func() (Pins, error) { return pinsOf(1), nil }
 	if _, err := NewRetiringHTTPClient(pins, ""); err == nil {
 		t.Fatal("a client without an attestation-api URL was built")
@@ -214,6 +218,7 @@ func TestNewRetiringHTTPClient(t *testing.T) {
 // An idle connection checked against pins that changed is closed once a
 // request sees the change, not left open for a later request to find.
 func TestRetiredIdleConnectionIsClosed(t *testing.T) {
+	t.Parallel()
 	r := newRetiring(t, pinsOf(1))
 	first := r.mustConn(t)
 	r.set(pinsOf(2), nil)

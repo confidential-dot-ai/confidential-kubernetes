@@ -35,6 +35,7 @@ import (
 )
 
 func TestRouteHosts(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name        string
 		values      map[string]any
@@ -503,6 +504,7 @@ func adoptedEntryFor(t *testing.T, tmpl corev1.PodTemplateSpec) adoptedEntry {
 }
 
 func TestCheckServedEntry(t *testing.T) {
+	t.Parallel()
 	const (
 		dA = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 		dB = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"

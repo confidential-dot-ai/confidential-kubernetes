@@ -10,6 +10,7 @@ import (
 // get-cert records --expected-workload where the mesh endpoint reads it, on a
 // node's volume and in a guest's alike.
 func TestExpectedWorkloadReachesTheMeshEndpoint(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	node := credentialVolume{dir: dir, leafName: "tls.crt", keyName: "tls.key", caName: "ca.crt"}
 	root := guestTempRoot(t)

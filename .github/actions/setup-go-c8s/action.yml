@@ -38,10 +38,10 @@ inputs:
   build-cache:
     description: >-
       Which Go build cache to restore: "ci" for ci.yml's test job
-      (go-ci-*), or "gate" for the release build of ./cmd/c8s
-      (go-gate-build-*, saved by ci.yml's gate-build-cache job). The
-      release build's -trimpath and CGO_ENABLED=0 change every compile
-      key, so it gets no hits from "ci".
+      (go-ci-*), "gate" for the release build of ./cmd/c8s
+      (go-gate-build-*, saved by ci.yml's gate-build-cache job), or "none" to
+      restore Go modules only (for lint, coverage, mutation, and small non-race
+      test jobs that get no hits from the -race go-ci cache).
     default: ci
 
 outputs:

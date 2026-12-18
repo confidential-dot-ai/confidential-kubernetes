@@ -46,6 +46,7 @@ func authenticate(t *testing.T, appURL string) string {
 }
 
 func TestAuthenticateReturnsBase64Challenge(t *testing.T) {
+	t.Parallel()
 	app := httptest.NewServer(testApp())
 	defer app.Close()
 
@@ -61,6 +62,7 @@ func TestAuthenticateReturnsBase64Challenge(t *testing.T) {
 }
 
 func TestAuthenticateReturnsUniqueChallenges(t *testing.T) {
+	t.Parallel()
 	app := httptest.NewServer(testApp())
 	defer app.Close()
 
@@ -72,6 +74,7 @@ func TestAuthenticateReturnsUniqueChallenges(t *testing.T) {
 }
 
 func TestAuthenticateRejectsGetMethod(t *testing.T) {
+	t.Parallel()
 	app := httptest.NewServer(testApp())
 	defer app.Close()
 
@@ -116,6 +119,7 @@ func rsaCSRPEM(t *testing.T) string {
 }
 
 func TestECDSAPublicKeyFromCSRSuccess(t *testing.T) {
+	t.Parallel()
 	csr, err := certutil.ParseCSRPEM([]byte(ecdsaCSRPEM(t)))
 	if err != nil {
 		t.Fatalf("parse CSR: %v", err)
@@ -133,6 +137,7 @@ func TestECDSAPublicKeyFromCSRSuccess(t *testing.T) {
 }
 
 func TestECDSAPublicKeyFromCSRNonECDSA(t *testing.T) {
+	t.Parallel()
 	csr, err := certutil.ParseCSRPEM([]byte(rsaCSRPEM(t)))
 	if err != nil {
 		t.Fatalf("parse CSR: %v", err)
@@ -143,6 +148,7 @@ func TestECDSAPublicKeyFromCSRNonECDSA(t *testing.T) {
 }
 
 func TestHandleReadyzReady(t *testing.T) {
+	t.Parallel()
 	h := attestation.HandleReadyz(func() bool { return true })
 	rec := httptest.NewRecorder()
 	h(rec, httptest.NewRequest(http.MethodGet, "/readyz", nil))
@@ -152,6 +158,7 @@ func TestHandleReadyzReady(t *testing.T) {
 }
 
 func TestHandleReadyzNotReady(t *testing.T) {
+	t.Parallel()
 	h := attestation.HandleReadyz(func() bool { return false })
 	rec := httptest.NewRecorder()
 	h(rec, httptest.NewRequest(http.MethodGet, "/readyz", nil))

@@ -44,6 +44,7 @@ func clientDocumentLeaf(t *testing.T, document []byte) *x509.Certificate {
 // --client-document fails the verdict unless the leaf names exactly that
 // document.
 func TestApplyClientDocumentPolicy(t *testing.T) {
+	t.Parallel()
 	document := []byte("client document")
 	ev := &evidence{leaf: clientDocumentLeaf(t, document)}
 	h := sha256.Sum256(document)

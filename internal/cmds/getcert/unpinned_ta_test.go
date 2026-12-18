@@ -14,6 +14,7 @@ var testTAPin = testutil.TAPinDocument(testutil.TestMeasurement, testutil.TALaun
 
 // Without a pin armTLS accepts any attested Trust Authority, so the client is not built.
 func TestUnpinnedTARefused(t *testing.T) {
+	t.Parallel()
 	cfg := config{
 		TAURL:             "https://ta:8443",
 		AttestationApiURL: "http://attestation-api:8400",
@@ -26,6 +27,7 @@ func TestUnpinnedTARefused(t *testing.T) {
 
 // A pin document is what --image-policy-file is for; it must still work.
 func TestPinnedTAAccepted(t *testing.T) {
+	t.Parallel()
 	cfg := config{
 		TAURL:                  "https://ta:8443",
 		AttestationApiURL:      "http://attestation-api:8400",

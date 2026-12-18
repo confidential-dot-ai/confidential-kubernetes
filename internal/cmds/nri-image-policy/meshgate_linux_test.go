@@ -36,6 +36,7 @@ const (
 // reserved UID owns the capture ports, every other role carries only the port
 // its binding names, and the ranges that port stops at are this cluster's.
 func TestPodRulesetCarriesTrustedPolicyOnly(t *testing.T) {
+	t.Parallel()
 	policy := meshRoles()
 	policy.Roles = append(policy.Roles, roleBinding{
 		Name: testDialRole,
@@ -66,6 +67,7 @@ func TestPodRulesetCarriesTrustedPolicyOnly(t *testing.T) {
 // before anything is installed into it: a path that is the node's own
 // namespace, another file, or has no live process behind it proves nothing.
 func TestProveSandboxNamespaceRefusals(t *testing.T) {
+	t.Parallel()
 	regular := notANamespace(t)
 	for _, tc := range []struct {
 		name  string
@@ -122,6 +124,7 @@ func TestProveSandboxNamespaceRefusals(t *testing.T) {
 // enforcer installed into, verifies nothing: the live rules of another
 // namespace say nothing about this pod.
 func TestVerifyPodRulesetNeedsTheInstalledNamespace(t *testing.T) {
+	t.Parallel()
 	gone := podNamespace{path: filepath.Join(t.TempDir(), "gone")}
 	err := verifyPodRuleset(gone, *meshRoles(), "default", nil)
 	if err == nil || !strings.Contains(err.Error(), "describe network namespace") {
@@ -150,6 +153,7 @@ func TestVerifyPodRulesetNeedsTheInstalledNamespace(t *testing.T) {
 // the install never ran, so no later check can establish protection the pod
 // never had.
 func TestProtectRefusesASandboxItCannotProve(t *testing.T) {
+	t.Parallel()
 	pod := meshPod("default", "pod", filepath.Join(t.TempDir(), "gone"))
 	gate := newMeshGate(*meshRoles(), discardLogger())
 
@@ -182,6 +186,7 @@ func TestProtectRefusesASandboxItCannotProve(t *testing.T) {
 // assertion signed, only once the live ruleset of the pod's namespace is read
 // and found to be the one trusted policy defines.
 func TestAdmitAndVerifyReadTheLiveRuleset(t *testing.T) {
+	t.Parallel()
 	regular := notANamespace(t)
 	described, err := namespaceFile(regular)
 	if err != nil {
@@ -215,6 +220,7 @@ func TestAdmitAndVerifyReadTheLiveRuleset(t *testing.T) {
 // the install failure is reported, not returned, and the pod's record carries
 // the refusal its containers then meet.
 func TestRunPodSandboxRecordsAnInstallItCouldNotDo(t *testing.T) {
+	t.Parallel()
 	pod := meshPod("default", "pod", filepath.Join(t.TempDir(), "gone"))
 	p := newTestPlugin(&config{Policy: policyConfig{Mode: ModeFailClosed}})
 	p.mesh = newMeshGate(*meshRoles(), discardLogger())

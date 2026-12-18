@@ -38,6 +38,7 @@ func (f failingStore) TopHolders(int) []HolderPaths { return nil }
 // A store failure is not a policy denial: the caller is told the secret is
 // unavailable, and the reason stays in the Trust Authority log.
 func TestStoreFailureIsFiveHundred(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ name, method string }{
 		{"read", http.MethodGet},
 		{"create", http.MethodPost},
@@ -55,6 +56,7 @@ func TestStoreFailureIsFiveHundred(t *testing.T) {
 // Reading a granted path that holds nothing is a plain 404 — the same answer an
 // ungranted path gets, so the two are indistinguishable from outside.
 func TestReadMissingSecretIsNotFound(t *testing.T) {
+	t.Parallel()
 	hn := newHarness(t)
 	if w := do(hn.h, hn.request(t, http.MethodGet, "/api/never-created")); w.Code != http.StatusNotFound {
 		t.Fatalf("missing secret = %d, want 404", w.Code)
@@ -62,6 +64,7 @@ func TestReadMissingSecretIsNotFound(t *testing.T) {
 }
 
 func TestChallengeHeaderRejections(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		mutate func(*http.Request)
@@ -81,6 +84,7 @@ func TestChallengeHeaderRejections(t *testing.T) {
 }
 
 func TestNoChallengeStoreRefuses(t *testing.T) {
+	t.Parallel()
 	hn := newHarness(t)
 	hn.h.Challenges = nil
 	if w := do(hn.h, hn.request(t, http.MethodGet, "/api/db")); w.Code != http.StatusBadRequest {
@@ -89,6 +93,7 @@ func TestNoChallengeStoreRefuses(t *testing.T) {
 }
 
 func TestTokenHeaderRejections(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		value string
@@ -117,6 +122,7 @@ func TestTokenHeaderRejections(t *testing.T) {
 // Each of these leaves the handler unable to reach or bound an inventory, so it
 // must refuse rather than dial anything.
 func TestInventoryMisconfigurationRefuses(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		mutate func(*Handler)
@@ -140,6 +146,7 @@ func TestInventoryMisconfigurationRefuses(t *testing.T) {
 // token names, bounded by the node addresses, and only that inventory's key
 // verifies the token.
 func TestReleaseWithoutABindingAsksTheTokensInventory(t *testing.T) {
+	t.Parallel()
 	hn := newHarness(t)
 	hn.h.Bindings = nil
 	hn.seed(t, "/api/db", []byte("s3cret"))
@@ -174,6 +181,7 @@ func TestReleaseWithoutABindingAsksTheTokensInventory(t *testing.T) {
 // Without a binding, a Pod CVM's instance ID is refused as issuance refuses a
 // sandbox token for one, whatever inventory signs for it.
 func TestReleaseWithoutABindingRefusesAPodCVMInstance(t *testing.T) {
+	t.Parallel()
 	hn := newHarness(t)
 	hn.h.Bindings = nil
 	hn.seed(t, "/api/db", []byte("s3cret"))
@@ -191,6 +199,7 @@ func TestReleaseWithoutABindingRefusesAPodCVMInstance(t *testing.T) {
 // A store that generates nothing (a replica set's) refuses a workload's create
 // with why, so the pod's log names the fix.
 func TestCreateInAnOperatorOnlyStoreIsRefused(t *testing.T) {
+	t.Parallel()
 	hn := newHarness(t)
 	hn.h.Store = failingStore{err: ErrOperatorOnly}
 	w := do(hn.h, hn.request(t, http.MethodPost, "/api/db"))
@@ -202,6 +211,7 @@ func TestCreateInAnOperatorOnlyStoreIsRefused(t *testing.T) {
 // An unreachable inventory is fail-closed: Trust Authority cannot establish what the
 // sandbox runs, so it releases nothing.
 func TestInventoryFetchFailureRefuses(t *testing.T) {
+	t.Parallel()
 	hn := newHarness(t)
 	hn.inv.err = fmt.Errorf("dial timeout")
 	if w := do(hn.h, hn.request(t, http.MethodGet, "/api/db")); w.Code != http.StatusForbidden {
@@ -212,6 +222,7 @@ func TestInventoryFetchFailureRefuses(t *testing.T) {
 // A sandbox whose only containers are C8s's own has nothing to match an entry
 // against, so it is refused rather than matched vacuously.
 func TestOnlyInjectedContainersRefuses(t *testing.T) {
+	t.Parallel()
 	hn := newHarness(t)
 	hn.inv.containers = []workloadclaims.SandboxContainer{
 		{Digest: testInjected, Argv: []string{"/c8s", "get-cert", "--san=x"}, Role: roleCredentials},
@@ -224,6 +235,7 @@ func TestOnlyInjectedContainersRefuses(t *testing.T) {
 // A reported container with no digest cannot be matched, so the whole answer is
 // refused rather than partly trusted.
 func TestContainerWithoutDigestRefuses(t *testing.T) {
+	t.Parallel()
 	hn := newHarness(t)
 	hn.inv.containers = []workloadclaims.SandboxContainer{
 		{Digest: testAppImg, Argv: []string{"/serve"}},
@@ -237,6 +249,7 @@ func TestContainerWithoutDigestRefuses(t *testing.T) {
 // A container the node binds no role to stays in the candidate set and makes
 // the pod foreign, here with no argv at all to read.
 func TestArgvLessContainerIsNotDropped(t *testing.T) {
+	t.Parallel()
 	hn := newHarness(t)
 	hn.inv.containers = append(hn.inv.containers,
 		workloadclaims.SandboxContainer{Digest: testInjected})
@@ -253,6 +266,7 @@ func (failingPolicy) Allowlist() (*pkgallowlist.Allowlist, error) {
 }
 
 func TestPolicyFailureRefuses(t *testing.T) {
+	t.Parallel()
 	hn := newHarness(t)
 	hn.h.Policy = failingPolicy{}
 	if w := do(hn.h, hn.request(t, http.MethodGet, "/api/db")); w.Code != http.StatusForbidden {
@@ -262,6 +276,7 @@ func TestPolicyFailureRefuses(t *testing.T) {
 
 // A request outside the route prefix cannot name a store path.
 func TestRequestPathOutsidePrefix(t *testing.T) {
+	t.Parallel()
 	hn := newHarness(t)
 	r := hn.request(t, http.MethodGet, "/api/db")
 	r.URL.Path = "/elsewhere/api/db"
@@ -272,6 +287,7 @@ func TestRequestPathOutsidePrefix(t *testing.T) {
 }
 
 func TestDenialError(t *testing.T) {
+	t.Parallel()
 	if got := deny("sandbox %s is unbound", "abc").Error(); got != "sandbox abc is unbound" {
 		t.Fatalf("Error() = %q", got)
 	}
@@ -280,6 +296,7 @@ func TestDenialError(t *testing.T) {
 // A handler with no logger configured still serves; it falls back to the
 // default rather than panicking on a denial path.
 func TestHandlerWithoutLogger(t *testing.T) {
+	t.Parallel()
 	hn := newHarness(t)
 	hn.h.Logger = nil
 	if w := do(hn.h, hn.request(t, http.MethodGet, "/other/db")); w.Code != http.StatusNotFound {
@@ -292,6 +309,7 @@ func TestHandlerWithoutLogger(t *testing.T) {
 // The key is the sandbox, not the address: pods share a node's address through
 // the NodePort and the mesh proxy, so an address bucket is a shared one.
 func TestRateKeyUsesTheVerifiedSandbox(t *testing.T) {
+	t.Parallel()
 	leaf, _ := leafFor(t, testSandbox)
 	r := httptest.NewRequest(http.MethodGet, "/secrets/api/db", nil)
 	r.TLS = &tls.ConnectionState{
@@ -308,6 +326,7 @@ func TestRateKeyUsesTheVerifiedSandbox(t *testing.T) {
 // leaf name a victim's bucket and exhaust it — the denial this keying exists to
 // prevent, handed to an unauthenticated caller.
 func TestRateKeyIgnoresAnUnverifiedCertificate(t *testing.T) {
+	t.Parallel()
 	leaf, _ := leafFor(t, testSandbox)
 	r := httptest.NewRequest(http.MethodGet, "/secrets/api/db", nil)
 	r.TLS = &tls.ConnectionState{PeerCertificates: []*x509.Certificate{leaf}}
@@ -317,6 +336,7 @@ func TestRateKeyIgnoresAnUnverifiedCertificate(t *testing.T) {
 }
 
 func TestRateKeyFallsBackWithoutASandbox(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		tls  *tls.ConnectionState
@@ -360,6 +380,7 @@ func (p *changingPolicy) Allowlist() (*pkgallowlist.Allowlist, error) {
 // A grant read from one allowlist releases nothing once another is in force:
 // the value read may be newer than the grant.
 func TestReleaseRefusedWhenTheAllowlistChangesDuringTheRequest(t *testing.T) {
+	t.Parallel()
 	hn := newHarness(t)
 	hn.seed(t, "/api/db", []byte("s3cret"))
 	al, err := hn.h.Policy.Allowlist()
@@ -392,6 +413,7 @@ func (s getHook) Get(ctx context.Context, path string) ([]byte, error) {
 // The images are read before the inventory is asked and again after the
 // store is, so a change at either point refuses.
 func TestReleaseRefusedWhenTheNodeImagesChangeDuringTheRequest(t *testing.T) {
+	t.Parallel()
 	for name, change := range map[string]func(hn *harness, epoch *int){
 		"while the inventory is asked": func(hn *harness, epoch *int) { hn.inv.onKey = func() { *epoch++ } },
 		"while the store is read":      func(hn *harness, epoch *int) { hn.h.Store = getHook{hn.h.Store, func() { *epoch++ }} },
@@ -418,6 +440,7 @@ func TestReleaseRefusedWhenTheNodeImagesChangeDuringTheRequest(t *testing.T) {
 // A create under node images that changed since the inventory was asked
 // writes nothing: the caller asks again.
 func TestCreateRefusedWhenTheNodeImagesChangeDuringTheRequest(t *testing.T) {
+	t.Parallel()
 	hn := newHarness(t)
 	epoch := 0
 	hn.h.Nodes = func() any { return epoch }
@@ -433,6 +456,7 @@ func TestCreateRefusedWhenTheNodeImagesChangeDuringTheRequest(t *testing.T) {
 // A grant that leaves force after the handler's own check creates nothing:
 // the store asks once more as it writes, and charges no holder.
 func TestCreateRefusedWhenTheAllowlistChangesAsTheStoreWrites(t *testing.T) {
+	t.Parallel()
 	hn := newHarness(t)
 	al, err := hn.h.Policy.Allowlist()
 	if err != nil {
@@ -455,6 +479,7 @@ func TestCreateRefusedWhenTheAllowlistChangesAsTheStoreWrites(t *testing.T) {
 // A path that is gone after the allowlist changed answers the change, not a
 // missing secret: the caller asks again instead of creating one.
 func TestMissingSecretAcrossAnAllowlistChangeAsksAgain(t *testing.T) {
+	t.Parallel()
 	hn := newHarness(t)
 	al, err := hn.h.Policy.Allowlist()
 	if err != nil {
@@ -468,6 +493,7 @@ func TestMissingSecretAcrossAnAllowlistChangeAsksAgain(t *testing.T) {
 }
 
 func TestTokenHeaderRejectsStrictJSONViolations(t *testing.T) {
+	t.Parallel()
 	tokenField := []byte(`"token":`)
 	for _, tc := range []struct {
 		name   string

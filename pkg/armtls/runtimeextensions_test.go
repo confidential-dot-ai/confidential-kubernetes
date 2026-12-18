@@ -22,6 +22,7 @@ import (
 )
 
 func TestReadRuntimeExtensions(t *testing.T) {
+	t.Parallel()
 	p := "sha256:" + strings.Repeat("1", 64)
 	dir := t.TempDir()
 	for _, tc := range []struct {
@@ -48,6 +49,7 @@ func TestReadRuntimeExtensions(t *testing.T) {
 }
 
 func TestWithRuntimeExtensions(t *testing.T) {
+	t.Parallel()
 	p := "sha256:" + strings.Repeat("1", 64)
 	q := "sha256:" + strings.Repeat("2", 64)
 	dir := t.TempDir()
@@ -118,6 +120,7 @@ func tdxClaimsSeeded(mrtd []byte, seed [runtimemeasure.Size]byte, extended ...st
 // A worker's pin names its launch file by digest, and its NRI plugin extends
 // RTMR[3] as a node's does, so both pin forms replay the same lists.
 func TestEnforceImagesRuntimeExtensions(t *testing.T) {
+	t.Parallel()
 	p := "sha256:" + strings.Repeat("1", 64)
 	q := "sha256:" + strings.Repeat("2", 64)
 	mrtd := bytes.Repeat([]byte{0x42}, sha512.Size384)
@@ -175,6 +178,7 @@ func TestEnforceImagesRuntimeExtensions(t *testing.T) {
 // refuses a Trust Authority that started from MRCONFIGID alone, whose RTMR[3]
 // is untouched.
 func TestEnforceImagesLaunchFilePinsReadOnlyRTMR3OnTDX(t *testing.T) {
+	t.Parallel()
 	mrtd := bytes.Repeat([]byte{0x42}, sha512.Size384)
 	launchFile := []byte("clusterID: test\n")
 	digest, other := sha512.Sum384(launchFile), sha512.Sum384([]byte("clusterID: other\n"))
@@ -210,6 +214,7 @@ func TestEnforceImagesLaunchFilePinsReadOnlyRTMR3OnTDX(t *testing.T) {
 // A pin read from MRCONFIGID matches in both launch-file forms. The digest
 // form takes no extension policy, since nothing replays over that field.
 func TestEnforceImagesReadsBothLaunchFileFormsFromMRCONFIGID(t *testing.T) {
+	t.Parallel()
 	mrtd := bytes.Repeat([]byte{0x42}, sha512.Size384)
 	launchFile := []byte("clusterID: test\n")
 	digest, other := sha512.Sum384(launchFile), sha512.Sum384([]byte("clusterID: other\n"))
@@ -242,6 +247,7 @@ func TestEnforceImagesReadsBothLaunchFileFormsFromMRCONFIGID(t *testing.T) {
 // A peer's certificate carries its list to VerifyCert, which replays it
 // against an anchored pin.
 func TestVerifyCertReplaysRuntimeExtensions(t *testing.T) {
+	t.Parallel()
 	p := "sha256:" + strings.Repeat("1", 64)
 	mrtd := bytes.Repeat([]byte{0x42}, sha512.Size384)
 	anchor := []byte("operator key")

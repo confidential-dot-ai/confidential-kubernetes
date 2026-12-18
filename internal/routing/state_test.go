@@ -16,6 +16,7 @@ func simpleManifest(revision uint64, address string) manifestSpec {
 }
 
 func TestA2NotAppliedThenApplied(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	web := startBackend(t, "web", issueLeaf(t, f.mesh, "web"))
 
@@ -35,6 +36,7 @@ func TestA2NotAppliedThenApplied(t *testing.T) {
 }
 
 func TestA3W4RejectsRollback(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	f.apply(t, simpleManifest(5, "127.0.0.1:1"))
 	before := f.state.Current()
@@ -64,6 +66,7 @@ func TestA3W4RejectsRollback(t *testing.T) {
 // against it before it applies, a refused manifest does not refresh, and the
 // staged revision applies at the first fetch at or after its notBefore.
 func TestA4W4StagedRevisionBounds(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	applied := simpleManifest(5, "127.0.0.1:1")
 	applied.maxAge = time.Minute
@@ -108,6 +111,7 @@ func TestA4W4StagedRevisionBounds(t *testing.T) {
 }
 
 func TestA3W2RejectsUnknownKey(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	f.apply(t, simpleManifest(1, "127.0.0.1:1"))
 	before := f.state.Current()
@@ -121,6 +125,7 @@ func TestA3W2RejectsUnknownKey(t *testing.T) {
 }
 
 func TestA4NotBeforeKeepsTableAndRefreshes(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	f.apply(t, manifestSpec{revision: 1, maxAge: time.Minute, hosts: simpleManifest(1, "127.0.0.1:1").hosts})
 	before := f.state.Current()
@@ -154,6 +159,7 @@ func TestA4NotBeforeKeepsTableAndRefreshes(t *testing.T) {
 }
 
 func TestA6BadManifestKeepsApplied(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	f.apply(t, simpleManifest(1, "127.0.0.1:1"))
 	before := f.state.Current()
@@ -180,6 +186,7 @@ func TestA6BadManifestKeepsApplied(t *testing.T) {
 }
 
 func TestB3RejectsMeshCAAnchor(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	f.apply(t, simpleManifest(1, "127.0.0.1:1"))
 	before := f.state.Current()
@@ -195,6 +202,7 @@ func TestB3RejectsMeshCAAnchor(t *testing.T) {
 }
 
 func TestF1F2F3Freshness(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	m := simpleManifest(1, "127.0.0.1:1")
 	m.maxAge = time.Minute
@@ -239,6 +247,7 @@ func TestF1F2F3Freshness(t *testing.T) {
 // joins the mesh bundle. New connections to that backend fail, and refetching
 // the same manifest no longer refreshes it.
 func TestB3MeshCARotatedIntoAnchor(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	external := newCA(t, "external")
 	b := startBackend(t, "admin", issueLeaf(t, external, "", "admin.ops.svc"), webPKI)
@@ -270,6 +279,7 @@ func TestB3MeshCARotatedIntoAnchor(t *testing.T) {
 // intermediate a mesh CA issued. Accept refuses it, and so does the handshake
 // when that mesh CA joins the bundle after apply.
 func TestB3MeshIssuedIntermediateAnchor(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	root := newCA(t, "mesh-2")
 	intermediate := newIntermediate(t, root, "intermediate")
@@ -299,6 +309,7 @@ func TestB3MeshIssuedIntermediateAnchor(t *testing.T) {
 }
 
 func TestB1UnreadableMeshCADropsPool(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	web := startBackend(t, "web", issueLeaf(t, f.mesh, "web"))
 	f.apply(t, simpleManifest(1, web.addr()))
@@ -321,6 +332,7 @@ func TestB1UnreadableMeshCADropsPool(t *testing.T) {
 // bundle before a mesh CA rotation carries a request after it, including one
 // in flight across the rotation.
 func TestB1RotationRetiresInFlightConnection(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	web := startBackend(t, "web", issueLeaf(t, f.mesh, "web"))
 	f.apply(t, simpleManifest(1, web.addr()))
@@ -354,6 +366,7 @@ func TestB1RotationRetiresInFlightConnection(t *testing.T) {
 // TestB3A4StagedFetchRechecksApplied: a staged manifest refreshes the applied
 // one only while the applied one still passes B3.
 func TestB3A4StagedFetchRechecksApplied(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	external := newCA(t, "external")
 	applied := manifestSpec{revision: 1, maxAge: time.Minute, hosts: map[string][]route{
@@ -379,6 +392,7 @@ func TestB3A4StagedFetchRechecksApplied(t *testing.T) {
 // refetching it only refreshes (F3), and a staged manifest alone leaves the
 // State unapplied (A2).
 func TestA4Staging(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	future := func(revision uint64, address string) manifestSpec {
 		m := simpleManifest(revision, address)

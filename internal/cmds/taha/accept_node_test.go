@@ -125,6 +125,7 @@ func marshal(t *testing.T, doc worker.Document) []byte {
 // the newest entry's after one), the worker image bound to its digest; the
 // chain takes the result.
 func TestAcceptNodeExtendsTheSetTheChainCertifies(t *testing.T) {
+	t.Parallel()
 	f := newNodeFixture(t)
 	document := marshal(t, f.doc)
 	a, err := admitOnChain(f.chain, f.state, document, f.image)
@@ -159,6 +160,7 @@ func TestAcceptNodeExtendsTheSetTheChainCertifies(t *testing.T) {
 
 // Each row must refuse.
 func TestAcceptNodeRefusesADocumentForAnotherSet(t *testing.T) {
+	t.Parallel()
 	f := newNodeFixture(t)
 	other := mustFormat(t, refvalues.ReferenceValues{Family: teetypes.FamilySNP, Images: []remote.ImagePin{
 		{Name: "ta", Digest: bytes.Repeat([]byte{0x51}, refvalues.DigestSize), LaunchFile: f.state.Pins().Images[0].LaunchFile},
@@ -183,6 +185,7 @@ func TestAcceptNodeRefusesADocumentForAnotherSet(t *testing.T) {
 }
 
 func TestAcceptFirstNodeFromEmptyLaunchSet(t *testing.T) {
+	t.Parallel()
 	empty, err := refvalues.Render(refvalues.ReferenceValues{Family: teetypes.FamilySNP})
 	if err != nil {
 		t.Fatal(err)

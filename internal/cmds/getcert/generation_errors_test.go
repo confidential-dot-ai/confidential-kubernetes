@@ -42,6 +42,7 @@ func blockRemoval(t *testing.T, path string) {
 }
 
 func TestPublishRefusesCorruptVolume(t *testing.T) {
+	t.Parallel()
 	for name, tt := range map[string]struct {
 		corrupt func(*testing.T, credentialVolume)
 		want    string
@@ -78,6 +79,7 @@ func TestPublishRefusesCorruptVolume(t *testing.T) {
 }
 
 func TestPublishRefusesReadOnlyVolume(t *testing.T) {
+	t.Parallel()
 	if os.Geteuid() == 0 {
 		t.Skip("root bypasses directory permissions")
 	}
@@ -113,6 +115,7 @@ func TestPublishRefusesReadOnlyVolume(t *testing.T) {
 }
 
 func TestStoredGenerationRejectsDamagedSet(t *testing.T) {
+	t.Parallel()
 	ca := newTestCA(t)
 	key, keyPEM := testKey(t)
 	chain := ca.mustIssue(t, &key.PublicKey, testInstanceID, time.Hour)
@@ -147,6 +150,7 @@ func TestStoredGenerationRejectsDamagedSet(t *testing.T) {
 }
 
 func TestIssuerRecordUnreadableFailsClosed(t *testing.T) {
+	t.Parallel()
 	v := diskVolume(t)
 	blockRemoval(t, v.issuerPath())
 	if _, err := loadIssuerRecord(v); err == nil || !strings.Contains(err.Error(), "read issuer record") {
@@ -158,6 +162,7 @@ func TestIssuerRecordUnreadableFailsClosed(t *testing.T) {
 }
 
 func TestWithdrawalFailureIsReported(t *testing.T) {
+	t.Parallel()
 	ca := newTestCA(t)
 	t.Run("pointer", func(t *testing.T) {
 		v := diskVolume(t)
@@ -201,6 +206,7 @@ func TestWithdrawalFailureIsReported(t *testing.T) {
 }
 
 func TestRestartAdoptsValidGeneration(t *testing.T) {
+	t.Parallel()
 	v := diskVolume(t)
 	creds := &credentials{volume: v, instanceID: testInstanceID}
 	g, err := issueFor(newTestCA(t), creds, time.Hour)
@@ -223,6 +229,7 @@ func TestRestartAdoptsValidGeneration(t *testing.T) {
 }
 
 func TestRequireInstanceIDRejectsMalformedExtension(t *testing.T) {
+	t.Parallel()
 	key, _ := testKey(t)
 	malformed := pkix.Extension{Id: armtls.OIDSandboxID, Value: []byte{0x05, 0x00}}
 	chain, err := newTestCA(t).issue(&key.PublicKey, "", time.Hour, malformed)

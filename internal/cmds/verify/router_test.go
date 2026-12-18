@@ -103,6 +103,7 @@ func productionRouter(t *testing.T, operator operatorSigner, afterResponse func(
 // the production ta-attest handler: the report_data the verifier expects
 // must be what the handler asked the TEE to attest.
 func TestProductionRouterAgainstVerifier(t *testing.T) {
+	t.Parallel()
 	operator := newOperatorSigner(t)
 	otherKey := newOperatorSigner(t).keyFile
 	for _, mode := range []string{"attest-pq", "attest-lb"} {

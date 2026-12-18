@@ -15,6 +15,7 @@ import (
 )
 
 func TestRefused(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		err  error
 		want bool
@@ -36,6 +37,7 @@ func TestRefused(t *testing.T) {
 var errTARefusal = fmt.Errorf("attestation failed: %w", &attestclient.StatusError{Status: http.StatusForbidden})
 
 func TestRefusedRetryInterval(t *testing.T) {
+	t.Parallel()
 	cfg := config{InitialRetryInterval: 2 * time.Second, UnnamedRenewInterval: 30 * time.Second}
 	for refusals, want := range map[int]time.Duration{
 		1:  2 * time.Second,

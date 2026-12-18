@@ -16,6 +16,7 @@ import (
 )
 
 func TestPodCredentialRootRejectsDiskAndSymlinksAndHoldsIdentity(t *testing.T) {
+	t.Parallel()
 	requireNetNS(t)
 	base := podCredentialTestDir(t)
 	ram := filepath.Join(base, "ram")

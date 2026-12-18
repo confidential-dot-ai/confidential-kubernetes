@@ -23,6 +23,7 @@ func certOf(s *certState) *tls.Certificate {
 }
 
 func TestRotationReplacesCertificateWithoutParsedLeaf(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		fresh := generateSimpleCert(t)
 		unparsed := *fresh
@@ -48,6 +49,7 @@ func TestRotationReplacesCertificateWithoutParsedLeaf(t *testing.T) {
 }
 
 func TestRotationRecoversAfterExpiryWithoutHandshakes(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		var fail atomic.Bool
 		var calls atomic.Int32
@@ -99,6 +101,7 @@ func TestRotationRecoversAfterExpiryWithoutHandshakes(t *testing.T) {
 }
 
 func TestRotationObservesShorterLifetimeAfterProviderSwap(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		old := &mockProvider{cert: simpleCertWithWindow(t, time.Now().Add(-time.Second), time.Now().Add(time.Hour)), ttl: time.Hour}
 		m := &CertManager{state: &certState{provider: old}}
@@ -126,6 +129,7 @@ func TestRotationObservesShorterLifetimeAfterProviderSwap(t *testing.T) {
 }
 
 func TestRotationCancelsProvisioning(t *testing.T) {
+	t.Parallel()
 	for _, source := range []string{"worker", "handshake before worker"} {
 		t.Run(source, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -164,6 +168,7 @@ func TestRotationCancelsProvisioning(t *testing.T) {
 }
 
 func TestSynchronousProvisionCannotOverwriteProviderSwap(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		old := newGatedProvider(generateSimpleCert(t), time.Hour, nil)
 		s := expiredState(t, old)
@@ -189,6 +194,7 @@ func TestSynchronousProvisionCannotOverwriteProviderSwap(t *testing.T) {
 }
 
 func TestRotationUsesShortLeafDeadlineAfterProviderSwap(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		old := &mockProvider{cert: generateSimpleCert(t), ttl: time.Hour}
 		m := &CertManager{state: &certState{provider: old}}
@@ -223,6 +229,7 @@ func TestRotationUsesShortLeafDeadlineAfterProviderSwap(t *testing.T) {
 }
 
 func TestProviderSwapStartsFreshRenewalSchedule(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		short := simpleCertWithWindow(t, time.Now().Add(-time.Second), time.Now().Add(4*time.Second))
 		m := &CertManager{state: &certState{provider: &mockProvider{cert: short, ttl: time.Hour}}}
@@ -244,6 +251,7 @@ func TestProviderSwapStartsFreshRenewalSchedule(t *testing.T) {
 }
 
 func TestSwapReleasesWorkerFromPreviousProvider(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		entered, release := make(chan struct{}), make(chan struct{})
 		blocked := rotationProviderFunc(func(ctx context.Context) (*tls.Certificate, time.Duration, error) {
@@ -274,6 +282,7 @@ func TestSwapReleasesWorkerFromPreviousProvider(t *testing.T) {
 }
 
 func TestNegativeProviderTTLBacksOff(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		provider := &issuingProvider{cert: generateSimpleCert(t), ttl: -time.Second}
 		m := &CertManager{state: &certState{provider: provider}}
@@ -290,6 +299,7 @@ func TestNegativeProviderTTLBacksOff(t *testing.T) {
 }
 
 func TestRotationWaitsForRetryDeadline(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		var calls atomic.Int32
 		fresh := generateSimpleCert(t)
@@ -321,6 +331,7 @@ func TestRotationWaitsForRetryDeadline(t *testing.T) {
 // Without a worker, the first handshake at the refresh deadline is served the
 // cached certificate and starts one rotation; a handshake before it starts none.
 func TestHandshakeStartsRotationAtRefreshDeadline(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		cached := generateSimpleCert(t)
 		provider := &issuingProvider{
@@ -355,6 +366,7 @@ func TestHandshakeStartsRotationAtRefreshDeadline(t *testing.T) {
 
 // A failed rotation's retry time holds handshakes off as the refresh deadline does.
 func TestHandshakeDuringBackoffStartsNoRotation(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		provider := &issuingProvider{
 			cert: generateSimpleCert(t),
@@ -390,6 +402,7 @@ func TestHandshakeDuringBackoffStartsNoRotation(t *testing.T) {
 // A handshake that judged a certificate the manager has since replaced starts
 // no rotation for it.
 func TestRotationRequestForReplacedCertificateStartsNone(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		provider := &issuingProvider{
 			cert: generateSimpleCert(t),
@@ -420,6 +433,7 @@ func TestRotationRequestForReplacedCertificateStartsNone(t *testing.T) {
 // A handshake that judged the certificate due before a failed rotation set its
 // retry time starts none until that time.
 func TestRotationRequestBeforeRetryTimeStartsNone(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		provider := &issuingProvider{
 			cert: generateSimpleCert(t),
@@ -443,6 +457,7 @@ func TestRotationRequestBeforeRetryTimeStartsNone(t *testing.T) {
 // A request for the current certificate starts no rotation before its refresh
 // deadline, whatever the handshake judged a moment earlier.
 func TestRotationRequestBeforeRefreshDeadlineStartsNone(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		provider := &issuingProvider{
 			cert: generateSimpleCert(t),
@@ -472,6 +487,7 @@ func TestRotationRequestBeforeRefreshDeadlineStartsNone(t *testing.T) {
 // Handshakes during a rotation are served the cached certificate and start no
 // second one.
 func TestHandshakeDuringRotationStartsNoSecond(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		cached := generateSimpleCert(t)
 		provider := newGatedProvider(generateSimpleCert(t), time.Hour, nil)
@@ -502,6 +518,7 @@ func TestHandshakeDuringRotationStartsNoSecond(t *testing.T) {
 // Once RunRotation runs, a handshake past the deadline leaves the rotation to
 // the worker, which looks at the deadline again within a minute.
 func TestRunningWorkerOwnsRotation(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		cached := generateSimpleCert(t)
 		provider := &issuingProvider{
@@ -542,6 +559,7 @@ func TestRunningWorkerOwnsRotation(t *testing.T) {
 // stopped it: a handshake past the deadline is served the cached certificate
 // and starts none.
 func TestNoRotationStartsAfterWorkerShutdown(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		cached := generateSimpleCert(t)
 		provider := &issuingProvider{

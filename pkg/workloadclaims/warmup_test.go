@@ -27,6 +27,7 @@ func (f *fakeWarmer) WarmUp(context.Context) error {
 }
 
 func TestWarmUpCertRetriesPastATransientFailure(t *testing.T) {
+	t.Parallel()
 	// The real trigger: the attestation-api socket does not exist yet, which
 	// fails instantly, so the old single attempt aborted Trust Authority startup.
 	w := &fakeWarmer{failures: 3, err: fs.ErrNotExist}
@@ -42,6 +43,7 @@ func TestWarmUpCertRetriesPastATransientFailure(t *testing.T) {
 }
 
 func TestWarmUpCertSucceedsWithoutRetryingWhenTheSocketIsReady(t *testing.T) {
+	t.Parallel()
 	w := &fakeWarmer{}
 	if err := warmUpCert(context.Background(), w); err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -52,6 +54,7 @@ func TestWarmUpCertSucceedsWithoutRetryingWhenTheSocketIsReady(t *testing.T) {
 }
 
 func TestWarmUpCertGivesUpWhenTheBudgetIsSpent(t *testing.T) {
+	t.Parallel()
 	// Never succeeds: the call must return rather than block forever, and must
 	// surface the provisioning failure, not a bare context error.
 	sentinel := fs.ErrNotExist
@@ -79,6 +82,7 @@ func TestWarmUpCertGivesUpWhenTheBudgetIsSpent(t *testing.T) {
 // the budget: this is the invariant TestRun_ARMTLSWarmupFailureFailsClosed
 // encodes, and the reason the retry cannot be unconditional.
 func TestWarmUpCertDoesNotRetryARefusingPeer(t *testing.T) {
+	t.Parallel()
 	w := &fakeWarmer{failures: 1 << 30, err: errors.New("API error (500): no evidence for you")}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*warmUpInterval)
 	defer cancel()
@@ -99,6 +103,7 @@ func TestWarmUpCertDoesNotRetryARefusingPeer(t *testing.T) {
 // hand-built here: if any wrapper between the lstat and warmUpCert stops using
 // %w, this fails rather than the retry silently never firing again.
 func TestPeerNotUpYetMatchesARealMissingSocketError(t *testing.T) {
+	t.Parallel()
 	missing := "unix://" + pathtest.SocketDir(t) + "/attestation-api.sock"
 
 	_, err := attestclient.MakeSNPARMTLSAttestFunc(attestclient.NewClient(""), missing)(

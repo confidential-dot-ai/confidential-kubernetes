@@ -30,6 +30,7 @@ func meshLaunch(digest string) RunningContainer {
 }
 
 func TestComponentSetDigestNamesTheBytes(t *testing.T) {
+	t.Parallel()
 	al := mustParse(t, componentsDoc(currentSet(), retiringSet("0.42.1", "c8s-mesh-endpoint", digestB)))
 	current, err := al.Components[currentSetVersion].Digest()
 	if err != nil {
@@ -70,6 +71,7 @@ func TestComponentSetDigestNamesTheBytes(t *testing.T) {
 
 // A deadline ends the set at the instant it names, not after it.
 func TestComponentSetInForce(t *testing.T) {
+	t.Parallel()
 	al := mustParse(t, componentsDoc(currentSet(), retiringSet("0.42.1", "c8s-mesh-endpoint", digestB)))
 	current := al.Components[currentSetVersion]
 	retiring := al.Components["0.42.1"]
@@ -96,6 +98,7 @@ func TestComponentSetInForce(t *testing.T) {
 
 // Sets come out in version order, which is not the order of their keys.
 func TestSetsInForceAreOrderedByVersion(t *testing.T) {
+	t.Parallel()
 	al := mustParse(t, componentsDoc(
 		`"0.10.0":{"entries":{}}`,
 		`"0.9.0":{"entries":{}}`,
@@ -121,6 +124,7 @@ func TestSetsInForceAreOrderedByVersion(t *testing.T) {
 // A container two releases carry is on both their sets, and on neither once
 // their deadline has passed.
 func TestSetsAdmitting(t *testing.T) {
+	t.Parallel()
 	al := mustParse(t, componentsDoc(
 		retiringSet("0.42.1", "c8s-mesh-endpoint", digestA),
 		`"0.43.0":{"entries":{"c8s-mesh-endpoint":`+componentEntry(digestA, RoleMesh)+`}}`,
@@ -147,6 +151,7 @@ func TestSetsAdmitting(t *testing.T) {
 // A component container names the set that declares it after that set has
 // ended, so a node can tell it from a container no set ever declared.
 func TestSetsDeclaringIgnoresRetirement(t *testing.T) {
+	t.Parallel()
 	al := mustParse(t, componentsDoc(
 		retiringSet("0.42.1", "c8s-mesh-endpoint", digestA),
 		`"0.43.0":{"entries":{"c8s-mesh-endpoint":`+componentEntry(digestB, RoleMesh)+`}}`,
@@ -173,6 +178,7 @@ func TestSetsDeclaringIgnoresRetirement(t *testing.T) {
 // The index over the sets in force binds their roles, and loses them with the
 // set.
 func TestBuildIndexAtCoversTheSetsInForce(t *testing.T) {
+	t.Parallel()
 	al := mustParse(t, componentsDoc(retiringSet("0.42.1", "c8s-mesh-endpoint", digestA)))
 	launch := meshLaunch(digestA)
 	index := al.BuildIndexAt(deadline.Add(-time.Hour))
@@ -197,6 +203,7 @@ func TestBuildIndexAtCoversTheSetsInForce(t *testing.T) {
 // Two releases carrying one entry are one match; two entry names no running
 // set can tell apart are ambiguous.
 func TestMatchWorkloadAt(t *testing.T) {
+	t.Parallel()
 	shared := mustParse(t, componentsDoc(
 		retiringSet("0.42.1", "c8s-mesh-endpoint", digestA),
 		`"0.43.0":{"entries":{"c8s-mesh-endpoint":`+componentEntry(digestA, RoleMesh)+`}}`,
@@ -223,6 +230,7 @@ func TestMatchWorkloadAt(t *testing.T) {
 }
 
 func TestEarliestDeadline(t *testing.T) {
+	t.Parallel()
 	al := mustParse(t, componentsDoc(
 		currentSet(),
 		retiringSet("0.42.1", "c8s-mesh-endpoint", digestB),
@@ -277,6 +285,7 @@ func volumedLaunch(t *testing.T, digest string) RunningContainer {
 // A node service is named by the marked entry of a set in force, under the
 // newest set that carries it, and by nothing once that set has ended.
 func TestNodeServiceAdmitting(t *testing.T) {
+	t.Parallel()
 	al := mustParse(t, componentsDoc(currentSet(), volumedSet("0.42.1", digestB, true), volumedSet("0.44.0", digestB, false)))
 	launch := volumedLaunch(t, digestB)
 	service, named := al.NodeServiceAdmitting(launch, deadline.Add(-time.Hour))

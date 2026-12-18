@@ -24,6 +24,7 @@ func parseMatchEnv(t *testing.T, variables string) EnvPolicy {
 }
 
 func TestEnvMatcherRoundTripAndReplacement(t *testing.T) {
+	t.Parallel()
 	var matcher EnvMatcher
 	for _, input := range []string{`{"exact":"production"}`, `{"present":true}`, `{"exact":""}`} {
 		if err := json.Unmarshal([]byte(input), &matcher); err != nil {
@@ -62,6 +63,7 @@ func TestEnvMatcherRoundTripAndReplacement(t *testing.T) {
 }
 
 func TestEnvMatcherRejectsMalformedPolicies(t *testing.T) {
+	t.Parallel()
 	for _, matcher := range []string{
 		`{}`, `null`, `[]`, `"exact"`, `{"regex":".*"}`, `{"exact":"x","present":true}`,
 		`{"present":false}`, `{"present":null}`, `{"exact":null}`, `{"exact":1}`,
@@ -98,6 +100,7 @@ func TestEnvMatcherRejectsMalformedPolicies(t *testing.T) {
 }
 
 func TestEnvMatcherYAMLScalars(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ input, want string }{
 		{"exact: 8080", `{"exact":"8080"}`},
 		{"exact: 1.0", `{"exact":"1.0"}`},
@@ -126,6 +129,7 @@ func TestEnvMatcherYAMLScalars(t *testing.T) {
 }
 
 func TestEnvMatcherYAMLAliases(t *testing.T) {
+	t.Parallel()
 	var variables map[string]EnvMatcher
 	input := "A: {exact: &mode production}\nB: {exact: *mode}\nC: {exact: &port 8080}\nD: {exact: *port}\nE: &matcher {present: true}\nF: *matcher\n"
 	if err := yaml.Unmarshal([]byte(input), &variables); err != nil {
@@ -147,6 +151,7 @@ func TestEnvMatcherYAMLAliases(t *testing.T) {
 }
 
 func TestMixedEnvMatching(t *testing.T) {
+	t.Parallel()
 	p := parseMatchEnv(t, `{"MODE":{"exact":"production"},"GPU_SERIAL":{"present":true}}`)
 	for _, tc := range []struct {
 		name    string
@@ -180,6 +185,7 @@ func TestMixedEnvMatching(t *testing.T) {
 }
 
 func TestMatchEnvEvidenceValidation(t *testing.T) {
+	t.Parallel()
 	p := parseMatchEnv(t, `{"MODE":{"exact":"production"},"GPU_SERIAL":{"present":true}}`)
 	original, _ := ObserveEnv([]string{"MODE=production", "GPU_SERIAL=123"})
 	mutations := map[string]func(*EnvObservation){
@@ -237,6 +243,7 @@ func TestMatchEnvEvidenceValidation(t *testing.T) {
 }
 
 func TestEmptyMatchEnvRoundTrip(t *testing.T) {
+	t.Parallel()
 	p := parseMatchEnv(t, `{}`)
 	yamlData, err := yaml.Marshal(p)
 	if err != nil {
@@ -276,6 +283,7 @@ func TestEmptyMatchEnvRoundTrip(t *testing.T) {
 }
 
 func TestMatchEnvHostIndependenceAndPinnedValues(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		variables   string
 		independent bool
@@ -303,6 +311,7 @@ func TestMatchEnvHostIndependenceAndPinnedValues(t *testing.T) {
 }
 
 func TestMatchEnvCanonicalOrder(t *testing.T) {
+	t.Parallel()
 	container := func(value string) string {
 		return `{"digest":"` + digestA + `","env":{"policy":"match","variables":{"MODE":{"exact":"` + value + `"},"GPU_SERIAL":{"present":true}}}}`
 	}
@@ -324,6 +333,7 @@ func TestMatchEnvCanonicalOrder(t *testing.T) {
 }
 
 func TestEnvPolicyCovers(t *testing.T) {
+	t.Parallel()
 	present := parseMatchEnv(t, `{"MODE":{"present":true}}`)
 	exactMatch := parseMatchEnv(t, `{"MODE":{"exact":"production"}}`)
 	exact := EnvPolicy{Policy: PolicyExact, Values: map[string]string{"MODE": "production"}}
@@ -351,6 +361,7 @@ func TestEnvPolicyCovers(t *testing.T) {
 // Exact and deny admit aggregate-only evidence from pre-upgrade enforcers; match
 // refuses it, so a match policy cannot cover them.
 func TestMatchEnvDoesNotCoverAggregateOnlyEvidence(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name         string
 		wide, narrow EnvPolicy
@@ -371,6 +382,7 @@ func TestMatchEnvDoesNotCoverAggregateOnlyEvidence(t *testing.T) {
 
 // The documented env examples are what readers pass to derive --env-file.
 func TestDocumentedEnvExamplesParse(t *testing.T) {
+	t.Parallel()
 	doc, err := os.ReadFile("../../docs/allowlist-and-capabilities.md")
 	if err != nil {
 		t.Fatal(err)
@@ -387,6 +399,7 @@ func TestDocumentedEnvExamplesParse(t *testing.T) {
 }
 
 func TestObserveEnvBoundsVariableEvidence(t *testing.T) {
+	t.Parallel()
 	numbered := func(n int, prefix string) []string {
 		env := make([]string, n)
 		for i := range env {
@@ -443,6 +456,7 @@ func TestObserveEnvBoundsVariableEvidence(t *testing.T) {
 }
 
 func TestWorkloadVariableEvidenceBudget(t *testing.T) {
+	t.Parallel()
 	variables := map[string]map[string]string{}
 	for v := range maxVariableEvidence {
 		variables[fmt.Sprintf("%s%03d", strings.Repeat("V", 29), v)] = map[string]string{"present": "true"}
@@ -518,6 +532,7 @@ func TestWorkloadVariableEvidenceBudget(t *testing.T) {
 }
 
 func TestArgvOverlaps(t *testing.T) {
+	t.Parallel()
 	anything := ArgvPolicy{Policy: PolicyAny}
 	deny := ArgvPolicy{Policy: PolicyDeny}
 	exact := func(argv ...string) ArgvPolicy { return ArgvPolicy{Policy: PolicyExact, Argv: argv} }
@@ -551,6 +566,7 @@ func TestArgvOverlaps(t *testing.T) {
 // An environment at the per-record limits whose every name byte JSON escapes
 // to six bytes still fits the per-record bound.
 func TestMaxRecordVariableEvidenceBytes(t *testing.T) {
+	t.Parallel()
 	var sixByte []rune
 	for r := rune(1); r < 0x20; r++ {
 		if !strings.ContainsRune("\b\t\n\f\r", r) {
@@ -572,6 +588,7 @@ func TestMaxRecordVariableEvidenceBytes(t *testing.T) {
 }
 
 func TestDiagnoseEnvEvidenceIgnoresAdmittedAndUnlisted(t *testing.T) {
+	t.Parallel()
 	w, err := ParseWorkloadJSON([]byte(`{"containers":[{"digest":"sha256:` + strings.Repeat("a", 64) + `","command":{"policy":"exact","argv":["/app"]},"args":{"policy":"deny"},` +
 		`"env":{"policy":"match","variables":{"MODE":{"exact":"production"}}}}]}`))
 	if err != nil {

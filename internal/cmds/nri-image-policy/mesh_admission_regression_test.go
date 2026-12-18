@@ -13,6 +13,7 @@ import (
 )
 
 func TestMeshGateRequiresNonrootContainers(t *testing.T) {
+	t.Parallel()
 	for _, ctrCase := range []struct {
 		name string
 		role string
@@ -62,6 +63,7 @@ func TestMeshGateRequiresNonrootContainers(t *testing.T) {
 // role's container still runs as its reserved uid, and no container claims
 // an identity reserved for a role it does not hold.
 func TestPodGateAdmitsRootWorkloads(t *testing.T) {
+	t.Parallel()
 	policy := *meshRoles()
 	policy.Pod = &podMeshPolicy{}
 	pod := meshPod("default", "pod", testNetNS)
@@ -100,6 +102,7 @@ func TestPodGateAdmitsRootWorkloads(t *testing.T) {
 }
 
 func TestInitializingDenialDoesNotRefuseSandbox(t *testing.T) {
+	t.Parallel()
 	for _, phase := range []string{"create", "start"} {
 		t.Run(phase, func(t *testing.T) {
 			p, store := newCachedPlugin(&config{
@@ -140,6 +143,7 @@ func TestInitializingDenialDoesNotRefuseSandbox(t *testing.T) {
 }
 
 func TestMeshConfigRejectsUnboundBaseRoles(t *testing.T) {
+	t.Parallel()
 	for _, role := range []string{"", allowlist.RoleMesh, testCertRole, "unknown-role"} {
 		t.Run(role, func(t *testing.T) {
 			cfg := meshConfigForLoad(t)
@@ -164,6 +168,7 @@ func TestMeshConfigRejectsUnboundBaseRoles(t *testing.T) {
 }
 
 func TestMeshConfigRejectsInvalidRulesetInputs(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		change func(*meshPolicy)

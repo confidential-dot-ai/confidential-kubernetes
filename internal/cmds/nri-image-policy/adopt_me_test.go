@@ -14,6 +14,7 @@ import (
 // its injected app container, and stops describing it once the node adds a
 // mount.
 func TestAdoptMeEntryDescribesTheInjectedPod(t *testing.T) {
+	t.Parallel()
 	data, err := os.ReadFile("../../../test/integration/cluster/testdata/adopt-me-entry.json")
 	if err != nil {
 		t.Fatal(err)

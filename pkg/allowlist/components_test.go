@@ -31,6 +31,7 @@ func componentsDoc(sets ...string) string {
 }
 
 func TestComponentSetParses(t *testing.T) {
+	t.Parallel()
 	al := mustParse(t, componentsDoc(currentSet()))
 	set, listed := al.Components[currentSetVersion]
 	if !listed || set.Retire != nil {
@@ -43,6 +44,7 @@ func TestComponentSetParses(t *testing.T) {
 }
 
 func TestComponentSetRetires(t *testing.T) {
+	t.Parallel()
 	retiring := `"0.42.1":{"retire":{"deadline":"2026-12-01T00:00:00Z"},"entries":{}}`
 	al := mustParse(t, componentsDoc(currentSet(), retiring))
 	want := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
@@ -54,6 +56,7 @@ func TestComponentSetRetires(t *testing.T) {
 // A beta release publishes a set too, so a pre-release version keys one, and
 // it orders before the version it leads to.
 func TestComponentSetVersionsCarryAPreRelease(t *testing.T) {
+	t.Parallel()
 	beta := `"0.44.0-beta.1":{"entries":{}}`
 	al := mustParse(t, componentsDoc(currentSet(), beta))
 	if _, listed := al.Components["0.44.0-beta.1"]; !listed {
@@ -70,6 +73,7 @@ func TestComponentSetVersionsCarryAPreRelease(t *testing.T) {
 // An authored document is refused over a set a check refuses, naming the set;
 // a served document loses that set alone and keeps the rest in force.
 func TestComponentSetChecks(t *testing.T) {
+	t.Parallel()
 	for name, set := range map[string]struct {
 		version string
 		json    string
@@ -141,6 +145,7 @@ func nodeServiceContainer(digest string) string {
 }
 
 func TestComponentSetAdmitsANodeService(t *testing.T) {
+	t.Parallel()
 	// A pod's name is one of its container's variables, so a node service in a
 	// cluster names its environment by variable rather than pinning the whole.
 	matchedEnv := strings.Replace(nodeServiceContainer(digestA),
@@ -161,6 +166,7 @@ func TestComponentSetAdmitsANodeService(t *testing.T) {
 // path and dropped from a served document, and a mount rule naming a pod
 // volume is refused in every posture there.
 func TestWorkloadsSectionRefusesComponentFields(t *testing.T) {
+	t.Parallel()
 	doc := func(entry string) []byte {
 		return []byte(`{"schema":"` + Schema + `","workloads":{"tenant":` + entry + `}}`)
 	}
@@ -207,6 +213,7 @@ func TestWorkloadsSectionRefusesComponentFields(t *testing.T) {
 // A set round-trips through the canonical form, whatever order its entries
 // and sets arrive in.
 func TestComponentSetsRoundTripCanonical(t *testing.T) {
+	t.Parallel()
 	retiring := `"0.42.1":{"retire":{"deadline":"2026-12-01T00:00:00Z"},"entries":{"c8s-get-cert":` +
 		componentEntry(digestB, RoleCredentials) + `}}`
 	al := mustParse(t, componentsDoc(currentSet(), retiring))
@@ -240,6 +247,7 @@ func TestComponentSetsRoundTripCanonical(t *testing.T) {
 
 // A deadline has one spelling, so the signed bytes of an instant are fixed.
 func TestDeadlineSpellings(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		text   string
 		admits bool

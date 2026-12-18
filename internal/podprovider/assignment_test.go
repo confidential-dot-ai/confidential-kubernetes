@@ -44,6 +44,7 @@ func runToAssignmentAttempt(t *testing.T, r *Reconciler, pod *corev1.Pod, guest 
 // A lost create response and a lost assignment response, each across a
 // provider restart, leave one instance, one signed assignment and one send.
 func TestLostCreateAndAssignmentResponsesKeepOneInstance(t *testing.T) {
+	t.Parallel()
 	pod := fixturePod()
 	r, cloud, guest := fixture(t, pod)
 	cloud.create = func(_ string, req createRequest) (*instance, error) {
@@ -69,6 +70,7 @@ func TestLostCreateAndAssignmentResponsesKeepOneInstance(t *testing.T) {
 // An assignment whose outcome is unknown is never signed again: a guest that
 // presents another serving key is refused, and the pod stops at its deadline.
 func TestAmbiguousAssignmentNeverResignsAnotherServingKey(t *testing.T) {
+	t.Parallel()
 	pod := fixturePod()
 	r, cloud, guest := fixture(t, pod)
 	guest.failBeforeCommit = true
@@ -121,6 +123,7 @@ func (s refusalSession) Send(ctx context.Context, b []byte) (string, error) {
 // nothing reaches the guest; a 409 counts as accepted only when it names the
 // pod.
 func TestAssignmentRefusalsNeverPublishUnauthorizedBytes(t *testing.T) {
+	t.Parallel()
 	for _, phase := range []string{"rotated-launch-key", "unverified", "canceled-verification", "expired-verification", "nonce-unavailable", "canceled-preparation", "intent-write-failed", "different-ack", "already-assigned", "held-by-another-pod"} {
 		t.Run(phase, func(t *testing.T) {
 			pod := fixturePod()
@@ -212,6 +215,7 @@ func TestAssignmentRefusalsNeverPublishUnauthorizedBytes(t *testing.T) {
 // has no serving key to read status from, so a guest that already runs the
 // pod is never read and never adopted, and the pod fails at its deadline.
 func TestStatusCannotInventAnUnpublishedAssignment(t *testing.T) {
+	t.Parallel()
 	pod := fixturePod()
 	r, cloud, guest := fixture(t, pod)
 	now := time.Now()
@@ -245,6 +249,7 @@ func TestStatusCannotInventAnUnpublishedAssignment(t *testing.T) {
 }
 
 func TestGuestStatusNeedsTheSavedServingKey(t *testing.T) {
+	t.Parallel()
 	r := &Reconciler{guest: func(context.Context, *record, string) (podstatus.PodProjection, error) {
 		t.Error("a guest was read without a saved serving key")
 		return podstatus.PodProjection{}, nil
@@ -301,6 +306,7 @@ func TestProductionVerifierRefusesUntrustedEvidenceAndRemovesTrustFiles(t *testi
 // Every record counts against the pod budget until its instance is confirmed
 // destroyed; a pod over the budget gets no record and no instance.
 func TestRecordBudgetCountsEveryHeldRecord(t *testing.T) {
+	t.Parallel()
 	pod := fixturePod()
 	r, cloud, _ := fixture(t, pod)
 	r.cfg.MaxPods = 1
@@ -341,6 +347,7 @@ func TestRecordBudgetCountsEveryHeldRecord(t *testing.T) {
 // A record of another version is unreadable: it is neither resolved in the
 // cloud nor treated as absent, so its pod stays held.
 func TestUnreadableRecordVersionHoldsThePod(t *testing.T) {
+	t.Parallel()
 	pod := fixturePod()
 	r, cloud, _ := fixture(t, pod)
 	rec, secret, err := r.ensureRecord(t.Context(), pod)
@@ -379,6 +386,7 @@ func TestUnreadableRecordVersionHoldsThePod(t *testing.T) {
 // The client document is frozen with the pod, leaves the guest manifest, and
 // rides as the signed assignment's own member.
 func TestAssignmentCarriesTheFrozenClientDocument(t *testing.T) {
+	t.Parallel()
 	pod := fixturePod()
 	pod.Annotations[workloadclaims.AnnotationClientDocument] = base64.StdEncoding.EncodeToString([]byte("client document"))
 	r, _, guest := fixture(t, pod)
@@ -403,6 +411,7 @@ func TestAssignmentCarriesTheFrozenClientDocument(t *testing.T) {
 // time the guest is verified. Nothing is signed or sent for a pod that is
 // being deleted, was edited, or no longer passes the pod rules.
 func TestAssignmentRereadsTheLivePodBeforeSigningAndSending(t *testing.T) {
+	t.Parallel()
 	deletePod := func(t *testing.T, r *Reconciler, pod *corev1.Pod) {
 		if err := r.client.Delete(t.Context(), getPod(t, r, pod)); err != nil {
 			t.Fatal(err)
@@ -479,6 +488,7 @@ func TestAssignmentRereadsTheLivePodBeforeSigningAndSending(t *testing.T) {
 
 // A saved assignment is not replayed to a pod that is being deleted.
 func TestReplayRereadsTheLivePod(t *testing.T) {
+	t.Parallel()
 	pod := fixturePod()
 	r, _, guest := fixture(t, pod)
 	guest.failBeforeCommit = true
@@ -500,6 +510,7 @@ func TestReplayRereadsTheLivePod(t *testing.T) {
 // Status is read from the serving key, so a record that kept the key and lost
 // its assignment, or the reverse, is not a record to act on.
 func TestRecordHoldsAnAssignmentAndItsServingKeyTogether(t *testing.T) {
+	t.Parallel()
 	for name, strip := range map[string]func(*record){
 		"key without assignment": func(rec *record) { rec.Assignment = nil },
 		"assignment without key": func(rec *record) { rec.ServingKey = nil },

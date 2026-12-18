@@ -25,6 +25,7 @@ import (
 // plugin schema. A pod measures its images: the rewrite must keep the baked
 // workload_claims.socket_dir the measure.rtmr3 validation requires.
 func TestNodeImagePodRoleConfig_LoadsBaseAndPullAndEnforces(t *testing.T) {
+	t.Parallel()
 	root, assigned := podRoleInputs(t)
 	assigned.ClientDocument = []byte("\x00client document")
 	installPodRole(t, root, assigned)
@@ -161,6 +162,7 @@ func installPodRole(t *testing.T, root string, assigned *podlaunch.AssignedPod) 
 // Exercise the installed policy through the production startup path and an NRI
 // runtime connection, including admission before Trust Authority becomes available.
 func TestNodeImagePodRoleConfig_StartsAndRetainsServedPolicy(t *testing.T) {
+	t.Parallel()
 	root, assigned := podRoleInputs(t)
 	installPodRole(t, root, assigned)
 	cfg, err := nriimagepolicy.LoadConfig(filepath.Join(root, "etc/nri/conf.d/image-policy.yaml"))

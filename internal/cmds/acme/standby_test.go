@@ -23,6 +23,7 @@ func writeFile(t *testing.T, dir, name, data string) string {
 }
 
 func TestLoadFilesAppliesOverridesAndReportsStandby(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	tests := []struct {
 		name        string

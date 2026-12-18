@@ -19,6 +19,7 @@ import (
 // writeComputedValues turns the computed tree into a real values.yaml file that
 // helm can read back — install passes it as -f instead of inline --set flags.
 func TestWriteComputedValuesProducesReadableFile(t *testing.T) {
+	t.Parallel()
 	path, err := writeComputedValues(map[string]any{
 		"image":   map[string]any{"repository": "ghcr.io/x/c8s-operator"},
 		"volumed": map[string]any{"enabled": true},

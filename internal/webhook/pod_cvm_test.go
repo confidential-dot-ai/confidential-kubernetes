@@ -66,6 +66,7 @@ func assertPodCVMResponse(t *testing.T, cfg Config, req admission.Request, allow
 }
 
 func TestPodCVMCreateRoutesWithoutHostInjection(t *testing.T) {
+	t.Parallel()
 	for _, serviceAccount := range []string{"", "default"} {
 		t.Run("service-account="+serviceAccount, func(t *testing.T) {
 			m, v := meshHandlers(t, podCVMConfig())
@@ -107,6 +108,7 @@ func TestPodCVMCreateRoutesWithoutHostInjection(t *testing.T) {
 }
 
 func TestPodCVMValidatorRequiresRoutingWithoutMutator(t *testing.T) {
+	t.Parallel()
 	_, v := meshHandlers(t, podCVMConfig())
 	pod := podCVMWorkload()
 	response := validate(t, v, pod, "tenant")
@@ -118,6 +120,7 @@ func TestPodCVMValidatorRequiresRoutingWithoutMutator(t *testing.T) {
 // Either half of the Pod CVM routing alone is not routing: the validator
 // refuses a Pod whose selector or toleration is missing.
 func TestPodCVMValidatorRequiresBothRoutingHalves(t *testing.T) {
+	t.Parallel()
 	_, v := meshHandlers(t, podCVMConfig())
 	for name, drop := range map[string]func(*corev1.Pod){
 		"toleration missing": func(p *corev1.Pod) { p.Spec.Tolerations = nil },
@@ -140,6 +143,7 @@ func TestPodCVMValidatorRequiresBothRoutingHalves(t *testing.T) {
 // A Pod that names the Pod CVM node on its own terms in both halves is refused
 // for its selector, so the refusal names the first thing wrong.
 func TestPodCVMRefusesTheSelectorConflictFirst(t *testing.T) {
+	t.Parallel()
 	pod := podCVMWorkload()
 	pod.Spec.NodeSelector = map[string]string{AnnotationPodCVM: "false"}
 	pod.Spec.Tolerations = []corev1.Toleration{{Key: AnnotationPodCVM, Operator: corev1.TolerationOpExists}}
@@ -149,6 +153,7 @@ func TestPodCVMRefusesTheSelectorConflictFirst(t *testing.T) {
 // An ordinary Pod updated without its previous object in the request is none
 // of Pod CVM's business: both webhooks leave it to the injection path.
 func TestPodCVMUpdateWithoutPreviousPodLeavesOrdinaryPod(t *testing.T) {
+	t.Parallel()
 	m, _ := meshHandlers(t, podCVMConfig())
 	pod := podWithApp()
 	req := podCVMRequest(t, nil, pod, "")
@@ -163,6 +168,7 @@ func TestPodCVMUpdateWithoutPreviousPodLeavesOrdinaryPod(t *testing.T) {
 }
 
 func TestPodCVMRejectsUnsupportedGuestRequests(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		change func(*corev1.Pod)
@@ -222,6 +228,7 @@ func TestPodCVMRejectsUnsupportedGuestRequests(t *testing.T) {
 }
 
 func TestPodCVMRejectsAlreadyProjectedServiceAccountToken(t *testing.T) {
+	t.Parallel()
 	pod := podAfterServiceAccountAdmission()
 	pod.Annotations = map[string]string{AnnotationPodCVM: "true"}
 	pod.Spec.AutomountServiceAccountToken = new(false)
@@ -231,6 +238,7 @@ func TestPodCVMRejectsAlreadyProjectedServiceAccountToken(t *testing.T) {
 }
 
 func TestPodCVMModeCannotChangeOnUpdate(t *testing.T) {
+	t.Parallel()
 	for _, previous := range []bool{false, true} {
 		old := podCVMWorkload()
 		if !previous {
@@ -250,6 +258,7 @@ func TestPodCVMModeCannotChangeOnUpdate(t *testing.T) {
 }
 
 func TestScheduledPodCVMFreezesWorkloadAndReferencedMetadata(t *testing.T) {
+	t.Parallel()
 	old := podCVMWorkload()
 	old.Spec.NodeName = "pod-cvm-provider"
 	old.Labels = map[string]string{"release": "one"}
@@ -289,6 +298,7 @@ func TestScheduledPodCVMFreezesWorkloadAndReferencedMetadata(t *testing.T) {
 // A Pod CVM carries its client document from creation; no update, before or
 // after scheduling, adds, changes or removes it.
 func TestPodCVMClientDocumentIsFixedAtCreation(t *testing.T) {
+	t.Parallel()
 	old := podCVMWorkload()
 	old.Annotations[workloadclaims.AnnotationClientDocument] = base64.StdEncoding.EncodeToString([]byte("client document"))
 	if err := addPodCVMRouting(old); err != nil {
@@ -308,6 +318,7 @@ func TestPodCVMClientDocumentIsFixedAtCreation(t *testing.T) {
 }
 
 func TestPodCVMSchedulerCanBindPendingPod(t *testing.T) {
+	t.Parallel()
 	old := podCVMWorkload()
 	if err := addPodCVMRouting(old); err != nil {
 		t.Fatal(err)
@@ -318,6 +329,7 @@ func TestPodCVMSchedulerCanBindPendingPod(t *testing.T) {
 }
 
 func TestPodCVMDisabledAndEphemeralContainersFailClosed(t *testing.T) {
+	t.Parallel()
 	pod := podCVMWorkload()
 	assertPodCVMResponse(t, meshConfig(), podCVMRequest(t, nil, pod, ""), false, "provider is disabled")
 	assertPodCVMResponse(t, podCVMConfig(), podCVMRequest(t, pod, pod, "ephemeralcontainers"), false, "ephemeralcontainers")
@@ -326,6 +338,7 @@ func TestPodCVMDisabledAndEphemeralContainersFailClosed(t *testing.T) {
 }
 
 func TestPodCVMNodeCannotBeSelectedWithoutOptIn(t *testing.T) {
+	t.Parallel()
 	for _, change := range []func(*corev1.Pod){
 		func(p *corev1.Pod) { p.Spec.NodeSelector = map[string]string{AnnotationPodCVM: "true"} },
 		func(p *corev1.Pod) {
@@ -340,6 +353,7 @@ func TestPodCVMNodeCannotBeSelectedWithoutOptIn(t *testing.T) {
 }
 
 func TestPodCVMPreservesOrdinaryHostMeshInjection(t *testing.T) {
+	t.Parallel()
 	m, v := meshHandlers(t, podCVMConfig())
 	pod := podWithApp()
 	mutated := admit(t, m, pod, "tenant")

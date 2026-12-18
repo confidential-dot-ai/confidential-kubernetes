@@ -8,6 +8,7 @@ import (
 )
 
 func TestBaseAllowlistEnforcesFinalEnvAndMounts(t *testing.T) {
+	t.Parallel()
 	base, err := allowlist.ParseJSON([]byte(`{"schema":"c8s.allowlist/v1","workloads":{"base":{"containers":[{
 		"digest":"` + pushDigestA + `",
 		"command":{"policy":"exact","argv":["/app"]},"args":{"policy":"deny"},

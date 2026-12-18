@@ -56,6 +56,7 @@ func TestChainFollowNeverStopsTheStart(t *testing.T) {
 // and the pods' copy, and the pull follows them: a failed step, or a Trust Authority
 // that refuses, is retried on the next pull.
 func TestChainPinsRetryUntilWritten(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	state := testState(t)
 	answers := []error{errors.New("503 store unreachable"), nil, nil, nil, nil, nil}
@@ -203,6 +204,7 @@ func testState(t *testing.T) *cdschain.State {
 // build the followed chain accepts, not only the builds it started with,
 // and still refuses one outside the set.
 func TestDigestsListenerFollowsTheChainsBuilds(t *testing.T) {
+	t.Parallel()
 	as := mockapi.New(t)
 	measA, measB, measC := strings.Repeat("a1", 48), strings.Repeat("b2", 48), strings.Repeat("c3", 48)
 	pins := func(meas string) armtls.Pins {
@@ -278,6 +280,7 @@ func TestDigestsListenerFollowsTheChainsBuilds(t *testing.T) {
 // refused naming the key, and so is a chain with no Trust Authority to read it from,
 // which would otherwise leave enforce_existing off for good.
 func TestValidate_CDSChain(t *testing.T) {
+	t.Parallel()
 	cfg := validConfig()
 	cfg.Allowlist.Pull.CDSChain = "0:" + strings.Repeat("ab", 32)
 	if err := cfg.Validate(); err != nil {
@@ -352,6 +355,7 @@ func TestPrepareCDSPinsKeepsTheInodePodsMount(t *testing.T) {
 // The allowlist pull names the pinned chain on every request and takes only
 // an answer that names it back.
 func TestChainPullIsHeldToThePinnedChain(t *testing.T) {
+	t.Parallel()
 	pin := "0:" + strings.Repeat("ab", 32)
 	var sent atomic.Value
 	var silent atomic.Bool

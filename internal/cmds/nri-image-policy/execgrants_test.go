@@ -46,6 +46,7 @@ func privateDir(t *testing.T) string {
 // launch execs: a launch the declaration does not admit gets none, and
 // removing the container drops it.
 func TestExecGrantFollowsTheMeasuredBase(t *testing.T) {
+	t.Parallel()
 	argv := []string{"kube-apiserver"}
 	p := execsPlugin(t, argv)
 	ctr := &api.Container{Id: grantContainerID, PodSandboxId: "pod", Args: argv}
@@ -75,6 +76,7 @@ func TestExecGrantFollowsTheMeasuredBase(t *testing.T) {
 // A pod the mesh gates cover holds no grant, whatever the base declares: no
 // new process starts in a member.
 func TestNoExecGrantInAMeshGatedPod(t *testing.T) {
+	t.Parallel()
 	argv := []string{"kube-apiserver"}
 	p := execsPlugin(t, argv)
 	ctr := &api.Container{Id: grantContainerID, PodSandboxId: "pod", Args: argv}
@@ -86,6 +88,7 @@ func TestNoExecGrantInAMeshGatedPod(t *testing.T) {
 
 // A base granting no execs keeps no records.
 func TestNoExecGrantsWithoutExecs(t *testing.T) {
+	t.Parallel()
 	if grantsExecs(roleBase(t, pushDigestB, "", []string{"kube-apiserver"})) {
 		t.Fatal("a base without execs keeps grant records")
 	}
@@ -94,6 +97,7 @@ func TestNoExecGrantsWithoutExecs(t *testing.T) {
 // The record directory and file are the reader's alone, and a record grants
 // at least one command or it is none.
 func TestReadExecGrantRefusesForeignRecords(t *testing.T) {
+	t.Parallel()
 	const valid = `{"execs":[["kubectl"]]}`
 	for _, tc := range []struct {
 		name  string

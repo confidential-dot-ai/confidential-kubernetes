@@ -6,6 +6,7 @@ import (
 )
 
 func TestHoldersTracksCounts(t *testing.T) {
+	t.Parallel()
 	h := newHolders()
 	h.add("a", "k1")
 	h.add("a", "k2")
@@ -38,6 +39,7 @@ func TestHoldersTracksCounts(t *testing.T) {
 // makes the admission decision O(1) instead of a scan: it has to fall when the
 // client holding the most gives entries up.
 func TestHoldersFollowsTheFullestClient(t *testing.T) {
+	t.Parallel()
 	h := newHolders()
 	for i := range 5 * minShare {
 		h.add("big", fmt.Sprintf("k%d", i))
@@ -70,6 +72,7 @@ func TestHoldersFollowsTheFullestClient(t *testing.T) {
 // share is capacity over a client count the attacker adds to, so without a
 // floor its addresses decide how far an honest client is drained.
 func TestHoldersFloorTheShare(t *testing.T) {
+	t.Parallel()
 	const capacity = 8192
 	h := newHolders()
 	for i := range minShare {
@@ -90,6 +93,7 @@ func TestHoldersFloorTheShare(t *testing.T) {
 // counts the caller in the share it divides, so a client holding nothing is
 // never the one refused while a holder is above that share.
 func TestHoldersAdmitAClientHoldingNothing(t *testing.T) {
+	t.Parallel()
 	const (
 		capacity  = 8192
 		perClient = 512
@@ -119,6 +123,7 @@ func TestHoldersAdmitAClientHoldingNothing(t *testing.T) {
 // leaves no entry in either index. A per-client map that outlives its keys is
 // the growth this bounding exists to stop, and the key is caller-chosen.
 func TestHoldersLeaveNothingBehind(t *testing.T) {
+	t.Parallel()
 	h := newHolders()
 	for i := range 1000 {
 		client := fmt.Sprintf("client:%d", i)
@@ -139,6 +144,7 @@ func TestHoldersLeaveNothingBehind(t *testing.T) {
 }
 
 func TestHoldersOverShareOnAnEmptyIndex(t *testing.T) {
+	t.Parallel()
 	h := newHolders()
 	if client, ok := h.admit(10, "client:newcomer"); ok {
 		t.Fatalf("admit on an empty index = %q, %v; want none", client, ok)

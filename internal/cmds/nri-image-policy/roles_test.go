@@ -70,6 +70,7 @@ func roleBase(t *testing.T, digest, role string, argv []string) *allowlist.Allow
 // A mesh policy that cannot describe a ruleset, or that leaves a role the base
 // allowlist names unbound, fails at load rather than at the first member pod.
 func TestMeshPolicyValidation(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		mesh   func(*meshPolicy)
@@ -282,6 +283,7 @@ func TestMeshPolicyValidation(t *testing.T) {
 // The mesh policy's resolver is parsed by the config loader, and a role's
 // port is a port, so neither naming one fails the node's start.
 func TestMeshPolicyAddressesAreParsedAtLoad(t *testing.T) {
+	t.Parallel()
 	document := func(resolver, port string) []byte {
 		return []byte(`
 worker: true
@@ -332,6 +334,7 @@ mesh:
 // A role the mesh policy binds nowhere holds no reserved identity, so the gate
 // refuses its container rather than running it unconfined.
 func TestUnboundRoleRefusesItsContainer(t *testing.T) {
+	t.Parallel()
 	policy := meshPolicy{Roles: []roleBinding{{Name: allowlist.RoleMesh, UID: testMeshUID}}}
 	ctr := &api.Container{Name: "c8s-cert", User: &api.User{Uid: testCertUID}}
 	err := policy.requireRoleIdentity(ctr, testCertRole)
@@ -344,6 +347,7 @@ func TestUnboundRoleRefusesItsContainer(t *testing.T) {
 // a served document carries none, a chart-rendered base binds none, and an
 // argv the declaration does not admit binds none.
 func TestRoleOfBindsOnlyTheMeasuredIdentity(t *testing.T) {
+	t.Parallel()
 	argv := []string{"/usr/local/bin/c8s", "get-cert"}
 	base := roleBase(t, pushDigestB, testCertRole, argv)
 	served := roleBase(t, pushDigestB, testCertRole, argv)
@@ -385,6 +389,7 @@ func TestRoleOfBindsOnlyTheMeasuredIdentity(t *testing.T) {
 // A workloads entry binds no role, however it reaches this node, so nothing a
 // Trust Authority serves can claim one.
 func TestRoleIsNotServed(t *testing.T) {
+	t.Parallel()
 	base := roleBase(t, pushDigestB, testCertRole, []string{"/usr/local/bin/c8s"})
 	wire, err := base.Canonical()
 	if err != nil {
@@ -406,6 +411,7 @@ func TestRoleIsNotServed(t *testing.T) {
 // every other container must claim it nowhere — not as its user, its group or
 // a supplementary group.
 func TestRequireRoleIdentity(t *testing.T) {
+	t.Parallel()
 	policy := *meshRoles()
 	for _, tc := range []struct {
 		name    string
@@ -450,6 +456,7 @@ func TestRequireRoleIdentity(t *testing.T) {
 // reaches is a mesh listener port, whose traffic belongs to the pod's endpoint
 // alone.
 func TestTheRoutersCompiledPortsAndIdentitiesCollideWithNothing(t *testing.T) {
+	t.Parallel()
 	roles := map[uint32]string{
 		workloadclaims.MeshUID:        allowlist.RoleMesh,
 		workloadclaims.CredentialsUID: allowlist.RoleCredentials,

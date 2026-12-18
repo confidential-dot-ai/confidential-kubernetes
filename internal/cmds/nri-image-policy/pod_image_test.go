@@ -18,6 +18,7 @@ import (
 // Staged pins are canonical digests and the endpoint is the one
 // measured image.
 func TestPodImageConfigRequiresCanonicalPinsAndMeasuredEndpoint(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		change func(*config)
@@ -45,6 +46,7 @@ func TestPodImageConfigRequiresCanonicalPinsAndMeasuredEndpoint(t *testing.T) {
 // The image admitted and measured is the staged pin, never the
 // runtime's mutable name.
 func TestPodImageBindingIgnoresMutableRuntimeNames(t *testing.T) {
+	t.Parallel()
 	pod := makePod("tenant", "assigned-node")
 	ctr := makeCtrWithImage(pod.Id, "app", "registry/repo:latest")
 	p := newTestPlugin(&config{Pod: &podConfig{UID: "signed-uid", Namespace: pod.Namespace, Name: pod.Name, Images: map[string]string{"app": pushDigestA}}})
@@ -152,6 +154,7 @@ func TestPodSelectedImageFailureHasNoMeasurementHistoryOrMeshStart(t *testing.T)
 }
 
 func TestPodExistingContainersCannotReconstructImageHistory(t *testing.T) {
+	t.Parallel()
 	pod := makePod("tenant", "assigned-node")
 	p := newTestPlugin(&config{Pod: &podConfig{UID: "signed-uid", Namespace: pod.Namespace, Name: pod.Name, Images: map[string]string{"app": pushDigestA}}, Policy: policyConfig{Mode: ModeFailClosed, EnforceExisting: true}})
 	p.inventory = newAdmissionInventory(t.TempDir())

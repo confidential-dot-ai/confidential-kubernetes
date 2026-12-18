@@ -7,6 +7,7 @@ import (
 )
 
 func TestIndex_AnyArgvEntryAdmitsAnyArgv(t *testing.T) {
+	t.Parallel()
 	idx := mustParse(t, `{"schema":"c8s.allowlist/v1","workloads":{"ta":{"containers":[
 		{"digest":"`+digestA+`","command":{"policy":"any"},"args":{"policy":"any"}}]}}}`).BuildIndex()
 	if !idx.AdmitsDigest(digestA) {
@@ -20,6 +21,7 @@ func TestIndex_AnyArgvEntryAdmitsAnyArgv(t *testing.T) {
 // A multi-token command is matched as an exact prefix; args:any leaves the rest
 // free. This is the case an entrypoint like "/docker-entrypoint.sh nginx" needs.
 func TestIndex_MultiTokenCommandPrefix(t *testing.T) {
+	t.Parallel()
 	idx := mustParse(t, `{"schema":"c8s.allowlist/v1","workloads":{"w":{"containers":[
 		{"digest":"`+digestA+`","command":{"policy":"exact","argv":["/docker-entrypoint.sh","nginx"]},
 		 "args":{"policy":"any"}}]}}}`).BuildIndex()
@@ -35,6 +37,7 @@ func TestIndex_MultiTokenCommandPrefix(t *testing.T) {
 }
 
 func TestIndex_FullExact(t *testing.T) {
+	t.Parallel()
 	idx := mustParse(t, `{"schema":"c8s.allowlist/v1","workloads":{"w":{"containers":[
 		{"digest":"`+digestA+`","command":{"policy":"exact","argv":["/app"]},
 		 "args":{"policy":"exact","argv":["--serve","--port=8080"]}}]}}}`).BuildIndex()
@@ -50,6 +53,7 @@ func TestIndex_FullExact(t *testing.T) {
 }
 
 func TestIndex_ArgsDenyMeansNoArgs(t *testing.T) {
+	t.Parallel()
 	idx := mustParse(t, `{"schema":"c8s.allowlist/v1","workloads":{"w":{"containers":[
 		{"digest":"`+digestA+`","command":{"policy":"exact","argv":["/app"]},"args":{"policy":"deny"}}]}}}`).BuildIndex()
 	if !idx.AdmitsContainer(RunningContainer{Digest: digestA, Mounts: []ObservedMount{}, Argv: []string{"/app"}}) {
@@ -61,6 +65,7 @@ func TestIndex_ArgsDenyMeansNoArgs(t *testing.T) {
 }
 
 func TestIndex_CommandDenyMeansEmptyArgv(t *testing.T) {
+	t.Parallel()
 	idx := mustParse(t, `{"schema":"c8s.allowlist/v1","workloads":{"w":{"containers":[
 		{"digest":"`+digestA+`","command":{"policy":"deny"},"args":{"policy":"any"}}]}}}`).BuildIndex()
 	if !idx.AdmitsContainer(RunningContainer{Digest: digestA, Mounts: []ObservedMount{}, Argv: nil}) {
@@ -74,6 +79,7 @@ func TestIndex_CommandDenyMeansEmptyArgv(t *testing.T) {
 // A shared digest may run under several command/args policies; admission is the
 // union across entries.
 func TestIndex_SharedDigestUnion(t *testing.T) {
+	t.Parallel()
 	idx := mustParse(t, `{"schema":"c8s.allowlist/v1","workloads":{
 		"a":{"containers":[{"digest":"`+digestA+`","command":{"policy":"exact","argv":["busybox","sleep"]},"args":{"policy":"exact","argv":["1"]}}]},
 		"b":{"containers":[{"digest":"`+digestA+`","command":{"policy":"exact","argv":["busybox","echo"]},"args":{"policy":"any"}}]}}}`).BuildIndex()
@@ -89,6 +95,7 @@ func TestIndex_SharedDigestUnion(t *testing.T) {
 }
 
 func TestIndex_UnknownDigestDenied(t *testing.T) {
+	t.Parallel()
 	idx := mustParse(t, `{"schema":"c8s.allowlist/v1","workloads":{"w":{"containers":[
 		{"digest":"`+digestA+`","command":{"policy":"any"},"args":{"policy":"any"}}]}}}`).BuildIndex()
 	if idx.AdmitsDigest(digestB) || idx.AdmitsContainer(RunningContainer{Digest: digestB, Mounts: []ObservedMount{}, Argv: nil}) {
@@ -97,6 +104,7 @@ func TestIndex_UnknownDigestDenied(t *testing.T) {
 }
 
 func TestIndex_NilAdmitsNothing(t *testing.T) {
+	t.Parallel()
 	var idx *Index
 	if idx.AdmitsDigest(digestA) || idx.AdmitsContainer(RunningContainer{Digest: digestA}) || idx.Size() != 0 {
 		t.Fatal("a nil *Index must admit nothing and report size 0")
@@ -104,6 +112,7 @@ func TestIndex_NilAdmitsNothing(t *testing.T) {
 }
 
 func TestIndex_MismatchNamesTheClosestEntrysFields(t *testing.T) {
+	t.Parallel()
 	idx := mustParse(t, `{"schema":"c8s.allowlist/v1","workloads":{
 		"far":{"containers":[{"digest":"`+digestA+`","command":{"policy":"exact","argv":["/bin/other"]},"args":{"policy":"deny"},"env":{"policy":"deny"}}]},
 		"near":{"containers":[{"digest":"`+digestA+`","command":{"policy":"exact","argv":["/bin/app"]},"args":{"policy":"deny"},"env":{"policy":"deny"}}]}}}`).BuildIndex()
@@ -125,6 +134,7 @@ func TestIndex_MismatchNamesTheClosestEntrysFields(t *testing.T) {
 }
 
 func TestIndexNodeRootBinds(t *testing.T) {
+	t.Parallel()
 	observe := func(source string) ObservedMount {
 		digest, err := HostSourceDigest(source)
 		if err != nil {

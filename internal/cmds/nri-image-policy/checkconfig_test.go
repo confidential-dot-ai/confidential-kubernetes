@@ -94,6 +94,7 @@ const requiringDump = `version = 3
 // run: an import or a containerd without the validator would start
 // containers the plugin never saw.
 func TestRunCheckContainerdConfig(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, dump, want string
 	}{

@@ -71,6 +71,7 @@ func attachedDisk(t *testing.T, a Attacher, name string, holders ...string) {
 }
 
 func TestAttachBuildsTheBackstoreAndMapsIt(t *testing.T) {
+	t.Parallel()
 	a := testAttacher(t)
 	img := imageFile(t, 2)
 
@@ -116,6 +117,7 @@ func TestAttachBuildsTheBackstoreAndMapsIt(t *testing.T) {
 }
 
 func TestAttachRefusesAnAlreadyAttachedVolume(t *testing.T) {
+	t.Parallel()
 	a := testAttacher(t)
 	img := imageFile(t, 1)
 	if _, err := a.Attach(context.Background(), "weights", img); err != nil {
@@ -137,6 +139,7 @@ func TestAttachRefusesAnAlreadyAttachedVolume(t *testing.T) {
 // Two volumes on one node must not collide on the loopback target, or the
 // second attach would land in the first's portal group.
 func TestAttachGivesEachVolumeItsOwnTarget(t *testing.T) {
+	t.Parallel()
 	a := testAttacher(t)
 	if _, err := a.Attach(context.Background(), "weights", imageFile(t, 1)); err != nil {
 		t.Fatalf("attach weights: %v", err)
@@ -152,6 +155,7 @@ func TestAttachGivesEachVolumeItsOwnTarget(t *testing.T) {
 // A truncated copy is the failure this catches: attaching it would surface as a
 // verity error on first read, which says nothing about what went wrong.
 func TestAttachRejectsAPartialImage(t *testing.T) {
+	t.Parallel()
 	a := testAttacher(t)
 	path := filepath.Join(t.TempDir(), "short.img")
 	if err := os.WriteFile(path, make([]byte, VerityBlockSize+17), 0o600); err != nil {
@@ -163,6 +167,7 @@ func TestAttachRejectsAPartialImage(t *testing.T) {
 }
 
 func TestAttachRejectsAnEmptyImage(t *testing.T) {
+	t.Parallel()
 	a := testAttacher(t)
 	path := filepath.Join(t.TempDir(), "empty.img")
 	if err := os.WriteFile(path, nil, 0o600); err != nil {
@@ -174,6 +179,7 @@ func TestAttachRejectsAnEmptyImage(t *testing.T) {
 }
 
 func TestAttachRejectsANameTheSerialCannotHold(t *testing.T) {
+	t.Parallel()
 	a := testAttacher(t)
 	if _, err := a.Attach(context.Background(), "thirteenchars", imageFile(t, 1)); err == nil {
 		t.Fatal("accepted a name longer than the serial holds")
@@ -184,6 +190,7 @@ func TestAttachRejectsANameTheSerialCannotHold(t *testing.T) {
 // the name while carrying no device, so the retry would refuse and there would
 // be nothing to detach.
 func TestAttachUnwindsWhatItBuiltOnFailure(t *testing.T) {
+	t.Parallel()
 	a := testAttacher(t)
 	// A directory where the symlink goes makes the final step fail.
 	name := "weights"
@@ -204,6 +211,7 @@ func TestAttachUnwindsWhatItBuiltOnFailure(t *testing.T) {
 // A modprobe failure has to surface as itself: the absent target tree it leads
 // to says nothing about the cause.
 func TestAttachReportsAModuleThatWillNotLoad(t *testing.T) {
+	t.Parallel()
 	a := testAttacher(t)
 	loadErr := errors.New("modprobe: module not found")
 	a.Run = func(context.Context, string, ...string) ([]byte, error) {
@@ -225,6 +233,7 @@ func TestAttachReportsAModuleThatWillNotLoad(t *testing.T) {
 
 // Loading the modules does not mount configfs, so the tree is checked separately.
 func TestAttachReportsAnAbsentTargetTree(t *testing.T) {
+	t.Parallel()
 	a := Attacher{Root: t.TempDir(), Run: noopModprobe, RemoveGroup: os.RemoveAll}
 	_, err := a.Attach(context.Background(), "weights", imageFile(t, 1))
 	if err == nil || !strings.Contains(err.Error(), "configfs") {
@@ -233,6 +242,7 @@ func TestAttachReportsAnAbsentTargetTree(t *testing.T) {
 }
 
 func TestAttachRejectsAnImageThatIsNotThere(t *testing.T) {
+	t.Parallel()
 	a := testAttacher(t)
 	if _, err := a.Attach(context.Background(), "weights", filepath.Join(t.TempDir(), "absent.img")); err == nil {
 		t.Fatal("accepted an image that does not exist")
@@ -240,6 +250,7 @@ func TestAttachRejectsAnImageThatIsNotThere(t *testing.T) {
 }
 
 func TestAttachRejectsADirectoryAsTheImage(t *testing.T) {
+	t.Parallel()
 	a := testAttacher(t)
 	if _, err := a.Attach(context.Background(), "weights", t.TempDir()); err == nil {
 		t.Fatal("accepted a directory as the image")
@@ -247,6 +258,7 @@ func TestAttachRejectsADirectoryAsTheImage(t *testing.T) {
 }
 
 func TestDetachRemovesTheBackstoreAndTarget(t *testing.T) {
+	t.Parallel()
 	a := testAttacher(t)
 	if _, err := a.Attach(context.Background(), "weights", imageFile(t, 1)); err != nil {
 		t.Fatalf("attach: %v", err)
@@ -267,6 +279,7 @@ func TestDetachRemovesTheBackstoreAndTarget(t *testing.T) {
 // The kernel unbinds a disk that is still open, leaving whatever held it mapping
 // a device that no longer exists — volumed's dm-crypt target, in practice.
 func TestDetachRefusesADiskSomethingHolds(t *testing.T) {
+	t.Parallel()
 	a := testAttacher(t)
 	if _, err := a.Attach(context.Background(), "weights", imageFile(t, 1)); err != nil {
 		t.Fatalf("attach: %v", err)
@@ -292,6 +305,7 @@ func TestDetachRefusesADiskSomethingHolds(t *testing.T) {
 
 // A disk nothing has opened detaches.
 func TestDetachRemovesADiskNothingHolds(t *testing.T) {
+	t.Parallel()
 	a := testAttacher(t)
 	if _, err := a.Attach(context.Background(), "weights", imageFile(t, 1)); err != nil {
 		t.Fatalf("attach: %v", err)
@@ -308,6 +322,7 @@ func TestDetachRemovesADiskNothingHolds(t *testing.T) {
 }
 
 func TestDetachReportsAVolumeThatWasNeverAttached(t *testing.T) {
+	t.Parallel()
 	a := testAttacher(t)
 	err := a.Detach(context.Background(), "weights")
 	if !errors.Is(err, ErrNotAttached) {
@@ -316,6 +331,7 @@ func TestDetachReportsAVolumeThatWasNeverAttached(t *testing.T) {
 }
 
 func TestDetachRejectsANameTheSerialCannotHold(t *testing.T) {
+	t.Parallel()
 	a := testAttacher(t)
 	if err := a.Detach(context.Background(), "thirteenchars"); err == nil {
 		t.Fatal("accepted a name longer than the serial holds")
@@ -325,6 +341,7 @@ func TestDetachRejectsANameTheSerialCannotHold(t *testing.T) {
 // A backstore the kernel refuses to release must be reported: the disk is still
 // on the node, and reporting success would say otherwise.
 func TestDetachReportsABackstoreItCannotRemove(t *testing.T) {
+	t.Parallel()
 	a := testAttacher(t)
 	if _, err := a.Attach(context.Background(), "weights", imageFile(t, 1)); err != nil {
 		t.Fatalf("attach: %v", err)
@@ -344,6 +361,7 @@ func TestDetachReportsABackstoreItCannotRemove(t *testing.T) {
 // Detach is also the cleanup for a failed attach, so it has to cope with a tree
 // that is only partly there.
 func TestDetachToleratesAPartialTree(t *testing.T) {
+	t.Parallel()
 	a := testAttacher(t)
 	store := filepath.Join(a.Root, "target", "core", lioHBA, "weights")
 	if err := os.MkdirAll(store, 0o755); err != nil {
@@ -355,6 +373,7 @@ func TestDetachToleratesAPartialTree(t *testing.T) {
 }
 
 func TestAttachIsRoundTrippable(t *testing.T) {
+	t.Parallel()
 	a := testAttacher(t)
 	img := imageFile(t, 1)
 	for i := range 3 {
@@ -381,6 +400,7 @@ func runVolumeCmd(t *testing.T, cmd *cobra.Command, args ...string) (string, err
 
 // The serial is the operator's handle on the disk, so attach has to print it.
 func TestAttachCmdPrintsTheSerialAndHowToConfirmIt(t *testing.T) {
+	t.Parallel()
 	a := testAttacher(t)
 	out, err := runVolumeCmd(t, newAttachCmd(a),
 		"weights", "--config-root="+a.Root, "--image="+imageFile(t, 1))
@@ -396,6 +416,7 @@ func TestAttachCmdPrintsTheSerialAndHowToConfirmIt(t *testing.T) {
 }
 
 func TestAttachCmdEmitsJSON(t *testing.T) {
+	t.Parallel()
 	a := testAttacher(t)
 	out, err := runVolumeCmd(t, newAttachCmd(a),
 		"weights", "--config-root="+a.Root, "--image="+imageFile(t, 1), "--json")
@@ -412,6 +433,7 @@ func TestAttachCmdEmitsJSON(t *testing.T) {
 }
 
 func TestAttachCmdRequiresAnImage(t *testing.T) {
+	t.Parallel()
 	a := testAttacher(t)
 	_, err := runVolumeCmd(t, newAttachCmd(a), "weights", "--config-root="+a.Root)
 	if err == nil || !strings.Contains(err.Error(), "--image") {
@@ -420,6 +442,7 @@ func TestAttachCmdRequiresAnImage(t *testing.T) {
 }
 
 func TestAttachCmdReportsAFailedAttach(t *testing.T) {
+	t.Parallel()
 	a := testAttacher(t)
 	_, err := runVolumeCmd(t, newAttachCmd(a),
 		"weights", "--config-root="+a.Root, "--image="+filepath.Join(t.TempDir(), "absent.img"))
@@ -429,6 +452,7 @@ func TestAttachCmdReportsAFailedAttach(t *testing.T) {
 }
 
 func TestDetachCmdReportsWhatItRemoved(t *testing.T) {
+	t.Parallel()
 	a := testAttacher(t)
 	if _, err := runVolumeCmd(t, newAttachCmd(a),
 		"weights", "--config-root="+a.Root, "--image="+imageFile(t, 1)); err != nil {
@@ -444,6 +468,7 @@ func TestDetachCmdReportsWhatItRemoved(t *testing.T) {
 }
 
 func TestDetachCmdReportsAVolumeThatWasNeverAttached(t *testing.T) {
+	t.Parallel()
 	a := testAttacher(t)
 	_, err := runVolumeCmd(t, newDetachCmd(a), "weights", "--config-root="+a.Root)
 	if !errors.Is(err, ErrNotAttached) {

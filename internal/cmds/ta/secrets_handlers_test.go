@@ -19,6 +19,7 @@ import (
 // A replica set releases the secrets its chain names, sealed under the set's
 // key, and keeps no sandbox ledger; a single Trust Authority keeps both its own.
 func TestNewSecretsHandlersForAReplicaSet(t *testing.T) {
+	t.Parallel()
 	endpoints := []string{"a:1", "b:1", "c:1"}
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {

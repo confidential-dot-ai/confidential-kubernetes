@@ -15,6 +15,7 @@ import (
 )
 
 func TestNodePolicyPinsActualEvidence(t *testing.T) {
+	t.Parallel()
 	serverOnly, serverAndAgents := loadNodeIdentities(t)
 	plan, err := buildPolicy(config{
 		measurementsConfig: writeImagePolicy(t, "server.json", serverOnly),
@@ -81,6 +82,7 @@ func TestNodePolicyPinsActualEvidence(t *testing.T) {
 }
 
 func TestServedNodePolicyDetectsDroppedOperatorKey(t *testing.T) {
+	t.Parallel()
 	want, err := refvalues.Load(filepath.Join("..", "..", "..", "internal", "testdata", "node-identities.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -98,6 +100,7 @@ func TestServedNodePolicyDetectsDroppedOperatorKey(t *testing.T) {
 // A --served-policy-file alone is a cross-check input, never an identity pin:
 // the verdict must report itself unpinned.
 func TestServedPolicyFileAloneDoesNotPin(t *testing.T) {
+	t.Parallel()
 	plan := &verifyPlan{
 		policy: &armtls.VerifyPolicy{},
 		served: &refvalues.ReferenceValues{Family: teetypes.FamilyTDX},

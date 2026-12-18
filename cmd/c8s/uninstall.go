@@ -700,6 +700,8 @@ func forcedVolumePodsWarning(pods []string) string {
 		strings.Join(pods, "\n  "))
 }
 
+var podPollInterval = 5 * time.Second
+
 // waitPodsGone polls until no pod in the namespace matches the selector.
 // Terminating pods still list, so an empty result means every container —
 // including any preStop hook — is finished.
@@ -722,7 +724,7 @@ func waitPodsGone(ctx context.Context, namespace, selector string) error {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(5 * time.Second):
+		case <-time.After(podPollInterval):
 		}
 	}
 }

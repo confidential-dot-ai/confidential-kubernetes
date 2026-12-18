@@ -28,6 +28,7 @@ func quietPull() *allowlistPull {
 }
 
 func TestAllowlistPullStallNamesTheUnreachedTA(t *testing.T) {
+	t.Parallel()
 	pull, advance := testPull(discardLogger())
 
 	pull.failed(errors.New("lookup ta.private: no such host"))
@@ -49,6 +50,7 @@ func TestAllowlistPullStallNamesTheUnreachedTA(t *testing.T) {
 }
 
 func TestAllowlistPullWithoutAFailureDoesNotStall(t *testing.T) {
+	t.Parallel()
 	pull, advance := testPull(discardLogger())
 	advance(2 * pullStallAfter)
 	if stall := pull.stall(); stall != "" {
@@ -57,6 +59,7 @@ func TestAllowlistPullWithoutAFailureDoesNotStall(t *testing.T) {
 }
 
 func TestAllowlistPullReportsEachStallOnce(t *testing.T) {
+	t.Parallel()
 	logged := countErrors()
 	pull, advance := testPull(slog.New(logged))
 
@@ -77,6 +80,7 @@ func TestAllowlistPullReportsEachStallOnce(t *testing.T) {
 }
 
 func TestPullLoopStallsOnATAItCannotReach(t *testing.T) {
+	t.Parallel()
 	pull, advance := testPull(discardLogger())
 	advance(pullStallAfter)
 
@@ -113,6 +117,7 @@ func TestPullLoopStallsOnATAItCannotReach(t *testing.T) {
 }
 
 func TestStartHealthServer_HealthzShowsTheAllowlistStall(t *testing.T) {
+	t.Parallel()
 	sock := filepath.Join(testutil.SocketDir(t), "health.sock")
 	p := newTestPlugin(&config{Policy: policyConfig{Mode: ModeFailClosed}})
 	p.SetReady()

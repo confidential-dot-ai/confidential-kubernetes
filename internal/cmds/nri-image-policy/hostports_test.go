@@ -87,6 +87,7 @@ func ports(recorded ...ctrdresolver.HostPort) ctrdresolver.SandboxNetwork {
 // A sandbox is refused unless an entry declares every host port containerd
 // recorded for it.
 func TestSandboxHostPortsNeedADeclaringEntry(t *testing.T) {
+	t.Parallel()
 	addressBound := recordedHTTPS
 	addressBound.HostIP = netip.MustParseAddr("10.0.0.5")
 	undeclared := ports(ctrdresolver.HostPort{Protocol: ctrdresolver.ProtocolTCP, ContainerPort: 8080, HostPort: 8080})
@@ -147,6 +148,7 @@ func mountsADenyPolicyAdmits(ctr *api.Container) []*api.Mount {
 
 // In a pod that maps host ports only a launch the declaring entry admits runs.
 func TestHostPortLaunchNeedsTheDeclaringEntry(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		sandbox sandboxMode

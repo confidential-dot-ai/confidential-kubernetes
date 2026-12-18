@@ -458,7 +458,7 @@ func requireInstanceID(leaf *x509.Certificate, instanceID string) error {
 // chainIssuer checks the leaf against the generation's own CA at now. That CA
 // is the only anchor a consumer of this generation has.
 func chainIssuer(g *generation, now time.Time) error {
-	if expiry := generationExpiryAt(g, now); !expiry.IsZero() && now.After(expiry) {
+	if expiry := generationExpiryAt(g, now); !expiry.IsZero() && !now.Before(expiry) {
 		return fmt.Errorf("%w at %s", errGenerationExpired, expiry.Format(time.RFC3339))
 	}
 	roots := x509.NewCertPool()

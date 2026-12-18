@@ -59,6 +59,7 @@ func emptyDirRules(destinations ...string) []MountRule {
 // path inside an allowlisted image, so the container runs host code while every
 // digest still reports as admitted.
 func TestMountPolicyRefusesAnUndeclaredDestination(t *testing.T) {
+	t.Parallel()
 	digest := "sha256:" + strings.Repeat("a", 64)
 	c := containerWith(t,
 		MountPolicy{Policy: PolicyExact, Rules: emptyDirRules("/etc/hosts")},
@@ -73,6 +74,7 @@ func TestMountPolicyRefusesAnUndeclaredDestination(t *testing.T) {
 }
 
 func TestAbsentMountPolicyAllowsOnlyPlatformMounts(t *testing.T) {
+	t.Parallel()
 	digest := "sha256:" + strings.Repeat("a", 64)
 	c := containerWith(t, MountPolicy{}, EnvPolicy{})
 
@@ -85,6 +87,7 @@ func TestAbsentMountPolicyAllowsOnlyPlatformMounts(t *testing.T) {
 }
 
 func TestContainerIsUnconstrained(t *testing.T) {
+	t.Parallel()
 	base := Container{
 		Command: ArgvPolicy{Policy: PolicyAny},
 		Args:    ArgvPolicy{Policy: PolicyAny},
@@ -126,6 +129,7 @@ func TestContainerIsUnconstrained(t *testing.T) {
 }
 
 func TestContainerConstraintsNormalizeEveryPolicy(t *testing.T) {
+	t.Parallel()
 	c := Container{Digest: mustDigest(t, "sha256:"+strings.Repeat("a", 64))}
 	cs := []Container{c}
 	if err := normalizeContainers("w", "containers", cs); err != nil {
@@ -140,6 +144,7 @@ func TestContainerConstraintsNormalizeEveryPolicy(t *testing.T) {
 }
 
 func TestContainerConstraintsAllParticipateInAdmission(t *testing.T) {
+	t.Parallel()
 	digest := "sha256:" + strings.Repeat("a", 64)
 	c := containerWith(t,
 		MountPolicy{Policy: PolicyExact, Rules: emptyDirRules("/data")},
@@ -181,6 +186,7 @@ func TestContainerConstraintsAllParticipateInAdmission(t *testing.T) {
 // LD_PRELOAD is the sharp case: an injected name is code execution inside an
 // otherwise-allowlisted image.
 func TestEnvPolicyRefusesAnUndeclaredName(t *testing.T) {
+	t.Parallel()
 	digest := "sha256:" + strings.Repeat("a", 64)
 	c := containerWith(t, MountPolicy{Policy: PolicyAny},
 		EnvPolicy{Policy: PolicyExact, Values: map[string]string{"PATH": "/bin", "HOME": "/"}})
@@ -194,6 +200,7 @@ func TestEnvPolicyRefusesAnUndeclaredName(t *testing.T) {
 }
 
 func TestUnobservedMountsCannotSatisfyExact(t *testing.T) {
+	t.Parallel()
 	digest := "sha256:" + strings.Repeat("a", 64)
 	c := containerWith(t,
 		MountPolicy{Policy: PolicyExact, Rules: emptyDirRules("/etc/hosts")},
@@ -205,6 +212,7 @@ func TestUnobservedMountsCannotSatisfyExact(t *testing.T) {
 }
 
 func TestMountAndEnvPolicyValidation(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		c    Container
@@ -235,6 +243,7 @@ func TestMountAndEnvPolicyValidation(t *testing.T) {
 // Canonical is compared byte-for-byte across pulls, so the lists have to be a
 // function of content rather than of the order an operator wrote them.
 func TestMountRulesAreOrderIndependent(t *testing.T) {
+	t.Parallel()
 	c := containerWith(t,
 		MountPolicy{Policy: PolicyExact, Rules: emptyDirRules("/b", "/a")},
 		EnvPolicy{Policy: PolicyAny})
@@ -245,6 +254,7 @@ func TestMountRulesAreOrderIndependent(t *testing.T) {
 }
 
 func TestTypedMountPolicy(t *testing.T) {
+	t.Parallel()
 	policy := MountPolicy{Policy: PolicyExact, Rules: []MountRule{
 		{Destination: "/cache", Kind: MountEmptyDir},
 		{Destination: "/mnt/c8s-data/config", Kind: MountData},
@@ -310,6 +320,7 @@ func TestTypedMountPolicy(t *testing.T) {
 
 // A document from a newer release must not freeze an older consumer's policy.
 func TestServedParseIgnoresUnknownFields(t *testing.T) {
+	t.Parallel()
 	doc := `{"schema":"` + Schema + `","workloads":{},"somethingNewer":{"x":1}}`
 	if _, err := ParseServedJSON([]byte(doc)); err != nil {
 		t.Fatalf("ParseServedJSON rejected an unknown field: %v", err)
@@ -325,6 +336,7 @@ func TestServedParseIgnoresUnknownFields(t *testing.T) {
 // operator — is refused when it carries one, and served allowlists keep the
 // shape every consumer of this format agrees on.
 func TestJSONRefusesAVolumeBinding(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []MountClass{MountEmptyDir, MountData} {
 		t.Run(string(kind), func(t *testing.T) {
 			entry := fmt.Sprintf(`{"containers":[{"digest":%q,"command":{"policy":"any"},"args":{"policy":"any"},"mounts":{"policy":"exact","rules":[{"destination":"/mnt/c8s-data/x","kind":%q,"source":"vol"}]}}]}`, digestA, kind)
@@ -346,6 +358,7 @@ func TestJSONRefusesAVolumeBinding(t *testing.T) {
 // which is the volume the kubelet staged it from — not the last segment of its
 // path, so a mount read out of another volume cannot satisfy it.
 func TestYAMLBindsTheVolumeTheNodeNamed(t *testing.T) {
+	t.Parallel()
 	document := fmt.Sprintf(`
 schema: c8s.allowlist/v1
 workloads:
@@ -398,6 +411,7 @@ workloads:
 
 // A verified mount still has to come out of the volume a data rule names.
 func TestDataRuleBindsTheVolumeOfAVerifiedMount(t *testing.T) {
+	t.Parallel()
 	rule := MountRule{Destination: "/mnt/c8s-data/weights", Kind: MountData, Source: "c8s-volume-weights"}.behavior()
 	m := ObservedMount{Destination: "/mnt/c8s-data/weights", Class: MountData, Storage: MountVerified, Volume: "c8s-volume-weights"}
 	if !rule.admits(m) {
@@ -413,6 +427,7 @@ func TestDataRuleBindsTheVolumeOfAVerifiedMount(t *testing.T) {
 // and exact admit it only where the policy declares it, and only as the
 // kubelet mounts it: a read-only pod volume in memory at its path.
 func TestServiceAccountVolumeNeedsADeclaration(t *testing.T) {
+	t.Parallel()
 	digest := "sha256:" + strings.Repeat("a", 64)
 	volume := ObservedMount{Destination: ServiceAccountDestination, Class: MountData, Storage: MountMemory, ReadOnly: true}
 	scratch := ObservedMount{Destination: "/scratch", Class: MountEmptyDir, Storage: MountMemory}

@@ -48,6 +48,7 @@ func parseSeed(t *testing.T, entries map[string]string) *pkgallowlist.Allowlist 
 }
 
 func TestSeedWorkloads_AddsAllEntries(t *testing.T) {
+	t.Parallel()
 	store, err := allowlist.OpenInMemory()
 	if err != nil {
 		t.Fatalf("open store: %v", err)
@@ -80,6 +81,7 @@ func TestSeedWorkloads_AddsAllEntries(t *testing.T) {
 // the version is the worker pull ETag, so churn would force every worker to
 // re-pull on every Trust Authority restart.
 func TestSeedWorkloads_IdempotentDoesNotBumpVersion(t *testing.T) {
+	t.Parallel()
 	store, err := allowlist.OpenInMemory()
 	if err != nil {
 		t.Fatalf("open store: %v", err)
@@ -110,6 +112,7 @@ func TestSeedWorkloads_IdempotentDoesNotBumpVersion(t *testing.T) {
 // Seeding is additive: an entry an operator wrote at runtime must survive a
 // restart's re-seed, and a seeded name it already holds is not overwritten.
 func TestSeedWorkloads_PreservesExistingEntries(t *testing.T) {
+	t.Parallel()
 	store, err := allowlist.OpenInMemory()
 	if err != nil {
 		t.Fatalf("open store: %v", err)
@@ -143,6 +146,7 @@ func TestSeedWorkloads_PreservesExistingEntries(t *testing.T) {
 
 // Seeding into a closed store must fail closed.
 func TestSeedWorkloads_FailsClosedOnStoreError(t *testing.T) {
+	t.Parallel()
 	store, err := allowlist.OpenInMemory()
 	if err != nil {
 		t.Fatalf("open store: %v", err)
@@ -158,6 +162,7 @@ func TestSeedWorkloads_FailsClosedOnStoreError(t *testing.T) {
 // configuration naming one is a configuration error, and the Trust Authority
 // refuses to serve rather than seeding a set nobody signed.
 func TestSeedWorkloads_RefusesAComponentsSection(t *testing.T) {
+	t.Parallel()
 	store, err := allowlist.OpenInMemory()
 	if err != nil {
 		t.Fatalf("open store: %v", err)

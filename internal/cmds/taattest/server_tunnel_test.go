@@ -148,6 +148,7 @@ func sealedRecord(t *testing.T, h *overenc.Holder, req types.TunnelRequest) []by
 // never waits on a body nobody reads, and only a request the budget was asked
 // about is charged.
 func TestTunnelRefusalsBeforeTheBodyCloseTheConnection(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name        string
 		session     string
@@ -216,6 +217,7 @@ func TestTunnelRefusalsBeforeTheBodyCloseTheConnection(t *testing.T) {
 // deadlines cannot be set: a request that cannot be timed out is refused and
 // holds no budget.
 func TestTunnelRefusesWithoutIODeadlines(t *testing.T) {
+	t.Parallel()
 	budget := &budgetRouter{}
 	srv := newTunnelServer(t, budget)
 	w := httptest.NewRecorder()
@@ -237,6 +239,7 @@ func TestTunnelRefusesWithoutIODeadlines(t *testing.T) {
 // length: the body is read no further than the cap, and that refusal comes
 // from the read, so it keeps the connection the declared-length refusal closes.
 func TestTunnelCapsAnUndeclaredRecord(t *testing.T) {
+	t.Parallel()
 	budget := &budgetRouter{}
 	srv := newTunnelServer(t, budget)
 	oversized := make([]byte, tunnelBodyLimit+1)
@@ -619,6 +622,7 @@ func TestTunnelRejectedRequestChangesNothing(t *testing.T) {
 // TestAcceptRequestNeedsALiveSession: a request authenticated against a
 // session that ended or retired since it was looked up is not accepted.
 func TestAcceptRequestNeedsALiveSession(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name string
 		end  func(srv *Server, entry *establishedSession)
@@ -653,6 +657,7 @@ func TestAcceptRequestNeedsALiveSession(t *testing.T) {
 // TestEndedSessionKeepsItsSecretWhileARequestHoldsIt: a session that ends
 // while a request holds it is erased when that request releases it.
 func TestEndedSessionKeepsItsSecretWhileARequestHoldsIt(t *testing.T) {
+	t.Parallel()
 	srv, ts, _ := newTestServerWith(t, func(*Server) {})
 	holder, id := establishSession(t, ts.URL, testNonce(t))
 	entry, ok := srv.lookupSession(id)
@@ -706,6 +711,7 @@ func sessionOpens(t *testing.T, srv *Server, entry *establishedSession, holder *
 // are bounded only by the replica, since holders on other addresses may drive
 // them.
 func TestAcceptRequestBoundsReplayIDs(t *testing.T) {
+	t.Parallel()
 	const client, other = "client:x", "client:y"
 	shipped := NewServer(Config{})
 	maxReplayIDs, minReplayShare := shipped.maxReplayIDs, shipped.minReplayShare
@@ -774,6 +780,7 @@ func TestAcceptRequestBoundsReplayIDs(t *testing.T) {
 // share of the pool never falls below one full window, however the limits are
 // set, so a client's one session at its own bound is never taken from.
 func TestSessionLimitsSizeTheReplayWindow(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		rate  rate.Limit
 		burst int
@@ -822,6 +829,7 @@ func replayServer(t *testing.T) *Server {
 }
 
 func TestAcceptRequestTakesRoomFromTheLargestWindow(t *testing.T) {
+	t.Parallel()
 	srv := replayServer(t)
 	// Sessions of client:y that ended elsewhere would have returned these;
 	// charging them puts the replica at its bound with client:y over its share.
@@ -845,6 +853,7 @@ func TestAcceptRequestTakesRoomFromTheLargestWindow(t *testing.T) {
 }
 
 func TestAcceptRequestRefusedByItsWindowEndsNoSession(t *testing.T) {
+	t.Parallel()
 	srv := replayServer(t)
 	entry := fillReplayWindow(t, srv, "s", srv.maxReplayIDs, 100)
 	srv.countReplayIDs("client:y", maxReplayIDsTotal-srv.replayIDs)

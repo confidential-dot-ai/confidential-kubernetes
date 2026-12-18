@@ -56,6 +56,22 @@ func TestDockerChangesFiltersCoverShippedSources(t *testing.T) {
 	}
 }
 
+func TestDockerChangesFiltersIgnoreNonShippedCmdFiles(t *testing.T) {
+	filters := dockerChangesFilters(t)
+	for _, path := range []string{
+		"internal/cmds/ta/attest_test.go",
+		"internal/cmds/volumed/README.md",
+		"internal/cmds/getcert/testdata/sample.pem",
+		"cmd/c8s/main_test.go",
+	} {
+		for _, filter := range filters {
+			if filter.matches(path) {
+				t.Errorf("%s matched docker.yml filter %q; test/doc/testdata edits should not trigger image rebuilds", path, filter.name)
+			}
+		}
+	}
+}
+
 func dockerChangesFilters(t *testing.T) []changesFilter {
 	t.Helper()
 	var raw string

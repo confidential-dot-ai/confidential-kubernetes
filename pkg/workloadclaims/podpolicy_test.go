@@ -17,6 +17,7 @@ import (
 )
 
 func TestPodPolicyRequiresWholeAnchoredTDXIdentity(t *testing.T) {
+	t.Parallel()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)

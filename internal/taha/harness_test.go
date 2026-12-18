@@ -165,7 +165,11 @@ func (s *set) boot(slot int, b string) *node {
 	n.handler = n.Handler(func(*http.Request, []byte, []*ecdsa.PublicKey) error { return nil })
 	ctx, cancel := context.WithCancel(context.Background())
 	n.cancel = cancel
-	s.t.Cleanup(cancel)
+	done := make(chan struct{})
+	s.t.Cleanup(func() {
+		cancel()
+		<-done
+	})
 	s.mu.Lock()
 	if old := s.nodes[slot]; old != nil {
 		old.down = true
@@ -173,7 +177,10 @@ func (s *set) boot(slot int, b string) *node {
 	}
 	s.nodes[slot] = n
 	s.mu.Unlock()
-	go n.Run(ctx)
+	go func() {
+		defer close(done)
+		n.Run(ctx)
+	}()
 	return n
 }
 

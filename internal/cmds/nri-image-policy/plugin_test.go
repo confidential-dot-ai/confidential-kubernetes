@@ -56,6 +56,7 @@ func podCVMPlugin(t *testing.T, pod *api.PodSandbox) *plugin {
 }
 
 func TestCredentialMountRefusalBlocksIdentityUntilSameNameAdmission(t *testing.T) {
+	t.Parallel()
 	for _, ready := range []bool{false, true} {
 		t.Run(fmt.Sprintf("ready=%v", ready), func(t *testing.T) {
 			base := anyAllowlist(map[string]string{pushDigestA: "app"})
@@ -160,6 +161,7 @@ func (f *fakeContainerd) StopContainer(ctx context.Context, containerID string) 
 }
 
 func TestCheckImage_MissingAnnotation_DenyEnabled(t *testing.T) {
+	t.Parallel()
 	p := newTestPlugin(&config{
 		Policy: policyConfig{
 			DenyMissingAnnotation: true,
@@ -182,6 +184,7 @@ func TestCheckImage_MissingAnnotation_DenyEnabled(t *testing.T) {
 }
 
 func TestCheckImage_MissingAnnotation_DenyDisabled(t *testing.T) {
+	t.Parallel()
 	p := newTestPlugin(&config{
 		Policy: policyConfig{
 			DenyMissingAnnotation: false,
@@ -201,6 +204,7 @@ func TestCheckImage_MissingAnnotation_DenyDisabled(t *testing.T) {
 }
 
 func TestCheckContainer_MissingAnnotation_SystemNamespaceDenied(t *testing.T) {
+	t.Parallel()
 	p, _ := newCachedPlugin(&config{
 		Allowlist: allowlistConfig{Base: anyAllowlist(map[string]string{pushDigestA: "image-a"})},
 		Policy: policyConfig{
@@ -238,6 +242,7 @@ func makeCtr(podSandboxID, name string) *api.Container {
 // it even while the container check is deferred, RunPodSandbox adds,
 // RemovePodSandbox evicts.
 func TestPodSandboxEventsFeedInventory(t *testing.T) {
+	t.Parallel()
 	p := newTestPlugin(&config{Policy: policyConfig{EnforceExisting: true}})
 	p.inventory = newAdmissionInventory(t.TempDir())
 
@@ -265,6 +270,7 @@ func TestPodSandboxEventsFeedInventory(t *testing.T) {
 }
 
 func TestCreateContainer_NotReady_DeniesNonBaseImage(t *testing.T) {
+	t.Parallel()
 	p := basePlugin(t)
 	// plugin is NOT ready (default zero value of atomic.Bool is false)
 
@@ -281,6 +287,7 @@ func TestCreateContainer_NotReady_DeniesNonBaseImage(t *testing.T) {
 }
 
 func TestCreateContainer_NotReady_AdmitsBaseDigest(t *testing.T) {
+	t.Parallel()
 	p := basePlugin(t)
 
 	// The digest rides the reference, so admission needs no containerd call
@@ -294,6 +301,7 @@ func TestCreateContainer_NotReady_AdmitsBaseDigest(t *testing.T) {
 }
 
 func TestCreateContainer_NotReady_AuditModeAllows(t *testing.T) {
+	t.Parallel()
 	p := newTestPlugin(&config{
 		Policy: policyConfig{
 			Mode: "audit",
@@ -310,6 +318,7 @@ func TestCreateContainer_NotReady_AuditModeAllows(t *testing.T) {
 }
 
 func TestSynchronize_NotReady_Defers(t *testing.T) {
+	t.Parallel()
 	p := newTestPlugin(&config{
 		Policy: policyConfig{
 			Mode:            "fail-closed",
@@ -341,6 +350,7 @@ func TestSynchronize_NotReady_Defers(t *testing.T) {
 // With the startup check off and no inventory, a not-ready Synchronize still
 // defers its batch for recovery, and RunDeferredCheck consumes it.
 func TestSynchronize_NotReady_EnforceExistingDisabled_DefersForRecovery(t *testing.T) {
+	t.Parallel()
 	p := newTestPlugin(&config{
 		Policy: policyConfig{
 			Mode:            "fail-closed",
@@ -375,6 +385,7 @@ func TestSynchronize_NotReady_EnforceExistingDisabled_DefersForRecovery(t *testi
 // ready, and with the startup check off. The refusal recorded for the
 // unprovable test namespace shows recoverPod ran.
 func TestRecoveryRunsFromTheDeferredPath(t *testing.T) {
+	t.Parallel()
 	newReady := func(ready, check bool) *plugin {
 		cfg := &config{Policy: policyConfig{Mode: ModeFailClosed, EnforceExisting: check}}
 		p, _ := newCachedPlugin(cfg, exitsAllowlist(t, ""))
@@ -429,6 +440,7 @@ func TestRecoveryRunsFromTheDeferredPath(t *testing.T) {
 }
 
 func TestRunDeferredCheck_NothingDeferred(t *testing.T) {
+	t.Parallel()
 	p := newTestPlugin(&config{
 		Policy: policyConfig{
 			Mode:            "fail-closed",
@@ -442,6 +454,7 @@ func TestRunDeferredCheck_NothingDeferred(t *testing.T) {
 }
 
 func TestCreateContainer_Ready_PassesThrough(t *testing.T) {
+	t.Parallel()
 	p := &plugin{
 		cfg: &config{
 			Allowlist: allowlistConfig{Pull: pullConfig{URL: "http://wl.local:8080", Timeout: 30}},
@@ -487,6 +500,7 @@ func TestCreateContainer_Ready_PassesThrough(t *testing.T) {
 // a sidecar name gets the RO mount, by design — the sockets behind it bind
 // callers by kernel peer credentials, not by who holds the mount.
 func TestCreateContainer_MountsSocketDirIntoInjectedSidecars(t *testing.T) {
+	t.Parallel()
 	const socketDir = "/run/nri-image-policy"
 	for name, ready := range map[string]bool{"ready": true, "initializing": false} {
 		t.Run(name, func(t *testing.T) {
@@ -531,6 +545,7 @@ func TestCreateContainer_MountsSocketDirIntoInjectedSidecars(t *testing.T) {
 // sidecar-named container in a pod the webhook never touched, and any
 // container when the inventory is disabled.
 func TestCreateContainer_NoSocketDirMountOutsideInjectedSidecars(t *testing.T) {
+	t.Parallel()
 	injected := makePod("default", "pod1")
 	injected.Annotations = map[string]string{workloadclaims.AnnotationInjected: "true"}
 	plain := makePod("default", "pod2")
@@ -574,6 +589,7 @@ func TestCreateContainer_NoSocketDirMountOutsideInjectedSidecars(t *testing.T) {
 // A denied container gets no adjustment alongside its error, on the ready and
 // initializing paths alike.
 func TestCreateContainer_DeniedContainerGetsNoAdjustment(t *testing.T) {
+	t.Parallel()
 	for name, ready := range map[string]bool{"ready": true, "initializing": false} {
 		t.Run(name, func(t *testing.T) {
 			p := newTestPlugin(&config{
@@ -601,6 +617,7 @@ func TestCreateContainer_DeniedContainerGetsNoAdjustment(t *testing.T) {
 }
 
 func TestCreateContainer_AllowlistDisabled_SkipsImageCheck(t *testing.T) {
+	t.Parallel()
 	p := newTestPlugin(&config{
 		Policy: policyConfig{
 			Mode:                  "fail-closed",
@@ -657,6 +674,7 @@ func newCachedPlugin(cfg *config, wl *allowlist.Allowlist) (*plugin, *policyStor
 // --- checkImage: digest-bearing references (no resolver needed) ---
 
 func TestCheckImage_DigestInAllowlist_Allows(t *testing.T) {
+	t.Parallel()
 	imageRef := "registry/repo@" + pushDigestA
 	p, _ := newCachedPlugin(&config{Policy: policyConfig{Mode: ModeFailClosed}},
 		anyAllowlist(map[string]string{pushDigestA: "image-a"}))
@@ -677,6 +695,7 @@ func TestCheckImage_DigestInAllowlist_Allows(t *testing.T) {
 }
 
 func TestCheckImage_DigestNotInAllowlist_Denies(t *testing.T) {
+	t.Parallel()
 	imageRef := "registry/repo@" + pushDigestB
 	p, _ := newCachedPlugin(&config{Policy: policyConfig{Mode: ModeFailClosed}},
 		anyAllowlist(map[string]string{pushDigestA: "image-a"}))
@@ -697,6 +716,7 @@ func TestCheckImage_DigestNotInAllowlist_Denies(t *testing.T) {
 }
 
 func TestCheckImage_NoPolicyLoaded_Denies(t *testing.T) {
+	t.Parallel()
 	imageRef := "registry/repo@" + pushDigestA
 	p, s := newCachedPlugin(&config{Policy: policyConfig{Mode: ModeFailClosed}},
 		anyAllowlist(map[string]string{pushDigestA: "image-a"}))
@@ -733,6 +753,7 @@ func workloadAllowlist(t *testing.T, anyDigest, wlDigest string, entrypoint []st
 }
 
 func TestCheckImage_AnyArgvEntry_AdmitsAnyArgv(t *testing.T) {
+	t.Parallel()
 	p, _ := newCachedPlugin(&config{Policy: policyConfig{Mode: ModeFailClosed}},
 		workloadAllowlist(t, pushDigestA, pushDigestB, []string{"/bin/app"}))
 
@@ -752,6 +773,7 @@ func TestCheckImage_AnyArgvEntry_AdmitsAnyArgv(t *testing.T) {
 // An any-argv base entry admits by digest ahead of the served index, whatever
 // the argv, and it is not consulted for a digest it does not name.
 func TestCheckImage_BaseAdmitsByDigestAlone(t *testing.T) {
+	t.Parallel()
 	p, _ := newCachedPlugin(&config{
 		Allowlist: allowlistConfig{Base: anyAllowlist(map[string]string{pushDigestA: "installer"})},
 		Policy:    policyConfig{Mode: ModeFailClosed},
@@ -781,6 +803,7 @@ func TestCheckImage_BaseAdmitsByDigestAlone(t *testing.T) {
 }
 
 func TestCheckImage_WorkloadDigest_ArgvMatchAdmits(t *testing.T) {
+	t.Parallel()
 	p, _ := newCachedPlugin(&config{Policy: policyConfig{Mode: ModeFailClosed}},
 		workloadAllowlist(t, pushDigestA, pushDigestB, []string{"/bin/app"}))
 
@@ -798,6 +821,7 @@ func TestCheckImage_WorkloadDigest_ArgvMatchAdmits(t *testing.T) {
 }
 
 func TestCheckImage_WorkloadDigest_ArgvMismatchDenies(t *testing.T) {
+	t.Parallel()
 	p, _ := newCachedPlugin(&config{Policy: policyConfig{Mode: ModeFailClosed}},
 		workloadAllowlist(t, pushDigestA, pushDigestB, []string{"/bin/app"}))
 
@@ -817,6 +841,7 @@ func TestCheckImage_WorkloadDigest_ArgvMismatchDenies(t *testing.T) {
 // The two denials need different fixes — allowlist the image, versus correct the
 // entry's argv policy — so the reason has to tell them apart.
 func TestCheckImage_DenialSeparatesUnlistedFromArgvMismatch(t *testing.T) {
+	t.Parallel()
 	p, _ := newCachedPlugin(&config{Policy: policyConfig{Mode: ModeFailClosed}},
 		workloadAllowlist(t, pushDigestA, pushDigestB, []string{"/bin/app"}))
 
@@ -848,6 +873,7 @@ func TestCheckImage_DenialSeparatesUnlistedFromArgvMismatch(t *testing.T) {
 // An unobservable environment fails an env deny entry; the reason says which
 // variable made it unobservable, so the author need not guess.
 func TestCheckImage_DenialNamesTheUnobservableVariable(t *testing.T) {
+	t.Parallel()
 	al := workloadAllowlist(t, pushDigestA, pushDigestB, []string{"/bin/app"})
 	w := al.Workloads["w"]
 	w.Containers[0].Env = allowlist.EnvPolicy{Policy: allowlist.PolicyDeny}
@@ -870,6 +896,7 @@ func TestCheckImage_DenialNamesTheUnobservableVariable(t *testing.T) {
 }
 
 func TestCreateContainer_WorkloadArgv_MatchAndMismatch(t *testing.T) {
+	t.Parallel()
 	p, _ := newCachedPlugin(&config{
 		Allowlist: allowlistConfig{Base: anyAllowlist(map[string]string{pushDigestA: "base-image"})},
 		Policy:    policyConfig{Mode: ModeFailClosed},
@@ -909,6 +936,7 @@ func makeCtrWithImageArgs(podSandboxID, name, image string, args []string) *api.
 }
 
 func TestCreateContainer_DigestNotInAllowlist_FailClosed(t *testing.T) {
+	t.Parallel()
 	p, _ := newCachedPlugin(&config{
 		Allowlist: allowlistConfig{Base: anyAllowlist(map[string]string{pushDigestA: "image-a"})},
 		Policy:    policyConfig{Mode: ModeFailClosed},
@@ -925,6 +953,7 @@ func TestCreateContainer_DigestNotInAllowlist_FailClosed(t *testing.T) {
 }
 
 func TestCreateContainer_DigestNotInAllowlist_AuditAllows(t *testing.T) {
+	t.Parallel()
 	p, _ := newCachedPlugin(&config{
 		Allowlist: allowlistConfig{Base: anyAllowlist(map[string]string{pushDigestA: "image-a"})},
 		Policy:    policyConfig{Mode: ModeAudit},
@@ -941,6 +970,7 @@ func TestCreateContainer_DigestNotInAllowlist_AuditAllows(t *testing.T) {
 }
 
 func TestCreateContainer_DigestInAllowlist_Allows(t *testing.T) {
+	t.Parallel()
 	p, _ := newCachedPlugin(&config{
 		Allowlist: allowlistConfig{Base: anyAllowlist(map[string]string{pushDigestA: "image-a"})},
 		Policy:    policyConfig{Mode: ModeFailClosed},
@@ -959,6 +989,7 @@ func TestCreateContainer_DigestInAllowlist_Allows(t *testing.T) {
 // The pod annotation names the sandbox image, not this container's, so a
 // container without its own annotation has no reference to check.
 func TestCreateContainer_PodAnnotationDoesNotSupplyImage(t *testing.T) {
+	t.Parallel()
 	p, _ := newCachedPlugin(&config{
 		Allowlist: allowlistConfig{Base: anyAllowlist(map[string]string{pushDigestA: "image-a"})},
 		Policy:    policyConfig{Mode: ModeFailClosed, DenyMissingAnnotation: true},
@@ -988,6 +1019,7 @@ func assertDeferredCleared(t *testing.T, p *plugin) {
 }
 
 func TestRunDeferredCheck_AuditMode_NoKill(t *testing.T) {
+	t.Parallel()
 	p, _ := newCachedPlugin(&config{
 		Allowlist: allowlistConfig{Base: anyAllowlist(map[string]string{pushDigestA: "image-a"})},
 		Policy: policyConfig{
@@ -1013,6 +1045,7 @@ func TestRunDeferredCheck_AuditMode_NoKill(t *testing.T) {
 }
 
 func TestRunDeferredCheck_OrphanContainer_Skipped(t *testing.T) {
+	t.Parallel()
 	// A container whose pod sandbox is absent is skipped (podByID miss).
 	p, _ := newCachedPlugin(&config{
 		Allowlist: allowlistConfig{Base: anyAllowlist(map[string]string{pushDigestA: "image-a"})},
@@ -1033,6 +1066,7 @@ func TestRunDeferredCheck_OrphanContainer_Skipped(t *testing.T) {
 // With the startup check off, RunDeferredCheck consumes the batch for recovery
 // and skips the container check.
 func TestRunDeferredCheck_EnforceExistingDisabled_RecoversThenSkipsCheck(t *testing.T) {
+	t.Parallel()
 	p, _ := newCachedPlugin(&config{
 		Allowlist: allowlistConfig{Base: anyAllowlist(map[string]string{pushDigestA: "image-a"})},
 		Policy:    policyConfig{Mode: ModeFailClosed, EnforceExisting: false},
@@ -1057,6 +1091,7 @@ func TestRunDeferredCheck_EnforceExistingDisabled_RecoversThenSkipsCheck(t *test
 // --- enforce_existing=false still rebuilds broker state across a restart ---
 
 func TestSynchronize_EnforceExistingDisabled_BrokerRecordsWithoutKilling(t *testing.T) {
+	t.Parallel()
 	p, _ := newCachedPlugin(&config{
 		Allowlist: allowlistConfig{Base: anyAllowlist(map[string]string{pushDigestA: "image-a"})},
 		Policy:    policyConfig{Mode: ModeFailClosed, EnforceExisting: false},
@@ -1098,6 +1133,7 @@ func TestSynchronize_EnforceExistingDisabled_BrokerRecordsWithoutKilling(t *test
 // The restart sequence in full: NRI replays Synchronize before the initial Trust Authority
 // pull completes, so recovery runs through the deferred path.
 func TestSynchronize_EnforceExistingDisabled_NotReady_DefersThenRecords(t *testing.T) {
+	t.Parallel()
 	p, _ := newCachedPlugin(&config{
 		Allowlist: allowlistConfig{Base: anyAllowlist(map[string]string{pushDigestA: "image-a"})},
 		Policy:    policyConfig{Mode: ModeFailClosed, EnforceExisting: false},
@@ -1141,6 +1177,7 @@ func (h onLog) Handle(_ context.Context, r slog.Record) error {
 // The plugin can become ready and run its deferred check while Synchronize is
 // deferring; the batch is still checked and recovery still ends.
 func TestSynchronize_ReadyWhileDeferring_ChecksBatch(t *testing.T) {
+	t.Parallel()
 	p, _ := newCachedPlugin(&config{
 		Allowlist: allowlistConfig{Base: anyAllowlist(map[string]string{pushDigestA: "image-a"})},
 		Policy:    policyConfig{Mode: ModeFailClosed},
@@ -1165,6 +1202,7 @@ func TestSynchronize_ReadyWhileDeferring_ChecksBatch(t *testing.T) {
 }
 
 func TestSynchronize_Ready_AuditMode_ChecksWithoutEnforcing(t *testing.T) {
+	t.Parallel()
 	p, _ := newCachedPlugin(&config{
 		Allowlist: allowlistConfig{Base: anyAllowlist(map[string]string{pushDigestA: "image-a"})},
 		Policy:    policyConfig{Mode: ModeAudit, EnforceExisting: true},
@@ -1270,6 +1308,7 @@ func TestCheckContainer_SystemNamespace_NonBaseImage_Denied(t *testing.T) {
 }
 
 func TestBaseContainerIsRecordedOnEveryPath(t *testing.T) {
+	t.Parallel()
 	pod := makePod("kube-system", "pod1")
 	imageRef := "registry/repo@" + pushDigestA // in the base allowlist
 	ctr := makeCtrWithImage(pod.Id, "ctr1", imageRef)
@@ -1350,6 +1389,7 @@ func TestCheckContainer_SystemNamespace_BaseImageIsPlainAllow(t *testing.T) {
 
 // No namespace rescues a non-base image — exact or near-miss.
 func TestCheckContainer_NamespaceNeverRescues(t *testing.T) {
+	t.Parallel()
 	imageRef := "registry/repo@" + pushDigestB // not in the base allowlist
 	for _, namespace := range []string{
 		"kube-system",
@@ -1384,6 +1424,7 @@ func TestCheckContainer_NamespaceNeverRescues(t *testing.T) {
 // in this window are the ones a fresh install brings up alongside Trust Authority: they
 // must still be able to prove what they run.
 func TestCreateContainer_NotReady_RecordsTheResolvedDigest(t *testing.T) {
+	t.Parallel()
 	p := basePlugin(t) // not ready
 	var resolved []string
 	p.containerd = &fakeContainerd{resolve: func(_ context.Context, ref string) (string, error) {
@@ -1419,6 +1460,7 @@ func TestCreateContainer_NotReady_RecordsTheResolvedDigest(t *testing.T) {
 // The denial twin: a tag resolving outside the base allowlist is refused while
 // initializing, in any namespace.
 func TestCreateContainer_NotReady_TagOutsideBase_Denied(t *testing.T) {
+	t.Parallel()
 	p := basePlugin(t) // not ready
 	p.containerd = &fakeContainerd{resolve: func(_ context.Context, ref string) (string, error) {
 		return pushDigestB, nil
@@ -1436,6 +1478,7 @@ func TestCreateContainer_NotReady_TagOutsideBase_Denied(t *testing.T) {
 // bootstrap window enforces the base allowlist even when containerd cannot answer
 // inside NRI's timeout.
 func TestCreateContainer_NotReady_ResolveFails_Denied(t *testing.T) {
+	t.Parallel()
 	p := basePlugin(t) // not ready
 	p.containerd = &fakeContainerd{resolve: func(_ context.Context, _ string) (string, error) {
 		return "", errors.New("resolve timed out")
@@ -1451,6 +1494,7 @@ func TestCreateContainer_NotReady_ResolveFails_Denied(t *testing.T) {
 
 // Audit mode admits what it denies, so what it admits it must record.
 func TestCreateContainer_AuditModeDenial_IsRecorded(t *testing.T) {
+	t.Parallel()
 	p, _ := newCachedPlugin(&config{
 		Allowlist: allowlistConfig{Base: anyAllowlist(map[string]string{pushDigestA: "image-a"})},
 		Policy:    policyConfig{Mode: ModeAudit},
@@ -1474,6 +1518,7 @@ func TestCreateContainer_AuditModeDenial_IsRecorded(t *testing.T) {
 }
 
 func TestCheckExisting_RecordsBeforeAttemptingTheKill(t *testing.T) {
+	t.Parallel()
 	p, _ := newCachedPlugin(&config{
 		Allowlist: allowlistConfig{Base: anyAllowlist(map[string]string{pushDigestA: "image-a"})},
 		Policy:    policyConfig{Mode: ModeFailClosed, EnforceExisting: true},
@@ -1509,6 +1554,7 @@ func TestCheckExisting_RecordsBeforeAttemptingTheKill(t *testing.T) {
 // never reads the namespace, so an exempt name does not spare a non-base
 // image (issue #96's enforce case).
 func TestCheckExisting_KubeSystemForeignContainerIsStopped(t *testing.T) {
+	t.Parallel()
 	p := basePlugin(t)
 	p.SetReady()
 
@@ -1531,6 +1577,7 @@ func TestCheckExisting_KubeSystemForeignContainerIsStopped(t *testing.T) {
 // A container whose sandbox is absent from the Synchronize list runs like any
 // other, so the sandbox's answer must carry it.
 func TestCheckExisting_OrphanContainerIsStillRecorded(t *testing.T) {
+	t.Parallel()
 	p, _ := newCachedPlugin(&config{
 		Allowlist: allowlistConfig{Base: anyAllowlist(map[string]string{pushDigestA: "image-a"})},
 		Policy:    policyConfig{Mode: ModeFailClosed, EnforceExisting: true},
@@ -1557,6 +1604,7 @@ func TestCheckExisting_OrphanContainerIsStillRecorded(t *testing.T) {
 
 // Only the pre-allowlist hook skips containerd; the startup path resolves.
 func TestCheckExisting_ResolvesTagOnlyReference(t *testing.T) {
+	t.Parallel()
 	p, _ := newCachedPlugin(&config{
 		Allowlist: allowlistConfig{Base: anyAllowlist(map[string]string{pushDigestA: "image-a"})},
 		Policy:    policyConfig{Mode: ModeFailClosed, EnforceExisting: false},
@@ -1585,6 +1633,7 @@ func TestCheckExisting_ResolvesTagOnlyReference(t *testing.T) {
 
 // argv reaches MatchWorkload, so the recorded value must be the container's.
 func TestCreateContainer_RecordsTheContainerArgv(t *testing.T) {
+	t.Parallel()
 	p, _ := newCachedPlugin(&config{
 		Allowlist: allowlistConfig{Base: anyAllowlist(map[string]string{pushDigestA: "image-a"})},
 		Policy:    policyConfig{Mode: ModeFailClosed},
@@ -1613,6 +1662,7 @@ func TestCreateContainer_RecordsTheContainerArgv(t *testing.T) {
 
 // A container the create hook rejected never ran.
 func TestCreateContainer_DeniedContainerIsNotRecorded(t *testing.T) {
+	t.Parallel()
 	p := basePlugin(t)
 	p.SetReady()
 
@@ -1628,6 +1678,7 @@ func TestCreateContainer_DeniedContainerIsNotRecorded(t *testing.T) {
 }
 
 func TestCheckImage_ExactMountPolicyRequiresFinalObservation(t *testing.T) {
+	t.Parallel()
 	al := workloadAllowlist(t, pushDigestA, pushDigestB, []string{"/bin/app"})
 	c := al.Workloads["w"].Containers[0]
 	c.Mounts = allowlist.MountPolicy{Policy: allowlist.PolicyExact, Rules: []allowlist.MountRule{{Destination: "/expected", Kind: allowlist.MountEmptyDir}}}
@@ -1663,6 +1714,7 @@ func TestCheckImage_ExactMountPolicyRequiresFinalObservation(t *testing.T) {
 // not, and a restart before the first pull must not stop it. Once a Trust Authority
 // allowlist is applied, the check enforces it.
 func TestCheckExisting_ChainNodeKillsOnlyUnderAnAppliedAllowlist(t *testing.T) {
+	t.Parallel()
 	p := basePlugin(t)
 	p.cfg.Allowlist.Pull.CDSChain = "0:" + strings.Repeat("ab", 32)
 	p.SetReady()
