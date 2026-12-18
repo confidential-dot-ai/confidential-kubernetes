@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -209,6 +210,9 @@ func TestRunRejectsBadRateLimits(t *testing.T) {
 		{func(c *config) { c.clientRate = 0 }, "--client-rate and --client-burst must be positive"},
 		{func(c *config) { c.clientBurst = 0 }, "--client-rate and --client-burst must be positive"},
 		{func(c *config) { c.sessionRate = maxReplayIDsPerSession / overenc.ReplayWindowSeconds }, "one session's window may hold"},
+		{func(c *config) { c.clientRate = maxKeyReplayIDsPerClient / 300 }, "one client may hold"},
+		{func(c *config) { c.clientBurst = maxKeyReplayIDsPerClient }, "one client may hold"},
+		{func(c *config) { c.clientRate = math.NaN() }, "one client may hold"},
 	} {
 		cfg := routedRunConfig(t, freePort(t))
 		tc.edit(&cfg)

@@ -100,8 +100,10 @@ func NewCmd() *cobra.Command {
 	return cmd
 }
 
-// checkRateFlags refuses a non-positive limit, and a session limit whose
-// replay window would take more than its share of the replica's pool.
+// checkRateFlags refuses a non-positive limit, a session limit whose
+// replay window would take more than its share of the replica's pool, and a
+// client limit under which one client could keep more than half the router
+// key's window.
 func checkRateFlags(cfg config) error {
 	if cfg.establishRate <= 0 || cfg.establishBurst <= 0 {
 		return errors.New("--establish-rate and --establish-burst must be positive")
@@ -115,6 +117,10 @@ func checkRateFlags(cfg config) error {
 	if ids := cfg.sessionRate*overenc.ReplayWindowSeconds + float64(cfg.sessionBurst); ids > maxReplayIDsPerSession {
 		return fmt.Errorf("--session-rate and --session-burst admit %.0f requests in a %ds replay window, over the %d one session's window may hold",
 			ids, overenc.ReplayWindowSeconds, maxReplayIDsPerSession)
+	}
+	if ids := keyReplayIDsPerClient(rate.Limit(cfg.clientRate), cfg.clientBurst); !(ids <= maxKeyReplayIDsPerClient) { // also catches NaN
+		return fmt.Errorf("--client-rate and --client-burst let one client keep %.0f request IDs in the router key's window, over the %d one client may hold",
+			ids, maxKeyReplayIDsPerClient)
 	}
 	return nil
 }

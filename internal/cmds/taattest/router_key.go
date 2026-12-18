@@ -29,6 +29,9 @@ import (
 const (
 	keyWindowClients = 8
 	maxKeyReplayIDs  = maxReplayIDsTotal
+	// maxKeyReplayIDsPerClient bounds the client limits, so that no one
+	// client fills the key's window alone.
+	maxKeyReplayIDsPerClient = maxKeyReplayIDs / 2
 )
 
 // keyReplayIDsPerClient is how many IDs one client limited to limit and burst

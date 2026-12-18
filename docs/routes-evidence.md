@@ -369,7 +369,9 @@ The router checks a key request as a session's, with these differences:
   R × 300 + B request IDs, 604 000 at the defaults. The window holds eight
   times that, but at most 4 194 304 IDs, about 256 MiB, as much as the
   replica's session replay windows together. At the defaults the window is
-  that cap, which about seven clients at their full rate fill. A full window
+  that cap, which about seven clients at their full rate fill. `ta-attest`
+  refuses to start with client limits under which one client could keep more
+  than half the cap, 2 097 152 IDs. A full window
   refuses with the sealed 503 `tunnel_busy` and accepts no replay. Anyone can
   send key requests, so anyone can fill it: that costs liveness, never a
   replay.
