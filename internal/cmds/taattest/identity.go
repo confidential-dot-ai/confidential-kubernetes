@@ -138,8 +138,16 @@ func (m *meshIdentity) routerDigest() string {
 	return string(stamp.AllowlistDigest)
 }
 
-func (m *meshIdentity) bind(mode types.FrontDoorMode, xwingEK, xwingCT, sessionID, nonce, routeDigest []byte) ([]byte, *types.MeshIdentityProof, error) {
-	transcriptHash, err := overenc.IdentityTranscriptHash(mode, xwingEK, xwingCT, sessionID, nonce, m.leaf.Raw, m.ca.Raw, routeDigest)
+// bind computes the attest-pq transcript hash and signs it. A non-nil
+// routerKey is committed in the transcript, for a handshake that asks for it.
+func (m *meshIdentity) bind(mode types.FrontDoorMode, xwingEK, xwingCT, sessionID, nonce, routeDigest []byte, routerKey *overenc.RouterKey) ([]byte, *types.MeshIdentityProof, error) {
+	var transcriptHash []byte
+	var err error
+	if routerKey == nil {
+		transcriptHash, err = overenc.IdentityTranscriptHash(mode, xwingEK, xwingCT, sessionID, nonce, m.leaf.Raw, m.ca.Raw, routeDigest)
+	} else {
+		transcriptHash, err = overenc.RouterKeyTranscriptHash(mode, xwingEK, xwingCT, sessionID, nonce, m.leaf.Raw, m.ca.Raw, routeDigest, routerKey.ID(), routerKey.EncapsulationKey())
+	}
 	if err != nil {
 		return nil, nil, err
 	}
