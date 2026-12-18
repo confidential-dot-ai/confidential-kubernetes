@@ -130,7 +130,8 @@ func TestErrorClassAndNewErrorLog(t *testing.T) {
 	var buf bytes.Buffer
 	logger := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	el := NewErrorLog(logger)
-	el.Print("http: panic serving 127.0.0.1:1234: CANARY_PANIC\nmain.handler()\n\t/app/main.go:10")
+	el.Print("http: panic serving 127.0.0.1:1234: CANARY_PANIC\nCANARY_LINE2\ngoroutine 1 [running]:\nmain.handler()\n\t/app/main.go:10")
+	el.Print("http: panic serving 127.0.0.1:1234: CANARY_NO_STACK\nCANARY_ONLY_MSG")
 	el.Print("http: proxy error: invalid method \"CANARY M\"")
 	el.Print("httputil: ReverseProxy read error during body copy: CANARY_BODY")
 	el.Print("http: URL query contains semicolon CANARY_Q")

@@ -109,12 +109,12 @@ func (w classifiedErrorWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// panicStack extracts stack trace lines after net/http's first line
-// ("http: panic serving <peer>: <panic value>"), dropping the peer address and
-// panic value while retaining function and file:line frames for debugging.
+// panicStack extracts Go's runtime.Stack lines starting at "\ngoroutine ",
+// dropping net/http's leading "http: panic serving <peer>: <panic value>"
+// header (even when the panic value itself spans multiple lines).
 func panicStack(p []byte) string {
-	idx := bytes.IndexByte(p, '\n')
-	if idx < 0 || idx+1 >= len(p) {
+	idx := bytes.Index(p, []byte("\ngoroutine "))
+	if idx < 0 {
 		return ""
 	}
 	rest := strings.TrimSpace(string(p[idx+1:]))

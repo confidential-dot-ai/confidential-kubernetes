@@ -346,15 +346,17 @@ detectable only by pinning the route digest or the operator keys.
   the router's own leaf is stamped under. When the two digests differ the
   router fetches both documents from the TA's allowlist history
   (`/allowlist/objects/sha256/<hex>`, cached by digest) and compares the
-  entry. A failed check is 502 `backend_digest_mismatch`: the entry was
-  redefined, is missing from either document, or a document cannot be
+  entry together with the document's `components` section. A failed check is
+  502 `backend_digest_mismatch`: the entry or components were redefined, the
+  entry is missing from either document, or a document cannot be
   fetched. No backend is reached in plaintext. When `--expected-workload` is
   set, a router leaf without a matching stamp is refused with 503
-  `binding_unavailable` before handshakes or readiness succeed; only when
-  `--expected-workload` is unset does an unstamped router leaf bind no policy
-  digest and check the name alone.
+  `binding_unavailable` before handshakes, key requests, or readiness succeed;
+  only when `--expected-workload` is unset does an unstamped router leaf bind
+  no policy digest and check the name alone.
 - An allowlist write therefore refuses only the backends whose entry it
-  removed or redefined, from the router's renewal or the backend's, whichever
+  removed or redefined (or all workload backends while a `components`-section
+  change rolls through leaves), from the router's renewal or the backend's, whichever
   comes first, until both carry the new definition. The slower of their
   `--ca-watch-interval`s, plus half an interval of jitter, plus one issuance
   bounds that; with the watch off it lasts until the next scheduled renewal.
