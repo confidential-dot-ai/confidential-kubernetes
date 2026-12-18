@@ -66,6 +66,10 @@
   (printf "--serving-cert-file=%s" (include "c8s.certFile" .))
   (printf "--measured-policies-file=%s/measured-policies" (include "c8s.nodeRuntimeDir" .))
   "--image-policy-file=/mnt/c8s-data/measurements/ta.json" -}}
+{{- $nginxDigest := (include "c8s.routerNginxPin" . | fromJson).image.digest -}}
+{{- if and (not (empty $nginxDigest)) (not (empty .Values.image.digest)) -}}
+{{- $args = append $args (printf "--expected-workload=%s" (include "c8s.routerWorkloadName" .)) -}}
+{{- end -}}
 {{- if $ta.operatorKeys -}}
 {{- $args = append $args "--operator-keys-file=/mnt/c8s-data/operator-keys/keys.pem" -}}
 {{- end -}}

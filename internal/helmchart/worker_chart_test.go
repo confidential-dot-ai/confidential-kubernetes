@@ -239,8 +239,12 @@ func TestWorkerChartRouterLaunchContract(t *testing.T) {
 	if !slices.ContainsFunc(attest.VolumeMounts, func(m corev1.VolumeMount) bool { return m.MountPath == "/run/nri-image-policy" && m.ReadOnly }) {
 		t.Error("ta-attest reads the measured-policy journal without mounting /run/nri-image-policy read-only")
 	}
-	if got, want := expectedWorkloadArg(cert), routerEntryName(t, renderedSeed(t, out)); want == "" || got != want {
-		t.Errorf("c8s-cert --expected-workload = %q, want the seeded router entry %q", got, want)
+	wantRouterEntry := routerEntryName(t, renderedSeed(t, out))
+	if got := expectedWorkloadArg(cert); wantRouterEntry == "" || got != wantRouterEntry {
+		t.Errorf("c8s-cert --expected-workload = %q, want the seeded router entry %q", got, wantRouterEntry)
+	}
+	if got := expectedWorkloadArg(attest); wantRouterEntry == "" || got != wantRouterEntry {
+		t.Errorf("ta-attest --expected-workload = %q, want the seeded router entry %q", got, wantRouterEntry)
 	}
 	nginx := renderedDeploymentContainer(t, out, "c8s-router", "nginx")
 	port, ok := findContainerPort(nginx, "https")
