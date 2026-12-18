@@ -17,8 +17,8 @@ const (
 var (
 	// ErrRequestReplayed: the request ID was accepted before.
 	ErrRequestReplayed = errors.New("overenc: request replayed")
-	// ErrRequestExpired: the timestamp trails the newest accepted one by the
-	// whole window.
+	// ErrRequestExpired: the timestamp trails the newest accepted one, or for
+	// a router key the service clock, by the whole window.
 	ErrRequestExpired = errors.New("overenc: request timestamp behind the replay window")
 	// ErrClockSkew: the timestamp leads the service clock by more than
 	// MaxClockAheadSeconds.
@@ -34,20 +34,25 @@ var (
 //
 //	ID remembered                                   refuse, ErrRequestReplayed
 //	accepted before and timestamp <= high - window  refuse, ErrRequestExpired
+//	router key and timestamp <= now - window        refuse, ErrRequestExpired
 //	timestamp > now + MaxClockAheadSeconds          refuse, ErrClockSkew
 //	IDs left after raising high are at the bound    refuse, ErrReplayWindowFull
 //	otherwise                                       accept, raise high, forget expired IDs
 //
-// The service clock, now, is used for the third rule only. A refusal changes
-// nothing. Not safe for concurrent use: the caller makes Accept atomic with
-// whatever else must hold at acceptance.
+// The service clock, now, is used for the third and fourth rules only; the
+// third applies to a router key's window ([NewKeyReplayWindow]) alone. A
+// refusal changes nothing. Not safe for concurrent use: the caller makes
+// Accept atomic with whatever else must hold at acceptance.
 type ReplayWindow struct {
-	maxIDs   int
-	started  bool
-	high     uint64
-	ids      map[RequestID]struct{}
-	peak     int                    // largest len(ids) since ids was allocated
-	bySecond map[uint64][]RequestID // at most ReplayWindowSeconds keys
+	maxIDs int
+	// clockFloor refuses timestamps the whole window behind the service
+	// clock: no session lifetime bounds how late a key request arrives.
+	clockFloor bool
+	started    bool
+	high       uint64
+	ids        map[RequestID]struct{}
+	peak       int                    // largest len(ids) since ids was allocated
+	bySecond   map[uint64][]RequestID // at most ReplayWindowSeconds keys
 }
 
 // NewReplayWindow returns an empty window that remembers at most maxIDs
@@ -63,6 +68,14 @@ func NewReplayWindow(maxIDs int) *ReplayWindow {
 	}
 }
 
+// NewKeyReplayWindow is [NewReplayWindow] for a router key's requests, which
+// it also refuses ReplayWindowSeconds or more behind the service clock.
+func NewKeyReplayWindow(maxIDs int) *ReplayWindow {
+	w := NewReplayWindow(maxIDs)
+	w.clockFloor = true
+	return w
+}
+
 // Check returns the refusal Accept would give request id stamped at
 // timestamp under service clock now, or nil, and records nothing.
 func (w *ReplayWindow) Check(id RequestID, timestamp, now uint64) error {
@@ -71,6 +84,9 @@ func (w *ReplayWindow) Check(id RequestID, timestamp, now uint64) error {
 	}
 	if w.started && expired(timestamp, w.high) {
 		return fmt.Errorf("%w: timestamp %d, newest %d", ErrRequestExpired, timestamp, w.high)
+	}
+	if w.clockFloor && expired(timestamp, now) {
+		return fmt.Errorf("%w: timestamp %d, service clock %d", ErrRequestExpired, timestamp, now)
 	}
 	if timestamp > now && timestamp-now > MaxClockAheadSeconds {
 		return fmt.Errorf("%w: timestamp %d, service clock %d", ErrClockSkew, timestamp, now)
