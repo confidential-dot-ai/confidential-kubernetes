@@ -9,6 +9,12 @@ changes from the commit history between their tags.
 
 ## [Unreleased]
 
+### Fixed
+- The cloud chart refuses `router.tunnel` limits under which `ta-attest`
+  exits at start (`clientRate * 300 + clientBurst` over 2097152, or
+  `sessionRate * 120 + sessionBurst` over 524288), instead of rendering a
+  router that never becomes ready.
+
 ## [0.143.0] - 2026-12-18
 
 ### Added

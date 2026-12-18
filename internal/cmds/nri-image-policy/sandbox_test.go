@@ -45,8 +45,9 @@ func sandboxedPod() *api.PodSandbox {
 // under the pod's own directories.
 func sandboxedContainer() *api.Container {
 	return &api.Container{
-		Id:   "ctr1",
-		Name: "app",
+		Id:           "ctr1",
+		Name:         "app",
+		PodSandboxId: testSandboxID,
 		Mounts: []*api.Mount{
 			{Destination: "/proc", Type: "proc", Source: "proc"},
 			{Destination: "/sys", Type: "sysfs", Source: "sysfs", Options: []string{"nosuid", "noexec", "nodev", "ro"}},
@@ -432,7 +433,8 @@ func TestSandboxViolations(t *testing.T) {
 				taPins:    tt.ownPins,
 				taAddress: tt.ownAddress,
 			}
-			got := observeSandbox(pod, ctr, own, nil, noBindGrant{}, cdiExpansion{}).violations(false)
+			mounts := newMountObserver(nil, own).Observe(pod, ctr)
+			got := observeSandbox(pod, ctr, own, mounts, noBindGrant{}, cdiExpansion{}).violations(false)
 			if tt.want == "" {
 				if len(got) != 0 {
 					t.Fatalf("observeSandbox(ordinary pod).violations() = %v, want none", got)
@@ -1031,7 +1033,11 @@ func TestGrantsBindMatchesEvidenceBySourceAndDestination(t *testing.T) {
 	ctr.Mounts = append(ctr.Mounts, &api.Mount{Type: "bind", Source: source, Destination: source, Options: []string{"rbind", "ro"}})
 	verified := allowlist.ObservedMount{Source: source, Destination: source, ReadOnly: true, Provenance: allowlist.ProvenanceNodeRoot}
 	// Evidence order differs from the container's mount order.
-	mounts := []allowlist.ObservedMount{verified, {Source: "/var/lib/kubelet/pods/" + testPodUID + "/etc-hosts", Destination: "/etc/hosts"}}
+	mounts := []allowlist.ObservedMount{
+		verified,
+		{Source: "/var/lib/kubelet/pods/" + testPodUID + "/etc-hosts", Destination: "/etc/hosts"},
+		{Source: "/var/lib/kubelet/pods/" + testPodUID + "/volumes/kubernetes.io~projected/kube-api-access", Destination: "/var/run/secrets/kubernetes.io/serviceaccount", Class: allowlist.MountData},
+	}
 	if got := observeSandbox(pod, ctr, enforcerMounts{}, mounts, nodeRootGrant{}, cdiExpansion{}).HostBinds; len(got) != 0 {
 		t.Fatalf("observeSandbox(reordered evidence).HostBinds = %v, want none", got)
 	}
@@ -1061,6 +1067,82 @@ func TestPodRoleRefusesUnfilteredSeccomp(t *testing.T) {
 			got := observeSandbox(sandboxedPod(), ctr, enforcerMounts{}, nil, noBindGrant{}, cdiExpansion{}).violations(tt.podRole)
 			if slices.Contains(got, "unfiltered seccomp") != tt.want {
 				t.Fatalf("violations(podRole=%v) = %v, want unfiltered seccomp: %v", tt.podRole, got, tt.want)
+			}
+		})
+	}
+}
+
+// A subPath the kubelet staged from a node path is a host bind, however its
+// source sits under the pod's directory, and neither an open entry nor a data
+// rule hands it to the launch.
+func TestForeignBackedSubpathIsAHostBind(t *testing.T) {
+	podDir := kubeletRoot + "/pods/" + testPodUID
+	subpath := podDir + "/volume-subpaths/h/app/0"
+	foreign := &api.Mount{Type: "bind", Source: subpath, Destination: "/mnt/c8s-data/sub", Options: []string{"rbind", "rw"}}
+	origins := fakeOrigins{paths: map[string]mountOrigin{subpath: {"0:30", "/containerd"}}}
+	observe := func(ctr *api.Container) []allowlist.ObservedMount {
+		observer := newMountObserver(fixedStorage(allowlist.MountMemory), enforcerMounts{})
+		observer.origins = origins
+		return observer.Observe(sandboxedPod(), ctr)
+	}
+	container := func(mounts ...*api.Mount) *api.Container {
+		ctr := sandboxedContainer()
+		ctr.Annotations = map[string]string{annotationImageName: "registry/repo@" + pushDigestB}
+		ctr.Args = []string{"/bin/app"}
+		ctr.Mounts = append(slices.DeleteFunc(ctr.Mounts, carriesHostBytes), mounts...)
+		return ctr
+	}
+
+	ctr := container(foreign)
+	if got := observeSandbox(sandboxedPod(), ctr, enforcerMounts{}, observe(ctr), noBindGrant{}, cdiExpansion{}).HostBinds; !slices.Equal(got, []string{subpath}) {
+		t.Fatalf("observeSandbox(hostPath subPath).HostBinds = %v, want [%s]", got, subpath)
+	}
+	if got := observeSandbox(sandboxedPod(), ctr, enforcerMounts{}, nil, noBindGrant{}, cdiExpansion{}).HostBinds; !slices.Contains(got, subpath) {
+		t.Fatalf("observeSandbox(no evidence).HostBinds = %v, want it to list %s", got, subpath)
+	}
+	// A bind of a whole staging directory carries every volume staged in it.
+	for _, dir := range []string{podDir + "/volumes", podDir + "/volume-subpaths"} {
+		ctr := container(&api.Mount{Type: "bind", Source: dir, Destination: "/mnt/c8s-data/all", Options: []string{"rbind", "rw"}})
+		if got := observeSandbox(sandboxedPod(), ctr, enforcerMounts{}, observe(ctr), noBindGrant{}, cdiExpansion{}).HostBinds; !slices.Equal(got, []string{dir}) {
+			t.Fatalf("observeSandbox(bind of %s).HostBinds = %v, want it listed", dir, got)
+		}
+	}
+	// A custom terminationMessagePath is class host but the pod's own file.
+	termination := &api.Mount{Type: "bind", Source: podDir + "/containers/app/abc", Destination: "/tmp/termination", Options: []string{"rbind", "rw"}}
+	ctr = container(termination)
+	if got := observeSandbox(sandboxedPod(), ctr, enforcerMounts{}, observe(ctr), noBindGrant{}, cdiExpansion{}).HostBinds; len(got) != 0 {
+		t.Fatalf("observeSandbox(custom termination message path).HostBinds = %v, want none", got)
+	}
+
+	for _, tc := range []struct {
+		name   string
+		mounts allowlist.MountPolicy
+	}{
+		{"open entry", allowlist.MountPolicy{Policy: allowlist.PolicyAny}},
+		{"data rule naming the volume", allowlist.MountPolicy{Policy: allowlist.PolicyExact, Rules: []allowlist.MountRule{
+			{Destination: "/mnt/c8s-data/sub", Kind: allowlist.MountData, Source: "h"},
+		}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			served := workloadAllowlist(t, pushDigestA, pushDigestB, []string{"/bin/app"})
+			declared := served.Workloads["w"]
+			declared.Containers[0].Args = allowlist.ArgvPolicy{Policy: allowlist.PolicyDeny}
+			declared.Containers[0].Env = allowlist.EnvPolicy{Policy: allowlist.PolicyAny}
+			declared.Containers[0].Mounts = tc.mounts
+			served.Workloads["w"] = declared
+			if err := served.Normalize(); err != nil {
+				t.Fatal(err)
+			}
+			cfg := &config{
+				Allowlist: allowlistConfig{Pull: pullConfig{URL: "https://ta"}},
+				Policy:    policyConfig{Mode: ModeFailClosed, Sandbox: SandboxEnforce},
+			}
+			p, _ := newCachedPlugin(cfg, served)
+			ctr := container(foreign)
+			observed := observedContainerOf(sandboxedPod(), ctr, "registry/repo@"+pushDigestB, observe(ctr))
+			verdict, reason := p.checkSandbox(context.Background(), cfg, p.policy.current(), observed)
+			if verdict != verdictDeny || !strings.Contains(reason, "host path bind mount") {
+				t.Fatalf("checkSandbox(hostPath subPath, %s) = %d %q, want a host path bind denial", tc.name, verdict, reason)
 			}
 		})
 	}

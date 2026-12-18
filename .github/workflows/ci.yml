@@ -142,6 +142,12 @@ jobs:
           restore-keys: |
             go-mod-
 
+      # Go bumps an entry's mtime when it uses one older than an hour, so a
+      # marker an hour older than the restore tells used entries from stale ones.
+      - name: Mark the build cache restore
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: touch -d '-61 minutes' "$RUNNER_TEMP/go-cache-restored"
+
       # Build/test-result cache: NOT immutable per go.sum — every commit adds
       # artifacts — so save-on-miss goes stale and cached test results never
       # materialize. Restore the freshest entry; a new one is saved per main
@@ -214,6 +220,15 @@ jobs:
       # script-only diffs; this guards the summary paths it skips.
       - name: mutation-check selftest
         run: ./scripts/mutation-check.sh selftest
+
+      # Without this, every save carries all earlier saves' entries, and the
+      # cache every Go job restores only grows.
+      - name: Drop build cache entries this run did not use
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          du -sh ~/.cache/go-build
+          find ~/.cache/go-build -mindepth 2 -type f ! -newer "$RUNNER_TEMP/go-cache-restored" -delete
+          du -sh ~/.cache/go-build
 
       - name: Save Go build cache
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -335,7 +350,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      # The harness builds with -trimpath and CGO_ENABLED=0, which miss the go-ci cache.
       - uses: ./.github/actions/setup-go-c8s
+        with:
+          build-cache: gate
 
       - uses: ./.github/actions/setup-kind-harness
 
