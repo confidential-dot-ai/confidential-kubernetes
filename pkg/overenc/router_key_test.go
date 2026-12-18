@@ -145,6 +145,23 @@ func TestRouterKeyRefusesBodies(t *testing.T) {
 	}
 }
 
+// TestRouterKeyOpensTheShortestRequest: a request with an empty plaintext is
+// exactly the length the body check allows, and opens.
+func TestRouterKeyOpensTheShortestRequest(t *testing.T) {
+	key := testRouterKey(t)
+	sealed, err := testKeySender(t, key).SealRequest(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := XWingCTBytes + RequestIDBytes + timestampBytes + gcmTagBytes; len(sealed.Body) != want {
+		t.Fatalf("an empty request is %d bytes, want %d", len(sealed.Body), want)
+	}
+	req, err := key.OpenRequest(sealed.Body)
+	if err != nil || len(req.Plaintext) != 0 {
+		t.Fatalf("OpenRequest(empty request) = %x, %v, want empty, nil", req.Plaintext, err)
+	}
+}
+
 func TestRouterKeyErase(t *testing.T) {
 	key := testRouterKey(t)
 	sealed, err := testKeySender(t, key).SealRequest(keyRequestPlaintext(t, nil))
