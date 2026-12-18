@@ -170,15 +170,16 @@ func (s *Server) serveKeyTunnel(w http.ResponseWriter, r *http.Request, client s
 	defer req.Session.Erase()
 	frames, err := req.Session.NewResponseWriter(frameWriter{w: w, rc: rc, deadline: s.tunnelIODeadline}, req.OpenedRequest)
 	if err != nil {
-		s.log.Error("start tunnel response", "error", err)
+		s.log.Error("start tunnel response", "status", http.StatusInternalServerError, "code", types.ErrorCodeInternal, "stage", "response_seal", "error_class", routing.ErrorClass(err))
 		writeErr(w, http.StatusInternalServerError, types.ErrorCodeInternal, "response sealing failed")
 		return
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")
 	resp, refusal := s.routeKeyRequest(r, req)
 	if refusal != nil {
+		s.log.Info("tunnel request refused", "status", refusal.Status, "code", refusal.Code)
 		if err := frames.WriteRefusal(*refusal); err != nil {
-			s.log.Warn("tunnel refusal not sent", "code", refusal.Code, "error", err)
+			s.log.Warn("tunnel refusal not sent", "status", refusal.Status, "code", refusal.Code, "stage", "refusal_write", "error_class", routing.ErrorClass(err))
 		}
 		return
 	}

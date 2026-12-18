@@ -79,7 +79,7 @@ func (t *Table) Select(r *http.Request) (Route, *url.URL, bool) {
 	}
 	decoded, err := url.PathUnescape(path)
 	if err != nil {
-		panic(fmt.Sprintf("routes: normalized path %q does not unescape: %v", path, err)) // NormalizePath emits only valid escapes
+		panic("routes: normalized path does not unescape") // NormalizePath emits only valid escapes
 	}
 	// RawPath keeps escapes such as %3F that re-encoding Path would change.
 	return route, &url.URL{Path: decoded, RawPath: path, RawQuery: query, ForceQuery: hasQuery && query == ""}, true

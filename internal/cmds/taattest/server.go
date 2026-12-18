@@ -1159,15 +1159,16 @@ func (s *Server) serveTunnel(w http.ResponseWriter, r *http.Request, id string, 
 	if err != nil {
 		// Unsealed because there is nothing to seal with. Nothing is
 		// recorded yet, so the holder's "outcome unknown" is true.
-		s.log.Error("start tunnel response", "error", err)
+		s.log.Error("start tunnel response", "status", http.StatusInternalServerError, "code", types.ErrorCodeInternal, "stage", "response_seal", "error_class", routing.ErrorClass(err))
 		writeErr(w, http.StatusInternalServerError, types.ErrorCodeInternal, "response sealing failed")
 		return
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")
 	resp, refusal := s.routeTunnelRequest(r, id, session, opened)
 	if refusal != nil {
+		s.log.Info("tunnel request refused", "status", refusal.Status, "code", refusal.Code)
 		if err := frames.WriteRefusal(*refusal); err != nil {
-			s.log.Warn("tunnel refusal not sent", "code", refusal.Code, "error", err)
+			s.log.Warn("tunnel refusal not sent", "status", refusal.Status, "code", refusal.Code, "stage", "refusal_write", "error_class", routing.ErrorClass(err))
 		}
 		return
 	}
@@ -1327,7 +1328,12 @@ func (s *Server) forwardTunnelRequest(r *http.Request, env types.TunnelRequest, 
 		}
 	}
 	if err != nil {
-		s.log.Warn("backend forward failed", "method", env.Method, "path", env.Path, "error", err)
+		var be *routing.BackendError
+		if errors.As(err, &be) {
+			s.log.Warn("backend forward failed", "status", http.StatusBadGateway, "backend", be.Backend, "stage", be.Stage, "error_class", routing.ErrorClass(be.Err), "method", server.SafeMethod(env.Method))
+		} else {
+			s.log.Warn("backend forward failed", "status", http.StatusBadGateway, "stage", "forward", "error_class", routing.ErrorClass(err), "method", server.SafeMethod(env.Method))
+		}
 		return backendError(), nil
 	}
 	return resp, nil
@@ -1347,9 +1353,11 @@ func backendError() routing.TunnelResponse {
 func (s *Server) streamTunnelResponse(frames *overenc.ResponseWriter, resp routing.TunnelResponse) {
 	err := writeTunnelHead(frames, resp)
 	if isUnsealableHead(err) {
-		s.log.Warn("backend response head cannot be sealed", "status", resp.Head.Status, "headers", len(resp.Head.Headers), "error", err)
+		s.log.Warn("backend response head cannot be sealed", "status", http.StatusBadGateway, "backend_status", resp.Head.Status, "headers", len(resp.Head.Headers), "stage", "response_head", "error_class", routing.ErrorClass(err))
 		resp = backendError()
 		err = writeTunnelHead(frames, resp)
+	} else if resp.Head.Status >= http.StatusBadRequest {
+		s.log.Info("tunnel response error", "status", resp.Head.Status)
 	}
 	if err != nil || resp.Body == http.NoBody {
 		return
@@ -1367,7 +1375,7 @@ func (s *Server) streamTunnelResponse(frames *overenc.ResponseWriter, resp routi
 			return
 		}
 		if err != nil {
-			s.log.Warn("backend response body failed", "error", err)
+			s.log.Warn("backend response body failed", "status", resp.Head.Status, "stage", "response_body", "error_class", routing.ErrorClass(err))
 			return
 		}
 	}
