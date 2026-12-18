@@ -362,8 +362,9 @@ The router checks a key request as a session's, with these differences:
 - The window never lowers the highest timestamp it accepted. A host that runs
   the router's clock ahead can have it accept a key request stamped that far
   ahead, which anyone can send. Once the clock is back, every sender gets
-  `request_expired` until the replica restarts: that too costs liveness, never
-  a replay.
+  `request_expired` until its clock comes within 120 seconds of that
+  timestamp, or the replica restarts: that too costs liveness, never a
+  replay.
 - The router routes a key request only when the applied route digest and its
   current router digest are among those the request names, compared as for a
   following session's request that names both. A digest refusal ends nothing;
