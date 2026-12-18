@@ -34,3 +34,27 @@ func TestCloudRouterNginxFilesAreTheWorkerImages(t *testing.T) {
 		t.Errorf("the cloud ConfigMap holds %v, want c8s-lib's files and its settings %v", got, want)
 	}
 }
+
+// stub_status answers on loopback alone, which no pod port or Service
+// reaches, and no server a pod port reaches serves it.
+func TestRouterNginxStubStatusIsLoopbackOnly(t *testing.T) {
+	t.Parallel()
+	for lane, files := range map[string]func(*testing.T) map[string]string{"worker": libRouterNginxFiles, "cloud": cloudRouterNginxFiles} {
+		cfg := parseNginxConfig(t, files(t)["nginx.conf"])
+		if len(cfg.loopback) != 1 {
+			t.Fatalf("%s: nginx has %d loopback servers, want the stub_status one", lane, len(cfg.loopback))
+		}
+		status := cfg.loopback[0]
+		if got := status.directives["listen"]; len(got) != 1 || !slices.Equal(got[0], []string{"127.0.0.1:8804"}) {
+			t.Errorf("%s: stub_status server listens on %v, want 127.0.0.1:8804 alone", lane, got)
+		}
+		status.location(t, "exact", "/stub_status").assertDirective(t, "stub_status")
+		for _, server := range cfg.servers {
+			for key, location := range server.locations {
+				if _, ok := location.directives["stub_status"]; ok {
+					t.Errorf("%s: location %s of a server a pod port reaches serves stub_status", lane, key.path)
+				}
+			}
+		}
+	}
+}

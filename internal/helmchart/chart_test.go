@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -2160,8 +2161,11 @@ type nginxConfig struct {
 	// HTTPS server.
 	locations map[nginxLocationKey]*nginxBlock
 	http      *nginxBlock
-	servers   []*nginxBlock
-	all       []*nginxBlock
+	// servers are the servers a pod port can reach, and loopback those
+	// that listen on loopback addresses alone; locations holds neither's.
+	servers  []*nginxBlock
+	loopback []*nginxBlock
+	all      []*nginxBlock
 }
 
 type nginxMapKey struct {
@@ -2182,6 +2186,19 @@ type nginxBlock struct {
 func renderedRouterNginxConfig(t *testing.T, manifest string) nginxConfig {
 	t.Helper()
 	return parseNginxConfig(t, renderedRouterNginxConf(t, manifest))
+}
+
+// isLoopbackServer reports whether every address server listens on is a
+// loopback address.
+func isLoopbackServer(server *nginxBlock) bool {
+	listens := server.directives["listen"]
+	for _, args := range listens {
+		host, _, err := net.SplitHostPort(args[0])
+		if ip := net.ParseIP(host); err != nil || ip == nil || !ip.IsLoopback() {
+			return false
+		}
+	}
+	return len(listens) > 0
 }
 
 func parseNginxConfig(t *testing.T, conf string) nginxConfig {
@@ -2239,6 +2256,15 @@ func parseNginxConfig(t *testing.T, conf string) nginxConfig {
 				t.Fatalf("nginx config has unmatched closing brace")
 			}
 			if stack[len(stack)-1] == server {
+				if isLoopbackServer(server) {
+					cfg.servers = cfg.servers[:len(cfg.servers)-1]
+					cfg.loopback = append(cfg.loopback, server)
+					for key, location := range server.locations {
+						if cfg.locations[key] == location {
+							delete(cfg.locations, key)
+						}
+					}
+				}
 				server = nil
 			}
 			stack = stack[:len(stack)-1]
@@ -5398,7 +5424,6 @@ func TestChartSweepMountAdmission(t *testing.T) {
 // a manifest backend that the public path would have answered (route policy
 // M6). A location added without its reserved path fails here.
 func TestChartRouterReservedPathsCoverNginxLocations(t *testing.T) {
-	location := regexp.MustCompile(`(?m)^\s*location\s+(?:=\s+)?(\S+)\s*\{`)
 	for _, tc := range []struct {
 		lane   string
 		render func(t *testing.T, args ...string) (string, error)
@@ -5427,12 +5452,18 @@ func TestChartRouterReservedPathsCoverNginxLocations(t *testing.T) {
 					return p == r || strings.HasPrefix(p, r) && (strings.HasSuffix(r, "/") || p[len(r)] == '/')
 				})
 			}
-			matches := location.FindAllStringSubmatch(tc.files(t)["nginx.conf"], -1)
-			if len(matches) < 3 {
-				t.Fatalf("found %d nginx locations, want the router's protocol endpoints", len(matches))
+			// The loopback servers answer no client, so they reserve nothing.
+			var paths []string
+			for _, server := range parseNginxConfig(t, tc.files(t)["nginx.conf"]).servers {
+				for key := range server.locations {
+					paths = append(paths, key.path)
+				}
 			}
-			for _, m := range matches {
-				if p := m[1]; p != "/" && !strings.HasPrefix(p, "@") && !covered(p) {
+			if len(paths) < 3 {
+				t.Fatalf("found %d nginx locations, want the router's protocol endpoints", len(paths))
+			}
+			for _, p := range paths {
+				if p != "/" && !strings.HasPrefix(p, "@") && !covered(p) {
 					t.Errorf("nginx serves location %s, which --reserved-paths %v does not cover", p, reserved)
 				}
 			}
