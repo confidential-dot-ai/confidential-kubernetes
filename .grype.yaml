@@ -22,3 +22,45 @@ ignore:
       upstream-name: busybox
       version: 1.37.0-r31
       type: apk
+  # CVE-2026-38754 is an out-of-bounds read in ash's ifsbreakup() when it
+  # word-splits crafted input. The router container runs only serve.sh,
+  # whose one unquoted expansion is a list of constant paths. Remove when
+  # the router image includes busybox >= 1.37.0-r33.
+  - vulnerability: CVE-2026-38754
+    reason: The router's shell word-splits no attacker-controlled input.
+    package:
+      upstream-name: busybox
+      version: 1.37.0-r31
+      type: apk
+  # CVE-2026-38753 is a use-after-free in awk's sub() under a crafted AWK
+  # script. The router container runs serve.sh in place of the image
+  # entrypoint, so nothing in it runs awk. Remove when the router image
+  # includes busybox >= 1.37.0-r34.
+  - vulnerability: CVE-2026-38753
+    reason: Nothing in the router container runs awk.
+    package:
+      upstream-name: busybox
+      version: 1.37.0-r31
+      type: apk
+  # CVE-2026-124747 is a heap overflow in busybox wget when it resumes an FTP
+  # download and the server reports a crafted file size (ssl_client is listed
+  # for the same busybox build). Nothing in the router container runs wget or
+  # ssl_client: it runs serve.sh, which starts nginx. No nginx-unprivileged
+  # image ships busybox 1.37.0-r35 yet. Remove when the router image includes
+  # busybox >= 1.37.0-r35.
+  - vulnerability: CVE-2026-124747
+    reason: Nothing in the router container runs busybox wget.
+    package:
+      upstream-name: busybox
+      version: 1.37.0-r31
+      type: apk
+  # CVE-2026-38755 is a heap overflow in ash's evalcommand() on crafted input.
+  # The router's shell runs only serve.sh, whose input is the launch file's
+  # front-door mode (compared, never evaluated) and a hex string it makes
+  # itself. Remove when the router image includes busybox >= 1.37.0-r35.
+  - vulnerability: CVE-2026-38755
+    reason: The router's shell evaluates no attacker-controlled input.
+    package:
+      upstream-name: busybox
+      version: 1.37.0-r31
+      type: apk

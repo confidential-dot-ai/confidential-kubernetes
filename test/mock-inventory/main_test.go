@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil/pathtest"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/armtls"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/workloadclaims"
 )
@@ -26,7 +27,7 @@ func TestTokenRouteIssuesAVerifiableToken(t *testing.T) {
 	}
 	// gid 0: the test runs unprivileged, so there is no chgrp to the
 	// production socket group.
-	socket := filepath.Join(t.TempDir(), workloadclaims.SocketName)
+	socket := filepath.Join(pathtest.SocketDir(t), workloadclaims.SocketName)
 	listener, err := workloadclaims.ListenUnix(socket, 0)
 	if err != nil {
 		t.Fatal(err)

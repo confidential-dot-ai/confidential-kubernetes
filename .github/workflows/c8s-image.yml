@@ -253,6 +253,7 @@ jobs:
         with:
           go-version-file: c8s/go.mod
           cache-dependency-path: c8s/go.sum
+          build-cache: gate
 
       - name: Build c8s from the gated checkout
         if: env.GATE_CORE_IMAGES == 'true'
@@ -506,6 +507,23 @@ jobs:
           sudo install -m0644 vendor/libnvat/nvat.h /usr/include/nvat.h
           sudo ldconfig
 
+      - name: Fetch libnvat's libxml2 and ICU (Ubuntu 24.04)
+        # The image bundles these exact files; bump a pin by its package's snapshot path and sha256.
+        env:
+          POOL: https://snapshot.ubuntu.com/ubuntu/20261129T000000Z/pool/main
+          LIBXML2_DEB: libx/libxml2/libxml2_2.9.14+dfsg-1.3ubuntu3.10_amd64.deb
+          LIBXML2_DEB_SHA256: c5a065f85c1e6f605741e365e40cad71c3ceb0e85e2791400bd35b8896e12ad1
+          LIBICU74_DEB: i/icu/libicu74_74.2-1ubuntu3.1_amd64.deb
+          LIBICU74_DEB_SHA256: c9a70989678660eed9a1e904c74fa043da8bec8e2036856fc16e31ced79b04f8
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 -o vendor/libxml2.deb "$POOL/$LIBXML2_DEB"
+          curl -fsSL --retry 3 -o vendor/libicu74.deb "$POOL/$LIBICU74_DEB"
+          echo "$LIBXML2_DEB_SHA256  vendor/libxml2.deb" | sha256sum -c -
+          echo "$LIBICU74_DEB_SHA256  vendor/libicu74.deb" | sha256sum -c -
+          dpkg-deb -x vendor/libxml2.deb vendor/libnvat-deps
+          dpkg-deb -x vendor/libicu74.deb vendor/libnvat-deps
+
       - name: Build attestation-api (nvidia-gpu-attest)
         env:
           NVAT_USE_SYSTEM_LIB: "1"
@@ -528,6 +546,8 @@ jobs:
         env:
           ATTEST_GPU_BIN: ${{ github.workspace }}/attestation-rs/target/release/attestation-api
           LIBNVAT: /usr/lib/x86_64-linux-gnu/libnvat.so.1.2.0
+          # confos-fetch-attest-gpu resolves and bundles libnvat's libxml2 and ICU from here.
+          LD_LIBRARY_PATH: ${{ github.workspace }}/vendor/libnvat-deps/usr/lib/x86_64-linux-gnu
           HEAD_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
           C8S_REF_INPUT: ${{ inputs.c8s_ref }}
           C8S_BINARY: ${{ env.GATE_CORE_IMAGES == 'true' && format('{0}/c8s/build/c8s', github.workspace) || '' }}

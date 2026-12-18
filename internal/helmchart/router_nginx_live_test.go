@@ -20,8 +20,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -176,12 +176,40 @@ func TestRouterNginxProxyProtocol(t *testing.T) {
 		}
 	})
 
-	t.Run("each client behind the trusted peer has its own tunnel connections", func(t *testing.T) {
-		cfg := parseNginxConfig(t, libRouterNginxFiles(t)["nginx.conf"])
-		limit, err := strconv.Atoi(cfg.location(t, "exact", "/.well-known/c8s/tunnel").directives["limit_conn"][0][1])
-		if err != nil {
-			t.Fatal(err)
+	t.Run("the access log names only the status of each refusal", func(t *testing.T) {
+		// The limit subtest above was refused with 429s; a 200 adds no line.
+		if resp := router.get(t, viaOther, 8443, nil, "/echo", ""); resp.status != http.StatusOK {
+			t.Fatalf("GET /echo = %d, %v, want 200", resp.status, resp.err)
 		}
+		// The log is flushed once a minute; reopening it flushes it now.
+		docker(t, "exec", router.name, "sh", "-c", "kill -USR1 \"$(cat /tmp/nginx.pid)\"")
+		var stdout []byte
+		for deadline := time.Now().Add(10 * time.Second); len(stdout) == 0 && time.Now().Before(deadline); time.Sleep(200 * time.Millisecond) {
+			var err error
+			if stdout, err = exec.Command("docker", "logs", router.name).Output(); err != nil {
+				t.Fatalf("docker logs %s: %v", router.name, err)
+			}
+		}
+		// Start-up may add 502s from before the stub listened.
+		line := regexp.MustCompile(`^\{"level":"info","msg":"front door response","status":(429|5[0-9][0-9])\}$`)
+		limited := 0
+		for _, got := range strings.Split(strings.TrimSpace(string(stdout)), "\n") {
+			m := line.FindStringSubmatch(got)
+			if m == nil {
+				t.Errorf("router stdout has %q, want only status lines of refusals", got)
+				continue
+			}
+			if m[1] == "429" {
+				limited++
+			}
+		}
+		if limited == 0 {
+			t.Fatalf("router stdout = %q, want a line per 429", stdout)
+		}
+	})
+
+	t.Run("each client behind the trusted peer has its own tunnel connections", func(t *testing.T) {
+		const limit = liveTunnelConnections
 		// A POST whose body never comes holds one of its client's tunnel
 		// connections until client_body_timeout.
 		post := "POST /.well-known/c8s/tunnel HTTP/1.1\r\nHost: router.test\r\nConnection: close\r\nContent-Length: 1\r\n\r\n"
@@ -380,9 +408,13 @@ func writeReadable(t *testing.T, path, body string) {
 
 // stagedRouterDir holds the router settings worker staging writes for a
 // document trusting peers.
+// liveTunnelConnections is the per-client tunnel cap the live router is
+// staged with, small enough to fill in a test.
+const liveTunnelConnections = 64
+
 func stagedRouterDir(t *testing.T, peers []string) string {
 	t.Helper()
-	outputs, err := nodeservices.RouterOutputs(nodeservices.Router{ProxyProtocolPeers: peers})
+	outputs, err := nodeservices.RouterOutputs(nodeservices.Router{ProxyProtocolPeers: peers, MaxTunnelConnectionsPerClient: liveTunnelConnections})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -427,6 +459,7 @@ http {
 `
 
 type liveRouter struct {
+	name string
 	stub string
 	ips  map[string]netip.Addr
 	tls  *tls.Config
@@ -460,6 +493,7 @@ func startRouter(t *testing.T, image string, certs routerCerts, peers []string, 
 	t.Cleanup(func() { exec.Command("docker", "rm", "-f", stub).Run() })
 
 	r := &liveRouter{
+		name: name,
 		stub: stub,
 		ips:  make(map[string]netip.Addr),
 		tls:  &tls.Config{RootCAs: certs.pool, ServerName: "router.test", MinVersion: tls.VersionTLS12},

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/volume"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/podmesh"
@@ -18,9 +19,27 @@ import (
 // pod's fsGroup owns the credential volume, which is how the mesh role reads a
 // key get-cert's UID wrote.
 func meshContainer(cfg Config, probes []string, peerEnv []corev1.EnvVar) corev1.Container {
-	endpoint := podmesh.Endpoint(cfg.MeshImage, probes)
-	endpoint.Env = append(endpoint.Env, peerEnv...)
-	return endpoint
+	container := podmesh.Endpoint(cfg.MeshImage, probes)
+	container.Env = append(container.Env, peerEnv...)
+	container.Resources = sidecarResources("10m", "32Mi", "500m", "256Mi")
+	return container
+}
+
+func controlSidecarResources() corev1.ResourceRequirements {
+	return sidecarResources("10m", "32Mi", "100m", "128Mi")
+}
+
+func sidecarResources(cpuRequest, memoryRequest, cpuLimit, memoryLimit string) corev1.ResourceRequirements {
+	return corev1.ResourceRequirements{
+		Requests: corev1.ResourceList{
+			corev1.ResourceCPU:    resource.MustParse(cpuRequest),
+			corev1.ResourceMemory: resource.MustParse(memoryRequest),
+		},
+		Limits: corev1.ResourceList{
+			corev1.ResourceCPU:    resource.MustParse(cpuLimit),
+			corev1.ResourceMemory: resource.MustParse(memoryLimit),
+		},
+	}
 }
 
 // certContainer is the workload's mesh-cert sidecar. It publishes the pod's
@@ -62,6 +81,7 @@ func certContainer(inj *injection, cfg Config) corev1.Container {
 		Args:            args,
 		Env:             getCertEnv(inj),
 		VolumeMounts:    getCertVolumeMounts(inj),
+		Resources:       controlSidecarResources(),
 		SecurityContext: getCertSecurityContext(),
 		// The workload is gated on the initial cert by the c8s-cert-wait
 		// init container (certWaitContainer), not a startupProbe here: a
@@ -104,6 +124,7 @@ func certWaitContainer(inj *injection, cfg Config) corev1.Container {
 			certPath(certFile),
 		},
 		VolumeMounts:    getCertVolumeMounts(inj),
+		Resources:       controlSidecarResources(),
 		SecurityContext: getCertSecurityContext(),
 	}
 }
@@ -263,7 +284,7 @@ func remountAll(pod *corev1.Pod, mount corev1.VolumeMount) {
 }
 
 func volumeContainer(inj *injection, cfg Config) corev1.Container {
-	container := releaseSidecar(inj, cfg, reservedVolumeContainerName, "get-volume")
+	container := releaseSidecar(inj, cfg, reservedVolumeContainerName, "get-volume", "/volume-readyz")
 	for _, spec := range inj.Volumes.Specs {
 		container.Args = append(container.Args, "--volume="+spec)
 	}
@@ -271,7 +292,7 @@ func volumeContainer(inj *injection, cfg Config) corev1.Container {
 }
 
 func secretContainer(inj *injection, cfg Config) corev1.Container {
-	container := releaseSidecar(inj, cfg, reservedSecretContainerName, "get-secret")
+	container := releaseSidecar(inj, cfg, reservedSecretContainerName, "get-secret", "/secret-readyz")
 	container.Args = append(container.Args, "--out-dir="+inj.Secrets.Dir)
 	for _, spec := range inj.Secrets.Specs {
 		container.Args = append(container.Args, "--secret="+spec)
@@ -290,6 +311,7 @@ func releaseSidecar(
 	cfg Config,
 	name string,
 	command string,
+	readyPath string,
 ) corev1.Container {
 	always := corev1.ContainerRestartPolicyAlways
 	return corev1.Container{
@@ -302,10 +324,13 @@ func releaseSidecar(
 			"--attestation-api-url=" + cfg.sidecarAttestationApiURL(),
 			"--cert=" + certPath(certFile),
 			"--key=" + certPath(keyFile),
+			"--signal-ready",
 		},
 		Env:             getCertEnv(inj),
 		VolumeMounts:    getCertVolumeMounts(inj),
+		Resources:       controlSidecarResources(),
 		SecurityContext: getCertSecurityContext(),
+		ReadinessProbe:  podmesh.EndpointProbe(readyPath, 5, 3),
 	}
 }
 

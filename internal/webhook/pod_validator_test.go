@@ -3,6 +3,7 @@ package webhook
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
@@ -404,4 +405,87 @@ func TestValidatorRejectsCWLabelOutsideScope(t *testing.T) {
 	pod.Labels = map[string]string{LabelWorkload: "api"}
 
 	denies(t, v, pod, "must match")
+}
+
+func TestValidatorEnforcesReleaseSidecarReadiness(t *testing.T) {
+	cfg := meshConfig()
+	cfg.WorkloadClaimsHostDir = "/run/c8s-node"
+	m, v := meshHandlers(t, cfg)
+
+	for _, tc := range []struct {
+		name        string
+		annotations map[string]string
+		container   string
+	}{
+		{"secrets", map[string]string{AnnotationWorkload: "api", AnnotationSecrets: "token=/store/token"}, reservedSecretContainerName},
+		{"volumes", map[string]string{AnnotationWorkload: "api", AnnotationVolumes: "weights=/tenant-a/volumes/weights"}, reservedVolumeContainerName},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pod := podWithApp()
+			pod.Annotations = tc.annotations
+			stored := defaulted(admit(t, m, pod, "tenant"))
+			if resp := validate(t, v, stored, "tenant"); !resp.Allowed {
+				t.Fatalf("validator denied a defaulted %s pod: %+v", tc.name, resp.Result)
+			}
+			for _, mut := range []struct {
+				name   string
+				mutate func(*corev1.Container)
+				want   string
+			}{
+				{"missing readinessProbe", func(c *corev1.Container) { c.ReadinessProbe = nil }, "readinessProbe"},
+				{"tampered probe path", func(c *corev1.Container) { c.ReadinessProbe.HTTPGet.Path = "/startupz" }, "readinessProbe"},
+				{"tampered probe port", func(c *corev1.Container) { c.ReadinessProbe.HTTPGet.Port = intstr.FromInt32(8080) }, "readinessProbe"},
+				{"dropped --signal-ready", func(c *corev1.Container) {
+					c.Args = slices.DeleteFunc(slices.Clone(c.Args), func(a string) bool { return a == "--signal-ready" })
+				}, "args"},
+				{"added startupProbe", func(c *corev1.Container) { c.StartupProbe = c.ReadinessProbe.DeepCopy() }, "startupProbe"},
+			} {
+				t.Run(mut.name, func(t *testing.T) {
+					tampered := stored.DeepCopy()
+					mut.mutate(containerNamed(tampered, tc.container))
+					denies(t, v, tampered, mut.want)
+				})
+			}
+		})
+	}
+}
+
+func overrideSidecarResources(pod *corev1.Pod, resources corev1.ResourceRequirements) {
+	for i := range pod.Spec.InitContainers {
+		if workloadclaims.IsInjectedContainerName(pod.Spec.InitContainers[i].Name) {
+			pod.Spec.InitContainers[i].Resources = *resources.DeepCopy()
+		}
+	}
+}
+
+func marshalPod(t *testing.T, pod *corev1.Pod) []byte {
+	t.Helper()
+	raw, err := json.Marshal(pod)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+func TestValidatorAllowsAlteredSidecarResources(t *testing.T) {
+	m, v := meshHandlers(t, meshConfig())
+	pod := podWithApp()
+	pod.Annotations = map[string]string{
+		AnnotationWorkload: "api",
+		AnnotationSecrets:  "token=/store/token",
+		AnnotationVolumes:  "weights=/store/weights",
+	}
+	stored := defaulted(admit(t, m, pod, "tenant"))
+	override := sidecarResources("50m", "64Mi", "1", "512Mi")
+
+	created := stored.DeepCopy()
+	overrideSidecarResources(created, override)
+	if resp := validate(t, v, created, "tenant"); !resp.Allowed {
+		t.Fatalf("validator denied CREATE with overridden sidecar resources: %+v", resp.Result)
+	}
+
+	req := podUpdateRequest("tenant", marshalPod(t, stored), marshalPod(t, created))
+	if resp := v.Handle(context.Background(), req); !resp.Allowed {
+		t.Fatalf("validator denied UPDATE with resized sidecar resources: %+v", resp.Result)
+	}
 }

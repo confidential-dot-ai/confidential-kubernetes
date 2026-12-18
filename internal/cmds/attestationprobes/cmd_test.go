@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil"
 )
 
 func healthStatus(status string) http.Handler {
@@ -24,7 +26,7 @@ func healthStatus(status string) http.Handler {
 // the real one binds it, and returns the socket path.
 func serveAPI(t *testing.T, handler http.Handler) string {
 	t.Helper()
-	sock := filepath.Join(t.TempDir(), "api.sock")
+	sock := filepath.Join(testutil.SocketDir(t), "api.sock")
 	listener, err := net.Listen("unix", sock)
 	if err != nil {
 		t.Fatal(err)
@@ -43,7 +45,7 @@ func serveAPI(t *testing.T, handler http.Handler) string {
 // leaves behind.
 func refusingSocket(t *testing.T) string {
 	t.Helper()
-	sock := filepath.Join(t.TempDir(), "api.sock")
+	sock := filepath.Join(testutil.SocketDir(t), "api.sock")
 	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: sock, Net: "unix"})
 	if err != nil {
 		t.Fatal(err)
@@ -102,7 +104,7 @@ func TestProbes(t *testing.T) {
 		},
 		{
 			name:      "socket missing",
-			socket:    filepath.Join(t.TempDir(), "gone.sock"),
+			socket:    filepath.Join(testutil.SocketDir(t), "gone.sock"),
 			readiness: http.StatusServiceUnavailable,
 			apiLive:   http.StatusServiceUnavailable,
 		},

@@ -3,8 +3,13 @@ package taattest
 import (
 	"bytes"
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/hkdf"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
@@ -15,6 +20,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -29,10 +35,18 @@ import (
 
 // backendFunc adapts a function to Router's Forward and Acquire. It ignores
 // the session's binding: these tests are of the channel, not of routing.
-type backendFunc func(outer *http.Request, req types.TunnelRequest) (types.TunnelResponse, error)
+type backendFunc func(outer *http.Request, req types.TunnelRequest) (routing.TunnelResponse, error)
 
-func (f backendFunc) Forward(outer *http.Request, req types.TunnelRequest, _ routing.Binding) (types.TunnelResponse, error) {
+func (f backendFunc) Forward(outer *http.Request, req types.TunnelRequest, _ routing.Binding) (routing.TunnelResponse, error) {
 	return f(outer, req)
+}
+
+// respond is a backend response with a body held in memory.
+func respond(status int, body string, headers ...types.HeaderField) routing.TunnelResponse {
+	return routing.TunnelResponse{
+		Head: types.TunnelResponseHead{Status: status, Headers: headers},
+		Body: io.NopCloser(strings.NewReader(body)),
+	}
 }
 
 func (backendFunc) Acquire(string, int64) (func(), bool) { return func() {}, true }
@@ -42,11 +56,8 @@ func (backendFunc) SyncRouterDigest(string) (string, error) { return "", nil }
 
 // echoBackend reflects the request, for tests of the channel rather than of
 // routing.
-var echoBackend = backendFunc(func(_ *http.Request, req types.TunnelRequest) (types.TunnelResponse, error) {
-	return types.TunnelResponse{
-		Status: http.StatusOK,
-		Body:   fmt.Appendf(nil, "%s %s: %s", req.Method, req.Path, req.Body),
-	}, nil
+var echoBackend = backendFunc(func(_ *http.Request, req types.TunnelRequest) (routing.TunnelResponse, error) {
+	return respond(http.StatusOK, fmt.Sprintf("%s %s: %s", req.Method, req.Path, req.Body)), nil
 })
 
 // testRouter gates sessions by a real State and forwards tunnel requests to
@@ -88,10 +99,16 @@ func postAttestPQ(t *testing.T, base string, body []byte) *http.Response {
 // nonce and returns the decoded bundle.
 func fetchBundle(t *testing.T, base string, ck *overenc.ClientKey, nonce []byte) types.AttestationBundle {
 	t.Helper()
-	body, err := json.Marshal(types.AttestPQRequest{
+	return fetchBundleFor(t, base, types.AttestPQRequest{
 		Nonce:   b64url(nonce),
 		XWingEK: b64url(ck.EncapsulationKey()),
 	})
+}
+
+// fetchBundleFor posts req to attest-pq and returns the decoded bundle.
+func fetchBundleFor(t *testing.T, base string, req types.AttestPQRequest) types.AttestationBundle {
+	t.Helper()
+	body, err := json.Marshal(req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,10 +124,17 @@ func fetchBundle(t *testing.T, base string, ck *overenc.ClientKey, nonce []byte)
 	return b
 }
 
-// clientChannelFromBundle does what a real client does after verifying the
-// bundle: recompute the identity transcript from the served chain, decapsulate
-// the server's ciphertext, and derive the channel.
-func clientChannelFromBundle(t *testing.T, bundle types.AttestationBundle, ck *overenc.ClientKey, nonce []byte) (*overenc.Channel, string) {
+// holderFromBundle does what a real client does after verifying the bundle:
+// recompute the identity transcript from the served chain, decapsulate the
+// server's ciphertext, and derive the session's holder end.
+func holderFromBundle(t *testing.T, bundle types.AttestationBundle, ck *overenc.ClientKey, nonce []byte) (*overenc.Holder, string) {
+	t.Helper()
+	return holderOfKind(t, bundle, ck, nonce, overenc.NewHolder)
+}
+
+// holderOfKind is holderFromBundle deriving the holder with newHolder: a
+// client derives the kind it asked for, never the one the bundle states.
+func holderOfKind(t *testing.T, bundle types.AttestationBundle, ck *overenc.ClientKey, nonce []byte, newHolder func(sharedSecret, transcriptHash, sessionID []byte) (*overenc.Holder, error)) (*overenc.Holder, string) {
 	t.Helper()
 	ct, err := base64.RawURLEncoding.DecodeString(bundle.XWingCT)
 	if err != nil {
@@ -141,21 +165,39 @@ func clientChannelFromBundle(t *testing.T, bundle types.AttestationBundle, ck *o
 	if err != nil {
 		t.Fatal(err)
 	}
-	channel, err := overenc.NewClientChannel(ss, transcript, sessionID)
+	holder, err := newHolder(ss, transcript, sessionID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return channel, bundle.SessionID
+	return holder, bundle.SessionID
 }
 
-func establishSession(t *testing.T, base string, nonce []byte) (*overenc.Channel, string) {
+func establishSession(t *testing.T, base string, nonce []byte) (*overenc.Holder, string) {
 	t.Helper()
 	ck, err := overenc.GenerateClientKey()
 	if err != nil {
 		t.Fatal(err)
 	}
 	bundle := fetchBundle(t, base, ck, nonce)
-	return clientChannelFromBundle(t, bundle, ck, nonce)
+	return holderFromBundle(t, bundle, ck, nonce)
+}
+
+// establishFollowingSession is establishSession for a following session.
+func establishFollowingSession(t *testing.T, base string, nonce []byte) (*overenc.Holder, string) {
+	t.Helper()
+	ck, err := overenc.GenerateClientKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	bundle := fetchBundleFor(t, base, types.AttestPQRequest{
+		Nonce:         b64url(nonce),
+		XWingEK:       b64url(ck.EncapsulationKey()),
+		FollowDigests: true,
+	})
+	if !bundle.FollowDigests {
+		t.Fatal("the bundle of a following session does not say so")
+	}
+	return holderOfKind(t, bundle, ck, nonce, overenc.NewFollowingHolder)
 }
 
 func TestFullFlowOverEncryptedEcho(t *testing.T) {
@@ -176,6 +218,9 @@ func TestFullFlowOverEncryptedEcho(t *testing.T) {
 	if bundle.IdentityProof == nil {
 		t.Fatalf("bundle is not identity-bound: %+v", bundle)
 	}
+	if bundle.SessionIdleTTL != 300 || bundle.SessionMaxAge != uint64(defaultSessionMaxAge/time.Second) {
+		t.Fatalf("bundle lifetimes = %d s idle, %d s in all, want the defaults 300 and %d", bundle.SessionIdleTTL, bundle.SessionMaxAge, uint64(defaultSessionMaxAge/time.Second))
+	}
 	if bundle.Nonce != b64url(nonce) {
 		t.Fatal("nonce not echoed")
 	}
@@ -191,7 +236,7 @@ func TestFullFlowOverEncryptedEcho(t *testing.T) {
 		t.Fatalf("session_id = %d bytes, want %d", len(sessionID), overenc.SessionIDBytes)
 	}
 
-	channel, id := clientChannelFromBundle(t, bundle, ck, nonce)
+	channel, id := holderFromBundle(t, bundle, ck, nonce)
 
 	// Over-encrypted tunnel: seal a full request envelope, open the response.
 	resp := tunnel(t, ts.URL, channel, id, types.TunnelRequest{
@@ -208,59 +253,72 @@ func TestFullFlowOverEncryptedEcho(t *testing.T) {
 	}
 }
 
-// tunnel seals req, posts it to the tunnel endpoint, and opens the response,
-// verifying the response echoes the request's sequence.
-func tunnel(t *testing.T, base string, ch *overenc.Channel, sessionID string, req types.TunnelRequest) types.TunnelResponse {
-	t.Helper()
-	plain, _ := cbor.Marshal(req)
-	rec, err := ch.SealRequest(plain)
-	if err != nil {
-		t.Fatal(err)
-	}
-	recBody, _ := cbor.Marshal(rec)
-	httpReq, _ := http.NewRequest(http.MethodPost, base+"/.well-known/c8s/tunnel", bytes.NewReader(recBody))
-	httpReq.Header.Set("X-C8s-Session", sessionID)
-	httpReq.Header.Set("Content-Type", "application/cbor")
-	httpResp, err := http.DefaultClient.Do(httpReq)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer httpResp.Body.Close()
-	if httpResp.StatusCode != http.StatusOK {
-		t.Fatalf("tunnel HTTP status %d", httpResp.StatusCode)
-	}
-	outBytes, _ := io.ReadAll(httpResp.Body)
-	var outRec overenc.Record
-	if err := cbor.Unmarshal(outBytes, &outRec); err != nil {
-		t.Fatal(err)
-	}
-	respCBOR, err := ch.OpenResponse(outRec, rec.Seq)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var resp types.TunnelResponse
-	if err := cbor.Unmarshal(respCBOR, &resp); err != nil {
-		t.Fatal(err)
-	}
-	return resp
+// tunnelReply is a sealed tunnel response, opened and read whole.
+type tunnelReply struct {
+	Status  int
+	Headers []types.HeaderField
+	Body    []byte
 }
 
-func postSealedTunnel(t *testing.T, base string, ch *overenc.Channel, sessionID string, req types.TunnelRequest) *http.Response {
+// sealTunnelRequest seals req as a client does.
+func sealTunnelRequest(t *testing.T, h *overenc.Holder, req types.TunnelRequest) *overenc.SealedRequest {
 	t.Helper()
-	plain, _ := cbor.Marshal(req)
-	rec, err := ch.SealRequest(plain)
+	plain, err := cbor.Marshal(req)
 	if err != nil {
 		t.Fatal(err)
 	}
-	recBody, _ := cbor.Marshal(rec)
-	httpReq, _ := http.NewRequest(http.MethodPost, base+"/.well-known/c8s/tunnel", bytes.NewReader(recBody))
-	httpReq.Header.Set("X-C8s-Session", sessionID)
-	httpReq.Header.Set("Content-Type", "application/cbor")
+	sealed, err := h.SealRequest(plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sealed
+}
+
+// postTunnelBody posts a sealed request body on session.
+func postTunnelBody(t *testing.T, base, sessionID string, body []byte) *http.Response {
+	t.Helper()
+	httpReq, err := http.NewRequest(http.MethodPost, base+tunnelEndpoint, bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	httpReq.Header.Set(sessionHeader, sessionID)
+	httpReq.Header.Set("Content-Type", "application/octet-stream")
 	httpResp, err := http.DefaultClient.Do(httpReq)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return httpResp
+}
+
+// openTunnelReply opens the sealed response to sealed and reads it whole.
+func openTunnelReply(t *testing.T, sealed *overenc.SealedRequest, body io.Reader) tunnelReply {
+	t.Helper()
+	h, rest, err := sealed.OpenResponse(body)
+	if err != nil {
+		t.Fatalf("open tunnel response: %v", err)
+	}
+	all, err := io.ReadAll(rest)
+	if err != nil {
+		t.Fatalf("read tunnel response body: %v", err)
+	}
+	return tunnelReply{Status: h.Status, Headers: h.Headers, Body: all}
+}
+
+// tunnel seals req, posts it to the tunnel endpoint, and opens the response.
+func tunnel(t *testing.T, base string, h *overenc.Holder, sessionID string, req types.TunnelRequest) tunnelReply {
+	t.Helper()
+	sealed := sealTunnelRequest(t, h, req)
+	httpResp := postTunnelBody(t, base, sessionID, sealed.Body)
+	defer httpResp.Body.Close()
+	if httpResp.StatusCode != http.StatusOK {
+		t.Fatalf("tunnel HTTP status %d", httpResp.StatusCode)
+	}
+	return openTunnelReply(t, sealed, httpResp.Body)
+}
+
+func postSealedTunnel(t *testing.T, base string, h *overenc.Holder, sessionID string, req types.TunnelRequest) *http.Response {
+	t.Helper()
+	return postTunnelBody(t, base, sessionID, sealTunnelRequest(t, h, req).Body)
 }
 
 // newBackendTestServer serves the channel in front of backend.
@@ -289,13 +347,9 @@ func TestTunnelForwardsTheOpenedRequest(t *testing.T) {
 		gotHost string
 		gotReq  types.TunnelRequest
 	)
-	ts := newBackendTestServer(t, backendFunc(func(outer *http.Request, req types.TunnelRequest) (types.TunnelResponse, error) {
+	ts := newBackendTestServer(t, backendFunc(func(outer *http.Request, req types.TunnelRequest) (routing.TunnelResponse, error) {
 		gotHost, gotReq = outer.Host, req
-		return types.TunnelResponse{
-			Status:  http.StatusCreated,
-			Headers: []types.HeaderField{{Name: "Set-Cookie", Value: "a=1"}, {Name: "Set-Cookie", Value: "b=2"}},
-			Body:    []byte("created"),
-		}, nil
+		return respond(http.StatusCreated, "created", types.HeaderField{Name: "Set-Cookie", Value: "a=1"}, types.HeaderField{Name: "Set-Cookie", Value: "b=2"}), nil
 	}))
 
 	nonce := make([]byte, 32)
@@ -550,107 +604,227 @@ func TestAttestationEvidenceUnavailable(t *testing.T) {
 	}
 }
 
-func TestTunnelRejectsMalformedRecords(t *testing.T) {
+// sealAt seals plaintext for session as the wire format defines it, under
+// request id and timestamp, independently of overenc.
+func sealAt(t *testing.T, sessionID, requestSecret []byte, id [16]byte, timestamp uint64, plaintext []byte) []byte {
+	t.Helper()
+	salt := binary.BigEndian.AppendUint64(append([]byte(nil), id[:]...), timestamp)
+	key, err := hkdf.Key(sha256.New, requestSecret, salt, "c8s-verify/v2/c2s", 32)
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	aead, err := cipher.NewGCM(block)
+	if err != nil {
+		t.Fatal(err)
+	}
+	aad := append([]byte("c8s-verify/v2/tunnel-request"), sessionID...)
+	aad = append(aad, id[:]...)
+	aad = binary.BigEndian.AppendUint64(aad, timestamp)
+	aad = append(aad, 0x01)
+	body := binary.BigEndian.AppendUint64(append([]byte(nil), id[:]...), timestamp)
+	return aead.Seal(body, make([]byte, 12), plaintext, aad)
+}
+
+// sealedGet is GET / sealed at timestamp under a fresh request ID.
+func sealedGet(t *testing.T, sessionID, requestSecret []byte, timestamp uint64) []byte {
+	t.Helper()
+	var id [16]byte
+	rand.Read(id[:])
+	plain, err := cbor.Marshal(types.TunnelRequest{Method: "GET", Path: "/"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sealAt(t, sessionID, requestSecret, id, timestamp, plain)
+}
+
+// TestTunnelRefusesUnauthenticatedRequests: a request that fails before it
+// authenticates gets an unsealed error.
+func TestTunnelRefusesUnauthenticatedRequests(t *testing.T) {
 	ts := newTestServer(t)
 	defer ts.Close()
+	random := make([]byte, 64)
+	rand.Read(random)
+	tests := []struct {
+		name string
+		body []byte
+	}{
+		{name: "too short", body: []byte("short")},
+		{name: "does not authenticate", body: random},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, sessionID := establishSession(t, ts.URL, testNonce(t))
+			resp := postTunnelBody(t, ts.URL, sessionID, tc.body)
+			if resp.StatusCode != http.StatusBadRequest {
+				resp.Body.Close()
+				t.Fatalf("status = %d, want 400", resp.StatusCode)
+			}
+			if e := decodeErr(t, resp); e.Error != types.ErrorCodeChannelError {
+				t.Fatalf("error code = %q, want %q", e.Error, types.ErrorCodeChannelError)
+			}
+		})
+	}
+}
 
-	post := func(t *testing.T, sessionID string, body []byte) *http.Response {
-		t.Helper()
-		req, _ := http.NewRequest(http.MethodPost, ts.URL+"/.well-known/c8s/tunnel", bytes.NewReader(body))
-		req.Header.Set("X-C8s-Session", sessionID)
-		req.Header.Set("Content-Type", "application/cbor")
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return resp
+// TestTunnelSealsRefusals: a request refused after it authenticates gets a
+// sealed refusal its holder opens as one, and the refusal changes nothing a
+// later request sees.
+func TestTunnelSealsRefusals(t *testing.T) {
+	getRoot := types.TunnelRequest{Method: "GET", Path: "/"}
+	tests := []struct {
+		name string
+		// refused returns the request under test, after sending whatever
+		// the session must accept first.
+		refused    func(t *testing.T, srv *Server, ts *httptest.Server, h *overenc.Holder, sessionID string) *overenc.SealedRequest
+		wantStatus int
+		wantCode   string
+	}{
+		{
+			name: "plaintext is not a request envelope",
+			refused: func(t *testing.T, _ *Server, _ *httptest.Server, h *overenc.Holder, _ string) *overenc.SealedRequest {
+				sealed, err := h.SealRequest(mustCBOR(t, 42))
+				if err != nil {
+					t.Fatal(err)
+				}
+				return sealed
+			},
+			wantStatus: http.StatusBadRequest,
+			wantCode:   types.ErrorCodeChannelError,
+		},
+		{
+			name: "replayed",
+			refused: func(t *testing.T, _ *Server, ts *httptest.Server, h *overenc.Holder, sessionID string) *overenc.SealedRequest {
+				sealed := sealTunnelRequest(t, h, getRoot)
+				if reply, refusal := sendSealed(t, ts.URL, sessionID, sealed); refusal != nil || reply.Status != http.StatusOK {
+					t.Fatalf("first copy = %d, refusal %v, want 200", reply.Status, refusal)
+				}
+				return sealed
+			},
+			wantStatus: http.StatusBadRequest,
+			wantCode:   types.ErrorCodeRequestReplayed,
+		},
+		{
+			name: "timestamp a window behind the newest",
+			refused: func(t *testing.T, srv *Server, ts *httptest.Server, h *overenc.Holder, sessionID string) *overenc.SealedRequest {
+				ahead := time.Now().Add(2 * overenc.ReplayWindowSeconds * time.Second)
+				srv.now = func() time.Time { return ahead }
+				rawID, err := base64.RawURLEncoding.DecodeString(sessionID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				resp := postTunnelBody(t, ts.URL, sessionID, sealedGet(t, rawID, h.RequestSecret(), uint64(ahead.Unix())))
+				resp.Body.Close()
+				return sealTunnelRequest(t, h, getRoot)
+			},
+			wantStatus: http.StatusBadRequest,
+			wantCode:   types.ErrorCodeRequestExpired,
+		},
+		{
+			name: "replay window full",
+			refused: func(t *testing.T, srv *Server, ts *httptest.Server, h *overenc.Holder, sessionID string) *overenc.SealedRequest {
+				srv.mu.Lock()
+				srv.sessions[sessionID].replay = overenc.NewReplayWindow(1)
+				srv.mu.Unlock()
+				if reply, refusal := sendSealed(t, ts.URL, sessionID, sealTunnelRequest(t, h, getRoot)); refusal != nil || reply.Status != http.StatusOK {
+					t.Fatalf("first request = %d, refusal %v, want 200", reply.Status, refusal)
+				}
+				return sealTunnelRequest(t, h, getRoot)
+			},
+			wantStatus: http.StatusServiceUnavailable,
+			wantCode:   types.ErrorCodeTunnelBusy,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, ts, _ := newTestServerWith(t, func(*Server) {})
+			holder, sessionID := establishSession(t, ts.URL, testNonce(t))
+			sealed := tc.refused(t, srv, ts, holder, sessionID)
+			_, refusal := sendSealed(t, ts.URL, sessionID, sealed)
+			if refusal == nil || refusal.Status != tc.wantStatus || refusal.Code != tc.wantCode {
+				t.Fatalf("refusal = %v, want %d %s", refusal, tc.wantStatus, tc.wantCode)
+			}
+		})
+	}
+}
+
+// TestTunnelRefusesAClockSkewedRequest: a request stamped more than
+// MaxClockAheadSeconds ahead of the service clock is refused with that clock,
+// leaves the window where it was, and another holder's request at the service
+// clock is then accepted.
+func TestTunnelRefusesAClockSkewedRequest(t *testing.T) {
+	srv, ts, _ := newTestServerWith(t, func(*Server) {})
+	start := time.Now().Unix()
+	service := time.Unix(start-overenc.MaxClockAheadSeconds-1, 0)
+	srv.now = func() time.Time { return service }
+	holder, sessionID := establishSession(t, ts.URL, testNonce(t))
+
+	_, refusal := sendSealed(t, ts.URL, sessionID, sealTunnelRequest(t, holder, types.TunnelRequest{Method: "GET", Path: "/"}))
+	if refusal == nil || refusal.Status != http.StatusBadRequest || refusal.Code != types.ErrorCodeClockSkew || refusal.Time != uint64(service.Unix()) {
+		t.Fatalf("refusal = %+v, want 400 %s with time %d", refusal, types.ErrorCodeClockSkew, service.Unix())
+	}
+	srv.mu.Lock()
+	// Behind the window had the refused timestamp raised it.
+	err := srv.sessions[sessionID].replay.Check(overenc.RequestID{1}, uint64(start-overenc.ReplayWindowSeconds-5), uint64(service.Unix()))
+	srv.mu.Unlock()
+	if err != nil {
+		t.Fatalf("replay window after the refusal refuses an older request: %v", err)
 	}
 
-	t.Run("body is not CBOR", func(t *testing.T) {
-		nonce := make([]byte, 32)
-		rand.Read(nonce)
-		_, sessionID := establishSession(t, ts.URL, nonce)
-		resp := post(t, sessionID, []byte("notcbor"))
-		if resp.StatusCode != http.StatusBadRequest {
-			t.Fatalf("status = %d, want 400", resp.StatusCode)
-		}
-		if e := decodeErr(t, resp); e.Error != types.ErrorCodeChannelError {
-			t.Fatalf("error code = %q", e.Error)
-		}
-	})
+	srv.now = time.Now
+	rawID, err := base64.RawURLEncoding.DecodeString(sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := overenc.NewHolderFromSecret(rawID, holder.RequestSecret())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reply, refusal := sendSealed(t, ts.URL, sessionID, sealTunnelRequest(t, other, types.TunnelRequest{Method: "GET", Path: "/"})); refusal != nil || reply.Status != http.StatusOK {
+		t.Fatalf("another holder at the service clock = %d, refusal %v, want 200", reply.Status, refusal)
+	}
+}
 
-	t.Run("record does not decrypt", func(t *testing.T) {
-		nonce := make([]byte, 32)
-		rand.Read(nonce)
-		_, sessionID := establishSession(t, ts.URL, nonce)
-		garbage, _ := cbor.Marshal(overenc.Record{Seq: 1, CT: []byte("garbage-ciphertext")})
-		resp := post(t, sessionID, garbage)
-		if resp.StatusCode != http.StatusBadRequest {
-			t.Fatalf("status = %d, want 400", resp.StatusCode)
+// TestAcceptRefusal: each way acceptRequest refuses becomes its sealed
+// refusal.
+func TestAcceptRefusal(t *testing.T) {
+	const clock = 1_000
+	tests := []struct {
+		err  error
+		want *types.TunnelRefusal
+	}{
+		{err: nil, want: nil},
+		{err: errSessionGone, want: &types.TunnelRefusal{Status: http.StatusUnauthorized, Code: types.ErrorCodeChannelError}},
+		{err: overenc.ErrRequestReplayed, want: &types.TunnelRefusal{Status: http.StatusBadRequest, Code: types.ErrorCodeRequestReplayed}},
+		{err: fmt.Errorf("x: %w", overenc.ErrRequestExpired), want: &types.TunnelRefusal{Status: http.StatusBadRequest, Code: types.ErrorCodeRequestExpired}},
+		{err: fmt.Errorf("x: %w", overenc.ErrClockSkew), want: &types.TunnelRefusal{Status: http.StatusBadRequest, Code: types.ErrorCodeClockSkew, Time: clock}},
+		{err: overenc.ErrReplayWindowFull, want: &types.TunnelRefusal{Status: http.StatusServiceUnavailable, Code: types.ErrorCodeTunnelBusy}},
+	}
+	for _, tc := range tests {
+		got := acceptRefusal(tc.err, clock)
+		if (got == nil) != (tc.want == nil) || got != nil && !reflect.DeepEqual(*got, *tc.want) {
+			t.Errorf("acceptRefusal(%v) = %+v, want %+v", tc.err, got, tc.want)
 		}
-		if e := decodeErr(t, resp); e.Error != types.ErrorCodeChannelError {
-			t.Fatalf("error code = %q", e.Error)
-		}
-	})
-
-	t.Run("replayed record", func(t *testing.T) {
-		nonce := make([]byte, 32)
-		rand.Read(nonce)
-		channel, sessionID := establishSession(t, ts.URL, nonce)
-		plain, _ := cbor.Marshal(types.TunnelRequest{Method: "GET", Path: "/"})
-		rec, err := channel.SealRequest(plain)
-		if err != nil {
-			t.Fatal(err)
-		}
-		recBody, _ := cbor.Marshal(rec)
-		first := post(t, sessionID, recBody)
-		first.Body.Close()
-		if first.StatusCode != http.StatusOK {
-			t.Fatalf("first submission status = %d", first.StatusCode)
-		}
-		replay := post(t, sessionID, recBody)
-		if replay.StatusCode != http.StatusBadRequest {
-			t.Fatalf("replay status = %d, want 400", replay.StatusCode)
-		}
-		if e := decodeErr(t, replay); e.Error != types.ErrorCodeChannelError {
-			t.Fatalf("error code = %q", e.Error)
-		}
-	})
-
-	t.Run("plaintext is not a request envelope", func(t *testing.T) {
-		nonce := make([]byte, 32)
-		rand.Read(nonce)
-		channel, sessionID := establishSession(t, ts.URL, nonce)
-		plain, _ := cbor.Marshal(42) // decrypts fine, but is not a TunnelRequest
-		rec, err := channel.SealRequest(plain)
-		if err != nil {
-			t.Fatal(err)
-		}
-		recBody, _ := cbor.Marshal(rec)
-		resp := post(t, sessionID, recBody)
-		if resp.StatusCode != http.StatusBadRequest {
-			t.Fatalf("status = %d, want 400", resp.StatusCode)
-		}
-		if e := decodeErr(t, resp); e.Error != types.ErrorCodeChannelError {
-			t.Fatalf("error code = %q", e.Error)
-		}
-	})
+	}
 }
 
 func TestTunnelSealsBackendErrorAs502(t *testing.T) {
 	// Forward errors, and the sidecar must seal a 502 back rather than fail
 	// the tunnel HTTP exchange.
-	ts := newBackendTestServer(t, backendFunc(func(*http.Request, types.TunnelRequest) (types.TunnelResponse, error) {
-		return types.TunnelResponse{}, errors.New("dial backend: connection refused")
+	ts := newBackendTestServer(t, backendFunc(func(*http.Request, types.TunnelRequest) (routing.TunnelResponse, error) {
+		return routing.TunnelResponse{}, errors.New("dial backend: connection refused")
 	}))
 
 	nonce := make([]byte, 32)
 	rand.Read(nonce)
-	channel, sessionID := establishSession(t, ts.URL, nonce)
+	holder, sessionID := establishSession(t, ts.URL, nonce)
 
-	resp := tunnel(t, ts.URL, channel, sessionID, types.TunnelRequest{Method: "GET", Path: "/v1/x"})
-	if resp.Status != http.StatusBadGateway {
-		t.Fatalf("sealed status = %d, want 502", resp.Status)
+	resp := tunnel(t, ts.URL, holder, sessionID, types.TunnelRequest{Method: "GET", Path: "/v1/x"})
+	if resp.Status != http.StatusBadGateway || string(resp.Body) != "backend error" {
+		t.Fatalf("sealed response = %d %q, want 502 \"backend error\"", resp.Status, resp.Body)
 	}
 }
 

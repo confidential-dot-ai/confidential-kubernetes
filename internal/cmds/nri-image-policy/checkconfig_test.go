@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/cmdsutil"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil"
 )
 
 // withTAPin names pin as the Trust Authority pin file of a boot config document.
@@ -18,7 +19,7 @@ func withTAPin(document, pin string) string {
 // withSyslog has a boot config document log to a socket that is listened on.
 func withSyslog(t *testing.T, document string) string {
 	t.Helper()
-	socket := filepath.Join(t.TempDir(), "log")
+	socket := filepath.Join(testutil.SocketDir(t), "log")
 	listener, err := net.ListenUnixgram("unixgram", &net.UnixAddr{Name: socket, Net: "unixgram"})
 	if err != nil {
 		t.Fatal(err)
@@ -50,7 +51,7 @@ func TestRunCheckConfig(t *testing.T) {
 		},
 		{
 			"a syslog socket nothing listens on",
-			withTAPin(bootConfigDocument("[kube-system]", "[kube-system]"), testTAPinFile(t)) + "logging:\n  syslog: " + filepath.Join(t.TempDir(), "log") + "\n",
+			withTAPin(bootConfigDocument("[kube-system]", "[kube-system]"), testTAPinFile(t)) + "logging:\n  syslog: " + filepath.Join(testutil.SocketDir(t), "log") + "\n",
 			"logging.syslog",
 		},
 	} {

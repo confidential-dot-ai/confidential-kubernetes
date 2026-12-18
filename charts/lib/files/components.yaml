@@ -59,8 +59,8 @@ components:
 routerNginx:
   image:
     repository: nginx/nginx-unprivileged
-    # Resolve nginx/nginx-unprivileged:1.30.8-alpine-slim to bump this digest.
-    digest: "sha256:b0e2380aaf8e6e64528e8e3bd2ca580c358b510388395d65aead739a0eb56b7b"
+    # Resolve nginx/nginx-unprivileged:1.30.9-alpine-slim to bump this digest.
+    digest: "sha256:2f4941bde3c236817a85477f838e0a327cca4f221a20d01bcd49d5b34153636f"
   # The argv prefix the seeded allowlist entry pins this image to: its
   # ENTRYPOINT and the first CMD token, which the entrypoint script requires
   # before it execs anything. Bump with the image if either changes, along
@@ -70,6 +70,6 @@ routerNginx:
   # with the image.
   imageEnv:
     PATH: /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-    NGINX_VERSION: "1.30.8"
+    NGINX_VERSION: "1.30.9"
     PKG_RELEASE: "1"
     DYNPKG_RELEASE: "1"

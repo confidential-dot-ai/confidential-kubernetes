@@ -100,7 +100,7 @@ func TestMeshEndpointRefusesDeferredCDIEdits(t *testing.T) {
 		p.mesh = newMeshGate(*meshRoles(), discardLogger())
 		req := &api.ValidateContainerAdjustmentRequest{Pod: pod, Container: declared, Adjust: adjust}
 		ctr, env := adjustedLaunchContainer(req)
-		return p.gateMesh(t.Context(), req, observedContainer{
+		return p.admitMeshAdjustment(t.Context(), req, p.policy.current(), observedContainer{
 			pod:      pod,
 			ctr:      ctr,
 			imageRef: "registry/repo@" + pushDigestB,
@@ -110,10 +110,10 @@ func TestMeshEndpointRefusesDeferredCDIEdits(t *testing.T) {
 	}
 	const refusal = "cannot defer CDI edits"
 	if err := gate(&api.ContainerAdjustment{}); err != nil && strings.Contains(err.Error(), refusal) {
-		t.Fatalf("gateMesh without CDI edits = %v", err)
+		t.Fatalf("admitMeshAdjustment without CDI edits = %v", err)
 	}
 	cdi := &api.ContainerAdjustment{CDIDevices: []*api.CDIDevice{{Name: "vendor/device=gpu"}}}
 	if err := gate(cdi); err == nil || !strings.Contains(err.Error(), refusal) {
-		t.Fatalf("gateMesh with CDI edits = %v, want %q", err, refusal)
+		t.Fatalf("admitMeshAdjustment with CDI edits = %v, want %q", err, refusal)
 	}
 }

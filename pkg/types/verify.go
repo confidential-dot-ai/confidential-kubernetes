@@ -16,6 +16,23 @@ import "encoding/json"
 type AttestPQRequest struct {
 	Nonce   string `json:"nonce"`    // base64url, 32 bytes
 	XWingEK string `json:"xwing_ek"` // base64url, 1216 bytes
+	// FollowDigests asks for a following session, whose requests may name
+	// the route and router digests they hold to. The server refuses any
+	// value but true or false, null included.
+	FollowDigests bool `json:"follow_digests,omitempty"`
+	// RouterKey asks for the replica's router key in the bundle, under the
+	// same rules as FollowDigests.
+	RouterKey bool `json:"router_key,omitempty"`
+}
+
+// RouterKey is the replica's router key as an attest-pq bundle carries it,
+// each member unpadded base64url. Proof is the mesh leaf's signature over
+// overenc.RouterKeyStatement of the handshake's transcript, made and encoded
+// as MeshIdentityProof.Signature.
+type RouterKey struct {
+	KeyID   string `json:"key_id"`   // 16 bytes
+	XWingEK string `json:"xwing_ek"` // 1216 bytes
+	Proof   string `json:"proof"`
 }
 
 const (
@@ -111,6 +128,19 @@ type AttestationBundle struct {
 	// proves only which manifest the router applied: to require one, a client
 	// pins the digest or verifies the operator-signed published manifest.
 	RouteDigest string `json:"route_digest,omitempty"`
+	// SessionIdleTTL and SessionMaxAge (attest-pq only) are the service's
+	// session idle TTL and maximum age from the handshake, in whole seconds,
+	// rounded down. Not part of any transcript: a holder that received the
+	// session later discards it at most SessionMaxAge after it received it.
+	SessionIdleTTL uint64 `json:"session_idle_ttl,omitempty"`
+	SessionMaxAge  uint64 `json:"session_max_age,omitempty"`
+	// FollowDigests (attest-pq only) is true for a following session and
+	// absent for a strict one. Not part of any transcript: the request
+	// secret's derivation binds the kind.
+	FollowDigests bool `json:"follow_digests,omitempty"`
+	// RouterKey (attest-pq only) is present exactly when the request asked
+	// for it. Not part of any transcript: Proof binds it to this one.
+	RouterKey *RouterKey `json:"router_key,omitempty"`
 }
 
 // HeaderField is one HTTP header field in a tunnel envelope, on the wire a
@@ -134,6 +164,39 @@ type TunnelRequest struct {
 	Path    string        `cbor:"path"`
 	Headers []HeaderField `cbor:"headers,omitempty"`
 	Body    []byte        `cbor:"body,omitempty"` // raw body, CBOR byte string
+	// ExpectRoute lists the route digests (32 bytes each) a request of a
+	// following session may be routed under, in place of the one the session
+	// bound at the handshake. The server refuses a strict session's request
+	// that names any.
+	ExpectRoute [][]byte `cbor:"expect_route,omitempty"`
+	// ExpectRouter lists the router digests a request of a following session
+	// may be routed under, in place of the bound one; an empty entry names the
+	// empty digest. The server refuses a strict session's request that names
+	// any.
+	ExpectRouter [][]byte `cbor:"expect_router,omitempty"`
+}
+
+// TunnelResponseHead is the head of a backend response: the first sealed
+// frame of a tunnel response. The body streams in the frames after it.
+type TunnelResponseHead struct {
+	Status  int           `cbor:"status"`
+	Headers []HeaderField `cbor:"headers,omitempty"`
+}
+
+// TunnelRefusal is the whole of a sealed tunnel response that refuses a
+// request the service authenticated: frame 0, final, with no headers. Code is
+// one of the ErrorCode constants; the members after it go with one code each.
+type TunnelRefusal struct {
+	Status int    `cbor:"status"`
+	Code   string `cbor:"error"`
+	// Time is the service clock in Unix seconds, with ErrorCodeClockSkew.
+	Time uint64 `cbor:"time,omitempty"`
+	// RouteDigest is the applied route digest, with
+	// ErrorCodeRouteDigestChanged.
+	RouteDigest []byte `cbor:"route_digest,omitempty"`
+	// TACertPEM is the router's mesh leaf and mesh CA, in the attestation
+	// bundle's form, with ErrorCodeRouterDigestChanged.
+	TACertPEM string `cbor:"ta_cert_pem,omitempty"`
 }
 
 // TunnelResponse is the backend response, sealed back to the client.

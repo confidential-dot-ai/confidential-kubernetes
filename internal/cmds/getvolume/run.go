@@ -26,6 +26,7 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/sidecar"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/volume"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/volumed"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/credvolume"
 	pkgallowlist "github.com/confidential-dot-ai/confidential-kubernetes/pkg/allowlist"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/armtls"
 )
@@ -37,6 +38,7 @@ type config struct {
 	Volumes []volumeRequest
 	// SocketDir holds the node's volumed socket, as this pod sees it.
 	SocketDir string
+	readyDir  string
 }
 
 // volumeRequest is one NAME=/store/path pair: which volume to open and where
@@ -84,10 +86,20 @@ func run(ctx context.Context, cfg config) error {
 		}
 	}()
 
-	if err := sidecar.Retry(ctx, cfg.Config, "volume", func(ctx context.Context) error {
+	return runRelease(ctx, cfg, func(ctx context.Context) error {
 		return openAll(ctx, cfg, pins)
-	}); err != nil {
+	})
+}
+
+func runRelease(ctx context.Context, cfg config, open func(context.Context) error) error {
+	if err := cfg.ClearReady(cfg.readyDir, credvolume.VolumesReady); err != nil {
+		return fmt.Errorf("clear readiness marker: %w", err)
+	}
+	if err := sidecar.Retry(ctx, cfg.Config, "volume", open); err != nil {
 		return err
+	}
+	if err := cfg.MarkReady(cfg.readyDir, credvolume.VolumesReady); err != nil {
+		return fmt.Errorf("write readiness marker: %w", err)
 	}
 	slog.Info("volumes opened", "count", len(cfg.Volumes))
 

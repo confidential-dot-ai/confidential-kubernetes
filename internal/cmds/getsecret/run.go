@@ -22,6 +22,7 @@ import (
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/cmdsutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/sidecar"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/credvolume"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/fileutil"
 	pkgallowlist "github.com/confidential-dot-ai/confidential-kubernetes/pkg/allowlist"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/armtls"
@@ -35,6 +36,7 @@ type config struct {
 	Secrets  []secretRequest
 	OutDir   string
 	FileMode string
+	readyDir string
 }
 
 // secretRequest is one NAME=/store/path pair: which secret to fetch and what to
@@ -79,17 +81,28 @@ func run(ctx context.Context, cfg config) error {
 	}
 	defer outRoot.Close()
 
-	var values map[string][]byte
-	err = sidecar.Retry(ctx, cfg.Config, "secret", func(ctx context.Context) error {
-		var err error
-		values, err = fetchAll(ctx, cfg, pins)
-		return err
+	return runRelease(ctx, cfg, outRoot, func(ctx context.Context) (map[string][]byte, error) {
+		return fetchAll(ctx, cfg, pins)
 	})
-	if err != nil {
+}
+
+func runRelease(ctx context.Context, cfg config, outRoot *os.Root, fetch func(context.Context) (map[string][]byte, error)) error {
+	if err := cfg.ClearReady(cfg.readyDir, credvolume.SecretsReady); err != nil {
+		return fmt.Errorf("clear readiness marker: %w", err)
+	}
+	var values map[string][]byte
+	if err := sidecar.Retry(ctx, cfg.Config, "secret", func(ctx context.Context) error {
+		var err error
+		values, err = fetch(ctx)
+		return err
+	}); err != nil {
 		return err
 	}
 	if err := writeAll(outRoot, cfg, values); err != nil {
 		return err
+	}
+	if err := cfg.MarkReady(cfg.readyDir, credvolume.SecretsReady); err != nil {
+		return fmt.Errorf("write readiness marker: %w", err)
 	}
 	slog.Info("secrets written", "count", len(values), "dir", cfg.OutDir)
 
@@ -142,7 +155,7 @@ func fetchOne(ctx context.Context, cfg config, client *http.Client, pub crypto.P
 
 	value, status, err = sidecar.Do(ctx, cfg.Config, client, pub, endpoint, http.MethodPost, path)
 	switch {
-	case status == http.StatusCreated:
+	case status == http.StatusCreated && err == nil:
 		return value, nil
 	case status == http.StatusInsufficientStorage:
 		// The ceiling clears only on a Trust Authority restart; the holder quota clears
@@ -157,7 +170,7 @@ func fetchOne(ctx context.Context, cfg config, client *http.Client, pub crypto.P
 	}
 
 	value, status, err = sidecar.Do(ctx, cfg.Config, client, pub, endpoint, http.MethodGet, path)
-	if status != http.StatusOK {
+	if err != nil || status != http.StatusOK {
 		return nil, fmt.Errorf("created by another replica but not readable: %w", err)
 	}
 	return value, nil

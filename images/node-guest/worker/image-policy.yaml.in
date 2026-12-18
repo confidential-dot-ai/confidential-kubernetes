@@ -394,6 +394,8 @@ allowlist:
                 - "--backend-timeout=1h"
                 - "--reserved-paths=/allowlist,/.well-known/c8s/,/.well-known/acme-challenge/,/v1/discovery,/.well-known/ta-cert.pem,/.well-known/mesh-ca.pem,/readyz,/healthz"
                 - "--publish-routes"
+                - "--relay-port=8803"
+                - "--relay-peers=c8s-router-relay.c8s-router.svc:8803"
             env:
               policy: match
               variables:

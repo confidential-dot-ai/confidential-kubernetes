@@ -156,7 +156,7 @@ func TestSidecarOpensAVolumeEndToEnd(t *testing.T) {
 		"GET /secrets/tenant-a/volumes/weights": {{status: http.StatusOK, value: testBlobJSON(t)}},
 	})
 
-	socketDir := t.TempDir()
+	socketDir := testutil.SocketDir(t)
 	ops := startDaemon(t, socketDir)
 
 	cfg := flowConfig(t, url)
@@ -216,7 +216,7 @@ func TestSidecarRepeatIsIdempotent(t *testing.T) {
 		},
 	})
 
-	socketDir := t.TempDir()
+	socketDir := testutil.SocketDir(t)
 	ops := startDaemon(t, socketDir)
 
 	cfg := flowConfig(t, url)
@@ -249,7 +249,7 @@ func TestSidecarReportsADaemonRefusal(t *testing.T) {
 		"GET /secrets/tenant-a/volumes/absent": {{status: http.StatusOK, value: raw}},
 	})
 
-	socketDir := t.TempDir()
+	socketDir := testutil.SocketDir(t)
 	startDaemon(t, socketDir)
 
 	cfg := flowConfig(t, url)
@@ -270,7 +270,7 @@ func TestSidecarOpensAMutableVolumeEndToEnd(t *testing.T) {
 		"GET /secrets/tenant-a/volumes/weights": {{status: http.StatusOK, value: testMutableBlobJSON(t)}},
 	})
 
-	socketDir := t.TempDir()
+	socketDir := testutil.SocketDir(t)
 	ops := startDaemon(t, socketDir)
 
 	cfg := flowConfig(t, url)
@@ -318,7 +318,7 @@ func TestSidecarClosesItsVolumesAtTermination(t *testing.T) {
 		"GET /secrets/tenant-a/volumes/weights": {{status: http.StatusOK, value: testBlobJSON(t)}},
 	})
 
-	socketDir := t.TempDir()
+	socketDir := testutil.SocketDir(t)
 	ops := startDaemon(t, socketDir)
 
 	cfg := flowConfig(t, url)
@@ -360,7 +360,7 @@ func TestSidecarOpensAnUnencryptedVolumeEndToEnd(t *testing.T) {
 		"GET /secrets/tenant-a/volumes/weights": {{status: http.StatusOK, value: raw}},
 	})
 
-	socketDir := t.TempDir()
+	socketDir := testutil.SocketDir(t)
 	ops := startDaemon(t, socketDir)
 
 	cfg := flowConfig(t, url)

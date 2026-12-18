@@ -24,6 +24,7 @@
 {{- $dir := include "router.configDir" . -}}
 {{- $files := include "c8s.routerNginxFiles" (dict "root" . "dir" $dir) | fromJson -}}
 {{- $_ := set $files "request-body.conf" "client_max_body_size 1048576;\n" -}}
+{{- $_ := set $files "tunnel-connections.conf" (printf "limit_conn c8s_tunnel_per_client %d;\n" (int .Values.router.tunnel.maxConnectionsPerClient)) -}}
 {{- $_ := set $files "tls.conf" (printf "include %s/tls-ta.conf;\n" $dir) -}}
 {{- $_ := set $files "proxy-protocol.conf" "geo $realip_remote_addr $trusted_proxy_peer {\n    default 0;\n}\n" -}}
 {{- $files | toJson -}}
@@ -54,6 +55,15 @@
      and /tunnel to it. */}}
 {{- define "router.taAttestArgs" -}}
 {{- $ta := .Values.ta | default dict -}}
+{{- /* ta-attest exits at start over these bounds: one client must not fill the router key's replay window alone, and one session's window must fit its share of the pool. */ -}}
+{{- $keyIDs := addf (ceil (mulf .Values.router.tunnel.clientRate 300)) .Values.router.tunnel.clientBurst -}}
+{{- if gt $keyIDs 2097152.0 -}}
+{{- fail (printf "router.tunnel: clientRate * 300 + clientBurst is %.0f, over the 2097152 ta-attest accepts" $keyIDs) -}}
+{{- end -}}
+{{- $sessionIDs := addf (mulf .Values.router.tunnel.sessionRate 120) .Values.router.tunnel.sessionBurst -}}
+{{- if gt $sessionIDs 524288.0 -}}
+{{- fail (printf "router.tunnel: sessionRate * 120 + sessionBurst is %.0f, over the 524288 ta-attest accepts" $sessionIDs) -}}
+{{- end -}}
 {{- $args := list
   "ta-attest"
   "--host=127.0.0.1"
@@ -73,7 +83,12 @@
   "--routing-host=127.0.0.1"
   (printf "--routing-port=%s" (include "router.routingPort" .))
   (printf "--backend-timeout=%s" (include "router.backendTimeout" .))
-  (printf "--reserved-paths=%s" (include "router.reservedPaths" .))) -}}
+  (printf "--reserved-paths=%s" (include "router.reservedPaths" .))
+  (printf "--client-rate=%v" .Values.router.tunnel.clientRate)
+  (printf "--client-burst=%d" (int .Values.router.tunnel.clientBurst))
+  (printf "--session-rate=%v" .Values.router.tunnel.sessionRate)
+  (printf "--session-burst=%d" (int .Values.router.tunnel.sessionBurst))) -}}
+{{- $args = concat $args (include "router.relayArgs" . | fromJsonArray) -}}
 {{- if .Values.router.routePublication.enabled -}}
 {{- $args = append $args "--publish-routes" -}}
 {{- end -}}

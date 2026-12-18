@@ -127,6 +127,8 @@ type config struct {
 	trustOperatorKeys  string
 	fetchAllowlists    string
 
+	unmeasuredPolicyHistory bool
+
 	tdxCollateralProfile string
 
 	output       string
@@ -455,6 +457,7 @@ func verifyEvidence(ctx context.Context, cfg config, plan *verifyPlan, ev *evide
 	unreachable := checkPolicyHistory(ctx, &oc, cfg, ev, plan.trustKeys)
 	applyTDXTCBStatus(&oc, result, expiresAt, cfg)
 	applyFinalNotes(&oc, ev, result, plan)
+	demoteUnmeasuredHistory(&oc, cfg)
 	render(cfg, oc, out)
 	if unreachable {
 		return exitNoEvidence

@@ -153,7 +153,8 @@ deployment:
 
 ```sh
 c8s measurements derive --tee tdx --out ta-images.json ta-guest
-c8s verify https://ROUTER_HOST --mode attest-lb --ta-images ta-images.json
+c8s verify https://ROUTER_HOST --mode attest-lb --ta-images ta-images.json \
+    --operator-keys operator-keys.pem
 ```
 
 `ta-guest` is the directory holding the `manifest.json` of the release's
@@ -170,9 +171,26 @@ a build the chain accepts whose image `--ta-images` names, and to be at most
 ([ta-ha.md](ta-ha.md#public-chain-and-mesh-ca-evidence)). It then runs the router check above
 with the mesh CA, node image pins, allowlist and route digest of the chain in
 place of `--mesh-ca`, `--image-policy-file`, `--allowlist` and
-`--route-digest`, which it refuses beside `--ta-images`. The verdict says the
-router is your operator's cluster's and runs code its Trust Authority, of an
-accepted image, admits.
+`--route-digest`, which it refuses beside `--ta-images`. On Intel TDX it also
+pins the node's RTMR[3] allowlist policy history to the chain's policies. The
+verdict says the router is your operator's cluster's and runs code its Trust
+Authority, of an accepted image, admits.
+
+AMD SEV-SNP has no runtime register, so a node does not measure its policy
+history and `--fetch-allowlists` is refused: the leaf's allowlist stamp is
+checked against the chain's current allowlist, and nothing shows which
+allowlists the node enforced since boot. A verdict that passes every other
+check is therefore partial: exit 4, `verified: false`, `partial: true`, and
+this `not_proven` entry:
+
+```text
+the node's policy history: AMD SEV-SNP has no runtime measurement register, so which allowlists the node enforced since boot is not shown; the leaf's allowlist stamp was checked against the chain's current allowlist
+```
+
+A failed check still fails the verdict (exit 2). A gate that accepts SEV-SNP
+routers accepts exit 4 only when that entry is the only one in `not_proven`.
+No SEV-SNP TCB floor applies unless you pass `--min-tcb-*`, which `--ta-images`
+also applies to the Trust Authority's evidence.
 
 ## Require a current Intel TCB on TDX
 
@@ -321,8 +339,28 @@ digest their evidence has to bind:
 | `--routes-floor REV:HEX` | With `--operator-keys`: refuse a published manifest whose revision is below `REV`, or equal with another digest. |
 
 A verified session stays on what it attested: once the manifest or the router's
-own allowlist digest changes, the router answers 503 and the client attests
-again ([routes-evidence.md](routes-evidence.md#session-binding)).
+own allowlist digest changes, the router answers 503
+([routes-evidence.md](routes-evidence.md#session-binding)). An attest-lb client
+attests again. An attest-pq holder gets a sealed refusal carrying the new
+digest or the router's renewed credential. On a strict session, the default,
+the refusal ends the session and the client attests again. On a following
+session, one whose handshake request carried `"follow_digests": true`, the
+holder verifies the new value as it verified the handshake and names that
+digest in its next requests on the same session
+([routes-evidence.md](routes-evidence.md#continue-across-a-change)).
+An attest-pq session may be shared: a client that verified it can hand the
+session ID and request secret to other senders, each of which can then read
+and forge the session's traffic. The bundle's `session_idle_ttl` and
+`session_max_age` give, in seconds, the session's idle timeout and its maximum
+age from the handshake; such a sender discards the session at most
+`session_max_age` after it received it
+([routes-evidence.md](routes-evidence.md#the-attest-pq-tunnel)).
+To give senders nothing secret, ask the handshake for the replica's router key
+with `"router_key": true`, verify its proof over the transcript you verified,
+and publish the key ID, the encapsulation key and the digests you verified as
+a key record that expires within an hour. Senders seal each request to that
+key and name those digests
+([routes-evidence.md](routes-evidence.md#send-without-a-session-the-router-key)).
 
 Get a digest from the operator who wrote the manifest, from a manifest file
 with `c8s routes digest FILE`, or from the TA, which refuses an unpinned endpoint:

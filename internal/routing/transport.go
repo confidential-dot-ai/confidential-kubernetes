@@ -265,6 +265,9 @@ func (t *Transports) build(b routes.Backend, pinned bool) *http.Transport {
 		TLSHandshakeTimeout: handshakeTimeout,
 		IdleConnTimeout:     idleConnTimeout,
 		MaxIdleConnsPerHost: 32,
+		// A larger head fits neither nginx's proxy_buffer_size nor one
+		// tunnel frame, and the tunnel reservation covers this much.
+		MaxResponseHeaderBytes: maxResponseHeadBytes,
 		// No ResponseHeaderTimeout: a non-streaming LLM response sends its
 		// headers only when generation ends. The proxy bounds the request.
 	}
@@ -527,12 +530,18 @@ func (t *Transports) dropMeshPools() error {
 // syncRouterDigest refreshes credentials for handshakes, bound requests and
 // dials. An unreadable credential leaves the pools intact.
 func (t *Transports) syncRouterDigest() error {
+	_, _, err := t.syncCredential()
+	return err
+}
+
+// syncCredential is syncRouterDigest returning the credential it read and the
+// router digest it now tracks.
+func (t *Transports) syncCredential() (MeshCredential, string, error) {
 	cred, err := t.cfg.MeshIdentity()
 	if err != nil {
-		return fmt.Errorf("routing: mesh credential: %w", err)
+		return MeshCredential{}, "", fmt.Errorf("routing: mesh credential: %w", err)
 	}
-	t.retireChanged(cred)
-	return nil
+	return cred, t.retireChanged(cred), nil
 }
 
 // retireAfterFailedRead retires every transport and keeps the router digest:
@@ -545,8 +554,9 @@ func (t *Transports) retireAfterFailedRead() {
 }
 
 // retireChanged retires every transport when cred's mesh CA bundle changed,
-// else the workload ones when its router digest changed.
-func (t *Transports) retireChanged(cred MeshCredential) {
+// else the workload ones when its router digest changed, and returns the
+// router digest it tracks for cred.
+func (t *Transports) retireChanged(cred MeshCredential) string {
 	var caDigest [sha256.Size]byte
 	h := sha256.New()
 	for _, ca := range cred.MeshCAs {
@@ -566,12 +576,13 @@ func (t *Transports) retireChanged(cred MeshCredential) {
 		t.caDigest = caDigest
 		t.routerDigest = string(routerDigest)
 		t.retireLocked(false)
-		return
+		return t.routerDigest
 	}
 	if string(routerDigest) != t.routerDigest {
 		t.routerDigest = string(routerDigest)
 		t.retireLocked(true)
 	}
+	return t.routerDigest
 }
 
 // retireLocked drops the transports, only the workload ones if workloadOnly,

@@ -35,14 +35,18 @@ func TestNewCmdRejectsMissingTAURL(t *testing.T) {
 func TestNewCmdDefaults(t *testing.T) {
 	cmd := NewCmd()
 	for flag, want := range map[string]string{
-		"cert":      "/run/c8s/certs/tls.crt",
-		"key":       "/run/c8s/certs/tls.key",
-		"out-dir":   "/run/c8s/secrets",
-		"file-mode": "0640",
+		"cert":         "/run/c8s/certs/tls.crt",
+		"key":          "/run/c8s/certs/tls.key",
+		"out-dir":      "/run/c8s/secrets",
+		"file-mode":    "0640",
+		"signal-ready": "false",
 	} {
 		if got := cmd.Flags().Lookup(flag).DefValue; got != want {
 			t.Fatalf("--%s default = %q, want %q", flag, got, want)
 		}
+	}
+	if cmd.Flags().Lookup("ready-dir") != nil {
+		t.Fatal("--ready-dir must not be exposed as a flag")
 	}
 }
 

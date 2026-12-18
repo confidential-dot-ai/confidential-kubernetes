@@ -81,6 +81,10 @@ object in the cluster.
   serves no exec, attach or port-forward handler, and `c8s-runc` refuses the
   `exec` verb under the runtime ([node-exec-mode.md](node-exec-mode.md));
   [No privileged way in](guarantees.md#no-privileged-way-in).
+- **Read client requests from the front door's logs**: the router's access
+  log holds only the status code of each 429 or 5xx response, written in
+  batches about once a minute, and nothing of the request
+  ([operator.md](operator.md)).
 - **Write policy or routes of its own**: a write needs a single-use operator
   signature over that exact method, path, and body, made outside the cluster
   ([allowlist-and-capabilities.md](allowlist-and-capabilities.md#writing-policy)).
@@ -201,11 +205,51 @@ build, which `c8s measurements derive` turns into a measurements config
   allowlist digest its own leaf carries, where the TA stamped one
   ([operator.md](operator.md#route-manifest));
   [Routes are what the operator signed](guarantees.md#routes-are-what-the-operator-signed).
+- **Replay a tunnel request**: an attest-pq session refuses a request ID its
+  replay window remembers, a timestamp a whole window behind the newest it
+  accepted, and one more than a minute ahead of the router's clock
+  ([routes-evidence.md](routes-evidence.md#the-attest-pq-tunnel)).
+- **Replay a key request, or read one from the key record**: a request sealed
+  to a router key encapsulates anew, and the key's one replay window refuses
+  its ciphertext and request ID together a second time, and a timestamp a
+  whole window behind the key's clock, which a wall clock set back after the
+  key was generated does not set back. A key record holds only public
+  values; a party that can change it can substitute its own key, so the store
+  needs integrity
+  ([routes-evidence.md](routes-evidence.md#send-without-a-session-the-router-key)).
+- **Make a holder retry a request that ran**: once a request authenticates,
+  every answer, a refusal included, is sealed under its response key, so the
+  host cannot forge one. A holder treats an unsealed answer as saying nothing
+  about acceptance, and repeats a request by resending its sealed bytes, which
+  the replay check refuses if a copy was accepted
+  ([routes-evidence.md](routes-evidence.md#what-a-holder-concludes)).
+- **Learn the sizes of a backend's answer**: the router seals each piece of a
+  response body as the backend sends it, without padding, so anyone on the path
+  sees how much the backend sent at a time, such as each server-sent event's
+  length ([routes-evidence.md](routes-evidence.md#the-attest-pq-tunnel)).
+- **Read a session through another router replica**: a replica that relays a
+  tunnel request to the session's owner holds no session secret, so it can
+  drop, delay or misdirect the request but not read or change it. It relays
+  only to a peer whose mesh leaf names the router's own workload, so a mesh
+  member under another workload cannot pose as the session's owner. A mesh
+  member that reaches the relay port can submit sealed requests under any client
+  address, which moves the limits they count against and the client address
+  headers the backend receives, never the sealed request
+  ([routes-evidence.md](routes-evidence.md#relay-between-replicas)).
 - **Move a session after its handshake**: a session routes by the manifest and
-  router allowlist digest that handshake bound; once either changes the router
-  answers 503 and the client attests again
+  router allowlist digest that handshake bound, or by those a request of a
+  following attest-pq session names; once neither holds the router answers 503
+  without forwarding, and a strict attest-pq session ends
   ([routes-evidence.md](routes-evidence.md#session-binding));
   [Routes are what the operator signed](guarantees.md#routes-are-what-the-operator-signed).
 
 A verdict covers one connection to one replica at one instant, so each client
 verifies its own connection rather than reusing another's receipt.
+An attest-pq session is the exception: its holder may hand the session ID and
+request secret to other senders. Each of them can then read and forge all of
+the session's traffic, and the router cannot tell them apart
+([routes-evidence.md](routes-evidence.md#the-attest-pq-tunnel)). Senders of key
+requests share no secret, only a key record a client verified; anyone can send
+one, so a backend authenticates its callers, and the router key exposes every
+key request sealed to it since its replica started to a party that obtains it
+([routes-evidence.md](routes-evidence.md#send-without-a-session-the-router-key)).

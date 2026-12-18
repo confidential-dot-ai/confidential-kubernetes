@@ -152,7 +152,7 @@ securityContext:
      from the launch staging, naming each so a missing file is fatal. */}}
 {{- define "router.taAttestArgs" -}}
 {{- $node := include "c8s.nodeConfigDir" . -}}
-{{- list
+{{- concat (list
   "ta-attest"
   "--host=127.0.0.1"
   (printf "--port=%s" (include "router.attestPort" .))
@@ -170,7 +170,8 @@ securityContext:
   (printf "--routing-port=%s" (include "router.routingPort" .))
   (printf "--backend-timeout=%s" (include "router.backendTimeout" .))
   (printf "--reserved-paths=%s" (include "router.reservedPaths" .))
-  "--publish-routes"
+  "--publish-routes")
+  (include "router.relayArgs" . | fromJsonArray)
   | toJson -}}
 {{- end -}}
 

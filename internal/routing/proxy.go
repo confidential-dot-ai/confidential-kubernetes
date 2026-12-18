@@ -12,12 +12,12 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/confidential-dot-ai/confidential-kubernetes/internal/readutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/routes"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/types"
 )
@@ -25,26 +25,25 @@ import (
 const (
 	// MaxTunnelRecordBytes bounds a sealed tunnel request record.
 	MaxTunnelRecordBytes = 8 << 20
-	// MaxTunnelResponseBytes bounds a backend response the tunnel buffers to
-	// seal.
-	MaxTunnelResponseBytes = 32 << 20
 	// DefaultTunnelBudget is the tunnel budget when ProxyConfig sets none.
 	DefaultTunnelBudget = 32 << 30
 	// A tunnelled request holds up to three copies of its record (sealed,
-	// opened, decoded) and four of its response (body, envelope, sealed,
-	// encoded).
-	recordCopies   = 3
-	responseCopies = 4
+	// opened, decoded). Its response streams: it holds the backend's head,
+	// that head sealed, and the frame being sealed, each at most 64 KiB, and
+	// the read buffer.
+	recordCopies         = 3
+	maxResponseHeadBytes = 64 << 10
+	responseBufferBytes  = 256 << 10
 	// clientShare is the fraction of the budget one client may hold, so one
 	// client holding slow requests cannot take all of it.
 	clientShare = 4
 )
 
 // TunnelReservation is what Acquire reserves for a tunnelled request with a
-// record of recordBytes: every copy of the record and of the largest response
-// it may buffer.
+// record of recordBytes: every copy of the record and the buffers its streamed
+// response holds.
 func TunnelReservation(recordBytes int64) int64 {
-	return recordCopies*recordBytes + responseCopies*MaxTunnelResponseBytes
+	return recordCopies*recordBytes + responseBufferBytes
 }
 
 // backendDigestMismatch is the body of the 502 a workload route gets when the
@@ -99,10 +98,15 @@ type ConnectionBindings interface {
 	Hold(connection string) *HeldBinding
 }
 
-// BindingChangedError refuses a request whose session is bound to another
-// route or router digest than the router's. Code is the error code for it.
+// BindingChangedError refuses a request held to another route or router
+// digest than the router's. Code is the error code for it. From Forward, a
+// route_digest_changed carries the applied RouteDigest, and a
+// router_digest_changed the router's mesh leaf and mesh CA in TACertPEM, as an
+// attestation bundle carries them.
 type BindingChangedError struct {
-	Code string
+	Code        string
+	RouteDigest []byte
+	TACertPEM   string
 }
 
 func (e *BindingChangedError) Error() string {
@@ -117,8 +121,8 @@ type ProxyConfig struct {
 	// binding no longer holds. Required.
 	Bindings ConnectionBindings
 	// Timeout bounds a request on the routing listener while no data moves
-	// either way, and a tunnelled request's whole backend exchange, which
-	// Forward buffers. Zero means none.
+	// either way, and a tunnelled request's whole backend exchange, until
+	// the caller closes the streamed body. Zero means none.
 	Timeout time.Duration
 	// TunnelBudget bounds the bytes tunnelled requests in flight may buffer
 	// (Acquire); one client may hold a quarter of it, or at least one
@@ -198,7 +202,7 @@ func (p *Proxy) SyncRouterDigest(leaf string) (string, error) {
 // Acquire reserves TunnelReservation(recordBytes) for a tunnelled request
 // from client. It reports false when the budget, or client's share of it,
 // cannot cover that. The caller holds the reservation from reading the record
-// until the sealed response is written, then calls release once.
+// until the sealed response ends, then calls release once.
 func (p *Proxy) Acquire(client string, recordBytes int64) (release func(), ok bool) {
 	n := TunnelReservation(recordBytes)
 	p.budgetMu.Lock()
@@ -527,15 +531,40 @@ var sealedDropped = map[string]bool{
 	"x-real-ip": true, "x-forwarded-for": true, "x-forwarded-proto": true, "forwarded": true,
 }
 
+// TunnelResponse is the response to a tunnelled request: its head, and its
+// body as the backend streams it.
+type TunnelResponse struct {
+	Head types.TunnelResponseHead
+	// Body is http.NoBody when the backend declared an empty body. It fails
+	// with the backend's error if the exchange breaks after the head. The
+	// caller closes it.
+	Body io.ReadCloser
+}
+
 // Forward routes a request reconstructed from the automated ingress tunnel
-// (A7), within outer's context, for a session bound to bound. Its host is the
+// (A7), within outer's context. The request holds to the route and router
+// digests it lists, or else to those of bound, its session's. Its host is the
 // sealed Host header, never outer's host: a sealed request without exactly
 // one gets 400 (M1). Routing outcomes the client must see (A2, M5) are
-// responses. A *BindingChangedError means bound no longer holds and nothing
-// was forwarded; any other error means the backend failed (B5). The caller
-// holds a reservation from Acquire.
-func (p *Proxy) Forward(outer *http.Request, req types.TunnelRequest, bound Binding) (types.TunnelResponse, error) {
-	ctx := outer.Context()
+// responses. A *BindingChangedError means a digest the request holds to no
+// longer applies and nothing was forwarded; any other error means the backend
+// failed before its response head (B5). The caller holds a reservation from
+// Acquire.
+func (p *Proxy) Forward(outer *http.Request, req types.TunnelRequest, bound Binding) (TunnelResponse, error) {
+	ctx, cancel := outer.Context(), context.CancelFunc(func() {})
+	if p.timeout > 0 {
+		ctx, cancel = context.WithTimeout(ctx, p.timeout)
+	}
+	resp, err := p.forward(ctx, outer, req, bound)
+	if err != nil || resp.Body == http.NoBody {
+		cancel()
+		return resp, err
+	}
+	resp.Body = cancelOnClose{ReadCloser: resp.Body, cancel: cancel}
+	return resp, nil
+}
+
+func (p *Proxy) forward(ctx context.Context, outer *http.Request, req types.TunnelRequest, bound Binding) (TunnelResponse, error) {
 	var host string
 	var hosts int
 	for _, f := range req.Headers {
@@ -544,8 +573,8 @@ func (p *Proxy) Forward(outer *http.Request, req types.TunnelRequest, bound Bind
 			host = f.Value
 			hosts++
 		case strings.EqualFold(f.Name, "Upgrade"):
-			// The tunnel carries one buffered response; it cannot carry an
-			// upgraded connection.
+			// The tunnel carries one response per request; it cannot carry
+			// an upgraded connection.
 			return textResponse(http.StatusBadRequest, "the tunnel does not carry protocol upgrades"), nil
 		}
 	}
@@ -557,13 +586,12 @@ func (p *Proxy) Forward(outer *http.Request, req types.TunnelRequest, bound Bind
 		return textResponse(http.StatusServiceUnavailable, "routes not applied"), nil
 	}
 	// Checked against the manifest that then routes the request.
-	if err := p.checkBinding(bound, applied); err != nil {
-		return types.TunnelResponse{}, err
+	if err := checkTunnelRoute(req, bound, applied); err != nil {
+		return TunnelResponse{}, err
 	}
-	if p.timeout > 0 {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, p.timeout)
-		defer cancel()
+	routerDigest, err := p.tunnelRouterDigest(req, bound)
+	if err != nil {
+		return TunnelResponse{}, err
 	}
 
 	method := req.Method
@@ -601,45 +629,125 @@ func (p *Proxy) Forward(outer *http.Request, req types.TunnelRequest, bound Bind
 		return textResponse(http.StatusNotFound, "404 page not found"), nil
 	}
 
-	transport, ok := p.transports.ForRouterDigest(route.Backend, bound.RouterDigest)
+	for attempt := 1; ; attempt++ {
+		resp, err := p.forwardUnder(in, route, target, routerDigest)
+		if !errors.Is(err, errRouterRenewed) || attempt == renewalAttempts {
+			return resp, err
+		}
+		// The leaf renewed after routerDigest was read and before the dial,
+		// so nothing reached the backend: route again if req holds to the
+		// digest now published.
+		if routerDigest, err = p.tunnelRouterDigest(req, bound); err != nil {
+			return TunnelResponse{}, err
+		}
+		in.Body = io.NopCloser(bytes.NewReader(req.Body))
+	}
+}
+
+// renewalAttempts bounds how often Forward routes one request again after the
+// router leaf renews under it.
+const renewalAttempts = 3
+
+// forwardUnder sends in over a connection established under routerDigest. It
+// returns errRouterRenewed, having sent nothing, if the published leaf no
+// longer carries routerDigest.
+func (p *Proxy) forwardUnder(in *http.Request, route routes.Route, target *url.URL, routerDigest string) (TunnelResponse, error) {
+	transport, ok := p.transports.ForRouterDigest(route.Backend, routerDigest)
 	if !ok {
-		return types.TunnelResponse{}, &BindingChangedError{Code: types.ErrorCodeRouterDigestChanged}
+		return TunnelResponse{}, errRouterRenewed
 	}
 	var backendErr error
 	rp := p.reverseProxy(transport, route, target, func(err error) { backendErr = err })
-	// Buffer the body here rather than in the copy ReverseProxy does after
-	// this hook: a failed read surfaces as a backend error, never as a
-	// truncated 200.
-	var body []byte
+	// Take the body before the copy ReverseProxy does after this hook, so the
+	// caller streams it and a failed read reaches the caller as an error.
+	var body io.ReadCloser
 	rp.ModifyResponse = func(res *http.Response) error {
-		defer res.Body.Close()
 		if res.StatusCode == http.StatusSwitchingProtocols {
 			return errors.New("backend switched protocols on a tunnelled request")
 		}
-		b, err := readutil.ReadAll(res.Body, MaxTunnelResponseBytes)
-		if errors.Is(err, readutil.ErrTooLarge) {
-			return fmt.Errorf("response exceeds %d bytes", MaxTunnelResponseBytes)
-		}
-		if err != nil {
-			return err
-		}
-		body = b
-		res.Body = http.NoBody
+		body, res.Body = res.Body, http.NoBody
+		// Trailers arrive after the body the caller streams; the tunnel
+		// drops them, so the head must not announce them.
+		res.Trailer = nil
 		return nil
 	}
 	rec := &capture{header: http.Header{}}
 	rp.ServeHTTP(rec, in)
 	if errors.Is(backendErr, errRouterRenewed) {
-		return types.TunnelResponse{}, &BindingChangedError{Code: types.ErrorCodeRouterDigestChanged}
+		return TunnelResponse{}, errRouterRenewed
 	}
 	if errors.Is(backendErr, errBackendDigestMismatch) || errors.Is(backendErr, errRouterStampDamaged) {
 		status, msg := p.backendFailure(in.Context(), backendErr, in.Host, target.RawPath, route.Backend.Address)
 		return textResponse(status, msg), nil
 	}
 	if backendErr != nil {
-		return types.TunnelResponse{}, fmt.Errorf("backend %s: %w", route.Backend.Address, backendErr)
+		return TunnelResponse{}, fmt.Errorf("backend %s: %w", route.Backend.Address, backendErr)
 	}
-	return types.TunnelResponse{Status: rec.status, Headers: headerFields(rec.header), Body: body}, nil
+	return TunnelResponse{
+		Head: types.TunnelResponseHead{Status: rec.status, Headers: headerFields(rec.header)},
+		Body: body,
+	}, nil
+}
+
+// checkTunnelRoute refuses req unless the applied route digest is one it holds
+// to. It reads no credential.
+func checkTunnelRoute(req types.TunnelRequest, bound Binding, applied *Applied) error {
+	digest := applied.Signed.Digest()
+	if !holdsTo(req.ExpectRoute, bound.RouteDigest[:], digest[:]) {
+		return &BindingChangedError{Code: types.ErrorCodeRouteDigestChanged, RouteDigest: digest[:]}
+	}
+	return nil
+}
+
+// tunnelRouterDigest refreshes the router credential, retiring the pools of a
+// digest it replaces, and returns its router digest if req holds to it.
+func (p *Proxy) tunnelRouterDigest(req types.TunnelRequest, bound Binding) (string, error) {
+	cred, current, err := p.transports.syncCredential()
+	if err != nil {
+		return "", err
+	}
+	if !holdsToRouter(req, bound, current) {
+		return "", routerChangedError(cred)
+	}
+	return current, nil
+}
+
+// holdsToRouter reports whether req may be routed under the router digest
+// current. A damaged stamp matches no digest a request names.
+func holdsToRouter(req types.TunnelRequest, bound Binding, current string) bool {
+	if current == damagedRouterStamp && len(req.ExpectRouter) > 0 {
+		return false
+	}
+	return holdsTo(req.ExpectRouter, []byte(bound.RouterDigest), []byte(current))
+}
+
+func routerChangedError(cred MeshCredential) error {
+	bundle, err := cred.bundlePEM()
+	if err != nil {
+		return err
+	}
+	return &BindingChangedError{Code: types.ErrorCodeRouterDigestChanged, TACertPEM: bundle}
+}
+
+// holdsTo reports whether current is one of expected, or bound when expected
+// is empty.
+func holdsTo(expected [][]byte, bound, current []byte) bool {
+	if len(expected) == 0 {
+		return bytes.Equal(bound, current)
+	}
+	return slices.ContainsFunc(expected, func(d []byte) bool { return bytes.Equal(d, current) })
+}
+
+// cancelOnClose ends the backend exchange's context once its body is closed.
+type cancelOnClose struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+}
+
+func (c cancelOnClose) Close() error {
+	err := c.ReadCloser.Close()
+	c.cancel()
+	return err
 }
 
 // reverseProxy forwards to route's backend at target, which Select built
@@ -704,11 +812,13 @@ type errorReader struct{ err error }
 
 func (r errorReader) Read([]byte) (int, error) { return 0, r.err }
 
-func textResponse(status int, msg string) types.TunnelResponse {
-	return types.TunnelResponse{
-		Status:  status,
-		Headers: []types.HeaderField{{Name: "Content-Type", Value: "text/plain; charset=utf-8"}},
-		Body:    []byte(msg),
+func textResponse(status int, msg string) TunnelResponse {
+	return TunnelResponse{
+		Head: types.TunnelResponseHead{
+			Status:  status,
+			Headers: []types.HeaderField{{Name: "Content-Type", Value: "text/plain; charset=utf-8"}},
+		},
+		Body: io.NopCloser(strings.NewReader(msg)),
 	}
 }
 
@@ -732,8 +842,8 @@ func headerFields(h http.Header) []types.HeaderField {
 	return fields
 }
 
-// capture records the status and headers of a tunnelled response; the body
-// is buffered by ModifyResponse.
+// capture records the status and headers of a tunnelled response; Forward
+// takes the body in ModifyResponse.
 type capture struct {
 	header http.Header
 	status int

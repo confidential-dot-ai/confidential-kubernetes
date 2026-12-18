@@ -19,6 +19,7 @@ import (
 	"github.com/spf13/pflag"
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/cmdsutil"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/credvolume"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/armtls"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/workloadclaims"
 )
@@ -39,6 +40,29 @@ type Config struct {
 	RetryInterval    time.Duration
 	RequestTimeout   time.Duration
 	InventoryTimeout time.Duration
+
+	SignalReady bool
+}
+
+func readyDir(dir string) string {
+	if dir != "" {
+		return dir
+	}
+	return workloadclaims.MemberCertDir
+}
+
+func (c Config) ClearReady(dir string, marker credvolume.ReadyMarker) error {
+	if !c.SignalReady {
+		return nil
+	}
+	return credvolume.ClearReady(readyDir(dir), marker)
+}
+
+func (c Config) MarkReady(dir string, marker credvolume.ReadyMarker) error {
+	if !c.SignalReady {
+		return nil
+	}
+	return credvolume.MarkReady(readyDir(dir), marker)
 }
 
 // Endpoint is the compiled inventory endpoint: where the sandbox token is
@@ -64,6 +88,7 @@ func BindFlags(f *pflag.FlagSet, cfg *Config) {
 	f.DurationVar(&cfg.RetryInterval, "retry-interval", 5*time.Second, "wait after the first refused attempt; it doubles on each further one up to "+maxRetryInterval.String()+" (an interval above that stays constant)")
 	f.DurationVar(&cfg.RequestTimeout, "request-timeout", 10*time.Second, "per-request timeout against the Trust Authority")
 	f.DurationVar(&cfg.InventoryTimeout, "inventory-timeout", 5*time.Second, "timeout for redeeming a sandbox token from the node's admission inventory")
+	f.BoolVar(&cfg.SignalReady, "signal-ready", false, "write a readiness marker in the credential volume once release completes")
 }
 
 // nodeAddressPath is where the enforcer mounts the Trust Authority endpoint an injected

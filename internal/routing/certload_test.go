@@ -1,6 +1,7 @@
 package routing
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -132,5 +133,23 @@ func TestMeshIdentityRefusesAWithdrawnGeneration(t *testing.T) {
 	}
 	if _, err := identity.Credential(); err == nil {
 		t.Fatal("Credential() after the withdrawal = nil error, want one")
+	}
+}
+
+// TestRouterBundleParsesAnUnparsedLeaf: a credential whose leaf is not yet
+// parsed still yields the router leaf and the mesh CA that issued it.
+func TestRouterBundleParsesAnUnparsedLeaf(t *testing.T) {
+	mesh := newCA(t, "mesh")
+	leaf := issueLeaf(t, mesh, "router")
+	leaf.Leaf = nil
+	cred := MeshCredential{Certificate: &leaf, MeshCAs: []*x509.Certificate{mesh.Cert}}
+
+	bundle, err := cred.bundlePEM()
+	if err != nil {
+		t.Fatalf("bundlePEM() with an unparsed leaf = %v, want the leaf and its CA", err)
+	}
+	certs, err := certutil.ParsePEMCertificates([]byte(bundle))
+	if err != nil || len(certs) != 2 || !bytes.Equal(certs[0].Raw, leaf.Certificate[0]) || !bytes.Equal(certs[1].Raw, mesh.Cert.Raw) {
+		t.Fatalf("bundlePEM() = %d certificates, %v, want the router leaf then the mesh CA", len(certs), err)
 	}
 }

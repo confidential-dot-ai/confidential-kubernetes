@@ -23,6 +23,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -112,7 +113,7 @@ func credentialVolumeFor(certPath, keyPath, caPath string) (credentialVolume, er
 // requireDistinctNames rejects a reader name that collides with another reader
 // path or with the volume's own entries.
 func requireDistinctNames(names []string) error {
-	taken := map[string]bool{generationsSubdir: true, pointerName: true, issuerRecordName: true, credvolume.ExpectedWorkloadName: true}
+	taken := reservedVolumeNames()
 	for _, name := range names {
 		if taken[name] {
 			return fmt.Errorf("%q is reserved by the credential volume or names two of --cert-path, --key-path and --ca-path", name)
@@ -120,6 +121,51 @@ func requireDistinctNames(names []string) error {
 		taken[name] = true
 	}
 	return nil
+}
+
+func reservedVolumeNames() map[string]bool {
+	return map[string]bool{
+		generationsSubdir:               true,
+		pointerName:                     true,
+		issuerRecordName:                true,
+		credvolume.ExpectedWorkloadName: true,
+		string(credvolume.SecretsReady): true,
+		string(credvolume.VolumesReady): true,
+	}
+}
+
+func (v credentialVolume) validateDiscoveryOut(path string) error {
+	if path == "" {
+		return nil
+	}
+	cleaned := filepath.Clean(path)
+	outDir, err := canonicalDir(filepath.Dir(cleaned))
+	if err != nil {
+		return err
+	}
+	volDir, err := canonicalDir(v.dir)
+	if err != nil {
+		return err
+	}
+	if outDir != volDir {
+		return nil
+	}
+	base := filepath.Base(cleaned)
+	if reservedVolumeNames()[base] || slices.Contains(v.names(), base) {
+		return fmt.Errorf("--discovery-out %q collides with reserved credential volume entry %q", path, base)
+	}
+	return nil
+}
+
+func canonicalDir(path string) (string, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+		return resolved, nil
+	}
+	return abs, nil
 }
 
 func (v credentialVolume) names() []string {

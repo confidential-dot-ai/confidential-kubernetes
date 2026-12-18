@@ -56,7 +56,7 @@ func (p *plugin) componentSetRefusal(sandboxID string, containers []workloadclai
 	recovered := p.recoveredPod(sandboxID)
 	for _, c := range containers {
 		if p.offItsSets(snap.pulled, c, now) {
-			return fmt.Errorf("no component set in force admits this pod's component container %s", c.Digest)
+			return expiredComponentSetError(c.Digest)
 		}
 		if recovered && !p.admittedByAnEntry(snap, c) {
 			return fmt.Errorf("this pod ran before the enforcer connected and no entry in force admits its container %s, which may be a component of a set the document no longer holds", c.Digest)
@@ -104,6 +104,44 @@ func (p *plugin) admittedByAnEntry(snap *policySnapshot, c workloadclaims.Sandbo
 	return p.policy.baseAdmits(launch, launchFinal) || snap.admits(launch, launchFinal)
 }
 
+func expiredComponentSetError(digest string) error {
+	return fmt.Errorf("no component set in force admits this pod's component container %s", digest)
+}
+
+func hasEndedComponentSet(served *allowlist.Allowlist, now time.Time) bool {
+	for _, set := range served.Components {
+		if !set.InForce(now) {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *plugin) expiredComponentSetLaunch(ctx context.Context, snap *policySnapshot, observed observedContainer) error {
+	if snap == nil || snap.pulled == nil {
+		return nil
+	}
+	now := p.policy.clock.now()
+	if !hasEndedComponentSet(snap.pulled, now) {
+		return nil
+	}
+	launch := p.observedLaunch(ctx, observed)
+	if !p.launchOffItsSets(snap.pulled, launch, now) {
+		return nil
+	}
+	return expiredComponentSetError(launch.Digest)
+}
+
+func (p *plugin) expiredComponentSetRefusal(ctx context.Context, cfg *config, snap *policySnapshot, observed observedContainer) error {
+	refusal := p.expiredComponentSetLaunch(ctx, snap, observed)
+	if refusal != nil && cfg.Policy.Mode == ModeAudit {
+		p.logger.Warn("audit mode: admitting a creation the component sets in force refuse",
+			"namespace", observed.pod.GetNamespace(), "pod", observed.pod.GetName(), "container", observed.ctr.GetName(), "error", refusal)
+		return nil
+	}
+	return refusal
+}
+
 // offItsSets reports whether this container of the pod is a c8s component no
 // component set in force admits: it was admitted under a role, or the served
 // document declares its launch in a set of its own. The second case carries a
@@ -111,11 +149,18 @@ func (p *plugin) admittedByAnEntry(snap *policySnapshot, c workloadclaims.Sandbo
 // and so hold none. A role the measured base binds needs no set: an older
 // worker image's components are judged as before.
 func (p *plugin) offItsSets(served *allowlist.Allowlist, c workloadclaims.SandboxContainer, now time.Time) bool {
-	launch := c.Running()
+	return p.offComponentSets(served, c.Running(), c.Role, now)
+}
+
+func (p *plugin) launchOffItsSets(served *allowlist.Allowlist, launch allowlist.RunningContainer, now time.Time) bool {
+	return p.offComponentSets(served, launch, "", now)
+}
+
+func (p *plugin) offComponentSets(served *allowlist.Allowlist, launch allowlist.RunningContainer, recordedRole string, now time.Time) bool {
 	if p.policy.baseBindsRole(launch) || len(served.SetsAdmitting(launch, now)) > 0 {
 		return false
 	}
-	return c.Role != "" || len(served.SetsDeclaring(launch)) > 0
+	return recordedRole != "" || len(served.SetsDeclaring(launch)) > 0
 }
 
 // setsPerComponent names the sets in force admitting each of the pod's

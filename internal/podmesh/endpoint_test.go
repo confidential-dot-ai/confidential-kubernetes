@@ -57,3 +57,10 @@ func TestGuestProbeCannotAskKubeletToReachAGuestService(t *testing.T) {
 		t.Fatal("explicit-host probe bypassed guest protection")
 	}
 }
+
+func TestEndpointLeavesResourcesEmpty(t *testing.T) {
+	endpoint := Endpoint("registry/mesh@sha256:measured", nil)
+	if len(endpoint.Resources.Requests) != 0 || len(endpoint.Resources.Limits) != 0 {
+		t.Fatalf("podmesh.Endpoint resources = %+v, want empty (Pod CVM manifests leave endpoint resources unset)", endpoint.Resources)
+	}
+}

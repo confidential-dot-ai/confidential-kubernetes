@@ -1709,21 +1709,28 @@ func TestChartRendersRouterAttestSidecar(t *testing.T) {
 		assertContainerNoArgPrefix(t, "ta-attest", sidecar.Args, banned)
 	}
 	assertContainerHasArg(t, "ta-attest", sidecar.Args, "--image-policy-file=/mnt/c8s-data/measurements/ta.json")
+	assertContainerArgs(t, sidecar, "--client-rate=2000", "--client-burst=4000", "--session-rate=2000", "--session-burst=4000")
 	if got := len(deployment.Spec.Template.Spec.Containers); got != 3 {
 		t.Fatalf("router should have nginx + ta-attest + allowlist-proxy, got %d containers", got)
 	}
 
 	// The protocol endpoints take 16k bodies. Tunnel records up to 8 MiB
-	// spill to a sized tmpfs, capped per client address only.
+	// spill to a sized tmpfs, capped per client address only. Tunnel
+	// responses stream; the protocol endpoints' are buffered.
 	cfg := renderedRouterNginxConfig(t, out)
 	protocol := cfg.location(t, "prefix", "/.well-known/c8s/")
 	tunnel := cfg.location(t, "exact", "/.well-known/c8s/tunnel")
-	for _, loc := range []*nginxBlock{protocol, tunnel} {
-		for _, name := range []string{"proxy_buffering", "proxy_request_buffering"} {
-			if got := loc.directives[name]; len(got) != 1 || !slices.Equal(got[0], []string{"on"}) {
-				t.Fatalf("%s = %v, want exactly on", name, got)
+	for loc, want := range map[*nginxBlock]map[string]string{
+		protocol: {"proxy_buffering": "on", "proxy_request_buffering": "on"},
+		tunnel:   {"proxy_buffering": "off", "proxy_request_buffering": "on", "proxy_http_version": "1.1"},
+	} {
+		for name, value := range want {
+			if got := loc.directives[name]; len(got) != 1 || !slices.Equal(got[0], []string{value}) {
+				t.Fatalf("%s = %v, want exactly %s", name, got, value)
 			}
 		}
+	}
+	for _, loc := range []*nginxBlock{protocol, tunnel} {
 		loc.assertDirective(t, "proxy_pass", "http://127.0.0.1:8800")
 		loc.assertDirective(t, "proxy_max_temp_file_size", "0")
 		loc.assertDirective(t, "proxy_read_timeout", "3630s")
@@ -1737,7 +1744,8 @@ func TestChartRendersRouterAttestSidecar(t *testing.T) {
 	tunnel.assertDirective(t, "client_body_buffer_size", "16k")
 	tunnel.assertDirective(t, "client_body_temp_path", "/var/lib/c8s-tunnel-body")
 	tunnel.assertDirective(t, "client_body_timeout", "10s")
-	tunnel.assertDirective(t, "limit_conn", "c8s_tunnel_per_client", "64")
+	tunnel.assertDirective(t, "include", "/mnt/c8s-data/nginx/tunnel-connections.conf")
+	tunnel.assertNoDirective(t, "limit_conn")
 	tunnel.assertDirective(t, "limit_conn_status", "503")
 	tunnel.assertDirective(t, "error_page", "503", "@tunnel_busy")
 	cfg.location(t, "named", "@tunnel_busy").assertDirective(t, "default_type", "application/json")
@@ -1745,20 +1753,28 @@ func TestChartRendersRouterAttestSidecar(t *testing.T) {
 		t.Fatalf("limit_conn_zone = %v, want only the per-client tunnel zone", got)
 	}
 	conf := renderedRouterNginxConf(t, out)
-	// The front door records no request: access_log is off at the http level,
-	// and no server or location sets it again.
+	// The front door logs only the status of a 429 or 5xx: one access_log at
+	// the http level, and no server or location sets it again.
 	for _, block := range cfg.all {
 		got := block.directives["access_log"]
-		if block == cfg.http && (len(got) != 1 || !slices.Equal(got[0], []string{"off"})) {
-			t.Fatalf("http access_log = %v, want off", got)
+		if block == cfg.http && (len(got) != 1 || !slices.Equal(got[0], []string{"/dev/stdout", "front_door_status", "buffer=64k", "flush=1m", "if=$front_door_refusal"})) {
+			t.Fatalf("http access_log = %v, want only the front_door_status log of refusals, flushed each minute", got)
 		}
 		if block != cfg.http && len(got) != 0 {
 			t.Fatalf("access_log %v set below the http level, want it set once there", got)
 		}
 	}
 	cfg.http.assertDirective(t, "server_tokens", "off")
-	if strings.Contains(conf, "log_format") {
-		t.Fatal("router nginx.conf declares a log_format, want no access log")
+	if got := cfg.http.directives["log_format"]; len(got) != 1 || strings.Join(got[0], " ") != `front_door_status escape=json '{"level":"info","msg":"front door response","status":$status}'` {
+		t.Fatalf("log_format = %v, want only front_door_status naming $status alone", got)
+	}
+	refusal := cfg.maps[nginxMapKey{source: "$status", target: "$front_door_refusal"}]
+	mapsTo := func(key, value string) bool {
+		got := refusal.directives[key]
+		return len(got) == 1 && slices.Equal(got[0], []string{value})
+	}
+	if refusal == nil || len(refusal.directives) != 2 || !mapsTo("default", "0") || !mapsTo(`"~^(429|5[0-9][0-9])$"`, "1") {
+		t.Fatalf("$front_door_refusal map = %+v, want 1 for 429 and 5xx only", refusal)
 	}
 	for _, want := range []string{"\nworker_rlimit_nofile 65536;\n", "\n    worker_connections 16384;\n"} {
 		if !strings.Contains(conf, want) {
@@ -1899,6 +1915,63 @@ func TestChartRefusesUnpinnedTA(t *testing.T) {
 				t.Fatalf("validation kind = %q, want %s\n%s", got, tc.want, out)
 			}
 		})
+	}
+}
+
+// TestRouterIsOneReplica: relayed tunnel traffic and peer tag queries grow
+// with router replicas, so each chart runs one, plus one surge pod in a roll.
+// See docs/routes-evidence.md#relay-between-replicas.
+func TestRouterIsOneReplica(t *testing.T) {
+	t.Parallel()
+	t.Run("cloud", func(t *testing.T) {
+		t.Parallel()
+		out, err := helmTemplateRouter(t)
+		if err != nil {
+			t.Fatalf("helm template: %v\n%s", err, out)
+		}
+		assertOneRouterReplica(t, renderedDeployment(t, out, "c8s-router"))
+	})
+	t.Run("worker rolling update", func(t *testing.T) {
+		t.Parallel()
+		out, err := helmTemplateWorker(t, "--set", "router.rollingUpdate=true")
+		if err != nil {
+			t.Fatalf("helm template: %v\n%s", err, out)
+		}
+		router := renderedDeployment(t, out, "c8s-router")
+		assertOneRouterReplica(t, router)
+		assertOneRouterSurgePod(t, router)
+	})
+	t.Run("worker node ports", func(t *testing.T) {
+		t.Parallel()
+		out, err := helmTemplateWorker(t,
+			"--set-string", "router.nodePorts.revision=r2",
+			"--set", "router.nodePorts.https=30443,router.nodePorts.acme=30080,router.nodePorts.candidate=30444",
+		)
+		if err != nil {
+			t.Fatalf("helm template: %v\n%s", err, out)
+		}
+		router := renderedDeployment(t, out, "c8s-router")
+		assertOneRouterReplica(t, router)
+		assertOneRouterSurgePod(t, router)
+	})
+}
+
+func assertOneRouterReplica(t *testing.T, router appsv1.Deployment) {
+	t.Helper()
+	replicas := router.Spec.Replicas
+	if replicas == nil {
+		t.Fatal("router replicas unset, want 1")
+	}
+	if *replicas != 1 {
+		t.Fatalf("router replicas = %d, want 1", *replicas)
+	}
+}
+
+func assertOneRouterSurgePod(t *testing.T, router appsv1.Deployment) {
+	t.Helper()
+	rolling := router.Spec.Strategy.RollingUpdate
+	if rolling == nil || rolling.MaxSurge == nil || rolling.MaxSurge.String() != "1" {
+		t.Fatalf("router rolling update = %+v, want maxSurge 1", rolling)
 	}
 }
 
@@ -2836,6 +2909,68 @@ func TestChartRouterRoutingLocation(t *testing.T) {
 		t.Fatalf("helm template: %v\n%s", err, out)
 	}
 	assertContainerArgs(t, renderedDeploymentContainer(t, out, "c8s-router", "ta-attest"), "--routes-poll-interval=5s")
+}
+
+// The cloud's tunnel limits are values: the per-client connection cap nginx
+// includes and the rates ta-attest meters with.
+func TestChartRouterTunnelLimits(t *testing.T) {
+	t.Parallel()
+	out, err := helmTemplate(t)
+	if err != nil {
+		t.Fatalf("helm template: %v\n%s", err, out)
+	}
+	if got := renderedConfigMap(t, out, "c8s-router-nginx").Data["tunnel-connections.conf"]; got != "limit_conn c8s_tunnel_per_client 512;\n" {
+		t.Errorf("tunnel-connections.conf = %q, want the default cap", got)
+	}
+
+	out, err = helmTemplate(t,
+		"--set", "router.tunnel.maxConnectionsPerClient=4096",
+		"--set", "router.tunnel.clientRate=6000",
+		"--set", "router.tunnel.clientBurst=12000",
+		"--set", "router.tunnel.sessionRate=3000",
+		"--set", "router.tunnel.sessionBurst=6000")
+	if err != nil {
+		t.Fatalf("helm template: %v\n%s", err, out)
+	}
+	if got := renderedConfigMap(t, out, "c8s-router-nginx").Data["tunnel-connections.conf"]; got != "limit_conn c8s_tunnel_per_client 4096;\n" {
+		t.Errorf("tunnel-connections.conf = %q, want the value's cap", got)
+	}
+	assertContainerArgs(t, renderedDeploymentContainer(t, out, "c8s-router", "ta-attest"),
+		"--client-rate=6000", "--client-burst=12000", "--session-rate=3000", "--session-burst=6000")
+
+	// ta-attest refuses client limits over 2097152 key replay IDs a client
+	// (taattest.maxKeyReplayIDsPerClient) and session limits over 524288 IDs
+	// a session (taattest.maxReplayIDsPerSession), so the chart must not
+	// render them.
+	for _, atBound := range [][]string{
+		{"--set", "router.tunnel.clientRate=6990", "--set", "router.tunnel.clientBurst=152"},
+		{"--set", "router.tunnel.sessionRate=4336", "--set", "router.tunnel.sessionBurst=3968"},
+	} {
+		if out, err := helmTemplate(t, atBound...); err != nil {
+			t.Errorf("limits at ta-attest's bound %v: helm template: %v\n%s", atBound, err, out)
+		}
+	}
+	for _, over := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--set", "router.tunnel.clientRate=6990", "--set", "router.tunnel.clientBurst=153"}, "over the 2097152 ta-attest accepts"},
+		{[]string{"--set", "router.tunnel.clientRate=7500", "--set", "router.tunnel.clientBurst=15000"}, "over the 2097152 ta-attest accepts"},
+		{[]string{"--set-json", "router.tunnel.clientRate=6990.401", "--set", "router.tunnel.clientBurst=32"}, "over the 2097152 ta-attest accepts"},
+		{[]string{"--set", "router.tunnel.sessionRate=4336", "--set", "router.tunnel.sessionBurst=3969"}, "over the 524288 ta-attest accepts"},
+		{[]string{"--set", "router.tunnel.sessionRate=5000"}, "over the 524288 ta-attest accepts"},
+	} {
+		out, err := helmTemplate(t, over.args...)
+		if err == nil || !strings.Contains(out+err.Error(), over.want) {
+			t.Errorf("helm template %v = %v, want the refusal %q\n%s", over.args, err, over.want, out)
+		}
+	}
+
+	for _, bad := range []string{"router.tunnel.maxConnectionsPerClient=0", "router.tunnel.maxConnectionsPerClient=65536", "router.tunnel.sessionRate=0"} {
+		if out, err := helmTemplate(t, "--set", bad); err == nil {
+			t.Errorf("--set %s rendered; the schema must refuse it\n%s", bad, out)
+		}
+	}
 }
 
 // Both lanes' nginx files name the ports and paths their containers' argv and

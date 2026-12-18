@@ -13,7 +13,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/spf13/pflag"
+
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/cmdsutil"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/credvolume"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/workloadclaims"
 )
 
@@ -77,5 +80,42 @@ func TestEndpointSelectsCompiledShape(t *testing.T) {
 	_, err = workloadclaims.FetchSandboxToken(ctx, "http://127.0.0.1:9999", timeout, pub, []byte("nonce"))
 	if err == nil || errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "endpoint must be") {
 		t.Fatalf("non-compiled endpoint not rejected ahead of the transport: %v", err)
+	}
+}
+
+func TestReadySignalingUsesCompiledDirAndBooleanFlagOnly(t *testing.T) {
+	if got := readyDir(""); got != workloadclaims.MemberCertDir {
+		t.Fatalf("default readyDir = %q, want %q", got, workloadclaims.MemberCertDir)
+	}
+	var cfg Config
+	flags := pflag.NewFlagSet("test", pflag.ContinueOnError)
+	BindFlags(flags, &cfg)
+	if flag := flags.Lookup("signal-ready"); flag == nil || flag.DefValue != "false" {
+		t.Fatalf("--signal-ready = %v, want default false", flag)
+	}
+	for _, forbidden := range []string{"ready-dir", "ready-path", "marker-dir", "marker-path"} {
+		if flags.Lookup(forbidden) != nil {
+			t.Fatalf("--%s must not be exposed as a flag", forbidden)
+		}
+	}
+	dir := t.TempDir()
+	if err := (Config{}).MarkReady(dir, credvolume.SecretsReady); err != nil {
+		t.Fatal(err)
+	}
+	if ready, err := credvolume.Ready(dir, credvolume.SecretsReady); err != nil || ready {
+		t.Fatalf("disabled MarkReady wrote marker: %v, %v", ready, err)
+	}
+	enabled := Config{SignalReady: true}
+	if err := enabled.MarkReady(dir, credvolume.SecretsReady); err != nil {
+		t.Fatal(err)
+	}
+	if ready, err := credvolume.Ready(dir, credvolume.SecretsReady); err != nil || !ready {
+		t.Fatalf("enabled MarkReady did not write marker: %v, %v", ready, err)
+	}
+	if err := enabled.ClearReady(dir, credvolume.SecretsReady); err != nil {
+		t.Fatal(err)
+	}
+	if ready, err := credvolume.Ready(dir, credvolume.SecretsReady); err != nil || ready {
+		t.Fatalf("enabled ClearReady left marker: %v, %v", ready, err)
 	}
 }

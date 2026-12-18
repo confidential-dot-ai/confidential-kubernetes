@@ -42,12 +42,12 @@ func Endpoint(image string, probes []string) corev1.Container {
 			Capabilities:   &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
 			SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
 		},
-		StartupProbe:   endpointProbe("/startupz", 1, 60),
-		ReadinessProbe: endpointProbe("/readyz", 5, 3),
+		StartupProbe:   EndpointProbe("/startupz", 1, 60),
+		ReadinessProbe: EndpointProbe("/readyz", 5, 3),
 	}
 }
 
-func endpointProbe(path string, period, threshold int32) *corev1.Probe {
+func EndpointProbe(path string, period, threshold int32) *corev1.Probe {
 	return &corev1.Probe{
 		ProbeHandler:  corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: path, Port: intstr.FromInt32(workloadclaims.MeshHealthPort), Scheme: corev1.URISchemeHTTP}},
 		PeriodSeconds: period, TimeoutSeconds: 1, SuccessThreshold: 1, FailureThreshold: threshold,

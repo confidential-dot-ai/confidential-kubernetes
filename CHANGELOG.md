@@ -9,6 +9,72 @@ changes from the commit history between their tags.
 
 ## [Unreleased]
 
+### Fixed
+- The cloud chart refuses `router.tunnel` limits under which `ta-attest`
+  exits at start (`clientRate * 300 + clientBurst` over 2097152, or
+  `sessionRate * 120 + sessionBurst` over 524288), instead of rendering a
+  router that never becomes ready.
+
+## [0.143.0] - 2026-12-18
+
+### Added
+- An attest-pq client may ask for the replica's router key with
+  `"router_key": true`. The bundle carries the key signed by the mesh leaf
+  over the handshake's transcript, and senders that hold only the key's public
+  values seal each request to it, naming the route and router digests it may
+  be routed under
+  ([docs/routes-evidence.md](docs/routes-evidence.md#send-without-a-session-the-router-key)).
+- The router's nginx writes one access log line per response with status 429
+  or 5xx, `{"level":"info","msg":"front door response","status":502}` on
+  standard output, so operators can count the front door's refusals and
+  failures. The line names nothing of the request: no client address, request
+  line, host or user agent. nginx writes the lines in batches about once a
+  minute ([docs/operator.md](docs/operator.md)).
+
+### Changed
+- The attest-pq tunnel's limits are configurable and higher by default. Open
+  tunnel connections per client address go from 64 to 512 (worker document
+  `router.maxTunnelConnectionsPerClient`, cloud chart
+  `router.tunnel.maxConnectionsPerClient`). Tunnel requests per client address
+  go from 400/s (burst 800) to 2000/s (burst 4000), and per session from 200/s
+  (burst 400) to 2000/s (burst 4000), set by new ta-attest flags and cloud
+  chart values. A session's replay window grows with its rate, and a tunnel
+  request is charged to its session only after it authenticates
+  ([docs/routes-evidence.md](docs/routes-evidence.md)).
+
+## [0.142.0] - 2026-12-18
+
+### Changed
+- **Breaking:** the attest-pq tunnel uses a new record layer. Any sender
+  holding a session's ID and request secret can use the session, each request
+  carries a random ID and a timestamp, and responses stream frame by frame. A
+  replayed request gets 400 `request_replayed`. Clients on the earlier record
+  layer get 400 `channel_error` and need the matching c8s-verify-js release
+  ([docs/routes-evidence.md](docs/routes-evidence.md#the-attest-pq-tunnel)).
+- The router's nginx passes tunnel responses on unbuffered.
+- **Breaking:** the attest-pq tunnel seals every answer to a request that
+  authenticated, refusals included, as HTTP 200. A request's key is salted
+  with its timestamp, its plaintext is decoded strictly, and it is refused
+  with `request_expired` behind the replay window and `clock_skew` more than
+  60 s ahead of the router's clock
+  ([docs/routes-evidence.md](docs/routes-evidence.md#sealed-refusals)).
+- An attest-pq client may ask for a following session with
+  `"follow_digests": true` in its handshake request. A route or router digest
+  change does not end a following session, and its requests may name the
+  digests they hold to, so its clients can continue across a change, or avoid
+  the refusal by naming the next digest first. A strict session, the default,
+  holds to its handshake's digests, refuses a request that names any, and ends
+  with its first digest refusal.
+  A client that names digests asks for a following session and derives its
+  request secret under `c8s-verify/v2/request-follow`
+  ([docs/routes-evidence.md](docs/routes-evidence.md#continue-across-a-change)).
+- The attest-pq bundle states `session_idle_ttl` and `session_max_age`, and
+  `ta-attest` refuses a `--session-max-age` above 24 h.
+- A session ID starts with a tag naming the router replica that issued it, and
+  any replica relays a tunnel request to that replica. A relay that breaks
+  after sending begins gets 502 `relay_failed`; the request may have run
+  ([docs/routes-evidence.md](docs/routes-evidence.md#relay-between-replicas)).
+
 ### Removed
 - **Breaking:** `pkg/allowlist` removes the unused `Workload.HostIndependent`
   method, which does not have a direct replacement. Use `PinnedForGrant` for
@@ -21,9 +87,31 @@ changes from the commit history between their tags.
   managed configurations before upgrading.
 
 ### Fixed
+- `c8s verify --ta-images` verifies routers on AMD SEV-SNP workers. Their
+  verdict is at best partial (exit 4): `not_proven` names the node's policy
+  history, which SEV-SNP does not measure. Intel TDX workers keep the RTMR[3]
+  policy-history pin.
+- Injected `c8s-secret` and `c8s-volume` sidecars now probe `/secret-readyz`
+  and `/volume-readyz` on the pod mesh endpoint (`:15021`) and stay unready
+  until every requested secret is written or encrypted volume is opened, keeping
+  pods with refused grants out of Service readiness. Roll out the
+  operator/webhook, `get-cert`, and `armtls-mesh` images together; see
+  [docs/upgrade.md](docs/upgrade.md#secret-and-volume-readiness-needs-matching-images).
+- `nri-image-policy` now refuses container creation for an expired component set
+  with a liftable creation denial and explicit component-set reason after
+  verifying sandbox integrity, so replacement pods created during a retirement
+  window recover automatically after `c8s allowlist components unretire`.
 - The Trust Authority KMS client now applies the shared 5-minute `NotBefore`
   clock-skew allowance when validating the pinned KMS TLS certificate, while
   continuing to reject expired certificates immediately.
+- Webhook-injected platform containers on node-CVM pods (`c8s-mesh`,
+  `c8s-cert`, `c8s-cert-wait`, `c8s-secret`, and `c8s-volume`) now declare
+  default CPU and memory requests and limits (`c8s-mesh`: `10m`/`32Mi`
+  requests, `500m`/`256Mi` limits; other injected containers: `10m`/`32Mi`
+  requests, `100m`/`128Mi` limits), so injected sidecars no longer block
+  pod-level `Resource` HPA or namespace `ResourceQuota` without a `LimitRange`.
+  Pod CVM pods leave their guest-injected `c8s-mesh` endpoint resources unset
+  because the Pod CVM provider sizes each VM.
 - A Trust Authority replica refuses a genesis, a handoff, and a chain from the
   store or a peer in which the operator keys name a measured Pod launch key.
   Before, it refused only an `operator-keys` entry submitted to it.
@@ -50,5 +138,7 @@ changes from the commit history between their tags.
   more, and the `beta` branch is retired. Published betas stay verifiable as
   [docs/releases.md](docs/releases.md#beta-releases) describes.
 
-[Unreleased]: https://github.com/confidential-dot-ai/confidential-kubernetes/compare/v0.140.0...HEAD
+[Unreleased]: https://github.com/confidential-dot-ai/confidential-kubernetes/compare/v0.143.0...HEAD
+[0.143.0]: https://github.com/confidential-dot-ai/confidential-kubernetes/compare/v0.142.0...v0.143.0
+[0.142.0]: https://github.com/confidential-dot-ai/confidential-kubernetes/compare/v0.141.0...v0.142.0
 [0.140.0]: https://github.com/confidential-dot-ai/confidential-kubernetes/compare/v0.139.5...v0.140.0

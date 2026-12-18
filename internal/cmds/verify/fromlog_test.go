@@ -7,8 +7,10 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/sha512"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -32,9 +34,12 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/taha"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil"
 	pkgallowlist "github.com/confidential-dot-ai/confidential-kubernetes/pkg/allowlist"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/armtls"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/cdschain"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/certutil"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/overenc"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/published"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/types"
 )
 
 // logCluster is a chain and the router that publishes it with its Trust
@@ -111,7 +116,7 @@ func newLogClusterWithCA(t *testing.T, ca *ecdsa.PrivateKey) *logCluster {
 	if c.policy, err = al.Canonical(); err != nil {
 		t.Fatal(err)
 	}
-	c.nodes = `{"schema_version":"2","tee":"tdx","measurements":[{"name":"worker","mrtd":"` + testMRTD + `","rtmr":[null,"` + testRTMR1 + `","` + testRTMR2 + `",null],"launch_file_digest":"` + strings.Repeat("ab", 48) + `"}]}`
+	c.nodes = tdxNodesJSON(testTDXLaunchDigest)
 	payload, _ := json.Marshal(cdschain.Genesis{
 		Endpoints: []string{"ta.example:8443"}, Members: []string{pubPEM(t, operator)}, OperatorKeys: pubPEM(t, operator),
 		CAKey:    pubPEM(t, c.ca),
@@ -136,24 +141,26 @@ func newLogClusterWithCA(t *testing.T, ca *ecdsa.PrivateKey) *logCluster {
 // serve publishes the chain two entries a page, as a relay may page it.
 func (c *logCluster) serve(t *testing.T) *httptest.Server {
 	t.Helper()
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case published.LogPath:
-			from, _ := strconv.Atoi(r.URL.Query().Get("from"))
-			end := min(len(c.entries), from+2)
-			page := taha.Chain{Entries: []cdschain.Entry{}}
-			if from < end {
-				page.Entries = c.entries[from:end]
-			}
-			_ = json.NewEncoder(w).Encode(page)
-		case published.CAEvidencePath:
-			_ = json.NewEncoder(w).Encode(c.evidence)
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
+	srv := httptest.NewTLSServer(http.HandlerFunc(c.serveLogEndpoint))
 	t.Cleanup(srv.Close)
 	return srv
+}
+
+func (c *logCluster) serveLogEndpoint(w http.ResponseWriter, r *http.Request) {
+	switch r.URL.Path {
+	case published.LogPath:
+		from, _ := strconv.Atoi(r.URL.Query().Get("from"))
+		end := min(len(c.entries), from+2)
+		page := taha.Chain{Entries: []cdschain.Entry{}}
+		if from < end {
+			page.Entries = c.entries[from:end]
+		}
+		_ = json.NewEncoder(w).Encode(page)
+	case published.CAEvidencePath:
+		_ = json.NewEncoder(w).Encode(c.evidence)
+	default:
+		w.WriteHeader(http.StatusNotFound)
+	}
 }
 
 // stubTAEvidence accepts evidence that binds the cluster's CA key at its
@@ -201,6 +208,9 @@ func TestDeriveFromLog(t *testing.T) {
 	}
 	if want := []string{published.PolicyDigest(seed), published.PolicyDigest(c.policy)}; !slices.Equal(got.pinPolicies, want) {
 		t.Errorf("pinned policies %v, want the chain's allowlist and the Trust Authority's seed %v", got.pinPolicies, want)
+	}
+	if got.unmeasuredPolicyHistory {
+		t.Errorf("unmeasuredPolicyHistory = true for TDX nodes, want false")
 	}
 	if len(got.routeDigests) != 1 || got.routeDigests[0] != hex.EncodeToString(route[:]) || got.taImages != "" {
 		t.Errorf("route digests %v, ta images %q; want the chain's route digest and the derived run", got.routeDigests, got.taImages)
@@ -364,6 +374,16 @@ func TestDeriveFromLogRefuses(t *testing.T) {
 			c.entries = c.entries[:1]
 			c.evidence.Head = published.HeadRef{Seq: 0, Hash: c.entries[0].Hash()}
 		}, want: "no nodes entry"},
+		{name: "empty_measurements", edit: func(t *testing.T, c *logCluster) {
+			c.entries = c.entries[:1]
+			c.append(t, cdschain.TypeNodes, cdschain.Nodes{Nodes: `{"schema_version":"2","tee":"sev-snp","measurements":[]}`})
+			c.append(t, cdschain.TypeRoutes, cdschain.Routes{Manifest: c.routes})
+		}, want: "measurements is empty"},
+		{name: "unknown_tee", edit: func(t *testing.T, c *logCluster) {
+			c.entries = c.entries[:1]
+			c.append(t, cdschain.TypeNodes, cdschain.Nodes{Nodes: `{"schema_version":"2","tee":"nitro","measurements":[{"name":"w","measurement":"` + testSNPLaunch + `","launch_file_digest":"` + testSNPLaunchDigest + `"}]}`})
+			c.append(t, cdschain.TypeRoutes, cdschain.Routes{Manifest: c.routes})
+		}, want: "unknown TEE"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -441,4 +461,310 @@ func pubPEM(t *testing.T, k *ecdsa.PrivateKey) string {
 		t.Fatal(err)
 	}
 	return p
+}
+
+const (
+	testSNPLaunch       = "11223344556677889900aabbccddeeff11223344556677889900aabbccddeeff11223344556677889900aabbccddeeff"
+	testSNPLaunchFile   = "schemaVersion: c8s-worker/v1\n"
+	testSNPLaunchDigest = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	testTDXLaunchDigest = "abababababababababababababababababababababababababababababababababababababababababababababababab"
+)
+
+func tdxNodesJSON(launchDigestHex string) string {
+	return `{"schema_version":"2","tee":"tdx","measurements":[{"name":"worker","mrtd":"` + testMRTD + `","rtmr":[null,"` + testRTMR1 + `","` + testRTMR2 + `",null],"launch_file_digest":"` + launchDigestHex + `"}]}`
+}
+
+func snpNodesJSON(binding string) string {
+	return `{"schema_version":"2","tee":"sev-snp","measurements":[{"name":"worker","measurement":"` + testSNPLaunch + `",` + binding + `}]}`
+}
+
+func extendTDXLaunchDigest(launchDigestHex string, policies []string) [48]byte {
+	launchDigest, _ := hex.DecodeString(launchDigestHex)
+	seed := sha512.Sum384(append(make([]byte, sha512.Size384), launchDigest...))
+	return runtimemeasure.FromDigestsSeeded(seed, policies)
+}
+
+func newLogClusterWithNodes(t *testing.T, nodes string) *logCluster {
+	t.Helper()
+	c := newLogCluster(t)
+	policy, _ := testHeldAllowlist(t)
+	c.nodes, c.policy = nodes, policy
+	c.entries = c.entries[:1]
+	c.append(t, cdschain.TypeNodes, cdschain.Nodes{Nodes: c.nodes})
+	c.append(t, cdschain.TypePolicy, cdschain.Policy{Allowlist: c.policy})
+	c.append(t, cdschain.TypeRoutes, cdschain.Routes{Manifest: c.routes})
+	return c
+}
+
+func matchedWorkloadExt(t *testing.T, policy []byte) pkix.Extension {
+	t.Helper()
+	sum := sha256.Sum256(policy)
+	ext, err := armtls.MarshalMatchedWorkloadExtension(&armtls.MatchedWorkload{Name: "api", AllowlistVersion: "1", AllowlistDigest: sum[:]})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ext
+}
+
+func (c *logCluster) routerIdentity(t *testing.T) *endpointIdentity {
+	t.Helper()
+	caCerts, err := certutil.ParsePEMCertificates([]byte(c.caPEM))
+	if err != nil {
+		t.Fatal(err)
+	}
+	leafKey := mustKey(t, elliptic.P256())
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: "router.c8s-system.svc"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		ExtraExtensions: []pkix.Extension{matchedWorkloadExt(t, c.policy)},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, caCerts[0], &leafKey.PublicKey, c.ca)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &endpointIdentity{leaf: leaf, ca: caCerts[0], key: leafKey, chainPEM: string(certutil.EncodeCertPEM(der)) + c.caPEM}
+}
+
+func writeAttestLBResponse(t *testing.T, w http.ResponseWriter, r *http.Request, servingLeaf []byte, id *endpointIdentity, platform string, routeDigest []byte, measured []string) {
+	t.Helper()
+	nonce, err := base64.RawURLEncoding.DecodeString(r.URL.Query().Get("nonce"))
+	if err != nil {
+		http.Error(w, "bad nonce", http.StatusBadRequest)
+		return
+	}
+	transcript, err := overenc.LBTranscriptHash(types.FrontDoorModeTA, nonce, servingLeaf, id.leaf.Raw, id.ca.Raw, routeDigest)
+	if err != nil {
+		t.Error(err)
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"version": types.BindingAttestLB, "platform": platform,
+		"nonce": base64.RawURLEncoding.EncodeToString(nonce), "evidence": map[string]any{"attestation_report": "AAAA"},
+		"front_door_mode": "ta", "ta_cert_pem": id.chainPEM, "identity_proof": id.proofJSON(t, transcript),
+		"measured_policies": measured, "route_digest": hex.EncodeToString(routeDigest),
+	})
+}
+
+func (c *logCluster) serveAttestLB(t *testing.T, platform string, measured []string) *httptest.Server {
+	t.Helper()
+	id := c.routerIdentity(t)
+	routeSum := sha256.Sum256(c.routes)
+	var srv *httptest.Server
+	srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case published.LogPath, published.CAEvidencePath:
+			c.serveLogEndpoint(w, r)
+		case "/.well-known/c8s/attest-lb":
+			writeAttestLBResponse(t, w, r, srv.Certificate().Raw, id, platform, routeSum[:], measured)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func stubVerifyTAAndRouter(t *testing.T, c *logCluster, routerResult *teetypes.VerificationResult, expires *time.Time) {
+	t.Helper()
+	wantTA, _ := published.ReportData("lane", &c.ca.PublicKey, c.evidence.Genesis, c.evidence.Head, c.evidence.IssuedAt)
+	hostData := runtimemeasure.HostData([]byte(c.taLaunch))
+	stubVerifyLocally(t, func(_ context.Context, _ string, _ json.RawMessage, params localverify.Params) (*teetypes.VerificationResult, *time.Time, error) {
+		if string(params.ExpectedReportData) == string(wantTA) {
+			return &teetypes.VerificationResult{SignatureValid: true, Platform: teetypes.PlatformSNP, ReportDataMatch: teetypes.Ptr(true),
+				Claims: teetypes.Claims{LaunchDigest: testutil.TestMeasurement, InitData: hostData[:]}}, nil, nil
+		}
+		return routerResult, expires, nil
+	})
+}
+
+func snpRouterResult(measurement string, initData []byte) *teetypes.VerificationResult {
+	return &teetypes.VerificationResult{
+		SignatureValid: true, Platform: teetypes.PlatformSNP, ReportDataMatch: teetypes.Ptr(true),
+		Claims: teetypes.Claims{LaunchDigest: measurement, InitData: initData, TCB: teetypes.TcbInfo{Type: "Snp"}},
+	}
+}
+
+func tdxRouterResult(rtmr3 [48]byte) (*teetypes.VerificationResult, *time.Time) {
+	exp := time.Now().Add(time.Hour)
+	res := tdxResult(testMRTD, rtmr3Claims(rtmr3))
+	res.TCBStatus = &teetypes.DcapVerificationStatus{TCBStatus: teetypes.TdxUpToDate}
+	return res, &exp
+}
+
+func runFromLogMode(t *testing.T, c *logCluster, url, output string) (int, string, string) {
+	t.Helper()
+	cfg := c.config(t, url, testutil.TestMeasurement)
+	cfg.mode, cfg.output = "attest-lb", output
+	var out, errOut bytes.Buffer
+	return runFromLog(t.Context(), cfg, &out, &errOut), out.String(), errOut.String()
+}
+
+func decodeOutcome(t *testing.T, raw string) Outcome {
+	t.Helper()
+	var oc Outcome
+	if err := json.Unmarshal([]byte(raw), &oc); err != nil {
+		t.Fatalf("decode json: %v\n%s", err, raw)
+	}
+	return oc
+}
+
+func assertSEVSNPPartial(t *testing.T, c *logCluster, url string) {
+	t.Helper()
+	code, text, errText := runFromLogMode(t, c, url, "text")
+	if code != exitPartial || !strings.HasPrefix(text, "~ PARTIALLY VERIFIED") || !strings.Contains(text, "not proven:   "+unmeasuredHistoryNote) {
+		t.Fatalf("text run = %d, out=%q, err=%q; want partial naming the unmeasured policy history", code, text, errText)
+	}
+	code, rawJSON, errText := runFromLogMode(t, c, url, "json")
+	oc := decodeOutcome(t, rawJSON)
+	if code != exitPartial || oc.Verified || !oc.Partial || oc.Error != "" || !slices.Equal(oc.NotProven, []string{unmeasuredHistoryNote}) {
+		t.Fatalf("json run = %d, oc=%+v, err=%q; want partial with only the unmeasured policy history not proven", code, oc, errText)
+	}
+	if slices.ContainsFunc(oc.Warnings, func(w string) bool { return strings.Contains(w, "policy history") }) {
+		t.Fatalf("warnings = %q; want the policy history named only in not_proven", oc.Warnings)
+	}
+}
+
+func TestDeriveFromLogSEVSNP(t *testing.T) {
+	approverJSON, _ := json.Marshal(pubPEM(t, mustKey(t, elliptic.P256())))
+	for _, tc := range []struct{ name, binding string }{
+		{"launch_file_digest", `"launch_file_digest":"` + testSNPLaunchDigest + `"`},
+		{"launch_file", `"launch_file":"` + strings.ReplaceAll(testSNPLaunchFile, "\n", `\n`) + `"`},
+		{"approver_key", `"approver_key":` + string(approverJSON)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newLogClusterWithNodes(t, snpNodesJSON(tc.binding))
+			stubTAEvidence(t, c, c.taLaunch)
+			got, cleanup, err := deriveFromLog(t.Context(), c.config(t, c.serve(t).URL, testutil.TestMeasurement), io.Discard)
+			if cleanup != nil {
+				t.Cleanup(cleanup)
+			}
+			if err != nil {
+				t.Fatalf("deriveFromLog() = %v", err)
+			}
+			if len(got.pinPolicies) != 0 || !got.unmeasuredPolicyHistory {
+				t.Fatalf("pinPolicies = %v, unmeasuredPolicyHistory = %v; want empty and true", got.pinPolicies, got.unmeasuredPolicyHistory)
+			}
+		})
+	}
+}
+
+func TestRunFromLogSEVSNP(t *testing.T) {
+	digest, _ := hex.DecodeString(testSNPLaunchDigest)
+	fileHostData := runtimemeasure.HostData([]byte(testSNPLaunchFile))
+	for _, tc := range []struct {
+		name     string
+		binding  string
+		initData []byte
+	}{
+		{"launch_file_digest", `"launch_file_digest":"` + testSNPLaunchDigest + `"`, digest},
+		{"launch_file", `"launch_file":"` + strings.ReplaceAll(testSNPLaunchFile, "\n", `\n`) + `"`, fileHostData[:]},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newLogClusterWithNodes(t, snpNodesJSON(tc.binding))
+			stubVerifyTAAndRouter(t, c, snpRouterResult(testSNPLaunch, tc.initData), nil)
+			assertSEVSNPPartial(t, c, c.serveAttestLB(t, "snp", nil).URL)
+		})
+	}
+}
+
+func TestRunFromLogSEVSNPFailureStaysFailed(t *testing.T) {
+	digest, _ := hex.DecodeString(testSNPLaunchDigest)
+	for _, tc := range []struct {
+		name, measurement, wantErr string
+		stamped                    []byte
+	}{
+		{"launch_measurement", strings.Repeat("ff", 48), "", nil},
+		{"allowlist_stamp", testSNPLaunch, "allowlist_digest_mismatch", []byte(`{"other":true}`)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newLogClusterWithNodes(t, snpNodesJSON(`"launch_file_digest":"`+testSNPLaunchDigest+`"`))
+			stubVerifyTAAndRouter(t, c, snpRouterResult(tc.measurement, digest), nil)
+			chainPolicy := c.policy
+			if tc.stamped != nil {
+				c.policy = tc.stamped
+			}
+			srv := c.serveAttestLB(t, "snp", nil)
+			c.policy = chainPolicy
+
+			code, text, _ := runFromLogMode(t, c, srv.URL, "text")
+			if code != exitFailed || !strings.HasPrefix(text, "✗ NOT VERIFIED") || strings.Contains(text, unmeasuredHistoryNote) {
+				t.Fatalf("text failed run = %d, out=%q; want exit %d without the policy history note", code, text, exitFailed)
+			}
+			code, rawJSON, _ := runFromLogMode(t, c, srv.URL, "json")
+			oc := decodeOutcome(t, rawJSON)
+			if code != exitFailed || oc.Verified || oc.Partial || !strings.Contains(oc.Error, tc.wantErr) || slices.Contains(oc.NotProven, unmeasuredHistoryNote) {
+				t.Fatalf("json failed run = %d, oc=%+v; want a failed verdict naming %q, not a partial one", code, oc, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestRunFromLogTDXRetention(t *testing.T) {
+	c := newLogClusterWithNodes(t, tdxNodesJSON(testTDXLaunchDigest))
+	allowed := []string{published.PolicyDigest(c.policy)}
+	res, exp := tdxRouterResult(extendTDXLaunchDigest(testTDXLaunchDigest, allowed))
+	stubVerifyTAAndRouter(t, c, res, exp)
+	code, rawJSON, errText := runFromLogMode(t, c, c.serveAttestLB(t, "tdx", allowed).URL, "json")
+	oc := decodeOutcome(t, rawJSON)
+	if code != exitVerified || !oc.Verified || oc.Partial || len(oc.NotProven) != 0 {
+		t.Fatalf("tdx allowed = %d, oc=%+v, err=%q; want verified with nothing not proven", code, oc, errText)
+	}
+	unpinned := []string{testPolicyP}
+	res2, exp2 := tdxRouterResult(extendTDXLaunchDigest(testTDXLaunchDigest, unpinned))
+	stubVerifyTAAndRouter(t, c, res2, exp2)
+	code, rawJSON, _ = runFromLogMode(t, c, c.serveAttestLB(t, "tdx", unpinned).URL, "json")
+	oc = decodeOutcome(t, rawJSON)
+	if code != exitFailed || !strings.Contains(oc.Error, "policy_history_not_pinned") {
+		t.Fatalf("tdx unpinned = %d, oc=%+v; want policy_history_not_pinned", code, oc)
+	}
+}
+
+func TestRunFromLogSEVSNPFailClosed(t *testing.T) {
+	c := newLogClusterWithNodes(t, snpNodesJSON(`"launch_file_digest":"`+testSNPLaunchDigest+`"`))
+	t.Run("snp_nodes_against_tdx_evidence", func(t *testing.T) {
+		res, exp := tdxRouterResult([48]byte{})
+		stubVerifyTAAndRouter(t, c, res, exp)
+		code, rawJSON, _ := runFromLogMode(t, c, c.serveAttestLB(t, "tdx", nil).URL, "json")
+		oc := decodeOutcome(t, rawJSON)
+		if code != exitFailed || oc.Partial || !strings.Contains(oc.Error, `is for "sev-snp" but the evidence platform is "tdx"`) || slices.Contains(oc.NotProven, unmeasuredHistoryNote) {
+			t.Fatalf("snp nodes vs tdx = %d, oc=%+v; want a failed platform mismatch, not a partial verdict", code, oc)
+		}
+	})
+	t.Run("fetch_allowlists_refused_on_snp", func(t *testing.T) {
+		stubTAEvidence(t, c, c.taLaunch)
+		cfg := c.config(t, c.serve(t).URL, testutil.TestMeasurement)
+		cfg.mode, cfg.fetchAllowlists = "attest-lb", t.TempDir()
+		var out, errOut bytes.Buffer
+		if code := runFromLog(t.Context(), cfg, &out, &errOut); code != exitUsage || !strings.Contains(errOut.String(), "--fetch-allowlists requires") {
+			t.Fatalf("fetch-allowlists on snp = %d, err=%q; want exitUsage naming --fetch-allowlists", code, errOut.String())
+		}
+	})
+}
+
+func TestDemoteUnmeasuredHistory(t *testing.T) {
+	snp := config{unmeasuredPolicyHistory: true}
+	for _, tc := range []struct {
+		name      string
+		cfg       config
+		in        Outcome
+		wantExit  int
+		wantNotes []string
+	}{
+		{"verified_snp", snp, Outcome{Verified: true}, exitPartial, []string{unmeasuredHistoryNote}},
+		{"partial_snp", snp, Outcome{Partial: true, NotProven: []string{"x"}}, exitPartial, []string{"x", unmeasuredHistoryNote}},
+		{"failed_snp", snp, Outcome{Error: "e"}, exitFailed, nil},
+		{"verified_tdx", config{}, Outcome{Verified: true}, exitVerified, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			oc := tc.in
+			demoteUnmeasuredHistory(&oc, tc.cfg)
+			if got := verdictExitCode(oc); got != tc.wantExit || !slices.Equal(oc.NotProven, tc.wantNotes) || oc.Error != tc.in.Error {
+				t.Fatalf("exit %d, outcome %+v; want exit %d, not proven %q", got, oc, tc.wantExit, tc.wantNotes)
+			}
+		})
+	}
 }
