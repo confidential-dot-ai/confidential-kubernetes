@@ -356,7 +356,8 @@ age from the handshake; such a sender discards the session at most
 `session_max_age` after it received it
 ([routes-evidence.md](routes-evidence.md#the-attest-pq-tunnel)).
 To give senders nothing secret, ask the handshake for the replica's router key
-with `"router_key": true`, verify its proof over the transcript you verified,
+with `"router_key": true`. The transcript then commits the key, so verify the
+evidence over the transcript with the bundle's key, then its proof over it,
 and publish the key ID, the encapsulation key and the digests you verified as
 a key record that expires within an hour. Senders seal each request to that
 key and name those digests

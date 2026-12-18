@@ -9,6 +9,14 @@ changes from the commit history between their tags.
 
 ## [Unreleased]
 
+### Changed
+- Wire change: when an attest-pq request asks for the router key, the
+  handshake's transcript, and so its report data, also commits the key ID and
+  encapsulation key
+  ([docs/routes-evidence.md](docs/routes-evidence.md#transcripts)). A
+  handshake without `router_key` is unchanged. A client that asks for the
+  router key needs a c8s-verify-js release with the same rule.
+
 ### Fixed
 - The cloud chart refuses `router.tunnel` limits under which `ta-attest`
   exits at start (`clientRate * 300 + clientBurst` over 2097152, or

@@ -213,9 +213,10 @@ build, which `c8s measurements derive` turns into a measurements config
   to a router key encapsulates anew, and the key's one replay window refuses
   its ciphertext and request ID together a second time, and a timestamp a
   whole window behind the key's clock, which a wall clock set back after the
-  key was generated does not set back. A key record holds only public
-  values; a party that can change it can substitute its own key, so the store
-  needs integrity
+  key was generated does not set back. The handshake's report data commits
+  the router key, so the evidence vouches for the key the bundle carries. A
+  key record holds only public values; a party that can change it can
+  substitute its own key, so the store needs integrity
   ([routes-evidence.md](routes-evidence.md#send-without-a-session-the-router-key)).
 - **Make a holder retry a request that ran**: once a request authenticates,
   every answer, a refusal included, is sealed under its response key, so the
