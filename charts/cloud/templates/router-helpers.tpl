@@ -55,6 +55,11 @@
      and /tunnel to it. */}}
 {{- define "router.taAttestArgs" -}}
 {{- $ta := .Values.ta | default dict -}}
+{{- /* ta-attest exits at start over this bound, so that one client cannot fill the router key's replay window alone. */ -}}
+{{- $keyIDs := addf (ceil (mulf .Values.router.tunnel.clientRate 300)) .Values.router.tunnel.clientBurst -}}
+{{- if gt $keyIDs 2097152.0 -}}
+{{- fail (printf "router.tunnel: clientRate * 300 + clientBurst is %.0f, over the 2097152 ta-attest accepts" $keyIDs) -}}
+{{- end -}}
 {{- $args := list
   "ta-attest"
   "--host=127.0.0.1"
