@@ -89,7 +89,9 @@ func (c nodeCVM) gateStart(ctx context.Context, pod *api.PodSandbox, ctr *api.Co
 		return "", nil
 	}
 	launch := c.p.observedLaunch(ctx, c.p.observeContainer(ctx, pod, ctr, imageRef))
-	return "", c.p.mesh.requireFinalPeerWorkloads(pod, ctr, c.p.roleOf(launch))
+	role := c.p.roleOf(launch)
+	enforcesPeers := role == allowlist.RoleMesh && c.p.enforcesPeerPolicy(c.p.policy.current(), launch)
+	return "", c.p.mesh.requireFinalPeerWorkloads(pod, ctr, role, enforcesPeers)
 }
 
 func (nodeCVM) finishStart(context.Context, *api.PodSandbox, *api.Container, string) error {

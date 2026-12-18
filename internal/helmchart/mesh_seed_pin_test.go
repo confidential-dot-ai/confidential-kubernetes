@@ -154,6 +154,19 @@ func TestChartSeedPinsTheMeshEndpointLaunch(t *testing.T) {
 		})
 	}
 
+	// A peer requirement needs an endpoint a declaration naming the variable
+	// admits: this release's seed names it, the component set built from the
+	// measured template does not.
+	for _, name := range []string{"a peer policy", "probes and a peer policy"} {
+		launch := injectedMeshLaunch(t, meshApps()[name])
+		if !seed.NamesEnv(launch, workloadclaims.MeshPeerWorkloadsEnv) {
+			t.Errorf("the seed admits the endpoint injected with %s without naming %s", name, workloadclaims.MeshPeerWorkloadsEnv)
+		}
+		if measured.NamesEnv(launch, workloadclaims.MeshPeerWorkloadsEnv) {
+			t.Errorf("the measured template names %s, so it no longer tells an earlier release's endpoint apart", workloadclaims.MeshPeerWorkloadsEnv)
+		}
+	}
+
 	// The node grants the mesh role from the rendered base alone, so every
 	// environment injection gives the endpoint must resolve to it.
 	base := bootConfigFromInstaller(t, out, "c8s-nri-image-policy-worker").Allowlist.Base

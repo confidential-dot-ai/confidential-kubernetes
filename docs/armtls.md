@@ -237,11 +237,11 @@ value does not remove the application's requirement. The node refuses:
   application requires peers;
 - a container whose value is malformed, duplicated, or differs from the
   endpoint's;
-- a non-empty value behind an endpoint whose mesh role comes neither from the
-  node's measured base nor from an allowlist declaration naming the variable.
-  An earlier release's endpoint ignores the variable, and its component set
-  grants the role without naming it, so it cannot serve such a pod during an
-  upgrade;
+- a non-empty value behind an endpoint that no allowlist declaration naming the
+  variable admits, as this release's seed does, and that, on a Pod CVM, the
+  image's measured base does not grant the mesh role. An earlier release's
+  endpoint ignores the variable, and neither its seed nor its component set
+  names it, so it cannot serve such a pod during an upgrade;
 - the recovery of a running sandbox holding such a container, for the sandbox's
   life.
 

@@ -243,12 +243,12 @@ func (i *Index) BindsRoleMounts(r RunningContainer, role string) bool {
 	return false
 }
 
-// RoleNamesEnv reports whether a declaration granting r the role names the
-// environment variable name in its env policy. A release's role entries name
-// only the variables its images read, so an entry naming a variable is one
-// whose image was built knowing it.
-func (i *Index) RoleNamesEnv(r RunningContainer, role, name string) bool {
-	if i == nil || role == noRole {
+// NamesEnv reports whether a declaration admitting r names the environment
+// variable name in its env policy. A release's entries name only the
+// variables its images read, so an entry naming a variable is one whose image
+// was built knowing it.
+func (i *Index) NamesEnv(r RunningContainer, name string) bool {
+	if i == nil {
 		return false
 	}
 	d, err := types.ParseDigest(r.Digest)
@@ -257,7 +257,7 @@ func (i *Index) RoleNamesEnv(r RunningContainer, role, name string) bool {
 	}
 	r.Digest = d.String()
 	for _, c := range i.byDigest[r.Digest] {
-		if c.Role == role && c.Env.names(name) && c.admits(r) {
+		if c.Env.names(name) && c.admits(r) {
 			return true
 		}
 	}

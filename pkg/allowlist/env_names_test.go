@@ -2,7 +2,7 @@ package allowlist
 
 import "testing"
 
-func TestRoleNamesEnv(t *testing.T) {
+func TestNamesEnv(t *testing.T) {
 	const digest = "sha256:00000000000000000000000000000000000000000000000000000000000000a1"
 	env, err := ObserveLaunchEnv([]string{"NAMED=1"})
 	if err != nil {
@@ -22,7 +22,7 @@ func TestRoleNamesEnv(t *testing.T) {
 		{name: "any", env: EnvPolicy{Policy: PolicyAny}, role: RoleMesh},
 		{name: "exact", env: EnvPolicy{Policy: PolicyExact, Values: map[string]string{"NAMED": "1"}}, role: RoleMesh, want: true},
 		{name: "match", env: EnvPolicy{Policy: PolicyMatch, Variables: map[string]EnvMatcher{"NAMED": present}}, role: RoleMesh, want: true},
-		{name: "another role", env: EnvPolicy{Policy: PolicyExact, Values: map[string]string{"NAMED": "1"}}, role: RoleCredentials},
+		{name: "no role", env: EnvPolicy{Policy: PolicyExact, Values: map[string]string{"NAMED": "1"}}, want: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			al := &Allowlist{Workloads: map[string]Workload{"entry": {Containers: []Container{{
@@ -33,15 +33,15 @@ func TestRoleNamesEnv(t *testing.T) {
 				Mounts:  MountPolicy{Policy: PolicyAny},
 				Env:     tc.env,
 			}}}}}
-			if got := al.BuildIndex().RoleNamesEnv(launch, RoleMesh, "NAMED"); got != tc.want {
-				t.Errorf("RoleNamesEnv = %v, want %v", got, tc.want)
+			if got := al.BuildIndex().NamesEnv(launch, "NAMED"); got != tc.want {
+				t.Errorf("NamesEnv = %v, want %v", got, tc.want)
 			}
 		})
 	}
-	if (*Index)(nil).RoleNamesEnv(launch, RoleMesh, "NAMED") {
+	if (*Index)(nil).NamesEnv(launch, "NAMED") {
 		t.Error("a nil index names the variable")
 	}
-	if (&Allowlist{}).BuildIndex().RoleNamesEnv(RunningContainer{Digest: "bad"}, RoleMesh, "NAMED") {
+	if (&Allowlist{}).BuildIndex().NamesEnv(RunningContainer{Digest: "bad"}, "NAMED") {
 		t.Error("an unparsable digest names the variable")
 	}
 }

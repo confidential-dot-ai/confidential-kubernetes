@@ -56,6 +56,13 @@ func TestPeerRequirementNeedsAnEndpointThatEnforcesIt(t *testing.T) {
 	if err := state.requirePeerWorkloads(gatedContainer{peerWorkloads: "worker"}); err == nil {
 		t.Error("an application requiring peers was admitted behind an endpoint not known to enforce them")
 	}
+	enforcing := legacy
+	enforcing.enforcesPeers = true
+	replaced := &protectedPod{}
+	replaced.recordLaunch(enforcing)
+	if err := replaced.requirePeerWorkloads(legacy); err == nil {
+		t.Error("an endpoint not known to enforce peers replaced one that is")
+	}
 	unrestricted := &protectedPod{}
 	unrestricted.recordLaunch(gatedContainer{role: allowlist.RoleMesh, digest: "digest", argv: []string{"mesh"}})
 	if err := unrestricted.requirePeerWorkloads(gatedContainer{}); err != nil {
@@ -116,7 +123,8 @@ func TestFinalMeshEnvironmentCannotDowngradeValidatedRequirement(t *testing.T) {
 	pod := meshPod("default", "pod", testNetNS)
 	gate, state := gateWithPod(pod)
 	state.recordLaunch(gatedContainer{role: allowlist.RoleMesh, peerWorkloads: "worker", enforcesPeers: true})
-	p := newTestPlugin(&config{Allowlist: allowlistConfig{Base: roleBase(t, pushDigestA, allowlist.RoleMesh, []string{"mesh"})}})
+	base := roleBase(t, pushDigestA, allowlist.RoleMesh, []string{"mesh"})
+	p := newTestPlugin(&config{Allowlist: allowlistConfig{Base: base}})
 	p.mesh = gate
 	endpoint := makeCtrWithImageArgs(pod.GetId(), "mesh", "registry/repo@"+pushDigestA, []string{"mesh"})
 	for _, env := range [][]string{nil, {workloadclaims.MeshPeerWorkloadsEnv + "="}, {workloadclaims.MeshPeerWorkloadsEnv + "=other"}} {
@@ -126,6 +134,14 @@ func TestFinalMeshEnvironmentCannotDowngradeValidatedRequirement(t *testing.T) {
 		}
 	}
 	endpoint.Env = []string{workloadclaims.MeshPeerWorkloadsEnv + "=worker"}
+	if _, err := p.cvm().gateStart(t.Context(), pod, endpoint, "registry/repo@"+pushDigestA); err == nil {
+		t.Fatal("an endpoint no declaration naming the variable admits started with a peer requirement")
+	}
+	entry := base.Workloads["role-entry"]
+	entry.Containers[0].Env = envPolicy(t, `{"policy":"match","variables":{"`+workloadclaims.MeshPeerWorkloadsEnv+`":{"present":true}}}`)
+	base.Workloads["role-entry"] = entry
+	p = newTestPlugin(&config{Allowlist: allowlistConfig{Base: base}})
+	p.mesh = gate
 	if _, err := p.cvm().gateStart(t.Context(), pod, endpoint, "registry/repo@"+pushDigestA); err != nil {
 		t.Fatal(err)
 	}

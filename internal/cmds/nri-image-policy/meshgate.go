@@ -855,6 +855,11 @@ func (s *protectedPod) requirePeerWorkloads(launch gatedContainer) error {
 	if launch.role != allowlist.RoleMesh && launch.peerWorkloads == "" {
 		return nil
 	}
+	if launch.role == allowlist.RoleMesh {
+		if err := requireEnforcesPeers(launch.peerWorkloads, launch.enforcesPeers); err != nil {
+			return err
+		}
+	}
 	for _, admitted := range s.roleLaunches {
 		if admitted.role == allowlist.RoleMesh {
 			if admitted.peerWorkloads != launch.peerWorkloads {
@@ -864,7 +869,7 @@ func (s *protectedPod) requirePeerWorkloads(launch gatedContainer) error {
 		}
 	}
 	if launch.role == allowlist.RoleMesh {
-		return requireEnforcesPeers(launch.peerWorkloads, launch.enforcesPeers)
+		return nil
 	}
 	return errors.New("workload requires peer authorization but no mesh endpoint was admitted")
 }
@@ -873,12 +878,12 @@ func requireEnforcesPeers(peerWorkloads string, enforces bool) error {
 	if peerWorkloads == "" || enforces {
 		return nil
 	}
-	return fmt.Errorf("the mesh endpoint's role comes from no declaration naming %s, so it may be a release that ignores it", workloadclaims.MeshPeerWorkloadsEnv)
+	return fmt.Errorf("no declaration naming %s admits the mesh endpoint, so it may be a release that ignores it", workloadclaims.MeshPeerWorkloadsEnv)
 }
 
 // requireFinalPeerWorkloads rechecks the runtime's final OCI environment at
 // start: adjustment validation precedes deferred runtime transformations.
-func (g *meshGate) requireFinalPeerWorkloads(pod *api.PodSandbox, ctr *api.Container, role string) error {
+func (g *meshGate) requireFinalPeerWorkloads(pod *api.PodSandbox, ctr *api.Container, role string, enforcesPeers bool) error {
 	if !g.hosts(pod) {
 		return nil
 	}
@@ -895,7 +900,7 @@ func (g *meshGate) requireFinalPeerWorkloads(pod *api.PodSandbox, ctr *api.Conta
 		}
 		return err
 	}
-	return state.requirePeerWorkloads(gatedContainer{role: role, peerWorkloads: value})
+	return state.requirePeerWorkloads(gatedContainer{role: role, peerWorkloads: value, enforcesPeers: enforcesPeers})
 }
 
 // requireRoleOnlyPod requires a pod of the router's namespace to hold role
