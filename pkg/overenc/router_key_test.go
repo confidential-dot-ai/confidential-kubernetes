@@ -288,8 +288,9 @@ func TestRouterKeyInputLengths(t *testing.T) {
 // routerKeyVectors pins a router key from a seed, one key request and its
 // response, the key statement and inputs that must fail. router_key_commit is
 // the report data of the attest_pq_handshake_vectors.json handshake had it
-// asked for the router key of routerKeyCommitInputs, plain_report_data the
-// report data it has. c8s-verify-js consumes the identical file.
+// asked for the router key of routerKeyCommitInputs,
+// transcript_without_router_key the report data it has. c8s-verify-js
+// consumes the identical file.
 type routerKeyVectors struct {
 	Description      string        `json:"description"`
 	Seed             string        `json:"seed_hex"`
@@ -297,6 +298,8 @@ type routerKeyVectors struct {
 	EncapsulationKey string        `json:"xwing_ek_hex"`
 	TranscriptHash   string        `json:"transcript_hash_hex"`
 	KeyStatement     string        `json:"key_statement_hex"`
+	RouterKeyCommit  string        `json:"router_key_commit"`
+	WithoutRouterKey string        `json:"transcript_without_router_key"`
 	Ciphertext       string        `json:"xwing_ct_hex"`
 	SharedSecret     string        `json:"shared_secret_hex"`
 	RequestSecret    string        `json:"request_secret_hex"`
@@ -312,8 +315,6 @@ type routerKeyVectors struct {
 	HeadPlaintext    string        `json:"head_plaintext_hex"`
 	BodyPlaintext    string        `json:"body_plaintext_hex"`
 	ResponseBody     string        `json:"response_body_hex"`
-	RouterKeyCommit  string        `json:"router_key_commit"`
-	PlainReportData  string        `json:"plain_report_data"`
 	InvalidCases     []invalidCase `json:"invalid_cases"`
 }
 
@@ -469,6 +470,8 @@ func buildRouterKeyVectors(t *testing.T) routerKeyVectors {
 		EncapsulationKey: hex.EncodeToString(key.ek),
 		TranscriptHash:   hex.EncodeToString(th),
 		KeyStatement:     hex.EncodeToString(statement),
+		RouterKeyCommit:  hex.EncodeToString(commit),
+		WithoutRouterKey: hex.EncodeToString(plain),
 		Ciphertext:       hex.EncodeToString(ct),
 		SharedSecret:     hex.EncodeToString(ss),
 		RequestSecret:    hex.EncodeToString(requestSecret),
@@ -484,8 +487,6 @@ func buildRouterKeyVectors(t *testing.T) routerKeyVectors {
 		HeadPlaintext:    hex.EncodeToString(b.encode(head)),
 		BodyPlaintext:    hex.EncodeToString(event),
 		ResponseBody:     hex.EncodeToString(wire.Bytes()),
-		RouterKeyCommit:  hex.EncodeToString(commit),
-		PlainReportData:  hex.EncodeToString(plain),
 		InvalidCases: []invalidCase{
 			{
 				Name:        "short_body",
