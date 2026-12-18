@@ -442,17 +442,20 @@ func TestKeyRequestRefusals(t *testing.T) {
 
 // TestKeyRequestTimestamps: on a key that has accepted nothing, so that no
 // newer accepted timestamp refuses it, a request the replay window or more
-// behind the router's clock is request_expired, and one beyond the clock lead
-// is clock_skew. Neither is recorded.
+// behind the key's clock is request_expired, also when the wall clock was set
+// back to the sealing time, and one beyond the clock lead is clock_skew.
+// Neither is recorded.
 func TestKeyRequestTimestamps(t *testing.T) {
 	const margin = 5 * time.Second
 	tests := []struct {
-		name string
-		move time.Duration // of the router's clock, after sealing
-		code string
+		name    string
+		elapsed time.Duration // monotonic time on the router, after sealing
+		wall    time.Duration // move of the router's wall clock, after sealing
+		code    string
 	}{
-		{"the window behind the router's clock", overenc.ReplayWindowSeconds*time.Second + margin, types.ErrorCodeRequestExpired},
-		{"beyond the clock lead", -(overenc.MaxClockAheadSeconds*time.Second + margin), types.ErrorCodeClockSkew},
+		{"the window behind the router's clock", overenc.ReplayWindowSeconds*time.Second + margin, overenc.ReplayWindowSeconds*time.Second + margin, types.ErrorCodeRequestExpired},
+		{"the window elapsed, the wall clock set back", overenc.ReplayWindowSeconds*time.Second + margin, 0, types.ErrorCodeRequestExpired},
+		{"beyond the clock lead", -(overenc.MaxClockAheadSeconds*time.Second + margin), -(overenc.MaxClockAheadSeconds*time.Second + margin), types.ErrorCodeClockSkew},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -460,8 +463,10 @@ func TestKeyRequestTimestamps(t *testing.T) {
 			rs.apply(t, 1, time.Hour)
 			record := fetchKeyRecord(t, rs.ts.URL)
 			sealed := sealKey(t, record, keyGet(rs.state.Current().Signed.Digest(), stampDigest))
-			moved := time.Now().Add(tt.move)
+			moved := time.Now().Add(tt.wall)
 			rs.srv.now = func() time.Time { return moved }
+			since := rs.srv.routerKey.since
+			rs.srv.routerKey.since = func() time.Duration { return since() + tt.elapsed }
 			rs.requireRefused(t, record.id, tt.name, sealed, tt.code)
 			if kept := rs.srv.keyReplayLen(); kept != 0 {
 				t.Fatalf("replay IDs after %s = %d, want 0", tt.name, kept)

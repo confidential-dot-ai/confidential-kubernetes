@@ -208,7 +208,7 @@ seals itself when it cannot route a request, keep the response form.
 | 401 | `channel_error` | | The session ended after the request authenticated: attest again. |
 | 400 | `request_replayed` | | An earlier copy of this request was accepted; its response is lost. |
 | 400 | `request_expired` | | The timestamp trails the window. Says nothing about an earlier copy. |
-| 400 | `clock_skew` | `time`: the router's clock in Unix seconds | The timestamp leads the router's clock. |
+| 400 | `clock_skew` | `time`: the router's clock in Unix seconds, for a key request the key's | The timestamp leads that clock. |
 | 503 | `tunnel_busy` | | The session, or the router key, remembers as many request IDs as it may; or the replica does, and the session's client holds its share of them or no other client holds more than its share. Back off and retry. |
 | 503 | `route_digest_changed` | `route_digest`: the applied route digest | The request holds to another route digest. A following session stays; a strict one has ended; a key request ends nothing. |
 | 503 | `router_digest_changed` | `ta_cert_pem`: the router's mesh leaf and mesh CA, as in the bundle | The request holds to another router digest. A following session stays; a strict one has ended; a key request ends nothing. |
@@ -352,19 +352,28 @@ The router checks a key request as a session's, with these differences:
   from the ciphertext and the request ID, so a party that copies another
   sender's request ID cannot have that sender's request refused as a replay.
   It also refuses with `request_expired` a timestamp 120 seconds or more
-  behind the router's clock, since no session lifetime bounds how late the host
-  can deliver a kept request. Senders' clocks must agree with the router's
-  within the replay check's bounds.
+  behind the key's clock, since no session lifetime bounds how late the host
+  can deliver a kept request. The key's clock is the router's wall clock when
+  the key was generated plus the time its monotonic clock counted since, so
+  setting the wall clock back later does not reopen the window. Senders' clocks
+  must agree with the key's within the replay check's bounds. The bound is in
+  the replica's own time: time the host keeps the replica paused with its
+  clocks stopped does not count, and a wall clock set X seconds behind when
+  the key was generated lets a kept request arrive up to X + 120 seconds after
+  it was sealed. While X is over 60, every request a sender seals then gets
+  `clock_skew`, whose `time` is the key's clock.
 - The window holds about 480 000 request IDs, eight times what one client
   address at its key request rate can make it keep, and refuses more with
   `tunnel_busy`. Anyone can send key requests, so anyone can fill it: that
   costs liveness, never a replay.
-- The window never lowers the highest timestamp it accepted. A host that runs
-  the router's clock ahead can have it accept a key request stamped that far
-  ahead, which anyone can send. Once the clock is back, every sender gets
-  `request_expired` until its clock comes within 120 seconds of that
-  timestamp, or the replica restarts: that too costs liveness, never a
-  replay.
+- The window never lowers the highest timestamp it accepted, and the key's
+  clock does not follow a wall clock corrected after the key was generated. A
+  host that set the router's wall clock ahead when the key was generated keeps
+  the key's clock that far ahead until the replica restarts, and the window
+  can then accept a key request stamped up to 60 seconds ahead of it, which
+  anyone can send. Every sender gets `request_expired` while the key's clock,
+  or that timestamp, leads its own clock by 120 seconds or more: that too
+  costs liveness, never a replay.
 - The router routes a key request only when the applied route digest and its
   current router digest are among those the request names, compared as for a
   following session's request that names both. A digest refusal ends nothing;

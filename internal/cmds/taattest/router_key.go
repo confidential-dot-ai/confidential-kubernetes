@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"net/http"
 	"sync"
+	"time"
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/routing"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/overenc"
@@ -29,6 +30,11 @@ const (
 type routerKey struct {
 	id  string // base64url, as X-C8s-Session carries it
 	key *overenc.RouterKey
+	// born is the wall time at generation and since the monotonic time
+	// elapsed since: together the key's clock, which a host that sets the
+	// wall clock back cannot set back.
+	born  time.Time
+	since func() time.Duration
 
 	mu      sync.Mutex
 	replay  *overenc.ReplayWindow
@@ -40,11 +46,19 @@ func newRouterKey(keyID []byte) *routerKey {
 	if err != nil {
 		panic("taattest: " + err.Error()) // crypto/rand does not fail
 	}
+	born := time.Now()
 	return &routerKey{
 		id:     base64.RawURLEncoding.EncodeToString(keyID),
 		key:    key,
+		born:   born,
+		since:  func() time.Duration { return time.Since(born) },
 		replay: overenc.NewKeyReplayWindow(maxKeyReplayIDs),
 	}
+}
+
+// clock is the key's service clock in Unix seconds.
+func (k *routerKey) clock() uint64 {
+	return uint64(max(k.born.Add(k.since()).Unix(), 0))
 }
 
 // names reports whether id is this replica's key ID while it holds the key.
@@ -154,7 +168,7 @@ func (s *Server) routeKeyRequest(r *http.Request, req overenc.KeyRequest) (routi
 	if err != nil {
 		return routing.TunnelResponse{}, &types.TunnelRefusal{Status: http.StatusBadRequest, Code: types.ErrorCodeChannelError}
 	}
-	clock := uint64(max(s.now().Unix(), 0))
+	clock := s.routerKey.clock()
 	if refusal := acceptRefusal(s.routerKey.accept(req, clock), clock); refusal != nil {
 		return routing.TunnelResponse{}, refusal
 	}

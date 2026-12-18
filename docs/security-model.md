@@ -208,7 +208,8 @@ build, which `c8s measurements derive` turns into a measurements config
 - **Replay a key request, or read one from the key record**: a request sealed
   to a router key encapsulates anew, and the key's one replay window refuses
   its ciphertext and request ID together a second time, and a timestamp a
-  whole window behind the router's clock. A key record holds only public
+  whole window behind the key's clock, which a wall clock set back after the
+  key was generated does not set back. A key record holds only public
   values; a party that can change it can substitute its own key, so the store
   needs integrity
   ([routes-evidence.md](routes-evidence.md#send-without-a-session-the-router-key)).
