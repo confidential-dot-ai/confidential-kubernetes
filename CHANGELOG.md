@@ -9,6 +9,17 @@ changes from the commit history between their tags.
 
 ## [Unreleased]
 
+### Added
+- The router's nginx serves `stub_status` on `127.0.0.1:8804`, a loopback
+  listener no pod port or Service reaches, so a scraper inside the router pod
+  can read its connection counts. This changes the worker image's measured
+  nginx configuration.
+- ta-attest counts its tunnel traffic against the tunnel's limits: requests
+  in flight and refusals by path and reason, the tunnel budget, replay window
+  occupancy and router key decapsulations. No label names anything a request
+  carries. No listener serves them yet
+  ([docs/routes-evidence.md](docs/routes-evidence.md#tunnel-metrics)).
+
 ### Fixed
 - The cloud chart refuses `router.tunnel` limits under which `ta-attest`
   exits at start (`clientRate * 300 + clientBurst` over 2097152, or
