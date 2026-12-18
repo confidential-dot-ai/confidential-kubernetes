@@ -398,6 +398,8 @@ const (
 	replayIDBytes      = 64
 	replayWindowBudget = 32 << 20
 	replayPoolBudget   = 256 << 20
+	// The router key's window adds at most as much again.
+	replayIDsBudget = 512 << 20
 )
 
 // TestStoresStayInsideTheirMemoryBudget pins the ceiling from above. A store
@@ -415,6 +417,12 @@ func TestStoresStayInsideTheirMemoryBudget(t *testing.T) {
 	}
 	if cost := maxReplayIDsTotal * replayIDBytes; cost > replayPoolBudget {
 		t.Fatalf("the replay windows may cost %d bytes, over their budget of %d", cost, replayPoolBudget)
+	}
+	if cost := (maxReplayIDsTotal + maxKeyReplayIDs) * replayIDBytes; cost > replayIDsBudget {
+		t.Fatalf("the replay windows and the router key's may cost %d bytes, over their budget of %d", cost, replayIDsBudget)
+	}
+	if ids := keyReplayIDsPerClient(defaultClientRate, defaultClientBurst); ids*2 > maxKeyReplayIDs {
+		t.Fatalf("one client at the default limits keeps %.0f IDs in the router key's window of %d, over half of it", ids, maxKeyReplayIDs)
 	}
 	// And no single client may hold more than an eighth of the pool, however
 	// generous the per-client tier is to a crowd behind one address.

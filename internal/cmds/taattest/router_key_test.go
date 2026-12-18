@@ -16,6 +16,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -607,22 +608,39 @@ func TestKeyRequestIsRelayedToItsOwner(t *testing.T) {
 	}
 }
 
-// TestKeyRequestsShareTheirClientsSessionBucket: the key ID is never a live
+// TestKeyRequestsDrawOnTheirClientsRateAlone: a key request belongs to no
 // session, so the key's owner charges a client's key requests, direct or
-// relayed, to that client's one bucket in the session limiter.
-func TestKeyRequestsShareTheirClientsSessionBucket(t *testing.T) {
+// relayed, to that client's bucket in the client limiter and never to the
+// session limiter; another client keeps its own bucket.
+func TestKeyRequestsDrawOnTheirClientsRateAlone(t *testing.T) {
+	const burst = 3
 	n := newRelayNet()
 	owner := newTunedReplica(t, n, "192.0.2.1", noBackend(t), func(s *Server) {
-		s.sessionLimiter = newLimiter(rate.Every(time.Hour), 2, 16)
+		s.clientLimiter = newLimiter(rate.Every(time.Hour), burst, 16)
+		s.sessionLimiter = newLimiter(rate.Every(time.Hour), 1, 16)
 	})
 	other := newReplica(t, n, "192.0.2.2", noBackend(t))
 	other.awaitRefresh(t)
 	id := owner.srv.routerKey.id
-	for _, want := range []int{http.StatusBadRequest, http.StatusTooManyRequests} {
-		for name, base := range map[string]string{"direct": owner.public.URL, "relayed": other.public.URL} {
-			if resp := postAs(context.Background(), t, base, id, []byte("not a key request")); resp.StatusCode != want {
-				t.Fatalf("%s key request = HTTP %d, want %d", name, resp.StatusCode, want)
-			}
+	bases := []struct{ name, url string }{{"direct", owner.public.URL}, {"relayed", other.public.URL}}
+	post := func(client string, i int) int {
+		base := bases[i%len(bases)]
+		resp := postFrom(context.Background(), t, base.url, id, client, []byte("not a key request"))
+		return resp.StatusCode
+	}
+	for i := range burst {
+		if code := post(tunnelClientIP, i); code != http.StatusBadRequest {
+			t.Fatalf("key request %d of the client's burst of %d = HTTP %d, want 400", i, burst, code)
+		}
+	}
+	for i := range 2 {
+		if code := post(tunnelClientIP, i); code != http.StatusTooManyRequests {
+			t.Fatalf("%s key request past the client's burst = HTTP %d, want 429", bases[i].name, code)
+		}
+	}
+	for i := range 2 {
+		if code := post("198.51.100.9", i); code != http.StatusBadRequest {
+			t.Fatalf("%s key request from another client = HTTP %d, want 400", bases[i].name, code)
 		}
 	}
 }
@@ -674,20 +692,22 @@ func TestRouterKeyErasedOnStop(t *testing.T) {
 	requireUnsealed(t, "a key request after stop", postTunnelBody(t, ts.URL, record.id, body), http.StatusUnauthorized, types.ErrorCodeChannelError)
 }
 
-// TestKeyReplayBound: one client at its key request rate, stamping each request to
-// keep every ID it adds for as long as the rules allow, never fills the
-// router key's window; and a full window refuses sealed with tunnel_busy and
-// records nothing.
+// TestKeyReplayBound: one client at its configured rate, stamping each request
+// to keep every ID it adds for as long as the rules allow, fills
+// 1/keyWindowClients of the router key's window, which is capped however
+// generous the client limits are; and a full window refuses sealed with
+// tunnel_busy and records nothing.
 func TestKeyReplayBound(t *testing.T) {
-	window := overenc.NewKeyReplayWindow(maxKeyReplayIDs)
+	const limit, burst = 10, 5
+	window := NewServer(Config{ClientRate: limit, ClientBurst: burst}).routerKey.replay
 	newest := uint64(overenc.MaxClockAheadSeconds + overenc.ReplayWindowSeconds - 1) // the first ID stays while high is at most this
 	added := 0
 	var id overenc.RequestID
 	// The clock floor admits newest until the clock leads it by a window.
 	for second := uint64(0); second < newest+overenc.ReplayWindowSeconds; second++ {
-		requests := sessionRateLimit
+		requests := limit
 		if second == 0 {
-			requests += sessionRateBurst
+			requests += burst
 		}
 		for range requests {
 			binary.BigEndian.PutUint64(id[:], uint64(added))
@@ -697,9 +717,28 @@ func TestKeyReplayBound(t *testing.T) {
 			added++
 		}
 	}
-	if window.Len() != added || added != int(newest+overenc.ReplayWindowSeconds)*sessionRateLimit+sessionRateBurst ||
-		added > keyReplayIDsPerClient || keyReplayIDsPerClient >= maxKeyReplayIDs {
-		t.Fatalf("one client kept %d of %d IDs added; per-client bound %d, window bound %d", window.Len(), added, keyReplayIDsPerClient, maxKeyReplayIDs)
+	perClient := int(keyReplayIDsPerClient(limit, burst))
+	if window.Len() != added || added != int(newest+overenc.ReplayWindowSeconds)*limit+burst ||
+		added > perClient || keyReplayWindowIDs(limit, burst) != keyWindowClients*perClient {
+		t.Fatalf("one client kept %d of %d IDs added; per-client bound %d, window bound %d", window.Len(), added, perClient, keyReplayWindowIDs(limit, burst))
+	}
+	for ; added < keyWindowClients*perClient; added++ {
+		binary.BigEndian.PutUint64(id[:], uint64(added))
+		if err := window.Accept(id, newest, newest); err != nil {
+			t.Fatalf("Accept(request %d of %d clients) = %v, want nil", added, keyWindowClients, err)
+		}
+	}
+	binary.BigEndian.PutUint64(id[:], uint64(added))
+	if err := window.Accept(id, newest, newest); !errors.Is(err, overenc.ErrReplayWindowFull) {
+		t.Fatalf("Accept(past %d clients) = %v, want %v", keyWindowClients, err, overenc.ErrReplayWindowFull)
+	}
+	for _, tc := range []struct {
+		limit rate.Limit
+		burst int
+	}{{defaultClientRate, defaultClientBurst}, {rate.Inf, 1}, {math.MaxFloat64, math.MaxInt}} {
+		if got := keyReplayWindowIDs(tc.limit, tc.burst); got != maxKeyReplayIDs {
+			t.Errorf("keyReplayWindowIDs(%v, %d) = %d, want the cap %d", tc.limit, tc.burst, got, maxKeyReplayIDs)
+		}
 	}
 
 	rs := newRoutedServer(t)

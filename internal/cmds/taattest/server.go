@@ -372,7 +372,7 @@ func NewServer(cfg Config) *Server {
 		bindings:         cfg.Bindings,
 		published:        newPublication(cfg.Log),
 	}
-	s.routerKey = newRouterKey(s.newSessionID())
+	s.routerKey = newRouterKey(s.newSessionID(), keyReplayWindowIDs(cfg.ClientRate, cfg.ClientBurst))
 	if cfg.Relay != nil {
 		s.relay = relayClient(cfg.Relay.Dial)
 		s.peers = newPeerSet(cfg.Relay, s.tag, s.relay, s.log)

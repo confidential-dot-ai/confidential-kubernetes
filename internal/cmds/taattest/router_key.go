@@ -3,9 +3,12 @@ package taattest
 import (
 	"bytes"
 	"encoding/base64"
+	"math"
 	"net/http"
 	"sync"
 	"time"
+
+	"golang.org/x/time/rate"
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/routing"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/overenc"
@@ -16,14 +19,33 @@ import (
 // timestamp is accepted from one window behind the service clock to the clock
 // lead ahead of it, and an ID is kept until an accepted timestamp leads its
 // own by a window, so the IDs kept at once were all accepted within two
-// windows and the clock lead. The key ID is never a live session, so the
-// session limiter charges key requests to the client's bucket: one client at
-// sessionRateLimit keeps at most keyReplayIDsPerClient of them. The bound
-// holds eight such clients, about 30 MiB.
+// windows and the clock lead. A key request belongs to no session: only the
+// client limiter meters it, so one client keeps at most
+// keyReplayIDsPerClient. The window holds keyWindowClients such clients, up
+// to maxKeyReplayIDs: at about 64 bytes an ID that is 256 MiB, as much as the
+// session replay pool, so the replica's replay IDs stay under 512 MiB. At the
+// default client limits one client keeps 604 000 IDs, so the window is the
+// cap and holds about seven.
 const (
-	keyReplayIDsPerClient = sessionRateLimit*(2*overenc.ReplayWindowSeconds+overenc.MaxClockAheadSeconds) + sessionRateBurst
-	maxKeyReplayIDs       = 8 * keyReplayIDsPerClient
+	keyWindowClients = 8
+	maxKeyReplayIDs  = maxReplayIDsTotal
 )
+
+// keyReplayIDsPerClient is how many IDs one client limited to limit and burst
+// can make the key's window keep.
+func keyReplayIDsPerClient(limit rate.Limit, burst int) float64 {
+	return math.Ceil(float64(limit)*(2*overenc.ReplayWindowSeconds+overenc.MaxClockAheadSeconds)) + float64(burst)
+}
+
+// keyReplayWindowIDs is the bound on the key's window under client limits
+// limit and burst.
+func keyReplayWindowIDs(limit rate.Limit, burst int) int {
+	ids := keyWindowClients * keyReplayIDsPerClient(limit, burst)
+	if !(ids < maxKeyReplayIDs) { // also catches NaN and +Inf
+		return maxKeyReplayIDs
+	}
+	return int(ids)
+}
 
 // routerKey is the replica's router key and the replay state its senders
 // share.
@@ -41,7 +63,8 @@ type routerKey struct {
 	stopped bool
 }
 
-func newRouterKey(keyID []byte) *routerKey {
+// newRouterKey generates a key whose window keeps at most maxIDs replay IDs.
+func newRouterKey(keyID []byte, maxIDs int) *routerKey {
 	key, err := overenc.GenerateRouterKey(keyID)
 	if err != nil {
 		panic("taattest: " + err.Error()) // crypto/rand does not fail
@@ -52,7 +75,7 @@ func newRouterKey(keyID []byte) *routerKey {
 		key:    key,
 		born:   born,
 		since:  func() time.Duration { return time.Since(born) },
-		replay: overenc.NewKeyReplayWindow(maxKeyReplayIDs),
+		replay: overenc.NewKeyReplayWindow(maxIDs),
 	}
 }
 
