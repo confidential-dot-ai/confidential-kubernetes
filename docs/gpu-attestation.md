@@ -62,13 +62,16 @@ the gate, and the gate let the boot continue. To check this yourself:
 ## Why GPU evidence stays in the node
 
 C8s does not send GPU evidence to the client, and the Trust Authority does not
-ask for it when it issues a certificate. This is a design choice:
+ask for it when it issues a certificate. This is a design choice, made so that
+verifying a cluster costs the same whether it has one GPU or hundreds:
 
-- **A client talks to one endpoint, not to each GPU.** A cluster has several
+- **Verification must not grow with the cluster.** A cluster has several
   GPUs per node and many nodes, and nodes come and go. A client that verified
   GPU evidence itself would need a bundle for every GPU, fresh for every
   session, and a way to know the list is complete and names the GPU that
-  serves its request. The node measurement answers that question once.
+  serves its request. A client talks to one endpoint, and the node
+  measurement answers the question once for every node built from that
+  image.
 - **GPU evidence means little without the node that drives the GPU.** The
   evidence is useful only when bound to the confidential VM that holds the
   GPU session. The node makes that binding locally, under one nonce, at the

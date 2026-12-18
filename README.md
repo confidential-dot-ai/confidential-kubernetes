@@ -116,8 +116,9 @@ that satisfy its admission, image, and network policies.
   (SPDM evidence verified via NRAS, nonce-bound to the CPU TEE evidence) and
   powers off on any failure. A [worker document](docs/launch-configuration.md#gpu-models)
   can also exclude NVIDIA PCI functions or restrict NVIDIA GPUs to listed models.
-  That verdict stays inside the node by design: a client trusts it through
-  the node measurement, see [GPU attestation](docs/gpu-attestation.md).
+  That verdict stays inside the node by design, so that verifying a cluster
+  does not grow with its number of GPUs: a client trusts it through the node
+  measurement, see [GPU attestation](docs/gpu-attestation.md).
 
 - **Verifiable from a browser.** A challenge-response protocol and a
   post-quantum over-encrypted channel let end users verify the cluster with
@@ -602,12 +603,6 @@ than let you discover them:
   (`dmsetup ls | grep ^c8s-`). On startup, `volumed` attempts to close leftover
   C8s mappings; mappings still held open remain and are reported. See
   [docs/volumes.md](docs/volumes.md).
-
-- **GPU evidence does not reach the relying party.** The node attests every
-  GPU at boot and powers off on failure (`gpu-cc-enforce.service`). A client
-  trusts that check through the node measurement and cannot verify NVIDIA's
-  evidence itself. This is by design; the check also runs once per boot and
-  depends on NRAS. See [GPU attestation](docs/gpu-attestation.md).
 
 - **Over-encrypted requests do not stream.** Each is buffered whole and
   limited to 8 MiB. Responses stream.
