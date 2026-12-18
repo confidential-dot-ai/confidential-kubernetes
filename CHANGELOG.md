@@ -9,6 +9,14 @@ changes from the commit history between their tags.
 
 ## [Unreleased]
 
+### Added
+- The router's nginx writes one access log line per response with status 429
+  or 5xx, `{"level":"info","msg":"front door response","status":502}` on
+  standard output, so operators can count the front door's refusals and
+  failures. The line names nothing of the request: no client address, request
+  line, host or user agent. nginx writes the lines in batches about once a
+  minute ([docs/operator.md](docs/operator.md)).
+
 ## [0.142.0] - 2026-12-18
 
 ### Changed

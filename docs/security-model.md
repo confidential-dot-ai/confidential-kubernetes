@@ -81,6 +81,10 @@ object in the cluster.
   serves no exec, attach or port-forward handler, and `c8s-runc` refuses the
   `exec` verb under the runtime ([node-exec-mode.md](node-exec-mode.md));
   [No privileged way in](guarantees.md#no-privileged-way-in).
+- **Read client requests from the front door's logs**: the router's access
+  log holds only the status code of each 429 or 5xx response, written in
+  batches about once a minute, and nothing of the request
+  ([operator.md](operator.md)).
 - **Write policy or routes of its own**: a write needs a single-use operator
   signature over that exact method, path, and body, made outside the cluster
   ([allowlist-and-capabilities.md](allowlist-and-capabilities.md#writing-policy)).

@@ -381,6 +381,12 @@ detectable only by pinning the route digest or the operator keys.
   withdrawal, and starts it again when all served credentials are readable.
   Readiness fails while nginx is stopped. An unexpected nginx exit terminates
   the container for kubelet to restart.
+- nginx's access log is one JSON line per response with status 429 or 5xx,
+  `{"level":"info","msg":"front door response","status":502}` on the
+  container's standard output, and names nothing of the request: no client
+  address, request line, host or user agent. nginx writes the lines in
+  batches about once a minute, so a line's time does not tell which request
+  it belongs to. Count the front door's refusals and failures from it.
 - With the front door in `ta` mode the serving certificate is the router's
   mesh certificate, so a client pinning it attests again at every renewal.
 - An attested session routes only by the manifest and the router allowlist
