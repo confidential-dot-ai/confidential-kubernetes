@@ -310,8 +310,8 @@ func mintEndpointIdentity(t *testing.T) *endpointIdentity {
 	leafTmpl := &x509.Certificate{
 		SerialNumber: big.NewInt(2),
 		Subject:      pkix.Name{CommonName: "lb.c8s-system.svc"},
-		NotBefore:    now.Add(-time.Hour),
-		NotAfter:     now.Add(time.Hour),
+		NotBefore:    now.Add(-10 * time.Second),
+		NotAfter:     now.Add(certutil.MaxRouterLeafSpan - 10*time.Second),
 		KeyUsage:     x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 	}
@@ -644,6 +644,85 @@ func TestEvidenceFromEndpointJSON(t *testing.T) {
 		body := buildEndpointJSON(t, expired, nonce, report, []byte("vcek"), sess)
 		if _, err := evidenceFromEndpointJSON(body, nonce, sess.ek, testRoute, "test"); err == nil || !isSecurityError(err) || !strings.Contains(err.Error(), "expired") {
 			t.Fatalf("err = %v, want an expired-chain security error", err)
+		}
+	})
+
+	t.Run("router leaf validity span and clock skew bounds", func(t *testing.T) {
+		now := time.Now().UTC().Truncate(time.Second)
+		cases := []struct {
+			name      string
+			notBefore time.Time
+			notAfter  time.Time
+			wantSub   string
+		}{
+			{
+				name:      "valid 1-min leaf",
+				notBefore: now.Add(-10 * time.Second),
+				notAfter:  now.Add(50 * time.Second),
+			},
+			{
+				name:      "61s span rejected",
+				notBefore: now.Add(-10 * time.Second),
+				notAfter:  now.Add(51 * time.Second),
+				wantSub:   "validity span",
+			},
+			{
+				name:      "expired 1-min leaf rejected",
+				notBefore: now.Add(-2 * time.Minute),
+				notAfter:  now.Add(-time.Minute),
+				wantSub:   "expired",
+			},
+			{
+				name:      "notBefore at +4m59s accepted",
+				notBefore: now.Add(4*time.Minute + 59*time.Second),
+				notAfter:  now.Add(5*time.Minute + 59*time.Second),
+			},
+			{
+				name:      "notBefore at +5m01s rejected",
+				notBefore: now.Add(5*time.Minute + 2*time.Second),
+				notAfter:  now.Add(6*time.Minute + 2*time.Second),
+				wantSub:   "not yet valid",
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				leafID := mintEndpointIdentityFrom(t, nil, tc.notBefore, tc.notAfter)
+				// Verify attest-pq path.
+				pqBody := buildEndpointJSON(t, leafID, nonce, report, []byte("vcek"), sess)
+				_, pqErr := evidenceFromEndpointJSON(pqBody, nonce, sess.ek, testRoute, "test")
+				// Verify attest-lb path.
+				servingLeaf := []byte("serving-leaf-der")
+				lbERD, err := overenc.LBTranscriptHash(types.FrontDoorModeTA, nonce, servingLeaf, leafID.leaf.Raw, leafID.ca.Raw, testRouteDigest)
+				if err != nil {
+					t.Fatal(err)
+				}
+				lbBody, err := json.Marshal(map[string]any{
+					"version":         types.BindingAttestLB,
+					"platform":        "snp",
+					"nonce":           base64.RawURLEncoding.EncodeToString(nonce),
+					"evidence":        map[string]any{"attestation_report": "AAAA"},
+					"front_door_mode": "ta",
+					"ta_cert_pem":     leafID.chainPEM,
+					"identity_proof":  leafID.proofJSON(t, lbERD),
+					"route_digest":    hex.EncodeToString(testRouteDigest),
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, lbErr := evidenceFromAttestLBJSON(lbBody, nonce, servingLeaf, true, testRoute, "test")
+
+				for mode, gotErr := range map[string]error{"attest-pq": pqErr, "attest-lb": lbErr} {
+					if tc.wantSub == "" {
+						if gotErr != nil {
+							t.Errorf("%s: unexpected error: %v", mode, gotErr)
+						}
+						continue
+					}
+					if gotErr == nil || !isSecurityError(gotErr) || !strings.Contains(gotErr.Error(), tc.wantSub) {
+						t.Errorf("%s: err = %v, want security error containing %q", mode, gotErr, tc.wantSub)
+					}
+				}
+			})
 		}
 	})
 

@@ -403,6 +403,12 @@ func TestValidateConfigRejectsUnsafeValues(t *testing.T) {
 	if err := validateConfig(valid); err != nil {
 		t.Fatalf("valid config rejected: %v", err)
 	}
+	atMaxRouterTTL := valid
+	atMaxRouterTTL.routerCertTTL = certutil.MaxRouterLeafSpan
+	atMaxRouterTTL.allowlistNodeDelay = 90 * time.Second
+	if err := validateConfig(atMaxRouterTTL); err != nil {
+		t.Fatalf("config with routerCertTTL == MaxRouterLeafSpan rejected: %v", err)
+	}
 	for _, tc := range []struct {
 		name string
 		edit func(*config)
@@ -415,7 +421,13 @@ func TestValidateConfigRejectsUnsafeValues(t *testing.T) {
 		{name: "zero named cert ttl", edit: func(c *config) { c.namedCertTTL = 0 }},
 		{name: "negative named cert ttl", edit: func(c *config) { c.namedCertTTL = -time.Hour }},
 		{name: "named cert ttl above the ceiling", edit: func(c *config) { c.namedCertTTL = issuer.MaxNamedLeafTTL + time.Hour }},
+		{name: "zero router cert ttl", edit: func(c *config) { c.routerCertTTL = 0 }},
+		{name: "negative router cert ttl", edit: func(c *config) { c.routerCertTTL = -time.Second }},
 		{name: "router cert ttl not under the node delay", edit: func(c *config) { c.routerCertTTL = c.allowlistNodeDelay }},
+		{name: "router cert ttl above MaxRouterLeafSpan", edit: func(c *config) {
+			c.allowlistNodeDelay = 5 * time.Minute
+			c.routerCertTTL = certutil.MaxRouterLeafSpan + time.Second
+		}},
 		{name: "zero max request size", edit: func(c *config) { c.maxRequestSize = 0 }},
 		{name: "negative max request size", edit: func(c *config) { c.maxRequestSize = -1 }},
 		{name: "zero readiness interval", edit: func(c *config) { c.readinessInterval = 0 }},
