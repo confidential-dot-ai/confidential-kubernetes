@@ -18,6 +18,7 @@ import (
 	"github.com/confidential-dot-ai/attestation-go/attestation/teetypes"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/cmdsutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/routing"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/server"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/armtls"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/overenc"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/types"
@@ -146,6 +147,7 @@ func loadFiles(cfg *config) error {
 // run serves until ctx is cancelled.
 func run(ctx context.Context, cfg config) error {
 	logger := newLogger(cfg.logLevel)
+	slog.SetDefault(logger)
 	if err := loadFiles(&cfg); err != nil {
 		return err
 	}
@@ -230,6 +232,7 @@ func run(ctx context.Context, cfg config) error {
 		Addr:              addr,
 		Handler:           srv.Handler(),
 		ReadHeaderTimeout: cfg.readHeaderTimeout,
+		ErrorLog:          server.NewErrorLog(logger),
 	}
 
 	errc := make(chan error, 3)
@@ -238,7 +241,12 @@ func run(ctx context.Context, cfg config) error {
 	}
 	if cfg.relayPort != 0 {
 		relayAddr := ":" + strconv.Itoa(cfg.relayPort)
-		relaySrv := &http.Server{Addr: relayAddr, Handler: srv.RelayHandler(), ReadHeaderTimeout: cfg.readHeaderTimeout}
+		relaySrv := &http.Server{
+			Addr:              relayAddr,
+			Handler:           srv.RelayHandler(),
+			ReadHeaderTimeout: cfg.readHeaderTimeout,
+			ErrorLog:          server.NewErrorLog(logger),
+		}
 		logger.Info("relay listener listening", "addr", relayAddr, "peers", cfg.relayPeers)
 		go func() { errc <- srv.ServeRelay(ctx, relaySrv) }()
 	}

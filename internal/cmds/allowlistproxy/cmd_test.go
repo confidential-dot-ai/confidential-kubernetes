@@ -523,3 +523,30 @@ func validConfig(t *testing.T) config {
 		readHeaderTimeout:  time.Second,
 	}
 }
+
+type failTransport struct{ err error }
+
+func (f failTransport) RoundTrip(*http.Request) (*http.Response, error) { return nil, f.err }
+
+func TestReverseProxyErrorLogOmitsRequestDetails(t *testing.T) {
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	target, err := url.Parse("https://ta.example:8443")
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := newRouter(newReverseProxy(target, failTransport{err: errors.New("CANARY_ERR")}, time.Second, logger))
+	req := httptest.NewRequest(http.MethodPut, "/allowlist/CANARY_P?q=CANARY_Q", nil)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("status = %d, want 502", rec.Code)
+	}
+	got := logs.String()
+	if !strings.Contains(got, "allowlist proxy request failed") || !strings.Contains(got, "status=502") || !strings.Contains(got, "error_class=unknown") || !strings.Contains(got, "method=PUT") {
+		t.Fatalf("log = %q, want allowlist proxy request failed with status=502, error_class=unknown, and method=PUT", got)
+	}
+	if strings.Contains(got, "CANARY") || strings.Contains(got, "path=") {
+		t.Fatalf("log leaked request details: %q", got)
+	}
+}
