@@ -148,28 +148,33 @@ func (s *Server) newSessionID() []byte {
 // serveKeyTunnel serves a key request, charging its in-flight budget to
 // client. It holds to the digests the request names and to nothing else.
 func (s *Server) serveKeyTunnel(w http.ResponseWriter, r *http.Request, client string) {
+	defer s.metrics.serving(pathRouterKey)()
 	if _, ok := s.admitRoutes(w, refuseUnread); !ok {
+		s.metrics.refuse(pathRouterKey, refusedRoutesUnavailable)
 		return
 	}
-	rc, release, ok := s.admitTunnel(w, r, client)
+	rc, release, ok := s.admitTunnel(w, r, client, pathRouterKey)
 	if !ok {
 		return
 	}
 	defer release()
 	defer s.endTunnelResponse(rc)
 
-	sealed, ok := s.readTunnelRecord(w, r, rc)
+	sealed, ok := s.readTunnelRecord(w, r, rc, pathRouterKey)
 	if !ok {
 		return
 	}
 	req, err := s.routerKey.key.OpenRequest(sealed)
+	s.metrics.decapsulated(err)
 	if err != nil {
+		s.metrics.refuse(pathRouterKey, refusedDecrypt)
 		writeErr(w, http.StatusBadRequest, types.ErrorCodeChannelError, "decrypt failed")
 		return
 	}
 	defer req.Session.Erase()
 	frames, err := req.Session.NewResponseWriter(frameWriter{w: w, rc: rc, deadline: s.tunnelIODeadline}, req.OpenedRequest)
 	if err != nil {
+		s.metrics.refuse(pathRouterKey, refusedInternal)
 		s.log.Error("start tunnel response", "error", err)
 		writeErr(w, http.StatusInternalServerError, types.ErrorCodeInternal, "response sealing failed")
 		return
@@ -177,6 +182,7 @@ func (s *Server) serveKeyTunnel(w http.ResponseWriter, r *http.Request, client s
 	w.Header().Set("Content-Type", "application/octet-stream")
 	resp, refusal := s.routeKeyRequest(r, req)
 	if refusal != nil {
+		s.metrics.refuse(pathRouterKey, sealedRefusal(*refusal))
 		if err := frames.WriteRefusal(*refusal); err != nil {
 			s.log.Warn("tunnel refusal not sent", "code", refusal.Code, "error", err)
 		}

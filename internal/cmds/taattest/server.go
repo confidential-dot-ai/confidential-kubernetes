@@ -32,6 +32,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/prometheus/client_golang/prometheus"
 	"golang.org/x/time/rate"
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/cmdsutil"
@@ -255,6 +256,8 @@ type Config struct {
 	// Relay passes a tunnel request for a session another replica issued to
 	// that replica. nil refuses it as a session this replica does not hold.
 	Relay *RelayConfig
+	// Metrics registers the tunnel's metrics. nil registers none.
+	Metrics prometheus.Registerer
 }
 
 // Server serves the c8s-verify endpoints.
@@ -266,6 +269,7 @@ type Server struct {
 	// random fills session IDs: crypto/rand outside tests.
 	random    io.Reader
 	routerKey *routerKey
+	metrics   *tunnelMetrics
 	// peers and relay find and reach the other replicas; nil without
 	// Config.Relay.
 	peers            *peerSet
@@ -374,6 +378,10 @@ func NewServer(cfg Config) *Server {
 		published:        newPublication(cfg.Log),
 	}
 	s.routerKey = newRouterKey(s.newSessionID(), keyReplayWindowIDs(cfg.ClientRate, cfg.ClientBurst))
+	s.metrics = newTunnelMetrics(s)
+	if cfg.Metrics != nil {
+		cfg.Metrics.MustRegister(s.metrics)
+	}
 	if cfg.Relay != nil {
 		s.relay = relayClient(cfg.Relay.Dial)
 		s.peers = newPeerSet(cfg.Relay, s.tag, s.relay, s.log)
@@ -450,7 +458,7 @@ func (s *Server) Handler() http.Handler {
 	// method/path/headers/body are sealed inside the request envelope, so nginx
 	// only needs to route this one fixed path to the sidecar.
 	r.Method(http.MethodPost, wellKnownPrefix+"/tunnel",
-		s.perClient(http.HandlerFunc(s.handleTunnel)))
+		s.limitTunnel(clientKey, s.handleTunnel))
 	if s.cfg.PublishRoutes {
 		r.Method(http.MethodGet, routes.PublicationPath, s.perClient(http.HandlerFunc(s.handleRoutePublication)))
 	}
@@ -481,11 +489,27 @@ func (s *Server) establishing(next http.Handler) http.Handler {
 	return issuer.RateLimitBy(s.establishLimiter, clientKey, next)
 }
 
-// perClient rate-limits on the client alone. On the tunnel it runs before the
-// session lookup, so a request the client aggregate refuses never reaches the
-// store lock.
+// perClient rate-limits on the client alone.
 func (s *Server) perClient(next http.Handler) http.Handler {
 	return issuer.RateLimitBy(s.clientLimiter, clientKey, next)
+}
+
+// limitTunnel is perClient for the tunnel, counting its refusals; key names
+// the client as issuer.RateLimitBy's does. It runs before the session lookup,
+// so a request the client aggregate refuses never reaches the store lock.
+func (s *Server) limitTunnel(key issuer.KeyFunc, next http.HandlerFunc) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		bucket := key(r)
+		if bucket == "" {
+			bucket = issuer.SourceAddrKey(r)
+		}
+		if !s.clientLimiter.Allow(bucket) {
+			s.metrics.refuse(s.pathOf(r.Header.Get(sessionHeader)), refusedClientRate)
+			http.Error(w, "rate limit exceeded", http.StatusTooManyRequests)
+			return
+		}
+		next(w, r)
+	})
 }
 
 // clientKey charges a request to the address nginx recorded in X-Real-IP on
@@ -1124,6 +1148,7 @@ func (s *Server) handleTunnel(w http.ResponseWriter, r *http.Request) {
 			s.relayTunnel(w, r, tag)
 			return
 		}
+		s.metrics.refuse(pathSession, refusedUnknownSession)
 		refuseUnread(w, http.StatusUnauthorized, types.ErrorCodeChannelError, "no over-encryption session")
 		return
 	}
@@ -1134,7 +1159,8 @@ func (s *Server) handleTunnel(w http.ResponseWriter, r *http.Request) {
 // serveTunnel serves a tunnel request on a session this replica holds,
 // charging its in-flight budget to client.
 func (s *Server) serveTunnel(w http.ResponseWriter, r *http.Request, id string, session *establishedSession, client string) {
-	rc, release, ok := s.admitTunnel(w, r, client)
+	defer s.metrics.serving(pathSession)()
+	rc, release, ok := s.admitTunnel(w, r, client, pathSession)
 	if !ok {
 		return
 	}
@@ -1152,6 +1178,7 @@ func (s *Server) serveTunnel(w http.ResponseWriter, r *http.Request, id string, 
 	// request the replay window accepts is charged first, which is what
 	// bounds the window (replayWindowIDs).
 	if !s.sessionLimiter.Allow("session:" + id) {
+		s.metrics.refuse(pathSession, refusedSessionRate)
 		writeErr(w, http.StatusTooManyRequests, types.ErrorCodeTooManyRequests, "the session's request rate is exceeded")
 		return
 	}
@@ -1159,6 +1186,7 @@ func (s *Server) serveTunnel(w http.ResponseWriter, r *http.Request, id string, 
 	if err != nil {
 		// Unsealed because there is nothing to seal with. Nothing is
 		// recorded yet, so the holder's "outcome unknown" is true.
+		s.metrics.refuse(pathSession, refusedInternal)
 		s.log.Error("start tunnel response", "error", err)
 		writeErr(w, http.StatusInternalServerError, types.ErrorCodeInternal, "response sealing failed")
 		return
@@ -1166,6 +1194,7 @@ func (s *Server) serveTunnel(w http.ResponseWriter, r *http.Request, id string, 
 	w.Header().Set("Content-Type", "application/octet-stream")
 	resp, refusal := s.routeTunnelRequest(r, id, session, opened)
 	if refusal != nil {
+		s.metrics.refuse(pathSession, sealedRefusal(*refusal))
 		if err := frames.WriteRefusal(*refusal); err != nil {
 			s.log.Warn("tunnel refusal not sent", "code", refusal.Code, "error", err)
 		}
@@ -1196,10 +1225,11 @@ func (s *Server) tunnelIODeadline() time.Time {
 }
 
 // admitTunnel checks r's declared size, reserves its tunnel budget for client
-// and sets its I/O deadlines. It returns the budget's release, non-nil
-// whenever it admits.
-func (s *Server) admitTunnel(w http.ResponseWriter, r *http.Request, client string) (*http.ResponseController, func(), bool) {
+// and sets its I/O deadlines, counting a refusal under path. It returns the
+// budget's release, non-nil whenever it admits.
+func (s *Server) admitTunnel(w http.ResponseWriter, r *http.Request, client string, path tunnelPath) (*http.ResponseController, func(), bool) {
 	if r.ContentLength > tunnelBodyLimit {
+		s.metrics.refuse(path, refusedRecordTooLarge)
 		refuseUnread(w, http.StatusRequestEntityTooLarge, types.ErrorCodeChannelError, "tunnel record exceeds 8 MiB; send a smaller request")
 		return nil, nil, false
 	}
@@ -1211,12 +1241,14 @@ func (s *Server) admitTunnel(w http.ResponseWriter, r *http.Request, client stri
 	}
 	release, ok := s.routes.Acquire(client, recordBytes)
 	if !ok {
+		s.metrics.refuse(path, refusedBudget)
 		refuseUnread(w, http.StatusServiceUnavailable, types.ErrorCodeTunnelBusy, "too many tunnelled requests in flight")
 		return nil, nil, false
 	}
 	rc := http.NewResponseController(w)
 	if err := errors.Join(rc.SetReadDeadline(s.tunnelIODeadline()), rc.SetWriteDeadline(s.tunnelIODeadline())); err != nil {
 		release()
+		s.metrics.refuse(path, refusedInternal)
 		s.log.Error("tunnel deadlines unsupported", "error", err)
 		writeErr(w, http.StatusInternalServerError, types.ErrorCodeInternal, "tunnel deadlines unsupported")
 		return nil, nil, false
@@ -1234,20 +1266,22 @@ func refuseUnread(w http.ResponseWriter, status int, code, msg string) {
 // openTunnelRequest authenticates the sealed request. Nothing is recorded:
 // acceptTunnelRequest decides on replay.
 func (s *Server) openTunnelRequest(w http.ResponseWriter, r *http.Request, rc *http.ResponseController, server *overenc.ServerSession) (overenc.OpenedRequest, bool) {
-	sealed, ok := s.readTunnelRecord(w, r, rc)
+	sealed, ok := s.readTunnelRecord(w, r, rc, pathSession)
 	if !ok {
 		return overenc.OpenedRequest{}, false
 	}
 	opened, err := server.OpenRequest(sealed)
 	if err != nil {
+		s.metrics.refuse(pathSession, refusedDecrypt)
 		writeErr(w, http.StatusBadRequest, types.ErrorCodeChannelError, "decrypt failed")
 		return overenc.OpenedRequest{}, false
 	}
 	return opened, true
 }
 
-// readTunnelRecord reads r's whole sealed record, or answers why it cannot.
-func (s *Server) readTunnelRecord(w http.ResponseWriter, r *http.Request, rc *http.ResponseController) ([]byte, bool) {
+// readTunnelRecord reads r's whole sealed record, or answers why it cannot,
+// counting the refusal under path.
+func (s *Server) readTunnelRecord(w http.ResponseWriter, r *http.Request, rc *http.ResponseController, path tunnelPath) ([]byte, bool) {
 	// MaxBytesReader, unlike a LimitReader, fails an oversized body and makes
 	// net/http close the connection rather than drain the rest with no
 	// deadline while the budget is held.
@@ -1261,9 +1295,11 @@ func (s *Server) readTunnelRecord(w http.ResponseWriter, r *http.Request, rc *ht
 	var tooLarge *http.MaxBytesError
 	switch {
 	case errors.As(err, &tooLarge):
+		s.metrics.refuse(path, refusedRecordTooLarge)
 		writeErr(w, http.StatusRequestEntityTooLarge, types.ErrorCodeChannelError, "tunnel record exceeds 8 MiB; send a smaller request")
 		return nil, false
 	case err != nil:
+		s.metrics.refuse(path, refusedRecordUnread)
 		writeErr(w, http.StatusBadRequest, types.ErrorCodeChannelError, "read record")
 		return nil, false
 	}

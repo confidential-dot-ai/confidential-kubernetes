@@ -222,6 +222,14 @@ func (p *Proxy) Acquire(client string, recordBytes int64) (release func(), ok bo
 	}, true
 }
 
+// TunnelBudget returns the bytes the tunnelled requests in flight reserve and
+// the budget they reserve from.
+func (p *Proxy) TunnelBudget() (reserved, total int64) {
+	p.budgetMu.Lock()
+	defer p.budgetMu.Unlock()
+	return p.reserved, p.budget
+}
+
 // ServeHTTP routes r by its Host (M1) and the path bytes it arrived with
 // (routes.Table.Select). It drops a client's X-C8s-Exporter: backends trust
 // it as the tunnel's channel binding. A request on a bound connection is
