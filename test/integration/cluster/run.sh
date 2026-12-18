@@ -44,10 +44,6 @@ WORKDIR="${C8S_IT_WORKDIR:-$(mktemp -d)}"
 mkdir -p "$WORKDIR"
 
 cleanup() {
-    if [ "${C8S_IT_KEEP:-}" = 1 ]; then
-        echo "kept: kind cluster $CLUSTER, TA container $TA_CONTAINER, Cloud container $CLOUD_CONTAINER, state in $WORKDIR"
-        return
-    fi
     # Builds, pulls and kind create may still run after an early failure.
     local jobs_left
     jobs_left="$(jobs -pr)"
@@ -56,6 +52,10 @@ cleanup() {
         kill $jobs_left 2>/dev/null || true
         # shellcheck disable=SC2086
         wait $jobs_left 2>/dev/null || true
+    fi
+    if [ "${C8S_IT_KEEP:-}" = 1 ]; then
+        echo "kept: kind cluster $CLUSTER, TA container $TA_CONTAINER, Cloud container $CLOUD_CONTAINER, state in $WORKDIR"
+        return
     fi
     ta_stop
     cloud_stop

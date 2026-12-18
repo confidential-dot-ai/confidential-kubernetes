@@ -98,16 +98,9 @@ jobs:
       - name: Check formatting
         run: make fmt
 
-      - name: Cache controller-gen
-        id: controller-gen-cache
-        if: needs.changes.outputs.crd == 'true'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/go/bin/controller-gen
-          key: controller-gen-v0.20.1-${{ runner.os }}-${{ runner.arch }}
-
+      # Built from modules go.sum verifies: a cached binary would skip that.
       - name: Install controller-gen
-        if: needs.changes.outputs.crd == 'true' && steps.controller-gen-cache.outputs.cache-hit != 'true'
+        if: needs.changes.outputs.crd == 'true'
         run: make install-controller-gen
 
       - name: Check chart CRDs
@@ -116,12 +109,13 @@ jobs:
 
       # Installed here rather than by the action, whose release download (3
       # tries, no cache) still fails on the 504s GitHub returns under burst load.
-      - name: Cache golangci-lint
-        id: golangci-lint-cache
+      # The archive is cached, not the binary, so the checksum below is
+      # verified on every run, cache hit or not.
+      - name: Cache golangci-lint archive
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ~/.cache/c8s-tools/golangci-lint
-          key: golangci-lint-2.14.0-${{ runner.os }}-${{ runner.arch }}
+          path: ~/.cache/c8s-tools/golangci-lint-archive
+          key: golangci-lint-archive-${{ hashFiles('.github/workflows/ci.yml') }}
 
       - name: Install golangci-lint (checksum-pinned)
         env:
@@ -130,15 +124,15 @@ jobs:
           SHA256: ab90aeb7b066f92a33415b638a50fe5344bbb75a0d32ad30cc248d88f81032ab
         run: |
           set -euo pipefail
-          tool_dir="$HOME/.cache/c8s-tools/golangci-lint"
-          if [ ! -x "$tool_dir/golangci-lint" ]; then
-            archive="$RUNNER_TEMP/golangci-lint.tar.gz"
+          archive="$HOME/.cache/c8s-tools/golangci-lint-archive/golangci-lint-$VERSION-linux-amd64.tar.gz"
+          if ! echo "$SHA256  $archive" | sha256sum -c - >/dev/null 2>&1; then
+            mkdir -p "$(dirname "$archive")"
             .github/scripts/fetch-release.sh golangci/golangci-lint "v$VERSION" "golangci-lint-$VERSION-linux-amd64.tar.gz" "$archive"
-            echo "$SHA256  $archive" | sha256sum -c -
-            mkdir -p "$tool_dir"
-            tar -xzf "$archive" -C "$tool_dir" --strip-components=1 "golangci-lint-$VERSION-linux-amd64/golangci-lint"
           fi
-          echo "$tool_dir" >>"$GITHUB_PATH"
+          echo "$SHA256  $archive" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/golangci-lint"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/golangci-lint" --strip-components=1 "golangci-lint-$VERSION-linux-amd64/golangci-lint"
+          echo "$RUNNER_TEMP/golangci-lint" >>"$GITHUB_PATH"
 
       - name: golangci-lint
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
