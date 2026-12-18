@@ -65,6 +65,7 @@ func run(ctx context.Context, cfg config) error {
 	verifier := operatorauth.Verifier{
 		Keys:      operatorKeys.Keys(),
 		ClockSkew: time.Duration(cfg.jwtClockSkew) * time.Second,
+		Cluster:   cfg.measured.ClusterID,
 	}
 
 	allowlistStore, err := openAllowlistStore(cfg)
@@ -141,7 +142,7 @@ func run(ctx context.Context, cfg config) error {
 	if err != nil {
 		return fmt.Errorf("armtls server config: %w", err)
 	}
-	haAuthorize := haAuthorizer(allowlistStore, started, time.Duration(cfg.jwtClockSkew)*time.Second)
+	haAuthorize := haAuthorizer(allowlistStore, started, time.Duration(cfg.jwtClockSkew)*time.Second, cfg.measured.ClusterID)
 	var replica *taha.Replica
 	if cfg.measured.HA != nil {
 		if replica, err = startHA(ctx, cfg, mesh, allowlistStore, tlsCfg, meshPeers, &chainNodes{set: nodes, launch: cfg.measured.Nodes, pods: cfg.measured.PodImages, retire: sandboxDigests.CloseIdleConnections}); err != nil {

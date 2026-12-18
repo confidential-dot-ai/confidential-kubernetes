@@ -473,3 +473,60 @@ func TestRoutePutWithoutMeshCA(t *testing.T) {
 		t.Fatalf("unauthenticated PUT /routes without a mesh CA = %d, want 401", w.Code)
 	}
 }
+
+// A route write token minted for cluster A is accepted by cluster A, and
+// replaying its published token against cluster B (even when both clusters pin
+// the same operator key) is refused.
+func TestRoutePutRejectsOtherClusterToken(t *testing.T) {
+	signer, key := operatorSigner(t)
+	newCluster := func(cluster string) (*routeFixture, *allowlist.Store) {
+		store := inMemoryStore(t)
+		mesh := testMeshCA(t)
+		meshCert := mesh.Current().CA.Cert
+		auth := verifierAuthorizer(operatorauth.Verifier{
+			Keys:      []*ecdsa.PublicKey{key},
+			ClockSkew: 30 * time.Second,
+			Cluster:   cluster,
+		})
+		return &routeFixture{
+			router: newRouter(dependencies{
+				Routes:           routeHandler{Store: store, Authorize: auth, MeshCA: meshCert},
+				ReadyFn:          func() bool { return true },
+				MeshCA:           mesh,
+				RateLimiter:      newTestRateLimiter(t),
+				ChallengeLimiter: newTestRateLimiter(t),
+				MaxRequestSize:   65536,
+			}),
+			store: store,
+		}, store
+	}
+	clusterA, _ := newCluster("cluster-a")
+	clusterB, storeB := newCluster("cluster-b")
+
+	b := manifest(t, 1, "")
+	tokenA := sign(t, signer.WithCluster("cluster-a"), http.MethodPut, routes.Path, b)
+	if w := clusterA.put(t, b, tokenA); w.Code != http.StatusNoContent {
+		t.Fatalf("cluster A PUT /routes = %d %q, want 204", w.Code, w.Body.String())
+	}
+
+	// Read back the published envelope from cluster A and replay its token to cluster B.
+	getA := clusterA.get(t)
+	if getA.Code != http.StatusOK {
+		t.Fatalf("cluster A GET /routes = %d, want 200", getA.Code)
+	}
+	var env routes.Envelope
+	if err := json.Unmarshal(getA.Body.Bytes(), &env); err != nil {
+		t.Fatalf("unmarshal cluster A envelope: %v", err)
+	}
+	if w := clusterB.put(t, env.Manifest, "Bearer "+env.Token); w.Code != http.StatusUnauthorized {
+		t.Fatalf("cluster B PUT /routes with cluster A's published token = %d %q, want 401", w.Code, w.Body.String())
+	}
+	if _, err := storeB.LoadRoutes(); !errors.Is(err, allowlist.ErrNoRoutes) {
+		t.Fatalf("cluster B stored a manifest from cluster A's token: err = %v", err)
+	}
+
+	tokenB := sign(t, signer.WithCluster("cluster-b"), http.MethodPut, routes.Path, b)
+	if w := clusterB.put(t, b, tokenB); w.Code != http.StatusNoContent {
+		t.Fatalf("cluster B PUT /routes with cluster B's token = %d %q, want 204", w.Code, w.Body.String())
+	}
+}

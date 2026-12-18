@@ -111,7 +111,7 @@ func TestRouteChangePrecedesUnreadableRouterCredentials(t *testing.T) {
 func TestTunnelRefusesRenewalOnAWarmBackend(t *testing.T) {
 	f, web, bindings := warmBoundBackend(t)
 	bound := bindings.entries["bound"]
-	req := types.TunnelRequest{Path: "/", Headers: []types.HeaderField{{Name: "Host", Value: testHost}}}
+	req := types.TunnelRequest{Method: http.MethodGet, Path: "/", Headers: []types.HeaderField{{Name: "Host", Value: testHost}}}
 	connection := web.seen().remoteAddr
 	resp, err := forwardAll(f.proxy, outerRequest(testHost), req, bound)
 	if err != nil || resp.Status != http.StatusOK {
@@ -134,7 +134,7 @@ func TestTunnelRefusesRenewalOnAWarmBackend(t *testing.T) {
 func TestTunnelWaitsForReadableCredentialsOnAWarmBackend(t *testing.T) {
 	f, web, bindings := warmBoundBackend(t)
 	bound := bindings.entries["bound"]
-	req := types.TunnelRequest{Path: "/", Headers: []types.HeaderField{{Name: "Host", Value: testHost}}}
+	req := types.TunnelRequest{Method: http.MethodGet, Path: "/", Headers: []types.HeaderField{{Name: "Host", Value: testHost}}}
 	f.publish(t, "garbage")
 	_, err := forwardAll(f.proxy, outerRequest(testHost), req, bound)
 	var changed *BindingChangedError
@@ -179,6 +179,7 @@ func TestTunnelHoldsToTheRouteDigestsItNames(t *testing.T) {
 			}
 			applied := f.state.Current().Signed.Digest()
 			req := types.TunnelRequest{
+				Method:      http.MethodGet,
 				Path:        "/",
 				Headers:     []types.HeaderField{{Name: "Host", Value: testHost}},
 				ExpectRoute: tc.expect(bound.RouteDigest[:], applied[:]),
@@ -224,6 +225,7 @@ func TestTunnelHoldsToTheRouterDigestsItNames(t *testing.T) {
 				f.renew(t, issueLeaf(t, f.mesh, ""))
 			}
 			req := types.TunnelRequest{
+				Method:       http.MethodGet,
 				Path:         "/",
 				Headers:      []types.HeaderField{{Name: "Host", Value: testHost}},
 				ExpectRouter: tc.expect,
@@ -400,7 +402,7 @@ func TestTunnelRefusalNeedsTheLeafsIssuer(t *testing.T) {
 	}
 	renewed.MeshCAs = []*x509.Certificate{newCA(t, "other mesh").Cert}
 	f.transports.cfg.MeshIdentity = func() (MeshCredential, error) { return renewed, nil }
-	req := types.TunnelRequest{Path: "/", Headers: []types.HeaderField{{Name: "Host", Value: testHost}}}
+	req := types.TunnelRequest{Method: http.MethodGet, Path: "/", Headers: []types.HeaderField{{Name: "Host", Value: testHost}}}
 	_, err = forwardAll(f.proxy, outerRequest(testHost), req, bound)
 	var changed *BindingChangedError
 	if err == nil || errors.As(err, &changed) {

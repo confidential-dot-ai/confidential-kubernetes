@@ -20,6 +20,7 @@ import (
 
 	"github.com/confidential-dot-ai/attestation-go/remote"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/cmdsutil"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/server"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/armtls"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/workloadclaims"
 )
@@ -100,6 +101,7 @@ func runContext(ctx context.Context, cfg config, listen listenFunc) error {
 		Addr:              addr,
 		Handler:           handler,
 		ReadHeaderTimeout: cfg.readHeaderTimeout,
+		ErrorLog:          server.NewErrorLog(slog.Default()),
 	}
 	listener, err := listen("tcp", addr)
 	if err != nil {
@@ -225,6 +227,7 @@ func newRouter(proxy http.Handler) http.Handler {
 func newReverseProxy(target *url.URL, transport http.RoundTripper, timeout time.Duration, logger *slog.Logger) http.Handler {
 	proxy := &httputil.ReverseProxy{
 		Transport: transport,
+		ErrorLog:  server.NewErrorLog(logger),
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			// Change only the destination. Keeping Path, RawPath, and RawQuery
 			// byte-for-byte preserves the operator token's method/path binding.
@@ -246,7 +249,7 @@ func newReverseProxy(target *url.URL, transport http.RoundTripper, timeout time.
 			}
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
-			logger.Error("allowlist proxy request failed", "method", r.Method, "path", r.URL.Path, "error", err)
+			logger.Error("allowlist proxy request failed", "status", http.StatusBadGateway, "error_class", server.ErrorClass(err), "method", server.SafeMethod(r.Method))
 			http.Error(w, "Trust Authority unavailable", http.StatusBadGateway)
 		},
 	}

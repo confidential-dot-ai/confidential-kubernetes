@@ -259,7 +259,7 @@ unnamed.
 the SHA-256 of the rendered entry, so a changed digest, argv or mount yields a
 new name. The TA seeds additively by name, so the new entry lands beside the old
 one, as with the digest-named entries. The entry's own name sits inside its
-argv, as `c8s-cert`'s `--expected-workload`. The hash therefore renders the pod
+argv, as `c8s-cert`'s and `ta-attest`'s `--expected-workload`. The hash therefore renders the pod
 with `routerNamePlaceholder` set in the context, under which
 `c8s.routerWorkloadName` returns a fixed placeholder.
 

@@ -322,8 +322,8 @@ func TestPublicationRefreshRate(t *testing.T) {
 	}
 }
 
-// Without route publication the chain, which carries the route manifest, is
-// not relayed; the mesh CA evidence still is.
+// Without route publication neither the chain nor the mesh CA evidence is
+// relayed.
 func TestRelayPublishesTheChainOnlyWithTheRoutes(t *testing.T) {
 	chain := testChain(t, "lane", 2)
 	ta := &fakeTA{chain: chain, answers: map[string]string{taha.CAEvidencePath: evidenceOf(t, chain, 1, 1)}}
@@ -331,8 +331,8 @@ func TestRelayPublishesTheChainOnlyWithTheRoutes(t *testing.T) {
 	if resp, _ := relayGet(t, ts.URL+logPath); resp.StatusCode != http.StatusNotFound {
 		t.Errorf("GET %s without route publication = %d, want 404", logPath, resp.StatusCode)
 	}
-	if resp, _ := relayGet(t, ts.URL+caEvidencePath); resp.StatusCode != http.StatusOK {
-		t.Errorf("GET %s without route publication = %d, want 200", caEvidencePath, resp.StatusCode)
+	if resp, _ := relayGet(t, ts.URL+caEvidencePath); resp.StatusCode != http.StatusNotFound {
+		t.Errorf("GET %s without route publication = %d, want 404", caEvidencePath, resp.StatusCode)
 	}
 }
 
