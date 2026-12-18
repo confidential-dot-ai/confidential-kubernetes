@@ -796,9 +796,11 @@ func TestEvidenceFromEndpointJSON(t *testing.T) {
 	})
 }
 
-// TestEvidenceFromEndpointJSONRouterKey: a response carrying a router key is
-// verified against the transcript that commits the key; a response whose key
-// ID or key was replaced fails the identity proof, and so the report data.
+// TestEvidenceFromEndpointJSONRouterKey: a saved response carrying a router
+// key is verified against the transcript that commits the key; a response
+// whose key ID or key was replaced fails the identity proof, and so the report
+// data. A live response, whose request never asks for the key, may not carry
+// one.
 func TestEvidenceFromEndpointJSONRouterKey(t *testing.T) {
 	nonce := bytes.Repeat([]byte{0x07}, nonceSize)
 	report := bytes.Repeat([]byte{0x01}, 64)
@@ -827,9 +829,12 @@ func TestEvidenceFromEndpointJSONRouterKey(t *testing.T) {
 		return data
 	}
 
-	ev, err := evidenceFromEndpointJSON(withKey(t, keyID, routerEK), nonce, sess.ek, testRoute, "test")
+	ev, err := evidenceFromEndpointJSON(withKey(t, keyID, routerEK), nil, nil, testRoute, "file")
 	if err != nil {
 		t.Fatalf("evidenceFromEndpointJSON(router key) = %v, want nil", err)
+	}
+	if _, err := evidenceFromEndpointJSON(withKey(t, keyID, routerEK), nonce, sess.ek, testRoute, "test"); err == nil || !isSecurityError(err) || !strings.Contains(err.Error(), "did not ask") {
+		t.Fatalf("evidenceFromEndpointJSON(live, router key) = %v, want a security error", err)
 	}
 	if !bytes.Equal(ev.erd, erd) || bytes.Equal(ev.erd, id.transcript(t, nonce, sess)) {
 		t.Fatalf("erd = %x, want the router key transcript %x", ev.erd, erd)

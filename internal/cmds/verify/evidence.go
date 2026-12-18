@@ -160,7 +160,7 @@ type attestationResponse struct {
 	RouteDigest      string   `json:"route_digest"`
 	MeasuredPolicies []string `json:"measured_policies,omitempty"`
 	// RouterKey is present when the handshake asked for the router key,
-	// which its transcript then commits.
+	// which its transcript then commits. Only a saved response may carry it.
 	RouterKey *types.RouterKey `json:"router_key,omitempty"`
 }
 
@@ -448,6 +448,11 @@ func evidenceFromEndpointJSON(data, expectNonce, expectEK []byte, route *boundRo
 	}
 	if len(xwingCT) == 0 {
 		return nil, fmt.Errorf("attestation response has no xwing_ct; pass --expected-report-data to verify bare evidence")
+	}
+
+	// The live gather never asks for the router key.
+	if expectNonce != nil && r.RouterKey != nil {
+		return nil, &securityError{err: fmt.Errorf("attestation response carries a router_key the client did not ask for")}
 	}
 
 	route, err = resolveRoute(r.RouteDigest, route)
