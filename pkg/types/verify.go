@@ -20,6 +20,19 @@ type AttestPQRequest struct {
 	// the route and router digests they hold to. The server refuses any
 	// value but true or false, null included.
 	FollowDigests bool `json:"follow_digests,omitempty"`
+	// RouterKey asks for the replica's router key in the bundle, under the
+	// same rules as FollowDigests.
+	RouterKey bool `json:"router_key,omitempty"`
+}
+
+// RouterKey is the replica's router key as an attest-pq bundle carries it,
+// each member unpadded base64url. Proof is the mesh leaf's signature over
+// overenc.RouterKeyStatement of the handshake's transcript, made and encoded
+// as MeshIdentityProof.Signature.
+type RouterKey struct {
+	KeyID   string `json:"key_id"`   // 16 bytes
+	XWingEK string `json:"xwing_ek"` // 1216 bytes
+	Proof   string `json:"proof"`
 }
 
 const (
@@ -125,6 +138,9 @@ type AttestationBundle struct {
 	// absent for a strict one. Not part of any transcript: the request
 	// secret's derivation binds the kind.
 	FollowDigests bool `json:"follow_digests,omitempty"`
+	// RouterKey (attest-pq only) is present exactly when the request asked
+	// for it. Not part of any transcript: Proof binds it to this one.
+	RouterKey *RouterKey `json:"router_key,omitempty"`
 }
 
 // HeaderField is one HTTP header field in a tunnel envelope, on the wire a

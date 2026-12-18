@@ -181,7 +181,9 @@ manifest is applied, refuses one whose write token does not verify, and binds
 the digest of the manifest it applied into the attested handshakes its front
 door offers, so a session routes by the two digests that handshake bound — the
 manifest's and the router's own allowlist digest — unless the client asked for
-a following attest-pq session and a request names others it verified.
+a following attest-pq session and a request names others it verified. A key
+request, sealed to the router key rather than under a session, routes only by
+the digests it names.
 The TA's own API is reachable separately, at the address the install named with
 `--ta-address`.
 
@@ -199,6 +201,12 @@ The TA's own API is reachable separately, at the address the install named with
   handshake request carried `"follow_digests": true`, verifies the new digest
   and names it on the same session —
   [routes-evidence.md](routes-evidence.md#session-binding).
+- **Router key**: a key each router replica keeps until it restarts, which a
+  client verifies in an attest-pq handshake and publishes, so senders seal
+  requests with public values alone. The record's store needs integrity, not
+  secrecy; a stolen key exposes every request sealed to it since its replica
+  started; anyone can send, so backends authenticate their callers —
+  [routes-evidence.md](routes-evidence.md#send-without-a-session-the-router-key).
 
 A baked node takes the operator keys from the TA configuration its document
 pins ([launch-configuration.md](launch-configuration.md)); elsewhere they are

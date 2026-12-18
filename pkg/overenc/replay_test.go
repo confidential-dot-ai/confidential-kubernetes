@@ -191,6 +191,89 @@ func TestReplayWindowAccept(t *testing.T) {
 	}
 }
 
+// TestKeyReplayWindowAccept: a router key's window also refuses a timestamp
+// the whole window behind the service clock, after a kept ID and before the
+// clock lead, and only ever refuses with it.
+func TestKeyReplayWindowAccept(t *testing.T) {
+	type step struct {
+		id        byte
+		timestamp uint64
+		now       uint64
+		want      error
+	}
+	tests := []struct {
+		name           string
+		maxIDs         int
+		steps          []step
+		wantRemembered int
+	}{
+		{
+			name:           "the window behind the clock",
+			maxIDs:         8,
+			steps:          []step{{1, 100, 220, ErrRequestExpired}},
+			wantRemembered: 0,
+		},
+		{
+			name:           "short of the window behind the clock",
+			maxIDs:         8,
+			steps:          []step{{1, 101, 220, nil}},
+			wantRemembered: 1,
+		},
+		{
+			name:           "kept id wins over the clock",
+			maxIDs:         8,
+			steps:          []step{{1, 100, 100, nil}, {1, 100, 300, ErrRequestReplayed}},
+			wantRemembered: 1,
+		},
+		{
+			name:           "behind the clock wins over a full set",
+			maxIDs:         1,
+			steps:          []step{{1, 100, 100, nil}, {2, 100, 220, ErrRequestExpired}},
+			wantRemembered: 1,
+		},
+		{
+			name:           "refusal behind the clock keeps state",
+			maxIDs:         8,
+			steps:          []step{{1, 100, 100, nil}, {2, 100, 220, ErrRequestExpired}, {3, 101, 220, nil}},
+			wantRemembered: 2,
+		},
+		{
+			name:           "clock lead still applies",
+			maxIDs:         8,
+			steps:          []step{{1, 161, 100, ErrClockSkew}},
+			wantRemembered: 0,
+		},
+		{
+			name:           "service clock below one window",
+			maxIDs:         8,
+			steps:          []step{{1, 0, 119, nil}},
+			wantRemembered: 1,
+		},
+		{
+			name:           "service clock at the uint64 maximum",
+			maxIDs:         8,
+			steps:          []step{{1, math.MaxUint64 - 120, math.MaxUint64, ErrRequestExpired}, {2, math.MaxUint64 - 119, math.MaxUint64, nil}},
+			wantRemembered: 1,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			w := NewKeyReplayWindow(tt.maxIDs)
+			for i, s := range tt.steps {
+				if err := w.Accept(RequestID{s.id}, s.timestamp, s.now); !errors.Is(err, s.want) {
+					t.Fatalf("step %d: Accept(id %d, %d, now %d) = %v, want %v", i, s.id, s.timestamp, s.now, err, s.want)
+				}
+			}
+			if got := w.Len(); got != tt.wantRemembered {
+				t.Fatalf("remembered IDs = %d, want %d", got, tt.wantRemembered)
+			}
+		})
+	}
+	if err := NewReplayWindow(8).Accept(RequestID{1}, 100, 220); err != nil {
+		t.Fatalf("session window Accept(100, now 220) = %v, want nil: the clock floor is a router key's", err)
+	}
+}
+
 func TestReplayWindowGrowth(t *testing.T) {
 	tests := []struct {
 		name      string

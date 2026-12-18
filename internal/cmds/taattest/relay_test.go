@@ -226,13 +226,19 @@ func (r *replica) awaitRefresh(t *testing.T) {
 // tunnelClientIP.
 func postAs(ctx context.Context, t *testing.T, base, session string, body []byte) *http.Response {
 	t.Helper()
+	return postFrom(ctx, t, base, session, tunnelClientIP, body)
+}
+
+// postFrom is postAs for client.
+func postFrom(ctx context.Context, t *testing.T, base, session, client string, body []byte) *http.Response {
+	t.Helper()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+tunnelEndpoint, bytes.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
 	}
 	req.Header.Set(sessionHeader, session)
 	req.Header.Set("Content-Type", "application/octet-stream")
-	req.Header.Set("X-Real-IP", tunnelClientIP)
+	req.Header.Set("X-Real-IP", client)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)

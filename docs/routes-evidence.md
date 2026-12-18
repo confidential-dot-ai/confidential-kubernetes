@@ -134,7 +134,9 @@ does not know are ignored.
 
 A replica relaying a request to its owner first checks the declared size and
 its own in-flight bounds. The owner checks a request in this order: it names a
-live session on this replica; the tunnel's in-flight bounds; its size; it
+live session on this replica, or this replica's
+[router key](#send-without-a-session-the-router-key); the tunnel's in-flight
+bounds; its size; it
 authenticates; its
 plaintext is well formed; its replay check, which accepts it; the digests it
 holds to. A request refused before it authenticates gets an unsealed JSON
@@ -186,10 +188,10 @@ Unsealed errors, for a request that did not authenticate:
 
 | Status and code | Meaning |
 |---|---|
-| 401 `channel_error` | No live session on any replica, its owner has not answered for 30 s, or its owner's mesh leaf names another workload than the answering replica's, as during a rollout that changes the router: attest again. |
+| 401 `channel_error` | No live session or router key on any replica, its owner has not answered for 30 s, or its owner's mesh leaf names another workload than the answering replica's, as during a rollout that changes the router: attest again. |
 | 400 `channel_error` | The request fails authentication. |
 | 413 | The request is over 8 MiB. nginx refuses it with its own page, without the JSON envelope, whether or not it declares its length: act on the status. |
-| 429 | The client's rate is spent (by default 2000 requests a second, bursts of 4000: `ta-attest --client-rate`, `--client-burst`), with a plain-text body; or the session's (by default 2000 a second, bursts of 4000: `--session-rate`, `--session-burst`), with the JSON envelope's `too_many_requests`. The session's rate is charged only once the request authenticates, so a caller without the session's keys cannot spend it; a session's holders may send from many addresses, so its rate may exceed one address's; the request is still not recorded. Says nothing about whether the request was accepted: back off, then send the same sealed bytes again, which get `request_replayed` if the router had accepted them, or seal it again only if repeating it is safe. |
+| 429 | The client's rate is spent (by default 2000 requests a second, bursts of 4000: `ta-attest --client-rate`, `--client-burst`), with a plain-text body; or the session's (by default 2000 a second, bursts of 4000: `--session-rate`, `--session-burst`), with the JSON envelope's `too_many_requests`. The session's rate is charged only once the request authenticates, so a caller without the session's keys cannot spend it; a session's holders may send from many addresses, so its rate may exceed one address's; the request is still not recorded. A key request belongs to no session: it draws on its client's rate alone. Says nothing about whether the request was accepted: back off, then send the same sealed bytes again, which get `request_replayed` if the router had accepted them, or seal it again only if repeating it is safe. |
 | 502 `relay_failed` | The connection to the session's owner broke after the relaying replica began sending the request and before the answer began. The request may have run: seal it again under a new request ID only if repeating it is safe. |
 | 503 `tunnel_busy` | The session's owner cannot be reached, or its tag is not known yet because a replica or the replica lookup has failed to answer for less than 30 s; or the client address has its tunnel requests open (512 by default: the worker document's `router.maxTunnelConnectionsPerClient`, the cloud chart's `router.tunnel.maxConnectionsPerClient`), a streamed response holding its slot until it ends; or the replica's tunnel budget, or one client's share of it (a quarter, but at least one full-size request), is spent. Says nothing about whether the request was accepted: back off, then send the same sealed bytes again, which get `request_replayed` if the router had accepted them, or seal it again only if repeating it is safe. |
 
@@ -202,14 +204,14 @@ seals itself when it cannot route a request, keep the response form.
 
 | `status` | `error` | Extra members | Meaning |
 |---|---|---|---|
-| 400 | `channel_error` | | The plaintext is not a well-formed request, or it names digests on a strict session. |
+| 400 | `channel_error` | | The plaintext is not a well-formed request, it names digests on a strict session, or it is a key request that does not name both a route digest and a router digest. |
 | 401 | `channel_error` | | The session ended after the request authenticated: attest again. |
 | 400 | `request_replayed` | | An earlier copy of this request was accepted; its response is lost. |
 | 400 | `request_expired` | | The timestamp trails the window. Says nothing about an earlier copy. |
-| 400 | `clock_skew` | `time`: the router's clock in Unix seconds | The timestamp leads the router's clock. |
-| 503 | `tunnel_busy` | | The session remembers as many request IDs as it may; or the replica does, and the session's client holds its share of them or no other client holds more than its share. Back off and retry. |
-| 503 | `route_digest_changed` | `route_digest`: the applied route digest | The request holds to another route digest. A following session stays; a strict one has ended. |
-| 503 | `router_digest_changed` | `ta_cert_pem`: the router's mesh leaf and mesh CA, as in the bundle | The request holds to another router digest. A following session stays; a strict one has ended. |
+| 400 | `clock_skew` | `time`: the router's clock in Unix seconds, for a key request the key's | The timestamp leads that clock. |
+| 503 | `tunnel_busy` | | The session, or the router key, remembers as many request IDs as it may (for the key, at most 4 194 304: see [the router key](#send-without-a-session-the-router-key)); or the replica does, and the session's client holds its share of them or no other client holds more than its share. Back off and retry. |
+| 503 | `route_digest_changed` | `route_digest`: the applied route digest | The request holds to another route digest. A following session stays; a strict one has ended; a key request ends nothing. |
+| 503 | `router_digest_changed` | `ta_cert_pem`: the router's mesh leaf and mesh CA, as in the bundle | The request holds to another router digest. A following session stays; a strict one has ended; a key request ends nothing. |
 
 ### What a holder concludes
 
@@ -286,6 +288,121 @@ The wire format is the [`pkg/overenc`](../pkg/overenc/) package's, pinned by
 its golden vectors under `testdata/`. A client built for the earlier record
 layer gets 400 `channel_error` on every tunnel request and needs the matching
 c8s-verify-js release.
+
+### Send without a session: the router key
+
+A session's holders share its request secret, so a fleet of stateless senders
+that reads a session from a store gives whoever reads the store all of the
+session's traffic. A router key lets the store hold only public values.
+
+Each router replica generates an X-Wing key pair, its router key, when it
+starts. The key ID is the replica's tag followed by 12 random bytes, the shape
+of a session ID, and never equals one. The decapsulation key stays in the
+replica's memory, is never logged, sent or written, and is dropped when the
+replica stops. The key lasts until the replica restarts; nothing else replaces
+it.
+
+To get the key, a client adds `"router_key": true` to its attest-pq request
+body. Any value other than `true` or `false` gets 400 `invalid_request`. The
+handshake is otherwise unchanged and still admits a session. The bundle then
+carries `router_key`, an object of three unpadded base64url members:
+
+| Member | Content |
+|---|---|
+| `key_id` | The key ID, 16 bytes. |
+| `xwing_ek` | The encapsulation key, 1216 bytes. |
+| `proof` | The mesh leaf's ECDSA-SHA384 signature over the key statement, encoded as the signature of `identity_proof`. |
+
+The key statement is SHA-384 over four fields, each preceded by its length as 4
+big-endian bytes: `c8s/router-key/v1`, the key ID, the encapsulation key, and
+the handshake's transcript hash. After its checks of the bundle pass, the
+client checks both sizes, recomputes the statement from the transcript it
+verified, and verifies `proof` with the leaf it verified `identity_proof` with.
+A client uses a `router_key` only when it asked for one.
+
+The client then publishes a key record: the key ID, the encapsulation key, the
+route digests and router digests it verified, and an expiry. Make the expiry no
+later than one hour after the handshake; the bundle's lifetimes bind nothing
+here, and the router enforces no lifetime on its key. The store of a key record
+needs integrity, not secrecy: a party that can change a record can put its own
+key in it and then read and answer the senders' requests.
+
+A sender seals each request to the key with a fresh X-Wing encapsulation. Both
+ends derive the request secret with HKDF-SHA256 from the shared secret, salted
+with the key ID followed by the X-Wing ciphertext, under the label
+`c8s-verify/v2/request-key`, and the exporter under the session's exporter
+label. From there a key request is a session's request with the key ID in place
+of the session ID: in `X-C8s-Session`, in the keys and in the associated data.
+Its body is the X-Wing ciphertext (1120 bytes) followed by the request ID, the
+timestamp and the frame, and its response and refusals are a session's. Its
+plaintext names `expect_route` and `expect_router`, the digests of the record
+it was sealed under; a request that lacks either gets a sealed 400
+`channel_error`. The sender drops the shared secret once it derived the request
+secret, and the request secret once the response ended, unless it keeps the
+sealed bytes to repeat them.
+
+The router checks a key request as a session's, with these differences:
+
+- Ahead of the in-flight bounds, a missing or stale manifest gets the 503 a
+  handshake gets.
+- A body too short for the ciphertext and a frame, or one that does not
+  authenticate under the decapsulated secret, gets the unsealed 400
+  `channel_error`.
+- One replay window serves every sender of the key. It keeps a value derived
+  from the ciphertext and the request ID, so a party that copies another
+  sender's request ID cannot have that sender's request refused as a replay.
+  It also refuses with `request_expired` a timestamp 120 seconds or more
+  behind the key's clock, since no session lifetime bounds how late the host
+  can deliver a kept request. The key's clock is the router's wall clock when
+  the key was generated plus the time its monotonic clock counted since, so
+  setting the wall clock back later does not reopen the window. Senders' clocks
+  must agree with the key's within the replay check's bounds. The bound is in
+  the replica's own time: time the host keeps the replica paused with its
+  clocks stopped does not count, and a wall clock set X seconds behind when
+  the key was generated lets a kept request arrive up to X + 120 seconds after
+  it was sealed. While X is over 60, every request a sender seals then gets
+  `clock_skew`, whose `time` is the key's clock.
+- A key request belongs to no session. Only its client address's rate meters
+  it, on the replica it reached and on the key's owner: by default 2000
+  requests a second, bursts of 4000 (`ta-attest --client-rate`,
+  `--client-burst`). One client at rate R and burst B can make the window keep
+  R × 300 + B request IDs, 604 000 at the defaults. The window holds eight
+  times that, but at most 4 194 304 IDs, about 256 MiB, as much as the
+  replica's session replay windows together. At the defaults the window is
+  that cap, which about seven clients at their full rate fill. `ta-attest`
+  refuses to start with client limits under which one client could keep more
+  than half the cap, 2 097 152 IDs. A full window
+  refuses with the sealed 503 `tunnel_busy` and accepts no replay. Anyone can
+  send key requests, so anyone can fill it: that costs liveness, never a
+  replay.
+- The window never lowers the highest timestamp it accepted, and the key's
+  clock does not follow a wall clock corrected after the key was generated. A
+  host that set the router's wall clock ahead when the key was generated keeps
+  the key's clock that far ahead until the replica restarts, and the window
+  can then accept a key request stamped up to 60 seconds ahead of it, which
+  anyone can send. Every sender gets `request_expired` while the key's clock,
+  or that timestamp, leads its own clock by 120 seconds or more: that too
+  costs liveness, never a replay.
+- The router routes a key request only when the applied route digest and its
+  current router digest are among those the request names, compared as for a
+  following session's request that names both. A digest refusal ends nothing;
+  a sender names the new digest only once a client verified it and published a
+  record that holds it.
+- The backend gets the exporter of the request's own encapsulation in
+  `X-C8s-Exporter`.
+
+A key request reaches its replica through the relay like a session's. When
+that replica has stopped, the request gets 401 `channel_error`: the sender
+stops using the record, and a client attests again and publishes a new one.
+
+The key costs forward secrecy against a session. A party that obtains a
+session's request secret reads at most `session_max_age` of its traffic. A
+party that obtains a router key's decapsulation key reads every key request and
+response sealed to it since the replica started that it recorded or records.
+A key request carries no sender identity the router authenticates, so a
+backend authenticates its callers itself, for example with a credential inside
+the sealed request. The router still reads the request it opens and sees the
+client's network address, which it passes on to the backend as for a session.
 
 ### Relay between replicas
 
