@@ -12,7 +12,8 @@ import (
 const MeshPeerWorkloadsEnv = "C8S_MESH_PEER_WORKLOADS"
 
 // ParseMeshPeerWorkloads reads canonical comma-separated workload names.
-// An empty value leaves outbound authorization at mesh membership.
+// An empty value leaves outbound authorization at mesh membership. Errors
+// never quote the value: it can come from a Secret and surface in an event.
 func ParseMeshPeerWorkloads(value string) ([]string, error) {
 	if value == "" {
 		return nil, nil
@@ -22,9 +23,12 @@ func ParseMeshPeerWorkloads(value string) ([]string, error) {
 		return nil, fmt.Errorf("%s permits at most 32 names", MeshPeerWorkloadsEnv)
 	}
 	seen := make(map[string]bool, len(names))
-	for _, name := range names {
-		if !workloadname.Valid(name) || seen[name] {
-			return nil, fmt.Errorf("%s: invalid or duplicate workload name %q", MeshPeerWorkloadsEnv, name)
+	for i, name := range names {
+		if !workloadname.Valid(name) {
+			return nil, fmt.Errorf("%s: invalid workload name at position %d", MeshPeerWorkloadsEnv, i+1)
+		}
+		if seen[name] {
+			return nil, fmt.Errorf("%s: duplicate workload name at position %d", MeshPeerWorkloadsEnv, i+1)
 		}
 		seen[name] = true
 	}
