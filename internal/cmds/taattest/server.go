@@ -204,9 +204,9 @@ type Config struct {
 	MeshIdentityCertFile string
 	MeshIdentityKeyFile  string
 	MeshIdentityCAFile   string
-	// ExpectedWorkload gates /readyz on the installed mesh identity leaf
-	// carrying a matched-workload stamp with this exact name. Empty keeps
-	// /readyz unconditionally 200.
+	// ExpectedWorkload gates /readyz, attest-pq and attest-lb on the installed
+	// mesh identity leaf carrying a matched-workload stamp with this exact name.
+	// Empty keeps /readyz unconditionally 200 and permits an unstamped leaf.
 	ExpectedWorkload string
 	// MeasuredPoliciesFile is the node's journal of allowlist policies
 	// extended into RTMR[3] (armtls.NodeJournal). Both bundles carry it,
@@ -875,10 +875,47 @@ func (s *Server) bindConnection(connection, client string, handshake lbHandshake
 	return s.bindings.bind(connection, client, handshake)
 }
 
+// checkExpectedWorkload inspects leaf's matched-workload stamp. When
+// ExpectedWorkload is set, an absent, malformed or mismatched stamp returns a
+// public-safe refusal reason (never naming either workload) and structured log
+// fields with the specifics.
+func (s *Server) checkExpectedWorkload(leaf *x509.Certificate) (stamp *armtls.MatchedWorkload, reason string, detail []any) {
+	stamp, err := armtls.MatchedWorkloadFromCert(leaf)
+	if s.cfg.ExpectedWorkload == "" {
+		if err != nil {
+			return nil, "", nil
+		}
+		return stamp, "", nil
+	}
+	switch {
+	case err != nil:
+		return nil, "matched-workload stamp malformed", []any{"error", err}
+	case stamp == nil:
+		return nil, "mesh identity leaf carries no matched-workload stamp", nil
+	case stamp.Name != s.cfg.ExpectedWorkload:
+		// Both names are this front door's configuration and this body is
+		// reachable from the public internet; name them only in the log.
+		return nil, "mesh identity leaf is stamped for a different workload",
+			[]any{"stamped", stamp.Name, "expected", s.cfg.ExpectedWorkload}
+	}
+	return stamp, "", nil
+}
+
 // routerDigest returns the router digest of identity's leaf, syncing the
-// router to it first. While the two differ it refuses the handshake.
+// router to it first. When ExpectedWorkload is set, an absent, malformed or
+// mismatched stamp refuses the handshake with binding_unavailable. While the
+// router's tracked digest differs from the leaf's, it also refuses.
 func (s *Server) routerDigest(w http.ResponseWriter, identity *meshIdentity) (string, bool) {
-	leaf := identity.routerDigest()
+	stamp, reason, detail := s.checkExpectedWorkload(identity.leaf)
+	if reason != "" {
+		s.log.Warn("mesh identity stamp check refused handshake", append([]any{"reason", reason}, detail...)...)
+		writeErr(w, http.StatusServiceUnavailable, types.ErrorCodeBindingUnavailable, reason)
+		return "", false
+	}
+	var leaf string
+	if stamp != nil {
+		leaf = string(stamp.AllowlistDigest)
+	}
 	current, err := s.routes.SyncRouterDigest(leaf)
 	switch {
 	case err != nil:
@@ -1071,17 +1108,8 @@ func (s *Server) computeReadiness() (int, string) {
 	if err != nil {
 		return notReady("mesh identity credentials unusable", "error", err)
 	}
-	workload, err := armtls.MatchedWorkloadFromCert(identity.leaf)
-	switch {
-	case err != nil:
-		return notReady("matched-workload stamp malformed", "error", err)
-	case workload == nil:
-		return notReady("mesh identity leaf carries no matched-workload stamp")
-	case workload.Name != s.cfg.ExpectedWorkload:
-		// Both names are this front door's configuration and this body is
-		// reachable from the public internet; name them only in the log.
-		return notReady("mesh identity leaf is stamped for a different workload",
-			"stamped", workload.Name, "expected", s.cfg.ExpectedWorkload)
+	if _, reason, detail := s.checkExpectedWorkload(identity.leaf); reason != "" {
+		return notReady(reason, detail...)
 	}
 	return http.StatusOK, ""
 }

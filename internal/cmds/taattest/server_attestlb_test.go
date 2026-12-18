@@ -621,6 +621,162 @@ func TestReadyzGatesOnMatchedWorkloadStamp(t *testing.T) {
 	}
 }
 
+type syncedDigestRouter struct {
+	testRouter
+	synced string
+	calls  int
+}
+
+func (r *syncedDigestRouter) SyncRouterDigest(leaf string) (string, error) {
+	r.calls++
+	r.synced = leaf
+	return leaf, nil
+}
+
+// With --expected-workload set, both attest-pq and attest-lb refuse an
+// unstamped, malformed, or mismatched mesh identity leaf with 503
+// binding_unavailable before minting evidence, while a matching stamped leaf
+// succeeds and binds its stamp's allowlist digest.
+func TestHandshakesRequireExpectedWorkloadStamp(t *testing.T) {
+	newHandshakeServer := func(t *testing.T, identity testMeshIdentity, expected string) (*httptest.Server, *capturingProvider, *syncedDigestRouter) {
+		t.Helper()
+		prov := &capturingProvider{}
+		router := &syncedDigestRouter{testRouter: testRoutes(t)}
+		srv := NewServer(Config{
+			Routes:               router,
+			Evidence:             prov,
+			FrontDoorMode:        types.FrontDoorModeTA,
+			ServingCertFile:      identity.certFile,
+			MeshIdentityCertFile: identity.certFile,
+			MeshIdentityKeyFile:  identity.keyFile,
+			MeshIdentityCAFile:   identity.caFile,
+			ExpectedWorkload:     expected,
+			Bindings:             NewBindings(),
+		})
+		ts := httptest.NewServer(srv.Handler())
+		t.Cleanup(ts.Close)
+		return ts, prov, router
+	}
+
+	call := func(t *testing.T, endpoint, base string) *http.Response {
+		t.Helper()
+		switch endpoint {
+		case "attest-pq":
+			return postAttestPQ(t, base, validAttestPQBody(t))
+		case "attest-pq-router-key":
+			ck, err := overenc.GenerateClientKey()
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, err := json.Marshal(types.AttestPQRequest{
+				Nonce:     b64url(make([]byte, 32)),
+				XWingEK:   b64url(ck.EncapsulationKey()),
+				RouterKey: true,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return postAttestPQ(t, base, body)
+		}
+		resp, err := http.Get(base + "/.well-known/c8s/attest-lb?nonce=" + b64url(bytes.Repeat([]byte{0x44}, 32)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp
+	}
+
+	for _, endpoint := range []string{"attest-pq", "attest-pq-router-key", "attest-lb"} {
+		t.Run(endpoint, func(t *testing.T) {
+			for _, tc := range []struct {
+				name     string
+				identity func(t *testing.T) testMeshIdentity
+				expected string
+				wantOK   bool
+			}{
+				{
+					name:     "unstamped leaf refused when expected workload is set",
+					identity: writeTestMeshIdentity,
+					expected: "c8s-router-abc",
+				},
+				{
+					name:     "mismatched workload refused when expected workload is set",
+					identity: func(t *testing.T) testMeshIdentity { return writeStampedMeshIdentity(t, "other-workload") },
+					expected: "c8s-router-abc",
+				},
+				{
+					name: "malformed stamp refused when expected workload is set",
+					identity: func(t *testing.T) testMeshIdentity {
+						return writeTestMeshIdentityWithLeafExtensions(t, pkixExtensionWithGarbage())
+					},
+					expected: "c8s-router-abc",
+				},
+				{
+					name:     "matching stamped leaf succeeds",
+					identity: func(t *testing.T) testMeshIdentity { return writeStampedMeshIdentity(t, "c8s-router-abc") },
+					expected: "c8s-router-abc",
+					wantOK:   true,
+				},
+				{
+					name:     "unstamped leaf permitted when expected workload is empty",
+					identity: writeTestMeshIdentity,
+					expected: "",
+					wantOK:   true,
+				},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					ts, prov, router := newHandshakeServer(t, tc.identity(t), tc.expected)
+					resp := call(t, endpoint, ts.URL)
+					defer resp.Body.Close()
+					body, err := io.ReadAll(resp.Body)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if tc.wantOK {
+						if resp.StatusCode != http.StatusOK {
+							t.Fatalf("status = %d, want 200: %s", resp.StatusCode, body)
+						}
+						if router.calls != 1 {
+							t.Fatalf("SyncRouterDigest calls = %d, want 1", router.calls)
+						}
+						if tc.expected != "" && len(router.synced) != 32 {
+							t.Fatalf("synced digest len = %d, want 32", len(router.synced))
+						}
+						if endpoint == "attest-pq-router-key" {
+							var bundle types.AttestationBundle
+							if err := json.Unmarshal(body, &bundle); err != nil {
+								t.Fatalf("decode bundle: %v", err)
+							}
+							if bundle.RouterKey == nil || bundle.RouterKey.KeyID == "" {
+								t.Fatal("attest-pq with router_key=true returned no router_key")
+							}
+						}
+						return
+					}
+					if resp.StatusCode != http.StatusServiceUnavailable {
+						t.Fatalf("status = %d, want 503: %s", resp.StatusCode, body)
+					}
+					var errResp types.ErrorResponse
+					if err := json.Unmarshal(body, &errResp); err != nil {
+						t.Fatalf("decode error body %q: %v", body, err)
+					}
+					if errResp.Error != types.ErrorCodeBindingUnavailable {
+						t.Fatalf("error code = %q, want %q", errResp.Error, types.ErrorCodeBindingUnavailable)
+					}
+					if strings.Contains(string(body), "c8s-router-abc") || strings.Contains(string(body), "other-workload") {
+						t.Fatalf("refusal body %q leaks a workload name", body)
+					}
+					if prov.lastReportData != nil {
+						t.Fatal("a refused handshake requested attestation evidence")
+					}
+					if router.calls != 0 {
+						t.Fatalf("a refused handshake called SyncRouterDigest %d times, want 0", router.calls)
+					}
+				})
+			}
+		})
+	}
+}
+
 // A malformed block after the leaf in tls.crt only matters to a ta front
 // door's attest-lb: /readyz and attest-pq keep working, and attest-lb answers
 // binding_unavailable rather than binding a leaf nginx will not load.

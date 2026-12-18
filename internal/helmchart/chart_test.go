@@ -4929,14 +4929,6 @@ func TestChartRouterPodTakesTheMeasuredRoles(t *testing.T) {
 		operatorDigest = "sha256:" + "bb00000000000000000000000000000000000000000000000000000000000002"
 	)
 	nginxDigest := chartImageDigest(t, componentsFile, "routerNginx", "image", "digest")
-	// helmTemplateWorker renders the SEV-SNP stock file.
-	measured := measuredBaseAllowlist(t, map[string]string{
-		"@MESH_DIGEST@":     meshDigest,
-		"@OPERATOR_DIGEST@": operatorDigest,
-		"@ROUTER_DIGEST@":   nginxDigest,
-		"@PLATFORM@":        "snp",
-		"@GENERATION@":      "genoa",
-	}).BuildIndex()
 	wantRoles := map[string]string{
 		"c8s-mesh":        "mesh",
 		"c8s-cert":        "credentials",
@@ -4958,6 +4950,15 @@ func TestChartRouterPodTakesTheMeasuredRoles(t *testing.T) {
 	if err != nil {
 		t.Fatalf("helm template: %v\n%s", err, out)
 	}
+	// helmTemplateWorker renders the SEV-SNP stock file.
+	measured := measuredBaseAllowlist(t, map[string]string{
+		"@MESH_DIGEST@":     meshDigest,
+		"@OPERATOR_DIGEST@": operatorDigest,
+		"@ROUTER_DIGEST@":   nginxDigest,
+		"@PLATFORM@":        "snp",
+		"@GENERATION@":      "genoa",
+		"@ROUTER_WORKLOAD@": routerEntryName(t, renderedSeed(t, out)),
+	}).BuildIndex()
 	pins := componentPins(t, out, args)
 	pod := renderedDeployment(t, out, "c8s-router").Spec.Template.Spec
 	for _, container := range append(slices.Clone(pod.InitContainers), pod.Containers...) {
@@ -4986,6 +4987,7 @@ func TestChartRouterPodTakesTheMeasuredRoles(t *testing.T) {
 		{container: "acme", change: "names its own domains", arg: "--domains=control-plane.example"},
 		{container: "acme", change: "trusts other roots", env: "SSL_CERT_FILE=/other/ca.crt"},
 		{container: "ta-attest", change: "attests another leaf", arg: "--acme-serving-cert-file=/other/cert.pem"},
+		{container: "ta-attest", change: "clears expected-workload", arg: "--expected-workload="},
 		{container: "ta-attest", change: "dials through a proxy", env: "HTTPS_PROXY=http://proxy.example"},
 	} {
 		sidecar, ok := findContainer(slices.Concat(pod.InitContainers, pod.Containers), tc.container)

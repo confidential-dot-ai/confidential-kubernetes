@@ -40,12 +40,22 @@ const (
 
 func renderWorkerImagePolicy(t *testing.T) string {
 	t.Helper()
-	return workerMarker + strings.Replace(renderImagePolicyTemplate(t), "mesh:\n", "mesh:\n"+stagedMeshKeys, 1)
+	return renderWorkerImagePolicyForWorkload(t, "c8s-router-0123456789ab")
+}
+
+func renderWorkerImagePolicyForWorkload(t *testing.T, routerWorkload string) string {
+	t.Helper()
+	return workerMarker + strings.Replace(renderImagePolicyTemplateForWorkload(t, routerWorkload), "mesh:\n", "mesh:\n"+stagedMeshKeys, 1)
 }
 
 // renderImagePolicyTemplate substitutes the template's image placeholders
 // only: the floor a pod CVM bakes, which no worker staging completes.
 func renderImagePolicyTemplate(t *testing.T) string {
+	t.Helper()
+	return renderImagePolicyTemplateForWorkload(t, "c8s-router-0123456789ab")
+}
+
+func renderImagePolicyTemplateForWorkload(t *testing.T, routerWorkload string) string {
 	t.Helper()
 	body, err := os.ReadFile(filepath.Clean(workerImagePolicyTemplate))
 	if err != nil {
@@ -61,6 +71,7 @@ func renderImagePolicyTemplate(t *testing.T) string {
 		"@OPERATOR_DIGEST@": operatorImageDigest,
 		"@ROUTER_REPO@":     routerImageRepo,
 		"@ROUTER_DIGEST@":   routerImageDigest,
+		"@ROUTER_WORKLOAD@": routerWorkload,
 	} {
 		out = strings.ReplaceAll(out, placeholder, value)
 	}
