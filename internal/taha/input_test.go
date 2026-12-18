@@ -329,7 +329,7 @@ func TestInputRetriesBehindARefusedStoreHead(t *testing.T) {
 }
 
 func TestInputConfirmationOutlivesInputReadDeadline(t *testing.T) {
-	s := newSetWithStoreTimeout(t, 3, 10*time.Millisecond)
+	s := newSetWith(t, 3, 10*time.Millisecond, T)
 	s.bootstrap()
 	store, _ := inputStore(t, s)
 	for _, n := range s.nodes[1:] {

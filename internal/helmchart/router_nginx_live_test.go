@@ -20,6 +20,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -172,6 +173,38 @@ func TestRouterNginxProxyProtocol(t *testing.T) {
 		header = proxyV2Header(netip.MustParseAddrPort("198.51.100.2:40000"), netip.AddrPortFrom(viaTrusted, 8444))
 		if resp := router.get(t, viaTrusted, 8444, header, "/allowlist", ""); resp.status != http.StatusOK {
 			t.Errorf("GET /allowlist as another client = %d, %v, want 200 from its own budget", resp.status, resp.err)
+		}
+	})
+
+	t.Run("the access log names only the status of each refusal", func(t *testing.T) {
+		// The limit subtest above was refused with 429s; a 200 adds no line.
+		if resp := router.get(t, viaOther, 8443, nil, "/echo", ""); resp.status != http.StatusOK {
+			t.Fatalf("GET /echo = %d, %v, want 200", resp.status, resp.err)
+		}
+		// The log is flushed once a minute; reopening it flushes it now.
+		docker(t, "exec", router.name, "sh", "-c", "kill -USR1 \"$(cat /tmp/nginx.pid)\"")
+		var stdout []byte
+		for deadline := time.Now().Add(10 * time.Second); len(stdout) == 0 && time.Now().Before(deadline); time.Sleep(200 * time.Millisecond) {
+			var err error
+			if stdout, err = exec.Command("docker", "logs", router.name).Output(); err != nil {
+				t.Fatalf("docker logs %s: %v", router.name, err)
+			}
+		}
+		// Start-up may add 502s from before the stub listened.
+		line := regexp.MustCompile(`^\{"level":"info","msg":"front door response","status":(429|5[0-9][0-9])\}$`)
+		limited := 0
+		for _, got := range strings.Split(strings.TrimSpace(string(stdout)), "\n") {
+			m := line.FindStringSubmatch(got)
+			if m == nil {
+				t.Errorf("router stdout has %q, want only status lines of refusals", got)
+				continue
+			}
+			if m[1] == "429" {
+				limited++
+			}
+		}
+		if limited == 0 {
+			t.Fatalf("router stdout = %q, want a line per 429", stdout)
 		}
 	})
 
@@ -426,6 +459,7 @@ http {
 `
 
 type liveRouter struct {
+	name string
 	stub string
 	ips  map[string]netip.Addr
 	tls  *tls.Config
@@ -459,6 +493,7 @@ func startRouter(t *testing.T, image string, certs routerCerts, peers []string, 
 	t.Cleanup(func() { exec.Command("docker", "rm", "-f", stub).Run() })
 
 	r := &liveRouter{
+		name: name,
 		stub: stub,
 		ips:  make(map[string]netip.Addr),
 		tls:  &tls.Config{RootCAs: certs.pool, ServerName: "router.test", MinVersion: tls.VersionTLS12},

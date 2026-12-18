@@ -1739,6 +1739,9 @@ func TestPullLoopFallsBehindWhileCutOffAndRecovers(t *testing.T) {
 
 	waitFor(t, func() bool { return admitsDigest(store, pushDigestA) }, "the first document to be applied")
 	handler.down.Store(true)
+	// A poll answered before the cut-off may land after the clock moves and
+	// date a fresh reading past it; one unanswered poll means none is in flight.
+	waitFor(t, func() bool { fresh, _ := store.freshness.report(); return !fresh }, "a poll the cut-off leaves unanswered")
 	clock.advance(time.Hour + time.Second)
 	waitFor(t, func() bool { return store.freshness.behind() }, "the cut-off node to pass its limit")
 
