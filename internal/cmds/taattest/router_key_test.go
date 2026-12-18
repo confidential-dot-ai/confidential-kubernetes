@@ -16,6 +16,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"maps"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -523,6 +524,9 @@ func TestKeyRequestHoldsToTheDigestsItNames(t *testing.T) {
 	}
 	if len(rs.lastHost) != 0 {
 		t.Fatal("a request with the credential unreadable reached the backend")
+	}
+	if got, want := refusalsCounted(t, rs.srv), map[string]float64{refusalSeries("router_key", "binding_changed"): 2}; !maps.Equal(got, want) {
+		t.Errorf("refusals counted = %v, want %v", got, want)
 	}
 }
 
