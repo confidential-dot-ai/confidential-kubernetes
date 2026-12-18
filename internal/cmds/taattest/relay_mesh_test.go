@@ -25,14 +25,15 @@ func newMeshReplica(t *testing.T, n *relayNet, addr string, mesh *issuer.CA, lea
 	identity, _ := publishedMeshIdentity(t, leaf, mesh)
 	dial := routing.ReplicaDialer(identity.Credential)
 	r := newTunedReplica(t, n, addr, backend, func(s *Server) {
-		s.relay = relayClient(func(ctx context.Context, network, addr string) (net.Conn, error) {
+		toListener := func(ctx context.Context, network, addr string) (net.Conn, error) {
 			listener, err := n.listenerAt(addr)
 			if err != nil {
 				return nil, err
 			}
 			return dial(ctx, network, listener)
-		})
-		s.peers.client = s.relay
+		}
+		s.relay = tunnelClient(toListener)
+		s.peers.client = tagClient(toListener)
 	})
 	n.serveMesh(t, r, leaf)
 	return r
@@ -159,26 +160,69 @@ func TestRelayWaitsForASilentPeerBesideAnotherWorkload(t *testing.T) {
 }
 
 // TestRelayRefusesAKnownOwnerThatChangedWorkload: an owner whose mesh leaf
-// names another workload since the last refresh gets nothing, and the request
-// gets 401 at once.
+// names another workload gets nothing once a new connection or a peer refresh
+// sees that leaf, and the request gets 401 at once. Until then, the pooled
+// connection authenticated before the change carries requests.
 func TestRelayRefusesAKnownOwnerThatChangedWorkload(t *testing.T) {
+	tests := []struct {
+		name   string
+		notice func(t *testing.T, b *replica)
+	}{
+		{name: "new connection", notice: func(_ *testing.T, b *replica) { b.srv.relay.CloseIdleConnections() }},
+		{name: "peer refresh", notice: func(t *testing.T, b *replica) { b.awaitRefresh(t) }},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			mesh := newTestMeshCA(t)
+			n := newRelayNet()
+			a := newMeshReplica(t, n, "192.0.2.1", mesh, namedLeaf(t, mesh, "c8s-router-1"), echoBackend)
+			b := newMeshReplica(t, n, "192.0.2.2", mesh, namedLeaf(t, mesh, "c8s-router-1"), noBackend(t))
+			holder, session := establishSession(t, a.public.URL, testNonce(t))
+			if resp := tunnelGET(t, b.public.URL, holder, session); resp.StatusCode != http.StatusOK {
+				t.Fatalf("relayed tunnel = %d, want 200", resp.StatusCode)
+			}
+
+			n.serveMesh(t, a, namedLeaf(t, mesh, "c8s-router-2"))
+			if resp := tunnelGET(t, b.public.URL, holder, session); resp.StatusCode != http.StatusOK {
+				t.Fatalf("relayed tunnel on the pooled connection = %d, want 200", resp.StatusCode)
+			}
+			tc.notice(t, b)
+
+			resp := tunnelGET(t, b.public.URL, holder, session)
+			if resp.StatusCode != http.StatusUnauthorized || responseCode(t, resp) != types.ErrorCodeChannelError {
+				t.Fatalf("relayed tunnel = %d, want 401 %s", resp.StatusCode, types.ErrorCodeChannelError)
+			}
+			if got := a.relayed.Load(); got != 2 {
+				t.Fatalf("owner received %d relayed requests, want 2", got)
+			}
+		})
+	}
+}
+
+// TestRelayPoolRetiresWithTheMeshLeaves: the pool is replaced no later than
+// the expiry of the leaves a relayed request's handshake authenticated.
+func TestRelayPoolRetiresWithTheMeshLeaves(t *testing.T) {
 	mesh := newTestMeshCA(t)
 	n := newRelayNet()
-	a := newMeshReplica(t, n, "192.0.2.1", mesh, namedLeaf(t, mesh, "c8s-router-1"), echoBackend)
-	b := newMeshReplica(t, n, "192.0.2.2", mesh, namedLeaf(t, mesh, "c8s-router-1"), noBackend(t))
+	ownerLeaf := namedLeaf(t, mesh, "c8s-router-1")
+	routerLeaf := namedLeaf(t, mesh, "c8s-router-1")
+	a := newMeshReplica(t, n, "192.0.2.1", mesh, ownerLeaf, echoBackend)
+	b := newMeshReplica(t, n, "192.0.2.2", mesh, routerLeaf, noBackend(t))
 	holder, session := establishSession(t, a.public.URL, testNonce(t))
 	if resp := tunnelGET(t, b.public.URL, holder, session); resp.StatusCode != http.StatusOK {
 		t.Fatalf("relayed tunnel = %d, want 200", resp.StatusCode)
 	}
 
-	n.serveMesh(t, a, namedLeaf(t, mesh, "c8s-router-2"))
-
-	resp := tunnelGET(t, b.public.URL, holder, session)
-	if resp.StatusCode != http.StatusUnauthorized || responseCode(t, resp) != types.ErrorCodeChannelError {
-		t.Fatalf("relayed tunnel = %d, want 401 %s", resp.StatusCode, types.ErrorCodeChannelError)
+	pool := b.srv.relay.Transport.(*relayTransport)
+	pool.mu.Lock()
+	retireAt := pool.retireAt
+	pool.mu.Unlock()
+	want := ownerLeaf.Leaf.NotAfter
+	if routerLeaf.Leaf.NotAfter.Before(want) {
+		want = routerLeaf.Leaf.NotAfter
 	}
-	if got := a.relayed.Load(); got != 1 {
-		t.Fatalf("owner received %d relayed requests, want 1", got)
+	if !retireAt.Equal(want) {
+		t.Fatalf("pool retires at %v, want %v, the first leaf expiry", retireAt, want)
 	}
 }
 

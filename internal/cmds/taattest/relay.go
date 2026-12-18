@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"sync"
 	"time"
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/cmdsutil"
@@ -32,7 +33,9 @@ type RelayConfig struct {
 	// Peers is HOST:PORT, a name that resolves to every replica and the port
 	// their relay listeners answer on.
 	Peers string
-	// Dial reaches a peer's relay listener.
+	// Dial reaches a peer's relay listener. A connection it returns that has
+	// a NotAfter method, as [routing.ReplicaDialer]'s does, carries no new
+	// request from that time on; any other is reused until it idles out.
 	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
 	// Lookup resolves Peers' host. nil uses the default resolver.
 	Lookup func(ctx context.Context, host string) ([]netip.Addr, error)
@@ -45,6 +48,16 @@ type RelayConfig struct {
 
 // defaultRelayTimeout exceeds the default --backend-timeout.
 const defaultRelayTimeout = time.Hour + time.Minute
+
+// relayServerIdleTimeout is how long the relay listener keeps an idle
+// connection.
+// INVARIANT: longer than relayIdleTimeout, so the owner never closes a
+// connection a relaying replica may be about to reuse.
+const relayServerIdleTimeout = 2 * time.Minute
+
+// relayIdleTimeout is how long a relaying replica keeps an idle connection to
+// an owner.
+const relayIdleTimeout = 30 * time.Second
 
 // errPeerUnreachable marks a relay that sent nothing: the owner could not be
 // dialled or its mesh handshake failed.
@@ -65,22 +78,116 @@ func (s *Server) newSessionID() []byte {
 	return id
 }
 
-// relayClient carries relayed requests and tag queries to peers, one
-// connection each, so no connection outlives the leaf it authenticated.
-func relayClient(dial func(ctx context.Context, network, addr string) (net.Conn, error)) *http.Client {
+type dialFunc func(ctx context.Context, network, addr string) (net.Conn, error)
+
+// tagClient asks peers for their tags, one connection per query, so every
+// refresh authenticates each peer afresh.
+func tagClient(dial dialFunc) *http.Client {
+	transport := newPeerTransport(dial)
+	transport.DisableKeepAlives = true
+	return peerClient(transport)
+}
+
+// tunnelClient carries relayed requests over a [relayTransport], which reuses
+// connections: a new mesh connection per request costs a TCP and armTLS
+// setup that can dwarf the request itself.
+func tunnelClient(dial dialFunc) *http.Client {
+	return peerClient(&relayTransport{dial: dial})
+}
+
+func peerClient(transport http.RoundTripper) *http.Client {
 	return &http.Client{
-		Transport: &http.Transport{
-			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-				conn, err := dial(ctx, network, addr)
-				if err != nil {
-					return nil, fmt.Errorf("%w: %w", errPeerUnreachable, err)
-				}
-				return conn, nil
-			},
-			DisableKeepAlives:      true,
-			MaxResponseHeaderBytes: 16 << 10,
-		},
+		Transport:     transport,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+}
+
+// newPeerTransport dials peers with dial, marking a failed dial
+// errPeerUnreachable.
+func newPeerTransport(dial dialFunc) *http.Transport {
+	return &http.Transport{
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			conn, err := dial(ctx, network, addr)
+			if err != nil {
+				return nil, fmt.Errorf("%w: %w", errPeerUnreachable, err)
+			}
+			return conn, nil
+		},
+		MaxResponseHeaderBytes: 16 << 10,
+	}
+}
+
+// expiring is a connection that must carry no new request from NotAfter on,
+// as a [routing.ReplicaConn] whose leaves expire then.
+type expiring interface {
+	NotAfter() time.Time
+}
+
+var _ expiring = (*routing.ReplicaConn)(nil)
+
+// relayTransport pools connections to owners. A pooled connection skips the
+// handshake that authenticated both ends, so the whole pool is replaced once
+// any of its connections reaches its NotAfter: a request then dials afresh,
+// and a request already running finishes on its connection, which is never
+// reused. It is safe for concurrent use.
+type relayTransport struct {
+	dial dialFunc
+
+	mu      sync.Mutex
+	current *http.Transport
+	// retireAt is the earliest NotAfter of current's connections, zero while
+	// none reported one.
+	retireAt time.Time
+}
+
+func (t *relayTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	return t.transport().RoundTrip(req)
+}
+
+// CloseIdleConnections closes the pool's idle connections.
+func (t *relayTransport) CloseIdleConnections() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.current != nil {
+		t.current.CloseIdleConnections()
+	}
+}
+
+func (t *relayTransport) transport() *http.Transport {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.current != nil && (t.retireAt.IsZero() || time.Now().Before(t.retireAt)) {
+		return t.current
+	}
+	if t.current != nil {
+		t.current.CloseIdleConnections()
+	}
+	next := newPeerTransport(func(ctx context.Context, network, addr string) (net.Conn, error) {
+		conn, err := t.dial(ctx, network, addr)
+		if err == nil {
+			t.track(conn)
+		}
+		return conn, err
+	})
+	next.IdleConnTimeout = relayIdleTimeout
+	next.MaxIdleConnsPerHost = 32
+	t.current = next
+	t.retireAt = time.Time{}
+	return next
+}
+
+// track moves retireAt to conn's NotAfter when that is sooner. A connection
+// dialled for a pool already replaced may bring the next replacement forward,
+// which costs a dial and nothing else.
+func (t *relayTransport) track(conn net.Conn) {
+	e, ok := conn.(expiring)
+	if !ok {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.retireAt.IsZero() || e.NotAfter().Before(t.retireAt) {
+		t.retireAt = e.NotAfter()
 	}
 }
 

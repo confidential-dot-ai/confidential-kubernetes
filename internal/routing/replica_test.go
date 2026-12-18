@@ -3,9 +3,11 @@ package routing
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"net/http"
 	"testing"
+	"time"
 )
 
 // TestReplicaDialerAcceptsTheRouterWorkload: a replica is a mesh member naming
@@ -124,6 +126,42 @@ func TestReplicaDialerParsesTheRouterLeaf(t *testing.T) {
 		t.Fatalf("ReplicaDialer()(%s) with an unparsed router leaf = %v, want a dial", peer.addr(), err)
 	}
 	conn.Close()
+}
+
+// TestReplicaConnExpiresWithTheFirstLeaf: a replica connection carries no
+// request past the expiry of either leaf its handshake authenticated.
+func TestReplicaConnExpiresWithTheFirstLeaf(t *testing.T) {
+	f := newFixture(t)
+	routerLeaf := issueLeaf(t, f.mesh, "router")
+	f.renew(t, routerLeaf)
+	peerLeaf := issueLeaf(t, f.mesh, "router")
+	peer := startBackend(t, "peer", peerLeaf)
+
+	conn, err := ReplicaDialer(f.identity.Credential)(context.Background(), "tcp", peer.addr())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	replica, ok := conn.(*ReplicaConn)
+	if !ok {
+		t.Fatalf("ReplicaDialer() returned %T, want *ReplicaConn", conn)
+	}
+	want := notAfter(t, routerLeaf)
+	if peerExpiry := notAfter(t, peerLeaf); peerExpiry.Before(want) {
+		want = peerExpiry
+	}
+	if got := replica.NotAfter(); !got.Equal(want) {
+		t.Fatalf("NotAfter() = %v, want %v", got, want)
+	}
+}
+
+func notAfter(t *testing.T, cert tls.Certificate) time.Time {
+	t.Helper()
+	leaf, err := x509.ParseCertificate(cert.Certificate[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return leaf.NotAfter
 }
 
 // TestReplicaDialerCarriesHTTP: an http.Transport speaks plain HTTP inside the

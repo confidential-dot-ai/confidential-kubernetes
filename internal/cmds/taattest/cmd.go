@@ -232,7 +232,7 @@ func run(ctx context.Context, cfg config) error {
 	}
 	if cfg.relayPort != 0 {
 		relayAddr := ":" + strconv.Itoa(cfg.relayPort)
-		relaySrv := &http.Server{Addr: relayAddr, Handler: srv.RelayHandler(), ReadHeaderTimeout: cfg.readHeaderTimeout}
+		relaySrv := &http.Server{Addr: relayAddr, Handler: srv.RelayHandler(), ReadHeaderTimeout: cfg.readHeaderTimeout, IdleTimeout: relayServerIdleTimeout}
 		logger.Info("relay listener listening", "addr", relayAddr, "peers", cfg.relayPeers)
 		go func() { errc <- srv.ServeRelay(ctx, relaySrv) }()
 	}

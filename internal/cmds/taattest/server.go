@@ -368,8 +368,8 @@ func NewServer(cfg Config) *Server {
 		published:        newPublication(cfg.Log),
 	}
 	if cfg.Relay != nil {
-		s.relay = relayClient(cfg.Relay.Dial)
-		s.peers = newPeerSet(cfg.Relay, s.tag, s.relay, s.log)
+		s.relay = tunnelClient(cfg.Relay.Dial)
+		s.peers = newPeerSet(cfg.Relay, s.tag, tagClient(cfg.Relay.Dial), s.log)
 	}
 	return s
 }

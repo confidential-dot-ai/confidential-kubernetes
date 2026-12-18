@@ -304,8 +304,11 @@ The relay's cost grows with the number of replicas, N:
 
 - Data plane: a relayed request takes one extra hop, never more, since only
   the owner answers it. With requests spread evenly, (N-1)/N of them take it.
-  The sealed body and the streamed answer then cross two replicas, count
-  against both replicas' tunnel budgets, and use a new mesh connection.
+  The sealed body and the streamed answer then cross two replicas and count
+  against both replicas' tunnel budgets. They travel over a pooled mesh
+  connection to the owner, closed after 30 s idle and never reused once a leaf
+  its handshake authenticated has expired; until then, a change to the owner's
+  leaf is seen at the next peer refresh or new connection.
 - Control plane: every 10 s each replica resolves the relay Service and asks
   every other replica for its tag, each over a new mesh connection: N(N-1)
   queries per round. A request naming a tag no known replica has starts a
