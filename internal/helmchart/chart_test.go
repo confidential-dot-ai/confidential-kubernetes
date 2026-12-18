@@ -1751,20 +1751,28 @@ func TestChartRendersRouterAttestSidecar(t *testing.T) {
 		t.Fatalf("limit_conn_zone = %v, want only the per-client tunnel zone", got)
 	}
 	conf := renderedRouterNginxConf(t, out)
-	// The front door records no request: access_log is off at the http level,
-	// and no server or location sets it again.
+	// The front door logs only the status of a 429 or 5xx: one access_log at
+	// the http level, and no server or location sets it again.
 	for _, block := range cfg.all {
 		got := block.directives["access_log"]
-		if block == cfg.http && (len(got) != 1 || !slices.Equal(got[0], []string{"off"})) {
-			t.Fatalf("http access_log = %v, want off", got)
+		if block == cfg.http && (len(got) != 1 || !slices.Equal(got[0], []string{"/dev/stdout", "front_door_status", "buffer=64k", "flush=1m", "if=$front_door_refusal"})) {
+			t.Fatalf("http access_log = %v, want only the front_door_status log of refusals, flushed each minute", got)
 		}
 		if block != cfg.http && len(got) != 0 {
 			t.Fatalf("access_log %v set below the http level, want it set once there", got)
 		}
 	}
 	cfg.http.assertDirective(t, "server_tokens", "off")
-	if strings.Contains(conf, "log_format") {
-		t.Fatal("router nginx.conf declares a log_format, want no access log")
+	if got := cfg.http.directives["log_format"]; len(got) != 1 || strings.Join(got[0], " ") != `front_door_status escape=json '{"level":"info","msg":"front door response","status":$status}'` {
+		t.Fatalf("log_format = %v, want only front_door_status naming $status alone", got)
+	}
+	refusal := cfg.maps[nginxMapKey{source: "$status", target: "$front_door_refusal"}]
+	mapsTo := func(key, value string) bool {
+		got := refusal.directives[key]
+		return len(got) == 1 && slices.Equal(got[0], []string{value})
+	}
+	if refusal == nil || len(refusal.directives) != 2 || !mapsTo("default", "0") || !mapsTo(`"~^(429|5[0-9][0-9])$"`, "1") {
+		t.Fatalf("$front_door_refusal map = %+v, want 1 for 429 and 5xx only", refusal)
 	}
 	for _, want := range []string{"\nworker_rlimit_nofile 65536;\n", "\n    worker_connections 16384;\n"} {
 		if !strings.Contains(conf, want) {
