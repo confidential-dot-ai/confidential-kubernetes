@@ -22,6 +22,11 @@
 // A session is strict or following, fixed by its handshake request. The two
 // kinds derive their request secrets under different labels, so a host that
 // changes the kind in transit leaves the ends unable to authenticate each other.
+//
+// A router key ([RouterKey], [KeySender]) carries the same requests and
+// responses without a session: each request encapsulates anew to a key the
+// router keeps, and derives its request secret from that encapsulation, so a
+// sender holds only public values.
 package overenc
 
 import (

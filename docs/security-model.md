@@ -209,6 +209,14 @@ build, which `c8s measurements derive` turns into a measurements config
   replay window remembers, a timestamp a whole window behind the newest it
   accepted, and one more than a minute ahead of the router's clock
   ([routes-evidence.md](routes-evidence.md#the-attest-pq-tunnel)).
+- **Replay a key request, or read one from the key record**: a request sealed
+  to a router key encapsulates anew, and the key's one replay window refuses
+  its ciphertext and request ID together a second time, and a timestamp a
+  whole window behind the key's clock, which a wall clock set back after the
+  key was generated does not set back. A key record holds only public
+  values; a party that can change it can substitute its own key, so the store
+  needs integrity
+  ([routes-evidence.md](routes-evidence.md#send-without-a-session-the-router-key)).
 - **Make a holder retry a request that ran**: once a request authenticates,
   every answer, a refusal included, is sealed under its response key, so the
   host cannot forge one. A holder treats an unsealed answer as saying nothing
@@ -240,4 +248,8 @@ verifies its own connection rather than reusing another's receipt.
 An attest-pq session is the exception: its holder may hand the session ID and
 request secret to other senders. Each of them can then read and forge all of
 the session's traffic, and the router cannot tell them apart
-([routes-evidence.md](routes-evidence.md#the-attest-pq-tunnel)).
+([routes-evidence.md](routes-evidence.md#the-attest-pq-tunnel)). Senders of key
+requests share no secret, only a key record a client verified; anyone can send
+one, so a backend authenticates its callers, and the router key exposes every
+key request sealed to it since its replica started to a party that obtains it
+([routes-evidence.md](routes-evidence.md#send-without-a-session-the-router-key)).

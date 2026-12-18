@@ -237,7 +237,9 @@ router:
   # egress addresses. maxConnectionsPerClient caps the tunnel requests one
   # client holds open at nginx (1 to 65535), a streamed response holding its
   # slot until it ends. clientRate and clientBurst meter a client's tunnel
-  # requests across its sessions; sessionRate and sessionBurst meter one
+  # requests across its sessions and router key requests, and size the router
+  # key's replay window, which caps clientRate * 300 + clientBurst at 2097152;
+  # sessionRate and sessionBurst meter one
   # session's authenticated requests and size its replay window, which caps
   # sessionRate * 120 + sessionBurst at 524288. See docs/routes-evidence.md.
   tunnel:

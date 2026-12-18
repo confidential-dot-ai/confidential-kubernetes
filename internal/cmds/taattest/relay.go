@@ -57,14 +57,6 @@ func newReplicaTag() replicaTag {
 	return tag
 }
 
-// newSessionID is this replica's tag followed by random bytes.
-func (s *Server) newSessionID() []byte {
-	id := make([]byte, overenc.SessionIDBytes)
-	copy(id, s.tag[:])
-	_, _ = rand.Read(id[replicaTagBytes:])
-	return id
-}
-
 // relayClient carries relayed requests and tag queries to peers, one
 // connection each, so no connection outlives the leaf it authenticated.
 func relayClient(dial func(ctx context.Context, network, addr string) (net.Conn, error)) *http.Client {
@@ -120,8 +112,8 @@ func relayedClientKey(r *http.Request) string {
 
 // handleRelayedTunnel serves a tunnel request another replica relayed, as
 // handleTunnel serves one from the front door, charged to the client that
-// replica named. A session this replica does not hold is refused, never
-// relayed again.
+// replica named. A session or key this replica does not hold is refused,
+// never relayed again.
 func (s *Server) handleRelayedTunnel(w http.ResponseWriter, r *http.Request) {
 	client, ok := relayedClient(r)
 	if !ok {
@@ -131,6 +123,10 @@ func (s *Server) handleRelayedTunnel(w http.ResponseWriter, r *http.Request) {
 	id := r.Header.Get(sessionHeader)
 	session, ok := s.lookupSession(id)
 	if !ok {
+		if s.routerKey.names(id) {
+			s.serveKeyTunnel(w, r, client)
+			return
+		}
 		refuseUnread(w, http.StatusUnauthorized, types.ErrorCodeChannelError, "no over-encryption session")
 		return
 	}

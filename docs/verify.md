@@ -355,6 +355,12 @@ and forge the session's traffic. The bundle's `session_idle_ttl` and
 age from the handshake; such a sender discards the session at most
 `session_max_age` after it received it
 ([routes-evidence.md](routes-evidence.md#the-attest-pq-tunnel)).
+To give senders nothing secret, ask the handshake for the replica's router key
+with `"router_key": true`, verify its proof over the transcript you verified,
+and publish the key ID, the encapsulation key and the digests you verified as
+a key record that expires within an hour. Senders seal each request to that
+key and name those digests
+([routes-evidence.md](routes-evidence.md#send-without-a-session-the-router-key)).
 
 Get a digest from the operator who wrote the manifest, from a manifest file
 with `c8s routes digest FILE`, or from the TA, which refuses an unpinned endpoint:

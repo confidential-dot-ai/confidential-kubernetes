@@ -90,7 +90,7 @@ func NewCmd() *cobra.Command {
 	f.IntVar(&cfg.establishBurst, "establish-burst", defaultEstablishBurst, "attest-pq and attest-lb requests a client address may make at once before --establish-rate applies")
 	f.Float64Var(&cfg.sessionRate, "session-rate", defaultSessionRate, "authenticated tunnel requests per second one attest-pq session may make; also sizes the session's replay window")
 	f.IntVar(&cfg.sessionBurst, "session-burst", defaultSessionBurst, "authenticated tunnel requests one session may make at once before --session-rate applies")
-	f.Float64Var(&cfg.clientRate, "client-rate", defaultClientRate, "tunnel, route publication and chain requests per second each client address may make, across its sessions")
+	f.Float64Var(&cfg.clientRate, "client-rate", defaultClientRate, "tunnel, route publication and chain requests per second each client address may make, across its sessions and router key requests; also sizes the router key's replay window")
 	f.IntVar(&cfg.clientBurst, "client-burst", defaultClientBurst, "tunnel, route publication and chain requests a client address may make at once before --client-rate applies")
 	f.IntVar(&cfg.relayPort, "relay-port", 0, "port the relay listener answers other replicas on, on every pod address; a tunnel request for a session another replica issued is relayed to it. 0 turns relaying off")
 	f.StringVar(&cfg.relayPeers, "relay-peers", "", "HOST:PORT: a name that resolves to every replica's address, and the port their relay listeners answer on; required with --relay-port")
@@ -100,8 +100,10 @@ func NewCmd() *cobra.Command {
 	return cmd
 }
 
-// checkRateFlags refuses a non-positive limit, and a session limit whose
-// replay window would take more than its share of the replica's pool.
+// checkRateFlags refuses a non-positive limit, a session limit whose
+// replay window would take more than its share of the replica's pool, and a
+// client limit under which one client could keep more than half the router
+// key's window.
 func checkRateFlags(cfg config) error {
 	if cfg.establishRate <= 0 || cfg.establishBurst <= 0 {
 		return errors.New("--establish-rate and --establish-burst must be positive")
@@ -115,6 +117,10 @@ func checkRateFlags(cfg config) error {
 	if ids := cfg.sessionRate*overenc.ReplayWindowSeconds + float64(cfg.sessionBurst); ids > maxReplayIDsPerSession {
 		return fmt.Errorf("--session-rate and --session-burst admit %.0f requests in a %ds replay window, over the %d one session's window may hold",
 			ids, overenc.ReplayWindowSeconds, maxReplayIDsPerSession)
+	}
+	if ids := keyReplayIDsPerClient(rate.Limit(cfg.clientRate), cfg.clientBurst); !(ids <= maxKeyReplayIDsPerClient) { // also catches NaN
+		return fmt.Errorf("--client-rate and --client-burst let one client keep %.0f request IDs in the router key's window, over the %d one client may hold",
+			ids, maxKeyReplayIDsPerClient)
 	}
 	return nil
 }

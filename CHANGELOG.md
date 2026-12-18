@@ -10,6 +10,12 @@ changes from the commit history between their tags.
 ## [Unreleased]
 
 ### Added
+- An attest-pq client may ask for the replica's router key with
+  `"router_key": true`. The bundle carries the key signed by the mesh leaf
+  over the handshake's transcript, and senders that hold only the key's public
+  values seal each request to it, naming the route and router digests it may
+  be routed under
+  ([docs/routes-evidence.md](docs/routes-evidence.md#send-without-a-session-the-router-key)).
 - The router's nginx writes one access log line per response with status 429
   or 5xx, `{"level":"info","msg":"front door response","status":502}` on
   standard output, so operators can count the front door's refusals and
