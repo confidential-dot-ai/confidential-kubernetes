@@ -81,9 +81,14 @@ object in the cluster.
   serves no exec, attach or port-forward handler, and `c8s-runc` refuses the
   `exec` verb under the runtime ([node-exec-mode.md](node-exec-mode.md));
   [No privileged way in](guarantees.md#no-privileged-way-in).
-- **Read client requests from the front door's logs**: the router's access
-  log holds only the status code of each 429 or 5xx response, written in
-  batches about once a minute, and nothing of the request
+- **Read client requests from the front door's logs**: the router never writes a
+  request's raw path, query, Host, header name or value, prompt, or response
+  body to any log, metric, or trace at any log level; request-scoped router logs
+  carry only fixed operational metadata (standard HTTP method, matched route
+  pattern, HTTP status code, refusal code, failure stage, backend address, fixed
+  error class, and duration), non-request diagnostics never include
+  request-derived values, and the front door's access log holds only the status
+  code of each 429 or 5xx response, written in batches about once a minute
   ([operator.md](operator.md)).
 - **Write policy or routes of its own**: a write needs a single-use operator
   signature over that exact method, path, and body, made outside the cluster
@@ -254,3 +259,10 @@ requests share no secret, only a key record a client verified; anyone can send
 one, so a backend authenticates its callers, and the router key exposes every
 key request sealed to it since its replica started to a party that obtains it
 ([routes-evidence.md](routes-evidence.md#send-without-a-session-the-router-key)).
+
+For a workload backend, the router authenticates the peer against its allowlist
+entry and the router leaf's stamp; what an attested workload backend does with
+the plaintext is fixed by that backend's allowlist entry and egress rules, which
+a client reviews separately. An address backend is not attested: the router
+forwards plaintext and `X-C8s-Exporter` to an operator-named host over ordinary
+TLS ([routes-evidence.md](routes-evidence.md#manifest-tampering)).

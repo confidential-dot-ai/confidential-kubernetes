@@ -165,3 +165,12 @@ func TestThePodsContainerdRootIsMemoryBacked(t *testing.T) {
 	}
 	t.Error("podcvm-containerd.service does not require containerd-data-disk.service")
 }
+
+// podcvm-containerd runs the assigned pod's containers, so its unit disables
+// core dumps rather than raising the limit to infinity.
+func TestPodContainerdDisablesCoreDumps(t *testing.T) {
+	unit := read(t, filepath.Join(podExtra, units, "podcvm-containerd.service"))
+	if !strings.Contains(unit, "\nLimitCORE=0\n") {
+		t.Error("podcvm-containerd.service must set LimitCORE=0")
+	}
+}

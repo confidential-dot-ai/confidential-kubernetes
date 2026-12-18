@@ -155,7 +155,11 @@ func renderNodeImage(ctx context.Context, cfg nodeImageRenderConfig, log io.Writ
 		fmt.Fprintf(log, "no component-set.json: %v\n", err)
 		return removeEarlierComponentSet(cfg.outputDir, log)
 	}
-	template, err := cfg.fillFloorTemplate(ctx, routerImage)
+	routerWorkload, err := seedRouterWorkloadName(seed)
+	if err != nil {
+		return err
+	}
+	template, err := cfg.fillFloorTemplate(ctx, routerImage, routerWorkload)
 	if err != nil {
 		return err
 	}
@@ -196,16 +200,34 @@ func componentSetVersion() (string, error) {
 	return setVersion, nil
 }
 
+// seedRouterWorkloadName returns the single c8s-router-* entry name from seed.
+func seedRouterWorkloadName(seed []byte) (string, error) {
+	doc, err := pkgallowlist.ParseJSON(seed)
+	if err != nil {
+		return "", fmt.Errorf("seed: %w", err)
+	}
+	var names []string
+	for name := range doc.Workloads {
+		if strings.HasPrefix(name, "c8s-router-") {
+			names = append(names, name)
+		}
+	}
+	if len(names) != 1 {
+		return "", fmt.Errorf("seed: want one c8s-router-* entry, got %v", names)
+	}
+	return names[0], nil
+}
+
 // fillFloorTemplate is the worker image's floor template with the placeholders
 // of this render substituted, as the image build substitutes them before
 // `c8s worker floor` reads it.
-func (cfg nodeImageRenderConfig) fillFloorTemplate(ctx context.Context, routerImage string) ([]byte, error) {
+func (cfg nodeImageRenderConfig) fillFloorTemplate(ctx context.Context, routerImage, routerWorkload string) ([]byte, error) {
 	values, err := chartValues(ctx, cfg.chartDir)
 	if err != nil {
 		return nil, err
 	}
 	routerRepository, routerDigest, _ := strings.Cut(routerImage, "@")
-	filled := []string{"@ROUTER_REPO@", routerRepository, "@ROUTER_DIGEST@", routerDigest}
+	filled := []string{"@ROUTER_REPO@", routerRepository, "@ROUTER_DIGEST@", routerDigest, "@ROUTER_WORKLOAD@", routerWorkload}
 	attest, err := cfg.attestPlaceholders()
 	if err != nil {
 		return nil, err

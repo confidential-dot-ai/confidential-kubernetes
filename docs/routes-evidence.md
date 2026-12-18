@@ -34,9 +34,14 @@ catches each:
   running other code earns the same workload name. The router takes a workload
   backend only under the allowlist digest stamped on its own leaf — the policy
   snapshot that named the match ([armtls.md](armtls.md#matched-workload)) — and
-  the evidence binds the stamped leaf that carries it. A router leaf with no
-  stamp binds no policy digest and checks the workload name alone; a client
-  pinning the digest sees the stamp missing and fails closed. A write takes
+  the evidence binds the stamped leaf that carries it. When `--expected-workload`
+  is set on `ta-attest` (the default in the worker chart, worker floor template,
+  and node-image render, and in the cloud chart when the router allowlist entry
+  is seeded), an absent, malformed, or differently named matched-workload stamp
+  is refused with 503 `binding_unavailable` before any handshake, router-key
+  issuance, or evidence minting. Only when `--expected-workload` is unset does
+  an unstamped router leaf bind no policy digest and check the workload name
+  alone; a client pinning the digest sees the stamp missing and fails closed. A write takes
   effect on nodes only after router certificates have rolled over under it
   ([allowlist-and-capabilities.md](allowlist-and-capabilities.md#refresh-and-anti-rollback)),
   so requests held to the old digest get `router_digest_changed` before any
@@ -46,10 +51,16 @@ catches each:
   router leaf renewed under another allowlist digest, routes no request the
   client did not verify it for — [Session binding](#session-binding).
 
+An address backend is not attested: the router sends the decrypted request and
+`X-C8s-Exporter` to any host the operator names, under ordinary TLS. A client
+that needs TEE-only routing pins `routeDigests` of a manifest it has read and
+that holds workload backends only.
+
 ## Session binding
 
 A handshake binds the route digest it reported and the router's own allowlist
-digest, empty while the router's leaf carries no stamp — attest-pq by its
+digest (empty only when `--expected-workload` is unset and the router's leaf
+carries no stamp) — attest-pq by its
 session id, attest-lb by the public connection the front door names in
 `X-C8s-Connection`. An attest-lb connection routes by those two and nothing
 else; an attest-pq request routes by them unless its session is following and
@@ -98,9 +109,12 @@ A handshake is refused with 503 `routes_unavailable` before the first manifest
 is applied, `routes_stale` once the applied one is older than its
 `maxAgeSeconds` without a refresh, and `sessions_busy` while a replica, or this
 client's share of it, is at its attest-lb binding capacity; all three are worth
-retrying. `binding_unavailable` means the router's leaf is renewing, or, when
-its stamp does not parse, that no handshake succeeds until the leaf is
-replaced.
+retrying. Route staleness refuses new handshakes and router-key requests; a live
+session keeps routing by its bound manifest until `--session-max-age`.
+`binding_unavailable` means the router's leaf is renewing, its stamp does not
+parse, or (when `--expected-workload` is set) its leaf lacks a matched-workload
+stamp for that workload — no handshake or key request succeeds until a properly
+stamped leaf is published.
 
 A routed request is refused with the bare code as a plain-text body. The
 handshake endpoints, and the tunnel endpoint for a request that did not
@@ -119,7 +133,8 @@ anyone with the session ID and the request secret. The client that ran the
 handshake may hand both to other senders, such as stateless workers behind a
 router that attests once. Every holder can read and forge all of the session's
 traffic, and the router cannot tell holders apart, so share a session only
-with senders you trust as yourself.
+with senders you trust as yourself. Backends must not use network position or
+CORS as authorization for tunnel traffic.
 
 A holder sends each request to `POST /.well-known/c8s/tunnel` with the session
 ID in `X-C8s-Session` and `Content-Type: application/octet-stream`. A request
@@ -257,7 +272,8 @@ replaced router digest, and it sends a request to a workload backend only over
 a connection established under the router digest the request holds to. A leaf
 renewed under the same digest retires no connection, and address backends
 keep one pool across router digests, so their connections can outlive a
-renewal. A renewal between the check and the dial routes the request again
+renewal. A busy pooled backend connection lives at most until the router leaf
+it presented expires (at most 6 h). A renewal between the check and the dial routes the request again
 under the new digest if the request names it.
 
 A holder names only digests it, or the client it got the session from,
@@ -527,7 +543,9 @@ publishes, so keep private names out of its manifest.
 
 An independent verifier checks the envelope in this order: the token is a JWS
 whose algorithm matches the operator key's curve; it carries `iat` and `exp`
-with a lifetime inside five minutes; `htm` is `PUT` and `htu` is `/routes`; its
+with a lifetime inside five minutes; `htm` is `PUT` and `htu` is `/routes` (and
+when `cluster` is present, Trust Authority requires it to match its own cluster
+ID); its
 payload body hash claim `pbh` is the unpadded base64url SHA-256 of the decoded
 manifest bytes; and the bytes satisfy the manifest schema. The token authorized
 a write, and the TA checked its time claims then, so do not reject a publication on
@@ -535,3 +553,7 @@ a write, and the TA checked its time claims then, so do not reject a publication
 manifest either: `notBefore` gates when the router applies it, and freshness is
 the router's own state since its last successful fetch, which a client cannot
 see. Admission of the attested handshake is the freshness check.
+
+A published-chain verdict shows that a replica held that head when it issued
+evidence. A replica cut off from new entries keeps issuing fresh evidence at its
+old head, so pin a chain floor.

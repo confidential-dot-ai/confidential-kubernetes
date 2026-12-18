@@ -302,8 +302,8 @@ func TestRunFromLog(t *testing.T) {
 	cfg := c.config(t, srv.URL, testutil.TestMeasurement)
 	cfg.mode, cfg.output = "attest-lb", "text"
 	var out, errOut bytes.Buffer
-	if code := runFromLog(t.Context(), cfg, &out, &errOut); code != exitNoEvidence || !strings.Contains(errOut.String(), "log: cluster lane, genesis "+c.entries[0].Hash().String()) {
-		t.Errorf("runFromLog = %d, %q; want %d after deriving from the chain", code, errOut.String(), exitNoEvidence)
+	if code := runFromLog(t.Context(), cfg, &out, &errOut); code != exitNoEvidence || !strings.Contains(errOut.String(), "log: cluster lane, genesis "+c.entries[0].Hash().String()) || !strings.Contains(errOut.String(), " ago)") {
+		t.Errorf("runFromLog = %d, %q; want %d after deriving from the chain with evidence age", code, errOut.String(), exitNoEvidence)
 	}
 	c.evidence.Genesis = cdschain.Hash{9}
 	errOut.Reset()

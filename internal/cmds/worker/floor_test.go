@@ -36,6 +36,7 @@ func renderedTemplate(t *testing.T) []byte {
 		"@OPERATOR_DIGEST@", "sha256:"+strings.Repeat("a", 64),
 		"@ROUTER_REPO@", "docker.io/nginx/nginx-unprivileged",
 		"@ROUTER_DIGEST@", "sha256:"+strings.Repeat("c", 64),
+		"@ROUTER_WORKLOAD@", "c8s-router-0123456789ab",
 	).Replace(string(data)))
 }
 

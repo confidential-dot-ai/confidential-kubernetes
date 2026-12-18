@@ -194,9 +194,13 @@ How the node image is built is `../images/node-guest/README.md`.
 8. Public requests reach the router, which routes only by the operator-signed
    route manifest. A route names either a workload backend, whose leaf must
    carry that workload name with the same entry as in the router's own
-   allowlist, or an address backend with its own server name and CA. A client
-   can attest the router, and its session then routes only by what that
-   handshake bound — [routes-evidence.md](routes-evidence.md).
+   allowlist, or an address backend with its own server name and CA. An address
+   backend is not attested: the router sends the decrypted request and
+   `X-C8s-Exporter` to any host the operator names, under ordinary TLS; a client
+   that needs TEE-only routing pins `routeDigests` of a manifest it has read and
+   that holds workload backends only. A client can attest the router, and its
+   session then routes only by what that handshake bound —
+   [routes-evidence.md](routes-evidence.md).
 
 ## Design intentions
 

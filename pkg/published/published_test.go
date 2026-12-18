@@ -5,12 +5,18 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"math/big"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/confidential-dot-ai/attestation-go/attestation/teetypes"
 	"github.com/confidential-dot-ai/attestation-go/remote"
 	"github.com/confidential-dot-ai/attestation-go/runtimemeasure"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/cdschain"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/certutil"
 )
 
 // ReportData separates cluster, key and time.
@@ -96,5 +102,83 @@ func TestSameLaunch(t *testing.T) {
 		if got := sameLaunch(teetypes.FamilyTDX, build, tc.image); got != tc.want {
 			t.Errorf("%s: sameLaunch = %v, want %v", tc.name, got, tc.want)
 		}
+	}
+}
+
+func TestReportDataClusterLengthLimit(t *testing.T) {
+	k, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, h := cdschain.Hash{1}, HeadRef{Seq: 0, Hash: cdschain.Hash{1}}
+	if _, err := ReportData(strings.Repeat("a", 255), &k.PublicKey, g, h, 100); err != nil {
+		t.Fatalf("ReportData(255-byte cluster) = %v, want nil", err)
+	}
+	if _, err := ReportData(strings.Repeat("a", 256), &k.PublicKey, g, h, 100); err == nil {
+		t.Fatal("ReportData(256-byte cluster) = nil, want error")
+	}
+}
+
+func TestCAEvidenceCheckCertificateValidation(t *testing.T) {
+	caKey, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherKey, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	makeCA := func(notBefore, notAfter time.Time, signer *ecdsa.PrivateKey) string {
+		t.Helper()
+		tmpl := &x509.Certificate{
+			SerialNumber:          big.NewInt(1),
+			Subject:               pkix.Name{CommonName: "c8s Mesh CA"},
+			NotBefore:             notBefore,
+			NotAfter:              notAfter,
+			BasicConstraintsValid: true,
+			IsCA:                  true,
+			KeyUsage:              x509.KeyUsageCertSign,
+		}
+		der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &caKey.PublicKey, signer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(certutil.EncodeCertPEM(der))
+	}
+
+	genesis := cdschain.Hash{1}
+	chain := &Chain{
+		State:  &cdschain.State{Cluster: "lane", Genesis: genesis, CAKey: &caKey.PublicKey},
+		Hashes: []cdschain.Hash{genesis},
+	}
+	baseEvidence := func(caPEM string) CAEvidence {
+		return CAEvidence{
+			Cluster:  "lane",
+			CACert:   caPEM,
+			Genesis:  genesis,
+			Head:     HeadRef{Seq: 0, Hash: genesis},
+			IssuedAt: now.Add(-time.Minute).Unix(),
+		}
+	}
+
+	validPEM := makeCA(now.Add(-time.Hour), now.Add(time.Hour), caKey)
+	if _, _, err := baseEvidence(validPEM).Check(chain, now); err != nil {
+		t.Fatalf("Check(valid self-signed CA) = %v, want nil", err)
+	}
+
+	rewrappedPEM := makeCA(now.Add(-time.Hour), now.Add(time.Hour), otherKey)
+	if _, _, err := baseEvidence(rewrappedPEM).Check(chain, now); err == nil {
+		t.Error("Check(re-wrapped CA signed by another key) = nil, want error")
+	}
+
+	expiredPEM := makeCA(now.Add(-2*time.Hour), now.Add(-time.Minute), caKey)
+	if _, _, err := baseEvidence(expiredPEM).Check(chain, now); err == nil {
+		t.Error("Check(expired CA) = nil, want error")
+	}
+
+	notYetValidPEM := makeCA(now.Add(time.Minute), now.Add(2*time.Hour), caKey)
+	if _, _, err := baseEvidence(notYetValidPEM).Check(chain, now); err == nil {
+		t.Error("Check(not-yet-valid CA) = nil, want error")
 	}
 }
