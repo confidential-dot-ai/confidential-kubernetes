@@ -15,12 +15,13 @@ import (
 // timestamp is accepted from one window behind the service clock to the clock
 // lead ahead of it, and an ID is kept until an accepted timestamp leads its
 // own by a window, so the IDs kept at once were all accepted within two
-// windows and the clock lead. One client at clientRateLimit keeps at most
-// keyReplayIDsPerClient of them; the bound holds four such clients, about
-// 30 MiB.
+// windows and the clock lead. The key ID is never a live session, so the
+// session limiter charges key requests to the client's bucket: one client at
+// sessionRateLimit keeps at most keyReplayIDsPerClient of them. The bound
+// holds eight such clients, about 30 MiB.
 const (
-	keyReplayIDsPerClient = clientRateLimit*(2*overenc.ReplayWindowSeconds+overenc.MaxClockAheadSeconds) + clientRateBurst
-	maxKeyReplayIDs       = 4 * keyReplayIDsPerClient
+	keyReplayIDsPerClient = sessionRateLimit*(2*overenc.ReplayWindowSeconds+overenc.MaxClockAheadSeconds) + sessionRateBurst
+	maxKeyReplayIDs       = 8 * keyReplayIDsPerClient
 )
 
 // routerKey is the replica's router key and the replay state its senders

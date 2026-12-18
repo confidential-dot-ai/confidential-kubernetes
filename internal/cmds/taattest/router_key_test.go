@@ -7,7 +7,6 @@ import (
 	"crypto/cipher"
 	"crypto/ecdsa"
 	"crypto/hkdf"
-	"crypto/rand"
 	"crypto/sha256"
 	"crypto/sha512"
 	"encoding/base64"
@@ -24,6 +23,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/time/rate"
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/routing"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/certutil"
@@ -437,34 +438,36 @@ func TestKeyRequestRefusals(t *testing.T) {
 			t.Fatalf("an oversized body = %d %q, want 413 %q", w.Code, refusalCode(t, w), types.ErrorCodeChannelError)
 		}
 	})
+}
 
-	t.Run("timestamps", func(t *testing.T) {
-		plaintext, err := overenc.EncodeRequest(keyGet(route, stampDigest))
-		if err != nil {
-			t.Fatal(err)
-		}
-		now := uint64(rs.srv.now().Unix())
-		for _, tc := range []struct {
-			name      string
-			timestamp uint64
-			code      string
-		}{
-			{"the window behind the service clock", now - overenc.ReplayWindowSeconds - 1, types.ErrorCodeRequestExpired},
-			{"beyond the clock lead", now + overenc.MaxClockAheadSeconds + 5, types.ErrorCodeClockSkew},
-		} {
-			var id [overenc.RequestIDBytes]byte
-			_, _ = rand.Read(id[:])
-			body, _ := sealKeyRequestAs(t, record, id, tc.timestamp, plaintext)
-			resp := postTunnelBody(t, rs.ts.URL, record.id, body)
-			if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Type") != "application/octet-stream" {
-				t.Fatalf("%s = HTTP %d, want a sealed refusal", tc.name, resp.StatusCode)
+// TestKeyRequestTimestamps: on a key that has accepted nothing, so that no
+// newer accepted timestamp refuses it, a request the replay window or more
+// behind the router's clock is request_expired, and one beyond the clock lead
+// is clock_skew. Neither is recorded.
+func TestKeyRequestTimestamps(t *testing.T) {
+	const margin = 5 * time.Second
+	tests := []struct {
+		name string
+		move time.Duration // of the router's clock, after sealing
+		code string
+	}{
+		{"the window behind the router's clock", overenc.ReplayWindowSeconds*time.Second + margin, types.ErrorCodeRequestExpired},
+		{"beyond the clock lead", -(overenc.MaxClockAheadSeconds*time.Second + margin), types.ErrorCodeClockSkew},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rs := newRoutedServer(t)
+			rs.apply(t, 1, time.Hour)
+			record := fetchKeyRecord(t, rs.ts.URL)
+			sealed := sealKey(t, record, keyGet(rs.state.Current().Signed.Digest(), stampDigest))
+			moved := time.Now().Add(tt.move)
+			rs.srv.now = func() time.Time { return moved }
+			rs.requireRefused(t, record.id, tt.name, sealed, tt.code)
+			if kept := rs.srv.keyReplayLen(); kept != 0 {
+				t.Fatalf("replay IDs after %s = %d, want 0", tt.name, kept)
 			}
-			resp.Body.Close()
-			if len(rs.lastHost) != 0 {
-				t.Fatalf("%s reached the backend", tc.name)
-			}
-		}
-	})
+		})
+	}
 }
 
 // TestKeyRequestHoldsToTheDigestsItNames: a key request is routed only under
@@ -599,6 +602,26 @@ func TestKeyRequestIsRelayedToItsOwner(t *testing.T) {
 	}
 }
 
+// TestKeyRequestsShareTheirClientsSessionBucket: the key ID is never a live
+// session, so the key's owner charges a client's key requests, direct or
+// relayed, to that client's one bucket in the session limiter.
+func TestKeyRequestsShareTheirClientsSessionBucket(t *testing.T) {
+	n := newRelayNet()
+	owner := newTunedReplica(t, n, "192.0.2.1", noBackend(t), func(s *Server) {
+		s.sessionLimiter = newLimiter(rate.Every(time.Hour), 2, 16)
+	})
+	other := newReplica(t, n, "192.0.2.2", noBackend(t))
+	other.awaitRefresh(t)
+	id := owner.srv.routerKey.id
+	for _, want := range []int{http.StatusBadRequest, http.StatusTooManyRequests} {
+		for name, base := range map[string]string{"direct": owner.public.URL, "relayed": other.public.URL} {
+			if resp := postAs(context.Background(), t, base, id, []byte("not a key request")); resp.StatusCode != want {
+				t.Fatalf("%s key request = HTTP %d, want %d", name, resp.StatusCode, want)
+			}
+		}
+	}
+}
+
 func isRefusal(err error, code string) bool {
 	var refusal *overenc.RefusalError
 	return errors.As(err, &refusal) && refusal.Code == code
@@ -646,7 +669,7 @@ func TestRouterKeyErasedOnStop(t *testing.T) {
 	requireUnsealed(t, "a key request after stop", postTunnelBody(t, ts.URL, record.id, body), http.StatusUnauthorized, types.ErrorCodeChannelError)
 }
 
-// TestKeyReplayBound: one client at its rate limit, stamping each request to
+// TestKeyReplayBound: one client at its key request rate, stamping each request to
 // keep every ID it adds for as long as the rules allow, never fills the
 // router key's window; and a full window refuses sealed with tunnel_busy and
 // records nothing.
@@ -657,9 +680,9 @@ func TestKeyReplayBound(t *testing.T) {
 	var id overenc.RequestID
 	// The clock floor admits newest until the clock leads it by a window.
 	for second := uint64(0); second < newest+overenc.ReplayWindowSeconds; second++ {
-		requests := clientRateLimit
+		requests := sessionRateLimit
 		if second == 0 {
-			requests += clientRateBurst
+			requests += sessionRateBurst
 		}
 		for range requests {
 			binary.BigEndian.PutUint64(id[:], uint64(added))
@@ -669,7 +692,7 @@ func TestKeyReplayBound(t *testing.T) {
 			added++
 		}
 	}
-	if window.Len() != added || added != int(newest+overenc.ReplayWindowSeconds)*clientRateLimit+clientRateBurst ||
+	if window.Len() != added || added != int(newest+overenc.ReplayWindowSeconds)*sessionRateLimit+sessionRateBurst ||
 		added > keyReplayIDsPerClient || keyReplayIDsPerClient >= maxKeyReplayIDs {
 		t.Fatalf("one client kept %d of %d IDs added; per-client bound %d, window bound %d", window.Len(), added, keyReplayIDsPerClient, maxKeyReplayIDs)
 	}
