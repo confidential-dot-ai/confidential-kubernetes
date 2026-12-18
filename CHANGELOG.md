@@ -9,6 +9,14 @@ changes from the commit history between their tags.
 
 ## [Unreleased]
 
+### Added
+- An attest-pq client may ask for the replica's router key with
+  `"router_key": true`. The bundle carries the key signed by the mesh leaf
+  over the handshake's transcript, and senders that hold only the key's public
+  values seal each request to it, naming the route and router digests it may
+  be routed under
+  ([docs/routes-evidence.md](docs/routes-evidence.md#send-without-a-session-the-router-key)).
+
 ## [0.142.0] - 2026-12-18
 
 ### Changed
