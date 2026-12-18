@@ -23,6 +23,17 @@ changes from the commit history between their tags.
   line, host or user agent. nginx writes the lines in batches about once a
   minute ([docs/operator.md](docs/operator.md)).
 
+### Changed
+- The attest-pq tunnel's limits are configurable and higher by default. Open
+  tunnel connections per client address go from 64 to 512 (worker document
+  `router.maxTunnelConnectionsPerClient`, cloud chart
+  `router.tunnel.maxConnectionsPerClient`). Tunnel requests per client address
+  go from 400/s (burst 800) to 2000/s (burst 4000), and per session from 200/s
+  (burst 400) to 2000/s (burst 4000), set by new ta-attest flags and cloud
+  chart values. A session's replay window grows with its rate, and a tunnel
+  request is charged to its session only after it authenticates
+  ([docs/routes-evidence.md](docs/routes-evidence.md)).
+
 ## [0.142.0] - 2026-12-18
 
 ### Changed
