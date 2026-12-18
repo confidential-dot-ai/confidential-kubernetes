@@ -369,20 +369,21 @@ tr '\n' ' ' <calls`)
 	}
 }
 
-// tool_bin builds a tool the backend hands the operator key into a directory
-// only this account can write, and refuses one another account could have
-// planted: a writable directory, a symlink, or none it could create.
+// tool_bin builds a tool the backend hands the operator key on every call, in
+// this account's cache directory, never scratch, and refuses a directory
+// another account could have planted: a writable one, a symlink, or none it
+// could create.
 func TestToolBin(t *testing.T) {
 	fn := shellFunc(t, "remote.sh", "tool_bin")
 	for _, tc := range []struct {
 		name string
-		// setup prepares $S/c8s-conformance-tools before tool_bin runs.
+		// setup prepares $S/c8s-conformance-tools, $S being XDG_CACHE_HOME.
 		setup      string
 		wantStatus int
 		wantBuilds int
 	}{
 		{name: "builds into a new private directory", wantBuilds: 1},
-		{name: "reuses its own build", setup: `mkdir -m 700 "$S/c8s-conformance-tools" && printf '#!/bin/sh\n' > "$S/c8s-conformance-tools/tool" && chmod +x "$S/c8s-conformance-tools/tool"`},
+		{name: "builds again over its own build", setup: `mkdir -m 700 "$S/c8s-conformance-tools" && printf '#!/bin/sh\n' > "$S/c8s-conformance-tools/tool" && chmod +x "$S/c8s-conformance-tools/tool"`, wantBuilds: 1},
 		{name: "a directory others can write", setup: `mkdir -m 777 "$S/c8s-conformance-tools" && chmod 777 "$S/c8s-conformance-tools"`, wantStatus: 1},
 		{name: "a symlink", setup: `mkdir -m 700 "$S/elsewhere" && ln -s "$S/elsewhere" "$S/c8s-conformance-tools"`, wantStatus: 1},
 		{name: "a file", setup: `: > "$S/c8s-conformance-tools"`, wantStatus: 1},
@@ -391,7 +392,8 @@ func TestToolBin(t *testing.T) {
 			dir := t.TempDir()
 			script := `set -u
 S=` + strconv.Quote(dir) + `
-scratch() { echo "$S"; }
+XDG_CACHE_HOME="$S"
+scratch() { echo /tmp/shared-scratch; }
 C8S_ROOT=.
 go() { echo build >> "$S/builds"; printf '#!/bin/sh\n' > "${5}"; chmod +x "${5}"; }
 ` + tc.setup + `
