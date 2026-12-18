@@ -28,9 +28,11 @@ import (
 	"time"
 
 	"github.com/spf13/pflag"
+	"gopkg.in/yaml.v3"
 
 	"github.com/confidential-dot-ai/attestation-go/refvalues"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/cmdsutil"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/initdata"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/localverify"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/routerdiscovery"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/operatorauth"
@@ -289,7 +291,34 @@ func (o *Options) Signer() (*operatorauth.Signer, error) {
 	if err := o.RequirePinnedEndpoint(); err != nil {
 		return nil, err
 	}
+	if cluster := o.pinnedCluster(); cluster != "" {
+		signer = signer.WithCluster(cluster)
+	}
 	return signer, nil
+}
+
+// pinnedCluster extracts the Trust Authority's clusterID from a launch-bound
+// pin when one is configured, so operator tokens bind to that cluster.
+func (o *Options) pinnedCluster() string {
+	pins, err := o.loadPins()
+	if err != nil {
+		return ""
+	}
+	launchFile, err := cmdsutil.TALaunchFile(pins)
+	if err != nil {
+		return ""
+	}
+	doc, _, err := initdata.Read(launchFile)
+	if err != nil {
+		return ""
+	}
+	var cfg struct {
+		ClusterID string `yaml:"clusterID"`
+	}
+	if err := yaml.Unmarshal(doc, &cfg); err != nil {
+		return ""
+	}
+	return cfg.ClusterID
 }
 
 // OperatorPrivateKey is the operator key itself, which signs Trust Authority chain

@@ -42,7 +42,8 @@ refuses to render without them. The address is `<host>:<port>`: a DNS name
 this cluster's components resolve, or an IPv4 address. `--operator-keys` pins the operator public keys
 the router verifies route manifests under; without it the router uses the keys
 the pinned TA serves. The TA takes its own write keys from
-`c8s ta config new --operator-keys`. With a fail-closed policy, `--force`
+`c8s ta config new --operator-keys`. Use a distinct operator key set per cluster
+and do not share operator keys across clusters. With a fail-closed policy, `--force`
 overrides the guard for resolved platform images outside the available image policy.
 
 Image preflight checks pod spec repositories, component and bootstrap digests,

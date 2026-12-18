@@ -52,9 +52,10 @@ func newServerSession(sharedSecret, transcriptHash, sessionID []byte, requestInf
 // name the digests they hold to. A strict session holds to its handshake's.
 func (s *ServerSession) Following() bool { return s.following }
 
-// Exporter returns the session's channel-binding exporter, never sent on the
-// wire. The router forwards it to the backend as X-C8s-Exporter so a bearer
-// credential bound to it is useless on any other session.
+// Exporter returns the session's channel-binding exporter, derived from the
+// handshake secrets rather than carried on the client-to-router tunnel. The
+// router forwards it in X-C8s-Exporter to every backend of the session so a
+// bearer credential bound to it is useless on any other session.
 func (s *ServerSession) Exporter() []byte { return bytes.Clone(s.exporter) }
 
 // Erase overwrites the session's request secret and exporter. Callers must

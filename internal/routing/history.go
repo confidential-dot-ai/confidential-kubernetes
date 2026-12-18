@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"sync"
@@ -67,6 +68,11 @@ func (d *entryDocs) entry(ctx context.Context, name string, digest []byte) ([]by
 	return e, nil
 }
 
+type comparableEntry struct {
+	Workload         *allowlist.Workload `json:"workload,omitempty"`
+	ComponentsDigest string              `json:"components_digest,omitempty"`
+}
+
 func (d *entryDocs) document(ctx context.Context, digest []byte) (map[string][]byte, error) {
 	if len(digest) != sha256.Size {
 		return nil, fmt.Errorf("digest is %d bytes, want %d", len(digest), sha256.Size)
@@ -83,14 +89,41 @@ func (d *entryDocs) document(ctx context.Context, digest []byte) (map[string][]b
 	if err != nil {
 		return nil, fmt.Errorf("fetch from the Trust Authority's history: %w", err)
 	}
+	var componentsDigest string
+	if len(al.Components) > 0 {
+		b, err := json.Marshal(al.Components)
+		if err != nil {
+			return nil, err
+		}
+		sum := sha256.Sum256(b)
+		componentsDigest = hex.EncodeToString(sum[:])
+	}
 	doc := make(map[string][]byte, len(al.Workloads))
 	for name, w := range al.Workloads {
-		// The canonical document marshals each entry the same way.
-		b, err := json.Marshal(w)
+		// The canonical document marshals each entry the same way; include
+		// the digest of Components because injected sidecars and component
+		// entries resolve against it.
+		b, err := json.Marshal(comparableEntry{Workload: &w, ComponentsDigest: componentsDigest})
 		if err != nil {
 			return nil, err
 		}
 		doc[name] = b
+	}
+	var componentOnlyBytes []byte
+	for _, set := range al.Components {
+		for name := range set.Entries {
+			if _, ok := doc[name]; ok {
+				continue
+			}
+			if componentOnlyBytes == nil {
+				b, err := json.Marshal(comparableEntry{ComponentsDigest: componentsDigest})
+				if err != nil {
+					return nil, err
+				}
+				componentOnlyBytes = b
+			}
+			doc[name] = componentOnlyBytes
+		}
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
