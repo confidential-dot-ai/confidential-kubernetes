@@ -293,6 +293,7 @@ func TestRecoverPeerWorkloadRequirementInTheNamespace(t *testing.T) {
 	for _, tc := range []struct {
 		name               string
 		endpoint, app, aux string
+		legacy             bool
 		recovered          bool
 	}{
 		{name: "matching requirement", endpoint: "worker", app: "worker", aux: "worker", recovered: true},
@@ -301,6 +302,7 @@ func TestRecoverPeerWorkloadRequirementInTheNamespace(t *testing.T) {
 		{name: "endpoint missing the app's requirement", app: "worker"},
 		{name: "endpoint with another requirement", endpoint: "worker", app: "other"},
 		{name: "malformed app value", endpoint: "worker", app: "worker,worker"},
+		{name: "endpoint not known to enforce peers", endpoint: "worker", app: "worker", legacy: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pod := sandboxPod(t, "default", "pod")
@@ -313,7 +315,7 @@ func TestRecoverPeerWorkloadRequirementInTheNamespace(t *testing.T) {
 			app.Env = peerEnv(tc.app)
 			aux := gateCtr("aux", testWorkloadUID)
 			aux.Env = peerEnv(tc.aux)
-			meshLaunch := gatedContainer{role: allowlist.RoleMesh, digest: digestOther, argv: []string{"/app/c8s", "armtls-mesh"}}
+			meshLaunch := gatedContainer{role: allowlist.RoleMesh, digest: digestOther, argv: []string{"/app/c8s", "armtls-mesh"}, enforcesPeers: !tc.legacy}
 			after := verifierGate()
 			err := after.recoverPod(pod, []recoveredContainer{
 				{ctr: app, running: true},
