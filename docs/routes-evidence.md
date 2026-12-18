@@ -209,7 +209,7 @@ seals itself when it cannot route a request, keep the response form.
 | 400 | `request_replayed` | | An earlier copy of this request was accepted; its response is lost. |
 | 400 | `request_expired` | | The timestamp trails the window. Says nothing about an earlier copy. |
 | 400 | `clock_skew` | `time`: the router's clock in Unix seconds, for a key request the key's | The timestamp leads that clock. |
-| 503 | `tunnel_busy` | | The session, or the router key, remembers as many request IDs as it may (for the key, eight times what one client at `--client-rate` and `--client-burst` can make it keep, at most 4 194 304); or the replica does, and the session's client holds its share of them or no other client holds more than its share. Back off and retry. |
+| 503 | `tunnel_busy` | | The session, or the router key, remembers as many request IDs as it may (for the key, at most 4 194 304: see [the router key](#send-without-a-session-the-router-key)); or the replica does, and the session's client holds its share of them or no other client holds more than its share. Back off and retry. |
 | 503 | `route_digest_changed` | `route_digest`: the applied route digest | The request holds to another route digest. A following session stays; a strict one has ended; a key request ends nothing. |
 | 503 | `router_digest_changed` | `ta_cert_pem`: the router's mesh leaf and mesh CA, as in the bundle | The request holds to another router digest. A following session stays; a strict one has ended; a key request ends nothing. |
 
