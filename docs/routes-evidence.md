@@ -209,7 +209,7 @@ seals itself when it cannot route a request, keep the response form.
 | 400 | `request_replayed` | | An earlier copy of this request was accepted; its response is lost. |
 | 400 | `request_expired` | | The timestamp trails the window. Says nothing about an earlier copy. |
 | 400 | `clock_skew` | `time`: the router's clock in Unix seconds, for a key request the key's | The timestamp leads that clock. |
-| 503 | `tunnel_busy` | | The session, or the router key, remembers as many request IDs as it may; or the replica does, and the session's client holds its share of them or no other client holds more than its share. Back off and retry. |
+| 503 | `tunnel_busy` | | The session, or the router key, remembers as many request IDs as it may (for the key, eight times what one client at `--client-rate` and `--client-burst` can make it keep, at most 4 194 304); or the replica does, and the session's client holds its share of them or no other client holds more than its share. Back off and retry. |
 | 503 | `route_digest_changed` | `route_digest`: the applied route digest | The request holds to another route digest. A following session stays; a strict one has ended; a key request ends nothing. |
 | 503 | `router_digest_changed` | `ta_cert_pem`: the router's mesh leaf and mesh CA, as in the bundle | The request holds to another router digest. A following session stays; a strict one has ended; a key request ends nothing. |
 
@@ -362,10 +362,17 @@ The router checks a key request as a session's, with these differences:
   the key was generated lets a kept request arrive up to X + 120 seconds after
   it was sealed. While X is over 60, every request a sender seals then gets
   `clock_skew`, whose `time` is the key's clock.
-- The window holds about 480 000 request IDs, eight times what one client
-  address at its key request rate can make it keep, and refuses more with
-  `tunnel_busy`. Anyone can send key requests, so anyone can fill it: that
-  costs liveness, never a replay.
+- A key request belongs to no session. Only its client address's rate meters
+  it, on the replica it reached and on the key's owner: by default 2000
+  requests a second, bursts of 4000 (`ta-attest --client-rate`,
+  `--client-burst`). One client at rate R and burst B can make the window keep
+  R × 300 + B request IDs, 604 000 at the defaults. The window holds eight
+  times that, but at most 4 194 304 IDs, about 256 MiB, as much as the
+  replica's session replay windows together. At the defaults the window is
+  that cap, which about seven clients at their full rate fill. A full window
+  refuses with the sealed 503 `tunnel_busy` and accepts no replay. Anyone can
+  send key requests, so anyone can fill it: that costs liveness, never a
+  replay.
 - The window never lowers the highest timestamp it accepted, and the key's
   clock does not follow a wall clock corrected after the key was generated. A
   host that set the router's wall clock ahead when the key was generated keeps
