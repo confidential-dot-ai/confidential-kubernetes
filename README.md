@@ -7,8 +7,9 @@
 hardware-backed Trusted Execution Environments, so that the data they process
 (model weights, prompts, responses, datasets, credentials) stays encrypted in
 the memory of confidential CPU nodes. That boundary is cryptographically
-verifiable by a third party over the network. GPU evidence has a separate
-[verification limitation](#known-gaps-and-open-items).
+verifiable by a third party over the network. GPUs are attested inside the
+measured node, not by the client: see
+[GPU attestation](docs/gpu-attestation.md).
 
 Encryption at rest and in transit are solved problems. Encryption **in use**
 is not: the moment a workload runs, its secrets sit in plaintext memory,
@@ -115,9 +116,8 @@ that satisfy its admission, image, and network policies.
   (SPDM evidence verified via NRAS, nonce-bound to the CPU TEE evidence) and
   powers off on any failure. A [worker document](docs/launch-configuration.md#gpu-models)
   can also exclude NVIDIA PCI functions or restrict NVIDIA GPUs to listed models.
-  That verdict stays inside the node; it is not
-  wired into the C8s certificate flow, see
-  [Known gaps](#known-gaps-and-open-items).
+  That verdict stays inside the node by design: a client trusts it through
+  the node measurement, see [GPU attestation](docs/gpu-attestation.md).
 
 - **Verifiable from a browser.** A challenge-response protocol and a
   post-quantum over-encrypted channel let end users verify the cluster with
@@ -603,14 +603,11 @@ than let you discover them:
   C8s mappings; mappings still held open remain and are reported. See
   [docs/volumes.md](docs/volumes.md).
 
-- **GPU attestation is not wired end to end.** GPU passthrough into
-  confidential nodes works, and the node CVM fails closed unless every GPU
-  is in CC mode and its attestation verifies before the CC Ready state is
-  set (`gpu-cc-enforce.service`, via the node's baked
-  [attestation-rs](https://github.com/confidential-dot-ai/attestation-rs)
-  and NRAS). That is a self-check inside the measured node: the TA does not
-  require GPU evidence at certificate issuance, so no positive GPU
-  attestation reaches the relying party.
+- **GPU evidence does not reach the relying party.** The node attests every
+  GPU at boot and powers off on failure (`gpu-cc-enforce.service`). A client
+  trusts that check through the node measurement and cannot verify NVIDIA's
+  evidence itself. This is by design; the check also runs once per boot and
+  depends on NRAS. See [GPU attestation](docs/gpu-attestation.md).
 
 - **Over-encrypted requests do not stream.** Each is buffered whole and
   limited to 8 MiB. Responses stream.
@@ -621,10 +618,6 @@ than let you discover them:
 ## Roadmap
 
 The direction of travel:
-
-- **GPU attestation end to end.** Require GPU evidence at certificate
-  issuance, so a positive GPU attestation reaches the relying party rather
-  than stopping at the node's boot-time self-check.
 
 - **In-TEE volume encryption.** Stream plaintext into a CVM that generates the
   key, writes the encrypted volume, and commits the key straight to the secret
