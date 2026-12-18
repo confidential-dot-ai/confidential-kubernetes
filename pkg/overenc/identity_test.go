@@ -215,3 +215,58 @@ func TestIdentityTranscriptHashValidatesShape(t *testing.T) {
 		})
 	}
 }
+
+func TestRouterKeyTranscriptHash(t *testing.T) {
+	ek := bytes.Repeat([]byte{0x11}, XWingEKBytes)
+	ct := bytes.Repeat([]byte{0x22}, XWingCTBytes)
+	sessionID := bytes.Repeat([]byte{0x44}, SessionIDBytes)
+	nonce := bytes.Repeat([]byte{0x33}, identityNonceBytes)
+	leaf, ca := []byte("leaf-der"), []byte("ca-der")
+	route := bytes.Repeat([]byte{0x99}, RouteDigestBytes)
+	keyID, routerEK := counting(0x10, KeyIDBytes), counting(0x00, XWingEKBytes)
+	const mode = "ta"
+
+	plain, err := IdentityTranscriptHash(mode, ek, ct, sessionID, nonce, leaf, ca, route)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, err := RouterKeyTranscriptHash(mode, ek, ct, sessionID, nonce, leaf, ca, route, keyID, routerEK)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(base) != sha512.Size384 || bytes.Equal(base, plain) {
+		t.Fatalf("RouterKeyTranscriptHash = %x, want 48 bytes other than the plain transcript %x", base, plain)
+	}
+	changed := func(b []byte) []byte {
+		b = bytes.Clone(b)
+		b[len(b)-1] ^= 1
+		return b
+	}
+	for _, tt := range []struct {
+		name            string
+		nonce           []byte
+		keyID, routerEK []byte
+		wantErr         string
+	}{
+		{name: "another key ID", nonce: nonce, keyID: changed(keyID), routerEK: routerEK},
+		{name: "another key", nonce: nonce, keyID: keyID, routerEK: changed(routerEK)},
+		{name: "another nonce", nonce: changed(nonce), keyID: keyID, routerEK: routerEK},
+		{name: "short key ID", nonce: nonce, keyID: keyID[1:], routerEK: routerEK, wantErr: "key id must be 16 bytes, got 15"},
+		{name: "long key ID", nonce: nonce, keyID: append(bytes.Clone(keyID), 0), routerEK: routerEK, wantErr: "key id must be 16 bytes, got 17"},
+		{name: "short key", nonce: nonce, keyID: keyID, routerEK: routerEK[1:], wantErr: "router key must be 1216 bytes, got 1215"},
+		{name: "short nonce", nonce: nonce[1:], keyID: keyID, routerEK: routerEK, wantErr: "nonce must be 32 bytes, got 31"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := RouterKeyTranscriptHash(mode, ek, ct, sessionID, tt.nonce, leaf, ca, route, tt.keyID, tt.routerEK)
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("RouterKeyTranscriptHash(%s) = %x, %v, want error %q", tt.name, got, err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil || bytes.Equal(got, base) {
+				t.Fatalf("RouterKeyTranscriptHash(%s) = %x, %v, want a hash other than %x", tt.name, got, err, base)
+			}
+		})
+	}
+}

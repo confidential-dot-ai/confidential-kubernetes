@@ -286,8 +286,10 @@ func TestRouterKeyInputLengths(t *testing.T) {
 }
 
 // routerKeyVectors pins a router key from a seed, one key request and its
-// response, the key statement and inputs that must fail. c8s-verify-js
-// consumes the identical file.
+// response, the key statement and inputs that must fail. router_key_commit is
+// the report data of the attest_pq_handshake_vectors.json handshake had it
+// asked for the router key of routerKeyCommitInputs, plain_report_data the
+// report data it has. c8s-verify-js consumes the identical file.
 type routerKeyVectors struct {
 	Description      string        `json:"description"`
 	Seed             string        `json:"seed_hex"`
@@ -310,7 +312,48 @@ type routerKeyVectors struct {
 	HeadPlaintext    string        `json:"head_plaintext_hex"`
 	BodyPlaintext    string        `json:"body_plaintext_hex"`
 	ResponseBody     string        `json:"response_body_hex"`
+	RouterKeyCommit  string        `json:"router_key_commit"`
+	PlainReportData  string        `json:"plain_report_data"`
 	InvalidCases     []invalidCase `json:"invalid_cases"`
+}
+
+// routerKeyCommitInputs is the router key of the router_key_commit vector:
+// key_id byte i is i, router_xwing_ek byte i is (i*7+3) mod 256.
+func routerKeyCommitInputs() (keyID, ek []byte) {
+	ek = make([]byte, XWingEKBytes)
+	for i := range ek {
+		ek[i] = byte(i*7 + 3)
+	}
+	return counting(0x00, KeyIDBytes), ek
+}
+
+// routerKeyCommitVectors derives the router_key_commit and plain report data
+// from the inputs of the pinned handshake vector.
+func routerKeyCommitVectors(t *testing.T) (commit, plain []byte) {
+	t.Helper()
+	raw, err := os.ReadFile(handshakeVectorsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var h handshakeVectors
+	if err := json.Unmarshal(raw, &h); err != nil {
+		t.Fatal(err)
+	}
+	ek, ct, sessionID, nonce := mustHex(t, h.XWingEK), mustHex(t, h.XWingCT), mustHex(t, h.SessionID), mustHex(t, h.Nonce)
+	leafDER, caDER, routeDigest := mustHex(t, h.LeafDER), mustHex(t, h.CADER), mustHex(t, h.RouteDigest)
+	plain, err = IdentityTranscriptHash(h.FrontDoorMode, ek, ct, sessionID, nonce, leafDER, caDER, routeDigest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hex.EncodeToString(plain) != h.TranscriptHash {
+		t.Fatalf("IdentityTranscriptHash(handshake vector) = %x, want %s", plain, h.TranscriptHash)
+	}
+	keyID, routerEK := routerKeyCommitInputs()
+	commit, err = RouterKeyTranscriptHash(h.FrontDoorMode, ek, ct, sessionID, nonce, leafDER, caDER, routeDigest, keyID, routerEK)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return commit, plain
 }
 
 // encapsulateWith is X-Wing encapsulation with its 64 random bytes given:
@@ -418,6 +461,7 @@ func buildRouterKeyVectors(t *testing.T) routerKeyVectors {
 		t.Fatal(err)
 	}
 	short := sealed.Body[:XWingCTBytes+RequestIDBytes+timestampBytes+gcmTagBytes-1]
+	commit, plain := routerKeyCommitVectors(t)
 	return routerKeyVectors{
 		Description:      "c8s attest-pq router key golden vectors: a key from its seed, its key statement for a transcript, one key request (recorded X-Wing ciphertext and shared secret) and its streamed response, and request bodies the service must refuse. Shared verbatim with c8s-verify-js.",
 		Seed:             hex.EncodeToString(seed),
@@ -440,6 +484,8 @@ func buildRouterKeyVectors(t *testing.T) routerKeyVectors {
 		HeadPlaintext:    hex.EncodeToString(b.encode(head)),
 		BodyPlaintext:    hex.EncodeToString(event),
 		ResponseBody:     hex.EncodeToString(wire.Bytes()),
+		RouterKeyCommit:  hex.EncodeToString(commit),
+		PlainReportData:  hex.EncodeToString(plain),
 		InvalidCases: []invalidCase{
 			{
 				Name:        "short_body",
