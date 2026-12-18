@@ -34,9 +34,14 @@ catches each:
   running other code earns the same workload name. The router takes a workload
   backend only under the allowlist digest stamped on its own leaf — the policy
   snapshot that named the match ([armtls.md](armtls.md#matched-workload)) — and
-  the evidence binds the stamped leaf that carries it. A router leaf with no
-  stamp binds no policy digest and checks the workload name alone; a client
-  pinning the digest sees the stamp missing and fails closed. A write takes
+  the evidence binds the stamped leaf that carries it. When `--expected-workload`
+  is set on `ta-attest` (the default in the worker chart, worker floor template,
+  and node-image render, and in the cloud chart when the router allowlist entry
+  is seeded), an absent, malformed, or differently named matched-workload stamp
+  is refused with 503 `binding_unavailable` before any handshake, router-key
+  issuance, or evidence minting. Only when `--expected-workload` is unset does
+  an unstamped router leaf bind no policy digest and check the workload name
+  alone; a client pinning the digest sees the stamp missing and fails closed. A write takes
   effect on nodes only after router certificates have rolled over under it
   ([allowlist-and-capabilities.md](allowlist-and-capabilities.md#refresh-and-anti-rollback)),
   so requests held to the old digest get `router_digest_changed` before any
@@ -54,7 +59,8 @@ that holds workload backends only.
 ## Session binding
 
 A handshake binds the route digest it reported and the router's own allowlist
-digest, empty while the router's leaf carries no stamp — attest-pq by its
+digest (empty only when `--expected-workload` is unset and the router's leaf
+carries no stamp) — attest-pq by its
 session id, attest-lb by the public connection the front door names in
 `X-C8s-Connection`. An attest-lb connection routes by those two and nothing
 else; an attest-pq request routes by them unless its session is following and
@@ -103,10 +109,12 @@ A handshake is refused with 503 `routes_unavailable` before the first manifest
 is applied, `routes_stale` once the applied one is older than its
 `maxAgeSeconds` without a refresh, and `sessions_busy` while a replica, or this
 client's share of it, is at its attest-lb binding capacity; all three are worth
-retrying. Route staleness refuses new handshakes only. A live session keeps
-routing by its bound manifest until `--session-max-age`. `binding_unavailable` means the router's leaf is renewing, or, when
-its stamp does not parse, that no handshake succeeds until the leaf is
-replaced.
+retrying. Route staleness refuses new handshakes and router-key requests; a live
+session keeps routing by its bound manifest until `--session-max-age`.
+`binding_unavailable` means the router's leaf is renewing, its stamp does not
+parse, or (when `--expected-workload` is set) its leaf lacks a matched-workload
+stamp for that workload — no handshake or key request succeeds until a properly
+stamped leaf is published.
 
 A routed request is refused with the bare code as a plain-text body. The
 handshake endpoints, and the tunnel endpoint for a request that did not
