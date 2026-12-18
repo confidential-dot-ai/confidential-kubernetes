@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httputil"
+	"net/netip"
 	"net/url"
 	"slices"
 	"sort"
@@ -18,6 +19,10 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/net/http/httpguts"
+
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/server"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/overenc"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/routes"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/types"
 )
@@ -111,6 +116,41 @@ type BindingChangedError struct {
 
 func (e *BindingChangedError) Error() string {
 	return "routing: session binding changed: " + e.Code
+}
+
+// BackendError records a failed backend exchange without carrying request data.
+type BackendError struct {
+	Backend string
+	Stage   string
+	Err     error
+}
+
+func (e *BackendError) Error() string {
+	return fmt.Sprintf("backend %s: %v", e.Backend, e.Err)
+}
+
+func (e *BackendError) Unwrap() error { return e.Err }
+
+// ErrorClass maps a routing or transport error to a fixed canonical class so
+// logs never echo client-supplied text from raw error strings.
+func ErrorClass(err error) string {
+	if cls := server.ErrorClass(err); cls != "unknown" {
+		return cls
+	}
+	switch {
+	case errors.Is(err, errBackendDigestMismatch),
+		errors.Is(err, errRouterStampDamaged),
+		errors.Is(err, errRouterRenewed),
+		errors.Is(err, errRouterCredential),
+		errors.Is(err, errBackendHandshake):
+		return "tls"
+	case errors.Is(err, overenc.ErrHeadTooLarge):
+		return "response_too_large"
+	case errors.Is(err, overenc.ErrMalformedEnvelope):
+		return "protocol"
+	default:
+		return "unknown"
+	}
 }
 
 // ProxyConfig configures a Proxy.
@@ -284,7 +324,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			hold.refuse(w, r, types.ErrorCodeRouterDigestChanged)
 			return
 		}
-		status, body := p.backendFailure(r.Context(), err, r.Host, target.RawPath, route.Backend.Address)
+		status, body := p.backendFailure(r.Context(), err, route.Backend.Address)
 		http.Error(w, body, status)
 	}).ServeHTTP(w, r)
 }
@@ -379,9 +419,9 @@ func (c boundConnection) transport(route routes.Route) (*http.Transport, bool) {
 
 // The refusal holds for the connection's later requests too, even if the
 // digests change back.
-func (c boundConnection) refuse(w http.ResponseWriter, r *http.Request, code string) {
+func (c boundConnection) refuse(w http.ResponseWriter, _ *http.Request, code string) {
 	c.binding.Refuse(code)
-	c.proxy.log.Debug("bound request refused", "code", code, "host", r.Host)
+	c.proxy.log.Debug("bound request refused", "status", http.StatusServiceUnavailable, "code", code)
 	http.Error(w, code, http.StatusServiceUnavailable)
 }
 
@@ -413,7 +453,7 @@ func (p *Proxy) refuseFailedCheck(w http.ResponseWriter, r *http.Request, hold h
 		hold.refuse(w, r, changed.Code)
 		return
 	}
-	p.log.Warn("router credential unavailable", "error", err)
+	p.log.Warn("router credential unavailable", "status", http.StatusBadGateway, "error_class", ErrorClass(err))
 	http.Error(w, "backend unavailable", http.StatusBadGateway)
 }
 
@@ -479,18 +519,19 @@ func decodeExpected(values []string) []byte {
 // is logged with its stage in the message: a log pipeline that keeps only the
 // message of a line still tells a refused connection from a failed handshake
 // and from an exchange that broke on a connection.
-func (p *Proxy) backendFailure(ctx context.Context, err error, host, path, backend string) (int, string) {
+func (p *Proxy) backendFailure(ctx context.Context, err error, backend string) (int, string) {
+	stage := failureStage(ctx, err)
 	switch {
 	case errors.Is(err, errRouterRenewed):
-		p.log.Debug(types.ErrorCodeRouterDigestChanged, "host", host, "path", path, "error", err)
+		p.log.Debug(types.ErrorCodeRouterDigestChanged, "status", http.StatusServiceUnavailable, "backend", backend, "stage", stage, "error_class", ErrorClass(err))
 		return http.StatusServiceUnavailable, types.ErrorCodeRouterDigestChanged
 	case errors.Is(err, errBackendDigestMismatch):
-		p.log.Info("backend request refused", "host", host, "path", path, "backend", backend, "error", err)
+		p.log.Info("backend request refused", "status", http.StatusBadGateway, "backend", backend, "stage", stage, "error_class", ErrorClass(err))
 		return http.StatusBadGateway, backendDigestMismatch
 	case errors.Is(err, errRouterStampDamaged):
-		p.log.Debug("router stamp damaged", "host", host, "path", path, "error", err)
+		p.log.Debug("router stamp damaged", "status", http.StatusBadGateway, "backend", backend, "stage", stage, "error_class", ErrorClass(err))
 	default:
-		p.log.Warn("backend request failed: "+failureStage(ctx, err), "host", host, "path", path, "backend", backend, "error", err)
+		p.log.Warn("backend request failed: "+stage, "status", http.StatusBadGateway, "backend", backend, "stage", stage, "error_class", ErrorClass(err))
 	}
 	return http.StatusBadGateway, "backend unavailable"
 }
@@ -573,9 +614,19 @@ func (p *Proxy) Forward(outer *http.Request, req types.TunnelRequest, bound Bind
 }
 
 func (p *Proxy) forward(ctx context.Context, outer *http.Request, req types.TunnelRequest, bound Binding) (TunnelResponse, error) {
+	// RFC 9110 §5.6.2 tokens (underscores allowed) for method and header names.
+	if !httpguts.ValidHeaderFieldName(req.Method) {
+		return textResponse(http.StatusBadRequest, "invalid request method"), nil
+	}
 	var host string
 	var hosts int
 	for _, f := range req.Headers {
+		if !httpguts.ValidHeaderFieldName(f.Name) {
+			return textResponse(http.StatusBadRequest, "invalid header name"), nil
+		}
+		if !httpguts.ValidHeaderFieldValue(f.Value) {
+			return textResponse(http.StatusBadRequest, "invalid header value"), nil
+		}
 		switch {
 		case strings.EqualFold(f.Name, "Host"):
 			host = f.Value
@@ -588,6 +639,9 @@ func (p *Proxy) forward(ctx context.Context, outer *http.Request, req types.Tunn
 	}
 	if hosts != 1 {
 		return textResponse(http.StatusBadRequest, "the sealed request must carry exactly one Host header"), nil
+	}
+	if !validSealedHost(host) {
+		return textResponse(http.StatusBadRequest, "invalid Host header"), nil
 	}
 	applied := p.state.Current()
 	if applied == nil {
@@ -602,10 +656,6 @@ func (p *Proxy) forward(ctx context.Context, outer *http.Request, req types.Tunn
 		return TunnelResponse{}, err
 	}
 
-	method := req.Method
-	if method == "" {
-		method = http.MethodGet
-	}
 	header := http.Header{}
 	for _, f := range req.Headers {
 		if !sealedDropped[strings.ToLower(f.Name)] {
@@ -618,7 +668,7 @@ func (p *Proxy) forward(ctx context.Context, outer *http.Request, req types.Tunn
 		}
 	}
 	in := (&http.Request{
-		Method:        method,
+		Method:        req.Method,
 		URL:           &url.URL{Path: "/"},
 		RequestURI:    req.Path,
 		Proto:         "HTTP/1.1",
@@ -685,11 +735,15 @@ func (p *Proxy) forwardUnder(in *http.Request, route routes.Route, target *url.U
 		return TunnelResponse{}, errRouterRenewed
 	}
 	if errors.Is(backendErr, errBackendDigestMismatch) || errors.Is(backendErr, errRouterStampDamaged) {
-		status, msg := p.backendFailure(in.Context(), backendErr, in.Host, target.RawPath, route.Backend.Address)
+		status, msg := p.backendFailure(in.Context(), backendErr, route.Backend.Address)
 		return textResponse(status, msg), nil
 	}
 	if backendErr != nil {
-		return TunnelResponse{}, fmt.Errorf("backend %s: %w", route.Backend.Address, backendErr)
+		return TunnelResponse{}, &BackendError{
+			Backend: route.Backend.Address,
+			Stage:   failureStage(in.Context(), backendErr),
+			Err:     backendErr,
+		}
 	}
 	return TunnelResponse{
 		Head: types.TunnelResponseHead{Status: rec.status, Headers: headerFields(rec.header)},
@@ -765,6 +819,7 @@ func (c cancelOnClose) Close() error {
 func (p *Proxy) reverseProxy(transport *http.Transport, route routes.Route, target *url.URL, onErr func(error)) *httputil.ReverseProxy {
 	return &httputil.ReverseProxy{
 		Transport: transport,
+		ErrorLog:  server.NewErrorLog(p.log),
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			holdSmallBody(pr.Out)
 			out := *target
@@ -870,4 +925,56 @@ func (c *capture) Write(b []byte) (int, error) {
 		c.status = http.StatusOK
 	}
 	return len(b), nil
+}
+
+// validSealedHost reports whether host is a syntactically valid Host header
+// whose optional port is numeric.
+func validSealedHost(host string) bool {
+	if host == "" || !httpguts.ValidHostHeader(host) {
+		return false
+	}
+	if strings.HasPrefix(host, "[") {
+		end := strings.IndexByte(host, ']')
+		if end <= 1 {
+			return false
+		}
+		addr, err := netip.ParseAddr(host[1:end])
+		if err != nil || !addr.Is6() || addr.Zone() != "" {
+			return false
+		}
+		rest := host[end+1:]
+		if rest == "" {
+			return true
+		}
+		if rest[0] != ':' {
+			return false
+		}
+		return validPort(rest[1:])
+	}
+	if strings.ContainsAny(host, "[]") {
+		return false
+	}
+	colon := strings.IndexByte(host, ':')
+	if colon < 0 {
+		return true
+	}
+	if colon == 0 || strings.ContainsRune(host[colon+1:], ':') {
+		return false
+	}
+	return validPort(host[colon+1:])
+}
+
+func validPort(port string) bool {
+	if port == "" || len(port) > 5 {
+		return false
+	}
+	n := 0
+	for i := range len(port) {
+		c := port[i]
+		if c < '0' || c > '9' {
+			return false
+		}
+		n = n*10 + int(c-'0')
+	}
+	return n >= 1 && n <= 65535
 }

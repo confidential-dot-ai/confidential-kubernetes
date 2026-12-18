@@ -55,6 +55,7 @@ func TestWorkerFloorBuildsFromTheRenderedChart(t *testing.T) {
 		"@MESH_REPO@", "registry.example.com/armtls-mesh", "@MESH_DIGEST@", nodeImageTestMeshDigest,
 		"@OPERATOR_REPO@", "registry.example.com/c8s-operator", "@OPERATOR_DIGEST@", testDigest,
 		"@ROUTER_REPO@", routerRepo, "@ROUTER_DIGEST@", routerDigest,
+		"@ROUTER_WORKLOAD@", "c8s-router-0123456789ab",
 	).Replace(string(template))
 	templateDir := filepath.Join(out, "static-pods")
 	entries, err := os.ReadDir(templateDir)

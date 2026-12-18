@@ -1301,6 +1301,7 @@ func TestChartRendersRouterTLSAndDiscovery(t *testing.T) {
 	}
 	cfg.location(t, "prefix", "/allowlist/").assertDirective(t, "keepalive_time", "1m")
 	cfg.location(t, "named", "@tunnel_busy").assertDirective(t, "keepalive_timeout", "0")
+	cfg.location(t, "named", "@cors_preflight").assertDirective(t, "keepalive_timeout", "0")
 	cfg.location(t, "exact", "/readyz").assertDirective(t, "proxy_set_header", "X-C8s-Connection", "$nginx_start.$pid.$connection")
 	// Application requests go to the routing listener, which dials backends
 	// itself.
@@ -2155,6 +2156,7 @@ func renderedRouterNginxConf(t *testing.T, manifest string) string {
 }
 
 type nginxConfig struct {
+	root      *nginxBlock
 	upstreams map[string]*nginxBlock
 	maps      map[nginxMapKey]*nginxBlock
 	// locations holds each location of the first server declaring it, the
@@ -2179,8 +2181,10 @@ type nginxLocationKey struct {
 }
 
 type nginxBlock struct {
+	kind       string
 	directives map[string][][]string
 	locations  map[nginxLocationKey]*nginxBlock
+	children   []*nginxBlock
 }
 
 func renderedRouterNginxConfig(t *testing.T, manifest string) nginxConfig {
@@ -2204,6 +2208,7 @@ func isLoopbackServer(server *nginxBlock) bool {
 func parseNginxConfig(t *testing.T, conf string) nginxConfig {
 	t.Helper()
 	cfg := nginxConfig{
+		root:      &nginxBlock{kind: "root", directives: make(map[string][][]string), locations: make(map[nginxLocationKey]*nginxBlock)},
 		upstreams: make(map[string]*nginxBlock),
 		maps:      make(map[nginxMapKey]*nginxBlock),
 		locations: make(map[nginxLocationKey]*nginxBlock),
@@ -2218,7 +2223,15 @@ func parseNginxConfig(t *testing.T, conf string) nginxConfig {
 		}
 		if before, ok := strings.CutSuffix(trimmed, "{"); ok {
 			fields := strings.Fields(strings.TrimSpace(before))
-			block := &nginxBlock{directives: make(map[string][][]string), locations: make(map[nginxLocationKey]*nginxBlock)}
+			kind := ""
+			if len(fields) > 0 {
+				kind = fields[0]
+			}
+			block := &nginxBlock{kind: kind, directives: make(map[string][][]string), locations: make(map[nginxLocationKey]*nginxBlock)}
+			if len(stack) > 0 {
+				parent := stack[len(stack)-1]
+				parent.children = append(parent.children, block)
+			}
 			cfg.all = append(cfg.all, block)
 			if len(fields) == 1 && fields[0] == "http" {
 				cfg.http = block
@@ -2270,14 +2283,17 @@ func parseNginxConfig(t *testing.T, conf string) nginxConfig {
 			stack = stack[:len(stack)-1]
 			continue
 		}
-		if len(stack) == 0 || !strings.HasSuffix(trimmed, ";") {
+		if !strings.HasSuffix(trimmed, ";") {
 			continue
 		}
 		fields := strings.Fields(strings.TrimSuffix(trimmed, ";"))
 		if len(fields) == 0 {
 			continue
 		}
-		current := stack[len(stack)-1]
+		current := cfg.root
+		if len(stack) > 0 {
+			current = stack[len(stack)-1]
+		}
 		current.directives[fields[0]] = append(current.directives[fields[0]], fields[1:])
 	}
 	if len(stack) != 0 {
@@ -4967,14 +4983,6 @@ func TestChartRouterPodTakesTheMeasuredRoles(t *testing.T) {
 		operatorDigest = "sha256:" + "bb00000000000000000000000000000000000000000000000000000000000002"
 	)
 	nginxDigest := chartImageDigest(t, componentsFile, "routerNginx", "image", "digest")
-	// helmTemplateWorker renders the SEV-SNP stock file.
-	measured := measuredBaseAllowlist(t, map[string]string{
-		"@MESH_DIGEST@":     meshDigest,
-		"@OPERATOR_DIGEST@": operatorDigest,
-		"@ROUTER_DIGEST@":   nginxDigest,
-		"@PLATFORM@":        "snp",
-		"@GENERATION@":      "genoa",
-	}).BuildIndex()
 	wantRoles := map[string]string{
 		"c8s-mesh":        "mesh",
 		"c8s-cert":        "credentials",
@@ -4996,6 +5004,15 @@ func TestChartRouterPodTakesTheMeasuredRoles(t *testing.T) {
 	if err != nil {
 		t.Fatalf("helm template: %v\n%s", err, out)
 	}
+	// helmTemplateWorker renders the SEV-SNP stock file.
+	measured := measuredBaseAllowlist(t, map[string]string{
+		"@MESH_DIGEST@":     meshDigest,
+		"@OPERATOR_DIGEST@": operatorDigest,
+		"@ROUTER_DIGEST@":   nginxDigest,
+		"@PLATFORM@":        "snp",
+		"@GENERATION@":      "genoa",
+		"@ROUTER_WORKLOAD@": routerEntryName(t, renderedSeed(t, out)),
+	}).BuildIndex()
 	pins := componentPins(t, out, args)
 	pod := renderedDeployment(t, out, "c8s-router").Spec.Template.Spec
 	for _, container := range append(slices.Clone(pod.InitContainers), pod.Containers...) {
@@ -5024,6 +5041,7 @@ func TestChartRouterPodTakesTheMeasuredRoles(t *testing.T) {
 		{container: "acme", change: "names its own domains", arg: "--domains=control-plane.example"},
 		{container: "acme", change: "trusts other roots", env: "SSL_CERT_FILE=/other/ca.crt"},
 		{container: "ta-attest", change: "attests another leaf", arg: "--acme-serving-cert-file=/other/cert.pem"},
+		{container: "ta-attest", change: "clears expected-workload", arg: "--expected-workload="},
 		{container: "ta-attest", change: "dials through a proxy", env: "HTTPS_PROXY=http://proxy.example"},
 	} {
 		sidecar, ok := findContainer(slices.Concat(pod.InitContainers, pod.Containers), tc.container)

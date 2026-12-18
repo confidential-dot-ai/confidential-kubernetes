@@ -366,9 +366,9 @@ func ownBuildPasses(serving *tls.Config, measurements, attestationAPI string) (b
 
 // haAuthorizer checks an HA operator request under the keys the replica
 // names, with the single-use token rule of every other operator write.
-func haAuthorizer(store *allowlist.Store, started time.Time, skew time.Duration) taha.Authorizer {
+func haAuthorizer(store *allowlist.Store, started time.Time, skew time.Duration, cluster string) taha.Authorizer {
 	return func(r *http.Request, body []byte, keys []*ecdsa.PublicKey) error {
-		v := operatorauth.Verifier{Keys: keys, ClockSkew: skew}
+		v := operatorauth.Verifier{Keys: keys, ClockSkew: skew, Cluster: cluster}
 		return singleUse(v.AuthorizeIssuedAt, store, started, skew)(r, body)
 	}
 }

@@ -20,6 +20,7 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/cmdsutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/nodeservices"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/routing"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/server"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/armtls"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/routes"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/workloadclaims"
@@ -331,7 +332,11 @@ func (e *routingEngine) start(ctx context.Context, readHeaderTimeout time.Durati
 	if err != nil {
 		return fmt.Errorf("routing listener: %w", err)
 	}
-	srv := &http.Server{Handler: e.proxy, ReadHeaderTimeout: readHeaderTimeout}
+	srv := &http.Server{
+		Handler:           e.proxy,
+		ReadHeaderTimeout: readHeaderTimeout,
+		ErrorLog:          server.NewErrorLog(e.log),
+	}
 	go cmdsutil.ShutdownOnDone(ctx, srv, shutdownGrace)
 	go func() {
 		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {

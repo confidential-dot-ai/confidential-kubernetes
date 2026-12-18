@@ -205,9 +205,9 @@ type Config struct {
 	MeshIdentityCertFile string
 	MeshIdentityKeyFile  string
 	MeshIdentityCAFile   string
-	// ExpectedWorkload gates /readyz on the installed mesh identity leaf
-	// carrying a matched-workload stamp with this exact name. Empty keeps
-	// /readyz unconditionally 200.
+	// ExpectedWorkload gates /readyz, attest-pq and attest-lb on the installed
+	// mesh identity leaf carrying a matched-workload stamp with this exact name.
+	// Empty keeps /readyz unconditionally 200 and permits an unstamped leaf.
 	ExpectedWorkload string
 	// MeasuredPoliciesFile is the node's journal of allowlist policies
 	// extended into RTMR[3] (armtls.NodeJournal). Both bundles carry it,
@@ -224,8 +224,7 @@ type Config struct {
 	// names hosts and backends a private deployment may not want public.
 	PublishRoutes bool
 	// Log is the Trust Authority the chain and its mesh CA evidence are
-	// copied from; nil, those paths answer 404. The chain is relayed only
-	// with PublishRoutes, since it carries the route manifest.
+	// copied from; nil, or without PublishRoutes, those paths answer 404.
 	Log LogSource
 	// SessionTTL is the idle TTL: a session unused for this long is dropped.
 	SessionTTL time.Duration
@@ -461,12 +460,8 @@ func (s *Server) Handler() http.Handler {
 		s.limitTunnel(clientKey, s.handleTunnel))
 	if s.cfg.PublishRoutes {
 		r.Method(http.MethodGet, routes.PublicationPath, s.perClient(http.HandlerFunc(s.handleRoutePublication)))
-	}
-	if s.cfg.Log != nil {
-		r.Method(http.MethodGet, caEvidencePath, s.perClient(http.HandlerFunc(s.handleCAEvidence)))
-		// The chain carries the route manifest, so it is public only where
-		// the routes are.
-		if s.cfg.PublishRoutes {
+		if s.cfg.Log != nil {
+			r.Method(http.MethodGet, caEvidencePath, s.perClient(http.HandlerFunc(s.handleCAEvidence)))
 			r.Method(http.MethodGet, logPath, s.perClient(http.HandlerFunc(s.handleLog)))
 		}
 	}
@@ -904,10 +899,47 @@ func (s *Server) bindConnection(connection, client string, handshake lbHandshake
 	return s.bindings.bind(connection, client, handshake)
 }
 
+// checkExpectedWorkload inspects leaf's matched-workload stamp. When
+// ExpectedWorkload is set, an absent, malformed or mismatched stamp returns a
+// public-safe refusal reason (never naming either workload) and structured log
+// fields with the specifics.
+func (s *Server) checkExpectedWorkload(leaf *x509.Certificate) (stamp *armtls.MatchedWorkload, reason string, detail []any) {
+	stamp, err := armtls.MatchedWorkloadFromCert(leaf)
+	if s.cfg.ExpectedWorkload == "" {
+		if err != nil {
+			return nil, "", nil
+		}
+		return stamp, "", nil
+	}
+	switch {
+	case err != nil:
+		return nil, "matched-workload stamp malformed", []any{"error", err}
+	case stamp == nil:
+		return nil, "mesh identity leaf carries no matched-workload stamp", nil
+	case stamp.Name != s.cfg.ExpectedWorkload:
+		// Both names are this front door's configuration and this body is
+		// reachable from the public internet; name them only in the log.
+		return nil, "mesh identity leaf is stamped for a different workload",
+			[]any{"stamped", stamp.Name, "expected", s.cfg.ExpectedWorkload}
+	}
+	return stamp, "", nil
+}
+
 // routerDigest returns the router digest of identity's leaf, syncing the
-// router to it first. While the two differ it refuses the handshake.
+// router to it first. When ExpectedWorkload is set, an absent, malformed or
+// mismatched stamp refuses the handshake with binding_unavailable. While the
+// router's tracked digest differs from the leaf's, it also refuses.
 func (s *Server) routerDigest(w http.ResponseWriter, identity *meshIdentity) (string, bool) {
-	leaf := identity.routerDigest()
+	stamp, reason, detail := s.checkExpectedWorkload(identity.leaf)
+	if reason != "" {
+		s.log.Warn("mesh identity stamp check refused handshake", append([]any{"reason", reason}, detail...)...)
+		writeErr(w, http.StatusServiceUnavailable, types.ErrorCodeBindingUnavailable, reason)
+		return "", false
+	}
+	var leaf string
+	if stamp != nil {
+		leaf = string(stamp.AllowlistDigest)
+	}
 	current, err := s.routes.SyncRouterDigest(leaf)
 	switch {
 	case err != nil:
@@ -1100,17 +1132,8 @@ func (s *Server) computeReadiness() (int, string) {
 	if err != nil {
 		return notReady("mesh identity credentials unusable", "error", err)
 	}
-	workload, err := armtls.MatchedWorkloadFromCert(identity.leaf)
-	switch {
-	case err != nil:
-		return notReady("matched-workload stamp malformed", "error", err)
-	case workload == nil:
-		return notReady("mesh identity leaf carries no matched-workload stamp")
-	case workload.Name != s.cfg.ExpectedWorkload:
-		// Both names are this front door's configuration and this body is
-		// reachable from the public internet; name them only in the log.
-		return notReady("mesh identity leaf is stamped for a different workload",
-			"stamped", workload.Name, "expected", s.cfg.ExpectedWorkload)
+	if _, reason, detail := s.checkExpectedWorkload(identity.leaf); reason != "" {
+		return notReady(reason, detail...)
 	}
 	return http.StatusOK, ""
 }
@@ -1187,7 +1210,7 @@ func (s *Server) serveTunnel(w http.ResponseWriter, r *http.Request, id string, 
 		// Unsealed because there is nothing to seal with. Nothing is
 		// recorded yet, so the holder's "outcome unknown" is true.
 		s.metrics.refuse(pathSession, refusedInternal)
-		s.log.Error("start tunnel response", "error", err)
+		s.log.Error("start tunnel response", "status", http.StatusInternalServerError, "code", types.ErrorCodeInternal, "stage", "response_seal", "error_class", routing.ErrorClass(err))
 		writeErr(w, http.StatusInternalServerError, types.ErrorCodeInternal, "response sealing failed")
 		return
 	}
@@ -1195,8 +1218,9 @@ func (s *Server) serveTunnel(w http.ResponseWriter, r *http.Request, id string, 
 	resp, refusal := s.routeTunnelRequest(r, id, session, opened)
 	if refusal != nil {
 		s.metrics.refuse(pathSession, sealedRefusal(*refusal))
+		s.log.Info("tunnel request refused", "status", refusal.Status, "code", refusal.Code)
 		if err := frames.WriteRefusal(*refusal); err != nil {
-			s.log.Warn("tunnel refusal not sent", "code", refusal.Code, "error", err)
+			s.log.Warn("tunnel refusal not sent", "status", refusal.Status, "code", refusal.Code, "stage", "refusal_write", "error_class", routing.ErrorClass(err))
 		}
 		return
 	}
@@ -1363,7 +1387,12 @@ func (s *Server) forwardTunnelRequest(r *http.Request, env types.TunnelRequest, 
 		}
 	}
 	if err != nil {
-		s.log.Warn("backend forward failed", "method", env.Method, "path", env.Path, "error", err)
+		var be *routing.BackendError
+		if errors.As(err, &be) {
+			s.log.Warn("backend forward failed", "status", http.StatusBadGateway, "backend", be.Backend, "stage", be.Stage, "error_class", routing.ErrorClass(be.Err), "method", server.SafeMethod(env.Method))
+		} else {
+			s.log.Warn("backend forward failed", "status", http.StatusBadGateway, "stage", "forward", "error_class", routing.ErrorClass(err), "method", server.SafeMethod(env.Method))
+		}
 		return backendError(), nil
 	}
 	return resp, nil
@@ -1383,9 +1412,11 @@ func backendError() routing.TunnelResponse {
 func (s *Server) streamTunnelResponse(frames *overenc.ResponseWriter, resp routing.TunnelResponse) {
 	err := writeTunnelHead(frames, resp)
 	if isUnsealableHead(err) {
-		s.log.Warn("backend response head cannot be sealed", "status", resp.Head.Status, "headers", len(resp.Head.Headers), "error", err)
+		s.log.Warn("backend response head cannot be sealed", "status", http.StatusBadGateway, "backend_status", resp.Head.Status, "headers", len(resp.Head.Headers), "stage", "response_head", "error_class", routing.ErrorClass(err))
 		resp = backendError()
 		err = writeTunnelHead(frames, resp)
+	} else if resp.Head.Status >= http.StatusBadRequest {
+		s.log.Info("tunnel response error", "status", resp.Head.Status)
 	}
 	if err != nil || resp.Body == http.NoBody {
 		return
@@ -1403,7 +1434,7 @@ func (s *Server) streamTunnelResponse(frames *overenc.ResponseWriter, resp routi
 			return
 		}
 		if err != nil {
-			s.log.Warn("backend response body failed", "error", err)
+			s.log.Warn("backend response body failed", "status", resp.Head.Status, "stage", "response_body", "error_class", routing.ErrorClass(err))
 			return
 		}
 	}

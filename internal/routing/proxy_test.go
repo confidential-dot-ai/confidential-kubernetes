@@ -263,15 +263,15 @@ func TestA7M1TunnelHost(t *testing.T) {
 func TestA7TunnelPaths(t *testing.T) {
 	f := newFixture(t)
 	sealedHost := []types.HeaderField{{Name: "Host", Value: testHost}}
-	if resp, err := forwardAll(f.proxy, outerRequest(testHost), types.TunnelRequest{Path: "/", Headers: sealedHost}, f.bound(t)); err != nil || resp.Status != http.StatusServiceUnavailable {
+	if resp, err := forwardAll(f.proxy, outerRequest(testHost), types.TunnelRequest{Method: http.MethodGet, Path: "/", Headers: sealedHost}, f.bound(t)); err != nil || resp.Status != http.StatusServiceUnavailable {
 		t.Fatalf("Forward() before the first apply = %d, %v, want %d, nil (A2)", resp.Status, err, http.StatusServiceUnavailable)
 	}
 	bad := startBackend(t, "bad", issueLeaf(t, f.mesh, "impostor"))
 	f.apply(t, simpleManifest(1, bad.addr()))
-	if _, err := forwardAll(f.proxy, outerRequest(testHost), types.TunnelRequest{Path: "/", Headers: sealedHost}, f.bound(t)); err == nil {
+	if _, err := forwardAll(f.proxy, outerRequest(testHost), types.TunnelRequest{Method: http.MethodGet, Path: "/", Headers: sealedHost}, f.bound(t)); err == nil {
 		t.Fatal("Forward() to a backend failing B1 = nil error, want one (B5)")
 	}
-	resp, err := forwardAll(f.proxy, outerRequest(testHost), types.TunnelRequest{Path: "/x|%2F..%2Fadmin", Headers: sealedHost}, f.bound(t))
+	resp, err := forwardAll(f.proxy, outerRequest(testHost), types.TunnelRequest{Method: http.MethodGet, Path: "/x|%2F..%2Fadmin", Headers: sealedHost}, f.bound(t))
 	if err != nil || resp.Status != http.StatusNotFound {
 		t.Fatalf("Forward(/x|%%2F..%%2Fadmin) = %d, %v, want %d, nil (M4)", resp.Status, err, http.StatusNotFound)
 	}
@@ -379,7 +379,7 @@ func TestForwardStreamsTheBody(t *testing.T) {
 	f.apply(t, simpleManifest(1, web.addr()))
 	sealedHost := []types.HeaderField{{Name: "Host", Value: testHost}}
 
-	resp, err := f.proxy.Forward(outerRequest(testHost), types.TunnelRequest{Path: "/stream", Headers: sealedHost}, f.bound(t))
+	resp, err := f.proxy.Forward(outerRequest(testHost), types.TunnelRequest{Method: http.MethodGet, Path: "/stream", Headers: sealedHost}, f.bound(t))
 	if err != nil {
 		t.Fatalf("Forward(/stream) = %v, want nil", err)
 	}
@@ -403,7 +403,7 @@ func TestForwardRefusesALargeResponseHead(t *testing.T) {
 	web := startBackend(t, "web", issueLeaf(t, f.mesh, "web"))
 	f.apply(t, simpleManifest(1, web.addr()))
 	sealedHost := []types.HeaderField{{Name: "Host", Value: testHost}}
-	if resp, err := f.proxy.Forward(outerRequest(testHost), types.TunnelRequest{Path: "/large-head", Headers: sealedHost}, f.bound(t)); err == nil {
+	if resp, err := f.proxy.Forward(outerRequest(testHost), types.TunnelRequest{Method: http.MethodGet, Path: "/large-head", Headers: sealedHost}, f.bound(t)); err == nil {
 		resp.Body.Close()
 		t.Fatalf("Forward(/large-head) = %d, nil, want a backend error", resp.Head.Status)
 	}
@@ -419,7 +419,7 @@ func TestForwardBodyEnds(t *testing.T) {
 	sealedHost := []types.HeaderField{{Name: "Host", Value: testHost}}
 	forward := func(path string) TunnelResponse {
 		t.Helper()
-		resp, err := f.proxy.Forward(outerRequest(testHost), types.TunnelRequest{Path: path, Headers: sealedHost}, f.bound(t))
+		resp, err := f.proxy.Forward(outerRequest(testHost), types.TunnelRequest{Method: http.MethodGet, Path: path, Headers: sealedHost}, f.bound(t))
 		if err != nil {
 			t.Fatalf("Forward(%s) = %v, want nil", path, err)
 		}
@@ -704,7 +704,7 @@ func TestB8WorkloadBackendDigest(t *testing.T) {
 				var logs bytes.Buffer
 				f.proxy.log = slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
 				sealedHost := []types.HeaderField{{Name: "Host", Value: testHost}}
-				resp, err := forwardAll(f.proxy, outerRequest(testHost), types.TunnelRequest{Path: "/", Headers: sealedHost}, f.bound(t))
+				resp, err := forwardAll(f.proxy, outerRequest(testHost), types.TunnelRequest{Method: http.MethodGet, Path: "/", Headers: sealedHost}, f.bound(t))
 				if err != nil || resp.Status != tc.want || !strings.Contains(string(resp.Body), tc.wantBody) {
 					t.Fatalf("Forward(/) = %d %q, %v, want %d %q, nil", resp.Status, resp.Body, err, tc.want, tc.wantBody)
 				}
@@ -755,7 +755,7 @@ func TestB9UnnamedRouter(t *testing.T) {
 				t.Fatalf("GET / = %d %q, want %d", w.Code, w.Body.String(), tc.want)
 			}
 			sealedHost := []types.HeaderField{{Name: "Host", Value: testHost}}
-			if resp, err := forwardAll(f.proxy, outerRequest(testHost), types.TunnelRequest{Path: "/", Headers: sealedHost}, f.bound(t)); err != nil || resp.Status != tc.want {
+			if resp, err := forwardAll(f.proxy, outerRequest(testHost), types.TunnelRequest{Method: http.MethodGet, Path: "/", Headers: sealedHost}, f.bound(t)); err != nil || resp.Status != tc.want {
 				t.Fatalf("Forward(/) = %d, %v, want %d, nil", resp.Status, err, tc.want)
 			}
 			if tc.want != http.StatusOK {
@@ -904,5 +904,71 @@ func TestB10RenewedRouterLeafRetiresPools(t *testing.T) {
 	}}})
 	if got := f.get("/").Code; got != http.StatusOK {
 		t.Fatalf("GET / to a backend under the router's new digest = %d, want %d", got, http.StatusOK)
+	}
+}
+
+func TestTunnelRequestValidation(t *testing.T) {
+	f := newFixture(t)
+	web := startBackend(t, "web", issueLeaf(t, f.mesh, "web"))
+	f.apply(t, simpleManifest(1, web.addr()))
+	bound := f.bound(t)
+
+	withHost := func(h string, extra ...types.HeaderField) []types.HeaderField {
+		return append([]types.HeaderField{{Name: "Host", Value: h}}, extra...)
+	}
+	tests := []struct {
+		name     string
+		method   string
+		headers  []types.HeaderField
+		wantCode int
+	}{
+		{name: "empty method", method: "", headers: withHost(testHost), wantCode: http.StatusBadRequest},
+		{name: "method with space", method: "CANARY M", headers: withHost(testHost), wantCode: http.StatusBadRequest},
+		{name: "method with delimiter", method: "GET/1", headers: withHost(testHost), wantCode: http.StatusBadRequest},
+		{name: "method with non-ASCII", method: "GET\x80", headers: withHost(testHost), wantCode: http.StatusBadRequest},
+		{name: "empty header name", method: http.MethodGet, headers: withHost(testHost, types.HeaderField{Name: "", Value: "1"}), wantCode: http.StatusBadRequest},
+		{name: "header name with space and colon", method: http.MethodGet, headers: withHost(testHost, types.HeaderField{Name: "CANARY H:", Value: "1"}), wantCode: http.StatusBadRequest},
+		{name: "header name with delimiter", method: http.MethodGet, headers: withHost(testHost, types.HeaderField{Name: "X(Bad)", Value: "1"}), wantCode: http.StatusBadRequest},
+		{name: "header value with CRLF", method: http.MethodGet, headers: withHost(testHost, types.HeaderField{Name: "X-Test", Value: "a\r\nb"}), wantCode: http.StatusBadRequest},
+		{name: "header value with NUL", method: http.MethodGet, headers: withHost(testHost, types.HeaderField{Name: "X-Test", Value: "a\x00b"}), wantCode: http.StatusBadRequest},
+		{name: "empty Host", method: http.MethodGet, headers: withHost(""), wantCode: http.StatusBadRequest},
+		{name: "Host with space", method: http.MethodGet, headers: withHost("app.example evil"), wantCode: http.StatusBadRequest},
+		{name: "Host with slash", method: http.MethodGet, headers: withHost("app.example/evil"), wantCode: http.StatusBadRequest},
+		{name: "Host with userinfo", method: http.MethodGet, headers: withHost("user@app.example"), wantCode: http.StatusBadRequest},
+		{name: "Host with non-numeric port", method: http.MethodGet, headers: withHost(testHost + ":abc"), wantCode: http.StatusBadRequest},
+		{name: "Host with empty port", method: http.MethodGet, headers: withHost(testHost + ":"), wantCode: http.StatusBadRequest},
+		{name: "Host with port 0", method: http.MethodGet, headers: withHost(testHost + ":0"), wantCode: http.StatusBadRequest},
+		{name: "Host with port above 65535", method: http.MethodGet, headers: withHost(testHost + ":65536"), wantCode: http.StatusBadRequest},
+		{name: "Host with two colons", method: http.MethodGet, headers: withHost(testHost + ":80:90"), wantCode: http.StatusBadRequest},
+		{name: "IPv6 Host unclosed", method: http.MethodGet, headers: withHost("[::1"), wantCode: http.StatusBadRequest},
+		{name: "IPv6 Host invalid literal", method: http.MethodGet, headers: withHost("[not-an-ip]"), wantCode: http.StatusBadRequest},
+		{name: "IPv6 Host bad hex", method: http.MethodGet, headers: withHost("[::gg]"), wantCode: http.StatusBadRequest},
+		{name: "IPv6 Host IPv4 in brackets", method: http.MethodGet, headers: withHost("[127.0.0.1]"), wantCode: http.StatusBadRequest},
+		{name: "IPv6 Host non-numeric port", method: http.MethodGet, headers: withHost("[::1]:abc"), wantCode: http.StatusBadRequest},
+		{name: "Host with stray bracket", method: http.MethodGet, headers: withHost("app].example"), wantCode: http.StatusBadRequest},
+		{name: "valid Host with numeric port", method: http.MethodGet, headers: withHost(testHost + ":443"), wantCode: http.StatusOK},
+		{name: "valid IPv6 Host without port passes validation to 404", method: http.MethodGet, headers: withHost("[::1]"), wantCode: http.StatusNotFound},
+		{name: "valid IPv6 Host passes validation to 404", method: http.MethodGet, headers: withHost("[::1]:443"), wantCode: http.StatusNotFound},
+		{name: "header name with underscores allowed", method: http.MethodGet, headers: withHost(testHost, types.HeaderField{Name: "X_Custom_Header", Value: "ok"}), wantCode: http.StatusOK},
+		{name: "token method with underscore allowed", method: "X_CUSTOM", headers: withHost(testHost), wantCode: http.StatusOK},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			hitsBefore := web.hits.Load()
+			resp, err := forwardAll(f.proxy, outerRequest(testHost), types.TunnelRequest{
+				Method:  tc.method,
+				Path:    "/",
+				Headers: tc.headers,
+			}, bound)
+			if err != nil {
+				t.Fatalf("Forward() = %v, want nil", err)
+			}
+			if resp.Status != tc.wantCode {
+				t.Fatalf("Forward() status = %d %q, want %d", resp.Status, resp.Body, tc.wantCode)
+			}
+			if tc.wantCode == http.StatusBadRequest && web.hits.Load() != hitsBefore {
+				t.Fatalf("invalid request reached the backend")
+			}
+		})
 	}
 }

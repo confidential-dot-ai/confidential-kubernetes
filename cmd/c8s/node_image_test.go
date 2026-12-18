@@ -511,6 +511,7 @@ func testNodeImageBootstrap(t *testing.T, seed []byte, platform string) {
 		"@OPERATOR_DIGEST@": "sha256:" + strings.Repeat("2c", 32),
 		"@ROUTER_REPO@":     "docker.io/nginx/nginx-unprivileged",
 		"@ROUTER_DIGEST@":   "sha256:" + strings.Repeat("3d", 32),
+		"@ROUTER_WORKLOAD@": "c8s-router-0123456789ab",
 	} {
 		floor = bytes.ReplaceAll(floor, []byte(placeholder), []byte(value))
 	}

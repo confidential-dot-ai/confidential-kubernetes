@@ -2,9 +2,12 @@ package taconn
 
 import (
 	"context"
+	"crypto/ecdsa"
 	"encoding/json"
 	"errors"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,6 +21,8 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil/certtest"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/armtls"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/certutil"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/operatorauth"
 )
 
 func TestValidateRequiresURL(t *testing.T) {
@@ -368,5 +373,42 @@ func TestSiteProfileRequiresPositiveTimeout(t *testing.T) {
 	o.Timeout = time.Second
 	if err := o.CheckEndpoint(); err != nil {
 		t.Fatalf("CheckEndpoint with a one-second timeout = %v", err)
+	}
+}
+
+func TestSignerBindsPinnedCluster(t *testing.T) {
+	keyPath := writeTestKey(t)
+	keyPEM, err := os.ReadFile(keyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	priv, err := certutil.ParseECPrivateKey(keyPEM)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := Options{
+		URL:                "https://ta.example:8443",
+		OperatorKey:        keyPath,
+		MeasurementsConfig: testutil.TAPinFile(t), // TALaunchFile sets clusterID: lane
+	}
+	signer, err := o.Signer()
+	if err != nil {
+		t.Fatalf("Signer() = %v", err)
+	}
+	body := []byte("manifest")
+	auth, err := signer.Authorization(http.MethodPut, "/routes", body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPut, "/routes", nil)
+	req.Header.Set("Authorization", auth)
+
+	same := operatorauth.Verifier{Keys: []*ecdsa.PublicKey{&priv.PublicKey}, Cluster: "lane"}
+	if _, err := same.AuthorizeIssuedAt(req, body); err != nil {
+		t.Fatalf("matching cluster verifier rejected token: %v", err)
+	}
+	other := operatorauth.Verifier{Keys: []*ecdsa.PublicKey{&priv.PublicKey}, Cluster: "other-cluster"}
+	if _, err := other.AuthorizeIssuedAt(req, body); err == nil {
+		t.Fatal("other cluster verifier accepted token bound to cluster lane")
 	}
 }

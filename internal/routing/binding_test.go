@@ -153,7 +153,7 @@ func TestForwardRefusesAChangedBinding(t *testing.T) {
 	bound := f.bound(t)
 	f.apply(t, simpleManifest(2, web.addr()))
 	sealedHost := []types.HeaderField{{Name: "Host", Value: testHost}}
-	_, err := forwardAll(f.proxy, outerRequest(testHost), types.TunnelRequest{Path: "/", Headers: sealedHost}, bound)
+	_, err := forwardAll(f.proxy, outerRequest(testHost), types.TunnelRequest{Method: http.MethodGet, Path: "/", Headers: sealedHost}, bound)
 	var changed *BindingChangedError
 	if !errors.As(err, &changed) || changed.Code != types.ErrorCodeRouteDigestChanged {
 		t.Fatalf("Forward() bound to a replaced manifest = %v, want a BindingChangedError %q", err, types.ErrorCodeRouteDigestChanged)

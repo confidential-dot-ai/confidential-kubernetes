@@ -167,8 +167,11 @@ run an accepted Trust Authority image under a chain of their own, so only
 the operator's signature makes the chain your cluster's. It then requires the evidence to name that genesis and a head the chain holds,
 to carry exactly one CA certificate, of the genesis CA key, to verify against
 a build the chain accepts whose image `--ta-images` names, and to be at most
-30 minutes old. A router serves the chain only with route publication on
-([ta-ha.md](ta-ha.md#public-chain-and-mesh-ca-evidence)). It then runs the router check above
+30 minutes old. A router serves both the chain (`/.well-known/c8s/log`) and the
+mesh CA evidence (`/.well-known/c8s/ca-evidence`) only when route publication
+is enabled (on by default in the worker chart and measured node image, off by
+default in the cloud chart;
+[ta-ha.md](ta-ha.md#public-chain-and-mesh-ca-evidence)). It then runs the router check above
 with the mesh CA, node image pins, allowlist and route digest of the chain in
 place of `--mesh-ca`, `--image-policy-file`, `--allowlist` and
 `--route-digest`, which it refuses beside `--ta-images`. On Intel TDX it also

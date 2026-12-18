@@ -515,3 +515,12 @@ func TestWorkerRequiresTheImagePolicyPluginFromBoot(t *testing.T) {
 		t.Error("image-policy.yaml.in does not set policy.fatal_existing")
 	}
 }
+
+// containerd runs privileged runtime operations over tenant containers, so its
+// unit disables core dumps rather than raising the limit to infinity.
+func TestContainerdDisablesCoreDumps(t *testing.T) {
+	unit := baked(t, "etc/systemd/system/containerd.service")
+	if got := unitValue(t, unit, "LimitCORE"); got != "0" {
+		t.Errorf("containerd.service LimitCORE = %q, want 0", got)
+	}
+}

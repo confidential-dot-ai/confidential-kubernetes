@@ -48,13 +48,14 @@ import (
 // base64url(SHA-256(body)).
 const claimPayloadBodyHash = "pbh"
 
-// claimHTTPMethod and claimHTTPPath bind a token to the request's method and
-// path (names per RFC 9449 DPoP).
+// claimHTTPMethod, claimHTTPPath and claimCluster bind a token to the
+// request's method, path (names per RFC 9449 DPoP), and target cluster.
 // DEVIATION: htu carries only the URL path, not the full URI RFC 9449 specifies
 // — the client-visible host may differ from the Trust Authority's behind a proxy or LB.
 const (
 	claimHTTPMethod = "htm"
 	claimHTTPPath   = "htu"
+	claimCluster    = "cluster"
 )
 
 // DefaultTokenTTL is the lifetime the Signer stamps on minted tokens. A write is
@@ -93,9 +94,10 @@ func KeySetHash(keys []*ecdsa.PublicKey) (string, error) {
 // Signer mints operator authorization tokens from an EC private key. Construct
 // with NewSignerFromKeyPEM; the zero value is unusable.
 type Signer struct {
-	key    *ecdsa.PrivateKey
-	method jwt.SigningMethod
-	ttl    time.Duration
+	key     *ecdsa.PrivateKey
+	method  jwt.SigningMethod
+	ttl     time.Duration
+	cluster string
 }
 
 // NewSignerFromKeyPEM builds a Signer from a PEM EC private key (PKCS#8 or SEC1).
@@ -125,6 +127,14 @@ func (s *Signer) WithTTL(ttl time.Duration) *Signer {
 	return &c
 }
 
+// WithCluster returns a copy of the Signer whose tokens carry the cluster
+// claim, binding each write to that cluster.
+func (s *Signer) WithCluster(cluster string) *Signer {
+	c := *s
+	c.cluster = cluster
+	return &c
+}
+
 // Authorization returns the HTTP Authorization header value ("Bearer <jwt>")
 // for a token freshly bound to the request. It satisfies
 // allowlistclient.Authorizer; the caller must pass the exact method, URL path,
@@ -146,6 +156,9 @@ func (s *Signer) Authorization(method, path string, body []byte) (string, error)
 		claimHTTPPath:        path,
 		claimPayloadBodyHash: base64.RawURLEncoding.EncodeToString(sum[:]),
 	}
+	if s.cluster != "" {
+		claims[claimCluster] = s.cluster
+	}
 	signed, err := jwt.NewWithClaims(s.method, claims).SignedString(s.key)
 	if err != nil {
 		return "", fmt.Errorf("sign operator token: %w", err)
@@ -163,6 +176,11 @@ type Verifier struct {
 	Keys []*ecdsa.PublicKey
 	// ClockSkew is the leeway applied to exp/nbf/iat validation.
 	ClockSkew time.Duration
+	// Cluster, when non-empty, restricts accepted tokens to that cluster: any
+	// cluster claim present on a token must equal Cluster, and a non-string or
+	// empty cluster claim is refused. Tokens omitting the claim remain accepted
+	// for callers without a Trust Authority launch file.
+	Cluster string
 }
 
 // AuthorizeIssuedAt validates the request's body-bound operator token against
@@ -173,7 +191,7 @@ func (v Verifier) AuthorizeIssuedAt(r *http.Request, body []byte) (time.Time, er
 	if !ok || tokenStr == "" {
 		return time.Time{}, fmt.Errorf("missing operator bearer token")
 	}
-	return verifyToken(v.Keys, tokenStr, r.Method, r.URL.Path, body,
+	return verifyToken(v.Keys, tokenStr, r.Method, r.URL.Path, body, v.Cluster,
 		jwt.WithLeeway(v.ClockSkew), jwt.WithIssuedAt(), jwt.WithExpirationRequired())
 }
 
@@ -183,12 +201,20 @@ func (v Verifier) AuthorizeIssuedAt(r *http.Request, body []byte) (time.Time, er
 // read; the server that accepted the request enforced them. It still
 // requires exp−iat within MaxTokenValidity.
 func VerifyStored(keys []*ecdsa.PublicKey, token, method, path string, body []byte) error {
-	_, err := verifyToken(keys, token, method, path, body, jwt.WithoutClaimsValidation())
+	_, err := verifyToken(keys, token, method, path, body, "", jwt.WithoutClaimsValidation())
 	return err
 }
 
 // verifyToken returns the iat claim of a token it verified.
-func verifyToken(keys []*ecdsa.PublicKey, tokenStr, method, path string, body []byte, opts ...jwt.ParserOption) (time.Time, error) {
+func verifyToken(
+	keys []*ecdsa.PublicKey,
+	tokenStr string,
+	method string,
+	path string,
+	body []byte,
+	cluster string,
+	opts ...jwt.ParserOption,
+) (time.Time, error) {
 	if len(keys) == 0 {
 		return time.Time{}, fmt.Errorf("no operator keys configured")
 	}
@@ -240,6 +266,14 @@ func verifyToken(keys []*ecdsa.PublicKey, tokenStr, method, path string, body []
 		}
 		if htu, _ := claims[claimHTTPPath].(string); htu != path {
 			return time.Time{}, fmt.Errorf("operator token %s %q does not match request path %q", claimHTTPPath, htu, path)
+		}
+		if cluster != "" {
+			if raw, present := claims[claimCluster]; present {
+				got, ok := raw.(string)
+				if !ok || got != cluster {
+					return time.Time{}, fmt.Errorf("operator token %s %q does not match cluster %q", claimCluster, got, cluster)
+				}
+			}
 		}
 
 		// Body binding: the token's pbh must equal SHA-256 of the body the
