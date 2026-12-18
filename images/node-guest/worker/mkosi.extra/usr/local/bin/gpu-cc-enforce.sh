@@ -15,7 +15,8 @@
 # and measurement checks to NRAS and applies its device policy (secure boot
 # on, debug off, measurements matched, nonce bound). The verdict comes from
 # inside the same measured CVM, so it is a self-check: it gates Ready state
-# and node start but does not reach relying parties (README: known gaps).
+# and node start; GPU evidence stays in the node by design
+# (docs/gpu-attestation.md).
 #
 # GPU_CC_POLICY_FILE, set on a worker, names the staged nvidiaGPUModels list
 # of the launch-bound worker document: JSON null when the document omits it,
