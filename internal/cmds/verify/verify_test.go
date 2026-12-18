@@ -799,8 +799,8 @@ func TestEvidenceFromEndpointJSON(t *testing.T) {
 // TestEvidenceFromEndpointJSONRouterKey: a saved response carrying a router
 // key is verified against the transcript that commits the key; a response
 // whose key ID or key was replaced fails the identity proof, and so the report
-// data. A live response, whose request never asks for the key, may not carry
-// one.
+// data, and one whose key proof is not over the key statement fails. A live
+// response, whose request never asks for the key, may not carry one.
 func TestEvidenceFromEndpointJSONRouterKey(t *testing.T) {
 	nonce := bytes.Repeat([]byte{0x07}, nonceSize)
 	report := bytes.Repeat([]byte{0x01}, 64)
@@ -812,22 +812,37 @@ func TestEvidenceFromEndpointJSONRouterKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	b64u := base64.RawURLEncoding.EncodeToString
-	// withKey rebuilds the response with the router key keyID, ek and an
-	// identity proof over the transcript committing keyID and routerEK.
-	withKey := func(t *testing.T, keyID, ek []byte) []byte {
+	sign := func(t *testing.T, message []byte) []byte {
+		t.Helper()
+		digest := sha512.Sum384(message)
+		sig, err := ecdsa.SignASN1(rand.Reader, id.key, digest[:])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sig
+	}
+	statement, err := overenc.RouterKeyStatement(keyID, routerEK, erd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyProof := sign(t, statement)
+	// withProof rebuilds the response with the router key keyID, ek, proof
+	// and an identity proof over the transcript committing keyID and routerEK.
+	withProof := func(t *testing.T, keyID, ek, proof []byte) []byte {
 		t.Helper()
 		var obj map[string]any
 		if err := json.Unmarshal(buildEndpointJSON(t, id, nonce, report, []byte("vcek"), sess), &obj); err != nil {
 			t.Fatal(err)
 		}
 		obj["identity_proof"] = id.proofJSON(t, erd)
-		obj["router_key"] = map[string]any{"key_id": b64u(keyID), "xwing_ek": b64u(ek), "proof": b64u([]byte("proof"))}
+		obj["router_key"] = map[string]any{"key_id": b64u(keyID), "xwing_ek": b64u(ek), "proof": b64u(proof)}
 		data, err := json.Marshal(obj)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return data
 	}
+	withKey := func(t *testing.T, keyID, ek []byte) []byte { return withProof(t, keyID, ek, keyProof) }
 
 	ev, err := evidenceFromEndpointJSON(withKey(t, keyID, routerEK), nil, nil, testRoute, "file")
 	if err != nil {
@@ -853,6 +868,11 @@ func TestEvidenceFromEndpointJSONRouterKey(t *testing.T) {
 			}
 		})
 	}
+	t.Run("proof over the transcript", func(t *testing.T) {
+		if _, err := evidenceFromEndpointJSON(withProof(t, keyID, routerEK, sign(t, erd)), nil, nil, testRoute, "file"); err == nil || !isSecurityError(err) || !strings.Contains(err.Error(), "router_key proof") {
+			t.Fatalf("evidenceFromEndpointJSON(proof over the transcript) = %v, want a router_key proof security error", err)
+		}
+	})
 	t.Run("short key ID", func(t *testing.T) {
 		if _, err := evidenceFromEndpointJSON(withKey(t, keyID[1:], routerEK), nil, nil, testRoute, "file"); err == nil || !strings.Contains(err.Error(), "key id") {
 			t.Fatalf("evidenceFromEndpointJSON(short key ID) = %v, want a key id size error", err)
