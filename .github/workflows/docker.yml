@@ -218,7 +218,10 @@ jobs:
           sudo apt-get update -qq
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends make jq ca-certificates
 
+      # make build-c8s uses -trimpath and CGO_ENABLED=0, which miss the go-ci cache.
       - uses: ./.github/actions/setup-go-c8s
+        with:
+          build-cache: gate
 
       - name: Build Go binary
         run: make build-c8s

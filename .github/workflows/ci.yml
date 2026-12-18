@@ -335,7 +335,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      # The harness builds with -trimpath and CGO_ENABLED=0, which miss the go-ci cache.
       - uses: ./.github/actions/setup-go-c8s
+        with:
+          build-cache: gate
 
       - uses: ./.github/actions/setup-kind-harness
 
