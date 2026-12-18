@@ -140,13 +140,14 @@ workload-claims. Takes:
     capabilities:
       drop:
         - ALL
+  {{- /* The pod receives Service traffic only once Ready, so a replacement
+         pod's outage lasts until the first probe that passes. */}}
   readinessProbe:
     httpGet:
       path: /healthz
       port: https
       scheme: HTTPS
-    initialDelaySeconds: 5
-    periodSeconds: 10
+    periodSeconds: 2
   volumeMounts:
     - name: c8s-certs
       mountPath: {{ include "c8s.certDir" $root }}

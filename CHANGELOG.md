@@ -9,6 +9,11 @@ changes from the commit history between their tags.
 
 ## [Unreleased]
 
+### Changed
+- The router's nginx readiness probe runs at once and every 2 s; it waited
+  5 s, then probed every 10 s. After a router restart, the replacement pod
+  takes Service traffic up to about 10 s sooner.
+
 ## [0.142.0] - 2026-12-18
 
 ### Changed

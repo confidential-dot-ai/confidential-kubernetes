@@ -407,7 +407,10 @@ detectable only by pinning the route digest or the operator keys.
   relayed only while a rolling update of the worker chart
   (`router.rollingUpdate` or `router.nodePorts`) runs the old and new pods side
   by side; the old pod's sessions end when it stops. A `Recreate` rollout
-  relays nothing. A replica relays only to replicas whose mesh leaf names the
+  relays nothing, and like a deleted or evicted router pod it is an outage of
+  the front door: the replacement cannot schedule until the old pod has
+  released its host ports, then gets its mesh leaf, and takes Service traffic
+  from its first passing readiness probe, which repeats every 2 s. A replica relays only to replicas whose mesh leaf names the
   same workload as its own, so a rollout that changes the router's image,
   arguments or mounts relays nothing either: each pod answers the other's
   sessions with 401 `channel_error` at once. Tunnel responses

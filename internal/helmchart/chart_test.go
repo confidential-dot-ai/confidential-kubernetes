@@ -3219,6 +3219,26 @@ func TestChartCertDependentPodStrategies(t *testing.T) {
 	assertRouterGracePeriodBelowDefault(t, router.Spec.Template.Spec)
 }
 
+// TestRouterNginxReadyPromptly: a replacement router pod takes Service
+// traffic from its first passing readiness probe, so the probe starts at once
+// and repeats every 2s.
+func TestRouterNginxReadyPromptly(t *testing.T) {
+	t.Parallel()
+	for name, render := range map[string]func(*testing.T, ...string) (string, error){"cloud": helmTemplate, "worker": helmTemplateWorker} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			out, err := render(t)
+			if err != nil {
+				t.Fatalf("helm template: %v\n%s", err, out)
+			}
+			probe := renderedDeploymentContainer(t, out, "c8s-router", "nginx").ReadinessProbe
+			if probe == nil || probe.InitialDelaySeconds != 0 || probe.PeriodSeconds != 2 {
+				t.Fatalf("nginx readinessProbe = %+v, want no initial delay and a 2s period", probe)
+			}
+		})
+	}
+}
+
 // Both charts' router pods name a grace period below the Kubernetes default.
 func assertRouterGracePeriodBelowDefault(
 	t *testing.T,
