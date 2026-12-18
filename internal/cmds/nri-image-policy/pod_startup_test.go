@@ -58,6 +58,10 @@ func runPodBootstrap(t *testing.T, cfg *config, root string, podKey []byte, base
 	cfg.Containerd.Socket = filepath.Join(dir, "containerd.sock")
 	cfg.Plugin.HealthAddr = "unix://" + filepath.Join(dir, "health.sock")
 	startSocket := filepath.Join(dir, "start.sock")
+	// The plugin's sweep must not reach the host's own start records.
+	oldRecords := startRecordDir
+	startRecordDir = filepath.Join(dir, "starts")
+	t.Cleanup(func() { startRecordDir = oldRecords })
 	oldListen := listenPodStarts
 	listenPodStarts = func() (net.Listener, error) { return podstart.Listen(startSocket) }
 	t.Cleanup(func() { listenPodStarts = oldListen })
@@ -218,8 +222,6 @@ func runPodBootstrap(t *testing.T, cfg *config, root string, podKey []byte, base
 		if err != nil {
 			t.Fatalf("create %s: %v", ctr.Name, err)
 		}
-		// The fixture has no runtime wrapper to consume the start record.
-		t.Cleanup(func() { newStartRecords(StartRecordDir).remove(ctr.Id) })
 		if mounts := response.GetAdjust().GetMounts(); !onlyConfinesOwnMounts(ctr, mounts) {
 			t.Fatalf("container %s received guest service mounts: %v", ctr.Name, mounts)
 		}

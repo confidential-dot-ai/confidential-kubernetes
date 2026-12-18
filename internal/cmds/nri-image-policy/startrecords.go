@@ -24,6 +24,9 @@ import (
 // disk.
 const StartRecordDir = "/run/nri-image-policy-verity-starts"
 
+// startRecordDir is where the plugin keeps them; tests point it elsewhere.
+var startRecordDir = StartRecordDir
+
 func newStartRecords(dir string) *grantRecords {
 	return &grantRecords{dir: dir, jsonKey: "verityStart"}
 }
