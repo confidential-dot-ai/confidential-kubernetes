@@ -79,7 +79,8 @@ func keyRecordOf(t *testing.T, bundle types.AttestationBundle) keyRecord {
 	return keyRecord{id: bundle.RouterKey.KeyID, keyID: keyID, ek: ek, sender: sender}
 }
 
-// bundleTranscript recomputes the transcript of bundle as its client does.
+// bundleTranscript recomputes the transcript of bundle as its client does,
+// committing the router key the bundle carries if any.
 func bundleTranscript(t *testing.T, bundle types.AttestationBundle, ck *overenc.ClientKey, nonce []byte) []byte {
 	t.Helper()
 	ct, err := base64.RawURLEncoding.DecodeString(bundle.XWingCT)
@@ -98,7 +99,15 @@ func bundleTranscript(t *testing.T, bundle types.AttestationBundle, ck *overenc.
 	if err != nil {
 		t.Fatal(err)
 	}
-	transcript, err := overenc.IdentityTranscriptHash(bundle.FrontDoorMode, ck.EncapsulationKey(), ct, sessionID, nonce, certs[0].Raw, certs[1].Raw, routeDigest)
+	if bundle.RouterKey == nil {
+		transcript, err := overenc.IdentityTranscriptHash(bundle.FrontDoorMode, ck.EncapsulationKey(), ct, sessionID, nonce, certs[0].Raw, certs[1].Raw, routeDigest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return transcript
+	}
+	record := keyRecordOf(t, bundle)
+	transcript, err := overenc.RouterKeyTranscriptHash(bundle.FrontDoorMode, ck.EncapsulationKey(), ct, sessionID, nonce, certs[0].Raw, certs[1].Raw, routeDigest, record.keyID, record.ek)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -267,6 +276,80 @@ func TestAttestPQRouterKey(t *testing.T) {
 			other := fetchBundleFor(t, ts.URL, types.AttestPQRequest{Nonce: b64url(nonce), XWingEK: b64url(ck.EncapsulationKey()), RouterKey: true})
 			if err := verifyKeyProof(bundle, record, bundleTranscript(t, other, ck, nonce)); err == nil {
 				t.Fatal("the proof verifies over another handshake's statement")
+			}
+		})
+	}
+}
+
+// TestRouterKeyInReportData: the report data of a handshake that asks for the
+// router key commits the key the bundle carries, and the identity proof is
+// over that report data. A bundle carrying another key ID or key recomputes
+// to other report data; a handshake that does not ask keeps the plain
+// transcript.
+func TestRouterKeyInReportData(t *testing.T) {
+	identity := writeTestMeshIdentity(t)
+	provider := &capturingProvider{}
+	ts := httptest.NewServer(NewServer(Config{
+		Routes:               testRoutes(t),
+		Evidence:             provider,
+		FrontDoorMode:        types.FrontDoorModeTA,
+		MeshIdentityCertFile: identity.certFile,
+		MeshIdentityKeyFile:  identity.keyFile,
+		MeshIdentityCAFile:   identity.caFile,
+		Bindings:             NewBindings(),
+	}).Handler())
+	defer ts.Close()
+	ck, err := overenc.GenerateClientKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	nonce := testNonce(t)
+
+	plain := fetchBundle(t, ts.URL, ck, nonce)
+	if want := bundleTranscript(t, plain, ck, nonce); !bytes.Equal(provider.lastReportData, want) {
+		t.Fatalf("plain handshake report_data = %x, want the identity transcript %x", provider.lastReportData, want)
+	}
+
+	bundle := fetchBundleFor(t, ts.URL, types.AttestPQRequest{Nonce: b64url(nonce), XWingEK: b64url(ck.EncapsulationKey()), RouterKey: true})
+	reportData := provider.lastReportData
+	if want := bundleTranscript(t, bundle, ck, nonce); !bytes.Equal(reportData, want) {
+		t.Fatalf("router-key handshake report_data = %x, want the router key transcript %x", reportData, want)
+	}
+	withoutKey := bundle
+	withoutKey.RouterKey = nil
+	if bytes.Equal(reportData, bundleTranscript(t, withoutKey, ck, nonce)) {
+		t.Fatal("router-key handshake report_data is the plain identity transcript")
+	}
+	signature, err := base64.RawURLEncoding.DecodeString(bundle.IdentityProof.Signature)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := sha512.Sum384(reportData)
+	if !ecdsa.VerifyASN1(&identity.key.PublicKey, digest[:], signature) {
+		t.Fatal("the identity proof does not verify over the router-key report data")
+	}
+	if err := verifyKeyProof(bundle, keyRecordOf(t, bundle), reportData); err != nil {
+		t.Fatalf("router key proof over the report data: %v", err)
+	}
+
+	otherKey, err := overenc.GenerateRouterKey(bytes.Repeat([]byte{0x07}, overenc.KeyIDBytes))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		name string
+		swap func(*types.RouterKey)
+	}{
+		{name: "another key ID", swap: func(k *types.RouterKey) { k.KeyID = b64url(otherKey.ID()) }},
+		{name: "another key", swap: func(k *types.RouterKey) { k.XWingEK = b64url(otherKey.EncapsulationKey()) }},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			swapped := bundle
+			key := *bundle.RouterKey
+			tt.swap(&key)
+			swapped.RouterKey = &key
+			if bytes.Equal(bundleTranscript(t, swapped, ck, nonce), reportData) {
+				t.Fatal("a bundle with a swapped router key recomputes to the attested report_data")
 			}
 		})
 	}
