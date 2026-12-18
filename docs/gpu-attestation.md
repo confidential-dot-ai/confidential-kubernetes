@@ -2,8 +2,8 @@
 
 A C8s node attests its own NVIDIA GPUs at boot and powers off if any of them
 fails. A client does not receive GPU evidence. It trusts the check through the
-node measurement, the same way it trusts the node kernel and the container
-runtime. This page describes the check, why a client can rely on it, why GPU
+node image measurement, the same way it trusts the node kernel and the
+container runtime. This page describes the check, why a client can rely on it, why GPU
 evidence stays in the node, and where the check stops.
 
 ## What a node checks
@@ -38,26 +38,41 @@ and its
 
 ## Why a client can rely on it
 
-The gate is a file in the node image's verified root filesystem, so the node's
-launch measurement covers it and its place in the boot order. Changing or
-removing the gate changes the measurement.
+A client does not attest each worker. It reaches the gate through three facts:
+
+1. **The gate is measured.** It ships in the worker profile, so every worker
+   image carries it in its verified root filesystem. Changing or removing it
+   changes the image's launch measurement.
+2. **No pod runs before the gate passes.** The unit is required by containerd,
+   and a pod gets its C8s certificate only once it runs.
+3. **The Trust Authority certifies a fixed set of node images.** That set is
+   the operator-signed `nodes` entry of its chain ([ta-ha.md](ta-ha.md)).
 
 ```
-client ──pins──▶ Trust Authority and node measurements
-                        │ issues certificates only to admitted nodes
-                        ▼
-                 node measurement ──covers──▶ gpu-cc-enforce in the image
-                                                    │ powers off on failure
-                                                    ▼
-                                         every GPU in CC mode and attested
+client ──verifies──▶ Trust Authority ──certifies only──▶ node images in `nodes`
+                                                              │ each carries
+                                                              ▼
+                                                  gpu-cc-enforce, before containerd
+                                                              │ powers off on failure
+                                                              ▼
+                                                  every GPU in CC mode and attested
 ```
 
-A node that holds a C8s certificate therefore booted an image that contains
-the gate, and the gate let the boot continue. To check this yourself:
+So a pod that holds a C8s certificate runs on a node where the gate passed,
+provided every image in the `nodes` set is a worker image that carries it.
+What a client knows about that set depends on how it verifies the cluster:
 
-1. Pin the node measurements of the release you accept
-   ([measurements.md](measurements.md), [verify.md](verify.md)).
-2. Read the gate and its unit at that release's commit.
+- **Published chain** (`c8s verify --ta-images --operator-keys`): the `nodes`
+  entries are on the chain the client reads. Compare them with the
+  measurements derived from the release you accept
+  ([measurements.md](measurements.md), [verify.md](verify.md)), and read the
+  gate and its unit at that release's commit.
+- **Mesh CA or allowlist pin only:** the client does not see the node set. It
+  relies on the operator to admit only worker images that carry the gate.
+
+A route whose backend is an address, not a C8s workload, is outside this
+chain: nothing on this page covers the machine behind it
+([routes-evidence.md](routes-evidence.md)).
 
 ## Why GPU evidence stays in the node
 
@@ -69,7 +84,7 @@ verifying a cluster costs the same whether it has one GPU or hundreds:
   GPUs per node and many nodes, and nodes come and go. A client that verified
   GPU evidence itself would need a bundle for every GPU, fresh for every
   session, and a way to know the list is complete and names the GPU that
-  serves its request. A client talks to one endpoint, and the node
+  serves its request. A client talks to one endpoint, and a node image
   measurement answers the question once for every node built from that
   image.
 - **GPU evidence means little without the node that drives the GPU.** The
