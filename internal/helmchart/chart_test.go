@@ -2939,19 +2939,30 @@ func TestChartRouterTunnelLimits(t *testing.T) {
 		"--client-rate=6000", "--client-burst=12000", "--session-rate=3000", "--session-burst=6000")
 
 	// ta-attest refuses client limits over 2097152 key replay IDs a client
-	// (taattest.maxKeyReplayIDsPerClient), so the chart must not render them.
-	atBound := []string{"--set", "router.tunnel.clientRate=6990", "--set", "router.tunnel.clientBurst=152"}
-	if out, err := helmTemplate(t, atBound...); err != nil {
-		t.Errorf("client limits at ta-attest's bound: helm template: %v\n%s", err, out)
-	}
-	for _, over := range [][]string{
-		{"--set", "router.tunnel.clientRate=6990", "--set", "router.tunnel.clientBurst=153"},
-		{"--set", "router.tunnel.clientRate=7500", "--set", "router.tunnel.clientBurst=15000"},
-		{"--set-json", "router.tunnel.clientRate=6990.401", "--set", "router.tunnel.clientBurst=32"},
+	// (taattest.maxKeyReplayIDsPerClient) and session limits over 524288 IDs
+	// a session (taattest.maxReplayIDsPerSession), so the chart must not
+	// render them.
+	for _, atBound := range [][]string{
+		{"--set", "router.tunnel.clientRate=6990", "--set", "router.tunnel.clientBurst=152"},
+		{"--set", "router.tunnel.sessionRate=4336", "--set", "router.tunnel.sessionBurst=3968"},
 	} {
-		out, err := helmTemplate(t, over...)
-		if err == nil || !strings.Contains(out+err.Error(), "over the 2097152 ta-attest accepts") {
-			t.Errorf("helm template %v = %v, want the refusal of limits ta-attest exits on\n%s", over, err, out)
+		if out, err := helmTemplate(t, atBound...); err != nil {
+			t.Errorf("limits at ta-attest's bound %v: helm template: %v\n%s", atBound, err, out)
+		}
+	}
+	for _, over := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--set", "router.tunnel.clientRate=6990", "--set", "router.tunnel.clientBurst=153"}, "over the 2097152 ta-attest accepts"},
+		{[]string{"--set", "router.tunnel.clientRate=7500", "--set", "router.tunnel.clientBurst=15000"}, "over the 2097152 ta-attest accepts"},
+		{[]string{"--set-json", "router.tunnel.clientRate=6990.401", "--set", "router.tunnel.clientBurst=32"}, "over the 2097152 ta-attest accepts"},
+		{[]string{"--set", "router.tunnel.sessionRate=4336", "--set", "router.tunnel.sessionBurst=3969"}, "over the 524288 ta-attest accepts"},
+		{[]string{"--set", "router.tunnel.sessionRate=5000"}, "over the 524288 ta-attest accepts"},
+	} {
+		out, err := helmTemplate(t, over.args...)
+		if err == nil || !strings.Contains(out+err.Error(), over.want) {
+			t.Errorf("helm template %v = %v, want the refusal %q\n%s", over.args, err, over.want, out)
 		}
 	}
 
