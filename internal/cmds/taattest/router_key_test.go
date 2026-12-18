@@ -610,37 +610,43 @@ func TestKeyRequestIsRelayedToItsOwner(t *testing.T) {
 
 // TestKeyRequestsDrawOnTheirClientsRateAlone: a key request belongs to no
 // session, so the key's owner charges a client's key requests, direct or
-// relayed, to that client's bucket in the client limiter and never to the
-// session limiter; another client keeps its own bucket.
+// relayed, authenticated or not, to that client's bucket in the client limiter
+// and never to the session limiter; another client keeps its own bucket.
 func TestKeyRequestsDrawOnTheirClientsRateAlone(t *testing.T) {
 	const burst = 3
 	n := newRelayNet()
-	owner := newTunedReplica(t, n, "192.0.2.1", noBackend(t), func(s *Server) {
+	owner := newTunedReplica(t, n, "192.0.2.1", func(*http.Request, types.TunnelRequest) (routing.TunnelResponse, error) {
+		return respond(http.StatusOK, "owner"), nil
+	}, func(s *Server) {
 		s.clientLimiter = newLimiter(rate.Every(time.Hour), burst, 16)
-		s.sessionLimiter = newLimiter(rate.Every(time.Hour), 1, 16)
+		s.sessionLimiter = newLimiter(rate.Every(time.Hour), 0, 16) // refuses every charge
 	})
 	other := newReplica(t, n, "192.0.2.2", noBackend(t))
 	other.awaitRefresh(t)
-	id := owner.srv.routerKey.id
+	record := fetchKeyRecord(t, owner.public.URL)
 	bases := []struct{ name, url string }{{"direct", owner.public.URL}, {"relayed", other.public.URL}}
-	post := func(client string, i int) int {
-		base := bases[i%len(bases)]
-		resp := postFrom(context.Background(), t, base.url, id, client, []byte("not a key request"))
-		return resp.StatusCode
-	}
-	for i := range burst {
-		if code := post(tunnelClientIP, i); code != http.StatusBadRequest {
-			t.Fatalf("key request %d of the client's burst of %d = HTTP %d, want 400", i, burst, code)
+	for _, base := range bases {
+		sealed := sealKey(t, record, keyGet([32]byte{}, []byte{}))
+		resp := postAs(context.Background(), t, base.url, record.id, sealed.Body)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("%s key request = HTTP %d, want 200", base.name, resp.StatusCode)
+		}
+		if head, _, err := sealed.OpenResponse(resp.Body); err != nil || head.Status != http.StatusOK {
+			t.Fatalf("%s key response = %d, %v, want 200", base.name, head.Status, err)
 		}
 	}
-	for i := range 2 {
-		if code := post(tunnelClientIP, i); code != http.StatusTooManyRequests {
-			t.Fatalf("%s key request past the client's burst = HTTP %d, want 429", bases[i].name, code)
-		}
+	junk := func(client string, i int) int {
+		return postFrom(context.Background(), t, bases[i%len(bases)].url, record.id, client, []byte("not a key request")).StatusCode
 	}
-	for i := range 2 {
-		if code := post("198.51.100.9", i); code != http.StatusBadRequest {
-			t.Fatalf("%s key request from another client = HTTP %d, want 400", bases[i].name, code)
+	if code := junk(tunnelClientIP, 0); code != http.StatusBadRequest {
+		t.Fatalf("the last key request of the client's burst of %d = HTTP %d, want 400", burst, code)
+	}
+	for i, base := range bases {
+		if code := junk(tunnelClientIP, i); code != http.StatusTooManyRequests {
+			t.Fatalf("%s key request past the client's burst = HTTP %d, want 429", base.name, code)
+		}
+		if code := junk("198.51.100.9", i); code != http.StatusBadRequest {
+			t.Fatalf("%s key request from another client = HTTP %d, want 400", base.name, code)
 		}
 	}
 }

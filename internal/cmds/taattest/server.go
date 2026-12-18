@@ -241,7 +241,8 @@ type Config struct {
 	SessionRate  rate.Limit
 	SessionBurst int
 	// ClientRate and ClientBurst meter a client's tunnel requests across its
-	// sessions, and its route publication and chain reads. Default to
+	// sessions and the router key, and its route publication and chain reads;
+	// they also size the key's replay window (keyReplayWindowIDs). Default to
 	// defaultClientRate and defaultClientBurst.
 	ClientRate  rate.Limit
 	ClientBurst int
