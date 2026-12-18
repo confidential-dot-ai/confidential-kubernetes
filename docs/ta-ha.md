@@ -147,7 +147,7 @@ Notes on the rules:
 - A submitted `routes` entry passes the checks of `PUT /routes`, and its envelope verifies as a router verifies it: the token is signed by one of the launch file's operator keys, the ones `/operator-keys` serves routers, and binds the manifest bytes (no expiry is checked). A replica refuses one that fails with HTTP 422 (`verify route write token: …`). A chain read from the store or a peer is not checked again.
   - `c8s routes` signs the entry and its token with the one `--operator-key`, so publish routes with a key that is both a writer of the chain and named by the launch file. A writer named only by `c8s ta ha genesis --operator-keys` or by an `operator-keys` entry can write every other entry, but not routes: routers would refuse its token.
   - A cluster installed with `c8s install --operator-keys` has its routers verify under that bundle instead of `/operator-keys` ([operator guide](operator.md)). Include every launch-file operator key in it, or leave it out; otherwise a replica can take a routes entry those routers refuse.
-  - A routes entry taken before this check stays in the chain. If routers refuse its token, they keep their previous manifest until it goes stale: publish a `routes` entry above its revision, with a token signed by a launch-file key.
+  - A routes entry taken before this check stays in the chain. If routers refuse its token, they keep their previous manifest until it goes stale. Recover with `c8s routes put` of a manifest above its revision, signed with a launch-file `--operator-key`: `add` and `rm` first verify the stored manifest, and fail on this one.
 - There is no log key. A head is vouched for by the replica that serves it over attested TLS.
 - Gossip is signed with member keys.
 
