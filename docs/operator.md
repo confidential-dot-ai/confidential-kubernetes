@@ -42,7 +42,8 @@ refuses to render without them. The address is `<host>:<port>`: a DNS name
 this cluster's components resolve, or an IPv4 address. `--operator-keys` pins the operator public keys
 the router verifies route manifests under; without it the router uses the keys
 the pinned TA serves. The TA takes its own write keys from
-`c8s ta config new --operator-keys`. With a fail-closed policy, `--force`
+`c8s ta config new --operator-keys`. Use a distinct operator key set per cluster
+and do not share operator keys across clusters. With a fail-closed policy, `--force`
 overrides the guard for resolved platform images outside the available image policy.
 
 Image preflight checks pod spec repositories, component and bootstrap digests,
@@ -345,12 +346,14 @@ detectable only by pinning the route digest or the operator keys.
   the router's own leaf is stamped under. When the two digests differ the
   router fetches both documents from the TA's allowlist history
   (`/allowlist/objects/sha256/<hex>`, cached by digest) and compares the
-  entry. A failed check is 502 `backend_digest_mismatch`: the entry was
-  redefined, is missing from either document, or a document cannot be
+  entry together with the document's `components` section. A failed check is
+  502 `backend_digest_mismatch`: the entry or components were redefined, the
+  entry is missing from either document, or a document cannot be
   fetched. No backend is reached in plaintext. A router whose own leaf carries
   no stamp binds no policy digest and checks the name alone.
 - An allowlist write therefore refuses only the backends whose entry it
-  removed or redefined, from the router's renewal or the backend's, whichever
+  removed or redefined (or all workload backends while a `components`-section
+  change rolls through leaves), from the router's renewal or the backend's, whichever
   comes first, until both carry the new definition. The slower of their
   `--ca-watch-interval`s, plus half an interval of jitter, plus one issuance
   bounds that; with the watch off it lasts until the next scheduled renewal.

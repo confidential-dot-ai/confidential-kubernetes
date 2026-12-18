@@ -223,8 +223,7 @@ type Config struct {
 	// names hosts and backends a private deployment may not want public.
 	PublishRoutes bool
 	// Log is the Trust Authority the chain and its mesh CA evidence are
-	// copied from; nil, those paths answer 404. The chain is relayed only
-	// with PublishRoutes, since it carries the route manifest.
+	// copied from; nil, or without PublishRoutes, those paths answer 404.
 	Log LogSource
 	// SessionTTL is the idle TTL: a session unused for this long is dropped.
 	SessionTTL time.Duration
@@ -453,12 +452,8 @@ func (s *Server) Handler() http.Handler {
 		s.perClient(http.HandlerFunc(s.handleTunnel)))
 	if s.cfg.PublishRoutes {
 		r.Method(http.MethodGet, routes.PublicationPath, s.perClient(http.HandlerFunc(s.handleRoutePublication)))
-	}
-	if s.cfg.Log != nil {
-		r.Method(http.MethodGet, caEvidencePath, s.perClient(http.HandlerFunc(s.handleCAEvidence)))
-		// The chain carries the route manifest, so it is public only where
-		// the routes are.
-		if s.cfg.PublishRoutes {
+		if s.cfg.Log != nil {
+			r.Method(http.MethodGet, caEvidencePath, s.perClient(http.HandlerFunc(s.handleCAEvidence)))
 			r.Method(http.MethodGet, logPath, s.perClient(http.HandlerFunc(s.handleLog)))
 		}
 	}

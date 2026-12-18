@@ -259,6 +259,9 @@ one, so a backend authenticates its callers, and the router key exposes every
 key request sealed to it since its replica started to a party that obtains it
 ([routes-evidence.md](routes-evidence.md#send-without-a-session-the-router-key)).
 
-The router attests where it sends plaintext; what an attested backend does with
-it is fixed by that backend's allowlist entry and egress rules, which a client
-reviews separately.
+For a workload backend, the router authenticates the peer against its allowlist
+entry and the router leaf's stamp; what an attested workload backend does with
+the plaintext is fixed by that backend's allowlist entry and egress rules, which
+a client reviews separately. An address backend is not attested: the router
+forwards plaintext and `X-C8s-Exporter` to an operator-named host over ordinary
+TLS ([routes-evidence.md](routes-evidence.md#manifest-tampering)).

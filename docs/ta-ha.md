@@ -161,10 +161,10 @@ genesis is not checked against the store, which a replica may not hold yet.
 
 ### Public chain and mesh CA evidence
 
-The router serves its Trust Authority's mesh CA evidence with no
-authentication, and its chain too when route publication is on
-(`--publish-routes`; the worker chart and node image turn it on, the cloud
-chart's `router.routePublication.enabled` defaults off). The chain names the
+When route publication is on (`--publish-routes`; the worker chart and node
+image turn it on, the cloud chart's `router.routePublication.enabled` defaults
+off), the router serves its Trust Authority's chain and mesh CA evidence with no
+authentication. The chain names the
 allowlist, the route manifest, the node pins, the replica endpoints and the
 paths and sealed-value hashes of operator secrets, so publishing the routes
 makes all of them public.
