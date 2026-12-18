@@ -68,6 +68,21 @@ func normalizeEnv(p *EnvPolicy) error {
 	return err
 }
 
+// names reports whether the policy lists name, as an exact value or a
+// variable. An any policy admits name without naming it.
+func (p EnvPolicy) names(name string) bool {
+	switch p.Policy {
+	case PolicyExact:
+		_, listed := p.Values[name]
+		return listed
+	case PolicyMatch:
+		_, listed := p.Variables[name]
+		return listed
+	default:
+		return false
+	}
+}
+
 // ExactValues returns the pinned values for operator-side lint checks.
 func (p EnvPolicy) ExactValues() map[string]string {
 	behavior, err := p.behavior()

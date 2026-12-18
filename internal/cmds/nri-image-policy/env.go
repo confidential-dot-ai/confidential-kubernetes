@@ -230,12 +230,13 @@ func (p *plugin) admitGatedContainer(req *api.ValidateContainerAdjustmentRequest
 		return errors.New("the mesh endpoint cannot defer CDI edits beyond validation")
 	}
 	return p.mesh.admit(observed.pod, observed.ctr, gatedContainer{
-		role:         role,
-		mountsPinned: p.policy.bindsRoleMountsSnapshot(snap, declared, role),
-		digest:       launch.Digest,
-		argv:         launch.Argv,
-		namespaces:   adjusted.GetNamespaces(),
-		netDevices:   adjusted.GetNetDevices(),
+		role:          role,
+		enforcesPeers: role == allowlist.RoleMesh && p.enforcesPeerPolicy(snap, declared),
+		mountsPinned:  p.policy.bindsRoleMountsSnapshot(snap, declared, role),
+		digest:        launch.Digest,
+		argv:          launch.Argv,
+		namespaces:    adjusted.GetNamespaces(),
+		netDevices:    adjusted.GetNetDevices(),
 	})
 }
 

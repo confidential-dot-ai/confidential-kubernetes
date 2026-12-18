@@ -352,6 +352,18 @@ func (s *policyStore) bindsRoleMountsSnapshot(snap *policySnapshot, r allowlist.
 	return snap != nil && snap.index.BindsRoleMounts(r, role)
 }
 
+// roleNamesEnvSnapshot reports whether a declaration of the base or of a
+// component set in force grants r the role and names the variable.
+func (s *policyStore) roleNamesEnvSnapshot(snap *policySnapshot, r allowlist.RunningContainer, role, name string) bool {
+	if s == nil {
+		return false
+	}
+	if s.base.RoleNamesEnv(r, role, name) {
+		return true
+	}
+	return snap != nil && snap.index.RoleNamesEnv(r, role, name)
+}
+
 // raiseAppliedVersion raises the applied version to version, at which Trust Authority
 // still serves the document the last pull named: a write that moved the
 // version and kept the bytes raises the version later pulls are judged

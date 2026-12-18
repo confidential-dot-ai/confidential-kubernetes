@@ -113,6 +113,9 @@ type roleLaunch struct {
 	digest        string
 	argv          []string
 	peerWorkloads string
+	// enforcesPeers reports a mesh endpoint known to enforce peerWorkloads
+	// (plugin.enforcesPeerPolicy).
+	enforcesPeers bool
 }
 
 // podNamespace is a pod's own network namespace: the runtime chose the path,
@@ -132,6 +135,9 @@ type fileID struct {
 // that could move its packets.
 type gatedContainer struct {
 	peerWorkloads string
+	// enforcesPeers reports a mesh endpoint known to enforce peerWorkloads
+	// (plugin.enforcesPeerPolicy).
+	enforcesPeers bool
 	role          string
 	// mountsPinned reports that the declaration granting the role pins the
 	// mount set too, which the router's namespace requires of every
@@ -839,6 +845,7 @@ func (c gatedContainer) identity() roleLaunch {
 		digest:        c.digest,
 		argv:          slices.Clone(c.argv),
 		peerWorkloads: c.peerWorkloads,
+		enforcesPeers: c.enforcesPeers,
 	}
 }
 
@@ -853,13 +860,20 @@ func (s *protectedPod) requirePeerWorkloads(launch gatedContainer) error {
 			if admitted.peerWorkloads != launch.peerWorkloads {
 				return errors.New("workload peer requirement differs from the admitted mesh endpoint")
 			}
-			return nil
+			return requireEnforcesPeers(launch.peerWorkloads, admitted.enforcesPeers)
 		}
 	}
 	if launch.role == allowlist.RoleMesh {
-		return nil
+		return requireEnforcesPeers(launch.peerWorkloads, launch.enforcesPeers)
 	}
 	return errors.New("workload requires peer authorization but no mesh endpoint was admitted")
+}
+
+func requireEnforcesPeers(peerWorkloads string, enforces bool) error {
+	if peerWorkloads == "" || enforces {
+		return nil
+	}
+	return fmt.Errorf("the mesh endpoint's role comes from no declaration naming %s, so it may be a release that ignores it", workloadclaims.MeshPeerWorkloadsEnv)
 }
 
 // requireFinalPeerWorkloads rechecks the runtime's final OCI environment at

@@ -538,6 +538,22 @@ func (p *plugin) bindsRoleMounts(launch allowlist.RunningContainer, role string)
 	return p.policy.bindsRoleMounts(launch, role)
 }
 
+// enforcesPeerPolicy reports whether a mesh endpoint launch is known to
+// enforce workloadclaims.MeshPeerWorkloadsEnv. An endpoint of a release from
+// before the variable ignores it, and while that release's component set is in
+// force it still gets the mesh role. So the role must come from the measured
+// base, which is this image's own release, or from a declaration naming the
+// variable, which no earlier release has.
+func (p *plugin) enforcesPeerPolicy(snap *policySnapshot, launch allowlist.RunningContainer) bool {
+	if p.policy == nil {
+		return false
+	}
+	if p.cfg.Allowlist.NodeTCB && p.policy.base.RoleOf(launch) == allowlist.RoleMesh {
+		return true
+	}
+	return p.policy.roleNamesEnvSnapshot(snap, launch, allowlist.RoleMesh, workloadclaims.MeshPeerWorkloadsEnv)
+}
+
 // observedLaunch is the container as a role lookup reads it.
 func (p *plugin) observedLaunch(ctx context.Context, observed observedContainer) allowlist.RunningContainer {
 	return observed.launch(p.observedDigest(ctx, observed))

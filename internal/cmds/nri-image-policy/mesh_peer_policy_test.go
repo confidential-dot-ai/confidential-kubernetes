@@ -1,6 +1,7 @@
 package nriimagepolicy
 
 import (
+	"encoding/json"
 	"log/slog"
 	"strings"
 	"testing"
@@ -14,7 +15,7 @@ import (
 
 func TestMeshPeerRequirementCannotBeRemovedOrReplaced(t *testing.T) {
 	state := &protectedPod{}
-	mesh := gatedContainer{role: allowlist.RoleMesh, digest: "digest", argv: []string{"mesh"}, peerWorkloads: "worker"}
+	mesh := gatedContainer{role: allowlist.RoleMesh, digest: "digest", argv: []string{"mesh"}, peerWorkloads: "worker", enforcesPeers: true}
 	state.recordLaunch(mesh)
 	for _, value := range []string{"", "other", "worker,other"} {
 		replacement := mesh
@@ -43,10 +44,78 @@ func TestMeshPeerRequirementCannotBeRemovedOrReplaced(t *testing.T) {
 	}
 }
 
+// An endpoint of a release from before the variable ignores it, so a peer
+// requirement needs an endpoint known to enforce it.
+func TestPeerRequirementNeedsAnEndpointThatEnforcesIt(t *testing.T) {
+	legacy := gatedContainer{role: allowlist.RoleMesh, digest: "digest", argv: []string{"mesh"}, peerWorkloads: "worker"}
+	if err := (&protectedPod{}).requirePeerWorkloads(legacy); err == nil {
+		t.Error("an endpoint not known to enforce peers was admitted with a peer requirement")
+	}
+	state := &protectedPod{}
+	state.recordLaunch(legacy)
+	if err := state.requirePeerWorkloads(gatedContainer{peerWorkloads: "worker"}); err == nil {
+		t.Error("an application requiring peers was admitted behind an endpoint not known to enforce them")
+	}
+	unrestricted := &protectedPod{}
+	unrestricted.recordLaunch(gatedContainer{role: allowlist.RoleMesh, digest: "digest", argv: []string{"mesh"}})
+	if err := unrestricted.requirePeerWorkloads(gatedContainer{}); err != nil {
+		t.Errorf("an application without a peer requirement = %v, want nil", err)
+	}
+}
+
+func TestEnforcesPeerPolicy(t *testing.T) {
+	env, err := allowlist.ObserveLaunchEnv([]string{workloadclaims.MeshPeerWorkloadsEnv + "=worker"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	launch := allowlist.RunningContainer{Digest: pushDigestA, Argv: []string{"mesh"}, Env: env}
+	naming := envPolicy(t, `{"policy":"match","variables":{"`+workloadclaims.MeshPeerWorkloadsEnv+`":{"present":true}}}`)
+	for _, tc := range []struct {
+		name   string
+		env    allowlist.EnvPolicy
+		tcb    bool
+		served bool
+		want   bool
+	}{
+		{name: "an earlier release's entry", env: allowlist.EnvPolicy{Policy: allowlist.PolicyAny}, served: true},
+		{name: "an unmeasured base entry", env: allowlist.EnvPolicy{Policy: allowlist.PolicyAny}},
+		{name: "this image's measured base", env: allowlist.EnvPolicy{Policy: allowlist.PolicyAny}, tcb: true, want: true},
+		{name: "a base entry naming the variable", env: naming, want: true},
+		{name: "a served entry naming the variable", env: naming, served: true, want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			al := roleBase(t, pushDigestA, allowlist.RoleMesh, []string{"mesh"})
+			entry := al.Workloads["role-entry"]
+			entry.Containers[0].Env = tc.env
+			al.Workloads["role-entry"] = entry
+			cfg := &config{Allowlist: allowlistConfig{NodeTCB: tc.tcb}}
+			var p *plugin
+			if tc.served {
+				p, _ = newCachedPlugin(cfg, al)
+			} else {
+				cfg.Allowlist.Base = al
+				p = newTestPlugin(cfg)
+			}
+			if got := p.enforcesPeerPolicy(p.policy.current(), launch); got != tc.want {
+				t.Errorf("enforcesPeerPolicy = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func envPolicy(t *testing.T, policy string) allowlist.EnvPolicy {
+	t.Helper()
+	var p allowlist.EnvPolicy
+	if err := json.Unmarshal([]byte(policy), &p); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
 func TestFinalMeshEnvironmentCannotDowngradeValidatedRequirement(t *testing.T) {
 	pod := meshPod("default", "pod", testNetNS)
 	gate, state := gateWithPod(pod)
-	state.recordLaunch(gatedContainer{role: allowlist.RoleMesh, peerWorkloads: "worker"})
+	state.recordLaunch(gatedContainer{role: allowlist.RoleMesh, peerWorkloads: "worker", enforcesPeers: true})
 	p := newTestPlugin(&config{Allowlist: allowlistConfig{Base: roleBase(t, pushDigestA, allowlist.RoleMesh, []string{"mesh"})}})
 	p.mesh = gate
 	endpoint := makeCtrWithImageArgs(pod.GetId(), "mesh", "registry/repo@"+pushDigestA, []string{"mesh"})
