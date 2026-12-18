@@ -629,9 +629,10 @@ func attestNonce(w http.ResponseWriter, r *http.Request) (nonceB64 string, nonce
 // encapsulates once, and report_data commits the front-door mode and the
 // complete key exchange — the client's key, the server's ciphertext, the
 // session id, and the nonce — plus the exact mesh leaf, issuing mesh CA and
-// applied route digest to one domain-separated transcript. The leaf signs that
-// transcript to prove possession of its private key, and the session is live
-// when the response leaves; there is no second round trip.
+// applied route digest to one domain-separated transcript, and the router key
+// when the request asks for it. The leaf signs that transcript to prove
+// possession of its private key, and the session is live when the response
+// leaves; there is no second round trip.
 func (s *Server) handleAttestPQ(w http.ResponseWriter, r *http.Request) {
 	req, nonce, xwingEK := parseAttestPQRequest(w, r)
 	if nonce == nil {
@@ -676,7 +677,11 @@ func (s *Server) handleAttestPQ(w http.ResponseWriter, r *http.Request) {
 	defer clear(sharedSecret)
 	sessionID := s.newSessionID()
 
-	reportData, proof, err := identity.bind(s.cfg.FrontDoorMode, xwingEK, xwingCT, sessionID, nonce, digest[:])
+	var committedKey *overenc.RouterKey
+	if req.RouterKey {
+		committedKey = s.routerKey.key
+	}
+	reportData, proof, err := identity.bind(s.cfg.FrontDoorMode, xwingEK, xwingCT, sessionID, nonce, digest[:], committedKey)
 	if err != nil {
 		s.log.Error("bind mesh identity", "error", err)
 		writeErr(w, http.StatusInternalServerError, types.ErrorCodeInternal, "mesh identity binding failed")

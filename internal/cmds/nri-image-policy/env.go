@@ -226,13 +226,18 @@ func (p *plugin) meshLaunch(ctx context.Context, req *api.ValidateContainerAdjus
 
 func (p *plugin) admitGatedContainer(req *api.ValidateContainerAdjustmentRequest, snap *policySnapshot, observed observedContainer, launch, declared allowlist.RunningContainer, role string) error {
 	adjusted := req.GetAdjust().GetLinux()
+	if role == allowlist.RoleMesh && len(req.GetAdjust().GetCDIDevices()) > 0 {
+		return errors.New("the mesh endpoint cannot defer CDI edits beyond validation")
+	}
 	return p.mesh.admit(observed.pod, observed.ctr, gatedContainer{
-		role:         role,
-		mountsPinned: p.policy.bindsRoleMountsSnapshot(snap, declared, role),
-		digest:       launch.Digest,
-		argv:         launch.Argv,
-		namespaces:   adjusted.GetNamespaces(),
-		netDevices:   adjusted.GetNetDevices(),
+		role: role,
+		// The worker reads the role from declared, the Pod CVM from launch.
+		enforcesPeers: role == allowlist.RoleMesh && (p.enforcesPeerPolicy(snap, declared) || p.enforcesPeerPolicy(snap, launch)),
+		mountsPinned:  p.policy.bindsRoleMountsSnapshot(snap, declared, role),
+		digest:        launch.Digest,
+		argv:          launch.Argv,
+		namespaces:    adjusted.GetNamespaces(),
+		netDevices:    adjusted.GetNetDevices(),
 	})
 }
 

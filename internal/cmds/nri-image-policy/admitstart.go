@@ -2,6 +2,7 @@ package nriimagepolicy
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -114,6 +115,11 @@ func (p *plugin) admitStart(ctx context.Context, pod *api.PodSandbox, ctr *api.C
 	}
 	credentialSource, err := p.cvm().gateStart(ctx, pod, ctr, imageRef)
 	if err != nil {
+		// As at validation, a pod recovery has not reached yet is refused
+		// transiently, so the start after recovery meets no lifetime denial.
+		if !cfg.podRole() && errors.Is(err, errSandboxOffRecord) && !p.mesh.recoveryDone() {
+			return err
+		}
 		return p.denyContainer(pod.GetId(), err)
 	}
 	if err := p.admitContainer(ctx, cfg, pod, ctr, imageRef); err != nil {
