@@ -91,6 +91,16 @@ func (rl *IPRateLimiter) allow(key string) bool {
 	return entry.limiter.Allow()
 }
 
+// Allow charges one request to key's bucket as RateLimitBy does, for a caller
+// that can name the bucket only after reading the request.
+func (rl *IPRateLimiter) Allow(key string) bool {
+	if rl.allow(key) {
+		return true
+	}
+	rateLimitRejectionsTotal.Inc()
+	return false
+}
+
 // EvictionLoop removes rate limiter entries idle longer than idleTimeout.
 // It blocks until ctx is cancelled.
 func (rl *IPRateLimiter) EvictionLoop(ctx context.Context, interval, idleTimeout time.Duration) {
@@ -149,8 +159,7 @@ func RateLimitBy(rl *IPRateLimiter, key KeyFunc, next http.Handler) http.Handler
 		if bucket == "" {
 			bucket = SourceAddrKey(r)
 		}
-		if !rl.allow(bucket) {
-			rateLimitRejectionsTotal.Inc()
+		if !rl.Allow(bucket) {
 			http.Error(w, "rate limit exceeded", http.StatusTooManyRequests)
 			return
 		}

@@ -136,6 +136,18 @@
             "pollInterval": { "type": "string", "pattern": "^0*[1-9][0-9]*(ms|s|m|h)$" }
           }
         },
+        "tunnel": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["maxConnectionsPerClient", "clientRate", "clientBurst", "sessionRate", "sessionBurst"],
+          "properties": {
+            "maxConnectionsPerClient": { "type": "integer", "minimum": 1, "maximum": 65535 },
+            "clientRate": { "type": "number", "exclusiveMinimum": 0 },
+            "clientBurst": { "type": "integer", "minimum": 1 },
+            "sessionRate": { "type": "number", "exclusiveMinimum": 0 },
+            "sessionBurst": { "type": "integer", "minimum": 1 }
+          }
+        },
         "san": {
           "type": "array",
           "items": { "type": "string", "pattern": "^[a-zA-Z0-9.*-]+$" }

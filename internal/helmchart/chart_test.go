@@ -1709,6 +1709,7 @@ func TestChartRendersRouterAttestSidecar(t *testing.T) {
 		assertContainerNoArgPrefix(t, "ta-attest", sidecar.Args, banned)
 	}
 	assertContainerHasArg(t, "ta-attest", sidecar.Args, "--image-policy-file=/mnt/c8s-data/measurements/ta.json")
+	assertContainerArgs(t, sidecar, "--client-rate=2000", "--client-burst=4000", "--session-rate=2000", "--session-burst=4000")
 	if got := len(deployment.Spec.Template.Spec.Containers); got != 3 {
 		t.Fatalf("router should have nginx + ta-attest + allowlist-proxy, got %d containers", got)
 	}
@@ -1743,7 +1744,8 @@ func TestChartRendersRouterAttestSidecar(t *testing.T) {
 	tunnel.assertDirective(t, "client_body_buffer_size", "16k")
 	tunnel.assertDirective(t, "client_body_temp_path", "/var/lib/c8s-tunnel-body")
 	tunnel.assertDirective(t, "client_body_timeout", "10s")
-	tunnel.assertDirective(t, "limit_conn", "c8s_tunnel_per_client", "64")
+	tunnel.assertDirective(t, "include", "/mnt/c8s-data/nginx/tunnel-connections.conf")
+	tunnel.assertNoDirective(t, "limit_conn")
 	tunnel.assertDirective(t, "limit_conn_status", "503")
 	tunnel.assertDirective(t, "error_page", "503", "@tunnel_busy")
 	cfg.location(t, "named", "@tunnel_busy").assertDirective(t, "default_type", "application/json")
@@ -2907,6 +2909,40 @@ func TestChartRouterRoutingLocation(t *testing.T) {
 		t.Fatalf("helm template: %v\n%s", err, out)
 	}
 	assertContainerArgs(t, renderedDeploymentContainer(t, out, "c8s-router", "ta-attest"), "--routes-poll-interval=5s")
+}
+
+// The cloud's tunnel limits are values: the per-client connection cap nginx
+// includes and the rates ta-attest meters with.
+func TestChartRouterTunnelLimits(t *testing.T) {
+	t.Parallel()
+	out, err := helmTemplate(t)
+	if err != nil {
+		t.Fatalf("helm template: %v\n%s", err, out)
+	}
+	if got := renderedConfigMap(t, out, "c8s-router-nginx").Data["tunnel-connections.conf"]; got != "limit_conn c8s_tunnel_per_client 512;\n" {
+		t.Errorf("tunnel-connections.conf = %q, want the default cap", got)
+	}
+
+	out, err = helmTemplate(t,
+		"--set", "router.tunnel.maxConnectionsPerClient=4096",
+		"--set", "router.tunnel.clientRate=7500",
+		"--set", "router.tunnel.clientBurst=15000",
+		"--set", "router.tunnel.sessionRate=3000",
+		"--set", "router.tunnel.sessionBurst=6000")
+	if err != nil {
+		t.Fatalf("helm template: %v\n%s", err, out)
+	}
+	if got := renderedConfigMap(t, out, "c8s-router-nginx").Data["tunnel-connections.conf"]; got != "limit_conn c8s_tunnel_per_client 4096;\n" {
+		t.Errorf("tunnel-connections.conf = %q, want the value's cap", got)
+	}
+	assertContainerArgs(t, renderedDeploymentContainer(t, out, "c8s-router", "ta-attest"),
+		"--client-rate=7500", "--client-burst=15000", "--session-rate=3000", "--session-burst=6000")
+
+	for _, bad := range []string{"router.tunnel.maxConnectionsPerClient=0", "router.tunnel.maxConnectionsPerClient=65536", "router.tunnel.sessionRate=0"} {
+		if out, err := helmTemplate(t, "--set", bad); err == nil {
+			t.Errorf("--set %s rendered; the schema must refuse it\n%s", bad, out)
+		}
+	}
 }
 
 // Both lanes' nginx files name the ports and paths their containers' argv and

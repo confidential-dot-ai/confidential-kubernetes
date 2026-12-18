@@ -22,7 +22,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -210,11 +209,7 @@ func TestRouterNginxProxyProtocol(t *testing.T) {
 	})
 
 	t.Run("each client behind the trusted peer has its own tunnel connections", func(t *testing.T) {
-		cfg := parseNginxConfig(t, libRouterNginxFiles(t)["nginx.conf"])
-		limit, err := strconv.Atoi(cfg.location(t, "exact", "/.well-known/c8s/tunnel").directives["limit_conn"][0][1])
-		if err != nil {
-			t.Fatal(err)
-		}
+		const limit = liveTunnelConnections
 		// A POST whose body never comes holds one of its client's tunnel
 		// connections until client_body_timeout.
 		post := "POST /.well-known/c8s/tunnel HTTP/1.1\r\nHost: router.test\r\nConnection: close\r\nContent-Length: 1\r\n\r\n"
@@ -413,9 +408,13 @@ func writeReadable(t *testing.T, path, body string) {
 
 // stagedRouterDir holds the router settings worker staging writes for a
 // document trusting peers.
+// liveTunnelConnections is the per-client tunnel cap the live router is
+// staged with, small enough to fill in a test.
+const liveTunnelConnections = 64
+
 func stagedRouterDir(t *testing.T, peers []string) string {
 	t.Helper()
-	outputs, err := nodeservices.RouterOutputs(nodeservices.Router{ProxyProtocolPeers: peers})
+	outputs, err := nodeservices.RouterOutputs(nodeservices.Router{ProxyProtocolPeers: peers, MaxTunnelConnectionsPerClient: liveTunnelConnections})
 	if err != nil {
 		t.Fatal(err)
 	}

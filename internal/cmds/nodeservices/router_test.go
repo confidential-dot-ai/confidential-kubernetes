@@ -46,6 +46,11 @@ func TestRouterValidateRefusesABlockTheRouterCannotServe(t *testing.T) {
 			want:   "more than",
 		},
 		{
+			name:   "more tunnel connections than nginx takes",
+			router: Router{MaxTunnelConnectionsPerClient: 65536},
+			want:   "router.maxTunnelConnectionsPerClient",
+		},
+		{
 			name:   "acme without hostnames",
 			router: Router{ACMEEmail: "ops@example.com"},
 			want:   "require router.hostnames",
@@ -161,6 +166,7 @@ func TestRouterValidateTakesTheBlocksADocumentCarries(t *testing.T) {
 	for _, router := range []Router{
 		{},
 		{MaxRequestBodyBytes: 64 << 20},
+		{MaxTunnelConnectionsPerClient: 65535},
 		{ProxyProtocolPeers: []string{"10.0.0.0/8"}},
 		{
 			Hostnames:        []string{"candidate.api.example.com", "api.example.com"},
@@ -181,6 +187,17 @@ func TestRouterRequestBodyLimit(t *testing.T) {
 		t.Errorf("limit without a document value = %d, want %d", got, DefaultMaxRequestBodyBytes)
 	}
 	if got := (Router{MaxRequestBodyBytes: 64 << 20}).RequestBodyLimit(); got != 64<<20 {
+		t.Errorf("limit = %d, want the document's", got)
+	}
+}
+
+// The tunnel connection cap a document sets is what the router applies; a
+// document that sets none gets the default.
+func TestRouterTunnelConnectionLimit(t *testing.T) {
+	if got := (Router{}).TunnelConnectionLimit(); got != DefaultMaxTunnelConnectionsPerClient {
+		t.Errorf("limit without a document value = %d, want %d", got, DefaultMaxTunnelConnectionsPerClient)
+	}
+	if got := (Router{MaxTunnelConnectionsPerClient: 64}).TunnelConnectionLimit(); got != 64 {
 		t.Errorf("limit = %d, want the document's", got)
 	}
 }

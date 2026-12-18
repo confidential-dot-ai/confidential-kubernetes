@@ -200,12 +200,13 @@ func TestPrepareWritesRouterInputs(t *testing.T) {
 		want   map[string]string
 	}{
 		{"unset", Router{}, map[string]string{
-			"tls.conf":           "include /usr/lib/c8s/router-nginx/tls-ta.conf;\n",
-			"hostnames":          "",
-			"acme-email":         "",
-			"acme-directory-url": "",
-			"front-door-mode":    "ta\n",
-			"request-body.conf":  "client_max_body_size 1048576;\n",
+			"tls.conf":                "include /usr/lib/c8s/router-nginx/tls-ta.conf;\n",
+			"hostnames":               "",
+			"acme-email":              "",
+			"acme-directory-url":      "",
+			"front-door-mode":         "ta\n",
+			"request-body.conf":       "client_max_body_size 1048576;\n",
+			"tunnel-connections.conf": "limit_conn c8s_tunnel_per_client 512;\n",
 			"proxy-protocol.conf": "geo $realip_remote_addr $trusted_proxy_peer {\n" +
 				"    default 0;\n" +
 				"}\n",
@@ -222,6 +223,9 @@ func TestPrepareWritesRouterInputs(t *testing.T) {
 		{"body limit", Router{MaxRequestBodyBytes: 64 << 20}, map[string]string{
 			"front-door-mode":   "ta\n",
 			"request-body.conf": "client_max_body_size 67108864;\n",
+		}},
+		{"tunnel connections", Router{MaxTunnelConnectionsPerClient: 64}, map[string]string{
+			"tunnel-connections.conf": "limit_conn c8s_tunnel_per_client 64;\n",
 		}},
 		{"public", Router{
 			Hostnames:        []string{"candidate.api.confidential.ai", "api.confidential.ai"},
