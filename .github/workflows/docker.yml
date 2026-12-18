@@ -302,12 +302,16 @@ jobs:
           failed=""
           for i in "${!binaries[@]}"; do
             binary="${binaries[$i]}"
-            wait "${pids[$i]}" || true
+            status=0
+            wait "${pids[$i]}" || status=$?
             echo "::group::Build $binary"
             cat "$logdir/$binary.log"
             echo "::endgroup::"
+            # A subshell killed before it wrote its marker still fails.
             if [ -f "$logdir/$binary.fail" ]; then
               failed="$failed $(cat "$logdir/$binary.fail")"
+            elif [ "$status" -ne 0 ]; then
+              failed="$failed $binary"
             fi
           done
           [ -z "$failed" ] || { echo "::error::failed:$failed"; exit 1; }

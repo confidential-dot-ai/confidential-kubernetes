@@ -48,6 +48,15 @@ cleanup() {
         echo "kept: kind cluster $CLUSTER, TA container $TA_CONTAINER, Cloud container $CLOUD_CONTAINER, state in $WORKDIR"
         return
     fi
+    # Builds, pulls and kind create may still run after an early failure.
+    local jobs_left
+    jobs_left="$(jobs -pr)"
+    if [ -n "$jobs_left" ]; then
+        # shellcheck disable=SC2086
+        kill $jobs_left 2>/dev/null || true
+        # shellcheck disable=SC2086
+        wait $jobs_left 2>/dev/null || true
+    fi
     ta_stop
     cloud_stop
     kind delete cluster --name "$CLUSTER" >/dev/null 2>&1 || true
