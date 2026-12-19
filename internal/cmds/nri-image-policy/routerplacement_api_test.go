@@ -14,6 +14,7 @@ import (
 )
 
 func TestWorkerRouterPlacementAPI(t *testing.T) {
+	t.Parallel()
 	assets := os.Getenv("KUBEBUILDER_ASSETS")
 	required := os.Getenv("C8S_REQUIRE_ENVTEST") == "1"
 	if assets == "" && !required {

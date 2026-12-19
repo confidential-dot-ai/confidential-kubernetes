@@ -12,6 +12,7 @@ import (
 // lint apply runs before signing: nginx's entrypoint is a component
 // invocation, so its environment has to be named variable by variable.
 func TestSampleWorkloadEntryLints(t *testing.T) {
+	t.Parallel()
 	manifest, err := os.ReadFile(testutil.RepoPath("samples", "nginx-confidential-pod.yaml"))
 	if err != nil {
 		t.Fatal(err)

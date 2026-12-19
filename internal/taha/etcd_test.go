@@ -18,6 +18,7 @@ import (
 // reconnect backoff is capped (gRPC's default grows to 120 s). Runs with
 // C8S_TEST_ETCD naming the etcd binary.
 func TestEtcdAnswersSoonAfterAnOutage(t *testing.T) {
+	t.Parallel()
 	bin := os.Getenv("C8S_TEST_ETCD")
 	if bin == "" {
 		t.Skip("C8S_TEST_ETCD names the etcd binary")
@@ -81,6 +82,7 @@ func localURL(t *testing.T) string {
 // Every store call's error names the call: a failed put is not a bare RPC
 // error. The endpoint never answers, so each call fails on its deadline.
 func TestEtcdErrorsNameTheCall(t *testing.T) {
+	t.Parallel()
 	st, err := OpenEtcd(clientv3.Config{Endpoints: []string{strings.TrimPrefix(localURL(t), "http://")}}, "lane")
 	if err != nil {
 		t.Fatal(err)

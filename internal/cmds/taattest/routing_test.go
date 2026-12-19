@@ -336,6 +336,7 @@ func errorCode(t *testing.T, resp *http.Response) string {
 }
 
 func TestA2F2HandshakeGates(t *testing.T) {
+	t.Parallel()
 	rs := newRoutedServer(t)
 	if pq, lb := rs.handshakeCodes(t); pq != types.ErrorCodeRoutesUnavailable || lb != types.ErrorCodeRoutesUnavailable {
 		t.Fatalf("handshakes before the first apply = %q, %q, want %q (A2)", pq, lb, types.ErrorCodeRoutesUnavailable)
@@ -391,7 +392,7 @@ func TestTunnelStalledClientFreesBudget(t *testing.T) {
 			fmt.Fprintf(conn, "POST /.well-known/c8s/tunnel HTTP/1.1\r\nHost: router\r\nX-C8s-Session: %s\r\nContent-Type: application/cbor\r\nContent-Length: %d\r\n\r\n%s",
 				sessionID, len(recBody)+1, recBody)
 			// Let it take the budget before the probes race it there.
-			time.Sleep(200 * time.Millisecond)
+			time.Sleep(50 * time.Millisecond)
 		}},
 		{"download", func(t *testing.T, conn net.Conn, sessionID string, recBody []byte) {
 			fmt.Fprintf(conn, "POST /.well-known/c8s/tunnel HTTP/1.1\r\nHost: router\r\nX-C8s-Session: %s\r\nContent-Type: application/cbor\r\nContent-Length: %d\r\n\r\n%s",
@@ -408,7 +409,7 @@ func TestTunnelStalledClientFreesBudget(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			rs := newRoutedServer(t, func(p *routing.ProxyConfig, s *Config) {
 				p.TunnelBudget = oneSmallRequestBudget
-				s.TunnelIOTimeout = 2 * time.Second
+				s.TunnelIOTimeout = 250 * time.Millisecond
 			})
 			rs.apply(t, 1, time.Hour)
 			channel, sessionID := establishSession(t, rs.ts.URL, make([]byte, 32))
@@ -494,19 +495,29 @@ func TestTunnelClientDisconnectStopsTheBackend(t *testing.T) {
 	}
 }
 
-// slowReader hands out at most 32 KiB per Read, after a pause.
-type slowReader struct{ r io.Reader }
+// slowReader pauses after every 64 KiB so a 24 MiB response paces steadily
+// above the idle timeout regardless of how the OS chunks TCP reads.
+type slowReader struct {
+	r     io.Reader
+	since int
+	pause time.Duration
+}
 
-func (s slowReader) Read(p []byte) (int, error) {
-	time.Sleep(4 * time.Millisecond)
-	return s.r.Read(p[:min(len(p), 32<<10)])
+func (s *slowReader) Read(p []byte) (int, error) {
+	n, err := s.r.Read(p[:min(len(p), 64<<10)])
+	s.since += n
+	if s.since >= 64<<10 {
+		s.since -= 64 << 10
+		time.Sleep(s.pause)
+	}
+	return n, err
 }
 
 // TestTunnelSlowClientGetsWholeResponse: a client that reads a sealed
 // response slower than it could cross within the I/O timeout, but never
 // stops, receives it whole.
 func TestTunnelSlowClientGetsWholeResponse(t *testing.T) {
-	const timeout = time.Second
+	const timeout = 400 * time.Millisecond
 	rs := newRoutedServer(t, func(_ *routing.ProxyConfig, s *Config) { s.TunnelIOTimeout = timeout })
 	rs.apply(t, 1, time.Hour)
 	channel, sessionID := establishSession(t, rs.ts.URL, make([]byte, 32))
@@ -514,7 +525,7 @@ func TestTunnelSlowClientGetsWholeResponse(t *testing.T) {
 	start := time.Now()
 	httpResp := postTunnelBody(t, rs.ts.URL, sessionID, sealed.Body)
 	defer httpResp.Body.Close()
-	resp := openTunnelReply(t, sealed, slowReader{httpResp.Body})
+	resp := openTunnelReply(t, sealed, &slowReader{r: httpResp.Body, pause: 3 * time.Millisecond})
 	if elapsed := time.Since(start); elapsed < 2*timeout {
 		t.Fatalf("slow read took %v, want over %v for the test to mean anything", elapsed, 2*timeout)
 	}
@@ -578,6 +589,7 @@ func TestTunnelBudgetNeedsSession(t *testing.T) {
 }
 
 func TestCheckRoutingFlags(t *testing.T) {
+	t.Parallel()
 	base := config{attestationAPIURL: "http://127.0.0.1:9"}
 	routed := func(edit func(*config)) config {
 		c := base
@@ -765,6 +777,7 @@ func TestRunRoutingListenerBeforeFirstApply(t *testing.T) {
 // credential generation on this pod's own volume: the paths are compiled, so
 // no argument redirects them to a CA the control plane chose.
 func TestMemberBackendCredentialComesFromTheCompiledVolume(t *testing.T) {
+	t.Parallel()
 	vol, err := credvolume.For(memberCertPath, memberKeyPath, workloadclaims.MemberCAPath)
 	if err != nil {
 		t.Fatal(err)
@@ -791,6 +804,7 @@ func TestMemberBackendCredentialComesFromTheCompiledVolume(t *testing.T) {
 // a plaintext endpoint beyond this pod: its connections into the cluster are
 // uncaptured, so such an endpoint could be a member pod.
 func TestCheckVerifierEndpoint(t *testing.T) {
+	t.Parallel()
 	tests := map[string]struct {
 		endpoint string
 		wantErr  bool

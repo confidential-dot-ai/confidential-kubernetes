@@ -26,6 +26,7 @@ func deriveOutput(t *testing.T, stdin string, args ...string) (string, string) {
 }
 
 func TestDeriveYAMLMatchesJSON(t *testing.T) {
+	t.Parallel()
 	const input = `{"kind":"Pod","spec":{"containers":[{"name":"web","image":"` + testImage + `","command":["/app"],"args":["yes","hello \ud83c\udf0d"]}]}}`
 	const yamlInput = `# workload
 ---
@@ -54,6 +55,7 @@ spec:
 }
 
 func TestQuotedYAMLAnnotationKeys(t *testing.T) {
+	t.Parallel()
 	const manifest = `metadata:
   annotations: {"on": first, !!str no: second, "true": third, 1: fourth}
 spec:
@@ -70,6 +72,7 @@ spec:
 }
 
 func TestDeriveMatchesKubernetesFieldNames(t *testing.T) {
+	t.Parallel()
 	const manifest = `kind: Pod
 spec:
   initContainers: [{name: seed, image: ` + testImage + `, command: [/seed]}]
@@ -86,6 +89,7 @@ spec:
 }
 
 func TestDeriveRejectsInvalidManifest(t *testing.T) {
+	t.Parallel()
 	const pod = "kind: Pod\nspec:\n  containers:\n    - name: web\n      image: " + testImage + "\n      command: [/app]\n"
 	for _, tc := range []struct{ name, input, wantErr string }{
 		{"two workloads", pod + "---\n" + pod, "exactly one"},
@@ -140,6 +144,7 @@ func injectedPodJSON() string {
 }
 
 func TestDeriveEnvFileMustNameEveryDerivedContainer(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ name, file, wantErr string }{
 		{"init container omitted", `{"frontend":{"policy":"any"},"worker":{"policy":"any"}}`, `missing env policy for container "seed"`},
 		{"main container omitted", `{"seed":{"policy":"deny"},"worker":{"policy":"any"}}`, `missing env policy for container "frontend"`},
@@ -154,6 +159,7 @@ func TestDeriveEnvFileMustNameEveryDerivedContainer(t *testing.T) {
 }
 
 func TestDeriveEnvFileReachesEveryDerivedContainer(t *testing.T) {
+	t.Parallel()
 	file := writeFile(t, "env.json", `{"seed":{"policy":"exact","values":{"ROLE":"seed"}},"frontend":{"policy":"deny"},"worker":{"policy":"any"}}`)
 	got, err := runDerive(t, deployJSON(), "dynamo", "-", "--env-file", file)
 	if err != nil {
@@ -172,6 +178,7 @@ func TestDeriveEnvFileReachesEveryDerivedContainer(t *testing.T) {
 }
 
 func TestDeriveEmptyPolicyFileNamesTheFirstContainer(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ name, flag, wantErr string }{
 		{"env", "--env-file", `missing env policy for container "seed"`},
 		{"mounts", "--mounts-file", `missing mount policy for container "seed"`},
@@ -189,6 +196,7 @@ func TestDeriveEmptyPolicyFileNamesTheFirstContainer(t *testing.T) {
 }
 
 func TestDeriveWritesTheWholeEntryToStdout(t *testing.T) {
+	t.Parallel()
 	stdout, _ := deriveOutput(t, podJSON(t, nil, nil, nil), "app", "-", "--env=any")
 	const want = `{
   "app": {
@@ -244,6 +252,7 @@ func TestDeriveWritesTheWholeEntryToStdout(t *testing.T) {
 }
 
 func TestDeriveReportsEveryFindingOnStderr(t *testing.T) {
+	t.Parallel()
 	_, stderr := deriveOutput(t, injectedPodJSON(), "app", "-", "--env=any")
 	const want = `dropped c8s-cert, c8s-mesh: injected by c8s
 container "app" does not state a nonzero uid, and a C8s node refuses a container that runs as uid 0: set a nonzero runAsUser, or runAsNonRoot: true if its image's USER is a nonzero uid
@@ -255,6 +264,7 @@ mounts: no policy given; every container is "deny", which admits platform mounts
 }
 
 func TestDeriveDropsAnInjectedMainContainer(t *testing.T) {
+	t.Parallel()
 	pod := `{"kind":"Pod","spec":{"securityContext":{"runAsUser":1000},"containers":[
       {"name":"app","image":"` + testImage + `","command":["sleep","inf"]},
       {"name":"c8s-mesh","image":"ghcr.io/confidential-dot-ai/c8s:v0.23.0"}]}}`

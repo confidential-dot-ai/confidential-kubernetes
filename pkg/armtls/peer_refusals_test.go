@@ -45,6 +45,7 @@ func selfSignedLeaf(t *testing.T, usages []x509.ExtKeyUsage) *x509.Certificate {
 // garbled one must fail the handshake rather than be silently dropped: a peer
 // could otherwise hide the CA link a verifier is about to reject.
 func TestParsePeerChainRefusesUnparsableIntermediate(t *testing.T) {
+	t.Parallel()
 	leaf := selfSignedLeaf(t, []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth})
 	intermediate := selfSignedLeaf(t, nil)
 
@@ -71,6 +72,7 @@ func TestParsePeerChainRefusesUnparsableIntermediate(t *testing.T) {
 // The refusal must name the purpose the peer's role required, since serverAuth
 // and clientAuth failures are different misconfigurations.
 func TestCheckPeerPurposeNamesTheRequiredPurpose(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		usages  []x509.ExtKeyUsage
@@ -124,6 +126,7 @@ func TestCheckPeerPurposeNamesTheRequiredPurpose(t *testing.T) {
 // client verifies the server's evidence on every handshake, so neither the
 // absent nor the zero configuration yields a usable one.
 func TestNewClientTLSConfigWithoutPolicy(t *testing.T) {
+	t.Parallel()
 	for _, cfg := range []*ClientConfig{nil, {}} {
 		tlsCfg, mgr, err := NewClientTLSConfig(cfg)
 		if err == nil {
@@ -141,6 +144,7 @@ func TestNewClientTLSConfigWithoutPolicy(t *testing.T) {
 // Key-bound evidence is only meaningful for the two curves the verifier
 // accepts, so a peer key of any other type is refused before verification.
 func TestCheckPeerKeyTypeRefusesNonECDSAKey(t *testing.T) {
+	t.Parallel()
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatal(err)
@@ -172,6 +176,7 @@ func TestCheckPeerKeyTypeRefusesNonECDSAKey(t *testing.T) {
 // attestation-api to verify against, so it must refuse rather than fall back to
 // trusting the report.
 func TestVerifyAttestationWithoutPolicyRefuses(t *testing.T) {
+	t.Parallel()
 	_, _, cert := testAttestedCert(t, nil)
 	_, err := VerifyCert(cert, nil, nil)
 	if err == nil {

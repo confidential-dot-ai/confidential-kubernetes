@@ -45,6 +45,7 @@ func runCreateDryRun(t *testing.T, dir string, extra ...string) (string, error) 
 }
 
 func TestCreateRejectsOverlongName(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	_, err := runCreateDryRun(t, dir, "--name=thirteenchars")
 	if err == nil || !strings.Contains(err.Error(), "device serial holds") {
@@ -53,6 +54,7 @@ func TestCreateRejectsOverlongName(t *testing.T) {
 }
 
 func TestCreateRejectsMalformedName(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	for _, name := range []string{"Weights", "-weights", "weights-", "we/ights"} {
 		if _, err := runCreateDryRun(t, dir, "--name="+name); err == nil {
@@ -62,6 +64,7 @@ func TestCreateRejectsMalformedName(t *testing.T) {
 }
 
 func TestCreateRequiresEscrowOut(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	src := filepath.Join(dir, "src")
 	if err := os.MkdirAll(src, 0o755); err != nil {
@@ -83,6 +86,7 @@ func TestCreateRequiresEscrowOut(t *testing.T) {
 }
 
 func TestCreateRejectsNonCanonicalPath(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	for _, p := range []string{"tenant-a/volumes/weights", "/tenant-a/../weights", "/tenant-a/volumes/"} {
 		if _, err := runCreateDryRun(t, dir, "--path="+p); err == nil {
@@ -94,6 +98,7 @@ func TestCreateRejectsNonCanonicalPath(t *testing.T) {
 // Validation must reject before anything is generated or written: a rejected
 // invocation should leave no image and no escrow file behind.
 func TestCreateValidationLeavesNoArtifacts(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	if _, err := runCreateDryRun(t, dir, "--name=thirteenchars"); err == nil {
 		t.Fatal("expected rejection")
@@ -106,6 +111,7 @@ func TestCreateValidationLeavesNoArtifacts(t *testing.T) {
 }
 
 func TestWriteEscrowRefusesToOverwrite(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	dest := filepath.Join(dir, "escrow.json")
 	if err := os.WriteFile(dest, []byte("existing"), 0o600); err != nil {
@@ -125,6 +131,7 @@ func TestWriteEscrowRefusesToOverwrite(t *testing.T) {
 }
 
 func TestWriteEscrowIsOwnerOnlyAndReloadable(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	dest := filepath.Join(dir, "escrow.json")
 	blob, err := NewBlob("weights", testKey(), validVerity())
@@ -152,6 +159,7 @@ func TestWriteEscrowIsOwnerOnlyAndReloadable(t *testing.T) {
 }
 
 func TestPrintResultNamesSerialAnnotationGrantAndMountPolicy(t *testing.T) {
+	t.Parallel()
 	var out bytes.Buffer
 	printResult(&out, createConfig{
 		name: "weights", out: "/tmp/vol.img", escrowOut: "/tmp/escrow.json", node: "node-1",
@@ -182,6 +190,7 @@ func TestPrintResultNamesSerialAnnotationGrantAndMountPolicy(t *testing.T) {
 // The printed grant and mounts policy must form an entry the allowlist write
 // path accepts: a grant refuses any mounts policy that leaves the table open.
 func TestPrintedMountPolicyIsAcceptedWithTheGrant(t *testing.T) {
+	t.Parallel()
 	entry := fmt.Sprintf(`{
   "label": "app",
   "initContainers": [],
@@ -199,6 +208,7 @@ func TestPrintedMountPolicyIsAcceptedWithTheGrant(t *testing.T) {
 }
 
 func TestNewCmdRegistersCreate(t *testing.T) {
+	t.Parallel()
 	cmd := newCmd(nil)
 	var names []string
 	for _, c := range cmd.Commands() {
@@ -214,6 +224,7 @@ func containsStr(hay []string, needle string) bool {
 }
 
 func TestWriteEscrowReportsAnUnwritableDestination(t *testing.T) {
+	t.Parallel()
 	blob, err := NewBlob("weights", testKey(), validVerity())
 	if err != nil {
 		t.Fatalf("blob: %v", err)
@@ -224,6 +235,7 @@ func TestWriteEscrowReportsAnUnwritableDestination(t *testing.T) {
 }
 
 func TestWriteEscrowErrorNamesFlag(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	dest := filepath.Join(dir, "escrow.json")
 	if err := os.WriteFile(dest, []byte("existing"), 0o600); err != nil {
@@ -262,6 +274,7 @@ func runCreateArgs(dir string, extra ...string) error {
 }
 
 func TestCreateImmutableRequiresSource(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	err := runCreateArgs(dir)
 	if err == nil || !strings.Contains(err.Error(), "--source is required") {
@@ -271,6 +284,7 @@ func TestCreateImmutableRequiresSource(t *testing.T) {
 
 // An immutable image sizes itself to what it packs; a size would say nothing.
 func TestCreateRejectsSizeWithoutMutable(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	src := filepath.Join(dir, "src")
 	if err := os.MkdirAll(src, 0o755); err != nil {
@@ -284,6 +298,7 @@ func TestCreateRejectsSizeWithoutMutable(t *testing.T) {
 
 // A mutable volume with no source has nothing to be sized from.
 func TestCreateMutableWithoutSourceOrSizeIsRejected(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	err := runCreateArgs(dir, "--mutable")
 	if err == nil || !strings.Contains(err.Error(), "--size is required") {
@@ -292,6 +307,7 @@ func TestCreateMutableWithoutSourceOrSizeIsRejected(t *testing.T) {
 }
 
 func TestCreateRejectsBadSize(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	for _, size := range []string{"bogus", "-5", "0"} {
 		if err := runCreateArgs(dir, "--mutable", "--size="+size); err == nil {
@@ -301,6 +317,7 @@ func TestCreateRejectsBadSize(t *testing.T) {
 }
 
 func TestParseSize(t *testing.T) {
+	t.Parallel()
 	for input, want := range map[string]uint64{
 		"50Gi":        50 << 30,
 		"512Mi":       512 << 20,
@@ -322,6 +339,7 @@ func TestParseSize(t *testing.T) {
 }
 
 func TestCreateUnencryptedRejectsEncryptionOnlyFlags(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	src := filepath.Join(dir, "src")
 	if err := os.MkdirAll(src, 0o755); err != nil {

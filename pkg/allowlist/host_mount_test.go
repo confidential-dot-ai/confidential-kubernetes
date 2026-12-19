@@ -8,6 +8,7 @@ import (
 )
 
 func TestHostMountPolicy(t *testing.T) {
+	t.Parallel()
 	policy := MountPolicy{Policy: PolicyExact, Rules: []MountRule{{Destination: "/config", Kind: MountHost, Source: "/etc/service", ReadOnly: true}}}
 	if err := normalizeMounts(&policy); err != nil {
 		t.Fatal(err)
@@ -66,6 +67,7 @@ func TestHostMountPolicy(t *testing.T) {
 }
 
 func TestHostSourceDigestRejectsInvalidPaths(t *testing.T) {
+	t.Parallel()
 	for _, source := range []string{"", "relative", "/etc/../service", "/etc/service/", "/etc/\x00service"} {
 		t.Run(source, func(t *testing.T) {
 			if _, err := HostSourceDigest(source); err == nil {
@@ -76,6 +78,7 @@ func TestHostSourceDigestRejectsInvalidPaths(t *testing.T) {
 }
 
 func TestNodeRootFileMount(t *testing.T) {
+	t.Parallel()
 	rule := MountRule{Destination: "/usr/bin/nvidia-smi", Kind: MountNodeRootFile, Source: "/usr/bin/nvidia-smi", ReadOnly: true}
 	policy := MountPolicy{Policy: PolicyExact, Rules: []MountRule{rule}}
 	if err := normalizeMounts(&policy); err != nil {
@@ -124,6 +127,7 @@ func TestNodeRootFileMount(t *testing.T) {
 }
 
 func TestVerifiedFileValidation(t *testing.T) {
+	t.Parallel()
 	digest := "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 	for _, tc := range []struct {
 		name string
@@ -157,6 +161,7 @@ func TestVerifiedFileValidation(t *testing.T) {
 // fields, so node-root and fs-verity rules are kinds: an older parser reaches
 // the same unsupported-kind refusal this future kind does.
 func TestServedUnknownMountKindRefusesDocument(t *testing.T) {
+	t.Parallel()
 	doc := `{"schema":"c8s.allowlist/v1","workloads":{"w":{"containers":[{"digest":"` + dApp + `","mounts":{"policy":"exact","rules":[` +
 		`{"destination":"/usr/bin/tool","kind":"futureFile","source":"/usr/bin/tool","readOnly":true,"futureField":"x"}]}}]}}}`
 	if al, err := ParseServedJSON([]byte(doc)); err == nil || !strings.Contains(err.Error(), `unsupported kind "futureFile"`) {
@@ -173,6 +178,7 @@ func TestServedUnknownMountKindRefusesDocument(t *testing.T) {
 // A secrets grant accepts a host file only when the node proves what the
 // container reads and the container cannot write back (#934).
 func TestMountRuleGrantPinned(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		rule MountRule
@@ -197,6 +203,7 @@ func TestMountRuleGrantPinned(t *testing.T) {
 // The NVIDIA CDI file set of a GPU worker, as nodeRootFile rules, passes a
 // grant; an unproven host path and the writable persistenced socket do not.
 func TestGPUWorkerGrantWithNodeRootCDIFiles(t *testing.T) {
+	t.Parallel()
 	files := []string{
 		"/lib/firmware/nvidia/595.71.05/gsp_ga10x.bin",
 		"/usr/bin/nvidia-smi",
@@ -230,6 +237,7 @@ func TestGPUWorkerGrantWithNodeRootCDIFiles(t *testing.T) {
 
 // A host bind is granted only by a declaration that pins its launch and names it.
 func TestGrantsHostBind(t *testing.T) {
+	t.Parallel()
 	const source = "/usr/bin/nvidia-smi"
 	sourceDigest, err := HostSourceDigest(source)
 	if err != nil {
@@ -312,6 +320,7 @@ func TestGrantsHostBind(t *testing.T) {
 }
 
 func TestFSVerityFileMount(t *testing.T) {
+	t.Parallel()
 	hash := strings.Repeat("b", 64)
 	policy := MountPolicy{Policy: PolicyExact, Rules: []MountRule{{Destination: "/usr/bin/tool", Kind: MountFSVerityFile, Source: "/opt/tools/tool", ReadOnly: true, VerityDigest: hash}}}
 	if err := normalizeMounts(&policy); err != nil {
@@ -352,6 +361,7 @@ func TestFSVerityFileMount(t *testing.T) {
 }
 
 func TestIndexFSVerityMountRules(t *testing.T) {
+	t.Parallel()
 	hash := strings.Repeat("b", 64)
 	pinned := MountRule{Destination: "/usr/bin/tool", Kind: MountFSVerityFile, Source: "/opt/tools/tool", ReadOnly: true, VerityDigest: hash}
 	plain := MountRule{Destination: "/usr/bin/other", Kind: MountHost, Source: "/opt/tools/other", ReadOnly: true}
@@ -385,6 +395,7 @@ func TestIndexFSVerityMountRules(t *testing.T) {
 // A deferred digest is a matching phase of the node's create-time validation,
 // never evidence: nothing serializes it and workload matching ignores it.
 func TestDeferVerity(t *testing.T) {
+	t.Parallel()
 	const source, destination = "/opt/tools/tool", "/usr/bin/tool"
 	hash := strings.Repeat("b", 64)
 	sourceDigest, err := HostSourceDigest(source)
@@ -465,6 +476,7 @@ func TestDeferVerity(t *testing.T) {
 
 // The grant answers only for a mount the launch carries.
 func TestGrantsHostBindNeedsTheLaunchToCarryTheMount(t *testing.T) {
+	t.Parallel()
 	env, err := ObserveEnv(nil)
 	if err != nil {
 		t.Fatal(err)

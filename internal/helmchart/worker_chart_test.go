@@ -3,7 +3,6 @@ package helmchart
 import (
 	"maps"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -52,8 +51,7 @@ func helmTemplateWorkerStock(t *testing.T, stockFile string, args ...string) (st
 		"--include-crds",
 		"-f", workerChart + "/" + stockFile,
 	}
-	out, err := helmOutput(exec.Command("helm", slices.Concat(base, workerRenderArgs, args)...))
-	return string(out), err
+	return runHelmTemplate(workerChart, slices.Concat(base, workerRenderArgs, args))
 }
 
 // chartRender is one chart's render with args: helmTemplate or helmTemplateWorker.

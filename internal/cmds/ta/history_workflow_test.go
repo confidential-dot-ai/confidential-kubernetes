@@ -26,6 +26,7 @@ import (
 // against the Trust Authority's router, wired as run.go wires it: signed whole-document PUTs,
 // the journal started before serving, and single-use operator tokens.
 func TestOperatorChangePolicyWorkflow(t *testing.T) {
+	t.Parallel()
 	store, err := allowlist.OpenInMemory()
 	if err != nil {
 		t.Fatal(err)

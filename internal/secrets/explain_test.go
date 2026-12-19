@@ -51,6 +51,7 @@ func (eh *explainHarness) serve(sandboxID string) (*httptest.ResponseRecorder, E
 }
 
 func TestExplainResolvesTheGrant(t *testing.T) {
+	t.Parallel()
 	eh := newExplainHarness(t)
 	w, resp := eh.serve(testSandbox)
 	if w.Code != http.StatusOK {
@@ -70,6 +71,7 @@ func TestExplainResolvesTheGrant(t *testing.T) {
 // The injected sidecar is reported but marked, and does not reach the candidate
 // set — the operator has to be able to see why it is excluded.
 func TestExplainMarksInjectedContainers(t *testing.T) {
+	t.Parallel()
 	eh := newExplainHarness(t)
 	_, resp := eh.serve(testSandbox)
 
@@ -96,6 +98,7 @@ func TestExplainMarksInjectedContainers(t *testing.T) {
 // The near-miss case the command exists for: a pod runs an undeclared image, so
 // the entry fails the subset check and the diagnostic names the culprit.
 func TestExplainNamesTheForeignContainer(t *testing.T) {
+	t.Parallel()
 	eh := newExplainHarness(t)
 	eh.inv.containers = append(eh.inv.containers,
 		workloadclaims.SandboxContainer{Digest: testOther, Argv: []string{"sh", "-c", "sleep 1"}})
@@ -132,6 +135,7 @@ func TestExplainNamesTheForeignContainer(t *testing.T) {
 // A container the reporting node binds no role to is a workload container, so
 // it must land in candidates rather than being silently dropped.
 func TestExplainDoesNotDropAContainerWithoutARole(t *testing.T) {
+	t.Parallel()
 	eh := newExplainHarness(t)
 	eh.inv.containers = append(eh.inv.containers,
 		workloadclaims.SandboxContainer{Digest: testInjected, Argv: []string{"sh", "-c", "cat /run/c8s/secrets/DB"}})
@@ -150,6 +154,7 @@ func TestExplainDoesNotDropAContainerWithoutARole(t *testing.T) {
 // A matching entry whose grant is refused for an unconstrained argv names that
 // as the refusal, with no grant in the answer.
 func TestExplainNamesUnpinnedGrant(t *testing.T) {
+	t.Parallel()
 	eh := newExplainHarness(t)
 	al, _ := eh.h.Policy.Allowlist()
 	api := al.Workloads["api"]
@@ -168,6 +173,7 @@ func TestExplainNamesUnpinnedGrant(t *testing.T) {
 
 // Declared mains that are not running are the other half of the diff.
 func TestExplainNamesAMissingMain(t *testing.T) {
+	t.Parallel()
 	eh := newExplainHarness(t)
 	eh.inv.containers = []workloadclaims.SandboxContainer{
 		{Digest: testInjected, Argv: []string{"/c8s", "get-cert", "--san=x"}, Role: roleCredentials},
@@ -188,6 +194,7 @@ func TestExplainNamesAMissingMain(t *testing.T) {
 // Every refusal the release path can reach has to be nameable here, or the
 // command answers the easy cases only.
 func TestExplainReportsEarlyRefusals(t *testing.T) {
+	t.Parallel()
 	t.Run("no binding", func(t *testing.T) {
 		eh := newExplainHarness(t)
 		eh.h.Bindings = fakeBindings{}
@@ -309,6 +316,7 @@ func TestExplainReportsEarlyRefusals(t *testing.T) {
 // The report describes someone else's pod, so it answers only to the operator
 // key — never to a sandbox token, and never to nothing at all.
 func TestExplainRequiresOperatorAuth(t *testing.T) {
+	t.Parallel()
 	eh := newExplainHarness(t)
 	eh.authErr = fmt.Errorf("no token")
 	w, _ := eh.serve(testSandbox)
@@ -330,6 +338,7 @@ func TestExplainRequiresOperatorAuth(t *testing.T) {
 // so the diagnostic accepts exactly the IDs that can exist and refuses the rest
 // before dialling anything.
 func TestExplainRejectsAMalformedSandboxID(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ name, id string }{
 		{"out of character class", "sandbox!id"},
 		{"over the length bound", strings.Repeat("a", 129)},
@@ -346,6 +355,7 @@ func TestExplainRejectsAMalformedSandboxID(t *testing.T) {
 
 // A value must never reach this report; it carries paths only.
 func TestExplainCarriesNoSecretValues(t *testing.T) {
+	t.Parallel()
 	eh := newExplainHarness(t)
 	w, resp := eh.serve(testSandbox)
 	if resp.Grant == nil {
@@ -364,6 +374,7 @@ func TestExplainCarriesNoSecretValues(t *testing.T) {
 // The diagnostic is the release decision, not a second opinion on it: whatever
 // the handler resolves, MatchWorkload must resolve the same way.
 func TestExplainAgreesWithTheMatcher(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		running []workloadclaims.SandboxContainer
@@ -403,6 +414,7 @@ func TestExplainAgreesWithTheMatcher(t *testing.T) {
 // A container a match env policy rejects names which evidence case occurred,
 // since each needs a different recovery.
 func TestExplainNamesTheEnvEvidenceCase(t *testing.T) {
+	t.Parallel()
 	observe := func(value string, keep, evicted bool) *pkgallowlist.EnvObservation {
 		env, err := pkgallowlist.ObserveEnv([]string{"MODE=" + value})
 		if err != nil {
@@ -457,6 +469,7 @@ func TestExplainNamesTheEnvEvidenceCase(t *testing.T) {
 // Authorization runs before the sandbox ID is checked, as on PUT /secrets, so
 // every verified token is spent the same way.
 func TestExplainChecksAuthBeforeTheID(t *testing.T) {
+	t.Parallel()
 	eh := newExplainHarness(t)
 	eh.authErr = fmt.Errorf("no token")
 	if w, _ := eh.serve(strings.Repeat("a", 129)); w.Code != http.StatusUnauthorized {
@@ -484,6 +497,7 @@ func oneCurrentSet(t *testing.T, name string, entry pkgallowlist.Workload) map[s
 // Release matches a set's entries too, so a pod only a set entry describes is
 // reported as released through that entry.
 func TestExplainResolvesAGrantFromAComponentSet(t *testing.T) {
+	t.Parallel()
 	eh := newExplainHarness(t)
 	al := harnessAllowlist(t, eh)
 	al.Components = oneCurrentSet(t, "api", al.Workloads["api"])
@@ -505,6 +519,7 @@ func TestExplainResolvesAGrantFromAComponentSet(t *testing.T) {
 }
 
 func TestExplainRefusesWhenAWorkloadsEntryAndASetEntryBothMatch(t *testing.T) {
+	t.Parallel()
 	eh := newExplainHarness(t)
 	al := harnessAllowlist(t, eh)
 	al.Components = oneCurrentSet(t, "api-next", al.Workloads["api"])
@@ -520,6 +535,7 @@ func TestExplainRefusesWhenAWorkloadsEntryAndASetEntryBothMatch(t *testing.T) {
 
 // Two releases may carry the same entry: one name is one match.
 func TestExplainCountsAnEntryInWorkloadsAndASetOnce(t *testing.T) {
+	t.Parallel()
 	eh := newExplainHarness(t)
 	al := harnessAllowlist(t, eh)
 	al.Components = oneCurrentSet(t, "api", al.Workloads["api"])

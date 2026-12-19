@@ -12,6 +12,7 @@ import (
 const testSandboxID = "8d9f6c2b1a0e8d9f6c2b1a0e8d9f6c2b1a0e8d9f6c2b1a0e8d9f6c2b1a0e8d9f"
 
 func TestSandboxIDRoundtrip(t *testing.T) {
+	t.Parallel()
 	ext := mustSandboxExt(t, testSandboxID)
 	if !ext.Id.Equal(OIDSandboxID) || ext.Critical {
 		t.Fatalf("extension = %+v, want non-critical OIDSandboxID", ext)
@@ -33,6 +34,7 @@ func TestSandboxIDRoundtrip(t *testing.T) {
 }
 
 func TestSandboxIDAbsent(t *testing.T) {
+	t.Parallel()
 	got, err := SandboxIDFromCert(&x509.Certificate{})
 	if err != nil || got != "" {
 		t.Fatalf("absent extension: %q, %v; want empty, nil", got, err)
@@ -41,6 +43,7 @@ func TestSandboxIDAbsent(t *testing.T) {
 
 // A present but malformed extension must be an error, never silently absent.
 func TestSandboxIDMalformedFailsClosed(t *testing.T) {
+	t.Parallel()
 	for name, value := range map[string][]byte{
 		"garbage":            {0xff, 0x01, 0x02},
 		"trailing bytes":     withTrailingBytes(mustSandboxExt(t, testSandboxID).Value),
@@ -63,6 +66,7 @@ func TestSandboxIDMalformedFailsClosed(t *testing.T) {
 // An empty UTF8String decodes cleanly, so only the pattern stands between it
 // and a leaf whose sandbox ID reads as absent.
 func TestSandboxIDEmptyStringRejected(t *testing.T) {
+	t.Parallel()
 	empty := pkix.Extension{
 		Id:    OIDSandboxID,
 		Value: []byte{0x0c, 0x00},
@@ -76,6 +80,7 @@ func TestSandboxIDEmptyStringRejected(t *testing.T) {
 
 // Two extensions are two claims; neither may win.
 func TestSandboxIDDuplicateFailsClosed(t *testing.T) {
+	t.Parallel()
 	ext := mustSandboxExt(t, testSandboxID)
 	cert := &x509.Certificate{Extensions: []pkix.Extension{ext, ext}}
 	if _, err := SandboxIDFromCert(cert); err == nil {
@@ -84,6 +89,7 @@ func TestSandboxIDDuplicateFailsClosed(t *testing.T) {
 }
 
 func TestValidateSandboxID(t *testing.T) {
+	t.Parallel()
 	for _, ok := range []string{testSandboxID, "a", "pod-1.sandbox_2"} {
 		if err := ValidateSandboxID(ok); err != nil {
 			t.Errorf("ValidateSandboxID(%q) = %v, want nil", ok, err)

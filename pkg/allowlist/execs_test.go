@@ -38,6 +38,7 @@ func execsIndex(t *testing.T, workloads map[string]Workload) *Index {
 // Execs ride on the whole verified launch, and only a declaration that pins
 // the command, args and mounts grants them.
 func TestExecsOfBindsAPinnedLaunch(t *testing.T) {
+	t.Parallel()
 	argv := []string{"kube-apiserver"}
 	launch := RunningContainer{Digest: digestA, Argv: argv, Mounts: []ObservedMount{}}
 
@@ -60,6 +61,7 @@ func TestExecsOfBindsAPinnedLaunch(t *testing.T) {
 
 // Two declarations admitting one launch with different execs grant none.
 func TestExecsOfRefusesDisagreeingDeclarations(t *testing.T) {
+	t.Parallel()
 	argv := []string{"kube-apiserver"}
 	index := execsIndex(t, map[string]Workload{
 		"a": {Containers: []Container{execsEntry(t, probeExecs, argv)}},
@@ -72,6 +74,7 @@ func TestExecsOfRefusesDisagreeingDeclarations(t *testing.T) {
 
 // A command without an executable is refused at load.
 func TestExecsNeedAnExecutable(t *testing.T) {
+	t.Parallel()
 	a := &Allowlist{Schema: Schema, Workloads: map[string]Workload{"entry": {Containers: []Container{
 		execsEntry(t, [][]string{{}}, []string{"kube-apiserver"}),
 	}}}}
@@ -83,6 +86,7 @@ func TestExecsNeedAnExecutable(t *testing.T) {
 // Execs never travel on the wire: an authored document naming them is
 // refused, and a served one grants none.
 func TestExecsAreGrantedByBootConfigAlone(t *testing.T) {
+	t.Parallel()
 	wire := `{"schema":"` + Schema + `","workloads":{"entry":{"containers":[` +
 		`{"digest":"` + digestA + `","execs":[["sh"]],"command":{"policy":"exact","argv":["sh"]},"args":{"policy":"deny"},"mounts":{"policy":"deny"},"env":{"policy":"any"}}` +
 		`]}}}`

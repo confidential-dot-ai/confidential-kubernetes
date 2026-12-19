@@ -160,6 +160,7 @@ func leafFromAttestResponse(t *testing.T, w *httptest.ResponseRecorder) *x509.Ce
 }
 
 func TestAttest_InProcessSignAndReturnsChain(t *testing.T) {
+	t.Parallel()
 	stub := newStubAttestationApi(t, testLaunchDigest)
 	h := newTestAttestHandler(t, stub.URL(), nil)
 	challenge := issueChallenge(t, h)
@@ -196,6 +197,7 @@ func TestAttest_InProcessSignAndReturnsChain(t *testing.T) {
 }
 
 func TestAttest_ClampsCertTTLBeforeSigning(t *testing.T) {
+	t.Parallel()
 	stub := newStubAttestationApi(t, testLaunchDigest)
 	base := newTestAttestHandler(t, stub.URL(), nil)
 	for _, tc := range []struct {
@@ -230,6 +232,7 @@ func TestAttest_ClampsCertTTLBeforeSigning(t *testing.T) {
 // A second pinned node image admits its own callers, which is what a
 // node-image rollout runs on.
 func TestAttest_AnyPinnedNodeImageIsAdmitted(t *testing.T) {
+	t.Parallel()
 	stub := newStubAttestationApi(t, otherLaunchDigest)
 	h := newTestAttestHandler(t, stub.URL(), []remote.ImagePin{
 		imagePin(t, "node", testLaunchDigest),
@@ -245,6 +248,7 @@ func TestAttest_AnyPinnedNodeImageIsAdmitted(t *testing.T) {
 }
 
 func TestAttest_LaunchDigestCaseInsensitive(t *testing.T) {
+	t.Parallel()
 	stub := newStubAttestationApi(t, strings.ToUpper(testLaunchDigest))
 	h := newTestAttestHandler(t, stub.URL(), nil)
 	challenge := issueChallenge(t, h)
@@ -257,6 +261,7 @@ func TestAttest_LaunchDigestCaseInsensitive(t *testing.T) {
 }
 
 func TestAttest_UnpinnedLaunchDigestDenied(t *testing.T) {
+	t.Parallel()
 	stub := newStubAttestationApi(t, otherLaunchDigest)
 	h := newTestAttestHandler(t, stub.URL(), nil)
 	challenge := issueChallenge(t, h)
@@ -268,6 +273,7 @@ func TestAttest_UnpinnedLaunchDigestDenied(t *testing.T) {
 // A configuration pinning no node image admits nobody, rather than issuing
 // against whatever measurement attested.
 func TestAttest_NoPinnedNodeImageDenied(t *testing.T) {
+	t.Parallel()
 	stub := newStubAttestationApi(t, testLaunchDigest)
 	h := newTestAttestHandler(t, stub.URL(), nil)
 	h.Images = fixedImages(nil)
@@ -278,6 +284,7 @@ func TestAttest_NoPinnedNodeImageDenied(t *testing.T) {
 }
 
 func TestAttest_TimeoutBeforeSigningReturns504(t *testing.T) {
+	t.Parallel()
 	h := newTestAttestHandler(t, "http://attestation.test", nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	h.AttestationClient = remote.NewClientWithHTTP("http://attestation.test", &http.Client{
@@ -325,6 +332,7 @@ func TestAttest_TimeoutBeforeSigningReturns504(t *testing.T) {
 }
 
 func TestAttest_ConsumedChallengeRejectsReplay(t *testing.T) {
+	t.Parallel()
 	stub := newStubAttestationApi(t, testLaunchDigest)
 	h := newTestAttestHandler(t, stub.URL(), nil)
 	challenge := issueChallenge(t, h)
@@ -339,6 +347,7 @@ func TestAttest_ConsumedChallengeRejectsReplay(t *testing.T) {
 // A challenge is consumed by the attempt that carries it, not by success: a
 // requester whose evidence was refused cannot retry under the same challenge.
 func TestAttest_RefusedAttestConsumesChallenge(t *testing.T) {
+	t.Parallel()
 	stub := newStubAttestationApi(t, testLaunchDigest)
 	verdict := mockapi.PassingVerdict(testLaunchDigest)
 	match := false
@@ -357,6 +366,7 @@ func TestAttest_RefusedAttestConsumesChallenge(t *testing.T) {
 // The verify request must bind this request's CSR key and challenge:
 // anything weaker signs a leaf for whoever holds any verifiable TEE report.
 func TestAttest_BindsReportDataToCSRKeyAndChallenge(t *testing.T) {
+	t.Parallel()
 	stub := newStubAttestationApi(t, testLaunchDigest)
 	h := newTestAttestHandler(t, stub.URL(), nil)
 	challenge := issueChallenge(t, h)
@@ -400,6 +410,7 @@ func TestAttest_BindsReportDataToCSRKeyAndChallenge(t *testing.T) {
 // non-production shape (mockapi.Verdict) — production refuses a mismatch
 // with a 422; the 401 pins Trust Authority's own fail-closed gate.
 func TestAttest_ReportDataMismatchReturns401(t *testing.T) {
+	t.Parallel()
 	stub := newStubAttestationApi(t, testLaunchDigest)
 	verdict := mockapi.PassingVerdict(testLaunchDigest)
 	match := false
@@ -413,6 +424,7 @@ func TestAttest_ReportDataMismatchReturns401(t *testing.T) {
 }
 
 func TestAttest_BadCSRRejected(t *testing.T) {
+	t.Parallel()
 	stub := newStubAttestationApi(t, testLaunchDigest)
 	h := newTestAttestHandler(t, stub.URL(), nil)
 	challenge := issueChallenge(t, h)
@@ -421,6 +433,7 @@ func TestAttest_BadCSRRejected(t *testing.T) {
 }
 
 func TestAttest_RejectsCSRWithUnconfiguredDNSSAN(t *testing.T) {
+	t.Parallel()
 	stub := newStubAttestationApi(t, testLaunchDigest)
 	h := newTestAttestHandler(t, stub.URL(), nil)
 	challenge := issueChallenge(t, h)
@@ -433,6 +446,7 @@ func TestAttest_RejectsCSRWithUnconfiguredDNSSAN(t *testing.T) {
 }
 
 func TestAttest_AcceptsCSRWithAllowedDNSSAN(t *testing.T) {
+	t.Parallel()
 	stub := newStubAttestationApi(t, testLaunchDigest)
 	h := newTestAttestHandler(t, stub.URL(), nil)
 	h.Policy.DNSSANPatterns = []*regexp.Regexp{regexp.MustCompile(`^[a-z]+\.mesh\.svc$`)}
@@ -446,6 +460,7 @@ func TestAttest_AcceptsCSRWithAllowedDNSSAN(t *testing.T) {
 }
 
 func TestAttest_RejectsCSRWithBadCN(t *testing.T) {
+	t.Parallel()
 	stub := newStubAttestationApi(t, testLaunchDigest)
 	h := newTestAttestHandler(t, stub.URL(), nil)
 	h.Policy.AllowedCNPattern = regexp.MustCompile(`^armtls-mesh-[0-9.]+$`)
@@ -456,6 +471,7 @@ func TestAttest_RejectsCSRWithBadCN(t *testing.T) {
 }
 
 func TestAttest_RejectsCSRWithMismatchedSourceIP(t *testing.T) {
+	t.Parallel()
 	stub := newStubAttestationApi(t, testLaunchDigest)
 	h := newTestAttestHandler(t, stub.URL(), nil)
 	h.SANValidation = true
@@ -477,6 +493,7 @@ func TestAttest_RejectsCSRWithMismatchedSourceIP(t *testing.T) {
 }
 
 func TestAttest_RejectsCSRWithIPSANWhenSANValidationDisabled(t *testing.T) {
+	t.Parallel()
 	stub := newStubAttestationApi(t, testLaunchDigest)
 	h := newTestAttestHandler(t, stub.URL(), nil)
 	// SANValidation defaults to false, leaving Policy.SourceIP empty.
@@ -487,6 +504,7 @@ func TestAttest_RejectsCSRWithIPSANWhenSANValidationDisabled(t *testing.T) {
 }
 
 func TestAttest_AttestationApiFailureReturns502(t *testing.T) {
+	t.Parallel()
 	down := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, "boom", http.StatusInternalServerError)
 	}))
@@ -501,6 +519,7 @@ func TestAttest_AttestationApiFailureReturns502(t *testing.T) {
 // A 4xx from the attestation-api means it judged the evidence bad — a client
 // error, not an outage. It must not be reported as attestation_api_unreachable.
 func TestAttest_RejectedEvidenceReturns4xxNotUnreachable(t *testing.T) {
+	t.Parallel()
 	bad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusBadRequest)
@@ -521,6 +540,7 @@ func TestAttest_RejectedEvidenceReturns4xxNotUnreachable(t *testing.T) {
 // rejection, or an on-path proxy — is still terminal for this request, so it
 // must not be reported as attestation_api_unreachable and retried.
 func TestAttest_NonJSONRejectionReturns422NotUnreachable(t *testing.T) {
+	t.Parallel()
 	bad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, "boom", http.StatusBadRequest)
 	}))
@@ -543,6 +563,7 @@ const (
 const anyUnreachableMsg = ""
 
 func TestClassifyVerifyError(t *testing.T) {
+	t.Parallel()
 	// VerifyEnforced wraps, so the call site never sees a bare error.
 	wrapped := func(err error) error { return fmt.Errorf("verify enforced: %w", err) }
 
@@ -750,6 +771,7 @@ func TestClassifyVerifyError(t *testing.T) {
 // the statuses either side of each boundary are not all reachable from
 // classifyVerifyError's table, so the predicates are pinned directly.
 func TestStatusPredicates(t *testing.T) {
+	t.Parallel()
 	t.Run("refusesEvidence", func(t *testing.T) {
 		for status, want := range map[int]bool{
 			399: false, 400: true, 407: true, 408: false, 409: true,
@@ -775,6 +797,7 @@ func TestStatusPredicates(t *testing.T) {
 // UnexpectedError.Text is untrusted upstream body and classifyVerifyError's
 // message is written to the remote peer, so the rejection arm must not carry it.
 func TestClassifyVerifyErrorDoesNotEchoUpstreamBody(t *testing.T) {
+	t.Parallel()
 	const leak = "s3cret-internal-hostname.cluster.local"
 	_, _, msg := classifyVerifyError(fmt.Errorf("verify enforced: %w",
 		&remote.UnexpectedError{Status: http.StatusBadRequest, Text: leak}))
@@ -787,6 +810,7 @@ func TestClassifyVerifyErrorDoesNotEchoUpstreamBody(t *testing.T) {
 }
 
 func TestAttest_RejectsMalformedRequestJSON(t *testing.T) {
+	t.Parallel()
 	stub := newStubAttestationApi(t, testLaunchDigest)
 	h := newTestAttestHandler(t, stub.URL(), nil)
 
@@ -803,6 +827,7 @@ func TestAttest_RejectsMalformedRequestJSON(t *testing.T) {
 }
 
 func TestAttest_RejectsUnknownJSONFields(t *testing.T) {
+	t.Parallel()
 	stub := newStubAttestationApi(t, testLaunchDigest)
 	h := newTestAttestHandler(t, stub.URL(), nil)
 
@@ -813,6 +838,7 @@ func TestAttest_RejectsUnknownJSONFields(t *testing.T) {
 }
 
 func TestAttest_RejectsMalformedChallengeEncoding(t *testing.T) {
+	t.Parallel()
 	stub := newStubAttestationApi(t, testLaunchDigest)
 	h := newTestAttestHandler(t, stub.URL(), nil)
 	csrPEM, _ := generateCSR(t)
@@ -832,6 +858,7 @@ func TestAttest_RejectsMalformedChallengeEncoding(t *testing.T) {
 }
 
 func TestAttest_RejectsValidBase64UnknownChallenge(t *testing.T) {
+	t.Parallel()
 	stub := newStubAttestationApi(t, testLaunchDigest)
 	h := newTestAttestHandler(t, stub.URL(), nil)
 	csrPEM, _ := generateCSR(t)
@@ -853,6 +880,7 @@ func TestAttest_RejectsValidBase64UnknownChallenge(t *testing.T) {
 
 // A CSR whose public key is not ECDSA must be rejected before verification.
 func TestAttest_RejectsNonECDSACSR(t *testing.T) {
+	t.Parallel()
 	stub := newStubAttestationApi(t, testLaunchDigest)
 	h := newTestAttestHandler(t, stub.URL(), nil)
 	challenge := issueChallenge(t, h)
@@ -875,6 +903,7 @@ func TestAttest_RejectsNonECDSACSR(t *testing.T) {
 // RequestTimeout bounds the attestation round trip: an attestation-api that
 // does not answer inside it fails the request closed.
 func TestAttest_RequestTimeoutRefusesASlowAttestationApi(t *testing.T) {
+	t.Parallel()
 	slow := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		if _, err := io.Copy(io.Discard, r.Body); err != nil {
 			return

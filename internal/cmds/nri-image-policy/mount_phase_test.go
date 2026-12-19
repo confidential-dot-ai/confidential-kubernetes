@@ -10,6 +10,7 @@ import (
 )
 
 func TestMountAdmissionUsesFinalStartSpec(t *testing.T) {
+	t.Parallel()
 	const platformSource = kubeletRoot + "/pods/pod-uid/etc-hosts"
 	for _, tc := range []struct {
 		name, initialSource, finalSource string
@@ -70,6 +71,7 @@ func TestMountAdmissionUsesFinalStartSpec(t *testing.T) {
 }
 
 func TestExactHostMountAdmissionUsesFinalStartSpec(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, source, destination string
 		options                   []string

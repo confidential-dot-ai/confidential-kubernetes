@@ -203,6 +203,7 @@ func givingSet(t *testing.T) (*set, *node) {
 
 // One handoff writes the joiner's member entry and hands it the keys.
 func TestOneHandoffWritesTheMemberAndHandsOver(t *testing.T) {
+	t.Parallel()
 	s, joiner := givingSet(t)
 	s.node(0).handoff(context.Background(), 2)
 	if st := joiner.State(); st == nil || st.Members[2] != joiner.memberPEM {
@@ -212,6 +213,7 @@ func TestOneHandoffWritesTheMemberAndHandsOver(t *testing.T) {
 
 // A handoff the joiner does not take is an error, not a key handoff done.
 func TestHandoffTheJoinerRefusesFails(t *testing.T) {
+	t.Parallel()
 	s, joiner := givingSet(t)
 	s.mu.Lock()
 	s.onAttested = func(req *http.Request) {
@@ -278,6 +280,7 @@ func TestJoinerTakesTheHandedStoreCredential(t *testing.T) {
 
 // Call takes every 2xx answer and refuses any other with its status.
 func TestCallTakesEvery2xx(t *testing.T) {
+	t.Parallel()
 	for status, ok := range map[int]bool{200: true, 299: true, 300: false} {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(status)
@@ -355,6 +358,7 @@ current-context: ta
 // A giver that heard a member above the store head it read hands nothing
 // over: the store may withhold the entry that evicted the joiner's build.
 func TestNoHandoffBelowAGossipedHead(t *testing.T) {
+	t.Parallel()
 	s, joiner := givingSet(t)
 	giver := s.node(0)
 	// As handoff does, so a round's pending pong starts no handoff here.

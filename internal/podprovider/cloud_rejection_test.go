@@ -48,6 +48,7 @@ func reconcileLogged(t *testing.T, r *Reconciler, pod *corev1.Pod) (string, erro
 // reason, never CloudUnavailable; Cloud's code reaches the log and the body
 // reaches neither.
 func TestCloudRejectedCreateEndsThePod(t *testing.T) {
+	t.Parallel()
 	pod := fixturePod()
 	r, _ := fixtureReconciler(t, pod)
 	refusingCloud(t, r, http.StatusBadRequest, `{"code":"invalid_request","detail":"trust.initData: secret launch input"}`)
@@ -70,6 +71,7 @@ func TestCloudRejectedCreateEndsThePod(t *testing.T) {
 // A refusal that proves nothing about the create, such as a rejected
 // credential, keeps the pod pending under the same reason and its deadline.
 func TestCloudRejectedCredentialIsNotAnOutage(t *testing.T) {
+	t.Parallel()
 	pod := fixturePod()
 	r, _ := fixtureReconciler(t, pod)
 	refusingCloud(t, r, http.StatusUnauthorized, `{"code":"unauthenticated"}`)
@@ -87,6 +89,7 @@ func TestCloudRejectedCredentialIsNotAnOutage(t *testing.T) {
 }
 
 func TestCloudRejectedClassification(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		status   int
 		code     string

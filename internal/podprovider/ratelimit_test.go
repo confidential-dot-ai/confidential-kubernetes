@@ -52,6 +52,7 @@ func assertRateLimited(t *testing.T, r *Reconciler, pod *corev1.Pod) {
 }
 
 func TestRetryAfterParsing(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 8, 12, 0, 0, 0, time.UTC)
 	for value, want := range map[string]time.Duration{
 		"":                              0,
@@ -72,6 +73,7 @@ func TestRetryAfterParsing(t *testing.T) {
 // A throttled create waits as Cloud asked, plus jitter capped at a quarter of
 // the wait and at maxRateLimitJitter, and never runs into CloudUnavailable.
 func TestRateLimitedCreateHonoursRetryAfter(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, retryAfter string
 		want             time.Duration
@@ -99,6 +101,7 @@ func TestRateLimitedCreateHonoursRetryAfter(t *testing.T) {
 // Throttled polling keeps the deadline it had: the wait is cut at the
 // deadline, the deadline does not move, and expiry still ends the pod.
 func TestRateLimitedPollingKeepsTheVerificationDeadline(t *testing.T) {
+	t.Parallel()
 	pod := fixturePod()
 	r, cloud := fixtureReconciler(t, pod)
 	now := time.Now()
@@ -152,6 +155,7 @@ func throttleOnce(cloud *fakeCloud) func(string) (*instance, error) {
 }
 
 func TestRateLimitedPodWhoseDeadlinePassesDuringAPassIsEnded(t *testing.T) {
+	t.Parallel()
 	pod := fixturePod()
 	r, cloud := fixtureReconciler(t, pod)
 	now := time.Now()
@@ -189,6 +193,7 @@ func TestRateLimitedPodWhoseDeadlinePassesDuringAPassIsEnded(t *testing.T) {
 
 // A real outage stays CloudUnavailable.
 func TestCloudOutageIsNotRateLimited(t *testing.T) {
+	t.Parallel()
 	pod := fixturePod()
 	r, cloud := fixtureReconciler(t, pod)
 	cloud.find = func(string) (*instance, error) {

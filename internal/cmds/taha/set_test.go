@@ -334,6 +334,7 @@ func writeOperatorKey(t *testing.T, key *ecdsa.PrivateKey) string {
 // A kept chain with no policy entry has nothing to write again: the refresh
 // writes no entry rather than invent an allowlist.
 func TestRefreshPolicyWithoutAPolicyWritesNothing(t *testing.T) {
+	t.Parallel()
 	entries, key := testChain(t, 2)
 	replica := &racedReplica{entries: entries}
 	srv := httptest.NewServer(replica)
@@ -349,6 +350,7 @@ func TestRefreshPolicyWithoutAPolicyWritesNothing(t *testing.T) {
 
 // --operator-keys adds its keys to the genesis writers; a missing file is refused.
 func TestGenesisWritersAddTheOperatorKeysFile(t *testing.T) {
+	t.Parallel()
 	_, key := testChain(t, 1)
 	_, other := testChain(t, 1)
 	otherPEM, _ := cdschain.PublicKeyPEM(&other.PublicKey)
@@ -468,6 +470,7 @@ func TestResolveTakesOverThePlanThatShowedItsFork(t *testing.T) {
 // elsewhere or not at all, the done write's chain is read, and a done write
 // no replica shows refuses it.
 func TestDoneOnDropped(t *testing.T) {
+	t.Parallel()
 	entries, _ := testChain(t, 8)
 	srv := httptest.NewServer(&racedReplica{entries: entries})
 	defer srv.Close()
@@ -501,6 +504,7 @@ func TestDoneOnDropped(t *testing.T) {
 // from a replica that holds the head, its chain linked up to it; with no
 // such replica the resolve cannot tell what it drops.
 func TestAckedAtReadsTheAcknowledgedChain(t *testing.T) {
+	t.Parallel()
 	entries, _ := testChain(t, 5)
 	srv := httptest.NewServer(&racedReplica{entries: entries})
 	defer srv.Close()

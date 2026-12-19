@@ -14,6 +14,7 @@ import (
 )
 
 func TestStatusTransitionsRecordOneEventEach(t *testing.T) {
+	t.Parallel()
 	pod := fixturePod()
 	r, cloud := fixtureReconciler(t, pod)
 	recorder := events.NewFakeRecorder(10)
@@ -71,6 +72,7 @@ func TestStatusTransitionsRecordOneEventEach(t *testing.T) {
 }
 
 func TestEventsUseOnlyProviderReasonsAndMessages(t *testing.T) {
+	t.Parallel()
 	recorder := events.NewFakeRecorder(10)
 	r := &Reconciler{recorder: recorder}
 	pod := fixturePod()
@@ -105,6 +107,7 @@ func TestEventsUseOnlyProviderReasonsAndMessages(t *testing.T) {
 // A Pod that never got a VM and is deleted leaves with the provider's
 // InstanceDestroyed, which is no verified guest status: no PodCVMVerified.
 func TestDeletingAnUnverifiedPodRecordsNoVerifiedEvent(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		cloud func(*fakeCloud)

@@ -42,6 +42,7 @@ func testKey() []byte {
 }
 
 func TestEncryptDecryptRoundTrips(t *testing.T) {
+	t.Parallel()
 	key := testKey()
 	for _, n := range []int{1, 2, 17} {
 		plain := sectors(n)
@@ -68,6 +69,7 @@ func TestEncryptDecryptRoundTrips(t *testing.T) {
 // not produce identical ciphertext. If this fails the tweak is not advancing
 // and the image leaks which blocks are equal.
 func TestEncryptTweaksPerSector(t *testing.T) {
+	t.Parallel()
 	plain := make([]byte, 4*SectorSize) // all zero: every sector identical
 	var ct bytes.Buffer
 	if err := encrypt(&ct, bytes.NewReader(plain), testKey()); err != nil {
@@ -87,6 +89,7 @@ func TestEncryptTweaksPerSector(t *testing.T) {
 // directly means a change in our framing (sector size, tweak origin, ordering)
 // fails here rather than as an unopenable volume on a node.
 func TestEncryptMatchesRawXTSPerSectorTweak(t *testing.T) {
+	t.Parallel()
 	key := testKey()
 	plain := sectors(3)
 
@@ -112,6 +115,7 @@ func TestEncryptMatchesRawXTSPerSectorTweak(t *testing.T) {
 // Padding an unaligned payload would change the bytes dm-verity was formatted
 // over, so it is refused instead.
 func TestEncryptRejectsUnalignedPayload(t *testing.T) {
+	t.Parallel()
 	out := tempImage(t)
 	err := EncryptAt(t.Context(), out, strings.NewReader(strings.Repeat("x", SectorSize+7)), testKey(), 1)
 	if !errors.Is(err, ErrUnaligned) {
@@ -120,6 +124,7 @@ func TestEncryptRejectsUnalignedPayload(t *testing.T) {
 }
 
 func TestEncryptRejectsWrongKeyLength(t *testing.T) {
+	t.Parallel()
 	out := tempImage(t)
 	if err := EncryptAt(t.Context(), out, bytes.NewReader(sectors(1)), make([]byte, 32), 1); err == nil {
 		t.Fatal("accepted a 32-byte key")
@@ -127,6 +132,7 @@ func TestEncryptRejectsWrongKeyLength(t *testing.T) {
 }
 
 func TestGenerateKeyIsFreshAndFullLength(t *testing.T) {
+	t.Parallel()
 	a, err := GenerateKey()
 	if err != nil {
 		t.Fatalf("generate: %v", err)
@@ -144,6 +150,7 @@ func TestGenerateKeyIsFreshAndFullLength(t *testing.T) {
 }
 
 func TestDecryptWithWrongKeyDoesNotRecoverPlaintext(t *testing.T) {
+	t.Parallel()
 	plain := sectors(2)
 	var ct, back bytes.Buffer
 	if err := encrypt(&ct, bytes.NewReader(plain), testKey()); err != nil {
@@ -162,6 +169,7 @@ func TestDecryptWithWrongKeyDoesNotRecoverPlaintext(t *testing.T) {
 // silently short. Which of the reader's two ready cases wins is a random
 // select, so only the verdict is pinned, not how much was written.
 func TestEncryptAtStopsOnCancelledContext(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	plain := make([]byte, 4*chunkSize)
@@ -180,6 +188,7 @@ func TestEncryptAtStopsOnCancelledContext(t *testing.T) {
 // A worker that dies on its first write must not leave the reader blocked
 // handing out the rest of a payload larger than the buffer pool.
 func TestEncryptAtReportsWriteFailure(t *testing.T) {
+	t.Parallel()
 	plain := make([]byte, 5*chunkSize)
 
 	err := EncryptAt(t.Context(), failingWriterAt{}, bytes.NewReader(plain), testKey(), 1)
@@ -216,6 +225,7 @@ func (failingWriterAt) WriteAt(p []byte, off int64) (int, error) {
 // The parallel path must be byte-identical to the serial one for every job
 // count, including a payload that ends in a partial chunk.
 func TestEncryptAtMatchesEncrypt(t *testing.T) {
+	t.Parallel()
 	key := testKey()
 	plain := make([]byte, 3*chunkSize+5*SectorSize)
 	if _, err := rand.Read(plain[chunkSize:]); err != nil {

@@ -18,6 +18,7 @@ import (
 )
 
 func TestAttestKeepsNodeOperatorBoundToImage(t *testing.T) {
+	t.Parallel()
 	digest := make([]byte, 48)
 	digest[0] = 0xaa
 	server, agent := []byte("server key"), []byte("agent key")
@@ -46,6 +47,7 @@ func TestAttestKeepsNodeOperatorBoundToImage(t *testing.T) {
 }
 
 func TestTAConfigPreservesNodeKeys(t *testing.T) {
+	t.Parallel()
 	got, err := refvalues.Load("../../../internal/testdata/node-identities.json")
 	if err != nil {
 		t.Fatal(err)
@@ -68,6 +70,7 @@ func TestTAConfigPreservesNodeKeys(t *testing.T) {
 }
 
 func TestAttestReplaysRuntimeExtensions(t *testing.T) {
+	t.Parallel()
 	digest := mustDecode(t, testMRTD)
 	anchor := []byte("server key")
 	p := "sha256:" + strings.Repeat("1", 64)
@@ -112,6 +115,7 @@ func TestAttestReplaysRuntimeExtensions(t *testing.T) {
 
 // A claimed extend order is only replayable against runtime registers.
 func TestAttestRejectsRuntimeExtensionsWithoutRegisters(t *testing.T) {
+	t.Parallel()
 	stub := newStubAttestationApi(t, testMRTD)
 	h := newTestAttestHandler(t, stub.URL(), nil)
 	csr, _ := generateCSR(t)

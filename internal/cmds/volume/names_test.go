@@ -3,6 +3,7 @@ package volume
 import "testing"
 
 func TestVolumeNamesMatchDeviceAndKubernetesConventions(t *testing.T) {
+	t.Parallel()
 	if got := SerialPrefix + "weights"; got != "c8s-vol-weights" {
 		t.Fatalf("device serial = %q", got)
 	}
@@ -12,6 +13,7 @@ func TestVolumeNamesMatchDeviceAndKubernetesConventions(t *testing.T) {
 }
 
 func TestValidVolumeNameEnforcesTheSerialBound(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"", "Weights", "-weights", "weights-", "we/ights", "thirteenchars"} {
 		if err := ValidVolumeName(name); err == nil {
 			t.Errorf("name %q: accepted", name)

@@ -35,6 +35,7 @@ func (f *fakeAllowlistStore) LoadAll() (*pkgallowlist.Allowlist, string, error) 
 // LoadAll is a full scan plus a JSON unmarshal per entry, and every request
 // needs the whole document.
 func TestCachedPolicyReusesWhileGenerationHolds(t *testing.T) {
+	t.Parallel()
 	store := &fakeAllowlistStore{version: "7"}
 	p := NewCachedPolicy(store)
 
@@ -58,6 +59,7 @@ func TestCachedPolicyReusesWhileGenerationHolds(t *testing.T) {
 
 // A write moves the generation, and the next request sees the new document.
 func TestCachedPolicyReloadsOnAWrite(t *testing.T) {
+	t.Parallel()
 	store := &fakeAllowlistStore{version: "7", workload: "a"}
 	p := NewCachedPolicy(store)
 
@@ -79,6 +81,7 @@ func TestCachedPolicyReloadsOnAWrite(t *testing.T) {
 // version it served the dropped one at: the version came back, the document
 // did not.
 func TestCachedPolicyReloadsADocumentAtAVersionServedBefore(t *testing.T) {
+	t.Parallel()
 	store := &fakeAllowlistStore{version: "8", workload: "dropped"}
 	p := NewCachedPolicy(store)
 	if _, err := p.Allowlist(); err != nil {
@@ -99,6 +102,7 @@ func TestCachedPolicyReloadsADocumentAtAVersionServedBefore(t *testing.T) {
 }
 
 func TestCachedPolicyPropagatesErrors(t *testing.T) {
+	t.Parallel()
 	p := NewCachedPolicy(&fakeAllowlistStore{version: "1", loadErr: fmt.Errorf("boom")})
 	if _, err := p.Allowlist(); err == nil {
 		t.Fatal("a load error was swallowed")

@@ -44,12 +44,14 @@ func guestIssuerBinding(root *os.Root) (string, error) {
 }
 
 func TestGuestIssuerBindingRefusesMissingRoot(t *testing.T) {
+	t.Parallel()
 	if _, err := guestIssuerBinding(nil); err == nil {
 		t.Fatal("nil volume read a binding")
 	}
 }
 
 func TestGuestIssuerBindingRetainsPublicIdentityAfterWithdrawal(t *testing.T) {
+	t.Parallel()
 	if os.Geteuid() != 0 {
 		if os.Getenv("C8S_REQUIRE_NFT") == "1" {
 			t.Fatal("issuer binding custody requires root")

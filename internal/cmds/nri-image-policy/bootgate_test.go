@@ -86,6 +86,7 @@ func deniedContainer(podID, name string) *api.Container {
 // In a valid static boot no container exists when the plugin registers. One
 // that does has already run, so the node stops.
 func TestBootGatePowersOffOnContainersAtFirstRegistration(t *testing.T) {
+	t.Parallel()
 	marker := filepath.Join(t.TempDir(), "registered")
 	p, rec := gatedPlugin(t, marker)
 	p.containerd = &fakeContainerd{resolve: func(context.Context, string) (string, error) {
@@ -105,6 +106,7 @@ func TestBootGatePowersOffOnContainersAtFirstRegistration(t *testing.T) {
 // A boot with nothing running is the normal case, and it claims the marker so
 // the next registration reads as a restart.
 func TestBootGateAcceptsAnEmptyFirstRegistration(t *testing.T) {
+	t.Parallel()
 	marker := filepath.Join(t.TempDir(), "registered")
 	p, rec := gatedPlugin(t, marker)
 
@@ -130,6 +132,7 @@ func TestBootGateAcceptsAnEmptyFirstRegistration(t *testing.T) {
 // Containers legitimately outlive a plugin restart: containerd stays up and
 // the node is healthy, so the gate must not stop it.
 func TestBootGateTreatsARestartAsNonFatal(t *testing.T) {
+	t.Parallel()
 	marker := filepath.Join(t.TempDir(), "registered")
 	first, _ := gatedPlugin(t, marker)
 	if _, err := first.Synchronize(context.Background(), nil, nil); err != nil {
@@ -153,6 +156,7 @@ func TestBootGateTreatsARestartAsNonFatal(t *testing.T) {
 // On a restart the running containers are re-checked, and one the allowlist no
 // longer admits is fatal — it has already run, so stopping it proves nothing.
 func TestBootGateEscalatesADeniedContainerOnRestart(t *testing.T) {
+	t.Parallel()
 	marker := filepath.Join(t.TempDir(), "registered")
 	first, _ := gatedPlugin(t, marker)
 	if _, err := first.Synchronize(context.Background(), nil, nil); err != nil {
@@ -182,6 +186,7 @@ func TestBootGateEscalatesADeniedContainerOnRestart(t *testing.T) {
 // alone, so a workload Trust Authority admitted earlier looks unknown. That must stop the
 // container, as an ungated plugin does — not the node.
 func TestBootGateDoesNotEscalateBeforeTheFirstPull(t *testing.T) {
+	t.Parallel()
 	marker := filepath.Join(t.TempDir(), "registered")
 	cfg := gatedConfig(marker)
 	cfg.Allowlist.Pull = pullConfig{URL: "https://127.0.0.1:30808", Interval: time.Second, Timeout: time.Second}
@@ -218,6 +223,7 @@ func TestBootGateDoesNotEscalateBeforeTheFirstPull(t *testing.T) {
 // Without the setting the gate is absent, so the chart's containerised plugin
 // keeps stopping violations instead of stopping nodes.
 func TestBootGateOffByDefault(t *testing.T) {
+	t.Parallel()
 	cfg := gatedConfig("")
 	cfg.Policy.FatalExisting = false
 	if g := newBootGate(cfg, slog.Default()); g != nil {
@@ -243,6 +249,7 @@ func TestBootGateOffByDefault(t *testing.T) {
 // A node whose marker cannot be written is not one to trust with the lenient
 // path: an unwritable /run reads as a first boot.
 func TestBootGateFailsClosedOnAnUnwritableMarker(t *testing.T) {
+	t.Parallel()
 	// A regular file where the marker's directory should be: the gate can
 	// neither create nor read the marker.
 	blocker := filepath.Join(t.TempDir(), "not-a-dir")
@@ -268,6 +275,7 @@ func TestBootGateFailsClosedOnAnUnwritableMarker(t *testing.T) {
 // marker stays absent, so the plugin containerd relaunches finds the same
 // containers fatal again rather than re-checking them as a restart's.
 func TestBootGateExitsWhenPowerOffFails(t *testing.T) {
+	t.Parallel()
 	marker := filepath.Join(t.TempDir(), "registered")
 	p, rec := gatedPlugin(t, marker)
 	rec.fail = errors.New("operation not permitted")
@@ -306,6 +314,7 @@ func TestBootGateExitsWhenPowerOffFails(t *testing.T) {
 // The setting only means something alongside fail-closed enforcement and a
 // tmpfs marker.
 func TestFatalExistingConfigCouplings(t *testing.T) {
+	t.Parallel()
 	base := func() *config { return gatedConfig("/run/nri-image-policy/registered") }
 	tests := []struct {
 		name    string

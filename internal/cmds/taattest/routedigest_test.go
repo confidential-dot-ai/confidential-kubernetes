@@ -196,6 +196,7 @@ func (d *digestServer) lbDigestBound(t *testing.T, digest [sha256.Size]byte) {
 }
 
 func TestE1HandshakesBindAppliedDigest(t *testing.T) {
+	t.Parallel()
 	state := routing.NewState(routing.StateConfig{MeshCAs: noMeshCAs})
 	d := newDigestServer(t, testRouter{State: state, backendFunc: echoBackend})
 	for _, revision := range []int{1, 2} {
@@ -210,6 +211,7 @@ func TestE1HandshakesBindAppliedDigest(t *testing.T) {
 }
 
 func TestE2DigestComesFromTheAdmittedManifest(t *testing.T) {
+	t.Parallel()
 	for _, handshake := range []string{"attest-pq", "attest-lb"} {
 		t.Run(handshake, func(t *testing.T) {
 			source := &swappingRoutes{backendFunc: echoBackend, first: signedManifest(t, manifestAt(1)), second: signedManifest(t, manifestAt(2))}
@@ -228,6 +230,7 @@ func TestE2DigestComesFromTheAdmittedManifest(t *testing.T) {
 }
 
 func TestE1HandshakesRefusedBeforeFirstApply(t *testing.T) {
+	t.Parallel()
 	d := newDigestServer(t, testRouter{State: routing.NewState(routing.StateConfig{MeshCAs: noMeshCAs}), backendFunc: echoBackend})
 	ck, err := overenc.GenerateClientKey()
 	if err != nil {

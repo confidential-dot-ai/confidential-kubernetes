@@ -79,6 +79,7 @@ func mustDecode(t *testing.T, hexVal string) []byte {
 // The TDX lane's positive case: the node image's firmware measurement and both
 // of its registers matching the report.
 func TestAttestTDXWithMatchingRegistersIssues(t *testing.T) {
+	t.Parallel()
 	stub := mockapi.New(t)
 	stub.SetVerdict(tdxVerdict(t, testMRTD, testRTMR1, testRTMR2))
 
@@ -94,6 +95,7 @@ func TestAttestTDXWithMatchingRegistersIssues(t *testing.T) {
 // The exact TDX-MRTD-ONLY attack shape: same TDVF (matching MRTD), different
 // guest kernel (RTMR[1] differs). Must be refused, not issued.
 func TestAttestTDXMatchingMRTDButWrongRegisterIsRefused(t *testing.T) {
+	t.Parallel()
 	otherKernel := strings.Repeat("ab", 48)
 	stub := mockapi.New(t)
 	stub.SetVerdict(tdxVerdict(t, testMRTD, otherKernel, testRTMR2))
@@ -107,6 +109,7 @@ func TestAttestTDXMatchingMRTDButWrongRegisterIsRefused(t *testing.T) {
 // A pinned register the verdict does not report is a refusal, not a pass — a
 // verifier that stopped reporting registers must not silently unpin them.
 func TestAttestTDXPinnedRegisterNotReportedIsRefused(t *testing.T) {
+	t.Parallel()
 	stub := mockapi.New(t)
 	stub.SetVerdict(mockapi.PassingVerdict(testMRTD)) // no platform_data at all
 
@@ -120,6 +123,7 @@ func TestAttestTDXPinnedRegisterNotReportedIsRefused(t *testing.T) {
 // TDVF firmware, so each is admitted on its own registers and no caller is
 // admitted on one image's kernel paired with the other's command line.
 func TestAttestTDXMatchesEachNodeImageWithItsOwnRegisters(t *testing.T) {
+	t.Parallel()
 	stub := mockapi.New(t)
 	h := newTestAttestHandler(t, stub.URL(), []remote.ImagePin{
 		tdxImagePin(t, "node", testMRTD, testRTMR1, testRTMR2),
@@ -150,6 +154,7 @@ func TestAttestTDXMatchesEachNodeImageWithItsOwnRegisters(t *testing.T) {
 // Registers are a TDX claim, so a caller submitting SNP evidence against a TDX
 // node image is refused rather than admitted on its launch digest alone.
 func TestAttestSNPEvidenceAgainstTDXImageIsRefused(t *testing.T) {
+	t.Parallel()
 	stub := newStubAttestationApi(t, testMRTD)
 
 	h := newTestAttestHandler(t, stub.URL(), []remote.ImagePin{tdxImagePin(t, "node", testMRTD, testRTMR1, testRTMR2)})

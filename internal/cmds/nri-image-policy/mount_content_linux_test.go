@@ -20,6 +20,7 @@ import (
 )
 
 func TestHostContentRequiresMeasuredRoot(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	if err := os.WriteFile(filepath.Join(root, "nvidia-smi"), []byte("reviewed executable bytes"), 0600); err != nil {
 		t.Fatal(err)
@@ -48,6 +49,7 @@ func TestHostContentRequiresMeasuredRoot(t *testing.T) {
 }
 
 func TestTransientDMError(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		err  error
 		want bool
@@ -94,6 +96,7 @@ func safeVerityTable(data []byte, device uint64) bool {
 }
 
 func TestVerityTableRejectionNamesCause(t *testing.T) {
+	t.Parallel()
 	_, err := verityTableRootHash(verityTableFixture(" 2 use_fec_from_device /dev/sda3"), 123)
 	if !errors.Is(err, errNotStrictVerity) || !strings.Contains(err.Error(), `unsupported verity option "use_fec_from_device"`) {
 		t.Fatalf("verityTableRootHash(fec) error = %v, want the unsupported option named", err)
@@ -101,6 +104,7 @@ func TestVerityTableRejectionNamesCause(t *testing.T) {
 }
 
 func TestProbeRecordsDeclaredRoot(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	for _, tc := range []struct {
 		cmdline  string
@@ -117,6 +121,7 @@ func TestProbeRecordsDeclaredRoot(t *testing.T) {
 }
 
 func TestVerityTableProof(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, options string
 		allowed       bool
@@ -185,6 +190,7 @@ func TestVerityTableProof(t *testing.T) {
 }
 
 func TestRootFileCannotTraverseSymlinks(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	if err := os.WriteFile(filepath.Join(root, "binary"), []byte("approved bytes"), 0600); err != nil {
 		t.Fatal(err)
@@ -211,6 +217,7 @@ func TestRootFileCannotTraverseSymlinks(t *testing.T) {
 }
 
 func TestRootFileNeverOpensSpecialFiles(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	if err := os.WriteFile(filepath.Join(root, "binary"), []byte("approved bytes"), 0600); err != nil {
 		t.Fatal(err)
@@ -244,6 +251,7 @@ func TestRootFileNeverOpensSpecialFiles(t *testing.T) {
 }
 
 func TestBootRootHash(t *testing.T) {
+	t.Parallel()
 	hash := strings.Repeat("b", 64)
 	for _, tc := range []struct{ cmdline, expected string }{
 		{"quiet roothash=" + hash + " ro", hash},
@@ -261,6 +269,7 @@ func TestBootRootHash(t *testing.T) {
 }
 
 func TestDMVerityMountedRootIntegration(t *testing.T) {
+	t.Parallel()
 	root, expected := os.Getenv("C8S_TEST_DM_VERITY_ROOT"), os.Getenv("C8S_TEST_DM_VERITY_HASH")
 	if root == "" {
 		t.Skip("requires private mount namespace and disposable dm-verity device")
@@ -315,6 +324,7 @@ func TestDMVerityMountedRootIntegration(t *testing.T) {
 }
 
 func TestMeasuredRootRetriesTransientFailures(t *testing.T) {
+	t.Parallel()
 	probes := []rootProbe{
 		{reason: "open /dev/mapper/control: too many open files", transient: true},
 		{device: 7},
@@ -338,6 +348,7 @@ func TestMeasuredRootRetriesTransientFailures(t *testing.T) {
 }
 
 func TestNullDeviceIsOnlyTheKernelNullDevice(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	file := filepath.Join(dir, "null")
 	if err := os.WriteFile(file, nil, 0600); err != nil {
@@ -358,6 +369,7 @@ func TestNullDeviceIsOnlyTheKernelNullDevice(t *testing.T) {
 }
 
 func TestMountObserverClassifiesTheNVIDIAVoidBindAsPlatform(t *testing.T) {
+	t.Parallel()
 	pod := &api.PodSandbox{Id: "sandbox-a", Uid: "pod-a"}
 	cdiOptions := []string{"ro", "nosuid", "nodev", "bind"}
 	for _, tc := range []struct {
@@ -387,6 +399,7 @@ func TestMountObserverClassifiesTheNVIDIAVoidBindAsPlatform(t *testing.T) {
 // Through StartContainer: an entry with an exit admits a GPU container with the
 // void bind, and grants the exit.
 func TestStartContainerGrantsExitsBesideTheNVIDIAVoidBind(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		options  []string

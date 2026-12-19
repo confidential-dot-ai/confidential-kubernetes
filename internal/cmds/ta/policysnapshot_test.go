@@ -45,6 +45,7 @@ func (s *countingStore) loadCount() int {
 }
 
 func TestPolicySnapshotCacheReusesUntilWritten(t *testing.T) {
+	t.Parallel()
 	store := &countingStore{inner: completeAPIStore(t)}
 	cache := &policySnapshotCache{}
 
@@ -85,6 +86,7 @@ func TestPolicySnapshotCacheReusesUntilWritten(t *testing.T) {
 // A store that cannot report a generation is never memoized: every issuance
 // loads, which is the old behaviour and still correct.
 func TestPolicySnapshotCacheSkipsStoreWithoutGeneration(t *testing.T) {
+	t.Parallel()
 	calls := 0
 	store := racedStore{first: completeAPIStore(t), later: completeAPIStore(t), calls: &calls}
 	cache := &policySnapshotCache{}
@@ -101,6 +103,7 @@ func TestPolicySnapshotCacheSkipsStoreWithoutGeneration(t *testing.T) {
 // Concurrent issuances must collapse onto one load per generation and must
 // never observe a snapshot whose version disagrees with its own document.
 func TestPolicySnapshotCacheConcurrent(t *testing.T) {
+	t.Parallel()
 	store := &countingStore{inner: completeAPIStore(t)}
 	cache := &policySnapshotCache{}
 

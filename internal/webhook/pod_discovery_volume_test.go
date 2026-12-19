@@ -8,6 +8,7 @@ import (
 )
 
 func TestDiscoveryVolumeValidationBoundaries(t *testing.T) {
+	t.Parallel()
 	disk := corev1.Volume{
 		Name:     "discovery",
 		EmptyDir: &corev1.EmptyDirVolumeSource{},

@@ -17,6 +17,7 @@ import (
 )
 
 func TestLoadConfigRefusesUnsafeInputs(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []string{"invalid-key", "wrong-curve", "unbound-ta-policy"} {
 		t.Run(kind, func(t *testing.T) {
 			cfg := fixtureConfig(t)
@@ -61,6 +62,7 @@ func TestLoadConfigRefusesUnsafeInputs(t *testing.T) {
 }
 
 func TestConfigurationBoundsAndDefaults(t *testing.T) {
+	t.Parallel()
 	for _, seconds := range []int64{-1, 0, 29, 30, 600, 86400, 86401} {
 		cfg := fixtureConfig(t)
 		cfg.VerificationTimeoutSeconds = seconds
@@ -96,6 +98,7 @@ func TestConfigurationBoundsAndDefaults(t *testing.T) {
 // The provider pins every pod CVM to the Trust Authority replica set's chain it names,
 // and refuses a pin that is not one.
 func TestTheProviderPinsPodsToTheCDSChain(t *testing.T) {
+	t.Parallel()
 	for chain, valid := range map[string]bool{"0:" + strings.Repeat("ab", 32): true, "not-a-pin": false} {
 		cfg := fixtureConfig(t)
 		cfg.CDSChain = chain
@@ -120,6 +123,7 @@ func TestTheProviderPinsPodsToTheCDSChain(t *testing.T) {
 // Every pod CVM's launch document carries the configured mirrors, and an
 // invalid mirror stops the provider.
 func TestTheProviderCarriesRegistryMirrorsIntoPodDocuments(t *testing.T) {
+	t.Parallel()
 	for endpoint, valid := range map[string]bool{"https://10.0.0.10:5000/v2/ghcr.io": true, "ftp://10.0.0.10:5000": false} {
 		cfg := fixtureConfig(t)
 		cfg.RegistryMirrors = []registrymirror.Mirror{{Registry: "ghcr.io", Endpoint: endpoint}}

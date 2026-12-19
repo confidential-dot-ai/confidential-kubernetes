@@ -171,6 +171,7 @@ func runCmdWithIn(verify localverify.VerifyFunc, stdin string, args ...string) (
 // instead of failing the handshake, then read the allowlist over the pinned
 // cert.
 func TestListThroughRouter(t *testing.T) {
+	t.Parallel()
 	measurement := bytes.Repeat([]byte{0x42}, armtls.SNPMeasurementSize)
 	lb, _ := routerServer(t, []byte("issuance-challenge"))
 
@@ -190,6 +191,7 @@ func TestListThroughRouter(t *testing.T) {
 // through a front door that closes every response: the live read and each
 // entry's write ride their own redial.
 func TestApplyThroughRouter(t *testing.T) {
+	t.Parallel()
 	measurement := bytes.Repeat([]byte{0x42}, armtls.SNPMeasurementSize)
 	lb, written := routerServer(t, []byte("issuance-challenge"))
 	keyPath := writeOperatorKey(t, t.TempDir())
@@ -215,6 +217,7 @@ func TestApplyThroughRouter(t *testing.T) {
 // TestListThroughRouterFailsClosed proves a front door whose discovery evidence
 // does not verify is rejected outright — no fallback, no allowlist read.
 func TestListThroughRouterFailsClosed(t *testing.T) {
+	t.Parallel()
 	pinned := bytes.Repeat([]byte{0x42}, armtls.SNPMeasurementSize)
 	reported := bytes.Repeat([]byte{0x01}, armtls.SNPMeasurementSize)
 	lb, _ := routerServer(t, []byte("issuance-challenge"))
@@ -307,6 +310,7 @@ func armtlsTAServer(t *testing.T) *httptest.Server {
 // cert in-process — the verifier must receive the embedded envelope and the
 // cert-key anchor — then reads the allowlist over the verified handshake.
 func TestListDirectARMTLS(t *testing.T) {
+	t.Parallel()
 	measurement := bytes.Repeat([]byte{0x42}, armtls.SNPMeasurementSize)
 	ta := armtlsTAServer(t)
 
@@ -340,6 +344,7 @@ func TestListDirectARMTLS(t *testing.T) {
 // TestListDirectARMTLSFailsClosed proves a serving cert whose evidence the
 // verifier rejects never serves a read: the handshake itself fails.
 func TestListDirectARMTLSFailsClosed(t *testing.T) {
+	t.Parallel()
 	pinned := bytes.Repeat([]byte{0x42}, armtls.SNPMeasurementSize)
 	reported := bytes.Repeat([]byte{0x01}, armtls.SNPMeasurementSize)
 	ta := armtlsTAServer(t)

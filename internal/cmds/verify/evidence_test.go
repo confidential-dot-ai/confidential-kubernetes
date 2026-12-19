@@ -46,6 +46,7 @@ func attestedTLSServer(t *testing.T, handler http.Handler) *httptest.Server {
 }
 
 func TestGatherFromARMTLSCert(t *testing.T) {
+	t.Parallel()
 	t.Run("attested serving cert", func(t *testing.T) {
 		srv := attestedTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
 		addr := strings.TrimPrefix(srv.URL, "https://")
@@ -85,6 +86,7 @@ func TestGatherFromARMTLSCert(t *testing.T) {
 }
 
 func TestEvidenceFromEndpointJSON_Malformed(t *testing.T) {
+	t.Parallel()
 	nonce := bytes.Repeat([]byte{0x07}, nonceSize)
 	report := bytes.Repeat([]byte{0x01}, 64)
 	sess := fakeSession(0x02)
@@ -125,6 +127,7 @@ func TestEvidenceFromEndpointJSON_Malformed(t *testing.T) {
 }
 
 func TestJoinAttestationURL(t *testing.T) {
+	t.Parallel()
 	got, err := joinAttestationURL("https://lb.example.com:443")
 	if err != nil {
 		t.Fatal(err)
@@ -139,12 +142,14 @@ func TestJoinAttestationURL(t *testing.T) {
 }
 
 func TestGatherFromEndpoint_BadBaseURL(t *testing.T) {
+	t.Parallel()
 	if _, err := gatherFromEndpoint(context.Background(), "https://\x7f", "", time.Second, testRoute); err == nil {
 		t.Fatal("unparseable base URL must fail before any dial")
 	}
 }
 
 func TestGatherFromFile(t *testing.T) {
+	t.Parallel()
 	t.Run("attested certificate PEM", func(t *testing.T) {
 		cert := attestedCert(t, "")
 		pemBytes := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw})
@@ -177,6 +182,7 @@ func TestGatherFromFile(t *testing.T) {
 }
 
 func TestEvidenceFromBareJSON_Errors(t *testing.T) {
+	t.Parallel()
 	if _, err := evidenceFromBareJSON([]byte("not json"), []byte{0x01}, "t"); err == nil {
 		t.Error("non-JSON must fail")
 	}

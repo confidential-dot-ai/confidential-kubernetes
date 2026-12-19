@@ -10,6 +10,7 @@ import (
 )
 
 func TestTunnelBudget(t *testing.T) {
+	t.Parallel()
 	limit := func(content string) string {
 		path := filepath.Join(t.TempDir(), "memory.max")
 		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
@@ -45,6 +46,7 @@ func TestTunnelBudget(t *testing.T) {
 }
 
 func TestQuantityFlagRejects(t *testing.T) {
+	t.Parallel()
 	for _, v := range []string{"", "lots", "0", "-1Gi", "1.5"} {
 		var q quantityFlag
 		if err := q.Set(v); err == nil {

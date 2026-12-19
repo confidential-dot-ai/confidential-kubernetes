@@ -25,6 +25,7 @@ import (
 // after the floor is raised past the launch build it reaches the new build
 // and refuses the old.
 func TestPodSecretsClientFollowsTheChainPins(t *testing.T) {
+	t.Parallel()
 	as := mockapi.New(t)
 	measA, measB := strings.Repeat("a1", 48), strings.Repeat("b2", 48)
 	pinsDoc := func(meas string) []byte {
@@ -107,6 +108,7 @@ func TestPodSecretsClientFollowsTheChainPins(t *testing.T) {
 // A connection the pod secrets client made under the launch pins carries no
 // request once the chain it followed accepts other builds.
 func TestPodSecretsClientLeavesAConnectionOfARetiredBuild(t *testing.T) {
+	t.Parallel()
 	as := mockapi.New(t)
 	measA, measB := strings.Repeat("a1", 48), strings.Repeat("b2", 48)
 	pinsDoc := func(meas string) []byte {

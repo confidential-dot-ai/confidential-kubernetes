@@ -52,6 +52,7 @@ func gpuContainer(env []string) *api.Container {
 }
 
 func TestCDIDuplicateEnvIsObservable(t *testing.T) {
+	t.Parallel()
 	obs := containerEnv(gpuContainer(cdiDuplicateEnv()))
 	if obs == nil {
 		t.Fatal("duplicate CDI env left the launch environment unobservable: exact policy can never admit a CUDA GPU workload")
@@ -62,6 +63,7 @@ func TestCDIDuplicateEnvIsObservable(t *testing.T) {
 }
 
 func TestCDIDuplicateEnvViaCRIDeviceField(t *testing.T) {
+	t.Parallel()
 	ctr := &api.Container{
 		Args:       []string{"/bin/server"},
 		Env:        cdiDuplicateEnv(),
@@ -75,6 +77,7 @@ func TestCDIDuplicateEnvViaCRIDeviceField(t *testing.T) {
 // The tolerance is scoped to CDI containers. Everywhere else a duplicate stays
 // unobservable, because nothing tells us which value the runtime would keep.
 func TestDuplicateEnvWithoutCDIStaysUnobservable(t *testing.T) {
+	t.Parallel()
 	ctr := &api.Container{Args: []string{"/bin/server"}, Env: []string{"MODE=unsafe", "MODE=production"}}
 	if containerEnv(ctr) != nil {
 		t.Error("a duplicate outside a CDI container must stay unobservable")
@@ -82,6 +85,7 @@ func TestDuplicateEnvWithoutCDIStaysUnobservable(t *testing.T) {
 }
 
 func TestCDIDuplicateEnvStillRejectsTampering(t *testing.T) {
+	t.Parallel()
 	tampered := append(cdiDuplicateEnv(), "LD_PRELOAD=/tmp/evil.so")
 	obs := containerEnv(gpuContainer(tampered))
 	if obs == nil {
@@ -93,6 +97,7 @@ func TestCDIDuplicateEnvStillRejectsTampering(t *testing.T) {
 }
 
 func TestMalformedEnvStaysUnobservableUnderCDI(t *testing.T) {
+	t.Parallel()
 	for _, bad := range [][]string{
 		{"PATH=/usr/bin", "NOEQUALS"},
 		{"PATH=/usr/bin", "=novalue"},
@@ -127,6 +132,7 @@ func envPolicyAdmits(p allowlist.EnvPolicy, obs *allowlist.EnvObservation) bool 
 
 // The image sets HOME and the pod sets it again to the same value: one variable.
 func TestSameValueDuplicateEnvWithoutCDIIsObservable(t *testing.T) {
+	t.Parallel()
 	ctr := &api.Container{Args: []string{"/bin/server"}, Env: []string{"HOME=/tmp", "PATH=/usr/bin", "HOME=/tmp"}}
 	if containerEnv(ctr) == nil {
 		t.Error("a name repeated with the same value must stay observable")

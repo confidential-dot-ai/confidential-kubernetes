@@ -31,11 +31,11 @@ const leaderThreadSandboxEnv = "C8S_LEADER_THREAD_SANDBOX"
 var leaderThreadSandbox = os.Getenv(leaderThreadSandboxEnv)
 
 // Locking the thread during package initialisation is what keeps main.main,
-// and so TestMain, on the leader thread.
+// and so TestMain, on the leader thread. In an ordinary test process it also
+// keeps tests off that thread, so none can leave it in a pod's namespace for
+// a parallel test reading /proc/self/ns/net.
 func init() {
-	if leaderThreadSandbox != "" {
-		runtime.LockOSThread()
-	}
+	runtime.LockOSThread()
 }
 
 func TestMain(m *testing.M) {

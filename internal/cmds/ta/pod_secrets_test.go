@@ -183,6 +183,7 @@ func TestPodSecretBrokeredToTheKMS(t *testing.T) {
 }
 
 func TestPodSecretRefusesADocumentOtherThanTheLeafs(t *testing.T) {
+	t.Parallel()
 	f := newPodSecretFixture(t)
 	digest := sha256.Sum256(f.doc)
 	w := f.ask(t, podLeaf(t, f.mesh, digest[:]), "agent-token", []byte(`{"client_key":"other"}`))
@@ -195,6 +196,7 @@ func TestPodSecretRefusesADocumentOtherThanTheLeafs(t *testing.T) {
 }
 
 func TestPodSecretNeedsAPodLeafWithAClientDocument(t *testing.T) {
+	t.Parallel()
 	f := newPodSecretFixture(t)
 	for name, leaf := range map[string]*x509.Certificate{
 		"no certificate":     nil,
@@ -212,6 +214,7 @@ func TestPodSecretNeedsAPodLeafWithAClientDocument(t *testing.T) {
 }
 
 func TestPodSecretRelaysTheKMSRefusal(t *testing.T) {
+	t.Parallel()
 	f := newPodSecretFixture(t)
 	f.kms.decide = func(secretbroker.Statement) (int, string) {
 		return http.StatusForbidden, "client key may not read agent-token"
@@ -225,6 +228,7 @@ func TestPodSecretRelaysTheKMSRefusal(t *testing.T) {
 }
 
 func TestPodSecretHoldsTheKMSToItsPinnedKey(t *testing.T) {
+	t.Parallel()
 	f := newPodSecretFixture(t)
 	cfg := f.kms.config()
 	cfg.TLSKey = sha256.Sum256([]byte("another key"))
@@ -238,6 +242,7 @@ func TestPodSecretHoldsTheKMSToItsPinnedKey(t *testing.T) {
 
 // A renewed mesh CA certificate gets a broker certificate issued under it.
 func TestBrokerChainFollowsTheMeshCA(t *testing.T) {
+	t.Parallel()
 	f := newPodSecretFixture(t)
 	_, first, err := f.handler.Broker.sign([]byte("{}"))
 	if err != nil {
@@ -258,6 +263,7 @@ func TestBrokerChainFollowsTheMeshCA(t *testing.T) {
 
 // A named pod leaf's workload reaches the KMS as the leaf states it.
 func TestPodSecretStatesTheLeafsWorkload(t *testing.T) {
+	t.Parallel()
 	f := newPodSecretFixture(t)
 	named, err := armtls.MarshalMatchedWorkloadExtension(&armtls.MatchedWorkload{Name: "agent", AllowlistVersion: "7", AllowlistDigest: bytes.Repeat([]byte{0xab}, 32)})
 	if err != nil {
@@ -298,6 +304,7 @@ func meshLeaf(t *testing.T, mesh *issuer.MeshCA, exts ...pkix.Extension) *x509.C
 }
 
 func TestPodSecretRefusesALeafItCannotAttribute(t *testing.T) {
+	t.Parallel()
 	f := newPodSecretFixture(t)
 	digest := sha256.Sum256(f.doc)
 	docExt, err := armtls.MarshalClientDocumentDigestExtension(digest[:])
@@ -321,6 +328,7 @@ func TestPodSecretRefusesALeafItCannotAttribute(t *testing.T) {
 }
 
 func TestPodSecretRejectsAnInvalidRequest(t *testing.T) {
+	t.Parallel()
 	f := newPodSecretFixture(t)
 	digest := sha256.Sum256(f.doc)
 	w := f.ask(t, podLeaf(t, f.mesh, digest[:]), "../agent-token", f.doc)
@@ -334,6 +342,7 @@ type failingReader struct{}
 func (failingReader) Read([]byte) (int, error) { return 0, errors.New("connection reset") }
 
 func TestDecodePodRequest(t *testing.T) {
+	t.Parallel()
 	req, err := decodePodRequest(strings.NewReader(`{"secret":"agent-token","client_document":"e30="}`))
 	if err != nil || req.Secret != "agent-token" || string(req.ClientDocument) != "{}" {
 		t.Fatalf("%+v %v", req, err)
@@ -359,6 +368,7 @@ type fixedMeshCA struct {
 func (m fixedMeshCA) Current() (issuer.CurrentCA, bool) { return m.current, m.issuing }
 
 func TestPodSecretUnavailableWithoutAnIssuingMeshCA(t *testing.T) {
+	t.Parallel()
 	f := newPodSecretFixture(t)
 	broker, err := newSecretBroker(fixedMeshCA{current: f.mesh.Current()})
 	if err != nil {
@@ -373,6 +383,7 @@ func TestPodSecretUnavailableWithoutAnIssuingMeshCA(t *testing.T) {
 }
 
 func TestBrokerSignFailsWithoutACAKey(t *testing.T) {
+	t.Parallel()
 	broker, err := newSecretBroker(fixedMeshCA{current: issuer.CurrentCA{CA: &issuer.CA{}}, issuing: true})
 	if err != nil {
 		t.Fatal(err)
@@ -383,6 +394,7 @@ func TestBrokerSignFailsWithoutACAKey(t *testing.T) {
 }
 
 func TestBrokerChainIsReusedUntilRenewal(t *testing.T) {
+	t.Parallel()
 	f := newPodSecretFixture(t)
 	_, first, err := f.handler.Broker.sign([]byte("{}"))
 	if err != nil {
@@ -398,6 +410,7 @@ func TestBrokerChainIsReusedUntilRenewal(t *testing.T) {
 }
 
 func TestKMSClientRelease(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		handler http.HandlerFunc
@@ -451,6 +464,7 @@ func TestKMSClientRelease(t *testing.T) {
 }
 
 func TestKMSClientRejectsAMalformedURL(t *testing.T) {
+	t.Parallel()
 	client := newKMSClient(&taconfig.KMS{URL: "https://kms\x7f"})
 	if _, err := client.Release(t.Context(), secretbroker.ReleaseRequest{}); err == nil || !strings.Contains(err.Error(), "invalid control character") {
 		t.Fatalf("got %v", err)
@@ -458,6 +472,7 @@ func TestKMSClientRejectsAMalformedURL(t *testing.T) {
 }
 
 func TestKMSCertificateMustBeCurrent(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	cert := &x509.Certificate{NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour)}
 	if err := checkValidity(cert, now); err != nil {
@@ -471,6 +486,7 @@ func TestKMSCertificateMustBeCurrent(t *testing.T) {
 }
 
 func TestKMSCertificateValiditySkew(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	withinSkew := &x509.Certificate{
 		NotBefore: now.Add(certutil.LeafValiditySkew / 2),

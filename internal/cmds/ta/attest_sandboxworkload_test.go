@@ -97,6 +97,7 @@ func workloadEntry(t *testing.T, initDigests, mainDigests []string) pkgallowlist
 // requester sent no image list: everything checked here came from the inventory
 // the token named.
 func TestAttest_SandboxWorkload_AllowsFloorOnlySandbox(t *testing.T) {
+	t.Parallel()
 	stub := newStubAttestationApi(t, testLaunchDigest)
 	h, signer := newSandboxTestEnv(t, stub.URL())
 	h.AllowlistStore = anyArgvStore(wlDigestA, wlDigestB)
@@ -123,6 +124,7 @@ func wantWorkloadRefusal(t *testing.T, w *httptest.ResponseRecorder) {
 // issuance — the gate now runs on every token-bearing request, including the
 // first one, where a self-reported claim used to be empty.
 func TestAttest_SandboxWorkload_RejectsUnallowlistedImage(t *testing.T) {
+	t.Parallel()
 	stub := newStubAttestationApi(t, testLaunchDigest)
 	h, signer := newSandboxTestEnv(t, stub.URL())
 	h.AllowlistStore = anyArgvStore(wlDigestA)
@@ -137,6 +139,7 @@ func TestAttest_SandboxWorkload_RejectsUnallowlistedImage(t *testing.T) {
 // An inventory that does not know the sandbox is fail-closed: Trust Authority cannot
 // establish what the pod runs, which is exactly when it must not issue.
 func TestAttest_SandboxWorkload_UnreachableInventoryFailsClosed(t *testing.T) {
+	t.Parallel()
 	stub := newStubAttestationApi(t, testLaunchDigest)
 	h, signer := newSandboxTestEnv(t, stub.URL())
 	h.AllowlistStore = anyArgvStore(wlDigestA)
@@ -152,6 +155,7 @@ func TestAttest_SandboxWorkload_UnreachableInventoryFailsClosed(t *testing.T) {
 // not "nothing to check": looping over it would pass the gate vacuously, and a
 // sandbox always runs at least the sidecar that is asking.
 func TestAttest_SandboxWorkload_EmptySandboxFailsClosed(t *testing.T) {
+	t.Parallel()
 	stub := newStubAttestationApi(t, testLaunchDigest)
 	h, signer := newSandboxTestEnv(t, stub.URL())
 	h.AllowlistStore = anyArgvStore(wlDigestA)
@@ -166,6 +170,7 @@ func TestAttest_SandboxWorkload_EmptySandboxFailsClosed(t *testing.T) {
 // Without a store or a callback client Trust Authority cannot check what the sandbox runs,
 // so a token-bearing request is refused rather than issued unchecked.
 func TestAttest_SandboxWorkload_RejectsWhenGateUnwired(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		wire func(h *AttestHandler)
@@ -192,6 +197,7 @@ func TestAttest_SandboxWorkload_RejectsWhenGateUnwired(t *testing.T) {
 // deny ordinary states, and permanently so once completed init containers are
 // reaped (the running set never equals init+main again).
 func TestAttest_SandboxWorkload_PartialLifecycleStatesIssue(t *testing.T) {
+	t.Parallel()
 	store := fakeStore{
 		anyArgv: map[string]bool{wlDigestC: true}, // the injected c8s-cert sidecar
 		workloads: map[string]pkgallowlist.Workload{
@@ -228,6 +234,7 @@ func TestAttest_SandboxWorkload_PartialLifecycleStatesIssue(t *testing.T) {
 // Relaxing the whole-set match must not relax membership: an image no entry
 // admits still blocks issuance, in every lifecycle state.
 func TestAttest_SandboxWorkload_MembershipStillBitesMidLifecycle(t *testing.T) {
+	t.Parallel()
 	store := fakeStore{
 		anyArgv:   map[string]bool{wlDigestC: true},
 		workloads: map[string]pkgallowlist.Workload{"api": workloadEntry(t, []string{wlDigestA}, nil)},
@@ -246,6 +253,7 @@ func TestAttest_SandboxWorkload_MembershipStillBitesMidLifecycle(t *testing.T) {
 // A request with no sandbox token is issued without a sandbox ID and without
 // the workload gate: it gets a leaf no workload authorizer will accept.
 func TestAttest_SandboxWorkload_NoTokenSkipsGate(t *testing.T) {
+	t.Parallel()
 	stub := newStubAttestationApi(t, testLaunchDigest)
 	h, _ := newSandboxTestEnv(t, stub.URL())
 	h.AllowlistStore = anyArgvStore() // admits nothing
@@ -263,6 +271,7 @@ func TestAttest_SandboxWorkload_NoTokenSkipsGate(t *testing.T) {
 // with no pin the handler admits no caller, so a request that would otherwise
 // be issued is denied.
 func TestAttest_SandboxWorkload_UnpinnedNodeImagesDenied(t *testing.T) {
+	t.Parallel()
 	stub := newStubAttestationApi(t, testLaunchDigest)
 	h, signer := newSandboxTestEnv(t, stub.URL())
 	h.Images = fixedImages(nil)
@@ -290,6 +299,7 @@ func (errStore) LoadAll() (*pkgallowlist.Allowlist, string, error) {
 // membership gate and the stamp both depend on that snapshot, so losing it has
 // to fail issuance rather than silently downgrade to no workload.
 func TestResolveSandboxWorkload_FailsClosedOnStoreError(t *testing.T) {
+	t.Parallel()
 	h := AttestHandler{
 		AllowlistStore: errStore{},
 		SandboxDigests: fakeDigests{digests: map[string][]string{testSandboxID: {wlDigestA}}},

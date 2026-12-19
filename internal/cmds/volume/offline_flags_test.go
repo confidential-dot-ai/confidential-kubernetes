@@ -23,6 +23,7 @@ var ignoredFlagArgs = []string{
 // Each run stops at the volume name check, which runs only once every flag
 // has parsed.
 func TestNodeSubcommandsAcceptTheVolumeFlags(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	for _, subcommand := range [][]string{
 		{"attach", "Not_A_Label", "--image", "/nonexistent", "--config-root", root},
@@ -49,6 +50,7 @@ func TestNodeSubcommandsAcceptTheVolumeFlags(t *testing.T) {
 // The subcommands share one tree, so a help that changes what a later help
 // shows fails here.
 func TestHelpListsOnlyTheVolumeFlagsASubcommandReads(t *testing.T) {
+	t.Parallel()
 	flags := []string{"--ta-url", "--ta-image-policy-file", "--timeout", "--operator-key", "--insecure"}
 	tree := newCmd(nil)
 	for _, tc := range []struct {

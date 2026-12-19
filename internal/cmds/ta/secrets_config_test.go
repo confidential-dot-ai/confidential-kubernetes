@@ -48,6 +48,7 @@ func mustAtoi(t *testing.T, s string) int {
 
 // The store the handlers share carries each flag to the bound it names.
 func TestNewSecretsStoreCarriesEachBound(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := newSecretsStore(config{
 		secretsMaxPaths:            3,
@@ -116,6 +117,7 @@ func testInventoryHosts(t *testing.T) workloadclaims.CIDRHosts {
 // A fully-configured Trust Authority serves /secrets with no flag to turn it on: release is
 // gated on an allowlist entry carrying a grant, not on configuration.
 func TestSecretsEnabledWhenSandboxIdentityWorks(t *testing.T) {
+	t.Parallel()
 	enabled, why := secretsEnabled(pinnedNodeImages(), testInventoryHosts(t))
 	if !enabled {
 		t.Fatalf("secrets not served on a fully configured Trust Authority: %s", why)
@@ -125,6 +127,7 @@ func TestSecretsEnabledWhenSandboxIdentityWorks(t *testing.T) {
 // Each of these leaves Trust Authority unable to establish what a sandbox runs, so it must
 // not answer at all rather than answer badly.
 func TestSecretsDisabledWhenItCannotAnswer(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		images []remote.ImagePin
@@ -147,6 +150,7 @@ func TestSecretsDisabledWhenItCannotAnswer(t *testing.T) {
 }
 
 func TestSecretsSizingMustBePositive(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		flag string
 		brk  func(*config)
@@ -174,6 +178,7 @@ func TestSecretsSizingMustBePositive(t *testing.T) {
 }
 
 func TestSecretsQuotaMustStayBelowTheCeiling(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		quota func(ceiling int) int
@@ -203,6 +208,7 @@ func TestSecretsQuotaMustStayBelowTheCeiling(t *testing.T) {
 // Generate always mints GeneratedValueBytes, so a smaller cap turns every
 // workload's first POST into a 500 rather than refusing at startup.
 func TestSecretsValueBoundHoldsAGeneratedValue(t *testing.T) {
+	t.Parallel()
 	cfg := secretsSizingConfig()
 	cfg.secretsMaxValueBytes = secrets.GeneratedValueBytes - 1
 	err := validateSecretsConfig(cfg)

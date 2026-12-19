@@ -21,6 +21,7 @@ import (
 )
 
 func TestEnforcesFSVerity(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		fsType uint32
@@ -42,6 +43,7 @@ func TestEnforcesFSVerity(t *testing.T) {
 }
 
 func TestOpenVerityFileRefusesUnsafeTargets(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "binary"), []byte("operator bytes"), 0600); err != nil {
 		t.Fatal(err)
@@ -100,6 +102,7 @@ func TestOpenVerityFileRefusesUnsafeTargets(t *testing.T) {
 }
 
 func TestContainerFileDigestRefusesOtherProcesses(t *testing.T) {
+	t.Parallel()
 	exited := exec.Command("true")
 	if err := exited.Run(); err != nil {
 		t.Skipf("cannot run true: %v", err)
@@ -132,6 +135,7 @@ func randomContainerID(t *testing.T) string {
 // container-like root, its own cgroup and a chroot holding a read-only bind of
 // a verity file, and measures the file through that process.
 func TestFSVerityContainerRootIntegration(t *testing.T) {
+	t.Parallel()
 	dir := os.Getenv("C8S_TEST_FS_VERITY_DIR")
 	if dir == "" {
 		t.Skip("requires root, a private mount namespace and verity-enabled ext4")

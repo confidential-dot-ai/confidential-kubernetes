@@ -43,6 +43,7 @@ import (
 )
 
 func TestCompilePattern(t *testing.T) {
+	t.Parallel()
 	t.Run("empty returns nil", func(t *testing.T) {
 		re, err := compilePattern("--x", "")
 		if err != nil {
@@ -71,6 +72,7 @@ func TestCompilePattern(t *testing.T) {
 }
 
 func TestNormalizeHTTPServerConfig_FillsZeroDefaults(t *testing.T) {
+	t.Parallel()
 	got := normalizeHTTPServerConfig(config{})
 	if got.readTimeout != defaultHTTPReadTimeout {
 		t.Errorf("readTimeout = %v, want %v", got.readTimeout, defaultHTTPReadTimeout)
@@ -90,6 +92,7 @@ func TestNormalizeHTTPServerConfig_FillsZeroDefaults(t *testing.T) {
 }
 
 func TestNormalizeHTTPServerConfig_PreservesNonZero(t *testing.T) {
+	t.Parallel()
 	in := config{
 		readTimeout:       time.Second,
 		readHeaderTimeout: 2 * time.Second,
@@ -799,6 +802,7 @@ func TestRun_ARMTLSServesPublishedDocumentsToCertlessClients(t *testing.T) {
 // pastHalfLife is the renewal trigger: half the certificate's lifetime,
 // leaving the rest of it for renewal to keep retrying in.
 func TestPastHalfLife(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	window := func(start, end time.Duration) *x509.Certificate {
 		return &x509.Certificate{
@@ -956,6 +960,7 @@ func TestRun_SecretsOperatorTokenSpendsOnce(t *testing.T) {
 // A due renewal replaces the published certificate, which is what /ca and
 // every issuance then answer with.
 func TestRenewMeshCAWhenDueRepublishesTheCertificate(t *testing.T) {
+	t.Parallel()
 	mesh, err := issuer.NewMeshCA("test ca", 2*time.Millisecond)
 	if err != nil {
 		t.Fatalf("mesh ca: %v", err)
@@ -977,6 +982,7 @@ func TestRenewMeshCAWhenDueRepublishesTheCertificate(t *testing.T) {
 
 // Cancelling the context stops the loop.
 func TestRenewMeshCAWhenDueStopsOnContextCancel(t *testing.T) {
+	t.Parallel()
 	mesh, err := issuer.NewMeshCA("test ca", 2*time.Millisecond)
 	if err != nil {
 		t.Fatalf("mesh ca: %v", err)
@@ -998,6 +1004,7 @@ func TestRenewMeshCAWhenDueStopsOnContextCancel(t *testing.T) {
 }
 
 func TestCAKeyIDSurvivesARenewal(t *testing.T) {
+	t.Parallel()
 	mesh, err := issuer.NewMeshCA("test ca", time.Hour)
 	if err != nil {
 		t.Fatalf("mesh ca: %v", err)

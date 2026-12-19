@@ -13,6 +13,7 @@ import (
 // The policy must survive Pins conversion and the complete certificate
 // verification path, not just the standalone claims checker.
 func TestVerifyCertRequiresServerLaunchKey(t *testing.T) {
+	t.Parallel()
 	_, att, cert := testAttestedCert(t, nil)
 	digest := att.Report[0x90:0xc0]
 	server, agent := []byte("server key"), []byte("agent key")

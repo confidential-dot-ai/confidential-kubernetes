@@ -16,6 +16,7 @@ import (
 )
 
 func TestCloudResponseIdentityAndCardinalityContract(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []string{"create-empty", "create-many", "find-many", "find-page", "find-error", "get-valid", "get-not-found", "get-invalid-json", "delete-error", "delete-accepted", "delete-bare-404", "delete-html-404", "problem-code-redaction"} {
 		t.Run(kind, func(t *testing.T) {
 			body := `{"items":[{"id":"i-one"}]}`
@@ -106,6 +107,7 @@ func TestCloudResponseIdentityAndCardinalityContract(t *testing.T) {
 }
 
 func TestNodeRegistrationAdoptsOnlyItsOwnNode(t *testing.T) {
+	t.Parallel()
 	cfg := fixtureConfig(t)
 	want := nodeObject(cfg)
 	kube := kubefake.NewClientset()

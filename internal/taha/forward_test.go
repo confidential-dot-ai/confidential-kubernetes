@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"k8s.io/apimachinery/pkg/runtime"
@@ -80,27 +81,30 @@ func TestKubeReseedCreatesOnlyMissingEntries(t *testing.T) {
 // backoff, not on every read, and once it takes writes the replica catches
 // it up.
 func TestWriteForwardBacksOff(t *testing.T) {
-	s := newSet(t, 1)
-	s.bootstrap()
-	s.write(0)
-	st := &refusingStore{Store: NewMemory()}
-	s.node(0).setStore(st)
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		_, _ = s.serves(0)
-		time.Sleep(T / 10)
-	}
-	// Without a backoff: one attempt per gossip tick (T/2) and per read.
-	if got := st.puts.Load(); got > 6 {
-		t.Fatalf("%d puts refused in 2 s", got)
-	}
-	st.allow.Store(1 << 30)
-	s.waitFor("the store written forward", func() bool { raw, _ := st.GetHead(context.Background()); return raw != nil })
+	synctest.Test(t, func(t *testing.T) {
+		s := newSet(t, 1)
+		s.bootstrap()
+		s.write(0)
+		st := &refusingStore{Store: NewMemory()}
+		s.node(0).setStore(st)
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			_, _ = s.serves(0)
+			time.Sleep(T / 10)
+		}
+		// Without a backoff: one attempt per gossip tick (T/2) and per read.
+		if got := st.puts.Load(); got > 6 {
+			t.Fatalf("%d puts refused in 2 s", got)
+		}
+		st.allow.Store(1 << 30)
+		s.waitFor("the store written forward", func() bool { raw, _ := st.GetHead(context.Background()); return raw != nil })
+	})
 }
 
 // A write-forward cut short keeps what it wrote: the store's head moves
 // after every full batch, to an entry whose whole chain the store holds.
 func TestForwardKeepsFullBatches(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	entries := make([]cdschain.Entry, 2*forwardBatch+forwardBatch/2)
 	for i := range entries {

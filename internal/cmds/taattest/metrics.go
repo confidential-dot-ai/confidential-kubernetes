@@ -37,6 +37,7 @@ const (
 	refusedMalformed
 	refusedUnknownSession
 	refusedRoutesUnavailable
+	refusedBindingUnavailable
 	refusedReplayed
 	refusedExpired
 	refusedClockSkew
@@ -60,6 +61,7 @@ var refusalNames = [refusalCount]string{
 	"malformed_request",
 	"unknown_session",
 	"routes_unavailable",
+	"binding_unavailable",
 	"request_replayed",
 	"request_expired",
 	"clock_skew",

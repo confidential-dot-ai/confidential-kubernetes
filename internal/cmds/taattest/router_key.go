@@ -11,6 +11,7 @@ import (
 	"golang.org/x/time/rate"
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/routing"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/server"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/overenc"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/types"
 )
@@ -152,6 +153,21 @@ func (s *Server) serveKeyTunnel(w http.ResponseWriter, r *http.Request, client s
 	if _, ok := s.admitRoutes(w, refuseUnread); !ok {
 		s.metrics.refuse(pathRouterKey, refusedRoutesUnavailable)
 		return
+	}
+	if s.cfg.ExpectedWorkload != "" {
+		identity, err := s.meshIdentity()
+		if err != nil {
+			s.metrics.refuse(pathRouterKey, refusedBindingUnavailable)
+			s.log.Warn("mesh identity unavailable; refusing key request", "error_class", server.ErrorClass(err))
+			writeErr(w, http.StatusServiceUnavailable, types.ErrorCodeBindingUnavailable, "mesh identity unavailable")
+			return
+		}
+		if _, reason, detail := s.checkExpectedWorkload(identity.leaf); reason != "" {
+			s.metrics.refuse(pathRouterKey, refusedBindingUnavailable)
+			s.log.Warn("mesh identity stamp check refused key request", append([]any{"reason", reason}, detail...)...)
+			writeErr(w, http.StatusServiceUnavailable, types.ErrorCodeBindingUnavailable, reason)
+			return
+		}
 	}
 	rc, release, ok := s.admitTunnel(w, r, client, pathRouterKey)
 	if !ok {

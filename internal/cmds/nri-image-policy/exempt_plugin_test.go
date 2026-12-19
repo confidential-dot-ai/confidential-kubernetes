@@ -41,6 +41,7 @@ func exemptPlugin(t *testing.T, repositories ExemptRepositories, namespaces ...s
 // A non-base image an exempt namespace's repository set names is admitted
 // there, at any digest: the provider rotates its add-on images.
 func TestExempt_ConfiguredRepositoryAdmits(t *testing.T) {
+	t.Parallel()
 	p := exemptPlugin(t, ExemptRepositories{"kube-system": {"mcr.microsoft.com/oss/kubernetes/"}}, "kube-system")
 	p.SetReady()
 
@@ -53,6 +54,7 @@ func TestExempt_ConfiguredRepositoryAdmits(t *testing.T) {
 
 // A non-base image outside the set is denied in the exempt namespace.
 func TestExempt_UnconfiguredRepositoryDeniedInExemptNamespace(t *testing.T) {
+	t.Parallel()
 	p := exemptPlugin(t, ExemptRepositories{"kube-system": {"mcr.microsoft.com/oss/kubernetes/"}}, "kube-system")
 	p.SetReady()
 
@@ -66,6 +68,7 @@ func TestExempt_UnconfiguredRepositoryDeniedInExemptNamespace(t *testing.T) {
 // A tag the node resolves to no digest is admitted under its prefix: that is
 // what a provider image pre-loaded in the node image reports.
 func TestExempt_UnresolvableTagAdmitsUnderItsPrefix(t *testing.T) {
+	t.Parallel()
 	p := exemptPlugin(t, ExemptRepositories{"kube-system": {"mcr.microsoft.com/oss/kubernetes/"}}, "kube-system")
 	p.SetReady()
 	p.containerd = &fakeContainerd{resolve: func(context.Context, string) (string, error) {
@@ -87,6 +90,7 @@ func TestExempt_UnresolvableTagAdmitsUnderItsPrefix(t *testing.T) {
 // The set is namespace-scoped: a repository kube-system admits does not admit
 // the same image in a tenant namespace.
 func TestExempt_ConfiguredRepositoryNotAdmittedInTenantNamespace(t *testing.T) {
+	t.Parallel()
 	p := exemptPlugin(t, ExemptRepositories{"kube-system": {"mcr.microsoft.com/oss/kubernetes/"}}, "kube-system")
 	p.SetReady()
 
@@ -100,6 +104,7 @@ func TestExempt_ConfiguredRepositoryNotAdmittedInTenantNamespace(t *testing.T) {
 // A running container in an exempt namespace the set does not name is denied at
 // create but never killed: stopping a platform container can cut the node.
 func TestExempt_CheckExistingDoesNotKillExemptNamespace(t *testing.T) {
+	t.Parallel()
 	p := exemptPlugin(t, ExemptRepositories{"kube-system": {"mcr.microsoft.com/oss/kubernetes/"}}, "kube-system")
 	p.SetReady()
 
@@ -115,6 +120,7 @@ func TestExempt_CheckExistingDoesNotKillExemptNamespace(t *testing.T) {
 // A reboot gates every container on the plugin, so Synchronize sees an empty
 // node and the config alone says what the namespace admits.
 func TestExempt_RebootAdmitsFromConfig(t *testing.T) {
+	t.Parallel()
 	p := exemptPlugin(t, ExemptRepositories{"kube-system": {"mcr.microsoft.com/containernetworking/"}}, "kube-system")
 	p.SetReady()
 	if _, err := p.Synchronize(context.Background(), nil, nil); err != nil {
@@ -135,6 +141,7 @@ func TestExempt_RebootAdmitsFromConfig(t *testing.T) {
 // Without exempt namespaces the plugin is unchanged: a non-base image in
 // kube-system is killed by enforce_existing.
 func TestExempt_NoExemptNamespacesIsNoop(t *testing.T) {
+	t.Parallel()
 	p := exemptPlugin(t, nil) // no namespaces
 	p.SetReady()
 

@@ -91,6 +91,8 @@ func above(builds []cdschain.Build, floor string) []cdschain.Build {
 	})
 }
 
+var retrySleepBase = 100 * time.Millisecond
+
 // writeBuilds writes the accepted set next(current). A set that a majority
 // of the members' running builds are not in is refused without force (U2):
 // the set then serves nothing until replacements join. A write another
@@ -123,7 +125,7 @@ func (o *options) writeBuilds(ctx context.Context, out io.Writer, force bool, ne
 		head, err := w.append(ctx, state, cdschain.TypeAccepted, cdschain.Accepted{Accepted: builds})
 		if errors.Is(err, errHeadMoved) && time.Now().Before(deadline) {
 			// Jittered, so two commands racing each other drift apart.
-			time.Sleep(min(time.Duration(attempt)*100*time.Millisecond, time.Second) + rand.N(100*time.Millisecond))
+			time.Sleep(min(time.Duration(attempt)*retrySleepBase, 10*retrySleepBase) + rand.N(retrySleepBase))
 			continue
 		}
 		if err != nil {

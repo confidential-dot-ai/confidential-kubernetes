@@ -110,6 +110,7 @@ func injectedSocketMount(c *api.Container) {
 }
 
 func TestSandboxViolations(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name       string
 		pod        func(*api.PodSandbox)
@@ -479,6 +480,7 @@ func tcbAllowlist(digest string, pinned bool) *allowlist.Allowlist {
 }
 
 func TestCheckSandboxModes(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name        string
 		sandbox     sandboxMode
@@ -550,6 +552,7 @@ func TestCheckSandboxModes(t *testing.T) {
 // An open entry still admits its image, so a pod with the node's root
 // mounted, or only its network, is refused for the sandbox, not for the image.
 func TestNodeTCBExemptsOnlyPinnedStaticLaunches(t *testing.T) {
+	t.Parallel()
 	open := allowlist.Container{
 		Command: allowlist.ArgvPolicy{Policy: allowlist.PolicyAny},
 		Args:    allowlist.ArgvPolicy{Policy: allowlist.PolicyAny},
@@ -642,6 +645,7 @@ func TestNodeTCBExemptsOnlyPinnedStaticLaunches(t *testing.T) {
 }
 
 func TestSandboxConfigValidation(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name    string
 		yaml    string
@@ -693,6 +697,7 @@ func TestSandboxConfigValidation(t *testing.T) {
 // persisted one — the final phase — and not at CreateContainer, which precedes
 // the other plugins' adjustments.
 func TestSandboxRunsOnlyInTheFinalPhase(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name  string
 		phase launchPhase
@@ -722,6 +727,7 @@ func TestSandboxRunsOnlyInTheFinalPhase(t *testing.T) {
 // namespace's exempt set names the image's repository: the set admits an
 // image, not host privilege.
 func TestSandboxDenialIsNotNamespaceExempt(t *testing.T) {
+	t.Parallel()
 	p := exemptPlugin(t, ExemptRepositories{"kube-system": {"docker.io/library/"}}, "kube-system")
 	p.cfg.Policy.Sandbox = SandboxEnforce
 
@@ -741,6 +747,7 @@ func (nodeRootGrant) grants(m allowlist.ObservedMount) bool {
 }
 
 func TestVerifiedFileBindIsNotHostBind(t *testing.T) {
+	t.Parallel()
 	const source = "/usr/bin/nvidia-smi"
 	const destination = "/usr/bin/nvidia-smi"
 	verified := allowlist.ObservedMount{Source: source, Destination: destination, ReadOnly: true, Provenance: allowlist.ProvenanceNodeRoot}
@@ -869,6 +876,7 @@ func TestHostBindNeedsAPinnedDeclarationNamingIt(t *testing.T) {
 }
 
 func TestHostBindWithoutAnAllowlistSkipsDigestLookup(t *testing.T) {
+	t.Parallel()
 	cfg := &config{Policy: policyConfig{Mode: ModeFailClosed, Sandbox: SandboxEnforce}}
 	p, _ := newCachedPlugin(cfg, workloadAllowlist(t, pushDigestA, pushDigestB, []string{"/bin/app"}))
 	pod := sandboxedPod()
@@ -883,6 +891,7 @@ func TestHostBindWithoutAnAllowlistSkipsDigestLookup(t *testing.T) {
 }
 
 func TestValidationWithoutAnAllowlistSkipsDigestLookup(t *testing.T) {
+	t.Parallel()
 	cfg := &config{Policy: policyConfig{Mode: ModeFailClosed, Sandbox: SandboxEnforce}}
 	p, _ := newCachedPlugin(cfg, workloadAllowlist(t, pushDigestA, pushDigestB, []string{"/bin/app"}))
 	pod := sandboxedPod()
@@ -899,6 +908,7 @@ func TestValidationWithoutAnAllowlistSkipsDigestLookup(t *testing.T) {
 // With no allowlist, admission resolves nothing, and the host-port and
 // capability checks after it still share one lookup.
 func TestPrivilegeChecksShareOneLookup(t *testing.T) {
+	t.Parallel()
 	cfg := &config{Policy: policyConfig{Mode: ModeFailClosed, Sandbox: SandboxAudit}}
 	p, _ := newCachedPlugin(cfg, &allowlist.Allowlist{Schema: allowlist.Schema})
 	digests := []string{pushDigestB, pushDigestA}
@@ -935,6 +945,7 @@ func TestPrivilegeChecksShareOneLookup(t *testing.T) {
 // resolves the tag, after the check took its snapshot: every grant must judge
 // the digest and snapshot admission judged.
 func TestSandboxJudgesAdmissionSnapshot(t *testing.T) {
+	t.Parallel()
 	const source = "/usr/bin/nvidia-smi"
 	const imageRef = "registry/repo:tag"
 	base := anyAllowlist(map[string]string{pushDigestB: "tool"})
@@ -1027,6 +1038,7 @@ func TestSandboxJudgesAdmissionSnapshot(t *testing.T) {
 }
 
 func TestGrantsBindMatchesEvidenceBySourceAndDestination(t *testing.T) {
+	t.Parallel()
 	const source = "/usr/bin/nvidia-smi"
 	pod := sandboxedPod()
 	ctr := sandboxedContainer()
@@ -1049,6 +1061,7 @@ func TestGrantsBindMatchesEvidenceBySourceAndDestination(t *testing.T) {
 // A pod CVM refuses a container that runs without a seccomp filter; a
 // node judges that under its own TCB rules and observes it only.
 func TestPodRoleRefusesUnfilteredSeccomp(t *testing.T) {
+	t.Parallel()
 	for _, tt := range []struct {
 		name    string
 		seccomp *api.LinuxSeccomp
@@ -1076,6 +1089,7 @@ func TestPodRoleRefusesUnfilteredSeccomp(t *testing.T) {
 // source sits under the pod's directory, and neither an open entry nor a data
 // rule hands it to the launch.
 func TestForeignBackedSubpathIsAHostBind(t *testing.T) {
+	t.Parallel()
 	podDir := kubeletRoot + "/pods/" + testPodUID
 	subpath := podDir + "/volume-subpaths/h/app/0"
 	foreign := &api.Mount{Type: "bind", Source: subpath, Destination: "/mnt/c8s-data/sub", Options: []string{"rbind", "rw"}}

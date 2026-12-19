@@ -45,6 +45,7 @@ func operatorPubPEM(t *testing.T) ([]byte, string) {
 }
 
 func TestFetchOperatorKeyFingerprints(t *testing.T) {
+	t.Parallel()
 	pubPEM, wantFP := operatorPubPEM(t)
 	base, certSHA := startKeysTLSServer(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/operator-keys" {
@@ -82,6 +83,7 @@ func TestFetchOperatorKeyFingerprints(t *testing.T) {
 // server presenting a different cert than the one whose attestation was
 // verified must be rejected, so a MITM on the key fetch cannot inject keys.
 func TestFetchOperatorKeysRejectsCertMismatch(t *testing.T) {
+	t.Parallel()
 	pubPEM, _ := operatorPubPEM(t)
 	base, _ := startKeysTLSServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.Write(pubPEM)
@@ -96,6 +98,7 @@ func TestFetchOperatorKeysRejectsCertMismatch(t *testing.T) {
 
 // A response of exactly operatorauth.MaxPublishedKeysBytes is within the cap and must parse.
 func TestFetchOperatorKeysExactCapAccepted(t *testing.T) {
+	t.Parallel()
 	pubPEM, wantFP := operatorPubPEM(t)
 	if len(pubPEM) > operatorauth.MaxPublishedKeysBytes {
 		t.Fatalf("fixture PEM larger than the cap (%d bytes)", len(pubPEM))
@@ -115,6 +118,7 @@ func TestFetchOperatorKeysExactCapAccepted(t *testing.T) {
 }
 
 func TestFetchOperatorKeys404MeansDisabled(t *testing.T) {
+	t.Parallel()
 	base, certSHA := startKeysTLSServer(t, func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "no operator keys configured", http.StatusNotFound)
 	})
@@ -133,6 +137,7 @@ func TestFetchOperatorKeys404MeansDisabled(t *testing.T) {
 }
 
 func TestGatherOperatorKeys(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 
 	t.Run("skipped for non-ta kinds and file targets", func(t *testing.T) {
@@ -200,6 +205,7 @@ func TestGatherOperatorKeys(t *testing.T) {
 }
 
 func TestFetchOperatorKeyFingerprints_Errors(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 
 	t.Run("no attested cert pin", func(t *testing.T) {

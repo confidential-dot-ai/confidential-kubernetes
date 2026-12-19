@@ -134,6 +134,7 @@ func meshCA(t *testing.T, parentKey *ecdsa.PrivateKey, parent *x509.Certificate,
 // A mesh peer is authenticated by its chain and the instance it names, and by
 // nothing else: no evidence can stand in for a chain that does not verify.
 func TestChainVerifyPeerCallback(t *testing.T) {
+	t.Parallel()
 	caKey, caCert := generateCACert(t)
 	foreignKey, foreignCert := generateCACert(t)
 	_, _, attested := testAttestedCert(t, nil)
@@ -237,6 +238,7 @@ func TestChainVerifyPeerCallback(t *testing.T) {
 }
 
 func TestMeshTLSConfigShape(t *testing.T) {
+	t.Parallel()
 	provider := &mockProvider{
 		cert: generateSimpleCert(t),
 		ttl:  time.Hour,
@@ -285,6 +287,7 @@ func TestMeshTLSConfigShape(t *testing.T) {
 // Resumption re-runs no verification in crypto/tls, so no armTLS
 // configuration may offer it.
 func TestEveryConfigRefusesResumption(t *testing.T) {
+	t.Parallel()
 	configs := map[string]func(t *testing.T) (*tls.Config, *CertManager, error){
 		"evidence server": func(t *testing.T) (*tls.Config, *CertManager, error) {
 			cfg := testServerConfig()
@@ -400,6 +403,7 @@ func meshHandshake(t *testing.T, server, client *tls.Config) (tls.ConnectionStat
 }
 
 func TestMeshHandshakeRequiresTheMeshALPN(t *testing.T) {
+	t.Parallel()
 	server, client := meshPair(t)
 	state, err := meshHandshake(t, server, client)
 	if err != nil {
@@ -423,6 +427,7 @@ func TestMeshHandshakeRequiresTheMeshALPN(t *testing.T) {
 // A client holding a session cache still gets a full handshake, because the
 // mesh server issues no tickets.
 func TestMeshHandshakeDoesNotResume(t *testing.T) {
+	t.Parallel()
 	server, client := meshPair(t)
 	client.ClientSessionCache = tls.NewLRUClientSessionCache(8)
 
@@ -440,6 +445,7 @@ func TestMeshHandshakeDoesNotResume(t *testing.T) {
 // The extension declares the TEE family the evidence itself names, never the
 // configured platform, and leaves certChain to an envelope's own collateral.
 func TestSelfSignedProviderDerivesTEETypeFromEvidence(t *testing.T) {
+	t.Parallel()
 	tdxEnvelope := `{"platform":"tdx","evidence":{"quote":"dGR4LXF1b3Rl"}}`
 
 	tests := []struct {
@@ -548,6 +554,7 @@ func acceptingMeshPair(t *testing.T, server, client meshLeafSpec, acceptClient, 
 // peer it just verified: the instance the leaf names, the workload and
 // allowlist snapshot Trust Authority stamped on it, and the purpose that role required.
 func TestMeshAcceptPeerReadsTheVerifiedIdentity(t *testing.T) {
+	t.Parallel()
 	accepted := make(chan Peer, 1)
 	var reachedServer Peer
 	server, client := acceptingMeshPair(t,
@@ -592,6 +599,7 @@ func TestMeshAcceptPeerReadsTheVerifiedIdentity(t *testing.T) {
 // An AcceptPeer that refuses the peer fails the handshake, so no application
 // byte moves on a chain-verified peer the endpoint does not want.
 func TestMeshAcceptPeerRefusalFailsTheHandshake(t *testing.T) {
+	t.Parallel()
 	server, client := acceptingMeshPair(t,
 		meshLeafSpec{workload: "other"},
 		meshLeafSpec{},
@@ -612,6 +620,7 @@ func TestMeshAcceptPeerRefusalFailsTheHandshake(t *testing.T) {
 // An endpoint that sets no AcceptPeer admits every peer the chain path
 // authenticates, named or not.
 func TestMeshWithoutAcceptPeerAdmitsAVerifiedPeer(t *testing.T) {
+	t.Parallel()
 	server, client := acceptingMeshPair(t, meshLeafSpec{}, meshLeafSpec{}, nil, nil)
 	if _, err := meshHandshake(t, server, client); err != nil {
 		t.Fatalf("mesh handshake failed: %v", err)

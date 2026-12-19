@@ -49,6 +49,7 @@ const floorTemplateFile = "../../images/node-guest/worker/image-policy.yaml.in"
 // release's render fills the one this binary embeds, so the two must be the
 // same bytes.
 func TestEmbeddedFloorTemplateIsTheImageBuildsFile(t *testing.T) {
+	t.Parallel()
 	file, err := os.ReadFile(floorTemplateFile)
 	if err != nil {
 		t.Fatal(err)

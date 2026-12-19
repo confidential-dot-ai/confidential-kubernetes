@@ -25,6 +25,7 @@ import (
 // This mechanism test needs no network namespace: it inspects the inventory's
 // denial record directly, so it runs on every platform.
 func TestDeferredWindowCreateDoesNotRefuseAPodForLife(t *testing.T) {
+	t.Parallel()
 	cfg := &config{Policy: policyConfig{Mode: ModeFailClosed, EnforceExisting: true}}
 	p, _ := newCachedPlugin(cfg, exitsAllowlist(t, ""))
 	p.inventory = newAdmissionInventory(t.TempDir())
@@ -87,6 +88,7 @@ func TestDeferredWindowPeerRequirementStartDoesNotRefuseAPodForLife(t *testing.T
 // denial: the transient path is only for a pod recovery has not yet reached, not
 // one the gate already refused.
 func TestDeferredWindowRefusedPodKeepsItsLifetimeDenial(t *testing.T) {
+	t.Parallel()
 	cfg := &config{Policy: policyConfig{Mode: ModeFailClosed, EnforceExisting: true}}
 	p, _ := newCachedPlugin(cfg, exitsAllowlist(t, ""))
 	p.inventory = newAdmissionInventory(t.TempDir())
@@ -116,6 +118,7 @@ func TestDeferredWindowRefusedPodKeepsItsLifetimeDenial(t *testing.T) {
 // genuinely unknown: the refusal holds for its life, as before the fix. The
 // transient path must not outlive recovery.
 func TestOffRecordCreateAfterRecoveryIsRefusedForLife(t *testing.T) {
+	t.Parallel()
 	cfg := &config{Policy: policyConfig{Mode: ModeFailClosed, EnforceExisting: true}}
 	p, _ := newCachedPlugin(cfg, exitsAllowlist(t, ""))
 	p.inventory = newAdmissionInventory(t.TempDir())

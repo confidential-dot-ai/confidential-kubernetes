@@ -43,6 +43,7 @@ func discoveryDocWithPublicTLS(t *testing.T, mode, certPEM string, challenge []b
 // mode gates classification only — the verdict keys on the live handshake
 // observation, which a parsed-but-unprobed document lacks.
 func TestDiscoveryPublicTLSModeParsing(t *testing.T) {
+	t.Parallel()
 	certPEM, _ := selfSignedCertPEM(t)
 	challenge := []byte("issuance-challenge")
 	evidence := `{"attestation_report":"AAAA","cert_chain":{"vcek":"BBBB"}}`
@@ -70,6 +71,7 @@ func TestDiscoveryPublicTLSModeParsing(t *testing.T) {
 
 // acme is classification only here, where routerdiscovery refuses it.
 func TestDiscoveryPublicTLSModeAcceptsACME(t *testing.T) {
+	t.Parallel()
 	certPEM, _ := selfSignedCertPEM(t)
 	evidence := `{"attestation_report":"AAAA","cert_chain":{"vcek":"BBBB"}}`
 
@@ -106,6 +108,7 @@ func snpVerifiedOutcome(t *testing.T, cfg config, ev *evidence) Outcome {
 // verifies, but the verdict is partial — never "✓ VERIFIED" — and the exit
 // code tells scripts so.
 func TestWebPKIFrontDoorIsPartialNotVerified(t *testing.T) {
+	t.Parallel()
 	ev := &evidence{
 		platform:            "snp",
 		source:              "discovery document https://lb.example.com/v1/discovery",
@@ -172,6 +175,7 @@ func TestWebPKIFrontDoorIsPartialNotVerified(t *testing.T) {
 // (a refusal has no basis to state), a VERIFIED one carries both, and a lying
 // door's digests surface on a failure exactly as on a partial.
 func TestFrontDoorVerdictJSONHonesty(t *testing.T) {
+	t.Parallel()
 	mk := func(frontDoor frontDoorObservation) *evidence {
 		return &evidence{
 			platform:            "snp",
@@ -360,6 +364,7 @@ func endpointEvidence(id *endpointIdentity) *evidence {
 // chains to is what earns the tick (exit 0); pinning a CA it does not chain
 // to is a failure (exit 2).
 func TestAttestPQChainAnchorHonesty(t *testing.T) {
+	t.Parallel()
 	id := mintEndpointIdentity(t)
 
 	t.Run("responder-chosen chain is partial", func(t *testing.T) {
@@ -431,6 +436,7 @@ func TestAttestPQChainAnchorHonesty(t *testing.T) {
 // Both endpoint-evidence sources — a live attest-pq fetch and a saved bundle
 // via --from-file — must mark the chain derived, never verified.
 func TestEndpointEvidenceMarksChainDerived(t *testing.T) {
+	t.Parallel()
 	nonce := bytes.Repeat([]byte{0x07}, nonceSize)
 	report := bytes.Repeat([]byte{0x01}, 64)
 	sess := fakeSession(0x02)
@@ -726,6 +732,7 @@ func TestVerifyEvidenceRefusalDropsSuccessNotes(t *testing.T) {
 // A refusal keeps the unverified sandbox note but drops the pin clause, even
 // though buildPolicy keeps the CLI from composing that note.
 func TestApplyFinalNotesTrimsSandboxPinClause(t *testing.T) {
+	t.Parallel()
 	oc := Outcome{Error: "a later policy failed", SandboxID: "8d9f6c2b1a0e", SandboxIDNote: sandboxIDUnverifiedNote + ", and the ID matches --sandbox-id"}
 	applyFinalNotes(&oc, &evidence{}, &teetypes.VerificationResult{}, &verifyPlan{policy: &armtls.VerifyPolicy{}})
 	if oc.SandboxID != "8d9f6c2b1a0e" || oc.SandboxIDNote != sandboxIDUnverifiedNote {
@@ -735,6 +742,7 @@ func TestApplyFinalNotesTrimsSandboxPinClause(t *testing.T) {
 
 // A history the register replayed is a passed check, so a refusal drops it.
 func TestApplyFinalNotesDropsReplayedHistory(t *testing.T) {
+	t.Parallel()
 	oc := Outcome{Error: "a later pin failed", MeasuredPolicies: []string{"sha256:" + strings.Repeat("1", 64)}}
 	applyFinalNotes(&oc, &evidence{}, &teetypes.VerificationResult{}, &verifyPlan{policy: &armtls.VerifyPolicy{}})
 	if len(oc.MeasuredPolicies) != 0 {

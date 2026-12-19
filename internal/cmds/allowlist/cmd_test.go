@@ -147,6 +147,7 @@ func contains(methods []string, m string) bool {
 // --- pure helpers ---
 
 func TestMissingComponents(t *testing.T) {
+	t.Parallel()
 	full := coreImages()
 	if got := missingComponents(full, defaultRequiredComponents); len(got) != 0 {
 		t.Fatalf("expected no missing components, got %v", got)
@@ -169,6 +170,7 @@ func TestMissingComponents(t *testing.T) {
 // (notably the router "nginx/nginx-unprivileged" image, which only matches
 // the "nginx" needle as a substring) can't silently defeat the upload guard.
 func TestMissingComponentsMatchesRealChartImages(t *testing.T) {
+	t.Parallel()
 	chartImages := map[string]string{
 		"a": "ghcr.io/confidential-dot-ai/ta@sha256:1",
 		"b": "ghcr.io/confidential-dot-ai/armtls-mesh@sha256:2",
@@ -193,6 +195,7 @@ func TestMissingComponentsMatchesRealChartImages(t *testing.T) {
 // workload container images: component images on an entry's containers
 // satisfy every required component.
 func TestUploadImageLabelsScansWorkloads(t *testing.T) {
+	t.Parallel()
 	digits := "0123456789abcdef"
 	var ctrs []pkgallowlist.Container
 	for i, comp := range defaultRequiredComponents {
@@ -220,6 +223,7 @@ func TestUploadImageLabelsScansWorkloads(t *testing.T) {
 // --- command behavior ---
 
 func TestUploadRefusesMissingCoreWithoutForce(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	file := writeAllowlistFile(t, dir, map[string]string{digA: "registry/app/only@" + digA})
 
@@ -230,6 +234,7 @@ func TestUploadRefusesMissingCoreWithoutForce(t *testing.T) {
 }
 
 func TestUploadForceProceedsInDryRun(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	// Missing core components, but --force + --dry-run: should not error and not write.
 	file := writeAllowlistFile(t, dir, map[string]string{digA: "registry/app/only@" + digA})
@@ -245,6 +250,7 @@ func TestUploadForceProceedsInDryRun(t *testing.T) {
 }
 
 func TestUploadReplacesWhenCoreComplete(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	file := writeAllowlistFile(t, dir, coreImages())
 	keyPath := writeOperatorKey(t, dir)
@@ -260,6 +266,7 @@ func TestUploadReplacesWhenCoreComplete(t *testing.T) {
 }
 
 func TestHTTPRefusedWithoutInsecure(t *testing.T) {
+	t.Parallel()
 	url, methods := recordingTA(t) // http:// httptest endpoint
 	dir := t.TempDir()
 	keyPath := writeOperatorKey(t, dir)
@@ -274,6 +281,7 @@ func TestHTTPRefusedWithoutInsecure(t *testing.T) {
 }
 
 func TestDiffExitCodeNonZeroOnDifference(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	file := writeAllowlistFile(t, dir, coreImages())
 	url, _ := recordingTA(t) // serves an empty live allowlist
@@ -285,6 +293,7 @@ func TestDiffExitCodeNonZeroOnDifference(t *testing.T) {
 }
 
 func TestDiffNoChanges(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	file := writeAllowlistFile(t, dir, map[string]string{}) // empty, matches empty live
 	url, _ := recordingTA(t)
@@ -336,6 +345,7 @@ func stubVerify(context.Context, string, json.RawMessage, localverify.Params) (*
 }
 
 func TestClientRefusesAnUnpinnedEndpoint(t *testing.T) {
+	t.Parallel()
 	base := options{Options: taconn.Options{URL: "https://127.0.0.1:1", Timeout: 2 * time.Second, Verifier: testutil.VerifierStub(stubVerify)}, output: "text"}
 
 	t.Run("unpinned refused", func(t *testing.T) {
@@ -356,6 +366,7 @@ func TestClientRefusesAnUnpinnedEndpoint(t *testing.T) {
 
 // uploadImageLabels keys every gathered image under sequential synthetic keys.
 func TestUploadImageLabelsSequentialKeys(t *testing.T) {
+	t.Parallel()
 	al := &pkgallowlist.Allowlist{
 		Schema: pkgallowlist.Schema,
 		Workloads: map[string]pkgallowlist.Workload{"web": {
@@ -373,6 +384,7 @@ func TestUploadImageLabelsSequentialKeys(t *testing.T) {
 type ctxTestKey struct{}
 
 func TestCtxPrefersCommandContext(t *testing.T) {
+	t.Parallel()
 	cmd := &cobra.Command{}
 	cmd.SetContext(context.WithValue(context.Background(), ctxTestKey{}, "v"))
 	if got := ctx(cmd); got.Value(ctxTestKey{}) != "v" {
@@ -385,6 +397,7 @@ func TestCtxPrefersCommandContext(t *testing.T) {
 
 // guard against accidental duplicate flag registration panics.
 func TestNewCmdWiring(t *testing.T) {
+	t.Parallel()
 	cmd := NewCmd()
 	want := []string{"list", "get", "export", "diff", "add", "apply", "derive", "edit", "delete", "upload", "lint", "inspect-image"}
 	for _, name := range want {
@@ -403,6 +416,7 @@ func TestNewCmdWiring(t *testing.T) {
 }
 
 func TestHelpDistinguishesTAIssuedAndWebPKIRouter(t *testing.T) {
+	t.Parallel()
 	cmd := NewCmd()
 	wantLong := `Read and mutate the image allowlist that Trust Authority serves and nri-image-policy
 enforces on every node: named workload entries, each pinning an init/main

@@ -105,7 +105,7 @@ func startHA(ctx context.Context, cfg config, mesh *issuer.MeshCA, store *allowl
 		Attest:         attestReportData(cfg.attestationApiURL),
 		StoreTimeout:   cfg.ha.storeTimeout,
 		InputConfigMap: cfg.measured.HA.InputConfigMap,
-		Validate:       func(b cdschain.Body) error { return validateEntry(b, cfg.measured.PodImages, mesh, store) },
+		Validate:       entryValidator(cfg.measured.OperatorKeys.Keys(), cfg.measured.PodImages, mesh, store),
 		// A genesis and a chain from the store, a peer or a handoff pass no Validate.
 		Writers: func(keys []*ecdsa.PublicKey) error {
 			return taconfig.ValidatePodOperatorAuthorities(cfg.measured.PodImages, keys)
@@ -254,13 +254,22 @@ func (c *chainNodes) values(measurements string) (refvalues.ReferenceValues, err
 	return values, nil
 }
 
+// entryValidator is the replica's Validate. keys are the launch file's
+// operator keys, the ones GET /operator-keys serves routers: not the chain's
+// writers, which an operator-keys entry can change.
+func entryValidator(keys []*ecdsa.PublicKey, pods []remote.ImagePin, mesh *issuer.MeshCA, store *allowlist.Store) func(cdschain.Body) error {
+	return func(b cdschain.Body) error {
+		return validateEntry(b, keys, pods, mesh, store)
+	}
+}
+
 // validateEntry checks an entry's payload beyond the chain's own rules
 // before any replica takes it.
-func validateEntry(b cdschain.Body, pods []remote.ImagePin, mesh *issuer.MeshCA, store *allowlist.Store) error {
+func validateEntry(b cdschain.Body, keys []*ecdsa.PublicKey, pods []remote.ImagePin, mesh *issuer.MeshCA, store *allowlist.Store) error {
 	if err := validatePodAuthorities(b, pods); err != nil {
 		return err
 	}
-	return validateRoutes(b, mesh, store)
+	return validateRoutes(b, keys, mesh, store)
 }
 
 // validatePodAuthorities refuses a nodes or operator-keys entry naming a Pod
@@ -313,8 +322,10 @@ func warnRoutesBelowFloor(store *allowlist.Store, revision uint64) {
 	}
 }
 
-// validateRoutes holds a routes entry to what PUT /routes checks.
-func validateRoutes(b cdschain.Body, mesh *issuer.MeshCA, store *allowlist.Store) error {
+// validateRoutes holds a routes entry to what PUT /routes checks. Its token
+// must verify under keys, the launch file's operator keys, under which routers
+// verify the envelope the replica serves; like routers, it checks no expiry.
+func validateRoutes(b cdschain.Body, keys []*ecdsa.PublicKey, mesh *issuer.MeshCA, store *allowlist.Store) error {
 	if b.Type != cdschain.TypeRoutes {
 		return nil
 	}
@@ -322,16 +333,14 @@ func validateRoutes(b cdschain.Body, mesh *issuer.MeshCA, store *allowlist.Store
 	if err := cdschain.DecodeStrict(b.Payload, &p); err != nil {
 		return err
 	}
-	m, err := routes.Parse(p.Manifest)
+	env := routes.Envelope{Manifest: p.Manifest, Token: p.Token}
+	signed, err := routes.VerifySigned(env, keys, []*x509.Certificate{mesh.Current().CA.Cert})
 	if err != nil {
-		return err
-	}
-	if err := m.CheckAnchorsExclude([]*x509.Certificate{mesh.Current().CA.Cert}); err != nil {
 		return err
 	}
 	// Not just above the stored manifest: a router keeps the highest one
 	// served, also after a resolve moved the stored one back.
-	if m.Revision <= store.RoutesFloor() {
+	if signed.Manifest().Revision <= store.RoutesFloor() {
 		return allowlist.ErrRevisionNotGreater
 	}
 	return nil

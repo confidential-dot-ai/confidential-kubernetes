@@ -10,6 +10,7 @@ import (
 
 // No entry publishes DigestsPort, however well it pins its launch.
 func TestNoEntryPublishesTheDigestsPort(t *testing.T) {
+	t.Parallel()
 	document := func(hostPort int) []byte {
 		return []byte(fmt.Sprintf(`{"schema":"c8s.allowlist/v1","workloads":{"w":{"containers":[{"digest":"sha256:%s","command":{"policy":"exact","argv":["/app"]},"args":{"policy":"deny"},"mounts":{"policy":"deny"},"env":{"policy":"deny"}}],"hostPorts":[{"protocol":"TCP","hostPort":%d,"containerPort":8080}]}}}`, strings.Repeat("a", 64), hostPort))
 	}

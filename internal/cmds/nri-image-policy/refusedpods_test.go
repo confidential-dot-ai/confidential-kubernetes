@@ -28,6 +28,7 @@ import (
 // The delete names the refused pod instance, so a replacement that reuses the
 // name stays.
 func TestNodeDeleteNamesTheRefusedPodInstance(t *testing.T) {
+	t.Parallel()
 	pod := meshPod("tenant", "inference-0", testNetNS)
 	pod.Uid = refusedPodUID
 	client := fake.NewClientset(&corev1.Pod{ObjectMeta: metav1.ObjectMeta{
@@ -107,6 +108,7 @@ type nodeAPIRequest struct {
 
 // A gke kubelet authenticates through a credential helper.
 func TestANodeRunsTheKubeletsCredentialHelper(t *testing.T) {
+	t.Parallel()
 	requests := make(chan nodeAPIRequest, 1)
 	apiServer := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests <- nodeAPIRequest{method: r.Method, path: r.URL.Path, authorization: r.Header.Get("Authorization")}
@@ -141,6 +143,7 @@ func TestANodeRunsTheKubeletsCredentialHelper(t *testing.T) {
 }
 
 func TestAMeasuredWorkerRefusesACredentialHelper(t *testing.T) {
+	t.Parallel()
 	worker := &config{Worker: true}
 	for name, auth := range map[string]*clientcmdapi.AuthInfo{
 		"an exec helper":   kubeletCredentialHelper(),
@@ -156,6 +159,7 @@ func TestAMeasuredWorkerRefusesACredentialHelper(t *testing.T) {
 }
 
 func TestRefusedPodGone(t *testing.T) {
+	t.Parallel()
 	pods := schema.GroupResource{Resource: "pods"}
 	for name, err := range map[string]error{
 		"the delete lands":                nil,
@@ -215,6 +219,7 @@ func awaitPodNamed(t *testing.T, lines chan slog.Record, message string, pod *ap
 
 // A refused pod this node cannot delete is a line an operator acts on.
 func TestARefusedPodNamesItselfWhenTheDeleteFails(t *testing.T) {
+	t.Parallel()
 	pod := meshPod("tenant", "inference-0", testNetNS)
 	p, lines := loggingPlugin()
 	p.deletePod = func(context.Context, *api.PodSandbox) error {
@@ -227,6 +232,7 @@ func TestARefusedPodNamesItselfWhenTheDeleteFails(t *testing.T) {
 
 // So is a refused pod on a guest that holds no node identity.
 func TestARefusedPodNamesItselfWithoutANodeIdentity(t *testing.T) {
+	t.Parallel()
 	pod := meshPod("tenant", "inference-0", testNetNS)
 	p, lines := loggingPlugin()
 
@@ -236,6 +242,7 @@ func TestARefusedPodNamesItselfWithoutANodeIdentity(t *testing.T) {
 
 // A delete the API server is slow to answer does not hold up the NRI callback.
 func TestARefusedPodDeleteRunsOffTheCallback(t *testing.T) {
+	t.Parallel()
 	refused := meshPod("tenant", "inference-0", testNetNS)
 	refused.Uid = refusedPodUID
 	p, _ := newCachedPlugin(&config{Policy: enforcing}, anyAllowlist(nil))

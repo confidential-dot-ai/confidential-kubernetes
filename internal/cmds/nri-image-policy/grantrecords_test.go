@@ -35,6 +35,7 @@ var grantStores = []struct {
 // A record is the runtime wrapper's input: one JSON key, in a file and
 // directory only their owner may open.
 func TestGrantRecordIsWrittenOwnerOnly(t *testing.T) {
+	t.Parallel()
 	for _, tc := range grantStores {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := filepath.Join(privateDir(t), "grants")
@@ -58,6 +59,7 @@ func TestGrantRecordIsWrittenOwnerOnly(t *testing.T) {
 // A container id that is a path names no record: noting it writes nothing
 // and removing it deletes nothing.
 func TestGrantRecordRefusesAPathLikeID(t *testing.T) {
+	t.Parallel()
 	for _, tc := range grantStores {
 		t.Run(tc.name, func(t *testing.T) {
 			parent := privateDir(t)
@@ -82,6 +84,7 @@ func TestGrantRecordRefusesAPathLikeID(t *testing.T) {
 
 // A node that has never recorded a capability grant grants none.
 func TestReadCapabilityGrantWithoutARecordDirectory(t *testing.T) {
+	t.Parallel()
 	granted, err := ReadCapabilityGrant(filepath.Join(t.TempDir(), "absent"), grantContainerID)
 	if err != nil || granted != nil {
 		t.Fatalf("ReadCapabilityGrant = %v, %v, want no grant", granted, err)

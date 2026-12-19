@@ -75,6 +75,7 @@ func capabilityVerdict(t *testing.T, p *plugin, pod *api.PodSandbox, argv []stri
 // Each of the five OCI capability sets is held: a capability in the bounding
 // set alone is one an exec can still take.
 func TestEveryCapabilitySetNeedsItsDeclaration(t *testing.T) {
+	t.Parallel()
 	for set, hold := range capabilitySets {
 		for _, tc := range []struct {
 			name       string
@@ -104,6 +105,7 @@ func TestEveryCapabilitySetNeedsItsDeclaration(t *testing.T) {
 // the hook whose failure fails the create, and drops the record with the
 // container.
 func TestValidationRecordsTheCapabilityGrant(t *testing.T) {
+	t.Parallel()
 	const containerID = "7c1c4e4f1e3a4b5c6d7e8f901a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d"
 	p := capabilityPlugin(t, SandboxEnforce)
 	p.SetReady()
@@ -145,6 +147,7 @@ func TestValidationRecordsTheCapabilityGrant(t *testing.T) {
 // The grant is recorded for the launch as the cumulative NRI edits leave it:
 // the declaring entry admits only the environment the adjustment sets.
 func TestValidationGrantsTheAdjustedLaunch(t *testing.T) {
+	t.Parallel()
 	const containerID = "4a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f9"
 	tracer := allowlist.Container{
 		Digest:       mustDigest(t, pushDigestB),
@@ -198,6 +201,7 @@ func TestValidationGrantsTheAdjustedLaunch(t *testing.T) {
 // container by, the digest its signed assignment stages, and not from the
 // host-written CRI annotation.
 func TestPodValidationGrantsTheAdmittedImage(t *testing.T) {
+	t.Parallel()
 	const containerID = "3f2e1d0c9b8a7968574635241302f1e0d9c8b7a695847362514039281716e5d4"
 	declaring := func(digest, capability string) allowlist.Container {
 		return allowlist.Container{
@@ -274,6 +278,7 @@ func TestPodValidationGrantsTheAdmittedImage(t *testing.T) {
 // A container holds the node's default capability set, and beyond it only what
 // the entry admitting its whole launch declares.
 func TestCapabilitiesNeedADeclaringEntry(t *testing.T) {
+	t.Parallel()
 	undeclared := func(s *specs.Spec) {
 		s.Process.Capabilities.Effective = append(s.Process.Capabilities.Effective, "CAP_SYS_ADMIN")
 	}
@@ -447,6 +452,7 @@ func gpuCapabilityPlugin(t *testing.T) (*plugin, string) {
 // floor. A launch carrying the pod's own value for the spec's variable is
 // another launch, which that entry does not admit.
 func TestGPULaunchIsGrantedItsDeclaredCapabilities(t *testing.T) {
+	t.Parallel()
 	const containerID = "5b2d1c3e4f506172839a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90"
 	imageRef := "registry/repo@" + pushDigestB
 	p, dir := gpuCapabilityPlugin(t)

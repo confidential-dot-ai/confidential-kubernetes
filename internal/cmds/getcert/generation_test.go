@@ -174,6 +174,7 @@ func testGeneration(t *testing.T, ca *testCA, key *ecdsa.PrivateKey, keyPEM []by
 }
 
 func TestCredentialVolumeForRejects(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	path := func(name string) string { return filepath.Join(dir, name) }
 	for name, paths := range map[string][3]string{
@@ -194,6 +195,7 @@ func TestCredentialVolumeForRejects(t *testing.T) {
 }
 
 func TestValidateDiscoveryOutRejectsCredentialVolumeCollisions(t *testing.T) {
+	t.Parallel()
 	volDir := t.TempDir()
 	otherDir := t.TempDir()
 	linkDir := filepath.Join(t.TempDir(), "certs-link")
@@ -229,6 +231,7 @@ func TestValidateDiscoveryOutRejectsCredentialVolumeCollisions(t *testing.T) {
 // get-cert does not get to trust its response. Each row is a generation a
 // hostile or broken Trust Authority could return.
 func TestVerifyGenerationRejects(t *testing.T) {
+	t.Parallel()
 	ca := newTestCA(t)
 	key, keyPEM := testKey(t)
 	otherKey, otherKeyPEM := testKey(t)
@@ -269,6 +272,7 @@ func TestVerifyGenerationRejects(t *testing.T) {
 // Trust Authority holds one mesh CA, so a response trailing more than one CA certificate
 // is refused instead of published.
 func TestIssuedGenerationRefusesTwoCAs(t *testing.T) {
+	t.Parallel()
 	ca := newTestCA(t)
 	key, keyPEM := testKey(t)
 	chain := ca.mustIssue(t, &key.PublicKey, testInstanceID, time.Hour) + newTestCA(t).pem(t)
@@ -281,6 +285,7 @@ func TestIssuedGenerationRefusesTwoCAs(t *testing.T) {
 // not the CA certificate, so a same-key renewal validates and a replacement key
 // does not.
 func TestValidateGenerationFollowsTheBoundKey(t *testing.T) {
+	t.Parallel()
 	ca := newTestCA(t)
 	key, keyPEM := testKey(t)
 	bound, err := issuerKeyIDOf(ca.Cert)
@@ -301,6 +306,7 @@ func TestValidateGenerationFollowsTheBoundKey(t *testing.T) {
 // A reader following the stable paths sees one whole generation, both before
 // and after a flip, and never a partial set.
 func TestPublishGenerationFlipsOneWholeSet(t *testing.T) {
+	t.Parallel()
 	v := testVolume(t)
 	ca := newTestCA(t)
 	key, keyPEM := testKey(t)
@@ -385,6 +391,7 @@ func assertReaderPaths(t *testing.T, v credentialVolume, want *generation) {
 // many generations publish in between, it reads that whole set or nothing: no
 // later generation takes the name it resolved.
 func TestStoredGenerationNeverMixesTwoGenerations(t *testing.T) {
+	t.Parallel()
 	for _, flips := range []int{1, 2, 3} {
 		t.Run(fmt.Sprintf("%d generations publish under the reader", flips), func(t *testing.T) {
 			ca := newTestCA(t)
@@ -430,6 +437,7 @@ func TestStoredGenerationNeverMixesTwoGenerations(t *testing.T) {
 
 // Withdrawal leaves no readable credential, and the issuer binding outlives it.
 func TestWithdrawGenerationKeepsTheIssuerRecord(t *testing.T) {
+	t.Parallel()
 	v := testVolume(t)
 	ca := newTestCA(t)
 	key, keyPEM := testKey(t)
@@ -463,6 +471,7 @@ func TestWithdrawGenerationKeepsTheIssuerRecord(t *testing.T) {
 // resumes bound to the recorded key, a volume holding neither is the pod's
 // first start, and a record that cannot be read is fail-closed.
 func TestLoadCredentialsOnIncompleteState(t *testing.T) {
+	t.Parallel()
 	ca := newTestCA(t)
 
 	t.Run("neither record nor generation bootstraps", func(t *testing.T) {
@@ -576,6 +585,7 @@ func TestLoadCredentialsOnIncompleteState(t *testing.T) {
 // A restart that cannot revalidate its generation withdraws it and carries on
 // bound to the recorded key, which stays the only key it publishes under.
 func TestAdoptStoredGenerationWithdrawsAnInvalidOne(t *testing.T) {
+	t.Parallel()
 	const otherInstance = "d4e9b1760c3a8f52"
 	ca := newTestCA(t)
 	v, _, _ := publishedVolume(t, ca)
@@ -612,6 +622,7 @@ func TestAdoptStoredGenerationWithdrawsAnInvalidOne(t *testing.T) {
 // A generation stops being usable when its own leaf or CA expires, and the
 // pod withdraws it rather than leaving it readable.
 func TestWithdrawUnusableAtExpiry(t *testing.T) {
+	t.Parallel()
 	v := testVolume(t)
 	ca := newTestCA(t)
 	key, keyPEM := testKey(t)
@@ -641,6 +652,7 @@ func TestWithdrawUnusableAtExpiry(t *testing.T) {
 // A running pod publishes nothing under a replacement CA key, and keeps the
 // generation it has.
 func TestPublishRefusesAReplacementCAKey(t *testing.T) {
+	t.Parallel()
 	v := testVolume(t)
 	key, keyPEM := testKey(t)
 	creds := &credentials{
@@ -663,6 +675,7 @@ func TestPublishRefusesAReplacementCAKey(t *testing.T) {
 }
 
 func TestIssuerRecordRoundTrip(t *testing.T) {
+	t.Parallel()
 	v := testVolume(t)
 	if _, err := loadIssuerRecord(v); !errors.Is(err, errNoIssuerRecord) {
 		t.Fatalf("err = %v, want errNoIssuerRecord", err)
@@ -780,6 +793,7 @@ func signTokenFor(t *testing.T, w http.ResponseWriter, r *http.Request, instance
 // An expired set is the ordinary end of a generation's life, and says so: a
 // validation failure that is not expiry means the set does not hold together.
 func TestExpiryIsItsOwnFailure(t *testing.T) {
+	t.Parallel()
 	ca := newTestCA(t)
 	key, keyPEM := testKey(t)
 	bound, err := issuerKeyIDOf(ca.Cert)
@@ -797,6 +811,7 @@ func TestExpiryIsItsOwnFailure(t *testing.T) {
 }
 
 func TestInitialPublicationLeavesReadinessAbsentWhenLinkingFails(t *testing.T) {
+	t.Parallel()
 	for _, blocked := range []string{"tls.key", "ca.crt"} {
 		t.Run(blocked, func(t *testing.T) {
 			volume := testVolume(t)
@@ -819,6 +834,7 @@ func TestInitialPublicationLeavesReadinessAbsentWhenLinkingFails(t *testing.T) {
 // A recreated pod starts on a fresh volume, so it binds to whichever CA key Trust Authority
 // holds now — including a replacement one — and publishes under it.
 func TestRecreatedPodBindsToTheReplacementCAKey(t *testing.T) {
+	t.Parallel()
 	retired := newTestCA(t)
 	replacement := newTestCA(t)
 
@@ -855,6 +871,7 @@ func TestRecreatedPodBindsToTheReplacementCAKey(t *testing.T) {
 }
 
 func TestClockSkewBounds(t *testing.T) {
+	t.Parallel()
 	t0 := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	cases := []struct {
 		name       string
@@ -925,6 +942,7 @@ func TestClockSkewBounds(t *testing.T) {
 // The issuance deadline ends a generation on the pod's monotonic clock, before
 // a NotAfter that lies further out, as it does on a wall clock held back.
 func TestIssuanceDeadlineEndsTheGeneration(t *testing.T) {
+	t.Parallel()
 	ca := newTestCA(t)
 	key, keyPEM := testKey(t)
 	bound, err := issuerKeyIDOf(ca.Cert)
@@ -952,6 +970,7 @@ func TestIssuanceDeadlineEndsTheGeneration(t *testing.T) {
 // The deadline is the lifetime the leaf states, counted from the request,
 // whatever the Trust Authority's clock read when it signed.
 func TestIssuanceDeadlineIsTheStatedLifetime(t *testing.T) {
+	t.Parallel()
 	requested := time.Now()
 	ahead := &x509.Certificate{NotBefore: requested.Add(time.Hour), NotAfter: requested.Add(time.Hour + 10*time.Minute)}
 	if got := issuanceDeadline(requested, ahead).Sub(requested); got != 10*time.Minute {
@@ -961,6 +980,7 @@ func TestIssuanceDeadlineIsTheStatedLifetime(t *testing.T) {
 
 // Renewal is paced on the deadline when it comes before NotAfter.
 func TestRenewalIntervalFollowsTheIssuanceDeadline(t *testing.T) {
+	t.Parallel()
 	ca := newTestCA(t)
 	key, keyPEM := testKey(t)
 	g := testGeneration(t, ca, key, keyPEM, testInstanceID, time.Hour)

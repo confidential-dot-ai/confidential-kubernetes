@@ -67,6 +67,7 @@ func emptyEnv() *allowlist.EnvObservation {
 // exits claims the pod once its main containers run and no other entry admits
 // them, and a claimed pod runs that entry alone.
 func TestDecideExits(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		extra    string
@@ -135,6 +136,7 @@ func exitsGate(t *testing.T) (*meshGate, *protectedPod, *[][]exit) {
 }
 
 func TestBindEntryGrantsAndHoldsAPodToItsEntry(t *testing.T) {
+	t.Parallel()
 	gate, state, extended := exitsGate(t)
 	pod := meshPod("default", "collector", testNetNS)
 	if err := gate.bindEntry(pod, exitDecision{entry: "collector", exits: relayExit}); err != nil {
@@ -163,6 +165,7 @@ func TestBindEntryGrantsAndHoldsAPodToItsEntry(t *testing.T) {
 
 // A removed pod's exit guard is released; a pod that held no exits has none.
 func TestForgetReleasesTheExitGuard(t *testing.T) {
+	t.Parallel()
 	gate, _, _ := exitsGate(t)
 	released := recordReleases(gate)
 	collector := meshPod("default", "collector", testNetNS)
@@ -182,6 +185,7 @@ func TestForgetReleasesTheExitGuard(t *testing.T) {
 
 // A grant that failed after the guard went in still releases the guard.
 func TestForgetReleasesTheGuardOfAFailedGrant(t *testing.T) {
+	t.Parallel()
 	gate, state, _ := exitsGate(t)
 	released := recordReleases(gate)
 	gate.extend = func(podNamespace, meshPolicy, string, []exit) error { return errors.New("extend failed") }
@@ -198,6 +202,7 @@ func TestForgetReleasesTheGuardOfAFailedGrant(t *testing.T) {
 // A namespace inode the kernel reused names the guard of the sandbox holding
 // it now only when that sandbox is guarded.
 func TestForgetWithAReusedNamespace(t *testing.T) {
+	t.Parallel()
 	for name, reusing := range map[string]struct {
 		state       *protectedPod
 		wantRelease int
@@ -222,6 +227,7 @@ func TestForgetWithAReusedNamespace(t *testing.T) {
 
 // A sandbox recovery refused releases the guard its namespace may hold.
 func TestForgetReleasesTheGuardOfARefusedRecovery(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "netns")
 	if err := os.WriteFile(path, nil, 0o600); err != nil {
 		t.Fatal(err)
@@ -246,6 +252,7 @@ func TestForgetReleasesTheGuardOfARefusedRecovery(t *testing.T) {
 // After recovery, only the guards of gone namespaces and of sandboxes that
 // verified without exits are swept.
 func TestSweepExitGuards(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	namespace := func(name string) (string, uint64) {
 		path := filepath.Join(dir, name)
@@ -292,6 +299,7 @@ func TestSweepExitGuards(t *testing.T) {
 
 // A sweep that cannot read the node's guards releases nothing.
 func TestSweepExitGuardsWithoutAGuardList(t *testing.T) {
+	t.Parallel()
 	gate := newMeshGate(*meshRoles(), discardLogger())
 	released := recordReleases(gate)
 	gate.guards = func() ([]uint64, error) { return nil, errors.New("netlink refused") }
@@ -312,6 +320,7 @@ func recordReleases(gate *meshGate) *[]uint64 {
 
 // Without exits held, an unreadable pod grants nothing and refuses nothing.
 func TestBindEntryWithoutExitsHeld(t *testing.T) {
+	t.Parallel()
 	gate, state, extended := exitsGate(t)
 	pod := meshPod("default", "app", testNetNS)
 	for _, decision := range []exitDecision{{}, {undecided: errors.New("no allowlist yet")}, {shadowed: []string{"collector"}}} {
@@ -329,6 +338,7 @@ func TestBindEntryWithoutExitsHeld(t *testing.T) {
 // is every exit where the node cannot name what is off limits, including an
 // exit of an address family with no trusted cluster range.
 func TestBindEntryRefusesAnExitIntoTheClusterOrOntoTheNode(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		exit  string
 		port  uint16
@@ -381,6 +391,7 @@ func recovered(digests ...string) []workloadclaims.SandboxContainer {
 // A running sandbox's exit grant is reconstructed from the served allowlist and
 // the runtime's launches; with no served allowlist it is empty with a cause.
 func TestRecoveredExitsReconstructsTheGrant(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name      string
 		running   []string // digests the runtime reports for the sandbox
@@ -416,6 +427,7 @@ func TestRecoveredExitsReconstructsTheGrant(t *testing.T) {
 // set of containers it runs, not on the order they start in, and a restart or
 // a declared init container keeps the match.
 func TestStartContainerDecidesExitsWhateverTheStartOrder(t *testing.T) {
+	t.Parallel()
 	type start struct {
 		digest string
 		ok     bool
@@ -463,6 +475,7 @@ func TestStartContainerDecidesExitsWhateverTheStartOrder(t *testing.T) {
 // cluster ranges and a node address the CVM has none of, never refuse its
 // containers.
 func TestBindEntryGrantsNoExitInAPodCVM(t *testing.T) {
+	t.Parallel()
 	gate, state, extended := exitsGate(t)
 	gate.policy.Pod = &podMeshPolicy{}
 	gate.policy.ClusterRanges = nil
@@ -481,6 +494,7 @@ func TestBindEntryGrantsNoExitInAPodCVM(t *testing.T) {
 // controller replaces it under the exits in force. A document that keeps or
 // widens the entry's exits leaves it running.
 func TestAnAppliedDocumentEndsAPodPastItsExits(t *testing.T) {
+	t.Parallel()
 	pinned := `{"digest":"` + collectorDigest + `","command":{"policy":"exact","argv":["/run"]},"args":{"policy":"deny"},"env":{"policy":"deny"}}`
 	for _, tc := range []struct {
 		name  string
@@ -557,6 +571,7 @@ func TestAnAppliedDocumentEndsAPodPastItsExits(t *testing.T) {
 // only while its entry still declares every one of them, whether or not the
 // pod was deleted after the narrowing that ended it.
 func TestARestartInPlaceNeedsTheExitsItsEntryStillDeclares(t *testing.T) {
+	t.Parallel()
 	const pinned = `{"digest":"` + collectorDigest + `","command":{"policy":"exact","argv":["/run"]},"args":{"policy":"deny"},"env":{"policy":"deny"}}`
 	collector := func(egress string) *allowlist.Allowlist {
 		t.Helper()
@@ -632,6 +647,7 @@ func TestARestartInPlaceNeedsTheExitsItsEntryStillDeclares(t *testing.T) {
 // exits is held to the same judgment as the recheck: it starts only while the
 // allowlist still grants those exits.
 func TestARoleRestartInPlaceNeedsTheExitsTheSandboxHolds(t *testing.T) {
+	t.Parallel()
 	const pinned = `{"digest":"` + collectorDigest + `","command":{"policy":"exact","argv":["/run"]},"args":{"policy":"deny"},"env":{"policy":"deny"}}`
 	document := func(workloads string) *allowlist.Allowlist {
 		t.Helper()

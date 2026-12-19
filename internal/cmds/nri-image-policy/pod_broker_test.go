@@ -91,6 +91,7 @@ func TestPreparePodBrokerRequiresRAMBackedState(t *testing.T) {
 }
 
 func TestClosePodBrokerStopsTheWorkerAndReleasesItsRoots(t *testing.T) {
+	t.Parallel()
 	(&plugin{}).closePodBroker()
 	p := podBrokerPlugin(t)
 	b := p.podBroker
@@ -113,6 +114,7 @@ func TestClosePodBrokerStopsTheWorkerAndReleasesItsRoots(t *testing.T) {
 }
 
 func TestStartPodCredentialsRefusals(t *testing.T) {
+	t.Parallel()
 	pod := sandboxedPod()
 	missing := filepath.Join(t.TempDir(), "missing")
 	for _, tc := range []struct {
@@ -149,6 +151,7 @@ func TestStartPodCredentialsRefusals(t *testing.T) {
 
 // Once claimed, a later start must still find the same protected volume.
 func TestStartPodCredentialsRechecksTheClaimedVolume(t *testing.T) {
+	t.Parallel()
 	pod := sandboxedPod()
 	p := podBrokerPlugin(t)
 	p.podBroker.pod = pod
@@ -159,6 +162,7 @@ func TestStartPodCredentialsRechecksTheClaimedVolume(t *testing.T) {
 }
 
 func TestAfterPodStartRefusalEndsThePodIdentity(t *testing.T) {
+	t.Parallel()
 	pod := sandboxedPod()
 	p := podBrokerPlugin(t)
 	p.podBroker = nil
@@ -174,6 +178,7 @@ func TestAfterPodStartRefusalEndsThePodIdentity(t *testing.T) {
 }
 
 func TestEndPodIdentitySurvivesAnUnwritableMarker(t *testing.T) {
+	t.Parallel()
 	blocker := filepath.Join(t.TempDir(), "file")
 	if err := os.WriteFile(blocker, nil, 0o600); err != nil {
 		t.Fatal(err)
@@ -215,6 +220,7 @@ func TestPodCredentialWorkerFailureEndsThePodIdentity(t *testing.T) {
 }
 
 func TestPodSnapshotRefusals(t *testing.T) {
+	t.Parallel()
 	pod := sandboxedPod()
 	canceled, cancel := context.WithCancel(t.Context())
 	cancel()
@@ -261,6 +267,7 @@ func TestPodSnapshotRefusals(t *testing.T) {
 }
 
 func TestCommitPodCredentialsRefusesADisconnectedRuntime(t *testing.T) {
+	t.Parallel()
 	p := podBrokerPlugin(t)
 	p.podStartDisconnected.Store(true)
 	published := false
@@ -271,6 +278,7 @@ func TestCommitPodCredentialsRefusesADisconnectedRuntime(t *testing.T) {
 }
 
 func TestPodCredentialSourceIsUnusedOutsideThePodRole(t *testing.T) {
+	t.Parallel()
 	p := &plugin{cfg: &config{}}
 	ctr := &api.Container{Mounts: []*api.Mount{readOnlyBind("/var/lib/kubelet/pods/x", "/certs")}}
 	if source, err := p.podCredentialSource(sandboxedPod(), ctr, allowlist.RoleMesh, nil); source != "" || err != nil {

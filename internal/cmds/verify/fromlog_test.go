@@ -285,6 +285,7 @@ func TestDeriveFromLogPinsTheSeedBeforeAnyPolicy(t *testing.T) {
 
 // Without the operator's keys nothing ties the chain to a cluster.
 func TestDeriveFromLogRequiresOperatorKeys(t *testing.T) {
+	t.Parallel()
 	c := newLogCluster(t)
 	cfg := c.config(t, c.serve(t).URL, testutil.TestMeasurement)
 	cfg.operatorKeys = ""
@@ -315,6 +316,7 @@ func TestRunFromLog(t *testing.T) {
 // Extend applies only the entries after the chain's head, and leaves the chain
 // as it was when the router serves a fork.
 func TestChainExtend(t *testing.T) {
+	t.Parallel()
 	c := newLogCluster(t)
 	full := c.entries
 	get := func(_ context.Context, url string) ([]byte, error) {
@@ -746,6 +748,7 @@ func TestRunFromLogSEVSNPFailClosed(t *testing.T) {
 }
 
 func TestDemoteUnmeasuredHistory(t *testing.T) {
+	t.Parallel()
 	snp := config{unmeasuredPolicyHistory: true}
 	for _, tc := range []struct {
 		name      string

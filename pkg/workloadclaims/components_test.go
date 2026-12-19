@@ -82,6 +82,7 @@ func componentDoc(t *testing.T) *allowlist.Allowlist {
 // A pod is on the sets admitting every one of its component containers, and on
 // no set at all once none of them admits one.
 func TestComponentSets(t *testing.T) {
+	t.Parallel()
 	al := componentDoc(t)
 	workload := workloadclaims.SandboxContainer{Digest: setWorkloadImg, Argv: []string{"/serve"}}
 	credentials := reportedSidecar(setCredentialsImg, allowlist.RoleCredentials, "/c8s")
@@ -154,6 +155,7 @@ func TestComponentSets(t *testing.T) {
 // At the Trust Authority a container whose launch only an ended set declares is
 // refused, even where a set in force lists its image under another launch.
 func TestReportedComponentSets(t *testing.T) {
+	t.Parallel()
 	al := componentDoc(t)
 	al.Components["0.44.0"].Entries["c8s-credentials"] = pinnedEntry(t, setCredentialsImg, allowlist.RoleCredentials, "/c8s-next")
 	workload := workloadclaims.SandboxContainer{Digest: setWorkloadImg, Argv: []string{"/serve"}}
@@ -186,6 +188,7 @@ func TestReportedComponentSets(t *testing.T) {
 // A sidecar whose set entry binds its mount to a pod volume is on that set as
 // the Trust Authority reads the node's report, which names the volume.
 func TestASidecarInTheNodesReportIsOnItsSet(t *testing.T) {
+	t.Parallel()
 	entry := pinnedEntry(t, setMeshImg, allowlist.RoleMesh, "/mesh")
 	entry.Containers[0].Mounts.Rules = []allowlist.MountRule{{Destination: "/run/c8s", Kind: allowlist.MountEmptyDir, Source: "c8s-certs"}}
 	al := &allowlist.Allowlist{
@@ -214,6 +217,7 @@ func TestASidecarInTheNodesReportIsOnItsSet(t *testing.T) {
 // The membership gate covers the entries of the sets in force, and the deadline
 // alone ends that admission.
 func TestRequireAllowlisted(t *testing.T) {
+	t.Parallel()
 	al := componentDoc(t)
 	reported := []workloadclaims.SandboxContainer{
 		{Digest: setWorkloadImg, Argv: []string{"/serve"}},

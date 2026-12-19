@@ -26,6 +26,7 @@ func (r *recordingBinder) Record(sandboxID, inventoryHost string) bool {
 // so the secrets path later asks that same inventory rather than one a
 // requester names.
 func TestAttest_BindsSandboxToInventoryOnSuccess(t *testing.T) {
+	t.Parallel()
 	stub := newStubAttestationApi(t, testLaunchDigest)
 	h, signer := newSandboxTestEnv(t, stub.URL())
 	binder := &recordingBinder{}
@@ -51,6 +52,7 @@ func TestAttest_BindsSandboxToInventoryOnSuccess(t *testing.T) {
 // token-less retry, so denying here would let one pre-claim wedge a pod for a
 // whole certificate lifetime. The refusal lands on the secrets path instead.
 func TestAttest_ConflictingBindingStillIssues(t *testing.T) {
+	t.Parallel()
 	stub := newStubAttestationApi(t, testLaunchDigest)
 	h, signer := newSandboxTestEnv(t, stub.URL())
 	h.SandboxBindings = &recordingBinder{refuse: true}
@@ -65,6 +67,7 @@ func TestAttest_ConflictingBindingStillIssues(t *testing.T) {
 // A request carrying no sandbox token gets no binding — there is no sandbox to
 // bind, and issuance is unchanged.
 func TestAttest_NoTokenBindsNothing(t *testing.T) {
+	t.Parallel()
 	stub := newStubAttestationApi(t, testLaunchDigest)
 	h, _ := newSandboxTestEnv(t, stub.URL())
 	binder := &recordingBinder{}
@@ -83,6 +86,7 @@ func TestAttest_NoTokenBindsNothing(t *testing.T) {
 // A request that fails a later gate must not leave a binding behind: otherwise
 // a requester that never obtains a certificate could still claim a sandbox ID.
 func TestAttest_FailedIssuanceBindsNothing(t *testing.T) {
+	t.Parallel()
 	stub := newStubAttestationApi(t, testLaunchDigest)
 	h, signer := newSandboxTestEnv(t, stub.URL())
 	binder := &recordingBinder{}
@@ -102,6 +106,7 @@ func TestAttest_FailedIssuanceBindsNothing(t *testing.T) {
 }
 
 func TestAttest_SubjectDeniedDoesNotBindSandbox(t *testing.T) {
+	t.Parallel()
 	stub := newStubAttestationApi(t, testLaunchDigest)
 	h, signer := newSandboxTestEnv(t, stub.URL())
 	ledger := sandboxledger.New(time.Hour, 10)
@@ -128,6 +133,7 @@ func TestAttest_SubjectDeniedDoesNotBindSandbox(t *testing.T) {
 }
 
 func TestAttest_SigningFailureDoesNotBindSandbox(t *testing.T) {
+	t.Parallel()
 	stub := newStubAttestationApi(t, testLaunchDigest)
 	h, signer := newSandboxTestEnv(t, stub.URL())
 	ledger := sandboxledger.New(time.Hour, 10)

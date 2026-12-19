@@ -40,6 +40,7 @@ import (
 )
 
 func TestTAHTTPClientRejectsPlainHTTP(t *testing.T) {
+	t.Parallel()
 	// A non-https --ta-url must be refused, not quietly served over a client
 	// that skips armTLS attestation of Trust Authority.
 	for _, scheme := range []string{"http://ta:8443", "ta:8443", "tcp://ta:8443"} {
@@ -77,6 +78,7 @@ func TestTAHTTPClientUsesARMTLSForHTTPS(t *testing.T) {
 }
 
 func TestBuildDiscoveryDocumentIncludesCertificateAndEvidence(t *testing.T) {
+	t.Parallel()
 	certPEM := testCertificatePEM(t)
 	result := attestclient.CertificateResult{
 		Certificate: certPEM,
@@ -133,6 +135,7 @@ func TestBuildDiscoveryDocumentIncludesCertificateAndEvidence(t *testing.T) {
 }
 
 func TestValidateConfigRejectsInvalidDiscoveryPublicTLSMode(t *testing.T) {
+	t.Parallel()
 	err := validateConfig(config{
 		TAURL:                  "http://ta:8443",
 		AttestationApiURL:      "http://attestation-api:8400",
@@ -151,6 +154,7 @@ func TestValidateConfigRejectsInvalidDiscoveryPublicTLSMode(t *testing.T) {
 // get-cert reports acme in discovery, where the webhook's annotation refuses
 // it.
 func TestValidateConfigAcceptsACMEDiscoveryPublicTLSMode(t *testing.T) {
+	t.Parallel()
 	err := validateConfig(config{
 		TAURL:                  "http://ta:8443",
 		AttestationApiURL:      "http://attestation-api:8400",
@@ -164,6 +168,7 @@ func TestValidateConfigAcceptsACMEDiscoveryPublicTLSMode(t *testing.T) {
 }
 
 func TestResolveDiscoveryPublicTLSModeFile(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	write := func(name, data string) string {
 		path := filepath.Join(dir, name)
@@ -201,6 +206,7 @@ func TestResolveDiscoveryPublicTLSModeFile(t *testing.T) {
 }
 
 func TestDiscoveryLaunchHostnamesDoNotReplaceMeshIdentity(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "hostnames")
 	if err := os.WriteFile(path, []byte("api.confidential.ai\ncandidate.api.confidential.ai\n"), 0o644); err != nil {
@@ -226,6 +232,7 @@ func TestDiscoveryLaunchHostnamesDoNotReplaceMeshIdentity(t *testing.T) {
 }
 
 func TestDiscoveryLaunchHostnamesFailClosed(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, data, mode string
 		wantError        bool
@@ -253,6 +260,7 @@ func TestDiscoveryLaunchHostnamesFailClosed(t *testing.T) {
 }
 
 func TestValidateConfigRejectsContinueOnInitialErrorWithoutRenewInterval(t *testing.T) {
+	t.Parallel()
 	err := validateConfig(config{
 		TAURL:                  "http://ta:8443",
 		AttestationApiURL:      "http://attestation-api:8400",
@@ -268,6 +276,7 @@ func TestValidateConfigRejectsContinueOnInitialErrorWithoutRenewInterval(t *test
 }
 
 func TestWriteFileAtomicReplacesFileAndCleansTemp(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "cert.pem")
 	if err := os.WriteFile(path, []byte("old"), 0600); err != nil {
@@ -327,6 +336,7 @@ func testCertificatePEM(t *testing.T) string {
 }
 
 func TestCABundleFromChain(t *testing.T) {
+	t.Parallel()
 	// caBundleFromChain splits by PEM block, so synthetic CERTIFICATE blocks
 	// with arbitrary bytes exercise the logic without minting real certs.
 	leaf := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte("leaf")}))
@@ -385,6 +395,7 @@ func plaintextPolicyClient(taURL string) allowlistclient.Client {
 }
 
 func TestValidateConfigAccepts(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name string
 		cfg  config
@@ -465,6 +476,7 @@ func TestValidateConfigAccepts(t *testing.T) {
 }
 
 func TestValidateConfigRejects(t *testing.T) {
+	t.Parallel()
 	base := config{
 		TAURL:             "http://ta:8443",
 		AttestationApiURL: "http://attestation-api:8400",
@@ -515,6 +527,7 @@ func TestValidateConfigRejects(t *testing.T) {
 }
 
 func TestValidateSAN(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name    string
 		san     string
@@ -545,6 +558,7 @@ func TestValidateSAN(t *testing.T) {
 }
 
 func TestDiscoveryPublicTLSMode(t *testing.T) {
+	t.Parallel()
 	if got := discoveryPublicTLSMode(""); got != "ta" {
 		t.Fatalf("empty = %q, want ta", got)
 	}
@@ -554,6 +568,7 @@ func TestDiscoveryPublicTLSMode(t *testing.T) {
 }
 
 func TestValidateOutputPaths(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 
 	t.Run("empty paths skipped", func(t *testing.T) {
@@ -619,12 +634,14 @@ func TestCommandRejectsUnreadableDiscoveryFiles(t *testing.T) {
 }
 
 func TestPrivateKeyModeRequiresDirectory(t *testing.T) {
+	t.Parallel()
 	if _, err := privateKeyMode(filepath.Join(t.TempDir(), "missing", "tls.key")); err == nil {
 		t.Fatal("privateKeyMode succeeded for a missing directory")
 	}
 }
 
 func TestCreateCSR(t *testing.T) {
+	t.Parallel()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -726,6 +743,7 @@ func TestCreateCSR(t *testing.T) {
 // armtls.VerifyCert(cert, policy, nil) can never re-verify the issued leaf
 // (the report_data mismatch bug this flow fixes).
 func TestAttestationExtensionBindsBareKey(t *testing.T) {
+	t.Parallel()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -769,6 +787,7 @@ func TestAttestationExtensionBindsBareKey(t *testing.T) {
 }
 
 func TestPublishedKeyPermissions(t *testing.T) {
+	t.Parallel()
 	ca := newTestCA(t)
 	for _, shared := range []bool{false, true} {
 		t.Run(fmt.Sprintf("shared=%t", shared), func(t *testing.T) {
@@ -805,12 +824,14 @@ func TestPublishedKeyPermissions(t *testing.T) {
 }
 
 func TestBuildDiscoveryDocumentRejectsUnparseableCert(t *testing.T) {
+	t.Parallel()
 	if _, err := buildDiscoveryDocument(config{}, attestclient.CertificateResult{Certificate: "junk"}); err == nil {
 		t.Fatal("buildDiscoveryDocument succeeded, want parse error")
 	}
 }
 
 func TestNewTAClientInvalidURL(t *testing.T) {
+	t.Parallel()
 	if _, _, err := newTAClient(config{TAURL: "://bad"}); err == nil {
 		t.Fatal("newTAClient succeeded, want error for invalid URL")
 	}
@@ -1401,6 +1422,7 @@ func publishOneGeneration(t *testing.T, cfg config, client attestclient.Client, 
 // The discovery document names the published certificate; it is public metadata
 // and not part of the generation.
 func TestWriteDiscoveryDocument(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	cfg := config{
 		SAN:                    "host.example.com",

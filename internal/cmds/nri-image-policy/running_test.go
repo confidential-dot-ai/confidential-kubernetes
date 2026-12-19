@@ -37,6 +37,7 @@ func runningCtr(pod *api.PodSandbox, name, digest string) *api.Container {
 }
 
 func TestKillRevokedKillsOnlyWhatTheAppliedAllowlistDenies(t *testing.T) {
+	t.Parallel()
 	p, store, killed := revocationPlugin(enforcing)
 	pod := makePod("default", "pod")
 	revoked := runningCtr(pod, "revoked", pushDigestA)
@@ -56,6 +57,7 @@ func TestKillRevokedKillsOnlyWhatTheAppliedAllowlistDenies(t *testing.T) {
 
 // The fake's kill records nothing here: a kill would mean the gate was ignored.
 func TestKillRevokedKillsNothingTheStartupCheckWouldSpare(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name      string
 		policy    policyConfig
@@ -81,6 +83,7 @@ func TestKillRevokedKillsNothingTheStartupCheckWouldSpare(t *testing.T) {
 }
 
 func TestSynchronizeTracksRunningContainersOfReportedPods(t *testing.T) {
+	t.Parallel()
 	p, store, killed := revocationPlugin(enforcing)
 	pod := makePod("default", "pod")
 	running := runningCtr(pod, "running", pushDigestA)
@@ -102,6 +105,7 @@ func TestSynchronizeTracksRunningContainersOfReportedPods(t *testing.T) {
 // A start admitted on the allowlist an apply then replaces is still rechecked.
 // The start blocks on recording its admission, after its check passed.
 func TestStartAdmittedJustBeforeARevocationIsKilled(t *testing.T) {
+	t.Parallel()
 	p, store, killed := revocationPlugin(enforcing)
 	p.inventory = newAdmissionInventory("/proc")
 	served := anyAllowlist(map[string]string{pushDigestA: "image-a"})
@@ -141,6 +145,7 @@ func TestStartAdmittedJustBeforeARevocationIsKilled(t *testing.T) {
 }
 
 func TestRefusedStartIsNotTracked(t *testing.T) {
+	t.Parallel()
 	p, _, _ := revocationPlugin(enforcing)
 	pod := makePod("default", "pod")
 
@@ -153,6 +158,7 @@ func TestRefusedStartIsNotTracked(t *testing.T) {
 }
 
 func TestStopAndRemoveUntrackOnlyAStartedContainer(t *testing.T) {
+	t.Parallel()
 	stopIn := func(state api.ContainerState) func(*plugin, *api.PodSandbox, *api.Container) error {
 		return func(p *plugin, pod *api.PodSandbox, ctr *api.Container) error {
 			ctr.State = state
@@ -204,6 +210,7 @@ func (pausingMeasurer) Digests() []string { return nil }
 
 // A revoked running container costs a Pod guest its identity, and a node nothing.
 func TestKillRevokedEndsThePodIdentity(t *testing.T) {
+	t.Parallel()
 	pod := makePod("tenant", "assigned")
 	pod.Uid = "runtime-uid"
 	revoked := runningCtr(pod, "app", pushDigestB)
@@ -308,6 +315,7 @@ func startAll(t *testing.T, p *plugin, pod *api.PodSandbox, ctrs ...*api.Contain
 // control plane can neither mix two releases' sidecars nor pair a set's
 // sidecar with one only the measured base admits. The refusal names both.
 func TestComponentSetMixingIsRefused(t *testing.T) {
+	t.Parallel()
 	document := componentSetsDocument(t, nil, map[string]allowlist.ComponentSet{
 		"0.43.0": componentSet(nil,
 			componentContainer(t, pushDigestA, allowlist.RoleMesh, meshArgv),
@@ -350,6 +358,7 @@ func TestComponentSetMixingIsRefused(t *testing.T) {
 // Audit mode logs a start the component sets refuse and admits it, recording
 // no refusal against the pod.
 func TestAuditModeAdmitsAStartTheComponentSetsRefuse(t *testing.T) {
+	t.Parallel()
 	document := componentSetsDocument(t, nil, map[string]allowlist.ComponentSet{
 		"0.43.0": componentSet(nil, componentContainer(t, pushDigestA, allowlist.RoleMesh, meshArgv)),
 		"0.44.0": componentSet(nil, componentContainer(t, pushDigestB, allowlist.RoleCredentials, certArgv)),
@@ -371,6 +380,7 @@ func TestAuditModeAdmitsAStartTheComponentSetsRefuse(t *testing.T) {
 // tenant container the document still admits — and the Pod is deleted so its
 // controller replaces it. A pod a current set also admits runs on.
 func TestADeadlineEndsThePodsOnTheRetiringSetAlone(t *testing.T) {
+	t.Parallel()
 	taTime := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
 	deadline := taTime.Add(time.Hour)
 	retiring := &allowlist.Retirement{Deadline: allowlist.Deadline{Time: deadline}}
@@ -431,6 +441,7 @@ func TestADeadlineEndsThePodsOnTheRetiringSetAlone(t *testing.T) {
 
 // A write that removes a set ends its pods within one applied pull.
 func TestRemovingASetEndsItsPodsOnTheNextPull(t *testing.T) {
+	t.Parallel()
 	document := componentDocument(t, nil, componentContainer(t, pushDigestA, allowlist.RoleMesh, meshArgv))
 	p, killed := componentSetPlugin(t, time.Now, componentBase(), document)
 	deleted := make(chan *api.PodSandbox, 2)
@@ -462,6 +473,7 @@ func TestRemovingASetEndsItsPodsOnTheNextPull(t *testing.T) {
 // admits the set's containers: a component container starting then is refused,
 // because no set in force admits it and the measured base binds it no role.
 func TestAComponentContainerStartingPastTheDeadlineIsRefused(t *testing.T) {
+	t.Parallel()
 	taTime := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
 	deadline := taTime.Add(time.Hour)
 	retiring := &allowlist.Retirement{Deadline: allowlist.Deadline{Time: deadline}}
@@ -486,6 +498,7 @@ func TestAComponentContainerStartingPastTheDeadlineIsRefused(t *testing.T) {
 // the document still admits: the control plane may drop the Pod delete, and
 // the kubelet then starts that container again. A pod on a set in force runs on.
 func TestEveryStartInAPodOffItsSetsIsRefused(t *testing.T) {
+	t.Parallel()
 	taTime := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
 	deadline := taTime.Add(time.Hour)
 	retiring := &allowlist.Retirement{Deadline: allowlist.Deadline{Time: deadline}}
@@ -537,6 +550,7 @@ func freshnessPlugin(t *testing.T) (*plugin, *[]string) {
 // admits, leaves what runs running, and admits that start again once a poll
 // lands. A start its base allowlist admits runs throughout.
 func TestBehindTheTARefusesAServedStartAndKeepsWhatRuns(t *testing.T) {
+	t.Parallel()
 	p, killed := freshnessPlugin(t)
 	pod := makePod("tenant", "inference-0")
 	app := runningCtr(pod, "app", pushDigestA)
@@ -565,6 +579,7 @@ func TestBehindTheTARefusesAServedStartAndKeepsWhatRuns(t *testing.T) {
 
 // A node that polls no Trust Authority has no freshness limit to pass.
 func TestWithoutATrustAuthorityToPollAServedStartIsAdmitted(t *testing.T) {
+	t.Parallel()
 	p, _, _ := revocationPlugin(enforcing)
 	pod := makePod("tenant", "inference-0")
 

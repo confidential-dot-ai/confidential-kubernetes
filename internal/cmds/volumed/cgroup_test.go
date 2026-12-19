@@ -35,6 +35,7 @@ func itoa(i int) string {
 const wantUID = "3f4a1b2c-5d6e-7f80-9a0b-1c2d3e4f5061"
 
 func TestPodFromSystemdDriver(t *testing.T) {
+	t.Parallel()
 	const slice = "/kubepods.slice/kubepods-burstable.slice/" +
 		"kubepods-burstable-pod3f4a1b2c_5d6e_7f80_9a0b_1c2d3e4f5061.slice"
 	root := procWith(t, 42, "0::"+slice+
@@ -57,6 +58,7 @@ func TestPodFromSystemdDriver(t *testing.T) {
 }
 
 func TestPodFromCgroupfsDriver(t *testing.T) {
+	t.Parallel()
 	const slice = "/kubepods/besteffort/pod" + wantUID
 	const scope = slice + "/aaaabbbbccccddddeeeeffff00001111aaaabbbbccccddddeeeeffff00001111"
 	root := procWith(t, 7, "11:devices:"+scope+"\n0::"+scope+"\n")
@@ -78,6 +80,7 @@ func TestPodFromCgroupfsDriver(t *testing.T) {
 // come from the unified line: a v1 path is relative to a per-controller subtree
 // and would not resolve under the single cgroup root the reaper stats.
 func TestPodPrefersTheUnifiedLine(t *testing.T) {
+	t.Parallel()
 	const unified = "/kubepods.slice/kubepods-pod3f4a1b2c_5d6e_7f80_9a0b_1c2d3e4f5061.slice"
 	root := procWith(t, 21, "11:devices:/kubepods/pod"+wantUID+"\n0::"+unified+"\n")
 
@@ -95,6 +98,7 @@ func TestPodPrefersTheUnifiedLine(t *testing.T) {
 // after a victim's UID came first, the agent would mount that pod's decrypted
 // volume into the attacker's own directory.
 func TestPodCandidatesAreShallowestFirst(t *testing.T) {
+	t.Parallel()
 	const victim = "99999999-8888-7777-6666-555555555555"
 	root := procWith(t, 9, "0::/kubepods.slice/kubepods-burstable.slice/"+
 		"kubepods-burstable-pod3f4a1b2c_5d6e_7f80_9a0b_1c2d3e4f5061.slice/"+
@@ -117,6 +121,7 @@ func TestPodCandidatesAreShallowestFirst(t *testing.T) {
 }
 
 func TestPodRejectsProcessWithNoPodCgroup(t *testing.T) {
+	t.Parallel()
 	root := procWith(t, 3, "0::/system.slice/sshd.service\n")
 	if _, err := PodCandidatesForPID(root, 3); err == nil {
 		t.Fatal("accepted a process outside any pod")
@@ -124,6 +129,7 @@ func TestPodRejectsProcessWithNoPodCgroup(t *testing.T) {
 }
 
 func TestPodRejectsMissingPeer(t *testing.T) {
+	t.Parallel()
 	if _, err := PodCandidatesForPID(t.TempDir(), 0); err == nil {
 		t.Fatal("accepted a zero PID (no peer credentials)")
 	}
@@ -135,6 +141,7 @@ func TestPodRejectsMissingPeer(t *testing.T) {
 // A UID-shaped string that is not a pod slice must not be picked up: the
 // pattern anchors on the "pod" prefix the runtime writes.
 func TestPodIgnoresNonPodComponents(t *testing.T) {
+	t.Parallel()
 	root := procWith(t, 11, "0::/kubepods.slice/notapod-"+wantUID+".slice\n")
 	if _, err := PodCandidatesForPID(root, 11); err == nil {
 		t.Fatal("matched a component that is not a pod slice")
@@ -143,6 +150,7 @@ func TestPodIgnoresNonPodComponents(t *testing.T) {
 
 // A line that is not "hierarchy:controllers:path" carries no path to read.
 func TestPodIgnoresAMalformedLine(t *testing.T) {
+	t.Parallel()
 	root := procWith(t, 13, "not-a-cgroup-line\n")
 	if _, err := PodCandidatesForPID(root, 13); err == nil {
 		t.Fatal("read a pod out of a malformed cgroup line")
@@ -150,6 +158,7 @@ func TestPodIgnoresAMalformedLine(t *testing.T) {
 }
 
 func TestNormalizePodUID(t *testing.T) {
+	t.Parallel()
 	for in, want := range map[string]string{
 		"3F4A1B2C_5D6E_7F80_9A0B_1C2D3E4F5061": wantUID,
 		wantUID:                                wantUID,

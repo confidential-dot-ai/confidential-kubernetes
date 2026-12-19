@@ -48,6 +48,7 @@ func alternatingTA(t *testing.T, handler http.HandlerFunc, closed ...chan struct
 }
 
 func TestTAAttemptClosesOwnedSocket(t *testing.T) {
+	t.Parallel()
 	for _, cancelParent := range []bool{false, true} {
 		t.Run(fmt.Sprint(cancelParent), func(t *testing.T) {
 			closed := make(chan struct{}, 1)
@@ -74,6 +75,7 @@ func TestTAAttemptClosesOwnedSocket(t *testing.T) {
 }
 
 func TestTAAttemptBoundsHandshake(t *testing.T) {
+	t.Parallel()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -105,6 +107,7 @@ func TestTAAttemptBoundsHandshake(t *testing.T) {
 }
 
 func TestTAAttemptCrosscheckVerdict(t *testing.T) {
+	t.Parallel()
 	pub, _ := operatorPubPEM(t)
 	otherPub, _ := operatorPubPEM(t)
 	served := mcSet(t, `{"name":"a","measurement":"00`+mcDigestA+`"}`)
@@ -188,6 +191,7 @@ func TestTAAttemptCrosscheckVerdict(t *testing.T) {
 }
 
 func TestTAAttemptBoundsAndRejectsResponses(t *testing.T) {
+	t.Parallel()
 	var redirects atomic.Int32
 	target := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { redirects.Add(1) }))
 	defer target.Close()
@@ -248,6 +252,7 @@ func TestTAAttemptBoundsAndRejectsResponses(t *testing.T) {
 }
 
 func TestTAAttemptRefusesReplacementConnection(t *testing.T) {
+	t.Parallel()
 	for _, closeAfterEvidence := range []bool{true, false} {
 		t.Run(fmt.Sprint(closeAfterEvidence), func(t *testing.T) {
 			srv, connections := alternatingTA(t, func(w http.ResponseWriter, r *http.Request) {

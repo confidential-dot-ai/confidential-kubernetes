@@ -145,6 +145,7 @@ func TestTAEndpointIsRequiredWhereClientsAreInjected(t *testing.T) {
 // could dial, is refused at load: an endpoint the node cannot bind a rule to
 // would leave every injected client dialling nothing.
 func TestAddressFileMustNameAnEndpoint(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		address string
@@ -204,6 +205,7 @@ func TestRenderedDocumentsAreOutsideTheMountedSocketDirectory(t *testing.T) {
 // A node that injects nothing hands out no address, and its clients keep their
 // own arguments.
 func TestNoInjectedClientsNoAddress(t *testing.T) {
+	t.Parallel()
 	p := &plugin{cfg: &config{}}
 	if err := p.prepareTAAddress(); err != nil {
 		t.Fatalf("prepareTAAddress: %v", err)
@@ -216,6 +218,7 @@ func TestNoInjectedClientsNoAddress(t *testing.T) {
 // The address reaches an injected credential sidecar as a read-only mount at
 // the path its client reads, and no other container.
 func TestTAAddressIsMountedIntoCredentialSidecars(t *testing.T) {
+	t.Parallel()
 	p := &plugin{
 		cfg:       &config{},
 		taAddress: "/var/run/nri-image-policy/ta-address",
@@ -238,6 +241,7 @@ func TestTAAddressIsMountedIntoCredentialSidecars(t *testing.T) {
 // one Trust Authority its node admits for it, under the pins the node rewrites as the
 // replica set accepts other builds.
 func TestCDSAddressAndPinsAreMountedIntoTheRoutingRole(t *testing.T) {
+	t.Parallel()
 	p := &plugin{
 		cfg:       &config{},
 		taPins:    "/var/run/nri-image-policy/cds.json",

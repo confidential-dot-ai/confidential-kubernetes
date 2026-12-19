@@ -22,6 +22,7 @@ import (
 )
 
 func TestEvidenceFromDiscovery_Malformed(t *testing.T) {
+	t.Parallel()
 	certPEM, _ := selfSignedCertPEM(t)
 
 	if _, err := evidenceFromDiscovery([]byte("not json"), "t", leafTrust{}, nil); err == nil {
@@ -61,6 +62,7 @@ func TestEvidenceFromDiscovery_Malformed(t *testing.T) {
 }
 
 func TestEvidenceFromDiscovery_DefaultsPlatformToSNP(t *testing.T) {
+	t.Parallel()
 	certPEM, _ := selfSignedCertPEM(t)
 	doc := map[string]any{
 		"public_tls": map[string]any{"mode": "ta"},
@@ -84,6 +86,7 @@ func TestEvidenceFromDiscovery_DefaultsPlatformToSNP(t *testing.T) {
 }
 
 func TestGatherFromDiscoveryConnectErrors(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 
 	t.Run("bad base URL", func(t *testing.T) {
@@ -118,6 +121,7 @@ func TestGatherFromDiscoveryConnectErrors(t *testing.T) {
 // deadline of its own. The select — not a sleep — is what fails if the knob
 // goes missing.
 func TestGatherFromDiscoveryBoundsStallingHost(t *testing.T) {
+	t.Parallel()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -185,6 +189,7 @@ func discoveryServer(t *testing.T, serverCert tls.Certificate, doc []byte) *http
 // record an unbound door, and only the attested cert on the wire records a
 // bound one.
 func TestGatherFromDiscoveryProbesFrontDoor(t *testing.T) {
+	t.Parallel()
 	challenge := []byte("issuance-challenge")
 	stubEvidence := `{"attestation_report":"AAAA","cert_chain":{"vcek":"BBBB"}}`
 
@@ -332,6 +337,7 @@ func TestGatherFromDiscoveryProbesFrontDoor(t *testing.T) {
 // what auto mode falls back to when the discovery fetch fails, so this is
 // the state that reaches the verdict on that path.
 func TestNonDiscoveryEvidencePresentsNoFrontDoor(t *testing.T) {
+	t.Parallel()
 	nonce := make([]byte, nonceSize)
 	sess := fakeSession(0x02)
 	endpointJSON := buildEndpointJSON(t, mintEndpointIdentity(t), nonce, make([]byte, 64), []byte("vcek"), sess)
@@ -407,6 +413,7 @@ func verdictShape(oc Outcome) string {
 // connection's leaf, and there must be exactly one dial — the count pins the
 // invariant regardless of dial order.
 func TestGatherFromDiscoverySingleConnection(t *testing.T) {
+	t.Parallel()
 	challenge := []byte("issuance-challenge")
 	stubEvidence := `{"attestation_report":"AAAA","cert_chain":{"vcek":"BBBB"}}`
 	attestedPEM, attestedCert := selfSignedServerCert(t)
@@ -447,6 +454,7 @@ func TestGatherFromDiscoverySingleConnection(t *testing.T) {
 // singleConnClient's second dial fails closed rather than re-reaching a
 // possibly different replica.
 func TestSingleConnClientNeverRedials(t *testing.T) {
+	t.Parallel()
 	_, serverCert := selfSignedServerCert(t)
 	srv := discoveryServer(t, serverCert, []byte("{}"))
 	conn, err := tls.Dial("tcp", srv.Listener.Addr().String(), &tls.Config{InsecureSkipVerify: true}) //nolint:gosec
@@ -469,6 +477,7 @@ func TestSingleConnClientNeverRedials(t *testing.T) {
 // attested key, which signs for none of the body fields, so without the
 // pinned CA the document fails closed either way.
 func TestDiscoveryCAVouchedBodyNeedsMeshCA(t *testing.T) {
+	t.Parallel()
 	challenge := []byte("issuance-challenge")
 	stubEvidence := `{"attestation_report":"AAAA","cert_chain":{"vcek":"BBBB"}}`
 

@@ -83,6 +83,7 @@ func podRequest(t *testing.T, h AttestHandler, p workloadclaims.PodClaims) types
 // identity and the unique workload match; no node inventory is recorded and
 // the spent challenge refuses a replay.
 func TestPodAttestIssuesBoundNamedLeafWithoutNodeAuthority(t *testing.T) {
+	t.Parallel()
 	p := podTestClaims(t, wlDigestA)
 	h, stub := podTestHandler(t, p)
 	binder := &recordingBinder{}
@@ -122,6 +123,7 @@ func TestPodAttestIssuesBoundNamedLeafWithoutNodeAuthority(t *testing.T) {
 
 // One row per refused condition of the Pod profile.
 func TestPodAttestRejectsAuthorityAndMeasurementConfusion(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		change func(*AttestHandler, *types.AttestRequestBody)
@@ -224,6 +226,7 @@ func TestPodAttestProfileRefusesEachConfusion(t *testing.T) {
 // 32 bytes) is refused as unissued before anything is verified; under an
 // issued challenge, a quote bound to other claims fails the report-data check.
 func TestPodAttestRefusesClaimsThatDoNotBind(t *testing.T) {
+	t.Parallel()
 	t.Run("a challenge the binding cannot use", func(t *testing.T) {
 		p := podTestClaims(t, wlDigestA)
 		h, stub := podTestHandler(t, p)
@@ -280,6 +283,7 @@ func TestPodAttestRefusesClaimsThatDoNotBind(t *testing.T) {
 // A pod whose launch measurement is outside PodImages is refused on its
 // measurement, whatever its claims say.
 func TestPodAttestRefusesUnpinnedPodImage(t *testing.T) {
+	t.Parallel()
 	p := podTestClaims(t, wlDigestA)
 	h, stub := podTestHandler(t, p)
 	unpinned := podTestVerdict(t, p)
@@ -309,6 +313,7 @@ func TestPodAttestRecordsTheClientDocumentDigest(t *testing.T) {
 
 // An inconsistent complete replay is measurement_denied.
 func TestPodAttestRequiresExactJournalNotPrefix(t *testing.T) {
+	t.Parallel()
 	// Snapshot claims A+B while the quote proves only A. Generic node pinning
 	// intentionally accepts such a journal prefix; the Pod profile must not.
 	measured := podTestClaims(t, wlDigestA)
@@ -319,6 +324,7 @@ func TestPodAttestRequiresExactJournalNotPrefix(t *testing.T) {
 
 // A Pod profile combined with a node runtime log, even a null one, is refused.
 func TestPodAttestRejectsExplicitNullNodeLog(t *testing.T) {
+	t.Parallel()
 	p := podTestClaims(t, wlDigestA)
 	h, _ := podTestHandler(t, p)
 	req := podRequest(t, h, p)
@@ -336,6 +342,7 @@ func TestPodAttestRejectsExplicitNullNodeLog(t *testing.T) {
 // requester that swaps the digest after the guest quoted its claims fails the
 // report-data binding, so the Trust Authority issues nothing.
 func TestPodAttestStampsOnlyTheQuotedClientDocument(t *testing.T) {
+	t.Parallel()
 	document := sha256.Sum256([]byte("client document"))
 	p := podTestClaims(t, wlDigestA)
 	p.ClientDocumentDigest = hex.EncodeToString(document[:])
@@ -384,6 +391,7 @@ func TestPodAttestStampsOnlyTheQuotedClientDocument(t *testing.T) {
 
 // A Pod without a client document gets no client document digest.
 func TestPodAttestStampsNoClientDocumentWithoutOne(t *testing.T) {
+	t.Parallel()
 	p := podTestClaims(t, wlDigestA)
 	h, _ := podTestHandler(t, p)
 	w := postPodRequest(t, h, podRequest(t, h, p))
@@ -398,6 +406,7 @@ func TestPodAttestStampsNoClientDocumentWithoutOne(t *testing.T) {
 // The leaf names a workload only when the pod's whole observation set matches
 // exactly one entry; every other admitted pod gets the unnamed membership leaf.
 func TestPodAttestNamesOnlyAUniqueWholeWorkloadMatch(t *testing.T) {
+	t.Parallel()
 	strict := func(argv string) allowlist.Workload {
 		return allowlist.Workload{Containers: []allowlist.Container{{Digest: wlDigest(t, wlDigestA),
 			Command: allowlist.ArgvPolicy{Policy: allowlist.PolicyExact, Argv: []string{argv}}, Args: allowlist.ArgvPolicy{Policy: allowlist.PolicyDeny}}}}
@@ -439,6 +448,7 @@ func TestPodAttestNamesOnlyAUniqueWholeWorkloadMatch(t *testing.T) {
 // The measured mesh endpoint is the platform's: a pod running only it gets
 // membership without a workload name.
 func TestPodAttestMeshOnlyIsMembershipOnly(t *testing.T) {
+	t.Parallel()
 	p := podTestClaims(t, wlDigestC)
 	p.Containers[0].Role = allowlist.RoleMesh
 	h, _ := podTestHandler(t, p)

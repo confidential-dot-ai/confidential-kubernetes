@@ -14,6 +14,7 @@ const digestB = "sha256:" + "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 const digestC = "sha256:" + "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
 
 func TestParseJSON_Minimal(t *testing.T) {
+	t.Parallel()
 	al := mustParse(t, `{"schema":"c8s.allowlist/v1","workloads":{"ta":{"containers":[
 		{"digest":"`+digestA+`","command":{"policy":"any"},"args":{"policy":"any"}}]}}}`)
 	c := al.Workloads["ta"].Containers[0]
@@ -23,6 +24,7 @@ func TestParseJSON_Minimal(t *testing.T) {
 }
 
 func TestParseJSON_RejectsUnknownSchema(t *testing.T) {
+	t.Parallel()
 	_, err := ParseJSON([]byte(`{"schema":"other","workloads":{}}`))
 	if err == nil || !strings.Contains(err.Error(), "unknown schema") {
 		t.Fatalf("expected unknown schema error, got %v", err)
@@ -30,6 +32,7 @@ func TestParseJSON_RejectsUnknownSchema(t *testing.T) {
 }
 
 func TestParseJSON_RejectsUnknownFields(t *testing.T) {
+	t.Parallel()
 	if _, err := ParseJSON([]byte(`{"schema":"c8s.allowlist/v1","surprise":1}`)); err == nil {
 		t.Fatal("expected unknown-field rejection")
 	}
@@ -37,6 +40,7 @@ func TestParseJSON_RejectsUnknownFields(t *testing.T) {
 
 // A pre-unification digests map is an unknown field on the write path.
 func TestParseJSON_RejectsLegacyDigestsField(t *testing.T) {
+	t.Parallel()
 	doc := `{"schema":"c8s.allowlist/v1","digests":{"` + digestA + `":"ta"},"workloads":{}}`
 	if _, err := ParseJSON([]byte(doc)); err == nil {
 		t.Fatal("expected the legacy digests field to be rejected")
@@ -46,6 +50,7 @@ func TestParseJSON_RejectsLegacyDigestsField(t *testing.T) {
 // A grant is refused wherever a container's argv is left to the host, on both
 // write paths; a served document is not rejected over it.
 func TestParseJSON_SecretsRequirePinnedArgv(t *testing.T) {
+	t.Parallel()
 	grant := `"secrets":{"policy":"allow","read":["/s"]}`
 	for name, ctr := range map[string]string{
 		"args any":      `{"digest":"` + digestA + `","command":{"policy":"exact","argv":["/app"]},"args":{"policy":"any"}}`,
@@ -74,6 +79,7 @@ func TestParseJSON_SecretsRequirePinnedArgv(t *testing.T) {
 // A grant is refused wherever a container's mounts are left to the host: any,
 // or exact with a host rule, whose content the host chooses.
 func TestParseJSON_SecretsRequirePinnedMounts(t *testing.T) {
+	t.Parallel()
 	argv := `"command":{"policy":"exact","argv":["/app"]},"args":{"policy":"deny"}`
 	grant := `"secrets":{"policy":"allow","read":["/s"]}`
 	for name, mounts := range map[string]string{
@@ -111,6 +117,7 @@ func TestParseJSON_SecretsRequirePinnedMounts(t *testing.T) {
 // DigestEntryName must agree with the chart's c8s.digestWorkloadName for the
 // same inputs; the chart test renders the same table.
 func TestDigestEntryName(t *testing.T) {
+	t.Parallel()
 	// Hex is canonical lowercase whatever case the digest was written in.
 	d, err := types.ParseDigest("sha256:ABCDEF0000000000000000000000000000000000000000000000000000000000")
 	if err != nil {
@@ -138,12 +145,14 @@ func TestDigestEntryName(t *testing.T) {
 }
 
 func TestParseJSON_RejectsBadDigest(t *testing.T) {
+	t.Parallel()
 	if _, err := ParseJSON([]byte(`{"schema":"c8s.allowlist/v1","workloads":{"w":{"containers":[{"digest":"sha256:zz"}]}}}`)); err == nil {
 		t.Fatal("expected invalid digest error")
 	}
 }
 
 func TestParseJSON_AbsentPolicyDefaultsToDeny(t *testing.T) {
+	t.Parallel()
 	al := mustParse(t, `{"schema":"c8s.allowlist/v1","workloads":{"w":{"containers":[{"digest":"`+digestA+`"}]}}}`)
 	c := al.Workloads["w"].Containers[0]
 	if c.Command.Policy != PolicyDeny || c.Args.Policy != PolicyDeny {
@@ -152,6 +161,7 @@ func TestParseJSON_AbsentPolicyDefaultsToDeny(t *testing.T) {
 }
 
 func TestParseJSON_ExactRequiresArgv(t *testing.T) {
+	t.Parallel()
 	_, err := ParseJSON([]byte(`{"schema":"c8s.allowlist/v1","workloads":{"w":{"containers":[{"digest":"` + digestA + `","args":{"policy":"exact"}}]}}}`))
 	if err == nil || !strings.Contains(err.Error(), "exact policy requires") {
 		t.Fatalf("expected exact-needs-argv error, got %v", err)
@@ -159,12 +169,14 @@ func TestParseJSON_ExactRequiresArgv(t *testing.T) {
 }
 
 func TestParseJSON_DenyRejectsArgv(t *testing.T) {
+	t.Parallel()
 	if _, err := ParseJSON([]byte(`{"schema":"c8s.allowlist/v1","workloads":{"w":{"containers":[{"digest":"` + digestA + `","args":{"policy":"deny","argv":["x"]}}]}}}`)); err == nil {
 		t.Fatal("expected deny-takes-no-argv error")
 	}
 }
 
 func TestParseJSON_PathValidation(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		body string
@@ -191,6 +203,7 @@ func TestParseJSON_PathValidation(t *testing.T) {
 }
 
 func TestCanonical_OrderIndependent(t *testing.T) {
+	t.Parallel()
 	a := mustParse(t, `{"schema":"c8s.allowlist/v1","workloads":{"w":{"containers":[
 		{"digest":"`+digestB+`","args":{"policy":"any"}},
 		{"digest":"`+digestA+`","args":{"policy":"any"}}]}}}`)
@@ -205,6 +218,7 @@ func TestCanonical_OrderIndependent(t *testing.T) {
 }
 
 func TestCanonical_FormattingIndependent(t *testing.T) {
+	t.Parallel()
 	compact := mustParse(t, `{"schema":"c8s.allowlist/v1","workloads":{"w":{"containers":[{"digest":"`+digestA+`"}]}}}`)
 	spaced := mustParse(t, "{\n  \"schema\": \"c8s.allowlist/v1\",\n  \"workloads\": {\"w\": {\"containers\": [{\"digest\": \""+digestA+"\"}]}}\n}")
 	dc, _ := compact.Canonical()
@@ -215,6 +229,7 @@ func TestCanonical_FormattingIndependent(t *testing.T) {
 }
 
 func TestRoundTripCanonical(t *testing.T) {
+	t.Parallel()
 	al := mustParse(t, `{"schema":"c8s.allowlist/v1",
 		"workloads":{"w":{"label":"img","containers":[
 		{"digest":"`+digestB+`","command":{"policy":"exact","argv":["/app"]},
@@ -236,6 +251,7 @@ func TestRoundTripCanonical(t *testing.T) {
 // Order independence alone would pass even if both parses sorted descending;
 // pin the absolute ascending order.
 func TestSortContainers_AscendingByDigest(t *testing.T) {
+	t.Parallel()
 	al := mustParse(t, `{"schema":"c8s.allowlist/v1","workloads":{"w":{"containers":[
 		{"digest":"`+digestB+`","args":{"policy":"any"}},
 		{"digest":"`+digestA+`","args":{"policy":"any"}}]}}}`)
@@ -246,6 +262,7 @@ func TestSortContainers_AscendingByDigest(t *testing.T) {
 }
 
 func TestSortContainers_PolicyTieBreakAscending(t *testing.T) {
+	t.Parallel()
 	// Same digest, distinct args policies; "any" sorts before "exact".
 	al := mustParse(t, `{"schema":"c8s.allowlist/v1","workloads":{"w":{"containers":[
 		{"digest":"`+digestA+`","args":{"policy":"exact","argv":["x"]}},
@@ -257,6 +274,7 @@ func TestSortContainers_PolicyTieBreakAscending(t *testing.T) {
 }
 
 func TestSortContainers_StableOnFullTie(t *testing.T) {
+	t.Parallel()
 	// Image is not part of the sort key; a full tie must keep input order.
 	al := mustParse(t, `{"schema":"c8s.allowlist/v1","workloads":{"w":{"containers":[
 		{"digest":"`+digestA+`","image":"zzz","args":{"policy":"any"}},
@@ -268,6 +286,7 @@ func TestSortContainers_StableOnFullTie(t *testing.T) {
 }
 
 func TestParseJSON_RejectsBadWorkloadName(t *testing.T) {
+	t.Parallel()
 	body := `{"schema":"c8s.allowlist/v1","workloads":{"a/b":{"containers":[{"digest":"` + digestA + `"}]}}}`
 	if _, err := ParseJSON([]byte(body)); err == nil || !strings.Contains(err.Error(), "workload name") {
 		t.Fatalf("expected workload name error, got %v", err)
@@ -275,6 +294,7 @@ func TestParseJSON_RejectsBadWorkloadName(t *testing.T) {
 }
 
 func TestParseWorkloadJSON(t *testing.T) {
+	t.Parallel()
 	w, err := ParseWorkloadJSON([]byte(`{"initContainers":[{"digest":"` + digestC + `"}],"containers":[
 		{"digest":"` + digestB + `"},{"digest":"` + digestA + `"}]}`))
 	if err != nil {
@@ -292,6 +312,7 @@ func TestParseWorkloadJSON(t *testing.T) {
 }
 
 func TestParseWorkloadJSON_Rejects(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ name, body string }{
 		{"unknown field", `{"containers":[],"surprise":1}`},
 		{"init missing digest", `{"initContainers":[{"image":"x"}]}`},
@@ -304,6 +325,7 @@ func TestParseWorkloadJSON_Rejects(t *testing.T) {
 }
 
 func TestWorkloadDigests(t *testing.T) {
+	t.Parallel()
 	al := mustParse(t, `{"schema":"c8s.allowlist/v1","workloads":{"w":{
 		"initContainers":[{"digest":"`+digestC+`"}],
 		"containers":[{"digest":"`+digestA+`"},{"digest":"`+digestB+`"}]}}}`)
@@ -334,6 +356,7 @@ func mustParse(t *testing.T, s string) *Allowlist {
 // cluster over an entry nobody can reach — while the write path still refuses
 // to create such a name.
 func TestWorkloadNameBoundIsWritePathOnly(t *testing.T) {
+	t.Parallel()
 	long := strings.Repeat("a", workloadname.MaxLen+1)
 	body := `{"schema":"c8s.allowlist/v1","workloads":{
 		"` + long + `":{"containers":[{"digest":"` + digestA + `"}]},
@@ -360,6 +383,7 @@ func TestWorkloadNameBoundIsWritePathOnly(t *testing.T) {
 // An authored refusal names the field it came from, since an operator fixes the
 // document before it is stored.
 func TestAuthoredRefusalNamesTheFailedField(t *testing.T) {
+	t.Parallel()
 	for field, doc := range map[string][]byte{
 		"egress":    egressDocument(`,"egress":[{"cidr":"203.0.113.7/24","port":443}]`),
 		"hostPorts": hostPortsDocument(`,"hostPorts":[{"protocol":"ICMP","hostPort":443,"containerPort":8443}]`),
@@ -376,6 +400,7 @@ func TestAuthoredRefusalNamesTheFailedField(t *testing.T) {
 // The grammar itself is not relaxed on either path: the name is a URL path
 // segment.
 func TestParseServedJSON_StillRejectsBadWorkloadNameGrammar(t *testing.T) {
+	t.Parallel()
 	body := `{"schema":"c8s.allowlist/v1","workloads":{"a/b":{"containers":[{"digest":"` + digestA + `"}]}}}`
 	if _, err := ParseServedJSON([]byte(body)); err == nil || !strings.Contains(err.Error(), "workload name") {
 		t.Fatalf("expected workload name error, got %v", err)

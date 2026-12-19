@@ -28,12 +28,14 @@ func goodConfig(t *testing.T, socketDir string) config {
 }
 
 func TestValidateAcceptsACompleteConfig(t *testing.T) {
+	t.Parallel()
 	if err := validate(goodConfig(t, testutil.SocketDir(t))); err != nil {
 		t.Fatalf("rejected a complete config: %v", err)
 	}
 }
 
 func TestValidateRequiresEveryDependency(t *testing.T) {
+	t.Parallel()
 	cases := map[string]func(*config){
 		"socket dir":    func(c *config) { c.socketDir = "" },
 		"state dir":     func(c *config) { c.stateDir = "" },
@@ -65,6 +67,7 @@ func kubeletRootWithPods(t *testing.T) string {
 // The daemon makes no network calls, so a full run is exercised here: it serves
 // on its socket and unwinds when its context goes.
 func TestRunDaemonServesUntilItsContextIsDone(t *testing.T) {
+	t.Parallel()
 	cfg := goodConfig(t, testutil.SocketDir(t))
 	cfg.kubeletRoot = kubeletRootWithPods(t)
 	cfg.cgroupRoot = t.TempDir()
@@ -99,12 +102,14 @@ func TestRunDaemonServesUntilItsContextIsDone(t *testing.T) {
 }
 
 func TestRunDaemonRejectsAnIncompleteConfig(t *testing.T) {
+	t.Parallel()
 	if err := runDaemon(context.Background(), config{}); err == nil {
 		t.Fatal("ran with nothing configured")
 	}
 }
 
 func TestRunDaemonReportsAnUnusableSocketDir(t *testing.T) {
+	t.Parallel()
 	cfg := goodConfig(t, filepath.Join(testutil.SocketDir(t), "absent"))
 	cfg.kubeletRoot = kubeletRootWithPods(t)
 	cfg.cgroupRoot = t.TempDir()
@@ -117,6 +122,7 @@ func TestRunDaemonReportsAnUnusableSocketDir(t *testing.T) {
 // this node's kubelet root: refusing to serve beats mounting volumes where no
 // pod will look.
 func TestRunDaemonRejectsAKubeletRootWithoutPods(t *testing.T) {
+	t.Parallel()
 	withPodsFile := t.TempDir()
 	if err := os.WriteFile(filepath.Join(withPodsFile, "pods"), nil, 0o644); err != nil {
 		t.Fatal(err)
@@ -139,6 +145,7 @@ func TestRunDaemonRejectsAKubeletRootWithoutPods(t *testing.T) {
 }
 
 func TestListenCreatesTheSocketGroupWritable(t *testing.T) {
+	t.Parallel()
 	dir := testutil.SocketDir(t)
 	l, err := listen(dir, os.Getgid())
 	if err != nil {
@@ -171,6 +178,7 @@ func TestListenCreatesTheSocketGroupWritable(t *testing.T) {
 // A socket left by a previous run is replaced; without this the daemon could
 // not restart.
 func TestListenReplacesAStaleSocket(t *testing.T) {
+	t.Parallel()
 	dir := testutil.SocketDir(t)
 	first, err := listen(dir, os.Getgid())
 	if err != nil {
@@ -192,6 +200,7 @@ func TestListenReplacesAStaleSocket(t *testing.T) {
 // Only this daemon's own socket name is removed: the directory is the
 // inventory's, and its socket is what every confidential pod needs to start.
 func TestListenLeavesTheInventorySocketAlone(t *testing.T) {
+	t.Parallel()
 	dir := testutil.SocketDir(t)
 	neighbour := filepath.Join(dir, "workload-claims.sock")
 	other, err := net.Listen("unix", neighbour)
@@ -215,12 +224,14 @@ func TestListenLeavesTheInventorySocketAlone(t *testing.T) {
 }
 
 func TestListenReportsAnUnusableDirectory(t *testing.T) {
+	t.Parallel()
 	if _, err := listen(filepath.Join(testutil.SocketDir(t), "absent"), os.Getgid()); err == nil {
 		t.Fatal("listened in a directory that does not exist")
 	}
 }
 
 func TestNewCmdHasTheDaemonFlags(t *testing.T) {
+	t.Parallel()
 	cmd := NewCmd()
 	for _, flag := range []string{"socket-dir", "state-dir", "kubelet-root", "cgroup-root", "reap-interval", "max-mounts"} {
 		if cmd.Flags().Lookup(flag) == nil {
@@ -232,6 +243,7 @@ func TestNewCmdHasTheDaemonFlags(t *testing.T) {
 // The target falls back to its compiled default when no root is set,
 // which is what the daemon relies on in production.
 func TestTargetRootsDefault(t *testing.T) {
+	t.Parallel()
 	if got := (KubeletTargets{}).root(); got != DefaultKubeletRoot {
 		t.Errorf("kubelet root = %q, want %q", got, DefaultKubeletRoot)
 	}

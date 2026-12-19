@@ -10,6 +10,7 @@ import (
 )
 
 func TestInventoryIgnoresUnidentifiedRecords(t *testing.T) {
+	t.Parallel()
 	inv := newAdmissionInventory(t.TempDir())
 	inv.recordSandbox("")
 	inv.recordObserved("", "pod", "app", pushDigestA, "", nil, nil, nil)
@@ -24,6 +25,7 @@ func TestInventoryIgnoresUnidentifiedRecords(t *testing.T) {
 }
 
 func TestCreationDenialKeepsTheFirstReasonPerName(t *testing.T) {
+	t.Parallel()
 	inv := newAdmissionInventory(t.TempDir())
 	inv.recordCreationDenial("pod", "app", errors.New("first refusal"))
 	revision := inv.revision
@@ -34,6 +36,7 @@ func TestCreationDenialKeepsTheFirstReasonPerName(t *testing.T) {
 }
 
 func TestValidateContainerAdjustmentRefusesIncompleteRequests(t *testing.T) {
+	t.Parallel()
 	p := newTestPlugin(&config{Policy: policyConfig{Mode: ModeFailClosed}})
 	if err := p.ValidateContainerAdjustment(t.Context(), &api.ValidateContainerAdjustmentRequest{Pod: sandboxedPod()}); err == nil ||
 		!strings.Contains(err.Error(), "missing container or sandbox") {
@@ -88,6 +91,7 @@ func TestFinishPodStartStopsAtAFailedCredentialStart(t *testing.T) {
 
 // A Pod guest runs only the sandbox its assignment names; a node runs what it is given.
 func TestPodSandboxMustMatchTheSignedAssignment(t *testing.T) {
+	t.Parallel()
 	assigned := makePod("tenant", "assigned")
 	assigned.Uid = "runtime-uid"
 
@@ -126,6 +130,7 @@ func TestPodSandboxMustMatchTheSignedAssignment(t *testing.T) {
 
 // Packet protection that fails to install denies the sandbox on a Pod guest only.
 func TestUnprotectedSandboxDeniesOnlyOnAPodCVM(t *testing.T) {
+	t.Parallel()
 	pod := meshPod("default", "pod", testNetNS)
 	pod.Uid = "runtime-uid"
 

@@ -177,7 +177,12 @@ func TestCAEvidenceCheckCertificateValidation(t *testing.T) {
 		t.Error("Check(expired CA) = nil, want error")
 	}
 
-	notYetValidPEM := makeCA(now.Add(time.Minute), now.Add(2*time.Hour), caKey)
+	withinSkewPEM := makeCA(now.Add(time.Minute), now.Add(2*time.Hour), caKey)
+	if _, _, err := baseEvidence(withinSkewPEM).Check(chain, now); err != nil {
+		t.Errorf("Check(CA NotBefore within ClockAllowance) = %v, want nil", err)
+	}
+
+	notYetValidPEM := makeCA(now.Add(ClockAllowance+time.Minute), now.Add(2*time.Hour), caKey)
 	if _, _, err := baseEvidence(notYetValidPEM).Check(chain, now); err == nil {
 		t.Error("Check(not-yet-valid CA) = nil, want error")
 	}

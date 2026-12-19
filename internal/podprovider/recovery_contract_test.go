@@ -15,6 +15,7 @@ import (
 )
 
 func TestPersistedIntentCorruptionNeverReachesCloud(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []string{"invalid-json", "uid"} {
 		t.Run(kind, func(t *testing.T) {
 			pod := fixturePod()
@@ -57,6 +58,7 @@ func TestPersistedIntentCorruptionNeverReachesCloud(t *testing.T) {
 }
 
 func TestExistingIntentFreezesAllTrustInputs(t *testing.T) {
+	t.Parallel()
 	pod := fixturePod()
 	r, _ := fixtureReconciler(t, pod)
 	rec, _, err := r.ensureRecord(context.Background(), pod)
@@ -97,6 +99,7 @@ func TestExistingIntentFreezesAllTrustInputs(t *testing.T) {
 }
 
 func TestCloudRecoveryRefusesAmbiguousAndForeignInstances(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []string{"lookup-failure", "foreign-owner", "missing-result", "existing-gone", "image-mismatch", "endpoints-pending", "pod-mutated", "node-unowned"} {
 		t.Run(kind, func(t *testing.T) {
 			pod := fixturePod()
@@ -166,6 +169,7 @@ func TestCloudRecoveryRefusesAmbiguousAndForeignInstances(t *testing.T) {
 }
 
 func TestNeverAttemptedIntentCanBeDeletedWithoutCloudCreate(t *testing.T) {
+	t.Parallel()
 	pod := fixturePod()
 	r, cloud := fixtureReconciler(t, pod)
 	rec, secret, err := r.ensureRecord(context.Background(), pod)
@@ -201,6 +205,7 @@ func TestNeverAttemptedIntentCanBeDeletedWithoutCloudCreate(t *testing.T) {
 }
 
 func TestDeletionNeverFollowsForeignRecoveryResult(t *testing.T) {
+	t.Parallel()
 	pod := fixturePod()
 	r, cloud := fixtureReconciler(t, pod)
 	rec, secret, err := r.ensureRecord(context.Background(), pod)
@@ -218,6 +223,7 @@ func TestDeletionNeverFollowsForeignRecoveryResult(t *testing.T) {
 }
 
 func TestProjectionRequiresIdentity(t *testing.T) {
+	t.Parallel()
 	pod := fixturePod()
 	r, _ := fixtureReconciler(t, pod)
 	rec, _, err := r.ensureRecord(context.Background(), pod)
@@ -253,6 +259,7 @@ func TestProjectionRequiresIdentity(t *testing.T) {
 // identity, which the provider names itself; a failure a container's exit
 // explains keeps the kubelet's own account, with no reason from the guest.
 func TestProjectionNamesAnEndedPodIdentity(t *testing.T) {
+	t.Parallel()
 	pod := fixturePod()
 	r, _ := fixtureReconciler(t, pod)
 	rec, _, err := r.ensureRecord(context.Background(), pod)
@@ -273,6 +280,7 @@ func TestProjectionNamesAnEndedPodIdentity(t *testing.T) {
 }
 
 func TestEndpointContractRejectsInvalidAddressesAndDuplicates(t *testing.T) {
+	t.Parallel()
 	pod := fixturePod()
 	r, _ := fixtureReconciler(t, pod)
 	rec, _, err := r.ensureRecord(context.Background(), pod)

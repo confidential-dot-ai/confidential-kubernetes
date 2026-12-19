@@ -59,6 +59,7 @@ func matchingRTMRs() map[string]any {
 // The manifest is one atomic pin: all three of its registers compare exactly,
 // so a full match verifies and reports what was enforced.
 func TestImageManifestPinVerifies(t *testing.T) {
+	t.Parallel()
 	cfg := config{imageManifest: writeTestManifest(t), rtmrs: []string{"3=" + testRTMR3}}
 	plan := mustPlan(t, cfg)
 
@@ -95,6 +96,7 @@ func TestImageManifestPinVerifies(t *testing.T) {
 // is exactly the bypass that was closed, and it must stay closed however the
 // plan was assembled.
 func TestImageManifestMRTDIsNotWidenedByMeasurements(t *testing.T) {
+	t.Parallel()
 	otherLaunch := strings.Repeat("ee", 48)
 	cfg := config{imageManifest: writeTestManifest(t)}
 	plan := mustPlan(t, cfg)
@@ -195,6 +197,7 @@ func TestMeasurementsWithImageManifestIsAUsageError(t *testing.T) {
 }
 
 func TestRTMRPinMismatchesFailClosed(t *testing.T) {
+	t.Parallel()
 	manifest := writeTestManifest(t)
 	for _, tc := range []struct {
 		name    string
@@ -242,6 +245,7 @@ func TestRTMRPinMismatchesFailClosed(t *testing.T) {
 // comparison, so the error says the policy was inapplicable rather than
 // blaming a mismatch.
 func TestRTMRPinRejectsNonTDXPlatform(t *testing.T) {
+	t.Parallel()
 	snpLaunch := strings.Repeat("ab", 48)
 	manifest := writeTestManifest(t)
 	for _, cfg := range []config{
@@ -268,6 +272,7 @@ func TestRTMRPinRejectsNonTDXPlatform(t *testing.T) {
 // TDX policy decision must therefore normalize the tag: a cloud-prefixed
 // variant must neither escape a TDX-only rule nor trip one that does not apply.
 func TestTDXPolicyDecisionsNormalizeThePlatformTag(t *testing.T) {
+	t.Parallel()
 	for _, tag := range []string{"tdx", "az-tdx", "gcp-tdx"} {
 		t.Run(tag+" cannot escape the MRTD-only rejection", func(t *testing.T) {
 			cfg := config{measurements: []string{testMRTD}}
@@ -312,6 +317,7 @@ func TestTDXPolicyDecisionsNormalizeThePlatformTag(t *testing.T) {
 // by that policy. The warning is the degraded form — it requires an
 // operator-pinned CA anchor (see TestTDXMRTDOnlyRejectedWithoutCAAnchor).
 func TestTDXMRTDOnlyWarns(t *testing.T) {
+	t.Parallel()
 	cfg := config{measurements: []string{testMRTD}}
 	plan := mustPlan(t, cfg)
 	plan.meshCA = x509.NewCertPool()
@@ -350,6 +356,7 @@ func TestTDXMRTDOnlyWarns(t *testing.T) {
 // mode, including the empty one --from-file leaves behind, is rejected when
 // there is no pinned anchor at all.
 func TestTDXMRTDOnlyRejectedWithoutCAAnchor(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"", "auto", "armtls-cert", "discovery", "attest-pq"} {
 		cfg := config{mode: mode, measurements: []string{testMRTD}}
 		if mode == "attest-pq" {
@@ -395,6 +402,7 @@ func TestTDXMRTDOnlyRejectedWithoutCAAnchor(t *testing.T) {
 }
 
 func TestRTMRPinFlagErrors(t *testing.T) {
+	t.Parallel()
 	badManifest := filepath.Join(t.TempDir(), "artifacts.json")
 	if err := os.WriteFile(badManifest, []byte(`{"files":{"disk.img":"sha256:ab"}}`), 0o600); err != nil {
 		t.Fatal(err)
@@ -427,6 +435,7 @@ func TestRTMRPinFlagErrors(t *testing.T) {
 // The --min-tcb-* floor is re-checked on the verified claims rather than left
 // to the engine: an unenforced floor and a met floor render identically.
 func TestMinTCBFloorEnforcedOnClaims(t *testing.T) {
+	t.Parallel()
 	snpLaunch := strings.Repeat("ab", 48)
 	snpResult := func(bootloader uint8) *teetypes.VerificationResult {
 		return &teetypes.VerificationResult{

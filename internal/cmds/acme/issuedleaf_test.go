@@ -17,6 +17,7 @@ import (
 // installs only the certificate it ordered: one for another key, or for other
 // names, leaves nothing behind.
 func TestEnsureInstallsOnlyTheCertificateItOrdered(t *testing.T) {
+	t.Parallel()
 	foreign, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)

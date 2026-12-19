@@ -13,6 +13,7 @@ import (
 // Every gather that dials rides pendingattestation.TLSConfig, whose floor is
 // TLS 1.3: a peer that speaks only TLS 1.2 never carries evidence.
 func TestDialsRefuseTLS12(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewUnstartedServer(http.NotFoundHandler())
 	srv.TLS = &tls.Config{MaxVersion: tls.VersionTLS12}
 	srv.StartTLS()

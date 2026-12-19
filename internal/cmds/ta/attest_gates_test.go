@@ -173,6 +173,7 @@ func TestAttest_WorkloadRefusalIsRecordedWithItsSandbox(t *testing.T) {
 }
 
 func TestPodAttestProfileRefusedBeforeTheCSRKey(t *testing.T) {
+	t.Parallel()
 	p := podTestClaims(t, wlDigestA)
 	h, _ := podTestHandler(t, p)
 	req := podRequest(t, h, p)
@@ -190,6 +191,7 @@ func TestAttest_WorkloadRefusalPrecedesTheTimeout(t *testing.T) {
 }
 
 func TestAttest_TimeoutPrecedesTheLeafLifetime(t *testing.T) {
+	t.Parallel()
 	h, signer := retiringSidecarEnv(t)
 	h.Now = clockReachingDeadline()
 	servingNotChecked(t, &h)
@@ -199,6 +201,7 @@ func TestAttest_TimeoutPrecedesTheLeafLifetime(t *testing.T) {
 }
 
 func TestAttest_ServingRefusalIsPlainText(t *testing.T) {
+	t.Parallel()
 	stub := newStubAttestationApi(t, testLaunchDigest)
 	h := newTestAttestHandler(t, stub.URL(), nil)
 	h.Serving = func(context.Context) error { return errors.New("unconfirmed: no gossip") }
@@ -282,6 +285,7 @@ func (d deadlineDigests) FetchSandbox(ctx context.Context, host, sandboxID strin
 }
 
 func TestAttest_WorkloadResolutionHasTheRequestTimeout(t *testing.T) {
+	t.Parallel()
 	h, signer := retiringSidecarEnv(t)
 	h.Now = func() time.Time { return componentDeadline.Add(-time.Hour) }
 	h.RequestTimeout = time.Second
@@ -306,6 +310,7 @@ func (f fetchCountingDigests) FetchSandbox(ctx context.Context, host, sandboxID 
 
 // The image is also judged before the CSR's names.
 func TestAttest_ImageAndCSRSubjectJudgedBeforeTheWorkload(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		tune    func(*testing.T, *AttestHandler)
@@ -341,6 +346,7 @@ func TestAttest_ImageAndCSRSubjectJudgedBeforeTheWorkload(t *testing.T) {
 }
 
 func TestAttest_LeafCarriesTheVerifiedEvidenceDigest(t *testing.T) {
+	t.Parallel()
 	stub := newStubAttestationApi(t, testLaunchDigest)
 	h := newTestAttestHandler(t, stub.URL(), nil)
 	csrPEM, _ := generateCSR(t)

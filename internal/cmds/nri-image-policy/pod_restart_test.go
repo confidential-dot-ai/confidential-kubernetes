@@ -81,6 +81,7 @@ func TestPodPluginRestartStopsTheRunningContainers(t *testing.T) {
 
 // A Pod guest's first registration finds no runtime, so one that does is refused.
 func TestFreshPodRegistrationRefusesAnExistingRuntime(t *testing.T) {
+	t.Parallel()
 	pod := makePod("tenant", "assigned")
 	pod.Uid = "runtime-uid"
 	ctr := makeCtrWithImage(pod.Id, "app", "image@"+pushDigestA)
@@ -128,6 +129,7 @@ func TestFreshPodRegistrationRefusesAnExistingRuntime(t *testing.T) {
 // A container the runtime reported without its sandbox still costs the Pod its
 // identity, and the refusal names the sandbox the container claims.
 func TestPodExistingOrphanContainerEndsTheIdentity(t *testing.T) {
+	t.Parallel()
 	pod := makePod("tenant", "assigned")
 	guest := podCVMPlugin(t, pod)
 	guest.containerd = &fakeContainerd{stop: func(_ context.Context, id string) error {

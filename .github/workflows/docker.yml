@@ -149,32 +149,55 @@ jobs:
               - '!**/testdata/**'
             shared-root:
               - '{go.mod,go.sum,go.work,go.work.sum,Makefile,.github/workflows/docker.yml,.github/scripts/docker-build-matrix.sh}'
+            shared-embeds:
+              # charts/ and the worker floor template are embedded into the
+              # binary (charts/embed.go, images/node-guest/worker/embed.go),
+              # including any docs under charts/.
+              - '{charts/**,images/node-guest/worker/embed.go,images/node-guest/worker/image-policy.yaml.in}'
             c8s:
               # cmd/c8s is the multi-mode binary used by the operator image;
               # it imports every internal/cmds subcommand, including get-cert.
-              # charts/ and the worker floor template are embedded into the
-              # binary (charts/embed.go, images/node-guest/worker/embed.go), so
-              # a change to either must rebuild it too.
-              - '{charts/**,cmd/c8s/**,internal/cmds/**,internal/helmchart/**,images/node-guest/worker/embed.go,images/node-guest/worker/image-policy.yaml.in}'
+              - '{cmd/c8s/**,internal/cmds/**,internal/helmchart/**}'
+              - '!**/*_test.go'
+              - '!**/*.md'
+              - '!**/testdata/**'
             ta:
               - '{cmd/ta/**,internal/cmds/ta/**}'
+              - '!**/*_test.go'
+              - '!**/*.md'
+              - '!**/testdata/**'
             ta-kata:
               # The same binary beside the attestation API, for a Kata guest.
               - '{cmd/ta-kata/**,internal/cmds/ta/**}'
+              - '!**/*_test.go'
+              - '!**/*.md'
+              - '!**/testdata/**'
             get-cert:
               - '{cmd/get-cert/**,internal/cmds/getcert/**}'
+              - '!**/*_test.go'
+              - '!**/*.md'
+              - '!**/testdata/**'
             armtls-mesh:
               - '{cmd/armtls-mesh/**,internal/cmds/armtlsmesh/**}'
+              - '!**/*_test.go'
+              - '!**/*.md'
+              - '!**/testdata/**'
             nri-image-policy:
               - '{cmd/nri-image-policy/**,internal/cmds/nri-image-policy/**}'
+              - '!**/*_test.go'
+              - '!**/*.md'
+              - '!**/testdata/**'
             volumed:
               - '{cmd/volumed/**,internal/cmds/volumed/**}'
+              - '!**/*_test.go'
+              - '!**/*.md'
+              - '!**/testdata/**'
       - name: Build Docker matrix
         id: docker-matrix
         env:
           # Every image ships the same multi-command build/c8s binary, so a
           # change to it rebuilds them all.
-          SHARED: ${{ steps.filter.outputs['shared-core'] == 'true' || steps.filter.outputs['shared-cmdsutil'] == 'true' || steps.filter.outputs['shared-root'] == 'true' || steps.filter.outputs.c8s == 'true' }}
+          SHARED: ${{ steps.filter.outputs['shared-core'] == 'true' || steps.filter.outputs['shared-cmdsutil'] == 'true' || steps.filter.outputs['shared-root'] == 'true' || steps.filter.outputs['shared-embeds'] == 'true' || steps.filter.outputs.c8s == 'true' }}
           C8S: ${{ steps.filter.outputs.c8s }}
           TA: ${{ steps.filter.outputs.ta }}
           TA_KATA: ${{ steps.filter.outputs['ta-kata'] }}
@@ -254,21 +277,43 @@ jobs:
             labels+=(--label "$label")
           done < <(jq -er '.labels | to_entries[] | "\(.key)=\(.value)"' <<<"$META")
           [ "${#labels[@]}" -gt 0 ] || { echo "::error::no labels from the metadata step"; exit 1; }
-          failed=""
+          logdir=$(mktemp -d)
+          trap 'rm -rf "$logdir"' EXIT
+          binaries=()
+          pids=()
           while IFS=$'\t' read -r binary image dockerfile; do
-            echo "::group::Build $binary"
-            if ! docker buildx build --load --tag "built/$binary:ci" "${labels[@]}" --file "$dockerfile" \
-              --cache-from "type=registry,ref=$image:main" . </dev/null; then
-              failed="$failed $binary"
-            # The attester is dynamically linked and its libraries are copied
-            # onto another base: a pin bump can keep every COPY path and still
-            # not load.
-            elif [ "$binary" = ta-kata ] &&
-              ! docker run --rm --entrypoint /attestation-api "built/$binary:ci" --help </dev/null >/dev/null; then
-              failed="$failed $binary(load)"
-            fi
-            echo "::endgroup::"
+            binaries+=("$binary")
+            (
+              if ! docker buildx build --load --tag "built/$binary:ci" "${labels[@]}" --file "$dockerfile" \
+                --cache-from "type=registry,ref=$image:main" . </dev/null; then
+                echo "$binary" >"$logdir/$binary.fail"
+                exit 1
+              # The attester is dynamically linked and its libraries are copied
+              # onto another base: a pin bump can keep every COPY path and still
+              # not load.
+              elif [ "$binary" = ta-kata ] &&
+                ! docker run --rm --entrypoint /attestation-api "built/$binary:ci" --help </dev/null >/dev/null; then
+                echo "$binary(load)" >"$logdir/$binary.fail"
+                exit 1
+              fi
+            ) >"$logdir/$binary.log" 2>&1 &
+            pids+=("$!")
           done <<<"$components"
+          failed=""
+          for i in "${!binaries[@]}"; do
+            binary="${binaries[$i]}"
+            status=0
+            wait "${pids[$i]}" || status=$?
+            echo "::group::Build $binary"
+            cat "$logdir/$binary.log"
+            echo "::endgroup::"
+            # A subshell killed before it wrote its marker still fails.
+            if [ -f "$logdir/$binary.fail" ]; then
+              failed="$failed $(cat "$logdir/$binary.fail")"
+            elif [ "$status" -ne 0 ]; then
+              failed="$failed $binary"
+            fi
+          done
           [ -z "$failed" ] || { echo "::error::failed:$failed"; exit 1; }
 
       # Publish on push AND on workflow_dispatch (the manual rebuild path).
@@ -311,19 +356,33 @@ jobs:
           done < <(jq -er '.labels | to_entries[] | "\(.key)=\(.value)"' <<<"$META")
           [ "${#labels[@]}" -gt 0 ] || { echo "::error::no labels from the metadata step"; exit 1; }
           builder="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT"
-          failed=""
+          logdir=$(mktemp -d)
+          trap 'rm -rf "$logdir"' EXIT
+          binaries=()
+          pids=()
           while IFS=$'\t' read -r binary image dockerfile; do
-            echo "::group::Push $binary"
+            binaries+=("$binary")
             named=()
             for tag in $tags; do
               named+=(--tag "$image:$tag")
             done
-            docker buildx build --push "${named[@]}" "${labels[@]}" --file "$dockerfile" \
-              --cache-from "type=registry,ref=$image:main" --cache-to type=inline \
-              --attest "type=provenance,mode=max,builder-id=$builder" . </dev/null ||
-              failed="$failed $binary"
-            echo "::endgroup::"
+            (
+              docker buildx build --push "${named[@]}" "${labels[@]}" --file "$dockerfile" \
+                --cache-from "type=registry,ref=$image:main" --cache-to type=inline \
+                --attest "type=provenance,mode=max,builder-id=$builder" . </dev/null
+            ) >"$logdir/$binary.log" 2>&1 &
+            pids+=("$!")
           done <<<"$components"
+          failed=""
+          for i in "${!binaries[@]}"; do
+            binary="${binaries[$i]}"
+            if ! wait "${pids[$i]}"; then
+              failed="$failed $binary"
+            fi
+            echo "::group::Push $binary"
+            cat "$logdir/$binary.log"
+            echo "::endgroup::"
+          done
           [ -z "$failed" ] || { echo "::error::not pushed:$failed"; exit 1; }
 
       - uses: ./.github/actions/setup-grype
@@ -340,12 +399,27 @@ jobs:
           binaries=$(jq -er '.include[].binary' <<<"$MATRIX")
           grype=$(find "$RUNNER_TOOL_CACHE/grype" -type f -name grype | head -n 1)
           [ -x "$grype" ] || { echo "::error::setup-grype left no grype in the tool cache"; exit 1; }
-          failed=""
+          # Warm the vulnerability DB once so concurrent scans read it without racing.
+          "$grype" db update
+          logdir=$(mktemp -d)
+          trap 'rm -rf "$logdir"' EXIT
+          list=()
+          pids=()
           while read -r binary; do
-            echo "::group::Scan $binary"
-            "$grype" "built/$binary:ci" </dev/null || failed="$failed $binary"
-            echo "::endgroup::"
+            list+=("$binary")
+            GRYPE_DB_AUTO_UPDATE=false "$grype" "built/$binary:ci" </dev/null >"$logdir/$binary.log" 2>&1 &
+            pids+=("$!")
           done <<<"$binaries"
+          failed=""
+          for i in "${!list[@]}"; do
+            binary="${list[$i]}"
+            if ! wait "${pids[$i]}"; then
+              failed="$failed $binary"
+            fi
+            echo "::group::Scan $binary"
+            cat "$logdir/$binary.log"
+            echo "::endgroup::"
+          done
           [ -z "$failed" ] || { echo "::error::not scanned:$failed"; exit 1; }
 
   # For each component image NOT in this run's build matrix, copy the image of

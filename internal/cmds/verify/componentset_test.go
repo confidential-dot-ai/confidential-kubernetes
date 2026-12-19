@@ -56,6 +56,7 @@ func testStamp(t *testing.T) (*armtls.ComponentSet, pkix.Extension) {
 // The set the leaf names reaches the verdict and the printed report under the
 // note that says what vouches for it, and a failed verdict surfaces nothing.
 func TestApplyWorkloadPolicyReportsTheComponentSet(t *testing.T) {
+	t.Parallel()
 	set, ext := testStamp(t)
 	ev := &evidence{leaf: stampedLeaf(t, ext)}
 
@@ -90,6 +91,7 @@ func TestApplyWorkloadPolicyReportsTheComponentSet(t *testing.T) {
 // unverified one survives with the value it qualifies, as the sandbox ID and
 // the workload stamp do.
 func TestFinalNotesKeepOnlyTheUnverifiedComponentSet(t *testing.T) {
+	t.Parallel()
 	set, ext := testStamp(t)
 	ev := &evidence{leaf: stampedLeaf(t, ext)}
 	plan := &verifyPlan{}
@@ -115,6 +117,7 @@ func TestFinalNotesKeepOnlyTheUnverifiedComponentSet(t *testing.T) {
 // A leaf without the stamp reports no set, and a damaged one fails the verdict
 // rather than reading as absence.
 func TestApplyWorkloadPolicyComponentSetBoundaries(t *testing.T) {
+	t.Parallel()
 	oc := Outcome{Verified: true}
 	applyWorkloadPolicy(&oc, config{}, &evidence{leaf: stampedLeaf(t)}, nil)
 	if oc.ComponentSet != "" || !oc.Verified {

@@ -9,6 +9,7 @@ import (
 	"crypto/hkdf"
 	"crypto/sha256"
 	"crypto/sha512"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
@@ -214,6 +215,7 @@ func (s *Server) keyReplayLen() int {
 // statement of that handshake's transcript and no other's. Any other value
 // is refused before any key work.
 func TestAttestPQRouterKey(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name string
 		// value is the member's JSON value; empty leaves the member out.
@@ -531,6 +533,7 @@ func TestKeyRequestRefusals(t *testing.T) {
 // back to the sealing time, and one beyond the clock lead is clock_skew.
 // Neither is recorded.
 func TestKeyRequestTimestamps(t *testing.T) {
+	t.Parallel()
 	const margin = 5 * time.Second
 	tests := []struct {
 		name    string
@@ -640,6 +643,50 @@ func TestKeyRequestNeedsFreshRoutes(t *testing.T) {
 	}
 }
 
+// TestKeyRequestRequiresExpectedWorkloadStamp: when --expected-workload is set,
+// an already-issued router key stops routing if the mesh leaf renews unstamped
+// or stamped for a different workload, and resumes once a matching stamped leaf
+// is published.
+func TestKeyRequestRequiresExpectedWorkloadStamp(t *testing.T) {
+	rs := newRoutedServer(t)
+	rs.srv.cfg.ExpectedWorkload = "c8s-router"
+	publishLeaf(t, rs.meshDir, namedLeafUnder(t, rs.ca, "c8s-router", stampDigest), rs.ca)
+	rs.apply(t, 1, time.Hour)
+	record := fetchKeyRecord(t, rs.ts.URL)
+	route := rs.state.Current().Signed.Digest()
+
+	if reply, refusal := sendSealed(t, rs.ts.URL, record.id, sealKey(t, record, keyGet(route, stampDigest))); refusal != nil || reply.Status != http.StatusOK {
+		t.Fatalf("with matching stamp = %d, refusal %v, want 200", reply.Status, refusal)
+	}
+	<-rs.lastHost
+
+	for _, tc := range []struct {
+		name string
+		leaf tls.Certificate
+	}{
+		{"unstamped", namedLeafUnder(t, rs.ca, "", nil)},
+		{"other workload", namedLeafUnder(t, rs.ca, "other-workload", stampDigest)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			publishLeaf(t, rs.meshDir, tc.leaf, rs.ca)
+			resp := postTunnelBody(t, rs.ts.URL, record.id, sealKey(t, record, keyGet(route, nil)).Body)
+			requireUnsealed(t, "key request under "+tc.name+" leaf", resp, http.StatusServiceUnavailable, types.ErrorCodeBindingUnavailable)
+			if len(rs.lastHost) != 0 {
+				t.Fatalf("key request under %s leaf reached backend", tc.name)
+			}
+		})
+	}
+	if got := refusalsCounted(t, rs.srv)[refusalSeries("router_key", "binding_unavailable")]; got != 2 {
+		t.Errorf("router_key binding_unavailable refusals = %v, want 2", got)
+	}
+
+	publishLeaf(t, rs.meshDir, namedLeafUnder(t, rs.ca, "c8s-router", stampDigest), rs.ca)
+	if reply, refusal := sendSealed(t, rs.ts.URL, record.id, sealKey(t, record, keyGet(route, stampDigest))); refusal != nil || reply.Status != http.StatusOK {
+		t.Fatalf("after restoring matching stamp = %d, refusal %v, want 200", reply.Status, refusal)
+	}
+	<-rs.lastHost
+}
+
 // TestKeyRequestBesideASession: a session and the router key serve requests
 // side by side, and a holder's request sent under the key ID does not open.
 func TestKeyRequestBesideASession(t *testing.T) {
@@ -746,6 +793,7 @@ func isRefusal(err error, code string) bool {
 // TestSessionIDNeverEqualsTheKeyID: a session ID drawn equal to the key ID is
 // drawn again.
 func TestSessionIDNeverEqualsTheKeyID(t *testing.T) {
+	t.Parallel()
 	srv, _, _ := newMeteredTestServer(t)
 	keyID := srv.routerKey.key.ID()
 	if !bytes.Equal(keyID[:replicaTagBytes], srv.tag[:]) {

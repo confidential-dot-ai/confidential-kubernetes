@@ -13,6 +13,7 @@ func sha384Hex(b byte) string { return strings.Repeat(hex.EncodeToString([]byte{
 // here cover the flag rules this command layers on top.
 
 func TestBuildPolicyCarriesRTMRPins(t *testing.T) {
+	t.Parallel()
 	p, err := buildPolicy(config{rtmrs: []string{"2=" + sha384Hex(0x22)}})
 	if err != nil {
 		t.Fatalf("buildPolicy: %v", err)
@@ -28,6 +29,7 @@ func TestBuildPolicyCarriesRTMRPins(t *testing.T) {
 // of VerifyPolicy.RTMRs (attestation-go/remote) sits on a path this command
 // never takes. The flag parsed, validated, and did nothing.
 func TestRTMRFlagIsEnforcedNotJustCarried(t *testing.T) {
+	t.Parallel()
 	plan, err := buildPolicy(config{rtmrs: []string{"1=" + testRTMR1, "2=" + testRTMR2}})
 	if err != nil {
 		t.Fatalf("buildPolicy: %v", err)
@@ -82,6 +84,7 @@ func TestRTMRFlagIsEnforcedNotJustCarried(t *testing.T) {
 // the image, so a by-hand pin conflicts with a manifest, while 3 records
 // events inside whatever image the host booted and therefore requires one.
 func TestRTMRIndexRulesAreOpposite(t *testing.T) {
+	t.Parallel()
 	manifest := writeTestManifest(t)
 
 	t.Run("--rtmr 3= requires an image anchor", func(t *testing.T) {

@@ -30,6 +30,7 @@ func testPodClaims(t *testing.T) PodClaims {
 // The canonical bytes survive the outer JSON unchanged and keep the
 // named-volume identity; host source paths never reach the wire.
 func TestPodClaimsTransportPreservesExactBindingAndVolume(t *testing.T) {
+	t.Parallel()
 	p := testPodClaims(t)
 	raw, err := p.Canonical()
 	if err != nil {
@@ -66,6 +67,7 @@ func TestPodClaimsTransportPreservesExactBindingAndVolume(t *testing.T) {
 // Incomplete history and alternate, ambiguous or unknown
 // JSON are refused.
 func TestPodClaimsRejectAmbiguousAndIncompleteHistory(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		change func(*PodClaims)
@@ -110,6 +112,7 @@ func TestPodClaimsRejectAmbiguousAndIncompleteHistory(t *testing.T) {
 // The report-data binding covers the CSR key, the challenge and the
 // claims, and a node quote cannot satisfy it.
 func TestPodReportDataSeparatesProfilesAndEveryClaim(t *testing.T) {
+	t.Parallel()
 	p := testPodClaims(t)
 	raw, _ := p.Canonical()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -165,6 +168,7 @@ func TestPodReportDataSeparatesProfilesAndEveryClaim(t *testing.T) {
 // bytes. The pins are testPodClaims' bytes and spec digest; recompute them only
 // with a PodClaimsVersion bump, or after a change to that fixture.
 func TestPodClaimsCanonicalBytesAreStable(t *testing.T) {
+	t.Parallel()
 	const (
 		releasedClaimsSHA256 = "3b33a6f532a6d9b7f32e90d684f3aba82bf7e850d8c5c2de396311dcaa950880"
 		releasedSpecDigest   = "sha256:04edd2e528b1f24aca888196c36d0299a9dfdff0874498714d8ef1596a3b8b97"
@@ -183,6 +187,7 @@ func TestPodClaimsCanonicalBytesAreStable(t *testing.T) {
 }
 
 func TestPodClaimsSpecDigest(t *testing.T) {
+	t.Parallel()
 	p := testPodClaims(t)
 	base := ContainerSpecDigest(p.Containers[0])
 	if !types.IsCanonicalDigest(base) {
@@ -222,6 +227,7 @@ func TestPodClaimsSpecDigest(t *testing.T) {
 // document, and a document of one more byte is a different digest in the
 // same claims.
 func TestPodClaimsCarryTheClientDocumentDigest(t *testing.T) {
+	t.Parallel()
 	p := testPodClaims(t)
 	raw, err := p.Canonical()
 	if err != nil {

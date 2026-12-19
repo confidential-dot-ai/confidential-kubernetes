@@ -20,6 +20,7 @@ const goldenComponentSetDER = "302a0c06302e34332e30" +
 	"04202222222222222222222222222222222222222222222222222222222222222222"
 
 func TestComponentSet_GoldenVector(t *testing.T) {
+	t.Parallel()
 	ext, err := MarshalComponentSetExtension(testComponentSet())
 	if err != nil {
 		t.Fatal(err)
@@ -48,6 +49,7 @@ func TestComponentSet_GoldenVector(t *testing.T) {
 
 // A beta release's set is stamped with its pre-release.
 func TestComponentSet_RoundTripsAPreRelease(t *testing.T) {
+	t.Parallel()
 	beta := testComponentSet()
 	beta.Version = "0.44.0-beta.1"
 	ext, err := MarshalComponentSetExtension(beta)
@@ -66,6 +68,7 @@ func TestComponentSet_RoundTripsAPreRelease(t *testing.T) {
 // The version grammar and the digest length are the stamp's whole shape, and
 // both are checked on the way out and on the way in.
 func TestComponentSet_RejectsInvalid(t *testing.T) {
+	t.Parallel()
 	for name, mutate := range map[string]func(*ComponentSet){
 		"no version":         func(c *ComponentSet) { c.Version = "" },
 		"a v prefix":         func(c *ComponentSet) { c.Version = "v0.43.0" },
@@ -119,6 +122,7 @@ func TestComponentSet_RejectsInvalid(t *testing.T) {
 // A leaf carries at most one stamp: absence is nil, damage and duplication are
 // errors a verifier must not read as absence.
 func TestComponentSetFromCert(t *testing.T) {
+	t.Parallel()
 	ext, err := MarshalComponentSetExtension(testComponentSet())
 	if err != nil {
 		t.Fatal(err)

@@ -25,6 +25,7 @@ import (
 )
 
 func TestPodTAPullAuthenticatesServerIdentity(t *testing.T) {
+	t.Parallel()
 	fixture, err := os.ReadFile("../../../internal/testdata/node-identities.json")
 	if err != nil {
 		t.Fatal(err)

@@ -30,6 +30,7 @@ const goldenMatchedWorkloadDER = "302d0201011603617069160137" +
 	"04201111111111111111111111111111111111111111111111111111111111111111"
 
 func TestMatchedWorkload_GoldenVector(t *testing.T) {
+	t.Parallel()
 	ext, err := MarshalMatchedWorkloadExtension(testMatchedWorkload())
 	if err != nil {
 		t.Fatal(err)
@@ -56,6 +57,7 @@ func TestMatchedWorkload_GoldenVector(t *testing.T) {
 }
 
 func TestMatchedWorkload_MarshalRejectsInvalid(t *testing.T) {
+	t.Parallel()
 	valid := testMatchedWorkload()
 	for name, mutate := range map[string]func(*MatchedWorkload){
 		"empty name":             func(m *MatchedWorkload) { m.Name = "" },
@@ -91,6 +93,7 @@ func TestMatchedWorkload_MarshalRejectsInvalid(t *testing.T) {
 }
 
 func TestMatchedWorkload_UnmarshalRejectsBoundaries(t *testing.T) {
+	t.Parallel()
 	golden, _ := hex.DecodeString(goldenMatchedWorkloadDER)
 
 	// Extra trailing field inside the sequence.
@@ -164,6 +167,7 @@ func selfSignedWithExts(t *testing.T, exts ...pkix.Extension) *x509.Certificate 
 }
 
 func TestMatchedWorkloadFromCert(t *testing.T) {
+	t.Parallel()
 	ext, err := MarshalMatchedWorkloadExtension(testMatchedWorkload())
 	if err != nil {
 		t.Fatal(err)

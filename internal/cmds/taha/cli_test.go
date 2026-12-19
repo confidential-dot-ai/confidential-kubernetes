@@ -80,6 +80,7 @@ func TestSubmitAnswers(t *testing.T) {
 
 // U2: a set that a majority of the members' builds are not in needs --force.
 func TestRunningIn(t *testing.T) {
+	t.Parallel()
 	a, b := cdschain.Build{Version: "v1.0.0"}, cdschain.Build{Version: "v2.0.0"}
 	statuses := []*haapi.Status{{IsMember: true, Build: "v1.0.0"}, {IsMember: true, Build: "v1.0.0"}, {IsMember: true, Build: "v2.0.0"}, nil}
 	if n := runningIn(statuses, []cdschain.Build{b}); n != 1 {
@@ -96,6 +97,7 @@ func TestRunningIn(t *testing.T) {
 // A resolution needs every replica, and never drops an entry this CLI
 // acknowledged (a done one: TestDoneOnDropped).
 func TestPlanResolution(t *testing.T) {
+	t.Parallel()
 	keep, drop := cdschain.Hash{1}, cdschain.Hash{2}
 	forkOn := func(mine, theirs cdschain.Hash, done ...cdschain.Head) *haapi.Status {
 		return &haapi.Status{Fork: &haapi.Fork{Seq: 5, Mine: mine, Theirs: theirs}, Confirmed: done}
@@ -126,6 +128,7 @@ func TestPlanResolution(t *testing.T) {
 
 // The record never goes down and refuses another genesis.
 func TestAcknowledge(t *testing.T) {
+	t.Parallel()
 	o := &options{stateDir: t.TempDir()}
 	g := cdschain.Hash{9}
 	for _, seq := range []uint64{3, 1} {
@@ -143,6 +146,7 @@ func TestAcknowledge(t *testing.T) {
 
 // A pending replica (no held chain) gets no resolution, rather than a crash.
 func TestResolutionsSkipPendingReplicas(t *testing.T) {
+	t.Parallel()
 	held := &cdschain.Head{Cluster: "lane"}
 	reqs := resolutions([]*haapi.Status{{Held: held}, {Pending: true}, nil}, "lane", 5, cdschain.Hash{1}, cdschain.Hash{2})
 	if len(reqs) != 1 || reqs[0].Slot != 0 || reqs[0].Cluster != "lane" {
@@ -284,6 +288,10 @@ func TestWritePolicyLosingARaceIsRetried(t *testing.T) {
 // accept-image and raise-floor re-read and retry a write a busy writer
 // keeps beating, until --retry-for has passed; then nothing was applied.
 func TestWriteBuildsRetriesALostRace(t *testing.T) {
+	origBase := retrySleepBase
+	retrySleepBase = 5 * time.Millisecond
+	t.Cleanup(func() { retrySleepBase = origBase })
+
 	entries, key := testChain(t, 1)
 	keyPath := writeOperatorKey(t, key)
 	replica := &racedReplica{entries: entries, races: 7, race: func(head *cdschain.State) cdschain.Entry {
@@ -300,12 +308,12 @@ func TestWriteBuildsRetriesALostRace(t *testing.T) {
 		t.Fatalf("a write beaten 7 times: %v", err)
 	}
 	replica.mu.Lock()
-	replica.races, o.retryFor = 1<<30, time.Second
+	replica.races, o.retryFor = 1<<30, 100*time.Millisecond
 	replica.mu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	start := time.Now()
-	if err := o.writeBuilds(ctx, io.Discard, true, same); !errors.Is(err, errHeadMoved) || time.Since(start) > 5*time.Second {
+	if err := o.writeBuilds(ctx, io.Discard, true, same); !errors.Is(err, errHeadMoved) || time.Since(start) > time.Second {
 		t.Fatalf("a writer that never stops: %v after %s", err, time.Since(start))
 	}
 }
@@ -314,6 +322,7 @@ func TestWriteBuildsRetriesALostRace(t *testing.T) {
 // any a dropped branch's policy entry had (seq held or below, version
 // held+1), so a node holding one fetches the kept allowlist again.
 func TestRefreshPolicyOutranksTheDroppedBranch(t *testing.T) {
+	t.Parallel()
 	entries, key := testChain(t, 1)
 	al, err := pkgallowlist.ParseJSON([]byte(`{"schema":"c8s.allowlist/v1","workloads":{}}`))
 	if err != nil {
@@ -345,6 +354,7 @@ func TestRefreshPolicyOutranksTheDroppedBranch(t *testing.T) {
 // A replica of another genesis than the recorded one is refused, and,
 // with no record, one whose genesis --operator-key did not sign.
 func TestVerifiedRefusesAnotherGenesis(t *testing.T) {
+	t.Parallel()
 	recorded, key := testChain(t, 2)
 	other, otherKey := testChain(t, 2)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -379,6 +389,7 @@ func TestVerifiedRefusesAnotherGenesis(t *testing.T) {
 // current when the read was sent, and is not refused. A read sent after the
 // record still refuses it (negative control).
 func TestVerifiedHoldsTheRecordFromBeforeTheRead(t *testing.T) {
+	t.Parallel()
 	entries, key := testChain(t, 3)
 	o := &options{stateDir: t.TempDir()}
 	state, err := cdschain.Verify(entries[:2])
@@ -414,6 +425,7 @@ func TestVerifiedHoldsTheRecordFromBeforeTheRead(t *testing.T) {
 // independent of the chain's length: the replica sends what follows the
 // cached head, and only that is verified.
 func TestVerifiedFollowsTheCachedChain(t *testing.T) {
+	t.Parallel()
 	for _, n := range []int{3, 300} {
 		entries, key := testChain(t, n+1)
 		// sent counts the entries served: the command verifies only
@@ -457,6 +469,7 @@ func TestVerifiedFollowsTheCachedChain(t *testing.T) {
 // answers: the refresh goes above the head the operator names for it, and a
 // resolve with a lost replica and no such head is refused.
 func TestRefreshAboveCoversALostReplica(t *testing.T) {
+	t.Parallel()
 	statuses := []*haapi.Status{{Held: &cdschain.Head{Seq: 5}}, nil, {Held: &cdschain.Head{Seq: 7}}}
 	if _, err := refreshAbove(statuses, []int{1}, 0, false); err == nil {
 		t.Fatal("a lost replica without --lost-head was accepted")
@@ -471,6 +484,7 @@ func TestRefreshAboveCoversALostReplica(t *testing.T) {
 
 // --floor must be a semantic version: an invalid one would evict nothing.
 func TestAcceptImageRefusesAnInvalidFloor(t *testing.T) {
+	t.Parallel()
 	for floor, invalid := range map[string]bool{"1.4": true, "latest": true, "v1.4.0": false} {
 		cmd := newAcceptImageCmd(&options{})
 		cmd.SetArgs([]string{"--new-pin", "/nonexistent", "--version", "v1.5.0", "--floor", floor})
@@ -613,6 +627,7 @@ func TestStatusReportsAReplicaItCannotRead(t *testing.T) {
 // A done answer is held to the entry's seq and cluster too: a replica naming
 // another one has not confirmed this write, which is then not recorded.
 func TestAppendHoldsTheAnswerToTheEntry(t *testing.T) {
+	t.Parallel()
 	for name, lie := range map[string]func(*cdschain.Head){
 		"seq":     func(h *cdschain.Head) { h.Seq += 5 },
 		"cluster": func(h *cdschain.Head) { h.Cluster = "other" },
@@ -689,6 +704,7 @@ func TestWriteEntryIsNotHandledWithoutAnHAStatus(t *testing.T) {
 // An operator who did not sign the genesis has no record: --genesis pins the
 // chain instead, and records it; a chain of another genesis is refused.
 func TestGenesisPinForAnOperatorWithoutARecord(t *testing.T) {
+	t.Parallel()
 	entries, _ := testChain(t, 1)
 	srv := httptest.NewServer(&racedReplica{entries: entries})
 	defer srv.Close()
@@ -717,6 +733,7 @@ func TestGenesisPinForAnOperatorWithoutARecord(t *testing.T) {
 // --genesis is held to the chain also when a record exists, and a malformed
 // one is reported as such.
 func TestGenesisPinWithARecord(t *testing.T) {
+	t.Parallel()
 	entries, key := testChain(t, 1)
 	srv := httptest.NewServer(&racedReplica{entries: entries})
 	defer srv.Close()
@@ -740,6 +757,7 @@ func TestGenesisPinWithARecord(t *testing.T) {
 // An interrupted wait after a resolve ends at once with the interrupt, not
 // as a --settle-timeout.
 func TestAfterResolveEndsOnTheInterrupt(t *testing.T) {
+	t.Parallel()
 	_, key := testChain(t, 1)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, "unconfirmed", http.StatusServiceUnavailable)
@@ -756,6 +774,7 @@ func TestAfterResolveEndsOnTheInterrupt(t *testing.T) {
 
 // A write that may have been applied exits 3 through every caller.
 func TestNotConfirmedExitStatus(t *testing.T) {
+	t.Parallel()
 	if got := cmdsutil.ExitStatus(fmt.Errorf("writing: %w", ErrNotConfirmed)); got != cmdsutil.ExitNotConfirmed {
 		t.Fatalf("exit status %d", got)
 	}
@@ -763,6 +782,7 @@ func TestNotConfirmedExitStatus(t *testing.T) {
 
 // Concurrent acknowledgements never move the record down.
 func TestAcknowledgeTakesTurns(t *testing.T) {
+	t.Parallel()
 	o := &options{stateDir: t.TempDir()}
 	g := cdschain.Hash{9}
 	var wg sync.WaitGroup
@@ -783,6 +803,7 @@ func TestAcknowledgeTakesTurns(t *testing.T) {
 // the cache's format: the next read verifies the chain again from the replica
 // and does not resume from a state that lacks the field.
 func TestACacheOfAnotherFormatIsReadAgain(t *testing.T) {
+	t.Parallel()
 	const n = 5
 	entries, key := testChain(t, n)
 	var sent atomic.Int32
@@ -823,6 +844,7 @@ func TestACacheOfAnotherFormatIsReadAgain(t *testing.T) {
 }
 
 func TestSubmitOversizedAndTruncatedAnswers(t *testing.T) {
+	t.Parallel()
 	e := cdschain.Entry{
 		Body: []byte(`{"v":1,"cluster":"lane","seq":1}`),
 		Sig:  "x",

@@ -39,6 +39,7 @@ func rsaCSRPEM(t *testing.T) string {
 // A request refused on its CSR has spent its challenge: a corrected retry under
 // the same challenge is refused on the challenge.
 func TestAttest_RefusedCSRConsumesChallenge(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		csrPEM string
@@ -61,6 +62,7 @@ func TestAttest_RefusedCSRConsumesChallenge(t *testing.T) {
 
 // A request whose sandbox token is refused has spent its challenge.
 func TestAttest_SandboxToken_RefusalConsumesChallenge(t *testing.T) {
+	t.Parallel()
 	stub := newStubAttestationApi(t, testLaunchDigest)
 	h, signer := newSandboxTestEnv(t, stub.URL())
 	csrPEM := sandboxCSR(t)
@@ -75,6 +77,7 @@ func TestAttest_SandboxToken_RefusalConsumesChallenge(t *testing.T) {
 
 // A request refused as a Pod attestation has spent its challenge.
 func TestPodAttestProfileRefusalConsumesChallenge(t *testing.T) {
+	t.Parallel()
 	p := podTestClaims(t, wlDigestA)
 	h, _ := podTestHandler(t, p)
 	valid := podRequest(t, h, p)
@@ -99,6 +102,7 @@ func (c countingDigests) InventoryKey(ctx context.Context, host string) (*ecdsa.
 // A request under a challenge Trust Authority did not issue is refused before its sandbox
 // token or its evidence is checked.
 func TestAttest_UnissuedChallengeRefusedBeforeTokenAndEvidence(t *testing.T) {
+	t.Parallel()
 	stub := newStubAttestationApi(t, testLaunchDigest)
 	h, signer := newSandboxTestEnv(t, stub.URL())
 	keyFetches := 0
@@ -122,6 +126,7 @@ func TestAttest_UnissuedChallengeRefusedBeforeTokenAndEvidence(t *testing.T) {
 // Every refused sandbox token is refused before Trust Authority sends the evidence to the
 // attestation-api.
 func TestAttest_SandboxToken_RefusedBeforeEvidenceVerification(t *testing.T) {
+	t.Parallel()
 	impostor, err := workloadclaims.NewSandboxTokenSigner(testInventoryHost)
 	if err != nil {
 		t.Fatal(err)
@@ -183,6 +188,7 @@ func TestAttest_SandboxToken_RefusedBeforeEvidenceVerification(t *testing.T) {
 // A token naming an inventory outside the node address ranges is refused
 // before Trust Authority dials that inventory for its key.
 func TestAttest_SandboxToken_InventoryOutsideNodeRangesIsNotDialed(t *testing.T) {
+	t.Parallel()
 	stub := newStubAttestationApi(t, testLaunchDigest)
 	h, signer := newSandboxTestEnv(t, stub.URL())
 	keyFetches := 0
@@ -208,6 +214,7 @@ func TestAttest_SandboxToken_InventoryOutsideNodeRangesIsNotDialed(t *testing.T)
 // A Pod request is held to the Pod pins alone: evidence a node pin admits does
 // not admit a Pod whose launch key the Pod pins refuse.
 func TestPodAttestIsNotAdmittedByANodePin(t *testing.T) {
+	t.Parallel()
 	p := podTestClaims(t, wlDigestA)
 	h, _ := podTestHandler(t, p)
 	h.Images = fixedImages([]remote.ImagePin{tdxImagePin(t, "node", testMRTD, testRTMR1, testRTMR2)})
@@ -219,6 +226,7 @@ func TestPodAttestIsNotAdmittedByANodePin(t *testing.T) {
 // A node request is held to the node pins alone: evidence the Pod pins admit
 // does not admit a node no node pin names.
 func TestAttest_NodeIsNotAdmittedByAPodPin(t *testing.T) {
+	t.Parallel()
 	p := podTestClaims(t)
 	h, _ := podTestHandler(t, p)
 	csrPEM, _ := generateCSR(t)
@@ -229,6 +237,7 @@ func TestAttest_NodeIsNotAdmittedByAPodPin(t *testing.T) {
 // A Pod's membership gate and its workload stamp come from one policy
 // snapshot, even when the allowlist changes during the request.
 func TestPodAttestStampsTheSnapshotItsGateUsed(t *testing.T) {
+	t.Parallel()
 	p := podTestClaims(t, wlDigestA)
 	h, _ := podTestHandler(t, p)
 	loads := 0
@@ -253,6 +262,7 @@ func TestPodAttestStampsTheSnapshotItsGateUsed(t *testing.T) {
 
 // The CA returned with a leaf is the CA that signed it.
 func TestAttest_ReturnsTheCAThatSignedTheLeaf(t *testing.T) {
+	t.Parallel()
 	stub := newStubAttestationApi(t, testLaunchDigest)
 	h := newTestAttestHandler(t, stub.URL(), nil)
 	csrPEM, _ := generateCSR(t)

@@ -20,6 +20,7 @@ import (
 )
 
 func TestGuestRunRecoversRenewsAndWithdrawsOnShutdown(t *testing.T) {
+	t.Parallel()
 	if os.Geteuid() != 0 {
 		if os.Getenv("C8S_REQUIRE_NFT") == "1" {
 			t.Fatal("guest credential lifecycle requires root")
@@ -173,6 +174,7 @@ func TestGuestRunRecoversRenewsAndWithdrawsOnShutdown(t *testing.T) {
 }
 
 func TestGuestRunRejectsLostVolumeCustodyAndIssuerBinding(t *testing.T) {
+	t.Parallel()
 	if os.Geteuid() != 0 {
 		if os.Getenv("C8S_REQUIRE_NFT") == "1" {
 			t.Fatal("guest credential custody requires root")

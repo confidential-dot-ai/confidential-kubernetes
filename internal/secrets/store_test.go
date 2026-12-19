@@ -31,6 +31,7 @@ func holderTotal(s *MemoryStore) (total, paths int) {
 }
 
 func TestMemoryStoreGetMissing(t *testing.T) {
+	t.Parallel()
 	s := NewMemoryStore(10, 9, 64)
 	if _, err := s.Get(context.Background(), "/nope"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("err = %v, want ErrNotFound", err)
@@ -40,6 +41,7 @@ func TestMemoryStoreGetMissing(t *testing.T) {
 // The condition is asked under the write lock, so no call reaches the store
 // between its answer and the value; a false answer stores and charges nothing.
 func TestMemoryStorePutIfAbsentWhile(t *testing.T) {
+	t.Parallel()
 	s := NewMemoryStore(4, 2, 64)
 	ctx := context.Background()
 	api := WorkloadHolder("api")
@@ -79,6 +81,7 @@ func TestMemoryStorePutIfAbsentWhile(t *testing.T) {
 // The first writer defines the value; a later one is told what is there and
 // that it did not create it — which is how a losing replica recovers.
 func TestMemoryStorePutIfAbsent(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := NewMemoryStore(10, 9, 64)
 
@@ -104,6 +107,7 @@ func TestMemoryStorePutIfAbsent(t *testing.T) {
 // Put replaces whatever is there and reports what that was, which is the only
 // thing the operator write path learns about a value it did not write.
 func TestMemoryStorePut(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := NewMemoryStore(10, 9, 64)
 
@@ -137,6 +141,7 @@ func TestMemoryStorePut(t *testing.T) {
 // Put is bounded by the ceiling and the value cap, and replacing a path
 // consumes no room.
 func TestMemoryStorePutBounds(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := NewMemoryStore(2, 1, 4)
 
@@ -162,6 +167,7 @@ func TestMemoryStorePutBounds(t *testing.T) {
 // A caller must not be able to reach into stored state through a returned
 // slice.
 func TestMemoryStoreCopiesValues(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := NewMemoryStore(10, 9, 64)
 	original := []byte("secret")
@@ -186,6 +192,7 @@ func TestMemoryStoreCopiesValues(t *testing.T) {
 
 // One path each, so the ceiling is the bound the third write meets.
 func TestMemoryStoreBounds(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := NewMemoryStore(2, 1, 4)
 
@@ -211,6 +218,7 @@ func TestMemoryStoreBounds(t *testing.T) {
 
 // A holder meets its own quota while the ceiling is still far away.
 func TestMemoryStoreHolderQuota(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := NewMemoryStore(64, 2, 8)
 
@@ -245,6 +253,7 @@ func TestMemoryStoreHolderQuota(t *testing.T) {
 // A holder that floods is refused by the bound on itself; every other holder
 // keeps writing.
 func TestFloodingHolderDoesNotRefuseAnother(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := NewMemoryStore(8, 2, 8)
 
@@ -276,6 +285,7 @@ func TestFloodingHolderDoesNotRefuseAnother(t *testing.T) {
 }
 
 func TestDefaultMaxPathsPerHolder(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	if DefaultMaxPathsPerHolder != 64 {
 		t.Fatalf("the shipped quota is %d, want 64", DefaultMaxPathsPerHolder)
@@ -294,6 +304,7 @@ func TestDefaultMaxPathsPerHolder(t *testing.T) {
 }
 
 func TestNewMemoryStoreRejectsAQuotaAboveTheCeiling(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name            string
 		maxPaths, quota int
@@ -323,6 +334,7 @@ func TestNewMemoryStoreRejectsAQuotaAboveTheCeiling(t *testing.T) {
 // The collision needs a third holder: at a legal quota one holder cannot reach
 // the ceiling alone.
 func TestHolderQuotaAnswersBeforeTheCeiling(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := NewMemoryStore(3, 2, 8)
 	api, web := WorkloadHolder("api"), WorkloadHolder("web")
@@ -345,6 +357,7 @@ func TestHolderQuotaAnswersBeforeTheCeiling(t *testing.T) {
 
 // The key is (origin, name), so an entry named "operator" holds its own bucket.
 func TestWorkloadNamedOperatorIsNotTheOperator(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := NewMemoryStore(8, 1, 8)
 
@@ -362,6 +375,7 @@ func TestWorkloadNamedOperatorIsNotTheOperator(t *testing.T) {
 // Only an explicit operator holder is exempt, so a Holder no constructor
 // produced is still bounded.
 func TestZeroHolderIsQuotaed(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := NewMemoryStore(8, 1, 8)
 
@@ -375,6 +389,7 @@ func TestZeroHolderIsQuotaed(t *testing.T) {
 
 // The ceiling refuses and keeps what it has: a stored value is the only copy.
 func TestMemoryStoreCeilingRefusesWithoutEvicting(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := NewMemoryStore(2, 1, 8)
 
@@ -398,6 +413,7 @@ func TestMemoryStoreCeilingRefusesWithoutEvicting(t *testing.T) {
 // The quota bounds one holder, not the store: enough holders one path apiece
 // still reach the ceiling, and the holder that arrives after them is refused.
 func TestManyHoldersStillReachTheCeiling(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := NewMemoryStore(8, 2, 8)
 
@@ -419,6 +435,7 @@ func TestManyHoldersStillReachTheCeiling(t *testing.T) {
 
 // Operator writes count against the ceiling only.
 func TestOperatorWritesAreNotQuotaed(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := NewMemoryStore(8, 1, 8)
 
@@ -432,6 +449,7 @@ func TestOperatorWritesAreNotQuotaed(t *testing.T) {
 // Replacing a value moves the path's charge, so an operator taking over a
 // workload's path returns that workload a unit of quota.
 func TestReplacingAValueMovesItsCharge(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := NewMemoryStore(8, 1, 16)
 	api := WorkloadHolder("api")
@@ -456,6 +474,7 @@ func TestReplacingAValueMovesItsCharge(t *testing.T) {
 // Concurrent writers are each bounded exactly, and the counts stay consistent
 // with the map.
 func TestMemoryStoreQuotaUnderConcurrentWrites(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := NewMemoryStore(64, 4, 8)
 
@@ -494,6 +513,7 @@ func TestMemoryStoreQuotaUnderConcurrentWrites(t *testing.T) {
 // The census names the holders and their counts, largest first. Four holders
 // tied at one path pin the tie-break: without it the order is the map's.
 func TestTopHolders(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := NewMemoryStore(16, 4, 16)
 
@@ -529,6 +549,7 @@ func TestTopHolders(t *testing.T) {
 // Holder.String is what the census prints, and the operator has no name to
 // print.
 func TestHolderString(t *testing.T) {
+	t.Parallel()
 	if got := OperatorHolder().String(); got != "operator" {
 		t.Fatalf("operator holder = %q, want %q", got, "operator")
 	}
@@ -538,6 +559,7 @@ func TestHolderString(t *testing.T) {
 }
 
 func TestGenerate(t *testing.T) {
+	t.Parallel()
 	a, err := Generate()
 	if err != nil {
 		t.Fatal(err)

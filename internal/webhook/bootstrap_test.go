@@ -27,6 +27,7 @@ import (
 )
 
 func TestBootstrapServingCertWritesLeafToCertDir(t *testing.T) {
+	t.Parallel()
 	ca, err := issuer.NewCA("test webhook", WebhookCATTL)
 	if err != nil {
 		t.Fatal(err)
@@ -83,6 +84,7 @@ func TestBootstrapServingCertWritesLeafToCertDir(t *testing.T) {
 }
 
 func TestBootstrapServingCertRejectsBadInput(t *testing.T) {
+	t.Parallel()
 	ca, err := issuer.NewCA("test webhook", time.Hour)
 	if err != nil {
 		t.Fatal(err)
@@ -147,6 +149,7 @@ func assertBundle(t *testing.T, c client.Client, want ...[]byte) string {
 // A rolling-out pod adds its CA in front of the old pod's instead of
 // replacing it: the old pod is the only Ready endpoint until the new one is.
 func TestAppendCABundle(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	live := time.Now().Add(time.Hour)
 	a, b := testCAPEM(t, "pod-a", live), testCAPEM(t, "pod-b", live)
@@ -184,6 +187,7 @@ func TestAppendCABundle(t *testing.T) {
 // that pod's previous entry in place, so the live old pod's CA is never
 // pushed out of the bundle however often the new pod restarts.
 func TestAppendCABundleCrashLoopKeepsOldPodCA(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	live := time.Now().Add(time.Hour)
 	old := testCAPEM(t, "pod-old", live)
@@ -213,6 +217,7 @@ func TestAppendCABundleCrashLoopKeepsOldPodCA(t *testing.T) {
 
 // Expired and unparseable entries are dropped, and the bundle is capped.
 func TestAppendCABundleDropsDeadEntriesAndCaps(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	live := time.Now().Add(time.Hour)
 	expired := testCAPEM(t, "pod-expired", time.Now().Add(-time.Minute))
@@ -242,6 +247,7 @@ func TestAppendCABundleDropsDeadEntriesAndCaps(t *testing.T) {
 // A write landing between the Get and the Update (helm, an admission
 // controller, the pruner) is retried rather than failing the caller.
 func TestAppendCABundleRetriesConflict(t *testing.T) {
+	t.Parallel()
 	scheme := k8sruntime.NewScheme()
 	if err := admissionv1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
@@ -281,6 +287,7 @@ func TestAppendCABundleRetriesConflict(t *testing.T) {
 // Pruning drops the CAs of pods that predate this one, but keeps those in
 // front of it: a pod that rolled out after this one must stay trusted.
 func TestPruneCABundle(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	live := time.Now().Add(time.Hour)
 	a, b, c := testCAPEM(t, "pod-a", live), testCAPEM(t, "pod-b", live), testCAPEM(t, "pod-c", live)
@@ -318,6 +325,7 @@ func TestPruneCABundle(t *testing.T) {
 // injector's, by the same append-then-prune rule: during a rollout the old pod
 // is still the only Ready endpoint for both webhooks.
 func TestAppendValidatingCABundle(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	live := time.Now().Add(time.Hour)
 	a, b := testCAPEM(t, "pod-a", live), testCAPEM(t, "pod-b", live)
@@ -371,6 +379,7 @@ func assertValidatingBundle(t *testing.T, c client.Client, want ...[]byte) {
 // An IP host, as a webhook URL names one, is the leaf's IP address, not a DNS
 // name.
 func TestBootstrapServingCertNamesAnIPHost(t *testing.T) {
+	t.Parallel()
 	ca, err := issuer.NewCA("test webhook", WebhookCATTL)
 	if err != nil {
 		t.Fatal(err)

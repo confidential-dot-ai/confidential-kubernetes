@@ -331,7 +331,7 @@ func TestTunnelMetricsSeriesAreFixed(t *testing.T) {
 	reasons := []string{
 		"client_rate", "session_rate", "budget", "record_too_large", "record_unread",
 		"decrypt_failed", "malformed_request", "unknown_session", "routes_unavailable",
-		"request_replayed", "request_expired", "clock_skew", "replay_window_full",
+		"binding_unavailable", "request_replayed", "request_expired", "clock_skew", "replay_window_full",
 		"binding_changed", "owner_unknown", "owner_unreachable", "relay_failed",
 		"relay_no_client", "internal",
 	}

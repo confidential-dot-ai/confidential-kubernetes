@@ -9,6 +9,7 @@ import (
 )
 
 func TestReservedVolumeValidationBoundaries(t *testing.T) {
+	t.Parallel()
 	for _, guard := range []struct {
 		name      string
 		volume    string
@@ -94,6 +95,7 @@ func TestReservedVolumeValidationBoundaries(t *testing.T) {
 }
 
 func TestReservedVolumeRefusalPrecedence(t *testing.T) {
+	t.Parallel()
 	pod := podWithApp()
 	pod.Spec.Volumes = []corev1.Volume{
 		{Name: secretsVolumeName},

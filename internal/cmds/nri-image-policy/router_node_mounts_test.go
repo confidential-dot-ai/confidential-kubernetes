@@ -18,6 +18,7 @@ import (
 )
 
 func TestChartRouterNodeMountAdmission(t *testing.T) {
+	t.Parallel()
 	deployment := renderWorkerRouterDeployment(t)
 	routerWorkload := chartRouterExpectedWorkload(t, deployment.Spec.Template.Spec)
 	for _, client := range []struct {
@@ -85,6 +86,7 @@ func TestChartRouterNodeMountAdmission(t *testing.T) {
 }
 
 func TestRouterNodePolicyMountsRefuseForeignAndWritableSources(t *testing.T) {
+	t.Parallel()
 	for _, destination := range []string{workloadclaims.TAPinsPath, workloadclaims.TAAddressPath} {
 		for _, change := range []string{"foreign source", "writable", "wrong identity"} {
 			t.Run(destination+"/"+change, func(t *testing.T) {
@@ -125,6 +127,7 @@ func TestRouterNodePolicyMountsRefuseForeignAndWritableSources(t *testing.T) {
 }
 
 func TestRouterNodeMountEligibilityDoesNotAuthorizeLaunch(t *testing.T) {
+	t.Parallel()
 	for _, client := range []struct {
 		name     string
 		workload string

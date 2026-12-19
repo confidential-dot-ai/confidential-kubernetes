@@ -7,6 +7,7 @@ import (
 )
 
 func TestPeerIdentityResolvesTheCallersPod(t *testing.T) {
+	t.Parallel()
 	const slice = "/kubepods.slice/kubepods-burstable.slice/" +
 		"kubepods-burstable-pod3f4a1b2c_5d6e_7f80_9a0b_1c2d3e4f5061.slice"
 	root := procWith(t, 42, "0::"+slice+"/cri-containerd-abcd.scope\n")
@@ -26,6 +27,7 @@ func TestPeerIdentityResolvesTheCallersPod(t *testing.T) {
 // The runtime-assigned slice is the shallowest, so a caller that nested a
 // cgroup named after another pod does not get that pod's directory.
 func TestPeerIdentityTakesTheShallowestCandidate(t *testing.T) {
+	t.Parallel()
 	root := procWith(t, 9, "0::/kubepods.slice/"+
 		"kubepods-pod3f4a1b2c_5d6e_7f80_9a0b_1c2d3e4f5061.slice/"+
 		"pod99999999-8888-7777-6666-555555555555/nested\n")
@@ -40,6 +42,7 @@ func TestPeerIdentityTakesTheShallowestCandidate(t *testing.T) {
 }
 
 func TestPeerIdentityRefusesACallerOutsideAnyPod(t *testing.T) {
+	t.Parallel()
 	root := procWith(t, 3, "0::/system.slice/sshd.service\n")
 	if _, err := (PeerIdentity{ProcRoot: root}).Resolve(workloadclaims.PeerForPID(3)); err == nil {
 		t.Fatal("resolved a process outside any pod")
@@ -47,12 +50,14 @@ func TestPeerIdentityRefusesACallerOutsideAnyPod(t *testing.T) {
 }
 
 func TestPeerIdentityRefusesAPeerWithoutCredentials(t *testing.T) {
+	t.Parallel()
 	if _, err := (PeerIdentity{ProcRoot: t.TempDir()}).Resolve(workloadclaims.PeerForPID(0)); err == nil {
 		t.Fatal("resolved a caller with no peer PID")
 	}
 }
 
 func TestPeerIdentityDefaultsItsProcRoot(t *testing.T) {
+	t.Parallel()
 	if got := (PeerIdentity{}).procRoot(); got != "/proc" {
 		t.Fatalf("procRoot = %q, want /proc", got)
 	}

@@ -54,6 +54,7 @@ func testBlob(t *testing.T) Blob {
 }
 
 func TestPutBlobSendsTheBlobUnderTheOperatorToken(t *testing.T) {
+	t.Parallel()
 	p := &putServer{status: http.StatusCreated}
 	srv := p.start(t)
 	signer := &fakeSigner{}
@@ -94,6 +95,7 @@ func TestPutBlobSendsTheBlobUnderTheOperatorToken(t *testing.T) {
 // overwrite intent: replacing the key of a path some volume already uses
 // strands that volume with no way back.
 func TestPutBlobNeverAsksToOverwrite(t *testing.T) {
+	t.Parallel()
 	p := &putServer{status: http.StatusCreated}
 	srv := p.start(t)
 	if err := putBlob(t.Context(), srv.Client(), srv.URL, "/a/b", testBlob(t), &fakeSigner{}); err != nil {
@@ -105,6 +107,7 @@ func TestPutBlobNeverAsksToOverwrite(t *testing.T) {
 }
 
 func TestPutBlobRefusesAnOccupiedPath(t *testing.T) {
+	t.Parallel()
 	p := &putServer{status: http.StatusConflict}
 	srv := p.start(t)
 	err := putBlob(t.Context(), srv.Client(), srv.URL, "/a/b", testBlob(t), &fakeSigner{})
@@ -118,6 +121,7 @@ func TestPutBlobRefusesAnOccupiedPath(t *testing.T) {
 
 // A replica set's 202 sealed the key but stored nothing: create says so.
 func TestPutBlobOnAReplicaSetIsNotStored(t *testing.T) {
+	t.Parallel()
 	p := &putServer{status: http.StatusAccepted}
 	srv := p.start(t)
 	if err := putBlob(t.Context(), srv.Client(), srv.URL, "/a/b", testBlob(t), &fakeSigner{}); !errors.Is(err, errReplicaSet) {
@@ -126,6 +130,7 @@ func TestPutBlobOnAReplicaSetIsNotStored(t *testing.T) {
 }
 
 func TestPutBlobSurfacesOtherStatuses(t *testing.T) {
+	t.Parallel()
 	for _, status := range []int{http.StatusUnauthorized, http.StatusInternalServerError} {
 		p := &putServer{status: status}
 		srv := p.start(t)

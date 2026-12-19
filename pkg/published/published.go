@@ -240,7 +240,7 @@ func (e CAEvidence) Check(chain *Chain, now time.Time) (*x509.Certificate, []byt
 	if err := certs[0].CheckSignatureFrom(certs[0]); err != nil {
 		return nil, nil, fmt.Errorf("the Trust Authority's CA certificate is not self-signed: %w", err)
 	}
-	if now.Before(certs[0].NotBefore) || now.After(certs[0].NotAfter) {
+	if now.Add(ClockAllowance).Before(certs[0].NotBefore) || now.After(certs[0].NotAfter) {
 		return nil, nil, fmt.Errorf("the Trust Authority's CA certificate is not valid at %s (valid %s to %s)",
 			now.UTC().Format(time.RFC3339), certs[0].NotBefore.UTC().Format(time.RFC3339), certs[0].NotAfter.UTC().Format(time.RFC3339))
 	}
