@@ -28,8 +28,12 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
+      # Reads the queue's pass records.
+      actions: read
     outputs:
       relevant: ${{ steps.changes.outputs.relevant }}
+      record: ${{ steps.passed.outputs.record }}
+      passed: ${{ steps.passed.outputs.passed }}
       crd: ${{ steps.crd.outputs.relevant }}
       volume_kernel: ${{ steps.volume-kernel.outputs.relevant }}
     steps:
@@ -68,6 +72,28 @@ jobs:
               - "Makefile"
               - "api/**"
               - "charts/control-plane/crds/**"
+      # A merge queue run that passes records the tree it tested and its base's
+      # tree. A requeue of the same change onto the same base skips the jobs,
+      # and so does the push of that commit to main, except the jobs that seed
+      # its caches and coverage baseline.
+      - id: passed
+        if: github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          # The queue's base, or main before the push: the base the queue ran against.
+          BASE: ${{ github.event.merge_group.base_sha || github.event.before }}
+        run: |
+          tree=$(git rev-parse 'HEAD^{tree}')
+          passed=false record=
+          if base_tree=$(gh api "repos/$REPO/git/commits/$BASE" --jq .tree.sha); then
+            record="ci-passed-$tree-$base_tree"
+            passed=$(.github/scripts/queue-passed.sh "$REPO" .github/workflows/ci.yml ci-passed "$tree" "$base_tree") || passed=false
+          else
+            echo "::warning::no tree for base $BASE; running the jobs"
+          fi
+          echo "record=$record" >>"$GITHUB_OUTPUT"
+          echo "passed=$passed" >>"$GITHUB_OUTPUT"
       # The volume kernel tests run on a narrower set of paths than the jobs
       # above, and never on a push, so a push skips the lookup.
       - id: volume-kernel
@@ -87,7 +113,7 @@ jobs:
     name: Lint
     runs-on: ubuntu-latest
     needs: changes
-    if: needs.changes.outputs.relevant == 'true'
+    if: needs.changes.outputs.relevant == 'true' && needs.changes.outputs.passed != 'true'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -143,7 +169,8 @@ jobs:
     name: Build & Test
     runs-on: ubuntu-latest
     needs: changes
-    if: needs.changes.outputs.relevant == 'true'
+    # A push still runs it: it saves the build cache the other runs restore.
+    if: needs.changes.outputs.relevant == 'true' && (needs.changes.outputs.passed != 'true' || github.event_name == 'push')
     permissions:
       contents: read
       # Cache pruning (the step after the save) deletes this job's own
@@ -356,7 +383,7 @@ jobs:
     needs: changes
     # Main's merge queue runs it instead of PRs into main: it still blocks the
     # merge, without slowing every PR push.
-    if: needs.changes.outputs.relevant == 'true' && (github.event_name != 'pull_request' || github.base_ref != 'main')
+    if: needs.changes.outputs.relevant == 'true' && needs.changes.outputs.passed != 'true' && (github.event_name != 'pull_request' || github.base_ref != 'main')
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -375,7 +402,7 @@ jobs:
     needs: changes
     # Main's merge queue runs it instead of PRs into main: it still blocks the
     # merge, without slowing every PR push.
-    if: needs.changes.outputs.relevant == 'true' && (github.event_name != 'pull_request' || github.base_ref != 'main')
+    if: needs.changes.outputs.relevant == 'true' && needs.changes.outputs.passed != 'true' && (github.event_name != 'pull_request' || github.base_ref != 'main')
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -396,7 +423,8 @@ jobs:
     needs: changes
     # Main's merge queue runs it instead of PRs into main: it still blocks the
     # merge, without slowing every PR push.
-    if: needs.changes.outputs.relevant == 'true' && (github.event_name != 'pull_request' || github.base_ref != 'main')
+    # A push still runs it: it records the baseline pull requests compare against.
+    if: needs.changes.outputs.relevant == 'true' && (needs.changes.outputs.passed != 'true' || github.event_name == 'push') && (github.event_name != 'pull_request' || github.base_ref != 'main')
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -495,7 +523,7 @@ jobs:
     needs: changes
     # Pull requests and the merge queue only, as before it was a job here: a
     # push has nothing left to block.
-    if: needs.changes.outputs.volume_kernel == 'true' && github.event_name != 'push'
+    if: needs.changes.outputs.volume_kernel == 'true' && needs.changes.outputs.passed != 'true' && github.event_name != 'push'
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -645,3 +673,21 @@ jobs:
         run: |
           echo "$RESULTS"
           exit 1
+
+      - name: Record the change as passed
+        if: github.event_name == 'merge_group' && needs.changes.outputs.record != ''
+        env:
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: echo "$RUN_URL" >queue-passed.txt
+
+      - name: Upload the pass record
+        if: github.event_name == 'merge_group' && needs.changes.outputs.record != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ needs.changes.outputs.record }}
+          path: queue-passed.txt
+          if-no-files-found: error
+          # Requeues happen within days; a later pass uploads it again.
+          retention-days: 7
+          # A rerun of this run uploads under the name it already holds.
+          overwrite: true
