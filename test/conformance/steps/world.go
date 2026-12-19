@@ -34,6 +34,7 @@ type world struct {
 	secrets    secretsState
 	router     routerState
 	routes     routesState
+	chain      chainEntryState
 	// undo is what the scenario changed in the cluster beyond the node and
 	// the allowlist, put back last in, first out before those are restored.
 	undo []func() error
@@ -151,6 +152,7 @@ func initializeScenario(be backend) func(*godog.ScenarioContext) {
 		registerAdmission(sc)
 		registerAllowlist(sc)
 		registerTAAPI(sc)
+		registerChainEntry(sc)
 		registerTA(sc)
 		registerIssuance(sc)
 		registerRequester(sc)
