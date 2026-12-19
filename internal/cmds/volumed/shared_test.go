@@ -216,6 +216,10 @@ func TestAdoptHoldsSharedStacksItsRecordsName(t *testing.T) {
 	if err := restarted.Open(t.Context(), req); err != nil {
 		t.Fatalf("the pod's repeated open after a restart: %v", err)
 	}
+	stack := restarted.shared[sharedVerity(req)]
+	if stack == nil || stack.built != 1 || !ops.mounted[restarted.holderPath(stack)] {
+		t.Fatal("the adopted stack is not held whole, with volumed's own mount")
+	}
 	restarted.closeVolume(t.Context(), testPodUID, "weights")
 	restarted.closeVolume(t.Context(), otherUID, "weights")
 	if !ops.verityOpen[sharedVerity(req)] {
@@ -231,5 +235,46 @@ func TestAdoptHoldsSharedStacksItsRecordsName(t *testing.T) {
 	}
 	if c, v, m := ops.leaked(); c != 0 || v != 0 || m != 0 {
 		t.Fatalf("leaked crypt=%d verity=%d mounts=%d", c, v, m)
+	}
+}
+
+// An adopted stack closes as one this volumed opened would: every layer goes
+// with its last pod.
+func TestAdoptedSharedStackClosesWithItsLastPod(t *testing.T) {
+	t.Parallel()
+	ops := newOps()
+	first, _, _ := sharedOpener(t, ops, time.Hour)
+	if err := first.Open(t.Context(), testRequest(t)); err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	restarted := &Opener{Ops: ops, Targets: first.Targets, Records: first.Records,
+		Share: true, SharedLinger: time.Hour, HolderDir: first.HolderDir, Now: first.Now}
+	mustAdopt(t, restarted, livenessFor{live: map[string]bool{testPodUID: true}})
+	restarted.closeVolume(t.Context(), testPodUID, "weights")
+	if c, v, m := ops.leaked(); c != 0 || v != 0 || m != 0 {
+		t.Fatalf("leaked crypt=%d verity=%d mounts=%d", c, v, m)
+	}
+}
+
+func TestSharedVolumeOfReadsOnlySharedNames(t *testing.T) {
+	t.Parallel()
+	tag := strings.Repeat("a1", sharedTagLen/2)
+	for mapper, want := range map[string]bool{
+		sharedMapperName(verityKind, "weights", tag):        true,
+		sharedMapperName(cryptKind, "w", tag):               true,
+		"c8s-verity-shared-" + tag:                          false,
+		"c8s-verity-shared--" + tag:                         false,
+		"c8s-verity-shared-weights" + tag:                   false,
+		"c8s-verity-shared-weights-" + strings.ToUpper(tag): false,
+		"c8s-verity-shared-weights-" + tag[1:]:              false,
+		mapperName(verityKind, testPodUID, "weights"):       false,
+	} {
+		name, gotTag, ok := sharedVolumeOf(mapper)
+		if ok != want {
+			t.Errorf("%s: shared = %v, want %v", mapper, ok, want)
+		}
+		if ok && (gotTag != tag || !strings.HasSuffix(mapper, "-"+name+"-"+tag)) {
+			t.Errorf("%s: read as %q %q", mapper, name, gotTag)
+		}
 	}
 }
