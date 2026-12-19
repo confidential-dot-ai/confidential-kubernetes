@@ -14,9 +14,9 @@ import (
 	"syscall"
 )
 
-// saltBytes is the dm-verity salt length. Fixed, and generated per build: the
-// salt is not secret, but a per-image one keeps two volumes built from the same
-// directory from sharing a hash tree.
+// saltBytes is the dm-verity salt length. Fixed, and generated per build unless
+// an unencrypted build is given one: the salt is not secret, but a per-image one
+// keeps two volumes built from the same directory from sharing a hash tree.
 const saltBytes = 32
 
 // ImageBlockSize is the unit every built image is a whole number of: ext4's
@@ -90,6 +90,9 @@ type UnencryptedBuildConfig struct {
 	Source string
 	// Out is where the image is written. It must not already exist.
 	Out string
+	// Salt is the verity salt as 64 lowercase hex. Empty draws a fresh one;
+	// a fixed one makes the root hash reproducible from the same source.
+	Salt string
 	// Run executes the build tools; nil uses execRunner.
 	Run Runner
 }
@@ -100,6 +103,11 @@ type UnencryptedBuildConfig struct {
 func BuildUnencrypted(ctx context.Context, cfg UnencryptedBuildConfig) (_ Verity, err error) {
 	if _, err := checkSource(cfg.Source); err != nil {
 		return Verity{}, err
+	}
+	if cfg.Salt != "" {
+		if err := validateHex("salt", cfg.Salt, saltBytes); err != nil {
+			return Verity{}, err
+		}
 	}
 	run := cfg.Run
 	if run == nil {
@@ -122,7 +130,7 @@ func BuildUnencrypted(ctx context.Context, cfg UnencryptedBuildConfig) (_ Verity
 	}
 	// Out is both data and hash device, so the data is bounded explicitly and
 	// the tree lands right after it.
-	return formatVerity(ctx, run, cfg.Out, cfg.Out, dataSize, "--data-blocks", fmt.Sprint(dataSize/VerityBlockSize), "--hash-offset", fmt.Sprint(dataSize))
+	return formatVerity(ctx, run, cfg.Out, cfg.Out, dataSize, cfg.Salt, "--data-blocks", fmt.Sprint(dataSize/VerityBlockSize), "--hash-offset", fmt.Sprint(dataSize))
 }
 
 type immutableImage struct {
@@ -146,7 +154,7 @@ func (b *immutableImage) build(ctx context.Context, run Runner) error {
 	if err != nil {
 		return err
 	}
-	b.verity, err = formatVerity(ctx, run, dataPath, treePath, dataSize)
+	b.verity, err = formatVerity(ctx, run, dataPath, treePath, dataSize, "")
 	return err
 }
 
@@ -163,14 +171,17 @@ func erofsSize(path string) (uint64, error) {
 	return size, nil
 }
 
-// formatVerity formats a tree over the dataSize bytes of data into tree under a
-// fresh salt. The tree always starts at dataSize in the opened image.
-func formatVerity(ctx context.Context, run Runner, data, tree string, dataSize uint64, extra ...string) (Verity, error) {
-	salt := make([]byte, saltBytes)
-	if _, err := rand.Read(salt); err != nil {
-		return Verity{}, fmt.Errorf("volume: generate verity salt: %w", err)
+// formatVerity formats a tree over the dataSize bytes of data into tree under
+// saltHex, or a fresh salt when it is empty. The tree always starts at dataSize
+// in the opened image.
+func formatVerity(ctx context.Context, run Runner, data, tree string, dataSize uint64, saltHex string, extra ...string) (Verity, error) {
+	if saltHex == "" {
+		salt := make([]byte, saltBytes)
+		if _, err := rand.Read(salt); err != nil {
+			return Verity{}, fmt.Errorf("volume: generate verity salt: %w", err)
+		}
+		saltHex = hex.EncodeToString(salt)
 	}
-	saltHex := hex.EncodeToString(salt)
 
 	stdout, err := run(ctx, "veritysetup", append(verityArgs(data, tree, saltHex), extra...)...)
 	if err != nil {
@@ -350,7 +361,8 @@ func alignUp(n, unit uint64) uint64 {
 }
 
 // erofsArgs pins the inputs that would otherwise vary per build, so the same
-// source directory yields the same image and therefore the same root hash.
+// source directory yields the same image. The root hash also covers the verity
+// salt, which is fresh per build unless --verity-salt fixes it.
 //
 // Ownership and mode are deliberately not normalized: they are preserved into
 // the image and therefore covered by the root hash. Forcing them to root would

@@ -80,12 +80,16 @@ func (s SystemOps) CryptClose(ctx context.Context, mapper string) error {
 // Data and hash device are the same device: the tree was appended to the
 // filesystem, before any encryption, so it sits at HashOffset within the
 // image dataDev presents.
+//
+// dmsetup loads the table rather than veritysetup, because veritysetup cannot
+// set the device-mapper UUID, and the UUID is where the root hash is published
+// (see verityUUID).
 func (s SystemOps) VerityOpen(ctx context.Context, dataDev, mapper string, v volume.Verity) error {
-	return s.run(ctx, "veritysetup", nil, verityOpenArgs(dataDev, mapper, v)...)
+	return s.run(ctx, "dmsetup", nil, verityOpenArgs(dataDev, mapper, v)...)
 }
 
 func (s SystemOps) VerityClose(ctx context.Context, mapper string) error {
-	return s.run(ctx, "veritysetup", nil, "close", mapper)
+	return s.run(ctx, "dmsetup", nil, "remove", mapper)
 }
 
 // The hardening every volume mount gets, with and without the read-only flag
@@ -313,29 +317,54 @@ func cryptOpenArgs(device, mapper string, readOnly bool) []string {
 	return append(args, "--batch-mode", device, mapper)
 }
 
-// verityOpenArgs builds the verity open with no superblock.
+// verityReadAheadSectors is the verity mapping's read-ahead, 4 MiB in 512-byte
+// sectors. Volumes are read in large sequential runs (model weights), and a
+// mapping's default of 128 KiB leaves dm-verity's throughput well below what a
+// larger window gets.
+const verityReadAheadSectors = 8192
+
+// verityUUIDPrefix starts the device-mapper UUID of every verity mapping
+// volumed creates. The 64 hex characters after it are the root hash the
+// mapping checks.
+const verityUUIDPrefix = "C8S-VERITY-"
+
+// verityUUID publishes the root hash a mapping checks, as
+// C8S-VERITY-<root hash>-<pod UID>-<volume name>. A pod can read it at
+// /sys/dev/block/<major:minor>/dm/uuid for the device under its mount, and so
+// learn which tree its reads are checked against. The kernel fixes a UUID when
+// the mapping is created, and refuses a second mapping with the same one, so
+// the pod and volume that already make the mapper name unique follow the hash.
+func verityUUID(mapper, rootHash string) string {
+	return verityUUIDPrefix + rootHash + "-" + strings.TrimPrefix(mapper, "c8s-"+verityKind+"-")
+}
+
+// verityTable is the dm-verity target over the whole data area, in the format
+// veritysetup open --no-superblock loads: version 1, data and hash on the same
+// device, the hash tree starting at HashOffset.
 //
-// --no-superblock is why the geometry is passed: the alternative is reading it
-// from a superblock on the device, which the host writes. Everything here comes
-// from the attested blob instead.
+// Every field comes from the attested blob, none from a superblock the host
+// writes, and the blob's validation keeps each one a number or hex.
+func verityTable(dataDev string, v volume.Verity) string {
+	const sectorsPerBlock = volume.VerityBlockSize / 512
+	return fmt.Sprintf("0 %d verity 1 %s %s %d %d %d %d sha256 %s %s",
+		v.DataBlocks*sectorsPerBlock, dataDev, dataDev,
+		volume.VerityBlockSize, volume.VerityBlockSize,
+		v.DataBlocks, v.HashOffset/volume.VerityBlockSize, v.RootHash, v.Salt)
+}
+
+// verityOpenArgs builds the dmsetup create for the verity mapping.
 //
-// --shared is passed on every verity open, though only an unencrypted volume
-// needs it: there pods share the disk itself, each through its own mapping, as
-// --shared does for dm-crypt. An encrypted volume's verity sits on its pod's
-// own crypt mapping, which nothing else claims. A verity mapping is read-only,
-// so sharing its data device is safe. It needs cryptsetup 2.7.4 or later.
+// No --shared equivalent is needed: the kernel lets several device-mapper
+// targets hold one device, and the exclusive check --shared turns off is
+// cryptsetup's own. Pods reading one unencrypted disk each stack their mapping
+// straight on it.
 func verityOpenArgs(dataDev, mapper string, v volume.Verity) []string {
 	return []string{
-		"open", dataDev, mapper, dataDev, v.RootHash,
-		"--shared",
-		"--no-superblock",
-		"--format", "1",
-		"--hash", "sha256",
-		"--data-block-size", strconv.FormatUint(volume.VerityBlockSize, 10),
-		"--hash-block-size", strconv.FormatUint(volume.VerityBlockSize, 10),
-		"--data-blocks", strconv.FormatUint(v.DataBlocks, 10),
-		"--hash-offset", strconv.FormatUint(v.HashOffset, 10),
-		"--salt", v.Salt,
+		"create", mapper,
+		"--readonly",
+		"--uuid", verityUUID(mapper, v.RootHash),
+		"--readahead", strconv.Itoa(verityReadAheadSectors),
+		"--table", verityTable(dataDev, v),
 	}
 }
 

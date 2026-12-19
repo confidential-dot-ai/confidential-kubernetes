@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"golang.org/x/sys/unix"
@@ -424,7 +425,8 @@ func TestInspectClassifiesVerityMappings(t *testing.T) {
 	}
 	majMin := fmt.Sprintf("%d:%d", unix.Major(uint64(st.Dev)), unix.Minor(uint64(st.Dev)))
 
-	const verityName, verityUUID = "c8s-verity-pod-weights", "CRYPT-VERITY-pod-weights"
+	const verityName = "c8s-verity-pod-weights"
+	verityUUID := "C8S-VERITY-" + strings.Repeat("ab", 32) + "-pod-weights"
 	for _, tc := range []struct {
 		name  string
 		build func(root string) string
@@ -432,6 +434,9 @@ func TestInspectClassifiesVerityMappings(t *testing.T) {
 	}{
 		{"verity on the disk", func(root string) string {
 			return fakeDevice(t, filepath.Join(root, "dm-1"), verityName, verityUUID, "1", filepath.Join(root, "vdb"))
+		}, allowlist.MountVerified},
+		{"verity opened by an earlier volumed", func(root string) string {
+			return fakeDevice(t, filepath.Join(root, "dm-1"), verityName, "CRYPT-VERITY-pod-weights", "1", filepath.Join(root, "vdb"))
 		}, allowlist.MountVerified},
 		{"verity on a crypt mapping", func(root string) string {
 			crypt := fakeDevice(t, filepath.Join(root, "dm-0"), "c8s-crypt-pod-weights", "CRYPT-PLAIN-pod-weights", "1")
