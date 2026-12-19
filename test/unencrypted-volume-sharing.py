@@ -1,6 +1,6 @@
 """Kernel test on a new disposable unencrypted EROFS/dm-verity fixture only.
 
-Run as root on a test host with veritysetup 2.7.4 or later, mkfs.erofs and
+Run as root on a test host with veritysetup, dmsetup, mkfs.erofs, mount and
 loop devices. Never opens, unmounts or closes an existing device. It builds the
 image in place as `c8s volume create --unencrypted` does, then opens it as
 volumed does: one dm-verity mapping per reader, loaded with dmsetup straight on
