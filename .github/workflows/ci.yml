@@ -548,8 +548,9 @@ jobs:
           image=$(sed -n 's/^FROM //p' cmd/volumed/Dockerfile)
           docker run --rm --privileged -e DM_DISABLE_UDEV=1 -v /dev:/dev -v "$PWD/test:/tests:ro" "$image" sh -euc '
             apt-get update -qq
-            apt-get install -y -qq --no-install-recommends cryptsetup-bin erofs-utils mount python3 >/dev/null
+            apt-get install -y -qq --no-install-recommends cryptsetup-bin dmsetup erofs-utils mount python3 >/dev/null
             veritysetup --version
+            dmsetup --version
             python3 /tests/readonly-volume-sharing.py
             python3 /tests/unencrypted-volume-sharing.py
           '

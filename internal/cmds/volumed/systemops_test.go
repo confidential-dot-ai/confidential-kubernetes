@@ -124,9 +124,11 @@ func TestMountFlags(t *testing.T) {
 	}
 }
 
-// Reading geometry from an on-disk superblock would reintroduce exactly the
-// host-controlled metadata parse that omitting a LUKS header removed.
-func TestVerityOpenPassesGeometryAndNoSuperblock(t *testing.T) {
+// Every field of the table comes from the blob: reading the geometry from an
+// on-disk superblock would reintroduce exactly the host-controlled metadata
+// parse that omitting a LUKS header removed. The tree was appended to the
+// filesystem before encryption, so data and hash are the same device.
+func TestVerityOpenLoadsTheBlobsGeometry(t *testing.T) {
 	t.Parallel()
 	v := volume.Verity{
 		RootHash:   strings.Repeat("ab", 32),
@@ -134,52 +136,48 @@ func TestVerityOpenPassesGeometryAndNoSuperblock(t *testing.T) {
 		DataBlocks: 26214400,
 		HashOffset: 26214400 * volume.VerityBlockSize,
 	}
-	args := verityOpenArgs("/dev/mapper/c8s-crypt-x", "c8s-verity-x", v)
-
-	if !hasFlag(args, "--no-superblock") {
-		t.Fatal("verity would read a superblock off the device")
-	}
-	// Pods reading one unencrypted device each stack verity straight on it;
-	// without --shared veritysetup refuses all but the first.
-	if !hasFlag(args, "--shared") {
-		t.Fatal("verity would claim its data device exclusively")
-	}
-	// veritysetup's open action has no confirmation prompt and does not define
-	// --batch-mode (a cryptsetup-only global); passing it makes veritysetup
-	// exit with a usage error, failing every volume open. See cryptOpenArgs,
-	// where --batch-mode is valid.
-	if hasFlag(args, "--batch-mode") {
-		t.Fatal("veritysetup open rejects --batch-mode; it must not be passed")
-	}
-	for flag, want := range map[string]string{
-		"--hash":            "sha256",
-		"--format":          "1",
-		"--data-block-size": "4096",
-		"--hash-block-size": "4096",
-		"--data-blocks":     "26214400",
-		"--hash-offset":     "107374182400",
-		"--salt":            v.Salt,
-	} {
-		if got := argsAfter(args, flag); got != want {
-			t.Errorf("%s = %q, want %q", flag, got, want)
-		}
-	}
-}
-
-// The tree was appended to the filesystem before encryption, so it lives at
-// HashOffset inside the same device.
-func TestVerityOpenUsesOneDeviceForDataAndHash(t *testing.T) {
-	t.Parallel()
-	v := volume.Verity{
-		RootHash: strings.Repeat("ab", 32), Salt: "cd",
-		DataBlocks: 4, HashOffset: 4 * volume.VerityBlockSize,
-	}
 	const dev = "/dev/mapper/c8s-crypt-x"
 	args := verityOpenArgs(dev, "c8s-verity-x", v)
 
-	// veritysetup open <data_device> <name> <hash_device> <root_hash>
-	if args[0] != "open" || args[1] != dev || args[2] != "c8s-verity-x" || args[3] != dev || args[4] != v.RootHash {
-		t.Fatalf("positional arguments are wrong: %v", args[:5])
+	if args[0] != "create" || args[1] != "c8s-verity-x" {
+		t.Fatalf("not a create of the mapper: %v", args[:2])
+	}
+	if !hasFlag(args, "--readonly") {
+		t.Fatal("verity mapping would be created writable")
+	}
+	want := "0 209715200 verity 1 " + dev + " " + dev + " 4096 4096 26214400 26214400 sha256 " + v.RootHash + " " + v.Salt
+	if got := argsAfter(args, "--table"); got != want {
+		t.Errorf("table = %q, want %q", got, want)
+	}
+	if got := argsAfter(args, "--readahead"); got != "8192" {
+		t.Errorf("readahead = %q sectors, want 8192 (4 MiB)", got)
+	}
+}
+
+// A pod reads the root hash its mount is checked against from the UUID, so the
+// hash must follow the fixed prefix, and the UUID must still differ between
+// two pods, or two volumes of one pod, opening the same tree.
+func TestVerityUUIDCarriesTheRootHash(t *testing.T) {
+	t.Parallel()
+	root := strings.Repeat("ab", 32)
+	podA := mapperName(verityKind, testPodUID, "weights")
+	podB := mapperName(verityKind, strings.Repeat("b", 36), "weights")
+	other := mapperName(verityKind, testPodUID, "weights2")
+
+	got := verityUUID(podA, root)
+	if want := "C8S-VERITY-" + root + "-" + testPodUID + "-weights"; got != want {
+		t.Fatalf("uuid = %q, want %q", got, want)
+	}
+	if got == verityUUID(podB, root) || got == verityUUID(other, root) {
+		t.Fatal("two mappings of one tree would share a UUID, which the kernel refuses")
+	}
+	// DM_UUID_LEN is 129 with the terminator; the longest name must fit.
+	longest := mapperName(verityKind, testPodUID, strings.Repeat("w", volume.MaxNameLen))
+	if n := len(verityUUID(longest, root)); n > 128 {
+		t.Fatalf("uuid is %d bytes, over device-mapper's 128", n)
+	}
+	if got := argsAfter(verityOpenArgs("/dev/vdb", podA, testVerity()), "--uuid"); got != verityUUID(podA, testVerity().RootHash) {
+		t.Fatalf("open passes uuid %q", got)
 	}
 }
 
@@ -315,14 +313,14 @@ func TestOpsDelegateToTheRunner(t *testing.T) {
 		t.Fatalf("verity open: %v", err)
 	}
 
-	want := []string{"cryptsetup close c8s-crypt-x", "veritysetup close c8s-verity-x"}
+	want := []string{"cryptsetup close c8s-crypt-x", "dmsetup remove c8s-verity-x"}
 	for i, w := range want {
 		if r.calls[i] != w {
 			t.Errorf("call %d = %q, want %q", i, r.calls[i], w)
 		}
 	}
-	if !strings.Contains(r.calls[2], "--no-superblock") {
-		t.Errorf("verity open lost --no-superblock: %q", r.calls[2])
+	if !strings.HasPrefix(r.calls[2], "dmsetup create c8s-verity-x ") {
+		t.Errorf("verity open is not a dmsetup create: %q", r.calls[2])
 	}
 }
 

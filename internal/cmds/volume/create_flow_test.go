@@ -352,3 +352,49 @@ func TestPrintResultSaysUnencryptedIsReadable(t *testing.T) {
 		t.Errorf("output does not warn the volume is readable:\n%s", out.String())
 	}
 }
+
+// A fixed salt is what makes an unencrypted root hash reproducible, so it must
+// reach veritysetup and the blob unaltered; an encrypted volume refuses it.
+func TestRunCreateUnencryptedUsesTheGivenSalt(t *testing.T) {
+	t.Parallel()
+	f := newFlowFixture(t)
+	cfg := f.config(newFake())
+	cfg.dryRun = true
+	cfg.unencrypted = true
+	cfg.veritySalt = strings.Repeat("5a", 32)
+
+	cmd, _ := captureCmd()
+	if err := runCreate(cmd, &options{}, cfg); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	raw, err := os.ReadFile(f.escrow)
+	if err != nil {
+		t.Fatalf("escrow not written: %v", err)
+	}
+	blob, err := DecodeBlob(raw)
+	if err != nil {
+		t.Fatalf("escrow is not a key blob: %v", err)
+	}
+	if blob.Verity.Salt != cfg.veritySalt {
+		t.Fatalf("escrow salt = %q, want %q", blob.Verity.Salt, cfg.veritySalt)
+	}
+
+	for name, mutate := range map[string]func(*createConfig){
+		"encrypted": func(c *createConfig) { c.unencrypted = false },
+		"short":     func(c *createConfig) { c.veritySalt = "5a" },
+		"uppercase": func(c *createConfig) { c.veritySalt = strings.Repeat("5A", 32) },
+	} {
+		f := newFlowFixture(t)
+		cfg := f.config(newFake())
+		cfg.dryRun = true
+		cfg.unencrypted = true
+		cfg.veritySalt = strings.Repeat("5a", 32)
+		mutate(&cfg)
+		if err := runCreate(cmd, &options{}, cfg); err == nil {
+			t.Errorf("%s salt accepted", name)
+		}
+		if _, err := os.Stat(f.out); !os.IsNotExist(err) {
+			t.Errorf("%s salt: an image was left behind", name)
+		}
+	}
+}

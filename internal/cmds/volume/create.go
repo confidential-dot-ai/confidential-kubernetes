@@ -33,8 +33,10 @@ type createConfig struct {
 	mutable   bool
 	// unencrypted builds an immutable volume with no dm-crypt layer.
 	unencrypted bool
-	dryRun      bool
-	gate        taconn.MeshCAGate
+	// veritySalt fixes an unencrypted volume's salt, for a reproducible root hash.
+	veritySalt string
+	dryRun     bool
+	gate       taconn.MeshCAGate
 
 	// run executes the build tools. Not a flag: tests set it so the whole
 	// create flow is exercised without erofs-utils and cryptsetup installed.
@@ -90,6 +92,7 @@ one you pinned, or the key is refused. --force writes without that check.`,
 	f.StringVar(&cfg.node, "node", "", "node holding the device; emitted as a nodeSelector on the printed annotations")
 	f.BoolVar(&cfg.mutable, "mutable", false, "build a writable ext4 volume instead of an immutable, verified one")
 	f.BoolVar(&cfg.unencrypted, "unencrypted", false, "build an immutable volume without encryption, for data the host may read")
+	f.StringVar(&cfg.veritySalt, "verity-salt", "", "with --unencrypted, the verity salt as 64 lowercase hex (default: a fresh one); the same source, salt and erofs-utils version then give the same root hash")
 	f.StringVar(&cfg.size, "size", "", "mutable filesystem size, e.g. 50Gi (default: inferred from --source; required without one)")
 	f.StringVar(&cfg.workDir, "work-dir", "", "directory for build intermediates (default: a temp dir); they are removed either way")
 	f.IntVar(&cfg.jobs, "jobs", 0, "goroutines encrypting the image (default 0: one per CPU, at most 16)")
@@ -168,7 +171,7 @@ func runCreate(cmd *cobra.Command, o *options, cfg createConfig) error {
 // size of a mutable volume or the tree of an immutable one.
 func buildVolume(ctx context.Context, cfg createConfig) (Blob, uint64, Verity, error) {
 	if cfg.unencrypted {
-		verity, err := BuildUnencrypted(ctx, UnencryptedBuildConfig{Source: cfg.source, Out: cfg.out, Run: cfg.run})
+		verity, err := BuildUnencrypted(ctx, UnencryptedBuildConfig{Source: cfg.source, Out: cfg.out, Salt: cfg.veritySalt, Run: cfg.run})
 		if err != nil {
 			return Blob{}, 0, Verity{}, err
 		}
@@ -225,6 +228,9 @@ func validateCreate(cfg *createConfig) (string, error) {
 		case cfg.jobs != 0, cfg.workDir != "":
 			return "", fmt.Errorf("--jobs and --work-dir are only valid for an encrypted volume: --unencrypted builds in place at --out")
 		}
+	}
+	if cfg.veritySalt != "" && !cfg.unencrypted {
+		return "", fmt.Errorf("--verity-salt is only valid with --unencrypted: an encrypted volume's root hash is inside its encryption")
 	}
 	if !cfg.mutable {
 		if cfg.source == "" {
