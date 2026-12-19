@@ -32,8 +32,12 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
+      # Reads the queue's pass records.
+      actions: read
     outputs:
       image: ${{ steps.diff.outputs.image }}
+      passed: ${{ steps.passed.outputs.passed }}
+      record: ${{ steps.passed.outputs.record }}
       c8s_ref: ${{ steps.diff.outputs.c8s_ref }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -101,11 +105,19 @@ jobs:
           echo "c8s_ref=$ref" >> "$GITHUB_OUTPUT"
           echo "worker image relevant: $image (host binary and core containers from \`$ref\`)" >> "$GITHUB_STEP_SUMMARY"
 
+      # A merge group whose change an earlier queue run already built twice
+      # and compared skips both legs.
+      - id: passed
+        if: steps.diff.outputs.image == 'true'
+        uses: ./.github/actions/queue-passed
+        with:
+          prefix: repro-passed
+
       # PR code must never run with the production module-signing key. This
       # keypair is shared by both legs, used only in unpublished gate images,
       # and has no authority after those images are discarded.
       - name: Generate gate-only module-signing key
-        if: steps.diff.outputs.image == 'true'
+        if: steps.diff.outputs.image == 'true' && steps.passed.outputs.passed != 'true'
         run: |
           set -euo pipefail
           install -d -m 0700 gate-signing
@@ -117,7 +129,7 @@ jobs:
           chmod 0600 gate-signing/module-signing.key
 
       - name: Share gate-only module-signing key
-        if: steps.diff.outputs.image == 'true'
+        if: steps.diff.outputs.image == 'true' && steps.passed.outputs.passed != 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: module-signing-${{ github.run_id }}
@@ -129,7 +141,7 @@ jobs:
 
   core-images:
     needs: changes
-    if: needs.changes.outputs.image == 'true'
+    if: needs.changes.outputs.image == 'true' && needs.changes.outputs.passed != 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -154,7 +166,7 @@ jobs:
 
   build-a:
     needs: [changes, core-images]
-    if: needs.changes.outputs.image == 'true'
+    if: needs.changes.outputs.image == 'true' && needs.changes.outputs.passed != 'true'
     permissions:
       contents: read
       packages: read
@@ -168,7 +180,7 @@ jobs:
 
   build-b:
     needs: [changes, core-images]
-    if: needs.changes.outputs.image == 'true'
+    if: needs.changes.outputs.image == 'true' && needs.changes.outputs.passed != 'true'
     permissions:
       contents: read
       packages: read
@@ -203,8 +215,11 @@ jobs:
       - name: Nothing measurement-gate-relevant changed
         if: (github.event_name != 'pull_request' || github.base_ref != 'main') && needs.changes.outputs.image != 'true'
         run: echo "no gated measurement inputs changed — gate not applicable" >> "$GITHUB_STEP_SUMMARY"
+      - name: An earlier queue run passed this change
+        if: needs.changes.outputs.image == 'true' && needs.changes.outputs.passed == 'true'
+        run: echo "an earlier merge queue run built and compared this change against this base" >> "$GITHUB_STEP_SUMMARY"
       - name: Legs must have succeeded
-        if: needs.changes.outputs.image == 'true'
+        if: needs.changes.outputs.image == 'true' && needs.changes.outputs.passed != 'true'
         env:
           A: ${{ needs.build-a.result }}
           B: ${{ needs.build-b.result }}
@@ -212,12 +227,12 @@ jobs:
           set -euo pipefail
           test "$A" = success && test "$B" = success || { echo "leg results: a=$A b=$B" >&2; exit 1; }
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: needs.changes.outputs.image == 'true'
+        if: needs.changes.outputs.image == 'true' && needs.changes.outputs.passed != 'true'
         with:
           pattern: gate-*-${{ github.run_id }}-*
           path: evidence
       - name: Every measured value must match
-        if: needs.changes.outputs.image == 'true'
+        if: needs.changes.outputs.image == 'true' && needs.changes.outputs.passed != 'true'
         run: |
           set -euo pipefail
           python3 - <<'EOF'
@@ -251,3 +266,19 @@ jobs:
           open(os.environ["GITHUB_STEP_SUMMARY"], "a").write("\n".join(lines) + "\n")
           sys.exit(1 if fail else 0)
           EOF
+
+      - name: Record the change as passed
+        if: github.event_name == 'merge_group' && needs.changes.outputs.image == 'true' && needs.changes.outputs.record != '' && needs.changes.outputs.passed != 'true'
+        env:
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: echo "$RUN_URL" >queue-passed.txt
+
+      - name: Upload the pass record
+        if: github.event_name == 'merge_group' && needs.changes.outputs.image == 'true' && needs.changes.outputs.record != '' && needs.changes.outputs.passed != 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ needs.changes.outputs.record }}
+          path: queue-passed.txt
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
