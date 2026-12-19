@@ -289,7 +289,7 @@ func TestPCSFetchRecovery(t *testing.T) {
 func TestIntelCollateralMirror(t *testing.T) {
 	t.Run("rewrites Intel URLs under the mirror", func(t *testing.T) {
 		for base, want := range map[string]string{
-			"http://10.0.0.10:8455":       "http://10.0.0.10:8455/api.trustedservices.intel.com/tdx/certification/v4/tcb?fmspc=b0c06f000000",
+			"http://127.0.0.1:8455":       "http://127.0.0.1:8455/api.trustedservices.intel.com/tdx/certification/v4/tcb?fmspc=b0c06f000000",
 			"https://mirror.example/pcs/": "https://mirror.example/pcs/api.trustedservices.intel.com/tdx/certification/v4/tcb?fmspc=b0c06f000000",
 		} {
 			u, err := ParseIntelCollateralMirror(base)
@@ -308,6 +308,9 @@ func TestIntelCollateralMirror(t *testing.T) {
 			"10.0.0.10:8455",
 			"ftp://10.0.0.10",
 			"http://",
+			"http://:8455",
+			"http://10.0.0.10:8455",
+			"http://mirror.example",
 			"http://user:pass@10.0.0.10",
 			"http://10.0.0.10/?x=1",
 			"http://10.0.0.10/?",
@@ -315,6 +318,19 @@ func TestIntelCollateralMirror(t *testing.T) {
 		} {
 			if _, err := ParseIntelCollateralMirror(bad); err == nil {
 				t.Errorf("ParseIntelCollateralMirror(%q) accepted", bad)
+			}
+		}
+		for _, ok := range []string{"http://localhost:8455", "http://[::1]:8455", "https://10.0.0.10:8455"} {
+			if _, err := ParseIntelCollateralMirror(ok); err != nil {
+				t.Errorf("ParseIntelCollateralMirror(%q) = %v", ok, err)
+			}
+		}
+	})
+
+	t.Run("a refusal does not echo a secret", func(t *testing.T) {
+		for _, bad := range []string{"https://user:hunter2@mirror.example", "https://mirror.example/?token=hunter2", "http://user:hunter2@10.0.0.10"} {
+			if _, err := ParseIntelCollateralMirror(bad); err == nil || strings.Contains(err.Error(), "hunter2") {
+				t.Errorf("ParseIntelCollateralMirror(%q) = %v, want a refusal without the secret", bad, err)
 			}
 		}
 	})

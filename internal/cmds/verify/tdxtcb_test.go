@@ -255,9 +255,9 @@ func TestVerifyPassesIntelCollateralMirror(t *testing.T) {
 		return nil, nil, errors.New("stop")
 	})
 
-	t.Setenv(envIntelCollateralMirror, "http://10.0.0.10:8455")
+	t.Setenv(envIntelCollateralMirror, "http://127.0.0.1:8455")
 	runVerify(t, t.Context(), tdxFixtureConfig("json"))
-	if got != "http://10.0.0.10:8455" {
+	if got != "http://127.0.0.1:8455" {
 		t.Fatalf("mirror from the environment = %q", got)
 	}
 
@@ -270,7 +270,7 @@ func TestVerifyPassesIntelCollateralMirror(t *testing.T) {
 
 	cfg.intelCollateralMirror = "http://user:pass@mirror.example"
 	code, _, text := runVerify(t, t.Context(), cfg)
-	if code != exitUsage || !strings.Contains(text, "--intel-collateral-mirror") {
-		t.Fatalf("exit %d, output %s; want a refused mirror", code, text)
+	if code != exitUsage || !strings.Contains(text, "--intel-collateral-mirror") || strings.Contains(text, "pass@") {
+		t.Fatalf("exit %d, output %s; want a refused mirror without its credentials", code, text)
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
 	"net/url"
 	"slices"
 	"strings"
@@ -34,23 +35,36 @@ var tdxCollateralTime time.Time
 
 // ParseIntelCollateralMirror checks a collateral mirror base URL. The mirror
 // serves https://H/P at <mirror>/H/P, the scheme guests use for the host
-// collateral cache. Plain http is allowed: go-tdx-guest still checks every
-// response against Intel's signatures and root.
+// collateral cache. go-tdx-guest still checks every response against Intel's
+// signatures and root, but a mirror can replay an older copy until its signed
+// nextUpdate, so plain http is allowed only to a loopback host (a tunnel), where
+// no one on the path can swap in that copy. Errors never echo the raw value,
+// which may hold a secret.
 func ParseIntelCollateralMirror(raw string) (*url.URL, error) {
 	u, err := url.Parse(raw)
 	switch {
 	case err != nil:
-		return nil, fmt.Errorf("collateral mirror %q: %w", raw, err)
-	case u.Scheme != "http" && u.Scheme != "https":
-		return nil, fmt.Errorf("collateral mirror %q must be an http or https URL", raw)
-	case u.Host == "":
-		return nil, fmt.Errorf("collateral mirror %q has no host", raw)
+		return nil, errors.New("collateral mirror is not a valid URL")
 	case u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "":
-		return nil, fmt.Errorf("collateral mirror %q must not carry credentials, a query or a fragment", raw)
+		return nil, errors.New("collateral mirror must not carry credentials, a query or a fragment")
+	case u.Scheme != "http" && u.Scheme != "https":
+		return nil, fmt.Errorf("collateral mirror %s must be an http or https URL", u)
+	case u.Hostname() == "":
+		return nil, fmt.Errorf("collateral mirror %s has no host", u)
+	case u.Scheme == "http" && !isLoopbackHost(u.Hostname()):
+		return nil, fmt.Errorf("collateral mirror %s must use https unless its host is loopback", u)
 	}
 	u.Path = strings.TrimSuffix(u.Path, "/")
 	u.RawPath = ""
 	return u, nil
+}
+
+func isLoopbackHost(host string) bool {
+	if host == "localhost" {
+		return true
+	}
+	ip, err := netip.ParseAddr(host)
+	return err == nil && ip.IsLoopback()
 }
 
 // mirrorGetter fetches each Intel URL from the mirror at the same host and path.
