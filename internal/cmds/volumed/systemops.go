@@ -35,7 +35,7 @@ const keyFD = 3
 // without cryptsetup and device-mapper.
 type Runner func(ctx context.Context, name string, extra []*os.File, args ...string) ([]byte, error)
 
-// SystemOps is the real DeviceOps: cryptsetup, veritysetup, and mount(2).
+// SystemOps is the real DeviceOps: cryptsetup, dmsetup, and mount(2).
 type SystemOps struct {
 	// Run executes the device tools; nil uses execRunner.
 	Run Runner

@@ -31,6 +31,8 @@ type config struct {
 	socketGID    int
 	reapInterval time.Duration
 	maxMounts    int
+	shareMounts  bool
+	sharedLinger time.Duration
 }
 
 // NewCmd returns the `c8s volumed` command.
@@ -67,6 +69,10 @@ caller says about itself.`,
 	f.StringVar(&cfg.cgroupRoot, "cgroup-root", DefaultCgroupRoot, "cgroup mount, where a pod's slice going away is what triggers teardown")
 	f.DurationVar(&cfg.reapInterval, "reap-interval", DefaultReapInterval, "how often to tear down volumes whose pod has gone")
 	f.IntVar(&cfg.maxMounts, "max-mounts", DefaultMaxMounts, "maximum volumes open on this node at once")
+	f.BoolVar(&cfg.shareMounts, "share-immutable", false,
+		"open each immutable volume once on the node and mount it into every pod presenting the same key and root hash, so they share one page cache")
+	f.DurationVar(&cfg.sharedLinger, "shared-linger", 0,
+		"with --share-immutable, keep an unencrypted volume open this long after its last pod closes it, so a restarted pod reads it from memory (encrypted volumes close with their last pod)")
 	return cmd
 }
 
@@ -94,6 +100,11 @@ func runNode(ctx context.Context, cfg config) error {
 		Targets:   KubeletTargets{Root: cfg.kubeletRoot},
 		MaxMounts: cfg.maxMounts,
 		Records:   FileRecords{Dir: cfg.stateDir},
+
+		Share:        cfg.shareMounts,
+		SharedLinger: cfg.sharedLinger,
+		// Records skip directories, so the mounts can live beside them.
+		HolderDir: filepath.Join(cfg.stateDir, "shared"),
 	}
 	liveness := CgroupLiveness{Root: cfg.cgroupRoot}
 	srv := &Server{
@@ -169,6 +180,10 @@ func validate(cfg config) error {
 		return fmt.Errorf("--cgroup-root is required")
 	case cfg.reapInterval <= 0:
 		return fmt.Errorf("--reap-interval must be positive")
+	case cfg.sharedLinger < 0:
+		return fmt.Errorf("--shared-linger must not be negative")
+	case cfg.sharedLinger > 0 && !cfg.shareMounts:
+		return fmt.Errorf("--shared-linger needs --share-immutable")
 	}
 	return nil
 }

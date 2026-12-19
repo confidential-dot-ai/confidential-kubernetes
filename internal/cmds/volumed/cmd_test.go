@@ -43,6 +43,8 @@ func TestValidateRequiresEveryDependency(t *testing.T) {
 		"cgroup root":   func(c *config) { c.cgroupRoot = "" },
 		"reap interval": func(c *config) { c.reapInterval = -1 },
 		"max mounts":    func(c *config) { c.maxMounts = 0 },
+		"linger":        func(c *config) { c.shareMounts, c.sharedLinger = true, -1 },
+		"linger alone":  func(c *config) { c.sharedLinger = time.Minute },
 	}
 	for name, mutate := range cases {
 		cfg := goodConfig(t, testutil.SocketDir(t))

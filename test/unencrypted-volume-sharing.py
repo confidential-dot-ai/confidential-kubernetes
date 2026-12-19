@@ -1,6 +1,6 @@
 """Kernel test on a new disposable unencrypted EROFS/dm-verity fixture only.
 
-Run as root on a test host with veritysetup 2.7.4 or later, mkfs.erofs and
+Run as root on a test host with veritysetup, dmsetup, mkfs.erofs, mount and
 loop devices. Never opens, unmounts or closes an existing device. It builds the
 image in place as `c8s volume create --unencrypted` does, then opens it as
 volumed does: one dm-verity mapping per reader, loaded with dmsetup straight on
@@ -119,6 +119,18 @@ try:
         (sysfs(n) / 'dm/uuid').read_text().strip() == f'C8S-VERITY-{root_hash}-{n}' for n in [a, b])
     report['checks']['readAhead4MiB'] = all(
         (sysfs(n) / 'queue/read_ahead_kb').read_text().strip() == '4096' for n in [a, b])
+
+    stage = 'shared-mapping'
+    mount(a, root / 'mount-a2')
+    report['checks']['oneMappingTwoMountsShareASuperblock'] = (
+        os.stat(root / 'mount-a').st_dev == os.stat(root / 'mount-a2').st_dev)
+    unmount(root / 'mount-a2')
+    report['checks']['oneMountClosingLeavesTheOtherReading'] = (root / 'mount-a' / 'fixture').read_bytes() == payload
+    mount(a, root / 'holder')
+    unmount(root / 'mount-a')
+    mount(a, root / 'mount-a')
+    report['checks']['heldMappingRemountsAfterItsLastPod'] = (root / 'mount-a' / 'fixture').read_bytes() == payload
+    unmount(root / 'holder')
 
     stage = 'replace-first-reader'
     unmount(root / 'mount-a')
