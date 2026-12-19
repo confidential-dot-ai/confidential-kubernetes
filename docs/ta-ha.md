@@ -259,9 +259,10 @@ A giver hands the keys to a replica that answers "pending" at a slot's endpoint:
 1. It checks the joiner's attestation against the builds accepted at its head.
 2. It writes the `member` entry, which must be done.
 3. It checks the joiner again, with a new attested connection, under the builds accepted at the new head.
-4. It sends the chain, the CA key, any dropped branches and the store credential.
+4. Once that connection is attested it reads the store again. It gives nothing if the accepted builds changed, the joiner is no longer the member of its slot, or a member gossiped a head above the store's.
+5. It sends the chain at the head it then read, the CA key, any dropped branches and the store credential.
 
-A giver whose own build is no longer accepted still gives. A halted replica gives nothing.
+A giver whose own build is no longer accepted still gives. A halted replica gives nothing. A handoff that gives nothing starts again on a later gossip round.
 
 ## Fork recovery
 
