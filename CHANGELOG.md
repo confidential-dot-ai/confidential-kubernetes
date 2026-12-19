@@ -9,6 +9,8 @@ changes from the commit history between their tags.
 
 ## [Unreleased]
 
+## [0.144.0] - 2026-12-19
+
 ### Added
 - `c8s volume create --unencrypted --verity-salt <64 hex>` fixes the verity
   salt, so the same source, salt and erofs-utils version give the same root
@@ -168,7 +170,8 @@ changes from the commit history between their tags.
   more, and the `beta` branch is retired. Published betas stay verifiable as
   [docs/releases.md](docs/releases.md#beta-releases) describes.
 
-[Unreleased]: https://github.com/confidential-dot-ai/confidential-kubernetes/compare/v0.143.0...HEAD
+[Unreleased]: https://github.com/confidential-dot-ai/confidential-kubernetes/compare/v0.144.0...HEAD
+[0.144.0]: https://github.com/confidential-dot-ai/confidential-kubernetes/compare/v0.143.0...v0.144.0
 [0.143.0]: https://github.com/confidential-dot-ai/confidential-kubernetes/compare/v0.142.0...v0.143.0
 [0.142.0]: https://github.com/confidential-dot-ai/confidential-kubernetes/compare/v0.141.0...v0.142.0
 [0.140.0]: https://github.com/confidential-dot-ai/confidential-kubernetes/compare/v0.139.5...v0.140.0
