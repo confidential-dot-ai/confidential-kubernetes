@@ -360,6 +360,10 @@ through into a running container of its bytes, YAML-only for the same reason
 Reads are unauthenticated: consumers fetch `GET /allowlist` over armTLS —
 mutual TLS whose certificates carry TEE evidence — pinned to the TA's launch
 measurement, and that attested channel is the document's integrity in transit.
+The router publishes the same reads to anyone
+([operator.md](operator.md#unauthenticated-reads)). Each entry's launch
+specification and grant paths are public on purpose, so that a client can
+verify them; neither may hold a secret value.
 Writes are authorized by an operator EC key whose public half the TA pins: the CLI
 mints a short-lived token bound to the exact method, path, and body, so a
 captured token cannot be replayed against another method, path, or body, and
@@ -635,10 +639,25 @@ differs from the head. A policy digest is `sha256:<hex>` of the exact bytes
 
 A document's signature is the write token of the `PUT /allowlist` whose body is
 exactly its canonical bytes, stored in the same write, so a signed write never
-serves its document unsigned. Every operator write is a whole-document write,
-so every served document carries the operator's signature except the ones
-seeding produces: the seed carries no operator token. A body that is not
-exactly the canonical bytes replaces the document but stores no signature.
+serves its document unsigned. A body that is not exactly the canonical bytes
+replaces the document but stores no signature.
+
+Where a client verifies the policy depends on the topology:
+
+- A standalone TA: every operator write is a whole-document write, so every
+  served document carries the operator's signature except the ones seeding
+  produces, which carry no operator token. Fetch it from the `signature` route.
+- A [replica set](ta-ha.md), one replica included: no served document carries
+  one. History reports `signed: false` and the `signature` route answers 404.
+  The operator's signature is on the chain's `policy` entry that set the
+  policy, served at the replica's `/ha/chain` and, only with route publication
+  on, at the router's `/.well-known/c8s/log`
+  ([ta-ha.md](ta-ha.md#public-chain-and-mesh-ca-evidence)); `c8s verify
+  --ta-images` verifies that chain
+  ([verify.md](verify.md#verify-with-nothing-but-the-routers-address)).
+  Before the first `policy` entry, a replica serves the seed from its measured
+  launch configuration, which carries no operator signature.
+
 `apply`, `add`, `edit` and `delete` write the whole resulting document — the
 live entries with their change made — so the operator key signs every entry in
 it, not only the ones the command names: read the diff the command prints
