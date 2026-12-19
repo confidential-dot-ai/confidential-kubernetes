@@ -212,7 +212,7 @@ scratch() { echo "${SUITE_RESULTS:-${TMPDIR:-/tmp}}"; }
 # can be a shared /tmp where another account could own or swap the name; a
 # directory another account could write is refused, never run from.
 tool_bin() {
-    local dir bin
+    local dir bin p uid
     dir="${XDG_CACHE_HOME:-$HOME/.cache}/c8s-conformance-tools"
     bin="$dir/$1"
     mkdir -p "${dir%/*}" 2>/dev/null && mkdir -m 700 "$dir" 2>/dev/null || true
@@ -221,6 +221,16 @@ tool_bin() {
         echo "$dir: not a directory only this account owns and can write" >&2
         return 1
     fi
+    # Nor one another account could rename away: every directory above it,
+    # resolved, is this account's or root's, and none other can write unless sticky.
+    p="$(cd -P "$dir" && pwd -P)" || return 1
+    uid="$(id -u)"
+    while p="${p%/*}"; [ -n "$p" ]; do
+        if [ -n "$(find "$p" -maxdepth 0 \( ! -user "$uid" ! -user 0 \) -o \( \( -perm -g=w -o -perm -o=w \) ! -perm -1000 \))" ]; then
+            echo "$p: another account could replace $dir under it" >&2
+            return 1
+        fi
+    done
     command -v go >/dev/null || return "$UNSUPPORTED"
     go build -C "$C8S_ROOT" -o "$bin" "$2" >&2 || return 1
     echo "$bin"

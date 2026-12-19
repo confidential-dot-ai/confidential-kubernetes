@@ -378,7 +378,9 @@ func TestToolBin(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		// setup prepares $S/c8s-conformance-tools, $S being XDG_CACHE_HOME.
-		setup      string
+		setup string
+		// cache, when set, is XDG_CACHE_HOME below $S.
+		cache      string
 		wantStatus int
 		wantBuilds int
 	}{
@@ -387,15 +389,19 @@ func TestToolBin(t *testing.T) {
 		{name: "a directory others can write", setup: `mkdir -m 777 "$S/c8s-conformance-tools" && chmod 777 "$S/c8s-conformance-tools"`, wantStatus: 1},
 		{name: "a symlink", setup: `mkdir -m 700 "$S/elsewhere" && ln -s "$S/elsewhere" "$S/c8s-conformance-tools"`, wantStatus: 1},
 		{name: "a file", setup: `: > "$S/c8s-conformance-tools"`, wantStatus: 1},
+		{name: "under a directory others can write", setup: `mkdir -m 777 "$S/open" && chmod 777 "$S/open"`, cache: "open/cache", wantStatus: 1},
+		{name: "under a sticky directory others can write", setup: `mkdir -m 1777 "$S/sticky" && chmod 1777 "$S/sticky"`, cache: "sticky/cache", wantBuilds: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			script := `set -u
 S=` + strconv.Quote(dir) + `
+CACHE=` + strconv.Quote(tc.cache) + `
 XDG_CACHE_HOME="$S"
 scratch() { echo /tmp/shared-scratch; }
 C8S_ROOT=.
 go() { echo build >> "$S/builds"; printf '#!/bin/sh\n' > "${5}"; chmod +x "${5}"; }
+[ -z "$CACHE" ] || XDG_CACHE_HOME="$S/$CACHE"
 ` + tc.setup + `
 ` + fn + `
 tool_bin tool ./pkg`
@@ -407,7 +413,7 @@ tool_bin tool ./pkg`
 			if got := strings.Count(string(builds), "build"); got != tc.wantBuilds {
 				t.Fatalf("%d builds, want %d: %s", got, tc.wantBuilds, out)
 			}
-			if status == 0 && strings.TrimSpace(out) != filepath.Join(dir, "c8s-conformance-tools", "tool") {
+			if status == 0 && strings.TrimSpace(out) != filepath.Join(dir, tc.cache, "c8s-conformance-tools", "tool") {
 				t.Fatalf("answered %q", out)
 			}
 		})

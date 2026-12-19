@@ -171,7 +171,8 @@ func TestChainEntryOfAWrite(t *testing.T) {
 }
 
 // An entry the replica set wrongly took at the stored revision changes the
-// manifest but not the revision, and the scenario's undo still restores it.
+// manifest or its token but not the revision, and the scenario's undo still
+// restores it.
 func TestRestoreRoutesAfterASameRevisionChange(t *testing.T) {
 	stub := twoReads + `
 ta_request() {
@@ -180,14 +181,14 @@ ta_request() {
 }
 `
 	w, _, dir := chainWorld(t, stub, "")
-	store := func(manifest map[string]any) {
+	store := func(manifest map[string]any, token string) {
 		t.Helper()
-		env := routes.Envelope{Manifest: mustJSON(manifest), Token: "t"}
+		env := routes.Envelope{Manifest: mustJSON(manifest), Token: token}
 		if err := os.WriteFile(filepath.Join(dir, "stored"), mustJSON(env), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	store(map[string]any{"revision": 5, "routes": "before"})
+	store(map[string]any{"revision": 5, "routes": "before"}, "t")
 	before, err := w.readRoutes()
 	if err != nil {
 		t.Fatal(err)
@@ -198,7 +199,7 @@ ta_request() {
 	if _, err := os.Stat(filepath.Join(dir, "sent.json")); err == nil {
 		t.Fatal("restored a manifest nothing changed")
 	}
-	store(map[string]any{"revision": 5, "routes": "wrongly taken"})
+	store(map[string]any{"revision": 5, "routes": "wrongly taken"}, "t")
 	if err := w.restoreRoutes(before); err != nil {
 		t.Fatal(err)
 	}
@@ -208,5 +209,16 @@ ta_request() {
 	}
 	if !strings.Contains(string(sent), `"before"`) {
 		t.Fatalf("restored %s", sent)
+	}
+	// The same manifest under another token is another envelope routers judge.
+	if err := os.Remove(filepath.Join(dir, "sent.json")); err != nil {
+		t.Fatal(err)
+	}
+	store(map[string]any{"revision": 5, "routes": "before"}, "another token")
+	if err := w.restoreRoutes(before); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "sent.json")); err != nil {
+		t.Fatal("a same-revision token change was left in place")
 	}
 }

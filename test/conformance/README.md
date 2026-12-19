@@ -214,7 +214,9 @@ signature, another key, a captured signature, an old head, an invalid
 payload) or an entry held already through `chain_entry`, which runs
 [`tools/chain-entry`](tools/chain-entry). The tool checks locally that the
 entry fails for the one fault the sentence names, so a refusal is that
-fault's. Every routes entry is one of those faults: a refused one is judged
+fault's, except for what only the replica knows: a route manifest naming the
+mesh CA, or a revision below the highest one the replica has served. Every
+routes entry is one of those faults: a refused one is judged
 against the manifest read just before it was sent. An entry a replica wrongly
 took is undone like any write of the scenario. Elsewhere `chain_entry` is
 unsupported and those scenarios skip.
