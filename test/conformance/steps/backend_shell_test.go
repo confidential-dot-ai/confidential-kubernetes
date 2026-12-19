@@ -98,6 +98,7 @@ func TestRoutesPut(t *testing.T) {
 				replica = "return 0"
 			}
 			script := `set -u
+umask 022
 COLLECTOR_HOST=collector.c8s.test C8S_OPERATOR_KEY=key ROUTES_READ_PAUSE=0
 echo 0 >reads
 ta_replica_set() { ` + replica + `; }
@@ -371,8 +372,8 @@ tr '\n' ' ' <calls`)
 
 // tool_bin builds a tool the backend hands the operator key on every call, in
 // this account's cache directory, never scratch, and refuses a directory
-// another account could have planted: a writable one, a symlink, or none it
-// could create.
+// another account could have planted (a writable one, a symlink, or none it
+// could create) or could rename away (one under a directory it can write).
 func TestToolBin(t *testing.T) {
 	fn := shellFunc(t, "remote.sh", "tool_bin")
 	for _, tc := range []struct {
@@ -391,9 +392,14 @@ func TestToolBin(t *testing.T) {
 		{name: "a file", setup: `: > "$S/c8s-conformance-tools"`, wantStatus: 1},
 		{name: "under a directory others can write", setup: `mkdir -m 777 "$S/open" && chmod 777 "$S/open"`, cache: "open/cache", wantStatus: 1},
 		{name: "under a sticky directory others can write", setup: `mkdir -m 1777 "$S/sticky" && chmod 1777 "$S/sticky"`, cache: "sticky/cache", wantBuilds: 1},
+		{name: "a new cache path under umask 002", setup: `umask 002`, cache: "new/cache", wantBuilds: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
+			resolved, err := filepath.EvalSymlinks(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
 			script := `set -u
 S=` + strconv.Quote(dir) + `
 CACHE=` + strconv.Quote(tc.cache) + `
@@ -413,7 +419,7 @@ tool_bin tool ./pkg`
 			if got := strings.Count(string(builds), "build"); got != tc.wantBuilds {
 				t.Fatalf("%d builds, want %d: %s", got, tc.wantBuilds, out)
 			}
-			if status == 0 && strings.TrimSpace(out) != filepath.Join(dir, tc.cache, "c8s-conformance-tools", "tool") {
+			if status == 0 && strings.TrimSpace(out) != filepath.Join(resolved, tc.cache, "c8s-conformance-tools", "tool") {
 				t.Fatalf("answered %q", out)
 			}
 		})

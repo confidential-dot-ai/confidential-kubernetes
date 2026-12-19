@@ -214,8 +214,7 @@ scratch() { echo "${SUITE_RESULTS:-${TMPDIR:-/tmp}}"; }
 tool_bin() {
     local dir bin p uid
     dir="${XDG_CACHE_HOME:-$HOME/.cache}/c8s-conformance-tools"
-    bin="$dir/$1"
-    mkdir -p "${dir%/*}" 2>/dev/null && mkdir -m 700 "$dir" 2>/dev/null || true
+    (umask 077 && mkdir -p "$dir") 2>/dev/null || true
     if [ ! -d "$dir" ] || [ -L "$dir" ] || [ ! -O "$dir" ] ||
         [ -n "$(find "$dir" -maxdepth 0 \( -perm -g=w -o -perm -o=w \))" ]; then
         echo "$dir: not a directory only this account owns and can write" >&2
@@ -223,11 +222,12 @@ tool_bin() {
     fi
     # Nor one another account could rename away: every directory above it,
     # resolved, is this account's or root's, and none other can write unless sticky.
-    p="$(cd -P "$dir" && pwd -P)" || return 1
+    dir="$(cd -P "$dir" && pwd -P)" || return 1
+    bin="$dir/$1" p="$dir"
     uid="$(id -u)"
     while p="${p%/*}"; [ -n "$p" ]; do
         if [ -n "$(find "$p" -maxdepth 0 \( ! -user "$uid" ! -user 0 \) -o \( \( -perm -g=w -o -perm -o=w \) ! -perm -1000 \))" ]; then
-            echo "$p: another account could replace $dir under it" >&2
+            echo "$p: another account could replace $dir under it (chmod go-w, or set XDG_CACHE_HOME)" >&2
             return 1
         fi
     done
