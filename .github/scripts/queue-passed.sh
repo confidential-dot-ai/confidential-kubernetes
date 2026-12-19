@@ -15,6 +15,7 @@ set -euo pipefail
 
 [[ $# -eq 5 ]] || { echo "usage: queue-passed.sh OWNER/REPO WORKFLOW_PATH PREFIX TREE BASE_TREE" >&2; exit 2; }
 repo=$1 workflow=$2 prefix=$3 tree=$4 base_tree=$5
+[[ "$prefix" =~ ^[A-Za-z0-9-]+$ ]] || { echo "the prefix takes letters, digits and dashes" >&2; exit 2; }
 [[ "$tree" =~ ^[0-9a-f]{40}$ && "$base_tree" =~ ^[0-9a-f]{40}$ ]] || { echo "trees must be 40 hex digits" >&2; exit 2; }
 artifact="$prefix-$tree-$base_tree"
 

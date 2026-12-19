@@ -84,5 +84,7 @@ if bash "$script" acme/widget .github/workflows/ci.yml queue "$T" 2>/dev/null; t
 pass
 if bash "$script" acme/widget .github/workflows/ci.yml queue "$T" 'x;y' 2>/dev/null; then fail "a malformed tree was accepted"; fi
 pass
+if bash "$script" acme/widget .github/workflows/ci.yml 'a&b' "$T" "$B" 2>/dev/null; then fail "a malformed prefix was accepted"; fi
+pass
 
 echo "queue-passed: $tests tests passed"

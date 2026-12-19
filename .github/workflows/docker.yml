@@ -86,7 +86,11 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
+      # Reads the queue's pass records.
+      actions: read
     outputs:
+      passed: ${{ steps.passed.outputs.passed }}
+      record: ${{ steps.passed.outputs.record }}
       matrix: ${{ steps.docker-matrix.outputs.matrix }}
       has_images: ${{ steps.docker-matrix.outputs.has_images }}
       # retag-unchanged gates on these. A step output that isn't mapped here
@@ -206,6 +210,14 @@ jobs:
           NRI_IMAGE_POLICY: ${{ steps.filter.outputs['nri-image-policy'] }}
           VOLUMED: ${{ steps.filter.outputs.volumed }}
         run: .github/scripts/docker-build-matrix.sh
+      # A merge group whose change an earlier queue run already built and
+      # scanned that UTC day skips the build: the scan's advisories change
+      # daily. A push always builds: it publishes.
+      - id: passed
+        uses: ./.github/actions/queue-passed
+        with:
+          prefix: docker-passed
+          daily: "true"
 
   # One job builds every image the matrix names. A run that publishes does so
   # from a fresh confidential VM: the runners' controller attests the VM before
@@ -222,7 +234,7 @@ jobs:
     # hold the job for hours. Waiting for the VM does not count here.
     timeout-minutes: 30
     needs: changes
-    if: needs.changes.outputs.has_images == 'true' && github.event_name != 'pull_request'
+    if: needs.changes.outputs.has_images == 'true' && github.event_name != 'pull_request' && (github.event_name != 'merge_group' || needs.changes.outputs.passed != 'true')
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -550,3 +562,19 @@ jobs:
         run: |
           echo "$RESULTS"
           exit 1
+
+      - name: Record the change as passed
+        if: github.event_name == 'merge_group' && needs.changes.outputs.record != '' && needs.changes.outputs.passed != 'true'
+        env:
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: echo "$RUN_URL" >queue-passed.txt
+
+      - name: Upload the pass record
+        if: github.event_name == 'merge_group' && needs.changes.outputs.record != '' && needs.changes.outputs.passed != 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ needs.changes.outputs.record }}
+          path: queue-passed.txt
+          if-no-files-found: error
+          retention-days: 2
+          overwrite: true
