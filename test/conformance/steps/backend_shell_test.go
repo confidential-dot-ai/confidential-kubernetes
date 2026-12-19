@@ -98,7 +98,6 @@ func TestRoutesPut(t *testing.T) {
 				replica = "return 0"
 			}
 			script := `set -u
-umask 022
 COLLECTOR_HOST=collector.c8s.test C8S_OPERATOR_KEY=key ROUTES_READ_PAUSE=0
 echo 0 >reads
 ta_replica_set() { ` + replica + `; }
@@ -396,6 +395,9 @@ func TestToolBin(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
+			if err := os.Chmod(dir, 0o755); err != nil { // whatever the caller's umask made it
+				t.Fatal(err)
+			}
 			resolved, err := filepath.EvalSymlinks(dir)
 			if err != nil {
 				t.Fatal(err)
