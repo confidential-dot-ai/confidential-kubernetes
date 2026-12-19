@@ -342,7 +342,7 @@ func deleteEntries(cmd *cobra.Command, c allowlistclient.Client, read allowlistR
 // maxApplyAttempts writes it gives up instead.
 func conditionalWrite(cmd *cobra.Command, c allowlistclient.Client, doc *pkgallowlist.Allowlist, read allowlistRead,
 	attempt int, signer allowlistclient.Authorizer) (*allowlistRead, error) {
-	err := replaceIfUnchanged(ctx(cmd), c, doc, read.version, signer)
+	err := replaceIfUnchanged(ctx(cmd), c, doc, read, signer)
 	if err == nil {
 		return nil, nil
 	}
