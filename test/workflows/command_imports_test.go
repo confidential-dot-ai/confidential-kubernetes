@@ -33,7 +33,10 @@ type importRules struct {
 	// commands, so any command may import them.
 	librariesUnderCmds []string
 	subcommandMounts   []string
-	knownDebt          []string
+	// testToolImports are imports by test tools under test/, never shipped,
+	// that reuse a library under internal/cmds/ instead of copying it.
+	testToolImports []string
+	knownDebt       []string
 }
 
 var commandImportRules = importRules{
@@ -48,6 +51,9 @@ var commandImportRules = importRules{
 		"internal/cmds/ta imports internal/cmds/taha",
 		"internal/cmds/ta imports internal/cmds/talaunch",
 		"internal/cmds/ta imports internal/cmds/verify",
+	},
+	testToolImports: []string{
+		"test/conformance/tools/chain-entry imports internal/cmds/taconn",
 	},
 	knownDebt: []string{
 		"internal/taconfig imports internal/cmds/cmdsutil",
@@ -91,15 +97,29 @@ func (r importRules) problems(graph map[string][]string) []string {
 	imports := importsIn(graph)
 	problems := r.unlistedViolations(imports)
 	problems = append(problems, unmatched("knownDebt", r.knownDebt, describeMatching(imports, r.breaksRule))...)
+	problems = append(problems, unmatched("testToolImports", r.testToolImports, describeMatching(imports, r.breaksRule))...)
+	problems = append(problems, outsideTest(r.testToolImports)...)
 	problems = append(problems, unmatched("subcommandMounts", r.subcommandMounts, describeMatching(imports, r.importsCommandFromCmds))...)
 	problems = append(problems, unmatched("librariesUnderCmds", r.librariesUnderCmds, packagesUnderCmds(graph))...)
+	return problems
+}
+
+// outsideTest reports each testToolImports entry whose importer is not under
+// test/: a shipped package's import belongs in knownDebt.
+func outsideTest(entries []string) []string {
+	var problems []string
+	for _, entry := range entries {
+		if !strings.HasPrefix(entry, "test/") {
+			problems = append(problems, fmt.Sprintf("testToolImports lists %q, whose importer is not a test tool under test/: list it in knownDebt in %s, or move what it uses out of internal/cmds/.", entry, rulesFile))
+		}
+	}
 	return problems
 }
 
 func (r importRules) unlistedViolations(imports []packageImport) []string {
 	var failures []string
 	for _, i := range imports {
-		if failure := r.brokenRule(i); failure != "" && !slices.Contains(r.knownDebt, i.String()) {
+		if failure := r.brokenRule(i); failure != "" && !slices.Contains(r.knownDebt, i.String()) && !slices.Contains(r.testToolImports, i.String()) {
 			failures = append(failures, failure)
 		}
 	}
@@ -272,11 +292,13 @@ func conformingImportRulesFixture() importRulesFixture {
 			"internal/cmds/lib":    {"pkg/shared", cobraPath},
 			"internal/old":         {"internal/cmds/parent"},
 			"pkg/shared":           nil,
+			"test/tool":            {"internal/cmds/lib"},
 		},
 		rules: importRules{
 			librariesUnderCmds: []string{"internal/cmds/lib"},
 			subcommandMounts:   []string{"internal/cmds/parent imports internal/cmds/child"},
 			knownDebt:          []string{"internal/old imports internal/cmds/parent"},
+			testToolImports:    []string{"test/tool imports internal/cmds/lib"},
 		},
 	}
 }
@@ -352,6 +374,19 @@ func TestCommandImportRulesRefuse(t *testing.T) {
 				f.rules.knownDebt = append(f.rules.knownDebt, "internal/cmds/parent imports internal/cmds/child")
 			},
 			want: `knownDebt lists "internal/cmds/parent imports internal/cmds/child"`,
+		},
+		{
+			name:   "a test tool import the tree no longer has",
+			change: func(f *importRulesFixture) { f.graph["test/tool"] = nil },
+			want:   `testToolImports lists "test/tool imports internal/cmds/lib"`,
+		},
+		{
+			name: "a test tool import by a package outside test/",
+			change: func(f *importRulesFixture) {
+				f.graph["pkg/shared"] = []string{"internal/cmds/lib"}
+				f.rules.testToolImports = append(f.rules.testToolImports, "pkg/shared imports internal/cmds/lib")
+			},
+			want: `testToolImports lists "pkg/shared imports internal/cmds/lib", whose importer is not a test tool`,
 		},
 		{
 			name:   "a subcommand mount the tree no longer has",
