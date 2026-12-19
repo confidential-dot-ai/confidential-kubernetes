@@ -132,6 +132,10 @@ type mount struct {
 	// is final before the mount is held.
 	built int
 
+	// shared is the node's stack the mount uses, in place of a stack of its own.
+	// It is set, with a reference taken, once the open has acquired it.
+	shared *sharedStack
+
 	// Opener.mu guards the writes of stage and target.
 	stage mountStage
 	// target is empty until the open has mounted the volume.
@@ -145,6 +149,9 @@ type mount struct {
 // INVARIANT: there is at least one. No blob describes, and no set of listed
 // mappings makes, a volume that is both unencrypted and mutable.
 func (m *mount) layers() []layer {
+	if m.shared != nil {
+		return m.shared.layers()
+	}
 	var stack []layer
 	if !m.unencrypted {
 		stack = append(stack, cryptMapping{name: mapperName(cryptKind, m.pod.UID, m.name)})
@@ -195,11 +202,23 @@ type Opener struct {
 	// Records keeps each open volume's commitment across this daemon's own
 	// restart; nil keeps none, and every repeated open is then refused after one.
 	Records MountRecords
+	// Share opens each immutable volume once on the node for every pod that
+	// presents the same commitment, instead of once per pod (see sharedStack).
+	Share bool
+	// SharedLinger keeps a shared unencrypted volume open this long after its
+	// last pod closes it, mounted under HolderDir. An encrypted one closes with
+	// its last pod.
+	SharedLinger time.Duration
+	HolderDir    string
+	// Now is the clock the linger is measured on; nil uses time.Now.
+	Now func() time.Time
 
 	mu sync.Mutex
 	// INVARIANT: a pod has at most one mount of a volume, at any stage.
 	mounts []*mount
 	opens  []*opening
+	// shared holds the shared stacks by their verity mapping's name.
+	shared map[string]*sharedStack
 }
 
 // DefaultMaxMounts bounds live volumes when MaxMounts is unset.
@@ -438,6 +457,9 @@ func (o *Opener) open(ctx context.Context, m *mount, b volume.Blob, key []byte) 
 	}
 	defer target.Close()
 
+	if o.Share && !m.mutable {
+		return o.openShared(ctx, m, b, key, target)
+	}
 	lower := m.device
 	for _, l := range m.layers() {
 		if err := l.open(ctx, o.Ops, lower, b, key); err != nil {
@@ -561,6 +583,10 @@ func (o *Opener) teardown(ctx context.Context, m *mount) bool {
 	defer cancel()
 	if m.target != "" {
 		_ = o.Ops.Unmount(cleanup, m.target)
+	}
+	if m.shared != nil {
+		o.releaseShared(cleanup, m.shared)
+		return true
 	}
 	if m.built == 0 {
 		return o.mappingGone(cleanup, m.base())

@@ -3,6 +3,7 @@ package volumed
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"slices"
 )
 
@@ -23,6 +24,7 @@ func (o *Opener) Adopt(ctx context.Context, live PodLiveness) (Reconciliation, e
 	}
 
 	volumes, notVolumes := volumesOf(mappings)
+	shared, notVolumes := o.adoptShared(ctx, notVolumes, records, live)
 	var out Reconciliation
 	out.Closed, out.Stuck = o.closeStray(ctx, notVolumes)
 	for _, m := range volumes {
@@ -31,12 +33,63 @@ func (o *Opener) Adopt(ctx context.Context, live PodLiveness) (Reconciliation, e
 			out.WithoutCommitment = append(out.WithoutCommitment, m.base())
 		}
 	}
+	volumes = append(volumes, shared...)
 	o.mu.Lock()
 	o.mounts = append(o.mounts, volumes...)
 	o.mu.Unlock()
 	out.Adopted = len(volumes)
 	o.removeRecordsWithoutVolume(records, volumes)
 	return out, nil
+}
+
+// adoptShared holds the pods' mounts of the shared stacks the records name, and
+// the stacks under them, as the kernel shows them. It returns the mappings that
+// are neither, for closing as strays: a shared stack no record names has no
+// commitment to check a later open against.
+func (o *Opener) adoptShared(ctx context.Context, mappings []string, records []Record, live PodLiveness) ([]*mount, []string) {
+	var mounts []*mount
+	for _, rec := range records {
+		name, tag, ok := sharedVolumeOf(rec.Mapper)
+		commitment, err := hex.DecodeString(rec.Commitment)
+		if !ok || name != rec.Volume || rec.Mutable || !slices.Contains(mappings, rec.Mapper) ||
+			err != nil || len(commitment) != sha256.Size {
+			continue
+		}
+		m := &mount{pod: podByUID(live, rec.Pod.UID), name: name, device: rec.Device, unencrypted: rec.Unencrypted}
+		copy(m.commitment[:], commitment)
+		if sharedTag(m.commitment) != tag {
+			continue
+		}
+		o.mu.Lock()
+		s, err := o.acquireShared(m)
+		o.mu.Unlock()
+		if err != nil {
+			continue
+		}
+		m.shared = s
+		o.placeAt(ctx, m, o.Targets.Path(m.pod.UID, KubeVolumeName(m.name)))
+		mounts = append(mounts, m)
+	}
+
+	var rest []string
+	for _, mapper := range mappings {
+		name, tag, ok := sharedVolumeOf(mapper)
+		if !ok || o.shared[sharedMapperName(verityKind, name, tag)] == nil {
+			rest = append(rest, mapper)
+		}
+	}
+	for _, s := range o.shared {
+		for _, l := range s.layers() {
+			if !slices.Contains(mappings, l.mapper()) {
+				break
+			}
+			s.built++
+		}
+		if s.built == len(s.layers()) && o.lingerFor(s) > 0 {
+			s.held = o.holdShared(ctx, s) == nil
+		}
+	}
+	return mounts, rest
 }
 
 // volumesOf returns a volume for each pod's volume the mappings are named for,

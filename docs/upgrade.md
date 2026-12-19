@@ -87,6 +87,15 @@ an unencrypted volume through it. Roll the node image before volumed.
 Encrypted volumes are not affected: their storage is reported from the crypt
 mapping below.
 
+## Shared volume stacks need this volumed to roll back from
+
+`--share-immutable` names a volume's mappings for the volume, not for a pod
+([volumes.md](volumes.md#sharing-one-stack-between-pods)). A volumed of an
+earlier release does not recognize those names: it tries to close them as
+strays, and those its pods still mount stay open, reported stuck, until the
+node reboots. Stop the pods using shared volumes, or drop the flag and let
+them restart, before rolling volumed back.
+
 ## The service-account volume needs a declaration
 
 From this release, a node admits a container that receives its pod's

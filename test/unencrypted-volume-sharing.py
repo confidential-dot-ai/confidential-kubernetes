@@ -120,6 +120,18 @@ try:
     report['checks']['readAhead4MiB'] = all(
         (sysfs(n) / 'queue/read_ahead_kb').read_text().strip() == '4096' for n in [a, b])
 
+    stage = 'shared-mapping'
+    mount(a, root / 'mount-a2')
+    report['checks']['oneMappingTwoMountsShareASuperblock'] = (
+        os.stat(root / 'mount-a').st_dev == os.stat(root / 'mount-a2').st_dev)
+    unmount(root / 'mount-a2')
+    report['checks']['oneMountClosingLeavesTheOtherReading'] = (root / 'mount-a' / 'fixture').read_bytes() == payload
+    mount(a, root / 'holder')
+    unmount(root / 'mount-a')
+    mount(a, root / 'mount-a')
+    report['checks']['heldMappingRemountsAfterItsLastPod'] = (root / 'mount-a' / 'fixture').read_bytes() == payload
+    unmount(root / 'holder')
+
     stage = 'replace-first-reader'
     unmount(root / 'mount-a')
     close(a)

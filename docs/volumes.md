@@ -203,6 +203,33 @@ mapping. A process in the pod can find the device under its mount in
 `C8S-VERITY-<pinned hash>-` show that every read of the mount is checked
 against that hash.
 
+### Sharing one stack between pods
+
+With `--share-immutable`, volumed opens each immutable volume once on the node
+for every pod that presents the same key and root hash, instead of once per
+pod. The stack is named for the volume and the first 32 hex characters of that
+commitment, not for a pod: `c8s-crypt-shared-<name>-<tag>` (encrypted only)
+and `c8s-verity-shared-<name>-<tag>`, the verity UUID ending
+`-shared-<name>-<tag>`. Each pod gets its own read-only erofs mount of the
+shared verity device, and the kernel gives all of them one filesystem and one
+page cache. A pod's close unmounts its own mount; the last one closes the
+stack. Another key or root hash is another commitment, so it gets a stack of
+its own and never reads through this one. The checks of a pod's repeated open
+are unchanged.
+
+`--shared-linger <duration>` keeps an unencrypted stack open that long after
+its last pod closes it, mounted by volumed under `<state-dir>/shared`, so a
+pod restarted in the same VM reads the volume from memory instead of the disk.
+The reaper closes it once the linger has passed with no pod. An encrypted stack
+closes with its last pod whatever the linger: its plaintext is not kept mapped
+for a pod that may never come.
+
+After a restart volumed holds the shared stacks its records name, with their
+pods' mounts. A lingering stack no pod's record names has no commitment to
+check a later open against, so it is closed. A volumed without
+`--share-immutable` treats shared mappings the same way: it holds the ones its
+records name and closes the rest. Both flags are off by default.
+
 The kernel test in `test/readonly-volume-sharing.py` creates a new 32 MiB loop
 device with encrypted EROFS and dm-verity. It checks a second reader, reader
 replacement, read-only mappings and rejection of a wrong key. It removes its
@@ -217,7 +244,9 @@ sudo python3 test/readonly-volume-sharing.py
 `test/unencrypted-volume-sharing.py` does the same for an unencrypted image
 built in place. It checks that two readers share the device, that a
 replacement reader opens while the other stays mounted, that each mapping's
-UUID carries the root hash and its read-ahead is 4 MiB, that a fixed salt gives
+UUID carries the root hash and its read-ahead is 4 MiB, that two mounts of one
+mapping share one filesystem and outlive each other, as a shared stack's do,
+that a fixed salt gives
 the same root hash for copies of the source with different mtimes, and that a
 wrong root hash fails.
 CI runs both, with volumed's arguments and its base image's cryptsetup, when a
