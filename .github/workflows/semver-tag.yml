@@ -30,15 +30,16 @@ env:
   # CPU TEEs whose allowlist seed is a release asset, as `c8s node-image
   # render --hardware-platform` names them.
   RELEASE_SEED_PLATFORMS: tdx sev-snp
-  # An hour: an older Docker run may still be waiting for its confidential VM.
-  RELEASE_WAIT_ATTEMPTS: "120"
+  # Two hours: an older Docker run may still be waiting for its confidential
+  # VM, or in its retag job for the run before it.
+  RELEASE_WAIT_ATTEMPTS: "240"
   RELEASE_WAIT_INTERVAL: 30s
 
 jobs:
   calculate:
     name: Calculate release version
     runs-on: ubuntu-latest
-    timeout-minutes: 75
+    timeout-minutes: 135
     permissions:
       actions: read
       contents: read
