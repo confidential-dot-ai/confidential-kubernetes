@@ -47,13 +47,30 @@ func LoadLeaf(certPath, keyPath string) (tls.Certificate, crypto.PublicKey, erro
 // NewClient builds the mTLS client to the Trust Authority and returns the public key of
 // the leaf it presents, which the sandbox token is bound to.
 func NewClient(cfg Config, pins armtls.Pins) (*http.Client, crypto.PublicKey, error) {
-	leaf, pub, err := LoadLeaf(cfg.CertPath, cfg.KeyPath)
-	if err != nil {
-		return nil, nil, err
-	}
 	// The source ParsePins resolved, read again as the client runs.
 	current := func() (armtls.Pins, error) {
 		return cmdsutil.TAPins(workloadclaims.TAPinsPath, cmdsutil.ImagePolicySource{File: cfg.MeasurementsConfig, JSON: cfg.MeasurementsConfigJSON})
+	}
+	tlsCfg, pub, err := clientTLS(cfg, pins, current)
+	if err != nil {
+		return nil, nil, err
+	}
+	// Read per request, so a long-running sidecar follows a Trust Authority
+	// upgrade and leaves a connection made to a build since retired.
+	base := &http.Transport{TLSClientConfig: tlsCfg, IdleConnTimeout: 30 * time.Second}
+	client, err := cmdsutil.NodeCDSChain(&http.Client{
+		Timeout:   cfg.RequestTimeout,
+		Transport: armtls.NewRetiringTransport(base, current, cfg.AttestationApiURL),
+	}, workloadclaims.TAAddressPath)
+	return client, pub, err
+}
+
+// clientTLS is NewClient's TLS configuration and the key of the leaf it
+// presents.
+func clientTLS(cfg Config, pins armtls.Pins, current func() (armtls.Pins, error)) (*tls.Config, crypto.PublicKey, error) {
+	leaf, pub, err := LoadLeaf(cfg.CertPath, cfg.KeyPath)
+	if err != nil {
+		return nil, nil, err
 	}
 	tlsCfg, _, err := armtls.NewClientTLSConfig(&armtls.ClientConfig{
 		Policy: pins.VerifyPolicy(cfg.AttestationApiURL),
@@ -66,14 +83,7 @@ func NewClient(cfg Config, pins armtls.Pins) (*http.Client, crypto.PublicKey, er
 	if err != nil {
 		return nil, nil, fmt.Errorf("build Trust Authority client: %w", err)
 	}
-	// Read per request, so a long-running sidecar follows a Trust Authority
-	// upgrade and leaves a connection made to a build since retired.
-	base := &http.Transport{TLSClientConfig: tlsCfg, IdleConnTimeout: 30 * time.Second}
-	client, err := cmdsutil.NodeCDSChain(&http.Client{
-		Timeout:   cfg.RequestTimeout,
-		Transport: armtls.NewRetiringTransport(base, current, cfg.AttestationApiURL),
-	}, workloadclaims.TAAddressPath)
-	return client, pub, err
+	return tlsCfg, pub, nil
 }
 
 // Do performs one store request: a fresh challenge, a sandbox token redeemed

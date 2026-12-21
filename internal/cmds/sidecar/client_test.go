@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/ecdsa"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
 	"net/http"
@@ -97,20 +98,18 @@ func TestNewClientWithoutLeaf(t *testing.T) {
 // client presents: the sandbox token is bound to the key NewClient returned.
 func TestNewClientPresentsTheLeafItsKeyIsFrom(t *testing.T) {
 	dir := t.TempDir()
-	certPath, keyPath, first := testutil.WriteLeaf(t, dir)
-	leaf, pub, err := LoadLeaf(certPath, keyPath)
+	cfg := testConfig("https://ta.example")
+	var first *ecdsa.PublicKey
+	cfg.CertPath, cfg.KeyPath, first = testutil.WriteLeaf(t, dir)
+	tlsCfg, pub, err := clientTLS(cfg, testPins(), func() (armtls.Pins, error) { return testPins(), nil })
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := oneLeaf{&leaf}
 
 	_, _, _ = testutil.WriteLeaf(t, dir) // a renewal lands on the same paths
-	got, ttl, err := p.Provision(context.Background())
+	got, err := tlsCfg.GetClientCertificate(&tls.CertificateRequestInfo{})
 	if err != nil {
 		t.Fatal(err)
-	}
-	if ttl <= 0 {
-		t.Fatalf("ttl = %v, want positive", ttl)
 	}
 	parsed, _ := x509.ParseCertificate(got.Certificate[0])
 	presented := parsed.PublicKey.(*ecdsa.PublicKey)
