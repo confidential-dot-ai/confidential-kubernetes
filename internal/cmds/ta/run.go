@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log"
 	"log/slog"
+	"net"
 	"net/http"
 	"regexp"
 	"strings"
@@ -321,7 +322,13 @@ func serveArmTLS(
 	go renewMeshCAWhenDue(ctx, mesh, caRenewalCheckInterval, meshPeers)
 
 	slog.Info("Trust Authority listening", "addr", addr)
-	if err := srv.ListenAndServeTLS("", ""); err != http.ErrServerClosed {
+	ln := cfg.listener
+	if ln == nil {
+		if ln, err = net.Listen("tcp", addr); err != nil {
+			return err
+		}
+	}
+	if err := srv.ServeTLS(ln, "", ""); err != http.ErrServerClosed {
 		return err
 	}
 	return nil

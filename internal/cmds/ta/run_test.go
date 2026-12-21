@@ -174,6 +174,22 @@ func validRunConfig(t *testing.T, attestationURL string) config {
 	}
 }
 
+// listenLocal has cfg serve on a loopback listener opened now and held: a
+// free port closed here and bound by run later can be taken in between, by
+// a parallel test's server or an outgoing connection.
+func listenLocal(t *testing.T, cfg *config) {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+	cfg.port = l.Addr().(*net.TCPAddr).Port
+	cfg.listener = l
+}
+
+// freePort is a loopback port free now. Only for a test of when run binds:
+// another can take the port before it does.
 func freePort(t *testing.T) int {
 	t.Helper()
 	l, err := net.Listen("tcp", "127.0.0.1:0")
@@ -682,7 +698,7 @@ func TestRun_ARMTLSWarmupFailureFailsClosed(t *testing.T) {
 	}))
 	t.Cleanup(api.Close)
 	cfg := validRunConfig(t, api.URL)
-	cfg.port = freePort(t)
+	listenLocal(t, &cfg)
 	cfg.armtlsPlatform = "sev-snp"
 
 	ctx, stop := context.WithCancel(t.Context())
@@ -707,7 +723,7 @@ func TestRun_ARMTLSWarmupFailureFailsClosed(t *testing.T) {
 func armTLSRunConfig(t *testing.T) config {
 	t.Helper()
 	cfg := validRunConfig(t, mockapi.New(t).URL())
-	cfg.port = freePort(t)
+	listenLocal(t, &cfg)
 	cfg.armtlsPlatform = "sev-snp"
 	return cfg
 }
