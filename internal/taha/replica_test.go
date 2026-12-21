@@ -1381,4 +1381,14 @@ func TestWritersCheckedOnEveryInstalledChain(t *testing.T) {
 	}
 	s.setHead(held)
 	s.waitServing(0)
+	// So it does from a store with no head, which it writes forward.
+	s.storeWrite(add)
+	if _, err := s.serves(0); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("serving under the refused store head again: %v", err)
+	}
+	s.setHead(nil)
+	s.waitServing(0)
+	if head := s.storeHead(); head.Hash != g.Hash() {
+		t.Errorf("the replica wrote %+v over the store with no head", head)
+	}
 }

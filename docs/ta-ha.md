@@ -160,8 +160,11 @@ A store keeps the first bytes written under an entry's hash. One ConfigMap
 holds an entry of at most 1 MiB, less than the 2 MiB the chain allows one, and
 an entry carries its signed body in base64: with the Kubernetes store a policy
 entry takes an allowlist of about 750 KiB. A replica refuses a submitted
-entry its store cannot hold with HTTP 422, and the chain is unchanged; a
-genesis is not checked against the store, which a replica may not hold yet.
+entry its store cannot hold with HTTP 422, and the chain is unchanged. It
+takes a genesis without that check, because it may have no store yet, so keep
+a genesis within the limit: the store refuses a larger one when the replica
+writes it. A genesis's operator keys are checked when it is taken
+([Failures](#failures)).
 
 ### Public chain and mesh CA evidence
 
@@ -495,6 +498,7 @@ Accepted windows and residuals:
 - A host that withholds the store from every replica but the writer, and cuts the writer off, can keep the others stale until an outside check notices (the CLI's acknowledged head).
 - With the vendor co-signature removed, an operator can accept a build of their own, which could read the keys.
 - A member whose build is no longer accepted still counts toward quorums until it is replaced.
+- No command moves the store's head off an entry that extends the replicas' chain and after which the operator keys name a Pod launch key: no replica halts, so `c8s ta ha resolve` finds nothing to settle, and none writes over the head. The replicas serve again once the head in the store names an entry they hold, or once the head's ConfigMap or etcd key is deleted: they write a store with no head forward, as after a wipe. A ConfigMap left in place without its head is refused, not written forward.
 - Pod clients follow the node's Trust Authority pins, so a long-running one keeps reaching Trust Authority after the replica set moves to a new build. get-cert, allowlist-proxy, ta-attest routing and the sidecars read them before every request and leave the connections made under another set ([armtls.md](armtls.md#the-handshake-and-pin-checks)). A pin file that does not parse, mid-rewrite, fails that one request or handshake; the next one reads it again.
 - v1 never prunes the chain. Each entry is one ConfigMap in the cluster's etcd, and a re-seed after a wipe takes time linear in its length.
 

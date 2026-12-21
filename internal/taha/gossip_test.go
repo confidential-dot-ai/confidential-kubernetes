@@ -232,6 +232,57 @@ func TestHandoffTheJoinerRefusesFails(t *testing.T) {
 	}
 }
 
+// A joiner holds a handed chain to Writers after every entry: it refuses one
+// that passed through a refused operator key, though a later entry removed
+// the key, and stays pending. The control differs only in the key refused.
+func TestJoinerRefusesAChainThroughARefusedOperatorKey(t *testing.T) {
+	for _, refused := range []bool{true, false} {
+		s := newSet(t, 3)
+		s.bootstrap()
+		giver, passing, forbidden := s.node(0), newKey(t), newKey(t)
+		if refused {
+			forbidden = passing
+		}
+		pem, _ := cdschain.PublicKeyPEM(&passing.PublicKey)
+		head := giver.State().Head
+		add := operatorKeys(t, s.operator, head.Hash, head.Seq+1, s.opPEM+pem)
+		for _, e := range []cdschain.Entry{add, operatorKeys(t, passing, add.Hash(), head.Seq+2, s.opPEM)} {
+			if _, done, err := giver.Submit(context.Background(), e); err != nil || !done {
+				t.Fatalf("the set did not take an operator-keys entry: done=%v %v", done, err)
+			}
+		}
+		s.waitFor("slot 1 to hold both entries", func() bool { return s.node(1).State().Head == giver.State().Head })
+		// Only the test hands over: once a giver's bootstrap handoff has
+		// ended, slot 2 stays marked as being handed to, so no round's
+		// pending pong starts another handoff.
+		for slot := range 2 {
+			n := s.node(slot)
+			s.waitFor("the bootstrap handoff to slot 2 to end", func() bool {
+				n.mu.Lock()
+				defer n.mu.Unlock()
+				idle := !n.handing[2]
+				n.handing[2] = true
+				return idle
+			})
+			n.cancel()
+		}
+		joiner := s.boot(2, buildA)
+		joiner.cfg.Writers = refusing(forbidden)
+		err := giver.give(context.Background(), 2, giver.State())
+		pending, _ := joiner.Pending(false)
+		var status *operatorauth.StatusError
+		want := fmt.Sprintf("after entry %d: a forbidden writer", head.Seq+1)
+		switch {
+		case !refused && (err != nil || pending != nil):
+			t.Errorf("negative control: %v, pending=%v", err, pending != nil)
+		case refused && (!errors.As(err, &status) || status.Status != http.StatusUnprocessableEntity || !strings.Contains(status.Body, want)):
+			t.Errorf("the joiner did not refuse the handed chain at the entry that adds the key: %v", err)
+		case refused && pending == nil:
+			t.Error("the refused handoff did not leave the joiner pending")
+		}
+	}
+}
+
 // Every replica of a set issues under the CA its genesis names: a joiner
 // opens the handed key and adopts it.
 func TestJoinersIssueUnderTheSetsCA(t *testing.T) {
