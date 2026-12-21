@@ -327,6 +327,8 @@ func serveArmTLS(
 		if ln, err = net.Listen("tcp", addr); err != nil {
 			return err
 		}
+		// ServeTLS leaves it open when it fails before serving.
+		defer func() { _ = ln.Close() }()
 	}
 	if err := srv.ServeTLS(ln, "", ""); err != http.ErrServerClosed {
 		return err
