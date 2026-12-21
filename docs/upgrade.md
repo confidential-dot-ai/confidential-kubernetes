@@ -71,8 +71,13 @@ container's `env`, as an entry with exits does
 write that keeps an older entry with a grant and an unpinned env, and releases
 nothing to that entry. To find such entries, run `c8s allowlist export` and
 look for `secrets` beside an absent `env`, `any`, or a `present` matcher.
-Repair each with `c8s allowlist edit <NAME>`, or remove it with `c8s allowlist
-delete <NAME>`, before any other write.
+Before any other write, fix all of them in one write, since a write that
+repairs one keeps the others:
+
+- To repair them, put every repaired entry in one file and run `c8s allowlist
+  apply <FILE>`.
+- To remove them, run `c8s allowlist delete <NAME>...` with every name.
+- To do both, repair them all first, then delete the ones you remove.
 
 ## Unencrypted volumes need the whole release
 
