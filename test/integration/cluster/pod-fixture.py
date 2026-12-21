@@ -61,6 +61,11 @@ def main():
     )
     parser.add_argument("--host-network", action="store_true", help="share the node's network namespace")
     parser.add_argument(
+        "--hostname",
+        help="the pod's hostname, which is also every container's HOSTNAME; turns off service links, "
+        "so the kubelet adds only the API server's variables",
+    )
+    parser.add_argument(
         "--run-as-user",
         type=int,
         metavar="UID",
@@ -122,6 +127,9 @@ def main():
         container["securityContext"]["capabilities"]["add"] = args.add_capability
     if args.host_network:
         pod["spec"]["hostNetwork"] = True
+    if args.hostname:
+        pod["spec"]["hostname"] = args.hostname
+        pod["spec"]["enableServiceLinks"] = False
     if args.run_as_user is not None:
         pod["spec"]["securityContext"]["runAsUser"] = args.run_as_user
         if args.run_as_user == 0:
