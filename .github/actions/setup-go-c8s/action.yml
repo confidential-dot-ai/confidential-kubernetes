@@ -24,8 +24,11 @@ inputs:
     description: Path to the go.mod whose `go` directive selects the toolchain.
     default: go.mod
   cache-dependency-path:
-    description: Path to go.sum used to key the module cache.
+    description: Path to root go.sum used to key the gate build cache.
     default: go.sum
+  mod-cache-dependency-path:
+    description: Glob of go.sum files used to key the Go module cache (go-mod-*).
+    default: "**/go.sum"
   cache:
     description: >-
       Restore the Go module and build caches that ci.yml's test job saves
@@ -48,6 +51,15 @@ outputs:
   gate-build-cache-key:
     description: The go-gate-build-* key for this Go version and go.sum.
     value: ${{ steps.gate-key.outputs.key }}
+  gate-build-cache-prefix:
+    description: The go-gate-build-<go-version>- restore prefix for this Go version.
+    value: ${{ steps.gate-key.outputs.prefix }}
+  darwin-build-cache-key:
+    description: The go-darwin-build-* key for this Go version and go.sum.
+    value: ${{ steps.gate-key.outputs.darwin-key }}
+  darwin-build-cache-prefix:
+    description: The go-darwin-build-<go-version>- restore prefix for this Go version.
+    value: ${{ steps.gate-key.outputs.darwin-prefix }}
 
 runs:
   using: composite
@@ -98,7 +110,7 @@ runs:
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~/go/pkg/mod
-        key: go-mod-${{ hashFiles(inputs.cache-dependency-path) }}
+        key: go-mod-${{ hashFiles(inputs.mod-cache-dependency-path) }}
         restore-keys: |
           go-mod-
     - if: inputs.cache == 'true' && inputs.build-cache == 'ci'
@@ -118,6 +130,8 @@ runs:
       run: |
         echo "prefix=go-gate-build-$GO_VERSION-" >> "$GITHUB_OUTPUT"
         echo "key=go-gate-build-$GO_VERSION-$SUM_HASH" >> "$GITHUB_OUTPUT"
+        echo "darwin-prefix=go-darwin-build-$GO_VERSION-" >> "$GITHUB_OUTPUT"
+        echo "darwin-key=go-darwin-build-$GO_VERSION-$SUM_HASH" >> "$GITHUB_OUTPUT"
     # A go.sum change not yet seeded on main still reuses the previous
     # entry's unchanged dependencies.
     - if: inputs.cache == 'true' && inputs.build-cache == 'gate'

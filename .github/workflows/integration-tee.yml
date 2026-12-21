@@ -65,7 +65,10 @@ jobs:
           echo "cf2713394ca63900da5d00e0be12045634cea93a504e1ab2f2ae24eed7f2d359  $RUNNER_TEMP/docker-compose" | sha256sum -c -
           sudo install -D "$RUNNER_TEMP/docker-compose" /usr/local/lib/docker/cli-plugins/docker-compose
 
+      # The harness builds with -trimpath and CGO_ENABLED=0, which miss the go-ci cache.
       - uses: ./.github/actions/setup-go-c8s
+        with:
+          build-cache: gate
 
       - name: Run the integration harness
         run: make test-integration

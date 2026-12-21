@@ -29,7 +29,9 @@ report = {'checkedAt': datetime.datetime.now(datetime.timezone.utc).isoformat(),
 
 
 def command(args, required=True):
-    result = subprocess.run(args, capture_output=True, timeout=25)
+    # Prevent dmsetup/veritysetup hanging on udev cookies in containers and CI.
+    result = subprocess.run(args, capture_output=True, timeout=25,
+                            env={**os.environ, 'DM_DISABLE_UDEV': '1'})
     if required and result.returncode:
         report['failedCommand'] = args[0]
         report['failedCode'] = result.returncode

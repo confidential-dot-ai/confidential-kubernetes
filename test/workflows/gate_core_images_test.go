@@ -270,8 +270,109 @@ func TestGateCoreImagesSharedWithoutPublication(t *testing.T) {
 // gateInputCheckPasses reports whether the gate input check exits zero for a dispatch with these inputs.
 func gateInputCheckPasses(t *testing.T, script, gate, imagesArtifact string) bool {
 	t.Helper()
-	withoutSigningArtifact := "SIGNING_ARTIFACT="
+	return gateInputCheckWithEnv(t, script, "GATE="+gate, "IMAGES_ARTIFACT="+imagesArtifact, "SIGNING_ARTIFACT=")
+}
+
+// gateInputCheckWithEnv reports whether the gate input check exits zero under env.
+func gateInputCheckWithEnv(t *testing.T, script string, env ...string) bool {
+	t.Helper()
 	cmd := exec.CommandContext(t.Context(), "bash", "-c", script)
-	cmd.Env = append(os.Environ(), "GATE="+gate, "IMAGES_ARTIFACT="+imagesArtifact, withoutSigningArtifact)
+	cmd.Env = append(os.Environ(), env...)
 	return cmd.Run() == nil
+}
+
+func TestC8sImageNeverSavesCachesOnGateOrNonMain(t *testing.T) {
+	doc := readWorkflow(t, "c8s-image.yml")
+	for jobName, job := range doc.Jobs {
+		for _, step := range job.Steps {
+			if strings.HasPrefix(step.Uses, "actions/cache@") {
+				t.Errorf("%s step %q uses combined actions/cache@; split restore/save so gate and non-main runs never write caches", jobName, step.Name)
+			}
+			if strings.HasPrefix(step.Uses, "actions/cache/save@") {
+				if !strings.Contains(step.If, "inputs.gate != true") || !strings.Contains(step.If, "github.ref == 'refs/heads/main'") {
+					t.Errorf("%s cache save %q must gate on inputs.gate != true && github.ref == 'refs/heads/main', got if=%q", jobName, step.Name, step.If)
+				}
+			}
+			if strings.HasPrefix(step.Uses, "actions-rust-lang/setup-rust-toolchain@") {
+				saveIf := step.With["cache-save-if"]
+				if !strings.Contains(saveIf, "inputs.gate != true") || !strings.Contains(saveIf, "github.ref == 'refs/heads/main'") {
+					t.Errorf("%s rust setup %q must set cache-save-if gating on inputs.gate != true && github.ref == 'refs/heads/main', got %q", jobName, step.Name, saveIf)
+				}
+			}
+			if step.ID == "attest-bin" && strings.Contains(step.With["key"], "c8s-image.yml") {
+				t.Errorf("%s step %q must not hash c8s-image.yml into the attestation-api binary cache key", jobName, step.Name)
+			}
+		}
+	}
+}
+
+func TestGateModuleSigningIsolation(t *testing.T) {
+	var gate struct {
+		Jobs map[string]struct {
+			Secrets map[string]string
+			Steps   []workflowStep
+		}
+	}
+	readYAML(t, "../../.github/workflows/image-repro-gate.yml", &gate)
+	for _, name := range []string{"build-a", "build-b"} {
+		if len(gate.Jobs[name].Secrets) != 0 {
+			t.Errorf("image-repro-gate.yml job %s must not pass secrets, got %v", name, gate.Jobs[name].Secrets)
+		}
+	}
+	foundDiff := false
+	for _, step := range gate.Jobs["changes"].Steps {
+		if step.ID == "diff" {
+			foundDiff = true
+			if !strings.Contains(step.Run, "git diff --no-renames --name-only -z") {
+				t.Errorf("image-repro-gate.yml diff step must pass --no-renames so moved files are classified at both paths")
+			}
+		}
+	}
+	if !foundDiff {
+		t.Fatal("missing diff step in image-repro-gate.yml")
+	}
+
+	var guard workflowStep
+	for _, step := range readWorkflow(t, "c8s-image.yml").Jobs["build-and-push"].Steps {
+		if step.Name == "Check the gate inputs" {
+			guard = step
+		}
+	}
+	if guard.Run == "" {
+		t.Fatal("missing Check the gate inputs step in c8s-image.yml")
+	}
+
+	cases := []struct {
+		name string
+		env  []string
+		want bool
+	}{
+		{
+			name: "manual gate dispatch with prod key and no gate artifacts",
+			env:  []string{"GATE=true", "IMAGES_ARTIFACT=", "SIGNING_ARTIFACT=", "HAS_PROD_KEY=true"},
+			want: true,
+		},
+		{
+			name: "repro-gate with ephemeral signing artifact",
+			env:  []string{"GATE=true", "IMAGES_ARTIFACT=imgs", "SIGNING_ARTIFACT=sig", "HAS_PROD_KEY=false"},
+			want: true,
+		},
+		{
+			name: "prod key rejected on repro-gate with gate images artifact",
+			env:  []string{"GATE=true", "IMAGES_ARTIFACT=imgs", "SIGNING_ARTIFACT=", "HAS_PROD_KEY=true"},
+			want: false,
+		},
+		{
+			name: "prod key rejected on repro-gate with signing artifact",
+			env:  []string{"GATE=true", "IMAGES_ARTIFACT=imgs", "SIGNING_ARTIFACT=sig", "HAS_PROD_KEY=true"},
+			want: false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := gateInputCheckWithEnv(t, guard.Run, tc.env...); got != tc.want {
+				t.Fatalf("gate input check passed=%v, want %v", got, tc.want)
+			}
+		})
+	}
 }

@@ -21,6 +21,7 @@ var helmExample = regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(helmCommand) + `
 
 // The operator guide's helm template examples render as written.
 func TestOperatorDocHelmTemplateExamples(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("helm"); err != nil {
 		t.Fatal("helm CLI not found")
 	}

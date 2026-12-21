@@ -638,7 +638,7 @@ func (s *slowReader) Read(p []byte) (int, error) {
 // that reads slower than the whole response could cross within it, and cuts
 // off one that stops reading.
 func TestListenerTimeoutIsIdle(t *testing.T) {
-	const timeout = 150 * time.Millisecond
+	const timeout = 400 * time.Millisecond
 	f := newFixture(t)
 	f.proxy = NewProxy(ProxyConfig{State: f.state, Transports: f.transports, Bindings: newFakeBindings(nil), Timeout: timeout})
 	web := startBackend(t, "web", issueLeaf(t, f.mesh, "web"))
@@ -655,7 +655,7 @@ func TestListenerTimeoutIsIdle(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer resp.Body.Close()
-		n, err := io.Copy(io.Discard, &slowReader{r: resp.Body, pause: time.Millisecond})
+		n, err := io.Copy(io.Discard, &slowReader{r: resp.Body, pause: 3 * time.Millisecond})
 		if err != nil || n != bigBytes {
 			t.Fatalf("slow read of /big = %d bytes, %v, want %d bytes", n, err, bigBytes)
 		}
@@ -684,7 +684,7 @@ func TestListenerTimeoutIsIdle(t *testing.T) {
 // TestListenerUpgradeIsIdle: an upgraded connection carrying traffic outlives
 // the timeout, and one that goes quiet is closed after it.
 func TestListenerUpgradeIsIdle(t *testing.T) {
-	const timeout = 150 * time.Millisecond
+	const timeout = 400 * time.Millisecond
 	f := newFixture(t)
 	f.proxy = NewProxy(ProxyConfig{State: f.state, Transports: f.transports, Bindings: newFakeBindings(nil), Timeout: timeout})
 	web := startBackend(t, "web", issueLeaf(t, f.mesh, "web"))

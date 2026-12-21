@@ -30,6 +30,16 @@ on:
         required: false
         type: string
         default: ""
+      build_worker:
+        description: "Build the worker images (false when c8s-image-publish.yml retags unchanged worker images)."
+        required: false
+        type: boolean
+        default: true
+      build_ta:
+        description: "Build the Trust Authority image (false when c8s-image-publish.yml retags an unchanged TA image)."
+        required: false
+        type: boolean
+        default: true
       gate:
         required: false
         type: boolean
@@ -84,12 +94,13 @@ jobs:
     # Auto path: Docker succeeded on main (its PR runs don't publish components).
     # Gate legs arrive via workflow_call, where event_name is the caller's.
     if: |
-      inputs.gate == true ||
-      github.event_name == 'workflow_dispatch' ||
-      (github.event.workflow_run.conclusion == 'success' &&
-       github.event.workflow_run.head_repository.full_name == github.repository &&
-       github.event.workflow_run.event == 'push' &&
-       github.event.workflow_run.head_branch == 'main')
+      inputs.build_worker == true &&
+      (inputs.gate == true ||
+       github.event_name == 'workflow_dispatch' ||
+       (github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.head_repository.full_name == github.repository &&
+        github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.head_branch == 'main'))
     # 16-core hosted larger runner;
     # scales to 100 concurrent jobs, 600G disk.
     runs-on: the-machine
@@ -102,12 +113,27 @@ jobs:
         platform: [tdx, snp]
     env:
       GATE_CORE_IMAGES: ${{ inputs.gate_images_artifact != '' }}
+      # Pinned: rustc compiles attestation-api, whose bytes ship in the
+      # measured rootfs — "stable" drifts between legs across a Rust release.
+      RUST_TOOLCHAIN: "1.98.0"
+      # Digest-pinned; oras verifies layers. Plus independent sha256s.
+      LIBNVAT_REF: ghcr.io/confidential-dot-ai/libnvat@sha256:4b3c396dbe906b2f60042558ed0f2dc4791a96f840ba0970a6d358027c572819
+      LIBNVAT_SO_SHA256: 1dd6c5429632c8c9ae59aa687cf96593f01c5597afe342f72ec3d8d5ddb0bbae
+      NVAT_H_SHA256: c6c9f32538611c5dfca2a103bfba5a258156a5e7b035ef9f0b7e21f20151314b
+      # The image bundles these exact Ubuntu 24.04 debs; bump a pin by its
+      # package's snapshot path and sha256.
+      LIBNVAT_DEPS_POOL: https://snapshot.ubuntu.com/ubuntu/20261129T000000Z/pool/main
+      LIBXML2_DEB: libx/libxml2/libxml2_2.9.14+dfsg-1.3ubuntu3.10_amd64.deb
+      LIBXML2_DEB_SHA256: c5a065f85c1e6f605741e365e40cad71c3ceb0e85e2791400bd35b8896e12ad1
+      LIBICU74_DEB: i/icu/libicu74_74.2-1ubuntu3.1_amd64.deb
+      LIBICU74_DEB_SHA256: c9a70989678660eed9a1e904c74fa043da8bec8e2036856fc16e31ced79b04f8
     steps:
       - name: Check the gate inputs
         env:
           GATE: ${{ inputs.gate }}
           SIGNING_ARTIFACT: ${{ inputs.gate_signing_artifact }}
           IMAGES_ARTIFACT: ${{ inputs.gate_images_artifact }}
+          HAS_PROD_KEY: ${{ secrets.MODULE_SIG_KEY_PEM != '' }}
         run: |
           set -euo pipefail
           if [ -n "$SIGNING_ARTIFACT" ] && [ "$GATE" != true ]; then
@@ -120,6 +146,12 @@ jobs:
           fi
           if [ -n "$SIGNING_ARTIFACT" ] && [ -z "$IMAGES_ARTIFACT" ]; then
             echo "::error::gate_signing_artifact requires gate_images_artifact"
+            exit 1
+          fi
+          # Manual gate=true measurement dispatches omit gate artifacts and may
+          # sign with MODULE_SIG_KEY_PEM; repro-gate builds never receive it.
+          if [ "${HAS_PROD_KEY:-false}" = true ] && { [ -n "$IMAGES_ARTIFACT" ] || [ -n "$SIGNING_ARTIFACT" ]; }; then
+            echo "::error::MODULE_SIG_KEY_PEM must never be passed to repro-gate builds"
             exit 1
           fi
 
@@ -238,15 +270,16 @@ jobs:
       - name: Setup Rust
         uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
         with:
-          # Pinned: rustc compiles attestation-api, whose bytes ship in the
-          # measured rootfs — "stable" drifts between legs across a Rust
-          # release (a c8s#392 divergence candidate). Bumping this can move
-          # measurements.
-          toolchain: "1.98.0"
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
           # Both cargo workspaces this job compiles; the default "." caches neither.
           cache-workspaces: |
             attestation-rs
             confidential-os-builder
+          # Never save caches on gate legs, feature branches or confos overrides:
+          # branch-scoped saves cannot be read by other runs and evict main caches,
+          # and gate saves could let build-b reuse build-a's outputs.
+          cache-save-if: ${{ inputs.gate != true && github.ref == 'refs/heads/main' && inputs.confos_ref == '' }}
+          cache-on-failure: "false"
 
       - name: Setup uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
@@ -266,15 +299,8 @@ jobs:
 
       - name: Restore build-dep debs
         # Keyed on the runner-image release and the host-deps pin (script +
-        # the base mkosi.sources it reads): the resolved deb set is a
-        # function of confos's committed snapshot and the preinstalled
-        # package state. On a miss (a new runner image or pin) every leg
-        # fetches from the mirror and the first to finish saves it; a
-        # separate seeding job cost every run a second runner start. Warm
-        # runs never touch the mirror. No restore-keys:
-        # host-deps only uses a cache whose snapshot and package set match
-        # its manifest exactly, so a prefix candidate from another pin is a
-        # download it would discard.
+        # the base mkosi.sources it reads). No restore-keys: host-deps only
+        # uses a cache whose snapshot and package set match its manifest.
         id: apt-debs
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -283,13 +309,7 @@ jobs:
 
       - name: Install build deps
         # The package set and why it is snapshot-pinned: host-deps.sh.
-        # With a warm apt-debs this reinstalls fully offline. Bounded so
-        # a wedged mirror cannot hold the job to its 3h limit: host-deps
-        # bounds each file fetch (see its apt_snapshot), not the
-        # transaction, and a cold install is ~30 debs plus indexes,
-        # ~85 MB, which a degraded snapshot.ubuntu.com has served at tens
-        # of KB/s, so 10 minutes is not enough and 30 is. The script
-        # retries the transaction within a 25 minute budget under it.
+        # With a warm apt-debs this reinstalls fully offline.
         timeout-minutes: 30
         run: |
           set -euo pipefail
@@ -298,20 +318,16 @@ jobs:
           { echo "### host build-dep debs"; find apt-debs -maxdepth 1 -name '*.deb' -printf '- %f\n' | sort; } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Save build-dep debs
-        # Inline: runs only when the install above succeeded.
-        if: steps.apt-debs.outputs.cache-hit != 'true'
+        if: inputs.gate != true && github.ref == 'refs/heads/main' && inputs.confos_ref == '' && steps.apt-debs.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: apt-debs
           key: apt-debs-${{ steps.image.outputs.key }}-${{ hashFiles('confidential-os-builder/bin/host-deps', 'confidential-os-builder/mkosi/base/mkosi.sandbox/etc/apt/sources.list.d/mkosi.sources') }}
 
-      # Caches: confos c8s.yml's keys/paths, scoped to the confos checkout dir.
-      - name: Cache staged GPU tree
-        # Mirror + stamp written by the build script (confos build wipes the
-        # live mkosi.local staging, so only the mirror survives to save). A
-        # hit makes the driver downloads unnecessary, so that restore gates
-        # on it; the tools tree still restores unconditionally because the
-        # fallback path (stamp mismatch) needs it.
+      # All caches below use restore/save split so gate legs, non-main refs and
+      # failed builds never pollute the 10 GiB cache or leak build-a outputs
+      # into build-b.
+      - name: Restore staged GPU tree
         id: gpu-staged
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -320,26 +336,18 @@ jobs:
             confidential-os-builder/output/gpu/stage.stamp
           key: ${{ runner.os }}-gpu-staged-worker-mkosi-${{ steps.pins.outputs.mkosi }}-${{ hashFiles('confidential-os-builder/mkosi/kernel-builder/mkosi.conf','confidential-os-builder/mkosi/kernel-builder/mkosi.sandbox/**','c8s/images/node-guest/kernel/c8s.config','confidential-os-builder/kernel/required.config','confidential-os-builder/kernel/hardening.config','confidential-os-builder/kernel/confidential.config','c8s/images/node-guest/kernel/config-x86_64-*.snapshot','confidential-os-builder/kernel/randstruct.seed','confidential-os-builder/kernel/version','c8s/images/node-guest/build','c8s/images/node-guest/module-signing.crt','confidential-os-builder/bin/confos-fetch-gpu') }}
 
-      - name: Cache kernel-builder tools tree
-        # mkosi.output (image + stamp) is what the kernel short-circuit path
-        # still needs: confos-fetch-gpu compiles modules inside it. mkosi.tools
-        # is only an intermediate for building it, so it isn't cached.
-        # restore/save split: the built-in post-job save runs even after a
-        # failed build and archives partial trees under a stable key that is
-        # then never re-saved (the #408 gate poisoning).
+      - name: Restore kernel-builder tools tree
         id: tools-tree
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: confidential-os-builder/mkosi/kernel-builder/mkosi.output
           key: ${{ runner.os }}-tools-v2-mkosi-${{ steps.pins.outputs.mkosi }}-${{ hashFiles('confidential-os-builder/mkosi/kernel-builder/mkosi.conf','confidential-os-builder/mkosi/kernel-builder/mkosi.sandbox/**') }}
 
-      - name: Cache kernel
+      - name: Restore kernel
         # Every input of confos's kernel fingerprint, or the cache is rejected
-        # and rebuilt (hashFiles has no brace expansion). The lineage snapshot
-        # lockfiles (written beside the fragments here since confos v0.4.3)
-        # ride the cache until they are committed in this repo, at which point
-        # the cached copy becomes redundant.
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        # and rebuilt (hashFiles has no brace expansion).
+        id: kernel
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             confidential-os-builder/output/kernel
@@ -353,59 +361,90 @@ jobs:
         if: steps.tools-tree.outputs.cache-hit != 'true'
         run: rm -f confidential-os-builder/output/kernel/manifest.json
 
-      - name: Cache base image tools
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Restore base image tools
+        # Separate from ta-tools: worker sets ToolsTreePackages=oras,jq,curl,ca-certificates
+        # while ta inherits oras,jq, and mkosi rejects a mismatched mkosi.tools.manifest.
+        id: base-tools
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             confidential-os-builder/mkosi/base/mkosi.tools
             confidential-os-builder/mkosi/base/mkosi.tools.manifest
-          key: ${{ runner.os }}-c8s-tools-mkosi-${{ steps.pins.outputs.mkosi }}-${{ hashFiles('confidential-os-builder/mkosi/base/mkosi.conf.d/tools.conf','confidential-os-builder/mkosi/base/mkosi.profiles/*/mkosi.conf','c8s/images/node-guest/worker/mkosi.conf') }}
+          key: ${{ runner.os }}-c8s-tools-v2-mkosi-${{ steps.pins.outputs.mkosi }}-${{ hashFiles('confidential-os-builder/mkosi/base/mkosi.conf.d/tools.conf','confidential-os-builder/mkosi/base/mkosi.sandbox/**','confidential-os-builder/mkosi/base/mkosi.profiles/*/mkosi.conf','c8s/images/node-guest/worker/mkosi.conf') }}
 
-      - name: Cache apt package cache
-        # mkosi's package cache for every subimage (initrd, base, main). Keeps
-        # assembly off snapshot.ubuntu.com, whose fetch latency varies by
-        # runner. restore-keys tolerates partial staleness: apt re-fetches
-        # only what's missing, and the mirror guard still polices the source.
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Restore apt package cache
+        # confos sets PackageCacheDirectory=../mkosi.pkgcache across initrd,
+        # base and kernel-builder; verify-apt-cache checks every restored deb
+        # against the signed snapshot InRelease/Packages indexes before use.
+        id: pkgcache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
-            confidential-os-builder/mkosi/base/mkosi.pkgcache
-            !confidential-os-builder/mkosi/base/mkosi.pkgcache/c8s
+          path: confidential-os-builder/mkosi/mkosi.pkgcache
           # conf-only globs: profile mkosi.extra trees carry dangling systemd
           # enablement symlinks, which hashFiles refuses to hash.
-          key: ${{ runner.os }}-pkgcache-${{ hashFiles('confidential-os-builder/mkosi/base/mkosi.conf','confidential-os-builder/mkosi/base/mkosi.conf.d/*.conf','confidential-os-builder/mkosi/base/mkosi.profiles/*/mkosi.conf','confidential-os-builder/mkosi/base/mkosi.sandbox/**','c8s/images/node-guest/worker/mkosi.conf') }}
+          key: ${{ runner.os }}-pkgcache-v2-${{ hashFiles('confidential-os-builder/mkosi/base/mkosi.conf','confidential-os-builder/mkosi/base/mkosi.conf.d/*.conf','confidential-os-builder/mkosi/base/mkosi.profiles/*/mkosi.conf','confidential-os-builder/mkosi/base/mkosi.sandbox/**','c8s/images/node-guest/worker/mkosi.conf') }}
           restore-keys: |
-            ${{ runner.os }}-pkgcache-
+            ${{ runner.os }}-pkgcache-v2-
 
-      - name: Cache c8s artifact downloads
-        # The RKE2 runtime bundle, Helm, the CNI plugins and the plugin image's
-        # binary, each sha256- or digest-verified on reuse.
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Verify restored apt package cache
+        if: steps.pkgcache.outputs.cache-matched-key != ''
+        working-directory: confidential-os-builder
+        run: bin/verify-apt-cache
+
+      - name: Restore c8s artifact downloads
+        # The runtime binaries, Helm, CNI plugins and plugin image binary, each
+        # sha256- or digest-verified on reuse (mkosi.sync writes under mkosi/base/mkosi.pkgcache/c8s).
+        id: c8s-artifacts
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: confidential-os-builder/mkosi/base/mkosi.pkgcache/c8s
           key: ${{ runner.os }}-c8s-artifacts-v2-${{ hashFiles('c8s/images/node-guest/worker/mkosi.sync') }}
           restore-keys: |
             ${{ runner.os }}-c8s-artifacts-v2-
 
-      - name: Cache NVIDIA driver downloads
+      - name: Restore NVIDIA driver downloads
         # ~500MB, sha-verified; keyed on the script that carries the pins.
+        id: gpu-artifacts
         if: steps.gpu-staged.outputs.cache-hit != 'true'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: confidential-os-builder/output/gpu/cache
           key: ${{ runner.os }}-gpu-artifacts-${{ hashFiles('confidential-os-builder/bin/confos-fetch-gpu') }}
 
+      - name: Restore libnvat libxml2 and ICU debs
+        id: libnvat-debs
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: vendor/debs
+          key: ${{ runner.os }}-libnvat-debs-${{ env.LIBXML2_DEB_SHA256 }}-${{ env.LIBICU74_DEB_SHA256 }}
+
       - name: Attestation binary key
         id: attest-sha
-        run: echo "sha=$(git -C attestation-rs rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+        run: |
+          set -euo pipefail
+          sha=$(git -C attestation-rs rev-parse HEAD)
+          inputs_hash=$(printf '%s\n' \
+            "$sha" \
+            "$RUST_TOOLCHAIN" \
+            "$LIBNVAT_REF" \
+            "$LIBNVAT_SO_SHA256" \
+            "$NVAT_H_SHA256" \
+            "$LIBXML2_DEB_SHA256" \
+            "$LIBICU74_DEB_SHA256" \
+            | sha256sum | cut -d' ' -f1)
+          {
+            echo "sha=$sha"
+            echo "inputs_hash=$inputs_hash"
+          } >> "$GITHUB_OUTPUT"
 
-      - name: Cache attestation-api binary
-        # Keyed on the attestation-rs commit plus this workflow (libnvat pin).
+      - name: Restore attestation-api binary
+        # Keyed on the exact build inputs (attestation-rs commit, rustc pin,
+        # libnvat pin and bundled libxml2/ICU pins), not this workflow file.
         id: attest-bin
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: attestation-rs/target/release/attestation-api
-          key: ${{ runner.os }}-attest-bin-${{ steps.attest-sha.outputs.sha }}-${{ hashFiles('c8s/.github/workflows/c8s-image.yml') }}
+          key: ${{ runner.os }}-attest-bin-v2-${{ steps.attest-sha.outputs.sha }}-${{ steps.attest-sha.outputs.inputs_hash }}
 
       # attest-gpu: the build runs confos-fetch-attest-gpu, which needs a
       # prebuilt ATTEST_GPU_BIN + LIBNVAT. Vendor libnvat (Apache-2.0, digest-
@@ -419,11 +458,6 @@ jobs:
             -u "${{ github.actor }}" --password-stdin
 
       - name: Fetch vendored libnvat (Apache-2.0)
-        env:
-          # Digest-pinned; oras verifies layers. Plus independent sha256s.
-          LIBNVAT_REF: ghcr.io/confidential-dot-ai/libnvat@sha256:4b3c396dbe906b2f60042558ed0f2dc4791a96f840ba0970a6d358027c572819
-          LIBNVAT_SO_SHA256: 1dd6c5429632c8c9ae59aa687cf96593f01c5597afe342f72ec3d8d5ddb0bbae
-          NVAT_H_SHA256: c6c9f32538611c5dfca2a103bfba5a258156a5e7b035ef9f0b7e21f20151314b
         run: |
           set -euo pipefail
           mkdir -p vendor/libnvat
@@ -438,33 +472,53 @@ jobs:
           sudo ldconfig
 
       - name: Fetch libnvat's libxml2 and ICU (Ubuntu 24.04)
-        # The image bundles these exact files; bump a pin by its package's snapshot path and sha256.
-        env:
-          POOL: https://snapshot.ubuntu.com/ubuntu/20261129T000000Z/pool/main
-          LIBXML2_DEB: libx/libxml2/libxml2_2.9.14+dfsg-1.3ubuntu3.10_amd64.deb
-          LIBXML2_DEB_SHA256: c5a065f85c1e6f605741e365e40cad71c3ceb0e85e2791400bd35b8896e12ad1
-          LIBICU74_DEB: i/icu/libicu74_74.2-1ubuntu3.1_amd64.deb
-          LIBICU74_DEB_SHA256: c9a70989678660eed9a1e904c74fa043da8bec8e2036856fc16e31ced79b04f8
+        # Reuses cached debs on hit and always verifies independent sha256s
+        # before unpacking.
         run: |
           set -euo pipefail
-          curl -fsSL --retry 3 -o vendor/libxml2.deb "$POOL/$LIBXML2_DEB"
-          curl -fsSL --retry 3 -o vendor/libicu74.deb "$POOL/$LIBICU74_DEB"
-          echo "$LIBXML2_DEB_SHA256  vendor/libxml2.deb" | sha256sum -c -
-          echo "$LIBICU74_DEB_SHA256  vendor/libicu74.deb" | sha256sum -c -
-          dpkg-deb -x vendor/libxml2.deb vendor/libnvat-deps
-          dpkg-deb -x vendor/libicu74.deb vendor/libnvat-deps
+          mkdir -p vendor/debs vendor/libnvat-deps
+          if ! echo "$LIBXML2_DEB_SHA256  vendor/debs/libxml2.deb" | sha256sum -c --status 2>/dev/null; then
+            curl -fsSL --connect-timeout 20 --max-time 120 --retry 8 --retry-all-errors \
+              -o vendor/debs/libxml2.deb "$LIBNVAT_DEPS_POOL/$LIBXML2_DEB"
+          fi
+          if ! echo "$LIBICU74_DEB_SHA256  vendor/debs/libicu74.deb" | sha256sum -c --status 2>/dev/null; then
+            curl -fsSL --connect-timeout 20 --max-time 120 --retry 8 --retry-all-errors \
+              -o vendor/debs/libicu74.deb "$LIBNVAT_DEPS_POOL/$LIBICU74_DEB"
+          fi
+          echo "$LIBXML2_DEB_SHA256  vendor/debs/libxml2.deb" | sha256sum -c -
+          echo "$LIBICU74_DEB_SHA256  vendor/debs/libicu74.deb" | sha256sum -c -
+          dpkg-deb -x vendor/debs/libxml2.deb vendor/libnvat-deps
+          dpkg-deb -x vendor/debs/libicu74.deb vendor/libnvat-deps
+
+      - name: Save libnvat libxml2 and ICU debs
+        if: inputs.gate != true && github.ref == 'refs/heads/main' && inputs.confos_ref == '' && steps.libnvat-debs.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: vendor/debs
+          key: ${{ runner.os }}-libnvat-debs-${{ env.LIBXML2_DEB_SHA256 }}-${{ env.LIBICU74_DEB_SHA256 }}
 
       - name: Build attestation-api (nvidia-gpu-attest)
         env:
           NVAT_USE_SYSTEM_LIB: "1"
+          LD_LIBRARY_PATH: ${{ github.workspace }}/vendor/libnvat-deps/usr/lib/x86_64-linux-gnu
         working-directory: attestation-rs
         run: |
+          set -euo pipefail
           if [ "${{ steps.attest-bin.outputs.cache-hit }}" != "true" ]; then
             cargo build -p attestation-api --release \
               --features nvidia-gpu-attest --bin attestation-api
           fi
-          # Must actually link libnvat (not a silent fallback).
-          ldd target/release/attestation-api | grep -q libnvat
+          # Must link libnvat with every shared dependency resolved (including libxml2/ICU).
+          ldd_out=$(ldd target/release/attestation-api)
+          echo "$ldd_out" | grep -q libnvat
+          ! echo "$ldd_out" | grep -q 'not found'
+
+      - name: Save attestation-api binary
+        if: inputs.gate != true && github.ref == 'refs/heads/main' && inputs.confos_ref == '' && steps.attest-bin.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: attestation-rs/target/release/attestation-api
+          key: ${{ runner.os }}-attest-bin-v2-${{ steps.attest-sha.outputs.sha }}-${{ steps.attest-sha.outputs.inputs_hash }}
 
       - name: Build the worker image
         # Warm builds take 2 minutes; a cold pkgcache or driver download
@@ -482,13 +536,10 @@ jobs:
           C8S_REF_INPUT: ${{ inputs.c8s_ref }}
           C8S_BINARY: ${{ env.GATE_CORE_IMAGES == 'true' && format('{0}/c8s/build/c8s', github.workspace) || '' }}
           C8S_IMAGES_DIR: ${{ env.GATE_CORE_IMAGES == 'true' && format('{0}/gate-core-images/layouts', github.workspace) || '' }}
-          # Private half of the module signing certificate (org secret) — the
-          # fetch script signs the NVIDIA modules with it and fails closed
-          # without it. Signatures are deterministic (sign-file uses no
-          # authenticated attributes), so identical inputs sign identically.
-          # Repro-gate callers instead supply one throwaway keypair to both
-          # legs. It is never used by a published image.
-          MODULE_SIG_KEY_PEM: ${{ inputs.gate_signing_artifact == '' && secrets.MODULE_SIG_KEY_PEM || '' }}
+          # Production publishes and manual measurement dispatches sign with
+          # MODULE_SIG_KEY_PEM. Repro-gate builds (GATE_CORE_IMAGES=true) sign
+          # with the ephemeral per-run artifact only.
+          MODULE_SIG_KEY_PEM: ${{ inputs.gate_signing_artifact == '' && env.GATE_CORE_IMAGES != 'true' && secrets.MODULE_SIG_KEY_PEM || '' }}
           MODULE_SIG_KEY: ${{ inputs.gate_signing_artifact != '' && format('{0}/gate-signing/module-signing.key', github.workspace) || '' }}
         run: |
           set -euo pipefail
@@ -502,40 +553,114 @@ jobs:
           # matrix publishes both measured platform variants.
           C8S_PLATFORM="${{ matrix.platform }}" C8S_NAME="$VARIANT" ../c8s/images/node-guest/build
 
+      - name: Clean up staged gate signing material
+        if: always() && inputs.gate == true
+        run: rm -rf "$RUNNER_TEMP/gate-signing" gate-signing
+
       - name: Make the tools trees cache-safe
-        # The post-job cache tar runs unprivileged; mkosi builds these trees as
-        # root, so their saves fail without this. Runs after all use.
+        # Cache saves run unprivileged; mkosi builds these trees as root, so
+        # chown only existing paths after all build steps succeed.
+        if: inputs.gate != true && github.ref == 'refs/heads/main' && inputs.confos_ref == ''
         run: |
-          sudo chown -R "$(id -u):$(id -g)" \
+          set -euo pipefail
+          uid=$(id -u)
+          gid=$(id -g)
+          for p in \
             confidential-os-builder/mkosi/kernel-builder/mkosi.output \
             confidential-os-builder/mkosi/base/mkosi.tools \
             confidential-os-builder/mkosi/base/mkosi.tools.manifest \
             confidential-os-builder/mkosi/base/mkosi.pkgcache \
-            confidential-os-builder/output/kernel || true
+            confidential-os-builder/mkosi/mkosi.pkgcache \
+            confidential-os-builder/output/kernel \
+            confidential-os-builder/output/gpu/cache \
+            confidential-os-builder/output/gpu/staged \
+            confidential-os-builder/output/gpu/stage.stamp \
+            c8s/images/node-guest/kernel/config-x86_64-*.snapshot; do
+            if [ -e "$p" ]; then
+              sudo chown -R "$uid:$gid" "$p"
+            fi
+          done
 
-      # Inline saves run only after every prior step succeeded, and only when
-      # the tree actually exists — a kernel-cache-hit build never creates it.
-      - name: Check tools tree presence
-        id: tools-built
-        run: echo "built=$([ -d confidential-os-builder/mkosi/kernel-builder/mkosi.output/image ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+      # Inline saves run only after every prior step succeeded, only on main
+      # production builds, and only when the artifact actually exists.
+      - name: Check cache tree presence
+        if: inputs.gate != true && github.ref == 'refs/heads/main' && inputs.confos_ref == ''
+        id: cache-ready
+        run: |
+          set -euo pipefail
+          tools_built=$([ -d confidential-os-builder/mkosi/kernel-builder/mkosi.output/image ] && echo true || echo false)
+          kernel_built=$([ -f confidential-os-builder/output/kernel/manifest.json ] && echo true || echo false)
+          base_tools_built=$([ -f confidential-os-builder/mkosi/base/mkosi.tools.manifest ] && echo true || echo false)
+          pkgcache_ready=$([ -d confidential-os-builder/mkosi/mkosi.pkgcache ] && [ -n "$(find confidential-os-builder/mkosi/mkosi.pkgcache -type f -name '*.deb' -print -quit 2>/dev/null)" ] && echo true || echo false)
+          c8s_artifacts_ready=$([ -d confidential-os-builder/mkosi/base/mkosi.pkgcache/c8s ] && [ -n "$(find confidential-os-builder/mkosi/base/mkosi.pkgcache/c8s -type f -print -quit 2>/dev/null)" ] && echo true || echo false)
+          gpu_artifacts_ready=$([ -d confidential-os-builder/output/gpu/cache ] && [ -n "$(find confidential-os-builder/output/gpu/cache -type f -print -quit 2>/dev/null)" ] && echo true || echo false)
+          gpu_staged_ready=$([ -d confidential-os-builder/output/gpu/staged ] && [ -f confidential-os-builder/output/gpu/stage.stamp ] && echo true || echo false)
+          {
+            echo "tools_built=$tools_built"
+            echo "kernel_built=$kernel_built"
+            echo "base_tools_built=$base_tools_built"
+            echo "pkgcache_ready=$pkgcache_ready"
+            echo "c8s_artifacts_ready=$c8s_artifacts_ready"
+            echo "gpu_artifacts_ready=$gpu_artifacts_ready"
+            echo "gpu_staged_ready=$gpu_staged_ready"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Save kernel-builder tools tree
-        if: steps.tools-tree.outputs.cache-hit != 'true' && steps.tools-built.outputs.built == 'true'
+        if: inputs.gate != true && github.ref == 'refs/heads/main' && inputs.confos_ref == '' && steps.tools-tree.outputs.cache-hit != 'true' && steps.cache-ready.outputs.tools_built == 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: confidential-os-builder/mkosi/kernel-builder/mkosi.output
-          key: ${{ runner.os }}-tools-v2-mkosi-${{ steps.pins.outputs.mkosi }}-${{ hashFiles('confidential-os-builder/mkosi/kernel-builder/mkosi.conf','confidential-os-builder/mkosi/kernel-builder/mkosi.sandbox/**') }}
+          key: ${{ steps.tools-tree.outputs.cache-primary-key }}
+
+      - name: Save kernel
+        if: inputs.gate != true && github.ref == 'refs/heads/main' && inputs.confos_ref == '' && steps.kernel.outputs.cache-hit != 'true' && steps.cache-ready.outputs.kernel_built == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            confidential-os-builder/output/kernel
+            c8s/images/node-guest/kernel/config-x86_64-*.snapshot
+          # The restore's key: the build rewrites the kernel snapshot this key
+          # hashes, so recomputing it here names an entry no restore looks up.
+          key: ${{ steps.kernel.outputs.cache-primary-key }}
 
       - name: Save staged GPU tree
-        if: steps.gpu-staged.outputs.cache-hit != 'true'
+        if: inputs.gate != true && github.ref == 'refs/heads/main' && inputs.confos_ref == '' && steps.gpu-staged.outputs.cache-hit != 'true' && steps.cache-ready.outputs.gpu_staged_ready == 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             confidential-os-builder/output/gpu/staged
             confidential-os-builder/output/gpu/stage.stamp
-          # The restore's key: the build rewrites the kernel snapshot this key
-          # hashes, so recomputing it here names an entry no restore looks up.
           key: ${{ steps.gpu-staged.outputs.cache-primary-key }}
+
+      - name: Save base image tools
+        if: inputs.gate != true && github.ref == 'refs/heads/main' && inputs.confos_ref == '' && steps.base-tools.outputs.cache-hit != 'true' && steps.cache-ready.outputs.base_tools_built == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            confidential-os-builder/mkosi/base/mkosi.tools
+            confidential-os-builder/mkosi/base/mkosi.tools.manifest
+          key: ${{ steps.base-tools.outputs.cache-primary-key }}
+
+      - name: Save apt package cache
+        if: inputs.gate != true && github.ref == 'refs/heads/main' && inputs.confos_ref == '' && steps.pkgcache.outputs.cache-hit != 'true' && steps.cache-ready.outputs.pkgcache_ready == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: confidential-os-builder/mkosi/mkosi.pkgcache
+          key: ${{ steps.pkgcache.outputs.cache-primary-key }}
+
+      - name: Save c8s artifact downloads
+        if: inputs.gate != true && github.ref == 'refs/heads/main' && inputs.confos_ref == '' && steps.c8s-artifacts.outputs.cache-hit != 'true' && steps.cache-ready.outputs.c8s_artifacts_ready == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: confidential-os-builder/mkosi/base/mkosi.pkgcache/c8s
+          key: ${{ steps.c8s-artifacts.outputs.cache-primary-key }}
+
+      - name: Save NVIDIA driver downloads
+        if: inputs.gate != true && github.ref == 'refs/heads/main' && inputs.confos_ref == '' && steps.gpu-staged.outputs.cache-hit != 'true' && steps.gpu-artifacts.outputs.cache-hit != 'true' && steps.cache-ready.outputs.gpu_artifacts_ready == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: confidential-os-builder/output/gpu/cache
+          key: ${{ steps.gpu-artifacts.outputs.cache-primary-key }}
 
       - name: Upload measurement evidence (gate)
         # Gate mode ends here: evidence out, nothing published.
@@ -563,13 +688,15 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-      - name: Check whether the rootfs changed
+      - name: Check whether the measured image changed
         if: inputs.gate != true
-        # An unchanged roothash leaves the floating tags where they are. The
-        # commit-suffixed tags are always pushed from this build's own output:
-        # a floating tag can be repointed by a concurrent build between a
-        # check and an alias, and the CDI image carries no provenance to
-        # verify against.
+        # Comparing both roothash and manifest.json (sans build.timestamp)
+        # leaves floating tags alone when all measured outputs match, while
+        # still updating them on kernel/UKI/OVMF changes that keep roothash.
+        # Commit-suffixed tags are always pushed from this build's own output:
+        # floating tags can move concurrently, CDI carries no provenance to
+        # verify against an existing ORAS tag, and publish-ref-images.sh reads
+        # `oras push` digests from the run log.
         id: changed
         working-directory: confidential-os-builder
         env:
@@ -596,18 +723,27 @@ jobs:
           if [ -n "$C8S_REF_INPUT" ]; then
             compare_tag="${TAG_REF}-${TEE}"
           fi
-          new=$(cat "output/${VARIANT}/roothash" 2>/dev/null || echo new)
-          digest=$(oras manifest fetch "${IMAGE}:${compare_tag}" 2>/dev/null \
-                     | jq -r '.layers[] | select(.annotations["org.opencontainers.image.title"] == "roothash") | .digest' \
-                     || true)
-          pub=none
-          if [ -n "$digest" ]; then
-            pub=$(oras blob fetch --output - "${IMAGE}@${digest}" 2>/dev/null || echo none)
+          new_rh=$(cat "output/${VARIANT}/roothash" 2>/dev/null || echo new)
+          new_manifest=$(jq -cS 'del(.build.timestamp)' "output/${VARIANT}/manifest.json" 2>/dev/null || echo new)
+
+          pub_rh=none
+          pub_manifest=none
+          ref_digest=$(oras resolve "${IMAGE}:${compare_tag}" 2>/dev/null || true)
+          if [[ "$ref_digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            oci_manifest=$(oras manifest fetch "${IMAGE}@${ref_digest}" 2>/dev/null || true)
+            rh_digest=$(jq -r '.layers[] | select(.annotations["org.opencontainers.image.title"] == "roothash") | .digest' <<<"$oci_manifest" 2>/dev/null || true)
+            mf_digest=$(jq -r '.layers[] | select(.annotations["org.opencontainers.image.title"] == "manifest.json") | .digest' <<<"$oci_manifest" 2>/dev/null || true)
+            if [[ "$rh_digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              pub_rh=$(oras blob fetch --output - "${IMAGE}@${rh_digest}" 2>/dev/null || echo none)
+            fi
+            if [[ "$mf_digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              pub_manifest=$(oras blob fetch --output - "${IMAGE}@${mf_digest}" 2>/dev/null | jq -cS 'del(.build.timestamp)' 2>/dev/null || echo none)
+            fi
           fi
-          echo "new=$new published=$pub"
-          if [ "$new" = "$pub" ]; then
+          echo "roothash: new=$new_rh published=$pub_rh"
+          if [ "$new_rh" = "$pub_rh" ] && [ "$new_manifest" = "$pub_manifest" ]; then
             echo "skip=true" >> "$GITHUB_OUTPUT"
-            echo "rootfs roothash unchanged ($new) — skipping publish."
+            echo "roothash and manifest (sans timestamp) unchanged — leaving floating tags untouched."
           else
             echo "skip=false" >> "$GITHUB_OUTPUT"
           fi
@@ -618,13 +754,13 @@ jobs:
         working-directory: confidential-os-builder
         env:
           C8S_REF_INPUT: ${{ inputs.c8s_ref }}
-          ROOTFS_UNCHANGED: ${{ steps.changed.outputs.skip }}
+          IMAGE_UNCHANGED: ${{ steps.changed.outputs.skip }}
         run: |
           set -eux
           # The floating tags track main builds: a c8s_ref rebuild and an
-          # unchanged rootfs both leave them where they are.
+          # unchanged build both leave them where they are.
           move_floating=true
-          if [ -n "$C8S_REF_INPUT" ] || [ "$ROOTFS_UNCHANGED" = true ]; then
+          if [ -n "$C8S_REF_INPUT" ] || [ "$IMAGE_UNCHANGED" = true ]; then
             move_floating=false
           fi
           kubevirt_tags="${TAG_REF}-${TEE}-kubevirt"
@@ -675,6 +811,7 @@ jobs:
     # Published from the same c8s ref as the worker image. Repro-gate legs
     # build the worker image only.
     if: |
+      inputs.build_ta == true &&
       inputs.gate != true &&
       (github.event_name == 'workflow_dispatch' ||
        (github.event.workflow_run.conclusion == 'success' &&
@@ -720,9 +857,11 @@ jobs:
         uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
         with:
           # Pinned for the same reason as the worker image's leg: rustc builds
-          # the measured attestation-api and confos's measurement tooling.
+          # confos's measurement tooling.
           toolchain: "1.98.0"
           cache-workspaces: confidential-os-builder
+          cache-save-if: ${{ inputs.gate != true && github.ref == 'refs/heads/main' && inputs.confos_ref == '' }}
+          cache-on-failure: "false"
 
       - name: Setup uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
@@ -737,7 +876,8 @@ jobs:
         run: echo "key=${ImageOS:-unknown}-${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
 
       - name: Restore build-dep debs
-        # Same key as the worker legs, whose save serves this job too.
+        # Same key as the worker legs; this job also saves on miss so TA-only
+        # pushes keep host build-dep caches warm.
         id: apt-debs
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -748,17 +888,25 @@ jobs:
         timeout-minutes: 30
         run: bash c8s/.github/scripts/host-deps.sh --cache-dir apt-debs
 
-      - name: Cache kernel-builder tools tree
+      - name: Save build-dep debs
+        if: inputs.gate != true && github.ref == 'refs/heads/main' && inputs.confos_ref == '' && steps.apt-debs.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: apt-debs
+          key: apt-debs-${{ steps.image.outputs.key }}-${{ hashFiles('confidential-os-builder/bin/host-deps', 'confidential-os-builder/mkosi/base/mkosi.sandbox/etc/apt/sources.list.d/mkosi.sources') }}
+
+      - name: Restore kernel-builder tools tree
         id: tools-tree
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: confidential-os-builder/mkosi/kernel-builder/mkosi.output
           key: ${{ runner.os }}-tools-v2-mkosi-${{ steps.pins.outputs.mkosi }}-${{ hashFiles('confidential-os-builder/mkosi/kernel-builder/mkosi.conf','confidential-os-builder/mkosi/kernel-builder/mkosi.sandbox/**') }}
 
-      - name: Cache kernel
+      - name: Restore kernel
         # The Trust Authority image passes no kernel fragment, so this flavor's inputs are
         # confos's own kernel configs; it shares nothing with the worker's.
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: kernel
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: confidential-os-builder/output/kernel
           key: ${{ runner.os }}-kernel-v3-ta-mkosi-${{ steps.pins.outputs.mkosi }}-${{ hashFiles('confidential-os-builder/mkosi/kernel-builder/mkosi.conf','confidential-os-builder/mkosi/kernel-builder/mkosi.sandbox/**','confidential-os-builder/kernel/required.config','confidential-os-builder/kernel/hardening.config','confidential-os-builder/kernel/confidential.config','confidential-os-builder/kernel/config-x86_64.snapshot','confidential-os-builder/kernel/randstruct.seed','confidential-os-builder/kernel/version') }}
@@ -767,21 +915,33 @@ jobs:
         if: steps.tools-tree.outputs.cache-hit != 'true'
         run: rm -f confidential-os-builder/output/kernel/manifest.json
 
-      - name: Cache base image tools
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Restore base image tools
+        # Separate from c8s-tools: attest sets ToolsTreePackages=oras,jq while
+        # worker adds curl,ca-certificates, and mkosi checks exact manifest equality.
+        id: base-tools
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             confidential-os-builder/mkosi/base/mkosi.tools
             confidential-os-builder/mkosi/base/mkosi.tools.manifest
-          key: ${{ runner.os }}-ta-tools-mkosi-${{ steps.pins.outputs.mkosi }}-${{ hashFiles('confidential-os-builder/mkosi/base/mkosi.conf.d/tools.conf','confidential-os-builder/mkosi/base/mkosi.profiles/*/mkosi.conf','c8s/images/ta-guest/ta/mkosi.conf') }}
+          key: ${{ runner.os }}-ta-tools-v2-mkosi-${{ steps.pins.outputs.mkosi }}-${{ hashFiles('confidential-os-builder/mkosi/base/mkosi.conf.d/tools.conf','confidential-os-builder/mkosi/base/mkosi.sandbox/**','confidential-os-builder/mkosi/base/mkosi.profiles/*/mkosi.conf','c8s/images/ta-guest/ta/mkosi.conf') }}
 
-      - name: Cache apt package cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Restore apt package cache
+        # Bumped to pkgcache-ta-v2- and pointed at confos's actual shared
+        # mkosi/mkosi.pkgcache path to replace the poisoned 0-byte v1 entry.
+        id: pkgcache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: confidential-os-builder/mkosi/base/mkosi.pkgcache
-          key: ${{ runner.os }}-pkgcache-ta-${{ hashFiles('confidential-os-builder/mkosi/base/mkosi.conf','confidential-os-builder/mkosi/base/mkosi.conf.d/*.conf','confidential-os-builder/mkosi/base/mkosi.profiles/*/mkosi.conf','confidential-os-builder/mkosi/base/mkosi.sandbox/**','c8s/images/ta-guest/ta/mkosi.conf') }}
+          path: confidential-os-builder/mkosi/mkosi.pkgcache
+          key: ${{ runner.os }}-pkgcache-ta-v2-${{ hashFiles('confidential-os-builder/mkosi/base/mkosi.conf','confidential-os-builder/mkosi/base/mkosi.conf.d/*.conf','confidential-os-builder/mkosi/base/mkosi.profiles/*/mkosi.conf','confidential-os-builder/mkosi/base/mkosi.sandbox/**','c8s/images/ta-guest/ta/mkosi.conf') }}
           restore-keys: |
-            ${{ runner.os }}-pkgcache-
+            ${{ runner.os }}-pkgcache-ta-v2-
+            ${{ runner.os }}-pkgcache-v2-
+
+      - name: Verify restored apt package cache
+        if: steps.pkgcache.outputs.cache-matched-key != ''
+        working-directory: confidential-os-builder
+        run: bin/verify-apt-cache
 
       - name: Setup ORAS
         uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2.0.4
@@ -805,24 +965,67 @@ jobs:
           ../c8s/images/ta-guest/build
 
       - name: Make the tools trees cache-safe
+        if: inputs.gate != true && github.ref == 'refs/heads/main' && inputs.confos_ref == ''
         run: |
-          sudo chown -R "$(id -u):$(id -g)" \
+          set -euo pipefail
+          uid=$(id -u)
+          gid=$(id -g)
+          for p in \
             confidential-os-builder/mkosi/kernel-builder/mkosi.output \
             confidential-os-builder/mkosi/base/mkosi.tools \
             confidential-os-builder/mkosi/base/mkosi.tools.manifest \
-            confidential-os-builder/mkosi/base/mkosi.pkgcache \
-            confidential-os-builder/output/kernel || true
+            confidential-os-builder/mkosi/mkosi.pkgcache \
+            confidential-os-builder/output/kernel; do
+            if [ -e "$p" ]; then
+              sudo chown -R "$uid:$gid" "$p"
+            fi
+          done
 
-      - name: Check tools tree presence
-        id: tools-built
-        run: echo "built=$([ -d confidential-os-builder/mkosi/kernel-builder/mkosi.output/image ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+      - name: Check cache tree presence
+        if: inputs.gate != true && github.ref == 'refs/heads/main' && inputs.confos_ref == ''
+        id: cache-ready
+        run: |
+          set -euo pipefail
+          tools_built=$([ -d confidential-os-builder/mkosi/kernel-builder/mkosi.output/image ] && echo true || echo false)
+          kernel_built=$([ -f confidential-os-builder/output/kernel/manifest.json ] && echo true || echo false)
+          base_tools_built=$([ -f confidential-os-builder/mkosi/base/mkosi.tools.manifest ] && echo true || echo false)
+          pkgcache_ready=$([ -d confidential-os-builder/mkosi/mkosi.pkgcache ] && [ -n "$(find confidential-os-builder/mkosi/mkosi.pkgcache -type f -name '*.deb' -print -quit 2>/dev/null)" ] && echo true || echo false)
+          {
+            echo "tools_built=$tools_built"
+            echo "kernel_built=$kernel_built"
+            echo "base_tools_built=$base_tools_built"
+            echo "pkgcache_ready=$pkgcache_ready"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Save kernel-builder tools tree
-        if: steps.tools-tree.outputs.cache-hit != 'true' && steps.tools-built.outputs.built == 'true'
+        if: inputs.gate != true && github.ref == 'refs/heads/main' && inputs.confos_ref == '' && steps.tools-tree.outputs.cache-hit != 'true' && steps.cache-ready.outputs.tools_built == 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: confidential-os-builder/mkosi/kernel-builder/mkosi.output
-          key: ${{ runner.os }}-tools-v2-mkosi-${{ steps.pins.outputs.mkosi }}-${{ hashFiles('confidential-os-builder/mkosi/kernel-builder/mkosi.conf','confidential-os-builder/mkosi/kernel-builder/mkosi.sandbox/**') }}
+          key: ${{ steps.tools-tree.outputs.cache-primary-key }}
+
+      - name: Save kernel
+        if: inputs.gate != true && github.ref == 'refs/heads/main' && inputs.confos_ref == '' && steps.kernel.outputs.cache-hit != 'true' && steps.cache-ready.outputs.kernel_built == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: confidential-os-builder/output/kernel
+          key: ${{ steps.kernel.outputs.cache-primary-key }}
+
+      - name: Save base image tools
+        if: inputs.gate != true && github.ref == 'refs/heads/main' && inputs.confos_ref == '' && steps.base-tools.outputs.cache-hit != 'true' && steps.cache-ready.outputs.base_tools_built == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            confidential-os-builder/mkosi/base/mkosi.tools
+            confidential-os-builder/mkosi/base/mkosi.tools.manifest
+          key: ${{ steps.base-tools.outputs.cache-primary-key }}
+
+      - name: Save apt package cache
+        if: inputs.gate != true && github.ref == 'refs/heads/main' && inputs.confos_ref == '' && steps.pkgcache.outputs.cache-hit != 'true' && steps.cache-ready.outputs.pkgcache_ready == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: confidential-os-builder/mkosi/mkosi.pkgcache
+          key: ${{ steps.pkgcache.outputs.cache-primary-key }}
 
       - name: Push to GHCR
         id: push

@@ -20,6 +20,9 @@ permissions:
 env:
   # The commit coverage is compared against; empty on push.
   BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+  GOLANGCI_LINT_VERSION: "2.14.0"
+  # SHA256 from the release's checksums.txt (linux-amd64).
+  GOLANGCI_LINT_SHA256: ab90aeb7b066f92a33415b638a50fe5344bbb75a0d32ad30cc248d88f81032ab
 
 jobs:
   changes:
@@ -35,6 +38,9 @@ jobs:
       record: ${{ steps.passed.outputs.record }}
       passed: ${{ steps.passed.outputs.passed }}
       crd: ${{ steps.crd.outputs.relevant }}
+      # Empty it_go (step skipped on tags/dispatches) fails open to running integration.
+      integration: ${{ steps.it.outputs.it_go == '' || steps.it.outputs.it_go == 'true' || steps.it.outputs.it_common == 'true' || steps.it.outputs.it_compose == 'true' }}
+      integration_cluster: ${{ steps.it.outputs.it_go == '' || steps.it.outputs.it_go == 'true' || steps.it.outputs.it_common == 'true' || steps.it.outputs.it_cluster == 'true' }}
       volume_kernel: ${{ steps.volume-kernel.outputs.relevant }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -46,14 +52,18 @@ jobs:
           filters: |
             relevant:
               - ".github/actions/relevant-changes/**"
+              - ".github/actions/setup-go-c8s/**"
+              - ".github/actions/setup-kind-harness/**"
+              - ".github/scripts/restore-git-mtimes.py"
               - "**.go"
-              - "go.mod"
-              - "go.sum"
+              - "**/go.mod"
+              - "**/go.sum"
               - "go.work"
               - "go.work.sum"
               - "Makefile"
               - ".golangci.yml"
               - "charts/**"
+              - "cmd/*/Dockerfile"
               # The integration harness (test/integration) and its mocks
               # (test/mock-*) gate merges via the Integration job below.
               - "test/**"
@@ -70,8 +80,35 @@ jobs:
               - ".github/actions/relevant-changes/**"
               - ".github/workflows/ci.yml"
               - "Makefile"
+              - "go.mod"
+              - "go.sum"
               - "api/**"
               - "charts/control-plane/crds/**"
+      # Narrower shipped-source + harness filters for Integration (compose) and
+      # Integration (cluster) so test-only, doc-only, or script-only diffs do
+      # not spin up Docker Compose or Kind clusters while still covering every
+      # source compiled into build/c8s, the charts, Dockerfiles, and harnesses.
+      # WARNING: predicate-quantifier: every ANDs separate YAML list items, so
+      # it_common/it_compose/it_cluster MUST keep all positive alternatives in
+      # one brace-expanded pattern (adding a second list item would AND them).
+      - id: it
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref_type == 'branch')
+        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        with:
+          base: ${{ github.event.before }}
+          predicate-quantifier: every
+          filters: |
+            it_go:
+              - "{api,pkg,internal,cmd}/**"
+              - "!**/*_test.go"
+              - "!**/*.md"
+              - "!**/testdata/**"
+            it_common:
+              - "{charts/**,images/node-guest/worker/embed.go,images/node-guest/worker/image-policy.yaml.in,**/go.mod,**/go.sum,go.work,go.work.sum,Makefile,.github/workflows/ci.yml,.github/actions/relevant-changes/**,.github/actions/setup-go-c8s/**}"
+            it_compose:
+              - "{test/integration/*,test/mock-attestation/**,test/mock-inventory/**,test/mock-ta/**}"
+            it_cluster:
+              - "{test/integration/cluster/**,test/mock-attestation/**,test/mock-cloud/**,.github/actions/setup-kind-harness/**}"
       # A merge queue run that passes records the tree it tested and its base's
       # tree. A requeue of the same change onto the same base skips the jobs,
       # and so does the push of that commit to main, except the jobs that seed
@@ -105,7 +142,7 @@ jobs:
 
       - uses: ./.github/actions/setup-go-c8s
         with:
-          build-cache: none
+          build-cache: gate
 
       - name: Check formatting
         run: make fmt
@@ -113,6 +150,9 @@ jobs:
       # Built from modules go.sum verifies: a cached binary would skip that.
       - name: Install controller-gen
         if: needs.changes.outputs.crd == 'true'
+        env:
+          CGO_ENABLED: "0"
+          GOFLAGS: -trimpath
         run: make install-controller-gen
 
       - name: Check chart CRDs
@@ -121,33 +161,47 @@ jobs:
 
       # Installed here rather than by the action, whose release download (3
       # tries, no cache) still fails on the 504s GitHub returns under burst load.
-      # The archive is cached, not the binary, so the checksum below is
-      # verified on every run, cache hit or not.
-      - name: Cache golangci-lint archive
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # The archive is cached on main, not the binary, so the checksum below is
+      # verified on every run before moving/extracting, cache hit or not.
+      - name: Restore golangci-lint archive
+        id: golangci-lint-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/c8s-tools/golangci-lint-archive
-          key: golangci-lint-archive-${{ hashFiles('.github/workflows/ci.yml') }}
+          key: golangci-lint-archive-${{ env.GOLANGCI_LINT_VERSION }}-${{ env.GOLANGCI_LINT_SHA256 }}
 
       - name: Install golangci-lint (checksum-pinned)
         env:
-          VERSION: 2.14.0
-          # SHA256 from the release's checksums.txt (linux-amd64).
-          SHA256: ab90aeb7b066f92a33415b638a50fe5344bbb75a0d32ad30cc248d88f81032ab
+          VERSION: ${{ env.GOLANGCI_LINT_VERSION }}
+          SHA256: ${{ env.GOLANGCI_LINT_SHA256 }}
         run: |
           set -euo pipefail
           archive="$HOME/.cache/c8s-tools/golangci-lint-archive/golangci-lint-$VERSION-linux-amd64.tar.gz"
           if ! echo "$SHA256  $archive" | sha256sum -c - >/dev/null 2>&1; then
+            tmp="$RUNNER_TEMP/golangci-lint-$VERSION-linux-amd64.tar.gz"
+            .github/scripts/fetch-release.sh golangci/golangci-lint "v$VERSION" "golangci-lint-$VERSION-linux-amd64.tar.gz" "$tmp"
+            echo "$SHA256  $tmp" | sha256sum -c -
             mkdir -p "$(dirname "$archive")"
-            .github/scripts/fetch-release.sh golangci/golangci-lint "v$VERSION" "golangci-lint-$VERSION-linux-amd64.tar.gz" "$archive"
+            mv -f "$tmp" "$archive"
           fi
           echo "$SHA256  $archive" | sha256sum -c -
           mkdir -p "$RUNNER_TEMP/golangci-lint"
           tar -xzf "$archive" -C "$RUNNER_TEMP/golangci-lint" --strip-components=1 "golangci-lint-$VERSION-linux-amd64/golangci-lint"
           echo "$RUNNER_TEMP/golangci-lint" >>"$GITHUB_PATH"
 
+      - name: Save golangci-lint archive
+        if: steps.golangci-lint-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/c8s-tools/golangci-lint-archive
+          key: ${{ steps.golangci-lint-cache.outputs.cache-primary-key }}
+
       - name: golangci-lint
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        env:
+          # Match go-gate-build's compile flags so golangci-lint reuses cached deps.
+          CGO_ENABLED: "0"
+          GOFLAGS: -trimpath
         with:
           install-mode: none
 
@@ -167,9 +221,18 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: ./.github/actions/setup-go-c8s
+      # Go's test cache hashes (size, mode, mtime, isDir) for repo paths
+      # tests stat or open; content-derived mtimes keep unchanged packages
+      # cached across fresh checkouts.
+      - name: Restore deterministic git mtimes
+        run: python3 -B .github/scripts/restore-git-mtimes.py
+
+      # Compute gate/darwin cache keys only; restores are managed below.
+      - id: go
+        uses: ./.github/actions/setup-go-c8s
         with:
           cache: "false"
+          build-cache: gate
 
       # Module cache: immutable per go.sum, so save-on-miss keying is correct
       # for it (what setup-go does; managed here because its cache cannot be
@@ -182,6 +245,29 @@ jobs:
           restore-keys: |
             go-mod-
 
+      # Restore the Linux gate build cache under the exact path gate-build-cache
+      # saves (`~/.cache/go-build`, since actions/cache hashes the path into the
+      # cache version), then stage it into RUNNER_TEMP before restoring go-ci-*.
+      - name: Restore gate build cache for auxiliary builds
+        if: needs.changes.outputs.passed != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/go-build
+          key: ${{ steps.go.outputs.gate-build-cache-key }}
+          restore-keys: |
+            ${{ steps.go.outputs.gate-build-cache-prefix }}
+
+      - name: Stage gate build cache for auxiliary builds
+        if: needs.changes.outputs.passed != 'true'
+        run: |
+          set -euo pipefail
+          rm -rf "$RUNNER_TEMP/go-gate-build"
+          if [ -d "$HOME/.cache/go-build" ]; then
+            mv "$HOME/.cache/go-build" "$RUNNER_TEMP/go-gate-build"
+          else
+            mkdir -p "$RUNNER_TEMP/go-gate-build"
+          fi
+
       # Go bumps an entry's mtime when it uses one older than an hour, so a
       # marker an hour older than the restore tells used entries from stale ones.
       - name: Mark the build cache restore
@@ -191,7 +277,7 @@ jobs:
       # Build/test-result cache: NOT immutable per go.sum — every commit adds
       # artifacts — so save-on-miss goes stale and cached test results never
       # materialize. Restore the freshest entry; a new one is saved per main
-      # push and superseded entries are pruned.
+      # push and superseded entries are pruned. Holds -race test objects only.
       - name: Restore Go build cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -200,24 +286,51 @@ jobs:
           restore-keys: |
             go-ci-
 
+      - name: Restore darwin build cache for macOS CLI build
+        if: needs.changes.outputs.passed != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/go-darwin-build
+          key: ${{ steps.go.outputs.darwin-build-cache-key }}
+          restore-keys: |
+            ${{ steps.go.outputs.darwin-build-cache-prefix }}
+
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
           version: v3.14.4
 
       - name: Build
+        if: needs.changes.outputs.passed != 'true'
+        env:
+          GOCACHE: ${{ runner.temp }}/go-gate-build
+          CGO_ENABLED: "0"
+          GOFLAGS: -trimpath
         run: go build ./...
 
       - name: Build macOS CLI
-        run: CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -o /tmp/c8s-darwin ./cmd/c8s
+        if: needs.changes.outputs.passed != 'true'
+        env:
+          GOCACHE: ${{ runner.temp }}/go-darwin-build
+          CGO_ENABLED: "0"
+          GOFLAGS: -trimpath
+          GOOS: darwin
+          GOARCH: arm64
+        run: go build -o /tmp/c8s-darwin ./cmd/c8s
 
       # go list does not type-check the node build.
       - name: Build node CLI
-        run: CGO_ENABLED=0 go build -tags c8s_node -o /dev/null ./cmd/c8s
+        if: needs.changes.outputs.passed != 'true'
+        env:
+          GOCACHE: ${{ runner.temp }}/go-gate-build
+          CGO_ENABLED: "0"
+          GOFLAGS: -trimpath
+        run: go build -tags c8s_node -o /dev/null ./cmd/c8s
 
       # testing and test-helper packages must stay out of the measured binaries.
       # CGO_ENABLED=0 matches the shipped builds; c8s_node changes the graph, so
       # it is listed separately.
       - name: Guard testing out of shipped binaries
+        if: needs.changes.outputs.passed != 'true'
         run: |
           forbidden='^(testing|github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil)$'
           deps=$(CGO_ENABLED=0 go list -deps ./cmd/...)
@@ -251,23 +364,28 @@ jobs:
         run: make test C8S_TEST_COUNT=
 
       - name: Test the pod ruleset in a network namespace
+        if: needs.changes.outputs.passed != 'true'
         run: make test-podmesh-netns
 
       - name: Test the site collateral importer
+        if: needs.changes.outputs.passed != 'true'
         run: make test-site-collateral-import
 
       # The advisory mutation job only exercises the 0-mutant path on
       # script-only diffs; this guards the summary paths it skips.
       - name: mutation-check selftest
+        if: needs.changes.outputs.passed != 'true'
         run: ./scripts/mutation-check.sh selftest
 
       # Without this, every save carries all earlier saves' entries, and the
-      # cache every Go job restores only grows.
+      # cache every Go job restores only grows. Mirror Go's trimSubdir so
+      # executable cache directories (`<hash>-d/<exe>`) are evaluated by their
+      # entry dir mtime rather than deleting inner executables.
       - name: Drop build cache entries this run did not use
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: |
           du -sh ~/.cache/go-build
-          find ~/.cache/go-build -mindepth 2 -type f ! -newer "$RUNNER_TEMP/go-cache-restored" -delete
+          find ~/.cache/go-build -mindepth 2 -maxdepth 2 \( -name '*-a' -o -name '*-d' \) ! -newer "$RUNNER_TEMP/go-cache-restored" -exec rm -rf {} +
           du -sh ~/.cache/go-build
 
       - name: Save Go build cache
@@ -278,45 +396,66 @@ jobs:
           key: go-ci-${{ github.sha }}
 
       - name: Prune superseded Go caches
-        # Only the Go cache families this job writes (go-ci-*, go-mod-*)
-        # and the setup-go-* entries setup-go-c8s used to write; never
-        # touches other caches. Cache entries are scoped per ref, so a
-        # go-mod-* saved on a PR branch is a duplicate of main's: keep one
-        # entry per family, the current key on main.
+        # Only the CI cache families this workflow manages (go-ci-*, go-mod-*,
+        # setup-go-*, controller-gen-*, golangci-lint-archive-*, golangci-lint-2.*,
+        # codeql-overlay-base-*); never touches image/tools/gate/coverage caches.
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
           CURRENT_CI: go-ci-${{ github.sha }}
           CURRENT_MOD: go-mod-${{ hashFiles('**/go.sum') }}
+          CURRENT_GOLANGCI_ARCHIVE: golangci-lint-archive-${{ env.GOLANGCI_LINT_VERSION }}-${{ env.GOLANGCI_LINT_SHA256 }}
           REPO: ${{ github.repository }}
         run: |
-          for prefix in go-ci- go-mod- setup-go-; do
+          set -euo pipefail
+          delete_ids() {
+            while read -r id; do
+              [[ "$id" =~ ^[0-9]+$ ]] || continue
+              gh api -X DELETE "repos/$REPO/actions/caches/$id" || true
+            done
+          }
+
+          for prefix in go-ci- go-mod- setup-go- controller-gen-; do
             gh api --paginate "repos/$REPO/actions/caches?key=$prefix&per_page=100" \
               --jq '.actions_caches[]|"\(.id) \(.key) \(.ref)"'
           done |
             awk -v ci="$CURRENT_CI" -v mod="$CURRENT_MOD" \
               '!(($2 == ci || $2 == mod) && $3 == "refs/heads/main") {print $1}' |
-            while read -r id; do
-              gh api -X DELETE "repos/$REPO/actions/caches/$id" || true
-            done
+            delete_ids
+
+          # Keep only the active pinned golangci-lint archive (preferring main).
+          gh api --paginate "repos/$REPO/actions/caches?key=golangci-lint-archive-&per_page=100" |
+            jq -s -r --arg cur "$CURRENT_GOLANGCI_ARCHIVE" '
+              [.[].actions_caches[]] |
+              ([.[] | select(.key == $cur)] | sort_by([(.ref == "refs/heads/main"), .created_at]) | reverse | .[0].id) as $keep |
+              .[] | select(.id != $keep) | .id
+            ' | delete_ids
+
+          # Keep the newest 2 entries for rotating linter and CodeQL caches.
+          for prefix in "golangci-lint-${GOLANGCI_LINT_VERSION%%.*}." codeql-overlay-base-; do
+            gh api --paginate "repos/$REPO/actions/caches?key=$prefix&per_page=100" |
+              jq -s -r '[.[].actions_caches[]] | sort_by(.created_at) | reverse | .[2:][].id' |
+              delete_ids
+          done
 
   gate-build-cache:
     name: Gate build cache
-    # Seeds the build cache the image repro gate restores for `make
-    # build-c8s`. One entry per Go version and go.sum: the dependencies are
-    # most of the compile, and our own packages drifting between go.sum
-    # changes costs seconds. Built cold, so stale objects never carry over.
+    # Seeds the immutable per-go.sum build caches: go-gate-build-* (linux/amd64
+    # for make build-c8s, lint, coverage, mutation, docker and repro-gate) and
+    # go-darwin-build-* (darwin/arm64 for Build macOS CLI). Built cold, so stale
+    # objects never carry over.
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      # Deletes superseded go-gate-build-* entries.
+      # Deletes superseded go-gate-build-* and go-darwin-build-* entries.
       actions: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
+      # Compute gate/darwin cache keys only; restores are managed below.
       - id: go
         uses: ./.github/actions/setup-go-c8s
         with:
@@ -330,10 +469,17 @@ jobs:
           key: ${{ steps.go.outputs.gate-build-cache-key }}
           lookup-only: true
 
+      - id: lookup-darwin
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/go-darwin-build
+          key: ${{ steps.go.outputs.darwin-build-cache-key }}
+          lookup-only: true
+
       # Modules only: they are verified against go.sum, while the build
-      # cache stays cold.
+      # caches stay cold.
       - name: Restore Go modules
-        if: steps.lookup.outputs.cache-hit != 'true'
+        if: steps.lookup.outputs.cache-hit != 'true' || steps.lookup-darwin.outputs.cache-hit != 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/go/pkg/mod
@@ -363,13 +509,84 @@ jobs:
               gh api -X DELETE "repos/$REPO/actions/caches/$id" || true
             done
 
+      - name: Seed darwin build cache
+        if: steps.lookup-darwin.outputs.cache-hit != 'true'
+        env:
+          GOCACHE: ${{ runner.temp }}/go-darwin-build
+          CGO_ENABLED: "0"
+          GOFLAGS: -trimpath
+          GOOS: darwin
+          GOARCH: arm64
+        run: go build -o /tmp/c8s-darwin ./cmd/c8s
+
+      - if: steps.lookup-darwin.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/go-darwin-build
+          key: ${{ steps.go.outputs.darwin-build-cache-key }}
+
+      - name: Prune superseded darwin build caches
+        if: steps.lookup-darwin.outputs.cache-hit != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CURRENT: ${{ steps.go.outputs.darwin-build-cache-key }}
+          REPO: ${{ github.repository }}
+        run: |
+          gh api --paginate "repos/$REPO/actions/caches?key=go-darwin-build-&per_page=100" \
+            --jq '.actions_caches[] | select(.key != env.CURRENT) | .id' |
+            while read -r id; do
+              gh api -X DELETE "repos/$REPO/actions/caches/$id" || true
+            done
+
+      # Seed tool caches on main pushes even when queue-passed skips lint and
+      # integration-cluster, so pinned version bumps populate immediately.
+      - name: Check golangci-lint archive cache
+        id: lookup-golangci
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/c8s-tools/golangci-lint-archive
+          key: golangci-lint-archive-${{ env.GOLANGCI_LINT_VERSION }}-${{ env.GOLANGCI_LINT_SHA256 }}
+          lookup-only: true
+
+      - name: Fetch golangci-lint archive for cache seed
+        if: steps.lookup-golangci.outputs.cache-hit != 'true'
+        env:
+          VERSION: ${{ env.GOLANGCI_LINT_VERSION }}
+          SHA256: ${{ env.GOLANGCI_LINT_SHA256 }}
+        run: |
+          set -euo pipefail
+          tmp="$RUNNER_TEMP/golangci-lint-$VERSION-linux-amd64.tar.gz"
+          .github/scripts/fetch-release.sh golangci/golangci-lint "v$VERSION" "golangci-lint-$VERSION-linux-amd64.tar.gz" "$tmp"
+          echo "$SHA256  $tmp" | sha256sum -c -
+          mkdir -p "$HOME/.cache/c8s-tools/golangci-lint-archive"
+          mv -f "$tmp" "$HOME/.cache/c8s-tools/golangci-lint-archive/golangci-lint-$VERSION-linux-amd64.tar.gz"
+
+      - name: Save golangci-lint archive cache
+        if: steps.lookup-golangci.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/c8s-tools/golangci-lint-archive
+          key: ${{ steps.lookup-golangci.outputs.cache-primary-key }}
+
+      - name: Check kind binary cache
+        id: lookup-kind
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/c8s-tools/kind
+          key: kind-v0.33.0-aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d-${{ runner.os }}-${{ runner.arch }}
+          lookup-only: true
+
+      - name: Seed kind binary cache
+        if: steps.lookup-kind.outputs.cache-hit != 'true'
+        uses: ./.github/actions/setup-kind-harness
+
   integration:
     name: Integration
     runs-on: ubuntu-latest
     needs: changes
     # Main's merge queue runs it instead of PRs into main: it still blocks the
     # merge, without slowing every PR push.
-    if: needs.changes.outputs.relevant == 'true' && needs.changes.outputs.passed != 'true' && (github.event_name != 'pull_request' || github.base_ref != 'main')
+    if: needs.changes.outputs.integration == 'true' && needs.changes.outputs.passed != 'true' && (github.event_name != 'pull_request' || github.base_ref != 'main')
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -388,7 +605,7 @@ jobs:
     needs: changes
     # Main's merge queue runs it instead of PRs into main: it still blocks the
     # merge, without slowing every PR push.
-    if: needs.changes.outputs.relevant == 'true' && needs.changes.outputs.passed != 'true' && (github.event_name != 'pull_request' || github.base_ref != 'main')
+    if: needs.changes.outputs.integration_cluster == 'true' && needs.changes.outputs.passed != 'true' && (github.event_name != 'pull_request' || github.base_ref != 'main')
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -411,35 +628,105 @@ jobs:
     # merge, without slowing every PR push.
     # A push still runs it: it records the baseline pull requests compare against.
     if: needs.changes.outputs.relevant == 'true' && (needs.changes.outputs.passed != 'true' || github.event_name == 'push') && (github.event_name != 'pull_request' || github.base_ref != 'main')
+    permissions:
+      contents: read
+      # Reads verified merge_group pass artifacts to seed main's coverage baseline.
+      actions: read
+    outputs:
+      total: ${{ steps.enforce.outputs.head }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # When a merge_group run already measured and passed this exact tree,
+      # reuse its verified coverage total to seed main's baseline in seconds.
+      # Any missing/unverified artifact falls back to full measurement below.
+      - name: Seed baseline total from verified merge_group run
+        id: queue-baseline
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.changes.outputs.passed == 'true' && needs.changes.outputs.record != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RECORD: ${{ needs.changes.outputs.record }}
+        run: |
+          set -euo pipefail
+          seeded=false
+          if [[ "$RECORD" =~ ^ci-passed-([0-9a-f]{40})-([0-9a-f]{40})$ ]]; then
+            tree="${BASH_REMATCH[1]}"
+            workflow=${GITHUB_WORKFLOW_REF#"$REPO/"}
+            workflow=${workflow%%@*}
+            tmp=$(mktemp -d)
+            trap 'rm -rf -- "$tmp"' EXIT
+            if entries=$(gh api "repos/$REPO/actions/artifacts?name=$RECORD&per_page=100" \
+              --jq '.artifacts[] | select(.expired | not) | "\(.id) \(.workflow_run.id)"'); then
+              while read -r artifact_id run_id; do
+                [[ "$artifact_id" =~ ^[0-9]+$ && "$run_id" =~ ^[0-9]+$ ]] || continue
+                head_sha=$(gh api "repos/$REPO/actions/runs/$run_id" |
+                  jq -er --arg wf "$workflow" '
+                    select(
+                      .event == "merge_group" and
+                      .path == $wf and
+                      .conclusion == "success" and
+                      ((.head_branch // "") | startswith("gh-readonly-queue/"))
+                    ) | .head_sha
+                  ') || continue
+                [[ "$head_sha" =~ ^[0-9a-f]{40}$ ]] || continue
+                run_tree=$(gh api "repos/$REPO/git/commits/$head_sha" --jq .tree.sha) || continue
+                [[ "$run_tree" == "$tree" ]] || continue
+                gh api "repos/$REPO/actions/artifacts/$artifact_id/zip" > "$tmp/artifact.zip" || continue
+                total=$(unzip -p "$tmp/artifact.zip" coverage-total.txt 2>/dev/null | tr -d '\r\n' || true)
+                if [[ "$total" =~ ^[0-9]{1,3}\.[0-9]{2}$ ]] && awk -v t="$total" 'BEGIN { exit !(t >= 0 && t <= 100) }'; then
+                  printf '%s\n' "$total" > base-total.txt
+                  echo "seeded baseline total ${total}% from verified merge_group run $run_id"
+                  seeded=true
+                  break
+                fi
+              done <<<"$entries"
+            fi
+          fi
+          if [ "$seeded" != true ]; then
+            echo "::notice::no verified merge_group coverage total found; measuring coverage"
+          fi
+          echo "seeded=$seeded" >> "$GITHUB_OUTPUT"
 
-      - uses: ./.github/actions/setup-go-c8s
+      - if: steps.queue-baseline.outputs.seeded != 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - if: steps.queue-baseline.outputs.seeded != 'true'
+        uses: ./.github/actions/setup-go-c8s
         with:
-          build-cache: none
+          build-cache: gate
 
-      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+      - if: steps.queue-baseline.outputs.seeded != 'true'
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
           version: v3.14.4
 
-      - name: Measure coverage
-        run: ./scripts/coverage-gate.sh run head.out
-
-      # Verity provenance depends on real kernel ioctls, dm-verity tables and
-      # inode bind mounts. Include these tests in the measured profile rather
-      # than skipping their successful paths on the runner's writable root.
-      - name: Install kernel verity test tools
+      # Install nftables, erofs-utils, iptables and verity tools before ordinary
+      # coverage so volume-build, ruleset and verity tests execute instead of
+      # silently skipping.
+      - name: Install coverage and kernel verity test tools
+        if: steps.queue-baseline.outputs.seeded != 'true'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends cryptsetup-bin e2fsprogs
+          sudo apt-get install -y --no-install-recommends cryptsetup-bin e2fsprogs erofs-utils iptables nftables
+
+      - name: Measure coverage
+        if: steps.queue-baseline.outputs.seeded != 'true'
+        env:
+          # Match go-gate-build's flags to reuse compiled third-party deps.
+          CGO_ENABLED: "0"
+          GOFLAGS: -trimpath
+        run: ./scripts/coverage-gate.sh run head.out
 
       - name: Measure kernel verity coverage
+        if: steps.queue-baseline.outputs.seeded != 'true'
+        env:
+          CGO_ENABLED: "0"
+          GOFLAGS: -trimpath
         run: ./scripts/coverage-gate.sh kernel head.out
 
       # On pushes to main, cache the total so PRs against this commit can
       # compare without re-running the whole suite on the base branch.
       - name: Record baseline total
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.queue-baseline.outputs.seeded != 'true'
         run: ./scripts/coverage-gate.sh total head.out | tee base-total.txt
 
       - name: Cache baseline total
@@ -447,9 +734,9 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: base-total.txt
-          # v4 includes real kernel verity execution as well as ordinary Go
-          # execution, with the same head-script procedure used for the base.
-          key: coverage-total-v4-${{ github.sha }}
+          # v5 installs nftables, erofs-utils, iptables and verity tools before
+          # ordinary coverage so those tests run in both head and base profiles.
+          key: coverage-total-v5-${{ github.sha }}
 
       - name: Restore baseline total
         if: env.BASE_SHA != ''
@@ -457,7 +744,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: base-total.txt
-          key: coverage-total-v4-${{ env.BASE_SHA }}
+          key: coverage-total-v5-${{ env.BASE_SHA }}
 
       # Fallback when the base commit's total is not cached (e.g. cache
       # evicted, or main's coverage run predates this workflow).
@@ -471,15 +758,20 @@ jobs:
       - name: Measure base coverage
         if: env.BASE_SHA != '' && steps.baseline.outputs.cache-hit != 'true'
         working-directory: base
+        env:
+          CGO_ENABLED: "0"
+          GOFLAGS: -trimpath
         run: |
           ../scripts/coverage-gate.sh run base.out
           ../scripts/coverage-gate.sh kernel base.out
           ../scripts/coverage-gate.sh total base.out > ../base-total.txt
 
       - name: Enforce non-decreasing total coverage
+        id: enforce
         if: env.BASE_SHA != ''
         run: |
           head=$(./scripts/coverage-gate.sh total head.out)
+          echo "head=$head" >> "$GITHUB_OUTPUT"
           base=$(cat base-total.txt)
           echo "total coverage: base=${base}% head=${head}%"
           # Tests exercising retries, timeouts and concurrent paths cover
@@ -564,9 +856,9 @@ jobs:
 
       - uses: ./.github/actions/setup-go-c8s
         with:
-          build-cache: none
+          build-cache: gate
 
-      # The initial coverage pass runs the full suite, incl. helmchart tests.
+      # Changed packages such as cmd/c8s and internal/webhook invoke helm in tests.
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
           version: v3.14.4
@@ -575,6 +867,9 @@ jobs:
         id: mutation
         env:
           BASE_REF: ${{ github.base_ref }}
+          # Match go-gate-build's compile flags so gremlins reuses cached deps.
+          CGO_ENABLED: "0"
+          GOFLAGS: -trimpath
         run: |
           # Leave time for reporting and cleanup before the 36-minute job limit.
           status=0
@@ -609,6 +904,10 @@ jobs:
             const fs = require('fs');
             const marker = '<!-- c8s-mutation-report -->';
             const pr = context.payload.pull_request;
+            if (pr.locked) {
+              core.notice('PR conversation is locked; skipping mutation comment.');
+              return;
+            }
             const comments = await github.paginate(github.rest.issues.listComments, {
               ...context.repo, issue_number: pr.number, per_page: 100,
             });
@@ -627,10 +926,18 @@ jobs:
               '',
               `<sub>On ${pr.head.sha.slice(0, 7)}, [run](${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId})</sub>`,
             ].join('\n');
-            if (prev) {
-              await github.rest.issues.updateComment({...context.repo, comment_id: prev.id, body});
-            } else {
-              await github.rest.issues.createComment({...context.repo, issue_number: pr.number, body});
+            try {
+              if (prev) {
+                await github.rest.issues.updateComment({...context.repo, comment_id: prev.id, body});
+              } else {
+                await github.rest.issues.createComment({...context.repo, issue_number: pr.number, body});
+              }
+            } catch (err) {
+              if (err && err.status === 403) {
+                core.notice(`Unable to comment on PR #${pr.number} (HTTP 403): ${err.message}`);
+                return;
+              }
+              throw err;
             }
 
       # The whole report, whatever the step summary and the comment can hold.
@@ -665,14 +972,20 @@ jobs:
         if: github.event_name == 'merge_group' && needs.changes.outputs.record != '' && needs.changes.outputs.passed != 'true'
         env:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: echo "$RUN_URL" >queue-passed.txt
+          COVERAGE_TOTAL: ${{ needs.coverage.outputs.total }}
+        run: |
+          mkdir -p queue-passed
+          echo "$RUN_URL" > queue-passed/queue-passed.txt
+          if [[ "$COVERAGE_TOTAL" =~ ^[0-9]{1,3}\.[0-9]{2}$ ]]; then
+            echo "$COVERAGE_TOTAL" > queue-passed/coverage-total.txt
+          fi
 
       - name: Upload the pass record
         if: github.event_name == 'merge_group' && needs.changes.outputs.record != '' && needs.changes.outputs.passed != 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ needs.changes.outputs.record }}
-          path: queue-passed.txt
+          path: queue-passed
           if-no-files-found: error
           # Requeues happen within days; a later pass uploads it again.
           retention-days: 7

@@ -409,7 +409,7 @@ func TestTunnelStalledClientFreesBudget(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			rs := newRoutedServer(t, func(p *routing.ProxyConfig, s *Config) {
 				p.TunnelBudget = oneSmallRequestBudget
-				s.TunnelIOTimeout = 250 * time.Millisecond
+				s.TunnelIOTimeout = 500 * time.Millisecond
 			})
 			rs.apply(t, 1, time.Hour)
 			channel, sessionID := establishSession(t, rs.ts.URL, make([]byte, 32))

@@ -54,6 +54,7 @@ var otherSubcommandArgvs = [][]string{
 // the cluster integration lane renders), and that no other subcommand of those
 // images takes a role.
 func TestChartBaseGrantsInjectedRoles(t *testing.T) {
+	t.Parallel()
 	cases := map[string][]string{
 		"derived component digests": {
 			"--set-string", "armtlsMesh.image.digest=" + roleMeshDigest,
@@ -69,6 +70,7 @@ func TestChartBaseGrantsInjectedRoles(t *testing.T) {
 	}
 	for name, args := range cases {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			out, err := helmTemplate(t, args...)
 			if err != nil {
 				t.Fatalf("helm template: %v\n%s", err, out)
@@ -192,6 +194,7 @@ var routerPodRoles = map[string]string{
 // bootstrapAllowlist entry labelled the way the cluster lane's store scan
 // writes it.
 func TestChartBaseGrantsTheRouterPodItsRoles(t *testing.T) {
+	t.Parallel()
 	// The router pod's own containers hold the same roles, and the chart
 	// renders that pod itself. Its nginx comes from Docker Hub, which an image
 	// reference may name explicitly, so the lane's floor labels the front
@@ -224,11 +227,12 @@ func TestChartBaseGrantsTheRouterPodItsRoles(t *testing.T) {
 	operatorKeysArgs = append(operatorKeysArgs, floorArgs...)
 	cases := map[string][]string{
 		"derived component digests": digestArgs,
-		"bootstrap floor digests":   append(digestArgs, floorArgs...),
+		"bootstrap floor digests":   slices.Concat(digestArgs, floorArgs),
 		"pinned operator keys":      operatorKeysArgs,
 	}
 	for name, args := range cases {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			out, err := helmTemplate(t, args...)
 			if err != nil {
 				t.Fatalf("helm template: %v\n%s", err, out)

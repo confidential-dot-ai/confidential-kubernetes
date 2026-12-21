@@ -13,8 +13,16 @@ WORKDIR="$(mktemp -d)"
 COMPOSE_CMD="docker compose"
 
 cleanup() {
+    local jobs_left
+    jobs_left="$(jobs -pr)"
+    if [ -n "$jobs_left" ]; then
+        # shellcheck disable=SC2086
+        kill $jobs_left 2>/dev/null || true
+        # shellcheck disable=SC2086
+        wait $jobs_left 2>/dev/null || true
+    fi
     echo "--- Cleaning up ---"
-    $COMPOSE_CMD down -v --remove-orphans 2>/dev/null || true
+    $COMPOSE_CMD down -v --remove-orphans -t 1 2>/dev/null || true
     rm -rf "$WORKDIR"
 }
 trap cleanup EXIT
@@ -26,7 +34,7 @@ fail() {
 }
 
 # Hard prerequisites: a missing tool fails the run.
-for tool in docker make openssl curl jq; do
+for tool in docker make go openssl curl jq; do
     command -v "$tool" >/dev/null 2>&1 || { echo "FAIL: $tool not available" >&2; exit 1; }
 done
 docker compose version >/dev/null 2>&1 || { echo "FAIL: docker compose (v2) not available" >&2; exit 1; }
@@ -45,12 +53,27 @@ jq -Rs --arg measurement "$MOCK_MEASUREMENT" \
     < "$TA_CONFIG" > "$TA_PIN"
 export TA_HOST_DATA TA_PIN
 
-echo "=== Building get-cert binary ==="
-make -C "$REPO_ROOT" build-c8s
+echo "=== Building get-cert and mock binaries ==="
+DOCKER_ARCH="$(docker version --format '{{.Server.Arch}}')"
+mkdir -p "$REPO_ROOT/build"
+# Clean slate: a reused tls-certs volume pairs a stale leaf with a fresh CA.
+$COMPOSE_CMD down -v --remove-orphans -t 1 2>/dev/null || true
+# Pre-pull the shared nginx image in parallel with the host Go builds.
+$COMPOSE_CMD pull --quiet backend >/dev/null 2>&1 &
+PULL_PID=$!
+BUILD_PIDS=()
+GOOS=linux GOARCH="$DOCKER_ARCH" make -C "$REPO_ROOT" build-c8s & BUILD_PIDS+=($!)
+CGO_ENABLED=0 GOOS=linux GOARCH="$DOCKER_ARCH" go build -C "$REPO_ROOT/test/mock-attestation" -trimpath -ldflags="-s -w" -o "$REPO_ROOT/build/mock-attestation" . & BUILD_PIDS+=($!)
+CGO_ENABLED=0 GOOS=linux GOARCH="$DOCKER_ARCH" go build -C "$REPO_ROOT/test/mock-inventory"   -trimpath -ldflags="-s -w" -o "$REPO_ROOT/build/mock-inventory"   . & BUILD_PIDS+=($!)
+CGO_ENABLED=0 GOOS=linux GOARCH="$DOCKER_ARCH" go build -C "$REPO_ROOT/test/mock-ta"          -trimpath -ldflags="-s -w" -o "$REPO_ROOT/build/mock-ta"          . & BUILD_PIDS+=($!)
+build_failed=0
+for pid in "${BUILD_PIDS[@]}"; do
+    wait "$pid" || build_failed=1
+done
+wait "$PULL_PID" || true
+[ "$build_failed" -eq 0 ] || fail "binary build failed"
 
 echo "=== Building and starting services ==="
-# Clean slate: a reused tls-certs volume pairs a stale leaf with a fresh CA.
-$COMPOSE_CMD down -v --remove-orphans 2>/dev/null || true
 $COMPOSE_CMD build || fail "image build failed"
 $COMPOSE_CMD up -d || fail "services did not start"
 
@@ -68,12 +91,12 @@ echo "=== Verifying TLS endpoint ==="
 
 # Wait for nginx to be ready (it depends on get-cert completing).
 ready=0
-for _ in $(seq 1 30); do
+for _ in $(seq 1 150); do
     if "${CURL[@]}" "$LB/healthz" >/dev/null 2>&1; then
         ready=1
         break
     fi
-    sleep 1
+    sleep 0.2
 done
 [ "$ready" -eq 1 ] || fail "nginx did not become ready in time"
 

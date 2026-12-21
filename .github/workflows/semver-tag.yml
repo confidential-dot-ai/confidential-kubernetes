@@ -138,8 +138,12 @@ jobs:
           TARGET_SHA: ${{ inputs.target-sha }}
         run: .github/scripts/calculate-release-version.sh
 
+  # One job builds every release image: every image ships the same
+  # version-stamped build/c8s binary, so building once with go-gate-build and
+  # overlapping grype db update eliminates 6 redundant compiles, 6 redundant VM
+  # boots, and 6 redundant vulnerability DB downloads.
   images:
-    name: Build release image (${{ matrix.binary }})
+    name: Build release images
     needs: calculate
     if: needs.calculate.outputs.publish == 'true'
     runs-on: ubuntu-latest
@@ -147,9 +151,6 @@ jobs:
     permissions:
       contents: read
       packages: write
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(needs.calculate.outputs.image-matrix) }}
     steps:
       - name: Checkout release source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -157,16 +158,13 @@ jobs:
           persist-credentials: false
           ref: ${{ inputs.target-sha }}
 
+      # make build-c8s uses -trimpath and CGO_ENABLED=0, matching go-gate-build.
       - uses: ./.github/actions/setup-go-c8s
+        with:
+          build-cache: gate
 
-      # Rebuild every release image instead of trusting a mutable :main alias.
-      # This preserves the old tag-triggered release integrity while avoiding a
-      # second workflow run. VERSION stamps the SemVer into the c8s binary even
-      # though the Git tag is reserved only after all staging builds succeed.
-      - name: Build release binary
-        env:
-          RELEASE_TAG: ${{ needs.calculate.outputs.tag }}
-        run: make build-c8s VERSION="$RELEASE_TAG"
+      - id: grype
+        uses: ./.github/actions/setup-grype
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@594f3bf4285d9ea8dc53c9a0c9c4092420091003 # v4.4.0
@@ -183,112 +181,224 @@ jobs:
         with:
           version: ${{ env.ORAS_VERSION }}
 
-      # Preserve a completed staging build across retries. Rebuilding it after
-      # an upstream base image moves could produce a different digest and make
-      # an otherwise repairable partial release impossible to finish.
-      - name: Inspect commit-scoped staging image
-        id: staging
+      # Rebuild every release image instead of trusting a mutable :main alias,
+      # preserving completed commit-scoped staging builds across retries so an
+      # upstream base move cannot strand a partial release. VERSION stamps the
+      # SemVer into the c8s binary before the Git tag is reserved.
+      - name: Build, push, validate, and scan release images
         env:
-          IMAGE: ${{ matrix.image }}
+          GRYPE_BIN: ${{ steps.grype.outputs.grype }}
+          MATRIX: ${{ needs.calculate.outputs.image-matrix }}
+          RELEASE_TAG: ${{ needs.calculate.outputs.tag }}
           TARGET_SHA: ${{ inputs.target-sha }}
+          VERSION: ${{ needs.calculate.outputs.version }}
         run: |
           set -euo pipefail
+          [ -x "$GRYPE_BIN" ] || { echo "::error::setup-grype left no executable grype binary"; exit 1; }
+
+          binaries=()
+          images=()
+          dockerfiles=()
+          while IFS=$'\t' read -r binary image dockerfile; do
+            binaries+=("$binary")
+            images+=("$image")
+            dockerfiles+=("$dockerfile")
+          done < <(jq -er '.include[] | [.binary, .image, .dockerfile] | @tsv' <<<"$MATRIX")
+          [ "${#binaries[@]}" -gt 0 ] || { echo "::error::release image matrix is empty"; exit 1; }
 
           staging_tag="release-$TARGET_SHA"
-          repo_tags="$(oras repo tags "$IMAGE")"
-          if grep -Fxq -- "$staging_tag" <<< "$repo_tags"; then
-            digest="$(oras resolve "$IMAGE:$staging_tag")"
-            [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
-            echo "reusing $IMAGE:$staging_tag at $digest"
-            echo "exists=true" >> "$GITHUB_OUTPUT"
-            echo "digest=$digest" >> "$GITHUB_OUTPUT"
-          else
-            echo "exists=false" >> "$GITHUB_OUTPUT"
+          builder="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT"
+          logdir=$(mktemp -d)
+          grype_pid=""
+          cleanup() {
+            if [ -n "$grype_pid" ]; then
+              kill "$grype_pid" 2>/dev/null || true
+            fi
+            rm -rf "$logdir"
+          }
+          trap cleanup EXIT
+
+          # Warm the vulnerability DB in the background while inspecting,
+          # building, and pushing so all 7 scans read it without racing.
+          "$GRYPE_BIN" db update </dev/null >"$logdir/grype-db.log" 2>&1 &
+          grype_pid=$!
+
+          # Inspect commit-scoped staging tags in parallel to reuse completed
+          # builds across retries.
+          inspect_pids=()
+          for i in "${!binaries[@]}"; do
+            binary="${binaries[$i]}"
+            image="${images[$i]}"
+            (
+              repo_tags="$(oras repo tags "$image")"
+              if grep -Fxq -- "$staging_tag" <<< "$repo_tags"; then
+                digest="$(oras resolve "$image:$staging_tag")"
+                [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+                echo "reusing $image:$staging_tag at $digest"
+                printf '%s\n' "$digest" >"$logdir/$binary.digest"
+              else
+                echo "staging tag $image:$staging_tag absent; will build"
+              fi
+            ) >"$logdir/$binary.inspect.log" 2>&1 &
+            inspect_pids+=("$!")
+          done
+          inspect_failed=""
+          for i in "${!binaries[@]}"; do
+            binary="${binaries[$i]}"
+            if ! wait "${inspect_pids[$i]}"; then
+              inspect_failed="$inspect_failed $binary"
+            fi
+            echo "::group::Inspect $binary"
+            cat "$logdir/$binary.inspect.log"
+            echo "::endgroup::"
+          done
+          [ -z "$inspect_failed" ] || { echo "::error::staging inspect failed:$inspect_failed"; exit 1; }
+
+          to_build=()
+          for i in "${!binaries[@]}"; do
+            if [ ! -f "$logdir/${binaries[$i]}.digest" ]; then
+              to_build+=("$i")
+            fi
+          done
+
+          if [ "${#to_build[@]}" -gt 0 ]; then
+            echo "::group::Build release binary"
+            make build-c8s VERSION="$RELEASE_TAG"
+            echo "::endgroup::"
+
+            build_pids=()
+            for idx in "${to_build[@]}"; do
+              binary="${binaries[$idx]}"
+              image="${images[$idx]}"
+              dockerfile="${dockerfiles[$idx]}"
+              (
+                # Check the Kata attester before the staging tag exists, so a
+                # retry never reuses an image whose attester does not load.
+                if [ "$binary" = ta-kata ]; then
+                  if ! docker buildx build --load \
+                    --file "$dockerfile" \
+                    --tag "$image:load-check" \
+                    --cache-from "type=registry,ref=$image:main" \
+                    . </dev/null; then
+                    echo "$binary" >"$logdir/$binary.fail"
+                    exit 1
+                  fi
+                  if ! docker run --rm --entrypoint /attestation-api "$image:load-check" --help </dev/null >/dev/null; then
+                    echo "$binary(load)" >"$logdir/$binary.fail"
+                    exit 1
+                  fi
+                fi
+                # The apt layers come from the :main image CI built and scanned;
+                # see docker.yml.
+                if ! docker buildx build --push \
+                  --file "$dockerfile" \
+                  --tag "$image:$staging_tag" \
+                  --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+                  --label "org.opencontainers.image.revision=$TARGET_SHA" \
+                  --label "org.opencontainers.image.version=$VERSION" \
+                  --cache-from "type=registry,ref=$image:main" \
+                  --attest "type=provenance,mode=max,builder-id=$builder" \
+                  --metadata-file "$logdir/$binary.meta.json" \
+                  . </dev/null; then
+                  echo "$binary" >"$logdir/$binary.fail"
+                  exit 1
+                fi
+                digest="$(jq -er '."containerimage.digest"' "$logdir/$binary.meta.json")"
+                [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+                printf '%s\n' "$digest" >"$logdir/$binary.digest"
+              ) >"$logdir/$binary.build.log" 2>&1 &
+              build_pids+=("$!")
+            done
+            build_failed=""
+            for j in "${!to_build[@]}"; do
+              idx="${to_build[$j]}"
+              binary="${binaries[$idx]}"
+              status=0
+              wait "${build_pids[$j]}" || status=$?
+              echo "::group::Build and push $binary"
+              cat "$logdir/$binary.build.log"
+              echo "::endgroup::"
+              if [ -f "$logdir/$binary.fail" ]; then
+                build_failed="$build_failed $(cat "$logdir/$binary.fail")"
+              elif [ "$status" -ne 0 ]; then
+                build_failed="$build_failed $binary"
+              fi
+            done
+            [ -z "$build_failed" ] || { echo "::error::release image build failed:$build_failed"; exit 1; }
           fi
 
-      # Checked before the staging tag exists, so a retry never reuses an
-      # image whose attester does not load. See docker.yml.
-      - name: Build the Kata image for its load check
-        if: matrix.binary == 'ta-kata' && steps.staging.outputs.exists != 'true'
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          file: ${{ matrix.dockerfile }}
-          load: true
-          tags: ${{ matrix.image }}:load-check
-          cache-from: type=registry,ref=${{ matrix.image }}:main
+          # Always load-check the staged Kata image itself, including when a
+          # retry reuses it without rebuilding.
+          kata_checked=false
+          for i in "${!binaries[@]}"; do
+            if [ "${binaries[$i]}" = ta-kata ]; then
+              kata_digest="$(cat "$logdir/ta-kata.digest")"
+              [[ "$kata_digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+              echo "::group::Load attestation API in staged ta-kata"
+              docker run --rm --entrypoint /attestation-api "${images[$i]}@$kata_digest" --help </dev/null >/dev/null
+              echo "::endgroup::"
+              kata_checked=true
+            fi
+          done
+          [ "$kata_checked" = true ] || { echo "::error::ta-kata missing from release image matrix"; exit 1; }
 
-      - name: Load the attestation API in the Kata image
-        if: matrix.binary == 'ta-kata' && steps.staging.outputs.exists != 'true'
-        env:
-          IMAGE: ${{ matrix.image }}:load-check
-        run: docker run --rm --entrypoint /attestation-api "$IMAGE" --help >/dev/null
-
-      - name: Build and push commit-scoped staging image
-        id: build
-        if: steps.staging.outputs.exists != 'true'
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          file: ${{ matrix.dockerfile }}
-          push: true
-          tags: ${{ matrix.image }}:release-${{ inputs.target-sha }}
-          labels: |
-            org.opencontainers.image.source=https://github.com/${{ github.repository }}
-            org.opencontainers.image.revision=${{ inputs.target-sha }}
-            org.opencontainers.image.version=${{ needs.calculate.outputs.version }}
-          # The apt layers come from the :main image CI built and scanned;
-          # see docker.yml.
-          cache-from: type=registry,ref=${{ matrix.image }}:main
-
-      # The staged image itself, which a retry reuses without building.
-      - name: Load the attestation API in the staged Kata image
-        if: matrix.binary == 'ta-kata'
-        env:
-          IMAGE: ${{ matrix.image }}
-          DIGEST: ${{ steps.build.outputs.digest || steps.staging.outputs.digest }}
-        run: docker run --rm --entrypoint /attestation-api "$IMAGE@$DIGEST" --help >/dev/null
-
-      # The chart job stamps the digest this leg pushed or reused.
-      - name: Validate and record commit-scoped staging image
-        env:
-          BINARY: ${{ matrix.binary }}
-          IMAGE: ${{ matrix.image }}
-          PUSHED_DIGEST: ${{ steps.build.outputs.digest || steps.staging.outputs.digest }}
-          TARGET_SHA: ${{ inputs.target-sha }}
-        run: |
-          set -euo pipefail
-
-          [[ "$PUSHED_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
-          test "$(oras resolve "$IMAGE:release-$TARGET_SHA")" = "$PUSHED_DIGEST"
+          # Validate and record every commit-scoped staging digest for the
+          # chart, seeds, and publish jobs.
           mkdir -p release-digest
-          printf '%s\t%s\n' "$IMAGE" "$PUSHED_DIGEST" > "release-digest/$BINARY.tsv"
+          for i in "${!binaries[@]}"; do
+            binary="${binaries[$i]}"
+            image="${images[$i]}"
+            digest="$(cat "$logdir/$binary.digest")"
+            [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+            test "$(oras resolve "$image:$staging_tag")" = "$digest"
+            printf '%s\t%s\n' "$image" "$digest" > "release-digest/$binary.tsv"
+          done
 
-      - name: Upload release image digest
+          grype_db_status=0
+          wait "$grype_pid" || grype_db_status=$?
+          grype_pid=""
+          echo "::group::Update Grype vulnerability DB"
+          cat "$logdir/grype-db.log"
+          echo "::endgroup::"
+          if [ "$grype_db_status" -ne 0 ]; then
+            echo "::error::grype db update failed (exit $grype_db_status)"
+            exit 1
+          fi
+
+          scan_pids=()
+          for i in "${!binaries[@]}"; do
+            binary="${binaries[$i]}"
+            image="${images[$i]}"
+            GRYPE_DB_AUTO_UPDATE=false "$GRYPE_BIN" "$image:$staging_tag" \
+              --output sarif --file "$logdir/$binary.sarif" </dev/null \
+              >"$logdir/$binary.scan.log" 2>&1 &
+            scan_pids+=("$!")
+          done
+          scan_failed=""
+          for i in "${!binaries[@]}"; do
+            binary="${binaries[$i]}"
+            if ! wait "${scan_pids[$i]}" || [ ! -s "$logdir/$binary.sarif" ]; then
+              scan_failed="$scan_failed $binary"
+            fi
+            echo "::group::Scan $binary"
+            cat "$logdir/$binary.scan.log"
+            if [ -s "$logdir/$binary.sarif" ]; then
+              cat "$logdir/$binary.sarif"
+            fi
+            echo "::endgroup::"
+          done
+          [ -z "$scan_failed" ] || { echo "::error::release image scan failed:$scan_failed"; exit 1; }
+
+      # Named release-digest-all-<sha> to match downstream chart/seeds/publish
+      # download-artifact pattern `release-digest-*-<sha>`.
+      - name: Upload release image digests
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: release-digest-${{ matrix.binary }}-${{ inputs.target-sha }}
-          path: release-digest/${{ matrix.binary }}.tsv
+          name: release-digest-all-${{ inputs.target-sha }}
+          path: release-digest/*.tsv
           if-no-files-found: error
           retention-days: 1
-
-      - uses: ./.github/actions/setup-grype
-
-      - name: Scan release image
-        id: container-scan
-        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
-        with:
-          image: ${{ matrix.image }}:release-${{ inputs.target-sha }}
-          fail-build: false
-
-      - name: Inspect release image scan report
-        env:
-          SARIF_REPORT: ${{ steps.container-scan.outputs.sarif }}
-        run: |
-          set -euo pipefail
-
-          test -s "$SARIF_REPORT"
-          cat "$SARIF_REPORT"
+          overwrite: true
 
   # The CLI binaries the release carries as assets. The sign job lists their
   # digests in the statement. The build is reproducible for a given toolchain;
@@ -310,7 +420,11 @@ jobs:
           persist-credentials: false
           ref: ${{ github.sha }}
 
+      # release-cli.sh builds with CGO_ENABLED=0 and -trimpath, so linux-amd64
+      # hits go-gate-build instead of downloading the -race go-ci cache.
       - uses: ./.github/actions/setup-go-c8s
+        with:
+          build-cache: gate
 
       # A first run builds with the Go patch setup-go-c8s installed. A re-run
       # builds with the toolchain of a binary the first run published, so it

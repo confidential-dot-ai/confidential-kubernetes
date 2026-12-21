@@ -422,8 +422,14 @@ func TestRenewLoopRenewsWhenTAMeshCAChanges(t *testing.T) {
 
 		creds := publishedCredentials(t, ca, time.Hour)
 		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
 		done := make(chan error, 1)
+		stopped := false
+		defer func() {
+			if !stopped {
+				cancel()
+				<-done
+			}
+		}()
 		go func() { done <- renewLoop(ctx, cfg, taClient, policyClient, creds) }()
 
 		// A matching CA: many watch ticks must pass without a renewal.
@@ -438,6 +444,7 @@ func TestRenewLoopRenewsWhenTAMeshCAChanges(t *testing.T) {
 		mu.Unlock()
 		waitForAttempts(t, attempts, 1)
 
+		stopped = true
 		cancel()
 		select {
 		case err := <-done:
@@ -557,8 +564,14 @@ func TestRenewLoopPicksUpNameWithinSeconds(t *testing.T) {
 		}
 		creds := publishedCredentials(t, ca, time.Hour)
 		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
 		done := make(chan error, 1)
+		stopped := false
+		defer func() {
+			if !stopped {
+				cancel()
+				<-done
+			}
+		}()
 		start := time.Now()
 		go func() {
 			done <- renewLoop(ctx, cfg, plaintextTAClient("http://127.0.0.1:1"), plaintextPolicyClient("http://127.0.0.1:1"), creds)
@@ -574,6 +587,7 @@ func TestRenewLoopPicksUpNameWithinSeconds(t *testing.T) {
 		if n := len(attempts()); n != 1 {
 			t.Fatalf("%d renewals after the leaf was named, want 1", n)
 		}
+		stopped = true
 		cancel()
 		if err := <-done; err != nil {
 			t.Fatalf("renewLoop returned %v, want nil on shutdown", err)
