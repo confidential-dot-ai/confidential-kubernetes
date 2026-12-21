@@ -229,7 +229,7 @@ jobs:
     name: Build & Test
     # As Lint's.
     runs-on: ${{ (github.event_name == 'push' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot')) && 'cloud-tdx' || 'ubuntu-26.04' }}
-    timeout-minutes: 45 # As Lint's, and ci-tee.yml's.
+    timeout-minutes: 45 # For Lint's reason; ci-tee.yml's limit for this job.
     needs: changes
     # A push still runs it: it saves the build cache the other runs restore.
     if: needs.changes.outputs.relevant == 'true' && (needs.changes.outputs.passed != 'true' || github.event_name == 'push')
