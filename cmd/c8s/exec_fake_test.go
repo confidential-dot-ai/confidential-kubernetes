@@ -134,7 +134,7 @@ func resetCLIState(t *testing.T) {
 		installWait, installForce                                                 bool
 		uninstallWait, uninstallHostSweep, uninstallHostSweepOnly, uninstallForce bool
 		uninstallDeleteCRDs, uninstallDeleteNamespace, installVolumes             bool
-		installOperatorKey, installRoutesOut                                      string
+		installOperatorKey, installRoutesOut, installTDXCollateralProfile         string
 		installRoutesMaxAge                                                       time.Duration
 		installTA                                                                 *taPin
 	}{
@@ -147,7 +147,7 @@ func resetCLIState(t *testing.T) {
 		installWait, installForce,
 		uninstallWait, uninstallHostSweep, uninstallHostSweepOnly, uninstallForce,
 		uninstallDeleteCRDs, uninstallDeleteNamespace, installVolumes,
-		installOperatorKey, installRoutesOut,
+		installOperatorKey, installRoutesOut, installTDXCollateralProfile,
 		installRoutesMaxAge,
 		installTA,
 	}
@@ -164,6 +164,7 @@ func resetCLIState(t *testing.T) {
 		installVolumes = saved.installVolumes
 		installOperatorKey, installRoutesOut, installRoutesMaxAge = saved.installOperatorKey, saved.installRoutesOut, saved.installRoutesMaxAge
 		installTA = saved.installTA
+		installTDXCollateralProfile = saved.installTDXCollateralProfile
 	})
 
 	installNamespace, installRelease = "c8s-system", "c8s"
@@ -175,6 +176,7 @@ func resetCLIState(t *testing.T) {
 	installUpstream, installWorkloadRefs = "", nil
 	installTAAddress, installTAPin, installSeedOut = "", "", ""
 	installTA = nil
+	installTDXCollateralProfile = ""
 	uninstallNamespace, uninstallRelease = "c8s-system", "c8s"
 	uninstallWait, uninstallHostSweep, uninstallHostSweepOnly = true, true, false
 	uninstallForce, uninstallDeleteCRDs, uninstallDeleteNamespace = false, false, false

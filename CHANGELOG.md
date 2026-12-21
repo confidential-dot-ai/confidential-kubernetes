@@ -9,6 +9,13 @@ changes from the commit history between their tags.
 
 ## [Unreleased]
 
+### Changed
+- **Breaking:** the CLI's Trust Authority and router connections require
+  Intel's current collateral to rate a TDX platform `UpToDate`, as `c8s verify`
+  does. A workstation that cannot reach Intel PCS passes
+  `--tdx-collateral-profile`, which `c8s install` now also takes
+  ([docs/verify.md](docs/verify.md#require-a-current-intel-tcb-on-tdx)).
+
 ### Fixed
 - After a plugin restart, which a containerd restart causes, the node's
   inventory refuses to report a pod that was already running, so that pod gets
