@@ -3,6 +3,7 @@
 package ta
 
 import (
+	"net"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -117,9 +118,12 @@ func NewCmd() *cobra.Command {
 }
 
 type config struct {
-	configPath          string
-	host                string
-	port                int
+	configPath string
+	host       string
+	port       int
+	// listener, when set, is served instead of host:port: tests open it
+	// before run, so no other process takes the port in between.
+	listener            net.Listener
 	logLevel            string
 	attestationApiURL   string
 	caCommonName        string

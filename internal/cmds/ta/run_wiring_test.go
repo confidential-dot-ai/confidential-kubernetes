@@ -231,7 +231,7 @@ func TestRun_ReadyzFollowsTheAttestationAPI(t *testing.T) {
 	}))
 	t.Cleanup(api.Close)
 	cfg := validRunConfig(t, api.URL)
-	cfg.port = freePort(t)
+	listenLocal(t, &cfg)
 	cfg.armtlsPlatform = "sev-snp"
 	base, client := startRunServer(t, cfg)
 	readyz := func() int {
