@@ -160,8 +160,11 @@ A store keeps the first bytes written under an entry's hash. One ConfigMap
 holds an entry of at most 1 MiB, less than the 2 MiB the chain allows one, and
 an entry carries its signed body in base64: with the Kubernetes store a policy
 entry takes an allowlist of about 750 KiB. A replica refuses a submitted
-entry its store cannot hold with HTTP 422, and the chain is unchanged; a
-genesis is not checked against the store, which a replica may not hold yet.
+entry its store cannot hold with HTTP 422, and the chain is unchanged. It
+takes a genesis without that check, because it may have no store yet, so keep
+a genesis within the limit: the store refuses a larger one when the replica
+writes it. A genesis's operator keys are checked when it is taken
+([Failures](#failures)).
 
 ### Public chain and mesh CA evidence
 
@@ -314,6 +317,7 @@ The clients that do this: get-cert, the sidecars, allowlist-proxy, ta-attest and
 Notes:
 - Pass either `--endpoints` or `--url`, not both. `--endpoints` lists every replica in slot order; a write goes through the first replica that serves. `--url` names one replica.
 - `genesis` and `resolve` act on every replica, so they take only `--endpoints` and refuse `--url`.
+- In `status`, `serving` is absent while the replica serves and otherwise gives the reason, a store it cannot read included. The replica reads no store to answer: it reports the last store read it finished. It starts one about every T/2 and waits out a slow one (`--ha-store-timeout`), so `serving` can trail the store by that timeout or more, after a new store credential too. `store_error` is that read's failure alone.
 - A set that a majority of the members' running builds are not in is refused without `--force` (U2).
 - `accept-image` and `raise-floor` re-read the chain and retry a write another write beat (409) for up to `--retry-for` (default 1m).
 - `c8s allowlist` and `c8s routes` write to a replica set as chain entries. A replica answers the old `PUT /allowlist` and `PUT /routes` with 409. `c8s secrets put` and `c8s secrets delete` write `secret` entries (see Secrets); `PUT /secrets` is checked like its `/ha` requests under the operator keys its chain names, from the genesis on.
@@ -478,13 +482,13 @@ After a `raise-floor`, a new worker needs a fresh worker document: an old one pi
 |---|---|
 | one replica (a minority) dies or is cut off | the others serve; a replacement at its endpoint joins by handoff and writes its member entry |
 | fewer than a majority reachable | every replica refuses (503 "unconfirmed") |
-| store unreachable | reads, issuance and writes refuse; no halt |
+| store unreachable, or no store credential yet | reads, issuance and writes refuse; no halt. The replica's status gives a reason under `serving` until a store read succeeds: a node confirms no head with it and keeps the pins it holds, and `verify-policy`, `observe-policy` and a write through `--endpoints` do not take it for a serving replica |
 | store wiped or rolled back | written forward from replica memory, the head moving every 64 entries so a re-seed cut short keeps its progress; after a failure the next attempt waits (250 ms, doubling to 10 s); no replica serves below what it holds |
 | store withholds from a minority | that replica adopts newer entries from its peers within about T and writes its store forward (a WARN, not a halt). It refuses a write (503) while a member's latest gossip names a head above the store head it read |
 | store withholds from a replica that takes writes before gossip reaches it | its write can take a seq the set already took: at most one write is done, the replicas that see both halt, `resolve`. The host can halt the set this way at any time |
 | store accepts two swaps at one seq | at most one of the writes is done (two majorities intersect); the replicas that see both halt; `resolve` |
 | a store head that does not verify (or claims a huge seq) | refused, bounded work |
-| the store, or a peer's answer, extends the replica's chain with an entry after which the operator keys name a Pod launch key | the replica adopts the entries before it and stops there; no halt. While the store's head is at or past such an entry, its reads, issuance and writes refuse (a write gets 503), and `c8s ta ha status` names the entry's seq under `store_error`. It serves again once the store's head is an entry it holds. A peer's answer that carries such an entry does not count toward the majority. An entry at a seq the replica holds with another hash is a fork instead, as above |
+| the store, or a peer's answer, extends the replica's chain with an entry after which the operator keys name a Pod launch key | the replica adopts the entries before it and stops there; no halt. While the store's head is at or past such an entry, its reads, issuance and writes refuse (a write gets 503), and `c8s ta ha status` names the entry's seq under `store_error`, and under `serving` unless another reason comes first. It serves again once the store's head is an entry it holds. A peer's answer that carries such an entry does not count toward the majority. An entry at a seq the replica holds with another hash is a fork instead, as above |
 | a genesis in which the operator keys name a Pod launch key | refused; the replica stays pending and takes a corrected genesis |
 | a handoff of a chain in which the operator keys name a Pod launch key | refused; the replica holds no chain and waits for a handoff it accepts |
 | all replicas lost | the CA key is gone: re-root with a new cluster ID and re-pinned node launch documents |
@@ -495,6 +499,7 @@ Accepted windows and residuals:
 - A host that withholds the store from every replica but the writer, and cuts the writer off, can keep the others stale until an outside check notices (the CLI's acknowledged head).
 - With the vendor co-signature removed, an operator can accept a build of their own, which could read the keys.
 - A member whose build is no longer accepted still counts toward quorums until it is replaced.
+- No command moves the store's head off an entry that extends the replicas' chain and after which the operator keys name a Pod launch key: no replica halts, so `c8s ta ha resolve` finds nothing to settle, and none writes over the head. The replicas serve again once the head in the store names an entry they hold, or once the head's ConfigMap or etcd key is deleted: they write a store with no head forward, as after a wipe. A ConfigMap left in place without its head is refused, not written forward.
 - Pod clients follow the node's Trust Authority pins, so a long-running one keeps reaching Trust Authority after the replica set moves to a new build. get-cert, allowlist-proxy, ta-attest routing and the sidecars read them before every request and leave the connections made under another set ([armtls.md](armtls.md#the-handshake-and-pin-checks)). A pin file that does not parse, mid-rewrite, fails that one request or handshake; the next one reads it again.
 - v1 never prunes the chain. Each entry is one ConfigMap in the cluster's etcd, and a re-seed after a wipe takes time linear in its length.
 

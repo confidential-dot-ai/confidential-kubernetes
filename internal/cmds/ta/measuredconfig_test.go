@@ -290,7 +290,7 @@ func writeMeasuredDocument(t *testing.T) string {
 // with no flag naming a workload, a node pin or an operator key.
 func TestRunServesTheMeasuredConfiguration(t *testing.T) {
 	cfg := validRunConfig(t, mockapi.New(t).URL())
-	cfg.port = freePort(t)
+	listenLocal(t, &cfg)
 	cfg = withMeasuredConfig(cfg, measuredConfig(t, cluster{operatorPEM: operatorKeysPEM(t), workloads: map[string]string{"attestation-api": digestA}}), teetypes.FamilySNP)
 
 	base := fmt.Sprintf("https://127.0.0.1:%d", cfg.port)

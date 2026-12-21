@@ -195,10 +195,10 @@ revision. A workload backend is a pod of `tenant-app` running
 [`c8s-echo-api`](images/tenant-app/c8s-echo-api) in plaintext behind its mesh endpoint,
 which holds the pod's leaf and terminates the router's armTLS: it answers
 every request with the request target and headers it received. Where the
-router answers that a backend is unavailable, the steps also read its log for
-the reason (`router_logs`). Where no router pod's log can be read, because
-the API server dials no kubelet, that read is skipped and the 502 alone is
-checked.
+router answers that a backend is unavailable, the 502 is all the steps check:
+the router logs no request host or error text, so its log cannot name the
+reason. A failed step attaches that log (`router_logs`) for the backend
+address and failure stage it does record.
 
 A Trust Authority replica set takes an allowlist or route manifest write only
 as a chain entry and answers one over its route 409, so the remote backend
