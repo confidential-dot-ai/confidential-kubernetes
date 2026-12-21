@@ -70,7 +70,8 @@ type Transports struct {
 	routerDigest      string
 	routerDigestKnown bool
 	// leafExpiry is the earliest expiry of the router leaves handed to
-	// handshakes since the pools were last retired, zero for none.
+	// handshakes, and of the workload backend leaves they accepted, since the
+	// pools were last retired, zero for none.
 	leafExpiry time.Time
 
 	stamp stampCache
@@ -210,9 +211,9 @@ func (t *Transports) poolForTrackedDigest(b routes.Backend, pinned bool) pooled 
 	key := poolKey{backend: backendKey(b), pinned: pinned && b.Workload != ""}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	// Pooled connections skip the handshake, so none outlives the leaf it
-	// presented. A new dial reads the published leaf, and an expired one
-	// refuses it.
+	// Pooled connections skip the handshake, so none outlives a leaf it
+	// presented or accepted. A new dial reads the published leaf, and an
+	// expired one refuses it.
 	if !t.leafExpiry.IsZero() && !time.Now().Before(t.leafExpiry) {
 		t.retireLocked(false)
 	}
@@ -363,6 +364,9 @@ func (t *Transports) dialWorkload(
 				return nil, fmt.Errorf("%w: %w", errBackendDigestMismatch, err)
 			}
 		}
+		if peer := mesh.ConnectionState().PeerCertificates; len(peer) > 0 {
+			t.expiresBy(peer[0].NotAfter)
+		}
 		return mesh, nil
 	}
 }
@@ -413,7 +417,12 @@ func (t *Transports) presented(cred MeshCredential) {
 	if cred.Certificate == nil || cred.Certificate.Leaf == nil {
 		return
 	}
-	expiry := cred.Certificate.Leaf.NotAfter
+	t.expiresBy(cred.Certificate.Leaf.NotAfter)
+}
+
+// expiresBy records that a pooled connection relies on a leaf valid until
+// expiry.
+func (t *Transports) expiresBy(expiry time.Time) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.leafExpiry.IsZero() || expiry.Before(t.leafExpiry) {

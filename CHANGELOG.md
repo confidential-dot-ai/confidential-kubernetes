@@ -9,6 +9,13 @@ changes from the commit history between their tags.
 
 ## [Unreleased]
 
+### Fixed
+- The router retires its pooled backend connections once the workload
+  backend leaf one of them accepted expires, not only the router leaf it
+  presented, so a busy connection no longer serves requests past the
+  backend's leaf
+  ([docs/routes-evidence.md](docs/routes-evidence.md)).
+
 ## [0.144.0] - 2026-12-19
 
 ### Added

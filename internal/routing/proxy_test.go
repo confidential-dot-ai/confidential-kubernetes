@@ -890,6 +890,41 @@ func TestExpiredRouterLeafRetiresPools(t *testing.T) {
 	}
 }
 
+// TestPoolsExpireWithTheEarliestLeaf: a workload dial bounds the pools by
+// the backend leaf it accepted as well as the router leaf it presented.
+func TestPoolsExpireWithTheEarliestLeaf(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		backendTTL time.Duration
+		wantRouter bool
+	}{
+		{name: "backend leaf expires first", backendTTL: 10 * time.Minute},
+		{name: "router leaf expires first", backendTTL: time.Hour, wantRouter: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			leaf := issueLeafFor(t, f.mesh, "web", testDigest, nil, tc.backendTTL)
+			web := startBackend(t, "web", leaf)
+			f.apply(t, simpleManifest(1, web.addr()))
+			if got := f.get("/").Code; got != http.StatusOK {
+				t.Fatalf("GET / = %d, want %d", got, http.StatusOK)
+			}
+			want := leaf.Leaf.NotAfter
+			if tc.wantRouter {
+				want = f.routerLeaf.Leaf.NotAfter
+			}
+			f.transports.mu.Lock()
+			got := f.transports.leafExpiry
+			f.transports.mu.Unlock()
+			if !got.Equal(want) {
+				t.Fatalf("leafExpiry after a dial to a backend leaf valid for %s = %s, want %s", tc.backendTTL, got, want)
+			}
+		})
+	}
+}
+
 // TestB10RenewedRouterLeafRetiresPools: once the router's leaf renews under
 // another digest, the next poll retires the workload connection pooled under
 // the old one and keeps the address backend's.
