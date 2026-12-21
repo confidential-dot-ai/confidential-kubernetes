@@ -218,12 +218,23 @@ POD_CVM_MEMORY_MIB=8192
 # The shortest deadline the provider accepts is 30; a minute leaves a pod's
 # earlier reasons time to be read before the deadline replaces them.
 POD_CVM_VERIFICATION_SECONDS=60
-cloud_url() { echo "http://$(cat "$WORKDIR/cloud-address")"; }
+# The provider takes only an https cloudURL: the mock Cloud serves a
+# certificate for its own addresses from the CA generated here, which
+# pod_cvm_secret hands the provider as its cloudCAFile.
+cloud_url() { echo "https://$(cat "$WORKDIR/cloud-address")"; }
+cloud_ca() { echo "$WORKDIR/cloud-tls/ca.pem"; }
 
 cloud_start() {
-    local ip
+    local ip tls="$WORKDIR/cloud-tls"
     cloud_stop
+    rm -rf "$tls"
+    mkdir -p "$tls"
+    openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
+        -keyout "$tls/ca.key" -out "$tls/ca.pem" -days 1 -subj "/CN=c8s-it mock Cloud CA" \
+        -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign" \
+        2>/dev/null || fail "could not generate the mock Cloud CA"
     docker run -d --name "$CLOUD_CONTAINER" --network "$KIND_NETWORK" \
+        -v "$tls:/tls:ro" -e TLS_CA_CERT=/tls/ca.pem -e TLS_CA_KEY=/tls/ca.key \
         "ghcr.io/confidential-dot-ai/mock-cloud:$IMAGE_TAG" >/dev/null \
         || fail "could not start the mock Cloud"
     ip=$(docker inspect "$CLOUD_CONTAINER" \
@@ -231,7 +242,7 @@ cloud_start() {
     [ -n "$ip" ] || fail "the mock Cloud has no address on the $KIND_NETWORK network"
     echo "$ip:8080" > "$WORKDIR/cloud-address"
     for _ in $(seq 1 30); do
-        curl -fsS "$(cloud_url)/healthz" >/dev/null 2>&1 && return 0
+        curl -fsS --cacert "$(cloud_ca)" "$(cloud_url)/healthz" >/dev/null 2>&1 && return 0
         sleep 1
     done
     fail "the mock Cloud never answered at $(cloud_url)"
@@ -254,6 +265,7 @@ pod_cvm_secret() {
     mkdir -p "$dir"
     openssl ecparam -genkey -name prime256v1 -noout -out "$dir/pod.key" 2>/dev/null
     echo c8s-it-cloud-token > "$dir/cloud-token"
+    cp "$(cloud_ca)" "$dir/cloud-ca.pem"
     jq --arg cluster "$CLUSTER" '.measurements[].launch_file = "schemaVersion: c8s-ta/v1\nclusterID: \($cluster)\n"' \
         "$WORKDIR/ta/ta-pin.json" > "$dir/ta.json"
     register="$(printf '%096d' 0)"
@@ -267,7 +279,7 @@ pod_cvm_secret() {
         --argjson pods "$POD_CVM_MAX_PODS" --argjson deadline "$POD_CVM_VERIFICATION_SECONDS" \
         --argjson memory "$POD_CVM_MEMORY_MIB" \
         '{providerID: $provider, nodeName: $node, namespace: $ns, cloudURL: $cloud,
-          cloudTokenFile: "cloud-token", image: "c8s-pod@it", imageManifestFile: "manifest.json",
+          cloudTokenFile: "cloud-token", cloudCAFile: "cloud-ca.pem", image: "c8s-pod@it", imageManifestFile: "manifest.json",
           launchKeyFile: "pod.key", taAddress: $ta, taImagePolicyFile: "ta.json",
           workloadsFile: "workloads.json", clusterID: $cluster, size: "it", location: "it",
           vCPUs: 4, memoryMiB: $memory, maxPods: $pods, verificationTimeoutSeconds: $deadline}' \

@@ -9,6 +9,11 @@ changes from the commit history between their tags.
 
 ## [Unreleased]
 
+### Added
+- The pod CVM provider's optional `cloudCAFile` names the CA certificates it
+  trusts for the Cloud API in place of the system roots
+  ([docs/pod-cvm-provider.md](docs/pod-cvm-provider.md)).
+
 ### Changed
 - **Breaking:** the CLI's Trust Authority and router connections require
   Intel's current collateral to rate a TDX platform `UpToDate`, as `c8s verify`
@@ -21,6 +26,12 @@ changes from the commit history between their tags.
   and release refuses one stored before; `c8s allowlist lint` drops its
   warning for that shape, which no longer parses
   ([docs/upgrade.md](docs/upgrade.md#entries-with-grants-need-a-pinned-env)).
+- **Breaking:** the pod CVM provider refuses to start unless `cloudURL` is an
+  `https` URL with a host and no user info, query or fragment, since it sends
+  its Cloud bearer token there, and it reaches the Cloud API over TLS 1.3 only
+  ([docs/pod-cvm-provider.md](docs/pod-cvm-provider.md)). An operator
+  configured with an `http` `cloudURL` fails to start
+  ([docs/upgrade.md](docs/upgrade.md#the-pod-cvm-provider-needs-an-https-cloud-url)).
 
 ### Fixed
 - After a plugin restart, which a containerd restart causes, the node's

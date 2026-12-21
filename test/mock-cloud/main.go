@@ -3,13 +3,22 @@
 // plus a control surface under /control that sets how the API answers and
 // lists the calls it received. It starts no VM, so no instance ever serves a
 // pod status endpoint. No authentication beyond a bearer token being present;
-// use only in test environments.
+// use only in test environments. With TLS_CA_CERT and TLS_CA_KEY set, it
+// serves https with a certificate for its own addresses issued by that CA.
 package main
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"math/big"
+	"net"
 	"net/http"
 	"os"
 	"strings"
@@ -119,11 +128,72 @@ func main() {
 	if v := os.Getenv("LISTEN_ADDR"); v != "" {
 		addr = v
 	}
-	slog.Info("mock Cloud listening", "addr", addr)
-	if err := http.ListenAndServe(addr, new(cloud).handler()); err != nil {
-		slog.Error("serve", "error", err)
-		os.Exit(1)
+	srv := &http.Server{Addr: addr, Handler: new(cloud).handler(), ReadHeaderTimeout: 10 * time.Second}
+	// The provider sends its bearer token to https URLs only.
+	if caCert, caKey := os.Getenv("TLS_CA_CERT"), os.Getenv("TLS_CA_KEY"); caCert != "" || caKey != "" {
+		ips, err := interfaceIPs()
+		if err == nil {
+			srv.TLSConfig, err = serverTLS(caCert, caKey, ips)
+		}
+		if err != nil {
+			slog.Error("TLS", "error", err)
+			os.Exit(1)
+		}
 	}
+	slog.Info("mock Cloud listening", "addr", addr, "tls", srv.TLSConfig != nil)
+	var err error
+	if srv.TLSConfig != nil {
+		err = srv.ListenAndServeTLS("", "")
+	} else {
+		err = srv.ListenAndServe()
+	}
+	slog.Error("serve", "error", err)
+	os.Exit(1)
+}
+
+// serverTLS issues a serving certificate for ips from the PEM CA certificate
+// and PKCS#8 key files the harness generates.
+func serverTLS(caCertFile, caKeyFile string, ips []net.IP) (*tls.Config, error) {
+	ca, err := tls.LoadX509KeyPair(caCertFile, caKeyFile)
+	if err != nil {
+		return nil, err
+	}
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now()
+	leaf := &x509.Certificate{
+		SerialNumber: big.NewInt(now.UnixNano()),
+		Subject:      pkix.Name{CommonName: "mock-cloud"},
+		NotBefore:    now.Add(-time.Minute),
+		NotAfter:     now.Add(24 * time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		IPAddresses:  ips,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, leaf, ca.Leaf, &key.PublicKey, ca.PrivateKey)
+	if err != nil {
+		return nil, err
+	}
+	cert := tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
+	return &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS13}, nil
+}
+
+// interfaceIPs lists this container's addresses, which the harness's
+// cloudURL names.
+func interfaceIPs() ([]net.IP, error) {
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return nil, err
+	}
+	var ips []net.IP
+	for _, a := range addrs {
+		if n, ok := a.(*net.IPNet); ok {
+			ips = append(ips, n.IP)
+		}
+	}
+	return ips, nil
 }
 
 func (c *cloud) handler() http.Handler {
