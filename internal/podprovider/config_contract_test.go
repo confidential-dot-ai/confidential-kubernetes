@@ -5,6 +5,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
@@ -225,6 +226,26 @@ func TestLoadConfigTrustsTheCloudCAFile(t *testing.T) {
 			err = newCloudClient(loaded).Ping(context.Background())
 			if (err == nil) != tc.connects {
 				t.Errorf("Ping() with cloudCAFile %q = %v, want connects %v", cfg.CloudCAFile, err, tc.connects)
+			}
+		})
+	}
+}
+
+func TestCloudClientRequiresTLS13(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		cas  *x509.CertPool
+	}{
+		{"system roots", nil},
+		{"cloud CA file", x509.NewCertPool()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := fixtureConfig(t)
+			cfg.cloudCAs = tc.cas
+			got := newCloudClient(cfg).http.Transport.(*http.Transport).TLSClientConfig
+			if got == nil || got.MinVersion != tls.VersionTLS13 || got.RootCAs != tc.cas {
+				t.Errorf("newCloudClient(%s) TLS config = %+v, want MinVersion TLS 1.3 and the configured roots", tc.name, got)
 			}
 		})
 	}
