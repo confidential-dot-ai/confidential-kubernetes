@@ -5,11 +5,14 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/http/httputil"
 	"net/netip"
 	"net/url"
@@ -17,6 +20,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"golang.org/x/net/http/httpguts"
@@ -184,7 +188,9 @@ type Proxy struct {
 	bindings   ConnectionBindings
 	agents     *AgentIndex
 	timeout    time.Duration
-	log        *slog.Logger
+	// connWait bounds a request's wait for a backend connection.
+	connWait time.Duration
+	log      *slog.Logger
 
 	budgetMu  sync.Mutex
 	budget    int64            // bytes tunnelled requests may reserve
@@ -209,6 +215,7 @@ func NewProxy(cfg ProxyConfig) *Proxy {
 		bindings:   cfg.Bindings,
 		agents:     cfg.Agents,
 		timeout:    cfg.Timeout,
+		connWait:   connWait,
 		log:        logger,
 		budget:     budget,
 		perClient:  min(max(budget/clientShare, TunnelReservation(MaxTunnelRecordBytes)), budget),
@@ -311,13 +318,14 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w, r, stop = idleExchange(w, r, p.timeout)
 		defer stop()
 	}
+	r, stopWait := p.awaitConn(r)
+	defer stopWait()
 	p.reverseProxy(transport, route, target, func(err error) {
 		if binding != nil && errors.Is(err, errRouterRenewed) {
 			hold.refuse(w, r, types.ErrorCodeRouterDigestChanged)
 			return
 		}
-		status, body := p.backendFailure(r.Context(), err, route.Backend.Address)
-		http.Error(w, body, status)
+		p.backendFailure(r.Context(), err, route.Backend.Address).write(w)
 	}).ServeHTTP(w, r)
 }
 
@@ -507,32 +515,134 @@ func decodeExpected(values []string) []byte {
 // backendFailure logs a failed backend exchange and returns the response it
 // gets. A digest mismatch is expected for a while after every allowlist
 // write, so it logs at Info; a damaged router stamp is logged at Error once
-// per leaf where it is parsed, so here it blames no backend. Any other failure
-// is logged with its stage in the message: a log pipeline that keeps only the
-// message of a line still tells a refused connection from a failed handshake
-// and from an exchange that broke on a connection.
-func (p *Proxy) backendFailure(ctx context.Context, err error, backend string) (int, string) {
+// per leaf where it is parsed, so here it blames no backend. A backend the
+// request never reached (backendUnreached) gets a 503 the client may retry.
+// Any other failure is logged with its stage in the message: a log pipeline
+// that keeps only the message of a line still tells a refused connection from
+// a failed handshake and from an exchange that broke on a connection.
+func (p *Proxy) backendFailure(ctx context.Context, err error, backend string) failureResponse {
 	stage := failureStage(ctx, err)
 	switch {
 	case errors.Is(err, errRouterRenewed):
 		p.log.Debug(types.ErrorCodeRouterDigestChanged, "status", http.StatusServiceUnavailable, "backend", backend, "stage", stage, "error_class", ErrorClass(err))
-		return http.StatusServiceUnavailable, types.ErrorCodeRouterDigestChanged
+		return failureResponse{status: http.StatusServiceUnavailable, text: types.ErrorCodeRouterDigestChanged}
 	case errors.Is(err, errBackendDigestMismatch):
 		p.log.Info("backend request refused", "status", http.StatusBadGateway, "backend", backend, "stage", stage, "error_class", ErrorClass(err))
-		return http.StatusBadGateway, backendDigestMismatch
+		return failureResponse{status: http.StatusBadGateway, text: backendDigestMismatch}
 	case errors.Is(err, errRouterStampDamaged):
 		p.log.Debug("router stamp damaged", "status", http.StatusBadGateway, "backend", backend, "stage", stage, "error_class", ErrorClass(err))
+	case backendUnreached(stage, err):
+		p.log.Warn("backend request failed: "+stage, "status", http.StatusServiceUnavailable, "backend", backend, "stage", stage, "error_class", ErrorClass(err))
+		return failureResponse{status: http.StatusServiceUnavailable, retry: true}
 	default:
 		p.log.Warn("backend request failed: "+stage, "status", http.StatusBadGateway, "backend", backend, "stage", stage, "error_class", ErrorClass(err))
 	}
-	return http.StatusBadGateway, "backend unavailable"
+	return failureResponse{status: http.StatusBadGateway, text: "backend unavailable"}
+}
+
+// failureResponse is the router's answer to a request its backend did not
+// answer: text as a plain-text body, or with retry a JSON error and
+// Retry-After.
+type failureResponse struct {
+	status int
+	text   string
+	retry  bool
+}
+
+// retryAfterSeconds is the Retry-After of a backend the request did not reach.
+const retryAfterSeconds = "1"
+
+var unreachedBody, _ = json.Marshal(types.ErrorResponse{
+	Error:   types.ErrorCodeBackendUnavailable,
+	Message: "the backend did not take the request; retry shortly",
+})
+
+func (f failureResponse) write(w http.ResponseWriter) {
+	if !f.retry {
+		http.Error(w, f.text, f.status)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Retry-After", retryAfterSeconds)
+	w.WriteHeader(f.status)
+	_, _ = w.Write(unreachedBody)
+}
+
+func (f failureResponse) tunnel() TunnelResponse {
+	if !f.retry {
+		return textResponse(f.status, f.text)
+	}
+	return TunnelResponse{
+		Head: types.TunnelResponseHead{
+			Status: f.status,
+			Headers: []types.HeaderField{
+				{Name: "Content-Type", Value: "application/json"},
+				{Name: "Retry-After", Value: retryAfterSeconds},
+			},
+		},
+		Body: io.NopCloser(bytes.NewReader(unreachedBody)),
+	}
+}
+
+// backendUnreached reports whether a request failed at stage before any of it
+// reached the backend for want of a connection: none could be dialled, none
+// was free within the wait, or the handshake broke off on the network. A
+// handshake either side refused on verification is not one.
+func backendUnreached(stage string, err error) bool {
+	switch stage {
+	case "dial", "busy":
+		return true
+	case "handshake":
+		var netErr net.Error
+		return errors.Is(err, context.DeadlineExceeded) ||
+			errors.Is(err, context.Canceled) ||
+			errors.Is(err, io.EOF) ||
+			errors.Is(err, io.ErrUnexpectedEOF) ||
+			errors.Is(err, syscall.ECONNRESET) ||
+			(errors.As(err, &netErr) && netErr.Timeout())
+	}
+	return false
+}
+
+// connWait bounds how long a request waits for a backend connection: a pooled
+// one freeing up, or a new one through its dial and handshake.
+const connWait = dialTimeout + handshakeTimeout
+
+// errBackendBusy cancels a request that got no backend connection within
+// connWait.
+var errBackendBusy = errors.New("no backend connection within the wait")
+
+// awaitConn gives r p.connWait to get a backend connection, then cancels it
+// with errBackendBusy. Once it has one, the wait no longer applies. stop
+// releases the timer.
+func (p *Proxy) awaitConn(r *http.Request) (_ *http.Request, stop func()) {
+	ctx, cancel := context.WithCancelCause(r.Context())
+	var mu sync.Mutex
+	got := false
+	timer := time.AfterFunc(p.connWait, func() {
+		mu.Lock()
+		defer mu.Unlock()
+		if !got {
+			cancel(errBackendBusy)
+		}
+	})
+	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		GotConn: func(httptrace.GotConnInfo) {
+			mu.Lock()
+			defer mu.Unlock()
+			got = true
+			timer.Stop()
+		},
+	})
+	return r.WithContext(ctx), func() { timer.Stop() }
 }
 
 // failureStage names where a backend exchange failed: "cancelled" when the
 // client went away, "credential" when the router could not read its own
 // credential for the dial, "dial" before a connection existed, "handshake" on
-// a new connection, and "exchange" once the request was on a connection, new
-// or pooled. Both kinds of backend mark the first stages where they dial.
+// a new connection, "busy" when no connection came within the wait, and
+// "exchange" once the request was on a connection, new or pooled. Both kinds
+// of backend mark the first stages where they dial.
 // ctx is the request's: the idle timeout cancels it too, and net/http then
 // reports context.Canceled as it does for a client that left, so only the
 // cause tells a backend that stalled from a client that went away. net/http
@@ -540,9 +650,11 @@ func (p *Proxy) backendFailure(ctx context.Context, err error, backend string) (
 // error, so a stall with no marked stage is "idle": no data moved within the
 // timeout, in a step this does not know.
 func failureStage(ctx context.Context, err error) string {
-	idle := errors.Is(context.Cause(ctx), errIdle)
+	cause := context.Cause(ctx)
+	idle := errors.Is(cause, errIdle)
+	busy := errors.Is(cause, errBackendBusy)
 	switch {
-	case errors.Is(err, context.Canceled) && !idle:
+	case errors.Is(err, context.Canceled) && !idle && !busy:
 		return "cancelled"
 	case errors.Is(err, errRouterCredential):
 		return "credential"
@@ -552,6 +664,8 @@ func failureStage(ctx context.Context, err error) string {
 		return "dial"
 	case idle:
 		return "idle"
+	case busy:
+		return "busy"
 	}
 	return "exchange"
 }
@@ -706,6 +820,8 @@ func (p *Proxy) forwardUnder(in *http.Request, route routes.Route, target *url.U
 	if !ok {
 		return TunnelResponse{}, errRouterRenewed
 	}
+	in, stopWait := p.awaitConn(in)
+	defer stopWait()
 	var backendErr error
 	rp := p.reverseProxy(transport, route, target, func(err error) { backendErr = err })
 	// Take the body before the copy ReverseProxy does after this hook, so the
@@ -726,9 +842,9 @@ func (p *Proxy) forwardUnder(in *http.Request, route routes.Route, target *url.U
 	if errors.Is(backendErr, errRouterRenewed) {
 		return TunnelResponse{}, errRouterRenewed
 	}
-	if errors.Is(backendErr, errBackendDigestMismatch) || errors.Is(backendErr, errRouterStampDamaged) {
-		status, msg := p.backendFailure(in.Context(), backendErr, route.Backend.Address)
-		return textResponse(status, msg), nil
+	if errors.Is(backendErr, errBackendDigestMismatch) || errors.Is(backendErr, errRouterStampDamaged) ||
+		backendErr != nil && backendUnreached(failureStage(in.Context(), backendErr), backendErr) {
+		return p.backendFailure(in.Context(), backendErr, route.Backend.Address).tunnel(), nil
 	}
 	if backendErr != nil {
 		return TunnelResponse{}, &BackendError{

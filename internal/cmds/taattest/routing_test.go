@@ -593,7 +593,7 @@ func TestCheckRoutingFlags(t *testing.T) {
 	base := config{attestationAPIURL: "http://127.0.0.1:9"}
 	routed := func(edit func(*config)) config {
 		c := base
-		c.routing = routingConfig{taURL: "https://ta:8443", pollInterval: time.Second, backendTimeout: time.Hour, host: "127.0.0.1", port: 8802}
+		c.routing = routingConfig{taURL: "https://ta:8443", pollInterval: time.Second, backendTimeout: time.Hour, backendMaxConns: routing.DefaultMaxConnsPerHost, host: "127.0.0.1", port: 8802}
 		if edit != nil {
 			edit(&c)
 		}
@@ -614,6 +614,7 @@ func TestCheckRoutingFlags(t *testing.T) {
 		{"zero poll interval", routed(func(c *config) { c.routing.pollInterval = 0 }), "--routes-poll-interval"},
 		{"zero backend timeout", routed(func(c *config) { c.routing.backendTimeout = 0 }), "--backend-timeout"},
 		{"negative backend timeout", routed(func(c *config) { c.routing.backendTimeout = -time.Second }), "--backend-timeout"},
+		{"zero backend connections", routed(func(c *config) { c.routing.backendMaxConns = 0 }), "--backend-max-conns"},
 		{"publish routes", routed(func(c *config) { c.routing.publish = true }), ""},
 		{"publish routes without a Trust Authority", routed(func(c *config) { c.routing.publish = true; c.routing.taURL = "" }), "--publish-routes requires --ta-url"},
 		{"measured policies", routed(func(c *config) { c.measuredPolicies = "/run/nri/measured-policies" }), ""},

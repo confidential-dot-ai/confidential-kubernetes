@@ -150,21 +150,22 @@ func TestBackendFailureLogsItsStage(t *testing.T) {
 		name     string
 		manifest func(t *testing.T, f *fixture) manifestSpec
 		want     string
+		status   int
 	}{
 		{"backend gone", func(t *testing.T, f *fixture) manifestSpec {
 			b := startBackend(t, "web", issueLeaf(t, f.mesh, "web"))
 			b.ts.Close()
 			return simpleManifest(1, b.addr())
-		}, "backend request failed: dial"},
+		}, "backend request failed: dial", http.StatusServiceUnavailable},
 		{"backend under another mesh CA", func(t *testing.T, f *fixture) manifestSpec {
 			return simpleManifest(1, startBackend(t, "web", issueLeaf(t, newCA(t, "other"), "web")).addr())
-		}, "backend request failed: handshake"},
+		}, "backend request failed: handshake", http.StatusBadGateway},
 		{"address backend under a CA the route does not name", func(t *testing.T, _ *fixture) manifestSpec {
 			b := startBackend(t, "admin", issueLeaf(t, newCA(t, "external"), "", "admin.ops.svc"), webPKI)
 			return manifestSpec{revision: 1, hosts: map[string][]route{
 				testHost: {addressRoute("/", "prefix", b.addr(), "admin.ops.svc", caPEM(newCA(t, "another")))},
 			}}
-		}, "backend request failed: handshake"},
+		}, "backend request failed: handshake", http.StatusBadGateway},
 		{"address backend gone", func(t *testing.T, _ *fixture) manifestSpec {
 			external := newCA(t, "external")
 			b := startBackend(t, "admin", issueLeaf(t, external, "", "admin.ops.svc"), webPKI)
@@ -172,15 +173,20 @@ func TestBackendFailureLogsItsStage(t *testing.T) {
 			return manifestSpec{revision: 1, hosts: map[string][]route{
 				testHost: {addressRoute("/", "prefix", b.addr(), "admin.ops.svc", caPEM(external))},
 			}}
-		}, "backend request failed: dial"},
+		}, "backend request failed: dial", http.StatusServiceUnavailable},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t)
 			f.apply(t, tc.manifest(t, f))
 			var logs bytes.Buffer
 			f.proxy.log = slog.New(slog.NewTextHandler(&logs, nil))
-			if w := f.get("/"); w.Code != http.StatusBadGateway || w.Body.String() != "backend unavailable\n" {
-				t.Fatalf("GET / = %d %q, want 502 backend unavailable", w.Code, w.Body.String())
+			w := f.get("/")
+			wantBody := "backend unavailable\n"
+			if tc.status == http.StatusServiceUnavailable {
+				wantBody = string(unreachedBody)
+			}
+			if w.Code != tc.status || w.Body.String() != wantBody {
+				t.Fatalf("GET / = %d %q, want %d %q", w.Code, w.Body.String(), tc.status, wantBody)
 			}
 			if !strings.Contains(logs.String(), `msg="`+tc.want+`"`) {
 				t.Fatalf("log = %q, want the message %q", logs.String(), tc.want)

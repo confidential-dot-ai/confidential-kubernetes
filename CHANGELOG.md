@@ -23,6 +23,15 @@ changes from the commit history between their tags.
   created in when the path follows a symlink and then `..`. Before, it synced
   the directory the path names once `..` is resolved as text, so a crash could
   lose the new file.
+- The router answers a request it could not get to its backend with 503
+  `backend_unavailable`, a JSON error and `Retry-After: 1`, instead of 502
+  `backend unavailable`: a failed dial, a handshake broken off on the network,
+  or no free connection within 15 s. It holds at most `ta-attest
+  --backend-max-conns` (256 by default) connections to one backend address and
+  keeps as many idle, so a burst of requests reuses connections instead of
+  opening one handshake each, which timed out under load and answered 502. A
+  backend that fails verification still gets 502
+  ([docs/routes-evidence.md](docs/routes-evidence.md)).
 
 ## [0.144.0] - 2026-12-19
 

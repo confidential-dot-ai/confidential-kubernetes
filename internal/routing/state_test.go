@@ -204,7 +204,8 @@ func TestB3RejectsMeshCAAnchor(t *testing.T) {
 func TestF1F2F3Freshness(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	m := simpleManifest(1, "127.0.0.1:1")
+	web := startBackend(t, "web", issueLeaf(t, f.mesh, "web"))
+	m := simpleManifest(1, web.addr())
 	m.maxAge = time.Minute
 	f.apply(t, m)
 
@@ -219,7 +220,7 @@ func TestF1F2F3Freshness(t *testing.T) {
 	if _, err := f.state.Session(); !errors.Is(err, ErrStale) {
 		t.Fatalf("Session() when stale = %v, want %v (F2)", err, ErrStale)
 	}
-	if got := f.get("/app").Code; got == http.StatusServiceUnavailable {
+	if got := f.get("/app").Code; got != http.StatusOK {
 		t.Fatalf("public path when stale = %d, want it still routed (F2 MAY)", got)
 	}
 
