@@ -393,7 +393,42 @@ func renewsLeaf(ctx context.Context, name string) error {
 	if !settled {
 		return fmt.Errorf("%q neither renewed its leaf nor was refused within %s; its requester logged: %s", name, renewWindow, tail(w.certLog(p), 5))
 	}
+	if p.renewed {
+		w.meshAdopted(p)
+	}
 	return nil
+}
+
+// meshAdopted waits, for at most meshAdoptWindow, until the pod's mesh
+// endpoint has adopted the leaf the pod holds, so a peer the next sentence
+// sends is served that leaf and not the one before. The endpoint reads what
+// get-cert publishes on its own tick and logs each generation it adopts
+// with its expiry. A pod with no endpoint, or a log it cannot read, waits
+// for nothing; past the window the scenario's own sentences judge.
+func (w *world) meshAdopted(p *pod) {
+	want := `"expires":"` + p.leaf.cert.NotAfter.UTC().Format(time.RFC3339) + `"`
+	_, _ = poll(meshAdoptWindow, func() (bool, error) {
+		out, err := kubectl(nil, "-n", p.namespace, "logs", p.name, "-c", meshEndpointContainer)
+		if err != nil {
+			return true, nil // no endpoint to wait for
+		}
+		return adoptedExpiry(out, want), nil
+	})
+}
+
+// meshAdoptWindow bounds meshAdopted; the endpoint rereads the publication
+// every few seconds.
+const meshAdoptWindow = 30 * time.Second
+
+// adoptedExpiry reports whether an endpoint log holds a generation adoption
+// carrying want, its quoted expiry member.
+func adoptedExpiry(log, want string) bool {
+	for _, l := range strings.Split(log, "\n") {
+		if strings.Contains(l, `"credential generation adopted"`) && strings.Contains(l, want) {
+			return true
+		}
+	}
+	return false
 }
 
 func leafReplaced(ctx context.Context, name string) error {
