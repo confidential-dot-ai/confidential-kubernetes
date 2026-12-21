@@ -144,3 +144,28 @@ func TestTheProviderCarriesRegistryMirrorsIntoPodDocuments(t *testing.T) {
 		}
 	}
 }
+
+// The provider sends its Cloud bearer token to cloudURL, so it must be https.
+func TestValidateRequiresAnHTTPSCloudURL(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, url string
+		valid     bool
+	}{
+		{"https", "https://cloud.example", true},
+		{"https with port and path", "https://cloud.example:8443/api/", true},
+		{"empty", "", false},
+		{"plain http", "http://cloud.example", false},
+		{"no scheme", "cloud.example", false},
+		{"no host", "https:///v1", false},
+		{"unparseable", "https://cloud example", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := fixtureConfig(t)
+			cfg.CloudURL = tc.url
+			if err := cfg.validate(); (err == nil) != tc.valid {
+				t.Errorf("validate() with cloudURL %q = %v, want valid %v", tc.url, err, tc.valid)
+			}
+		})
+	}
+}

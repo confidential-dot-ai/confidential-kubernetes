@@ -10,6 +10,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -122,6 +123,10 @@ func (c *Config) validate() error {
 		return err
 	}
 	c.CloudURL = strings.TrimRight(c.CloudURL, "/")
+	// The provider sends its Cloud bearer token to this URL.
+	if u, err := url.Parse(c.CloudURL); err != nil || u.Scheme != "https" || u.Host == "" {
+		return errors.New("cloudURL must be an https URL with a host")
+	}
 	// The ID names this provider's records, Node and Cloud instances; an empty
 	// one would claim objects that carry no provider label.
 	if c.ProviderID == "" {
