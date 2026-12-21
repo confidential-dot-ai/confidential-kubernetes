@@ -20,6 +20,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -71,9 +72,13 @@ type generation struct {
 }
 
 // credentialVolume is the private volume a pod publishes on, named by the file
-// names its readers use.
+// names its readers use. Every read and write goes through root, the directory
+// handle whose RAM backing was verified, so replacing dir's pathname afterwards
+// cannot redirect the key.
 type credentialVolume struct {
-	root     *os.Root
+	root *os.Root
+	// guest selects the Pod CVM layout (publishRootGeneration).
+	guest    bool
 	dir      string
 	leafName string
 	keyName  string
@@ -172,31 +177,19 @@ func (v credentialVolume) names() []string {
 	return []string{v.leafName, v.keyName, v.caName}
 }
 
-func (v credentialVolume) pointerPath() string {
-	return filepath.Join(v.dir, pointerName)
-}
-
 func (v credentialVolume) issuerPath() string {
 	return filepath.Join(v.dir, issuerRecordName)
 }
 
-// readPublished reads one file at the volume's top level: under the guest's
-// opened root where there is one, by path on a node.
+// readPublished reads one file at the volume's top level.
 func (v credentialVolume) readPublished(name string) ([]byte, error) {
-	if v.root != nil {
-		return v.root.ReadFile(name)
-	}
-	return os.ReadFile(filepath.Join(v.dir, name))
-}
-
-func (v credentialVolume) generationsPath() string {
-	return filepath.Join(v.dir, generationsSubdir)
+	return v.root.ReadFile(name)
 }
 
 // publishedName is the generation the pointer names, empty on a volume that has
 // published nothing.
 func (v credentialVolume) publishedName() (string, error) {
-	target, err := os.Readlink(v.pointerPath())
+	target, err := v.root.Readlink(pointerName)
 	if errors.Is(err, os.ErrNotExist) {
 		return "", nil
 	}
@@ -210,7 +203,7 @@ func (v credentialVolume) publishedName() (string, error) {
 // handed out twice, so the directory a reader resolved through the pointer holds
 // that generation for as long as it exists.
 func (v credentialVolume) nextName() (string, error) {
-	entries, err := os.ReadDir(v.generationsPath())
+	entries, err := fs.ReadDir(v.root.FS(), generationsSubdir)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return "", fmt.Errorf("read generations directory: %w", err)
 	}
@@ -231,7 +224,7 @@ func (v credentialVolume) nextName() (string, error) {
 // one and the one it replaced, which a reader that resolved the pointer just
 // before the flip is still entitled to read.
 func (v credentialVolume) pruneGenerations(published, previous string) error {
-	entries, err := os.ReadDir(v.generationsPath())
+	entries, err := fs.ReadDir(v.root.FS(), generationsSubdir)
 	if err != nil {
 		return fmt.Errorf("read generations directory: %w", err)
 	}
@@ -239,7 +232,7 @@ func (v credentialVolume) pruneGenerations(published, previous string) error {
 		if entry.Name() == published || entry.Name() == previous {
 			continue
 		}
-		if err := os.RemoveAll(filepath.Join(v.generationsPath(), entry.Name())); err != nil {
+		if err := v.root.RemoveAll(filepath.Join(generationsSubdir, entry.Name())); err != nil {
 			return fmt.Errorf("remove generation %s: %w", entry.Name(), err)
 		}
 	}
@@ -259,7 +252,7 @@ func issuedGeneration(chainPEM string, key *ecdsa.PrivateKey, keyPEM []byte) (*g
 // storedGeneration is the published set, read from the directory the pointer
 // names so a flip part-way through cannot mix two generations.
 func storedGeneration(v credentialVolume) (*generation, error) {
-	target, err := os.Readlink(v.pointerPath())
+	target, err := v.root.Readlink(pointerName)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, errNoGeneration
 	}
@@ -272,16 +265,15 @@ func storedGeneration(v credentialVolume) (*generation, error) {
 // generationIn reads the set in one generation directory, which is what a reader
 // holds once it has resolved the pointer.
 func generationIn(v credentialVolume, target string) (*generation, error) {
-	dir := filepath.Join(v.dir, target)
-	chainPEM, err := os.ReadFile(filepath.Join(dir, v.leafName))
+	chainPEM, err := v.root.ReadFile(filepath.Join(target, v.leafName))
 	if err != nil {
 		return nil, fmt.Errorf("read published generation: %w", err)
 	}
-	keyPEM, err := os.ReadFile(filepath.Join(dir, v.keyName))
+	keyPEM, err := v.root.ReadFile(filepath.Join(target, v.keyName))
 	if err != nil {
 		return nil, fmt.Errorf("read published generation: %w", err)
 	}
-	caPEM, err := os.ReadFile(filepath.Join(dir, v.caName))
+	caPEM, err := v.root.ReadFile(filepath.Join(target, v.caName))
 	if err != nil {
 		return nil, fmt.Errorf("read published generation: %w", err)
 	}
@@ -476,7 +468,7 @@ func chainIssuer(g *generation, now time.Time) error {
 // publishGeneration writes one generation and atomically replaces current.
 // Readers resolve current once before opening files in that directory.
 func publishGeneration(v credentialVolume, g *generation) error {
-	if v.root != nil {
+	if v.guest {
 		return publishRootGeneration(v, g)
 	}
 	previous, err := v.publishedName()
@@ -488,21 +480,25 @@ func publishGeneration(v credentialVolume, g *generation) error {
 		return err
 	}
 	target := filepath.Join(generationsSubdir, name)
-	dir := filepath.Join(v.dir, target)
-	if err := os.MkdirAll(v.generationsPath(), 0o755); err != nil {
+	if err := v.root.MkdirAll(generationsSubdir, 0o755); err != nil {
 		return fmt.Errorf("create generations directory: %w", err)
 	}
 	// Mkdir, not MkdirAll: a name in use would carry files this set does not
 	// write, and no two generations share a name.
-	if err := os.Mkdir(dir, 0o755); err != nil {
+	if err := v.root.Mkdir(target, 0o755); err != nil {
 		return fmt.Errorf("create generation directory: %w", err)
 	}
-	keyMode, err := privateKeyMode(filepath.Join(dir, v.keyName))
+	dir, err := v.root.OpenRoot(target)
+	if err != nil {
+		return fmt.Errorf("open generation directory: %w", err)
+	}
+	defer dir.Close()
+	keyMode, err := privateKeyMode(dir)
 	if err != nil {
 		return fmt.Errorf("determine key permissions: %w", err)
 	}
 	write := func(name string, data []byte, mode os.FileMode) error {
-		if err := fileutil.WriteAtomic(filepath.Join(dir, name), data, mode); err != nil {
+		if err := fileutil.WriteAtomicRoot(dir, name, data, mode); err != nil {
 			return fmt.Errorf("write generation %s: %w", name, err)
 		}
 		return nil
@@ -516,7 +512,7 @@ func publishGeneration(v credentialVolume, g *generation) error {
 	if err := write(v.leafName, g.ChainPEM, 0o644); err != nil {
 		return err
 	}
-	if err := replaceSymlink(v.pointerPath(), target); err != nil {
+	if err := replaceSymlink(v.root, pointerName, target); err != nil {
 		return fmt.Errorf("publish generation: %w", err)
 	}
 	// After the flip, so a reader path never resolves to a pointer that names
@@ -534,15 +530,11 @@ func publishGeneration(v credentialVolume, g *generation) error {
 // withdrawGeneration removes the pointer and the reader paths, so no consumer
 // can read the withdrawn set.
 func withdrawGeneration(v credentialVolume) error {
-	if v.root != nil {
+	if v.guest {
 		return withdrawRootGeneration(v)
 	}
-	paths := []string{v.pointerPath()}
-	for _, name := range v.names() {
-		paths = append(paths, filepath.Join(v.dir, name))
-	}
-	for _, path := range paths {
-		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+	for _, name := range append([]string{pointerName}, v.names()...) {
+		if err := v.root.Remove(name); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("withdraw generation: %w", err)
 		}
 	}
@@ -556,56 +548,55 @@ func withdrawGeneration(v credentialVolume) error {
 // every reader whose UID is not the publisher's — the workload container's.
 func linkReaderPaths(v credentialVolume, target string) error {
 	for _, name := range []string{v.keyName, v.caName, v.leafName} {
-		if err := replaceLink(filepath.Join(v.dir, name), filepath.Join(v.dir, target, name)); err != nil {
+		if err := replaceLink(v.root, name, filepath.Join(target, name)); err != nil {
 			return fmt.Errorf("link reader path %s: %w", name, err)
 		}
 	}
 	return nil
 }
 
-// replaceSymlink points path at target in one rename, so a reader following
-// path resolves either the old target or the new one and never nothing.
-func replaceSymlink(path, target string) error {
-	tmp, err := linkTempPath(path)
+// replaceSymlink points name at target in one rename, so a reader following
+// name resolves either the old target or the new one and never nothing.
+func replaceSymlink(root *os.Root, name, target string) error {
+	tmp, err := linkTempName(name)
 	if err != nil {
 		return err
 	}
-	if err := os.Symlink(target, tmp); err != nil {
+	if err := root.Symlink(target, tmp); err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
+	if err := root.Rename(tmp, name); err != nil {
+		_ = root.Remove(tmp)
 		return err
 	}
 	return nil
 }
 
-// replaceLink points path at target's inode in one rename, so a reader opening
-// path gets either the old file or the new one and never nothing.
-func replaceLink(path, target string) error {
-	tmp, err := linkTempPath(path)
+// replaceLink points name at target's inode in one rename, so a reader opening
+// name gets either the old file or the new one and never nothing.
+func replaceLink(root *os.Root, name, target string) error {
+	tmp, err := linkTempName(name)
 	if err != nil {
 		return err
 	}
-	if err := os.Link(target, tmp); err != nil {
+	if err := root.Link(target, tmp); err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
+	if err := root.Rename(tmp, name); err != nil {
+		_ = root.Remove(tmp)
 		return err
 	}
 	return nil
 }
 
-// linkTempPath is the same-directory name a replacement link is created under
-// before its rename onto path.
-func linkTempPath(path string) (string, error) {
+// linkTempName is the name a replacement link is created under, beside name,
+// before its rename onto name.
+func linkTempName(name string) (string, error) {
 	var suffix [12]byte
 	if _, err := rand.Read(suffix[:]); err != nil {
 		return "", fmt.Errorf("generate link temp name: %w", err)
 	}
-	name := "." + filepath.Base(path) + "." + hex.EncodeToString(suffix[:]) + ".tmp"
-	return filepath.Join(filepath.Dir(path), name), nil
+	return "." + name + "." + hex.EncodeToString(suffix[:]) + ".tmp", nil
 }
 
 // loadIssuerRecord reads the CA key the pod is bound to. The record outlives
@@ -628,28 +619,14 @@ func loadIssuerRecord(v credentialVolume) (issuerKeyID, error) {
 // writeExpectedWorkload records --expected-workload in the volume, for the
 // mesh endpoint's readiness (credvolume.ExpectedWorkloadName).
 func writeExpectedWorkload(v credentialVolume, name string) error {
-	data := []byte(name + "\n")
-	var err error
-	if v.root != nil {
-		err = fileutil.WriteAtomicRoot(v.root, credvolume.ExpectedWorkloadName, data, 0o644)
-	} else {
-		err = fileutil.WriteAtomic(filepath.Join(v.dir, credvolume.ExpectedWorkloadName), data, 0o644)
-	}
-	if err != nil {
+	if err := fileutil.WriteAtomicRoot(v.root, credvolume.ExpectedWorkloadName, []byte(name+"\n"), 0o644); err != nil {
 		return fmt.Errorf("write expected workload: %w", err)
 	}
 	return nil
 }
 
 func writeIssuerRecord(v credentialVolume, id issuerKeyID) error {
-	record := []byte(string(id) + "\n")
-	var err error
-	if v.root != nil {
-		err = fileutil.WriteAtomicRoot(v.root, issuerRecordName, record, 0o644)
-	} else {
-		err = fileutil.WriteAtomic(v.issuerPath(), record, 0o644)
-	}
-	if err != nil {
+	if err := fileutil.WriteAtomicRoot(v.root, issuerRecordName, []byte(string(id)+"\n"), 0o644); err != nil {
 		return fmt.Errorf("write issuer record: %w", err)
 	}
 	slog.Info("pod bound to the Trust Authority CA key", "issuer_key", id)

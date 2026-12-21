@@ -64,7 +64,7 @@ func RunGuest(ctx context.Context, guest GuestConfig) (result error) {
 	if err := guest.validate(); err != nil {
 		return fmt.Errorf("guest credential broker: %w", err)
 	}
-	volume := credentialVolume{root: guest.VolumeRoot, leafName: "tls.crt", keyName: "tls.key", caName: "ca.crt"}
+	volume := credentialVolume{root: guest.VolumeRoot, guest: true, leafName: "tls.crt", keyName: "tls.key", caName: "ca.crt"}
 	defer func() { result = errors.Join(result, withdrawGeneration(volume)) }()
 	if err := requireGuestRoot(guest.VolumeRoot); err != nil {
 		return err

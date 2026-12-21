@@ -17,12 +17,7 @@ import (
 // exercise volume state, not the RAM-backed check run applies.
 func diskVolume(t *testing.T) credentialVolume {
 	t.Helper()
-	dir := t.TempDir()
-	v, err := credentialVolumeFor(filepath.Join(dir, "tls.crt"), filepath.Join(dir, "tls.key"), filepath.Join(dir, "ca.crt"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return v
+	return nodeVolume(t, t.TempDir())
 }
 
 func writeVolumeFile(t *testing.T, path, data string) {
