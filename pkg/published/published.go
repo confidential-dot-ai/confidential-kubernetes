@@ -309,7 +309,9 @@ func seedAllowlist(state *cdschain.State) ([]byte, error) {
 		if image.LaunchFile == nil || yaml.Unmarshal(image.LaunchFile, &launch) != nil {
 			continue
 		}
-		workloads, err := allowlist.ParseJSON([]byte(launch.Workloads))
+		// Stored: a launch file accepted before a release added a pinning
+		// rule still verifies; release checks the rule again.
+		workloads, err := allowlist.ParseStoredJSON([]byte(launch.Workloads))
 		if err != nil {
 			return nil, fmt.Errorf("the Trust Authority's seed allowlist: %w", err)
 		}
