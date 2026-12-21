@@ -87,9 +87,20 @@ func registerRoutes(sc *godog.ScenarioContext) {
 // a refusal for the scenario's reason logs the same stage and error class as
 // one from a router that cannot verify any backend leaf, so the log cannot
 // tell the two apart. A router in that state fails the scenarios that reach
-// a workload backend instead.
+// a workload backend instead. The body is the proxy's own refusal, not
+// another 502 such as a backend digest mismatch the poll outlasted.
 func (w *world) routerRefusedTheBackend() error {
-	return w.routerAnswered(http.StatusBadGateway, "backend unavailable")
+	if err := w.routerAnswered(http.StatusBadGateway, "backend unavailable"); err != nil {
+		return err
+	}
+	a, err := w.routerAnswer()
+	if err != nil {
+		return err
+	}
+	if !strings.Contains(string(a.body), "backend unavailable") {
+		return fmt.Errorf("the router's 502 is not its backend-unavailable refusal:\n%s", tail(string(a.body), 5))
+	}
+	return nil
 }
 
 // routeHost is the DNS name a logical host stands for, under the scenario's
