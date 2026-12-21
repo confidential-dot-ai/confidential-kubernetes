@@ -278,6 +278,15 @@ func TestRun_ErrorPaths(t *testing.T) {
 	}
 }
 
+// Given no listener, run binds host:port itself and returns a failed bind.
+func TestRun_BindsItsPortWhenGivenNoListener(t *testing.T) {
+	cfg := armTLSRunConfig(t)
+	cfg.listener = nil // its listener stays open on cfg.port until cleanup
+	if err := run(t.Context(), cfg); err == nil || !strings.Contains(err.Error(), "address already in use") {
+		t.Fatalf("run() on an occupied port = %v, want the bind error", err)
+	}
+}
+
 // Full startup from a measured configuration, with SAN validation enabled.
 // run() must serve /healthz and exit cleanly once its context is cancelled.
 func TestRun_ServesAndShutsDownWhenCancelled(t *testing.T) {
