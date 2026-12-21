@@ -29,6 +29,7 @@ type admissionInventory struct {
 	denied        map[string]sandboxDenial            // sandboxID -> why it asserts no identity
 	sandboxes     map[string]struct{}                 // live pod sandbox IDs
 	recoveredPods map[string]struct{}                 // live sandboxes whose pod ran before this enforcer connected
+	inherited     map[string]struct{}                 // live sandboxes listed at Synchronize: their history is incomplete
 	procRoot      string
 	// revision stales a pod credential issuance in flight (commitPodCredentials).
 	// It moves when a sandbox's retained history gains an observation or its
@@ -70,6 +71,7 @@ func newAdmissionInventory(procRoot string) *admissionInventory {
 		denied:        map[string]sandboxDenial{},
 		sandboxes:     map[string]struct{}{},
 		recoveredPods: map[string]struct{}{},
+		inherited:     map[string]struct{}{},
 		procRoot:      procRoot,
 	}
 }
@@ -174,7 +176,7 @@ func (b *admissionInventory) exited(containerID string) {
 	}
 }
 
-// recordSandbox notes a live pod sandbox (RunPodSandbox / Synchronize).
+// recordSandbox notes a live pod sandbox from RunPodSandbox.
 func (b *admissionInventory) recordSandbox(sandboxID string) {
 	if sandboxID == "" {
 		return
@@ -182,6 +184,27 @@ func (b *admissionInventory) recordSandbox(sandboxID string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.sandboxes[sandboxID] = struct{}{}
+}
+
+// adoptSandbox notes a pod sandbox Synchronize lists, or that a container it
+// lists runs in. The runtime lists only the containers that still exist and
+// have not exited, so this process cannot rebuild the sandbox's admission
+// history.
+func (b *admissionInventory) adoptSandbox(sandboxID string) {
+	if sandboxID == "" {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.sandboxes[sandboxID] = struct{}{}
+	b.inherited[sandboxID] = struct{}{}
+}
+
+func (b *admissionInventory) inheritedSandbox(sandboxID string) bool {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	_, inherited := b.inherited[sandboxID]
+	return inherited
 }
 
 // removeSandbox evicts a removed pod sandbox and any containers still recorded
@@ -197,6 +220,7 @@ func (b *admissionInventory) removeSandbox(sandboxID string) {
 	delete(b.admitted, sandboxID)
 	delete(b.denied, sandboxID)
 	delete(b.recoveredPods, sandboxID)
+	delete(b.inherited, sandboxID)
 	for id, rec := range b.containers {
 		if rec.sandboxID == sandboxID {
 			delete(b.containers, id)

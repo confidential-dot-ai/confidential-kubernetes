@@ -269,6 +269,98 @@ func TestPodSandboxEventsFeedInventory(t *testing.T) {
 	}
 }
 
+// A sandbox listed at Synchronize may have run containers the runtime no
+// longer lists, so the resolver refuses to answer for it until it is recreated.
+func TestDigestsForSandboxRefusesSandboxesInheritedAtSynchronize(t *testing.T) {
+	t.Parallel()
+	served := anyAllowlist(map[string]string{pushDigestA: "image-a"})
+	tests := []struct {
+		name      string
+		policy    policyConfig
+		ready     bool
+		namespace string
+		survivor  bool
+		podHidden bool
+	}{
+		{
+			name:      "deferred, no container listed",
+			policy:    policyConfig{Mode: ModeFailClosed},
+			namespace: "default",
+		},
+		{
+			name:      "survivor listed",
+			policy:    policyConfig{Mode: ModeFailClosed},
+			ready:     true,
+			namespace: "default",
+			survivor:  true,
+		},
+		{
+			name:      "container listed, sandbox not listed",
+			policy:    policyConfig{Mode: ModeFailClosed},
+			ready:     true,
+			namespace: "default",
+			survivor:  true,
+			podHidden: true,
+		},
+		{
+			name:      "audit mode",
+			policy:    policyConfig{Mode: ModeAudit},
+			ready:     true,
+			namespace: "default",
+			survivor:  true,
+		},
+		{
+			name:      "exempt namespace",
+			policy:    policyConfig{Mode: ModeFailClosed, ExemptNamespaces: []string{"kube-system"}},
+			ready:     true,
+			namespace: "kube-system",
+			survivor:  true,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			p, _ := newCachedPlugin(&config{
+				Allowlist: allowlistConfig{Base: served},
+				Policy:    tc.policy,
+			}, served)
+			p.inventory = newAdmissionInventory(t.TempDir())
+			if tc.ready {
+				p.SetReady()
+			}
+			pod := makePod(tc.namespace, "pod")
+			var ctrs []*api.Container
+			if tc.survivor {
+				survivor := makeCtrWithImage(pod.Id, "survivor", "registry/repo@"+pushDigestA)
+				survivor.State = api.ContainerState_CONTAINER_RUNNING
+				ctrs = append(ctrs, survivor)
+			}
+			pods := []*api.PodSandbox{pod}
+			if tc.podHidden {
+				pods = nil
+			}
+			if _, err := p.Synchronize(t.Context(), pods, ctrs); err != nil {
+				t.Fatal(err)
+			}
+
+			digests, containers, known, err := p.DigestsForSandbox(pod.Id)
+			if err == nil || !known || digests != nil || containers != nil {
+				t.Fatalf("DigestsForSandbox(%s) = %v, %v, %v, %v, want known and an error", pod.Id, digests, containers, known, err)
+			}
+
+			if err := p.RemovePodSandbox(t.Context(), pod); err != nil {
+				t.Fatal(err)
+			}
+			if err := p.RunPodSandbox(t.Context(), pod); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, known, err := p.DigestsForSandbox(pod.Id); err != nil || !known {
+				t.Fatalf("DigestsForSandbox(%s) after recreation = %v, %v, want known and no error", pod.Id, known, err)
+			}
+		})
+	}
+}
+
 func TestCreateContainer_NotReady_DeniesNonBaseImage(t *testing.T) {
 	t.Parallel()
 	p := basePlugin(t)

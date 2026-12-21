@@ -191,6 +191,11 @@ image that exits, the secret collected in that window and read when it restarts.
 The cost is that a pod which ever ran an image outside its entry never receives
 a secret, which is the correct direction for a release decision.
 
+The record lives in the admission plugin's memory. A plugin restart, which a
+containerd restart causes, cannot rebuild it for a pod already running: the
+runtime lists only the containers that still exist and have not exited. The
+report for such a pod fails, so it receives no secret until it is recreated.
+
 ## Restarts
 
 A TA restart destroys every secret, and you must roll every workload that holds

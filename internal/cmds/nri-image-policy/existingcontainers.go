@@ -31,10 +31,16 @@ func (p *plugin) Synchronize(ctx context.Context, pods []*api.PodSandbox, ctrs [
 		p.logger.Warn("cannot remove the start records of containers the runtime no longer lists", "error", err)
 	}
 	// Seed the inventory's sandbox set now, even when the container check is
-	// deferred: sandbox existence needs no allowlist.
+	// deferred: sandbox existence needs no allowlist. These sandboxes are
+	// adopted, not admitted: the runtime lists no exited or removed container,
+	// so their history cannot be rebuilt and /digests answers closed for them
+	// until the pod is recreated.
 	if p.inventory != nil {
 		for _, pod := range pods {
-			p.inventory.recordSandbox(pod.GetId())
+			p.inventory.adoptSandbox(pod.GetId())
+		}
+		for _, ctr := range ctrs {
+			p.inventory.adoptSandbox(ctr.GetPodSandboxId())
 		}
 		p.inventory.awaitRecovery()
 	}
