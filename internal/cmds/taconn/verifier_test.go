@@ -197,16 +197,17 @@ func TestLocalVerifierTDXTCBStatuses(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var got localverify.Params
+			stop := errors.New("stop")
 			stubVerifyLocally(t, func(_ context.Context, _ string, _ json.RawMessage, p localverify.Params) (*teetypes.VerificationResult, error) {
 				got = p
-				return nil, nil
+				return nil, stop
 			})
-			v := LocalVerifier{TDXCollateralProfile: "site.json"}
-			if _, err := v.Verify(context.Background(), "tdx", nil, localverify.Params{TDXTCBStatuses: tc.given}); err != nil {
-				t.Fatal(err)
+			o := &Options{TDXCollateralProfile: "site.json"}
+			if _, err := o.pinVerifier(refvalues.ReferenceValues{}).Verify(context.Background(), "tdx", nil, localverify.Params{TDXTCBStatuses: tc.given}); !errors.Is(err, stop) {
+				t.Fatalf("pinVerifier.Verify(%v) = %v, want %v", tc.given, err, stop)
 			}
 			if !reflect.DeepEqual(got.TDXTCBStatuses, tc.want) || got.TDXCollateralProfile != "site.json" {
-				t.Errorf("LocalVerifier.Verify(%v) forwarded statuses %v and profile %q, want %v and %q", tc.given, got.TDXTCBStatuses, got.TDXCollateralProfile, tc.want, "site.json")
+				t.Errorf("pinVerifier.Verify(%v) forwarded statuses %v and profile %q, want %v and %q", tc.given, got.TDXTCBStatuses, got.TDXCollateralProfile, tc.want, "site.json")
 			}
 		})
 	}
