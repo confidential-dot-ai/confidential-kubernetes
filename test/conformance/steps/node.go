@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/cucumber/godog"
@@ -45,11 +46,55 @@ func pluginStops(ctx context.Context, node string) error {
 	if err != nil {
 		return err
 	}
+	if err := w.startsSettled(); err != nil {
+		return err
+	}
 	if _, err := w.be.call("plugin_stop", k8sNode); err != nil {
 		return err
 	}
 	w.pluginDown[k8sNode] = true
 	return nil
+}
+
+// startsSettled waits, for at most startSettleTimeout, until no container of
+// the scenario's deployed pods is still being created or started. The
+// plugin checks a container as it starts, and a container whose check the
+// stop cut short still starts, then the plugin kills it once it is back. A
+// container the plugin refused waits for another reason and is no start in
+// flight.
+func (w *world) startsSettled() error {
+	_, err := poll(startSettleTimeout, func() (bool, error) {
+		for _, p := range w.pods {
+			if !p.deployed {
+				continue
+			}
+			out, err := kubectl(nil, "-n", p.namespace, "get", "pod", p.name, "--ignore-not-found", "-o",
+				`jsonpath={range .status.initContainerStatuses[*]}{.state.waiting.reason}{"\n"}{end}{range .status.containerStatuses[*]}{.state.waiting.reason}{"\n"}{end}`)
+			if err != nil {
+				return false, err
+			}
+			if starting(out) {
+				return false, nil
+			}
+		}
+		return true, nil
+	})
+	return err
+}
+
+// startSettleTimeout bounds startsSettled: past it the stop goes ahead, and
+// the scenario's own sentences judge what follows.
+const startSettleTimeout = 60 * time.Second
+
+// starting reports whether a pod's container waiting reasons, one a line,
+// name a container kubelet is still creating or starting.
+func starting(reasons string) bool {
+	for _, r := range strings.Fields(reasons) {
+		if r == "ContainerCreating" || r == "PodInitializing" {
+			return true
+		}
+	}
+	return false
 }
 
 // pluginStarts starts the plugin and waits until it is ready, so the next
