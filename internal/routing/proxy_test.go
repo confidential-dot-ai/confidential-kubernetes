@@ -465,7 +465,10 @@ func TestA7TunnelSealedHeaders(t *testing.T) {
 	f.apply(t, simpleManifest(1, web.addr()))
 	forward := func(headers ...types.HeaderField) tunnelled {
 		t.Helper()
-		resp, err := forwardAll(f.proxy, outerRequest(testHost), types.TunnelRequest{Method: "GET", Path: "/", Headers: headers}, f.bound(t))
+		outer := outerRequest(testHost)
+		// nginx appends the peer to what the client sent.
+		outer.Header.Set("X-Forwarded-For", "5.6.7.8, 203.0.113.7")
+		resp, err := forwardAll(f.proxy, outer, types.TunnelRequest{Method: "GET", Path: "/", Headers: headers}, f.bound(t))
 		if err != nil {
 			t.Fatalf("Forward() = %v, want nil", err)
 		}

@@ -560,7 +560,7 @@ func failureStage(ctx context.Context, err error) string {
 // takes them from the outer request nginx populated, never from the sealed
 // headers the client chose (router R2). Either way they are metadata the host
 // can forge, not identity.
-var clientAddressHeaders = []string{"X-Real-IP", "X-Forwarded-For", "X-Forwarded-Proto"}
+var clientAddressHeaders = []string{"X-Real-IP", "X-Forwarded-Proto"}
 
 // sealedDropped are sealed headers never forwarded: hop-by-hop fields
 // (RFC 9110 §7.6.1), whose Connection list would let a client strip headers
@@ -668,6 +668,11 @@ func (p *Proxy) forward(ctx context.Context, outer *http.Request, req types.Tunn
 		if v, ok := outer.Header[http.CanonicalHeaderKey(name)]; ok {
 			header[http.CanonicalHeaderKey(name)] = v
 		}
+	}
+	// nginx appends the peer to the X-Forwarded-For the client sent on the
+	// outer request, so the client would choose the history.
+	if ip := outer.Header.Get("X-Real-IP"); ip != "" {
+		header.Set("X-Forwarded-For", ip)
 	}
 	in := (&http.Request{
 		Method:        req.Method,
