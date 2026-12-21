@@ -151,23 +151,35 @@ func TestExplainDoesNotDropAContainerWithoutARole(t *testing.T) {
 	}
 }
 
-// A matching entry whose grant is refused for an unconstrained argv names that
-// as the refusal, with no grant in the answer.
+// A matching entry whose grant is refused for an argv or env the host chooses
+// names that as the refusal, with no grant in the answer.
 func TestExplainNamesUnpinnedGrant(t *testing.T) {
 	t.Parallel()
-	eh := newExplainHarness(t)
-	al, _ := eh.h.Policy.Allowlist()
-	api := al.Workloads["api"]
-	api.Containers[0].Args = pkgallowlist.ArgvPolicy{Policy: pkgallowlist.PolicyAny}
-	al.Workloads["api"] = api
-	eh.h.Policy = fakePolicy{al: al}
+	for _, tc := range []struct {
+		name    string
+		unpin   func(*pkgallowlist.Container)
+		refusal string
+	}{
+		{"args any", func(c *pkgallowlist.Container) { c.Args = pkgallowlist.ArgvPolicy{Policy: pkgallowlist.PolicyAny} }, "args"},
+		{"env any", func(c *pkgallowlist.Container) { c.Env = pkgallowlist.EnvPolicy{Policy: pkgallowlist.PolicyAny} }, "env"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			eh := newExplainHarness(t)
+			al, _ := eh.h.Policy.Allowlist()
+			api := al.Workloads["api"]
+			tc.unpin(&api.Containers[0])
+			al.Workloads["api"] = api
+			eh.h.Policy = fakePolicy{al: al}
 
-	_, resp := eh.serve(testSandbox)
-	if resp.Match != "api" {
-		t.Fatalf("match = %q, want api", resp.Match)
-	}
-	if resp.Grant != nil || resp.Refusal == "" {
-		t.Fatalf("refusal = %q, grant = %v; want a refusal and no grant", resp.Refusal, resp.Grant)
+			_, resp := eh.serve(testSandbox)
+			if resp.Match != "api" {
+				t.Fatalf("match = %q, want api", resp.Match)
+			}
+			if resp.Grant != nil || !strings.Contains(resp.Refusal, tc.refusal) {
+				t.Fatalf("Explain(%s) refusal = %q, grant = %v; want a refusal naming %s and no grant", tc.name, resp.Refusal, resp.Grant, tc.refusal)
+			}
+		})
 	}
 }
 

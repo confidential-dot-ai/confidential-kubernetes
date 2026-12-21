@@ -177,7 +177,8 @@ separate nodes and volume workloads need single-tenant ones.
 
 Admission bounds what runs, not what running code does with the data it holds,
 and a measurement covers boot state, so runtime compromise inside a measured
-node is out of scope. Pin every container of an entry that holds a grant.
+node is out of scope. A grant requires every container of its entry to pin its
+argv, mounts and env.
 
 ## The software supply chain
 
