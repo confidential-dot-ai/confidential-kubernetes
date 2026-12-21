@@ -644,7 +644,7 @@ router_headers() {
 # The tail of the routing process's log, for a failed step to attach. ta-attest
 # is the container that proxies each application request to its workload
 # backend, so the Warn behind a 502 backend-unavailable ("backend request
-# failed") is logged here with the dial target and reason. Every router pod the
+# failed") is logged here with the backend address and failure stage. Every router pod the
 # Deployment selects, since a pod replaced mid-run loses the instance that
 # served the request. Each call is bounded, so a wedged apiserver cannot hang
 # the failed step that reads it.
