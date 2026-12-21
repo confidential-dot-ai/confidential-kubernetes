@@ -83,7 +83,7 @@ func (s *Server) RelayHandler() http.Handler {
 	mux.HandleFunc("GET "+relayTagPath, func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, tagResponse{Tag: s.tag.String()})
 	})
-	mux.Handle("POST "+relayTunnelPath, issuer.RateLimitBy(s.clientLimiter, relayedClientKey, http.HandlerFunc(s.handleRelayedTunnel)))
+	mux.Handle("POST "+relayTunnelPath, s.limitTunnel(relayedClientKey, s.pathOf, s.handleRelayedTunnel))
 	return server.RequestLogger(mux)
 }
 
@@ -117,6 +117,7 @@ func relayedClientKey(r *http.Request) string {
 func (s *Server) handleRelayedTunnel(w http.ResponseWriter, r *http.Request) {
 	client, ok := relayedClient(r)
 	if !ok {
+		s.metrics.refuse(s.pathOf(r.Header.Get(sessionHeader)), refusedRelayNoClient)
 		refuseUnread(w, http.StatusBadRequest, types.ErrorCodeInvalidRequest, "a relayed request names its client in X-Real-IP")
 		return
 	}
@@ -127,6 +128,7 @@ func (s *Server) handleRelayedTunnel(w http.ResponseWriter, r *http.Request) {
 			s.serveKeyTunnel(w, r, client)
 			return
 		}
+		s.metrics.refuse(pathSession, refusedUnknownSession)
 		refuseUnread(w, http.StatusUnauthorized, types.ErrorCodeChannelError, "no over-encryption session")
 		return
 	}
@@ -154,7 +156,8 @@ func (s *Server) ownerTag(id string) (replicaTag, bool) {
 // local request does, from before it looks for the owner until the answer
 // ends.
 func (s *Server) relayTunnel(w http.ResponseWriter, r *http.Request, tag replicaTag) {
-	rc, release, ok := s.admitTunnel(w, r, clientBucket(r))
+	defer s.metrics.serving(pathRelay)()
+	rc, release, ok := s.admitTunnel(w, r, clientBucket(r), pathRelay)
 	if !ok {
 		return
 	}
@@ -164,15 +167,17 @@ func (s *Server) relayTunnel(w http.ResponseWriter, r *http.Request, tag replica
 	_ = rc.SetWriteDeadline(s.tunnelIODeadline())
 	switch {
 	case errors.Is(err, errNoOwner):
+		s.metrics.refuse(pathRelay, refusedUnknownSession)
 		refuseUnread(w, http.StatusUnauthorized, types.ErrorCodeChannelError, "no over-encryption session")
 		return
 	case errors.Is(err, errOwnerUnknown):
+		s.metrics.refuse(pathRelay, refusedOwnerUnknown)
 		refuseUnread(w, http.StatusServiceUnavailable, types.ErrorCodeTunnelBusy, "the replica that owns this session is not known yet; retry")
 		return
 	case err != nil:
 		return // the client left
 	}
-	record, ok := s.readTunnelRecord(w, r, rc)
+	record, ok := s.readTunnelRecord(w, r, rc, pathRelay)
 	if !ok {
 		return
 	}
@@ -207,6 +212,7 @@ func (s *Server) relayTunnel(w http.ResponseWriter, r *http.Request, tag replica
 func (s *Server) sendToOwner(ctx context.Context, w http.ResponseWriter, r *http.Request, owner string, record []byte) (*http.Response, bool) {
 	out, err := ownerRequest(ctx, r, owner, record)
 	if err != nil {
+		s.metrics.refuse(pathRelay, refusedInternal)
 		writeErr(w, http.StatusInternalServerError, types.ErrorCodeInternal, "relay request")
 		return nil, false
 	}
@@ -219,12 +225,15 @@ func (s *Server) sendToOwner(ctx context.Context, w http.ResponseWriter, r *http
 	switch {
 	case r.Context().Err() != nil:
 	case errors.Is(err, routing.ErrNotReplica):
+		s.metrics.refuse(pathRelay, refusedUnknownSession)
 		s.log.Info("relay owner is not a replica of this router", "peer", owner, "error", err)
 		writeErr(w, http.StatusUnauthorized, types.ErrorCodeChannelError, "no over-encryption session")
 	case errors.Is(err, errPeerUnreachable):
+		s.metrics.refuse(pathRelay, refusedOwnerUnreachable)
 		s.log.Warn("relay peer unreachable", "peer", owner, "error", err)
 		writeErr(w, http.StatusServiceUnavailable, types.ErrorCodeTunnelBusy, "the replica that owns this session cannot be reached; retry")
 	default:
+		s.metrics.refuse(pathRelay, refusedRelayFailed)
 		s.log.Warn("relay failed", "peer", owner, "error", err)
 		writeErr(w, http.StatusBadGateway, types.ErrorCodeRelayFailed, "the relay to the replica that owns this session failed; the request may have run: seal it again only if repeating it is safe")
 	}

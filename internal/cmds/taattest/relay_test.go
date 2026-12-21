@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -458,24 +459,28 @@ func TestRelayRefusesSessionsNoReplicaOwns(t *testing.T) {
 		silentPeer bool
 		wantStatus int
 		wantCode   string
+		wantSeries string
 	}{
 		{
 			name:       "own tag",
 			session:    func(self *replica) string { return sessionIDWithTag(t, self.srv.tag) },
 			wantStatus: http.StatusUnauthorized,
 			wantCode:   types.ErrorCodeChannelError,
+			wantSeries: refusalSeries("session", "unknown_session"),
 		},
 		{
 			name:       "malformed session ID",
 			session:    func(*replica) string { return "not-a-session" },
 			wantStatus: http.StatusUnauthorized,
 			wantCode:   types.ErrorCodeChannelError,
+			wantSeries: refusalSeries("session", "unknown_session"),
 		},
 		{
 			name:       "no peer has the tag, every tag known",
 			session:    func(*replica) string { return sessionIDWithTag(t, replicaTag{1, 2, 3, 4}) },
 			wantStatus: http.StatusUnauthorized,
 			wantCode:   types.ErrorCodeChannelError,
+			wantSeries: refusalSeries("relay", "unknown_session"),
 		},
 		{
 			name:       "no known peer has the tag, one peer silent",
@@ -483,6 +488,7 @@ func TestRelayRefusesSessionsNoReplicaOwns(t *testing.T) {
 			silentPeer: true,
 			wantStatus: http.StatusServiceUnavailable,
 			wantCode:   types.ErrorCodeTunnelBusy,
+			wantSeries: refusalSeries("relay", "owner_unknown"),
 		},
 	}
 	for _, tc := range tests {
@@ -499,6 +505,9 @@ func TestRelayRefusesSessionsNoReplicaOwns(t *testing.T) {
 			resp := postAs(context.Background(), t, self.public.URL, tc.session(self), []byte("sealed"))
 			if resp.StatusCode != tc.wantStatus || responseCode(t, resp) != tc.wantCode {
 				t.Fatalf("tunnel = %d, want %d %s", resp.StatusCode, tc.wantStatus, tc.wantCode)
+			}
+			if got, want := refusalsCounted(t, self.srv), map[string]float64{tc.wantSeries: 1}; !maps.Equal(got, want) {
+				t.Errorf("refusals counted = %v, want %v", got, want)
 			}
 		})
 	}
@@ -575,17 +584,20 @@ func TestRelayFailures(t *testing.T) {
 		handshakeFails bool
 		wantStatus     int
 		wantCode       string
+		wantReason     string
 	}{
 		{
 			name:       "owner refuses connections",
 			wantStatus: http.StatusServiceUnavailable,
 			wantCode:   types.ErrorCodeTunnelBusy,
+			wantReason: "owner_unreachable",
 		},
 		{
 			name:           "owner fails the mesh handshake",
 			handshakeFails: true,
 			wantStatus:     http.StatusServiceUnavailable,
 			wantCode:       types.ErrorCodeTunnelBusy,
+			wantReason:     "owner_unreachable",
 		},
 		{
 			name: "owner closes before answering",
@@ -598,6 +610,7 @@ func TestRelayFailures(t *testing.T) {
 			},
 			wantStatus: http.StatusBadGateway,
 			wantCode:   types.ErrorCodeRelayFailed,
+			wantReason: "relay_failed",
 		},
 	}
 	for _, tc := range tests {
@@ -633,6 +646,10 @@ func TestRelayFailures(t *testing.T) {
 				_, held := b.router.state()
 				return held == 0
 			})
+			if got, want := refusalsCounted(t, b.srv), map[string]float64{refusalSeries("relay", tc.wantReason): 1}; !maps.Equal(got, want) {
+				t.Errorf("refusals counted = %v, want %v", got, want)
+			}
+			awaitSample(t, inFlightSeries("relay"), 0, b.srv.metrics)
 		})
 	}
 }

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/spf13/cobra"
 	"golang.org/x/time/rate"
 
@@ -54,6 +55,8 @@ type config struct {
 	acmeServingCertFile string
 
 	routing routingConfig
+	// metrics registers the tunnel's metrics; nil registers none.
+	metrics prometheus.Registerer
 }
 
 // NewCmd returns the `ta-attest` subcommand: a sidecar that runs inside the
@@ -64,7 +67,7 @@ type config struct {
 // reverse-proxies /.well-known/c8s/ and every application request to this
 // sidecar on loopback.
 func NewCmd() *cobra.Command {
-	var cfg config
+	cfg := config{metrics: prometheus.DefaultRegisterer}
 	cmd := &cobra.Command{
 		Use:   "ta-attest",
 		Short: "Run the router routing, attestation and over-encryption sidecar",
@@ -213,6 +216,10 @@ func run(ctx context.Context, cfg config) error {
 		SessionBurst:         cfg.sessionBurst,
 		ClientRate:           rate.Limit(cfg.clientRate),
 		ClientBurst:          cfg.clientBurst,
+		Metrics:              cfg.metrics,
+	}
+	if cfg.metrics != nil {
+		cfg.metrics.MustRegister(budgetCollectors(engine.proxy)...)
 	}
 	if cfg.relayPort != 0 {
 		identity, err := memberCredentials()

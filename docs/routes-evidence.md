@@ -462,6 +462,22 @@ reaches the backend in `X-Real-IP` and `X-Forwarded-For`: client address
 headers are metadata the host can forge on any path. The sealed request itself
 stays protected.
 
+### Tunnel metrics
+
+ta-attest counts its tunnel traffic against each limit above in Prometheus
+collectors on its default registry. No ta-attest listener serves them yet. Every
+label value comes from a fixed set: `path` is `session`, `router_key`, or
+`relay` (a request this replica passes to the owner), and no series names a
+client, session, key or anything a request carries.
+
+| Metric | Tracks |
+|---|---|
+| `ta_attest_tunnel_requests_in_flight{path}` | Requests being served, until their response ends. |
+| `ta_attest_tunnel_refusals_total{path,reason}` | Refusals, one `reason` per limit or failure: `client_rate`, `session_rate`, `budget`, `record_too_large`, `record_unread`, `decrypt_failed`, `malformed_request`, `unknown_session`, `routes_unavailable`, `binding_unavailable`, `request_replayed`, `request_expired`, `clock_skew`, `replay_window_full`, `binding_changed`, `owner_unknown`, `owner_unreachable`, `relay_failed`, `relay_no_client`, `internal`. |
+| `ta_attest_tunnel_budget_reserved_bytes`, `ta_attest_tunnel_budget_bytes` | The tunnel budget the requests in flight reserve, and its size (`--tunnel-budget`). `budget` refusals start when one client holds a quarter of it or the requests hold all of it. |
+| `ta_attest_tunnel_replay_ids{path}`, `ta_attest_tunnel_replay_ids_capacity{path}` | Request IDs remembered and their bound: all sessions together against the replica's pool, and the router key's window. The key's `replay_window_full` refusals start at its bound; a session also meets its own window (`--session-rate` × 120 + `--session-burst`) whatever the pool holds. |
+| `ta_attest_router_key_decapsulations_total{result}` | Router key requests decapsulated and opened, `ok` or `failed`: the CPU the key path spends, including on records that do not authenticate. |
+
 ## The route digest
 
 The route digest is the SHA-256 of the manifest bytes as stored on the Trust Authority.

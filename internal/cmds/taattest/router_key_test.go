@@ -17,6 +17,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"maps"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -610,6 +611,9 @@ func TestKeyRequestHoldsToTheDigestsItNames(t *testing.T) {
 	if len(rs.lastHost) != 0 {
 		t.Fatal("a request with the credential unreadable reached the backend")
 	}
+	if got, want := refusalsCounted(t, rs.srv), map[string]float64{refusalSeries("router_key", "binding_changed"): 2}; !maps.Equal(got, want) {
+		t.Errorf("refusals counted = %v, want %v", got, want)
+	}
 }
 
 // TestKeyRequestNeedsFreshRoutes: with no manifest applied, or a stale one, a
@@ -671,6 +675,9 @@ func TestKeyRequestRequiresExpectedWorkloadStamp(t *testing.T) {
 				t.Fatalf("key request under %s leaf reached backend", tc.name)
 			}
 		})
+	}
+	if got := refusalsCounted(t, rs.srv)[refusalSeries("router_key", "binding_unavailable")]; got != 2 {
+		t.Errorf("router_key binding_unavailable refusals = %v, want 2", got)
 	}
 
 	publishLeaf(t, rs.meshDir, namedLeafUnder(t, rs.ca, "c8s-router", stampDigest), rs.ca)
