@@ -278,6 +278,7 @@ A replica reports a fork at the first seq where it found two entries, which can 
 Once the set serves again (it waits up to `--settle-timeout`, 30 s), the command writes the kept chain's allowlist again as a policy entry, above every head a replica held before the resolve and above `--lost-head`.
 A node that pulled a dropped branch's allowlist then sees a higher version and fetches the kept one.
 If the kept chain has no policy entry, the command says so; write the allowlist with `c8s allowlist`.
+If the kept allowlist holds an entry a newer pinning rule refuses ([upgrade.md](upgrade.md)), that write is refused; repair the entry with `c8s allowlist`, which writes the allowlist again.
 
 Every done write prints `confirmed head N (hash)`: Trust Authority confirmed the entry at N. A `submit-policy` retry can confirm an entry that later entries already follow, so N is not always the chain's newest head; `status` shows that.
 
