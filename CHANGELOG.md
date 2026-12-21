@@ -19,6 +19,10 @@ changes from the commit history between their tags.
   fault, though a write-forward of a store that is behind, cut short the same
   way, still delays the next one. [docs/ta-ha.md](docs/ta-ha.md#failures)
   describes what a store fault does.
+- `c8s ta ha prepare-policy --out` syncs the directory the signed entry was
+  created in when the path follows a symlink and then `..`. Before, it synced
+  the directory the path names once `..` is resolved as text, so a crash could
+  lose the new file.
 
 ## [0.144.0] - 2026-12-19
 
