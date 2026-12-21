@@ -215,6 +215,43 @@ func TestSecretEntries(t *testing.T) {
 	}
 }
 
+// A policy entry signed before a release added a pinning rule it fails (a
+// grant whose env the host chooses) still replays, and so does its repair.
+func TestPolicyEntryANewerRuleRefusesStillReplays(t *testing.T) {
+	f := newFixture(t)
+	canonical := func(container string) json.RawMessage {
+		t.Helper()
+		doc, err := allowlist.ParseStoredJSON([]byte(`{"schema":"c8s.allowlist/v1","workloads":{"w":{"containers":[{"digest":"sha256:` +
+			strings.Repeat("1", 64) + `","command":{"policy":"exact","argv":["/app"]},"args":{"policy":"deny"}` + container +
+			`}],"secrets":{"policy":"allow","read":["/s"]}}}}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := doc.Canonical()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	legacy, repaired := canonical(`,"env":{"policy":"any"}`), canonical(`,"env":{"policy":"deny"}`)
+	if _, err := allowlist.ParseJSON(legacy); err == nil {
+		t.Fatal("ParseJSON(legacy) = nil, want the grant refused")
+	}
+	s := f.state
+	for _, policy := range []json.RawMessage{legacy, repaired} {
+		e, err := Sign(f.op, Body{Cluster: "lane", Seq: s.Head.Seq + 1, Prev: s.Head.Hash, Type: TypePolicy, Payload: mustJSON(t, Policy{Allowlist: policy})})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s, err = s.Apply(e); err != nil {
+			t.Fatalf("Apply(%s) = %v, want nil", policy, err)
+		}
+		if string(s.Policy) != string(policy) {
+			t.Fatalf("Apply(%s) policy = %s, want %s", policy, s.Policy, policy)
+		}
+	}
+}
+
 func TestAcceptedBuildsCheckTheirOwnFamily(t *testing.T) {
 	register := `"` + strings.Repeat("b2", 48) + `"`
 	tdx := func(rtmr1, rtmr2 string) Build {
