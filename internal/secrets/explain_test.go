@@ -241,7 +241,7 @@ func TestExplainReportsEarlyRefusals(t *testing.T) {
 	t.Run("an image no entry in force lists", func(t *testing.T) {
 		eh := newExplainHarness(t)
 		eh.inv.containers = append(eh.inv.containers,
-			workloadclaims.SandboxContainer{Digest: testWorkerImg, Argv: []string{"sh"}})
+			workloadclaims.SandboxContainer{Digest: testWorkerImg, Argv: []string{"sh"}, Env: emptyEnv()})
 		_, resp := eh.serve(testSandbox)
 		if !strings.Contains(resp.Refusal, "is not allowlisted") {
 			t.Fatalf("refusal = %q", resp.Refusal)
@@ -277,8 +277,8 @@ func TestExplainReportsEarlyRefusals(t *testing.T) {
 			}),
 		}
 		eh.inv.containers = []workloadclaims.SandboxContainer{
-			{Digest: testAppImg, Argv: []string{"/serve"}},
-			{Digest: testAppImg2, Argv: []string{"/metrics"}},
+			{Digest: testAppImg, Argv: []string{"/serve"}, Env: emptyEnv()},
+			{Digest: testAppImg2, Argv: []string{"/metrics"}, Env: emptyEnv()},
 			reportedSidecar(testMeshImg, roleMesh, "/mesh"),
 		}
 
@@ -380,16 +380,16 @@ func TestExplainAgreesWithTheMatcher(t *testing.T) {
 		running []workloadclaims.SandboxContainer
 	}{
 		{"match", []workloadclaims.SandboxContainer{
-			{Digest: testAppImg, Argv: []string{"/serve"}},
-			{Digest: testAppImg2, Argv: []string{"/metrics"}},
+			{Digest: testAppImg, Argv: []string{"/serve"}, Env: emptyEnv()},
+			{Digest: testAppImg2, Argv: []string{"/metrics"}, Env: emptyEnv()},
 			{Digest: testInjected, Argv: []string{"/c8s", "get-cert"}, Role: roleCredentials},
 		}},
 		{"foreign image", []workloadclaims.SandboxContainer{
-			{Digest: testAppImg, Argv: []string{"/serve"}},
+			{Digest: testAppImg, Argv: []string{"/serve"}, Env: emptyEnv()},
 			{Digest: testOther, Argv: []string{"sh"}},
 		}},
 		{"wrong argv", []workloadclaims.SandboxContainer{
-			{Digest: testAppImg, Argv: []string{"/bin/sh"}},
+			{Digest: testAppImg, Argv: []string{"/bin/sh"}, Env: emptyEnv()},
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

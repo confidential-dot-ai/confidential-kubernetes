@@ -2,6 +2,7 @@ package allowlist
 
 import (
 	"bytes"
+	"errors"
 	"strings"
 	"testing"
 
@@ -70,7 +71,7 @@ func TestParseJSON_SecretsRequirePinnedArgv(t *testing.T) {
 		}
 	}
 
-	pinned := `{"containers":[{"digest":"` + digestA + `","command":{"policy":"exact","argv":["/app"]},"args":{"policy":"deny"}}],` + grant + `}`
+	pinned := `{"containers":[{"digest":"` + digestA + `","command":{"policy":"exact","argv":["/app"]},"args":{"policy":"deny"},"env":{"policy":"deny"}}],` + grant + `}`
 	if _, err := ParseWorkloadJSON([]byte(pinned)); err != nil {
 		t.Fatalf("a pinned entry with a grant was refused: %v", err)
 	}
@@ -80,7 +81,7 @@ func TestParseJSON_SecretsRequirePinnedArgv(t *testing.T) {
 // or exact with a host rule, whose content the host chooses.
 func TestParseJSON_SecretsRequirePinnedMounts(t *testing.T) {
 	t.Parallel()
-	argv := `"command":{"policy":"exact","argv":["/app"]},"args":{"policy":"deny"}`
+	argv := `"command":{"policy":"exact","argv":["/app"]},"args":{"policy":"deny"},"env":{"policy":"deny"}`
 	grant := `"secrets":{"policy":"allow","read":["/s"]}`
 	for name, mounts := range map[string]string{
 		"any":       `{"policy":"any"}`,
@@ -111,6 +112,48 @@ func TestParseJSON_SecretsRequirePinnedMounts(t *testing.T) {
 	}
 	if w, _ := ParseWorkloadJSON([]byte(`{"containers":[{"digest":"` + digestA + `","command":{"policy":"any"},"args":{"policy":"any"}}],"secrets":{"policy":"deny"}}`)); w == nil {
 		t.Fatal("a deny grant releases nothing and is accepted on an unconstrained entry")
+	}
+}
+
+// A grant is refused wherever the host chooses a variable or value of a
+// container's environment: LD_PRELOAD or BASH_ENV alone runs code the pinned
+// argv does not name. A served document is not rejected over it.
+func TestParseJSON_SecretsRequirePinnedEnv(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		env  string
+		ok   bool
+	}{
+		{name: "absent", env: ``},
+		{name: "any", env: `,"env":{"policy":"any"}`},
+		{name: "present matcher", env: `,"env":{"policy":"match","variables":{"HOSTNAME":{"present":true}}}`},
+		{name: "present beside exact", env: `,"env":{"policy":"match","variables":{"HOSTNAME":{"exact":"api"},"LD_PRELOAD":{"present":true}}}`},
+		{name: "deny", env: `,"env":{"policy":"deny"}`, ok: true},
+		{name: "exact", env: `,"env":{"policy":"exact","values":{"HOSTNAME":"api"}}`, ok: true},
+		{name: "exact matchers", env: `,"env":{"policy":"match","variables":{"HOSTNAME":{"exact":"api"}}}`, ok: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pinned := `{"digest":"` + digestB + `","command":{"policy":"exact","argv":["/init"]},"args":{"policy":"deny"},"env":{"policy":"deny"}}`
+			container := `{"digest":"` + digestA + `","command":{"policy":"exact","argv":["/app"]},"args":{"policy":"deny"}` + tc.env + `}`
+			entry := `{"initContainers":[` + pinned + `],"containers":[` + container + `],"secrets":{"policy":"allow","read":["/s"]}}`
+			doc := `{"schema":"c8s.allowlist/v1","workloads":{"w":` + entry + `}}`
+
+			_, err := ParseWorkloadJSON([]byte(entry))
+			if tc.ok != (err == nil) || !tc.ok && !errors.Is(err, errGrantUnpinnedEnv) {
+				t.Fatalf("ParseWorkloadJSON(%s) = %v, want ok %v", tc.env, err, tc.ok)
+			}
+			if _, err := ParseJSON([]byte(doc)); tc.ok != (err == nil) {
+				t.Fatalf("ParseJSON(%s) = %v, want ok %v", tc.env, err, tc.ok)
+			}
+			served, err := ParseServedJSON([]byte(doc))
+			if err != nil {
+				t.Fatalf("ParseServedJSON(%s) = %v, want nil", tc.env, err)
+			}
+			if err := served.Workloads["w"].PinnedForGrant(); tc.ok != (err == nil) {
+				t.Fatalf("served PinnedForGrant(%s) = %v, want ok %v", tc.env, err, tc.ok)
+			}
+		})
 	}
 }
 
@@ -191,7 +234,7 @@ func TestParseJSON_PathValidation(t *testing.T) {
 		{"write without read", `"write":["/secret"]`, false},
 	} {
 		body := `{"schema":"c8s.allowlist/v1","workloads":{"w":{"containers":[{"digest":"` +
-			digestA + `"}],"secrets":{"policy":"allow",` + tc.body + `}}}}`
+			digestA + `","env":{"policy":"deny"}}],"secrets":{"policy":"allow",` + tc.body + `}}}}`
 		_, err := ParseJSON([]byte(body))
 		if tc.ok && err != nil {
 			t.Errorf("%s: unexpected error %v", tc.name, err)
@@ -233,7 +276,7 @@ func TestRoundTripCanonical(t *testing.T) {
 	al := mustParse(t, `{"schema":"c8s.allowlist/v1",
 		"workloads":{"w":{"label":"img","containers":[
 		{"digest":"`+digestB+`","command":{"policy":"exact","argv":["/app"]},
-		 "args":{"policy":"deny"}}],"secrets":{"policy":"allow","read":["/s/**"]}}}}`)
+		 "args":{"policy":"deny"},"env":{"policy":"deny"}}],"secrets":{"policy":"allow","read":["/s/**"]}}}}`)
 	canon, err := al.Canonical()
 	if err != nil {
 		t.Fatal(err)

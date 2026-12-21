@@ -64,8 +64,8 @@ func TestSecretRefusedWhenComponentContainersMixSets(t *testing.T) {
 		}),
 	}
 	hn.inv.containers = []workloadclaims.SandboxContainer{
-		{Digest: testAppImg, Argv: []string{"/serve"}},
-		{Digest: testAppImg2, Argv: []string{"/metrics"}},
+		{Digest: testAppImg, Argv: []string{"/serve"}, Env: emptyEnv()},
+		{Digest: testAppImg2, Argv: []string{"/metrics"}, Env: emptyEnv()},
 		reportedSidecar(testInjected, roleCredentials, "/c8s"),
 		reportedSidecar(testMeshImg, roleMesh, "/mesh"),
 	}
@@ -100,8 +100,8 @@ func TestSecretRefusedWhenTheComponentSetHasEnded(t *testing.T) {
 		}),
 	}
 	hn.inv.containers = []workloadclaims.SandboxContainer{
-		{Digest: testAppImg, Argv: []string{"/serve"}},
-		{Digest: testAppImg2, Argv: []string{"/metrics"}},
+		{Digest: testAppImg, Argv: []string{"/serve"}, Env: emptyEnv()},
+		{Digest: testAppImg2, Argv: []string{"/metrics"}, Env: emptyEnv()},
 		reportedSidecar(testMeshImg, roleMesh, "/mesh"),
 	}
 	value := []byte("tenant-value")
@@ -148,8 +148,8 @@ func TestGrantEndsWithTheRetiringSetItWasDecidedUnder(t *testing.T) {
 				}),
 			}
 			hn.inv.containers = []workloadclaims.SandboxContainer{
-				{Digest: testAppImg, Argv: []string{"/serve"}},
-				{Digest: testAppImg2, Argv: []string{"/metrics"}},
+				{Digest: testAppImg, Argv: []string{"/serve"}, Env: emptyEnv()},
+				{Digest: testAppImg2, Argv: []string{"/metrics"}, Env: emptyEnv()},
 				reportedSidecar(testMeshImg, roleMesh, "/mesh"),
 			}
 			value := []byte("tenant-value")
@@ -201,8 +201,8 @@ func TestSecretRefusedOnAnEndedSetsLaunch(t *testing.T) {
 		}),
 	}
 	hn.inv.containers = []workloadclaims.SandboxContainer{
-		{Digest: testAppImg, Argv: []string{"/serve"}},
-		{Digest: testAppImg2, Argv: []string{"/metrics"}},
+		{Digest: testAppImg, Argv: []string{"/serve"}, Env: emptyEnv()},
+		{Digest: testAppImg2, Argv: []string{"/metrics"}, Env: emptyEnv()},
 		reportedSidecar(testMeshImg, roleMesh, "/mesh"),
 	}
 	value := []byte("tenant-value")

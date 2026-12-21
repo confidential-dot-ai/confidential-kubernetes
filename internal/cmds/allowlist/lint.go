@@ -208,11 +208,6 @@ func workloadFindings(name string, w pkgallowlist.Workload) []finding {
 	if w.Secrets == nil {
 		return out
 	}
-	for _, c := range allContainers(w) {
-		if pinsNoEnvValue(c.Env) {
-			out = append(out, warnf("workload %q grants secrets without pinning environment values for container %s", name, c.Digest))
-		}
-	}
 	for _, g := range slices.Concat(w.Secrets.Read, w.Secrets.Write) {
 		if g == "/**" {
 			out = append(out, warnf("workload %q grants the root secret subtree %q (every secret in the store)", name, g))
@@ -290,19 +285,6 @@ func componentFindings(name string, c pkgallowlist.Container) []finding {
 		out = append(out, errorf("workload %q container %s pins the component executable %q but leaves env any; match it by name, as the chart's component entries do", name, c.Digest, strings.Join(argv, " ")))
 	}
 	return out
-}
-
-// pinsNoEnvValue reports whether the host may choose every environment value:
-// any, or match with only presence matchers. A required empty environment pins
-// everything there is.
-func pinsNoEnvValue(env pkgallowlist.EnvPolicy) bool {
-	switch env.Policy {
-	case pkgallowlist.PolicyDeny, pkgallowlist.PolicyExact:
-		return false
-	case pkgallowlist.PolicyMatch:
-		return len(env.Variables) > 0 && len(env.ExactValues()) == 0
-	}
-	return true
 }
 
 // shadowedEntries reports entries that can never be the unique match because

@@ -220,6 +220,7 @@ func TestGPUWorkerGrantWithNodeRootCDIFiles(t *testing.T) {
 			Command: ArgvPolicy{Policy: PolicyExact, Argv: []string{"python3"}},
 			Args:    ArgvPolicy{Policy: PolicyExact, Argv: []string{"-m", "sglang.launch_server"}},
 			Mounts:  MountPolicy{Policy: PolicyExact, Rules: rules},
+			Env:     EnvPolicy{Policy: PolicyDeny},
 		}}}
 	}
 	if err := worker().PinnedForGrant(); err != nil {

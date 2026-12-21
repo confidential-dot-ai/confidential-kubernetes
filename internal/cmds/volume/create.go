@@ -326,6 +326,7 @@ func printResult(w io.Writer, cfg createConfig, path string, size uint64, v Veri
 	fmt.Fprintf(w, "\nAllowlist mount policy for every container in the entry (a grant requires exact):\n")
 	fmt.Fprintf(w, "  \"mounts\": %s\n", grantMounts(cfg.name))
 	fmt.Fprintf(w, "\nThe webhook mounts this volume, under %s, into every container. Add one data\nrule per further volume, and {\"destination\": \"/run/c8s/secrets\",\n\"kind\": \"emptyDir\"} if the pod also requests secrets. docs/volumes.md — \"The mount\npolicy\" — has the details.\n", DefaultDir)
+	fmt.Fprintf(w, "\nA grant also requires every container's env pinned: deny, exact, or match with\nonly exact matchers.\n")
 }
 
 // grantMounts is the exact mounts policy admitting what the webhook injects
