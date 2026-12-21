@@ -274,7 +274,10 @@ renewed under the same digest retires no connection, and address backends
 keep one pool across router digests, so their connections can outlive a
 renewal. A busy pooled backend connection lives at most until the first to
 expire of the router leaf it presented (at most 6 h) and the workload backend
-leaf it accepted. A renewal between the check and the dial routes the request again
+leaf it accepted. An upgraded connection leaves its pool, so neither leaf bounds it.
+A mesh CA rotation retires every pool at the next poll, or at an earlier bound
+request's credential read: leaves the old CA signed stay valid until they
+expire, and each pooled connection is already bounded by them. A renewal between the check and the dial routes the request again
 under the new digest if the request names it.
 
 A holder names only digests it, or the client it got the session from,
