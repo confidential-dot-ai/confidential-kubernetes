@@ -99,7 +99,7 @@ a changed CA certificate only under the pod's bound issuer key.
 
 Before generating keys or contacting the TA, get-cert verifies that the output directories exist and are writable. This prevents requesting certificates that can't be saved.
 
-`--cert-path`, `--key-path` and `--ca-path` must name three distinct files in one directory: one pointer covers a generation only if it covers all three. That directory must sit on a memory-backed filesystem (tmpfs or ramfs), because the private key is published in it and must never reach storage the host can read. In Kubernetes the injected cert volume is already a Memory-medium emptyDir, so this holds automatically; for manual runs point the paths at a tmpfs such as `/dev/shm`.
+`--cert-path`, `--key-path` and `--ca-path` must name three distinct files in one directory: one pointer covers a generation only if it covers all three. That directory must sit on a memory-backed filesystem (tmpfs or ramfs), because the private key is published in it and must never reach storage the host can read. get-cert opens the directory at start, checks that handle and keeps it: every later read and write goes through it, so replacing the directory or a symlink in its path does not move the key. In Kubernetes the injected cert volume is already a Memory-medium emptyDir, so this holds automatically; for manual runs point the paths at a tmpfs such as `/dev/shm`.
 
 ## SAN detection
 

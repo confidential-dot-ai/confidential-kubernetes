@@ -136,12 +136,32 @@ func testKey(t *testing.T) (*ecdsa.PrivateKey, []byte) {
 // the webhook injects.
 func testVolume(t *testing.T) credentialVolume {
 	t.Helper()
-	dir := ramBackedDir(t)
+	return nodeVolume(t, ramBackedDir(t))
+}
+
+// nodeVolume is a node's credential volume in dir under the injected file
+// names, holding dir open as run does.
+func nodeVolume(t *testing.T, dir string) credentialVolume {
+	t.Helper()
 	v, err := credentialVolumeFor(filepath.Join(dir, "tls.crt"), filepath.Join(dir, "tls.key"), filepath.Join(dir, "ca.crt"))
 	if err != nil {
 		t.Fatal(err)
 	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = root.Close() })
+	v.root = root
 	return v
+}
+
+func (v credentialVolume) pointerPath() string {
+	return filepath.Join(v.dir, pointerName)
+}
+
+func (v credentialVolume) generationsPath() string {
+	return filepath.Join(v.dir, generationsSubdir)
 }
 
 // ramBackedDir is a tmpfs directory, which is what a pod's credential volume

@@ -77,8 +77,8 @@ func ValidateAttestationAPIURL(flagName, u string) error {
 
 // RequireRAMBackedDir returns an error unless dir sits on tmpfs/ramfs
 // (fileutil.RequireRAMBackedRoot). The flagName is interpolated into the error so
-// callers needn't wrap. Shared by get-secret (--out-dir) and get-cert
-// (--key-out): each secret-writing sidecar gets the same refusal shape.
+// callers needn't wrap. It only probes: a caller that writes secrets into dir
+// uses OpenRAMBackedDir and keeps the root.
 func RequireRAMBackedDir(flagName, dir string) error {
 	root, err := OpenRAMBackedDir(flagName, dir)
 	if err != nil {

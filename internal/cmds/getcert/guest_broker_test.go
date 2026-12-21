@@ -33,7 +33,7 @@ func guestTempRoot(t *testing.T) *os.Root {
 }
 
 func guestRootVolume(root *os.Root) credentialVolume {
-	return credentialVolume{root: root, leafName: "tls.crt", keyName: "tls.key", caName: "ca.crt"}
+	return credentialVolume{root: root, guest: true, leafName: "tls.crt", keyName: "tls.key", caName: "ca.crt"}
 }
 
 // stageGuestReaders leaves the reader paths a previous broker published.
@@ -258,7 +258,7 @@ func TestGuestIssuanceRefusesSnapshotOfAnotherInstance(t *testing.T) {
 	claims := guestTestClaims(t)
 	other := claims
 	other.SandboxID = "another-sandbox"
-	v := credentialVolume{dir: t.TempDir(), leafName: "tls.crt", keyName: "tls.key", caName: "ca.crt"}
+	v := nodeVolume(t, t.TempDir())
 	creds := &credentials{volume: v, instanceID: claims.InstanceID()}
 	guest := GuestConfig{InstanceID: claims.InstanceID(), Snapshot: func(context.Context) (workloadclaims.PodClaims, error) { return other, nil }}
 	err := obtainGuestCert(t.Context(), guest, attestclient.Client{}, creds)
@@ -330,7 +330,7 @@ func TestGuestIssuanceFailureCommitsNothing(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			claims := guestTestClaims(t)
 			ta, attester := guestTA(t, chain)
-			v := credentialVolume{dir: t.TempDir(), leafName: "tls.crt", keyName: "tls.key", caName: "ca.crt"}
+			v := nodeVolume(t, t.TempDir())
 			creds := &credentials{volume: v, instanceID: claims.InstanceID()}
 			var commits atomic.Int64
 			guest := GuestConfig{InstanceID: claims.InstanceID(), AttestationAPIURL: attester.URL,
@@ -351,7 +351,7 @@ func TestGuestIssuanceFailureCommitsNothing(t *testing.T) {
 }
 
 func TestGuestEvidenceLossFailsClosedWhenWithdrawalFails(t *testing.T) {
-	v := credentialVolume{dir: t.TempDir(), leafName: "tls.crt", keyName: "tls.key", caName: "ca.crt"}
+	v := nodeVolume(t, t.TempDir())
 	if err := os.MkdirAll(filepath.Join(v.pointerPath(), "held"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -371,7 +371,7 @@ func TestGuestRenewalLoopFollowsChanges(t *testing.T) {
 		changes := make(chan struct{})
 		guest := GuestConfig{Changes: changes}
 		cfg := config{RenewInterval: time.Hour, InitialRetryInterval: time.Hour, guest: &guest}
-		creds := &credentials{volume: credentialVolume{dir: t.TempDir(), leafName: "tls.crt", keyName: "tls.key", caName: "ca.crt"}, instanceID: testInstanceID}
+		creds := &credentials{volume: nodeVolume(t, t.TempDir()), instanceID: testInstanceID}
 		ctx, cancel := context.WithCancel(t.Context())
 		done := make(chan error, 1)
 		go func() { done <- renewLoop(ctx, cfg, attestclient.Client{}, allowlistclient.Client{}, creds) }()

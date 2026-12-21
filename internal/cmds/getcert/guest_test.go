@@ -99,7 +99,7 @@ func TestGuestIssuanceChecksSnapshotBeforePublishing(t *testing.T) {
 			defer ta.Close()
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			v := credentialVolume{dir: t.TempDir(), leafName: "tls.crt", keyName: "tls.key", caName: "ca.crt"}
+			v := nodeVolume(t, t.TempDir())
 			creds := &credentials{volume: v, instanceID: claims.InstanceID()}
 			stale := errors.New("admission changed")
 			guest := GuestConfig{InstanceID: claims.InstanceID(), AttestationAPIURL: attester.URL, Snapshot: func(context.Context) (workloadclaims.PodClaims, error) { return claims, nil },
@@ -154,7 +154,7 @@ func TestGuestRootPublicationStaysWithHeldVolume(t *testing.T) {
 	if err := os.Mkdir(path, 0750); err != nil {
 		t.Fatal(err)
 	}
-	v := credentialVolume{root: root, leafName: "tls.crt", keyName: "tls.key", caName: "ca.crt"}
+	v := credentialVolume{root: root, guest: true, leafName: "tls.crt", keyName: "tls.key", caName: "ca.crt"}
 	creds := &credentials{volume: v, instanceID: testInstanceID}
 	g, err := issueFor(newTestCA(t), creds, time.Hour)
 	if err != nil {
@@ -180,7 +180,7 @@ func TestGuestRootPublicationStaysWithHeldVolume(t *testing.T) {
 
 func TestGuestEvidenceLossWithdrawsWithoutRebindingCA(t *testing.T) {
 	t.Parallel()
-	v := credentialVolume{dir: t.TempDir(), leafName: "tls.crt", keyName: "tls.key", caName: "ca.crt"}
+	v := nodeVolume(t, t.TempDir())
 	claims := guestTestClaims(t)
 	creds := &credentials{volume: v, instanceID: claims.InstanceID()}
 	g, err := issueFor(newTestCA(t), creds, time.Hour)

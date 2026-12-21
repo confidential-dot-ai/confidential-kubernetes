@@ -66,7 +66,7 @@ func TestGuestIssuerBindingRetainsPublicIdentityAfterWithdrawal(t *testing.T) {
 	if binding, err := guestIssuerBinding(root); err != nil || binding != "" {
 		t.Fatalf("fresh volume binding = %q, %v", binding, err)
 	}
-	volume := credentialVolume{root: root, leafName: "tls.crt", keyName: "tls.key", caName: "ca.crt"}
+	volume := credentialVolume{root: root, guest: true, leafName: "tls.crt", keyName: "tls.key", caName: "ca.crt"}
 	want := issuerKeyID(strings.Repeat("ab", 32))
 	if err := writeIssuerRecord(volume, want); err != nil {
 		t.Fatal(err)

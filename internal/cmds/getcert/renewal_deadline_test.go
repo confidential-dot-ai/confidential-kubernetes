@@ -318,7 +318,7 @@ func TestRenewLoopRenewsOnBoundCAWhileBackingOff(t *testing.T) {
 // A generation the loop cannot withdraw fails closed instead of being retried.
 func TestRenewLoopFailsClosedWhenWithdrawalFails(t *testing.T) {
 	t.Parallel()
-	v := credentialVolume{dir: t.TempDir(), leafName: "tls.crt", keyName: "tls.key", caName: "ca.crt"}
+	v := nodeVolume(t, t.TempDir())
 	if err := os.MkdirAll(filepath.Join(v.pointerPath(), "held"), 0o755); err != nil {
 		t.Fatal(err)
 	}

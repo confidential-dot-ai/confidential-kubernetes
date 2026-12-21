@@ -338,16 +338,13 @@ func TestServedCAStale(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	servedIn := func(path string) credentialVolume {
-		return credentialVolume{dir: filepath.Dir(path), caName: filepath.Base(path)}
-	}
 	writeServed := func(t *testing.T, content string) credentialVolume {
 		t.Helper()
-		path := filepath.Join(t.TempDir(), "ca.pem")
-		if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+		v := nodeVolume(t, t.TempDir())
+		if err := os.WriteFile(filepath.Join(v.dir, v.caName), []byte(content), 0644); err != nil {
 			t.Fatal(err)
 		}
-		return servedIn(path)
+		return v
 	}
 
 	tests := []struct {
@@ -378,7 +375,7 @@ func TestServedCAStale(t *testing.T) {
 
 	t.Run("missing served file", func(t *testing.T) {
 		url := startFakeCAServer(t, func() string { return caA })
-		if _, err := servedCAStale(context.Background(), plaintextTAClient(url), bound, servedIn(filepath.Join(t.TempDir(), "missing.pem"))); err == nil {
+		if _, err := servedCAStale(context.Background(), plaintextTAClient(url), bound, nodeVolume(t, t.TempDir())); err == nil {
 			t.Fatal("servedCAStale succeeded, want read error")
 		}
 	})
