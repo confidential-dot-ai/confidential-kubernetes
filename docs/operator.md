@@ -289,6 +289,36 @@ An `acme` router pod is Ready only once the sidecar serves a CA-issued leaf, so
 delayed or failed issuance keeps it un-Ready rather than restarting it; the
 rollout wait in [upgrade.md](upgrade.md#5-run-the-upgrade) includes issuance.
 
+### Unauthenticated reads
+
+The router answers these reads to anyone who reaches it, with no
+authentication:
+
+- `/v1/discovery`: the discovery document, holding the router's TA-issued
+  mesh leaf and its issuance evidence. In mode `ta` that leaf is the serving
+  certificate; in mode `acme` it is not.
+- `/.well-known/mesh-ca.pem` and `/.well-known/ta-cert.pem`: the mesh CA
+  certificate and that mesh leaf.
+- `/allowlist` and `/allowlist/`: the TA's allowlist API
+  ([Built-in allowlist route](#built-in-allowlist-route)).
+- `/.well-known/c8s/ca-evidence`: the TA's mesh CA certificate and its TEE
+  evidence ([ta-ha.md](ta-ha.md#public-chain-and-mesh-ca-evidence)).
+- `/.well-known/c8s/routes` and `/.well-known/c8s/log`, only with route
+  publication on (`router.routePublication.enabled`, off by default in the
+  cloud chart; the worker chart and node image turn it on): the signed route
+  manifest and the replica set's chain. The chain names every policy the set
+  has served, the node pins, the replica endpoints and the paths and
+  sealed-value hashes of operator secrets.
+- `/healthz` and `/readyz`: the router's probes.
+
+The attestation and tunnel endpoints under `/.well-known/c8s/` also take
+requests from anyone; the client authenticates the router through them.
+
+The allowlist and the chain are public on purpose: each entry's launch
+specification and grant paths are what a client verifies before it trusts a
+workload. Never put a secret value in an entry's command line, environment or
+grant paths.
+
 ### PROXY protocol
 
 A baked node's router also listens on two PROXY protocol ports, published on

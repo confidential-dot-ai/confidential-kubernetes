@@ -32,6 +32,10 @@ is protected.
 A node is one trust domain: its pods share its TEE, so distrusting tenants
 belong on separate nodes; availability, side channels, and physical attacks are
 out of scope ([verify.md](verify.md) checks which image a node booted).
+Separate nodes do not separate secret grants: whoever can create a pod
+matching a granting entry, on any confidential node, receives its secrets, so
+only trusted operators may create pods there, and distrusting parties need
+separate clusters ([secrets.md](secrets.md#who-receives-a-grant)).
 
 ## Only allowlisted code runs
 
@@ -169,7 +173,8 @@ exec path ([overview.md](overview.md#cvm-modes-and-hardware-platforms)).
   [allowlist-and-capabilities.md](allowlist-and-capabilities.md#host-privilege).
 
 Creating a pod is not what this closes: whoever can create one chooses its
-initial process, which the allowlist restricts.
+initial process, which the allowlist restricts, and receives the secrets of
+any entry the pod matches ([secrets.md](secrets.md#who-receives-a-grant)).
 
 ## Routes are what the operator signed
 
