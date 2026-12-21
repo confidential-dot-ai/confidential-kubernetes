@@ -388,21 +388,20 @@ func TestExpiredComponentSetPreservesDeferVerity(t *testing.T) {
 	taTime := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
 	deadline := taTime.Add(time.Hour)
 	retiring := &allowlist.Retirement{Deadline: allowlist.Deadline{Time: deadline}}
-	pod := meshPod(routerNamespace, "c8s-router", testNetNS)
-	pod.Uid = "router-uid"
-	p, _ := protectedMeshPlugin(t, func() time.Time { return taTime }, routerFSVerityDocument(t, retiring), pod)
+	pod := meshPod("tenant", "inference-0", testNetNS)
+	pod.Uid = "inference-0-uid"
+	p, _ := protectedMeshPlugin(t, func() time.Time { return taTime }, componentFSVerityDocument(t, retiring), pod)
 	p.mesh.pods[pod.GetId()].meshStarted = true
-	p.mesh.policy.Roles = append(p.mesh.policy.Roles, roleBinding{Name: allowlist.RoleRouter, UID: testRouterUID})
-	router := meshComponentCtr(pod, "c8s-router", pushDigestA, []string{"/usr/sbin/nginx"}, testRouterUID)
-	router.Mounts = []*api.Mount{readOnlyBind(verityTestSource, verityTestDestination)}
+	server := meshComponentCtr(pod, "server", pushDigestA, []string{"/usr/sbin/nginx"}, 1000)
+	server.Mounts = []*api.Mount{readOnlyBind(verityTestSource, verityTestDestination)}
 
 	taTime = deadline
 	if !p.policy.rebuildEndedSets() {
 		t.Fatal("retiring set stayed in force past its deadline")
 	}
-	req := &api.ValidateContainerAdjustmentRequest{Pod: pod, Container: router}
-	assertLiftableExpiredRefusal(t, p, pod, "c8s-router", p.ValidateContainerAdjustment(t.Context(), req))
-	p.policy.apply(routerFSVerityDocument(t, nil), 2)
+	req := &api.ValidateContainerAdjustmentRequest{Pod: pod, Container: server}
+	assertLiftableExpiredRefusal(t, p, pod, "server", p.ValidateContainerAdjustment(t.Context(), req))
+	p.policy.apply(componentFSVerityDocument(t, nil), 2)
 	if err := p.ValidateContainerAdjustment(t.Context(), req); err != nil {
 		t.Fatalf("ValidateContainerAdjustment after unretire = %v", err)
 	}
@@ -655,11 +654,10 @@ func podCertRetiringDocument(t *testing.T, deadline time.Time) *allowlist.Allowl
 	return componentDocument(t, &allowlist.Retirement{Deadline: allowlist.Deadline{Time: deadline}}, mesh)
 }
 
-func routerFSVerityDocument(t *testing.T, retire *allowlist.Retirement) *allowlist.Allowlist {
+func componentFSVerityDocument(t *testing.T, retire *allowlist.Retirement) *allowlist.Allowlist {
 	t.Helper()
 	router := allowlist.Container{
 		Digest:  mustDigest(t, pushDigestA),
-		Role:    allowlist.RoleRouter,
 		Command: allowlist.ArgvPolicy{Policy: allowlist.PolicyExact, Argv: []string{"/usr/sbin/nginx"}},
 		Args:    allowlist.ArgvPolicy{Policy: allowlist.PolicyAny},
 		Mounts:  allowlist.MountPolicy{Policy: allowlist.PolicyExact, Rules: []allowlist.MountRule{{Destination: verityTestDestination, Kind: allowlist.MountFSVerityFile, Source: verityTestSource, ReadOnly: true, VerityDigest: testVerityDigest}}},

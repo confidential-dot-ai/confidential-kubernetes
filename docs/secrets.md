@@ -101,6 +101,19 @@ through a variable such as `LD_PRELOAD`, and the pod would still match the entry
 that holds the grant — [allowlist-entries.md](allowlist-entries.md). Where the
 file lands inside the pod is not policy; only the store path is.
 
+## Who receives a grant
+
+Release reads only what the sandbox ran. The pod's namespace, service account,
+owner and node are not inputs, and one TA serves every confidential node from
+one store. So any identity that can create a pod reproducing a granting entry's
+launch specification — its images, command lines, environment and mounts —
+receives that entry's secrets, in any namespace and on any confidential node
+of the cluster. Separate nodes do not separate grants.
+
+Give the right to create pods on confidential nodes, directly or through Jobs,
+Deployments and other controllers, to the trusted operators only. Parties that
+do not trust each other need separate clusters, each with its own TA.
+
 ## The file appears after your container starts
 
 The TA releases only once every main container is running, because that is when the

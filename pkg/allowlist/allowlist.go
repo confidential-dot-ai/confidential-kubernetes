@@ -1242,6 +1242,11 @@ func normalizeContainers(workload, field string, cs []Container) error {
 				return fmt.Errorf("workload %q %s %s %s: %w", workload, field, c.Digest, policyField, err)
 			}
 		}
+		// An enforcer decides a role when it validates a create, before the
+		// container has a root to measure an fs-verity file through.
+		if c.Role != noRole && slices.ContainsFunc(c.Mounts.Rules, func(r MountRule) bool { return r.Kind == MountFSVerityFile }) {
+			return fmt.Errorf("workload %q %s %s: role %q takes no fsVerityFile rule", workload, field, c.Digest, c.Role)
+		}
 	}
 	return nil
 }

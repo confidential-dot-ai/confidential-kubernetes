@@ -72,6 +72,9 @@ type plugin struct {
 	// startRecords records the containers whose start waits on the start
 	// check (startrecords.go).
 	startRecords *grantRecords
+	// verityDigests records the fs-verity digests start checks measured
+	// (veritydigests.go).
+	verityDigests *grantRecords
 
 	// mesh is the mesh gate (meshgate.go), under the mesh policy the measured
 	// config carries.
@@ -129,6 +132,10 @@ type plugin struct {
 	deferredMu   sync.Mutex
 	deferredPods []*api.PodSandbox
 	deferredCtrs []*api.Container
+
+	// digestHolds keeps the fs-verity digest records a check of running
+	// containers may still read (veritydigests.go).
+	digestHolds recordHolds
 }
 
 func newPlugin(
@@ -183,6 +190,7 @@ func newPlugin(
 	p.capGrants = newCapabilityGrantRecords(CapabilityGrantDir)
 	p.nodeServiceGrants = newNodeServiceGrantRecords(NodeServiceGrantDir)
 	p.startRecords = newStartRecords(startRecordDir)
+	p.verityDigests = newVerityDigestRecords(verityDigestDir)
 
 	s, err := stub.New(p, p.stubOptions(cfg)...)
 	if err != nil {
@@ -305,6 +313,7 @@ func (p *plugin) RemoveContainer(ctx context.Context, pod *api.PodSandbox, ctr *
 	p.capGrants.remove(ctr.GetId())
 	p.nodeServiceGrants.remove(ctr.GetId())
 	p.startRecords.remove(ctr.GetId())
+	p.digestHolds.remove(p.verityDigests, ctr.GetId())
 	if p.inventory != nil {
 		p.inventory.remove(ctr.GetId())
 	}

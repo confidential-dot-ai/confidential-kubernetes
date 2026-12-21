@@ -107,6 +107,10 @@ func TestComponentSetChecks(t *testing.T) {
 			`"containers":[{"digest":"` + digestB + `","command":{"policy":"exact","argv":["/app/c8s","volumed"]},` +
 			`"args":{"policy":"exact","argv":["--state-dir","/run/c8s"]},"env":{"policy":"any"},` +
 			`"mounts":{"policy":"exact","rules":[{"destination":"/run/c8s","kind":"emptyDir"}]}}]}}}`},
+		"a role with an fsVerityFile rule": {"0.42.1", `"0.42.1":{"entries":{"c8s-get-cert":{"containers":[` +
+			`{"digest":"` + digestB + `","role":"` + RoleCredentials + `","command":{"policy":"exact","argv":["/app/c8s"]},` +
+			`"args":{"policy":"any"},"mounts":{"policy":"exact","rules":[{"destination":"/usr/bin/tool","kind":"fsVerityFile",` +
+			`"source":"/opt/tool","readOnly":true,"verityDigest":"` + strings.Repeat("b", 64) + `"}]}}]}}}`},
 		"a field this reader does not know": {"0.42.1", `"0.42.1":{"entries":{},"surprise":true}`},
 	} {
 		t.Run(name, func(t *testing.T) {
