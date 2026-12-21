@@ -3,6 +3,7 @@ package podprovider
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -202,6 +203,9 @@ func newCloudClient(cfg *Config) *cloudClient {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.DialContext = (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext
 	tr.TLSHandshakeTimeout = 5 * time.Second
+	if cfg.cloudCAs != nil {
+		tr.TLSClientConfig = &tls.Config{RootCAs: cfg.cloudCAs, MinVersion: tls.VersionTLS13}
+	}
 	tr.ResponseHeaderTimeout = 10 * time.Second
 	return &cloudClient{base: cfg.CloudURL, token: cfg.token, http: &http.Client{Transport: tr, Timeout: cloudTimeout, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}}
 }

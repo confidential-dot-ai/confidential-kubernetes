@@ -45,6 +45,7 @@ type Config struct {
 	Namespace         string `json:"namespace"`
 	CloudURL          string `json:"cloudURL"`
 	CloudTokenFile    string `json:"cloudTokenFile"`
+	CloudCAFile       string `json:"cloudCAFile,omitempty"`
 	Image             string `json:"image"`
 	ImageManifestFile string `json:"imageManifestFile"`
 	LaunchKeyFile     string `json:"launchKeyFile"`
@@ -69,6 +70,7 @@ type Config struct {
 	MaxDeletionGraceSeconds    int64                   `json:"maxDeletionGraceSeconds,omitempty"`
 
 	token     string
+	cloudCAs  *x509.CertPool
 	key       *ecdsa.PrivateKey
 	pub       string
 	manifest  []byte
@@ -97,6 +99,9 @@ func LoadConfig(path string) (*Config, error) {
 		if !filepath.IsAbs(*p) {
 			*p = filepath.Join(filepath.Dir(path), *p)
 		}
+	}
+	if cfg.CloudCAFile != "" && !filepath.IsAbs(cfg.CloudCAFile) {
+		cfg.CloudCAFile = filepath.Join(filepath.Dir(path), cfg.CloudCAFile)
 	}
 	if err := cfg.loadTrust(); err != nil {
 		return nil, err
@@ -166,6 +171,16 @@ func (c *Config) loadTrust() error {
 	c.token = strings.TrimSpace(string(token))
 	if c.token == "" || strings.ContainsAny(c.token, " \t\r\n") {
 		return errors.New("cloud token file must hold one bearer token")
+	}
+	if c.CloudCAFile != "" {
+		ca, err := readFile(c.CloudCAFile)
+		if err != nil {
+			return err
+		}
+		c.cloudCAs = x509.NewCertPool()
+		if !c.cloudCAs.AppendCertsFromPEM(ca) {
+			return errors.New("cloud CA file must hold PEM certificates")
+		}
 	}
 	key, err := readFile(c.LaunchKeyFile)
 	if err != nil {

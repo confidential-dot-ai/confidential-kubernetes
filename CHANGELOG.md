@@ -9,6 +9,11 @@ changes from the commit history between their tags.
 
 ## [Unreleased]
 
+### Added
+- The pod CVM provider's optional `cloudCAFile` names the CA certificates it
+  trusts for the Cloud API in place of the system roots
+  ([docs/pod-cvm-provider.md](docs/pod-cvm-provider.md)).
+
 ### Changed
 - The pod CVM provider refuses to start unless `cloudURL` is an `https` URL
   with a host, since it sends its Cloud bearer token there

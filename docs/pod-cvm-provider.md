@@ -75,6 +75,8 @@ and the provider refuses to start without a valid one.
 
 `cloudURL` is the Cloud API base URL the provider sends its bearer token to. It
 must be an `https` URL with a host; the provider refuses to start otherwise.
+The optional `cloudCAFile` names PEM CA certificates that replace the system
+roots for that connection, for a Cloud API behind a private CA.
 
 `taAddress` names the external TA host and port; `taImagePolicyFile` contains
 the generated policy binding every admitted TA image to the same exact measured
