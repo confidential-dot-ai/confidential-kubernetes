@@ -615,7 +615,8 @@ func (p *Proxy) Forward(outer *http.Request, req types.TunnelRequest, bound Bind
 }
 
 func (p *Proxy) forward(ctx context.Context, outer *http.Request, req types.TunnelRequest, bound Binding) (TunnelResponse, error) {
-	// RFC 9110 §5.6.2 tokens (underscores allowed) for method and header names.
+	// RFC 9110 §5.6.2 tokens for method and header names; forwardsSealed drops
+	// header names with underscores.
 	if !httpguts.ValidHeaderFieldName(req.Method) {
 		return textResponse(http.StatusBadRequest, "invalid request method"), nil
 	}
