@@ -15,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/cdschain"
@@ -1085,59 +1086,87 @@ func TestWriteRefusedBelowAGossipedHead(t *testing.T) {
 // member entry) rejoins a chain of 1000 entries within 40 gossip intervals while
 // another writer keeps the head moving.
 func TestRestartedReplicaRejoinsUnderWriteLoad(t *testing.T) {
-	s := newSet(t, 3)
-	s.bootstrap()
-	ctx := context.Background()
-	head := s.storeHead()
-	old, _ := s.store.GetHead(ctx)
-	for range 1000 {
-		e := s.entry(head, 1)
-		data, _ := e.Encode()
-		_ = s.store.PutEntry(ctx, e.Hash(), data)
-		head = cdschain.Head{V: 1, Cluster: "lane", Seq: head.Seq + 1, Hash: e.Hash()}
-	}
-	next, _ := json.Marshal(head)
-	if err := s.store.CASHead(ctx, old, next); err != nil {
-		t.Fatal(err)
-	}
-	s.waitFor("the set to hold 1000 entries", func() bool { h, err := s.serves(1); return err == nil && h.Seq >= head.Seq })
-	stop := make(chan struct{})
-	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		for {
+	synctest.Test(t, func(t *testing.T) {
+		s := newSet(t, 3)
+		s.bootstrap()
+		ctx := context.Background()
+		head := s.storeHead()
+		old, _ := s.store.GetHead(ctx)
+		for range 1000 {
+			e := s.entry(head, 1)
+			data, _ := e.Encode()
+			_ = s.store.PutEntry(ctx, e.Hash(), data)
+			head = cdschain.Head{V: 1, Cluster: "lane", Seq: head.Seq + 1, Hash: e.Hash()}
+		}
+		next, _ := json.Marshal(head)
+		if err := s.store.CASHead(ctx, old, next); err != nil {
+			t.Fatal(err)
+		}
+		s.waitFor("the set to hold 1000 entries", func() bool { h, err := s.serves(1); return err == nil && h.Seq >= head.Seq })
+		stop := make(chan struct{})
+		var writes atomic.Int64
+		var wg sync.WaitGroup
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ticker := time.NewTicker(T / 4)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-stop:
+					return
+				case <-ticker.C:
+				}
+				n := s.node(1)
+				if _, done, err := n.Submit(context.Background(), s.entry(n.State().Head, 1)); err == nil && done {
+					writes.Add(1)
+				}
+			}
+		}()
+		defer func() {
+			close(stop)
+			wg.Wait()
+		}()
+		// The joiner's attested calls answer slowly, as a real attestation
+		// does: a head the giver read before one is stale after it.
+		s.mu.Lock()
+		s.onAttested = func(req *http.Request) {
+			if req.URL.Host != "r2:8443" {
+				return
+			}
 			select {
 			case <-stop:
 				return
 			default:
 			}
-			n := s.node(1)
-			_, _, _ = n.Submit(context.Background(), s.entry(n.State().Head, 1))
+			timer := time.NewTimer(3 * T)
+			defer timer.Stop()
+			select {
+			case <-timer.C:
+			case <-stop:
+			}
 		}
-	}()
-	// The joiner's attested calls answer slowly, as a real attestation
-	// does: a head the giver read before one is stale after it.
-	s.mu.Lock()
-	s.onAttested = func(req *http.Request) {
-		if req.URL.Host == "r2:8443" {
-			time.Sleep(3 * T)
+		s.mu.Unlock()
+		time.Sleep(5 * T)
+		beforeWrites := writes.Load()
+		start := time.Now()
+		s.boot(2, buildA)
+		var err error
+		for _, err = s.serves(2); err != nil && time.Since(start) < 100*T; _, err = s.serves(2) {
+			time.Sleep(T / 4)
 		}
-	}
-	s.mu.Unlock()
-	time.Sleep(5 * T)
-	start := time.Now()
-	s.boot(2, buildA)
-	var err error
-	for _, err = s.serves(2); err != nil && time.Since(start) < 100*T; _, err = s.serves(2) {
-		time.Sleep(T / 4)
-	}
-	took := time.Since(start)
-	close(stop)
-	wg.Wait()
-	if took > 40*T {
-		t.Fatalf("the restarted replica did not serve within %s under write load: %v", took, err)
-	}
+		took := time.Since(start)
+		afterWrites := writes.Load()
+		if err != nil {
+			t.Fatalf("the restarted replica did not serve within %s under write load: %v", took, err)
+		}
+		if took > 40*T {
+			t.Fatalf("the restarted replica took %s to serve under write load (limit %s)", took, 40*T)
+		}
+		if afterWrites <= beforeWrites {
+			t.Fatalf("background writer committed no entries while slot 2 rejoined (writes stayed at %d)", afterWrites)
+		}
+	})
 }
 
 // A giver writes a joiner's member entry only at a head that accepts
