@@ -1,9 +1,10 @@
 """Kernel test on a new disposable unencrypted EROFS/dm-verity fixture only.
 
-Run as root on a test host with veritysetup 2.7.4 or later, mkfs.erofs and
+Run as root on a test host with veritysetup, dmsetup, mkfs.erofs, mount and
 loop devices. Never opens, unmounts or closes an existing device. It builds the
 image in place as `c8s volume create --unencrypted` does, then opens it as
-volumed does: one shared dm-verity mapping per reader, straight on the device.
+volumed does: one dm-verity mapping per reader, loaded with dmsetup straight on
+the device, with the root hash in its UUID.
 """
 import datetime
 import json
@@ -39,19 +40,36 @@ def command(args, required=True):
 
 
 def close(name):
-    command(['veritysetup', 'close', name])
+    command(['dmsetup', 'remove', name])
     opened.remove(name)
 
 
-def verity(name, digest, shared=True, required=True):
+def verity(name, digest, required=True):
     assert not os.path.lexists('/dev/mapper/' + name)
-    result = command(['veritysetup', 'open', loop, name, loop, digest]
-        + (['--shared'] if shared else []) + ['--no-superblock', '--format', '1', '--hash', 'sha256',
-        '--data-block-size', '4096', '--hash-block-size', '4096',
-        '--data-blocks', str(blocks), '--hash-offset', str(offset), '--salt', salt], required=required)
+    table = f'0 {blocks * 8} verity 1 {loop} {loop} 4096 4096 {blocks} {offset // 4096} sha256 {digest} {salt}'
+    result = command(['dmsetup', 'create', name, '--readonly', '--uuid', f'C8S-VERITY-{digest}-{name}',
+        '--readahead', '8192', '--table', table], required=required)
     if result.returncode == 0:
         opened.append(name)
     return result
+
+
+def sysfs(name):
+    device = os.stat('/dev/mapper/' + name).st_rdev
+    return Path(f'/sys/dev/block/{os.major(device)}:{os.minor(device)}')
+
+
+def build(source, image, salt):
+    image.touch()
+    command(['mkfs.erofs', '-U', '00000000-0000-0000-0000-000000000000', '-T', '0', str(image), str(source)])
+    size = image.stat().st_size
+    assert size % 4096 == 0
+    formatted = command(['veritysetup', 'format', str(image), str(image), '--no-superblock',
+        '--format', '1', '--hash', 'sha256', '--data-block-size', '4096', '--hash-block-size', '4096',
+        '--data-blocks', str(size // 4096), '--hash-offset', str(size)] + (['--salt', salt] if salt else []))
+    text = formatted.stdout.decode()
+    return (size, re.search(r'^Root hash:\s*([0-9a-f]+)$', text, re.M).group(1),
+            re.search(r'^Salt:\s*([0-9a-f]+)$', text, re.M).group(1))
 
 
 def mount(name, target):
@@ -71,17 +89,16 @@ try:
     payload = b'Public disposable C8s unencrypted sharing fixture.\n' * 1024
     (source / 'fixture').write_bytes(payload)
     image = root / 'image'
-    image.touch()
-    command(['mkfs.erofs', '-U', '00000000-0000-0000-0000-000000000000', '-T', '0', str(image), str(source)])
-    offset = image.stat().st_size
-    assert offset % 4096 == 0
+    offset, root_hash, salt = build(source, image, None)
     blocks = offset // 4096
-    formatted = command(['veritysetup', 'format', str(image), str(image), '--no-superblock',
-        '--format', '1', '--hash', 'sha256', '--data-block-size', '4096', '--hash-block-size', '4096',
-        '--data-blocks', str(blocks), '--hash-offset', str(offset)])
-    text = formatted.stdout.decode()
-    root_hash = re.search(r'^Root hash:\s*([0-9a-f]+)$', text, re.M).group(1)
-    salt = re.search(r'^Salt:\s*([0-9a-f]+)$', text, re.M).group(1)
+
+    stage = 'reproducible-root-hash'
+    fixed = 'c8' * 32
+    copy = root / 'input-copy'
+    shutil.copytree(source, copy)
+    os.utime(copy / 'fixture', (1, 1))
+    report['checks']['fixedSaltReproducesRootHash'] = (
+        build(source, root / 'image-1', fixed)[1] == build(copy, root / 'image-2', fixed)[1])
     loop = command(['losetup', '--find', '--show', '--read-only', str(image)]).stdout.decode().strip()
     actual = command(['losetup', '--noheadings', '--output', 'BACK-FILE', loop]).stdout.decode().strip()
     assert actual == str(image), 'loop does not belong to this fixture'
@@ -91,19 +108,29 @@ try:
     verity(a, root_hash)
     mount(a, root / 'mount-a')
 
-    stage = 'baseline-second-reader'
-    baseline = verity(b, root_hash, shared=False, required=False)
-    report['checks']['secondReaderWithoutSharedRejected'] = baseline.returncode != 0
-    if baseline.returncode == 0:
-        close(b)
-
-    stage = 'shared-second-reader'
+    stage = 'second-reader'
     verity(b, root_hash)
     mount(b, root / 'mount-b')
     report['checks']['twoReadersMatch'] = all(
         (root / m / 'fixture').read_bytes() == payload for m in ['mount-a', 'mount-b'])
     report['checks']['verityReadOnly'] = all(
         command(['blockdev', '--getro', '/dev/mapper/' + n]).stdout.strip() == b'1' for n in [a, b])
+    report['checks']['uuidCarriesRootHash'] = all(
+        (sysfs(n) / 'dm/uuid').read_text().strip() == f'C8S-VERITY-{root_hash}-{n}' for n in [a, b])
+    report['checks']['readAhead4MiB'] = all(
+        (sysfs(n) / 'queue/read_ahead_kb').read_text().strip() == '4096' for n in [a, b])
+
+    stage = 'shared-mapping'
+    mount(a, root / 'mount-a2')
+    report['checks']['oneMappingTwoMountsShareASuperblock'] = (
+        os.stat(root / 'mount-a').st_dev == os.stat(root / 'mount-a2').st_dev)
+    unmount(root / 'mount-a2')
+    report['checks']['oneMountClosingLeavesTheOtherReading'] = (root / 'mount-a' / 'fixture').read_bytes() == payload
+    mount(a, root / 'holder')
+    unmount(root / 'mount-a')
+    mount(a, root / 'mount-a')
+    report['checks']['heldMappingRemountsAfterItsLastPod'] = (root / 'mount-a' / 'fixture').read_bytes() == payload
+    unmount(root / 'holder')
 
     stage = 'replace-first-reader'
     unmount(root / 'mount-a')
@@ -131,7 +158,7 @@ finally:
     for target in reversed(mounted):
         failures += command(['umount', str(target)], required=False).returncode != 0
     for name in reversed(opened):
-        failures += command(['veritysetup', 'close', name], required=False).returncode != 0
+        failures += command(['dmsetup', 'remove', name], required=False).returncode != 0
     if loop:
         failures += command(['losetup', '--detach', loop], required=False).returncode != 0
     report['cleanupPassed'] = failures == 0

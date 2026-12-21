@@ -69,7 +69,7 @@ func TestSignedWritesStartFromTheAttestedRead(t *testing.T) {
 	})
 	t.Run("an entry the operator removes", func(t *testing.T) {
 		w, ctx, dir := newWorld(t)
-		if err := operatorRemoves(ctx, "pinned"); err != nil {
+		if err := operatorRemoves(ctx, "removes", "pinned"); err != nil {
 			t.Fatal(err)
 		}
 		if kept := string(w.removed["pinned-1"]); !strings.Contains(kept, `"pinned"`) {
@@ -81,6 +81,22 @@ func TestSignedWritesStartFromTheAttestedRead(t *testing.T) {
 		}
 		if got := workloadNames(t, sent); got != "kept" {
 			t.Fatalf("the signed document holds %q", got)
+		}
+	})
+	// A removal the scenario builds on takes effect where the Trust Authority
+	// takes no write over its route: through the backend's signed path.
+	t.Run("an entry the operator has removed, on a replica set", func(t *testing.T) {
+		be, dir := stubBackend(t, twoReads+"ta_request() { return 77; }\n")
+		w := &world{be: be, namespace: "conf-1", written: map[string]bool{}, removed: map[string]json.RawMessage{}}
+		if err := operatorRemoves(context.WithValue(t.Context(), worldKey{}, w), "has removed", "pinned"); err != nil {
+			t.Fatal(err)
+		}
+		deleted, err := os.ReadFile(filepath.Join(dir, "deleted"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(deleted) != "pinned-1\n" || w.removed["pinned-1"] == nil {
+			t.Fatalf("deleted %q, kept for restore %v", deleted, w.removed)
 		}
 	})
 	t.Run("entries removed by image", func(t *testing.T) {

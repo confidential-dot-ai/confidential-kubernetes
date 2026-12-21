@@ -38,9 +38,13 @@ def command(args, required=True):
     return result
 
 
+def closing(binary, name):
+    return [binary, 'remove' if binary == 'dmsetup' else 'close', name]
+
+
 def close(name):
     binary = next(binary for binary, n in opened if n == name)
-    command([binary, 'close', name])
+    command(closing(binary, name))
     opened.remove((binary, name))
 
 
@@ -61,12 +65,12 @@ def crypt(name, shared=False, key='key', required=True):
 
 def verity(crypt_name, name, required=True):
     assert not os.path.lexists('/dev/mapper/' + name)
-    result = command(['veritysetup', 'open', '/dev/mapper/' + crypt_name, name,
-        '/dev/mapper/' + crypt_name, root_hash, '--shared', '--no-superblock', '--format', '1',
-        '--hash', 'sha256', '--data-block-size', '4096', '--hash-block-size', '4096',
-        '--data-blocks', str(blocks), '--hash-offset', str(offset), '--salt', salt], required=required)
+    device = '/dev/mapper/' + crypt_name
+    table = f'0 {blocks * 8} verity 1 {device} {device} 4096 4096 {blocks} {offset // 4096} sha256 {root_hash} {salt}'
+    result = command(['dmsetup', 'create', name, '--readonly', '--uuid', f'C8S-VERITY-{root_hash}-{name}',
+        '--readahead', '8192', '--table', table], required=required)
     if result.returncode == 0:
-        opened.append(('veritysetup', name))
+        opened.append(('dmsetup', name))
     return result
 
 
@@ -160,7 +164,7 @@ finally:
     for target in reversed(mounted):
         failures += command(['umount', str(target)], required=False).returncode != 0
     for binary, name in reversed(opened):
-        failures += command([binary, 'close', name], required=False).returncode != 0
+        failures += command(closing(binary, name), required=False).returncode != 0
     if loop:
         failures += command(['losetup', '--detach', loop], required=False).returncode != 0
     report['cleanupPassed'] = failures == 0

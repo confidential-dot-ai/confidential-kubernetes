@@ -83,10 +83,12 @@ func (i linuxStorageInspector) inspect(source string, seen map[string]bool) allo
 	return allowlist.MountUnknown
 }
 
-// isC8sVerityDevice accepts a read-only cryptsetup verity mapping with a C8s
-// name. It relies on only volumed (internal/cmds/volumed) creating such names
-// in the guest. volumed builds each from the root hash in the blob a pod
-// presents, so a match shows the mount is verified, not against which hash.
+// isC8sVerityDevice accepts a read-only verity mapping with a C8s name. It
+// relies on only volumed (internal/cmds/volumed) creating such names in the
+// guest. volumed builds each from the root hash in the blob a pod presents, so a
+// match shows the mount is verified, not against which hash; the hash is in the
+// UUID for the pod to check. volumed creates the mapping with a C8S-VERITY- UUID;
+// one opened by an earlier volumed through veritysetup carries CRYPT-VERITY-.
 // The mounted device must itself be that mapping: a mapping stacked on it could
 // be writable, so isC8sVerityDevice does not look below the device it is given.
 func isC8sVerityDevice(device string) bool {
@@ -94,7 +96,8 @@ func isC8sVerityDevice(device string) bool {
 	if err != nil {
 		return false
 	}
-	return strings.HasPrefix(readTrim(filepath.Join(resolved, "dm/uuid")), "CRYPT-VERITY-") &&
+	uuid := readTrim(filepath.Join(resolved, "dm/uuid"))
+	return (strings.HasPrefix(uuid, "C8S-VERITY-") || strings.HasPrefix(uuid, "CRYPT-VERITY-")) &&
 		strings.HasPrefix(readTrim(filepath.Join(resolved, "dm/name")), "c8s-verity-") &&
 		readTrim(filepath.Join(resolved, "ro")) == "1"
 }

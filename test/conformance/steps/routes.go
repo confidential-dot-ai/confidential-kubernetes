@@ -171,7 +171,7 @@ func (w *world) restoreRoutes(before routesRead) error {
 	if err != nil {
 		return err
 	}
-	if now.found == before.found && now.stored == before.stored {
+	if now.found == before.found && now.stored == before.stored && bytes.Equal(now.env.Manifest, before.env.Manifest) && now.env.Token == before.env.Token {
 		return nil
 	}
 	body := mustJSON(manifest(now.next, map[string]any{}))

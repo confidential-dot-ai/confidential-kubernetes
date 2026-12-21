@@ -20,7 +20,29 @@ changes from the commit history between their tags.
   carries. No listener serves them yet
   ([docs/routes-evidence.md](docs/routes-evidence.md#tunnel-metrics)).
 
+## [0.144.0] - 2026-12-19
+
+### Added
+- `c8s volume create --unencrypted --verity-salt <64 hex>` fixes the verity
+  salt, so the same source, salt and erofs-utils version give the same root
+  hash ([docs/volumes.md](docs/volumes.md)). Without it each build still draws
+  a fresh salt.
+- volumed `--share-immutable` opens each immutable volume once on the node for
+  every pod presenting the same key and root hash, so they share one page
+  cache, and `--shared-linger` keeps an unencrypted volume open that long after
+  its last pod, so a restarted pod reads it from memory. Both are off by
+  default ([docs/volumes.md](docs/volumes.md#sharing-one-stack-between-pods)).
+
 ### Changed
+- **Breaking:** volumed creates each verity mapping with `dmsetup` and the
+  device-mapper UUID `C8S-VERITY-<root hash>-<suffix>`, so a pod can read the
+  root hash its mount is checked against from
+  `/sys/dev/block/<major:minor>/dm/uuid`, and gives it a 4 MiB read-ahead
+  ([docs/volumes.md](docs/volumes.md#opening-a-volume)). A node of this release
+  reports the new and the old UUID as `verified`; an older node refuses a
+  container mounting an unencrypted volume through the new one, so roll the
+  node image before volumed
+  ([docs/upgrade.md](docs/upgrade.md#verity-mappings-carry-the-root-hash-in-their-uuid)).
 - **Breaking:** when an attest-pq request asks for the router key, the
   handshake's transcript, and so its report data, also commits the key ID and
   encapsulation key
@@ -159,7 +181,8 @@ changes from the commit history between their tags.
   more, and the `beta` branch is retired. Published betas stay verifiable as
   [docs/releases.md](docs/releases.md#beta-releases) describes.
 
-[Unreleased]: https://github.com/confidential-dot-ai/confidential-kubernetes/compare/v0.143.0...HEAD
+[Unreleased]: https://github.com/confidential-dot-ai/confidential-kubernetes/compare/v0.144.0...HEAD
+[0.144.0]: https://github.com/confidential-dot-ai/confidential-kubernetes/compare/v0.143.0...v0.144.0
 [0.143.0]: https://github.com/confidential-dot-ai/confidential-kubernetes/compare/v0.142.0...v0.143.0
 [0.142.0]: https://github.com/confidential-dot-ai/confidential-kubernetes/compare/v0.141.0...v0.142.0
 [0.140.0]: https://github.com/confidential-dot-ai/confidential-kubernetes/compare/v0.139.5...v0.140.0

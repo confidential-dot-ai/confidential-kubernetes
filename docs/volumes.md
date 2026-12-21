@@ -52,6 +52,13 @@ admits ([The mount policy](#the-mount-policy)), and it needs this release on
 the TA, the node image and volumed
 ([upgrade.md](upgrade.md#unencrypted-volumes-need-the-whole-release)).
 
+Each build draws a fresh verity salt, so two builds of one directory get
+different root hashes. `--verity-salt <64 hex>` fixes the salt of an
+unencrypted build: the same source, salt and erofs-utils version then give the
+same image and the same root hash, so a rebuild keeps its digest and anyone
+can rebuild it to check the hash. Ownership and mode are part of the image, so
+normalize them in the source first.
+
 There is no LUKS header. Its on-disk metadata is protected only by a checksum
 the host can recompute, and the TEE would parse it with root privilege on every
 open. Every parameter comes from the key blob instead, and the hash tree sits
@@ -183,25 +190,65 @@ mapping and its authorized key and root hash. Mutable opens omit `--shared`.
 The existing checks refuse any open that conflicts with a mutable holder.
 
 An unencrypted volume has no key, so each pod's dm-verity mapping sits
-straight on the device. Every verity open passes `--shared`, as the crypt open
-does, so readers share the device; that needs cryptsetup 2.7.4 or later, which
-the volumed image carries. With no key, a second request under the same pod
-must match the root hash alone.
+straight on the device. volumed loads the verity table with `dmsetup`, and the
+kernel lets several mappings read one device, so readers share it. With no
+key, a second request under the same pod must match the root hash alone.
+
+Every verity mapping is created read-only with the device-mapper UUID
+`C8S-VERITY-<root hash>-<pod UID>-<volume name>`, the root hash as 64 lowercase
+hex, and a read-ahead of 4 MiB. The kernel fixes the UUID when it creates the
+mapping. A process in the pod can find the device under its mount in
+`/proc/self/mountinfo` and read `/sys/dev/block/<major:minor>/dm/name` and
+`dm/uuid`: a name starting `c8s-verity-` and a UUID starting
+`C8S-VERITY-<pinned hash>-` show that every read of the mount is checked
+against that hash.
+
+### Sharing one stack between pods
+
+With `--share-immutable`, volumed opens each immutable volume once on the node
+for every pod that presents the same key and root hash, instead of once per
+pod. The stack is named for the volume and the first 32 hex characters of that
+commitment, not for a pod: `c8s-crypt-shared-<name>-<tag>` (encrypted only)
+and `c8s-verity-shared-<name>-<tag>`, the verity UUID ending
+`-shared-<name>-<tag>`. Each pod gets its own read-only erofs mount of the
+shared verity device, and the kernel gives all of them one filesystem and one
+page cache. A pod's close unmounts its own mount; the last one closes the
+stack. Another key or root hash is another commitment, so it gets a stack of
+its own and never reads through this one. The checks of a pod's repeated open
+are unchanged.
+
+`--shared-linger <duration>` keeps an unencrypted stack open that long after
+its last pod closes it, mounted by volumed under `<state-dir>/shared`, so a
+pod restarted in the same VM reads the volume from memory instead of the disk.
+The reaper closes it once the linger has passed with no pod. An encrypted stack
+closes with its last pod whatever the linger: its plaintext is not kept mapped
+for a pod that may never come.
+
+After a restart volumed holds the shared stacks its records name, with their
+pods' mounts. A lingering stack no pod's record names has no commitment to
+check a later open against, so it is closed. A volumed without
+`--share-immutable` treats shared mappings the same way: it holds the ones its
+records name and closes the rest. Both flags are off by default.
 
 The kernel test in `test/readonly-volume-sharing.py` creates a new 32 MiB loop
 device with encrypted EROFS and dm-verity. It checks a second reader, reader
 replacement, read-only mappings and rejection of a wrong key. It removes its
 own mounts, mappings, loop device and temporary files. Run it as root on a
-test host with `cryptsetup`, `veritysetup`, `mkfs.erofs` and loop-device support:
+test host with `cryptsetup`, `veritysetup`, `dmsetup`, `mkfs.erofs` and
+loop-device support:
 
 ```sh
 sudo python3 test/readonly-volume-sharing.py
 ```
 
 `test/unencrypted-volume-sharing.py` does the same for an unencrypted image
-built in place, with veritysetup 2.7.4 or later. It checks that a second
-reader is refused without `--shared` and served with it, that a replacement
-reader opens while the other stays mounted, and that a wrong root hash fails.
+built in place. It checks that two readers share the device, that a
+replacement reader opens while the other stays mounted, that each mapping's
+UUID carries the root hash and its read-ahead is 4 MiB, that two mounts of one
+mapping share one filesystem and outlive each other, as a shared stack's do,
+that a fixed salt gives
+the same root hash for copies of the source with different mtimes, and that a
+wrong root hash fails.
 CI runs both, with volumed's arguments and its base image's cryptsetup, when a
 pull request into `main` or a `feat/` branch, or a merge-queue entry, changes
 them (the `volume-kernel` job of `.github/workflows/ci.yml`).
@@ -284,7 +331,9 @@ entitled to. Run volume workloads on single-tenant nodes.
 An unencrypted volume's blob holds no key, so any pod reaching the socket can
 open a volume disk with a root hash it supplies. `verified` mount storage says
 the mount reads through a read-only C8s verity mapping, not which root hash
-that mapping checks.
+that mapping checks. A workload that must know the hash reads it from the
+mapping's UUID and compares it with a hash it pins itself
+([Opening a volume](#opening-a-volume)).
 
 ## Uninstalling, and what is left behind
 

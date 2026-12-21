@@ -206,15 +206,36 @@ ta_relay_unblock() { return "$UNSUPPORTED"; }
 operator_keys() { echo yes; }
 operator_key() { echo "$C8S_OPERATOR_KEY"; }
 scratch() { echo "${SUITE_RESULTS:-${TMPDIR:-/tmp}}"; }
-optoken_bin() {
-    local bin
-    bin="$(scratch)/optoken"
-    if [ ! -x "$bin" ]; then
-        command -v go >/dev/null || return $UNSUPPORTED
-        go build -C "$C8S_ROOT" -o "$bin" ./test/integration/cluster/optoken >&2 || return 1
+# tool_bin NAME PACKAGE: the tool, built from this checkout on every call
+# (Go's build cache makes an unchanged build cheap) into this account's cache
+# directory, since the tools are handed the operator key. Not scratch, which
+# can be a shared /tmp where another account could own or swap the name; a
+# directory another account could write is refused, never run from.
+tool_bin() {
+    local dir bin p uid
+    dir="${XDG_CACHE_HOME:-$HOME/.cache}/c8s-conformance-tools"
+    (umask 077 && mkdir -p "$dir") 2>/dev/null || true
+    if [ ! -d "$dir" ] || [ -L "$dir" ] || [ ! -O "$dir" ] ||
+        [ -n "$(find "$dir" -maxdepth 0 \( -perm -g=w -o -perm -o=w \))" ]; then
+        echo "$dir: not a directory only this account owns and can write" >&2
+        return 1
     fi
+    # Nor one another account could rename away: every directory above it,
+    # resolved, is this account's or root's, and none other can write unless sticky.
+    dir="$(cd -P "$dir" && pwd -P)" || return 1
+    bin="$dir/$1" p="$dir"
+    uid="$(id -u)"
+    while p="${p%/*}"; [ -n "$p" ]; do
+        if [ -n "$(find "$p" -maxdepth 0 \( ! -user "$uid" ! -user 0 \) -o \( \( -perm -g=w -o -perm -o=w \) ! -perm -1000 \))" ]; then
+            echo "$p: another account could replace $dir under it (chmod go-w, or set XDG_CACHE_HOME)" >&2
+            return 1
+        fi
+    done
+    command -v go >/dev/null || return "$UNSUPPORTED"
+    go build -C "$C8S_ROOT" -o "$bin" "$2" >&2 || return 1
     echo "$bin"
 }
+optoken_bin() { tool_bin optoken ./test/integration/cluster/optoken; }
 
 # The TA's own listener over http://.
 ta_plain_url() { local url; url="$(ta_vm_url)" || return; echo "${url/https:/http:}"; }
@@ -470,13 +491,23 @@ rt() {
 # writes. The collector's host, where the stored manifest routes it, is kept,
 # so a scenario's manifest does not cut off the agents' answers.
 routes_put() {
-    local stored merged err rc=0 try
+    local merged rc=0
     ta_replica_set || return "$UNSUPPORTED"
+    merged="$(mktemp "$(scratch)/routes.XXXXXX")" || return
+    routes_keep_collector "$1" "$merged" &&
+        rt put "$merged" --operator-key "$C8S_OPERATOR_KEY" >&2 || rc=$?
+    rm -f "$merged"
+    return "$rc"
+}
+
+# routes_keep_collector <manifest-file> <out>: the manifest with the
+# collector's host routed as the stored manifest routes it. Only a store the
+# TA says is empty is read as one: a failed read could hide the collector's
+# route, so it fails. A read is tried five times, 3s apart, so a brief loss of
+# quorum fails no write here.
+routes_keep_collector() {
+    local stored err rc=0 try
     stored="$(mktemp "$(scratch)/routes-stored.XXXXXX")" || return
-    merged="$(mktemp "$(scratch)/routes.XXXXXX")" || { rm -f "$stored"; return 1; }
-    # Only a store the TA says is empty is read as one: a failed read could
-    # hide the collector's route, so nothing is written after one. A read is
-    # tried five times, 3s apart, so a brief loss of quorum fails no write here.
     for try in 1 2 3 4 5; do
         if err="$(rt show --raw 2>&1 >"$stored")"; then
             rc=0; break
@@ -489,11 +520,40 @@ routes_put() {
     [ "$rc" = 0 ] || echo "backend: the stored routes were not read: $err" >&2
     if [ "$rc" = 0 ]; then
         jq -c --arg h "$COLLECTOR_HOST" --slurpfile s "$stored" \
-            '$s[0].hosts[$h] as $c | if $c != null and .hosts[$h] == null then .hosts[$h] = $c else . end' "$1" >"$merged" &&
-            rt put "$merged" --operator-key "$C8S_OPERATOR_KEY" >&2 || rc=$?
+            '$s[0].hosts[$h] as $c | if $c != null and .hosts[$h] == null then .hosts[$h] = $c else . end' "$1" >"$2" || rc=$?
     fi
-    rm -f "$stored" "$merged"
+    rm -f "$stored"
     return "$rc"
+}
+
+# A replica set's entries the c8s CLI would not sign are sent with
+# tools/chain-entry, built like optoken (tool_bin); it reads the chain
+# from the genesis the run pins, over the TA's attested address. A route
+# manifest keeps the collector's host, as routes_put's does, so an entry a
+# replica wrongly took would not cut off the agents' answers.
+chain_entry_bin() { tool_bin chain-entry ./test/conformance/tools/chain-entry; }
+chain_entry() {
+    local cmd="$1" bin pin merged rc=0
+    ta_replica_set || return "$UNSUPPORTED"
+    : "${C8S_TA_GENESIS:?the genesis hash of the replica set, which its chain entries are checked against}"
+    bin="$(chain_entry_bin)" && pin="$(ta_pin)" || return
+    shift
+    local -a to=(--url "$(ta_vm_url)" --image-policy-file "$pin" --genesis "$C8S_TA_GENESIS" --operator-key "$C8S_OPERATOR_KEY")
+    case "$cmd" in
+        head) "$bin" head "${to[@]}" ;;
+        resubmit) "$bin" resubmit "${to[@]}" --seq "$1" ;;
+        submit)
+            local -a args=(--type "$1" --fault "$2" --payload "$3")
+            [ -z "${4:-}" ] || args+=(--signature-of "$4")
+            [ "$1" = routes ] || { "$bin" submit "${to[@]}" "${args[@]}"; return; }
+            merged="$(mktemp "$(scratch)/routes-entry.XXXXXX")" || return
+            routes_keep_collector "$3" "$merged" && args[5]="$merged" &&
+                "$bin" submit "${to[@]}" "${args[@]}" || rc=$?
+            rm -f "$merged"
+            return "$rc"
+            ;;
+        *) echo "backend: chain_entry: unknown command '$cmd'" >&2; return 2 ;;
+    esac
 }
 
 # collector_get <id>: the answer posted under the ID, failing while there is
