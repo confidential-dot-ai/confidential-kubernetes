@@ -63,6 +63,7 @@ func newStubRouter(t *testing.T) http.Handler {
 }
 
 func TestRouter_RateLimitsAttestationEndpoints(t *testing.T) {
+	t.Parallel()
 	store, _ := allowlist.OpenInMemory()
 	t.Cleanup(func() { _ = store.Close() })
 	mesh, _ := issuer.NewMeshCA("test ca", time.Hour)
@@ -105,6 +106,7 @@ func TestRouter_RateLimitsAttestationEndpoints(t *testing.T) {
 // the same per-IP limiter as the attestation endpoints: token verification
 // costs ECDSA verifies before any authentication.
 func TestRouter_RateLimitsAllowlistWrites(t *testing.T) {
+	t.Parallel()
 	store, _ := allowlist.OpenInMemory()
 	t.Cleanup(func() { _ = store.Close() })
 	mesh, _ := issuer.NewMeshCA("test ca", time.Hour)
@@ -142,6 +144,7 @@ func TestRouter_RateLimitsAllowlistWrites(t *testing.T) {
 // is authenticated at that point. Its budget is its own, so spending it leaves
 // the /attest that redeems the challenge servable.
 func TestRouter_RateLimitsAuthenticate(t *testing.T) {
+	t.Parallel()
 	store, _ := allowlist.OpenInMemory()
 	t.Cleanup(func() { _ = store.Close() })
 	mesh, _ := issuer.NewMeshCA("test ca", time.Hour)
@@ -220,6 +223,7 @@ func newTestRateLimiter(t *testing.T) *issuer.IPRateLimiter {
 }
 
 func TestRouter_RoutesMountedWithExpectedMethods(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		method, path string
 		wantStatus   int
@@ -256,6 +260,7 @@ func TestRouter_RoutesMountedWithExpectedMethods(t *testing.T) {
 }
 
 func TestRouter_AttestKeyRemoved(t *testing.T) {
+	t.Parallel()
 	// The retired key-only flow must no longer expose an issuance route.
 	r := newStubRouter(t)
 	req := httptest.NewRequest(http.MethodPost, "/attest-key", bytes.NewReader([]byte(`{}`)))
@@ -268,6 +273,7 @@ func TestRouter_AttestKeyRemoved(t *testing.T) {
 }
 
 func TestRouter_AttestRejectsOversizedBody(t *testing.T) {
+	t.Parallel()
 	store, _ := allowlist.OpenInMemory()
 	t.Cleanup(func() { _ = store.Close() })
 	mesh, _ := issuer.NewMeshCA("test ca", time.Hour)
@@ -296,6 +302,7 @@ func TestRouter_AttestRejectsOversizedBody(t *testing.T) {
 }
 
 func TestRouter_CAEndpointReturnsLoadedCert(t *testing.T) {
+	t.Parallel()
 	r := newStubRouter(t)
 	req := httptest.NewRequest(http.MethodGet, "/ca", nil)
 	w := httptest.NewRecorder()
@@ -315,6 +322,7 @@ func TestRouter_CAEndpointReturnsLoadedCert(t *testing.T) {
 // when configured and 404s when allowlist writes are disabled — so `c8s verify`
 // can distinguish "no keys pinned" from a broken endpoint.
 func TestRouter_OperatorKeysEndpoint(t *testing.T) {
+	t.Parallel()
 	// Not configured (newStubRouter sets no OperatorKeysPEM) → 404.
 	r := newStubRouter(t)
 	req := httptest.NewRequest(http.MethodGet, "/operator-keys", nil)
@@ -341,6 +349,7 @@ func TestRouter_OperatorKeysEndpoint(t *testing.T) {
 }
 
 func TestNewHTTPServerSetsTimeouts(t *testing.T) {
+	t.Parallel()
 	defaultSrv := newHTTPServer(":0", http.NewServeMux(), config{})
 	if defaultSrv.ReadTimeout != defaultHTTPReadTimeout {
 		t.Errorf("default ReadTimeout = %v, want %v", defaultSrv.ReadTimeout, defaultHTTPReadTimeout)
@@ -385,6 +394,7 @@ func TestNewHTTPServerSetsTimeouts(t *testing.T) {
 }
 
 func TestValidateConfigRejectsUnsafeValues(t *testing.T) {
+	t.Parallel()
 	valid := config{
 		measured:                   measuredConfig(t, cluster{operatorPEM: operatorKeysPEM(t), workloads: map[string]string{"ta": digestA}}),
 		maxHeaderBytes:             1,
@@ -452,6 +462,7 @@ func TestValidateConfigRejectsUnsafeValues(t *testing.T) {
 }
 
 func TestCAValidityHolds(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	fresh := &x509.Certificate{NotAfter: now.Add(48 * time.Hour)}
 	expiring := &x509.Certificate{NotAfter: now.Add(30 * time.Minute)}
@@ -476,6 +487,7 @@ func TestCAValidityHolds(t *testing.T) {
 }
 
 func TestReadinessFn(t *testing.T) {
+	t.Parallel()
 	mesh, err := issuer.NewMeshCA("test ca", 48*time.Hour)
 	if err != nil {
 		t.Fatalf("mesh ca: %v", err)
@@ -512,6 +524,7 @@ func TestReadinessFn(t *testing.T) {
 }
 
 func TestNewRouter_PanicsOnNilMeshCA(t *testing.T) {
+	t.Parallel()
 	defer func() {
 		if got := recover(); got != "ta: dependencies.MeshCA must be set" {
 			t.Fatalf("panic = %v, want nil MeshCA dependency panic", got)
@@ -525,6 +538,7 @@ func TestNewRouter_PanicsOnNilMeshCA(t *testing.T) {
 }
 
 func TestNewRouter_PanicsOnZeroMaxRequestSize(t *testing.T) {
+	t.Parallel()
 	defer func() {
 		if recover() == nil {
 			t.Fatal("expected panic for zero MaxRequestSize")
@@ -534,6 +548,7 @@ func TestNewRouter_PanicsOnZeroMaxRequestSize(t *testing.T) {
 }
 
 func TestNewRouter_PanicsOnNilRateLimiter(t *testing.T) {
+	t.Parallel()
 	defer func() {
 		if recover() == nil {
 			t.Fatal("expected panic for nil RateLimiter")
@@ -545,6 +560,7 @@ func TestNewRouter_PanicsOnNilRateLimiter(t *testing.T) {
 // The challenge route meters in a map of its own, so a wiring that forgets it
 // must not fall back to sharing another route's.
 func TestNewRouter_PanicsOnNilChallengeLimiter(t *testing.T) {
+	t.Parallel()
 	defer func() {
 		if recover() == nil {
 			t.Fatal("expected panic for nil ChallengeLimiter")
@@ -557,6 +573,7 @@ func TestNewRouter_PanicsOnNilChallengeLimiter(t *testing.T) {
 // map exists to prevent, and it is a wiring mistake no route-level test would
 // notice, so the router refuses to be built that way.
 func TestNewRouter_PanicsOnASharedChallengeLimiter(t *testing.T) {
+	t.Parallel()
 	defer func() {
 		if recover() == nil {
 			t.Fatal("expected panic for a ChallengeLimiter shared with the attestation limiter")
@@ -570,6 +587,7 @@ func TestNewRouter_PanicsOnASharedChallengeLimiter(t *testing.T) {
 // set rather than hiding it: "admits any measurement" is the finding a
 // verifier most needs.
 func TestHandleMeasurements(t *testing.T) {
+	t.Parallel()
 	set, err := refvalues.Parse([]byte(
 		`{"schema_version":"1","tee":"sev-snp","measurements":[{"name":"a","measurement":"` +
 			strings.Repeat("ab", 48) + `"}]}`))

@@ -11,6 +11,7 @@ import (
 )
 
 func TestDiffAllowlistsWorkloads(t *testing.T) {
+	t.Parallel()
 	mk := func(argv string) pkgallowlist.Container {
 		return pkgallowlist.Container{
 			Digest:  mustDigest(t, digB),
@@ -53,6 +54,7 @@ func TestDiffAllowlistsWorkloads(t *testing.T) {
 }
 
 func TestMultisetSubRespectsMultiplicity(t *testing.T) {
+	t.Parallel()
 	got := multisetSub([]string{"x", "x", "y"}, []string{"x"})
 	if len(got) != 2 || got[0] != "x" || got[1] != "y" {
 		t.Fatalf("multisetSub = %v, want [x y]", got)
@@ -63,6 +65,7 @@ func TestMultisetSubRespectsMultiplicity(t *testing.T) {
 }
 
 func TestPrintDiffTextWorkloadChange(t *testing.T) {
+	t.Parallel()
 	mk := func(argv string) pkgallowlist.Container {
 		return pkgallowlist.Container{
 			Digest:  mustDigest(t, digB),
@@ -91,6 +94,7 @@ func TestPrintDiffTextWorkloadChange(t *testing.T) {
 }
 
 func TestPrintDiffOrdersMapEntries(t *testing.T) {
+	t.Parallel()
 	d := allowlistDiff{
 		WorkloadsChanged: map[string]entryDiff{
 			"z": {Label: &changedEntry{From: "old", To: "Z"}},
@@ -110,6 +114,7 @@ func TestPrintDiffOrdersMapEntries(t *testing.T) {
 }
 
 func TestDiffEntrySecrets(t *testing.T) {
+	t.Parallel()
 	grant := func(read ...string) *pkgallowlist.SecretsPolicy {
 		return &pkgallowlist.SecretsPolicy{Policy: pkgallowlist.PolicyAllow, Read: read}
 	}
@@ -158,6 +163,7 @@ func TestDiffEntrySecrets(t *testing.T) {
 }
 
 func TestDiffEntryEgressAndHostPorts(t *testing.T) {
+	t.Parallel()
 	exit := func(cidr string, port uint16) pkgallowlist.Egress {
 		return pkgallowlist.Egress{CIDR: netip.MustParsePrefix(cidr), Port: port}
 	}

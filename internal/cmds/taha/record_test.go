@@ -21,6 +21,7 @@ import (
 )
 
 func TestAcknowledgeRetriesPersistence(t *testing.T) {
+	t.Parallel()
 	for name, seq := range map[string]uint64{"equal head": 5, "older head": 4} {
 		t.Run(name, func(t *testing.T) {
 			o := &options{
@@ -175,6 +176,7 @@ func failedPersist(string, []byte, os.FileMode) error {
 // An unusable state directory refuses the write before it is sent.
 // Each case fails a different step of the check, so none can be dropped.
 func TestWriteChecksTheStateDirBeforeAnythingIsSent(t *testing.T) {
+	t.Parallel()
 	if os.Geteuid() == 0 {
 		t.Skip("root ignores directory modes")
 	}
@@ -212,6 +214,7 @@ func TestWriteChecksTheStateDirBeforeAnythingIsSent(t *testing.T) {
 // A save that skipped the parent sync would pass here: the parent is
 // writable through, but cannot be opened.
 func TestAcknowledgeSyncsTheParent(t *testing.T) {
+	t.Parallel()
 	if os.Geteuid() == 0 {
 		t.Skip("root ignores directory modes")
 	}
@@ -296,6 +299,7 @@ func TestResolveStopsOnAnUnsavedRecord(t *testing.T) {
 
 // A rerun resumes from the plan, so it is written as durably as the record.
 func TestResolvePlanIsWrittenDurably(t *testing.T) {
+	t.Parallel()
 	var persisted []string
 	o := &options{stateDir: t.TempDir()}
 	o.persist = func(path string, data []byte, mode os.FileMode) error {

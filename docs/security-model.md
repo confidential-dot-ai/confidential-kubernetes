@@ -81,6 +81,15 @@ object in the cluster.
   serves no exec, attach or port-forward handler, and `c8s-runc` refuses the
   `exec` verb under the runtime ([node-exec-mode.md](node-exec-mode.md));
   [No privileged way in](guarantees.md#no-privileged-way-in).
+- **Read client requests from the front door's logs**: the router never writes a
+  request's raw path, query, Host, header name or value, prompt, or response
+  body to any log, metric, or trace at any log level; request-scoped router logs
+  carry only fixed operational metadata (standard HTTP method, matched route
+  pattern, HTTP status code, refusal code, failure stage, backend address, fixed
+  error class, and duration), non-request diagnostics never include
+  request-derived values, and the front door's access log holds only the status
+  code of each 429 or 5xx response, written in batches about once a minute
+  ([operator.md](operator.md)).
 - **Write policy or routes of its own**: a write needs a single-use operator
   signature over that exact method, path, and body, made outside the cluster
   ([allowlist-and-capabilities.md](allowlist-and-capabilities.md#writing-policy)).
@@ -205,6 +214,15 @@ build, which `c8s measurements derive` turns into a measurements config
   replay window remembers, a timestamp a whole window behind the newest it
   accepted, and one more than a minute ahead of the router's clock
   ([routes-evidence.md](routes-evidence.md#the-attest-pq-tunnel)).
+- **Replay a key request, or read one from the key record**: a request sealed
+  to a router key encapsulates anew, and the key's one replay window refuses
+  its ciphertext and request ID together a second time, and a timestamp a
+  whole window behind the key's clock, which a wall clock set back after the
+  key was generated does not set back. The handshake's report data commits
+  the router key, so the evidence vouches for the key the bundle carries. A
+  key record holds only public values; a party that can change it can
+  substitute its own key, so the store needs integrity
+  ([routes-evidence.md](routes-evidence.md#send-without-a-session-the-router-key)).
 - **Make a holder retry a request that ran**: once a request authenticates,
   every answer, a refusal included, is sealed under its response key, so the
   host cannot forge one. A holder treats an unsealed answer as saying nothing
@@ -236,4 +254,15 @@ verifies its own connection rather than reusing another's receipt.
 An attest-pq session is the exception: its holder may hand the session ID and
 request secret to other senders. Each of them can then read and forge all of
 the session's traffic, and the router cannot tell them apart
-([routes-evidence.md](routes-evidence.md#the-attest-pq-tunnel)).
+([routes-evidence.md](routes-evidence.md#the-attest-pq-tunnel)). Senders of key
+requests share no secret, only a key record a client verified; anyone can send
+one, so a backend authenticates its callers, and the router key exposes every
+key request sealed to it since its replica started to a party that obtains it
+([routes-evidence.md](routes-evidence.md#send-without-a-session-the-router-key)).
+
+For a workload backend, the router authenticates the peer against its allowlist
+entry and the router leaf's stamp; what an attested workload backend does with
+the plaintext is fixed by that backend's allowlist entry and egress rules, which
+a client reviews separately. An address backend is not attested: the router
+forwards plaintext and `X-C8s-Exporter` to an operator-named host over ordinary
+TLS ([routes-evidence.md](routes-evidence.md#manifest-tampering)).

@@ -13,6 +13,7 @@ import (
 // A fully constrained allowlist must lint clean: exactly the ok line, nothing
 // else, and --strict must still exit zero.
 func TestLintCleanAllowlistReportsOK(t *testing.T) {
+	t.Parallel()
 	f := writeFile(t, "al.json", `{"schema":"c8s.allowlist/v1","workloads":{
 		"web":{"containers":[`+ctrJSON(digA, "/app")+`]}}}`)
 
@@ -33,6 +34,7 @@ func TestLintCleanAllowlistReportsOK(t *testing.T) {
 // allowlist lint': each entry's own findings in sorted name order, then the
 // cross-entry digest union.
 func TestLintOfflineFindingOrder(t *testing.T) {
+	t.Parallel()
 	tagged := "docker.io/library/busybox:latest"
 	component := `{"digest":"` + digA + `","image":"` + tagged + `","command":{"policy":"exact","argv":["/c8s"]},` +
 		`"args":{"policy":"any"},"mounts":{"policy":"exact","rules":[{"destination":"/tmp","kind":"emptyDir"}]}}`
@@ -77,6 +79,7 @@ func TestLintOfflineFindingOrder(t *testing.T) {
 // map, and 'lint' must pre-flight it rather than reject it as a document with
 // an unknown field.
 func TestLintAcceptsDeriveOutput(t *testing.T) {
+	t.Parallel()
 	pod := writeFile(t, "pod.json", deployJSON())
 
 	for _, tc := range []struct {
@@ -134,6 +137,7 @@ func TestLintAcceptsDeriveOutput(t *testing.T) {
 // A derived grant with open mounts is refused by the parser lint shares with
 // the write path, before any finding is reported.
 func TestLintRefusesGrantWithOpenMounts(t *testing.T) {
+	t.Parallel()
 	pod := writeFile(t, "pod.json", deployJSON())
 	derived, _, err := runCmd("derive", "dynamo", pod, "--env=deny", "--mounts=any", "--secret-read", "/test/hello")
 	if err != nil {
@@ -148,6 +152,7 @@ func TestLintRefusesGrantWithOpenMounts(t *testing.T) {
 // bare map into a document puts it under the document rules, so everything
 // ParseJSON refuses on the way in is still refused.
 func TestLintRejectsForeignAndMalformedInput(t *testing.T) {
+	t.Parallel()
 	entry := `{"containers":[` + ctrJSON(digA, "/app") + `]}`
 
 	for name, body := range map[string]string{
@@ -174,6 +179,7 @@ func TestLintRejectsForeignAndMalformedInput(t *testing.T) {
 // A bare map carrying more than one entry must reach the cross-entry checks and
 // fail the lint, not just the per-entry ones.
 func TestLintBareMapReportsIndistinguishableEntries(t *testing.T) {
+	t.Parallel()
 	entry := `{"containers":[` + ctrJSON(digA, "/app") + `]}`
 	f := writeFile(t, "entries.json", `{"one":`+entry+`,"two":`+entry+`}`)
 
@@ -269,6 +275,7 @@ func TestInspectImageJSON(t *testing.T) {
 // field by field — the narrow entry here pins its argv, leaves mounts at the
 // default deny and env at the default any.
 func TestLintUnconstrainedChecksAllLaunchFields(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, fields        string
 		wantAny, wantShadow bool
@@ -300,6 +307,7 @@ func TestLintUnconstrainedChecksAllLaunchFields(t *testing.T) {
 // digest: every pod the narrow entry describes matches both, so the narrow
 // entry can never be released to.
 func TestLintShadowedEntry(t *testing.T) {
+	t.Parallel()
 	wide := `{"containers":[{"digest":"` + digA + `","command":{"policy":"any"},"args":{"policy":"any"},"mounts":{"policy":"any"}}]}`
 	narrow := `{"containers":[` + ctrJSON(digA, "/app") + `]}`
 
@@ -361,6 +369,7 @@ func TestLintShadowedEntry(t *testing.T) {
 // Swapping which container is the main and which the init makes two entries on
 // one digest distinguishable once the init has exited.
 func TestLintSwappedMainAndInitIsNotShadowed(t *testing.T) {
+	t.Parallel()
 	al := mustParseAllowlist(t, `{"schema":"c8s.allowlist/v1","workloads":{
 		"alpha":{"containers":[`+ctrJSON(digA, "/serve")+`],"initContainers":[`+ctrJSON(digA, "/seed")+`]},
 		"beta":{"containers":[`+ctrJSON(digA, "/seed")+`],"initContainers":[`+ctrJSON(digA, "/serve")+`]}}}`)
@@ -376,6 +385,7 @@ func TestLintSwappedMainAndInitIsNotShadowed(t *testing.T) {
 }
 
 func TestLintWarnsWhenSecretsPinNoEnvValue(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, env string
 		warns     bool
@@ -426,6 +436,7 @@ func ambiguityErrors(findings []finding) []string {
 // Two entries no running set can tell apart are refused forever, so this is an
 // error rather than something an operator can weigh up.
 func TestLintIndistinguishableEntriesIsAnError(t *testing.T) {
+	t.Parallel()
 	same := `[{"digest":"` + digA + `","command":{"policy":"exact","argv":["/app"]},"args":{"policy":"deny"}}]`
 	al := entryPair(t, same, same)
 
@@ -444,6 +455,7 @@ func TestLintIndistinguishableEntriesIsAnError(t *testing.T) {
 // Argv is carried at release time and matched against each entry's own policy,
 // so entries differing only in argv are distinguishable and must not be flagged.
 func TestLintDistinctArgvIsNotAmbiguous(t *testing.T) {
+	t.Parallel()
 	al := entryPair(t,
 		`[{"digest":"`+digA+`","command":{"policy":"exact","argv":["/serve"]},"args":{"policy":"deny"}}]`,
 		`[{"digest":"`+digA+`","command":{"policy":"exact","argv":["/train"]},"args":{"policy":"deny"}}]`)
@@ -456,6 +468,7 @@ func TestLintDistinctArgvIsNotAmbiguous(t *testing.T) {
 // A main is required to be present and an init is not, so the same digest in
 // different lists produces entries a running set can tell apart.
 func TestLintMainVersusInitIsNotAmbiguous(t *testing.T) {
+	t.Parallel()
 	body := `{"digest":"` + digA + `","command":{"policy":"exact","argv":["/app"]},"args":{"policy":"deny"}}`
 	al, err := pkgallowlist.ParseJSON([]byte(`{"schema":"` + pkgallowlist.Schema + `","workloads":{
 		"alpha":{"containers":[` + body + `]},
@@ -471,6 +484,7 @@ func TestLintMainVersusInitIsNotAmbiguous(t *testing.T) {
 
 // Declaration order is not a difference: the shape is compared as a set.
 func TestLintAmbiguityIgnoresDeclarationOrder(t *testing.T) {
+	t.Parallel()
 	one := `{"digest":"` + digA + `","command":{"policy":"exact","argv":["/a"]},"args":{"policy":"deny"}}`
 	two := `{"digest":"` + digC + `","command":{"policy":"exact","argv":["/c"]},"args":{"policy":"deny"}}`
 	al := entryPair(t, `[`+one+`,`+two+`]`, `[`+two+`,`+one+`]`)
@@ -484,6 +498,7 @@ func TestLintAmbiguityIgnoresDeclarationOrder(t *testing.T) {
 // secrets are the dangerous case, since the grant an operator wrote is the
 // thing that never resolves.
 func TestLintAmbiguityIgnoresTheGrant(t *testing.T) {
+	t.Parallel()
 	body := `[{"digest":"` + digA + `","command":{"policy":"exact","argv":["/app"]},"args":{"policy":"deny"}}]`
 	al, err := pkgallowlist.ParseJSON([]byte(`{"schema":"` + pkgallowlist.Schema + `","workloads":{
 		"alpha":{"containers":` + body + `,"secrets":{"policy":"allow","read":["/a/**"]}},
@@ -498,6 +513,7 @@ func TestLintAmbiguityIgnoresTheGrant(t *testing.T) {
 
 // A single entry, and entries that genuinely differ, stay clean.
 func TestLintNoFalseAmbiguity(t *testing.T) {
+	t.Parallel()
 	al := entryPair(t,
 		`[{"digest":"`+digA+`","command":{"policy":"exact","argv":["/app"]},"args":{"policy":"deny"}}]`,
 		`[{"digest":"`+digC+`","command":{"policy":"exact","argv":["/app"]},"args":{"policy":"deny"}}]`)
@@ -509,6 +525,7 @@ func TestLintNoFalseAmbiguity(t *testing.T) {
 // An entry that collides with one already served is the realistic case: an
 // operator applies one entry at a time, so the file alone never shows it.
 func TestWorkloadApplyRefusesCollisionWithLive(t *testing.T) {
+	t.Parallel()
 	body := `[{"digest":"` + digA + `","command":{"policy":"exact","argv":["/app"]},"args":{"policy":"deny"}}]`
 	live, err := pkgallowlist.ParseJSON([]byte(`{"schema":"` + pkgallowlist.Schema + `","workloads":{
 		"served":{"containers":` + body + `}}}`))
@@ -532,6 +549,7 @@ func TestWorkloadApplyRefusesCollisionWithLive(t *testing.T) {
 
 // Replacing an entry with itself is an ordinary re-apply, not a collision.
 func TestWorkloadApplyReplacingItselfIsNotACollision(t *testing.T) {
+	t.Parallel()
 	body := `[{"digest":"` + digA + `","command":{"policy":"exact","argv":["/app"]},"args":{"policy":"deny"}}]`
 	doc, err := pkgallowlist.ParseJSON([]byte(`{"schema":"` + pkgallowlist.Schema + `","workloads":{
 		"same":{"containers":` + body + `}}}`))
@@ -546,6 +564,7 @@ func TestWorkloadApplyReplacingItselfIsNotACollision(t *testing.T) {
 // A collision wholly inside the applied file is reported by the file lint, so
 // the live check does not repeat it.
 func TestWorkloadApplyDoesNotDoubleReportInFileCollision(t *testing.T) {
+	t.Parallel()
 	body := `[{"digest":"` + digA + `","command":{"policy":"exact","argv":["/app"]},"args":{"policy":"deny"}}]`
 	incoming, err := pkgallowlist.ParseJSON([]byte(`{"schema":"` + pkgallowlist.Schema + `","workloads":{
 		"alpha":{"containers":` + body + `},
@@ -563,6 +582,7 @@ func TestWorkloadApplyDoesNotDoubleReportInFileCollision(t *testing.T) {
 }
 
 func TestLintRejectsHostChosenLoaderVariables(t *testing.T) {
+	t.Parallel()
 	for _, variable := range []string{
 		"PATH", "LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT", "PYTHONPATH", "NODE_PATH", "BASH_ENV", "ENV", "GLIBC_TUNABLES",
 		"NODE_OPTIONS", "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "PYTHONHOME", "PYTHONSTARTUP", "PERL5LIB", "PERL5OPT", "RUBYLIB", "RUBYOPT",
@@ -583,6 +603,7 @@ func TestLintRejectsHostChosenLoaderVariables(t *testing.T) {
 }
 
 func TestLintAcceptsPinnedLoaderVariable(t *testing.T) {
+	t.Parallel()
 	container := `{"digest":"` + digA + `","command":{"policy":"exact","argv":["/app"]},"args":{"policy":"deny"},` +
 		`"env":{"policy":"match","variables":{"LD_PRELOAD":{"exact":"/lib/a.so"},"GPU_SERIAL":{"present":true}}}}`
 	file := writeFile(t, "al.json", `{"schema":"c8s.allowlist/v1","workloads":{"w":{"containers":[`+container+`]}}}`)
@@ -592,6 +613,7 @@ func TestLintAcceptsPinnedLoaderVariable(t *testing.T) {
 }
 
 func TestLintRejectsSearchPathsOverlappingDataMounts(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, variable, value, kind string
 		refused                     bool
@@ -629,6 +651,7 @@ func TestLintRejectsSearchPathsOverlappingDataMounts(t *testing.T) {
 }
 
 func TestLintAmbiguityIncludesMountPolicies(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, first, second string
 		ambiguous           bool
@@ -654,6 +677,7 @@ func TestLintAmbiguityIncludesMountPolicies(t *testing.T) {
 }
 
 func TestLintAllowsVerifiedHostExecutables(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, kind, extra string
 		refused           bool
@@ -684,6 +708,7 @@ func TestLintAllowsVerifiedHostExecutables(t *testing.T) {
 // of its choosing. The injected sidecar shapes keep their per-pod args, not
 // open mounts or env.
 func TestLintComponentShapes(t *testing.T) {
+	t.Parallel()
 	matchedEnv := `{"policy":"match","variables":{"HOSTNAME":{"present":true}}}`
 	containerEnv := func(command, args, mounts, env string) string {
 		return `{"digest":"` + digA + `","command":{"policy":"exact","argv":` + command + `},"args":` + args + `,"mounts":` + mounts + `,"env":` + env + `}`
@@ -742,6 +767,7 @@ func TestLintComponentShapes(t *testing.T) {
 // seeded for an image the seed now generates under another name, and nothing
 // else: not the current entry, not an operator's own.
 func TestLintSeedNamesStaleShapes(t *testing.T) {
+	t.Parallel()
 	hex := digA[7:19]
 	live := writeFile(t, "live.json", `{"schema":"c8s.allowlist/v1","workloads":{
 		"c8s-`+hex+`":{"containers":[`+ctrJSON(digA, "/before-shapes")+`]},
@@ -776,6 +802,7 @@ func TestLintSeedNamesStaleShapes(t *testing.T) {
 }
 
 func TestShadowByEnvMatcherSubsumption(t *testing.T) {
+	t.Parallel()
 	container := func(env string) string {
 		return `[{"digest":"` + digA + `","command":{"policy":"exact","argv":["/app"]},"args":{"policy":"deny"},"env":` + env + `}]`
 	}
@@ -813,6 +840,7 @@ func TestShadowByEnvMatcherSubsumption(t *testing.T) {
 // A wide entry pinning its executable under `mounts: any` refuses a mount over
 // that executable, which a narrow entry declaring such a mount admits.
 func TestShadowRespectsExecutableShadowing(t *testing.T) {
+	t.Parallel()
 	container := func(env, mounts string) string {
 		return `[{"digest":"` + digA + `","command":{"policy":"exact","argv":["/mnt/c8s-data/tools/run"]},"args":{"policy":"deny"},"env":` + env + `,"mounts":` + mounts + `}]`
 	}
@@ -849,6 +877,7 @@ func TestShadowRespectsExecutableShadowing(t *testing.T) {
 // declares it admits every mount set the same policy without it does, and not
 // the other way round. Rules still have to be the same.
 func TestShadowByServiceAccountDeclaration(t *testing.T) {
+	t.Parallel()
 	container := func(mounts string) string {
 		return `[{"digest":"` + digA + `","command":{"policy":"exact","argv":["/app"]},"args":{"policy":"deny"},"mounts":` + mounts + `}]`
 	}

@@ -79,6 +79,7 @@ func operatorSeed(pubPEM []byte) []byte {
 // by hand, and lands it in the same slot --rtmr 3= fills, so the whole
 // enforcement path downstream is unchanged.
 func TestOperatorPkeyDerivesTheRTMR3Pin(t *testing.T) {
+	t.Parallel()
 	pubPath, _, pubPEM := operatorKeypair(t)
 	want := operatorSeed(pubPEM)
 
@@ -112,6 +113,7 @@ func TestOperatorPkeyDerivesTheRTMR3Pin(t *testing.T) {
 // the same slot, so a wrong or absent claim fails closed and a non-TDX platform
 // is a policy error rather than an ignored flag.
 func TestOperatorPkeyPinEnforcedLikeExpectedRTMR3(t *testing.T) {
+	t.Parallel()
 	pubPath, _, pubPEM := operatorKeypair(t)
 	cfg := config{imageManifest: writeTestManifest(t), operatorPubkey: pubPath}
 	plan := mustPlan(t, cfg)

@@ -243,6 +243,7 @@ func TestCheckImagePhaseServedEntryJudgesTheProcessBeforeTheContainer(t *testing
 // workload author is not sent after mounts and env the runtime had not built
 // yet.
 func TestCheckImagePhasePreliminaryDenialNamesTheProcessFieldsOnly(t *testing.T) {
+	t.Parallel()
 	p, _ := newCachedPlugin(&config{Policy: policyConfig{Mode: ModeFailClosed}},
 		pinnedMountEntry(t, pushDigestB))
 	check := auditedCheck("registry/repo@"+pushDigestB, "/bin/evil")
@@ -260,6 +261,7 @@ func TestCheckImagePhasePreliminaryDenialNamesTheProcessFieldsOnly(t *testing.T)
 // The journal line of a refused launch carries the digest the node judged and
 // a hash of the argv, never the argv itself: its values can carry credentials.
 func TestCheckImagePhaseDenialLogsTheArgvHashNotTheArgv(t *testing.T) {
+	t.Parallel()
 	p, _ := newCachedPlugin(&config{Policy: policyConfig{Mode: ModeFailClosed}},
 		workloadAllowlist(t, pushDigestA, pushDigestB, []string{"/bin/app"}))
 	var journal bytes.Buffer

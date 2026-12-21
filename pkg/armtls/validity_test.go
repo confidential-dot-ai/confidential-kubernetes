@@ -51,6 +51,7 @@ func attestedCertWithWindow(t *testing.T, notBefore, notAfter time.Time) *x509.C
 }
 
 func TestVerifyCertEnforcesValidity(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 
 	t.Run("expired rejected before the evidence round-trip", func(t *testing.T) {
@@ -93,6 +94,7 @@ func TestVerifyCertEnforcesValidity(t *testing.T) {
 // expired peer must be refused — and cheaply, before any attestation-api
 // round-trip.
 func TestVerifyPeerCallbackRejectsExpiredSelfSigned(t *testing.T) {
+	t.Parallel()
 	stub := mockapi.New(t)
 	cert := attestedCertWithWindow(t, time.Now().Add(-2*time.Hour), time.Now().Add(-time.Hour))
 
@@ -142,6 +144,7 @@ func simpleCertWithWindow(t *testing.T, notBefore, notAfter time.Time) *tls.Cert
 // provider down, the handshake gets the provisioning error, not the stale
 // cert; once the provider recovers, the stale cert is replaced synchronously.
 func TestGetOrProvisionRefusesExpiredCachedCert(t *testing.T) {
+	t.Parallel()
 	expired := simpleCertWithWindow(t, time.Now().Add(-2*time.Hour), time.Now().Add(-time.Hour))
 	provisionErr := errors.New("certificate source down")
 	// syncCooldown is minimal so the recovery step below is observable
@@ -177,6 +180,7 @@ func TestGetOrProvisionRefusesExpiredCachedCert(t *testing.T) {
 // A cached certificate whose NotBefore is beyond the shared skew allowance is
 // as unusable as an expired one.
 func TestGetOrProvisionRefusesNotYetValidCachedCert(t *testing.T) {
+	t.Parallel()
 	future := simpleCertWithWindow(t,
 		time.Now().Add(certutil.LeafValiditySkew+time.Hour), time.Now().Add(3*time.Hour))
 	provisionErr := errors.New("certificate source down")
@@ -196,6 +200,7 @@ func TestGetOrProvisionRefusesNotYetValidCachedCert(t *testing.T) {
 // rewritable under a genuine attestation. That check belongs here, not only
 // in the callers that happen to run certutil.AuthenticateLeafBody themselves.
 func TestVerifyCertAuthenticatesTheLeafBody(t *testing.T) {
+	t.Parallel()
 	stub := mockapi.New(t)
 	now := time.Now()
 

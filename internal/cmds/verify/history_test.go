@@ -52,6 +52,7 @@ func rtmr3Claims(reg [runtimemeasure.Size]byte) map[string]any {
 }
 
 func TestReplayMeasuredPolicies(t *testing.T) {
+	t.Parallel()
 	plan, seed := historyPlan(t, config{})
 	measured := []string{testPolicyP, testPolicyQ, testPolicyR}
 	for _, tc := range []struct {
@@ -85,6 +86,7 @@ func TestReplayMeasuredPolicies(t *testing.T) {
 
 // A list that nothing replays must not read as a checked history.
 func TestMeasuredPoliciesWithoutOperatorPkeyWarn(t *testing.T) {
+	t.Parallel()
 	plan := mustPlan(t, config{imageManifest: writeTestManifest(t)})
 	ev := &evidence{platform: "tdx", measured: []string{testPolicyP}}
 	oc := newOutcome(config{}, ev, tdxResult(testMRTD, matchingRTMRs()), nil, plan)
@@ -101,6 +103,7 @@ func TestMeasuredPoliciesWithoutOperatorPkeyWarn(t *testing.T) {
 }
 
 func TestHistoryFlags(t *testing.T) {
+	t.Parallel()
 	pubPath, _, pubPEM := operatorKeypair(t)
 	keysPath := filepath.Join(t.TempDir(), "keys.pem")
 	if err := os.WriteFile(keysPath, pubPEM, 0o600); err != nil {
@@ -135,6 +138,7 @@ func TestHistoryFlags(t *testing.T) {
 
 // Without a positive --timeout the history fetches would have no deadline.
 func TestHistoryFetchNeedsTimeout(t *testing.T) {
+	t.Parallel()
 	pubPath, _, pubPEM := operatorKeypair(t)
 	keysPath := filepath.Join(t.TempDir(), "keys.pem")
 	if err := os.WriteFile(keysPath, pubPEM, 0o600); err != nil {
@@ -167,6 +171,7 @@ func TestHistoryFetchNeedsTimeout(t *testing.T) {
 // RTMR[3], replays nothing, so the history flags are a usage error rather than
 // a policy_history_absent on every run.
 func TestHistoryFlagsNeedAnchoredImage(t *testing.T) {
+	t.Parallel()
 	pubPEM := approverKey(t)
 	for _, tc := range []struct {
 		name    string
@@ -192,6 +197,7 @@ func TestHistoryFlagsNeedAnchoredImage(t *testing.T) {
 }
 
 func TestPinPolicy(t *testing.T) {
+	t.Parallel()
 	stampP, _ := hex.DecodeString(strings.TrimPrefix(testPolicyP, "sha256:"))
 	stampR, _ := hex.DecodeString(strings.TrimPrefix(testPolicyR, "sha256:"))
 	pins := []string{testPolicyP, testPolicyQ}
@@ -262,6 +268,7 @@ func notesUnproven(oc Outcome, judged string) bool {
 // Without --mesh-ca every attest-pq and attest-lb verdict is demoted to
 // partial; --pin-policy must still fail it, wherever it runs in the sequence.
 func TestPinPolicyThroughVerdictPolicies(t *testing.T) {
+	t.Parallel()
 	measured := []string{testPolicyP, testPolicyQ}
 	for _, tc := range []struct {
 		name          string
@@ -334,6 +341,7 @@ func objectServer(digest string, body []byte, token string) http.Handler {
 }
 
 func TestTrustOperator(t *testing.T) {
+	t.Parallel()
 	v := loadSignatureVector(t)
 	sum := sha256.Sum256(v.Policy)
 	digest := "sha256:" + hex.EncodeToString(sum[:])
@@ -385,6 +393,7 @@ func signatureFails(h http.Handler) http.Handler {
 }
 
 func TestFetchAllowlists(t *testing.T) {
+	t.Parallel()
 	v := loadSignatureVector(t)
 	sum := sha256.Sum256(v.Policy)
 	hexDigest := hex.EncodeToString(sum[:])
@@ -428,6 +437,7 @@ func TestFetchAllowlists(t *testing.T) {
 }
 
 func TestFetchAllowlistsEmptyHistoryWarns(t *testing.T) {
+	t.Parallel()
 	cfg := config{url: "https://unused.example", fetchAllowlists: t.TempDir()}
 	oc := Outcome{Verified: true}
 	checkPolicyHistory(context.Background(), &oc, cfg, &evidence{}, nil)
@@ -439,6 +449,7 @@ func TestFetchAllowlistsEmptyHistoryWarns(t *testing.T) {
 // A history of a signed then an unsigned policy: both are saved for review,
 // and the failure names the second.
 func TestTrustOperatorTwoEntries(t *testing.T) {
+	t.Parallel()
 	v := loadSignatureVector(t)
 	signed := sha256.Sum256(v.Policy)
 	unsignedBody := []byte(`{"version":"2"}`)
@@ -476,6 +487,7 @@ func TestTrustOperatorTwoEntries(t *testing.T) {
 
 // The history check fetches a policy and its signature over one connection.
 func TestTrustOperatorReusesConnection(t *testing.T) {
+	t.Parallel()
 	v := loadSignatureVector(t)
 	sum := sha256.Sum256(v.Policy)
 	digest := "sha256:" + hex.EncodeToString(sum[:])
@@ -505,6 +517,7 @@ func TestTrustOperatorReusesConnection(t *testing.T) {
 }
 
 func TestFetchPolicyLimits(t *testing.T) {
+	t.Parallel()
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /big", func(w http.ResponseWriter, _ *http.Request) { w.Write(make([]byte, maxPolicyBytes+1)) })
 	mux.HandleFunc("GET /redirect", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/big", http.StatusFound) })
@@ -524,6 +537,7 @@ func TestFetchPolicyLimits(t *testing.T) {
 }
 
 func TestMeasuredPoliciesOutput(t *testing.T) {
+	t.Parallel()
 	oc := Outcome{Verified: true, MeasuredPolicies: []string{testPolicyP, testPolicyQ}}
 	var js bytes.Buffer
 	render(config{output: "json"}, oc, &js)
@@ -559,6 +573,7 @@ func TestMeasuredPoliciesOutput(t *testing.T) {
 // --trust-operator also requires the policy the leaf was issued under to be
 // signed, as --pin-policy requires it pinned.
 func TestTrustOperatorLeafPolicy(t *testing.T) {
+	t.Parallel()
 	v := loadSignatureVector(t)
 	signedSum := sha256.Sum256(v.Policy)
 	unsignedBody := []byte(`{"version":"2"}`)
@@ -623,6 +638,7 @@ func TestTrustOperatorLeafPolicy(t *testing.T) {
 // seed replays the measured list, so only it fails a verdict over an over-cap
 // list.
 func TestOverCapListNeedsAnchoredImage(t *testing.T) {
+	t.Parallel()
 	reg := hexBytes(t)
 	pubPEM := approverKey(t)
 	seed := runtimemeasure.Seed(pubPEM)
@@ -696,6 +712,7 @@ func hexBytes(t *testing.T) func(string) []byte {
 // An --image-policy-file pinning an approver_key replays the node's history
 // as --operator-pkey does, so --pin-policy can judge it.
 func TestImagePolicyFileReplaysHistory(t *testing.T) {
+	t.Parallel()
 	pubPEM := approverKey(t)
 	reg := hexBytes(t)
 	policy := writeImagePolicy(t, "node.json", refvalues.ReferenceValues{
@@ -736,6 +753,7 @@ func TestImagePolicyFileReplaysHistory(t *testing.T) {
 // nodes document pins a worker, replays the node's history from that file's
 // seed.
 func TestImagePolicyFileReplaysHistoryFromLaunchFileDigest(t *testing.T) {
+	t.Parallel()
 	reg := hexBytes(t)
 	digest := sha512.Sum384([]byte("schemaVersion: c8s-worker/v1\n"))
 	policy := writeImagePolicy(t, "node.json", refvalues.ReferenceValues{
@@ -772,6 +790,7 @@ func TestImagePolicyFileReplaysHistoryFromLaunchFileDigest(t *testing.T) {
 // A replayed history no flag judged demotes the verdict; an empty one, or one
 // a flag judged, does not.
 func TestUncheckedHistoryIsPartial(t *testing.T) {
+	t.Parallel()
 	measured := []string{testPolicyP}
 	for _, tc := range []struct {
 		name        string
@@ -808,6 +827,7 @@ func TestUncheckedHistoryIsPartial(t *testing.T) {
 // A judged history read from evidence this check's nonce does not bind is as
 // of the quote: the node may have enforced an unjudged policy since.
 func TestStaleHistoryIsPartial(t *testing.T) {
+	t.Parallel()
 	v := loadSignatureVector(t)
 	sum := sha256.Sum256(v.Policy)
 	digest := "sha256:" + hex.EncodeToString(sum[:])
@@ -840,6 +860,7 @@ func TestStaleHistoryIsPartial(t *testing.T) {
 // The --operator-pkey replay bounds the list as --image-policy-file does, and
 // a register failure keeps its own cause.
 func TestOperatorPkeyReplayErrors(t *testing.T) {
+	t.Parallel()
 	plan, seed := historyPlan(t, config{})
 	over := make([]string, armtls.MaxRuntimeExtensions+1)
 	for i := range over {
@@ -877,6 +898,7 @@ func TestOperatorPkeyReplayErrors(t *testing.T) {
 // A history fetch that times out is the target being unreachable (exit 3),
 // not a policy failure; an answered error is.
 func TestPolicyHistoryUnreachable(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		handler http.HandlerFunc
@@ -902,6 +924,7 @@ func TestPolicyHistoryUnreachable(t *testing.T) {
 // An approver_key on one image does not replay the history of a guest that
 // booted another, unanchored image in the same --image-policy-file.
 func TestHistoryReplayBoundToMatchedImage(t *testing.T) {
+	t.Parallel()
 	pubPEM := approverKey(t)
 	reg := hexBytes(t)
 	policy := writeImagePolicy(t, "node.json", refvalues.ReferenceValues{
@@ -931,6 +954,7 @@ func TestHistoryReplayBoundToMatchedImage(t *testing.T) {
 
 // leaf_stamped is false for a stamp leafPolicy cannot read.
 func TestLeafStampedMalformed(t *testing.T) {
+	t.Parallel()
 	plan, seed := historyPlan(t, config{})
 	for _, tc := range []struct {
 		name   string
@@ -951,6 +975,7 @@ func TestLeafStampedMalformed(t *testing.T) {
 // A target answering each history fetch just inside --timeout cannot hold
 // the check past its overall budget.
 func TestPolicyHistoryOverallDeadline(t *testing.T) {
+	t.Parallel()
 	const timeout = 100 * time.Millisecond
 	bodies := map[string][]byte{}
 	var history []string

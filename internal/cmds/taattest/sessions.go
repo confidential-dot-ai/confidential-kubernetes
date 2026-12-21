@@ -2,7 +2,10 @@ package taattest
 
 import (
 	"errors"
+	"math"
 	"time"
+
+	"golang.org/x/time/rate"
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/routing"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/overenc"
@@ -11,15 +14,22 @@ import (
 // Bounds on the request IDs replay windows remember. A window forgets IDs only
 // as its holders' timestamps advance, so a holder pinning one timestamp grows
 // it until a bound refuses: one session's window holds what the session's rate
-// limit admits within the window, and the replica about 256 MiB. A full
-// replica takes room from the client over its fair share, as the session store
-// does, with the floor scaled from minShare sessions and never below one full
-// window, so a client's one session at its own bound is never taken from.
+// limit admits within the window (replayWindowIDs), and the replica about
+// 256 MiB. A full replica takes room from the client over its fair share, as
+// the session store does, with the floor (Server.minReplayShare) scaled from
+// minShare sessions and never below one full window, so a client's one session
+// at its own bound is never taken from. One window is at most
+// maxReplayIDsPerSession, so the pool holds minShare full windows.
 const (
-	maxReplayIDs      = sessionRateLimit*overenc.ReplayWindowSeconds + sessionRateBurst
-	maxReplayIDsTotal = 1 << 22
-	minReplayShare    = max(maxReplayIDsTotal/maxSessions*minShare, maxReplayIDs)
+	maxReplayIDsTotal      = 1 << 22
+	maxReplayIDsPerSession = maxReplayIDsTotal / minShare
 )
+
+// replayWindowIDs is the bound on one session's replay window: the requests a
+// session limited to limit and burst may have accepted within the window.
+func replayWindowIDs(limit rate.Limit, burst int) int {
+	return int(math.Ceil(float64(limit)*overenc.ReplayWindowSeconds)) + burst
+}
 
 // errSessionGone refuses a request whose session retired or ended after it
 // was looked up.
@@ -96,7 +106,7 @@ func (s *Server) addSession(client, id string, entry establishedSession) error {
 		s.dropSession(idlestSessionOf(s.sessions, s.sessionsBy.keys(over)))
 	}
 	entry.client = client
-	entry.replay = overenc.NewReplayWindow(maxReplayIDs)
+	entry.replay = overenc.NewReplayWindow(s.maxReplayIDs)
 	s.sessions[id] = &entry
 	s.sessionsBy.add(client, id)
 	return nil
@@ -184,14 +194,14 @@ func (s *Server) ensureReplayRoom(entry *establishedSession, timestamp uint64) b
 // makeReplayRoom ends the session with the largest replay window of the
 // client holding the most request IDs, so that client, a client under its
 // fair share, may grow by one. The share is the pool divided between the
-// clients holding IDs and client, floored at minReplayShare. It reports false,
+// clients holding IDs and client, floored at s.minReplayShare. It reports false,
 // ending nothing, when client is at its share or no other client is over it.
 func (s *Server) makeReplayRoom(client string) bool {
 	entitled := len(s.replayIDsBy)
 	if s.replayIDsBy[client] == 0 {
 		entitled++
 	}
-	share := max(maxReplayIDsTotal/entitled, minReplayShare)
+	share := max(maxReplayIDsTotal/entitled, s.minReplayShare)
 	if s.replayIDsBy[client] >= share {
 		return false
 	}

@@ -98,6 +98,7 @@ func (p *routePublication) publish(t *testing.T, manifest []byte) {
 // The certificate names are the configured domains, then the hosts of the
 // applied route manifest in name order, each once; a pattern adds none.
 func TestCertificateNamesAreConfiguredDomainsThenRouteHosts(t *testing.T) {
+	t.Parallel()
 	mgr, publication := newRouteFollower(t)
 	publication.apply(t, "b.example", testDomains[0], "a.example")
 
@@ -112,6 +113,7 @@ func TestCertificateNamesAreConfiguredDomainsThenRouteHosts(t *testing.T) {
 // One certificate holds maxCertificateNames names: past that the configured
 // domains stay and the last route hosts are left out.
 func TestCertificateLeavesOutRouteHostsPastTheNameLimit(t *testing.T) {
+	t.Parallel()
 	mgr, publication := newRouteFollower(t)
 	var hosts []string
 	for i := range maxCertificateNames {
@@ -137,6 +139,7 @@ func TestCertificateLeavesOutRouteHostsPastTheNameLimit(t *testing.T) {
 // applied none, serves something else or is down keeps them, so its restart
 // orders nothing.
 func TestUnreadRouteManifestKeepsCertificateNames(t *testing.T) {
+	t.Parallel()
 	mgr, publication := newRouteFollower(t)
 	publication.apply(t, "route.example")
 	mgr.followRouteManifest()
@@ -162,6 +165,7 @@ func TestUnreadRouteManifestKeepsCertificateNames(t *testing.T) {
 // manifest that stays the same orders nothing, and a host the manifest loses
 // leaves the certificate.
 func TestRunFollowsTheAppliedRouteManifest(t *testing.T) {
+	t.Parallel()
 	mgr, publication := newRouteFollower(t)
 	mgr.recheck = time.Hour
 	mgr.retry = 10 * time.Millisecond

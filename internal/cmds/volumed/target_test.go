@@ -24,6 +24,7 @@ func kubeletTree(t *testing.T) (string, string) {
 }
 
 func TestTargetDirResolvesPodEmptyDir(t *testing.T) {
+	t.Parallel()
 	root, base := kubeletTree(t)
 	if err := os.Mkdir(filepath.Join(base, "c8s-volume-weights"), 0o755); err != nil {
 		t.Fatalf("mkdir volume: %v", err)
@@ -44,6 +45,7 @@ func TestTargetDirResolvesPodEmptyDir(t *testing.T) {
 
 // Dir refuses a mount point, so Path is how a volume already mounted is found.
 func TestTargetPathIsWhereDirResolves(t *testing.T) {
+	t.Parallel()
 	root, base := kubeletTree(t)
 	if err := os.Mkdir(filepath.Join(base, "c8s-volume-weights"), 0o755); err != nil {
 		t.Fatalf("mkdir volume: %v", err)
@@ -64,6 +66,7 @@ func TestTargetPathIsWhereDirResolves(t *testing.T) {
 // symlink there. Following one would mount the decrypted volume wherever the
 // pod pointed — its own rootfs, or another pod's directory.
 func TestTargetDirRefusesSymlinkedVolume(t *testing.T) {
+	t.Parallel()
 	root, base := kubeletTree(t)
 	elsewhere := filepath.Join(t.TempDir(), "elsewhere")
 	if err := os.MkdirAll(elsewhere, 0o755); err != nil {
@@ -81,6 +84,7 @@ func TestTargetDirRefusesSymlinkedVolume(t *testing.T) {
 // RESOLVE_NO_SYMLINKS stops link traversal but not "..", so the name is
 // validated as a label before it is ever resolved.
 func TestTargetDirRefusesTraversalInName(t *testing.T) {
+	t.Parallel()
 	root, _ := kubeletTree(t)
 	for _, name := range []string{"..", "../..", "a/b", "/abs", "c8s-volume-weights/../.."} {
 		if _, err := (KubeletTargets{Root: root}).Dir(testPodUID, name); err == nil {
@@ -90,6 +94,7 @@ func TestTargetDirRefusesTraversalInName(t *testing.T) {
 }
 
 func TestTargetDirRefusesMalformedPodUID(t *testing.T) {
+	t.Parallel()
 	root, _ := kubeletTree(t)
 	for _, uid := range []string{
 		"", "not-a-uuid", "../../etc",
@@ -103,6 +108,7 @@ func TestTargetDirRefusesMalformedPodUID(t *testing.T) {
 }
 
 func TestTargetDirRefusesNonDirectory(t *testing.T) {
+	t.Parallel()
 	root, base := kubeletTree(t)
 	if err := os.WriteFile(filepath.Join(base, "c8s-volume-weights"), []byte("x"), 0o600); err != nil {
 		t.Fatalf("seed file: %v", err)
@@ -113,6 +119,7 @@ func TestTargetDirRefusesNonDirectory(t *testing.T) {
 }
 
 func TestTargetDirRefusesUnknownPod(t *testing.T) {
+	t.Parallel()
 	root, _ := kubeletTree(t)
 	other := "99999999-8888-7777-6666-555555555555"
 	if _, err := (KubeletTargets{Root: root}).Dir(other, "c8s-volume-weights"); err == nil {
@@ -121,6 +128,7 @@ func TestTargetDirRefusesUnknownPod(t *testing.T) {
 }
 
 func TestTargetDirRefusesMissingVolumeDir(t *testing.T) {
+	t.Parallel()
 	root, _ := kubeletTree(t)
 	if _, err := (KubeletTargets{Root: root}).Dir(testPodUID, "c8s-volume-absent"); err == nil {
 		t.Fatal("resolved a volume directory that does not exist")
@@ -141,6 +149,7 @@ func mountTmpfsAt(t *testing.T, dir string) {
 // refused rather than silently accepted — the invariant openedVolume's
 // default-medium emptyDir exists to satisfy.
 func TestKubeletTargetsRefuseAMountedTarget(t *testing.T) {
+	t.Parallel()
 	root, base := kubeletTree(t)
 	dir := filepath.Join(base, "c8s-volume-weights")
 	if err := os.Mkdir(dir, 0o755); err != nil {

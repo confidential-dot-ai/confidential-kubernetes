@@ -40,6 +40,7 @@ func run(digest string, argv ...string) RunningContainer {
 }
 
 func TestMatchWorkload(t *testing.T) {
+	t.Parallel()
 	al := &Allowlist{Schema: Schema, Workloads: map[string]Workload{
 		"api": {
 			InitContainers: []Container{exactly(t, dInit, "/migrate")},
@@ -108,6 +109,7 @@ func TestMatchWorkload(t *testing.T) {
 // Two entries that the running set cannot tell apart are refused rather than
 // resolved by iteration order.
 func TestMatchWorkloadAmbiguous(t *testing.T) {
+	t.Parallel()
 	al := &Allowlist{Schema: Schema, Workloads: map[string]Workload{
 		"a": {Containers: []Container{exactly(t, dApp, "/serve")}},
 		"b": {Containers: []Container{exactly(t, dApp, "/serve")}},
@@ -121,6 +123,7 @@ func TestMatchWorkloadAmbiguous(t *testing.T) {
 // here, even though Index admits either argv for that digest (a union across
 // entries). That difference is the reason argv is matched per entry.
 func TestMatchWorkloadDistinguishesByArgv(t *testing.T) {
+	t.Parallel()
 	al := &Allowlist{Schema: Schema, Workloads: map[string]Workload{
 		"model-a": {Containers: []Container{exactly(t, dApp, "/serve", "--model", "a")}},
 		"model-b": {Containers: []Container{exactly(t, dApp, "/serve", "--model", "b")}},
@@ -139,6 +142,7 @@ func TestMatchWorkloadDistinguishesByArgv(t *testing.T) {
 // A digest declared with an "any" command in one entry does not let that entry
 // swallow a pod whose real workload is another entry.
 func TestMatchWorkloadWideEntryDoesNotStealNarrowPod(t *testing.T) {
+	t.Parallel()
 	al := &Allowlist{Schema: Schema, Workloads: map[string]Workload{
 		"prod":  {Containers: []Container{exactly(t, dApp, "/serve"), exactly(t, dSidecar, "/proxy")}},
 		"debug": {Containers: []Container{exactly(t, dApp)}}, // command: any
@@ -151,6 +155,7 @@ func TestMatchWorkloadWideEntryDoesNotStealNarrowPod(t *testing.T) {
 }
 
 func TestMatchWorkloadEmptyAllowlist(t *testing.T) {
+	t.Parallel()
 	al := &Allowlist{Schema: Schema}
 	if _, _, err := al.MatchWorkload([]RunningContainer{run(dApp, "/serve")}); !errors.Is(err, ErrNoMatch) {
 		t.Fatalf("err = %v, want ErrNoMatch", err)
@@ -158,6 +163,7 @@ func TestMatchWorkloadEmptyAllowlist(t *testing.T) {
 }
 
 func TestDigestConstantsAreWellFormed(t *testing.T) {
+	t.Parallel()
 	for _, d := range []string{dApp, dSidecar, dInit, dOther} {
 		if !strings.HasPrefix(d, "sha256:") || len(d) != len("sha256:")+64 {
 			t.Fatalf("malformed test digest %q", d)
@@ -170,6 +176,7 @@ func TestDigestConstantsAreWellFormed(t *testing.T) {
 // binary, or over a directory above it, would run the pod author's bytes
 // under the pinned name.
 func TestAdmitsContainerPinnedExecutableNotShadowedByMount(t *testing.T) {
+	t.Parallel()
 	pinned := func(mounts MountPolicy) *Index {
 		return (&Allowlist{Workloads: map[string]Workload{"c": {Containers: []Container{{
 			Digest:  dig(t, dApp),
@@ -211,6 +218,7 @@ func TestAdmitsContainerPinnedExecutableNotShadowedByMount(t *testing.T) {
 // An unpinned command has nothing to shadow, and a relative one is resolved
 // by the container's PATH, which admission cannot follow; neither is checked.
 func TestAdmitsContainerShadowRuleOnlyForAbsolutePinnedCommand(t *testing.T) {
+	t.Parallel()
 	entry := func(command ArgvPolicy) *Index {
 		return (&Allowlist{Workloads: map[string]Workload{"c": {Containers: []Container{{
 			Digest: dig(t, dApp), Command: command, Args: ArgvPolicy{Policy: PolicyAny},
@@ -229,6 +237,7 @@ func TestAdmitsContainerShadowRuleOnlyForAbsolutePinnedCommand(t *testing.T) {
 // An entry with mounts: any admits a pod that mounts a writable host path, so
 // a route to that name trusts the mount.
 func TestMatchWorkloadAnyMountsNamesHostPathPod(t *testing.T) {
+	t.Parallel()
 	c := exactly(t, dApp, "/serve")
 	c.Mounts = MountPolicy{Policy: PolicyAny}
 	al := &Allowlist{Schema: Schema, Workloads: map[string]Workload{"web": {Containers: []Container{c}}}}

@@ -253,6 +253,7 @@ func (e errTest) Error() string { return string(e) }
 // lookup, not a reachability test, so it answers for an address nothing is
 // listening on — and fails for one that cannot be parsed.
 func TestOutboundHost(t *testing.T) {
+	t.Parallel()
 	got, err := outboundHost(context.Background(), "192.0.2.1:9")
 	if err != nil {
 		t.Fatalf("outboundHost: %v", err)
@@ -272,6 +273,7 @@ func TestOutboundHost(t *testing.T) {
 // With no explicit host, ResolveAdvertiseHost falls back to the route lookup
 // and still validates the result.
 func TestResolveAdvertiseHostInfers(t *testing.T) {
+	t.Parallel()
 	got, err := ResolveAdvertiseHost(context.Background(), "", "192.0.2.1:9")
 	if err != nil {
 		t.Fatalf("ResolveAdvertiseHost: %v", err)
@@ -285,6 +287,7 @@ func TestResolveAdvertiseHostInfers(t *testing.T) {
 // construction rather than at the first issuance, and warms its own certificate
 // so the first pod does not pay the attestation round trip inside its deadline.
 func TestNewDigestsClientConstruction(t *testing.T) {
+	t.Parallel()
 	attest := func(context.Context, string) (string, error) { return "", errTestAttest }
 	ctx := context.Background()
 
@@ -326,6 +329,7 @@ func TestInventoryKeyRejectsBadAnswers(t *testing.T) {
 // bound applies to the identity fetch as to the digests fetch, since both are
 // driven by a requester-supplied host.
 func TestInventoryKeyRejectsForgedHost(t *testing.T) {
+	t.Parallel()
 	c := &DigestsClient{}
 	if _, err := c.InventoryKey(context.Background(), "169.254.169.254"); err == nil {
 		t.Fatal("identity fetch dialed the metadata service")

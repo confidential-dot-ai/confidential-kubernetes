@@ -33,6 +33,7 @@ func (f *fixture) getWith(connection, expectedRoute, expectedAllowlist string) *
 // digest is refused with that, not with the unreadable router credential the
 // expected allowlist digest would be checked against.
 func TestTheExpectedRouteIsCheckedFirst(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	web := startBackend(t, "web", issueLeaf(t, f.mesh, "web"))
 	f.apply(t, simpleManifest(1, web.addr()))
@@ -53,6 +54,7 @@ func TestTheExpectedRouteIsCheckedFirst(t *testing.T) {
 // allowlist digest is not the router's is refused before its connection's
 // binding is held, so the connection keeps serving.
 func TestAStaleExpectedAllowlistSparesTheBinding(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	web := startBackend(t, "web", issueLeaf(t, f.mesh, "web"))
 	f.apply(t, simpleManifest(1, web.addr()))
@@ -74,6 +76,7 @@ func TestAStaleExpectedAllowlistSparesTheBinding(t *testing.T) {
 // TestNoExpectedAllowlistReadsNoCredential: a request expecting no allowlist
 // digest is routed by its warm pool while the credential is unreadable.
 func TestNoExpectedAllowlistReadsNoCredential(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	web := startBackend(t, "web", issueLeaf(t, f.mesh, "web"))
 	f.apply(t, simpleManifest(1, web.addr()))

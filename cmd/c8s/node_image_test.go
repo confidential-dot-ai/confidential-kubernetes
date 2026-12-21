@@ -49,6 +49,7 @@ const floorTemplateFile = "../../images/node-guest/worker/image-policy.yaml.in"
 // release's render fills the one this binary embeds, so the two must be the
 // same bytes.
 func TestEmbeddedFloorTemplateIsTheImageBuildsFile(t *testing.T) {
+	t.Parallel()
 	file, err := os.ReadFile(floorTemplateFile)
 	if err != nil {
 		t.Fatal(err)
@@ -511,6 +512,7 @@ func testNodeImageBootstrap(t *testing.T, seed []byte, platform string) {
 		"@OPERATOR_DIGEST@": "sha256:" + strings.Repeat("2c", 32),
 		"@ROUTER_REPO@":     "docker.io/nginx/nginx-unprivileged",
 		"@ROUTER_DIGEST@":   "sha256:" + strings.Repeat("3d", 32),
+		"@ROUTER_WORKLOAD@": "c8s-router-0123456789ab",
 	} {
 		floor = bytes.ReplaceAll(floor, []byte(placeholder), []byte(value))
 	}

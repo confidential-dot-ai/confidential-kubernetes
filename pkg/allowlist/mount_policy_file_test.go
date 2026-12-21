@@ -3,6 +3,7 @@ package allowlist
 import "testing"
 
 func TestParseMountPoliciesJSON(t *testing.T) {
+	t.Parallel()
 	policies, err := ParseMountPoliciesJSON([]byte(`{"app":{"policy":"deny"}}`))
 	if err != nil || policies["app"].Policy != PolicyDeny {
 		t.Fatalf("ParseMountPoliciesJSON() = %+v, %v, want app denied", policies, err)

@@ -18,6 +18,7 @@ import (
 // namespace, and to no other pod: an inbound accept cannot be tied to a
 // socket UID.
 func TestPodRulesetServesOwnPortsOnlyInTheRouterNamespace(t *testing.T) {
+	t.Parallel()
 	policy := meshRoles()
 
 	server := policy.podRuleset(routerNamespace, nil).Server
@@ -55,6 +56,7 @@ func TestPodRulesetServesOwnPortsOnlyInTheRouterNamespace(t *testing.T) {
 // A member pod's ruleset carries the exits it was granted and no others: the
 // Trust Authority its credential clients are bound to is theirs, not the workload's.
 func TestPodRulesetCarriesOnlyTheGrantedExits(t *testing.T) {
+	t.Parallel()
 	policy := meshRoles()
 	policy.Roles = append(policy.Roles, roleBinding{
 		Name: allowlist.RoleCredentials,
@@ -77,6 +79,7 @@ func TestPodRulesetCarriesOnlyTheGrantedExits(t *testing.T) {
 // node's address — not the Trust Authority's, which an off-node Trust Authority makes another host
 // entirely — and the clients' identity alone reaches it.
 func TestPodRulesetAdmitsTheCredentialAttestationPort(t *testing.T) {
+	t.Parallel()
 	policy := meshRoles()
 	policy.CredentialAttestationPort = 8400
 	policy.nodeAddr = netip.MustParseAddr("172.18.0.2")
@@ -104,6 +107,7 @@ func TestPodRulesetAdmitsTheCredentialAttestationPort(t *testing.T) {
 // The verifier a pod's ruleset admits comes from the node's own view: every
 // node reads the same measured document.
 func TestRulesetPolicyNamesThisNodesVerifier(t *testing.T) {
+	t.Parallel()
 	gate := newMeshGate(*meshRoles(), slog.New(slog.DiscardHandler))
 	gate.policy.CredentialAttestationPort = 8400
 	gate.nodeAddress = func() (netip.Addr, error) { return netip.MustParseAddr("10.0.2.15"), nil }
@@ -119,6 +123,7 @@ func TestRulesetPolicyNamesThisNodesVerifier(t *testing.T) {
 // Standalone Pod capture stays distinct from the member policy's Trust Authority port
 // exceptions when both are rendered through podRuleset.
 func TestStandalonePodRulesetKeepsSignedPeersWithoutCredentialBypass(t *testing.T) {
+	t.Parallel()
 	policy := meshRoles()
 	policy.Roles = policy.Roles[:1]
 	policy.ClusterRanges = nil

@@ -65,6 +65,7 @@ func (f *fakeStub) Run(ctx context.Context) error {
 func (f *fakeStub) Stop() { f.stopped.Store(true) }
 
 func TestPluginRun_StopsOnContextCancel(t *testing.T) {
+	t.Parallel()
 	p := newTestPlugin(&config{Policy: policyConfig{Mode: ModeFailClosed}})
 	fs := &fakeStub{}
 	p.stub = fs
@@ -89,6 +90,7 @@ func TestPluginRun_StopsOnContextCancel(t *testing.T) {
 // --- RemoveContainer / Configure with inventory ---
 
 func TestRemoveContainer_EvictsFromInventory(t *testing.T) {
+	t.Parallel()
 	p := newTestPlugin(&config{Policy: policyConfig{Mode: ModeFailClosed}})
 	p.inventory = newAdmissionInventory(t.TempDir())
 	p.inventory.record(cidApp1, "sandbox-1", "app", digestApp, nil, nil)
@@ -103,6 +105,7 @@ func TestRemoveContainer_EvictsFromInventory(t *testing.T) {
 }
 
 func TestConfigureEventMask(t *testing.T) {
+	t.Parallel()
 	p := newTestPlugin(&config{Policy: policyConfig{Mode: ModeFailClosed}})
 
 	mask, err := p.Configure(context.Background(), "", "containerd", "1.7")
@@ -126,6 +129,7 @@ func TestConfigureEventMask(t *testing.T) {
 // --- resolver-error paths (containerd socket nobody listens on) ---
 
 func TestCheckImage_ResolveFails_Denies(t *testing.T) {
+	t.Parallel()
 	p, _ := newCachedPlugin(&config{Policy: policyConfig{Mode: ModeFailClosed}},
 		anyAllowlist(map[string]string{pushDigestA: "image-a"}))
 	bindDeadResolver(t, p)
@@ -150,6 +154,7 @@ func TestCheckImage_ResolveFails_Denies(t *testing.T) {
 }
 
 func TestRecordForInventory_ResolveFails_RecordsEmptyDigest(t *testing.T) {
+	t.Parallel()
 	p, _ := newCachedPlugin(&config{Policy: policyConfig{Mode: ModeFailClosed}},
 		anyAllowlist(map[string]string{pushDigestA: "image-a"}))
 	bindDeadResolver(t, p)
@@ -200,7 +205,7 @@ func runWithDeadline(t *testing.T, timeout time.Duration, args []string) error {
 // so a full Run always ends with the plugin failing to register.
 func baseConfigYAML(t *testing.T) string {
 	t.Helper()
-	dir := t.TempDir()
+	dir := testutil.SocketDir(t)
 	return fmt.Sprintf(`
 plugin:
   health_addr: unix://%s/health.sock
@@ -432,7 +437,7 @@ func TestRun_PluginDeathDuringInitialPullIsFatal(t *testing.T) {
 		allowlistApiMaxRetries = origRetries
 	}()
 
-	dir := t.TempDir()
+	dir := testutil.SocketDir(t)
 	cfgYAML := fmt.Sprintf(`
 plugin:
   health_addr: unix://%s/health.sock
@@ -497,7 +502,7 @@ func TestRun_SlowTADuringInitialPullIsNotShutdown(t *testing.T) {
 	defer stalledAttestation.Close()
 	stalledTA := stalledListener(t, blocked)
 
-	dir := t.TempDir()
+	dir := testutil.SocketDir(t)
 	cfgYAML := fmt.Sprintf(`
 plugin:
   health_addr: unix://%s/health.sock
@@ -569,6 +574,7 @@ func holdNRISocket(t *testing.T) {
 // --- allowlistPullHTTPClient ------------------------------------------------
 
 func TestAllowlistPullHTTPClient_ValidPin(t *testing.T) {
+	t.Parallel()
 	timeout := 7 * time.Second
 	client, err := allowlistPullHTTPClient(pullConfig{
 		TAMeasurementsConfig: testTAPinFile(t),
@@ -586,6 +592,7 @@ func TestAllowlistPullHTTPClient_ValidPin(t *testing.T) {
 // The plugin pulls its allowlist from a pinned Trust Authority: with no pin document the
 // client is refused rather than built against any attested peer.
 func TestAllowlistPullHTTPClient_RefusesWithoutPins(t *testing.T) {
+	t.Parallel()
 	_, err := allowlistPullHTTPClient(pullConfig{
 		AttestationApiURL: "http://127.0.0.1:30840",
 		Timeout:           time.Second,
@@ -749,6 +756,7 @@ func failsUnansweredRequests(t *testing.T, cfg *config) bool {
 // The completion summary is the operator's record of startup enforcement:
 // a kill that could not be delivered must count as failed, not killed.
 func TestCheckExisting_CountsFailedKill(t *testing.T) {
+	t.Parallel()
 	p, _ := newCachedPlugin(&config{
 		Allowlist: allowlistConfig{Base: anyAllowlist(map[string]string{pushDigestA: "image-a"})},
 		Policy:    policyConfig{Mode: ModeFailClosed, EnforceExisting: true},
@@ -797,6 +805,7 @@ func TestCheckExisting_CountsFailedKill(t *testing.T) {
 // --- healthListener / startHealthServer ---
 
 func TestHealthListener_TCP(t *testing.T) {
+	t.Parallel()
 	l, err := healthListener("127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -808,12 +817,14 @@ func TestHealthListener_TCP(t *testing.T) {
 }
 
 func TestHealthListener_TCPInvalidAddr(t *testing.T) {
+	t.Parallel()
 	if _, err := healthListener("not-a-valid-addr"); err == nil {
 		t.Fatal("expected error for invalid TCP address")
 	}
 }
 
 func TestHealthListener_Unix(t *testing.T) {
+	t.Parallel()
 	sock := filepath.Join(testutil.SocketDir(t), "health.sock")
 	l, err := healthListener("unix://" + sock)
 	if err != nil {
@@ -826,6 +837,7 @@ func TestHealthListener_Unix(t *testing.T) {
 }
 
 func TestHealthListener_UnixRemovesStaleSocket(t *testing.T) {
+	t.Parallel()
 	sock := filepath.Join(testutil.SocketDir(t), "health.sock")
 	// Bind once and close to leave a stale socket file behind.
 	l1, err := healthListener("unix://" + sock)
@@ -842,6 +854,7 @@ func TestHealthListener_UnixRemovesStaleSocket(t *testing.T) {
 }
 
 func TestStartHealthServer_HealthzReflectsReadiness(t *testing.T) {
+	t.Parallel()
 	sock := filepath.Join(testutil.SocketDir(t), "health.sock")
 	addr := "unix://" + sock
 
@@ -873,6 +886,7 @@ func TestStartHealthServer_HealthzReflectsReadiness(t *testing.T) {
 // The body reports the version admission decides with: what apply accepted,
 // unmoved by a pull it refused as a rollback.
 func TestStartHealthServer_HealthzReportsAppliedAllowlistVersion(t *testing.T) {
+	t.Parallel()
 	sock := filepath.Join(testutil.SocketDir(t), "health.sock")
 	p := newTestPlugin(&config{Policy: policyConfig{Mode: ModeFailClosed}})
 	p.SetReady()
@@ -936,6 +950,7 @@ func healthz(t *testing.T, client *http.Client) (int, healthResponse) {
 }
 
 func TestStartHealthServer_InvalidAddr(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	err := startHealthServer(ctx, healthServerConfig{
 		logger:       discardLogger(),
@@ -950,6 +965,7 @@ func TestStartHealthServer_InvalidAddr(t *testing.T) {
 }
 
 func TestAllowlistPullHTTPClient_InvalidPin(t *testing.T) {
+	t.Parallel()
 	_, err := allowlistPullHTTPClient(pullConfig{
 		TAMeasurementsConfig: taPinFile(t, `{"schema_version":"1","tee":"sev-snp"}`),
 		AttestationApiURL:    "http://localhost:30840",
@@ -986,6 +1002,7 @@ func stalledListener(t *testing.T, done <-chan struct{}) string {
 }
 
 func TestLogNodeRootLevel(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		enabled, declared bool
 		want              string
@@ -1043,6 +1060,7 @@ func TestCreateSocketDir(t *testing.T) {
 // from a served allowlist without one, so an operator sees a node falling
 // behind before it falls back.
 func TestStartHealthServer_HealthzReportsFreshness(t *testing.T) {
+	t.Parallel()
 	sock := filepath.Join(testutil.SocketDir(t), "health.sock")
 	p := newTestPlugin(&config{Policy: policyConfig{Mode: ModeFailClosed}})
 	p.SetReady()

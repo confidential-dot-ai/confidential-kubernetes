@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os/exec"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/containerd/nri/pkg/api"
@@ -17,7 +18,9 @@ import (
 )
 
 func TestChartRouterNodeMountAdmission(t *testing.T) {
+	t.Parallel()
 	deployment := renderWorkerRouterDeployment(t)
+	routerWorkload := chartRouterExpectedWorkload(t, deployment.Spec.Template.Spec)
 	for _, client := range []struct {
 		name     string
 		workload string
@@ -35,7 +38,7 @@ func TestChartRouterNodeMountAdmission(t *testing.T) {
 		},
 	} {
 		t.Run(client.name, func(t *testing.T) {
-			p := routerNodeMountPlugin(t)
+			p := routerNodeMountPluginForWorkload(t, routerWorkload)
 			p.mountStorage = fixedStorage(allowlist.MountMemory)
 			// The mount and role checks run outside the gate's scope;
 			// assertRouterMeshRole drives the same containers through the
@@ -83,6 +86,7 @@ func TestChartRouterNodeMountAdmission(t *testing.T) {
 }
 
 func TestRouterNodePolicyMountsRefuseForeignAndWritableSources(t *testing.T) {
+	t.Parallel()
 	for _, destination := range []string{workloadclaims.TAPinsPath, workloadclaims.TAAddressPath} {
 		for _, change := range []string{"foreign source", "writable", "wrong identity"} {
 			t.Run(destination+"/"+change, func(t *testing.T) {
@@ -123,6 +127,7 @@ func TestRouterNodePolicyMountsRefuseForeignAndWritableSources(t *testing.T) {
 }
 
 func TestRouterNodeMountEligibilityDoesNotAuthorizeLaunch(t *testing.T) {
+	t.Parallel()
 	for _, client := range []struct {
 		name     string
 		workload string
@@ -186,7 +191,12 @@ func onlyMountAt(t *testing.T, mounts []allowlist.ObservedMount, destination str
 
 func routerNodeMountPlugin(t *testing.T) *plugin {
 	t.Helper()
-	cfg, err := parseConfig([]byte(renderWorkerImagePolicy(t)))
+	return routerNodeMountPluginForWorkload(t, "c8s-router-0123456789ab")
+}
+
+func routerNodeMountPluginForWorkload(t *testing.T, routerWorkload string) *plugin {
+	t.Helper()
+	cfg, err := parseConfig([]byte(renderWorkerImagePolicyForWorkload(t, routerWorkload)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -275,6 +285,23 @@ func renderWorkerRouterDeployment(t *testing.T) appsv1.Deployment {
 		t.Fatalf("unexpected chart workload: %s %s", deployment.Kind, deployment.Name)
 	}
 	return deployment
+}
+
+func chartRouterExpectedWorkload(t *testing.T, spec corev1.PodSpec) string {
+	t.Helper()
+	i := slices.IndexFunc(spec.Containers, func(c corev1.Container) bool {
+		return c.Name == workloadclaims.AttestContainerName
+	})
+	if i < 0 {
+		t.Fatalf("chart router has no %s container", workloadclaims.AttestContainerName)
+	}
+	for _, arg := range spec.Containers[i].Args {
+		if name, ok := strings.CutPrefix(arg, "--expected-workload="); ok && name != "" {
+			return name
+		}
+	}
+	t.Fatalf("chart router %s has no --expected-workload argument: %v", workloadclaims.AttestContainerName, spec.Containers[i].Args)
+	return ""
 }
 
 func chartRouterContainer(t *testing.T, pod *api.PodSandbox, spec corev1.PodSpec, name string) *api.Container {

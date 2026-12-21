@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/allowlistclient"
@@ -49,6 +50,7 @@ func stageGuestReaders(t *testing.T, root *os.Root) {
 }
 
 func TestRunGuestRejectsIncompleteConfig(t *testing.T) {
+	t.Parallel()
 	claims := guestTestClaims(t)
 	valid := func(t *testing.T) GuestConfig {
 		return GuestConfig{
@@ -84,6 +86,7 @@ func TestRunGuestRejectsIncompleteConfig(t *testing.T) {
 // An unverified volume is refused before any request, and whatever an earlier
 // broker advertised there is withdrawn while the issuer binding stays.
 func TestRunGuestWithdrawsFromUnverifiedVolume(t *testing.T) {
+	t.Parallel()
 	if os.Geteuid() == 0 {
 		t.Skip("a root-owned temporary directory may pass the volume check")
 	}
@@ -118,6 +121,7 @@ func TestRunGuestWithdrawsFromUnverifiedVolume(t *testing.T) {
 }
 
 func TestGuestVolumeRefusesUnverifiedRoot(t *testing.T) {
+	t.Parallel()
 	if os.Geteuid() == 0 {
 		t.Skip("a root-owned temporary directory may pass the volume check")
 	}
@@ -143,6 +147,7 @@ func TestGuestVolumeRefusesUnverifiedRoot(t *testing.T) {
 }
 
 func TestGuestVolumeRefusesUserOwnedTmpfs(t *testing.T) {
+	t.Parallel()
 	if os.Geteuid() == 0 {
 		t.Skip("a root-created tmpfs directory is a valid guest volume")
 	}
@@ -186,6 +191,7 @@ func systemGuestRoot(t *testing.T) *os.Root {
 // Until admission evidence is available the broker keeps retrying, publishes
 // nothing, and stops cleanly on cancellation.
 func TestRunGuestRetriesWithoutEvidenceUntilCancelled(t *testing.T) {
+	t.Parallel()
 	root := systemGuestRoot(t)
 	if binding, err := guestIssuerBinding(root); err != nil || binding != "" {
 		t.Fatalf("never-issued volume binding = %q, %v", binding, err)
@@ -232,6 +238,7 @@ func TestRunGuestRetriesWithoutEvidenceUntilCancelled(t *testing.T) {
 }
 
 func TestGuestRootPublicationFailsOnUnwritableVolume(t *testing.T) {
+	t.Parallel()
 	root := systemGuestRoot(t)
 	creds := &credentials{volume: guestRootVolume(root), instanceID: testInstanceID}
 	g, err := issueFor(newTestCA(t), creds, time.Hour)
@@ -247,6 +254,7 @@ func TestGuestRootPublicationFailsOnUnwritableVolume(t *testing.T) {
 }
 
 func TestGuestIssuanceRefusesSnapshotOfAnotherInstance(t *testing.T) {
+	t.Parallel()
 	claims := guestTestClaims(t)
 	other := claims
 	other.SandboxID = "another-sandbox"
@@ -260,6 +268,7 @@ func TestGuestIssuanceRefusesSnapshotOfAnotherInstance(t *testing.T) {
 }
 
 func TestGuestRootWithdrawalKeepsIssuerRecord(t *testing.T) {
+	t.Parallel()
 	root := guestTempRoot(t)
 	v := guestRootVolume(root)
 	stageGuestReaders(t, root)
@@ -313,6 +322,7 @@ func guestTA(t *testing.T, chain string) (ta, attester *httptest.Server) {
 }
 
 func TestGuestIssuanceFailureCommitsNothing(t *testing.T) {
+	t.Parallel()
 	for name, chain := range map[string]string{
 		"Trust Authority unavailable": "",
 		"chain without a CA":          testCertificatePEM(t),
@@ -356,31 +366,33 @@ func TestGuestEvidenceLossFailsClosedWhenWithdrawalFails(t *testing.T) {
 }
 
 func TestGuestRenewalLoopFollowsChanges(t *testing.T) {
-	attempts := stubObtainCertFailing(t)
-	changes := make(chan struct{})
-	guest := GuestConfig{Changes: changes}
-	cfg := config{RenewInterval: time.Hour, InitialRetryInterval: time.Hour, guest: &guest}
-	creds := &credentials{volume: credentialVolume{dir: t.TempDir(), leafName: "tls.crt", keyName: "tls.key", caName: "ca.crt"}, instanceID: testInstanceID}
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan error, 1)
-	go func() { done <- renewLoop(ctx, cfg, attestclient.Client{}, allowlistclient.Client{}, creds) }()
-	changes <- struct{}{}
-	waitForAttempts(t, attempts, 1)
-	changes <- struct{}{}
-	close(changes)
-	time.Sleep(20 * time.Millisecond)
-	cancel()
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("renewal loop returned %v, want nil on cancellation", err)
+	synctest.Test(t, func(t *testing.T) {
+		attempts := stubObtainCertFailing(t)
+		changes := make(chan struct{})
+		guest := GuestConfig{Changes: changes}
+		cfg := config{RenewInterval: time.Hour, InitialRetryInterval: time.Hour, guest: &guest}
+		creds := &credentials{volume: credentialVolume{dir: t.TempDir(), leafName: "tls.crt", keyName: "tls.key", caName: "ca.crt"}, instanceID: testInstanceID}
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() { done <- renewLoop(ctx, cfg, attestclient.Client{}, allowlistclient.Client{}, creds) }()
+		changes <- struct{}{}
+		waitForAttempts(t, attempts, 1)
+		changes <- struct{}{}
+		close(changes)
+		synctest.Wait()
+		cancel()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatalf("renewal loop returned %v, want nil on cancellation", err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("renewal loop did not stop after its changes closed")
 		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("renewal loop did not stop after its changes closed")
-	}
-	if n := len(attempts()); n != 1 {
-		t.Fatalf("a change during the retry backoff re-requested: %d attempts", n)
-	}
+		if n := len(attempts()); n != 1 {
+			t.Fatalf("a change during the retry backoff re-requested: %d attempts", n)
+		}
+	})
 }
 
 // In a guest, a pod change after a successful renewal renews again.
@@ -404,26 +416,29 @@ func TestRenewLoopRenewsOnEachGuestPodChange(t *testing.T) {
 
 // A closed guest change channel is not a pod change.
 func TestRenewLoopIgnoresClosedGuestChanges(t *testing.T) {
-	ca := newTestCA(t)
-	creds := publishedCredentials(t, ca, time.Hour)
-	named, err := issueNamedFor(ca, creds, time.Hour)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := creds.publish(named, time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	attempts := stubObtainCertFailing(t)
-	changes := make(chan struct{})
-	close(changes)
-	cfg := config{
-		RenewInterval: time.Hour,
-		guest:         &GuestConfig{Changes: changes},
-	}
-	startRenewLoop(t, cfg, "", creds)
+	synctest.Test(t, func(t *testing.T) {
+		ca := newTestCA(t)
+		creds := publishedCredentials(t, ca, time.Hour)
+		named, err := issueNamedFor(ca, creds, time.Hour)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := creds.publish(named, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		attempts := stubObtainCertFailing(t)
+		changes := make(chan struct{})
+		close(changes)
+		cfg := config{
+			RenewInterval: time.Hour,
+			guest:         &GuestConfig{Changes: changes},
+		}
+		startRenewLoop(t, cfg, "", creds)
 
-	time.Sleep(100 * time.Millisecond)
-	if n := len(attempts()); n != 0 {
-		t.Fatalf("%d renewals after the change channel closed, want 0", n)
-	}
+		time.Sleep(100 * time.Millisecond)
+		synctest.Wait()
+		if n := len(attempts()); n != 0 {
+			t.Fatalf("%d renewals after the change channel closed, want 0", n)
+		}
+	})
 }

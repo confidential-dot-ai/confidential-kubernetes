@@ -15,6 +15,7 @@ import (
 // containers alone. c8s install writes its allowlist entry from that model
 // (test/integration/cluster/testdata).
 func TestAdoptMeInjection(t *testing.T) {
+	t.Parallel()
 	data, err := os.ReadFile("../../test/integration/cluster/manifests/adopt-me.yaml")
 	if err != nil {
 		t.Fatal(err)

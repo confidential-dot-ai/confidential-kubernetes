@@ -14,6 +14,7 @@ import (
 )
 
 func TestPodCredentialVolumeRequiresMeasuredRoleAndExactMemoryMount(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		change func(*api.PodSandbox, *api.Container, *[]allowlist.ObservedMount, *string)
@@ -78,6 +79,7 @@ func TestPodCredentialVolumeRequiresMeasuredRoleAndExactMemoryMount(t *testing.T
 }
 
 func TestPodCommitProtectionLossEndsIdentity(t *testing.T) {
+	t.Parallel()
 	pod := sandboxedPod()
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -96,6 +98,7 @@ func TestPodCommitProtectionLossEndsIdentity(t *testing.T) {
 }
 
 func TestPodSnapshotRetainsStoppedAndRemovedLaunches(t *testing.T) {
+	t.Parallel()
 	inv := newAdmissionInventory(t.TempDir())
 	inv.recordSandbox("pod")
 	env, err := allowlist.ObserveLaunchEnv([]string{"MODE=one"})
@@ -129,6 +132,7 @@ func TestPodSnapshotRetainsStoppedAndRemovedLaunches(t *testing.T) {
 // does: it moves when the retained history gains an observation or the
 // sandbox's identity ends, not on a stop or removal, which change no claim.
 func TestPodSnapshotRevisionMovesWithObservationsOnly(t *testing.T) {
+	t.Parallel()
 	inv := newAdmissionInventory(t.TempDir())
 	inv.recordSandbox("pod")
 	env, err := allowlist.ObserveLaunchEnv(nil)
@@ -160,6 +164,7 @@ func TestPodSnapshotRevisionMovesWithObservationsOnly(t *testing.T) {
 // A stop or removal changes no claim, so it does not wake the broker; a
 // change does.
 func TestStopAndRemovalDoNotWakeThePodBroker(t *testing.T) {
+	t.Parallel()
 	p := &plugin{cfg: &config{Pod: &podConfig{}}, podBroker: &podCredentialBroker{changes: make(chan struct{}, 1)}, logger: discardLogger()}
 	pod := sandboxedPod()
 	ctr := &api.Container{Id: "ctr", PodSandboxId: pod.GetId()}

@@ -17,7 +17,8 @@ Everyone: [overview.md](overview.md), then [guarantees.md](guarantees.md).
   [allowlist-entries.md](allowlist-entries.md), [secrets.md](secrets.md),
   [volumes.md](volumes.md).
 - Verifier: [verify.md](verify.md), [measurements.md](measurements.md),
-  [security-model.md](security-model.md).
+  [security-model.md](security-model.md),
+  [gpu-attestation.md](gpu-attestation.md).
 - Contributor: [glossary.md](glossary.md),
   [engineering-standards.md](engineering-standards.md),
   [review-guide.md](review-guide.md),
@@ -36,6 +37,7 @@ Everyone: [overview.md](overview.md), then [guarantees.md](guarantees.md).
 | [allowlist-and-capabilities.md](allowlist-and-capabilities.md) | explanation | What may run on a node, and what it may hold |
 | [allowlist-entries.md](allowlist-entries.md) | reference | Workload entry format and the `c8s allowlist` commands |
 | [node-exec-mode.md](node-exec-mode.md) | explanation | Why exec into a container is refused |
+| [gpu-attestation.md](gpu-attestation.md) | explanation | How a node attests its GPUs, and why a client trusts it through the node measurement |
 | **Identity and the mesh** | | |
 | [armtls.md](armtls.md) | explanation | Attested identity and the handshake |
 | [getcert-workload-binding.md](getcert-workload-binding.md) | explanation | How a certificate binds to one pod run |

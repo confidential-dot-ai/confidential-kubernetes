@@ -285,6 +285,7 @@ func TestDeriveFromLogPinsTheSeedBeforeAnyPolicy(t *testing.T) {
 
 // Without the operator's keys nothing ties the chain to a cluster.
 func TestDeriveFromLogRequiresOperatorKeys(t *testing.T) {
+	t.Parallel()
 	c := newLogCluster(t)
 	cfg := c.config(t, c.serve(t).URL, testutil.TestMeasurement)
 	cfg.operatorKeys = ""
@@ -302,8 +303,8 @@ func TestRunFromLog(t *testing.T) {
 	cfg := c.config(t, srv.URL, testutil.TestMeasurement)
 	cfg.mode, cfg.output = "attest-lb", "text"
 	var out, errOut bytes.Buffer
-	if code := runFromLog(t.Context(), cfg, &out, &errOut); code != exitNoEvidence || !strings.Contains(errOut.String(), "log: cluster lane, genesis "+c.entries[0].Hash().String()) {
-		t.Errorf("runFromLog = %d, %q; want %d after deriving from the chain", code, errOut.String(), exitNoEvidence)
+	if code := runFromLog(t.Context(), cfg, &out, &errOut); code != exitNoEvidence || !strings.Contains(errOut.String(), "log: cluster lane, genesis "+c.entries[0].Hash().String()) || !strings.Contains(errOut.String(), " ago)") {
+		t.Errorf("runFromLog = %d, %q; want %d after deriving from the chain with evidence age", code, errOut.String(), exitNoEvidence)
 	}
 	c.evidence.Genesis = cdschain.Hash{9}
 	errOut.Reset()
@@ -315,6 +316,7 @@ func TestRunFromLog(t *testing.T) {
 // Extend applies only the entries after the chain's head, and leaves the chain
 // as it was when the router serves a fork.
 func TestChainExtend(t *testing.T) {
+	t.Parallel()
 	c := newLogCluster(t)
 	full := c.entries
 	get := func(_ context.Context, url string) ([]byte, error) {
@@ -746,6 +748,7 @@ func TestRunFromLogSEVSNPFailClosed(t *testing.T) {
 }
 
 func TestDemoteUnmeasuredHistory(t *testing.T) {
+	t.Parallel()
 	snp := config{unmeasuredPolicyHistory: true}
 	for _, tc := range []struct {
 		name      string

@@ -17,6 +17,7 @@ func egressDocument(egress string) []byte {
 // Exits are part of the signed canonical form, sorted, and absent from an
 // entry that declares none, so existing documents keep their digests.
 func TestEgressIsCanonicalAndOmittedWhenEmpty(t *testing.T) {
+	t.Parallel()
 	al, err := ParseJSON(egressDocument(`,"egress":[{"cidr":"2001:DB8:1:0::/48","port":443},{"cidr":"203.0.113.7/32","port":8443},{"cidr":"203.0.113.0/24","port":443}]`))
 	if err != nil {
 		t.Fatal(err)
@@ -48,6 +49,7 @@ func TestEgressIsCanonicalAndOmittedWhenEmpty(t *testing.T) {
 // A write is refused unless every exit is one TCP port on a masked range,
 // within the bound, and declared once.
 func TestEgressRefusesWhatARuleCannotExpress(t *testing.T) {
+	t.Parallel()
 	var many []string
 	for i := 0; i <= MaxEgress; i++ {
 		many = append(many, fmt.Sprintf(`{"cidr":"203.0.113.%d/32","port":443}`, i))
@@ -106,6 +108,7 @@ func TestEgressRefusesWhatARuleCannotExpress(t *testing.T) {
 // exit. An exit with a member this version does not know is dropped too, since
 // that member may narrow it.
 func TestServedEgressItCannotValidateIsDropped(t *testing.T) {
+	t.Parallel()
 	for name, egress := range map[string]string{
 		"host bits":      `[{"cidr":"203.0.113.7/24","port":443}]`,
 		"hostname cidr":  `[{"cidr":"relay.example.com","port":443}]`,
@@ -136,6 +139,7 @@ func TestServedEgressItCannotValidateIsDropped(t *testing.T) {
 // Single addresses are the expected exit; a range is allowed down to /16
 // (IPv4) and /48 (IPv6).
 func TestEgressAcceptsSingleAddressesAndNarrowRanges(t *testing.T) {
+	t.Parallel()
 	for _, cidr := range []string{"203.0.113.7/32", "198.51.0.0/16", "2001:db8::7/128", "2001:db8:1::/48"} {
 		if _, err := ParseJSON(egressDocument(`,"egress":[{"cidr":"` + cidr + `","port":443}]`)); err != nil {
 			t.Fatalf("exit %s: %v", cidr, err)
@@ -147,6 +151,7 @@ func TestEgressAcceptsSingleAddressesAndNarrowRanges(t *testing.T) {
 // them. A node reading a served document keeps them and checks again before it
 // grants anything.
 func TestEgressRequiresAPinnedLaunch(t *testing.T) {
+	t.Parallel()
 	for name, container := range map[string]string{
 		"args any":    `{"digest":%q,"args":{"policy":"any"},"env":{"policy":"deny"}}`,
 		"command any": `{"digest":%q,"command":{"policy":"any"},"env":{"policy":"deny"}}`,
@@ -177,6 +182,7 @@ func TestEgressRequiresAPinnedLaunch(t *testing.T) {
 // only protection, and a variable the host sets, such as HTTPS_PROXY or
 // SSL_CERT_FILE, can redirect or disable it.
 func TestPinnedForEgressEnv(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		env  string
@@ -222,6 +228,7 @@ func TestPinnedForEgressEnv(t *testing.T) {
 // Service links let the host add variables a match policy does not list, so
 // an entry with exits may not use them.
 func TestPinnedForEgressRefusesServiceLinks(t *testing.T) {
+	t.Parallel()
 	w := Workload{
 		Containers: []Container{{
 			Digest:  mustDigest(t, egressDigest),
@@ -244,6 +251,7 @@ func TestPinnedForEgressRefusesServiceLinks(t *testing.T) {
 // A stored entry with exits that a newer rule refuses still reads for a
 // write, so the write can repair or delete it; an unknown field still fails.
 func TestParseStoredJSONKeepsEntryARuleNowRefuses(t *testing.T) {
+	t.Parallel()
 	doc := []byte(fmt.Sprintf(`{"schema":"c8s.allowlist/v1","workloads":{"w":{"containers":[{"digest":%q}],"egress":[{"cidr":"203.0.113.7/32","port":443}]}}}`, egressDigest))
 	if _, err := ParseJSON(doc); !errors.Is(err, errEgressUnpinnedEnv) {
 		t.Fatalf("ParseJSON = %v, want errEgressUnpinnedEnv", err)

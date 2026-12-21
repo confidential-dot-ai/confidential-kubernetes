@@ -54,6 +54,7 @@ func entryOf(t testing.TB, b byte) allowlist.Workload {
 // both, and is refused when the entry differs, is missing from either, or the
 // stamped document cannot be fetched. Each document is fetched once.
 func TestB8BackendEntry(t *testing.T) {
+	t.Parallel()
 	web, api := entryOf(t, 1), entryOf(t, 2)
 	doc := func(workloads map[string]allowlist.Workload) *allowlist.Allowlist {
 		return &allowlist.Allowlist{Schema: allowlist.Schema, Workloads: workloads}
@@ -94,7 +95,7 @@ func TestB8BackendEntry(t *testing.T) {
 			// A session bound to the router digest (#1059) sees the same.
 			f.proxy.log = slog.New(slog.DiscardHandler)
 			sealedHost := []types.HeaderField{{Name: "Host", Value: testHost}}
-			resp, err := forwardAll(f.proxy, outerRequest(testHost), types.TunnelRequest{Path: "/", Headers: sealedHost}, f.bound(t))
+			resp, err := forwardAll(f.proxy, outerRequest(testHost), types.TunnelRequest{Method: http.MethodGet, Path: "/", Headers: sealedHost}, f.bound(t))
 			if err != nil || resp.Status != tc.want {
 				t.Fatalf("Forward(/) = %d %q, %v, want %d", resp.Status, resp.Body, err, tc.want)
 			}
@@ -111,6 +112,7 @@ func TestB8BackendEntry(t *testing.T) {
 // TestB8RouterEntryMissing: a backend whose entry the router's own document
 // lacks is refused, even when the stamped document has it.
 func TestB8RouterEntryMissing(t *testing.T) {
+	t.Parallel()
 	hist := &fakeHistory{calls: map[[sha256.Size]byte]int{}, docs: map[[sha256.Size]byte]*allowlist.Allowlist{
 		[sha256.Size]byte(testDigest):     {Schema: allowlist.Schema, Workloads: map[string]allowlist.Workload{"api": entryOf(t, 2)}},
 		[sha256.Size]byte(digestOf(0x43)): {Schema: allowlist.Schema, Workloads: map[string]allowlist.Workload{"web": entryOf(t, 1)}},
@@ -122,5 +124,72 @@ func TestB8RouterEntryMissing(t *testing.T) {
 	f.apply(t, simpleManifest(1, b.addr()))
 	if w := f.get("/"); w.Code != http.StatusBadGateway || !strings.Contains(w.Body.String(), backendDigestMismatch) {
 		t.Fatalf("GET / = %d %q, want 502 %s", w.Code, w.Body.String(), backendDigestMismatch)
+	}
+}
+
+// TestB8ComponentsDifference: router and backend stamped under allowlist
+// digests that carry the same workload entry but differ in Components are not
+// treated as the same entry; digests with identical Components and unchanged
+// workload entry still pass.
+func TestB8ComponentsDifference(t *testing.T) {
+	t.Parallel()
+	web, api := entryOf(t, 1), entryOf(t, 2)
+	compA := map[string]allowlist.ComponentSet{
+		"0.44.0": {Entries: map[string]allowlist.Workload{"c8s-mesh": entryOf(t, 10)}},
+	}
+	compB := map[string]allowlist.ComponentSet{
+		"0.44.0": {Entries: map[string]allowlist.Workload{"c8s-mesh": entryOf(t, 11)}},
+	}
+	hist := &fakeHistory{calls: map[[sha256.Size]byte]int{}, docs: map[[sha256.Size]byte]*allowlist.Allowlist{
+		[sha256.Size]byte(testDigest): {
+			Schema:     allowlist.Schema,
+			Workloads:  map[string]allowlist.Workload{"web": web, "api": api},
+			Components: compA,
+		},
+		// Same web and Components, different api: still the same entry.
+		[sha256.Size]byte(digestOf(0x51)): {
+			Schema:     allowlist.Schema,
+			Workloads:  map[string]allowlist.Workload{"web": web, "api": entryOf(t, 3)},
+			Components: compA,
+		},
+		// Identical Workloads, different Components: must be refused.
+		[sha256.Size]byte(digestOf(0x52)): {
+			Schema:     allowlist.Schema,
+			Workloads:  map[string]allowlist.Workload{"web": web, "api": api},
+			Components: compB,
+		},
+		// Identical Workloads, Components removed: must be refused.
+		[sha256.Size]byte(digestOf(0x53)): {
+			Schema:    allowlist.Schema,
+			Workloads: map[string]allowlist.Workload{"web": web, "api": api},
+		},
+	}}
+	f := newFixture(t)
+	f.transports = NewTransports(TransportConfig{MeshIdentity: f.identity.Credential, Allowlist: hist})
+	f.proxy = NewProxy(ProxyConfig{State: f.state, Transports: f.transports, Bindings: newFakeBindings(nil), Timeout: 10 * time.Second})
+
+	tests := []struct {
+		name   string
+		digest []byte
+		want   int
+	}{
+		{"same components, other workload changed", digestOf(0x51), http.StatusOK},
+		{"components changed", digestOf(0x52), http.StatusBadGateway},
+		{"components removed", digestOf(0x53), http.StatusBadGateway},
+	}
+	for i, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			b := startBackend(t, "web", issueStampedLeaf(t, f.mesh, "web", tc.digest))
+			f.apply(t, simpleManifest(uint64(i+1), b.addr()))
+			if w := f.get("/"); w.Code != tc.want || (tc.want != http.StatusOK && !strings.Contains(w.Body.String(), backendDigestMismatch)) {
+				t.Fatalf("GET / = %d %q, want %d", w.Code, w.Body.String(), tc.want)
+			}
+			f.proxy.log = slog.New(slog.DiscardHandler)
+			sealedHost := []types.HeaderField{{Name: "Host", Value: testHost}}
+			resp, err := forwardAll(f.proxy, outerRequest(testHost), types.TunnelRequest{Method: http.MethodGet, Path: "/", Headers: sealedHost}, f.bound(t))
+			if err != nil || resp.Status != tc.want {
+				t.Fatalf("Forward(/) = %d %q, %v, want %d", resp.Status, resp.Body, err, tc.want)
+			}
+		})
 	}
 }

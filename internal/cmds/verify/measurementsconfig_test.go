@@ -71,6 +71,7 @@ func collectFailures() (func(string, ...any), *[]string) {
 }
 
 func TestCheckServedMeasurementsExactMatch(t *testing.T) {
+	t.Parallel()
 	want := mcSet(t, `{"name":"a","measurement":"00`+mcDigestA+`"}`)
 	fail, msgs := collectFailures()
 
@@ -83,6 +84,7 @@ func TestCheckServedMeasurementsExactMatch(t *testing.T) {
 // An image the target admits and the operator did not pin is the substitution
 // this check exists to catch.
 func TestCheckServedMeasurementsReportsAnExtraImage(t *testing.T) {
+	t.Parallel()
 	want := mcSet(t, `{"name":"a","measurement":"00`+mcDigestA+`"}`)
 	served := mcSet(t, `{"name":"a","measurement":"00`+mcDigestA+`"},{"name":"rogue","measurement":"00`+mcDigestB+`"}`)
 	fail, msgs := collectFailures()
@@ -98,6 +100,7 @@ func TestCheckServedMeasurementsReportsAnExtraImage(t *testing.T) {
 
 // The other direction means the cluster enforces less than the operator thinks.
 func TestCheckServedMeasurementsReportsAMissingImage(t *testing.T) {
+	t.Parallel()
 	want := mcSet(t, `{"name":"a","measurement":"00`+mcDigestA+`"},{"name":"b","measurement":"00`+mcDigestB+`"}`)
 	served := mcSet(t, `{"name":"a","measurement":"00`+mcDigestA+`"}`)
 	fail, msgs := collectFailures()
@@ -110,6 +113,7 @@ func TestCheckServedMeasurementsReportsAMissingImage(t *testing.T) {
 
 // A target enforcing nothing is the loudest finding, not a quiet difference.
 func TestCheckServedMeasurementsReportsAnEmptySet(t *testing.T) {
+	t.Parallel()
 	want := mcSet(t, `{"name":"a","measurement":"00`+mcDigestA+`"}`)
 	fail, msgs := collectFailures()
 
@@ -122,6 +126,7 @@ func TestCheckServedMeasurementsReportsAnEmptySet(t *testing.T) {
 // Names carry no matching semantics, so the same pin under another name is
 // still the same pin.
 func TestCheckServedMeasurementsIgnoresNames(t *testing.T) {
+	t.Parallel()
 	want := mcSet(t, `{"name":"local-name","measurement":"00`+mcDigestA+`"}`)
 	served := mcSet(t, `{"name":"cluster-name","measurement":"00`+mcDigestA+`"}`)
 	fail, msgs := collectFailures()
@@ -134,6 +139,7 @@ func TestCheckServedMeasurementsIgnoresNames(t *testing.T) {
 
 // Neither an unfetched check nor a failed fetch may pass silently.
 func TestCheckServedMeasurementsNeverPassesUnchecked(t *testing.T) {
+	t.Parallel()
 	want := mcSet(t, `{"name":"a","measurement":"00`+mcDigestA+`"}`)
 
 	fail, msgs := collectFailures()
@@ -151,6 +157,7 @@ func TestCheckServedMeasurementsNeverPassesUnchecked(t *testing.T) {
 
 // A target on the other platform is a policy error, not a per-image diff.
 func TestCheckServedMeasurementsReportsPlatformMismatch(t *testing.T) {
+	t.Parallel()
 	want := mcSet(t, `{"name":"a","measurement":"00`+mcDigestA+`"}`)
 	served, err := refvalues.ParseRendered([]byte(
 		`{"schema_version":"1","tee":"tdx","measurements":[{"name":"a","mrtd":"00` + mcDigestA + `"}]}`))
@@ -169,6 +176,7 @@ func TestCheckServedMeasurementsReportsPlatformMismatch(t *testing.T) {
 // refuse a server whose certificate is not the one that was attested — that
 // binding is what stops a substituted endpoint answering for Trust Authority.
 func TestFetchServedMeasurementsBindsToTheAttestedCert(t *testing.T) {
+	t.Parallel()
 	doc, err := refvalues.Format(mcSet(t, `{"name":"a","measurement":"00`+mcDigestA+`"}`))
 	if err != nil {
 		t.Fatal(err)
@@ -208,6 +216,7 @@ func TestFetchServedMeasurementsBindsToTheAttestedCert(t *testing.T) {
 // A target that does not serve the endpoint must be reported, never treated as
 // agreement.
 func TestFetchServedMeasurementsReportsAMissingEndpoint(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewTLSServer(http.HandlerFunc(http.NotFound))
 	defer srv.Close()
 	sum := sha256.Sum256(srv.Certificate().Raw)
@@ -224,6 +233,7 @@ func TestFetchServedMeasurementsReportsAMissingEndpoint(t *testing.T) {
 // A Trust Authority serves the node identities it admits, which are not its own, so the
 // served-set check runs from --served-policy-file alone.
 func TestCheckServedPolicyUsesTheServedPolicyFile(t *testing.T) {
+	t.Parallel()
 	serverOnly, serverAndAgent := loadNodeIdentities(t)
 	report := measurementsReport{served: serverAndAgent, fetched: true}
 	serverPath := writeImagePolicy(t, "server.json", serverOnly)
@@ -262,6 +272,7 @@ func TestCheckServedPolicyUsesTheServedPolicyFile(t *testing.T) {
 // A --served-policy-file check against a non-ta target fails closed and
 // names the flag whose file could not be compared.
 func TestCheckServedPolicyNamesTheFlagOnAnUncheckedTarget(t *testing.T) {
+	t.Parallel()
 	want := mcSet(t, `{"name":"a","measurement":"00`+mcDigestA+`"}`)
 	plan := &verifyPlan{served: &want}
 	fail, msgs := collectFailures()
@@ -274,6 +285,7 @@ func TestCheckServedPolicyNamesTheFlagOnAnUncheckedTarget(t *testing.T) {
 // gatherMeasurements must run when --served-policy-file alone asked for the
 // check; a silent skip would let a substituted Trust Authority policy pass.
 func TestGatherMeasurementsRunsForServedPolicyFileAlone(t *testing.T) {
+	t.Parallel()
 	report := gatherMeasurements(context.Background(), config{kind: "lb"}, &verifyPlan{served: &refvalues.ReferenceValues{}}, &evidence{}, fetchAttested)
 	if report.note == "" {
 		t.Fatal("a non-ta target must record why the check could not run")
@@ -284,6 +296,7 @@ func TestGatherMeasurementsRunsForServedPolicyFileAlone(t *testing.T) {
 }
 
 func TestBuildPolicyLoadsServedPolicyFile(t *testing.T) {
+	t.Parallel()
 	_, serverAndAgent := loadNodeIdentities(t)
 	path := writeImagePolicy(t, "peers.json", serverAndAgent)
 

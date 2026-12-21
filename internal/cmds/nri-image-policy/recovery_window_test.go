@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"github.com/containerd/nri/pkg/api"
+
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/workloadclaims"
 )
 
 // --- F2: a create landing in the deferral window records a LIFETIME denial that
@@ -23,6 +25,7 @@ import (
 // This mechanism test needs no network namespace: it inspects the inventory's
 // denial record directly, so it runs on every platform.
 func TestDeferredWindowCreateDoesNotRefuseAPodForLife(t *testing.T) {
+	t.Parallel()
 	cfg := &config{Policy: policyConfig{Mode: ModeFailClosed, EnforceExisting: true}}
 	p, _ := newCachedPlugin(cfg, exitsAllowlist(t, ""))
 	p.inventory = newAdmissionInventory(t.TempDir())
@@ -53,10 +56,39 @@ func TestDeferredWindowCreateDoesNotRefuseAPodForLife(t *testing.T) {
 	}
 }
 
+// A start requiring peers in the deferral window is refused transiently, like a
+// create; once recovery has run, the same refusal is for the pod's life.
+func TestDeferredWindowPeerRequirementStartDoesNotRefuseAPodForLife(t *testing.T) {
+	cfg := &config{Policy: policyConfig{Mode: ModeFailClosed, EnforceExisting: true}}
+	p, _ := newCachedPlugin(cfg, exitsAllowlist(t, ""))
+	p.inventory = newAdmissionInventory(t.TempDir())
+	pod := meshPod("default", "pod", testNetNS)
+	if _, err := p.Synchronize(context.Background(), []*api.PodSandbox{pod}, nil); err != nil {
+		t.Fatalf("Synchronize: %v", err)
+	}
+	p.SetReady()
+	ctr := makeCtr(pod.Id, "app")
+	ctr.Env = []string{workloadclaims.MeshPeerWorkloadsEnv + "=worker"}
+	if err := p.StartContainer(context.Background(), pod, ctr); err == nil {
+		t.Fatal("a container requiring peers started in the deferral window")
+	}
+	if d := p.inventory.denied[pod.GetId()]; d.permanent != nil {
+		t.Fatalf("a start in the deferral window recorded a lifetime denial: %v", d.permanent)
+	}
+	p.mesh.noteRecovered()
+	if err := p.StartContainer(context.Background(), pod, ctr); err == nil {
+		t.Fatal("a container requiring peers started on a pod off the record after recovery")
+	}
+	if d := p.inventory.denied[pod.GetId()]; d.permanent == nil {
+		t.Fatal("a pod still off the record after recovery was not refused for its life")
+	}
+}
+
 // A pod protect() refused for its life in the deferral window keeps its lifetime
 // denial: the transient path is only for a pod recovery has not yet reached, not
 // one the gate already refused.
 func TestDeferredWindowRefusedPodKeepsItsLifetimeDenial(t *testing.T) {
+	t.Parallel()
 	cfg := &config{Policy: policyConfig{Mode: ModeFailClosed, EnforceExisting: true}}
 	p, _ := newCachedPlugin(cfg, exitsAllowlist(t, ""))
 	p.inventory = newAdmissionInventory(t.TempDir())
@@ -86,6 +118,7 @@ func TestDeferredWindowRefusedPodKeepsItsLifetimeDenial(t *testing.T) {
 // genuinely unknown: the refusal holds for its life, as before the fix. The
 // transient path must not outlive recovery.
 func TestOffRecordCreateAfterRecoveryIsRefusedForLife(t *testing.T) {
+	t.Parallel()
 	cfg := &config{Policy: policyConfig{Mode: ModeFailClosed, EnforceExisting: true}}
 	p, _ := newCachedPlugin(cfg, exitsAllowlist(t, ""))
 	p.inventory = newAdmissionInventory(t.TempDir())

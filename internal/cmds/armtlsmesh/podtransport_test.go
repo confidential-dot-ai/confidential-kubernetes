@@ -121,7 +121,8 @@ func transportRoute(t *testing.T, ns *transportNS, gateway string) {
 
 func transportVolume(t *testing.T, ca meshCA) meshVolume {
 	t.Helper()
-	dir, err := os.MkdirTemp("", "c8s-mesh-transport-")
+	// Under /tmp, which the endpoint uid can traverse whatever TMPDIR is.
+	dir, err := os.MkdirTemp("/tmp", "c8s-mesh-transport-")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -162,10 +163,10 @@ func transportCommand(t *testing.T, ns *transportNS, uid int, mode, value string
 }
 
 // transportCoverDir is a directory every helper uid may write its coverage
-// data to.
+// data to, under /tmp, which every uid may traverse whatever TMPDIR is.
 func transportCoverDir(t *testing.T) string {
 	t.Helper()
-	dir, err := os.MkdirTemp("", "c8s-transport-cover-")
+	dir, err := os.MkdirTemp("/tmp", "c8s-transport-cover-")
 	if err != nil {
 		t.Fatal(err)
 	}

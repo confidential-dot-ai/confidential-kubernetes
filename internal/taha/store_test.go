@@ -20,6 +20,7 @@ import (
 // TestStoreContract runs the four calls' contract on every backend; etcd
 // runs against a real etcd at C8S_TEST_ETCD_URL.
 func TestStoreContract(t *testing.T) {
+	t.Parallel()
 	stores := map[string]Store{
 		"memory": NewMemory(),
 		"kube":   &Kube{ConfigMaps: fake.NewClientset().CoreV1().ConfigMaps("c8s-cds"), Cluster: "lane"},
@@ -79,6 +80,7 @@ func TestStoreContract(t *testing.T) {
 // data that is UTF-8: the Kubernetes store refuses what it would not return
 // as written.
 func TestKubeRefusesWhatAConfigMapCannotHold(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := &Kube{ConfigMaps: fake.NewClientset().CoreV1().ConfigMaps("c8s-cds"), Cluster: "lane"}
 	if err := st.PutEntry(ctx, cdschain.Hash{1}, make([]byte, MaxKubeEntry)); err != nil {
@@ -129,6 +131,7 @@ func TestSubmitRefusesAnEntryTheStoreCannotHold(t *testing.T) {
 // Etcd refuses a request above its size limit whatever the retries; other
 // failures of a put stay failures of the store.
 func TestEtcdNamesARequestAboveTheServerLimit(t *testing.T) {
+	t.Parallel()
 	if err := etcdPutError(rpctypes.ErrGRPCRequestTooLarge); !errors.Is(err, ErrEntryTooLarge) {
 		t.Fatalf("the server's refusal as gRPC returns it = %v, want %v", err, ErrEntryTooLarge)
 	}

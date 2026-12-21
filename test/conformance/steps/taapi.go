@@ -31,7 +31,7 @@ func registerTAAPI(sc *godog.ScenarioContext) {
 	sc.Step(`^the operator has written a workload entry "([^"]*)" admitting image "([^"]*)" under any argv$`, operatorHasWrittenAnyArgv)
 	sc.Step(`^the operator writes a workload entry "([^"]*)" admitting image "([^"]*)" under any argv and carrying an unknown member$`, operatorWritesUnknownMember)
 	sc.Step(`^the operator has written "([^"]*)"$`, operatorWritesDescribed)
-	sc.Step(`^the operator (?:removes|has removed) the workload entry "([^"]*)"$`, operatorRemoves)
+	sc.Step(`^the operator (removes|has removed) the workload entry "([^"]*)"$`, operatorRemoves)
 	sc.Step(`^a caller replays the write token of that write on a write of a workload entry "([^"]*)" admitting image "([^"]*)" under any argv$`, replayOnWrite)
 	sc.Step(`^a caller replays the write token of that write on a removal of the workload entry "([^"]*)"$`, replayOnRemoval)
 	sc.Step(`^the operator signs a write token for a write of a workload entry "([^"]*)" admitting image "([^"]*)" under any argv$`, operatorSignsWrite)
@@ -361,7 +361,10 @@ func operatorHasWrittenAnyArgv(ctx context.Context, name, image string) error {
 			// Recorded first: an entry a replica set confirms late is still
 			// the scenario's to remove.
 			w.written[wr.entry] = true
-			return w.putEntry(wr.entry, doc.Workloads[wr.entry])
+			if err := w.putEntry(wr.entry, doc.Workloads[wr.entry]); err != nil {
+				return err
+			}
+			return w.noteWrote(wr.entry)
 		}); err != nil {
 			return err
 		}
@@ -401,8 +404,10 @@ func operatorWritesDescribed(ctx context.Context, name string) error {
 }
 
 // operatorRemoves deletes the entry, keeping a served one the scenario did
-// not write for restoreAllowlist.
-func operatorRemoves(ctx context.Context, name string) error {
+// not write for restoreAllowlist. A removal the scenario only builds on
+// ("has removed") must take effect, through the chain on a replica set; the
+// removal a scenario tests is sent as the sentence says.
+func operatorRemoves(ctx context.Context, tense, name string) error {
 	w := getWorld(ctx)
 	written := w.writtenName(name)
 	s, err := w.base()
@@ -416,7 +421,13 @@ func operatorRemoves(ctx context.Context, name string) error {
 	if err != nil {
 		return err
 	}
-	return w.operatorWrite(wr)
+	if tense == "removes" {
+		return w.operatorWrite(wr)
+	}
+	if err := w.operatorPrecondition(wr, func() error { return w.deleteEntry(written) }); err != nil {
+		return err
+	}
+	return w.taAnswered(http.StatusNoContent, "removed")
 }
 
 func (w *world) replay(wr write) error {

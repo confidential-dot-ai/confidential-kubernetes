@@ -162,6 +162,7 @@ securityContext:
   (printf "--front-door-mode-file=%s/front-door-mode" (include "c8s.routerWorkerSettingsDir" .))
   (printf "--serving-cert-file=%s" (include "c8s.certFile" .))
   (printf "--acme-serving-cert-file=%s/cert.pem" (include "router.acmeCertDir" .))
+  (printf "--expected-workload=%s" (include "c8s.routerWorkloadName" .))
   (printf "--measured-policies-file=%s/measured-policies" (include "c8s.nodeRuntimeDir" .))
   (printf "--image-policy-file=%s/ta.json" $node)
   (printf "--operator-keys-file=%s/operator-pubkey" $node)

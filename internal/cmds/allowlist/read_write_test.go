@@ -72,6 +72,7 @@ func listFailingTA(t *testing.T) (url string, methods *[]string) {
 // --- validate / client flag handling ---
 
 func TestValidateRejectsBadOutputFormat(t *testing.T) {
+	t.Parallel()
 	_, _, err := runCmd("list", "--url", "http://ta.example", "--insecure", "-o", "yaml")
 	if err == nil || !strings.Contains(err.Error(), "--output must be text or json") {
 		t.Fatalf("expected an output-format error, got %v", err)
@@ -79,6 +80,7 @@ func TestValidateRejectsBadOutputFormat(t *testing.T) {
 }
 
 func TestClientRejectsInvalidURL(t *testing.T) {
+	t.Parallel()
 	_, _, err := runCmd("list", "--url", "http://")
 	if err == nil || !strings.Contains(err.Error(), "invalid --url") {
 		t.Fatalf("expected an invalid --url error, got %v", err)
@@ -86,6 +88,7 @@ func TestClientRejectsInvalidURL(t *testing.T) {
 }
 
 func TestClientRejectsUnknownScheme(t *testing.T) {
+	t.Parallel()
 	_, _, err := runCmd("list", "--url", "ftp://ta.example")
 	if err == nil || !strings.Contains(err.Error(), "scheme must be http or https") {
 		t.Fatalf("expected a scheme error, got %v", err)
@@ -95,6 +98,7 @@ func TestClientRejectsUnknownScheme(t *testing.T) {
 // --- signer error paths ---
 
 func TestSignerMissingKeyFile(t *testing.T) {
+	t.Parallel()
 	o := &options{Options: taconn.Options{OperatorKey: filepath.Join(t.TempDir(), "nope.key")}}
 	if _, err := o.signer(); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("expected a read error, got %v", err)
@@ -102,6 +106,7 @@ func TestSignerMissingKeyFile(t *testing.T) {
 }
 
 func TestSignerRejectsGarbagePEM(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "bad.key")
 	if err := os.WriteFile(path, []byte("not a pem"), 0o600); err != nil {
@@ -116,6 +121,7 @@ func TestSignerRejectsGarbagePEM(t *testing.T) {
 // --- list / export ---
 
 func TestListJSONOutput(t *testing.T) {
+	t.Parallel()
 	url, _ := servingTA(t, map[string]string{digA: "registry/app@" + digA})
 
 	out, _, err := runCmd("list", "--url", url, "--insecure", "-o", "json")
@@ -135,6 +141,7 @@ func TestListJSONOutput(t *testing.T) {
 // table: init/main counts, the aggregated command/args policy sets, and the
 // entry-level secret grant tallies.
 func TestListTextWorkloadTable(t *testing.T) {
+	t.Parallel()
 	web := pkgallowlist.Workload{
 		Label: "web-img",
 		Containers: []pkgallowlist.Container{
@@ -201,6 +208,7 @@ func TestListTextWorkloadTable(t *testing.T) {
 }
 
 func TestExportToStdout(t *testing.T) {
+	t.Parallel()
 	url, _ := servingTA(t, map[string]string{digA: "registry/app@" + digA})
 
 	out, _, err := runCmd("export", "--url", url, "--insecure")
@@ -222,6 +230,7 @@ func TestExportToStdout(t *testing.T) {
 }
 
 func TestExportMatchesServedCanonicalBytes(t *testing.T) {
+	t.Parallel()
 	url, _ := servingTA(t, map[string]string{digA: "registry/app@" + digA})
 	response, err := http.Get(url + "/allowlist")
 	if err != nil {
@@ -264,6 +273,7 @@ func TestExportMatchesServedCanonicalBytes(t *testing.T) {
 }
 
 func TestExportToFileRoundTrips(t *testing.T) {
+	t.Parallel()
 	url, _ := servingTA(t, map[string]string{digA: "registry/app@" + digA})
 	path := filepath.Join(t.TempDir(), "backup.json")
 
@@ -283,6 +293,7 @@ func TestExportToFileRoundTrips(t *testing.T) {
 }
 
 func TestExportWriteFailure(t *testing.T) {
+	t.Parallel()
 	url, _ := servingTA(t, map[string]string{digA: "registry/app@" + digA})
 	path := filepath.Join(t.TempDir(), "missing-dir", "backup.json")
 
@@ -295,6 +306,7 @@ func TestExportWriteFailure(t *testing.T) {
 // --- diff ---
 
 func TestDiffJSONOutput(t *testing.T) {
+	t.Parallel()
 	url, _ := servingTA(t, map[string]string{digA: "img-a"})
 	file := writeAllowlistFile(t, t.TempDir(), map[string]string{digB: "img-b"})
 
@@ -313,6 +325,7 @@ func TestDiffJSONOutput(t *testing.T) {
 }
 
 func TestDiffRejectsBadFile(t *testing.T) {
+	t.Parallel()
 	url, _ := servingTA(t, nil)
 
 	if _, _, err := runCmd("diff", filepath.Join(t.TempDir(), "nope.json"), "--url", url, "--insecure"); err == nil {
@@ -331,6 +344,7 @@ func TestDiffRejectsBadFile(t *testing.T) {
 // --- add ---
 
 func TestAddWritesDerivedEntry(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	keyPath := writeOperatorKey(t, dir)
 	url, methods := recordingTA(t)
@@ -348,6 +362,7 @@ func TestAddWritesDerivedEntry(t *testing.T) {
 }
 
 func TestAddDryRunMakesNoCall(t *testing.T) {
+	t.Parallel()
 	url, methods := recordingTA(t)
 	out, _, err := runCmd("add", digA, "registry/app@"+digA, "--url", url, "--insecure", "--dry-run")
 	if err != nil {
@@ -362,6 +377,7 @@ func TestAddDryRunMakesNoCall(t *testing.T) {
 }
 
 func TestAddRejectsInvalidDigestAndWildcardImage(t *testing.T) {
+	t.Parallel()
 	url, methods := recordingTA(t)
 	if _, _, err := runCmd("add", "sha256:short", "registry/app", "--url", url, "--insecure"); err == nil {
 		t.Fatal("expected an invalid digest to be rejected")
@@ -377,6 +393,7 @@ func TestAddRejectsInvalidDigestAndWildcardImage(t *testing.T) {
 // An any-argv entry for a digest a narrower served entry already declares
 // would shadow it, so add refuses like apply does.
 func TestAddRefusesShadowingLiveEntry(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	keyPath := writeOperatorKey(t, dir)
 	live := mustParseAllowlist(t, `{"schema":"c8s.allowlist/v1","workloads":{
@@ -401,6 +418,7 @@ func TestAddRefusesShadowingLiveEntry(t *testing.T) {
 // does not write: an unconditional replace could overwrite a write it never
 // saw.
 func TestUploadRefusesWhenListFails(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	keyPath := writeOperatorKey(t, dir)
 	file := writeAllowlistFile(t, dir, coreImages())
@@ -416,6 +434,7 @@ func TestUploadRefusesWhenListFails(t *testing.T) {
 }
 
 func TestUploadRequireOverridesDefaults(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	// Names none of the defaults, but satisfies the overridden requirement.
 	file := writeAllowlistFile(t, dir, map[string]string{digA: "registry/team/myapp@" + digA})
@@ -432,6 +451,7 @@ func TestUploadRequireOverridesDefaults(t *testing.T) {
 }
 
 func TestUploadStrictLint(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	clean := writeAllowlistFile(t, dir, coreImages())
 	url, methods := recordingTA(t)
@@ -453,6 +473,7 @@ func TestUploadStrictLint(t *testing.T) {
 
 // Without --require the default component guard must stay armed.
 func TestUploadGuardOnByDefault(t *testing.T) {
+	t.Parallel()
 	file := writeAllowlistFile(t, t.TempDir(), map[string]string{digA: "registry/app/only@" + digA})
 	url, _ := recordingTA(t)
 
@@ -463,6 +484,7 @@ func TestUploadGuardOnByDefault(t *testing.T) {
 }
 
 func TestUploadRejectsBadFile(t *testing.T) {
+	t.Parallel()
 	if _, _, err := runCmd("upload", filepath.Join(t.TempDir(), "nope.json"), "--url", "http://ta.example", "--insecure"); err == nil {
 		t.Fatal("expected a missing upload file to fail")
 	}
@@ -471,6 +493,7 @@ func TestUploadRejectsBadFile(t *testing.T) {
 // --- lint (offline) ---
 
 func TestLintOfflineWarningSurface(t *testing.T) {
+	t.Parallel()
 	file := writeFile(t, "al.json", `{"schema":"c8s.allowlist/v1","workloads":{
 		"empty":{},
 		"tagged":{"label":"docker.io/library/busybox:latest","containers":[
@@ -504,6 +527,7 @@ func TestLintOfflineWarningSurface(t *testing.T) {
 }
 
 func TestLintRejectsMissingAndInvalidFile(t *testing.T) {
+	t.Parallel()
 	if _, _, err := runCmd("lint", filepath.Join(t.TempDir(), "nope.json")); err == nil {
 		t.Fatal("expected a missing lint file to fail")
 	}

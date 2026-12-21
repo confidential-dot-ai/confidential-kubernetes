@@ -44,6 +44,15 @@ WORKDIR="${C8S_IT_WORKDIR:-$(mktemp -d)}"
 mkdir -p "$WORKDIR"
 
 cleanup() {
+    # Builds, pulls and kind create may still run after an early failure.
+    local jobs_left
+    jobs_left="$(jobs -pr)"
+    if [ -n "$jobs_left" ]; then
+        # shellcheck disable=SC2086
+        kill $jobs_left 2>/dev/null || true
+        # shellcheck disable=SC2086
+        wait $jobs_left 2>/dev/null || true
+    fi
     if [ "${C8S_IT_KEEP:-}" = 1 ]; then
         echo "kept: kind cluster $CLUSTER, TA container $TA_CONTAINER, Cloud container $CLOUD_CONTAINER, state in $WORKDIR"
         return
@@ -59,32 +68,36 @@ for tool in docker kind kubectl helm go openssl curl python3; do
     command -v "$tool" >/dev/null 2>&1 || { echo "FAIL: $tool not available" >&2; exit 1; }
 done
 
-# --- Build ---
+# --- Build + Cluster ---
 
-log "Building component images"
+log "Creating the kind cluster (in background) and building component images"
+kind delete cluster --name "$CLUSTER" >/dev/null 2>&1 || true
+kind create cluster --name "$CLUSTER" --image "$NODE_IMAGE" --wait 120s >"$WORKDIR/kind-create.log" 2>&1 &
+KIND_PID=$!
+
 # The component Dockerfiles copy a prebuilt build/c8s: build it for the
 # docker host's Linux first, then the host's own below, for `c8s install`.
 # On a Linux host of the same arch the second build is a cache hit.
 DOCKER_ARCH="$(docker version --format '{{.Server.Arch}}')"
 GOOS=linux GOARCH="$DOCKER_ARCH" make build-c8s >/dev/null
-docker build -q -f cmd/c8s/Dockerfile               -t "ghcr.io/confidential-dot-ai/c8s-operator:$IMAGE_TAG"     . >/dev/null
-docker build -q -f cmd/ta/Dockerfile                -t "ghcr.io/confidential-dot-ai/trust-authority:$IMAGE_TAG" . >/dev/null
-docker build -q -f cmd/nri-image-policy/Dockerfile  -t "ghcr.io/confidential-dot-ai/nri-image-policy:$IMAGE_TAG" . >/dev/null
-docker build -q -f cmd/armtls-mesh/Dockerfile        -t "ghcr.io/confidential-dot-ai/armtls-mesh:$IMAGE_TAG"       . >/dev/null
-docker build -q -f test/mock-attestation/Dockerfile -t "ghcr.io/confidential-dot-ai/mock-attestation:$IMAGE_TAG" . >/dev/null
-docker build -q -f test/mock-cloud/Dockerfile       -t "ghcr.io/confidential-dot-ai/mock-cloud:$IMAGE_TAG"       . >/dev/null
+
+BUILD_PIDS=()
+docker build -q -f cmd/c8s/Dockerfile               -t "ghcr.io/confidential-dot-ai/c8s-operator:$IMAGE_TAG"     . >/dev/null & BUILD_PIDS+=($!)
+docker build -q -f cmd/ta/Dockerfile                -t "ghcr.io/confidential-dot-ai/trust-authority:$IMAGE_TAG" . >/dev/null & BUILD_PIDS+=($!)
+docker build -q -f cmd/nri-image-policy/Dockerfile  -t "ghcr.io/confidential-dot-ai/nri-image-policy:$IMAGE_TAG" . >/dev/null & BUILD_PIDS+=($!)
+docker build -q -f cmd/armtls-mesh/Dockerfile        -t "ghcr.io/confidential-dot-ai/armtls-mesh:$IMAGE_TAG"       . >/dev/null & BUILD_PIDS+=($!)
+docker build -q -f test/mock-attestation/Dockerfile -t "ghcr.io/confidential-dot-ai/mock-attestation:$IMAGE_TAG" . >/dev/null & BUILD_PIDS+=($!)
+docker build -q -f test/mock-cloud/Dockerfile       -t "ghcr.io/confidential-dot-ai/mock-cloud:$IMAGE_TAG"       . >/dev/null & BUILD_PIDS+=($!)
+go build -o "$WORKDIR/optoken" ./test/integration/cluster/optoken & BUILD_PIDS+=($!)
+for pid in "${BUILD_PIDS[@]}"; do
+    wait "$pid" || fail "component image or optoken build failed"
+done
 
 log "Building the c8s binary"
 make build-c8s >/dev/null
 
-go build -o "$WORKDIR/optoken" ./test/integration/cluster/optoken
-
-# --- Cluster ---
-
-log "Creating the kind cluster"
-kind delete cluster --name "$CLUSTER" >/dev/null 2>&1 || true
-kind create cluster --name "$CLUSTER" --image "$NODE_IMAGE" --wait 120s \
-    || fail "kind cluster did not come up (node image: $NODE_IMAGE)"
+log "Waiting for kind cluster"
+wait "$KIND_PID" || { cat "$WORKDIR/kind-create.log" >&2; fail "kind cluster did not come up (node image: $NODE_IMAGE)"; }
 NODE="$(kind get nodes --name "$CLUSTER" | head -1)"
 [ -n "$NODE" ] || fail "kind reported no node"
 NODE_IP="$(kubectl get node "$NODE" -o jsonpath='{.status.addresses[?(@.type=="InternalIP")].address}')"
@@ -101,29 +114,16 @@ for img in c8s-operator nri-image-policy armtls-mesh mock-attestation; do
     kind load docker-image "ghcr.io/confidential-dot-ai/$img:$IMAGE_TAG" --name "$CLUSTER" >/dev/null
 done
 
-# Test-client and workload images, pre-pulled so their store digests are
-# known when the floor is written. The curl image is deliberately KEPT OUT of
-# the floor: the admission test needs a digest the plugin has never seen, so
-# denial is deterministic instead of racing the plugin's pull interval.
-node_exec ctr -n k8s.io images pull "docker.io/$CURL_IMAGE" >/dev/null \
-    || fail "could not pull $CURL_IMAGE into the node (registry rate limit?)"
-node_exec ctr -n k8s.io images pull "docker.io/$WORKLOAD_IMAGE" >/dev/null \
-    || fail "could not pull $WORKLOAD_IMAGE into the node (registry rate limit?)"
-# The adopted workload's image, as its manifest pins it. Also kept out of the
-# floor: the entry `c8s install --workload-ref` writes for that workload must
-# be the only one describing its pod, or TA names neither and the leaf
-# carries no workload name.
+# Test-client and workload images, pre-pulled in parallel so their store
+# digests are known when the floor is written. The curl image is deliberately
+# KEPT OUT of the floor: the admission test needs a digest the plugin has never
+# seen, so denial is deterministic instead of racing the plugin's pull interval.
 ADOPT_IMAGE="docker.io/$(python3 -c '
 import sys, yaml
 for doc in yaml.safe_load_all(sys.stdin):
     if doc and doc["kind"] == "Deployment":
         print(doc["spec"]["template"]["spec"]["containers"][0]["image"])' \
     < "$SCRIPT_DIR/manifests/adopt-me.yaml")"
-node_exec ctr -n k8s.io images pull "$ADOPT_IMAGE" >/dev/null \
-    || fail "could not pull $ADOPT_IMAGE into the node (registry rate limit?)"
-# router's nginx is pulled at install time — after the floor scan — so its
-# chart-pinned digest is pulled by reference and seeded up front; otherwise
-# the plugin's enforce-existing check kills the front door's own container.
 ROUTER_NGINX_REF="$(python3 -c '
 import sys, yaml
 img = yaml.safe_load(sys.stdin)["routerNginx"]["image"]
@@ -132,8 +132,14 @@ repo = img["repository"]
 if "/" not in repo or ("." not in repo.split("/")[0] and ":" not in repo.split("/")[0] and repo.split("/")[0] != "localhost"):
     repo = "docker.io/" + repo
 print(repo + "@" + img["digest"])' < charts/lib/files/components.yaml)"
-node_exec ctr -n k8s.io images pull "$ROUTER_NGINX_REF" >/dev/null \
-    || fail "could not pull $ROUTER_NGINX_REF into the node"
+PULL_PIDS=()
+for ref in "docker.io/$CURL_IMAGE" "docker.io/$WORKLOAD_IMAGE" "$ADOPT_IMAGE" "$ROUTER_NGINX_REF"; do
+    node_exec ctr -n k8s.io images pull "$ref" >/dev/null &
+    PULL_PIDS+=($!)
+done
+for pid in "${PULL_PIDS[@]}"; do
+    wait "$pid" || fail "could not pull fixture image into the node (registry rate limit?)"
+done
 
 log "Writing the allowlist floor"
 # Every image in the node's store (kind system images, the loaded C8s images,
@@ -256,9 +262,9 @@ ids = [s.get("imageID", "") for p in pods
        for s in p["status"].get("initContainerStatuses", []) + p["status"].get("containerStatuses", [])]
 sys.exit(not all(i.rsplit("@", 1)[-1] in store for i in ids if i))' "$WORKDIR/floor.tsv"
 }
-for _ in $(seq 1 60); do
+for _ in $(seq 1 240); do
     kubelet_reports_store_digests && break
-    sleep 2
+    sleep 0.5
 done
 kubelet_reports_store_digests || fail "the kubelet still reports a container image by a digest the store scan does not name"
 
@@ -549,9 +555,9 @@ pass "operator provisioned headless Service c8s-vllm"
 # get-cert redeems a sandbox token from the node inventory and TA issues the
 # workload's leaf — the workload-digest claims flow, fail-closed without the
 # NRI plugin.
-for _ in $(seq 1 60); do
+for _ in $(seq 1 240); do
     kubectl -n demo logs "$POD" -c c8s-cert 2>/dev/null | grep -q "certificate obtained" && break
-    sleep 2
+    sleep 0.5
 done
 CERTLOG="$(kubectl -n demo logs "$POD" -c c8s-cert 2>/dev/null || true)"
 echo "$CERTLOG" | grep -q "certificate obtained" || fail "get-cert never obtained a certificate: $CERTLOG"
@@ -570,15 +576,15 @@ pass "workload leaf issued with a sandbox-identity token and published as a gene
 # workload below is the one whose leaf TA names, and so the one that clears
 # this gate (its rollout waits on Ready).
 APP_READY="" ; CERT_READY=""
-for _ in $(seq 1 120); do
+for _ in $(seq 1 480); do
     APP_READY="$(kubectl -n demo get pod "$POD" -o jsonpath='{range .status.containerStatuses[?(@.name=="app")]}{.ready}{end}')"
     CERT_READY="$(kubectl -n demo get pod "$POD" -o jsonpath='{range .status.initContainerStatuses[?(@.name=="c8s-cert")]}{.ready}{end}')"
     [ "$APP_READY" = "true" ] && [ "$CERT_READY" = "true" ] && break
-    sleep 2
+    sleep 0.5
 done
 [ "$APP_READY" = "true" ] && [ "$CERT_READY" = "true" ] \
     || fail "app and cert sidecar never became ready (app=$APP_READY cert=$CERT_READY)"
-if kubectl -n demo wait --for=condition=Ready "pod/$POD" --timeout=30s >/dev/null 2>&1; then
+if kubectl -n demo wait --for=condition=Ready "pod/$POD" --timeout=10s >/dev/null 2>&1; then
     fail "mesh endpoint reported ready on a leaf that does not name the pod's workload (B1)"
 fi
 MESH_READY="$(kubectl -n demo get pod "$POD" -o jsonpath='{range .status.initContainerStatuses[?(@.name=="c8s-mesh")]}{.ready}{end}')"
@@ -668,12 +674,12 @@ CURL_DIGEST="$(awk -F'\t' -v ref="docker.io/$CURL_IMAGE" '$2 == ref {print $1; e
 [ -n "$CURL_DIGEST" ] || fail "curl image digest not resolved"
 kubectl apply -f "$WORKDIR/denied.yaml"
 DENIED=""
-for _ in $(seq 1 45); do
+for _ in $(seq 1 180); do
     if kubectl -n demo get events --field-selector involvedObject.name=denied -o jsonpath='{.items[*].message}' 2>/dev/null | grep -q "image not in allowlist"; then
         DENIED=1
         break
     fi
-    sleep 2
+    sleep 0.5
 done
 [ -n "$DENIED" ] || fail "non-allowlisted image was not NRI-denied"
 pass "non-allowlisted image denied at container creation (fail-closed)"

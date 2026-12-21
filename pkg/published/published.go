@@ -85,6 +85,9 @@ type HeadRef struct {
 // SHA-384(domain || 0x00 || u8(len(cluster)) || cluster || SHA-256(CA SPKI
 // DER) || genesis || u64be(head seq) || head hash || u64be(issuedAt)).
 func ReportData(cluster string, ca crypto.PublicKey, genesis cdschain.Hash, head HeadRef, issuedAt int64) ([]byte, error) {
+	if len(cluster) > 255 {
+		return nil, fmt.Errorf("cluster name is %d bytes, maximum 255", len(cluster))
+	}
 	der, err := x509.MarshalPKIXPublicKey(ca)
 	if err != nil {
 		return nil, err
@@ -233,6 +236,13 @@ func (e CAEvidence) Check(chain *Chain, now time.Time) (*x509.Certificate, []byt
 	key, ok := certs[0].PublicKey.(*ecdsa.PublicKey)
 	if !ok || !certs[0].IsCA || !key.Equal(state.CAKey) {
 		return nil, nil, errors.New("the Trust Authority's evidence carries a CA certificate of another key than the genesis names")
+	}
+	if err := certs[0].CheckSignatureFrom(certs[0]); err != nil {
+		return nil, nil, fmt.Errorf("the Trust Authority's CA certificate is not self-signed: %w", err)
+	}
+	if now.Add(ClockAllowance).Before(certs[0].NotBefore) || now.After(certs[0].NotAfter) {
+		return nil, nil, fmt.Errorf("the Trust Authority's CA certificate is not valid at %s (valid %s to %s)",
+			now.UTC().Format(time.RFC3339), certs[0].NotBefore.UTC().Format(time.RFC3339), certs[0].NotAfter.UTC().Format(time.RFC3339))
 	}
 	switch age := now.Sub(time.Unix(e.IssuedAt, 0)); {
 	case age > MaxAge:

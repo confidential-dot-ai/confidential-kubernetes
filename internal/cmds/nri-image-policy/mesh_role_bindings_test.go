@@ -11,6 +11,7 @@ import (
 )
 
 func TestMeshRoleBindingsAfterCredentialEndpoint(t *testing.T) {
+	t.Parallel()
 	cfg := meshConfigForLoad(t)
 	cfg.Allowlist.NodeTCB = false
 	cfg.Allowlist.Base = roleBase(t, pushDigestB, allowlist.RoleCredentials, []string{"/usr/local/bin/c8s", "get-cert"})
@@ -46,6 +47,7 @@ func loadMeshConfigDocument(t *testing.T, cfg *config) (*config, error) {
 }
 
 func TestNodeImageBootConfigRequiresCredentialBinding(t *testing.T) {
+	t.Parallel()
 	cfg, err := parseConfig([]byte(renderWorkerImagePolicy(t)))
 	if err != nil {
 		t.Fatal(err)
@@ -64,6 +66,7 @@ func TestNodeImageBootConfigRequiresCredentialBinding(t *testing.T) {
 }
 
 func TestMeshRoleBindingsIncludeCompiledRoles(t *testing.T) {
+	t.Parallel()
 	for role := range meshRoles().reservedIdentities() {
 		t.Run(role, func(t *testing.T) {
 			cfg := meshConfigForLoad(t)
@@ -79,6 +82,7 @@ func TestMeshRoleBindingsIncludeCompiledRoles(t *testing.T) {
 // router namespace, which admits a platform role only under a declaration that
 // pins its mounts, reads either binding, and none once the set has ended.
 func TestComponentSetRoleGatesTheRouterNamespace(t *testing.T) {
+	t.Parallel()
 	taTime := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
 	deadline := taTime.Add(time.Hour)
 	argv := []string{"/usr/local/bin/c8s", "router"}

@@ -19,6 +19,7 @@ func hostPrivilegeEntry(containers string) string {
 
 // Published ports, a capability, or a host bind declare it; nothing else does.
 func TestEntriesThatDeclareHostPrivilege(t *testing.T) {
+	t.Parallel()
 	pinned := fmt.Sprintf(pinnedContainer, hostPrivilegeDigest)
 	capable := strings.TrimSuffix(pinned, "}") + `,"capabilities":["SYS_PTRACE"]}`
 	for name, tc := range map[string]struct {
@@ -51,6 +52,7 @@ func TestEntriesThatDeclareHostPrivilege(t *testing.T) {
 
 // Only an exact policy carries rules, so a host rule beside any declares nothing.
 func TestAHostRuleUnderAnUnconstrainedMountPolicyDeclaresNothing(t *testing.T) {
+	t.Parallel()
 	w := Workload{Containers: []Container{{
 		Mounts: MountPolicy{
 			Policy: PolicyAny,

@@ -10,6 +10,7 @@ import (
 // The kernel gives a volume's layers and pod. A record gives only the
 // commitment, and only for the layers it was written for.
 func TestAdoptTakesTheLayersFromTheKernelAndTheCommitmentFromARecordOfThem(t *testing.T) {
+	t.Parallel()
 	crypt := mapperName(cryptKind, testPodUID, "weights")
 	tests := []struct {
 		name              string
@@ -94,6 +95,7 @@ func (l layerReadOps) MappingOf(ctx context.Context, mapper string) (Mapping, bo
 
 // A volume the kernel cannot say is unmounted is held open until its pod closes it.
 func TestAdoptHoldsAsOpenAVolumeItCannotTellIsMounted(t *testing.T) {
+	t.Parallel()
 	verity := mapperName(verityKind, testPodUID, "weights")
 	tests := []struct {
 		name    string
@@ -154,6 +156,7 @@ func TestAdoptHoldsAsOpenAVolumeItCannotTellIsMounted(t *testing.T) {
 // Nothing mounted at the pod's path is an answer, whatever a layer says: the
 // volume is not open.
 func TestAdoptHoldsAsStuckAnUnmountedVolumeThoughALayerCannotBeRead(t *testing.T) {
+	t.Parallel()
 	ops := newOps()
 	req := testRequest(t)
 	restarted := openAndLoseTheRecord(t, ops, testOpener(t, ops), req)
@@ -171,6 +174,7 @@ func TestAdoptHoldsAsStuckAnUnmountedVolumeThoughALayerCannotBeRead(t *testing.T
 
 // A volume is open when any of its layers is mounted at its pod's path.
 func TestAdoptFindsTheMountedLayerAmongAllOfAVolumesLayers(t *testing.T) {
+	t.Parallel()
 	ops := newOps()
 	first := testOpener(t, ops)
 	first.Records = newRecords()
@@ -193,6 +197,7 @@ func TestAdoptFindsTheMountedLayerAmongAllOfAVolumesLayers(t *testing.T) {
 // Each pod's volume is held with its own record, also when a pod has several
 // volumes, or several pods have a volume of one name.
 func TestAdoptHoldsEachPodsVolumeWithItsOwnRecord(t *testing.T) {
+	t.Parallel()
 	root, otherUID := conflictTree(t)
 	ops := newOps()
 	first := &Opener{Ops: ops, Targets: KubeletTargets{Root: root}, Records: FileRecords{Dir: t.TempDir()}}

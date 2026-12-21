@@ -19,6 +19,7 @@ import (
 )
 
 func TestAttest_LeafSubject(t *testing.T) {
+	t.Parallel()
 	sandboxDigest := sha256.Sum256([]byte(testSandboxID))
 
 	cases := []struct {

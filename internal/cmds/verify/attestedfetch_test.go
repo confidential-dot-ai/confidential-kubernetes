@@ -17,6 +17,7 @@ import (
 )
 
 func TestAttestedFetchRejectsPlaintextAndRedirects(t *testing.T) {
+	t.Parallel()
 	var hits atomic.Int32
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
@@ -52,6 +53,7 @@ func TestAttestedFetchRejectsPlaintextAndRedirects(t *testing.T) {
 }
 
 func TestAttestedFetchClosesConnection(t *testing.T) {
+	t.Parallel()
 	closed := make(chan struct{}, 1)
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.TLS.ServerName != "attested.example" {
@@ -84,6 +86,7 @@ func TestAttestedFetchClosesConnection(t *testing.T) {
 }
 
 func TestAttestedFetchBoundsBodyRead(t *testing.T) {
+	t.Parallel()
 	release := make(chan struct{})
 	defer close(release)
 	base, pin := startKeysTLSServer(t, func(w http.ResponseWriter, r *http.Request) {
@@ -120,12 +123,14 @@ func TestAttestedFetchBoundsBodyRead(t *testing.T) {
 }
 
 func TestAttestedFetchRejectsMalformedURL(t *testing.T) {
+	t.Parallel()
 	if _, err := fetchAttested(context.Background(), "://", "", strings.Repeat("ab", 32), time.Second); err == nil {
 		t.Fatal("accepted malformed URL")
 	}
 }
 
 func TestAttestedFetchRejectsDifferentDERForSameKey(t *testing.T) {
+	t.Parallel()
 	_, first := selfSignedServerCert(t)
 	second := remintServerCert(t, first)
 	var hits atomic.Int32

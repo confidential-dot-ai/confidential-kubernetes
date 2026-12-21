@@ -17,6 +17,7 @@ import (
 )
 
 func TestFailureStage(t *testing.T) {
+	t.Parallel()
 	dial := &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}
 	for _, tc := range []struct {
 		name string
@@ -40,6 +41,7 @@ func TestFailureStage(t *testing.T) {
 // The idle timeout cancels the request as a client that leaves does; the
 // stage must still blame the backend, at the step it stalled in.
 func TestFailureStageOfAnIdleTimeout(t *testing.T) {
+	t.Parallel()
 	idle, stop := context.WithCancelCause(context.Background())
 	stop(errIdle)
 	left, leave := context.WithCancel(context.Background())
@@ -66,6 +68,7 @@ func TestFailureStageOfAnIdleTimeout(t *testing.T) {
 // A backend that takes a request and then sends nothing is "idle" at the idle
 // timeout; a client that leaves the same request is "cancelled".
 func TestStalledBackendAndDepartedClientLogDifferentStages(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		client func() (context.Context, context.CancelFunc)
@@ -142,6 +145,7 @@ func (s *syncBuffer) String() string {
 
 // The stage is in the message, the one field every log pipeline keeps.
 func TestBackendFailureLogsItsStage(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		manifest func(t *testing.T, f *fixture) manifestSpec

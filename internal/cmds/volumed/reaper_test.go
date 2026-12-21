@@ -72,6 +72,7 @@ func openerWithVolumes(t *testing.T, ops *fakeOps, names ...string) *Opener {
 }
 
 func TestSweepTearsDownAGonePod(t *testing.T) {
+	t.Parallel()
 	ops := newOps()
 	o := openerWithVolumes(t, ops, "weights", "datasets")
 
@@ -88,6 +89,7 @@ func TestSweepTearsDownAGonePod(t *testing.T) {
 }
 
 func TestSweepLeavesALivePodAlone(t *testing.T) {
+	t.Parallel()
 	ops := newOps()
 	o := openerWithVolumes(t, ops, "weights")
 
@@ -103,6 +105,7 @@ func TestSweepLeavesALivePodAlone(t *testing.T) {
 // Unmounting on a failed lookup would pull volumes out from under running
 // workloads. The next sweep retries anyway.
 func TestSweepLeavesVolumesOpenWhenLivenessIsUnknown(t *testing.T) {
+	t.Parallel()
 	ops := newOps()
 	o := openerWithVolumes(t, ops, "weights")
 
@@ -117,6 +120,7 @@ func TestSweepLeavesVolumesOpenWhenLivenessIsUnknown(t *testing.T) {
 
 // Only the gone pod's volumes go.
 func TestSweepIsPerPod(t *testing.T) {
+	t.Parallel()
 	const other = "99999999-8888-7777-6666-555555555555"
 	ops := newOps()
 	root, base := kubeletTree(t)
@@ -150,6 +154,7 @@ func TestSweepIsPerPod(t *testing.T) {
 }
 
 func TestSweepIsIdempotent(t *testing.T) {
+	t.Parallel()
 	ops := newOps()
 	o := openerWithVolumes(t, ops, "weights")
 	r := &Reaper{Opener: o, Liveness: livenessFor{live: map[string]bool{}}, ConfirmGone: 1}
@@ -165,6 +170,7 @@ func TestSweepIsIdempotent(t *testing.T) {
 // A volume torn down under a live pod never comes back, so one sweep finding
 // the cgroup empty is not enough to act on.
 func TestSweepConfirmsGoneBeforeTearingDown(t *testing.T) {
+	t.Parallel()
 	ops := newOps()
 	o := openerWithVolumes(t, ops, "weights")
 	r := &Reaper{Opener: o, Liveness: livenessFor{live: map[string]bool{}}}
@@ -183,6 +189,7 @@ func TestSweepConfirmsGoneBeforeTearingDown(t *testing.T) {
 // A pod that is empty for one sweep and populated the next is mid-restart, not
 // gone, and the count it accrued must not carry.
 func TestSweepForgetsAPodThatComesBack(t *testing.T) {
+	t.Parallel()
 	ops := newOps()
 	o := openerWithVolumes(t, ops, "weights")
 	liveness := &togglingLiveness{}
@@ -203,6 +210,7 @@ func TestSweepForgetsAPodThatComesBack(t *testing.T) {
 // An unanswered lookup neither confirms nor forgets, so the sweep after it still
 // needs its own confirmation.
 func TestSweepCarriesTheCountAcrossAnUnansweredLookup(t *testing.T) {
+	t.Parallel()
 	ops := newOps()
 	o := openerWithVolumes(t, ops, "weights")
 	liveness := &togglingLiveness{}
@@ -220,12 +228,14 @@ func TestSweepCarriesTheCountAcrossAnUnansweredLookup(t *testing.T) {
 }
 
 func TestSweepIsANoopWithoutDependencies(t *testing.T) {
+	t.Parallel()
 	if got := (&Reaper{}).Sweep(context.Background()); got != 0 {
 		t.Fatalf("swept %d with nothing configured", got)
 	}
 }
 
 func TestRunSweepsUntilContextIsDone(t *testing.T) {
+	t.Parallel()
 	ops := newOps()
 	o := openerWithVolumes(t, ops, "weights")
 	r := &Reaper{Opener: o, Liveness: livenessFor{live: map[string]bool{}}, Interval: time.Millisecond}
@@ -250,6 +260,7 @@ func TestRunSweepsUntilContextIsDone(t *testing.T) {
 
 // Pods reports each pod once, whatever it holds.
 func TestPodsAreDistinct(t *testing.T) {
+	t.Parallel()
 	ops := newOps()
 	o := openerWithVolumes(t, ops, "weights", "datasets")
 	if got := o.Pods(); len(got) != 1 || got[0].UID != testPodUID {
@@ -258,6 +269,7 @@ func TestPodsAreDistinct(t *testing.T) {
 }
 
 func TestClosePodIgnoresAnEmptyUID(t *testing.T) {
+	t.Parallel()
 	ops := newOps()
 	o := openerWithVolumes(t, ops, "weights")
 	if got := o.ClosePod(t.Context(), ""); got != 0 {
@@ -271,6 +283,7 @@ func TestClosePodIgnoresAnEmptyUID(t *testing.T) {
 // A pod whose cgroup is gone is gone; anything else is an error, so the sweep
 // leaves the volume alone.
 func TestCgroupLivenessReadsTheCgroupTree(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	pod := testPod(testPodUID)
 	if err := os.MkdirAll(filepath.Join(root, pod.Path), 0o755); err != nil {
@@ -296,6 +309,7 @@ func TestCgroupLivenessReadsTheCgroupTree(t *testing.T) {
 // The reaper looks for the pod by its UID, and collects the volume only once
 // the tree has twice shown no cgroup for it.
 func TestSweepLooksForThePodOfAVolumeRebuiltWithoutItsCgroup(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name     string
 		liveness livenessFor
@@ -343,6 +357,7 @@ func cgroupTree(t *testing.T, cgroups ...string) string {
 // The runtime names a pod's cgroup after the pod's UID, spelled as its cgroup
 // driver spells it.
 func TestCgroupLivenessFindsAPodsCgroupByItsUID(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name   string
 		cgroup string
@@ -378,6 +393,7 @@ func TestCgroupLivenessFindsAPodsCgroupByItsUID(t *testing.T) {
 // A pod can make cgroups beneath its own and name one after another pod. That
 // one must not stand in for the other pod's.
 func TestCgroupLivenessFindIgnoresACgroupBeneathAnotherPods(t *testing.T) {
+	t.Parallel()
 	root := cgroupTree(t, "kubepods/pod"+secondPodUID+"/pod"+testPodUID)
 	if _, found, err := (CgroupLiveness{Root: root}).Find(testPodUID); err != nil || found {
 		t.Fatalf("find = %v, %v; want no cgroup for the pod", found, err)
@@ -387,6 +403,7 @@ func TestCgroupLivenessFindIgnoresACgroupBeneathAnotherPods(t *testing.T) {
 // The reaper unmounts a volume on "no cgroup", so a tree that cannot be
 // trusted to show the pod is an error instead.
 func TestCgroupLivenessFindRefusesATreeItCannotAnswerFrom(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name string
 		root string
@@ -416,6 +433,7 @@ func TestCgroupLivenessFindRefusesATreeItCannotAnswerFrom(t *testing.T) {
 // A pod recorded without a cgroup path cannot be judged, so it is an error
 // rather than a silent teardown.
 func TestCgroupLivenessRefusesAPathlessPod(t *testing.T) {
+	t.Parallel()
 	if _, err := (CgroupLiveness{Root: t.TempDir()}).Live(PodCgroup{UID: testPodUID}); err == nil {
 		t.Fatal("a pod with no cgroup path was judged")
 	}
@@ -424,6 +442,7 @@ func TestCgroupLivenessRefusesAPathlessPod(t *testing.T) {
 // A stat that fails for any reason other than "not there" is unanswered, not a
 // teardown signal.
 func TestCgroupLivenessReportsAnUnreadablePath(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	pod := testPod(testPodUID)
 	// A file where the tree expects a directory: stat of anything beneath it
@@ -439,6 +458,7 @@ func TestCgroupLivenessReportsAnUnreadablePath(t *testing.T) {
 
 // A cgroup root that is not mounted must not read as every pod having exited.
 func TestCgroupLivenessRefusesAnAbsentRoot(t *testing.T) {
+	t.Parallel()
 	root := filepath.Join(t.TempDir(), "never-mounted")
 	if _, err := (CgroupLiveness{Root: root}).Live(testPod(testPodUID)); err == nil {
 		t.Fatal("an unmounted cgroup root reported the pod gone")
@@ -448,6 +468,7 @@ func TestCgroupLivenessRefusesAnAbsentRoot(t *testing.T) {
 // The slice outlives the pod — kubelet holds it until the volumes this daemon
 // has mounted are cleaned up — so an empty one is the pod being gone.
 func TestCgroupLivenessReadsPopulation(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	pod := testPod(testPodUID)
 	slice := filepath.Join(root, pod.Path)
@@ -481,6 +502,7 @@ func TestCgroupLivenessReadsPopulation(t *testing.T) {
 
 // A cgroup.events with no populated field answers nothing, so the volume stays.
 func TestCgroupLivenessRefusesEventsWithoutPopulation(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	pod := testPod(testPodUID)
 	slice := filepath.Join(root, pod.Path)
@@ -496,6 +518,7 @@ func TestCgroupLivenessRefusesEventsWithoutPopulation(t *testing.T) {
 }
 
 func TestCgroupLivenessDefaultsItsRoot(t *testing.T) {
+	t.Parallel()
 	if got := (CgroupLiveness{}).root(); got != DefaultCgroupRoot {
 		t.Fatalf("root = %q, want %q", got, DefaultCgroupRoot)
 	}
@@ -504,6 +527,7 @@ func TestCgroupLivenessDefaultsItsRoot(t *testing.T) {
 // The reaper and server fall back to package defaults rather than panicking on
 // a zero value.
 func TestZeroValuesFallBackToDefaults(t *testing.T) {
+	t.Parallel()
 	if got := (&Reaper{}).interval(); got != DefaultReapInterval {
 		t.Errorf("interval = %v, want %v", got, DefaultReapInterval)
 	}

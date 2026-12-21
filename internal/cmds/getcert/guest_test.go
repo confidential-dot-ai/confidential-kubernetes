@@ -36,6 +36,7 @@ func guestTestClaims(t *testing.T) workloadclaims.PodClaims {
 }
 
 func TestGuestIssuanceChecksSnapshotBeforePublishing(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"publish", "stale snapshot", "cancelled", "wrong instance"} {
 		t.Run(mode, func(t *testing.T) {
 			claims := guestTestClaims(t)
@@ -132,6 +133,7 @@ func TestGuestIssuanceChecksSnapshotBeforePublishing(t *testing.T) {
 }
 
 func TestGuestRootPublicationStaysWithHeldVolume(t *testing.T) {
+	t.Parallel()
 	if os.Geteuid() != 0 {
 		t.Skip("root-owned guest publication requires root")
 	}
@@ -177,6 +179,7 @@ func TestGuestRootPublicationStaysWithHeldVolume(t *testing.T) {
 }
 
 func TestGuestEvidenceLossWithdrawsWithoutRebindingCA(t *testing.T) {
+	t.Parallel()
 	v := credentialVolume{dir: t.TempDir(), leafName: "tls.crt", keyName: "tls.key", caName: "ca.crt"}
 	claims := guestTestClaims(t)
 	creds := &credentials{volume: v, instanceID: claims.InstanceID()}

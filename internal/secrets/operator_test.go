@@ -77,6 +77,7 @@ func doPut(h OperatorHandler, r *http.Request) (*httptest.ResponseRecorder, PutR
 }
 
 func TestOperatorPutCreates(t *testing.T) {
+	t.Parallel()
 	oh := newOperatorHarness(t)
 	w, resp := doPut(oh.h, putRequest(t, "/tenant-a/db", []byte("hunter2"), false))
 	if w.Code != http.StatusCreated {
@@ -95,6 +96,7 @@ func TestOperatorPutCreates(t *testing.T) {
 // back untouched, so the operator sees what a replacement would destroy before
 // it happens.
 func TestOperatorPutRefusesToDisplaceWithoutOverwrite(t *testing.T) {
+	t.Parallel()
 	oh := newOperatorHarness(t)
 	ctx := context.Background()
 	if _, _, err := oh.store.PutIfAbsent(ctx, "/tenant-a/db", []byte("generated"), WorkloadHolder("api")); err != nil {
@@ -117,6 +119,7 @@ func TestOperatorPutRefusesToDisplaceWithoutOverwrite(t *testing.T) {
 // A 409 names what put the value there and nothing else: the value itself must
 // never reach a write-only caller.
 func TestOperatorPutConflictWithholdsTheValue(t *testing.T) {
+	t.Parallel()
 	oh := newOperatorHarness(t)
 	if _, _, err := oh.store.PutIfAbsent(context.Background(), "/a", []byte("topsecret"), WorkloadHolder("api")); err != nil {
 		t.Fatal(err)
@@ -129,6 +132,7 @@ func TestOperatorPutConflictWithholdsTheValue(t *testing.T) {
 }
 
 func TestOperatorPutOverwriteReplaces(t *testing.T) {
+	t.Parallel()
 	oh := newOperatorHarness(t)
 	ctx := context.Background()
 	if _, _, err := oh.store.PutIfAbsent(ctx, "/a", []byte("generated"), WorkloadHolder("api")); err != nil {
@@ -151,6 +155,7 @@ func TestOperatorPutOverwriteReplaces(t *testing.T) {
 // An overwrite onto an empty path is a creation, not a replacement, so the CLI
 // does not claim to have destroyed something that was never there.
 func TestOperatorPutOverwriteOnEmptyPathCreates(t *testing.T) {
+	t.Parallel()
 	oh := newOperatorHarness(t)
 	w, resp := doPut(oh.h, putRequest(t, "/a", []byte("chosen"), true))
 	if w.Code != http.StatusCreated || !resp.Created || resp.Existing != "" {
@@ -161,6 +166,7 @@ func TestOperatorPutOverwriteOnEmptyPathCreates(t *testing.T) {
 // Overwrite intent rides in the body so the operator token's pbh claim covers
 // it; a query parameter would be outside both htu and pbh.
 func TestOperatorPutAuthorizesTheExactBody(t *testing.T) {
+	t.Parallel()
 	oh := newOperatorHarness(t)
 	req := putRequest(t, "/a", []byte("v"), true)
 	body, _ := json.Marshal(PutRequest{Value: base64.StdEncoding.EncodeToString([]byte("v")), Overwrite: true})
@@ -171,6 +177,7 @@ func TestOperatorPutAuthorizesTheExactBody(t *testing.T) {
 }
 
 func TestOperatorPutRejectsUnauthorized(t *testing.T) {
+	t.Parallel()
 	oh := newOperatorHarness(t)
 	oh.authErr = fmt.Errorf("no token")
 	w, _ := doPut(oh.h, putRequest(t, "/a", []byte("v"), false))
@@ -184,6 +191,7 @@ func TestOperatorPutRejectsUnauthorized(t *testing.T) {
 
 // Nil means no operator keys are pinned, which must reject rather than admit.
 func TestOperatorPutWithoutAuthorizerRejects(t *testing.T) {
+	t.Parallel()
 	h := OperatorHandler{Store: NewMemoryStore(8, 7, 64)}
 	w, _ := doPut(h, putRequest(t, "/a", []byte("v"), false))
 	if w.Code != http.StatusUnauthorized {
@@ -194,6 +202,7 @@ func TestOperatorPutWithoutAuthorizerRejects(t *testing.T) {
 // Authorization runs before the path is parsed, so an unauthenticated caller
 // cannot even learn which paths are well-formed.
 func TestOperatorPutChecksAuthBeforeThePath(t *testing.T) {
+	t.Parallel()
 	oh := newOperatorHarness(t)
 	oh.authErr = fmt.Errorf("no token")
 	req := httptest.NewRequest(http.MethodPut, "/secrets/../etc", strings.NewReader(`{"value":"AA=="}`))
@@ -205,6 +214,7 @@ func TestOperatorPutChecksAuthBeforeThePath(t *testing.T) {
 }
 
 func TestOperatorPutRejectsBadRequests(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		path string
@@ -236,6 +246,7 @@ func TestOperatorPutRejectsBadRequests(t *testing.T) {
 }
 
 func TestOperatorPutCapsTheBody(t *testing.T) {
+	t.Parallel()
 	oh := newOperatorHarness(t)
 	oh.h.MaxBodyBytes = 16
 	req := putRequest(t, "/a", bytes.Repeat([]byte("x"), 64), false)
@@ -249,6 +260,7 @@ func TestOperatorPutCapsTheBody(t *testing.T) {
 // The store's per-value bound is a fail-closed limit on process memory, so
 // exceeding it is a server error rather than a silent truncation.
 func TestOperatorPutRespectsTheStoreValueBound(t *testing.T) {
+	t.Parallel()
 	oh := newOperatorHarness(t)
 	w, _ := doPut(oh.h, putRequest(t, "/a", bytes.Repeat([]byte("x"), 65), false))
 	if w.Code != http.StatusInternalServerError {
@@ -262,6 +274,7 @@ func TestOperatorPutRespectsTheStoreValueBound(t *testing.T) {
 // A full store is the operator's own sizing, so it answers 507 naming the
 // ceiling; an existing path can still be replaced.
 func TestOperatorPutAtTheCeilingIsInsufficientStorage(t *testing.T) {
+	t.Parallel()
 	oh := newOperatorHarness(t)
 	oh.setStore(NewMemoryStore(2, 1, 64))
 
@@ -286,6 +299,7 @@ func TestOperatorPutAtTheCeilingIsInsufficientStorage(t *testing.T) {
 }
 
 func TestOperatorPutStoreFailureIsFiveHundred(t *testing.T) {
+	t.Parallel()
 	for _, overwrite := range []bool{false, true} {
 		h := OperatorHandler{
 			Store:     failingStore{err: fmt.Errorf("backend down")},
@@ -304,6 +318,7 @@ func TestOperatorPutStoreFailureIsFiveHundred(t *testing.T) {
 // not just a stub: a captured write must not be replayable against another path,
 // and must not be editable into an overwrite.
 func TestOperatorPutAgainstRealOperatorAuth(t *testing.T) {
+	t.Parallel()
 	key, _ := certtest.NewOperatorKey(t)
 	signer, err := operatorauth.NewSigner(key)
 	if err != nil {
@@ -357,6 +372,7 @@ func TestOperatorPutAgainstRealOperatorAuth(t *testing.T) {
 // With Seal (a replica set), a put seals the value and answers its hash with
 // 202, storing nothing itself: the value is released once an entry names it.
 func TestOperatorPutWithSealAnswersTheSealedHash(t *testing.T) {
+	t.Parallel()
 	oh := newOperatorHarness(t)
 	var sealed []byte
 	oh.h.Seal = func(_ context.Context, path string, value []byte) (string, error) {
@@ -375,6 +391,7 @@ func TestOperatorPutWithSealAnswersTheSealedHash(t *testing.T) {
 // A replica set bounds a value as the store does: one at the limit is sealed,
 // one byte over is refused before it is.
 func TestOperatorPutWithSealHoldsTheValueLimit(t *testing.T) {
+	t.Parallel()
 	oh := newOperatorHarness(t)
 	sealed := 0
 	oh.h.Seal = func(context.Context, string, []byte) (string, error) {
@@ -391,6 +408,7 @@ func TestOperatorPutWithSealHoldsTheValueLimit(t *testing.T) {
 }
 
 func TestOperatorPutRejectsStrictJSONViolations(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		body string

@@ -37,6 +37,7 @@ func finalOutcome(cfg config, ev *evidence, result *teetypes.VerificationResult,
 // --init-data parses into the plan exactly once, as 32 bytes; anything else
 // is a usage error naming the flag.
 func TestBuildPolicy_InitDataFlag(t *testing.T) {
+	t.Parallel()
 	t.Run("valid digest", func(t *testing.T) {
 		plan := mustPlan(t, config{initDataHex: genoaInitDataPin})
 		if len(plan.initDataHash) != 32 {
@@ -282,6 +283,7 @@ func TestVerifyEvidence_InitDataUnpinnedIsLabelled(t *testing.T) {
 // report's HOST_DATA, not the field the pin binds (PCR[8]), so it is not
 // rendered as init-data even when pinned.
 func TestApplyInitDataNote(t *testing.T) {
+	t.Parallel()
 	result := &teetypes.VerificationResult{
 		SignatureValid: true,
 		Platform:       teetypes.PlatformSNP,
@@ -365,6 +367,7 @@ func writePolicyFile(t *testing.T, body string) string {
 }
 
 func TestApplyInitDataNoteImagePolicyBindings(t *testing.T) {
+	t.Parallel()
 	otherMeasurement := strings.Repeat("cd", 48)
 	launchDigest := runtimemeasure.HostData([]byte(testutil.TALaunchFile))
 	launchDigestHex := hex.EncodeToString(launchDigest[:])
@@ -504,6 +507,7 @@ func TestApplyInitDataNoteImagePolicyBindings(t *testing.T) {
 }
 
 func TestInitDataNoteEdgeCases(t *testing.T) {
+	t.Parallel()
 	tdxInInitData := []remote.ImagePin{
 		{LaunchFile: []byte("x"), LaunchFileInInitData: true},
 		{LaunchFileDigest: []byte{1}, LaunchFileInInitData: true},

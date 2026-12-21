@@ -10,7 +10,6 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
-	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -28,7 +27,6 @@ import (
 	"github.com/fxamacker/cbor/v2"
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/routing"
-	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/certutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/overenc"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/types"
 )
@@ -144,23 +142,7 @@ func holderOfKind(t *testing.T, bundle types.AttestationBundle, ck *overenc.Clie
 	if err != nil {
 		t.Fatal(err)
 	}
-	certs, err := certutil.ParsePEMCertificates([]byte(bundle.TACertPEM))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(certs) != 2 {
-		t.Fatalf("bundle chain has %d certs, want leaf + issuing CA", len(certs))
-	}
-	// The served field stands in for a client's pin here; the handshake tests
-	// assert report_data against the digest they applied.
-	routeDigest, err := hex.DecodeString(bundle.RouteDigest)
-	if err != nil {
-		t.Fatal(err)
-	}
-	transcript, err := overenc.IdentityTranscriptHash(bundle.FrontDoorMode, ck.EncapsulationKey(), ct, sessionID, nonce, certs[0].Raw, certs[1].Raw, routeDigest)
-	if err != nil {
-		t.Fatal(err)
-	}
+	transcript := bundleTranscript(t, bundle, ck, nonce)
 	ss, err := ck.Decapsulate(ct)
 	if err != nil {
 		t.Fatal(err)
@@ -393,6 +375,7 @@ func TestTunnelForwardsTheOpenedRequest(t *testing.T) {
 
 // The pre-client-first GET shape returns the explicit 400.
 func TestAttestPQGetReturns400(t *testing.T) {
+	t.Parallel()
 	ts := newTestServer(t)
 	defer ts.Close()
 	resp, err := http.Get(ts.URL + "/.well-known/c8s/attest-pq?nonce=" + b64url(make([]byte, 32)))
@@ -479,6 +462,7 @@ func TestTunnelRejectsOverAgeSession(t *testing.T) {
 }
 
 func TestAppRequiresSession(t *testing.T) {
+	t.Parallel()
 	ts := newTestServer(t)
 	defer ts.Close()
 	resp, err := http.Post(ts.URL+"/.well-known/c8s/tunnel", "application/json", strings.NewReader(`{"seq":1,"ct":"BB"}`))
@@ -509,6 +493,7 @@ func decodeErr(t *testing.T, resp *http.Response) types.ErrorResponse {
 }
 
 func TestAttestPQRejectsBadRequests(t *testing.T) {
+	t.Parallel()
 	ts := newTestServer(t)
 	defer ts.Close()
 
@@ -544,6 +529,7 @@ func TestAttestPQRejectsBadRequests(t *testing.T) {
 // TestTACertRouteAbsentWithoutCert: the optional ta-cert endpoint must not be
 // mounted when no cert was supplied.
 func TestTACertRouteAbsentWithoutCert(t *testing.T) {
+	t.Parallel()
 	srv := NewServer(Config{Routes: testRoutes(t), Evidence: failingProvider{}, Bindings: NewBindings()})
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
@@ -560,6 +546,7 @@ func TestTACertRouteAbsentWithoutCert(t *testing.T) {
 // An evidence provider that cannot produce a quote is a 502 with the versioned
 // unavailable code on both split endpoints.
 func TestAttestationEvidenceUnavailable(t *testing.T) {
+	t.Parallel()
 	identity := writeTestMeshIdentity(t)
 	srv := NewServer(Config{
 		Routes:               testRoutes(t),
@@ -791,6 +778,7 @@ func TestTunnelRefusesAClockSkewedRequest(t *testing.T) {
 // TestAcceptRefusal: each way acceptRequest refuses becomes its sealed
 // refusal.
 func TestAcceptRefusal(t *testing.T) {
+	t.Parallel()
 	const clock = 1_000
 	tests := []struct {
 		err  error
@@ -829,6 +817,7 @@ func TestTunnelSealsBackendErrorAs502(t *testing.T) {
 }
 
 func TestServingLeafErrors(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	notCert := filepath.Join(dir, "key.pem")
 	if err := os.WriteFile(notCert, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: []byte{1, 2, 3}}), 0o600); err != nil {

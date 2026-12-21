@@ -182,7 +182,7 @@ func newPlugin(
 	// records are kept whatever the base declares.
 	p.capGrants = newCapabilityGrantRecords(CapabilityGrantDir)
 	p.nodeServiceGrants = newNodeServiceGrantRecords(NodeServiceGrantDir)
-	p.startRecords = newStartRecords(StartRecordDir)
+	p.startRecords = newStartRecords(startRecordDir)
 
 	s, err := stub.New(p, p.stubOptions(cfg)...)
 	if err != nil {
@@ -536,6 +536,23 @@ func (p *plugin) execsOf(pod *api.PodSandbox, launch allowlist.RunningContainer)
 // component set in force.
 func (p *plugin) bindsRoleMounts(launch allowlist.RunningContainer, role string) bool {
 	return p.policy.bindsRoleMounts(launch, role)
+}
+
+// enforcesPeerPolicy reports whether a mesh endpoint launch is known to
+// enforce workloadclaims.MeshPeerWorkloadsEnv. An endpoint of a release from
+// before the variable ignores it, and while that release's component set is in
+// force it still gets the mesh role. So the launch must be one the measured
+// base grants the role, which is this image's own release, or one a
+// declaration naming the variable admits, as this release's seed does and no
+// earlier release's seed or component set can.
+func (p *plugin) enforcesPeerPolicy(snap *policySnapshot, launch allowlist.RunningContainer) bool {
+	if p.policy == nil {
+		return false
+	}
+	if p.cfg.Allowlist.NodeTCB && p.policy.base.RoleOf(launch) == allowlist.RoleMesh {
+		return true
+	}
+	return p.policy.namesEnvSnapshot(snap, launch, workloadclaims.MeshPeerWorkloadsEnv)
 }
 
 // observedLaunch is the container as a role lookup reads it.

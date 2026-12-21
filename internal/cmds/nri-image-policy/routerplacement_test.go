@@ -18,6 +18,7 @@ import (
 )
 
 func TestWorkerRouterEligibilityTransitions(t *testing.T) {
+	t.Parallel()
 	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "worker", UID: "node-1", Labels: map[string]string{routerEligibleLabel: "true", "keep": "value"}}, Spec: corev1.NodeSpec{Unschedulable: true, Taints: []corev1.Taint{{Key: "keep", Effect: corev1.TaintEffectNoSchedule}}}}
 	client := fake.NewClientset(node)
 	eligible, checkErr := false, errors.New("Trust Authority unavailable")
@@ -56,6 +57,7 @@ func TestWorkerRouterEligibilityTransitions(t *testing.T) {
 }
 
 func TestWorkerRouterRecoveryRetriesAfterExclusion(t *testing.T) {
+	t.Parallel()
 	client := fake.NewClientset(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "worker", UID: "node-1"}})
 	observer := testPlacement(client)
 	for range 2 {
@@ -83,6 +85,7 @@ func TestWorkerRouterRecoveryRetriesAfterExclusion(t *testing.T) {
 }
 
 func TestWorkerRouterRecoveryScope(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		change func(*corev1.Pod)
@@ -118,6 +121,7 @@ func TestWorkerRouterRecoveryScope(t *testing.T) {
 }
 
 func TestWorkerRouterRecoveryRequiresKnownMismatchAndAcknowledgedExclusion(t *testing.T) {
+	t.Parallel()
 	for _, failure := range []string{"startup unknown", "exclusion conflict", "node replaced"} {
 		t.Run(failure, func(t *testing.T) {
 			node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "worker", UID: "node-1", Labels: map[string]string{routerEligibleLabel: "true"}}}
@@ -157,6 +161,7 @@ func testPlacement(client *fake.Clientset) *workerRouterPlacement {
 }
 
 func TestWorkerRouterRechecksNodeAfterEvidence(t *testing.T) {
+	t.Parallel()
 	for _, replacement := range []bool{false, true} {
 		node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "worker", UID: "node-1"}}
 		pod := strandedRouter()
@@ -188,6 +193,7 @@ func TestWorkerRouterRechecksNodeAfterEvidence(t *testing.T) {
 }
 
 func TestWorkerRouterRetriesFailedExclusionWhenCheckIsUnknown(t *testing.T) {
+	t.Parallel()
 	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "worker", UID: "node-1", Labels: map[string]string{routerEligibleLabel: "true"}}}
 	pod := strandedRouter()
 	client := fake.NewClientset(node, pod)

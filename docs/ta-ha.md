@@ -128,7 +128,7 @@ Entry types:
 |---|---|---|
 | `genesis` | endpoints, one member key per slot, operator keys, the mesh CA public key, the accepted builds | an operator key of the launch file |
 | `policy` | a whole canonical allowlist | an operator key |
-| `routes` | the route manifest in the router's envelope | an operator key |
+| `routes` | the route manifest in the router's envelope | an operator key; the envelope's token, an operator key of the launch file (below) |
 | `accepted` | the whole set of accepted Trust Authority builds (pin + version); every pin binds the one launch file | an operator key |
 | `operator-keys` | the new writer keys | a current operator key |
 | `member` | slot → member key | a current member key (written by a giver at handoff) or an operator key |
@@ -145,6 +145,10 @@ Notes on the rules:
 - A measured Pod launch key is no node or operator authority ([armTLS](armtls.md)). A replica checks this against the Pod launch keys of its own launch file, which every accepted build shares.
   - A `nodes` or `operator-keys` entry naming one is refused when submitted, and a replica whose chain's node images name one certifies no node.
   - A replica refuses a genesis, a handoff, and a chain from the store or a peer, in which the operator keys name one after any entry, even when a later entry removes that key. See [Failures](#failures).
+- A submitted `routes` entry passes the checks of `PUT /routes`, and its envelope verifies as a router verifies it: the token is signed by one of the launch file's operator keys, the ones `/operator-keys` serves routers, and binds the manifest bytes (no expiry is checked). A replica refuses one that fails with HTTP 422 (`verify route write token: …`). A chain read from the store or a peer is not checked again.
+  - `c8s routes` signs the entry and its token with the one `--operator-key`, so publish routes with a key that is both a writer of the chain and named by the launch file. A writer named only by `c8s ta ha genesis --operator-keys` or by an `operator-keys` entry can write every other entry, but not routes: routers would refuse its token.
+  - A cluster installed with `c8s install --operator-keys` has its routers verify under that bundle instead of `/operator-keys` ([operator guide](operator.md)). Include every launch-file operator key in it, or leave it out; otherwise a replica can take a routes entry those routers refuse.
+  - A routes entry taken before this check stays in the chain. If routers refuse its token, they keep their previous manifest until it goes stale. Recover with `c8s routes put` of a manifest above its revision, signed with a launch-file `--operator-key`: `add` and `rm` first verify the stored manifest, and fail on this one.
 - There is no log key. A head is vouched for by the replica that serves it over attested TLS.
 - Gossip is signed with member keys.
 
@@ -161,10 +165,10 @@ genesis is not checked against the store, which a replica may not hold yet.
 
 ### Public chain and mesh CA evidence
 
-The router serves its Trust Authority's mesh CA evidence with no
-authentication, and its chain too when route publication is on
-(`--publish-routes`; the worker chart and node image turn it on, the cloud
-chart's `router.routePublication.enabled` defaults off). The chain names the
+When route publication is on (`--publish-routes`; the worker chart and node
+image turn it on, the cloud chart's `router.routePublication.enabled` defaults
+off), the router serves its Trust Authority's chain and mesh CA evidence with no
+authentication. The chain names the
 allowlist, the route manifest, the node pins, the replica endpoints and the
 paths and sealed-value hashes of operator secrets, so publishing the routes
 makes all of them public.

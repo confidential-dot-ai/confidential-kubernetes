@@ -83,10 +83,12 @@ func (i linuxStorageInspector) inspect(source string, seen map[string]bool) allo
 	return allowlist.MountUnknown
 }
 
-// isC8sVerityDevice accepts a read-only cryptsetup verity mapping with a C8s
-// name. It relies on only volumed (internal/cmds/volumed) creating such names
-// in the guest. volumed builds each from the root hash in the blob a pod
-// presents, so a match shows the mount is verified, not against which hash.
+// isC8sVerityDevice accepts a read-only verity mapping with a C8s name. It
+// relies on only volumed (internal/cmds/volumed) creating such names in the
+// guest. volumed builds each from the root hash in the blob a pod presents, so a
+// match shows the mount is verified, not against which hash; the hash is in the
+// UUID for the pod to check. volumed creates the mapping with a C8S-VERITY- UUID;
+// one opened by an earlier volumed through veritysetup carries CRYPT-VERITY-.
 // The mounted device must itself be that mapping: a mapping stacked on it could
 // be writable, so isC8sVerityDevice does not look below the device it is given.
 func isC8sVerityDevice(device string) bool {
@@ -94,7 +96,8 @@ func isC8sVerityDevice(device string) bool {
 	if err != nil {
 		return false
 	}
-	return strings.HasPrefix(readTrim(filepath.Join(resolved, "dm/uuid")), "CRYPT-VERITY-") &&
+	uuid := readTrim(filepath.Join(resolved, "dm/uuid"))
+	return (strings.HasPrefix(uuid, "C8S-VERITY-") || strings.HasPrefix(uuid, "CRYPT-VERITY-")) &&
 		strings.HasPrefix(readTrim(filepath.Join(resolved, "dm/name")), "c8s-verity-") &&
 		readTrim(filepath.Join(resolved, "ro")) == "1"
 }
@@ -317,4 +320,80 @@ func unescapeMountInfo(s string) string {
 		s = strings.ReplaceAll(s, `\`+code, string(rune(value)))
 	}
 	return s
+}
+
+// mountInfoOrigins reads origins from a mountinfo file.
+type mountInfoOrigins string
+
+func newMountOriginInspector() mountOriginInspector {
+	return mountInfoOrigins("/proc/self/mountinfo")
+}
+
+func (m mountInfoOrigins) Origin(path string) (mountOrigin, bool) {
+	path = filepath.Clean(path)
+	if fi, err := os.Lstat(path); err != nil || fi.Mode()&os.ModeSymlink != 0 {
+		return mountOrigin{}, false
+	}
+	parent, err := filepath.EvalSymlinks(filepath.Dir(path))
+	if err != nil {
+		return mountOrigin{}, false
+	}
+	return originOf(string(m), filepath.Join(parent, filepath.Base(path)))
+}
+
+func (m mountInfoOrigins) VolumeOrigins(volumes, volume string) []mountOrigin {
+	var dirs []string
+	for _, plugin := range subpathPlugins {
+		dirs = append(dirs, filepath.Join(volumes, plugin, volume))
+	}
+	// The kubelet stages a CSI volume claimed through a PVC under the name of
+	// its PV, which the pod spec does not carry.
+	if entries, err := os.ReadDir(filepath.Join(volumes, csiPlugin)); err == nil {
+		for _, entry := range entries {
+			dirs = append(dirs, filepath.Join(volumes, csiPlugin, entry.Name(), "mount"))
+		}
+	}
+	var out []mountOrigin
+	for _, dir := range dirs {
+		if origin, ok := m.Origin(dir); ok {
+			out = append(out, origin)
+		}
+	}
+	return out
+}
+
+// originOf returns the origin of path through the most specific mount in
+// mountInfo containing it. A later line wins a tie, as a mount stacked on the
+// same mountpoint hides the earlier one. A bind whose source was deleted has
+// no origin.
+func originOf(mountInfo, path string) (mountOrigin, bool) {
+	f, err := os.Open(mountInfo)
+	if err != nil {
+		return mountOrigin{}, false
+	}
+	defer f.Close()
+	var mountpoint string
+	var origin mountOrigin
+	found := false
+	s := bufio.NewScanner(f)
+	for s.Scan() {
+		fields := strings.Fields(s.Text())
+		if len(fields) < 5 {
+			return mountOrigin{}, false
+		}
+		candidate := unescapeMountInfo(fields[4])
+		if path != candidate && !strings.HasPrefix(path, strings.TrimSuffix(candidate, "/")+"/") {
+			continue
+		}
+		if found && len(candidate) < len(mountpoint) {
+			continue
+		}
+		mountpoint, found = candidate, true
+		origin = mountOrigin{device: fields[2], root: unescapeMountInfo(fields[3])}
+	}
+	if s.Err() != nil || !found || !strings.HasPrefix(origin.root, "/") || strings.HasSuffix(origin.root, "//deleted") {
+		return mountOrigin{}, false
+	}
+	origin.root = filepath.Join(origin.root, strings.TrimPrefix(path, mountpoint))
+	return origin, true
 }

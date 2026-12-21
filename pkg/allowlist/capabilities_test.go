@@ -33,6 +33,7 @@ func mustCanonicalJSON(t *testing.T, doc []byte) []byte {
 }
 
 func TestCapabilitiesAreCanonicalAndOmittedWhenEmpty(t *testing.T) {
+	t.Parallel()
 	want := `"capabilities":["BPF","SYSLOG","SYS_PTRACE"]`
 	if got := mustCanonicalJSON(t, capabilitiesDocument(`,"capabilities":["SYS_PTRACE","SYSLOG","BPF"]`)); !strings.Contains(string(got), want) {
 		t.Fatalf("canonical = %s, want it to carry %s", got, want)
@@ -46,6 +47,7 @@ func TestCapabilitiesAreCanonicalAndOmittedWhenEmpty(t *testing.T) {
 
 // Containers of one digest differing only in what they declare sort in one order.
 func TestCapabilitiesOrderContainersSharingADigest(t *testing.T) {
+	t.Parallel()
 	container := func(name string) string {
 		return fmt.Sprintf(`{"digest":%q,"command":{"policy":"exact","argv":["/app"]},"args":{"policy":"deny"},"mounts":{"policy":"deny"},"env":{"policy":"deny"},"capabilities":[%q]}`, capabilityDigest, name)
 	}
@@ -62,6 +64,7 @@ func TestCapabilitiesOrderContainersSharingADigest(t *testing.T) {
 // A write is refused unless every capability is declarable and declared once;
 // a served document drops them instead.
 func TestCapabilitiesRefuseWhatNoEntryDeclares(t *testing.T) {
+	t.Parallel()
 	// What does not decode is one empty name, whatever made it undecodable.
 	const notANameList = "capabilities is not a list of capability names"
 	type refusal struct{ caps, want string }
@@ -105,6 +108,7 @@ func TestCapabilitiesRefuseWhatNoEntryDeclares(t *testing.T) {
 
 // A strict parse refuses unpinned capabilities; a served one drops them.
 func TestCapabilitiesRequireAPinnedLaunch(t *testing.T) {
+	t.Parallel()
 	for name, container := range map[string]string{
 		"command any":       `{"digest":%q,"command":{"policy":"any"},"args":{"policy":"deny"},"mounts":{"policy":"deny"},"env":{"policy":"deny"},"capabilities":["SYS_PTRACE"]}`,
 		"args any":          `{"digest":%q,"command":{"policy":"exact","argv":["/app"]},"args":{"policy":"any"},"mounts":{"policy":"deny"},"env":{"policy":"deny"},"capabilities":["SYS_PTRACE"]}`,
@@ -137,6 +141,7 @@ func TestCapabilitiesRequireAPinnedLaunch(t *testing.T) {
 
 // A declaration adds to the set a container holds anyway.
 func TestTheDefaultSetIsNotDeclarable(t *testing.T) {
+	t.Parallel()
 	for _, name := range DefaultCapabilities {
 		if slices.Contains(declarableCapabilities, name) {
 			t.Errorf("%s is both held by default and declarable", name)
@@ -148,6 +153,7 @@ func TestTheDefaultSetIsNotDeclarable(t *testing.T) {
 // the pod's packet rules or take a platform role's identity, plus any name
 // neither list holds.
 func TestUndeclarableCapability(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{
 		"NET_ADMIN",
 		"NET_RAW",
@@ -172,6 +178,7 @@ func TestUndeclarableCapability(t *testing.T) {
 // The record the runtime wrapper reads is what each declaration admitting a
 // launch declares for it.
 func TestDeclaredCapabilities(t *testing.T) {
+	t.Parallel()
 	al, err := ParseJSON([]byte(`{"schema":"c8s.allowlist/v1","workloads":{` +
 		`"w":` + capabilitiesEntry(`,"capabilities":["SYS_PTRACE"]`) + `,` +
 		`"b":` + capabilitiesEntry(`,"capabilities":["BPF"]`) + `}}`))
@@ -198,6 +205,7 @@ func TestDeclaredCapabilities(t *testing.T) {
 
 // One declaration must declare every capability asked for and admit the launch.
 func TestGrantsCapabilities(t *testing.T) {
+	t.Parallel()
 	open := fmt.Sprintf(`{"containers":[{"digest":%q,"command":{"policy":"any"},"args":{"policy":"any"},"mounts":{"policy":"any"}}]}`, capabilityDigest)
 	index := func(t *testing.T, workloads string) *Index {
 		t.Helper()

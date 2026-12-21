@@ -20,10 +20,11 @@ import (
 // challengeBase, finalize signing with the test CA. JWS signatures are not
 // verified; payloads are decoded only.
 type fakeACME struct {
-	t             *testing.T
-	ca            *testCA
-	challengeBase string // base URL serving /.well-known/acme-challenge/
-	srv           *httptest.Server
+	t                *testing.T
+	ca               *testCA
+	challengeBase    string        // base URL serving /.well-known/acme-challenge/
+	challengeTimeout time.Duration // defaults to 5s when zero
+	srv              *httptest.Server
 
 	// noHTTP01 makes every authorization offer only a dns-01 challenge;
 	// failNewOrder and failFinalize refuse those steps terminally (4xx —
@@ -152,11 +153,15 @@ func (f *fakeACME) handle(w http.ResponseWriter, r *http.Request) {
 		token := "token-" + id
 		// Validate over HTTP like a real CA (without holding the lock),
 		// retrying briefly while the challenge listener is still binding.
+		timeout := f.challengeTimeout
+		if timeout == 0 {
+			timeout = 5 * time.Second
+		}
 		f.mu.Unlock()
 		var resp *http.Response
 		var err error
 		var keyAuth []byte
-		for deadline := time.Now().Add(5 * time.Second); ; {
+		for deadline := time.Now().Add(timeout); ; {
 			resp, err = http.Get(f.challengeBase + challengePrefix + token)
 			if err == nil || time.Now().After(deadline) {
 				break

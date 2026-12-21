@@ -18,7 +18,9 @@ import (
 	"github.com/confidential-dot-ai/attestation-go/attestation/teetypes"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/cmdsutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/routing"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/server"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/armtls"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/overenc"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/types"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/workloadclaims"
 )
@@ -40,6 +42,10 @@ type config struct {
 	tunnelIOTimeout   time.Duration
 	establishRate     float64
 	establishBurst    int
+	sessionRate       float64
+	sessionBurst      int
+	clientRate        float64
+	clientBurst       int
 	relayPort         int
 	relayPeers        string
 
@@ -72,7 +78,7 @@ func NewCmd() *cobra.Command {
 	f.StringVar(&cfg.logLevel, "log-level", "info", "log level: debug, info, warn, error")
 	f.StringVar((*string)(&cfg.frontDoorMode), "front-door-mode", "", "REQUIRED: which credential terminates public TLS in front of this sidecar: ta (TEE-held mesh-issued serving key; attest-lb served), acme (TEE-held in-guest ACME serving key; attest-lb served), or webpki (host-visible Secret; attest-lb refused with external_tls)")
 	f.StringVar(&cfg.servingCertFile, "serving-cert-file", "", "path to the LB serving-leaf PEM (the cert nginx presents). In acme front-door mode, GET /.well-known/c8s/attest-lb binds report_data to this exact leaf DER and refuses it outside its validity window; ta mode binds the mesh identity leaf and ignores this file. Re-read per request to follow renewal.")
-	f.StringVar(&cfg.expectedWorkload, "expected-workload", "", "gate /readyz on the mesh identity leaf carrying a matched-workload stamp with this exact name; empty keeps /readyz unconditionally 200")
+	f.StringVar(&cfg.expectedWorkload, "expected-workload", "", "gate /readyz, attest-pq and attest-lb on the mesh identity leaf carrying a matched-workload stamp with this exact name; empty keeps /readyz unconditionally 200 and permits an unstamped leaf")
 	f.StringVar(&cfg.measuredPolicies, "measured-policies-file", "", "the node's journal of allowlist policies extended into TDX RTMR[3]; attest-pq and attest-lb bundles carry it as measured_policies. Empty omits the list")
 	f.StringVar(&cfg.attestationAPIURL, "attestation-api-url", "", "attestation-api URL (production evidence source)")
 	f.StringVar(&cfg.platform, "platform", "", "REQUIRED: TEE platform: snp|az-snp|az-tdx|tdx")
@@ -83,12 +89,41 @@ func NewCmd() *cobra.Command {
 	f.DurationVar(&cfg.tunnelIOTimeout, "tunnel-io-timeout", defaultTunnelIOTimeout, "how long a tunnel upload, or its sealed response download, may make no progress")
 	f.Float64Var(&cfg.establishRate, "establish-rate", defaultEstablishRate, "attest-pq and attest-lb requests per second each client address may make")
 	f.IntVar(&cfg.establishBurst, "establish-burst", defaultEstablishBurst, "attest-pq and attest-lb requests a client address may make at once before --establish-rate applies")
+	f.Float64Var(&cfg.sessionRate, "session-rate", defaultSessionRate, "authenticated tunnel requests per second one attest-pq session may make; also sizes the session's replay window")
+	f.IntVar(&cfg.sessionBurst, "session-burst", defaultSessionBurst, "authenticated tunnel requests one session may make at once before --session-rate applies")
+	f.Float64Var(&cfg.clientRate, "client-rate", defaultClientRate, "tunnel, route publication and chain requests per second each client address may make, across its sessions and router key requests; also sizes the router key's replay window")
+	f.IntVar(&cfg.clientBurst, "client-burst", defaultClientBurst, "tunnel, route publication and chain requests a client address may make at once before --client-rate applies")
 	f.IntVar(&cfg.relayPort, "relay-port", 0, "port the relay listener answers other replicas on, on every pod address; a tunnel request for a session another replica issued is relayed to it. 0 turns relaying off")
 	f.StringVar(&cfg.relayPeers, "relay-peers", "", "HOST:PORT: a name that resolves to every replica's address, and the port their relay listeners answer on; required with --relay-port")
 	f.StringVar(&cfg.frontDoorModeFile, "front-door-mode-file", "", "file holding the front-door mode, read at start instead of --front-door-mode")
 	f.StringVar(&cfg.acmeServingCertFile, "acme-serving-cert-file", "", "serving-leaf PEM nginx presents in acme front-door mode; used instead of --serving-cert-file when --front-door-mode-file reads acme")
 	bindRoutingFlags(f, &cfg.routing)
 	return cmd
+}
+
+// checkRateFlags refuses a non-positive limit, a session limit whose
+// replay window would take more than its share of the replica's pool, and a
+// client limit under which one client could keep more than half the router
+// key's window.
+func checkRateFlags(cfg config) error {
+	if cfg.establishRate <= 0 || cfg.establishBurst <= 0 {
+		return errors.New("--establish-rate and --establish-burst must be positive")
+	}
+	if cfg.sessionRate <= 0 || cfg.sessionBurst <= 0 {
+		return errors.New("--session-rate and --session-burst must be positive")
+	}
+	if cfg.clientRate <= 0 || cfg.clientBurst <= 0 {
+		return errors.New("--client-rate and --client-burst must be positive")
+	}
+	if ids := cfg.sessionRate*overenc.ReplayWindowSeconds + float64(cfg.sessionBurst); ids > maxReplayIDsPerSession {
+		return fmt.Errorf("--session-rate and --session-burst admit %.0f requests in a %ds replay window, over the %d one session's window may hold",
+			ids, overenc.ReplayWindowSeconds, maxReplayIDsPerSession)
+	}
+	if ids := keyReplayIDsPerClient(rate.Limit(cfg.clientRate), cfg.clientBurst); !(ids <= maxKeyReplayIDsPerClient) { // also catches NaN
+		return fmt.Errorf("--client-rate and --client-burst let one client keep %.0f request IDs in the router key's window, over the %d one client may hold",
+			ids, maxKeyReplayIDsPerClient)
+	}
+	return nil
 }
 
 // loadFiles applies the launch-driven file inputs over their flags.
@@ -112,6 +147,7 @@ func loadFiles(cfg *config) error {
 // run serves until ctx is cancelled.
 func run(ctx context.Context, cfg config) error {
 	logger := newLogger(cfg.logLevel)
+	slog.SetDefault(logger)
 	if err := loadFiles(&cfg); err != nil {
 		return err
 	}
@@ -121,8 +157,8 @@ func run(ctx context.Context, cfg config) error {
 	if cfg.tunnelIOTimeout <= 0 {
 		return errors.New("--tunnel-io-timeout must be positive")
 	}
-	if cfg.establishRate <= 0 || cfg.establishBurst <= 0 {
-		return errors.New("--establish-rate and --establish-burst must be positive")
+	if err := checkRateFlags(cfg); err != nil {
+		return err
 	}
 	if err := checkRelayFlags(cfg); err != nil {
 		return err
@@ -173,6 +209,10 @@ func run(ctx context.Context, cfg config) error {
 		TunnelIOTimeout:      cfg.tunnelIOTimeout,
 		EstablishRate:        rate.Limit(cfg.establishRate),
 		EstablishBurst:       cfg.establishBurst,
+		SessionRate:          rate.Limit(cfg.sessionRate),
+		SessionBurst:         cfg.sessionBurst,
+		ClientRate:           rate.Limit(cfg.clientRate),
+		ClientBurst:          cfg.clientBurst,
 	}
 	if cfg.relayPort != 0 {
 		identity, err := memberCredentials()
@@ -192,6 +232,7 @@ func run(ctx context.Context, cfg config) error {
 		Addr:              addr,
 		Handler:           srv.Handler(),
 		ReadHeaderTimeout: cfg.readHeaderTimeout,
+		ErrorLog:          server.NewErrorLog(logger),
 	}
 
 	errc := make(chan error, 3)
@@ -200,7 +241,12 @@ func run(ctx context.Context, cfg config) error {
 	}
 	if cfg.relayPort != 0 {
 		relayAddr := ":" + strconv.Itoa(cfg.relayPort)
-		relaySrv := &http.Server{Addr: relayAddr, Handler: srv.RelayHandler(), ReadHeaderTimeout: cfg.readHeaderTimeout}
+		relaySrv := &http.Server{
+			Addr:              relayAddr,
+			Handler:           srv.RelayHandler(),
+			ReadHeaderTimeout: cfg.readHeaderTimeout,
+			ErrorLog:          server.NewErrorLog(logger),
+		}
 		logger.Info("relay listener listening", "addr", relayAddr, "peers", cfg.relayPeers)
 		go func() { errc <- srv.ServeRelay(ctx, relaySrv) }()
 	}

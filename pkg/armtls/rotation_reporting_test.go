@@ -38,6 +38,7 @@ func infoContains(l *countingLogger, substr string) bool {
 // A rotation that fails is the start of an outage: it has to reach the log
 // and arm a retry instead of hot-looping.
 func TestBackgroundProvisionReportsFailure(t *testing.T) {
+	t.Parallel()
 	logger := &countingLogger{}
 	state := &certState{
 		provider: errProvider{},
@@ -60,6 +61,7 @@ func TestBackgroundProvisionReportsFailure(t *testing.T) {
 // The successful counterpart: the new certificate is installed, readiness is
 // set, and the rotation is reported with the window it bought.
 func TestBackgroundProvisionReportsRotation(t *testing.T) {
+	t.Parallel()
 	logger := &countingLogger{}
 	fresh := generateSimpleCert(t)
 	state := &certState{
@@ -84,6 +86,7 @@ func TestBackgroundProvisionReportsRotation(t *testing.T) {
 // loop's job. Starting a second one would mean two concurrent provisioning
 // round-trips against the same certificate source.
 func TestRequestRotationDefersToTheRotationLoop(t *testing.T) {
+	t.Parallel()
 	provider := &issuingProvider{
 		cert: generateSimpleCert(t),
 		ttl:  time.Hour,
@@ -104,6 +107,7 @@ func TestRequestRotationDefersToTheRotationLoop(t *testing.T) {
 // A swap that fails must keep the working certificate and provider: the pod
 // stays ready on the credential it already has, and the failure is reported.
 func TestSwapProviderReportsFailureAndKeepsCertificate(t *testing.T) {
+	t.Parallel()
 	logger := &countingLogger{}
 	serving := generateSimpleCert(t)
 	old := &mockProvider{cert: serving, ttl: time.Hour}
@@ -132,6 +136,7 @@ func TestSwapProviderReportsFailureAndKeepsCertificate(t *testing.T) {
 // The successful counterpart: the new provider and its certificate take over
 // and the swap is reported.
 func TestSwapProviderReportsSuccess(t *testing.T) {
+	t.Parallel()
 	logger := &countingLogger{}
 	state := &certState{
 		provider:   &mockProvider{cert: generateSimpleCert(t), ttl: time.Hour},
@@ -155,6 +160,7 @@ func TestSwapProviderReportsSuccess(t *testing.T) {
 // A rotation that runs out of time is a failure of the certificate source: it
 // is reported and arms a retry.
 func TestRotationTimeoutIsReportedAsFailure(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		logger := &countingLogger{}
 		provider := newGatedProvider(nil, 0, nil)
@@ -178,6 +184,7 @@ func TestRotationTimeoutIsReportedAsFailure(t *testing.T) {
 // A rotation that fails after the certificate it was renewing was replaced
 // reports nothing and arms no retry: the replacement is the newer evidence.
 func TestStaleRotationFailureIsNotReported(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		logger := &countingLogger{}
 		failing := newGatedProvider(nil, 0, errors.New("provider unavailable"))
@@ -216,6 +223,7 @@ func TestStaleRotationFailureIsNotReported(t *testing.T) {
 // on it, did not fail at the certificate source: it is not logged and it does
 // not arm a retry.
 func TestWorkerShutdownIsNotARotationFailure(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name string
 		end  func(t *testing.T) (worker context.Context, endWorker func())
@@ -273,6 +281,7 @@ func TestWorkerShutdownIsNotARotationFailure(t *testing.T) {
 // A rotation that ran out of time is reported even when its owner stops it
 // before the report is made: the certificate source had already failed.
 func TestRotationTimeoutBeforeAStopIsReported(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		logger := &countingLogger{}
 		rotation, stop := context.WithCancel(t.Context())

@@ -70,6 +70,7 @@ func TestContainersWatchStopsOnAnInventoryWithoutTheRoute(t *testing.T) {
 // A guest has its pod-change channel, and a pod without workload claims has
 // no inventory to ask.
 func TestNoContainersWatchWithoutANodeInventory(t *testing.T) {
+	t.Parallel()
 	creds := publishedCredentials(t, newTestCA(t), time.Hour)
 	for name, cfg := range map[string]config{
 		"guest":              {RenewInterval: time.Hour, UnnamedRenewInterval: 30 * time.Second, guest: &GuestConfig{InstanceID: testInstanceID}},

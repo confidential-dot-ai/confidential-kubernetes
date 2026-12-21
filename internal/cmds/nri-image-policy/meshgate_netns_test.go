@@ -83,6 +83,9 @@ func sandboxPod(t *testing.T, namespace, name string) *api.PodSandbox {
 	return pod
 }
 
+// These tests stay serial: installing a ruleset switches network namespace,
+// which another test reading /proc/self/ns/net would see.
+
 // The ruleset is installed into the pod's own namespace only when the path the
 // runtime reports is proven to be that sandbox's: anything else would protect
 // a namespace that carries none of the pod's traffic.
@@ -278,6 +281,57 @@ func TestRecoverAProtectedPodInTheNamespace(t *testing.T) {
 	}
 	if err := after.verifyMember(unprotected.GetId()); err == nil || !strings.Contains(err.Error(), "before this enforcer connected") {
 		t.Fatalf("error = %v, want the pre-existing sandbox refusal", err)
+	}
+}
+
+// Recovery reads each container's peer requirement from its environment and
+// binds it to the endpoint's, whatever order the runtime lists them in.
+func TestRecoverPeerWorkloadRequirementInTheNamespace(t *testing.T) {
+	peerEnv := func(value string) []string {
+		if value == "" {
+			return nil
+		}
+		return []string{workloadclaims.MeshPeerWorkloadsEnv + "=" + value}
+	}
+	for _, tc := range []struct {
+		name               string
+		endpoint, app, aux string
+		legacy             bool
+		recovered          bool
+	}{
+		{name: "matching requirement", endpoint: "worker", app: "worker", aux: "worker", recovered: true},
+		{name: "unset container beside a pinned app", endpoint: "worker", app: "worker", aux: "", recovered: true},
+		{name: "unpinned endpoint and app", recovered: true},
+		{name: "endpoint missing the app's requirement", app: "worker"},
+		{name: "endpoint with another requirement", endpoint: "worker", app: "other"},
+		{name: "malformed app value", endpoint: "worker", app: "worker,worker"},
+		{name: "endpoint not known to enforce peers", endpoint: "worker", app: "worker", legacy: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pod := sandboxPod(t, "default", "pod")
+			if err := verifierGate().protect(pod); err != nil {
+				t.Fatalf("protect: %v", err)
+			}
+			mesh := gateCtr("c8s-mesh", testMeshUID)
+			mesh.Env = peerEnv(tc.endpoint)
+			app := gateCtr("app", testWorkloadUID)
+			app.Env = peerEnv(tc.app)
+			aux := gateCtr("aux", testWorkloadUID)
+			aux.Env = peerEnv(tc.aux)
+			meshLaunch := gatedContainer{role: allowlist.RoleMesh, digest: digestOther, argv: []string{"/app/c8s", "armtls-mesh"}, enforcesPeers: !tc.legacy}
+			after := verifierGate()
+			err := after.recoverPod(pod, []recoveredContainer{
+				{ctr: app, running: true},
+				{ctr: aux, running: true},
+				{ctr: mesh, launch: meshLaunch, running: true},
+			}, recoveredExits{})
+			if (err == nil) != tc.recovered {
+				t.Fatalf("recoverPod = %v, want recovered %v", err, tc.recovered)
+			}
+			if err := after.verifyMember(pod.GetId()); (err == nil) != tc.recovered {
+				t.Fatalf("verifyMember = %v, want recovered %v", err, tc.recovered)
+			}
+		})
 	}
 }
 

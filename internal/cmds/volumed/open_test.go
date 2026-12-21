@@ -379,6 +379,7 @@ func volumeKey() []byte {
 }
 
 func TestOpenRunsTheStepsInOrder(t *testing.T) {
+	t.Parallel()
 	ops := newOps()
 	o := testOpener(t, ops)
 	if err := o.Open(t.Context(), testRequest(t)); err != nil {
@@ -405,6 +406,7 @@ func TestOpenRunsTheStepsInOrder(t *testing.T) {
 // Every step that completed must be undone when a later one fails, or the
 // device-mapper targets are left holding the key with no owner.
 func TestOpenUnwindsEveryCompletedStepOnFailure(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ failOn, wantSeq string }{
 		{"CryptOpen", "CryptOpen"},
 		{"VerityOpen", "CryptOpen,VerityOpen,CryptClose"},
@@ -432,6 +434,7 @@ func TestOpenUnwindsEveryCompletedStepOnFailure(t *testing.T) {
 // A volume's stack is the crypt mapping unless it is unencrypted, then the
 // verity mapping unless it is mutable.
 func TestAVolumesLayersAreItsCryptMappingThenItsVerityMapping(t *testing.T) {
+	t.Parallel()
 	crypt := mapperName(cryptKind, testPodUID, "weights")
 	verity := mapperName(verityKind, testPodUID, "weights")
 	for _, tc := range []struct {
@@ -472,6 +475,7 @@ func TestAVolumesLayersAreItsCryptMappingThenItsVerityMapping(t *testing.T) {
 
 // closeLayers tries every layer, top first, and reports the base layer's close.
 func TestClosingLayersGoesTopFirstAndReportsWhetherTheBaseClosed(t *testing.T) {
+	t.Parallel()
 	stack := []layer{
 		cryptMapping{name: mapperName(cryptKind, testPodUID, "weights")},
 		verityMapping{name: mapperName(verityKind, testPodUID, "weights")},
@@ -511,6 +515,7 @@ func TestClosingLayersGoesTopFirstAndReportsWhetherTheBaseClosed(t *testing.T) {
 // kubelet restarts a native sidecar for the pod's life, so it re-sends its
 // request; an identical one must not open a second mapping.
 func TestOpenIsIdempotentForAnIdenticalRequest(t *testing.T) {
+	t.Parallel()
 	ops := newOps()
 	o := testOpener(t, ops)
 	req := testRequest(t)
@@ -533,6 +538,7 @@ func TestOpenIsIdempotentForAnIdenticalRequest(t *testing.T) {
 // host-written annotation, so any pod reaching the socket would be handed the
 // plaintext once one entitled pod had opened it.
 func TestOpenRefusesAWrongKeyForAnOpenVolume(t *testing.T) {
+	t.Parallel()
 	ops := newOps()
 	o := testOpener(t, ops)
 	if err := o.Open(t.Context(), testRequest(t)); err != nil {
@@ -567,6 +573,7 @@ func testMutableRequest(t *testing.T) Request {
 // A mutable volume mounts the crypt device itself, writable ext4 — there is no
 // verity layer to open.
 func TestOpenMutableMountsTheCryptDeviceWritable(t *testing.T) {
+	t.Parallel()
 	ops := newOps()
 	o := testOpener(t, ops)
 	if err := o.Open(t.Context(), testMutableRequest(t)); err != nil {
@@ -589,6 +596,7 @@ func TestOpenMutableMountsTheCryptDeviceWritable(t *testing.T) {
 
 // Close on a mutable mount must not touch a verity layer that never existed.
 func TestCloseMutableSkipsVerity(t *testing.T) {
+	t.Parallel()
 	ops := newOps()
 	o := testOpener(t, ops)
 	req := testMutableRequest(t)
@@ -607,6 +615,7 @@ func TestCloseMutableSkipsVerity(t *testing.T) {
 // The mode is part of the commitment: the same key presented in the other mode
 // is a different volume, not a repeat request.
 func TestOpenRefusesAModeFlipOnAnOpenVolume(t *testing.T) {
+	t.Parallel()
 	ops := newOps()
 	o := testOpener(t, ops)
 	if err := o.Open(t.Context(), testRequest(t)); err != nil {
@@ -649,6 +658,7 @@ func conflictTree(t *testing.T) (root, otherUID string) {
 // mutable, one device backs one mount. This is the double-mount a rolling
 // update of a single-device workload would otherwise hit.
 func TestMutableOpenIsExclusivePerDevice(t *testing.T) {
+	t.Parallel()
 	root, otherUID := conflictTree(t)
 	ops := newOps()
 	o := &Opener{Ops: ops, Targets: KubeletTargets{Root: root}}
@@ -686,6 +696,7 @@ func TestMutableOpenIsExclusivePerDevice(t *testing.T) {
 // The mirror image: a device held mutable refuses every later open, whichever
 // mode the later one asks for.
 func TestImmutableOpenRefusesAMutableHolderOfTheSameDevice(t *testing.T) {
+	t.Parallel()
 	root, otherUID := conflictTree(t)
 	ops := newOps()
 	o := &Opener{Ops: ops, Targets: KubeletTargets{Root: root}}
@@ -702,6 +713,7 @@ func TestImmutableOpenRefusesAMutableHolderOfTheSameDevice(t *testing.T) {
 
 // Read-only mounts of one device share it as they always have.
 func TestImmutableOpensShareADevice(t *testing.T) {
+	t.Parallel()
 	root, otherUID := conflictTree(t)
 	ops := newOps()
 	o := &Opener{Ops: ops, Targets: KubeletTargets{Root: root}}
@@ -722,6 +734,7 @@ func TestImmutableOpensShareADevice(t *testing.T) {
 // Exclusivity is per device, not per daemon: two mutable volumes on distinct
 // devices open side by side.
 func TestMutableOpensOnDistinctDevicesCoexist(t *testing.T) {
+	t.Parallel()
 	root, _ := conflictTree(t)
 	ops := newOps()
 	o := &Opener{Ops: ops, Targets: KubeletTargets{Root: root}}
@@ -743,6 +756,7 @@ func TestMutableOpensOnDistinctDevicesCoexist(t *testing.T) {
 
 // Closing one volume leaves the pod's other volumes open.
 func TestClosingOneVolumeLeavesThePodsOtherVolumesOpen(t *testing.T) {
+	t.Parallel()
 	root, _ := conflictTree(t)
 	ops := newOps()
 	o := &Opener{
@@ -786,6 +800,7 @@ func isMounted(o *Opener, ops *fakeOps, req Request) bool {
 // An open in flight holds its device from before its first privileged step, so
 // an open arriving meanwhile is judged as it would be against a landed mount.
 func TestAnOpenInFlightHoldsItsDevice(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name     string
 		inFlight func(*testing.T) Request
@@ -845,6 +860,7 @@ func TestAnOpenInFlightHoldsItsDevice(t *testing.T) {
 // The device stays held while an open that will not land unwinds: its mapping
 // is on the device until the unwind has closed it.
 func TestAnOpenHoldsItsDeviceWhileItUnwinds(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name    string
 		arrange func(ops *fakeOps, o *Opener, cancel context.CancelFunc)
@@ -905,6 +921,7 @@ func TestAnOpenHoldsItsDeviceWhileItUnwinds(t *testing.T) {
 // Each open in flight holds the device for itself: one that fails does not
 // release it for another that is still building its mapping.
 func TestAFailedOpenLeavesTheDeviceHeldByAnotherOpenInFlight(t *testing.T) {
+	t.Parallel()
 	root, otherUID := conflictTree(t)
 	ops := newOps()
 	o := &Opener{Ops: ops, Targets: KubeletTargets{Root: root}}
@@ -937,6 +954,7 @@ func TestAFailedOpenLeavesTheDeviceHeldByAnotherOpenInFlight(t *testing.T) {
 // The root hash is half the commitment: same key, different integrity anchor is
 // a different volume.
 func TestOpenRefusesADifferentRootHashForAnOpenVolume(t *testing.T) {
+	t.Parallel()
 	ops := newOps()
 	o := testOpener(t, ops)
 	req := testRequest(t)
@@ -959,6 +977,7 @@ func TestOpenRefusesADifferentRootHashForAnOpenVolume(t *testing.T) {
 }
 
 func TestOpenCapsLiveMounts(t *testing.T) {
+	t.Parallel()
 	ops := newOps()
 	o := testOpener(t, ops)
 	o.MaxMounts = 1
@@ -977,6 +996,7 @@ func TestOpenCapsLiveMounts(t *testing.T) {
 // Opens in flight count against the cap, so opens that run together cannot
 // pass it all at once.
 func TestOpensInFlightCountAgainstTheCap(t *testing.T) {
+	t.Parallel()
 	root, otherUID := conflictTree(t)
 	ops := newOps()
 	o := &Opener{Ops: ops, Targets: KubeletTargets{Root: root}, MaxMounts: 1}
@@ -999,6 +1019,7 @@ func TestOpensInFlightCountAgainstTheCap(t *testing.T) {
 
 // A volume being closed holds its slot until the close ends.
 func TestAVolumeBeingClosedCountsAgainstTheCap(t *testing.T) {
+	t.Parallel()
 	root, otherUID := conflictTree(t)
 	ops := newOps()
 	o := &Opener{Ops: ops, Targets: KubeletTargets{Root: root}, MaxMounts: 1}
@@ -1028,6 +1049,7 @@ func TestAVolumeBeingClosedCountsAgainstTheCap(t *testing.T) {
 // The answer to an open of a held volume does not depend on the cap, and a
 // node at its cap says so before it looks at the device.
 func TestOpenJudgesARepeatThenTheCapThenTheDevice(t *testing.T) {
+	t.Parallel()
 	root, otherUID := conflictTree(t)
 	o := &Opener{Ops: newOps(), Targets: KubeletTargets{Root: root}, MaxMounts: 1}
 	req := testMutableRequest(t)
@@ -1066,6 +1088,7 @@ func TestOpenJudgesARepeatThenTheCapThenTheDevice(t *testing.T) {
 }
 
 func TestCloseTearsDownInReverse(t *testing.T) {
+	t.Parallel()
 	ops := newOps()
 	o := testOpener(t, ops)
 	req := testRequest(t)
@@ -1088,6 +1111,7 @@ func TestCloseTearsDownInReverse(t *testing.T) {
 // Teardown races kubelet removing the pod directory, so closing something
 // already gone is not an error.
 func TestCloseIsIdempotent(t *testing.T) {
+	t.Parallel()
 	ops := newOps()
 	o := testOpener(t, ops)
 	req := testRequest(t)
@@ -1106,6 +1130,7 @@ func TestCloseIsIdempotent(t *testing.T) {
 // tried: they are what holds the key. The kernel refuses them while the
 // filesystem is mounted, so the volume stays held for the next close.
 func TestTeardownContinuesPastAFailedUnmount(t *testing.T) {
+	t.Parallel()
 	ops := newOps()
 	o := testOpener(t, ops)
 	req := testRequest(t)
@@ -1130,6 +1155,7 @@ func TestTeardownContinuesPastAFailedUnmount(t *testing.T) {
 }
 
 func TestClosePodTearsDownEveryVolumeItHolds(t *testing.T) {
+	t.Parallel()
 	ops := newOps()
 	root, base := kubeletTree(t)
 	for _, n := range []string{"weights", "datasets"} {
@@ -1161,6 +1187,7 @@ func TestClosePodTearsDownEveryVolumeItHolds(t *testing.T) {
 }
 
 func TestOpenRejectsMalformedRequests(t *testing.T) {
+	t.Parallel()
 	ops := newOps()
 	o := testOpener(t, ops)
 
@@ -1190,6 +1217,7 @@ func TestOpenRejectsMalformedRequests(t *testing.T) {
 // Two pods opening the same volume get their own mappings, so one pod's
 // teardown cannot remove the other's.
 func TestMapperNamesAreScopedPerPod(t *testing.T) {
+	t.Parallel()
 	a := mapperName("crypt", testPodUID, "weights")
 	b := mapperName("crypt", "99999999-8888-7777-6666-555555555555", "weights")
 	if a == b {
@@ -1201,6 +1229,7 @@ func TestMapperNamesAreScopedPerPod(t *testing.T) {
 }
 
 func TestCommitmentCoversKeyModeAndRootHash(t *testing.T) {
+	t.Parallel()
 	key := volumeKey()
 	withHash := func(h string) volume.Blob {
 		b, err := volume.NewBlob("weights", key, volume.Verity{
@@ -1229,6 +1258,7 @@ func TestCommitmentCoversKeyModeAndRootHash(t *testing.T) {
 }
 
 func TestZeroClearsTheBuffer(t *testing.T) {
+	t.Parallel()
 	b := []byte{1, 2, 3}
 	zero(b)
 	for i, v := range b {
@@ -1244,6 +1274,7 @@ func TestZeroClearsTheBuffer(t *testing.T) {
 // every retry fails with "Device <name> already exists", which is terminal:
 // the fetcher retries for its whole budget and the pod never gets its volume.
 func TestOpenUnwindsAfterTheCallerContextIsCancelled(t *testing.T) {
+	t.Parallel()
 	ops := newOps()
 	ops.honorCtx = true
 	ops.failOn = "VerityOpen"
@@ -1266,6 +1297,7 @@ func TestOpenUnwindsAfterTheCallerContextIsCancelled(t *testing.T) {
 // mappings no record covers. Nothing else on a node reaps them, and until they
 // go they hold the backing disk open.
 func TestAdoptClosesAMappingNoRecordCovers(t *testing.T) {
+	t.Parallel()
 	ops := newOps()
 	ops.cryptOpen["c8s-crypt-podA-weights"] = true
 	ops.verityOpen["c8s-verity-podA-weights"] = true
@@ -1304,6 +1336,7 @@ func TestAdoptClosesAMappingNoRecordCovers(t *testing.T) {
 // The kernel has the last word: a mapping something still has mounted refuses
 // to close, so a workload's volume is not pulled out from under it.
 func TestAdoptReportsAMappingThatRefusesToClose(t *testing.T) {
+	t.Parallel()
 	ops := newOps()
 	ops.cryptOpen["c8s-crypt-podA-weights"] = true
 	ops.verityOpen["c8s-verity-podA-weights"] = true
@@ -1325,6 +1358,7 @@ func TestAdoptReportsAMappingThatRefusesToClose(t *testing.T) {
 // Closing by name prefix keeps it to volumes this platform opened; the node's
 // other device-mapper targets are not ours to close.
 func TestAdoptTouchesOnlyC8sMappings(t *testing.T) {
+	t.Parallel()
 	ops := newOps()
 	ops.cryptOpen["luks-tenant-disk"] = true
 	ops.verityOpen["c8s-verity-podA-weights"] = true
@@ -1358,6 +1392,7 @@ func mustAdopt(t *testing.T, o *Opener, live PodLiveness) Reconciliation {
 // The kernel keeps a volume mounted while volumed restarts, so the new volumed
 // must keep it and tear it down when its pod goes — the pod is still using it.
 func TestAdoptKeepsARecordedVolumeWhosePodIsStillThere(t *testing.T) {
+	t.Parallel()
 	ops := newOps()
 	first := testOpener(t, ops)
 	first.Records = newRecords()
@@ -1393,6 +1428,7 @@ func TestAdoptKeepsARecordedVolumeWhosePodIsStillThere(t *testing.T) {
 // keeps its volume, and the reaper closes it by its own rule: once it has found
 // the pod gone at ConfirmGone sweeps in a row.
 func TestAdoptKeepsAVolumeWhosePodHasGoneUntilTheReaperConfirmsThePodGone(t *testing.T) {
+	t.Parallel()
 	ops := newOps()
 	first := testOpener(t, ops)
 	first.Records = newRecords()
@@ -1424,6 +1460,7 @@ func TestAdoptKeepsAVolumeWhosePodHasGoneUntilTheReaperConfirmsThePodGone(t *tes
 // A startup reading that a pod is gone may be wrong, so Adopt leaves the pod's
 // volume mounted and its mappings open; only the reaper decides the pod is gone.
 func TestAdoptDoesNotUnmountTheVolumeOfAPodThatReadsGone(t *testing.T) {
+	t.Parallel()
 	ops := newOps()
 	first := testOpener(t, ops)
 	first.Records = newRecords()
@@ -1445,6 +1482,7 @@ func TestAdoptDoesNotUnmountTheVolumeOfAPodThatReadsGone(t *testing.T) {
 // A record whose mapping is gone — the node rebooted under it — is a record of
 // nothing.
 func TestAdoptRemovesARecordNoMappingCovers(t *testing.T) {
+	t.Parallel()
 	recs := newRecords()
 	if err := recs.Put(testRecord()); err != nil {
 		t.Fatal(err)
@@ -1463,6 +1501,7 @@ func TestAdoptRemovesARecordNoMappingCovers(t *testing.T) {
 // A record file copied inside the state directory records its volume twice.
 // The volume is still held once, so closing it tears its mapping down once.
 func TestAdoptHoldsOnceAVolumeRecordedTwice(t *testing.T) {
+	t.Parallel()
 	ops := newOps()
 	first := testOpener(t, ops)
 	recs := FileRecords{Dir: t.TempDir()}
@@ -1503,6 +1542,7 @@ func TestAdoptHoldsOnceAVolumeRecordedTwice(t *testing.T) {
 // A pod whose liveness cannot be answered is left alone, because a volume torn
 // down under a running workload does not come back; the reaper asks again.
 func TestAdoptKeepsAVolumeWhosePodLivenessIsUnknown(t *testing.T) {
+	t.Parallel()
 	ops := newOps()
 	first := testOpener(t, ops)
 	first.Records = newRecords()
@@ -1520,6 +1560,7 @@ func TestAdoptKeepsAVolumeWhosePodLivenessIsUnknown(t *testing.T) {
 // An adopted mapping is held with everything the open knew, so the checks that
 // guard a second open still apply to it.
 func TestAdoptedVolumeStillGuardsItsDevice(t *testing.T) {
+	t.Parallel()
 	ops := newOps()
 	root, base := kubeletTree(t)
 	for _, name := range []string{"weights", "cache"} {
@@ -1572,6 +1613,7 @@ func wrongKeyFor(t *testing.T, req Request) Request {
 // A record is written before the caller is told the volume is open, and removed
 // once it is closed.
 func TestOpenRecordsTheMountAndCloseForgetsIt(t *testing.T) {
+	t.Parallel()
 	ops := newOps()
 	recs := newRecords()
 	o := testOpener(t, ops)
@@ -1605,6 +1647,7 @@ func TestOpenRecordsTheMountAndCloseForgetsIt(t *testing.T) {
 // A mapping that refuses to close keeps its record: it still holds the key and
 // the device, so the next volumed must find it rather than close it blind.
 func TestCloseKeepsTheRecordOfAMappingThatRefusesToClose(t *testing.T) {
+	t.Parallel()
 	ops := newOps()
 	ops.failOn = "CryptClose"
 	recs := newRecords()
@@ -1626,6 +1669,7 @@ func TestCloseKeepsTheRecordOfAMappingThatRefusesToClose(t *testing.T) {
 // An unrecorded volume is one the next volumed closes under its pod, so an open
 // that cannot be recorded fails and unwinds instead.
 func TestOpenFailsWhenTheMountCannotBeRecorded(t *testing.T) {
+	t.Parallel()
 	ops := newOps()
 	recs := newRecords()
 	recs.putErr = errors.New("state directory is read-only")
@@ -1646,6 +1690,7 @@ func TestOpenFailsWhenTheMountCannotBeRecorded(t *testing.T) {
 // Without its records volumed cannot tell whose a volume is, so it does not
 // start, and leaves every volume as it found it.
 func TestAdoptFailsAndTouchesNothingWhenTheRecordsAreUnreadable(t *testing.T) {
+	t.Parallel()
 	ops := newOps()
 	first := testOpener(t, ops)
 	first.Records = newRecords()
@@ -1670,6 +1715,7 @@ func TestAdoptFailsAndTouchesNothingWhenTheRecordsAreUnreadable(t *testing.T) {
 // Without the node's mappings volumed cannot tell which volumes are open, so it
 // does not start, and leaves every volume and record as it found them.
 func TestAdoptFailsAndTouchesNothingWhenTheMappingsCannotBeListed(t *testing.T) {
+	t.Parallel()
 	ops := newOps()
 	first := testOpener(t, ops)
 	recs := newRecords()
@@ -1695,6 +1741,7 @@ func TestAdoptFailsAndTouchesNothingWhenTheMappingsCannotBeListed(t *testing.T) 
 // A start that could not read the records leaves them, so the start after it
 // holds the volume with its commitment and the pod's repeated open succeeds.
 func TestThePodsRepeatedOpenSucceedsAfterAStartThatCouldNotReadTheRecords(t *testing.T) {
+	t.Parallel()
 	ops := newOps()
 	first := testOpener(t, ops)
 	recs := newRecords()
@@ -1720,6 +1767,7 @@ func TestThePodsRepeatedOpenSucceedsAfterAStartThatCouldNotReadTheRecords(t *tes
 // the mapping must not land — it would outlive the pod with only the reaper
 // behind it.
 func TestOpenDoesNotLandForACancelledCaller(t *testing.T) {
+	t.Parallel()
 	ops := newOps()
 	o := testOpener(t, ops)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -1748,6 +1796,7 @@ func closeFromWithinTheOpen(o *Opener, podUID string) int {
 // A close that arrives while the volume's open is in flight stops that open:
 // the open tears down what it built and does not publish the volume.
 func TestACloseDuringAnOpenStopsTheOpen(t *testing.T) {
+	t.Parallel()
 	ops := newOps()
 	o := testOpener(t, ops)
 	recs := newRecords()
@@ -1795,6 +1844,7 @@ func waitForAStoppedOpen(t *testing.T, o *Opener) {
 // The close is answered only once the open it stopped has ended, so nothing of
 // the pod is mounted when the kubelet starts to clean up after it.
 func TestACloseWaitsForTheOpenItStoppedToEnd(t *testing.T) {
+	t.Parallel()
 	ops := newOps()
 	o := testOpener(t, ops)
 	req := testMutableRequest(t)
@@ -1831,6 +1881,7 @@ func TestACloseWaitsForTheOpenItStoppedToEnd(t *testing.T) {
 // A close can also arrive while the open is still finishing an earlier stuck
 // close of the volume. The open then does not go on to open the volume afresh.
 func TestACloseDuringTheRetryOfAStuckCloseStopsTheOpen(t *testing.T) {
+	t.Parallel()
 	ops := newOps()
 	o := testOpener(t, ops)
 	req := testRequest(t)
@@ -1855,6 +1906,7 @@ func TestACloseDuringTheRetryOfAStuckCloseStopsTheOpen(t *testing.T) {
 // An open that its pod closed meanwhile, and whose mapping refuses to close,
 // leaves the volume held as stuck for the next close.
 func TestAnOpenWhosePodClosedItMeanwhileKeepsAMappingThatRefusesAsStuck(t *testing.T) {
+	t.Parallel()
 	ops := newOps()
 	o := testOpener(t, ops)
 	req := testMutableRequest(t)
@@ -1882,6 +1934,7 @@ func TestAnOpenWhosePodClosedItMeanwhileKeepsAMappingThatRefusesAsStuck(t *testi
 
 // A close of one pod does not stop another pod's open in flight.
 func TestACloseOfAnotherPodLetsAnOpenInFlightLand(t *testing.T) {
+	t.Parallel()
 	root, otherUID := conflictTree(t)
 	ops := newOps()
 	o := &Opener{Ops: ops, Targets: KubeletTargets{Root: root}}
@@ -1904,6 +1957,7 @@ func TestACloseOfAnotherPodLetsAnOpenInFlightLand(t *testing.T) {
 // A mapping that refuses to close keeps its record, so the device stays marked
 // in use and the next close retries the teardown.
 func TestCloseKeepsTheRecordOfAStuckMapping(t *testing.T) {
+	t.Parallel()
 	ops := newOps()
 	o := testOpener(t, ops)
 	if err := o.Open(context.Background(), testRequest(t)); err != nil {
@@ -1930,6 +1984,7 @@ func TestCloseKeepsTheRecordOfAStuckMapping(t *testing.T) {
 // A mapping that refuses to close still has the device, so it refuses a
 // conflicting open, and its pod stays listed for the reaper to retry.
 func TestAMappingThatRefusesToCloseStillHoldsItsDevice(t *testing.T) {
+	t.Parallel()
 	root, otherUID := conflictTree(t)
 	ops := newOps()
 	o := &Opener{Ops: ops, Targets: KubeletTargets{Root: root}}
@@ -1956,6 +2011,7 @@ func TestAMappingThatRefusesToCloseStillHoldsItsDevice(t *testing.T) {
 // removed it, and keeps it when the teardown fails, so a conflicting open
 // arriving meanwhile is refused.
 func TestAVolumeBeingClosedStillHoldsItsDevice(t *testing.T) {
+	t.Parallel()
 	root, otherUID := conflictTree(t)
 	ops := newOps()
 	o := &Opener{Ops: ops, Targets: KubeletTargets{Root: root}}
@@ -1989,6 +2045,7 @@ func TestAVolumeBeingClosedStillHoldsItsDevice(t *testing.T) {
 // the mapping names and the mount point, so the open is refused until the close
 // has finished. Then it opens the volume afresh, with its own record.
 func TestAnOpenOfAVolumeBeingClosedIsRefusedUntilTheCloseEnds(t *testing.T) {
+	t.Parallel()
 	ops := newOps()
 	recs := newRecords()
 	o := testOpener(t, ops)
@@ -2037,6 +2094,7 @@ func leaveStuck(t *testing.T, ops *fakeOps, o *Opener, req Request) {
 // A volume whose close failed is not open: its mount point went with the
 // unmount. The next open of it finishes the close, then opens it afresh.
 func TestAnOpenFinishesAStuckCloseAndOpensTheVolumeAfresh(t *testing.T) {
+	t.Parallel()
 	ops := newOps()
 	recs := newRecords()
 	o := testOpener(t, ops)
@@ -2058,6 +2116,7 @@ func TestAnOpenFinishesAStuckCloseAndOpensTheVolumeAfresh(t *testing.T) {
 // While the mapping still refuses to close, an open of its volume fails, and no
 // second mapping is built on it.
 func TestAnOpenOfAVolumeWhoseCloseStillFailsIsRefused(t *testing.T) {
+	t.Parallel()
 	ops := newOps()
 	o := testOpener(t, ops)
 	req := testRequest(t)
@@ -2079,6 +2138,7 @@ func TestAnOpenOfAVolumeWhoseCloseStillFailsIsRefused(t *testing.T) {
 // The pod may finish a stuck close whatever key it presents, as it may post a
 // close without one. The volume then opens under the key presented.
 func TestAnotherKeyFinishesAStuckCloseAndOpensUnderThatKey(t *testing.T) {
+	t.Parallel()
 	ops := newOps()
 	o := testOpener(t, ops)
 	req := testRequest(t)
@@ -2100,6 +2160,7 @@ func TestAnotherKeyFinishesAStuckCloseAndOpensUnderThatKey(t *testing.T) {
 // mapping refuses, the volume stays held as stuck: it keeps its device, its pod
 // stays listed for the reaper, and the next close of it finishes the job.
 func TestAnOpenThatCannotUnwindKeepsItsMappingStuck(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name    string
 		arrange func(ops *fakeOps, recs *fakeRecords, cancel context.CancelFunc)
@@ -2164,6 +2225,7 @@ func TestAnOpenThatCannotUnwindKeepsItsMappingStuck(t *testing.T) {
 // too, the mapping stays held as stuck, and the next open finishes the close
 // and opens the volume.
 func TestAFailedOpenThatCannotUndoKeepsItsMappingForTheNextOpen(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name      string
 		request   func(*testing.T) Request
@@ -2229,6 +2291,7 @@ func TestAFailedOpenThatCannotUndoKeepsItsMappingForTheNextOpen(t *testing.T) {
 // A mapping left under the volume's name, which this volumed has no mount for,
 // fails the open that finds it. That open closes it, so the next one succeeds.
 func TestAFailedOpenClosesAMappingLeftUnderItsName(t *testing.T) {
+	t.Parallel()
 	ops := newOps()
 	o := testOpener(t, ops)
 	req := testRequest(t)
@@ -2248,6 +2311,7 @@ func TestAFailedOpenClosesAMappingLeftUnderItsName(t *testing.T) {
 // The kernel has the last word on a close: a mapping it no longer has is
 // closed, though its close reported a failure.
 func TestACloseThatFailsAfterItsMappingWentIsClosed(t *testing.T) {
+	t.Parallel()
 	ops := newOps()
 	recs := newRecords()
 	o := testOpener(t, ops)
@@ -2268,6 +2332,7 @@ func TestACloseThatFailsAfterItsMappingWentIsClosed(t *testing.T) {
 
 // A mapping the kernel cannot be asked about is not taken to be gone.
 func TestACloseThatFailsStaysStuckWhenTheKernelCannotBeAsked(t *testing.T) {
+	t.Parallel()
 	ops := newOps()
 	o := testOpener(t, ops)
 	req := testMutableRequest(t)
@@ -2289,6 +2354,7 @@ func TestACloseThatFailsStaysStuckWhenTheKernelCannotBeAsked(t *testing.T) {
 // volumed adopts its record. It is held as stuck, so an open of it finishes
 // the close and mounts it again.
 func TestAdoptHoldsAsStuckARecordedVolumeThatIsNoLongerMounted(t *testing.T) {
+	t.Parallel()
 	ops := newOps()
 	first := testOpener(t, ops)
 	first.Records = newRecords()
@@ -2309,6 +2375,7 @@ func TestAdoptHoldsAsStuckARecordedVolumeThatIsNoLongerMounted(t *testing.T) {
 // A target that cannot be looked at is not taken to be unmounted: the volume
 // may be one a workload is using, and an open would then tear it down.
 func TestAdoptKeepsAsOpenARecordedVolumeItCannotLookAt(t *testing.T) {
+	t.Parallel()
 	ops := newOps()
 	first := testOpener(t, ops)
 	first.Records = newRecords()
@@ -2347,6 +2414,7 @@ var podIsThere = livenessFor{live: map[string]bool{testPodUID: true}}
 // it. volumed holds it for its pod all the same: it keeps its device, and it
 // goes when the pod closes it.
 func TestAdoptHoldsAMountedVolumeWhoseRecordIsLost(t *testing.T) {
+	t.Parallel()
 	root, otherUID := conflictTree(t)
 	ops := newOps()
 	first := &Opener{Ops: ops, Targets: KubeletTargets{Root: root}}
@@ -2379,6 +2447,7 @@ func TestAdoptHoldsAMountedVolumeWhoseRecordIsLost(t *testing.T) {
 // The kernel says what kind of volume a mapping carries: its layers, and
 // whether the layer on the device is writable.
 func TestAdoptRebuildsEachKindOfVolumeFromTheKernel(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name     string
 		request  func(*testing.T) Request
@@ -2410,6 +2479,7 @@ func TestAdoptRebuildsEachKindOfVolumeFromTheKernel(t *testing.T) {
 // repeated open presents the key the volume was opened with. It refuses, and
 // leaves the volume to the workload.
 func TestAnOpenOfAVolumeRebuiltWithoutItsRecordIsRefused(t *testing.T) {
+	t.Parallel()
 	ops := newOps()
 	req := testRequest(t)
 	restarted := openAndLoseTheRecord(t, ops, testOpener(t, ops), req)
@@ -2441,6 +2511,7 @@ func unmountBehindVolumed(ops *fakeOps, o *Opener, req Request, source string) s
 // path, is no open volume. It is held as stuck, and the pod's next open
 // finishes its close.
 func TestAVolumeRebuiltUnmountedIsClosedByItsPodsNextOpen(t *testing.T) {
+	t.Parallel()
 	ops := newOps()
 	req := testRequest(t)
 	restarted := openAndLoseTheRecord(t, ops, testOpener(t, ops), req)
@@ -2462,6 +2533,7 @@ func TestAVolumeRebuiltUnmountedIsClosedByItsPodsNextOpen(t *testing.T) {
 // What is mounted at the pod's path is unmounted only when it is the rebuilt
 // volume's own filesystem.
 func TestClosingARebuiltVolumeUnmountsNothingElse(t *testing.T) {
+	t.Parallel()
 	ops := newOps()
 	req := testRequest(t)
 	restarted := openAndLoseTheRecord(t, ops, testOpener(t, ops), req)
@@ -2481,6 +2553,7 @@ func TestClosingARebuiltVolumeUnmountsNothingElse(t *testing.T) {
 // A pod path that only sits on the volume's filesystem is no mount of it, so
 // the rebuilt volume is not held as open: the pod's next open retries its close.
 func TestARebuiltVolumeIsNotOpenAtAPathThatOnlySitsOnItsFilesystem(t *testing.T) {
+	t.Parallel()
 	ops := newOps()
 	req := testRequest(t)
 	restarted := openAndLoseTheRecord(t, ops, testOpener(t, ops), req)
@@ -2502,6 +2575,7 @@ func TestARebuiltVolumeIsNotOpenAtAPathThatOnlySitsOnItsFilesystem(t *testing.T)
 // A pod's volume is held whatever its stack looks like, so its pod or the
 // reaper can close it.
 func TestAdoptHoldsAStackItCannotMakeSenseOf(t *testing.T) {
+	t.Parallel()
 	crypt := mapperName(cryptKind, testPodUID, "weights")
 	verity := mapperName(verityKind, testPodUID, "weights")
 	tests := []struct {
@@ -2573,6 +2647,7 @@ func TestAdoptHoldsAStackItCannotMakeSenseOf(t *testing.T) {
 // The record was not written for those layers, so its commitment is withheld
 // and the pod's repeated open is refused.
 func TestAdoptTakesAStrayMappingOfAVolumesNameIntoTheVolumeWithoutItsCommitment(t *testing.T) {
+	t.Parallel()
 	ops := newOps()
 	first := testOpener(t, ops)
 	first.Records = newRecords()
@@ -2598,6 +2673,7 @@ func TestAdoptTakesAStrayMappingOfAVolumesNameIntoTheVolumeWithoutItsCommitment(
 // One volume's cgroup path serves for all of its pod's, so a volume rebuilt
 // without the path does not leave the pod to be searched for.
 func TestPodsGivesTheCgroupPathAnyOfAPodsVolumesHas(t *testing.T) {
+	t.Parallel()
 	root, _ := conflictTree(t)
 	ops := newOps()
 	first := &Opener{Ops: ops, Targets: KubeletTargets{Root: root}}
@@ -2620,6 +2696,7 @@ func TestPodsGivesTheCgroupPathAnyOfAPodsVolumesHas(t *testing.T) {
 // together. Only one may run the teardown: the second would remove a mapping
 // name the kernel no longer has, or one a later open has republished.
 func TestConcurrentClosesTearDownOnce(t *testing.T) {
+	t.Parallel()
 	ops := newOps()
 	o := testOpener(t, ops)
 	o.Records = newRecords()
@@ -2649,6 +2726,7 @@ func TestConcurrentClosesTearDownOnce(t *testing.T) {
 // The same, in the order that is hardest on the second closer: it arrives
 // while the first is mid-teardown, and finds no volume to close or count.
 func TestACloseDuringATeardownClosesNothing(t *testing.T) {
+	t.Parallel()
 	ops := newOps()
 	o := testOpener(t, ops)
 	req := testRequest(t)
@@ -2677,6 +2755,7 @@ func TestACloseDuringATeardownClosesNothing(t *testing.T) {
 // Opener.mounts holds a volume from the start of its open to the end of its
 // close, so once nothing is in flight it holds the held volumes and no others.
 func TestMountsHoldsOnlyHeldVolumesOnceNothingIsInFlight(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name string
 		run  func(t *testing.T, ops *fakeOps, o *Opener)
@@ -2759,6 +2838,7 @@ func TestMountsHoldsOnlyHeldVolumesOnceNothingIsInFlight(t *testing.T) {
 // in flight together, the later is refused before any privileged step and
 // leaves the earlier one's intact.
 func TestTheLaterOfTwoOpensInFlightOfOneVolumeLeavesTheEarlierIntact(t *testing.T) {
+	t.Parallel()
 	ops := newOps()
 	recs := newRecords()
 	o := testOpener(t, ops)
@@ -2792,6 +2872,7 @@ func TestTheLaterOfTwoOpensInFlightOfOneVolumeLeavesTheEarlierIntact(t *testing.
 }
 
 func TestOpenRejectsAnotherVolumeBlob(t *testing.T) {
+	t.Parallel()
 	for _, mutable := range []bool{false, true} {
 		for _, alreadyOpen := range []bool{false, true} {
 			t.Run(fmt.Sprintf("mutable=%t/open=%t", mutable, alreadyOpen), func(t *testing.T) {
@@ -2831,6 +2912,7 @@ func testUnencryptedRequest(t *testing.T) Request {
 }
 
 func TestOpenUnencryptedStacksVerityOnTheDevice(t *testing.T) {
+	t.Parallel()
 	ops := newOps()
 	o := testOpener(t, ops)
 	req := testUnencryptedRequest(t)
@@ -2857,6 +2939,7 @@ func TestOpenUnencryptedStacksVerityOnTheDevice(t *testing.T) {
 }
 
 func TestOpenUnencryptedUnwindsEveryCompletedStepOnFailure(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ failOn, wantSeq string }{
 		{"VerityOpen", "VerityOpen"},
 		{"MountRO", "VerityOpen,MountRO,VerityClose"},
@@ -2879,6 +2962,7 @@ func TestOpenUnencryptedUnwindsEveryCompletedStepOnFailure(t *testing.T) {
 // The verity mapping holds an unencrypted volume's device, so it is what a
 // close must confirm gone before the record goes.
 func TestCloseKeepsAnUnencryptedVolumeWhoseVerityRefusesToClose(t *testing.T) {
+	t.Parallel()
 	ops := newOps()
 	o := testOpener(t, ops)
 	o.Records = newRecords()
@@ -2895,6 +2979,7 @@ func TestCloseKeepsAnUnencryptedVolumeWhoseVerityRefusesToClose(t *testing.T) {
 // An encrypted and an unencrypted blob of one root hash are different volumes:
 // a pod holding one is not handed the other.
 func TestOpenRefusesAnEncryptionFlipOnAnOpenVolume(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name          string
 		first, second func(*testing.T) Request
@@ -2913,6 +2998,7 @@ func TestOpenRefusesAnEncryptionFlipOnAnOpenVolume(t *testing.T) {
 }
 
 func TestUnencryptedOpensShareADevice(t *testing.T) {
+	t.Parallel()
 	root, otherUID := conflictTree(t)
 	ops := newOps()
 	o := &Opener{Ops: ops, Targets: KubeletTargets{Root: root}}
@@ -2933,6 +3019,7 @@ func TestUnencryptedOpensShareADevice(t *testing.T) {
 // A restarted volumed keeps an unencrypted volume whose pod is still there,
 // and closes it once the pod goes.
 func TestAdoptKeepsAnUnencryptedVolumeWhosePodIsStillThere(t *testing.T) {
+	t.Parallel()
 	ops := newOps()
 	o := testOpener(t, ops)
 	o.Records = newRecords()
@@ -2955,6 +3042,7 @@ func TestAdoptKeepsAnUnencryptedVolumeWhosePodIsStillThere(t *testing.T) {
 }
 
 func TestVolumeOfReadsBackWhatMapperNameWrote(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []string{cryptKind, verityKind} {
 		podUID, name, ok := volumeOf(mapperName(kind, testPodUID, "weights-v2"))
 		if !ok || podUID != testPodUID || name != "weights-v2" {
@@ -2992,6 +3080,7 @@ func openerWithAStaleRecord(t *testing.T, ops *fakeOps) (*Opener, *fakeRecords) 
 // A record of a volume the pod has no mount of is stale, so an open removes it
 // before it maps anything its commitment could be read against.
 func TestAnOpenRemovesAStaleRecordBeforeItBuilds(t *testing.T) {
+	t.Parallel()
 	ops := newOps()
 	o, recs := openerWithAStaleRecord(t, ops)
 	staleAtFirstStep := true
@@ -3008,6 +3097,7 @@ func TestAnOpenRemovesAStaleRecordBeforeItBuilds(t *testing.T) {
 }
 
 func TestAnOpenThatCannotRemoveAStaleRecordBuildsNothing(t *testing.T) {
+	t.Parallel()
 	ops := newOps()
 	o, recs := openerWithAStaleRecord(t, ops)
 	recs.removeErr = errors.New("the state directory is unwritable")

@@ -51,6 +51,7 @@ func startRecord(t *testing.T, dir, containerID string) []string {
 // Validation holds every container to the start check, fs-verity bind or not;
 // only a start check that completed for a live runtime call releases it.
 func TestStartRecordFollowsTheStartCheck(t *testing.T) {
+	t.Parallel()
 	expired, cancel := context.WithCancel(context.Background())
 	cancel()
 	for _, tc := range []struct {
@@ -91,6 +92,7 @@ func TestStartRecordFollowsTheStartCheck(t *testing.T) {
 
 // A create validation refuses leaves no record behind.
 func TestRefusedCreateLeavesNoStartRecord(t *testing.T) {
+	t.Parallel()
 	p, dir, pod, _ := startRecordPlugin(t)
 	denied := makeCtrWithImageArgs(pod.Id, "denied", "registry/repo@"+pushDigestB, []string{"/bin/other"})
 	denied.Id = strings.Repeat("f", 64)
@@ -105,6 +107,7 @@ func TestRefusedCreateLeavesNoStartRecord(t *testing.T) {
 // A create that fails after validation leaves no record: the runtime undoes it
 // with a stop and a removal of the created container.
 func TestUndoneCreateLeavesNoStartRecord(t *testing.T) {
+	t.Parallel()
 	p, dir, pod, app := startRecordPlugin(t)
 	app.State = api.ContainerState_CONTAINER_CREATED
 	if _, err := p.StopContainer(t.Context(), pod, app); err != nil {
@@ -122,6 +125,7 @@ func TestUndoneCreateLeavesNoStartRecord(t *testing.T) {
 // it abandoned, whose stop fails, stays there for KillRevoked, since the
 // runtime may have started it.
 func TestRefusedStartTracking(t *testing.T) {
+	t.Parallel()
 	expired, cancel := context.WithCancel(context.Background())
 	cancel()
 	for _, tc := range []struct {
@@ -222,6 +226,7 @@ func TestPodAbandonedStartLeavesNoGrant(t *testing.T) {
 // and nothing else in the directory: not a record others could have written,
 // and no entry but a regular file.
 func TestSynchronizeSweepsStartRecords(t *testing.T) {
+	t.Parallel()
 	p, dir, pod, created := startRecordPlugin(t)
 	created.State = api.ContainerState_CONTAINER_CREATED
 	released := makeCtrWithImageArgs(pod.Id, "released", "registry/repo@"+pushDigestB, []string{"/bin/app"})
@@ -298,6 +303,7 @@ const leftUnchecked = "leaving a running container that started without a comple
 // Synchronize stops a running container whose start record no start check
 // released, under checkExisting's gates, and leaves every other container.
 func TestSynchronizeStopsUncheckedRunning(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		state   api.ContainerState
@@ -373,6 +379,7 @@ func TestSynchronizeStopsUncheckedRunning(t *testing.T) {
 // the plugin stops it at once, under checkExisting's gates. A stop that fails
 // leaves it marked for every recheck.
 func TestAbandonedStartIsStopped(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		policy   func(*policyConfig)
@@ -418,6 +425,7 @@ func TestAbandonedStartIsStopped(t *testing.T) {
 // A start the runtime abandoned keeps its record unreleased, so the plugin
 // that registers next stops the container if this one could not.
 func TestAbandonedStartIsStoppedAtNextSynchronize(t *testing.T) {
+	t.Parallel()
 	p, dir, pod, app := startRecordPlugin(t)
 	recordingStops(p, true)
 	expired, cancel := context.WithCancel(t.Context())
@@ -440,6 +448,7 @@ func TestAbandonedStartIsStoppedAtNextSynchronize(t *testing.T) {
 // A stop Synchronize could not deliver is retried at the next recheck, though
 // the allowlist admits the container.
 func TestUncheckedStopIsRetried(t *testing.T) {
+	t.Parallel()
 	p, _, pod, app := startRecordPlugin(t)
 	app.State = api.ContainerState_CONTAINER_RUNNING
 	stopped := recordingStops(p, true)
@@ -469,6 +478,7 @@ func failingStops(p *plugin, failures int) *[]string {
 // policy change, until one is delivered or the runtime reports the container
 // stopped.
 func TestUncheckedStopIsRetriedOnTimer(t *testing.T) {
+	t.Parallel()
 	const interval = time.Minute
 	for _, tc := range []struct {
 		name     string
@@ -518,6 +528,7 @@ func TestUncheckedStopIsRetriedOnTimer(t *testing.T) {
 // The retry stops only a container marked unchecked, and only under the gates
 // of its first stop.
 func TestStopUncheckedAgainGates(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		policy   func(*policyConfig)
@@ -551,6 +562,7 @@ func TestStopUncheckedAgainGates(t *testing.T) {
 
 // Once the plugin's context ends, the retry returns and stops nothing more.
 func TestUncheckedStopRetryEndsWithContext(t *testing.T) {
+	t.Parallel()
 	const interval = time.Minute
 	synctest.Test(t, func(t *testing.T) {
 		p, _, pod, app := startRecordPlugin(t)
@@ -584,6 +596,7 @@ func TestUncheckedStopRetryEndsWithContext(t *testing.T) {
 // The runtime drops the plugin with the start it abandoned, so Run returns
 // only once that start's stop is delivered.
 func TestRunWaitsForAbandonedStartStop(t *testing.T) {
+	t.Parallel()
 	p, _, pod, app := startRecordPlugin(t)
 	p.stub = &fakeStub{}
 	stopping, release := make(chan struct{}), make(chan struct{})
@@ -614,6 +627,7 @@ func TestRunWaitsForAbandonedStartStop(t *testing.T) {
 // start: the start check finds no record to release, and the wrapper refuses
 // a start with none.
 func TestSweptRecordRefusesTheStart(t *testing.T) {
+	t.Parallel()
 	p, dir, pod, app := startRecordPlugin(t)
 	if _, err := p.Synchronize(t.Context(), []*api.PodSandbox{pod}, nil); err != nil {
 		t.Fatalf("Synchronize without the container = %v", err)
@@ -637,6 +651,7 @@ func TestSweptRecordRefusesTheStart(t *testing.T) {
 // predecessor wrote, releases it at the start check, and the start goes
 // through.
 func TestRestartedPluginReleasesTheStart(t *testing.T) {
+	t.Parallel()
 	_, dir, pod, app := startRecordPlugin(t)
 	restarted, _ := newCachedPlugin(&config{Policy: enforcing, Allowlist: allowlistConfig{Pull: pullConfig{URL: "https://cds"}}}, workloadAllowlist(t, pushDigestA, pushDigestB, []string{"/bin/app"}))
 	restarted.SetReady()

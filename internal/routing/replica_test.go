@@ -12,6 +12,7 @@ import (
 // the router's own workload, whatever allowlist stamped it; an unstamped router
 // accepts no peer.
 func TestReplicaDialerAcceptsTheRouterWorkload(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name           string
 		routerLeaf     func(f *fixture) tls.Certificate
@@ -85,6 +86,7 @@ func TestReplicaDialerAcceptsTheRouterWorkload(t *testing.T) {
 // TestReplicaDialerSendsNothingFromAnUnstampedRouter: a mesh member at a
 // replica's address gets no request from a router whose leaf names no workload.
 func TestReplicaDialerSendsNothingFromAnUnstampedRouter(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	f.renew(t, issueLeaf(t, f.mesh, ""))
 	peer := startBackend(t, "peer", issueLeaf(t, f.mesh, "router"))
@@ -106,6 +108,7 @@ func TestReplicaDialerSendsNothingFromAnUnstampedRouter(t *testing.T) {
 // TestReplicaDialerParsesTheRouterLeaf: a router credential whose leaf is not
 // yet parsed still names the router's workload.
 func TestReplicaDialerParsesTheRouterLeaf(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	peer := startBackend(t, "peer", issueLeaf(t, f.mesh, "router"))
 	unparsed := func() (MeshCredential, error) {
@@ -129,6 +132,7 @@ func TestReplicaDialerParsesTheRouterLeaf(t *testing.T) {
 // TestReplicaDialerCarriesHTTP: an http.Transport speaks plain HTTP inside the
 // mesh connection the dialer returns.
 func TestReplicaDialerCarriesHTTP(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	peer := startBackend(t, "peer", issueLeaf(t, f.mesh, "router"))
 	client := &http.Client{Transport: &http.Transport{DialContext: ReplicaDialer(f.identity.Credential)}}

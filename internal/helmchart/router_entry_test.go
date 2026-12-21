@@ -297,8 +297,13 @@ func TestChartRouterEntryPresence(t *testing.T) {
 			if err != nil {
 				t.Fatalf("helm template: %v\n%s", err, out)
 			}
-			if got := routerEntryName(t, renderedSeed(t, out)) != ""; got != tc.want {
+			entry := routerEntryName(t, renderedSeed(t, out))
+			if got := entry != ""; got != tc.want {
 				t.Fatalf("router entry seeded = %v, want %v", got, tc.want)
+			}
+			attest := renderedDeploymentContainer(t, out, "c8s-router", "ta-attest")
+			if got := expectedWorkloadArg(attest); got != entry {
+				t.Errorf("ta-attest --expected-workload = %q, want %q", got, entry)
 			}
 			if tc.want {
 				assertRouterMatches(t, out)

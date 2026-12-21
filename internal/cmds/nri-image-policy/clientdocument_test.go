@@ -19,6 +19,7 @@ import (
 // The configuration carries the client document as standard base64 of a
 // bounded document; its digest is what the Pod claims report.
 func TestPodConfigClientDocument(t *testing.T) {
+	t.Parallel()
 	document := []byte("\x00client document")
 	var pod podConfig
 	if err := yaml.Unmarshal([]byte("client_document: "+base64.StdEncoding.EncodeToString(document)), &pod); err != nil {

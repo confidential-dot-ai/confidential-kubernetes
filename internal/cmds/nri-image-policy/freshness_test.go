@@ -29,6 +29,7 @@ func (c *movingClock) advance(d time.Duration) {
 // The limit a node takes from a reply is the certificate lifetime it reports,
 // never above the cap, and the cap when the reply reports none.
 func TestFreshnessLimitFollowsTheReportedCertificateLifetime(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		reported time.Duration
@@ -51,6 +52,7 @@ func TestFreshnessLimitFollowsTheReportedCertificateLifetime(t *testing.T) {
 // A node is behind until its first fresh poll, within its limit after one,
 // and behind again once the limit passes without another.
 func TestFreshnessIsBehindBeforeTheFirstPollAndPastTheLimit(t *testing.T) {
+	t.Parallel()
 	clock := newMovingClock(time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC))
 	fresh := newFreshness(clock.now)
 
@@ -84,6 +86,7 @@ func TestFreshnessIsBehindBeforeTheFirstPollAndPastTheLimit(t *testing.T) {
 // A reply that names a document the node does not apply leaves it behind,
 // however many such replies arrive.
 func TestFreshnessStaleReplyDoesNotMoveTheFreshReading(t *testing.T) {
+	t.Parallel()
 	clock := newMovingClock(time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC))
 	fresh := newFreshness(clock.now)
 	fresh.replied(time.Hour, true)

@@ -106,6 +106,7 @@ func buildInto(t *testing.T, f *fakeTools) (Verity, string, []byte) {
 }
 
 func TestBuildProducesDecryptableConcatenation(t *testing.T) {
+	t.Parallel()
 	f := newFake()
 	v, out, key := buildInto(t, f)
 
@@ -143,6 +144,7 @@ func TestBuildProducesDecryptableConcatenation(t *testing.T) {
 // stream: sector indices are the XTS tweaks, and they run continuously across
 // the join when the device is read.
 func TestBuildEncryptsTreeAsContinuationOfData(t *testing.T) {
+	t.Parallel()
 	f := newFake()
 	_, out, key := buildInto(t, f)
 	ct, err := os.ReadFile(out)
@@ -161,6 +163,7 @@ func TestBuildEncryptsTreeAsContinuationOfData(t *testing.T) {
 }
 
 func TestBuildPassesNoSuperblockAndExplicitGeometry(t *testing.T) {
+	t.Parallel()
 	f := newFake()
 	buildInto(t, f)
 
@@ -184,6 +187,7 @@ func TestBuildPassesNoSuperblockAndExplicitGeometry(t *testing.T) {
 // Replacing an existing image would destroy a volume whose key is already in
 // the store, so the output is created O_EXCL.
 func TestBuildRefusesToOverwriteExistingImage(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	src := filepath.Join(dir, "src")
 	if err := os.MkdirAll(src, 0o755); err != nil {
@@ -199,6 +203,7 @@ func TestBuildRefusesToOverwriteExistingImage(t *testing.T) {
 }
 
 func TestBuildRejectsUnalignedErofsImage(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	src := filepath.Join(dir, "src")
 	if err := os.MkdirAll(src, 0o755); err != nil {
@@ -214,6 +219,7 @@ func TestBuildRejectsUnalignedErofsImage(t *testing.T) {
 }
 
 func TestBuildRejectsMissingSource(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	if _, err := Build(t.Context(), BuildConfig{
 		Source: filepath.Join(dir, "nope"), Out: filepath.Join(dir, "v.img"), Key: testKey(), Run: newFake().run,
@@ -223,6 +229,7 @@ func TestBuildRejectsMissingSource(t *testing.T) {
 }
 
 func TestParseRootHash(t *testing.T) {
+	t.Parallel()
 	good := hex.EncodeToString(mustSum("x"))
 	got, err := parseRootHash([]byte("Root hash:\t" + strings.ToUpper(good) + "\n"))
 	if err != nil {
@@ -247,6 +254,7 @@ func mustSum(s string) []byte {
 }
 
 func TestBuildRejectsFileAsSource(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	src := filepath.Join(dir, "weights.bin")
 	if err := os.WriteFile(src, []byte("x"), 0o600); err != nil {
@@ -261,6 +269,7 @@ func TestBuildRejectsFileAsSource(t *testing.T) {
 }
 
 func TestBuildRejectsWrongKeyLength(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	src := filepath.Join(dir, "src")
 	if err := os.MkdirAll(src, 0o755); err != nil {
@@ -276,6 +285,7 @@ func TestBuildRejectsWrongKeyLength(t *testing.T) {
 // A work directory that cannot be created is reported before the build starts,
 // rather than surfacing as a confusing failure from mkfs.erofs.
 func TestBuildRejectsUnusableWorkDir(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	src := filepath.Join(dir, "src")
 	if err := os.MkdirAll(src, 0o755); err != nil {
@@ -294,6 +304,7 @@ func TestBuildRejectsUnusableWorkDir(t *testing.T) {
 }
 
 func TestBuildFailsWhenErofsFails(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	src := filepath.Join(dir, "src")
 	if err := os.MkdirAll(src, 0o755); err != nil {
@@ -320,6 +331,7 @@ func mkfsExt4Call(t *testing.T, f *fakeTools) string {
 }
 
 func TestBuildMutableProducesSizedDecryptableImage(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	out := filepath.Join(dir, "vol.img")
 	key := testKey()
@@ -368,6 +380,7 @@ func TestBuildMutableProducesSizedDecryptableImage(t *testing.T) {
 // A source with no size is sized from the tree, grown and rounded, and the
 // size actually built is handed back so the operator sees it.
 func TestBuildMutableInfersSizeFromSource(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	src := filepath.Join(dir, "src")
 	if err := os.MkdirAll(src, 0o755); err != nil {
@@ -397,6 +410,7 @@ func TestBuildMutableInfersSizeFromSource(t *testing.T) {
 // An explicit size is used as given (rounded up to a whole block), with the
 // source preloaded.
 func TestBuildMutableHonorsAnExplicitSize(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	src := filepath.Join(dir, "src")
 	if err := os.MkdirAll(src, 0o755); err != nil {
@@ -419,6 +433,7 @@ func TestBuildMutableHonorsAnExplicitSize(t *testing.T) {
 // root, so the build passes it as root_owner: a consumer that owns the seed
 // can then create files at the mount root.
 func TestBuildMutableGivesTheRootTheSourceOwner(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	src := filepath.Join(dir, "src")
 	if err := os.MkdirAll(src, 0o750); err != nil {
@@ -442,6 +457,7 @@ var debugfsOwnerRE = regexp.MustCompile(`User:\s+(\d+)\s+Group:\s+(\d+)`)
 // The same arguments with the real mkfs.ext4: the image root is owned by the
 // source directory's owner, and its entries keep their own owner.
 func TestExt4ArgsRootOwnerWithRealMkfs(t *testing.T) {
+	t.Parallel()
 	for _, tool := range []string{"mkfs.ext4", "debugfs"} {
 		if _, err := exec.LookPath(tool); err != nil {
 			t.Skipf("%s is not installed", tool)
@@ -489,6 +505,7 @@ func TestExt4ArgsRootOwnerWithRealMkfs(t *testing.T) {
 }
 
 func TestBuildMutableRejectsBadInvocations(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	f := newFake()
 
@@ -520,6 +537,7 @@ func TestBuildMutableRejectsBadInvocations(t *testing.T) {
 }
 
 func TestBuildMutableRefusesToOverwriteExistingImage(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	out := filepath.Join(dir, "vol.img")
 	if err := os.WriteFile(out, []byte("existing"), 0o600); err != nil {
@@ -533,6 +551,7 @@ func TestBuildMutableRefusesToOverwriteExistingImage(t *testing.T) {
 }
 
 func TestInferSize(t *testing.T) {
+	t.Parallel()
 	// A tiny tree gets the floor, grown nowhere.
 	if got := inferSize(100, 3); got != minMutableBytes {
 		t.Errorf("inferSize(100, 3) = %d, want the %d-byte floor", got, minMutableBytes)
@@ -547,6 +566,7 @@ func TestInferSize(t *testing.T) {
 }
 
 func TestInferInodes(t *testing.T) {
+	t.Parallel()
 	// Few entries on a large image: the default ratio suffices.
 	if got := inferInodes(1<<30, 10); got != 0 {
 		t.Errorf("inferInodes(1GiB, 10) = %d, want the default", got)
@@ -558,6 +578,7 @@ func TestInferInodes(t *testing.T) {
 }
 
 func TestBuildCleansPlaintextAndPreservesWorkDir(t *testing.T) {
+	t.Parallel()
 	for _, mutable := range []bool{false, true} {
 		for _, outcome := range []string{"success", "format failure", "missing image", "unaligned image"} {
 			t.Run(fmt.Sprintf("mutable=%t/%s", mutable, outcome), func(t *testing.T) {
@@ -618,6 +639,7 @@ func TestBuildCleansPlaintextAndPreservesWorkDir(t *testing.T) {
 }
 
 func TestBuildUnencryptedFormatsTheTreeInPlace(t *testing.T) {
+	t.Parallel()
 	f := newFake()
 	dir := t.TempDir()
 	src := filepath.Join(dir, "src")
@@ -655,6 +677,7 @@ func TestBuildUnencryptedFormatsTheTreeInPlace(t *testing.T) {
 // A failed build removes the image it created, so the same command can be run
 // again, and never removes one it did not create.
 func TestFailedBuildLeavesNoImage(t *testing.T) {
+	t.Parallel()
 	builds := map[string]struct {
 		failOn string
 		build  func(t *testing.T, out string, run Runner) error
@@ -699,6 +722,7 @@ func TestFailedBuildLeavesNoImage(t *testing.T) {
 // The opener reads the tree at hash_offset of the image itself, so the real
 // tools must produce a tree that verifies there and fails on a changed block.
 func TestBuildUnencryptedVerifiesWithRealTools(t *testing.T) {
+	t.Parallel()
 	for _, tool := range []string{"mkfs.erofs", "veritysetup"} {
 		if _, err := exec.LookPath(tool); err != nil {
 			t.Skipf("%s is not installed", tool)

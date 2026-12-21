@@ -65,6 +65,7 @@ func operatorKeyFile(t *testing.T, dir string) string {
 // A dry run builds the image and writes escrow but never reaches Trust Authority, so an
 // operator can produce an artifact offline.
 func TestRunCreateDryRunBuildsAndEscrowsWithoutTA(t *testing.T) {
+	t.Parallel()
 	f := newFlowFixture(t)
 	fake := newFake()
 	cfg := f.config(fake)
@@ -111,6 +112,7 @@ func TestRunCreateDryRunBuildsAndEscrowsWithoutTA(t *testing.T) {
 }
 
 func TestRunCreateStoresBlobAndPrintsGuidance(t *testing.T) {
+	t.Parallel()
 	f := newFlowFixture(t)
 	fake := newFake()
 
@@ -178,6 +180,7 @@ func TestRunCreateStoresBlobAndPrintsGuidance(t *testing.T) {
 
 // A Trust Authority refusal must not leave a half-finished volume looking successful.
 func TestRunCreateSurfacesTARefusal(t *testing.T) {
+	t.Parallel()
 	f := newFlowFixture(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusConflict)
@@ -199,6 +202,7 @@ func TestRunCreateSurfacesTARefusal(t *testing.T) {
 }
 
 func TestRunCreateRejectsBadFlagsBeforeBuilding(t *testing.T) {
+	t.Parallel()
 	f := newFlowFixture(t)
 	cfg := f.config(newFake())
 	cfg.name = ""
@@ -212,6 +216,7 @@ func TestRunCreateRejectsBadFlagsBeforeBuilding(t *testing.T) {
 }
 
 func TestExecRunnerPinsEnvAndWrapsFailure(t *testing.T) {
+	t.Parallel()
 	out, err := execRunner(context.Background(), "sh", "-c", "echo $SOURCE_DATE_EPOCH,$TZ")
 	if err != nil {
 		t.Fatalf("run: %v", err)
@@ -229,6 +234,7 @@ func TestExecRunnerPinsEnvAndWrapsFailure(t *testing.T) {
 // A mutable dry run builds the ext4 image, escrows a key-only blob, and never
 // reaches Trust Authority — the same escrow-then-store ordering the immutable path holds.
 func TestRunCreateMutableDryRunBuildsAndEscrows(t *testing.T) {
+	t.Parallel()
 	f := newFlowFixture(t)
 	fake := newFake()
 	cfg := f.config(fake)
@@ -283,6 +289,7 @@ func TestRunCreateMutableDryRunBuildsAndEscrows(t *testing.T) {
 // The mutable path must warn on the artifact itself: the operator is giving up
 // tamper detection by choosing it.
 func TestPrintResultWarnsThatMutableHasNoIntegrity(t *testing.T) {
+	t.Parallel()
 	var out bytes.Buffer
 	printResult(&out, createConfig{
 		name: "scratch", out: "/tmp/vol.img", escrowOut: "/tmp/escrow.json", mutable: true,
@@ -296,6 +303,7 @@ func TestPrintResultWarnsThatMutableHasNoIntegrity(t *testing.T) {
 }
 
 func TestRunCreateUnencryptedEscrowsTheTreeAndNoKey(t *testing.T) {
+	t.Parallel()
 	f := newFlowFixture(t)
 	fake := newFake()
 	cfg := f.config(fake)
@@ -335,11 +343,58 @@ func TestRunCreateUnencryptedEscrowsTheTreeAndNoKey(t *testing.T) {
 }
 
 func TestPrintResultSaysUnencryptedIsReadable(t *testing.T) {
+	t.Parallel()
 	var out bytes.Buffer
 	printResult(&out, createConfig{
 		name: "weights", out: "/tmp/vol.img", escrowOut: "/tmp/escrow.json", unencrypted: true,
 	}, "/tenant-a/volumes/weights", 0, Verity{DataBlocks: 4})
 	if !strings.Contains(out.String(), "the host can read the contents") {
 		t.Errorf("output does not warn the volume is readable:\n%s", out.String())
+	}
+}
+
+// A fixed salt is what makes an unencrypted root hash reproducible, so it must
+// reach veritysetup and the blob unaltered; an encrypted volume refuses it.
+func TestRunCreateUnencryptedUsesTheGivenSalt(t *testing.T) {
+	t.Parallel()
+	f := newFlowFixture(t)
+	cfg := f.config(newFake())
+	cfg.dryRun = true
+	cfg.unencrypted = true
+	cfg.veritySalt = strings.Repeat("5a", 32)
+
+	cmd, _ := captureCmd()
+	if err := runCreate(cmd, &options{}, cfg); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	raw, err := os.ReadFile(f.escrow)
+	if err != nil {
+		t.Fatalf("escrow not written: %v", err)
+	}
+	blob, err := DecodeBlob(raw)
+	if err != nil {
+		t.Fatalf("escrow is not a key blob: %v", err)
+	}
+	if blob.Verity.Salt != cfg.veritySalt {
+		t.Fatalf("escrow salt = %q, want %q", blob.Verity.Salt, cfg.veritySalt)
+	}
+
+	for name, mutate := range map[string]func(*createConfig){
+		"encrypted": func(c *createConfig) { c.unencrypted = false },
+		"short":     func(c *createConfig) { c.veritySalt = "5a" },
+		"uppercase": func(c *createConfig) { c.veritySalt = strings.Repeat("5A", 32) },
+	} {
+		f := newFlowFixture(t)
+		cfg := f.config(newFake())
+		cfg.dryRun = true
+		cfg.unencrypted = true
+		cfg.veritySalt = strings.Repeat("5a", 32)
+		mutate(&cfg)
+		if err := runCreate(cmd, &options{}, cfg); err == nil {
+			t.Errorf("%s salt accepted", name)
+		}
+		if _, err := os.Stat(f.out); !os.IsNotExist(err) {
+			t.Errorf("%s salt: an image was left behind", name)
+		}
 	}
 }

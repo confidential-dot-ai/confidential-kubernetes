@@ -14,6 +14,7 @@ func localClock() *taClock {
 // The node judges a component set's deadline by the Trust Authority's time,
 // not the host's: every poll reply dates it, and it only ever moves forward.
 func TestTAClockFollowsTheDateOfAReply(t *testing.T) {
+	t.Parallel()
 	start := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
 	local := start
 	clock := newTAClock(func() time.Time { return local })

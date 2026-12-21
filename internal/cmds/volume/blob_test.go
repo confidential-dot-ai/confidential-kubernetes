@@ -27,6 +27,7 @@ func validBlob(t *testing.T) Blob {
 }
 
 func TestBlobRoundTrips(t *testing.T) {
+	t.Parallel()
 	raw, err := validBlob(t).Marshal()
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
@@ -51,6 +52,7 @@ func TestBlobRoundTrips(t *testing.T) {
 }
 
 func TestNewBlobRejectsWrongKeyLength(t *testing.T) {
+	t.Parallel()
 	if _, err := NewBlob("weights", make([]byte, 32), validVerity()); err == nil {
 		t.Fatal("accepted a 32-byte key")
 	}
@@ -59,12 +61,14 @@ func TestNewBlobRejectsWrongKeyLength(t *testing.T) {
 // A document carrying more than this format describes is an error: silently
 // dropping a field would let a future field be ignored by an old opener.
 func TestDecodeBlobRejectsUnknownFields(t *testing.T) {
+	t.Parallel()
 	if _, err := DecodeBlob([]byte(`{"type":"c8s.volume/v1","key":"","verity":{},"extra":1}`)); err == nil {
 		t.Fatal("accepted an unknown field")
 	}
 }
 
 func TestDecodeBlobRejectsWrongType(t *testing.T) {
+	t.Parallel()
 	b := validBlob(t)
 	b.Type = "c8s.volume/v2"
 	raw, err := b.Marshal()
@@ -77,6 +81,7 @@ func TestDecodeBlobRejectsWrongType(t *testing.T) {
 }
 
 func TestValidateRejectsMalformedVerity(t *testing.T) {
+	t.Parallel()
 	cases := map[string]func(*Blob){
 		"root hash too short":  func(b *Blob) { b.Verity.RootHash = "abcd" },
 		"root hash uppercase":  func(b *Blob) { b.Verity.RootHash = strings.ToUpper(b.Verity.RootHash) },
@@ -99,6 +104,7 @@ func TestValidateRejectsMalformedVerity(t *testing.T) {
 // data_blocks the opener would hash the wrong bytes, so the two are checked
 // against each other rather than trusted independently.
 func TestValidateTiesHashOffsetToDataBlocks(t *testing.T) {
+	t.Parallel()
 	b := validBlob(t)
 	b.Verity.DataBlocks = 9
 	b.Verity.HashOffset = 9 * VerityBlockSize
@@ -112,6 +118,7 @@ func TestValidateTiesHashOffsetToDataBlocks(t *testing.T) {
 }
 
 func TestDecodeKeyFailsOnCorruptKey(t *testing.T) {
+	t.Parallel()
 	b := validBlob(t)
 	b.Key = "not base64"
 	if _, err := b.DecodeKey(); err == nil {
@@ -120,6 +127,7 @@ func TestDecodeKeyFailsOnCorruptKey(t *testing.T) {
 }
 
 func TestMutableBlobRoundTrips(t *testing.T) {
+	t.Parallel()
 	b, err := NewMutableBlob("weights", testKey())
 	if err != nil {
 		t.Fatalf("new mutable blob: %v", err)
@@ -144,6 +152,7 @@ func TestMutableBlobRoundTrips(t *testing.T) {
 }
 
 func TestBlobWithoutMutableFieldDecodesImmutable(t *testing.T) {
+	t.Parallel()
 	raw, err := validBlob(t).Marshal()
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
@@ -163,6 +172,7 @@ func TestBlobWithoutMutableFieldDecodesImmutable(t *testing.T) {
 // The mode and the tree are one invariant: both present or both absent is a
 // blob whose author's intent is unknowable, refused rather than disambiguated.
 func TestValidateRejectsModeAndTreeMismatch(t *testing.T) {
+	t.Parallel()
 	both := validBlob(t)
 	both.Mutable = true
 	if err := both.Validate(); err == nil {
@@ -180,12 +190,14 @@ func TestValidateRejectsModeAndTreeMismatch(t *testing.T) {
 }
 
 func TestNewMutableBlobRejectsWrongKeyLength(t *testing.T) {
+	t.Parallel()
 	if _, err := NewMutableBlob("weights", make([]byte, 32)); err == nil {
 		t.Fatal("accepted a 32-byte key")
 	}
 }
 
 func TestBlobRejectsInvalidNames(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"", "Weights", "../weights", strings.Repeat("a", MaxNameLen+1)} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := NewBlob(name, testKey(), validVerity()); err == nil {
@@ -213,6 +225,7 @@ func TestBlobRejectsInvalidNames(t *testing.T) {
 }
 
 func TestDecodeBlobRejectsMissingName(t *testing.T) {
+	t.Parallel()
 	raw, err := validBlob(t).Marshal()
 	if err != nil {
 		t.Fatal(err)
@@ -224,6 +237,7 @@ func TestDecodeBlobRejectsMissingName(t *testing.T) {
 }
 
 func TestUnencryptedBlobRoundTripsWithNoKey(t *testing.T) {
+	t.Parallel()
 	b, err := NewUnencryptedBlob("weights", validVerity())
 	if err != nil {
 		t.Fatalf("new blob: %v", err)
@@ -250,6 +264,7 @@ func TestUnencryptedBlobRoundTripsWithNoKey(t *testing.T) {
 // Unencrypted is immutable and keyless: a key would be ignored, and a writable
 // volume with neither key nor tree would protect nothing.
 func TestValidateRejectsUnencryptedWithKeyOrMutable(t *testing.T) {
+	t.Parallel()
 	withKey := validBlob(t)
 	withKey.Unencrypted = true
 	if err := withKey.Validate(); err == nil {
@@ -274,6 +289,7 @@ func TestValidateRejectsUnencryptedWithKeyOrMutable(t *testing.T) {
 }
 
 func TestDecodeBlobRejectsStrictJSONViolations(t *testing.T) {
+	t.Parallel()
 	raw, err := validBlob(t).Marshal()
 	if err != nil {
 		t.Fatalf("marshal: %v", err)

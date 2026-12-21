@@ -215,6 +215,7 @@ func validAttestPQBody(t *testing.T) []byte {
 }
 
 func TestIdentityBoundAttestationFailsClosedWithoutIdentity(t *testing.T) {
+	t.Parallel()
 	srv := NewServer(Config{Routes: testRoutes(t), Evidence: &capturingProvider{}, FrontDoorMode: types.FrontDoorModeTA, Bindings: NewBindings()})
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
@@ -226,6 +227,7 @@ func TestIdentityBoundAttestationFailsClosedWithoutIdentity(t *testing.T) {
 }
 
 func TestIdentityBoundAttestationFailsClosedOnInvalidConfiguredIdentity(t *testing.T) {
+	t.Parallel()
 	srv := NewServer(Config{
 		Routes:               testRoutes(t),
 		Evidence:             &capturingProvider{},
@@ -245,6 +247,7 @@ func TestIdentityBoundAttestationFailsClosedOnInvalidConfiguredIdentity(t *testi
 }
 
 func TestLoadMeshIdentityRejectsCopiedLeafWithoutPrivateKey(t *testing.T) {
+	t.Parallel()
 	identity := writeTestMeshIdentity(t)
 	other, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -261,6 +264,7 @@ func TestLoadMeshIdentityRejectsCopiedLeafWithoutPrivateKey(t *testing.T) {
 }
 
 func TestLoadMeshIdentityRejectsExpiredLeaf(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	identity := writeTestMeshIdentityWithLeafValidity(t, now.Add(-2*time.Hour), now.Add(-time.Hour))
 	if _, err := loadMeshIdentity(identity.certFile, identity.keyFile, identity.caFile); err == nil {
@@ -272,6 +276,7 @@ func TestLoadMeshIdentityRejectsExpiredLeaf(t *testing.T) {
 // (certutil.LeafValiditySkew): a rotation-fresh leaf minted by a slightly
 // fast clock loads, anything further in the future does not.
 func TestLoadMeshIdentityLeafNotBeforeSkew(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 
 	beyond := writeTestMeshIdentityWithLeafValidity(t, now.Add(certutil.LeafValiditySkew+time.Minute), now.Add(3*time.Hour))
@@ -289,6 +294,7 @@ func TestLoadMeshIdentityLeafNotBeforeSkew(t *testing.T) {
 // identity served anyway would sign transcripts with a credential the client
 // cannot (or must not) chain.
 func TestLoadMeshIdentityRejectsUnusableCredentials(t *testing.T) {
+	t.Parallel()
 	t.Run("all three files are required", func(t *testing.T) {
 		identity := writeTestMeshIdentity(t)
 		for _, files := range [][3]string{
@@ -442,6 +448,7 @@ func writeExpiredCAMeshIdentity(t *testing.T) testMeshIdentity {
 // binding and there is nothing to negotiate. Any such param — even one naming
 // the served binding — must get a loud 400 invalid_request on every route.
 func TestAttestationRejectsQuerySelectors(t *testing.T) {
+	t.Parallel()
 	identity := writeTestMeshIdentity(t)
 	srv := NewServer(Config{
 		Routes:               testRoutes(t),
@@ -488,6 +495,7 @@ func TestAttestationRejectsQuerySelectors(t *testing.T) {
 // X25519 half is a low-order point, so encapsulation must refuse it rather
 // than mint evidence for a key nobody can hold.
 func TestIdentityBoundAttestationRejectsDegenerateKey(t *testing.T) {
+	t.Parallel()
 	identity := writeTestMeshIdentity(t)
 	srv := NewServer(Config{
 		Routes:               testRoutes(t),

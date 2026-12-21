@@ -40,6 +40,7 @@ var testRouteDigest = bytes.Repeat([]byte{0x5a}, 32)
 var testRoute = &boundRoute{digest: testRouteDigest, note: "pinned: matches --route-digest"}
 
 func TestParseRouteCheck(t *testing.T) {
+	t.Parallel()
 	pin := hex.EncodeToString(testRouteDigest)
 	for _, tc := range []struct {
 		name     string
@@ -102,6 +103,7 @@ func TestRouteDigestRequiredInAttestedModes(t *testing.T) {
 // TestV1RouteDigestPin covers V1: report_data binds the pinned digest, or the
 // transcript fails, whatever the bundle's informational field says.
 func TestV1RouteDigestPin(t *testing.T) {
+	t.Parallel()
 	id := mintEndpointIdentity(t)
 	nonce := bytes.Repeat([]byte{0x07}, nonceSize)
 	sess := fakeSession(0x10)
@@ -172,6 +174,7 @@ func TestV1RouteDigestPin(t *testing.T) {
 }
 
 func TestV1RouteDigestPinAttestLB(t *testing.T) {
+	t.Parallel()
 	ts := attestLBServer(t, mintEndpointIdentity(t), nil)
 	defer ts.Close()
 	if _, err := gatherFromAttestLB(context.Background(), ts.URL, "", 5*time.Second, testRoute); err != nil {
@@ -234,6 +237,7 @@ func (o operatorSigner) publish(t *testing.T, revision int) ([]byte, []byte) {
 }
 
 func TestParseRouteCheckV2(t *testing.T) {
+	t.Parallel()
 	op := newOperatorSigner(t)
 	pin := hex.EncodeToString(testRouteDigest)
 	for _, tc := range []struct {
@@ -283,6 +287,7 @@ func TestParseRouteCheckV2(t *testing.T) {
 // The re-fetch after a digest mismatch accepts any manifest that passes the
 // checks, whatever its revision relative to the first fetch, as the clients do.
 func TestV2RefetchAcceptsAnyRevision(t *testing.T) {
+	t.Parallel()
 	op := newOperatorSigner(t)
 	newer, _ := op.publish(t, 5)
 	older, _ := op.publish(t, 3)
@@ -314,6 +319,7 @@ func TestV2RefetchAcceptsAnyRevision(t *testing.T) {
 // TestV2PublishedManifest covers V2 against an attest-lb responder that
 // publishes a signed manifest and binds a route digest.
 func TestV2PublishedManifest(t *testing.T) {
+	t.Parallel()
 	id := mintEndpointIdentity(t)
 	op := newOperatorSigner(t)
 	publication, digest := op.publish(t, 3)
@@ -404,6 +410,7 @@ func TestV2PublishedManifest(t *testing.T) {
 }
 
 func TestRouteVerdictRendered(t *testing.T) {
+	t.Parallel()
 	var out bytes.Buffer
 	renderText(config{}, Outcome{Verified: true, RouteDigest: hex.EncodeToString(testRouteDigest), RouteRevision: 3, RouteNote: "operator-signed: test"}, &out)
 	for _, want := range []string{"route digest: " + hex.EncodeToString(testRouteDigest), "route rev:    3", "operator-signed: test"} {
@@ -474,6 +481,7 @@ func sum256(b []byte) []byte {
 // lacks the route digest under the current binding id: the id alone must not
 // verify.
 func TestTranscriptWithoutRouteDigestRejected(t *testing.T) {
+	t.Parallel()
 	id := mintEndpointIdentity(t)
 	nonce := bytes.Repeat([]byte{0x07}, nonceSize)
 
@@ -516,6 +524,7 @@ func TestTranscriptWithoutRouteDigestRejected(t *testing.T) {
 }
 
 func TestFetchPublishedRoutesOversizedAndTruncated(t *testing.T) {
+	t.Parallel()
 	t.Run("oversized is not a connectError", func(t *testing.T) {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = w.Write(make([]byte, maxPublicationBytes+1))

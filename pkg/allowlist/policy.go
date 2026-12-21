@@ -243,6 +243,27 @@ func (i *Index) BindsRoleMounts(r RunningContainer, role string) bool {
 	return false
 }
 
+// NamesEnv reports whether a declaration admitting r names the environment
+// variable name in its env policy. A release's entries name only the
+// variables its images read, so an entry naming a variable is one whose image
+// was built knowing it.
+func (i *Index) NamesEnv(r RunningContainer, name string) bool {
+	if i == nil {
+		return false
+	}
+	d, err := types.ParseDigest(r.Digest)
+	if err != nil {
+		return false
+	}
+	r.Digest = d.String()
+	for _, c := range i.byDigest[r.Digest] {
+		if c.Env.names(name) && c.admits(r) {
+			return true
+		}
+	}
+	return false
+}
+
 // AdmitsProcess is the preliminary NRI create-time check. It deliberately checks
 // only digest/argv; a successful result MUST be followed by AdmitsContainer on
 // the finalized OCI spec before start, and must never authorize secret release.

@@ -63,6 +63,7 @@ func get(t *testing.T, h http.Handler, method, path string) int {
 // The challenge route is "/secrets" exactly and the secret route is everything
 // below it, so neither shadows the other and no store path is unreachable.
 func TestRouter_SecretsChallengeDoesNotShadowSecretPaths(t *testing.T) {
+	t.Parallel()
 	r := secretsRouter(t, true)
 
 	if code := get(t, r, http.MethodPost, "/secrets"); code != http.StatusOK {
@@ -79,6 +80,7 @@ func TestRouter_SecretsChallengeDoesNotShadowSecretPaths(t *testing.T) {
 
 // With --secrets off, nothing under /secrets is served at all.
 func TestRouter_SecretsUnroutedWhenDisabled(t *testing.T) {
+	t.Parallel()
 	r := secretsRouter(t, false)
 	for _, tc := range []struct {
 		method, path string
@@ -98,6 +100,7 @@ func TestRouter_SecretsUnroutedWhenDisabled(t *testing.T) {
 // The issuance and secrets challenge pools are distinct, so a nonce minted for
 // one endpoint is not redeemable at the other.
 func TestRouter_SecretsChallengePoolIsSeparate(t *testing.T) {
+	t.Parallel()
 	limiter, err := issuer.NewIPRateLimiter(rate.Limit(1000), 1000, 100)
 	if err != nil {
 		t.Fatal(err)
@@ -133,6 +136,7 @@ func TestRouter_SecretsChallengePoolIsSeparate(t *testing.T) {
 // pinned operator key rather than by a mesh leaf and sandbox token. With no
 // authorizer wired, it refuses.
 func TestRouter_SecretsPutIsOperatorAuthorized(t *testing.T) {
+	t.Parallel()
 	r := secretsRouter(t, true)
 	if code := get(t, r, http.MethodPut, "/secrets/api/db"); code != http.StatusUnauthorized {
 		t.Fatalf("PUT /secrets/api/db = %d, want 401", code)
@@ -142,6 +146,7 @@ func TestRouter_SecretsPutIsOperatorAuthorized(t *testing.T) {
 // The operator body cap is the allowlist one, not MaxRequestSize: a secret
 // value is base64 inside JSON and would not fit the attestation-sized bound.
 func TestRouter_SecretsPutUsesTheAllowlistWriteCap(t *testing.T) {
+	t.Parallel()
 	limiter, err := issuer.NewIPRateLimiter(rate.Limit(1000), 1000, 100)
 	if err != nil {
 		t.Fatal(err)
@@ -185,6 +190,7 @@ func TestRouter_SecretsPutUsesTheAllowlistWriteCap(t *testing.T) {
 // /secrets/explain/... every secret stored under /explain/ would have become
 // unreachable — a store path silently shadowed by a route.
 func TestRouter_ExplainDoesNotShadowSecretPaths(t *testing.T) {
+	t.Parallel()
 	r := secretsRouter(t, true)
 
 	sandbox := strings.Repeat("a", 64)
@@ -233,6 +239,7 @@ func leafWithSandbox(t *testing.T, sandboxID string) *x509.Certificate {
 // on a node reaches Trust Authority from the same address through the NodePort and the mesh
 // proxy, so an address bucket lets one pod wedge its co-tenants' fetchers.
 func TestRouter_SecretRoutesRateLimitPerSandbox(t *testing.T) {
+	t.Parallel()
 	// Burst of one, so the second request against a given bucket is refused.
 	limiter, err := issuer.NewIPRateLimiter(rate.Limit(1), 1, 100)
 	if err != nil {
@@ -285,6 +292,7 @@ func TestRouter_SecretRoutesRateLimitPerSandbox(t *testing.T) {
 }
 
 func TestRouter_PodSecretRouteServedOnlyWithAKMS(t *testing.T) {
+	t.Parallel()
 	limiter, err := issuer.NewIPRateLimiter(rate.Limit(1000), 1000, 100)
 	if err != nil {
 		t.Fatal(err)

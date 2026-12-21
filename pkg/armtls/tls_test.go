@@ -19,6 +19,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/confidential-dot-ai/attestation-go/remote"
@@ -45,6 +46,7 @@ func testServerConfig() *ServerConfig {
 }
 
 func TestNewServerTLSConfig(t *testing.T) {
+	t.Parallel()
 	tlsCfg, _, err := NewServerTLSConfig(testServerConfig())
 	if err != nil {
 		t.Fatal(err)
@@ -81,6 +83,7 @@ func TestNewServerTLSConfig(t *testing.T) {
 }
 
 func TestNewServerTLSConfigCaching(t *testing.T) {
+	t.Parallel()
 	callCount := 0
 	cfg := testServerConfig()
 	cfg.AttestFunc = func(ctx context.Context, customData string) (string, error) {
@@ -113,6 +116,7 @@ func TestNewServerTLSConfigCaching(t *testing.T) {
 }
 
 func TestNewServerTLSConfigWithClientPolicy(t *testing.T) {
+	t.Parallel()
 	cfg := testServerConfig()
 	cfg.ClientPolicy = pinnedPolicy("http://unused.invalid")
 
@@ -130,6 +134,7 @@ func TestNewServerTLSConfigWithClientPolicy(t *testing.T) {
 }
 
 func TestNewServerTLSConfigWithoutClientPolicy(t *testing.T) {
+	t.Parallel()
 	tlsCfg, _, err := NewServerTLSConfig(testServerConfig())
 	if err != nil {
 		t.Fatal(err)
@@ -144,6 +149,7 @@ func TestNewServerTLSConfigWithoutClientPolicy(t *testing.T) {
 }
 
 func TestNewServerTLSConfigWithClientCA(t *testing.T) {
+	t.Parallel()
 	_, ca := generateCACert(t)
 
 	t.Run("pool installed with verify-if-given default", func(t *testing.T) {
@@ -194,6 +200,7 @@ func TestNewServerTLSConfigWithClientCA(t *testing.T) {
 }
 
 func TestNewClientTLSConfig(t *testing.T) {
+	t.Parallel()
 	tlsCfg, _, err := NewClientTLSConfig(&ClientConfig{Policy: pinnedPolicy("http://unused.invalid")})
 	if err != nil {
 		t.Fatal(err)
@@ -214,6 +221,7 @@ func TestNewClientTLSConfig(t *testing.T) {
 }
 
 func TestNewClientTLSConfigWithAttestation(t *testing.T) {
+	t.Parallel()
 	tlsCfg, _, err := NewClientTLSConfig(&ClientConfig{
 		Policy:     pinnedPolicy("http://unused.invalid"),
 		Platform:   "sev-snp",
@@ -246,6 +254,7 @@ func TestNewClientTLSConfigWithAttestation(t *testing.T) {
 }
 
 func TestNewClientTLSConfigInvalidMTLS(t *testing.T) {
+	t.Parallel()
 	// Platform without AttestFunc.
 	_, _, err := NewClientTLSConfig(&ClientConfig{Platform: "sev-snp"})
 	if err == nil {
@@ -260,6 +269,7 @@ func TestNewClientTLSConfigInvalidMTLS(t *testing.T) {
 }
 
 func TestEndToEnd(t *testing.T) {
+	t.Parallel()
 	serverTLS, _, err := NewServerTLSConfig(testServerConfig())
 	if err != nil {
 		t.Fatal(err)
@@ -313,6 +323,7 @@ func TestEndToEnd(t *testing.T) {
 }
 
 func TestMutualTLS(t *testing.T) {
+	t.Parallel()
 	// Server presents armTLS cert and requires client armTLS cert.
 	// We can't use VerifyPeerCertificate callbacks here because fake reports
 	// lack valid AMD signatures. Instead we manually wire ClientAuth and
@@ -391,6 +402,7 @@ func TestMutualTLS(t *testing.T) {
 }
 
 func TestNewServerTLSConfigMissingPlatform(t *testing.T) {
+	t.Parallel()
 	_, _, err := NewServerTLSConfig(&ServerConfig{
 		AttestFunc: func(context.Context, string) (string, error) { return "", nil },
 	})
@@ -400,6 +412,7 @@ func TestNewServerTLSConfigMissingPlatform(t *testing.T) {
 }
 
 func TestNewServerTLSConfigMissingAttestFunc(t *testing.T) {
+	t.Parallel()
 	_, _, err := NewServerTLSConfig(&ServerConfig{
 		Platform: "sev-snp",
 	})
@@ -409,6 +422,7 @@ func TestNewServerTLSConfigMissingAttestFunc(t *testing.T) {
 }
 
 func TestTDXPlatformAcceptedAtConfigTime(t *testing.T) {
+	t.Parallel()
 	// TDX is a supported platform end-to-end. Server + client configs must
 	// build. Verification of a real TDX quote (VerifyCert) is
 	// handled at handshake time; config-time is only the platform
@@ -429,6 +443,7 @@ func TestTDXPlatformAcceptedAtConfigTime(t *testing.T) {
 }
 
 func TestConcurrentCertProvisioning(t *testing.T) {
+	t.Parallel()
 	var callCount atomic.Int32
 	cfg := testServerConfig()
 	cfg.AttestFunc = func(ctx context.Context, customData string) (string, error) {
@@ -476,6 +491,7 @@ func TestConcurrentCertProvisioning(t *testing.T) {
 }
 
 func TestCertRotationTiming(t *testing.T) {
+	t.Parallel()
 	var callCount atomic.Int32
 	cfg := testServerConfig()
 	// Whole seconds: X.509 encodes validity at second granularity, so a
@@ -546,6 +562,7 @@ func TestCertRotationTiming(t *testing.T) {
 // evidence over the same key, so a client pinning the key keeps connecting.
 // Without one, every certificate gets a fresh key.
 func TestCertRotationKey(t *testing.T) {
+	t.Parallel()
 	fixed, _, err := GenerateKeyPair()
 	if err != nil {
 		t.Fatal(err)
@@ -598,66 +615,73 @@ func TestCertRotationKey(t *testing.T) {
 }
 
 func TestBackgroundRotationNonBlocking(t *testing.T) {
-	var callCount atomic.Int32
-	cfg := testServerConfig()
-	// Whole seconds: a sub-second TTL truncates to an already-expired
-	// NotAfter (X.509 second granularity) and would force the synchronous
-	// fail-closed path this test must not take.
-	cfg.CertTTL = 4 * time.Second
-	cfg.AttestFunc = func(ctx context.Context, customData string) (string, error) {
-		n := callCount.Add(1)
-		if n > 1 {
-			// Slow rotation to prove callers aren't blocked.
-			time.Sleep(200 * time.Millisecond)
+	synctest.Test(t, func(t *testing.T) {
+		var callCount atomic.Int32
+		cfg := testServerConfig()
+		// Whole seconds: a sub-second TTL truncates to an already-expired
+		// NotAfter (X.509 second granularity) and would force the synchronous
+		// fail-closed path this test must not take.
+		cfg.CertTTL = 4 * time.Second
+		cfg.AttestFunc = func(ctx context.Context, customData string) (string, error) {
+			n := callCount.Add(1)
+			if n > 1 {
+				// Slow rotation to prove callers aren't blocked.
+				time.Sleep(200 * time.Millisecond)
+			}
+			return fakeAttestFunc(ctx, customData)
 		}
-		return fakeAttestFunc(ctx, customData)
-	}
 
-	tlsCfg, _, err := NewServerTLSConfig(cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// First call: fast, synchronous provisioning.
-	_, err = tlsCfg.GetCertificate(&tls.ClientHelloInfo{})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// Wait past rotation window (50% of 4s) but well short of expiry.
-	time.Sleep(2100 * time.Millisecond)
-
-	// Trigger background rotation (slow: 200ms).
-	_, _ = tlsCfg.GetCertificate(&tls.ClientHelloInfo{})
-
-	// Concurrent calls must all return immediately (not blocked by 200ms rotation).
-	const goroutines = 10
-	start := time.Now()
-	var wg sync.WaitGroup
-	errs := make([]error, goroutines)
-	wg.Add(goroutines)
-	for i := range goroutines {
-		go func(idx int) {
-			defer wg.Done()
-			_, errs[idx] = tlsCfg.GetCertificate(&tls.ClientHelloInfo{})
-		}(i)
-	}
-	wg.Wait()
-	elapsed := time.Since(start)
-
-	for i, err := range errs {
+		tlsCfg, _, err := NewServerTLSConfig(cfg)
 		if err != nil {
-			t.Errorf("goroutine %d: %v", i, err)
+			t.Fatal(err)
 		}
-	}
 
-	// All calls should complete well under 200ms (the rotation time).
-	if elapsed > 100*time.Millisecond {
-		t.Errorf("concurrent GetCertificate took %v, expected <100ms (non-blocking)", elapsed)
-	}
+		// First call: fast, synchronous provisioning.
+		_, err = tlsCfg.GetCertificate(&tls.ClientHelloInfo{})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// Wait past rotation window (50% of 4s) but well short of expiry.
+		time.Sleep(2100 * time.Millisecond)
+
+		// Trigger background rotation (slow: 200ms).
+		_, _ = tlsCfg.GetCertificate(&tls.ClientHelloInfo{})
+
+		// Concurrent calls must all return immediately (not blocked by 200ms rotation).
+		const goroutines = 10
+		start := time.Now()
+		var wg sync.WaitGroup
+		errs := make([]error, goroutines)
+		wg.Add(goroutines)
+		for i := range goroutines {
+			go func(idx int) {
+				defer wg.Done()
+				_, errs[idx] = tlsCfg.GetCertificate(&tls.ClientHelloInfo{})
+			}(i)
+		}
+		wg.Wait()
+		elapsed := time.Since(start)
+
+		for i, err := range errs {
+			if err != nil {
+				t.Errorf("goroutine %d: %v", i, err)
+			}
+		}
+
+		// All calls should complete well under 200ms (the rotation time).
+		if elapsed > 100*time.Millisecond {
+			t.Errorf("concurrent GetCertificate took %v, expected <100ms (non-blocking)", elapsed)
+		}
+
+		// Let the background rotation finish before the bubble exits.
+		time.Sleep(200 * time.Millisecond)
+		synctest.Wait()
+	})
 }
 
 func TestCertManagerWarmUp(t *testing.T) {
+	t.Parallel()
 	var callCount atomic.Int32
 	cfg := testServerConfig()
 	cfg.AttestFunc = func(ctx context.Context, customData string) (string, error) {
@@ -758,6 +782,7 @@ func generateCACert(t *testing.T) (*ecdsa.PrivateKey, *x509.Certificate) {
 }
 
 func TestSwapProvider(t *testing.T) {
+	t.Parallel()
 	// Create a server TLS config with fakeAttestFunc.
 	cfg := testServerConfig()
 	tlsCfg, certMgr, err := NewServerTLSConfig(cfg)
@@ -804,6 +829,7 @@ func TestSwapProvider(t *testing.T) {
 }
 
 func TestSwapProvider_ConcurrentAccess(t *testing.T) {
+	t.Parallel()
 	// Create a server TLS config with fakeAttestFunc.
 	cfg := testServerConfig()
 	tlsCfg, certMgr, err := NewServerTLSConfig(cfg)
@@ -920,6 +946,7 @@ func requireRotateAtNear(t *testing.T, rotateAt, start time.Time, lo, hi time.Du
 }
 
 func TestCertStateCertExpiry(t *testing.T) {
+	t.Parallel()
 	t.Run("no cert yet", func(t *testing.T) {
 		s := &certState{}
 		if got := s.CertExpiry(); !got.IsZero() {
@@ -947,6 +974,7 @@ func TestCertStateCertExpiry(t *testing.T) {
 }
 
 func TestCertStateProvisionFailure(t *testing.T) {
+	t.Parallel()
 	s := &certState{provider: errProvider{}}
 	if _, err := s.getOrProvision(context.Background()); err == nil {
 		t.Fatal("expected provisioning error")
@@ -957,6 +985,7 @@ func TestCertStateProvisionFailure(t *testing.T) {
 }
 
 func TestCertStateRotateAtHalvesDefaultTTL(t *testing.T) {
+	t.Parallel()
 	// Provider reports no TTL: the configured default applies, halved.
 	s := &certState{
 		provider:   &mockProvider{cert: generateSimpleCert(t), ttl: 0},
@@ -970,6 +999,7 @@ func TestCertStateRotateAtHalvesDefaultTTL(t *testing.T) {
 }
 
 func TestBackgroundProvisionRotationTimeout(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name    string
 		timeout time.Duration
@@ -995,6 +1025,7 @@ func TestBackgroundProvisionRotationTimeout(t *testing.T) {
 }
 
 func TestBackgroundProvisionRotateAtHalvesDefaultTTL(t *testing.T) {
+	t.Parallel()
 	cert := generateSimpleCert(t)
 	p := &mockProvider{cert: cert, ttl: 0}
 	s := &certState{provider: p, defaultTTL: 10 * time.Hour}
@@ -1010,6 +1041,7 @@ func TestBackgroundProvisionRotateAtHalvesDefaultTTL(t *testing.T) {
 }
 
 func TestBackgroundProvisionDiscardsStaleProvider(t *testing.T) {
+	t.Parallel()
 	current := &mockProvider{cert: generateSimpleCert(t), ttl: time.Hour}
 	stale := &mockProvider{cert: generateSimpleCert(t), ttl: time.Hour}
 	s := &certState{provider: current}
@@ -1024,6 +1056,7 @@ func TestBackgroundProvisionDiscardsStaleProvider(t *testing.T) {
 }
 
 func TestEffectiveTTL(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name       string
 		defaultTTL time.Duration
@@ -1043,6 +1076,7 @@ func TestEffectiveTTL(t *testing.T) {
 }
 
 func TestSwapProviderFailureKeepsProvider(t *testing.T) {
+	t.Parallel()
 	current := &mockProvider{cert: generateSimpleCert(t), ttl: time.Hour}
 	s := &certState{provider: current}
 	if _, err := s.getOrProvision(context.Background()); err != nil {
@@ -1063,6 +1097,7 @@ func TestSwapProviderFailureKeepsProvider(t *testing.T) {
 }
 
 func TestSwapProviderRotateAtHalvesDefaultTTL(t *testing.T) {
+	t.Parallel()
 	next := &mockProvider{cert: generateSimpleCert(t), ttl: 0}
 	s := &certState{provider: errProvider{}, defaultTTL: 10 * time.Hour}
 	start := time.Now()
@@ -1076,6 +1111,7 @@ func TestSwapProviderRotateAtHalvesDefaultTTL(t *testing.T) {
 // itself with key-bound evidence on a self-issued certificate, and no mesh CA
 // the process holds changes that.
 func TestChainSignedPeerIsRefusedOnTheServerEvidencePath(t *testing.T) {
+	t.Parallel()
 	caKey, caCert := generateCACert(t)
 	cfg := testServerConfig()
 	cfg.ClientPolicy = pinnedPolicy("http://unused.invalid")
@@ -1089,6 +1125,7 @@ func TestChainSignedPeerIsRefusedOnTheServerEvidencePath(t *testing.T) {
 }
 
 func TestChainSignedPeerIsRefusedOnTheClientEvidencePath(t *testing.T) {
+	t.Parallel()
 	caKey, caCert := generateCACert(t)
 	client, _, err := NewClientTLSConfig(&ClientConfig{
 		Policy: pinnedPolicy("http://unused.invalid"),
@@ -1108,6 +1145,7 @@ func TestChainSignedPeerIsRefusedOnTheClientEvidencePath(t *testing.T) {
 // A listener authenticates its peers one way: a client policy admits the
 // self-issued peer a client CA exists to refuse.
 func TestServerRefusesBothPeerAuthentications(t *testing.T) {
+	t.Parallel()
 	_, caCert := generateCACert(t)
 	cfg := testServerConfig()
 	cfg.ClientCA = caCert
@@ -1121,6 +1159,7 @@ func TestServerRefusesBothPeerAuthentications(t *testing.T) {
 // self-issued leaf permitting neither is refused before any attestation-api
 // round-trip.
 func TestEvidencePathRequiresTheRolePurpose(t *testing.T) {
+	t.Parallel()
 	stub := mockapi.New(t)
 	attested := attestedCertWithPurposes(t)
 	for name, purpose := range map[string]x509.ExtKeyUsage{
@@ -1164,6 +1203,7 @@ func attestedCertWithPurposes(t *testing.T, purposes ...x509.ExtKeyUsage) []byte
 }
 
 func TestVerifyPeerCallback(t *testing.T) {
+	t.Parallel()
 	measurement := bytes.Repeat([]byte{0x42}, SNPMeasurementSize)
 	stub := mockapi.New(t)
 	stub.SetVerdict(mockapi.PassingVerdict(hex.EncodeToString(measurement)))
@@ -1197,6 +1237,7 @@ func TestVerifyPeerCallback(t *testing.T) {
 }
 
 func TestNewVerifyingHTTPClient(t *testing.T) {
+	t.Parallel()
 	pins := Pins{Measurements: [][]byte{testMeasurement}}
 	if _, err := NewVerifyingHTTPClient(pins, ""); err == nil {
 		t.Fatal("expected error for empty attestation-api URL")
@@ -1280,6 +1321,7 @@ func renewedCACert(t *testing.T, caKey *ecdsa.PrivateKey, caCert *x509.Certifica
 // published through UpdateClientCA both keeps live leaves working and replaces
 // what the next connection is verified against.
 func TestServerClientCAFollowsUpdateClientCA(t *testing.T) {
+	t.Parallel()
 	caKey, caCert := generateCACert(t)
 	cfg := testServerConfig()
 	cfg.ClientCA = caCert

@@ -18,8 +18,9 @@ import (
 // pod's captured TCP over armTLS with the credentials get-cert publishes. The
 // pod's fsGroup owns the credential volume, which is how the mesh role reads a
 // key get-cert's UID wrote.
-func meshContainer(cfg Config, probes []string) corev1.Container {
+func meshContainer(cfg Config, probes []string, peerEnv []corev1.EnvVar) corev1.Container {
 	container := podmesh.Endpoint(cfg.MeshImage, probes)
+	container.Env = append(container.Env, peerEnv...)
 	container.Resources = sidecarResources("10m", "32Mi", "500m", "256Mi")
 	return container
 }

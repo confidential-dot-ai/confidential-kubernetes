@@ -135,6 +135,7 @@ func (r *Reaper) Sweep(ctx context.Context) int {
 		}
 	}
 	r.gone = seen
+	r.Opener.CloseIdleShared(ctx)
 	return closed
 }
 

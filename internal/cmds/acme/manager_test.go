@@ -48,6 +48,7 @@ func serverPort(t *testing.T, rawURL string) int {
 }
 
 func TestIssueHTTP01MultiSAN(t *testing.T) {
+	t.Parallel()
 	ca := newTestCA(t)
 	mgr := newTestManager(t, ca, testDomains)
 
@@ -101,6 +102,7 @@ func TestIssueHTTP01MultiSAN(t *testing.T) {
 }
 
 func TestNeedsIssueAtTwoThirdsLifetime(t *testing.T) {
+	t.Parallel()
 	ca := newTestCA(t)
 	mgr := newManager("", "", t.TempDir(), t.TempDir(), testDomains, slog.Default())
 
@@ -115,6 +117,7 @@ func TestNeedsIssueAtTwoThirdsLifetime(t *testing.T) {
 // A certificate covering a different SAN set than --domains is re-issued,
 // in both directions.
 func TestNeedsIssueOnDomainSetChange(t *testing.T) {
+	t.Parallel()
 	ca := newTestCA(t)
 	for _, tc := range []struct {
 		name       string
@@ -139,6 +142,7 @@ func TestNeedsIssueOnDomainSetChange(t *testing.T) {
 // placeholder always reads as needing issuance and is not overwritten once a
 // real certificate is installed.
 func TestBootstrapWritesSelfSignedPlaceholder(t *testing.T) {
+	t.Parallel()
 	ca := newTestCA(t)
 	mgr := newManager("", "", t.TempDir(), t.TempDir(), testDomains, slog.Default())
 	if err := mgr.bootstrap(); err != nil {
@@ -190,6 +194,7 @@ func TestBootstrapWritesSelfSignedPlaceholder(t *testing.T) {
 }
 
 func TestRunLoopIssuesAndStops(t *testing.T) {
+	t.Parallel()
 	ca := newTestCA(t)
 	mgr := newTestManager(t, ca, testDomains)
 	mgr.recheck = 10 * time.Millisecond
@@ -221,6 +226,7 @@ func TestRunLoopIssuesAndStops(t *testing.T) {
 }
 
 func TestHandlerRejectsUnknownPaths(t *testing.T) {
+	t.Parallel()
 	mgr := newManager("", "", t.TempDir(), t.TempDir(), testDomains, slog.Default())
 	mgr.tokens["known"] = "known.auth"
 	h := mgr.handler()
@@ -239,6 +245,7 @@ func TestHandlerRejectsUnknownPaths(t *testing.T) {
 }
 
 func TestAccountKey(t *testing.T) {
+	t.Parallel()
 	mgr := newManager("", "", t.TempDir(), t.TempDir(), testDomains, slog.Default())
 	key, err := mgr.accountKey()
 	if err != nil {
@@ -278,6 +285,7 @@ func TestAccountKey(t *testing.T) {
 }
 
 func TestAccountKeyStoreErrors(t *testing.T) {
+	t.Parallel()
 	skipIfRoot(t)
 	// Key store dir not creatable.
 	ro := filepath.Join(t.TempDir(), "ro")
@@ -297,6 +305,7 @@ func TestAccountKeyStoreErrors(t *testing.T) {
 }
 
 func TestClientRegistrationFailure(t *testing.T) {
+	t.Parallel()
 	mgr := newManager("http://127.0.0.1:1/dir", "ops@example.com", t.TempDir(), t.TempDir(), testDomains, slog.Default())
 	if _, err := mgr.acmeClient(context.Background()); err == nil {
 		t.Fatal("acmeClient succeeded against an unreachable directory")
@@ -306,6 +315,7 @@ func TestClientRegistrationFailure(t *testing.T) {
 // A fresh certificate is left alone: the second ensure must not re-issue, so
 // the leaf on disk keeps the serial the first one installed.
 func TestEnsureSkipsFreshCert(t *testing.T) {
+	t.Parallel()
 	ca := newTestCA(t)
 	mgr := newTestManager(t, ca, testDomains)
 
@@ -327,6 +337,7 @@ func TestEnsureSkipsFreshCert(t *testing.T) {
 }
 
 func TestEnsureLogsIssuanceFailure(t *testing.T) {
+	t.Parallel()
 	mgr := newManager("http://127.0.0.1:1/dir", "", t.TempDir(), t.TempDir(), testDomains, slog.Default())
 	mgr.ensure(context.Background())
 	if !mgr.needsIssue() {
@@ -335,6 +346,7 @@ func TestEnsureLogsIssuanceFailure(t *testing.T) {
 }
 
 func TestNeedsIssueRequiresKeyWithCert(t *testing.T) {
+	t.Parallel()
 	ca := newTestCA(t)
 	mgr := newManager("", "", t.TempDir(), t.TempDir(), testDomains, slog.Default())
 	_, chain := backdatedCert(t, ca, testDomains, -time.Hour, 24*time.Hour)
@@ -349,6 +361,7 @@ func TestNeedsIssueRequiresKeyWithCert(t *testing.T) {
 // Directory-side failures at each RFC 8555 step fail the issuance closed:
 // no cert lands.
 func TestEnsureFailsClosedOnDirectoryErrors(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		sabotage func(*fakeACME)
@@ -379,6 +392,7 @@ func TestEnsureFailsClosedOnDirectoryErrors(t *testing.T) {
 // A failed issuance paces the run loop at the retry interval, not the
 // recheck interval.
 func TestRunLoopRetriesAfterFailure(t *testing.T) {
+	t.Parallel()
 	attempts := make(chan struct{}, 16)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		attempts <- struct{}{}
@@ -410,10 +424,12 @@ func TestRunLoopRetriesAfterFailure(t *testing.T) {
 // A CA that cannot validate the challenge (the challenge listener is
 // unreachable) fails Accept, not the whole process.
 func TestEnsureFailsWhenChallengeUnreachable(t *testing.T) {
+	t.Parallel()
 	ca := newTestCA(t)
 	mgr := newManager("", "", t.TempDir(), t.TempDir(), testDomains, slog.Default())
 	// No challenge listener: the fake CA's validation fetch fails.
 	f := newFakeACME(t, ca, "http://127.0.0.1:1")
+	f.challengeTimeout = 50 * time.Millisecond
 	mgr.directoryURL = f.directoryURL()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -426,6 +442,7 @@ func TestEnsureFailsWhenChallengeUnreachable(t *testing.T) {
 
 // A key-dir that turns read-only fails the key install closed.
 func TestIssueFailsOnReadOnlyKeyDir(t *testing.T) {
+	t.Parallel()
 	skipIfRoot(t)
 	ca := newTestCA(t)
 	mgr := newTestManager(t, ca, testDomains)
@@ -446,6 +463,7 @@ func TestIssueFailsOnReadOnlyKeyDir(t *testing.T) {
 }
 
 func TestBootstrapFailsOnUncreatableDir(t *testing.T) {
+	t.Parallel()
 	skipIfRoot(t)
 	ro := filepath.Join(t.TempDir(), "ro")
 	if err := os.Mkdir(ro, 0o555); err != nil {
@@ -458,6 +476,7 @@ func TestBootstrapFailsOnUncreatableDir(t *testing.T) {
 }
 
 func TestFulfillAuthorizationSkipsValidAuthz(t *testing.T) {
+	t.Parallel()
 	ca := newTestCA(t)
 	mgr := newManager("", "", t.TempDir(), t.TempDir(), []string{"lb.example.com"}, slog.Default())
 	challengeSrv := httptest.NewServer(mgr.handler())
@@ -497,15 +516,20 @@ func writeCertPair(t *testing.T, mgr *manager, keyPEM, chainPEM []byte) {
 // reach the CA while nginx's :80 server is still starting, or the CA burns a
 // failed validation per SAN on every fresh pod.
 func TestIssueWaitsForFrontDoor(t *testing.T) {
+	t.Parallel()
 	ca := newTestCA(t)
 	mgr := newManager("", "ops@example.com", t.TempDir(), t.TempDir(), testDomains, slog.Default())
 
-	// Stub nginx: refuses the challenge path until "up" flips, like a
-	// container still waiting on its startup gate.
+	// Stub nginx: refuses the challenge path until "up" flips after two
+	// probes, like a container still waiting on its startup gate.
+	var probes atomic.Int32
 	var up atomic.Bool
 	handler := mgr.handler()
 	frontDoor := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !up.Load() {
+			if probes.Add(1) >= 2 {
+				up.Store(true)
+			}
 			http.Error(w, "starting", http.StatusServiceUnavailable)
 			return
 		}
@@ -521,11 +545,6 @@ func TestIssueWaitsForFrontDoor(t *testing.T) {
 		}
 	}
 	mgr.directoryURL = fake.directoryURL()
-
-	go func() {
-		time.Sleep(300 * time.Millisecond)
-		up.Store(true)
-	}()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -557,6 +576,7 @@ func testPublicProbeClient(t *testing.T, base string) *http.Client {
 // Candidate can obtain and renew TLS while production still reaches another cluster.
 // When production later reaches this router, the certificate gains that name.
 func TestIndependentHostnameIssuanceAndExpansion(t *testing.T) {
+	t.Parallel()
 	ca := newTestCA(t)
 	mgr := newTestManager(t, ca, testDomains)
 	var productionReady atomic.Bool
@@ -626,6 +646,7 @@ func TestIndependentHostnameIssuanceAndExpansion(t *testing.T) {
 }
 
 func TestPublicProbeRejectsOtherResponses(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"not found", "wrong body", "redirect"} {
 		t.Run(mode, func(t *testing.T) {
 			ca := newTestCA(t)

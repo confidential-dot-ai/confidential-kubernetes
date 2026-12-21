@@ -17,6 +17,7 @@ import (
 // grants no role, and an endpoint that remains CREATED opens no member gate.
 // Linux-only: recovery reads the live ruleset in the sandbox's own namespace.
 func TestMeshEndpointStartedInTheDeferralWindowRecoversAsAMember(t *testing.T) {
+	t.Parallel()
 	requireNetNS(t)
 	for _, tc := range []struct {
 		name      string

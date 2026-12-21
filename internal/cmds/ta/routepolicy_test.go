@@ -157,6 +157,7 @@ func sign(t *testing.T, s *operatorauth.Signer, method, path string, body []byte
 // each row fails at exactly one step, and the earlier step wins when two
 // would fail.
 func TestRoutePutStatus(t *testing.T) {
+	t.Parallel()
 	type input struct {
 		body []byte
 		auth string
@@ -250,6 +251,7 @@ func TestRoutePutStatus(t *testing.T) {
 
 // C3: If-Match must name the stored route digest, after the revision check.
 func TestRoutePutIfMatch(t *testing.T) {
+	t.Parallel()
 	seed := manifest(t, 5, "")
 	d := routes.Digest(seed)
 	stored := hex.EncodeToString(d[:])
@@ -286,6 +288,7 @@ func TestRoutePutIfMatch(t *testing.T) {
 // O8 via W1: a Trust Authority without operator keys refuses route writes, whether the
 // authorizer is unset or the one run wires when --operator-keys is empty.
 func TestRoutePutWithoutOperatorKeys(t *testing.T) {
+	t.Parallel()
 	store := inMemoryStore(t)
 	f := newRouteFixture(t, store)
 	b := manifest(t, 1, "")
@@ -308,6 +311,7 @@ func TestRoutePutWithoutOperatorKeys(t *testing.T) {
 }
 
 func TestRouteGetNotFound(t *testing.T) {
+	t.Parallel()
 	f := newRouteFixture(t, inMemoryStore(t))
 	if w := f.get(t); w.Code != http.StatusNotFound {
 		t.Fatalf("GET /routes = %d, want 404", w.Code)
@@ -317,6 +321,7 @@ func TestRouteGetNotFound(t *testing.T) {
 // C1, C2: GET serves the PUT bytes and token verbatim in the two-member
 // envelope, and the envelope verifies as W2 requires.
 func TestRoutePutThenGetRoundTrips(t *testing.T) {
+	t.Parallel()
 	f := newRouteFixture(t, inMemoryStore(t))
 	// Formatting a re-serializer would change: indentation and member order.
 	b := []byte("{\n  \"revision\": 3, \"schema\": \"c8s.routes/v1\",\n  \"notBefore\": \"2026-09-01T00:00:00Z\", \"maxAgeSeconds\": 60, \"hosts\": {}\n}\n")
@@ -353,6 +358,7 @@ func TestRoutePutThenGetRoundTrips(t *testing.T) {
 
 // C4: concurrent writes of one revision cannot both land.
 func TestRoutePutConcurrentSameRevision(t *testing.T) {
+	t.Parallel()
 	f := newRouteFixture(t, inMemoryStore(t))
 	const writers = 8
 	bodies := make([][]byte, writers)
@@ -401,6 +407,7 @@ func TestRoutePutConcurrentSameRevision(t *testing.T) {
 // C5: with a persistent database file, a Trust Authority restart keeps the manifest and
 // its revision floor.
 func TestRoutesSurviveRestart(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "allowlist.db")
 	open := func() *allowlist.Store {
 		s, err := allowlist.OpenStore(path)
@@ -433,6 +440,7 @@ func TestRoutesSurviveRestart(t *testing.T) {
 }
 
 func TestRouteHandlersReturn500OnStoreFailure(t *testing.T) {
+	t.Parallel()
 	store, err := allowlist.OpenInMemory()
 	if err != nil {
 		t.Fatal(err)
@@ -453,6 +461,7 @@ func TestRouteHandlersReturn500OnStoreFailure(t *testing.T) {
 // C3 cannot run its mesh-CA check without the mesh CA, so writes fail closed,
 // after authorization.
 func TestRoutePutWithoutMeshCA(t *testing.T) {
+	t.Parallel()
 	store := inMemoryStore(t)
 	f := newRouteFixture(t, store)
 	h := routeHandler{Store: store, Authorize: func(*http.Request, []byte) error { return nil }}
@@ -471,5 +480,63 @@ func TestRoutePutWithoutMeshCA(t *testing.T) {
 	unauthenticated.handlePut(w, httptest.NewRequest(http.MethodPut, routes.Path, bytes.NewReader(b)))
 	if w.Code != http.StatusUnauthorized {
 		t.Fatalf("unauthenticated PUT /routes without a mesh CA = %d, want 401", w.Code)
+	}
+}
+
+// A route write token minted for cluster A is accepted by cluster A, and
+// replaying its published token against cluster B (even when both clusters pin
+// the same operator key) is refused.
+func TestRoutePutRejectsOtherClusterToken(t *testing.T) {
+	t.Parallel()
+	signer, key := operatorSigner(t)
+	newCluster := func(cluster string) (*routeFixture, *allowlist.Store) {
+		store := inMemoryStore(t)
+		mesh := testMeshCA(t)
+		meshCert := mesh.Current().CA.Cert
+		auth := verifierAuthorizer(operatorauth.Verifier{
+			Keys:      []*ecdsa.PublicKey{key},
+			ClockSkew: 30 * time.Second,
+			Cluster:   cluster,
+		})
+		return &routeFixture{
+			router: newRouter(dependencies{
+				Routes:           routeHandler{Store: store, Authorize: auth, MeshCA: meshCert},
+				ReadyFn:          func() bool { return true },
+				MeshCA:           mesh,
+				RateLimiter:      newTestRateLimiter(t),
+				ChallengeLimiter: newTestRateLimiter(t),
+				MaxRequestSize:   65536,
+			}),
+			store: store,
+		}, store
+	}
+	clusterA, _ := newCluster("cluster-a")
+	clusterB, storeB := newCluster("cluster-b")
+
+	b := manifest(t, 1, "")
+	tokenA := sign(t, signer.WithCluster("cluster-a"), http.MethodPut, routes.Path, b)
+	if w := clusterA.put(t, b, tokenA); w.Code != http.StatusNoContent {
+		t.Fatalf("cluster A PUT /routes = %d %q, want 204", w.Code, w.Body.String())
+	}
+
+	// Read back the published envelope from cluster A and replay its token to cluster B.
+	getA := clusterA.get(t)
+	if getA.Code != http.StatusOK {
+		t.Fatalf("cluster A GET /routes = %d, want 200", getA.Code)
+	}
+	var env routes.Envelope
+	if err := json.Unmarshal(getA.Body.Bytes(), &env); err != nil {
+		t.Fatalf("unmarshal cluster A envelope: %v", err)
+	}
+	if w := clusterB.put(t, env.Manifest, "Bearer "+env.Token); w.Code != http.StatusUnauthorized {
+		t.Fatalf("cluster B PUT /routes with cluster A's published token = %d %q, want 401", w.Code, w.Body.String())
+	}
+	if _, err := storeB.LoadRoutes(); !errors.Is(err, allowlist.ErrNoRoutes) {
+		t.Fatalf("cluster B stored a manifest from cluster A's token: err = %v", err)
+	}
+
+	tokenB := sign(t, signer.WithCluster("cluster-b"), http.MethodPut, routes.Path, b)
+	if w := clusterB.put(t, b, tokenB); w.Code != http.StatusNoContent {
+		t.Fatalf("cluster B PUT /routes with cluster B's token = %d %q, want 204", w.Code, w.Body.String())
 	}
 }

@@ -1,0 +1,54 @@
+name: Queue pass record
+description: >-
+  Whether a merge queue run of the calling workflow already passed the same
+  change: the commit's tree against its base's tree. A merge group's base is
+  the queue's; a push's is the commit before it, which is the base the queue
+  ran against. Needs a checkout and actions: read. Other events, and a lookup
+  that fails, report no pass.
+
+inputs:
+  prefix:
+    description: Names the workflow's records; letters, digits and dashes.
+    required: true
+  daily:
+    description: >-
+      'true' for a workflow whose verdict also depends on the day, such as a
+      vulnerability scan against fresh advisories: a pass then counts only on
+      its UTC day.
+    default: "false"
+
+outputs:
+  passed:
+    description: "'true' when a successful merge_group run of this workflow recorded this change."
+    value: ${{ steps.lookup.outputs.passed || 'false' }}
+  record:
+    description: The artifact name a passing merge_group run uploads; empty when the change has no record name.
+    value: ${{ steps.lookup.outputs.record }}
+
+runs:
+  using: composite
+  steps:
+    - id: lookup
+      if: github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        REPO: ${{ github.repository }}
+        BASE: ${{ github.event.merge_group.base_sha || github.event.before }}
+        PREFIX: ${{ inputs.prefix }}
+        DAILY: ${{ inputs.daily }}
+      run: |
+        if [ "$DAILY" = true ]; then PREFIX="$PREFIX-$(date -u +%Y%m%d)"; fi
+        # owner/repo/.github/workflows/x.yml@ref -> .github/workflows/x.yml
+        workflow=${GITHUB_WORKFLOW_REF#"$REPO/"}
+        workflow=${workflow%%@*}
+        tree=$(git rev-parse 'HEAD^{tree}')
+        passed=false record=
+        if base_tree=$(gh api "repos/$REPO/git/commits/$BASE" --jq .tree.sha); then
+          record="$PREFIX-$tree-$base_tree"
+          passed=$(.github/scripts/queue-passed.sh "$REPO" "$workflow" "$PREFIX" "$tree" "$base_tree") || passed=false
+        else
+          echo "::warning::no tree for base $BASE; running the jobs"
+        fi
+        echo "record=$record" >>"$GITHUB_OUTPUT"
+        echo "passed=$passed" >>"$GITHUB_OUTPUT"

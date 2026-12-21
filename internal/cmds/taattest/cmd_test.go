@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -17,6 +18,7 @@ import (
 	"github.com/confidential-dot-ai/attestation-go/attestation/teetypes"
 	"github.com/confidential-dot-ai/attestation-go/remote"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/overenc"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/taidentity"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/types"
 )
@@ -54,6 +56,7 @@ func TestNewCmdHasNoMeshIdentityFlags(t *testing.T) {
 }
 
 func TestRunErrors(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name    string
 		cfg     config
@@ -162,6 +165,10 @@ func routedRunConfig(t *testing.T, attestPort int) config {
 		tunnelIOTimeout:   defaultTunnelIOTimeout,
 		establishRate:     defaultEstablishRate,
 		establishBurst:    defaultEstablishBurst,
+		sessionRate:       defaultSessionRate,
+		sessionBurst:      defaultSessionBurst,
+		clientRate:        defaultClientRate,
+		clientBurst:       defaultClientBurst,
 		routing: routingConfig{
 			taURL:           "https://127.0.0.1:9",
 			imagePolicyFile: testutil.TAPinFile(t),
@@ -192,15 +199,26 @@ func TestRunRejectsASessionMaxAgeOverADay(t *testing.T) {
 	}
 }
 
-func TestRunRejectsNonPositiveEstablishRate(t *testing.T) {
-	for _, zero := range []func(*config){
-		func(c *config) { c.establishRate = 0 },
-		func(c *config) { c.establishBurst = 0 },
+func TestRunRejectsBadRateLimits(t *testing.T) {
+	for _, tc := range []struct {
+		edit    func(*config)
+		wantSub string
+	}{
+		{func(c *config) { c.establishRate = 0 }, "--establish-rate and --establish-burst must be positive"},
+		{func(c *config) { c.establishBurst = 0 }, "--establish-rate and --establish-burst must be positive"},
+		{func(c *config) { c.sessionRate = 0 }, "--session-rate and --session-burst must be positive"},
+		{func(c *config) { c.sessionBurst = 0 }, "--session-rate and --session-burst must be positive"},
+		{func(c *config) { c.clientRate = 0 }, "--client-rate and --client-burst must be positive"},
+		{func(c *config) { c.clientBurst = 0 }, "--client-rate and --client-burst must be positive"},
+		{func(c *config) { c.sessionRate = maxReplayIDsPerSession / overenc.ReplayWindowSeconds }, "one session's window may hold"},
+		{func(c *config) { c.clientRate = maxKeyReplayIDsPerClient / 300 }, "one client may hold"},
+		{func(c *config) { c.clientBurst = maxKeyReplayIDsPerClient }, "one client may hold"},
+		{func(c *config) { c.clientRate = math.NaN() }, "one client may hold"},
 	} {
 		cfg := routedRunConfig(t, freePort(t))
-		zero(&cfg)
-		if err := run(t.Context(), cfg); err == nil || !strings.Contains(err.Error(), "--establish-rate and --establish-burst must be positive") {
-			t.Fatalf("run() = %v, want the establish-rate error", err)
+		tc.edit(&cfg)
+		if err := run(t.Context(), cfg); err == nil || !strings.Contains(err.Error(), tc.wantSub) {
+			t.Fatalf("run() = %v, want an error containing %q", err, tc.wantSub)
 		}
 	}
 }
@@ -234,6 +252,7 @@ func TestRunReturnsRoutingListenError(t *testing.T) {
 }
 
 func TestAttestProviderAsksTheAttestationAPI(t *testing.T) {
+	t.Parallel()
 	var asked remote.AttestRequest
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if err := json.NewDecoder(r.Body).Decode(&asked); err != nil {
@@ -265,6 +284,7 @@ func TestAttestProviderAsksTheAttestationAPI(t *testing.T) {
 }
 
 func TestNewLoggerLevels(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	if !newLogger("debug").Enabled(ctx, slog.LevelDebug) {
 		t.Fatal("newLogger(debug) does not enable debug logging")

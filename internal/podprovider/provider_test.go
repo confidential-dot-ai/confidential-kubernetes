@@ -300,6 +300,7 @@ func getRecord(t *testing.T, r *Reconciler, pod *corev1.Pod) *record {
 }
 
 func TestLaunchIntentPrecedesCloudAndSurvivesLostResponse(t *testing.T) {
+	t.Parallel()
 	pod := fixturePod()
 	pod.Labels = map[string]string{"tenant": "one"}
 	pod.Spec.Containers[0].Env = []corev1.EnvVar{{Name: "NAME", ValueFrom: &corev1.EnvVarSource{FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.name"}}}, {Name: "TENANT", ValueFrom: &corev1.EnvVarSource{FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.labels['tenant']"}}}}
@@ -373,6 +374,7 @@ func TestLaunchIntentPrecedesCloudAndSurvivesLostResponse(t *testing.T) {
 }
 
 func TestDeletionResolvesUncertainCreateBeforeReleasingFinalizer(t *testing.T) {
+	t.Parallel()
 	pod := fixturePod()
 	r, cloud := fixtureReconciler(t, pod)
 	var first createRequest
@@ -424,6 +426,7 @@ func TestDeletionResolvesUncertainCreateBeforeReleasingFinalizer(t *testing.T) {
 }
 
 func TestTerminalOutcomeAndRebootNeverRelaunchUID(t *testing.T) {
+	t.Parallel()
 	for _, outcome := range []string{"succeeded", "failed-vm", "reboot"} {
 		t.Run(outcome, func(t *testing.T) {
 			pod := fixturePod()
@@ -465,6 +468,7 @@ func TestTerminalOutcomeAndRebootNeverRelaunchUID(t *testing.T) {
 }
 
 func TestOrphanSweepCleansOnlyOriginalUID(t *testing.T) {
+	t.Parallel()
 	pod := fixturePod()
 	r, cloud := fixtureReconciler(t, pod)
 	if err := reconcile(t, r, pod); err != nil {
@@ -502,6 +506,7 @@ func TestOrphanSweepCleansOnlyOriginalUID(t *testing.T) {
 }
 
 func TestUnverifiedStatusWithdrawsReadinessAndEndpoints(t *testing.T) {
+	t.Parallel()
 	for _, failure := range []string{"attestation", "foreign-uid"} {
 		t.Run(failure, func(t *testing.T) {
 			pod := fixturePod()
@@ -540,6 +545,7 @@ func TestUnverifiedStatusWithdrawsReadinessAndEndpoints(t *testing.T) {
 // records key on provider ID and pod UID, and the create is replayed under
 // its idempotency key however long ago the response was lost.
 func TestRotatedCredentialAndOldUncertainIntentStillDrain(t *testing.T) {
+	t.Parallel()
 	pod := fixturePod()
 	r, cloud := fixtureReconciler(t, pod)
 	cloud.create = func(string, createRequest) (*instance, error) { return nil, errors.New("timeout") }
@@ -576,6 +582,7 @@ func TestRotatedCredentialAndOldUncertainIntentStillDrain(t *testing.T) {
 }
 
 func TestProviderRejectsUnlaunchableWorkloadsBeforeCloud(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []string{"huge-memory", "cpu-total", "tag", "service-account", "secret-env", "provider-fieldref"} {
 		t.Run(kind, func(t *testing.T) {
 			pod := fixturePod()
@@ -606,6 +613,7 @@ func TestProviderRejectsUnlaunchableWorkloadsBeforeCloud(t *testing.T) {
 }
 
 func TestDedicatedEndpointsRequireOnePreservedAddress(t *testing.T) {
+	t.Parallel()
 	pod := fixturePod()
 	r, _ := fixtureReconciler(t, pod)
 	r.cfg.PublicIP = "dedicated"
@@ -633,6 +641,7 @@ func TestDedicatedEndpointsRequireOnePreservedAddress(t *testing.T) {
 // unreachable through a peer's endpoint, which refuses those ports, so the
 // provider publishes no such endpoint and the pod keeps no verified status.
 func TestEndpointsRefuseAPublicPortOnAMeshControlPort(t *testing.T) {
+	t.Parallel()
 	pod := fixturePod()
 	r, _ := fixtureReconciler(t, pod)
 	rec, _, err := r.ensureRecord(context.Background(), pod)
@@ -652,6 +661,7 @@ func TestEndpointsRefuseAPublicPortOnAMeshControlPort(t *testing.T) {
 }
 
 func TestDirectBindingWithoutOptInFailsWithoutCloudEffects(t *testing.T) {
+	t.Parallel()
 	pod := fixturePod()
 	delete(pod.Annotations, Annotation)
 	r, cloud := fixtureReconciler(t, pod)
@@ -674,6 +684,7 @@ func TestDirectBindingWithoutOptInFailsWithoutCloudEffects(t *testing.T) {
 // Deletion must destroy it and release the finalizer rather than leave the
 // pod failed, held and its instance running.
 func TestDeletionOfALaunchedPodWithoutOptInDestroysItsInstance(t *testing.T) {
+	t.Parallel()
 	pod := fixturePod()
 	r, cloud := fixtureReconciler(t, pod)
 	if err := reconcile(t, r, pod); err != nil {
@@ -708,6 +719,7 @@ func TestDeletionOfALaunchedPodWithoutOptInDestroysItsInstance(t *testing.T) {
 // Removing the opt-in from a launched pod stops and destroys its instance
 // rather than leaving it running unverified with its endpoints published.
 func TestRemovedOptInStopsTheLaunchedInstance(t *testing.T) {
+	t.Parallel()
 	pod := fixturePod()
 	r, cloud := fixtureReconciler(t, pod)
 	runToRunning(t, r, pod)
@@ -739,6 +751,7 @@ func TestRemovedOptInStopsTheLaunchedInstance(t *testing.T) {
 // controller waiting for the pod to fail sees it fail. Another finalizer
 // keeps the pod readable after the provider's own is released.
 func TestDeletedPodLeavesWithATerminalPhase(t *testing.T) {
+	t.Parallel()
 	for _, outcome := range []string{"running", "stopped"} {
 		t.Run(outcome, func(t *testing.T) {
 			pod := fixturePod()
@@ -777,6 +790,7 @@ func TestDeletedPodLeavesWithATerminalPhase(t *testing.T) {
 // provider removes the object with a zero grace period once its instance is
 // gone. The fake client deletes on finalizer release, which hides this.
 func TestDeletionRemovesThePodWithZeroGrace(t *testing.T) {
+	t.Parallel()
 	pod := fixturePod()
 	r, cloud := fixtureReconciler(t, pod)
 	if err := reconcile(t, r, pod); err != nil {

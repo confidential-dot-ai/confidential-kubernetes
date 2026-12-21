@@ -49,6 +49,9 @@ jobs:
       - name: Test the ghcr digest resolver
         run: bash .github/scripts/tests/test-ghcr-digest.sh
 
+      - name: Test the merge queue pass lookup
+        run: bash .github/scripts/tests/test-queue-passed.sh
+
       - name: Test the chart attestation-api digest copy
         run: bash .github/scripts/tests/test-chart-attestation-api-digest.sh
 
@@ -110,10 +113,12 @@ jobs:
             .github/scripts/release-pin.sh \
             .github/scripts/confos-mkosi-pin.sh \
             .github/scripts/ghcr-digest.sh \
+            .github/scripts/queue-passed.sh \
             .github/scripts/chart-attestation-api-digest.sh \
             .github/scripts/repro-gate-changes \
             .github/scripts/build-gate-images.sh \
             .github/scripts/tests/test-pin-manifest.sh \
+            .github/scripts/tests/test-queue-passed.sh \
             .github/scripts/tests/test-release-pin.sh \
             .github/scripts/tests/test-confos-mkosi-pin.sh \
             .github/scripts/tests/test-ghcr-digest.sh \

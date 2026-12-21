@@ -88,6 +88,7 @@ func atTime(now time.Time) func(*AttestHandler) {
 // A sidecar no workload entry admits passes the membership gate on the set in
 // force that declares it, and the pod is still stamped with its own entry.
 func TestAttest_ComponentSets_SetInForceAdmitsTheSidecar(t *testing.T) {
+	t.Parallel()
 	store := componentDoc(t,
 		[]string{anyArgvEntry("api", wlDigestA)},
 		[]string{currentSet("0.43.0", wlDigestB, pkgallowlist.RoleMesh)},
@@ -106,6 +107,7 @@ func TestAttest_ComponentSets_SetInForceAdmitsTheSidecar(t *testing.T) {
 // only the clock moves, and the sidecar the set admitted stops being
 // allowlisted.
 func TestAttest_ComponentSets_DeadlineEndsIssuance(t *testing.T) {
+	t.Parallel()
 	store := componentDoc(t,
 		[]string{anyArgvEntry("api", wlDigestA)},
 		[]string{retiringSet("0.42.1", wlDigestB, pkgallowlist.RoleMesh)},
@@ -124,6 +126,7 @@ func TestAttest_ComponentSets_DeadlineEndsIssuance(t *testing.T) {
 // A pod whose component containers come from two different sets is on no set,
 // and issuance refuses it rather than choosing one.
 func TestAttest_ComponentSets_MixingTwoSetsRefused(t *testing.T) {
+	t.Parallel()
 	store := componentDoc(t,
 		[]string{anyArgvEntry("api", wlDigestA)},
 		[]string{
@@ -144,6 +147,7 @@ func TestAttest_ComponentSets_MixingTwoSetsRefused(t *testing.T) {
 // before: its sidecar is allowlisted by the workloads section and the pod is
 // on no set.
 func TestAttest_ComponentSets_RolesNoSetAdmitsAreJudgedAsBefore(t *testing.T) {
+	t.Parallel()
 	store := componentDoc(t,
 		[]string{
 			anyArgvEntry("api", wlDigestA),
@@ -165,6 +169,7 @@ func TestAttest_ComponentSets_RolesNoSetAdmitsAreJudgedAsBefore(t *testing.T) {
 // image under another launch and the workloads section lists it as a release
 // seed does.
 func TestAttest_ComponentSets_AnEndedSetsLaunchIsRefused(t *testing.T) {
+	t.Parallel()
 	nextRelease := `"0.43.0":{"entries":{"c8s-mesh":{"containers":[{"digest":"` + wlDigestB + `","role":"mesh",` +
 		`"command":{"policy":"exact","argv":["/app/c8s","armtls-mesh-v2"]},"args":{"policy":"any"},` +
 		`"mounts":{"policy":"exact","rules":[{"destination":"/run/c8s","kind":"emptyDir","source":"c8s-run"}]}}]}}}`
@@ -189,6 +194,7 @@ func TestAttest_ComponentSets_AnEndedSetsLaunchIsRefused(t *testing.T) {
 // A pod only a retiring set admits gets a leaf that expires with the set, so
 // it has to renew before the deadline to keep an identity.
 func TestAttest_ComponentSets_LeafExpiresWithTheLastSet(t *testing.T) {
+	t.Parallel()
 	store := componentDoc(t,
 		[]string{anyArgvEntry("api", wlDigestA)},
 		[]string{retiringSet("0.42.1", wlDigestB, pkgallowlist.RoleMesh)},
@@ -209,6 +215,7 @@ func TestAttest_ComponentSets_LeafExpiresWithTheLastSet(t *testing.T) {
 // launch, by two current sets apart, beside a sidecar a current set admits, or
 // by the workloads section.
 func TestAttest_ComponentSets_LeafExpiresWithTheRetiringSetThePodIsOn(t *testing.T) {
+	t.Parallel()
 	retiringMeshAndCredentials := `"0.42.1":{"retire":{"deadline":"2026-12-01T00:00:00Z"},"entries":{` +
 		`"c8s-mesh":` + componentEntry(wlDigestB, pkgallowlist.RoleMesh) + `,` +
 		`"c8s-credentials":` + componentEntry(wlDigestC, pkgallowlist.RoleCredentials) + `}}`
@@ -283,6 +290,7 @@ func TestAttest_ComponentSets_LeafExpiresWithTheRetiringSetThePodIsOn(t *testing
 // A pod whose mesh launch only a retiring set admits, beside a sidecar only a
 // current set admits, is on no common set and is refused.
 func TestAttest_ComponentSets_RetiringBesideCurrentSidecarRefused(t *testing.T) {
+	t.Parallel()
 	store := componentDoc(t,
 		[]string{anyArgvEntry("api", wlDigestA)},
 		[]string{
@@ -302,6 +310,7 @@ func TestAttest_ComponentSets_RetiringBesideCurrentSidecarRefused(t *testing.T) 
 
 // A pod on two retiring sets gets a leaf that expires with the later one.
 func TestAttest_ComponentSets_LeafExpiresWithTheLaterRetiringSet(t *testing.T) {
+	t.Parallel()
 	laterRetiring := `"0.42.2":{"retire":{"deadline":"2026-12-01T00:15:00Z"},"entries":{"c8s-mesh":` +
 		componentEntry(wlDigestB, pkgallowlist.RoleMesh) + `}}`
 	store := componentDoc(t,
@@ -321,6 +330,7 @@ func TestAttest_ComponentSets_LeafExpiresWithTheLaterRetiringSet(t *testing.T) {
 
 // A pod a current set also admits whole is not capped by the retiring one.
 func TestAttest_ComponentSets_CurrentSetLeavesTheLeafUncapped(t *testing.T) {
+	t.Parallel()
 	store := componentDoc(t,
 		[]string{anyArgvEntry("api", wlDigestA)},
 		[]string{
@@ -342,6 +352,7 @@ func TestAttest_ComponentSets_CurrentSetLeavesTheLeafUncapped(t *testing.T) {
 // A set that ends between the judgement and the signature refuses the leaf
 // rather than signing one that is already expired.
 func TestLeafTTL_RefusesAnEndedSet(t *testing.T) {
+	t.Parallel()
 	h := AttestHandler{Now: func() time.Time { return componentDeadline }}
 	if _, err := h.leafTTL(workloadDecision{leafEnd: componentDeadline}); err == nil {
 		t.Fatal("a leaf was issued after every set admitting the pod had ended")
@@ -351,6 +362,7 @@ func TestLeafTTL_RefusesAnEndedSet(t *testing.T) {
 // A digest is admitted while the set declaring it is in force, and not after;
 // the admission of one only a retiring set lists ends with that set.
 func TestPolicySnapshot_AdmitDigestsCoversTheSetsInForce(t *testing.T) {
+	t.Parallel()
 	store := componentDoc(t,
 		[]string{anyArgvEntry("api", wlDigestA)},
 		[]string{retiringSet("0.42.1", wlDigestB, pkgallowlist.RoleMesh)},
@@ -398,6 +410,7 @@ func TestPolicySnapshot_AdmitDigestsCoversTheSetsInForce(t *testing.T) {
 // The deadline cap follows the admission the gate relied on, not the roles: a
 // workload container only a retiring set lists ends the leaf with that set.
 func TestAttest_ComponentSets_RolelessDigestFromARetiringSetCapsTheLeaf(t *testing.T) {
+	t.Parallel()
 	store := componentDoc(t,
 		[]string{anyArgvEntry("api", wlDigestA)},
 		[]string{
@@ -423,6 +436,7 @@ func TestAttest_ComponentSets_RolelessDigestFromARetiringSetCapsTheLeaf(t *testi
 // carry the roles its measured base bound, so mixing two sets refuses the leaf
 // and a set's deadline bounds it.
 func TestPodAttest_ComponentSets_MixingTwoSetsRefused(t *testing.T) {
+	t.Parallel()
 	p := podClaimsWith(t,
 		workloadLaunch(wlDigestA),
 		sidecarLaunch(wlDigestB, pkgallowlist.RoleMesh),
@@ -442,6 +456,7 @@ func TestPodAttest_ComponentSets_MixingTwoSetsRefused(t *testing.T) {
 }
 
 func TestPodAttest_ComponentSets_LeafExpiresWithTheLastSet(t *testing.T) {
+	t.Parallel()
 	p := podClaimsWith(t,
 		workloadLaunch(wlDigestA),
 		sidecarLaunch(wlDigestB, pkgallowlist.RoleMesh),
@@ -497,6 +512,7 @@ func podClaimsWith(t *testing.T, containers ...workloadclaims.SandboxContainer) 
 // its containers have reached, and the one whose entries must keep admitting
 // them.
 func TestAttest_ComponentSets_LeafNamesTheNewestSet(t *testing.T) {
+	t.Parallel()
 	store := componentDoc(t,
 		[]string{anyArgvEntry("api", wlDigestA)},
 		[]string{
@@ -532,6 +548,7 @@ func TestAttest_ComponentSets_LeafNamesTheNewestSet(t *testing.T) {
 // A beta release's set is stamped like any other, and orders after the
 // release before it and before the release it leads to.
 func TestAttest_ComponentSets_LeafNamesTheNewestSetAcrossABeta(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		older, newer string
 	}{
@@ -565,6 +582,7 @@ func TestAttest_ComponentSets_LeafNamesTheNewestSetAcrossABeta(t *testing.T) {
 // A pod on no set carries no stamp, so a verifier can tell a judged pod from
 // one the workloads section alone admits.
 func TestAttest_ComponentSets_NoSetLeavesTheLeafUnstamped(t *testing.T) {
+	t.Parallel()
 	store := componentDoc(t,
 		[]string{
 			anyArgvEntry("api", wlDigestA),
@@ -587,6 +605,7 @@ func TestAttest_ComponentSets_NoSetLeavesTheLeafUnstamped(t *testing.T) {
 // set, though the workloads section also lists its image: the Trust Authority
 // refuses the container at the deadline.
 func TestAttest_ComponentSets_RolelessLaunchFromARetiringSetCapsTheLeaf(t *testing.T) {
+	t.Parallel()
 	store := componentDoc(t,
 		[]string{anyArgvEntry("api", wlDigestA), anyArgvEntry("helper", wlDigestB)},
 		[]string{`"0.42.1":{"retire":{"deadline":"2026-12-01T00:00:00Z"},"entries":{"c8s-helper":` +

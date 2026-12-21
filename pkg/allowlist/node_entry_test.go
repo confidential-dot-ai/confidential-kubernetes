@@ -41,6 +41,7 @@ func nodeEntry(t *testing.T) *Index {
 }
 
 func TestServiceLinksAdmitOnlyKubeletServiceVariables(t *testing.T) {
+	t.Parallel()
 	index := nodeEntry(t)
 	for _, tc := range []struct {
 		name  string
@@ -91,6 +92,7 @@ func TestServiceLinksAdmitOnlyKubeletServiceVariables(t *testing.T) {
 // refuses them and the served ingest drops them. A data rule outside the data
 // prefix needs one.
 func TestNodeOnlyFieldsStayOutOfServedDocuments(t *testing.T) {
+	t.Parallel()
 	for name, doc := range map[string]string{
 		"serviceLinks": `{"schema":"c8s.allowlist/v1","workloads":{"w":{"containers":[{"digest":"sha256:1111111111111111111111111111111111111111111111111111111111111111","command":{"policy":"any"},"args":{"policy":"any"},"env":{"policy":"match","variables":{},"serviceLinks":true}}]}}}`,
 		"node":         `{"schema":"c8s.allowlist/v1","workloads":{"w":{"containers":[{"digest":"sha256:1111111111111111111111111111111111111111111111111111111111111111","command":{"policy":"any"},"args":{"policy":"any"},"mounts":{"policy":"exact","rules":[{"destination":"/var/lib/x","kind":"data","node":true}]}}]}}}`,

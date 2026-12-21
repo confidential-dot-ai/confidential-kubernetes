@@ -31,6 +31,7 @@ func freeAddr(t *testing.T) string {
 // TestServeBindsServingKeyToConnection: a handler under Serve sees the key
 // of the certificate its own connection was served with.
 func TestServeBindsServingKeyToConnection(t *testing.T) {
+	t.Parallel()
 	addr := freeAddr(t)
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		key := ServingKey(r.Context())
@@ -109,6 +110,7 @@ func TestServeBindsServingKeyToConnection(t *testing.T) {
 // ServeListener serves the listener it is given: the port a test bound is
 // the port the server answers on, and nothing else is bound.
 func TestServeListenerServesTheGivenListener(t *testing.T) {
+	t.Parallel()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -144,6 +146,7 @@ func TestServeListenerServesTheGivenListener(t *testing.T) {
 }
 
 func TestServeFailsBeforeBinding(t *testing.T) {
+	t.Parallel()
 	addr := freeAddr(t)
 	cfg := testServerConfig()
 	cfg.AttestFunc = func(context.Context, string) (string, error) { return "", errors.New("attestation down") }
@@ -161,6 +164,7 @@ func TestServeFailsBeforeBinding(t *testing.T) {
 // so each bound costs an unauthenticated peer something it would otherwise
 // get free. Asserted because a regression is silent.
 func TestServerBoundsConnectionResources(t *testing.T) {
+	t.Parallel()
 	if maxServeConns <= 0 {
 		t.Errorf("maxServeConns = %d, want a positive accept cap", maxServeConns)
 	}
@@ -184,6 +188,7 @@ func TestServerBoundsConnectionResources(t *testing.T) {
 }
 
 func TestServingKeyOutsideServe(t *testing.T) {
+	t.Parallel()
 	if key := ServingKey(context.Background()); key != nil {
 		t.Errorf("ServingKey outside Serve = %v, want nil", key)
 	}

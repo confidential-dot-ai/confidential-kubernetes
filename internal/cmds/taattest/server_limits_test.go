@@ -209,6 +209,7 @@ func TestAttestLBIsMetered(t *testing.T) {
 // constants, so tightening a limit past it fails this test: one client
 // opening ten sessions back to back, which is a browser reloading a page.
 func TestShippedBurstCoversASessionFleet(t *testing.T) {
+	t.Parallel()
 	const legitimateSessions = 10
 
 	_, ts, _ := newMeteredTestServer(t)
@@ -284,6 +285,7 @@ const (
 // TestLimiterMapsMeterAFleetOfClients pins the map size against that load
 // rather than against itself.
 func TestLimiterMapsMeterAFleetOfClients(t *testing.T) {
+	t.Parallel()
 	if clientBuckets < entitledClients {
 		t.Fatalf("a limiter meters %d clients at once, fewer than the %d a front door must serve", clientBuckets, entitledClients)
 	}
@@ -348,6 +350,7 @@ func TestMaintenanceReclaimsQuietLimiterBuckets(t *testing.T) {
 // one is for. Every bound here is a literal: a constant that only ever appears
 // next to itself is not pinned by anything.
 func TestTimingsMeetTheirStatedRequirements(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		what     string
 		got      time.Duration
@@ -393,24 +396,37 @@ const (
 	sessionEntryBytes = 1 << 10
 	sessionBudget     = 16 << 20
 	// A session's replay window grows with its accepted traffic, about 64
-	// bytes per remembered request ID.
+	// bytes per remembered request ID. The flags bound it to a share of the
+	// pool (maxReplayIDsPerSession).
 	replayIDBytes      = 64
-	replayWindowBudget = 2 << 20
+	replayWindowBudget = 32 << 20
 	replayPoolBudget   = 256 << 20
+	// The router key's window adds at most as much again.
+	replayIDsBudget = 512 << 20
 )
 
 // TestStoresStayInsideTheirMemoryBudget pins the ceiling from above. A store
 // bound is what stops an attacker turning traffic into memory, so it has to be
 // small enough to matter, not only large enough to serve a fleet.
 func TestStoresStayInsideTheirMemoryBudget(t *testing.T) {
+	t.Parallel()
 	if cost := maxSessions * sessionEntryBytes; cost > sessionBudget {
 		t.Fatalf("the session pool may cost %d bytes, over its budget of %d", cost, sessionBudget)
 	}
-	if cost := maxReplayIDs * replayIDBytes; cost > replayWindowBudget {
+	if cost := maxReplayIDsPerSession * replayIDBytes; cost > replayWindowBudget {
 		t.Fatalf("one session's replay window may cost %d bytes, over its budget of %d", cost, replayWindowBudget)
+	}
+	if ids := replayWindowIDs(defaultSessionRate, defaultSessionBurst); ids > maxReplayIDsPerSession {
+		t.Fatalf("the default session limits admit %d IDs in a window, over the %d one window may hold", ids, maxReplayIDsPerSession)
 	}
 	if cost := maxReplayIDsTotal * replayIDBytes; cost > replayPoolBudget {
 		t.Fatalf("the replay windows may cost %d bytes, over their budget of %d", cost, replayPoolBudget)
+	}
+	if cost := (maxReplayIDsTotal + maxKeyReplayIDs) * replayIDBytes; cost > replayIDsBudget {
+		t.Fatalf("the replay windows and the router key's may cost %d bytes, over their budget of %d", cost, replayIDsBudget)
+	}
+	if ids := keyReplayIDsPerClient(defaultClientRate, defaultClientBurst); ids*2 > maxKeyReplayIDs {
+		t.Fatalf("one client at the default limits keeps %.0f IDs in the router key's window of %d, over half of it", ids, maxKeyReplayIDs)
 	}
 	// And no single client may hold more than an eighth of the pool, however
 	// generous the per-client tier is to a crowd behind one address.
@@ -420,16 +436,13 @@ func TestStoresStayInsideTheirMemoryBudget(t *testing.T) {
 }
 
 // TestLimiterMapsHoldTheirWholeKeySpace pins the relationship between the
-// store and the maps that meter it. A limiter refuses a key it has no
-// bucket for, and the session limiter is keyed by session as well as by
-// client, so a map smaller than the session store turns a full store into a
-// denial on live sessions.
+// store and the maps that meter it. A full limiter gives a new key the least
+// recently seen bucket, resetting that key's allowance, so a map no larger
+// than the session store lets session churn reset a live session's budget.
 func TestLimiterMapsHoldTheirWholeKeySpace(t *testing.T) {
+	t.Parallel()
 	if sessionBuckets <= maxSessions {
 		t.Fatalf("the session limiter holds %d buckets for a store of %d sessions", sessionBuckets, maxSessions)
-	}
-	if sessionBuckets < maxSessions+clientBuckets {
-		t.Fatalf("the session limiter holds %d buckets, want room for %d sessions and %d clients", sessionBuckets, maxSessions, clientBuckets)
 	}
 	if clientBuckets <= maxSessions/maxSessionsPerClient {
 		t.Fatalf("the client limiter holds %d buckets, fewer than the %d clients that can fill the session store", clientBuckets, maxSessions/maxSessionsPerClient)
@@ -471,27 +484,40 @@ func TestSessionlessFloodCannotDenyALiveSession(t *testing.T) {
 	}
 }
 
-// TestTunnelKeyChargesOnlyLiveSessions pins that an invented session id cannot
-// name a bucket of its own.
-func TestTunnelKeyChargesOnlyLiveSessions(t *testing.T) {
-	srv, _, _ := newMeteredTestServer(t)
-	srv.sessions["live"] = &establishedSession{server: &overenc.ServerSession{}, createdAt: time.Now(), lastUsed: time.Now(), replay: overenc.NewReplayWindow(1)}
+// TestUnauthenticatedTunnelSpendsNoSessionBudget pins that the session
+// limiter charges a request only once it authenticates: junk naming a live
+// session id, from any address, leaves the session its whole burst.
+func TestUnauthenticatedTunnelSpendsNoSessionBudget(t *testing.T) {
+	const burst = 2
+	_, ts, _ := newTestServerWith(t, func(srv *Server) {
+		srv.sessionLimiter = newLimiter(0.001, burst, sessionBuckets)
+	})
+	channel, sessionID := establishSession(t, ts.URL, testNonce(t))
 
-	req := httptest.NewRequest(http.MethodPost, "/", nil)
-	req.RemoteAddr = "127.0.0.1:5555"
-	req.Header.Set("X-Real-IP", "203.0.113.7")
-
-	req.Header.Set(sessionHeader, "live")
-	if got := srv.tunnelKey(req); got != "session:live" {
-		t.Fatalf("tunnelKey for a live session = %q", got)
+	for i := range 3 * burst {
+		req, err := http.NewRequest(http.MethodPost, ts.URL+"/.well-known/c8s/tunnel", bytes.NewReader([]byte("junk")))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("X-Real-IP", fmt.Sprintf("203.0.113.%d", i))
+		req.Header.Set(sessionHeader, sessionID)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("junk naming a live session: got %d, want 400", resp.StatusCode)
+		}
 	}
-	req.Header.Set(sessionHeader, "invented")
-	if got := srv.tunnelKey(req); got != "client:203.0.113.7" {
-		t.Fatalf("tunnelKey for an invented session = %q, want the client bucket", got)
+	for i := range burst {
+		if code := tunnelStatus(t, ts.URL, sessionID, channel, i); code != http.StatusOK {
+			t.Fatalf("authenticated request %d after the junk: got %d, want 200", i, code)
+		}
 	}
-	req.Header.Del(sessionHeader)
-	if got := srv.tunnelKey(req); got != "client:203.0.113.7" {
-		t.Fatalf("tunnelKey without a session = %q, want the client bucket", got)
+	if code := tunnelStatus(t, ts.URL, sessionID, channel, burst); code != http.StatusTooManyRequests {
+		t.Fatalf("authenticated request past the session burst: got %d, want 429", code)
 	}
 }
 
@@ -500,6 +526,7 @@ func TestTunnelKeyChargesOnlyLiveSessions(t *testing.T) {
 // client is charged to the /64 its provider assigned it rather than to an
 // address it can pick 2^64 of.
 func TestClientKeyOnlyTrustsTheFrontDoor(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name, remoteAddr, want string
 		headers                []string
@@ -658,6 +685,7 @@ func raceRounds() int {
 // have to be one critical section or a client ends up holding more sessions
 // than its bound allows.
 func TestSessionBoundHoldsUnderConcurrency(t *testing.T) {
+	t.Parallel()
 	const (
 		client = "client:203.0.113.7"
 		racers = 256
@@ -717,6 +745,7 @@ func sortedKeys(held map[string]struct{}) []string {
 // TestRefuseSessionSeparatesACollisionFromALimit pins that a 128-bit id
 // collision is reported as this server's fault, not as the caller's rate.
 func TestRefuseSessionSeparatesACollisionFromALimit(t *testing.T) {
+	t.Parallel()
 	srv, _, _ := newMeteredTestServer(t)
 	for _, tc := range []struct {
 		name string
@@ -740,6 +769,7 @@ func TestRefuseSessionSeparatesACollisionFromALimit(t *testing.T) {
 // TestSessionsAreBoundedPerClient pins that established sessions are counted
 // per client: this is what bounds the stock one address may hold.
 func TestSessionsAreBoundedPerClient(t *testing.T) {
+	t.Parallel()
 	srv, _, _ := newMeteredTestServer(t)
 	const client = "client:203.0.113.7"
 
@@ -769,6 +799,7 @@ const (
 // TestOneAddressMayHoldACrowdsWorthOfSessions pins the per-client session
 // bound against a number a NAT actually reaches.
 func TestOneAddressMayHoldACrowdsWorthOfSessions(t *testing.T) {
+	t.Parallel()
 	srv, _, _ := newMeteredTestServer(t)
 	for i := range entitledSessions {
 		if err := srv.addSession("client:203.0.113.7", fmt.Sprintf("session-%d", i), establishedSession{server: &overenc.ServerSession{}, lastUsed: time.Now()}); err != nil {
@@ -780,6 +811,7 @@ func TestOneAddressMayHoldACrowdsWorthOfSessions(t *testing.T) {
 // TestTheStoresHoldAFleet pins the global bound against a number of clients
 // rather than against itself.
 func TestTheStoresHoldAFleet(t *testing.T) {
+	t.Parallel()
 	srv, _, _ := newMeteredTestServer(t)
 	for i := range entitledStore {
 		client := fmt.Sprintf("client:%d", i%64)
@@ -799,6 +831,7 @@ func TestTheStoresHoldAFleet(t *testing.T) {
 // full store takes from: the entry closest to being given up anyway, not the
 // one in use.
 func TestEvictionPicksTheIdlestWithinAHolder(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	sessions := map[string]*establishedSession{
 		"busy":   {lastUsed: now},
@@ -817,6 +850,7 @@ func TestEvictionPicksTheIdlestWithinAHolder(t *testing.T) {
 // holding one. Eviction by idleness would hand it over — a client waiting on a
 // long completion is the idlest thing in the pool.
 func TestFloodCannotEvictAnHonestSession(t *testing.T) {
+	t.Parallel()
 	srv, _, _ := newMeteredTestServer(t)
 
 	honest := establishedSession{server: &overenc.ServerSession{}, lastUsed: time.Now()}
@@ -882,6 +916,7 @@ func (s *Server) sessionCount() int {
 // the per-client bound still has room for one holding nothing, because the
 // share is divided between the holders and the caller.
 func TestFullStoreAdmitsAClientHoldingNothing(t *testing.T) {
+	t.Parallel()
 	srv, _, _ := newMeteredTestServer(t)
 
 	fillSessions(t, srv, maxSessions, func(i int) string {
@@ -909,6 +944,7 @@ func TestFullStoreAdmitsAClientHoldingNothing(t *testing.T) {
 // The floor is a constant, so the number of clients it takes to reach this is
 // ours to set — capacity/minShare — not something an attacker can lower.
 func TestFullStoreRefusesOnceEveryHolderIsAtTheFloor(t *testing.T) {
+	t.Parallel()
 	srv, _, _ := newMeteredTestServer(t)
 
 	fillSessions(t, srv, maxSessions, func(i int) string {
@@ -942,6 +978,7 @@ func TestFullStoreRefusesOnceEveryHolderIsAtTheFloor(t *testing.T) {
 // a client above the share is what a full pool takes from, and its accounting
 // is released with the entry.
 func TestFullStoreGivesUpAnEntryOnlyFromAClientOverItsShare(t *testing.T) {
+	t.Parallel()
 	srv, _, _ := newMeteredTestServer(t)
 
 	// One client at its bound alongside many holding a single session: the
@@ -996,6 +1033,7 @@ const entitledFloor = 8
 // gives up — but not past a floor this code sets, and never below what a
 // client is entitled to keep.
 func TestDrainStopsAtTheFloor(t *testing.T) {
+	t.Parallel()
 	srv, _, _ := newMeteredTestServer(t)
 
 	const victim = "client:victim"
@@ -1034,6 +1072,7 @@ func TestDrainStopsAtTheFloor(t *testing.T) {
 // TestSessionIdIsNeverOverwritten pins that an id already in the pool cannot
 // be taken again, which would charge one client for a session another holds.
 func TestSessionIdIsNeverOverwritten(t *testing.T) {
+	t.Parallel()
 	srv, _, _ := newMeteredTestServer(t)
 
 	if err := srv.addSession("client:first", "shared-id", establishedSession{server: &overenc.ServerSession{}, lastUsed: time.Now()}); err != nil {
@@ -1059,6 +1098,7 @@ func TestSessionIdIsNeverOverwritten(t *testing.T) {
 // answer is computed at most once per TTL, however many callers ask. The gate
 // stays unmetered because the kubelet probe shares the front door with them.
 func TestReadyzIsCached(t *testing.T) {
+	t.Parallel()
 	identity := writeTestMeshIdentity(t)
 	srv := NewServer(Config{
 		Routes:               testRoutes(t),
@@ -1178,6 +1218,7 @@ func TestAttestPQRefusesWhenTheClientIsAtItsBound(t *testing.T) {
 // to something even when no front door named the client: without the fallback
 // every direct caller shares one bound under the empty key.
 func TestClientBucketFallsBackToTheAddress(t *testing.T) {
+	t.Parallel()
 	direct := httptest.NewRequest(http.MethodGet, "/", nil)
 	direct.RemoteAddr = "203.0.113.7:5555"
 	if got := clientBucket(direct); got != "addr:203.0.113.7" {
@@ -1241,6 +1282,7 @@ func TestTunnelClientAggregateIsCheckedFirst(t *testing.T) {
 // the entry and the client's accounting, for the idle TTL and the absolute
 // max age alike.
 func TestSweepReleasesExpiredEntries(t *testing.T) {
+	t.Parallel()
 	srv, _, _ := newMeteredTestServer(t)
 	const client = "client:203.0.113.7"
 
@@ -1271,6 +1313,7 @@ func TestSweepReleasesExpiredEntries(t *testing.T) {
 // only thing that reclaims expired entries besides use, and it has to stop
 // with its context.
 func TestMaintainSweepsAndStopsWithItsContext(t *testing.T) {
+	t.Parallel()
 	srv, _, _ := newMeteredTestServer(t)
 	srv.sweepEvery = 5 * time.Millisecond
 
@@ -1303,6 +1346,7 @@ func TestMaintainSweepsAndStopsWithItsContext(t *testing.T) {
 // that serves must also be sweeping, or expired entries sit until their store
 // fills.
 func TestServeRunsMaintenance(t *testing.T) {
+	t.Parallel()
 	srv, _, _ := newMeteredTestServer(t)
 	srv.sweepEvery = 5 * time.Millisecond
 

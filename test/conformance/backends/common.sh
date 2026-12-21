@@ -479,6 +479,12 @@ allowlist_delete() { allowlist_replace "$1" ""; }
 # manifest cannot be read.
 routes_put() { return "$UNSUPPORTED"; }
 
+# chain_entry head | submit <type> <fault> <payload-file> [<seq>] | resubmit <seq>:
+# the head of a TA replica set's chain, or the answer to one entry sent to it
+# at POST /ha/entries, faulted or held already (tools/chain-entry). Only a
+# replica set takes entries, so elsewhere this is unsupported.
+chain_entry() { return "$UNSUPPORTED"; }
+
 # allowlist_replace <name> [<entry-file>]: write the served document with the
 # entry in the file put under name, or with name removed when no file is given.
 # A 412 is not retried: a harness fault, or another writer's change on a shared cluster.

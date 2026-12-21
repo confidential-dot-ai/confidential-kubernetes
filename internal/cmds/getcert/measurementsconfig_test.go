@@ -9,6 +9,7 @@ import (
 // A client holds Trust Authority to the configuration it runs on, so the pin must name one
 // Trust Authority VM: a document pinning its image alone admits any of them.
 func TestTAPinsRequireALaunchBinding(t *testing.T) {
+	t.Parallel()
 	bound := testutil.TAPinDocument(testutil.TestMeasurement, testutil.TALaunchFile)
 	pins, err := taPins(config{MeasurementsConfigJSON: bound})
 	if err != nil {

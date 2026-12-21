@@ -9,6 +9,73 @@ changes from the commit history between their tags.
 
 ## [Unreleased]
 
+## [0.144.0] - 2026-12-19
+
+### Added
+- `c8s volume create --unencrypted --verity-salt <64 hex>` fixes the verity
+  salt, so the same source, salt and erofs-utils version give the same root
+  hash ([docs/volumes.md](docs/volumes.md)). Without it each build still draws
+  a fresh salt.
+- volumed `--share-immutable` opens each immutable volume once on the node for
+  every pod presenting the same key and root hash, so they share one page
+  cache, and `--shared-linger` keeps an unencrypted volume open that long after
+  its last pod, so a restarted pod reads it from memory. Both are off by
+  default ([docs/volumes.md](docs/volumes.md#sharing-one-stack-between-pods)).
+
+### Changed
+- **Breaking:** volumed creates each verity mapping with `dmsetup` and the
+  device-mapper UUID `C8S-VERITY-<root hash>-<suffix>`, so a pod can read the
+  root hash its mount is checked against from
+  `/sys/dev/block/<major:minor>/dm/uuid`, and gives it a 4 MiB read-ahead
+  ([docs/volumes.md](docs/volumes.md#opening-a-volume)). A node of this release
+  reports the new and the old UUID as `verified`; an older node refuses a
+  container mounting an unencrypted volume through the new one, so roll the
+  node image before volumed
+  ([docs/upgrade.md](docs/upgrade.md#verity-mappings-carry-the-root-hash-in-their-uuid)).
+- **Breaking:** when an attest-pq request asks for the router key, the
+  handshake's transcript, and so its report data, also commits the key ID and
+  encapsulation key
+  ([docs/routes-evidence.md](docs/routes-evidence.md#transcripts)). A
+  handshake without `router_key` is unchanged. A client that asks for the
+  router key needs a c8s-verify-js release with the same rule.
+- `c8s verify` of a saved attest-pq response that carries `router_key` also
+  verifies the key's `proof`.
+
+### Fixed
+- The cloud chart refuses `router.tunnel` limits under which `ta-attest`
+  exits at start (`clientRate * 300 + clientBurst` over 2097152, or
+  `sessionRate * 120 + sessionBurst` over 524288), instead of rendering a
+  router that never becomes ready.
+
+## [0.143.0] - 2026-12-18
+
+### Added
+- An attest-pq client may ask for the replica's router key with
+  `"router_key": true`. The bundle carries the key signed by the mesh leaf
+  over the handshake's transcript, and senders that hold only the key's public
+  values seal each request to it, naming the route and router digests it may
+  be routed under
+  ([docs/routes-evidence.md](docs/routes-evidence.md#send-without-a-session-the-router-key)).
+- The router's nginx writes one access log line per response with status 429
+  or 5xx, `{"level":"info","msg":"front door response","status":502}` on
+  standard output, so operators can count the front door's refusals and
+  failures. The line names nothing of the request: no client address, request
+  line, host or user agent. nginx writes the lines in batches about once a
+  minute ([docs/operator.md](docs/operator.md)).
+
+### Changed
+- The attest-pq tunnel's limits are configurable and higher by default. Open
+  tunnel connections per client address go from 64 to 512 (worker document
+  `router.maxTunnelConnectionsPerClient`, cloud chart
+  `router.tunnel.maxConnectionsPerClient`). Tunnel requests per client address
+  go from 400/s (burst 800) to 2000/s (burst 4000), and per session from 200/s
+  (burst 400) to 2000/s (burst 4000), set by new ta-attest flags and cloud
+  chart values. A session's replay window grows with its rate, and a tunnel
+  request is charged to its session only after it authenticates
+  ([docs/routes-evidence.md](docs/routes-evidence.md)).
+
+## [0.142.0] - 2026-12-18
+
 ### Changed
 - **Breaking:** the attest-pq tunnel uses a new record layer. Any sender
   holding a session's ID and request secret can use the session, each request
@@ -103,5 +170,8 @@ changes from the commit history between their tags.
   more, and the `beta` branch is retired. Published betas stay verifiable as
   [docs/releases.md](docs/releases.md#beta-releases) describes.
 
-[Unreleased]: https://github.com/confidential-dot-ai/confidential-kubernetes/compare/v0.140.0...HEAD
+[Unreleased]: https://github.com/confidential-dot-ai/confidential-kubernetes/compare/v0.144.0...HEAD
+[0.144.0]: https://github.com/confidential-dot-ai/confidential-kubernetes/compare/v0.143.0...v0.144.0
+[0.143.0]: https://github.com/confidential-dot-ai/confidential-kubernetes/compare/v0.142.0...v0.143.0
+[0.142.0]: https://github.com/confidential-dot-ai/confidential-kubernetes/compare/v0.141.0...v0.142.0
 [0.140.0]: https://github.com/confidential-dot-ai/confidential-kubernetes/compare/v0.139.5...v0.140.0

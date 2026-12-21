@@ -107,6 +107,7 @@ func routerDeployment(t *testing.T, objects map[string]unstructured.Unstructured
 }
 
 func TestWorkerClusterHoldsTheWorkerChartsClusterObjects(t *testing.T) {
+	t.Parallel()
 	for _, platform := range []string{"sev-snp", "tdx"} {
 		objects := renderTestWorkerCluster(t, platform)
 		if got := slices.Sorted(maps.Keys(objects)); !slices.Equal(got, workerClusterObjects) {
@@ -143,6 +144,7 @@ func TestWorkerClusterHoldsTheWorkerChartsClusterObjects(t *testing.T) {
 
 // --pod-cvm-provider adds the provider's grants, bound to the operator's user.
 func TestWorkerClusterGrantsThePodCVMProvider(t *testing.T) {
+	t.Parallel()
 	doc := &worker.Document{Kubernetes: worker.Kubernetes{ClusterDNS: "10.53.0.10"}}
 	cfg := workerControlPlaneTestConfig()
 	cfg.podCVMProvider = true
@@ -175,6 +177,7 @@ func TestWorkerClusterGrantsThePodCVMProvider(t *testing.T) {
 // containers sleep before they stop. The allowlist entry the pod matches, its
 // containers' images and argv, and every other object stay as rendered.
 func TestWorkerClusterRouterRollingUpdate(t *testing.T) {
+	t.Parallel()
 	doc := &worker.Document{Kubernetes: worker.Kubernetes{ClusterDNS: "10.53.0.10"}}
 	cfg := workerControlPlaneTestConfig()
 	cfg.routerRollingUpdate = true
@@ -239,6 +242,7 @@ func renderNodePortWorkerCluster(t *testing.T, platform, revision string) map[st
 // port, so a surge pod fits beside the old one on a single worker, and the
 // launch the release's router entry admits is otherwise the default's.
 func TestWorkerClusterRouterNodePorts(t *testing.T) {
+	t.Parallel()
 	for _, platform := range []string{"sev-snp", "tdx"} {
 		objects := renderNodePortWorkerCluster(t, platform, "attempt-2")
 		stockObjects := renderTestWorkerCluster(t, platform)
@@ -344,6 +348,7 @@ func renderedService(t *testing.T, objects map[string]unstructured.Unstructured,
 // A new revision changes the router's pod template, so the Deployment rolls
 // the same images again; the same inputs render the same objects.
 func TestWorkerClusterRouterRevisionRollsThePodTemplate(t *testing.T) {
+	t.Parallel()
 	first := renderNodePortWorkerCluster(t, "sev-snp", "attempt-1")
 	again := renderNodePortWorkerCluster(t, "sev-snp", "attempt-1")
 	next := renderNodePortWorkerCluster(t, "sev-snp", "attempt-2")
@@ -356,6 +361,7 @@ func TestWorkerClusterRouterRevisionRollsThePodTemplate(t *testing.T) {
 }
 
 func TestWorkerControlPlaneRefusesBadRouterNodePorts(t *testing.T) {
+	t.Parallel()
 	valid := routerNodePorts{revision: "attempt-1", https: 30443, acme: 30080, candidate: 30444}
 	for name, mutate := range map[string]func(*routerNodePorts){
 		"no revision":            func(p *routerNodePorts) { p.revision = "" },
@@ -404,6 +410,7 @@ func routerEntryName(t *testing.T, objects map[string]unstructured.Unstructured)
 // The router a cluster of workers holds is the one the worker image's seed,
 // and so its floor, pins.
 func TestWorkerClusterRouterIsTheImagesSeededRouter(t *testing.T) {
+	t.Parallel()
 	for _, platform := range []string{"sev-snp", "tdx"} {
 		cfg := workerRenderConfig()
 		cfg.platform = platform
@@ -444,6 +451,7 @@ func volumedDaemonSet(t *testing.T, objects map[string]unstructured.Unstructured
 // runs one privileged root container per worker in the host PID namespace,
 // replacing it one worker at a time.
 func TestWorkerClusterVolumedRunsOnEveryWorker(t *testing.T) {
+	t.Parallel()
 	ds := volumedDaemonSet(t, renderTestWorkerCluster(t, "sev-snp"))
 	if ds.Spec.UpdateStrategy.Type != appsv1.RollingUpdateDaemonSetStrategyType {
 		t.Errorf("update strategy = %q, want a rolling update", ds.Spec.UpdateStrategy.Type)
@@ -510,6 +518,7 @@ func TestWorkerClusterVolumedRunsOnEveryWorker(t *testing.T) {
 // publish as a node service: one container with its command, args, env and
 // mounts pinned.
 func TestWorkerSeedsVolumedAsANodeService(t *testing.T) {
+	t.Parallel()
 	cfg := workerRenderConfig()
 	cfg.outputDir = t.TempDir()
 	if err := renderNodeImage(context.Background(), cfg, io.Discard); err != nil {

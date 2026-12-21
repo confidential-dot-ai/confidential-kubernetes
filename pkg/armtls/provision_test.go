@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -92,70 +93,73 @@ func expiredState(t *testing.T, provider CertProvider) *certState {
 // the fail-closed path, so without single-flighting a certificate source that
 // is already failing gets N serialized retries with no backoff.
 func TestSyncProvisionSingleFlightsConcurrentHandshakes(t *testing.T) {
-	provisionErr := errors.New("certificate source down")
-	provider := newGatedProvider(nil, 0, provisionErr)
-	s := expiredState(t, provider)
-	// Effectively no negative cache, so a straggler that did NOT join the
-	// in-flight attempt would start a second one and fail this test.
-	s.syncCooldown = time.Nanosecond
+	synctest.Test(t, func(t *testing.T) {
+		provisionErr := errors.New("certificate source down")
+		provider := newGatedProvider(nil, 0, provisionErr)
+		s := expiredState(t, provider)
+		// Effectively no negative cache, so a straggler that did NOT join the
+		// in-flight attempt would start a second one and fail this test.
+		s.syncCooldown = time.Nanosecond
 
-	const handshakes = 20
-	errs := make([]error, handshakes)
-	var wg sync.WaitGroup
-	wg.Add(handshakes)
-	for i := range handshakes {
-		go func(idx int) {
-			defer wg.Done()
-			_, errs[idx] = s.getOrProvision(context.Background())
-		}(i)
-	}
-
-	<-provider.entered
-	// Give the other handshakes time to pile up behind the attempt.
-	time.Sleep(50 * time.Millisecond)
-	close(provider.release)
-	wg.Wait()
-
-	if got := provider.calls.Load(); got != 1 {
-		t.Fatalf("provider called %d times for %d concurrent handshakes, want 1", got, handshakes)
-	}
-	for i, err := range errs {
-		if !errors.Is(err, provisionErr) {
-			t.Fatalf("handshake %d: err = %v, want the provisioning error", i, err)
+		const handshakes = 20
+		errs := make([]error, handshakes)
+		var wg sync.WaitGroup
+		wg.Add(handshakes)
+		for i := range handshakes {
+			go func(idx int) {
+				defer wg.Done()
+				_, errs[idx] = s.getOrProvision(context.Background())
+			}(i)
 		}
-	}
+
+		<-provider.entered
+		synctest.Wait()
+		close(provider.release)
+		wg.Wait()
+
+		if got := provider.calls.Load(); got != 1 {
+			t.Fatalf("provider called %d times for %d concurrent handshakes, want 1", got, handshakes)
+		}
+		for i, err := range errs {
+			if !errors.Is(err, provisionErr) {
+				t.Fatalf("handshake %d: err = %v, want the provisioning error", i, err)
+			}
+		}
+	})
 }
 
 // A failed synchronous provision is replayed from a negative cache for the
 // cooldown, so a provider outage costs one request per cooldown rather than
 // one per connection. The cooldown must also expire.
 func TestSyncProvisionNegativeCachesFailure(t *testing.T) {
-	provisionErr := errors.New("certificate source down")
-	s := expiredState(t, &erroringProvider{err: provisionErr})
-	s.syncCooldown = 250 * time.Millisecond
+	synctest.Test(t, func(t *testing.T) {
+		provisionErr := errors.New("certificate source down")
+		s := expiredState(t, &erroringProvider{err: provisionErr})
+		s.syncCooldown = 250 * time.Millisecond
 
-	var calls atomic.Int32
-	counting := &countingProvider{calls: &calls, err: provisionErr}
-	s.mu.Lock()
-	s.provider = counting
-	s.mu.Unlock()
+		var calls atomic.Int32
+		counting := &countingProvider{calls: &calls, err: provisionErr}
+		s.mu.Lock()
+		s.provider = counting
+		s.mu.Unlock()
 
-	for i := range 5 {
-		if _, err := s.getOrProvision(context.Background()); !errors.Is(err, provisionErr) {
-			t.Fatalf("call %d: err = %v, want the provisioning error", i, err)
+		for i := range 5 {
+			if _, err := s.getOrProvision(context.Background()); !errors.Is(err, provisionErr) {
+				t.Fatalf("call %d: err = %v, want the provisioning error", i, err)
+			}
 		}
-	}
-	if got := calls.Load(); got != 1 {
-		t.Fatalf("provider called %d times during the cooldown, want 1", got)
-	}
+		if got := calls.Load(); got != 1 {
+			t.Fatalf("provider called %d times during the cooldown, want 1", got)
+		}
 
-	time.Sleep(300 * time.Millisecond)
-	if _, err := s.getOrProvision(context.Background()); !errors.Is(err, provisionErr) {
-		t.Fatalf("after cooldown: err = %v, want the provisioning error", err)
-	}
-	if got := calls.Load(); got != 2 {
-		t.Fatalf("provider called %d times after the cooldown expired, want 2", got)
-	}
+		time.Sleep(300 * time.Millisecond)
+		if _, err := s.getOrProvision(context.Background()); !errors.Is(err, provisionErr) {
+			t.Fatalf("after cooldown: err = %v, want the provisioning error", err)
+		}
+		if got := calls.Load(); got != 2 {
+			t.Fatalf("provider called %d times after the cooldown expired, want 2", got)
+		}
+	})
 }
 
 type countingProvider struct {
@@ -172,31 +176,34 @@ func (p *countingProvider) Provision(context.Context) (*tls.Certificate, time.Du
 // tls.NewListener and carries no deadline: a wedged provider must be cut off
 // by the rotation timeout rather than parking the handshake forever.
 func TestSyncProvisionIsTimeBounded(t *testing.T) {
-	// Never released — only ctx expiry can end this Provision.
-	provider := newGatedProvider(nil, 0, nil)
-	s := expiredState(t, provider)
-	s.rotationTimeout = 100 * time.Millisecond
+	synctest.Test(t, func(t *testing.T) {
+		// Never released — only ctx expiry can end this Provision.
+		provider := newGatedProvider(nil, 0, nil)
+		s := expiredState(t, provider)
+		s.rotationTimeout = 100 * time.Millisecond
 
-	done := make(chan error, 1)
-	go func() {
-		_, err := s.getOrProvision(context.Background())
-		done <- err
-	}()
+		done := make(chan error, 1)
+		go func() {
+			_, err := s.getOrProvision(context.Background())
+			done <- err
+		}()
 
-	select {
-	case err := <-done:
-		if !errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("err = %v, want the bounded-provision deadline", err)
+		select {
+		case err := <-done:
+			if !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("err = %v, want the bounded-provision deadline", err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("synchronous provisioning was not bounded by the rotation timeout")
 		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("synchronous provisioning was not bounded by the rotation timeout")
-	}
+	})
 }
 
 // The "cached certificate is outside its validity window" warning is on the
 // handshake path: one line per connection would flood exactly during the
 // outage whose logs matter. Log once per entry into that state.
 func TestSyncProvisionLogsUnusableCacheOncePerTransition(t *testing.T) {
+	t.Parallel()
 	logger := &countingLogger{}
 	provisionErr := errors.New("certificate source down")
 	s := expiredState(t, &erroringProvider{err: provisionErr})
@@ -237,6 +244,7 @@ func TestSyncProvisionLogsUnusableCacheOncePerTransition(t *testing.T) {
 // alongside the synchronous provision and can finish after it. It must not
 // overwrite the newer certificate with its own older one.
 func TestBackgroundProvisionDropsResultWhenNewerCertLanded(t *testing.T) {
+	t.Parallel()
 	stale := generateSimpleCert(t)
 	provider := newGatedProvider(stale, time.Hour, nil)
 	s := &certState{provider: provider, defaultTTL: time.Hour}
@@ -275,6 +283,7 @@ func TestBackgroundProvisionDropsResultWhenNewerCertLanded(t *testing.T) {
 // serve: caching it would drop an old certificate that still works in favour
 // of one no handshake can use.
 func TestSwapProviderRejectsCertOutsideValidityWindow(t *testing.T) {
+	t.Parallel()
 	good := generateSimpleCert(t)
 	oldProvider := &mockProvider{cert: good, ttl: time.Hour}
 	s := &certState{provider: oldProvider, defaultTTL: time.Hour}
@@ -310,6 +319,7 @@ func (p *leaflessProvider) Provision(context.Context) (*tls.Certificate, time.Du
 // The leaf is parsed once at provision time, not on every handshake: a
 // provider that leaves Leaf nil must not cost an x509 parse per connection.
 func TestProvisionPopulatesLeafOnce(t *testing.T) {
+	t.Parallel()
 	s := &certState{provider: &leaflessProvider{cert: generateSimpleCert(t)}, defaultTTL: time.Hour}
 	cert, err := s.getOrProvision(context.Background())
 	if err != nil {
@@ -328,6 +338,7 @@ func TestProvisionPopulatesLeafOnce(t *testing.T) {
 // CertReady is sticky; CertUsable is what says a handshake would succeed. The
 // two must disagree exactly in the terminal state /ready has to catch.
 func TestCertUsableTracksTheValidityWindow(t *testing.T) {
+	t.Parallel()
 	s := &certState{provider: &mockProvider{cert: generateSimpleCert(t), ttl: time.Hour}, defaultTTL: time.Hour}
 	if s.CertUsable() {
 		t.Error("CertUsable = true before any certificate was provisioned")
@@ -354,6 +365,7 @@ func TestCertUsableTracksTheValidityWindow(t *testing.T) {
 // populated the negative cache, so it must drop it: otherwise the next
 // handshake that needs a synchronous provision replays a stale error.
 func TestSyncProvisionSuccessClearsTheNegativeCache(t *testing.T) {
+	t.Parallel()
 	provisionErr := errors.New("certificate source down")
 	s := expiredState(t, &erroringProvider{err: provisionErr})
 	s.syncCooldown = time.Hour

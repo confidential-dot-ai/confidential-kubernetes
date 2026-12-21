@@ -40,12 +40,22 @@ const (
 
 func renderWorkerImagePolicy(t *testing.T) string {
 	t.Helper()
-	return workerMarker + strings.Replace(renderImagePolicyTemplate(t), "mesh:\n", "mesh:\n"+stagedMeshKeys, 1)
+	return renderWorkerImagePolicyForWorkload(t, "c8s-router-0123456789ab")
+}
+
+func renderWorkerImagePolicyForWorkload(t *testing.T, routerWorkload string) string {
+	t.Helper()
+	return workerMarker + strings.Replace(renderImagePolicyTemplateForWorkload(t, routerWorkload), "mesh:\n", "mesh:\n"+stagedMeshKeys, 1)
 }
 
 // renderImagePolicyTemplate substitutes the template's image placeholders
 // only: the floor a pod CVM bakes, which no worker staging completes.
 func renderImagePolicyTemplate(t *testing.T) string {
+	t.Helper()
+	return renderImagePolicyTemplateForWorkload(t, "c8s-router-0123456789ab")
+}
+
+func renderImagePolicyTemplateForWorkload(t *testing.T, routerWorkload string) string {
 	t.Helper()
 	body, err := os.ReadFile(filepath.Clean(workerImagePolicyTemplate))
 	if err != nil {
@@ -61,6 +71,7 @@ func renderImagePolicyTemplate(t *testing.T) string {
 		"@OPERATOR_DIGEST@": operatorImageDigest,
 		"@ROUTER_REPO@":     routerImageRepo,
 		"@ROUTER_DIGEST@":   routerImageDigest,
+		"@ROUTER_WORKLOAD@": routerWorkload,
 	} {
 		out = strings.ReplaceAll(out, placeholder, value)
 	}
@@ -76,6 +87,7 @@ func renderImagePolicyTemplate(t *testing.T) string {
 // scratch. The enforcer resolves the role from the entry that admits the
 // launch, so that shape must hold the router role on its own.
 func TestWorkerImageBaseGrantsTheFrontDoorShape(t *testing.T) {
+	t.Parallel()
 	cfg, err := parseConfig([]byte(renderWorkerImagePolicy(t)))
 	if err != nil {
 		t.Fatalf("the rendered worker floor template does not parse: %v", err)
@@ -106,6 +118,7 @@ func TestWorkerImageBaseGrantsTheFrontDoorShape(t *testing.T) {
 // the volume the pod's annotation names there, so the rule pins the
 // destination and the storage alone.
 func TestWorkerImageBaseBindsEveryRoleVolume(t *testing.T) {
+	t.Parallel()
 	cfg, err := parseConfig([]byte(renderWorkerImagePolicy(t)))
 	if err != nil {
 		t.Fatalf("the rendered worker floor template does not parse: %v", err)
@@ -132,6 +145,7 @@ func TestWorkerImageBaseBindsEveryRoleVolume(t *testing.T) {
 // sidecar's chain destination: that swap would hand the serving key to the
 // pod's route authority.
 func TestWorkerImageBaseRefusesASwappedVolume(t *testing.T) {
+	t.Parallel()
 	cfg, err := parseConfig([]byte(renderWorkerImagePolicy(t)))
 	if err != nil {
 		t.Fatalf("the rendered worker floor template does not parse: %v", err)
@@ -178,6 +192,7 @@ func TestWorkerImageBaseRefusesASwappedVolume(t *testing.T) {
 // mounts, and a role container of the router's namespace runs only under one
 // (requireRoleOnlyPod).
 func TestWorkerImageBaseRefusesAComposedKeyReader(t *testing.T) {
+	t.Parallel()
 	cfg, err := parseConfig([]byte(renderWorkerImagePolicy(t)))
 	if err != nil {
 		t.Fatalf("the rendered worker floor template does not parse: %v", err)

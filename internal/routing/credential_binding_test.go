@@ -37,6 +37,7 @@ func warmBoundBackend(t *testing.T) (*fixture, *testBackend, *fakeBindings) {
 }
 
 func TestBoundRequestRefusesRenewalOnAWarmBackend(t *testing.T) {
+	t.Parallel()
 	f, web, bindings := warmBoundBackend(t)
 	original := f.routerLeaf
 	f.renew(t, issueStampedLeaf(t, f.mesh, "router", digestOf(0x43)))
@@ -57,6 +58,7 @@ func TestBoundRequestRefusesRenewalOnAWarmBackend(t *testing.T) {
 }
 
 func TestBoundRequestAcceptsRenewalUnderTheSameDigest(t *testing.T) {
+	t.Parallel()
 	f, web, _ := warmBoundBackend(t)
 	connection := web.seen().remoteAddr
 	f.renew(t, issueLeaf(t, f.mesh, "router"))
@@ -69,6 +71,7 @@ func TestBoundRequestAcceptsRenewalUnderTheSameDigest(t *testing.T) {
 }
 
 func TestBoundRequestWaitsForReadableCredentialsOnAWarmBackend(t *testing.T) {
+	t.Parallel()
 	f, web, bindings := warmBoundBackend(t)
 	f.publish(t, "garbage")
 	if w := f.getOn("bound"); w.Code != http.StatusBadGateway {
@@ -87,6 +90,7 @@ func TestBoundRequestWaitsForReadableCredentialsOnAWarmBackend(t *testing.T) {
 }
 
 func TestBoundRequestRefusesADamagedStampOnAWarmBackend(t *testing.T) {
+	t.Parallel()
 	f, web, _ := warmBoundBackend(t)
 	f.renew(t, damagedStampLeaf(t))
 	w := f.getOn("bound")
@@ -99,6 +103,7 @@ func TestBoundRequestRefusesADamagedStampOnAWarmBackend(t *testing.T) {
 }
 
 func TestRouteChangePrecedesUnreadableRouterCredentials(t *testing.T) {
+	t.Parallel()
 	f, web, _ := warmBoundBackend(t)
 	f.apply(t, simpleManifest(2, web.addr()))
 	f.publish(t, "garbage")
@@ -109,9 +114,10 @@ func TestRouteChangePrecedesUnreadableRouterCredentials(t *testing.T) {
 }
 
 func TestTunnelRefusesRenewalOnAWarmBackend(t *testing.T) {
+	t.Parallel()
 	f, web, bindings := warmBoundBackend(t)
 	bound := bindings.entries["bound"]
-	req := types.TunnelRequest{Path: "/", Headers: []types.HeaderField{{Name: "Host", Value: testHost}}}
+	req := types.TunnelRequest{Method: http.MethodGet, Path: "/", Headers: []types.HeaderField{{Name: "Host", Value: testHost}}}
 	connection := web.seen().remoteAddr
 	resp, err := forwardAll(f.proxy, outerRequest(testHost), req, bound)
 	if err != nil || resp.Status != http.StatusOK {
@@ -132,9 +138,10 @@ func TestTunnelRefusesRenewalOnAWarmBackend(t *testing.T) {
 }
 
 func TestTunnelWaitsForReadableCredentialsOnAWarmBackend(t *testing.T) {
+	t.Parallel()
 	f, web, bindings := warmBoundBackend(t)
 	bound := bindings.entries["bound"]
-	req := types.TunnelRequest{Path: "/", Headers: []types.HeaderField{{Name: "Host", Value: testHost}}}
+	req := types.TunnelRequest{Method: http.MethodGet, Path: "/", Headers: []types.HeaderField{{Name: "Host", Value: testHost}}}
 	f.publish(t, "garbage")
 	_, err := forwardAll(f.proxy, outerRequest(testHost), req, bound)
 	var changed *BindingChangedError
@@ -155,6 +162,7 @@ func TestTunnelWaitsForReadableCredentialsOnAWarmBackend(t *testing.T) {
 // route digests it names in place of its session's, and a refusal carries the
 // applied digest.
 func TestTunnelHoldsToTheRouteDigestsItNames(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name    string
 		changed bool
@@ -179,6 +187,7 @@ func TestTunnelHoldsToTheRouteDigestsItNames(t *testing.T) {
 			}
 			applied := f.state.Current().Signed.Digest()
 			req := types.TunnelRequest{
+				Method:      http.MethodGet,
 				Path:        "/",
 				Headers:     []types.HeaderField{{Name: "Host", Value: testHost}},
 				ExpectRoute: tc.expect(bound.RouteDigest[:], applied[:]),
@@ -204,6 +213,7 @@ func TestTunnelHoldsToTheRouteDigestsItNames(t *testing.T) {
 // carries the credential compared against, and a request routed after a
 // renewal never takes a connection pooled under the previous digest.
 func TestTunnelHoldsToTheRouterDigestsItNames(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name    string
 		renewed bool
@@ -224,6 +234,7 @@ func TestTunnelHoldsToTheRouterDigestsItNames(t *testing.T) {
 				f.renew(t, issueLeaf(t, f.mesh, ""))
 			}
 			req := types.TunnelRequest{
+				Method:       http.MethodGet,
 				Path:         "/",
 				Headers:      []types.HeaderField{{Name: "Host", Value: testHost}},
 				ExpectRouter: tc.expect,
@@ -260,6 +271,7 @@ func TestTunnelHoldsToTheRouterDigestsItNames(t *testing.T) {
 // TestHoldsToRouterRefusesTheDamagedStampMarker: the value a damaged router
 // stamp is tracked under matches no digest a request names.
 func TestHoldsToRouterRefusesTheDamagedStampMarker(t *testing.T) {
+	t.Parallel()
 	bound := Binding{RouterDigest: string(testDigest)}
 	tests := []struct {
 		name    string
@@ -286,6 +298,7 @@ func TestHoldsToRouterRefusesTheDamagedStampMarker(t *testing.T) {
 // renewed digest if the request names it, and otherwise refuses it with the
 // renewed credential.
 func TestTunnelRoutesAcrossARenewalBeforeTheDial(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name    string
 		expect  [][]byte
@@ -347,6 +360,7 @@ func TestTunnelRoutesAcrossARenewalBeforeTheDial(t *testing.T) {
 // TestTunnelGivesUpOnARouterLeafThatKeepsRenewing: a request whose router
 // leaf renews before every dial ends unsent after renewalAttempts tries.
 func TestTunnelGivesUpOnARouterLeafThatKeepsRenewing(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	web := startBackend(t, "web", issueLeaf(t, f.mesh, "web"))
 	f.apply(t, simpleManifest(1, web.addr()))
@@ -389,6 +403,7 @@ func renewingCredential(before MeshCredential, identity *MeshIdentity, reads int
 // mesh CA that issued the leaf, so a credential without it fails the request
 // as a credential failure, never as a refusal without that CA.
 func TestTunnelRefusalNeedsTheLeafsIssuer(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	web := startBackend(t, "web", issueLeaf(t, f.mesh, "web"))
 	f.apply(t, simpleManifest(1, web.addr()))
@@ -400,7 +415,7 @@ func TestTunnelRefusalNeedsTheLeafsIssuer(t *testing.T) {
 	}
 	renewed.MeshCAs = []*x509.Certificate{newCA(t, "other mesh").Cert}
 	f.transports.cfg.MeshIdentity = func() (MeshCredential, error) { return renewed, nil }
-	req := types.TunnelRequest{Path: "/", Headers: []types.HeaderField{{Name: "Host", Value: testHost}}}
+	req := types.TunnelRequest{Method: http.MethodGet, Path: "/", Headers: []types.HeaderField{{Name: "Host", Value: testHost}}}
 	_, err = forwardAll(f.proxy, outerRequest(testHost), req, bound)
 	var changed *BindingChangedError
 	if err == nil || errors.As(err, &changed) {

@@ -25,6 +25,7 @@ func peerFromPidfd(t *testing.T, pid int) Peer {
 // PID now reusable), IsAlive reports false so the resolver fails closed instead
 // of binding the caller to whatever now holds the number.
 func TestPeerIsAliveTracksProcessExit(t *testing.T) {
+	t.Parallel()
 	cmd := exec.Command("sleep", "60")
 	if err := cmd.Start(); err != nil {
 		t.Skipf("cannot start child: %v", err)
@@ -50,6 +51,7 @@ func TestPeerIsAliveTracksProcessExit(t *testing.T) {
 // always present, so its absence must not read as "alive". The test-only
 // PeerForPID is the one exception (pidfdSkip), so resolver tests still run.
 func TestPeerIsAliveFailsClosedWithoutPidfd(t *testing.T) {
+	t.Parallel()
 	if (Peer{pid: 1234, pidfd: pidfdNone}).IsAlive() {
 		t.Fatal("IsAlive = true with no pidfd; a real node must fail closed")
 	}

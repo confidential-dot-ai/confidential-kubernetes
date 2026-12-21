@@ -14,6 +14,7 @@ package taattest
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
@@ -62,19 +63,26 @@ const (
 	// --establish-burst.
 	defaultEstablishRate  = 50 // requests per second per client
 	defaultEstablishBurst = 100
-	// One established session's application traffic, charged to the session.
-	sessionRateLimit = 200
-	sessionRateBurst = 400
+	// One established session's application traffic, charged to the session
+	// once a request authenticates. Its holders may send from many
+	// addresses, so it may exceed one client's rate. Defaults for
+	// --session-rate and --session-burst.
+	defaultSessionRate  = 2000
+	defaultSessionBurst = 4000
 	// Tunnel traffic across all of a client's sessions, charged to the client
-	// on top of its per-session budget.
-	clientRateLimit = 400
-	clientRateBurst = 800
+	// on top of its per-session budget. A client is an address, and one
+	// address may front many callers: a CDN or serverless platform sends a
+	// whole tenant's traffic from a few shared egress addresses. Defaults for
+	// --client-rate and --client-burst.
+	defaultClientRate  = 2000
+	defaultClientBurst = 4000
 
 	// A full limiter evicts its least recently seen bucket for a new key, so
 	// the map size is how many callers it meters at once. clientBuckets
-	// covers the distinct clients a front door sees inside one idle timeout;
-	// the session limiter also carries one bucket per live session, so its
-	// map holds the whole session store on top of them.
+	// covers the distinct clients a front door sees inside one idle timeout.
+	// The session limiter carries one bucket per session; its map holds the
+	// whole session store with room for the buckets ended sessions leave
+	// until they go idle.
 	clientBuckets        = 1 << 16
 	sessionBuckets       = maxSessions + clientBuckets
 	limiterEvictInterval = time.Minute
@@ -196,9 +204,9 @@ type Config struct {
 	MeshIdentityCertFile string
 	MeshIdentityKeyFile  string
 	MeshIdentityCAFile   string
-	// ExpectedWorkload gates /readyz on the installed mesh identity leaf
-	// carrying a matched-workload stamp with this exact name. Empty keeps
-	// /readyz unconditionally 200.
+	// ExpectedWorkload gates /readyz, attest-pq and attest-lb on the installed
+	// mesh identity leaf carrying a matched-workload stamp with this exact name.
+	// Empty keeps /readyz unconditionally 200 and permits an unstamped leaf.
 	ExpectedWorkload string
 	// MeasuredPoliciesFile is the node's journal of allowlist policies
 	// extended into RTMR[3] (armtls.NodeJournal). Both bundles carry it,
@@ -215,8 +223,7 @@ type Config struct {
 	// names hosts and backends a private deployment may not want public.
 	PublishRoutes bool
 	// Log is the Trust Authority the chain and its mesh CA evidence are
-	// copied from; nil, those paths answer 404. The chain is relayed only
-	// with PublishRoutes, since it carries the route manifest.
+	// copied from; nil, or without PublishRoutes, those paths answer 404.
 	Log LogSource
 	// SessionTTL is the idle TTL: a session unused for this long is dropped.
 	SessionTTL time.Duration
@@ -227,6 +234,17 @@ type Config struct {
 	// client. Default to defaultEstablishRate and defaultEstablishBurst.
 	EstablishRate  rate.Limit
 	EstablishBurst int
+	// SessionRate and SessionBurst meter one session's authenticated tunnel
+	// requests; they also size its replay window (replayWindowIDs). Default
+	// to defaultSessionRate and defaultSessionBurst.
+	SessionRate  rate.Limit
+	SessionBurst int
+	// ClientRate and ClientBurst meter a client's tunnel requests across its
+	// sessions and the router key, and its route publication and chain reads;
+	// they also size the key's replay window (keyReplayWindowIDs). Default to
+	// defaultClientRate and defaultClientBurst.
+	ClientRate  rate.Limit
+	ClientBurst int
 	// TunnelIOTimeout is how long reading a tunnel request body, or writing
 	// its sealed response, may make no progress before the handler gives up.
 	// It restarts after every read and every written chunk, so a slow client
@@ -244,6 +262,9 @@ type Server struct {
 	log    *slog.Logger
 	routes Router
 	tag    replicaTag
+	// random fills session IDs: crypto/rand outside tests.
+	random    io.Reader
+	routerKey *routerKey
 	// peers and relay find and reach the other replicas; nil without
 	// Config.Relay.
 	peers            *peerSet
@@ -253,12 +274,16 @@ type Server struct {
 	// overenc.MaxClockAheadSeconds.
 	now func() time.Time
 	// establishLimiter meters attest-pq and attest-lb per client;
-	// sessionLimiter meters one session's tunnel traffic; and clientLimiter
-	// is the per-client aggregate over every session a client holds, plus
-	// readiness.
+	// sessionLimiter meters one session's authenticated tunnel traffic; and
+	// clientLimiter is the per-client aggregate over every session a client
+	// holds, plus readiness.
 	establishLimiter *issuer.IPRateLimiter
 	sessionLimiter   *issuer.IPRateLimiter
 	clientLimiter    *issuer.IPRateLimiter
+	// maxReplayIDs bounds one session's replay window and minReplayShare is
+	// the floor under a client's share of the replay pool (sessions.go).
+	maxReplayIDs   int
+	minReplayShare int
 
 	mu         sync.Mutex
 	sessions   map[string]*establishedSession // session id -> session
@@ -307,6 +332,19 @@ func NewServer(cfg Config) *Server {
 	if cfg.EstablishBurst <= 0 {
 		cfg.EstablishBurst = defaultEstablishBurst
 	}
+	if cfg.SessionRate <= 0 {
+		cfg.SessionRate = defaultSessionRate
+	}
+	if cfg.SessionBurst <= 0 {
+		cfg.SessionBurst = defaultSessionBurst
+	}
+	if cfg.ClientRate <= 0 {
+		cfg.ClientRate = defaultClientRate
+	}
+	if cfg.ClientBurst <= 0 {
+		cfg.ClientBurst = defaultClientBurst
+	}
+	windowIDs := replayWindowIDs(cfg.SessionRate, cfg.SessionBurst)
 	if cfg.Relay != nil && cfg.Relay.Timeout <= 0 {
 		relay := *cfg.Relay
 		relay.Timeout = defaultRelayTimeout
@@ -317,11 +355,14 @@ func NewServer(cfg Config) *Server {
 		log:              cfg.Logger,
 		routes:           cfg.Routes,
 		tag:              newReplicaTag(),
+		random:           rand.Reader,
 		measuredPolicies: armtls.NewJournal(cfg.MeasuredPoliciesFile),
 		now:              time.Now,
 		establishLimiter: newLimiter(cfg.EstablishRate, cfg.EstablishBurst, clientBuckets),
-		sessionLimiter:   newLimiter(sessionRateLimit, sessionRateBurst, sessionBuckets),
-		clientLimiter:    newLimiter(clientRateLimit, clientRateBurst, clientBuckets),
+		sessionLimiter:   newLimiter(cfg.SessionRate, cfg.SessionBurst, sessionBuckets),
+		clientLimiter:    newLimiter(cfg.ClientRate, cfg.ClientBurst, clientBuckets),
+		maxReplayIDs:     windowIDs,
+		minReplayShare:   max(maxReplayIDsTotal/maxSessions*minShare, windowIDs),
 		sweepEvery:       sweepInterval,
 		evictEvery:       limiterEvictInterval,
 		idleAfter:        limiterIdleTimeout,
@@ -331,6 +372,7 @@ func NewServer(cfg Config) *Server {
 		bindings:         cfg.Bindings,
 		published:        newPublication(cfg.Log),
 	}
+	s.routerKey = newRouterKey(s.newSessionID(), keyReplayWindowIDs(cfg.ClientRate, cfg.ClientBurst))
 	if cfg.Relay != nil {
 		s.relay = relayClient(cfg.Relay.Dial)
 		s.peers = newPeerSet(cfg.Relay, s.tag, s.relay, s.log)
@@ -347,8 +389,10 @@ func newLimiter(limit rate.Limit, burst, buckets int) *issuer.IPRateLimiter {
 }
 
 // Serve runs the sidecar until ctx is cancelled: the listener, its graceful
-// shutdown, and the maintenance its stores need.
+// shutdown, and the maintenance its stores need. It erases the router key
+// when it returns.
 func (s *Server) Serve(ctx context.Context, httpSrv *http.Server) error {
+	defer s.routerKey.erase()
 	go cmdsutil.ShutdownOnDone(ctx, httpSrv, shutdownGrace)
 	go s.maintain(ctx)
 	if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -405,15 +449,11 @@ func (s *Server) Handler() http.Handler {
 	// method/path/headers/body are sealed inside the request envelope, so nginx
 	// only needs to route this one fixed path to the sidecar.
 	r.Method(http.MethodPost, wellKnownPrefix+"/tunnel",
-		s.perClient(s.perSession(http.HandlerFunc(s.handleTunnel))))
+		s.perClient(http.HandlerFunc(s.handleTunnel)))
 	if s.cfg.PublishRoutes {
 		r.Method(http.MethodGet, routes.PublicationPath, s.perClient(http.HandlerFunc(s.handleRoutePublication)))
-	}
-	if s.cfg.Log != nil {
-		r.Method(http.MethodGet, caEvidencePath, s.perClient(http.HandlerFunc(s.handleCAEvidence)))
-		// The chain carries the route manifest, so it is public only where
-		// the routes are.
-		if s.cfg.PublishRoutes {
+		if s.cfg.Log != nil {
+			r.Method(http.MethodGet, caEvidencePath, s.perClient(http.HandlerFunc(s.handleCAEvidence)))
 			r.Method(http.MethodGet, logPath, s.perClient(http.HandlerFunc(s.handleLog)))
 		}
 	}
@@ -436,58 +476,11 @@ func (s *Server) establishing(next http.Handler) http.Handler {
 	return issuer.RateLimitBy(s.establishLimiter, clientKey, next)
 }
 
-// perClient rate-limits on the client alone. It wraps the session limiter on
-// the tunnel, so a request the client aggregate refuses never reaches the
-// store lock that keying on a session needs.
+// perClient rate-limits on the client alone. On the tunnel it runs before the
+// session lookup, so a request the client aggregate refuses never reaches the
+// store lock.
 func (s *Server) perClient(next http.Handler) http.Handler {
 	return issuer.RateLimitBy(s.clientLimiter, clientKey, next)
-}
-
-// perSession rate-limits a tunnel request by its session, except one this
-// replica relays: the owner meters that session, and sessions of one client
-// relayed through this replica must not share one bucket here.
-func (s *Server) perSession(next http.Handler) http.Handler {
-	limited := issuer.RateLimitBy(s.sessionLimiter, s.tunnelKey, next)
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if s.relaysOut(r.Header.Get(sessionHeader)) {
-			next.ServeHTTP(w, r)
-			return
-		}
-		limited.ServeHTTP(w, r)
-	})
-}
-
-// relaysOut reports whether a tunnel request naming id goes to another
-// replica.
-func (s *Server) relaysOut(id string) bool {
-	if _, relayed := s.ownerTag(id); !relayed {
-		return false
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	_, local := s.sessions[id]
-	return !local
-}
-
-// tunnelKey charges tunnel traffic to the session the sidecar issued.
-func (s *Server) tunnelKey(r *http.Request) string {
-	return s.sessionBucket(r, clientKey(r))
-}
-
-// sessionBucket is the bucket of the live session r names, else client, so a
-// caller cannot name a bucket by inventing a session id.
-func (s *Server) sessionBucket(r *http.Request, client string) string {
-	id := r.Header.Get(sessionHeader)
-	if id == "" {
-		return client
-	}
-	s.mu.Lock()
-	_, live := s.sessions[id]
-	s.mu.Unlock()
-	if !live {
-		return client
-	}
-	return "session:" + id
 }
 
 // clientKey charges a request to the address nginx recorded in X-Real-IP on
@@ -544,18 +537,20 @@ func parseAttestPQRequest(w http.ResponseWriter, r *http.Request) (req types.Att
 		types.AttestPQRequest
 		// Raw, because a bool decodes null as false without an error.
 		FollowDigests json.RawMessage `json:"follow_digests"`
+		RouterKey     json.RawMessage `json:"router_key"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, attestBodyLimit)).Decode(&body); err != nil {
 		writeErr(w, http.StatusBadRequest, types.ErrorCodeInvalidRequest, "invalid JSON")
 		return types.AttestPQRequest{}, nil, nil
 	}
 	req = body.AttestPQRequest
-	switch string(body.FollowDigests) {
-	case "", "false":
-	case "true":
-		req.FollowDigests = true
-	default:
+	var ok bool
+	if req.FollowDigests, ok = parseFlag(body.FollowDigests); !ok {
 		writeErr(w, http.StatusBadRequest, types.ErrorCodeInvalidRequest, "follow_digests must be true or false")
+		return types.AttestPQRequest{}, nil, nil
+	}
+	if req.RouterKey, ok = parseFlag(body.RouterKey); !ok {
+		writeErr(w, http.StatusBadRequest, types.ErrorCodeInvalidRequest, "router_key must be true or false")
 		return types.AttestPQRequest{}, nil, nil
 	}
 	nonce, err := base64.RawURLEncoding.DecodeString(req.Nonce)
@@ -579,6 +574,18 @@ func parseAttestPQRequest(w http.ResponseWriter, r *http.Request) (req types.Att
 		return types.AttestPQRequest{}, nil, nil
 	}
 	return req, nonce, xwingEK
+}
+
+// parseFlag reads an optional JSON boolean member: absent is false, and any
+// other type, null included, is not ok.
+func parseFlag(raw json.RawMessage) (value, ok bool) {
+	switch string(raw) {
+	case "", "false":
+		return false, true
+	case "true":
+		return true, true
+	}
+	return false, false
 }
 
 // attestNonce validates the attest-lb request shape and returns the decoded
@@ -622,9 +629,10 @@ func attestNonce(w http.ResponseWriter, r *http.Request) (nonceB64 string, nonce
 // encapsulates once, and report_data commits the front-door mode and the
 // complete key exchange — the client's key, the server's ciphertext, the
 // session id, and the nonce — plus the exact mesh leaf, issuing mesh CA and
-// applied route digest to one domain-separated transcript. The leaf signs that
-// transcript to prove possession of its private key, and the session is live
-// when the response leaves; there is no second round trip.
+// applied route digest to one domain-separated transcript, and the router key
+// when the request asks for it. The leaf signs that transcript to prove
+// possession of its private key, and the session is live when the response
+// leaves; there is no second round trip.
 func (s *Server) handleAttestPQ(w http.ResponseWriter, r *http.Request) {
 	req, nonce, xwingEK := parseAttestPQRequest(w, r)
 	if nonce == nil {
@@ -669,7 +677,11 @@ func (s *Server) handleAttestPQ(w http.ResponseWriter, r *http.Request) {
 	defer clear(sharedSecret)
 	sessionID := s.newSessionID()
 
-	reportData, proof, err := identity.bind(s.cfg.FrontDoorMode, xwingEK, xwingCT, sessionID, nonce, digest[:])
+	var committedKey *overenc.RouterKey
+	if req.RouterKey {
+		committedKey = s.routerKey.key
+	}
+	reportData, proof, err := identity.bind(s.cfg.FrontDoorMode, xwingEK, xwingCT, sessionID, nonce, digest[:], committedKey)
 	if err != nil {
 		s.log.Error("bind mesh identity", "error", err)
 		writeErr(w, http.StatusInternalServerError, types.ErrorCodeInternal, "mesh identity binding failed")
@@ -681,6 +693,15 @@ func (s *Server) handleAttestPQ(w http.ResponseWriter, r *http.Request) {
 		s.log.Error("evidence provider failed", "error", err)
 		writeErr(w, http.StatusBadGateway, types.ErrorCodeAttestationUnavailable, "could not obtain attestation evidence")
 		return
+	}
+
+	var routerKey *types.RouterKey
+	if req.RouterKey {
+		if routerKey, err = s.routerKey.bundle(identity, reportData); err != nil {
+			s.log.Error("sign router key", "error", err)
+			writeErr(w, http.StatusInternalServerError, types.ErrorCodeInternal, "mesh identity binding failed")
+			return
+		}
 	}
 
 	newSession := overenc.NewServerSession
@@ -719,6 +740,7 @@ func (s *Server) handleAttestPQ(w http.ResponseWriter, r *http.Request) {
 		SessionIdleTTL:   uint64(s.cfg.SessionTTL / time.Second),
 		SessionMaxAge:    uint64(s.cfg.SessionMaxAge / time.Second),
 		FollowDigests:    server.Following(),
+		RouterKey:        routerKey,
 	})
 }
 
@@ -820,13 +842,18 @@ func (s *Server) handleAttestLB(w http.ResponseWriter, r *http.Request) {
 // the handshake loads no other (E2). Later requests in the session route only
 // while that manifest is still the applied one.
 func (s *Server) routesAdmit(w http.ResponseWriter) (*routing.Applied, bool) {
+	return s.admitRoutes(w, writeErr)
+}
+
+// admitRoutes is routesAdmit answering a refusal through refuse.
+func (s *Server) admitRoutes(w http.ResponseWriter, refuse func(w http.ResponseWriter, status int, code, msg string)) (*routing.Applied, bool) {
 	applied, err := s.routes.Session()
 	switch {
 	case errors.Is(err, routing.ErrStale):
-		writeErr(w, http.StatusServiceUnavailable, types.ErrorCodeRoutesStale, "the applied route manifest is stale")
+		refuse(w, http.StatusServiceUnavailable, types.ErrorCodeRoutesStale, "the applied route manifest is stale")
 		return nil, false
 	case err != nil || applied == nil:
-		writeErr(w, http.StatusServiceUnavailable, types.ErrorCodeRoutesUnavailable, "no route manifest is applied yet")
+		refuse(w, http.StatusServiceUnavailable, types.ErrorCodeRoutesUnavailable, "no route manifest is applied yet")
 		return nil, false
 	}
 	return applied, true
@@ -853,10 +880,47 @@ func (s *Server) bindConnection(connection, client string, handshake lbHandshake
 	return s.bindings.bind(connection, client, handshake)
 }
 
+// checkExpectedWorkload inspects leaf's matched-workload stamp. When
+// ExpectedWorkload is set, an absent, malformed or mismatched stamp returns a
+// public-safe refusal reason (never naming either workload) and structured log
+// fields with the specifics.
+func (s *Server) checkExpectedWorkload(leaf *x509.Certificate) (stamp *armtls.MatchedWorkload, reason string, detail []any) {
+	stamp, err := armtls.MatchedWorkloadFromCert(leaf)
+	if s.cfg.ExpectedWorkload == "" {
+		if err != nil {
+			return nil, "", nil
+		}
+		return stamp, "", nil
+	}
+	switch {
+	case err != nil:
+		return nil, "matched-workload stamp malformed", []any{"error", err}
+	case stamp == nil:
+		return nil, "mesh identity leaf carries no matched-workload stamp", nil
+	case stamp.Name != s.cfg.ExpectedWorkload:
+		// Both names are this front door's configuration and this body is
+		// reachable from the public internet; name them only in the log.
+		return nil, "mesh identity leaf is stamped for a different workload",
+			[]any{"stamped", stamp.Name, "expected", s.cfg.ExpectedWorkload}
+	}
+	return stamp, "", nil
+}
+
 // routerDigest returns the router digest of identity's leaf, syncing the
-// router to it first. While the two differ it refuses the handshake.
+// router to it first. When ExpectedWorkload is set, an absent, malformed or
+// mismatched stamp refuses the handshake with binding_unavailable. While the
+// router's tracked digest differs from the leaf's, it also refuses.
 func (s *Server) routerDigest(w http.ResponseWriter, identity *meshIdentity) (string, bool) {
-	leaf := identity.routerDigest()
+	stamp, reason, detail := s.checkExpectedWorkload(identity.leaf)
+	if reason != "" {
+		s.log.Warn("mesh identity stamp check refused handshake", append([]any{"reason", reason}, detail...)...)
+		writeErr(w, http.StatusServiceUnavailable, types.ErrorCodeBindingUnavailable, reason)
+		return "", false
+	}
+	var leaf string
+	if stamp != nil {
+		leaf = string(stamp.AllowlistDigest)
+	}
 	current, err := s.routes.SyncRouterDigest(leaf)
 	switch {
 	case err != nil:
@@ -1049,17 +1113,8 @@ func (s *Server) computeReadiness() (int, string) {
 	if err != nil {
 		return notReady("mesh identity credentials unusable", "error", err)
 	}
-	workload, err := armtls.MatchedWorkloadFromCert(identity.leaf)
-	switch {
-	case err != nil:
-		return notReady("matched-workload stamp malformed", "error", err)
-	case workload == nil:
-		return notReady("mesh identity leaf carries no matched-workload stamp")
-	case workload.Name != s.cfg.ExpectedWorkload:
-		// Both names are this front door's configuration and this body is
-		// reachable from the public internet; name them only in the log.
-		return notReady("mesh identity leaf is stamped for a different workload",
-			"stamped", workload.Name, "expected", s.cfg.ExpectedWorkload)
+	if _, reason, detail := s.checkExpectedWorkload(identity.leaf); reason != "" {
+		return notReady(reason, detail...)
 	}
 	return http.StatusOK, ""
 }
@@ -1082,12 +1137,17 @@ func (s *Server) refuseSession(w http.ResponseWriter, err error) {
 // accepts it into its session's replay window, forwards it by the applied
 // route manifest, and streams the sealed response back as the backend sends
 // it. Failures before the request authenticates are unsealed JSON errors;
-// after it, refusals are sealed. A request for a session another replica
-// issued is relayed to it.
+// after it, refusals are sealed. A request for a session or key another
+// replica issued is relayed to it; one for this replica's key is a key
+// request.
 func (s *Server) handleTunnel(w http.ResponseWriter, r *http.Request) {
 	id := r.Header.Get(sessionHeader)
 	session, ok := s.lookupSession(id)
 	if !ok {
+		if s.routerKey.names(id) {
+			s.serveKeyTunnel(w, r, clientBucket(r))
+			return
+		}
 		if tag, relayed := s.ownerTag(id); relayed {
 			s.relayTunnel(w, r, tag)
 			return
@@ -1115,19 +1175,28 @@ func (s *Server) serveTunnel(w http.ResponseWriter, r *http.Request, id string, 
 	if !ok {
 		return
 	}
+	// Charged only once the request authenticates, so a caller that knows a
+	// session id but not its keys cannot spend the session's budget. Every
+	// request the replay window accepts is charged first, which is what
+	// bounds the window (replayWindowIDs).
+	if !s.sessionLimiter.Allow("session:" + id) {
+		writeErr(w, http.StatusTooManyRequests, types.ErrorCodeTooManyRequests, "the session's request rate is exceeded")
+		return
+	}
 	frames, err := session.server.NewResponseWriter(frameWriter{w: w, rc: rc, deadline: s.tunnelIODeadline}, opened)
 	if err != nil {
 		// Unsealed because there is nothing to seal with. Nothing is
 		// recorded yet, so the holder's "outcome unknown" is true.
-		s.log.Error("start tunnel response", "error", err)
+		s.log.Error("start tunnel response", "status", http.StatusInternalServerError, "code", types.ErrorCodeInternal, "stage", "response_seal", "error_class", routing.ErrorClass(err))
 		writeErr(w, http.StatusInternalServerError, types.ErrorCodeInternal, "response sealing failed")
 		return
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")
 	resp, refusal := s.routeTunnelRequest(r, id, session, opened)
 	if refusal != nil {
+		s.log.Info("tunnel request refused", "status", refusal.Status, "code", refusal.Code)
 		if err := frames.WriteRefusal(*refusal); err != nil {
-			s.log.Warn("tunnel refusal not sent", "code", refusal.Code, "error", err)
+			s.log.Warn("tunnel refusal not sent", "status", refusal.Status, "code", refusal.Code, "stage", "refusal_write", "error_class", routing.ErrorClass(err))
 		}
 		return
 	}
@@ -1287,7 +1356,12 @@ func (s *Server) forwardTunnelRequest(r *http.Request, env types.TunnelRequest, 
 		}
 	}
 	if err != nil {
-		s.log.Warn("backend forward failed", "method", env.Method, "path", env.Path, "error", err)
+		var be *routing.BackendError
+		if errors.As(err, &be) {
+			s.log.Warn("backend forward failed", "status", http.StatusBadGateway, "backend", be.Backend, "stage", be.Stage, "error_class", routing.ErrorClass(be.Err), "method", server.SafeMethod(env.Method))
+		} else {
+			s.log.Warn("backend forward failed", "status", http.StatusBadGateway, "stage", "forward", "error_class", routing.ErrorClass(err), "method", server.SafeMethod(env.Method))
+		}
 		return backendError(), nil
 	}
 	return resp, nil
@@ -1307,9 +1381,11 @@ func backendError() routing.TunnelResponse {
 func (s *Server) streamTunnelResponse(frames *overenc.ResponseWriter, resp routing.TunnelResponse) {
 	err := writeTunnelHead(frames, resp)
 	if isUnsealableHead(err) {
-		s.log.Warn("backend response head cannot be sealed", "status", resp.Head.Status, "headers", len(resp.Head.Headers), "error", err)
+		s.log.Warn("backend response head cannot be sealed", "status", http.StatusBadGateway, "backend_status", resp.Head.Status, "headers", len(resp.Head.Headers), "stage", "response_head", "error_class", routing.ErrorClass(err))
 		resp = backendError()
 		err = writeTunnelHead(frames, resp)
+	} else if resp.Head.Status >= http.StatusBadRequest {
+		s.log.Info("tunnel response error", "status", resp.Head.Status)
 	}
 	if err != nil || resp.Body == http.NoBody {
 		return
@@ -1327,7 +1403,7 @@ func (s *Server) streamTunnelResponse(frames *overenc.ResponseWriter, resp routi
 			return
 		}
 		if err != nil {
-			s.log.Warn("backend response body failed", "error", err)
+			s.log.Warn("backend response body failed", "status", resp.Head.Status, "stage", "response_body", "error_class", routing.ErrorClass(err))
 			return
 		}
 	}

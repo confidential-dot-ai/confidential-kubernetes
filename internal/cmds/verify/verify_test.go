@@ -72,6 +72,7 @@ func selfSignedCertPEM(t *testing.T) (string, *ecdsa.PublicKey) {
 }
 
 func TestEvidenceFromDiscovery(t *testing.T) {
+	t.Parallel()
 	certPEM, pub := selfSignedCertPEM(t)
 	report := bytes.Repeat([]byte{0x01}, 1184)
 	vcek := []byte("vcek-der-bytes")
@@ -142,6 +143,7 @@ func TestEvidenceFromDiscovery(t *testing.T) {
 }
 
 func TestNormalizeTarget(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		raw      string
 		port     int
@@ -167,6 +169,7 @@ func TestNormalizeTarget(t *testing.T) {
 }
 
 func TestBuildPolicy_RejectsOutOfRangeMinTCB(t *testing.T) {
+	t.Parallel()
 	if _, err := buildPolicy(config{minTCBSNP: 256}); err == nil {
 		t.Fatal("expected --min-tcb-snp 256 to be rejected (would truncate to 0)")
 	}
@@ -176,6 +179,7 @@ func TestBuildPolicy_RejectsOutOfRangeMinTCB(t *testing.T) {
 }
 
 func TestBuildPolicy_SandboxIDFlag(t *testing.T) {
+	t.Parallel()
 	meshCA := writeMeshCAFile(t)
 
 	t.Run("invalid sandbox ID is rejected", func(t *testing.T) {
@@ -200,6 +204,7 @@ func TestBuildPolicy_SandboxIDFlag(t *testing.T) {
 }
 
 func TestBuildPolicy_MeshLeafFlagsRefusedWithKindTA(t *testing.T) {
+	t.Parallel()
 	meshCA := writeMeshCAFile(t)
 	allowlist := filepath.Join(t.TempDir(), "allowlist.json")
 	if err := os.WriteFile(allowlist, []byte("{}"), 0o600); err != nil {
@@ -247,6 +252,7 @@ func writeMeshCAFile(t *testing.T) string {
 }
 
 func TestParseExpectedReportData(t *testing.T) {
+	t.Parallel()
 	if _, err := parseExpectedReportData(strings.Repeat("ab", 64)); err != nil {
 		t.Errorf("64-byte hex should parse: %v", err)
 	}
@@ -506,6 +512,7 @@ func attestPQHandler(t *testing.T, id *endpointIdentity, report []byte) http.Han
 }
 
 func TestEvidenceFromEndpointJSON(t *testing.T) {
+	t.Parallel()
 	nonce := bytes.Repeat([]byte{0x07}, nonceSize)
 	report := bytes.Repeat([]byte{0x01}, 64)
 	sess := fakeSession(0x02)
@@ -796,12 +803,97 @@ func TestEvidenceFromEndpointJSON(t *testing.T) {
 	})
 }
 
+// TestEvidenceFromEndpointJSONRouterKey: a saved response carrying a router
+// key is verified against the transcript that commits the key; a response
+// whose key ID or key was replaced fails the identity proof, and so the report
+// data, and one whose key proof is not over the key statement fails. A live
+// response, whose request never asks for the key, may not carry one.
+func TestEvidenceFromEndpointJSONRouterKey(t *testing.T) {
+	nonce := bytes.Repeat([]byte{0x07}, nonceSize)
+	report := bytes.Repeat([]byte{0x01}, 64)
+	sess := fakeSession(0x02)
+	id := mintEndpointIdentity(t)
+	keyID, routerEK := bytes.Repeat([]byte{0x0a}, overenc.KeyIDBytes), bytes.Repeat([]byte{0x0b}, overenc.XWingEKBytes)
+	erd, err := overenc.RouterKeyTranscriptHash("ta", sess.ek, sess.ct, sess.sid, nonce, id.leaf.Raw, id.ca.Raw, testRouteDigest, keyID, routerEK)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b64u := base64.RawURLEncoding.EncodeToString
+	sign := func(t *testing.T, message []byte) []byte {
+		t.Helper()
+		digest := sha512.Sum384(message)
+		sig, err := ecdsa.SignASN1(rand.Reader, id.key, digest[:])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sig
+	}
+	statement, err := overenc.RouterKeyStatement(keyID, routerEK, erd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyProof := sign(t, statement)
+	// withProof rebuilds the response with the router key keyID, ek, proof
+	// and an identity proof over the transcript committing keyID and routerEK.
+	withProof := func(t *testing.T, keyID, ek, proof []byte) []byte {
+		t.Helper()
+		var obj map[string]any
+		if err := json.Unmarshal(buildEndpointJSON(t, id, nonce, report, []byte("vcek"), sess), &obj); err != nil {
+			t.Fatal(err)
+		}
+		obj["identity_proof"] = id.proofJSON(t, erd)
+		obj["router_key"] = map[string]any{"key_id": b64u(keyID), "xwing_ek": b64u(ek), "proof": b64u(proof)}
+		data, err := json.Marshal(obj)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	withKey := func(t *testing.T, keyID, ek []byte) []byte { return withProof(t, keyID, ek, keyProof) }
+
+	ev, err := evidenceFromEndpointJSON(withKey(t, keyID, routerEK), nil, nil, testRoute, "file")
+	if err != nil {
+		t.Fatalf("evidenceFromEndpointJSON(router key) = %v, want nil", err)
+	}
+	if _, err := evidenceFromEndpointJSON(withKey(t, keyID, routerEK), nonce, sess.ek, testRoute, "test"); err == nil || !isSecurityError(err) || !strings.Contains(err.Error(), "did not ask") {
+		t.Fatalf("evidenceFromEndpointJSON(live, router key) = %v, want a security error", err)
+	}
+	if !bytes.Equal(ev.erd, erd) || bytes.Equal(ev.erd, id.transcript(t, nonce, sess)) {
+		t.Fatalf("erd = %x, want the router key transcript %x", ev.erd, erd)
+	}
+
+	for _, tt := range []struct {
+		name      string
+		keyID, ek []byte
+	}{
+		{name: "another key ID", keyID: bytes.Repeat([]byte{0x0c}, overenc.KeyIDBytes), ek: routerEK},
+		{name: "another key", keyID: keyID, ek: bytes.Repeat([]byte{0x0d}, overenc.XWingEKBytes)},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if _, err := evidenceFromEndpointJSON(withKey(t, tt.keyID, tt.ek), nil, nil, testRoute, "file"); err == nil || !isSecurityError(err) {
+				t.Fatalf("evidenceFromEndpointJSON(%s) = %v, want a security error", tt.name, err)
+			}
+		})
+	}
+	t.Run("proof over the transcript", func(t *testing.T) {
+		if _, err := evidenceFromEndpointJSON(withProof(t, keyID, routerEK, sign(t, erd)), nil, nil, testRoute, "file"); err == nil || !isSecurityError(err) || !strings.Contains(err.Error(), "router_key proof") {
+			t.Fatalf("evidenceFromEndpointJSON(proof over the transcript) = %v, want a router_key proof security error", err)
+		}
+	})
+	t.Run("short key ID", func(t *testing.T) {
+		if _, err := evidenceFromEndpointJSON(withKey(t, keyID[1:], routerEK), nil, nil, testRoute, "file"); err == nil || !strings.Contains(err.Error(), "key id") {
+			t.Fatalf("evidenceFromEndpointJSON(short key ID) = %v, want a key id size error", err)
+		}
+	})
+}
+
 // TestEvidenceFromEndpointJSON_RealShape feeds a literal JSON document in the
 // exact shape the attestation endpoint emits (per c8s-verify-js PROTOCOL.md),
 // rather than one built from this package's own structs — so a renamed or
 // re-nested wire field fails here even though the struct-built fixtures above
 // wouldn't notice.
 func TestEvidenceFromEndpointJSON_RealShape(t *testing.T) {
+	t.Parallel()
 	nonce := bytes.Repeat([]byte{0xA1}, nonceSize)
 	sess := fakeSession(0xB2)
 	report := bytes.Repeat([]byte{0xD4}, 64)
@@ -867,6 +959,7 @@ func TestEvidenceFromEndpointJSON_RealShape(t *testing.T) {
 // impl's fixture (demo/fixtures/snp-evidence-genoa.json) — through the parser,
 // so field/encoding drift between the JS and Go implementations fails here.
 func TestParseRealSNPEvidence(t *testing.T) {
+	t.Parallel()
 	fixture, err := os.ReadFile("testdata/snp-evidence-genoa.json")
 	if err != nil {
 		t.Fatal(err)
@@ -984,6 +1077,7 @@ func TestNewOutcomeFromRealGenoaEvidence(t *testing.T) {
 }
 
 func TestGatherFromEndpoint_Integration(t *testing.T) {
+	t.Parallel()
 	report := bytes.Repeat([]byte{0x01}, 64)
 	id := mintEndpointIdentity(t)
 
@@ -1007,6 +1101,7 @@ func TestGatherFromEndpoint_Integration(t *testing.T) {
 }
 
 func TestGatherFromEndpoint_HTTPErrorIsConnectError(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "nope", http.StatusServiceUnavailable)
 	}))
@@ -1019,6 +1114,7 @@ func TestGatherFromEndpoint_HTTPErrorIsConnectError(t *testing.T) {
 }
 
 func TestRenderOutcome(t *testing.T) {
+	t.Parallel()
 	ev := &evidence{
 		platform:    "snp",
 		source:      "test",
@@ -1152,6 +1248,7 @@ func TestRenderOutcome(t *testing.T) {
 }
 
 func TestGatherFromFile_RejectsExpectedReportDataOnCert(t *testing.T) {
+	t.Parallel()
 	// A certificate's binding is its key; an override would silently replace a
 	// real binding while still reporting "binds the certificate public key".
 	pemCert := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte("does-not-matter")})
@@ -1237,6 +1334,7 @@ func TestRunDiscoveryVerify_EndToEnd(t *testing.T) {
 // than dialing for the embedded armTLS extension the LB front door never
 // serves. An explicit non-auto --mode always wins over kind.
 func TestResolveMode(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name string
 		kind string
@@ -1301,6 +1399,7 @@ func TestNewCmdDefaults(t *testing.T) {
 }
 
 func TestDefaultPort(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name string
 		cfg  config
@@ -1322,6 +1421,7 @@ func TestDefaultPort(t *testing.T) {
 
 // The verifier-reported platform wins; the sent platform is only a fallback.
 func TestNewOutcomePlatform(t *testing.T) {
+	t.Parallel()
 	ev := &evidence{platform: "snp", source: "t", bindingNote: "b"}
 	reported := &teetypes.VerificationResult{SignatureValid: true, Platform: teetypes.PlatformType("az-snp")}
 	if oc := newOutcome(config{}, ev, reported, nil, &verifyPlan{policy: &armtls.VerifyPolicy{}}); oc.Platform != "az-snp" {
@@ -1336,6 +1436,7 @@ func TestNewOutcomePlatform(t *testing.T) {
 // A verifier verdict whose launch digest cannot be decoded must fail the
 // --measurements pin closed: an unparseable digest can never count as allowed.
 func TestNewOutcomeMalformedLaunchDigestFailsPin(t *testing.T) {
+	t.Parallel()
 	ev := &evidence{platform: "snp", source: "t", bindingNote: "b"}
 	plan := &verifyPlan{policy: &armtls.VerifyPolicy{Policy: remote.Policy{Measurements: [][]byte{bytes.Repeat([]byte{0xAB}, 48)}}}}
 	for _, digest := range []string{"", "zz"} {
@@ -1354,6 +1455,7 @@ func TestNewOutcomeMalformedLaunchDigestFailsPin(t *testing.T) {
 }
 
 func TestFormatTCB(t *testing.T) {
+	t.Parallel()
 	u8 := func(v uint8) *uint8 { return &v }
 	cases := []struct {
 		name string
@@ -1379,6 +1481,7 @@ func TestFormatTCB(t *testing.T) {
 // TestRenderTextSections pins which optional sections the text verdict prints:
 // each is emitted exactly when its datum is present.
 func TestRenderTextSections(t *testing.T) {
+	t.Parallel()
 	renderOut := func(oc Outcome) string {
 		var out bytes.Buffer
 		renderText(config{}, oc, &out)
@@ -1509,6 +1612,7 @@ func TestRenderTextSections(t *testing.T) {
 // TestGatherEvidence_AutoPrefersDiscovery proves auto mode (no --kind) detects
 // an LB by fetching its discovery doc first — the bare `c8s verify <lb>` path.
 func TestGatherEvidence_AutoPrefersDiscovery(t *testing.T) {
+	t.Parallel()
 	certPEM, _ := selfSignedCertPEM(t)
 	doc := discoveryDocWith(t, certPEM, []byte("challenge"), `{"attestation_report":"AAAA","cert_chain":{"vcek":"BBBB"}}`)
 	lb := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1533,6 +1637,7 @@ func TestGatherEvidence_AutoPrefersDiscovery(t *testing.T) {
 // to the armTLS serving cert when discovery is absent (a non-LB TLS endpoint):
 // the surfaced error is the cert-path verdict, not the discovery 404.
 func TestGatherEvidence_AutoFallsBackToServingCert(t *testing.T) {
+	t.Parallel()
 	// 404s every path (no /v1/discovery) and presents httptest's plain serving
 	// cert, which carries no armTLS extension.
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1547,6 +1652,7 @@ func TestGatherEvidence_AutoFallsBackToServingCert(t *testing.T) {
 }
 
 func TestNormalizeTarget_Errors(t *testing.T) {
+	t.Parallel()
 	if _, _, err := normalizeTarget("https://\x7f", 443); err == nil {
 		t.Error("control character URL should fail to parse")
 	}
@@ -1556,6 +1662,7 @@ func TestNormalizeTarget_Errors(t *testing.T) {
 }
 
 func TestMinTCBFromCfg(t *testing.T) {
+	t.Parallel()
 	if got := minTCBFromCfg(config{}); got != nil {
 		t.Errorf("all-zero flags should yield nil, got %+v", got)
 	}
@@ -1566,6 +1673,7 @@ func TestMinTCBFromCfg(t *testing.T) {
 }
 
 func TestBuildPolicy_FileInputs(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	measHex := strings.Repeat("ab", 48)
 
@@ -1632,6 +1740,7 @@ func TestBuildPolicy_FileInputs(t *testing.T) {
 }
 
 func TestGatherEvidence_ModesAndErrors(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 
 	t.Run("armtls-cert mode", func(t *testing.T) {

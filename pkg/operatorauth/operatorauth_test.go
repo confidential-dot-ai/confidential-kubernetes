@@ -643,3 +643,50 @@ func TestAuthorizeIssuedAt(t *testing.T) {
 		}
 	}
 }
+
+func TestClusterClaim(t *testing.T) {
+	keyPEM, pub := genKey(t, elliptic.P256())
+	signer, err := NewSignerFromKeyPEM(keyPEM)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := []byte("body")
+	clusterAToken, err := signer.WithCluster("cluster-a").Authorization(http.MethodPost, "/allowlist", body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clusterBToken, err := signer.WithCluster("cluster-b").Authorization(http.MethodPost, "/allowlist", body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unscopedToken, err := signer.Authorization(http.MethodPost, "/allowlist", body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	emptyCluster := baseClaims(body)
+	emptyCluster[claimCluster] = ""
+	nonStringCluster := baseClaims(body)
+	nonStringCluster[claimCluster] = 42
+
+	vB := Verifier{Keys: []*ecdsa.PublicKey{pub}, Cluster: "cluster-b"}
+	for _, tc := range []struct {
+		name string
+		auth string
+		ok   bool
+	}{
+		{"matching cluster", clusterBToken, true},
+		{"different cluster", clusterAToken, false},
+		{"empty cluster claim", mintCustom(t, keyPEM, emptyCluster), false},
+		{"non-string cluster claim", mintCustom(t, keyPEM, nonStringCluster), false},
+		{"no cluster claim", unscopedToken, true},
+	} {
+		if _, err := vB.AuthorizeIssuedAt(reqWith(tc.auth), body); (err == nil) != tc.ok {
+			t.Errorf("%s: AuthorizeIssuedAt = %v, want ok=%v", tc.name, err, tc.ok)
+		}
+	}
+
+	// VerifyStored accepts a cluster-scoped token without pinning a cluster.
+	if err := VerifyStored([]*ecdsa.PublicKey{pub}, strings.TrimPrefix(clusterAToken, "Bearer "), http.MethodPost, "/allowlist", body); err != nil {
+		t.Fatalf("VerifyStored(cluster-scoped token) = %v", err)
+	}
+}

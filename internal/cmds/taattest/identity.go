@@ -12,7 +12,6 @@ import (
 	"os"
 	"time"
 
-	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/armtls"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/certutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/overenc"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/types"
@@ -126,20 +125,16 @@ func checkValidity(now time.Time, cert *x509.Certificate, role string) error {
 	return nil
 }
 
-// routerDigest is the allowlist digest of the leaf's matched-workload stamp,
-// empty for a leaf without one. A damaged stamp also reads as empty, which
-// never equals the sentinel the router tracks for it, so handshakes are
-// refused until the leaf is replaced.
-func (m *meshIdentity) routerDigest() string {
-	stamp, err := armtls.MatchedWorkloadFromCert(m.leaf)
-	if err != nil || stamp == nil {
-		return ""
+// bind computes the attest-pq transcript hash and signs it. A non-nil
+// routerKey is committed in the transcript, for a handshake that asks for it.
+func (m *meshIdentity) bind(mode types.FrontDoorMode, xwingEK, xwingCT, sessionID, nonce, routeDigest []byte, routerKey *overenc.RouterKey) ([]byte, *types.MeshIdentityProof, error) {
+	var transcriptHash []byte
+	var err error
+	if routerKey == nil {
+		transcriptHash, err = overenc.IdentityTranscriptHash(mode, xwingEK, xwingCT, sessionID, nonce, m.leaf.Raw, m.ca.Raw, routeDigest)
+	} else {
+		transcriptHash, err = overenc.RouterKeyTranscriptHash(mode, xwingEK, xwingCT, sessionID, nonce, m.leaf.Raw, m.ca.Raw, routeDigest, routerKey.ID(), routerKey.EncapsulationKey())
 	}
-	return string(stamp.AllowlistDigest)
-}
-
-func (m *meshIdentity) bind(mode types.FrontDoorMode, xwingEK, xwingCT, sessionID, nonce, routeDigest []byte) ([]byte, *types.MeshIdentityProof, error) {
-	transcriptHash, err := overenc.IdentityTranscriptHash(mode, xwingEK, xwingCT, sessionID, nonce, m.leaf.Raw, m.ca.Raw, routeDigest)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -196,10 +191,9 @@ func checkACMEServingLeaf(serving *x509.Certificate, expires time.Time) error {
 // prove signs a transcript hash with the mesh leaf key. The transcript's
 // leading domain tag separates the two endpoints' signatures.
 func (m *meshIdentity) prove(transcriptHash []byte) (*types.MeshIdentityProof, error) {
-	digest := sha512.Sum384(transcriptHash)
-	signature, err := ecdsa.SignASN1(rand.Reader, m.private, digest[:])
+	signature, err := m.sign(transcriptHash)
 	if err != nil {
-		return nil, fmt.Errorf("sign mesh identity proof: %w", err)
+		return nil, err
 	}
 	leafHash := sha256.Sum256(m.leaf.Raw)
 	caHash := sha256.Sum256(m.ca.Raw)
@@ -209,4 +203,14 @@ func (m *meshIdentity) prove(transcriptHash []byte) (*types.MeshIdentityProof, e
 		MeshCASHA256: base64.RawURLEncoding.EncodeToString(caHash[:]),
 		Signature:    base64.RawURLEncoding.EncodeToString(signature),
 	}, nil
+}
+
+// sign signs SHA-384 of hash, a SHA-384 value itself, with the mesh leaf key.
+func (m *meshIdentity) sign(hash []byte) ([]byte, error) {
+	digest := sha512.Sum384(hash)
+	signature, err := ecdsa.SignASN1(rand.Reader, m.private, digest[:])
+	if err != nil {
+		return nil, fmt.Errorf("sign with the mesh identity: %w", err)
+	}
+	return signature, nil
 }

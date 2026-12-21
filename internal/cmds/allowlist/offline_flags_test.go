@@ -78,6 +78,7 @@ func TestOfflineSubcommandsAcceptTheAllowlistFlags(t *testing.T) {
 }
 
 func TestLintRefusesABadTimeout(t *testing.T) {
+	t.Parallel()
 	doc := writeFile(t, "al.json", `{"schema":"c8s.allowlist/v1"}`)
 	for name, args := range map[string][]string{
 		"flag after the subcommand":  {"lint", doc, "--timeout", "bogus"},
@@ -95,6 +96,7 @@ func TestLintRefusesABadTimeout(t *testing.T) {
 // The subcommands share one tree, so a help that changes what a later help
 // shows fails here.
 func TestHelpListsOnlyTheAllowlistFlagsASubcommandReads(t *testing.T) {
+	t.Parallel()
 	connection := []string{"--url", "--measurements", "--measurements-file", "--image-policy-file", "--timeout", "--operator-key", "--insecure"}
 	output := []string{"-o, --output"}
 	tree := NewCmd()

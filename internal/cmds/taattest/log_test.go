@@ -137,6 +137,7 @@ func relayGet(t *testing.T, url string) (*http.Response, string) {
 // The router serves its copy of the chain and the evidence, so however many
 // clients read, the Trust Authority is asked once per refresh.
 func TestPublicationServesACopy(t *testing.T) {
+	t.Parallel()
 	chain := testChain(t, "lane", 5)
 	ta := &fakeTA{chain: chain, answers: map[string]string{taha.CAEvidencePath: evidenceOf(t, chain, 4, 1)}}
 	ts := relayServer(t, ta)
@@ -162,6 +163,7 @@ func TestPublicationServesACopy(t *testing.T) {
 // A refresh reads only the entries after the copy's, reads another chain
 // again from its genesis, and keeps the copy when the Trust Authority fails.
 func TestPublicationRefresh(t *testing.T) {
+	t.Parallel()
 	chain := testChain(t, "lane", 5)
 	ta := &fakeTA{chain: chain[:3], answers: map[string]string{taha.CAEvidencePath: `{}`}}
 	p := newPublication(ta)
@@ -215,6 +217,7 @@ func forkChain(t *testing.T, prefix []cdschain.Entry, n int) []cdschain.Entry {
 // after a fork resolution or a re-root, and is kept while the Trust Authority
 // serves a prefix of it, as a replica that is behind or only just cut does.
 func TestPublicationFollowsAChainThatDroppedEntries(t *testing.T) {
+	t.Parallel()
 	held := testChain(t, "lane", 6)
 	tests := []struct {
 		name      string
@@ -268,6 +271,7 @@ func (a *alternatingTA) Get(ctx context.Context, path string) (*http.Response, e
 // A refresh reads the chain again from its genesis at most once, so replicas
 // on different chains answering in turn cannot spin it; the copy is kept.
 func TestPublicationRestartsOncePerRefresh(t *testing.T) {
+	t.Parallel()
 	held := testChain(t, "lane", 6)
 	p := newPublication(&fakeTA{chain: held})
 	if _, err := p.currentChain(t.Context()); err != nil {
@@ -286,6 +290,7 @@ func TestPublicationRestartsOncePerRefresh(t *testing.T) {
 
 // A refresh of a chain that has not moved reads one empty page.
 func TestPublicationRefreshOfAnUnchangedChain(t *testing.T) {
+	t.Parallel()
 	chain := testChain(t, "lane", 6)
 	ta := &fakeTA{chain: chain, answers: map[string]string{taha.CAEvidencePath: evidenceOf(t, chain, 5, 1)}}
 	p := newPublication(ta)
@@ -305,6 +310,7 @@ func TestPublicationRefreshOfAnUnchangedChain(t *testing.T) {
 // A refresh runs at most once per refreshAfter while the Trust Authority
 // fails, but again on the next request when the client's request ended first.
 func TestPublicationRefreshRate(t *testing.T) {
+	t.Parallel()
 	ta := &fakeTA{status: http.StatusInternalServerError}
 	p := newPublication(ta)
 	ended, cancel := context.WithCancel(t.Context())
@@ -322,23 +328,25 @@ func TestPublicationRefreshRate(t *testing.T) {
 	}
 }
 
-// Without route publication the chain, which carries the route manifest, is
-// not relayed; the mesh CA evidence still is.
+// Without route publication neither the chain nor the mesh CA evidence is
+// relayed.
 func TestRelayPublishesTheChainOnlyWithTheRoutes(t *testing.T) {
+	t.Parallel()
 	chain := testChain(t, "lane", 2)
 	ta := &fakeTA{chain: chain, answers: map[string]string{taha.CAEvidencePath: evidenceOf(t, chain, 1, 1)}}
 	ts := relayServerPublishing(t, ta, false)
 	if resp, _ := relayGet(t, ts.URL+logPath); resp.StatusCode != http.StatusNotFound {
 		t.Errorf("GET %s without route publication = %d, want 404", logPath, resp.StatusCode)
 	}
-	if resp, _ := relayGet(t, ts.URL+caEvidencePath); resp.StatusCode != http.StatusOK {
-		t.Errorf("GET %s without route publication = %d, want 200", caEvidencePath, resp.StatusCode)
+	if resp, _ := relayGet(t, ts.URL+caEvidencePath); resp.StatusCode != http.StatusNotFound {
+		t.Errorf("GET %s without route publication = %d, want 404", caEvidencePath, resp.StatusCode)
 	}
 }
 
 // Holding no copy, a router whose Trust Authority is no replica set, or serves
 // nothing yet, tells it apart from one that failed.
 func TestRelayStatuses(t *testing.T) {
+	t.Parallel()
 	for _, tt := range []struct{ upstream, want int }{
 		{http.StatusNotFound, http.StatusNotFound},
 		{http.StatusServiceUnavailable, http.StatusServiceUnavailable},
@@ -353,6 +361,7 @@ func TestRelayStatuses(t *testing.T) {
 
 // A manifest route cannot shadow the relay.
 func TestRelayPathsAreReserved(t *testing.T) {
+	t.Parallel()
 	m, err := routes.Parse([]byte(`{"schema":"c8s.routes/v1","revision":1,"notBefore":"2020-01-01T00:00:00Z","maxAgeSeconds":3600,"hosts":{"a.example":{"routes":[` +
 		`{"path":"/.well-known/c8s/log","match":"exact","backend":{"address":"10.0.0.1:80","workload":"w"}},` +
 		`{"path":"/.well-known/c8s/ca-evidence","match":"exact","backend":{"address":"10.0.0.1:80","workload":"w"}}]}}}`))
@@ -559,6 +568,7 @@ func fillerChain(t *testing.T, n, size int) []cdschain.Entry {
 // Every page of the published chain fits what c8s verify reads, holds at
 // least one entry until the chain ends, and the pages hold the whole chain.
 func TestLogPagesFitTheReader(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name    string
 		entries int
@@ -621,6 +631,7 @@ func TestLogPagesFitTheReader(t *testing.T) {
 // counts each body base64-encoded, and a signature is base64 too, so what is
 // left is each entry's JSON framing and the head.
 func TestLogPageCapFitsTheReader(t *testing.T) {
+	t.Parallel()
 	sig := strings.Repeat("A", 96)
 	// bodyFor is the body length whose base64 form and sig take n bytes.
 	bodyFor := func(n int) int { return (n - len(sig)) / 4 * 3 }
@@ -694,6 +705,7 @@ func expirePublicationCache(p *publication) {
 }
 
 func TestPublicationRejectsOversizedResponse(t *testing.T) {
+	t.Parallel()
 	chain := testChain(t, "lane", 2)
 	const headIdx = 1
 	evidenceV1 := evidenceOf(t, chain, headIdx, 1)

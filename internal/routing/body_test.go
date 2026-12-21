@@ -17,6 +17,7 @@ import (
 type streamed struct{ io.Reader }
 
 func TestHoldSmallBody(t *testing.T) {
+	t.Parallel()
 	small := strings.Repeat("s", 2048)
 	out := httptest.NewRequest(http.MethodPost, "/", streamed{strings.NewReader(small)})
 	out.ContentLength = int64(len(small))
@@ -61,6 +62,7 @@ func TestHoldSmallBody(t *testing.T) {
 // so, and the router's next request on that pooled connection fails. A small
 // body therefore leaves in the same write as the headers.
 func TestSmallBodySentWithHeaders(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	external := newCA(t, "external")
 	leaf := issueLeaf(t, external, "", "admin.ops.svc")

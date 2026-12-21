@@ -38,6 +38,7 @@ func secretReaderFixture() (*api.PodSandbox, *api.Container, []allowlist.Observe
 }
 
 func TestPodSecretVolumeOnlyForWorkloadReadersOnMemory(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		change func(*api.PodSandbox, *api.Container, *[]allowlist.ObservedMount, *string)
@@ -80,6 +81,7 @@ func TestPodSecretVolumeOnlyForWorkloadReadersOnMemory(t *testing.T) {
 
 // A container without the volume is untouched, whatever its role.
 func TestPodSecretVolumeIgnoresOtherContainers(t *testing.T) {
+	t.Parallel()
 	pod, _, _ := secretReaderFixture()
 	if err := secretPlugin(pod).podSecretReader(pod, &api.Container{Name: "other"}, allowlist.RoleMesh, nil); err != nil {
 		t.Fatal(err)
@@ -87,6 +89,7 @@ func TestPodSecretVolumeIgnoresOtherContainers(t *testing.T) {
 }
 
 func TestPodSecretNamesParseTheManifest(t *testing.T) {
+	t.Parallel()
 	pod := sandboxedPod()
 	pod.Annotations = map[string]string{podSecretsAnnotation: "agent-token, db.password"}
 	got, err := podSecretNames(pod)
@@ -104,6 +107,7 @@ func TestPodSecretNamesParseTheManifest(t *testing.T) {
 // The broker sends the secret name and the client document, and reads the
 // value back; a refusal is an error carrying Trust Authority's answer.
 func TestRequestPodSecret(t *testing.T) {
+	t.Parallel()
 	doc := []byte(`{"agent_id":"a"}`)
 	ta := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req secretbroker.PodRequest
@@ -128,6 +132,7 @@ func TestRequestPodSecret(t *testing.T) {
 }
 
 func TestPodSecretReaderSkipsUnrelatedMountsAndNodeRoles(t *testing.T) {
+	t.Parallel()
 	pod, ctr, mounts := secretReaderFixture()
 	ctr.Mounts = append([]*api.Mount{readOnlyBind("/var/lib/data", "/data")}, ctr.Mounts...)
 	mounts = append([]allowlist.ObservedMount{{Destination: "/data", Class: allowlist.MountEmptyDir, Volume: "data"}}, mounts...)
@@ -141,6 +146,7 @@ func TestPodSecretReaderSkipsUnrelatedMountsAndNodeRoles(t *testing.T) {
 }
 
 func TestPodSecretNamesBoundTheCount(t *testing.T) {
+	t.Parallel()
 	pod := sandboxedPod()
 	names := make([]string, maxPodSecrets+1)
 	for i := range names {
@@ -153,6 +159,7 @@ func TestPodSecretNamesBoundTheCount(t *testing.T) {
 }
 
 func TestPodLeafCertificatePresentsThePublishedLeaf(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		publish func(t *testing.T, dir string)
@@ -203,6 +210,7 @@ func TestPodLeafCertificatePresentsThePublishedLeaf(t *testing.T) {
 }
 
 func TestPodLeafCertificateNeedsACredentialVolume(t *testing.T) {
+	t.Parallel()
 	for _, p := range []*plugin{{}, {podBroker: &podCredentialBroker{}}} {
 		if _, err := p.podLeafCertificate(nil); err == nil || !strings.Contains(err.Error(), "no Pod credential volume") {
 			t.Fatalf("got %v", err)
@@ -318,6 +326,7 @@ func TestFetchPodSecretsPublishesNothingOnFailure(t *testing.T) {
 }
 
 func TestRequestPodSecretFailures(t *testing.T) {
+	t.Parallel()
 	garbled := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte("not json"))
 	}))

@@ -14,6 +14,7 @@ import (
 // (internal/helmchart base_roles_test.go). A sidecar left without one is a
 // foreign container, and every release in the cluster is refused.
 func TestInjectedContainersAreTheSecretsDropSet(t *testing.T) {
+	t.Parallel()
 	cfg := secretsConfig()
 	cfg.WorkloadClaimsHostDir = "/run/nri-image-policy"
 	pod := podWithApp()

@@ -58,7 +58,7 @@ func TestRoutesPut(t *testing.T) {
 	if _, err := exec.LookPath("jq"); err != nil {
 		t.Skip("no jq")
 	}
-	fn := shellFunc(t, "remote.sh", "routes_put")
+	fn := shellFunc(t, "remote.sh", "routes_put") + "\n" + shellFunc(t, "remote.sh", "routes_keep_collector")
 	const scenario = `{"revision":2,"hosts":{"app.ns.c8s.test":{"backend":"a"}}}`
 	const stored = `{"revision":1,"hosts":{"collector.c8s.test":{"backend":"c"}}}`
 	for _, tc := range []struct {
@@ -143,6 +143,82 @@ routes_put scenario.json`
 			hosts, _ := runShell(t, dir, `jq -r '.hosts | keys[]' put.json`)
 			if got := strings.Fields(hosts); strings.Join(got, " ") != strings.Join(tc.wantHosts, " ") {
 				t.Fatalf("hosts %v, want %v", got, tc.wantHosts)
+			}
+		})
+	}
+}
+
+// chain_entry hands the tool the run's TA, pin, genesis and key; a routes
+// entry's manifest keeps the collector's host, and one whose stored manifest
+// was not read is not sent.
+func TestChainEntry(t *testing.T) {
+	if _, err := exec.LookPath("jq"); err != nil {
+		t.Skip("no jq")
+	}
+	fn := shellFunc(t, "remote.sh", "chain_entry") + "\n" + shellFunc(t, "remote.sh", "routes_keep_collector")
+	for _, tc := range []struct {
+		name, call, read string
+		replicaSet       bool
+		wantStatus       int
+		wantArgs         string // "" when the tool is not run
+		wantHosts        string
+	}{
+		{name: "not a replica set", call: "head", wantStatus: 77},
+		{name: "the head", call: "head", replicaSet: true,
+			wantArgs: "head --url https://ta.test:8443 --image-policy-file pin.json --genesis g0 --operator-key key"},
+		{name: "a policy entry", call: "submit policy unsigned doc.json", replicaSet: true,
+			wantArgs: "submit --url https://ta.test:8443 --image-policy-file pin.json --genesis g0 --operator-key key --type policy --fault unsigned --payload doc.json"},
+		{name: "a captured signature", call: "submit policy captured-signature doc.json 7", replicaSet: true,
+			wantArgs: "submit --url https://ta.test:8443 --image-policy-file pin.json --genesis g0 --operator-key key --type policy --fault captured-signature --payload doc.json --signature-of 7"},
+		{name: "a resubmission", call: "resubmit 7", replicaSet: true,
+			wantArgs: "resubmit --url https://ta.test:8443 --image-policy-file pin.json --genesis g0 --operator-key key --seq 7"},
+		{name: "a routes entry keeps the collector's host", call: "submit routes payload scenario.json", replicaSet: true,
+			read:      `{"revision":1,"hosts":{"collector.c8s.test":{"backend":"c"}}}`,
+			wantHosts: "app.ns.c8s.test collector.c8s.test"},
+		{name: "a routes entry whose stored manifest was not read", call: "submit routes payload scenario.json", replicaSet: true,
+			read: "fail", wantStatus: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			for name, data := range map[string]string{"scenario.json": `{"revision":2,"hosts":{"app.ns.c8s.test":{"backend":"a"}}}`, "read": tc.read} {
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			replica := "return 1"
+			if tc.replicaSet {
+				replica = "return 0"
+			}
+			script := `set -u
+COLLECTOR_HOST=collector.c8s.test C8S_OPERATOR_KEY=key C8S_TA_GENESIS=g0 ROUTES_READ_PAUSE=0 UNSUPPORTED=77
+ta_replica_set() { ` + replica + `; }
+scratch() { pwd; }
+ta_vm_url() { echo https://ta.test:8443; }
+ta_pin() { echo pin.json; }
+chain_entry_bin() { echo ./tool; }
+printf '#!/usr/bin/env bash\necho "$*" >args\nwhile [ $# -gt 0 ]; do [ "$1" != --payload ] || cp "$2" sent.json; shift; done\n' >tool
+chmod +x tool
+rt() { [ "$(cat read)" != fail ] || return 1; cat read; }
+` + fn + "\nchain_entry " + tc.call
+			out, status := runShell(t, dir, script)
+			if status != tc.wantStatus {
+				t.Fatalf("status %d, want %d:\n%s", status, tc.wantStatus, out)
+			}
+			args, err := os.ReadFile(filepath.Join(dir, "args"))
+			if tc.wantArgs == "" && tc.wantHosts == "" {
+				if err == nil {
+					t.Fatalf("the tool ran: %s", args)
+				}
+				return
+			}
+			if tc.wantArgs != "" && strings.TrimSpace(string(args)) != tc.wantArgs {
+				t.Fatalf("the tool ran with\n%s\nwant\n%s", args, tc.wantArgs)
+			}
+			if tc.wantHosts != "" {
+				hosts, _ := runShell(t, dir, `jq -r '.hosts | keys[]' sent.json`)
+				if got := strings.Join(strings.Fields(hosts), " "); got != tc.wantHosts {
+					t.Fatalf("hosts %q, want %q", got, tc.wantHosts)
+				}
 			}
 		})
 	}
@@ -288,6 +364,65 @@ tr '\n' ' ' <calls`)
 			}
 			if got != want {
 				t.Fatalf("wrote, matched and read:\n%s\nwant:\n%s", got, want)
+			}
+		})
+	}
+}
+
+// tool_bin builds a tool the backend hands the operator key on every call, in
+// this account's cache directory, never scratch, and refuses a directory
+// another account could have planted (a writable one, a symlink, or none it
+// could create) or could rename away (one under a directory it can write).
+func TestToolBin(t *testing.T) {
+	fn := shellFunc(t, "remote.sh", "tool_bin")
+	for _, tc := range []struct {
+		name string
+		// setup prepares $S/c8s-conformance-tools, $S being XDG_CACHE_HOME.
+		setup string
+		// cache, when set, is XDG_CACHE_HOME below $S.
+		cache      string
+		wantStatus int
+		wantBuilds int
+	}{
+		{name: "builds into a new private directory", wantBuilds: 1},
+		{name: "builds again over its own build", setup: `mkdir -m 700 "$S/c8s-conformance-tools" && printf '#!/bin/sh\n' > "$S/c8s-conformance-tools/tool" && chmod +x "$S/c8s-conformance-tools/tool"`, wantBuilds: 1},
+		{name: "a directory others can write", setup: `mkdir -m 777 "$S/c8s-conformance-tools" && chmod 777 "$S/c8s-conformance-tools"`, wantStatus: 1},
+		{name: "a symlink", setup: `mkdir -m 700 "$S/elsewhere" && ln -s "$S/elsewhere" "$S/c8s-conformance-tools"`, wantStatus: 1},
+		{name: "a file", setup: `: > "$S/c8s-conformance-tools"`, wantStatus: 1},
+		{name: "under a directory others can write", setup: `mkdir -m 777 "$S/open" && chmod 777 "$S/open"`, cache: "open/cache", wantStatus: 1},
+		{name: "under a sticky directory others can write", setup: `mkdir -m 1777 "$S/sticky" && chmod 1777 "$S/sticky"`, cache: "sticky/cache", wantBuilds: 1},
+		{name: "a new cache path under umask 002", setup: `umask 002`, cache: "new/cache", wantBuilds: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.Chmod(dir, 0o755); err != nil { // whatever the caller's umask made it
+				t.Fatal(err)
+			}
+			resolved, err := filepath.EvalSymlinks(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			script := `set -u
+S=` + strconv.Quote(dir) + `
+CACHE=` + strconv.Quote(tc.cache) + `
+XDG_CACHE_HOME="$S"
+scratch() { echo /tmp/shared-scratch; }
+C8S_ROOT=.
+go() { echo build >> "$S/builds"; printf '#!/bin/sh\n' > "${5}"; chmod +x "${5}"; }
+[ -z "$CACHE" ] || XDG_CACHE_HOME="$S/$CACHE"
+` + tc.setup + `
+` + fn + `
+tool_bin tool ./pkg`
+			out, status := runShell(t, dir, script)
+			if status != tc.wantStatus {
+				t.Fatalf("status %d, want %d: %s", status, tc.wantStatus, out)
+			}
+			builds, _ := os.ReadFile(filepath.Join(dir, "builds"))
+			if got := strings.Count(string(builds), "build"); got != tc.wantBuilds {
+				t.Fatalf("%d builds, want %d: %s", got, tc.wantBuilds, out)
+			}
+			if status == 0 && strings.TrimSpace(out) != filepath.Join(resolved, tc.cache, "c8s-conformance-tools", "tool") {
+				t.Fatalf("answered %q", out)
 			}
 		})
 	}

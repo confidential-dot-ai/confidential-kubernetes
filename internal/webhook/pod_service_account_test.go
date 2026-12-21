@@ -10,6 +10,7 @@ import (
 )
 
 func TestInjectionKeepsServiceAccountTokensOnWorkloadContainers(t *testing.T) {
+	t.Parallel()
 	for name, automount := range map[string]*bool{
 		"default":  nil,
 		"enabled":  new(true),

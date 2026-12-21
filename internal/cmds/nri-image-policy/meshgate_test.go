@@ -73,6 +73,7 @@ func testNamespace() podNamespace {
 // exempt namespaces, and nothing else: a pod sharing the node's networking
 // cannot be a member pod.
 func TestMeshGateHostsOnlyOwnNamespacePods(t *testing.T) {
+	t.Parallel()
 	gate, _ := gateWithPod(meshPod("default", "pod", testNetNS))
 	for _, tc := range []struct {
 		name  string
@@ -96,6 +97,7 @@ func TestMeshGateHostsOnlyOwnNamespacePods(t *testing.T) {
 // refused sandbox, a namespace that moved, a container out of role order, a
 // reserved identity and a namespace-moving adjustment are each a refusal.
 func TestMeshGateRefusals(t *testing.T) {
+	t.Parallel()
 	workload := gateCtr("app", testWorkloadUID)
 	for _, tc := range []struct {
 		name    string
@@ -191,6 +193,7 @@ func TestMeshGateRefusals(t *testing.T) {
 // refused until a verified mesh endpoint runs, and a container that joins
 // later is admitted on its own role, order and identity.
 func TestMeshGateAdmitsThePodInOrder(t *testing.T) {
+	t.Parallel()
 	pod := meshPod("default", "pod", testNetNS)
 	gate, state := gateWithPod(pod)
 	mesh := gateCtr("c8s-mesh", testMeshUID)
@@ -234,6 +237,7 @@ func TestMeshGateAdmitsThePodInOrder(t *testing.T) {
 // applications started, which is how a crashed role is replaced; any other
 // bytes, arguments or role under that pod stay refused.
 func TestMeshGateAdmitsAnAdmittedRoleLaunchAgain(t *testing.T) {
+	t.Parallel()
 	pod := meshPod("default", "pod", testNetNS)
 	gate, state := gateWithPod(pod)
 	cert := gateCtr("c8s-cert", testCertUID)
@@ -299,6 +303,7 @@ func TestMeshGateAdmitsAnAdmittedRoleLaunchAgain(t *testing.T) {
 // A pod of the router's namespace holds role containers only: nothing else in
 // it could bind the router's listen port first.
 func TestMeshGateKeepsARouterNamespacePodRoleOnly(t *testing.T) {
+	t.Parallel()
 	pod := meshPod(routerNamespace, "router", testNetNS)
 	gate := newMeshGate(*meshRoles(), discardLogger())
 	gate.pods[pod.GetId()] = &protectedPod{
@@ -381,6 +386,7 @@ func TestMeshGateKeepsARouterNamespacePodRoleOnly(t *testing.T) {
 // pin; containerd points the namespace at a process only when the pod shares
 // it, and leaves the entry out when the pod uses the node's.
 func TestMeshGateRefusesASharedPIDNamespace(t *testing.T) {
+	t.Parallel()
 	pod := meshPod(routerNamespace, "router", testNetNS)
 	for name, namespaces := range map[string][]*api.LinuxNamespace{
 		"the pod's own, shared": {{
@@ -412,6 +418,7 @@ func TestMeshGateRefusesASharedPIDNamespace(t *testing.T) {
 // A pre-existing sandbox whose namespace cannot be proven is refused for its
 // life, and its record cannot be replaced. A host-network pod is not the gate's.
 func TestMeshGateRefusesSandboxesItCannotRecover(t *testing.T) {
+	t.Parallel()
 	pod := meshPod("default", "pod", testNetNS)
 	gate := newMeshGate(*meshRoles(), discardLogger())
 	err := gate.recoverPod(pod, nil, recoveredExits{})
@@ -546,6 +553,7 @@ func assertNamesPod(t *testing.T, attrs map[string]string, pod *api.PodSandbox) 
 // The kubelet replacing the sandbox of a pod recovery refused gives that pod
 // no identity: its UID is refused for this enforcer's life.
 func TestProtectRefusesANewSandboxOfARefusedPod(t *testing.T) {
+	t.Parallel()
 	refused := meshPod("default", "pod", testNetNS)
 	refused.Uid = refusedPodUID
 	p, logs, _, deleted := prePluginPlugin()
@@ -570,6 +578,7 @@ func TestProtectRefusesANewSandboxOfARefusedPod(t *testing.T) {
 // The pod that replaces a refused one is a UID of its own, so the enforcer
 // decides it on its merits.
 func TestAReplacementOfARefusedPodIsDecidedOnItsOwn(t *testing.T) {
+	t.Parallel()
 	refused := meshPod("default", "pod", testNetNS)
 	refused.Uid = refusedPodUID
 	p, logs, _, deleted := prePluginPlugin()
@@ -594,6 +603,7 @@ func TestAReplacementOfARefusedPodIsDecidedOnItsOwn(t *testing.T) {
 // A recovered sandbox's containers pass the per-container create checks and
 // are recorded; only a running mesh endpoint counts as started.
 func TestProtectedPodRestoresTheContainersItFinds(t *testing.T) {
+	t.Parallel()
 	mesh := recoveredContainer{
 		ctr:     gateCtr("c8s-mesh", testMeshUID),
 		launch:  gatedContainer{role: allowlist.RoleMesh, mountsPinned: true, digest: digestOther, argv: []string{"/app/c8s", "armtls-mesh"}},
@@ -676,6 +686,7 @@ func TestProtectedPodRestoresTheContainersItFinds(t *testing.T) {
 // An assertion needs the gate's verification of the caller's pod: the plugin
 // answers with a refusal until it has one.
 func TestSandboxForPeerRequiresVerifiedProtection(t *testing.T) {
+	t.Parallel()
 	procRoot := t.TempDir()
 	pod := meshPod("default", "pod", testNetNS)
 	gate, state := gateWithPod(pod)
@@ -716,6 +727,7 @@ func TestSandboxForPeerRequiresVerifiedProtection(t *testing.T) {
 // identity: the refusal is the plugin's answer ahead of the gate's
 // verification, so the admitted rest of the pod holds no mesh certificate.
 func TestSandboxForPeerRefusesASandboxWithADeniedContainer(t *testing.T) {
+	t.Parallel()
 	procRoot := t.TempDir()
 	p, _ := newCachedPlugin(&config{
 		Allowlist: allowlistConfig{Base: anyAllowlist(map[string]string{pushDigestA: "image-a"})},
@@ -771,6 +783,7 @@ func TestSandboxForPeerRefusesASandboxWithADeniedContainer(t *testing.T) {
 // sandbox's own record is the inventory's; the gate's verification of the
 // pod's protection is a separate refusal.
 func TestSandboxForPeerLiftsADeniedCreationOnTheSameName(t *testing.T) {
+	t.Parallel()
 	procRoot := t.TempDir()
 	p, store := newCachedPlugin(&config{
 		Allowlist: allowlistConfig{Base: anyAllowlist(map[string]string{pushDigestA: "image-a"})},
@@ -822,6 +835,7 @@ func TestSandboxForPeerLiftsADeniedCreationOnTheSameName(t *testing.T) {
 // A refusal recorded for any other reason holds for the sandbox's life: here a
 // container denied at its start, which the plugin cannot assume never ran.
 func TestSandboxForPeerKeepsARefusalOtherThanADeniedCreation(t *testing.T) {
+	t.Parallel()
 	procRoot := t.TempDir()
 	p, store := newCachedPlugin(&config{
 		Allowlist: allowlistConfig{Base: anyAllowlist(map[string]string{pushDigestA: "image-a"})},
@@ -855,6 +869,7 @@ func TestSandboxForPeerKeepsARefusalOtherThanADeniedCreation(t *testing.T) {
 // on policy.mode: an audit-mode plugin still refuses a container whose pod has
 // no verified protection.
 func TestValidateContainerAdjustmentGatesOnProtection(t *testing.T) {
+	t.Parallel()
 	base := roleBase(t, pushDigestB, testCertRole, []string{"/usr/local/bin/c8s"})
 	p, _ := newCachedPlugin(&config{
 		Allowlist: allowlistConfig{
@@ -895,6 +910,7 @@ func TestValidateContainerAdjustmentGatesOnProtection(t *testing.T) {
 // adds itself leaves it standing, while a mount of the pod's own at the same
 // destination counts and does not match the declaration.
 func TestValidateContainerAdjustmentPinsThePodsOwnMounts(t *testing.T) {
+	t.Parallel()
 	const enforcerAddress = "/run/c8s-enforcer/ta-address"
 	base := roleBase(t, pushDigestB, testCertRole, []string{"/c8s", "get-cert"})
 	base.Workloads["pinned-entry"] = allowlist.Workload{Containers: []allowlist.Container{{
@@ -970,6 +986,7 @@ func TestValidateContainerAdjustmentPinsThePodsOwnMounts(t *testing.T) {
 
 // A protected pod's containers cannot be changed once it runs.
 func TestUpdateContainerRefusedForProtectedPods(t *testing.T) {
+	t.Parallel()
 	pod := meshPod("default", "pod", testNetNS)
 	gate, _ := gateWithPod(pod)
 	p := newTestPlugin(&config{Policy: policyConfig{Mode: ModeFailClosed}})
@@ -987,6 +1004,7 @@ func TestUpdateContainerRefusedForProtectedPods(t *testing.T) {
 // A role lookup never reads the pod's own metadata, so a workload cannot
 // impersonate the get-cert role by name or annotation.
 func TestPodMetadataGrantsNoRole(t *testing.T) {
+	t.Parallel()
 	argv := []string{"/usr/local/bin/c8s", "get-cert"}
 	base := roleBase(t, pushDigestB, testCertRole, argv)
 	p, _ := newCachedPlugin(&config{
@@ -1014,6 +1032,7 @@ func TestPodMetadataGrantsNoRole(t *testing.T) {
 // enforcer reads that start from the verified identity of the container that
 // started — not from its name.
 func TestStartContainerOpensTheGateOnTheMeshEndpointAlone(t *testing.T) {
+	t.Parallel()
 	argv := []string{"/usr/local/bin/armtls-mesh"}
 	base := roleBase(t, pushDigestB, allowlist.RoleMesh, argv)
 	p, _ := newCachedPlugin(&config{
@@ -1060,6 +1079,7 @@ func TestStartContainerOpensTheGateOnTheMeshEndpointAlone(t *testing.T) {
 // recorded on the initializing path as well — otherwise the endpoint runs and
 // the rest of the pod is refused for the sandbox's life.
 func TestMeshEndpointStartOpensTheGateWhileInitializing(t *testing.T) {
+	t.Parallel()
 	const meshImage = "registry/repo@" + pushDigestB
 	p, _ := newCachedPlugin(&config{
 		Policy: policyConfig{Mode: ModeFailClosed},

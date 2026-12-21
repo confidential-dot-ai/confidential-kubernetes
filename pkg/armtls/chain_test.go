@@ -11,6 +11,7 @@ import (
 )
 
 func TestVerifyChain(t *testing.T) {
+	t.Parallel()
 	root := certtest.NewCA(t, "mesh")
 	ca, other := root.Cert, certtest.NewCA(t, "other").Cert
 	leaf := caSignedLeafDER(t, root.Key, ca)

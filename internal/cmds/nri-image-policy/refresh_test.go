@@ -18,6 +18,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/confidential-dot-ai/attestation-go/attestation/teetypes"
@@ -80,6 +81,7 @@ func admitsDigest(store *policyStore, digest string) bool {
 }
 
 func TestStartupSourceMode(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name string
 		cfg  *config
@@ -113,6 +115,7 @@ func TestStartupSourceMode(t *testing.T) {
 // --- policyStore epoch anti-rollback ---
 
 func TestPolicyStoreEpochAntiRollback(t *testing.T) {
+	t.Parallel()
 	store := newPolicyStore(anyAllowlist(map[string]string{}), localClock())
 
 	if !store.apply(anyAllowlist(map[string]string{pushDigestB: "v5"}), 5) {
@@ -149,6 +152,7 @@ func TestPolicyStoreEpochAntiRollback(t *testing.T) {
 // sees whatever its version — even one below what a prior process had applied.
 // Rollback protection is per-process-lifetime; state re-syncs from the Trust Authority.
 func TestPolicyStoreTrustsFirstVersionAfterRestart(t *testing.T) {
+	t.Parallel()
 	// A prior process reached version 9.
 	prior := newPolicyStore(anyAllowlist(map[string]string{}), localClock())
 	prior.apply(anyAllowlist(map[string]string{pushDigestB: "v9"}), 9)
@@ -224,6 +228,7 @@ func componentLaunch(digest string, argv []string) allowlist.RunningContainer {
 // A role is bound by the measured base or by a component set in force, and two
 // indexes binding different roles to one launch bind none of them.
 func TestPolicyStoreRoleFromBaseOrSetInForce(t *testing.T) {
+	t.Parallel()
 	argv := []string{"/usr/local/bin/c8s", "armtls-mesh"}
 	launch := componentLaunch(pushDigestB, argv)
 	for _, tc := range []struct {
@@ -259,6 +264,7 @@ func TestPolicyStoreRoleFromBaseOrSetInForce(t *testing.T) {
 // A set entry pins its mount set, so the role it binds runs where only a
 // mount-pinning declaration carries one, whatever the base entry says.
 func TestPolicyStoreBindsRoleMountsFromASetInForce(t *testing.T) {
+	t.Parallel()
 	argv := []string{"/usr/local/bin/c8s", "router"}
 	launch := componentLaunch(pushDigestB, argv)
 	store := newPolicyStore(anyAllowlist(map[string]string{}), localClock())
@@ -275,6 +281,7 @@ func TestPolicyStoreBindsRoleMountsFromASetInForce(t *testing.T) {
 // is rebuilt without it, at the same version, and what it alone admitted is
 // refused.
 func TestPolicyStoreEndsASetAtItsDeadline(t *testing.T) {
+	t.Parallel()
 	taTime := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
 	deadline := taTime.Add(time.Hour)
 	store := newPolicyStore(anyAllowlist(map[string]string{}), newTAClock(func() time.Time { return taTime }))
@@ -356,6 +363,7 @@ func (f *flippingHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func TestPullLoopOnly200UpdatesIndexAndETag(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(&flippingHandler{
 		versions: []string{"1", "2"},
 		bodyByV: map[string][]byte{
@@ -459,6 +467,7 @@ func waitFor(t *testing.T, condition func() bool, waited string) {
 // set's deadline, with no new document to apply: the 304 dating the reply past
 // the deadline is enough, and the running containers are rechecked.
 func TestPullLoopEndsARetiredSetOnA304(t *testing.T) {
+	t.Parallel()
 	taTime := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
 	deadline := taTime.Add(time.Hour)
 	argv := []string{"/usr/local/bin/c8s", "armtls-mesh"}
@@ -499,6 +508,7 @@ func TestPullLoopEndsARetiredSetOnA304(t *testing.T) {
 
 // The node installs a pulled policy before it rechecks running containers.
 func TestPullLoopInstallsBeforeRecheckingContainers(t *testing.T) {
+	t.Parallel()
 	body := canonicalBody(t, anyAllowlist(map[string]string{pushDigestB: "image-2"}))
 	srv := httptest.NewServer(&flippingHandler{versions: []string{"7"}, bodyByV: map[string][]byte{"7": body}})
 	defer srv.Close()
@@ -531,6 +541,7 @@ func TestPullLoopInstallsBeforeRecheckingContainers(t *testing.T) {
 
 // A Pod guest's pull is installed only once its runtime registered.
 func TestPullLoopInstallsPodPolicyOnARegisteredRuntime(t *testing.T) {
+	t.Parallel()
 	body := canonicalBody(t, anyAllowlist(map[string]string{pushDigestB: "image-2"}))
 	for _, tc := range []struct {
 		name        string
@@ -580,55 +591,76 @@ func TestPullLoopInstallsPodPolicyOnARegisteredRuntime(t *testing.T) {
 	}
 }
 
-func TestPullLoop304LeavesIndexUntouched(t *testing.T) {
-	body := canonicalBody(t, anyAllowlist(map[string]string{pushDigestA: "image-1"}))
-	srv := httptest.NewServer(&flippingHandler{
-		versions: []string{"1"},
-		bodyByV:  map[string][]byte{"1": body},
+type roundTripperFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripperFunc) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
+}
+
+func inMemoryAllowlistClient(h http.Handler) allowlistclient.Client {
+	return allowlistclient.NewClientWithHTTP("http://ta.invalid", &http.Client{
+		Timeout: 2 * time.Second,
+		Transport: roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, r)
+			if err := r.Context().Err(); err != nil {
+				return nil, err
+			}
+			return rec.Result(), nil
+		}),
 	})
-	defer srv.Close()
+}
 
-	client := allowlistclient.NewClientWithHTTP(srv.URL, &http.Client{Timeout: 2 * time.Second})
-	store := newPolicyStore(anyAllowlist(map[string]string{}), localClock())
-	store.apply(anyAllowlist(map[string]string{pushDigestA: "image-1"}), 1)
-	before := store.current()
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	// Pre-seed the loop with the matching ETag so the first tick should 304.
-	done := make(chan struct{})
-	go func() {
-		runPullLoop(ctx, pullLoopArgs{
-			pull:     quietPull(),
-			client:   client,
-			interval: 10 * time.Millisecond,
-			timeout:  time.Second,
-			etag:     servedTag(body),
-			logger:   discardLogger(),
-
-			target: nodeTarget{
-				store:          store,
-				recheckRunning: func(context.Context) {},
-			},
+func TestPullLoop304LeavesIndexUntouched(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		body := canonicalBody(t, anyAllowlist(map[string]string{pushDigestA: "image-1"}))
+		client := inMemoryAllowlistClient(&flippingHandler{
+			versions: []string{"1"},
+			bodyByV:  map[string][]byte{"1": body},
 		})
-		close(done)
-	}()
+		store := newPolicyStore(anyAllowlist(map[string]string{}), localClock())
+		store.apply(anyAllowlist(map[string]string{pushDigestA: "image-1"}), 1)
+		before := store.current()
 
-	// A few 304 ticks must not swap the snapshot.
-	time.Sleep(100 * time.Millisecond)
-	if store.current() != before {
-		t.Fatal("304 ticks should leave the snapshot pointer unchanged")
-	}
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
 
-	cancel()
-	<-done
+		// Pre-seed the loop with the matching ETag so the first tick should 304.
+		done := make(chan struct{})
+		go func() {
+			runPullLoop(ctx, pullLoopArgs{
+				pull:     quietPull(),
+				client:   client,
+				interval: 10 * time.Millisecond,
+				timeout:  time.Second,
+				etag:     servedTag(body),
+				logger:   discardLogger(),
+
+				target: nodeTarget{
+					store:          store,
+					recheckRunning: func(context.Context) {},
+				},
+			})
+			close(done)
+		}()
+
+		// A few 304 ticks must not swap the snapshot.
+		time.Sleep(100 * time.Millisecond)
+		synctest.Wait()
+		if store.current() != before {
+			t.Fatal("304 ticks should leave the snapshot pointer unchanged")
+		}
+
+		cancel()
+		<-done
+	})
 }
 
 // A 304 at a higher version keeps the index and raises the applied version,
 // so a write that moved the version without changing the bytes still raises
 // the version a rollback is judged against.
 func TestPullLoop304RaisesAppliedVersion(t *testing.T) {
+	t.Parallel()
 	body := canonicalBody(t, anyAllowlist(map[string]string{pushDigestA: "image-1"}))
 	srv := httptest.NewServer(&flippingHandler{
 		versions: []string{"5"},
@@ -682,6 +714,7 @@ func TestPullLoop304RaisesAppliedVersion(t *testing.T) {
 
 // A 304 reaches Trust Authority, so a failure right after it is not yet a stall.
 func TestPullLoop304CountsAsReachingTA(t *testing.T) {
+	t.Parallel()
 	body := canonicalBody(t, anyAllowlist(map[string]string{pushDigestA: "image-1"}))
 	srv := httptest.NewServer(&flippingHandler{
 		versions: []string{"1"},
@@ -734,152 +767,147 @@ func TestPullLoop304CountsAsReachingTA(t *testing.T) {
 }
 
 func TestPullLoop5xxLeavesIndexUntouched(t *testing.T) {
-	srv := httptest.NewServer(&flippingHandler{statusCode: http.StatusInternalServerError})
-	defer srv.Close()
+	synctest.Test(t, func(t *testing.T) {
+		client := inMemoryAllowlistClient(&flippingHandler{statusCode: http.StatusInternalServerError})
+		store := newPolicyStore(anyAllowlist(map[string]string{}), localClock())
+		store.apply(anyAllowlist(map[string]string{pushDigestA: "image-1"}), 5)
+		// As the startup fetch leaves a node: the document the ETag names applied.
+		store.freshness.replied(0, true)
+		before := store.current()
 
-	client := allowlistclient.NewClientWithHTTP(srv.URL, &http.Client{Timeout: 2 * time.Second})
-	store := newPolicyStore(anyAllowlist(map[string]string{}), localClock())
-	store.apply(anyAllowlist(map[string]string{pushDigestA: "image-1"}), 5)
-	// As the startup fetch leaves a node: the document the ETag names applied.
-	store.freshness.replied(0, true)
-	before := store.current()
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+		done := make(chan struct{})
+		go func() {
+			runPullLoop(ctx, pullLoopArgs{
+				pull:     quietPull(),
+				client:   client,
+				interval: 10 * time.Millisecond,
+				timeout:  time.Second,
+				etag:     servedTag(canonicalBody(t, anyAllowlist(map[string]string{pushDigestA: "image-1"}))),
+				logger:   discardLogger(),
 
-	done := make(chan struct{})
-	go func() {
-		runPullLoop(ctx, pullLoopArgs{
-			pull:     quietPull(),
-			client:   client,
-			interval: 10 * time.Millisecond,
-			timeout:  time.Second,
-			etag:     servedTag(canonicalBody(t, anyAllowlist(map[string]string{pushDigestA: "image-1"}))),
-			logger:   discardLogger(),
+				target: nodeTarget{
+					store:          store,
+					recheckRunning: func(context.Context) {},
+				},
+			})
+			close(done)
+		}()
 
-			target: nodeTarget{
-				store:          store,
-				recheckRunning: func(context.Context) {},
-			},
-		})
-		close(done)
-	}()
+		time.Sleep(80 * time.Millisecond)
+		synctest.Wait()
+		if store.current() != before {
+			t.Fatal("5xx ticks should leave the snapshot pointer unchanged")
+		}
 
-	time.Sleep(80 * time.Millisecond)
-	if store.current() != before {
-		t.Fatal("5xx ticks should leave the snapshot pointer unchanged")
-	}
-
-	cancel()
-	<-done
+		cancel()
+		<-done
+	})
 }
 
 func TestPullLoopKeepsTheBaseBesidePulled(t *testing.T) {
-	srv := httptest.NewServer(&flippingHandler{
-		versions: []string{"1"},
-		bodyByV:  map[string][]byte{"1": canonicalBody(t, anyAllowlist(map[string]string{pushDigestB: "pulled-image"}))},
-	})
-	defer srv.Close()
-
-	client := allowlistclient.NewClientWithHTTP(srv.URL, &http.Client{Timeout: 2 * time.Second})
-	store := newPolicyStore(anyAllowlist(map[string]string{pushDigestA: "bootstrap-image"}), localClock())
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	done := make(chan struct{})
-	go func() {
-		runPullLoop(ctx, pullLoopArgs{
-			pull:     quietPull(),
-			client:   client,
-			interval: 10 * time.Millisecond,
-			timeout:  time.Second,
-			etag:     "",
-			logger:   discardLogger(),
-
-			target: nodeTarget{
-				store:          store,
-				recheckRunning: func(context.Context) {},
-			},
+	synctest.Test(t, func(t *testing.T) {
+		client := inMemoryAllowlistClient(&flippingHandler{
+			versions: []string{"1"},
+			bodyByV:  map[string][]byte{"1": canonicalBody(t, anyAllowlist(map[string]string{pushDigestB: "pulled-image"}))},
 		})
-		close(done)
-	}()
+		store := newPolicyStore(anyAllowlist(map[string]string{pushDigestA: "bootstrap-image"}), localClock())
 
-	deadline := time.Now().Add(2 * time.Second)
-	for !admitsDigest(store, pushDigestB) {
-		if time.Now().After(deadline) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		done := make(chan struct{})
+		go func() {
+			runPullLoop(ctx, pullLoopArgs{
+				pull:     quietPull(),
+				client:   client,
+				interval: 10 * time.Millisecond,
+				timeout:  time.Second,
+				etag:     "",
+				logger:   discardLogger(),
+
+				target: nodeTarget{
+					store:          store,
+					recheckRunning: func(context.Context) {},
+				},
+			})
+			close(done)
+		}()
+
+		time.Sleep(10 * time.Millisecond)
+		synctest.Wait()
+		if !admitsDigest(store, pushDigestB) {
 			t.Fatal("pull loop never delivered the pulled entry")
 		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	if !admitsDigest(store, pushDigestA) {
-		t.Fatal("base entry lost after pull")
-	}
+		if !admitsDigest(store, pushDigestA) {
+			t.Fatal("base entry lost after pull")
+		}
 
-	cancel()
-	<-done
+		cancel()
+		<-done
+	})
 }
 
 // TestPullLoopIgnoresRolledBackFetch drives the anti-rollback guard through the
 // fetch path: Trust Authority serves version 5, then a withheld/rolled-back version 3. The
 // loop must keep version 5 and never admit the rolled-back digest.
 func TestPullLoopIgnoresRolledBackFetch(t *testing.T) {
-	srv := httptest.NewServer(&flippingHandler{
-		versions: []string{"5", "3"},
-		bodyByV: map[string][]byte{
-			"5": canonicalBody(t, anyAllowlist(map[string]string{pushDigestB: "v5"})),
-			"3": canonicalBody(t, anyAllowlist(map[string]string{pushDigestC: "v3"})),
-		},
-	})
-	defer srv.Close()
-
-	client := allowlistclient.NewClientWithHTTP(srv.URL, &http.Client{Timeout: 2 * time.Second})
-	store := newPolicyStore(anyAllowlist(map[string]string{}), localClock())
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	var sweeps int
-	done := make(chan struct{})
-	go func() {
-		runPullLoop(ctx, pullLoopArgs{
-			pull:     quietPull(),
-			client:   client,
-			interval: 15 * time.Millisecond,
-			timeout:  time.Second,
-			etag:     "",
-			logger:   discardLogger(),
-
-			target: nodeTarget{
-				store:          store,
-				recheckRunning: func(context.Context) { sweeps++ },
+	synctest.Test(t, func(t *testing.T) {
+		client := inMemoryAllowlistClient(&flippingHandler{
+			versions: []string{"5", "3"},
+			bodyByV: map[string][]byte{
+				"5": canonicalBody(t, anyAllowlist(map[string]string{pushDigestB: "v5"})),
+				"3": canonicalBody(t, anyAllowlist(map[string]string{pushDigestC: "v3"})),
 			},
 		})
-		close(done)
-	}()
+		store := newPolicyStore(anyAllowlist(map[string]string{}), localClock())
 
-	deadline := time.Now().Add(2 * time.Second)
-	for !admitsDigest(store, pushDigestB) {
-		if time.Now().After(deadline) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		var sweeps int
+		done := make(chan struct{})
+		go func() {
+			runPullLoop(ctx, pullLoopArgs{
+				pull:     quietPull(),
+				client:   client,
+				interval: 15 * time.Millisecond,
+				timeout:  time.Second,
+				etag:     "",
+				logger:   discardLogger(),
+
+				target: nodeTarget{
+					store:          store,
+					recheckRunning: func(context.Context) { sweeps++ },
+				},
+			})
+			close(done)
+		}()
+
+		time.Sleep(15 * time.Millisecond)
+		synctest.Wait()
+		if !admitsDigest(store, pushDigestB) {
 			t.Fatal("pull loop never applied version 5")
 		}
-		time.Sleep(10 * time.Millisecond)
-	}
 
-	// Let the loop fetch the rolled-back version 3 several times.
-	time.Sleep(150 * time.Millisecond)
-	if admitsDigest(store, pushDigestC) {
-		t.Fatal("rolled-back version 3 digest was admitted")
-	}
-	if store.current().version != 5 {
-		t.Fatalf("version = %d, want 5 (rollback ignored)", store.current().version)
-	}
+		// Let the loop fetch the rolled-back version 3 several times.
+		time.Sleep(150 * time.Millisecond)
+		synctest.Wait()
+		if admitsDigest(store, pushDigestC) {
+			t.Fatal("rolled-back version 3 digest was admitted")
+		}
+		if store.current().version != 5 {
+			t.Fatalf("version = %d, want 5 (rollback ignored)", store.current().version)
+		}
 
-	cancel()
-	<-done
-	if sweeps != 1 {
-		t.Fatalf("running containers rechecked %d times, want 1 (only for version 5)", sweeps)
-	}
+		cancel()
+		<-done
+		if sweeps != 1 {
+			t.Fatalf("running containers rechecked %d times, want 1 (only for version 5)", sweeps)
+		}
+	})
 }
 
 func TestPullInitialSucceedsAfterTransientFailures(t *testing.T) {
@@ -1059,6 +1087,7 @@ func TestPullInitialCancelledMidRetry(t *testing.T) {
 
 // TestParseVersion covers the counter extraction used for anti-rollback.
 func TestParseVersion(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		version string
 		want    uint64
@@ -1139,6 +1168,7 @@ func TestPullInitialMeasuresBeforeApplying(t *testing.T) {
 // The pull loop skips a policy it could not measure and applies the next
 // one only after measuring it.
 func TestPullLoopAppliesOnlyMeasuredPolicies(t *testing.T) {
+	t.Parallel()
 	bodyA := canonicalBody(t, anyAllowlist(map[string]string{pushDigestA: "image-1"}))
 	bodyB := canonicalBody(t, anyAllowlist(map[string]string{pushDigestB: "image-2"}))
 	srv := httptest.NewServer(&flippingHandler{versions: []string{"1", "2"}, bodyByV: map[string][]byte{"1": bodyA, "2": bodyB}})
@@ -1337,6 +1367,7 @@ func TestPolicyMeasurerStopsAtTheCap(t *testing.T) {
 }
 
 func TestValidateMeasurePoliciesNeedsSocketDir(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		socketDir string
 		noPull    bool
@@ -1363,6 +1394,7 @@ func TestValidateMeasurePoliciesNeedsSocketDir(t *testing.T) {
 // A version the measurer refuses for good is fetched, measured and logged
 // once; later ticks get 304 and the current policy stays applied.
 func TestPullLoopRefusedVersionNotRefetched(t *testing.T) {
+	t.Parallel()
 	body := canonicalBody(t, anyAllowlist(map[string]string{pushDigestB: "image-2"}))
 	ctx, cancel := context.WithCancel(t.Context())
 	handler := &flippingHandler{versions: []string{"2"}, bodyByV: map[string][]byte{"2": body}}
@@ -1411,6 +1443,7 @@ func TestPullLoopRefusedVersionNotRefetched(t *testing.T) {
 // A version the node fails to measure is retried every tick, but the failure
 // is logged at Error once.
 func TestPullLoopLogsMeasureFailureOnce(t *testing.T) {
+	t.Parallel()
 	body := canonicalBody(t, anyAllowlist(map[string]string{pushDigestB: "image-2"}))
 	srv := httptest.NewServer(&flippingHandler{versions: []string{"2"}, bodyByV: map[string][]byte{"2": body}})
 	defer srv.Close()
@@ -1535,6 +1568,7 @@ func TestPolicyMeasurerNoRegister(t *testing.T) {
 // A measure failure after a refusal of another digest is logged at Error
 // again, even for the digest that failed before.
 func TestPullLoopLogsMeasureFailureAfterRefusal(t *testing.T) {
+	t.Parallel()
 	bodyA := canonicalBody(t, anyAllowlist(map[string]string{pushDigestA: "image-1"}))
 	bodyB := canonicalBody(t, anyAllowlist(map[string]string{pushDigestB: "image-2"}))
 	srv := httptest.NewServer(&flippingHandler{versions: []string{"1", "2", "3"}, bodyByV: map[string][]byte{"1": bodyA, "2": bodyB, "3": bodyA}})
@@ -1658,6 +1692,7 @@ func loopOn(t *testing.T, l loop) *policyStore {
 // 200 that lands it, and the 304s that follow. The limit is the certificate
 // lifetime the reply reports.
 func TestPullLoopIsFreshOn200AndOnA304NamingTheAppliedDocument(t *testing.T) {
+	t.Parallel()
 	handler := &flippingHandler{
 		versions: []string{"1"},
 		bodyByV:  map[string][]byte{"1": canonicalBody(t, anyAllowlist(map[string]string{pushDigestA: "image-1"}))},
@@ -1689,6 +1724,7 @@ func TestPullLoopIsFreshOn200AndOnA304NamingTheAppliedDocument(t *testing.T) {
 // another document than the one its replies name: it is not fresh, and past
 // the limit it is behind, with the document it applies still in force.
 func TestPullLoopFallsBehindAfterARefusedDocumentAnd304s(t *testing.T) {
+	t.Parallel()
 	applied := canonicalBody(t, anyAllowlist(map[string]string{pushDigestA: "image-1"}))
 	refused := canonicalBody(t, anyAllowlist(map[string]string{pushDigestB: "image-2"}))
 	srv := httptest.NewServer(&flippingHandler{
@@ -1723,6 +1759,7 @@ func TestPullLoopFallsBehindAfterARefusedDocumentAnd304s(t *testing.T) {
 // force at its version, is behind past the limit, and is fresh again on the
 // first poll that lands after.
 func TestPullLoopFallsBehindWhileCutOffAndRecovers(t *testing.T) {
+	t.Parallel()
 	handler := &flippingHandler{
 		versions: []string{"1"},
 		bodyByV:  map[string][]byte{"1": canonicalBody(t, anyAllowlist(map[string]string{pushDigestA: "image-1"}))},
@@ -1739,6 +1776,9 @@ func TestPullLoopFallsBehindWhileCutOffAndRecovers(t *testing.T) {
 
 	waitFor(t, func() bool { return admitsDigest(store, pushDigestA) }, "the first document to be applied")
 	handler.down.Store(true)
+	// A poll answered before the cut-off may land after the clock moves and
+	// date a fresh reading past it; one unanswered poll means none is in flight.
+	waitFor(t, func() bool { fresh, _ := store.freshness.report(); return !fresh }, "a poll the cut-off leaves unanswered")
 	clock.advance(time.Hour + time.Second)
 	waitFor(t, func() bool { return store.freshness.behind() }, "the cut-off node to pass its limit")
 
@@ -1760,6 +1800,7 @@ func TestPullLoopFallsBehindWhileCutOffAndRecovers(t *testing.T) {
 // ETag names the document admission applies: a reply serving an older version
 // of it does not answer for the document in effect.
 func TestPullLoopARolledBackReplyIsNotFresh(t *testing.T) {
+	t.Parallel()
 	applied := canonicalBody(t, anyAllowlist(map[string]string{pushDigestA: "image-1"}))
 	refused := canonicalBody(t, anyAllowlist(map[string]string{pushDigestB: "image-2"}))
 	// The refused document moves the poll ETag ahead of the applied one, so

@@ -58,6 +58,7 @@ policy:
 // A worker enforces its policy and exempts no namespace, and refuses a config
 // that would not.
 func TestWorkerConfigValidation(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		change func(*config)
@@ -94,6 +95,7 @@ func TestWorkerConfigValidation(t *testing.T) {
 // read, a config not marked as a worker, or one that does not measure its
 // served allowlists, is refused rather than run as a server's.
 func TestCheckWorkerConfig(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, config, want string
 	}{
@@ -122,6 +124,7 @@ func TestCheckWorkerConfig(t *testing.T) {
 // A measured base is a worker image's floor, so a config claiming one without
 // the worker key is refused when it parses, wherever it was loaded from.
 func TestNodeTCBWithoutWorkerIsRefusedAtParse(t *testing.T) {
+	t.Parallel()
 	document := strings.Replace(workerDocument, "\nworker: true\n", "\n", 1)
 	_, err := parseConfig([]byte(document))
 	if err == nil || !strings.Contains(err.Error(), "allowlist.node_tcb requires worker: true") {
@@ -134,6 +137,7 @@ func TestNodeTCBWithoutWorkerIsRefusedAtParse(t *testing.T) {
 // any other host privilege is refused. A static pod is excused for a pinned
 // launch alone: its control plane, outside the TEE, writes every other pod.
 func TestWorkerExcusesNoAPIPod(t *testing.T) {
+	t.Parallel()
 	pinned := func(argv string) allowlist.Container {
 		return allowlist.Container{
 			Command: allowlist.ArgvPolicy{Policy: allowlist.PolicyExact, Argv: []string{argv}},
@@ -253,6 +257,7 @@ func TestWorkerExcusesNoAPIPod(t *testing.T) {
 // a worker's CoreDNS, is the node's own on any node but a Pod guest, whose kubelet
 // runs the tenant's workload as its static pod.
 func TestMeshGateHostsBySource(t *testing.T) {
+	t.Parallel()
 	worker, _ := gateWithPod(meshPod("default", "pod", testNetNS))
 	worker.policy.ExemptNamespaces = nil
 	server, _ := gateWithPod(meshPod("default", "pod", testNetNS))
@@ -287,6 +292,7 @@ func TestMeshGateHostsBySource(t *testing.T) {
 // A worker's registry is its control plane's, so a tag is refused even for an
 // image the base admits, which elsewhere keeps its tags.
 func TestWorkerAdmitsOnlyDigestReferences(t *testing.T) {
+	t.Parallel()
 	base := anyAllowlist(map[string]string{pushDigestB: "image-b"})
 	for _, tt := range []struct {
 		name   string
@@ -322,6 +328,7 @@ func TestWorkerAdmitsOnlyDigestReferences(t *testing.T) {
 // holds none; the same entry unmarked grants it and the host ports and
 // capability it declares, which a static pod's entry may not.
 func TestStaticPodEntriesGrantNothing(t *testing.T) {
+	t.Parallel()
 	root, err := allowlist.HostSourceDigest("/")
 	if err != nil {
 		t.Fatal(err)
@@ -373,6 +380,7 @@ func TestStaticPodEntriesGrantNothing(t *testing.T) {
 // as an API pod, or a static pod only an open entry admits, holds none
 // undeclared.
 func TestWorkerStaticPodKeepsItsCapabilities(t *testing.T) {
+	t.Parallel()
 	static := func(pod *api.PodSandbox) {
 		pod.Annotations = map[string]string{configSourceAnnotation: staticPodSource}
 	}
@@ -418,6 +426,7 @@ func TestWorkerStaticPodKeepsItsCapabilities(t *testing.T) {
 // container whose launch no base entry pins; and on any node it refuses an
 // NRI edit of the kubelet's mark or of the runtime's CRI identity annotations.
 func TestValidationHoldsTheStaticPodMark(t *testing.T) {
+	t.Parallel()
 	static := map[string]string{configSourceAnnotation: staticPodSource}
 	for _, tc := range []struct {
 		name   string
@@ -473,6 +482,7 @@ func TestValidationHoldsTheStaticPodMark(t *testing.T) {
 // ValidateContainerAdjustment resolves a tag once: the static-pod check and
 // admission judge the same digest even when the tag moves between lookups.
 func TestValidationResolvesTheTagOnce(t *testing.T) {
+	t.Parallel()
 	p := capabilityPlugin(t, SandboxEnforce)
 	p.cfg.Worker = true
 	var logs bytes.Buffer

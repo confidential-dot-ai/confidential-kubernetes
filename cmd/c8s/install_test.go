@@ -38,6 +38,7 @@ import (
 var errTestResolve = errors.New("simulated resolve failure")
 
 func TestTAPinPreflight(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	file := func(name, body string) string {
 		path := filepath.Join(dir, name)
@@ -76,6 +77,7 @@ func TestTAPinPreflight(t *testing.T) {
 }
 
 func TestReleaseChartVersion(t *testing.T) {
+	t.Parallel()
 	for cliVersion, want := range map[string]string{
 		"":                       "",
 		"abc1234":                "",
@@ -94,6 +96,7 @@ func TestReleaseChartVersion(t *testing.T) {
 }
 
 func TestNamespaceManifestSetsPrivilegedPodSecurityLabels(t *testing.T) {
+	t.Parallel()
 	data, err := namespaceManifest("c8s-system")
 	if err != nil {
 		t.Fatalf("namespaceManifest: %v", err)
@@ -146,6 +149,7 @@ func TestBuildInstallHelmArgsOrdering(t *testing.T) {
 // --platform is one of the stock values files, or empty for -f to set the
 // platform keys.
 func TestValidatePlatform(t *testing.T) {
+	t.Parallel()
 	for _, platform := range append([]string{""}, cloudPlatforms...) {
 		if err := validatePlatform(platform); err != nil {
 			t.Errorf("validatePlatform(%q) = %v, want nil", platform, err)
@@ -159,6 +163,7 @@ func TestValidatePlatform(t *testing.T) {
 // Every --platform names a stock file the embedded chart carries, and the
 // operator's own -f files come after it, as helm's precedence needs.
 func TestCloudPlatformsHaveStockFiles(t *testing.T) {
+	t.Parallel()
 	for _, platform := range cloudPlatforms {
 		files := orderedValuesFiles(helmchart.CloudChartFSPath, platform, []string{"own.yaml"})
 		if _, err := charts.FS.ReadFile(files[0]); err != nil {
@@ -197,6 +202,7 @@ func TestAppendVolumedInstallArgsEnablesTheNodeAgent(t *testing.T) {
 }
 
 func TestParseWorkloadRef(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		ref     string
 		want    workloadRef
@@ -306,6 +312,7 @@ func TestParseWorkloadRef(t *testing.T) {
 }
 
 func TestValidateWorkloadAdoptionFlags(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name      string
 		releaseNS string
@@ -348,6 +355,7 @@ func TestValidateWorkloadAdoptionFlags(t *testing.T) {
 // backend address and the --upstream validation. The port comes from the
 // selected ref's :<port> suffix, not a separate flag.
 func TestUpstreamAddress(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name     string
 		refs     []string
@@ -393,6 +401,7 @@ func TestUpstreamAddress(t *testing.T) {
 }
 
 func TestCollectWorkloadAdoptions(t *testing.T) {
+	t.Parallel()
 	got, err := collectWorkloadAdoptions([]string{
 		"vllm-router=vllm/deployment/vllm-deployment-router",
 		"vllm-engine=vllm/deployment/vllm-engine",
@@ -410,6 +419,7 @@ func TestCollectWorkloadAdoptions(t *testing.T) {
 }
 
 func TestCollectWorkloadAdoptionsRejectsMalformedAdditionalRef(t *testing.T) {
+	t.Parallel()
 	_, err := collectWorkloadAdoptions([]string{"vllm/deployment/vllm-engine"})
 	if err == nil {
 		t.Fatal("expected malformed --workload-ref to fail")
@@ -422,6 +432,7 @@ func TestCollectWorkloadAdoptionsRejectsMalformedAdditionalRef(t *testing.T) {
 }
 
 func TestCollectWorkloadAdoptionsRejectsInvalidWorkloadID(t *testing.T) {
+	t.Parallel()
 	_, err := collectWorkloadAdoptions([]string{"Bad_ID=vllm/deployment/vllm-engine"})
 	if err == nil {
 		t.Fatal("expected invalid workload id to fail")
@@ -434,6 +445,7 @@ func TestCollectWorkloadAdoptionsRejectsInvalidWorkloadID(t *testing.T) {
 }
 
 func TestCollectWorkloadAdoptionsRejectsConflictingDuplicateRef(t *testing.T) {
+	t.Parallel()
 	_, err := collectWorkloadAdoptions([]string{"vllm-router=vllm/deployment/vllm", "vllm-engine=vllm/deployment/vllm"})
 	if err == nil {
 		t.Fatal("expected conflicting duplicate workload ref to fail")
@@ -446,6 +458,7 @@ func TestCollectWorkloadAdoptionsRejectsConflictingDuplicateRef(t *testing.T) {
 }
 
 func TestCollectWorkloadAdoptionsRejectsConflictingPort(t *testing.T) {
+	t.Parallel()
 	// Same workload + same cw id but different :<port> must error, not silently
 	// dedup to the first ref's port.
 	_, err := collectWorkloadAdoptions([]string{"vllm=vllm/deployment/x:8000", "vllm=vllm/deployment/x:9000"})
@@ -460,6 +473,7 @@ func TestCollectWorkloadAdoptionsRejectsConflictingPort(t *testing.T) {
 }
 
 func TestCollectWorkloadAdoptionsRejectsSharedCWID(t *testing.T) {
+	t.Parallel()
 	_, err := collectWorkloadAdoptions([]string{"shared=vllm/deployment/a", "shared=vllm/deployment/b"})
 	if err == nil {
 		t.Fatal("expected one cw id on two workloads to fail")
@@ -472,6 +486,7 @@ func TestCollectWorkloadAdoptionsRejectsSharedCWID(t *testing.T) {
 }
 
 func TestConfidentialWorkloadPatchAnnotatesPodTemplate(t *testing.T) {
+	t.Parallel()
 	data, err := confidentialWorkloadPatch("infer")
 	if err != nil {
 		t.Fatalf("confidentialWorkloadPatch: %v", err)
@@ -490,6 +505,7 @@ func TestConfidentialWorkloadPatchAnnotatesPodTemplate(t *testing.T) {
 }
 
 func TestWorkloadPodTemplateImages(t *testing.T) {
+	t.Parallel()
 	deployment := appsv1.Deployment{
 		Spec: appsv1.DeploymentSpec{
 			Template: corev1.PodTemplateSpec{
@@ -534,6 +550,7 @@ func TestWorkloadPodTemplateImages(t *testing.T) {
 }
 
 func TestBuildWorkloadImageArgsWritesOneEntryPerWorkload(t *testing.T) {
+	t.Parallel()
 	const (
 		dA = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 		dB = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
@@ -646,6 +663,7 @@ func TestBuildWorkloadImageArgsWritesOneEntryPerWorkload(t *testing.T) {
 // two declarations, an init container keeps its role, and a native sidecar
 // runs in the pod Trust Authority matches.
 func TestBuildWorkloadImageArgsKeepsRoles(t *testing.T) {
+	t.Parallel()
 	busybox := "busybox@sha256:" + strings.Repeat("b", 64)
 	proxy := "proxy@sha256:" + strings.Repeat("e", 64)
 	always := corev1.ContainerRestartPolicyAlways
@@ -678,6 +696,7 @@ func TestBuildWorkloadImageArgsKeepsRoles(t *testing.T) {
 // TestBuildWorkloadImageArgsDeclaresTheServiceAccountVolume: an adopted
 // entry admits the service-account volume exactly when the pod mounts it.
 func TestBuildWorkloadImageArgsDeclaresTheServiceAccountVolume(t *testing.T) {
+	t.Parallel()
 	always := corev1.ContainerRestartPolicyAlways
 	for _, automount := range []*bool{nil, new(true), new(false)} {
 		tmpl := templateRunning("busybox@sha256:" + strings.Repeat("b", 64))
@@ -728,6 +747,7 @@ func templateRunning(image string) corev1.PodTemplateSpec {
 // target mounts what an exact rule cannot admit, or what the host controls,
 // install writes no entry for it.
 func TestBuildWorkloadImageArgsRefusesUnmodelledMounts(t *testing.T) {
+	t.Parallel()
 	withVolume := func(v corev1.VolumeSource) corev1.PodTemplateSpec {
 		tmpl := templateRunning("busybox@sha256:" + strings.Repeat("c", 64))
 		tmpl.Spec.Volumes = []corev1.Volume{{Name: "v", VolumeSource: v}}
@@ -759,6 +779,7 @@ func TestBuildWorkloadImageArgsRefusesUnmodelledMounts(t *testing.T) {
 // the node admits with its injected certificate volume, with a warning, and
 // the same workload as the target is refused.
 func TestBuildWorkloadImageArgsUnmodelledMountsOffUpstream(t *testing.T) {
+	t.Parallel()
 	tmpl := templateRunning("busybox@sha256:" + strings.Repeat("c", 64))
 	tmpl.Spec.Volumes = []corev1.Volume{{Name: "v", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{}}}}
 	tmpl.Spec.Containers[0].VolumeMounts = []corev1.VolumeMount{{Name: "v", MountPath: "/app"}}
@@ -796,6 +817,7 @@ func TestBuildWorkloadImageArgsUnmodelledMountsOffUpstream(t *testing.T) {
 // install can write an entry for, so the fixture does not depend on the
 // any-mounts floor to be admitted and named.
 func TestAdoptMeFixtureGetsAnEntry(t *testing.T) {
+	t.Parallel()
 	data, err := os.ReadFile("../../test/integration/cluster/manifests/adopt-me.yaml")
 	if err != nil {
 		t.Fatal(err)
@@ -850,6 +872,7 @@ func TestAdoptMeFixtureGetsAnEntry(t *testing.T) {
 }
 
 func TestCheckAdoptedEntries(t *testing.T) {
+	t.Parallel()
 	const (
 		dA = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 		dB = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
@@ -926,6 +949,7 @@ func TestCheckAdoptedEntries(t *testing.T) {
 }
 
 func TestBuildWorkloadImageArgsFailsClosedOnResolveError(t *testing.T) {
+	t.Parallel()
 	_, err := buildWorkloadImageValues([]adoptedWorkload{{template: templateRunning("ghcr.io/acme/router:v1")}}, "", io.Discard, func(string) (string, error) {
 		return "", errTestResolve
 	})
@@ -938,6 +962,7 @@ func TestBuildWorkloadImageArgsFailsClosedOnResolveError(t *testing.T) {
 // accepts sha512) must fail closed with a message naming the sha256 constraint,
 // since the NRI allowlist keys on sha256 only.
 func TestBuildWorkloadImageArgsRejectsNonSHA256Digest(t *testing.T) {
+	t.Parallel()
 	sha512Image := "busybox@sha512:ee26b0dd4af7e749aa1a8ee3c10ae9923f618980772e473f8819a5d4940e0db27ac185f8a0e1d5f84f88bc887fd67b143732c304cc5fa9ad8e6f57f50028a8ff"
 	_, err := buildWorkloadImageValues([]adoptedWorkload{{template: templateRunning(sha512Image)}}, "", io.Discard, func(string) (string, error) {
 		t.Fatal("resolve must not run for an already-digested image")
@@ -952,6 +977,7 @@ func TestBuildWorkloadImageArgsRejectsNonSHA256Digest(t *testing.T) {
 }
 
 func TestImagePinnedByDigest(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		image string
 		want  bool
@@ -971,6 +997,7 @@ func TestImagePinnedByDigest(t *testing.T) {
 }
 
 func TestCheckImagePullSecret(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name    string
 		sec     *corev1.Secret
@@ -1013,6 +1040,7 @@ func TestCheckImagePullSecret(t *testing.T) {
 // kubelet stamps onto its version. A node reporting none is upstream's as far
 // as the install can tell, and one reporting no version at all is skipped.
 func TestBundledKubeletNodes(t *testing.T) {
+	t.Parallel()
 	got := bundledKubeletNodes([]string{
 		"node-a\tv1.29.5+rke2r1",
 		"node-b\tv1.29.5",
@@ -1033,6 +1061,7 @@ func TestBundledKubeletNodes(t *testing.T) {
 // build suffix is not a verdict, and a node reporting no runtime version is
 // skipped.
 func TestNodesWithoutNRIUser(t *testing.T) {
+	t.Parallel()
 	got := nodesWithoutNRIUser([]string{
 		"node-a\tcontainerd://2.2.7",
 		"node-b\tcontainerd://2.3.3+azure",
@@ -1056,6 +1085,7 @@ func TestNodesWithoutNRIUser(t *testing.T) {
 // so the verdict is per line. A node the container-user check refuses, or one
 // reporting no runtime version, is not named again.
 func TestNodesWithoutNRIFailurePolicy(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		runtime string
 		warned  bool
@@ -1085,6 +1115,7 @@ func TestNodesWithoutNRIFailurePolicy(t *testing.T) {
 }
 
 func TestHostPortConflict(t *testing.T) {
+	t.Parallel()
 	pod := func(ns, name, node string, port int32) corev1.Pod {
 		return corev1.Pod{
 			Namespace: ns, Name: name,
@@ -1167,6 +1198,7 @@ func TestHostPortConflict(t *testing.T) {
 // this asserts the parse against the embedded chart so the install-time list
 // cannot silently diverge from what the chart declares.
 func TestChartComponentsFromEmbeddedChart(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("helm"); err != nil {
 		t.Fatal("helm CLI not found")
 	}
@@ -1200,6 +1232,7 @@ func TestChartComponentsFromEmbeddedChart(t *testing.T) {
 // effectiveValues must honor a -f values file, not just chart
 // defaults and --set.
 func TestEffectiveValuesHonorsValuesFile(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("helm"); err != nil {
 		t.Fatal("helm CLI not found")
 	}
@@ -1238,6 +1271,7 @@ func TestEffectiveValuesHonorsValuesFile(t *testing.T) {
 // it: a nested map merges key-by-key (so enabling volumed via -f does not
 // wipe its sibling image/hostPaths defaults), while a scalar replaces.
 func TestMergeValuesDeepMergesOverlay(t *testing.T) {
+	t.Parallel()
 	base := map[string]any{
 		"volumed": map[string]any{
 			"enabled": false,
@@ -1392,6 +1426,7 @@ func writeValuesFile(t *testing.T, body string) string {
 // list included: the computed values are helm's last -f, so a lane default
 // injected over it would silently replace a deliberate choice.
 func TestImageDigest(t *testing.T) {
+	t.Parallel()
 	const digest = "sha256:ab12000000000000000000000000000000000000000000000000000000000000"
 	for _, tc := range []struct {
 		name string
@@ -1416,6 +1451,7 @@ func TestImageDigest(t *testing.T) {
 }
 
 func TestAvailableImageDigests(t *testing.T) {
+	t.Parallel()
 	const (
 		componentDigest = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
 		bootDigest      = "sha256:2222222222222222222222222222222222222222222222222222222222222222"
@@ -1474,6 +1510,7 @@ func statefulSetPod(ns, name, image, imageID string) corev1.Pod {
 }
 
 func TestUncoveredPlatformImages(t *testing.T) {
+	t.Parallel()
 	const (
 		etcd    = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
 		cni     = "sha256:2222222222222222222222222222222222222222222222222222222222222222"
@@ -1523,6 +1560,7 @@ func TestUncoveredPlatformImages(t *testing.T) {
 // node-local config digest — and names its repository on the spec reference
 // alone, which is what the exemption matches.
 func TestUncoveredPlatformImagesAdmitsAPreloadedProviderImage(t *testing.T) {
+	t.Parallel()
 	const localID = "sha256:9999999999999999999999999999999999999999999999999999999999999999"
 	pods := []corev1.Pod{daemonSetPod("kube-system", "kube-proxy-a", "gke.gcr.io/kube-proxy:v1.31.0-gke.1", localID)}
 	exempt := nriimagepolicy.ExemptRepositories{"kube-system": {"gke.gcr.io/"}}
@@ -1537,6 +1575,7 @@ func TestUncoveredPlatformImagesAdmitsAPreloadedProviderImage(t *testing.T) {
 // A container that has not pulled reports no digest, so there is nothing to
 // evaluate — it must not be reported as denied on a guess.
 func TestUncoveredPlatformImagesSkipsUnpulledContainers(t *testing.T) {
+	t.Parallel()
 	pod := daemonSetPod("kube-system", "kube-proxy-a", "kube-proxy:v1.31.0", "")
 	if got := uncoveredPlatformImages([]corev1.Pod{pod}, "c8s-system", nil, nil); len(got) != 0 {
 		t.Errorf("denied = %#v, want none for a container with no resolved imageID", got)
@@ -1546,6 +1585,7 @@ func TestUncoveredPlatformImagesSkipsUnpulledContainers(t *testing.T) {
 // Init containers are admitted by the same policy as the main ones, so a
 // denied init image wedges the pod just as hard.
 func TestUncoveredPlatformImagesCoversInitContainers(t *testing.T) {
+	t.Parallel()
 	const digest = "sha256:5555555555555555555555555555555555555555555555555555555555555555"
 	pod := daemonSetPod("kube-system", "cni-install-a", "main:v1", "")
 	pod.Spec.InitContainers = []corev1.Container{{Name: "install", Image: "install-cni:v3"}}
@@ -1562,6 +1602,7 @@ func TestUncoveredPlatformImagesCoversInitContainers(t *testing.T) {
 // it. The install reports those rather than refusing: the cluster survives
 // without them, and a tenant workload is denied by design.
 func TestUncoveredWorkloadImages(t *testing.T) {
+	t.Parallel()
 	const (
 		metrics = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
 		vllm    = "sha256:2222222222222222222222222222222222222222222222222222222222222222"
@@ -1599,6 +1640,7 @@ func TestUncoveredWorkloadImages(t *testing.T) {
 // The report names what will be stopped and both ways to admit it, and prints
 // nothing when the policy denies nothing.
 func TestReportUncoveredWorkloads(t *testing.T) {
+	t.Parallel()
 	var buf bytes.Buffer
 	reportUncoveredWorkloads(&buf, []string{"gke-managed-cim/kube-state-metrics-0  gke.io/ksm@sha256:" + strings.Repeat("1", 64)})
 	out := buf.String()
@@ -1618,6 +1660,7 @@ func TestReportUncoveredWorkloads(t *testing.T) {
 // A pod the kubelet has finished with has no container left for the containerd
 // restart to recreate, so its images are not the policy's to admit.
 func TestUncoveredPlatformImagesSkipsTerminalPods(t *testing.T) {
+	t.Parallel()
 	const digest = "sha256:6666666666666666666666666666666666666666666666666666666666666666"
 	for _, phase := range []corev1.PodPhase{corev1.PodSucceeded, corev1.PodFailed} {
 		pod := daemonSetPod("kube-system", "cni-migrate-a", "migrate:v1", "migrate@"+digest)
@@ -1629,6 +1672,7 @@ func TestUncoveredPlatformImagesSkipsTerminalPods(t *testing.T) {
 }
 
 func TestImageReferenceUsesRequestedRepository(t *testing.T) {
+	t.Parallel()
 	const digest = "sha256:7777777777777777777777777777777777777777777777777777777777777777"
 	if got, want := imageReference("calico/node:v3", digest), "docker.io/calico/node@"+digest; got != want {
 		t.Errorf("imageReference = %q, want %q", got, want)
@@ -1639,6 +1683,7 @@ func TestImageReferenceUsesRequestedRepository(t *testing.T) {
 }
 
 func TestPodImagesNameABareDigestAlone(t *testing.T) {
+	t.Parallel()
 	const digest = "sha256:8888888888888888888888888888888888888888888888888888888888888888"
 	pods := []corev1.Pod{daemonSetPod("kube-system", "fluentbit-a", digest, digest)}
 	got := imageLines(collectPodImages(pods, func(corev1.Pod, podImage) bool { return true }))
@@ -1651,6 +1696,7 @@ func TestPodImagesNameABareDigestAlone(t *testing.T) {
 // Only the namespaces the policy exempts carry an exemption, whatever other
 // namespace a prefix set names.
 func TestExemptRepositories(t *testing.T) {
+	t.Parallel()
 	values := map[string]any{"nriImagePolicy": map[string]any{"policy": map[string]any{
 		"exemptNamespaces": []any{"kube-system"},
 		"exemptRepositories": map[string]any{
@@ -1669,6 +1715,7 @@ func TestExemptRepositories(t *testing.T) {
 
 // Every pod of the namespace, an exited init container included.
 func TestExemptNamespaceImages(t *testing.T) {
+	t.Parallel()
 	const (
 		etcd   = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
 		proxy  = "sha256:2222222222222222222222222222222222222222222222222222222222222222"
@@ -1725,6 +1772,7 @@ func TestExemptNamespaceImages(t *testing.T) {
 // install that stored no route manifest names the command that reads its
 // digest.
 func TestVerifyHintPrintsRunnableCommands(t *testing.T) {
+	t.Parallel()
 	const (
 		taURL = "https://ta.example:8443"
 		taPin = "/run/c8s/ta-pin.json"
@@ -1769,6 +1817,7 @@ func TestVerifyHintPrintsRunnableCommands(t *testing.T) {
 // An install that stored a route manifest names its digest, so the check runs
 // as printed.
 func TestVerifyHintNamesTheStoredRouteDigest(t *testing.T) {
+	t.Parallel()
 	const digest = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
 	var buf bytes.Buffer
 	printVerifyHint(&buf, "https://ta.example:8443", "/run/c8s/ta-pin.json", "operator-pub.pem", digest)
@@ -1798,6 +1847,7 @@ func hintCommandArgs(t *testing.T, hint, prefix string) []string {
 // The preflight reads each platform file's exemption through the value paths
 // the chart renders a node's boot config from.
 func TestEveryPlatformExemptionReachesThePreflight(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("helm"); err != nil {
 		t.Fatal("helm CLI not found")
 	}
@@ -1832,6 +1882,7 @@ func TestEveryPlatformExemptionReachesThePreflight(t *testing.T) {
 // admits on, carry every image they admit (never a truncated list) and name
 // the alternative posture.
 func TestReportExemptedImages(t *testing.T) {
+	t.Parallel()
 	images := make([]podImage, 0, uncoveredImagesListed+5)
 	for i := range cap(images) {
 		digest := fmt.Sprintf("sha256:%064d", i)
@@ -1865,6 +1916,7 @@ func TestReportExemptedImages(t *testing.T) {
 }
 
 func TestConfidentialNodeSelector(t *testing.T) {
+	t.Parallel()
 	t.Run("labels become one sorted selector", func(t *testing.T) {
 		values := map[string]any{"confidentialNodeSelector": map[string]any{
 			"kubernetes.azure.com/security-type": "ConfidentialVM",

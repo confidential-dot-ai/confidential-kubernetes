@@ -15,6 +15,7 @@ import (
 )
 
 func TestAdmissionRequiresInventoryForEveryInjection(t *testing.T) {
+	t.Parallel()
 	for _, annotated := range []bool{false, true} {
 		cfg := meshConfig()
 		cfg.WorkloadClaimsHostDir = ""
@@ -46,6 +47,7 @@ func TestAdmissionRequiresInventoryForEveryInjection(t *testing.T) {
 }
 
 func TestAdmissionRejectsDetailsWithoutWorkload(t *testing.T) {
+	t.Parallel()
 	cfg := meshConfig()
 	m, v := meshHandlers(t, cfg)
 	for _, annotation := range []string{AnnotationSecrets, AnnotationVolumes} {
@@ -67,6 +69,7 @@ func mutationResponse(t *testing.T, m *podMutator, pod *corev1.Pod) admission.Re
 }
 
 func TestInitialMutationRejectsRenderedProbes(t *testing.T) {
+	t.Parallel()
 	m, v := meshHandlers(t, meshConfig())
 	for _, forgedShape := range []bool{false, true} {
 		pod := podWithProbedApp()
@@ -97,6 +100,7 @@ func TestInitialMutationRejectsRenderedProbes(t *testing.T) {
 }
 
 func TestAdmissionRejectsUnsupportedMemberProbeShapes(t *testing.T) {
+	t.Parallel()
 	for _, nativeInit := range []bool{false, true} {
 		for _, rendered := range []bool{false, true} {
 			for _, kind := range []string{"tcpSocket", "grpc", "postStart", "preStop", "exec probe", "exec lifecycle hook postStart", "exec lifecycle hook preStop", "httpHeaders", "timeoutSeconds", "scheme"} {
@@ -170,6 +174,7 @@ func TestAdmissionRejectsUnsupportedMemberProbeShapes(t *testing.T) {
 }
 
 func TestAdmissionAcceptsForwardedProbeTimeoutBudget(t *testing.T) {
+	t.Parallel()
 	for _, timeout := range []int32{0, 1, 5} {
 		m, v := meshHandlers(t, meshConfig())
 		pod := podWithProbedApp()
@@ -183,6 +188,7 @@ func TestAdmissionAcceptsForwardedProbeTimeoutBudget(t *testing.T) {
 // A C8s node always refuses these, so both webhooks do, with the field name in
 // the message.
 func TestAdmissionRejectsPrivilegesAboveFloor(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		shape func(pod *corev1.Pod)

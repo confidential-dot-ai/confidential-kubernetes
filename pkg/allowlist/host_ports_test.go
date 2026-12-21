@@ -21,6 +21,7 @@ func hostPortsDocument(hostPorts string) []byte {
 }
 
 func TestHostPortsAreCanonicalAndOmittedWhenEmpty(t *testing.T) {
+	t.Parallel()
 	al, err := ParseJSON(hostPortsDocument(`,"hostPorts":[{"protocol":"TCP","hostPort":443,"containerPort":8443},{"protocol":"UDP","hostPort":53,"containerPort":5353},{"protocol":"TCP","hostPort":53,"containerPort":5353}]`))
 	if err != nil {
 		t.Fatal(err)
@@ -52,6 +53,7 @@ func TestHostPortsAreCanonicalAndOmittedWhenEmpty(t *testing.T) {
 // A write is refused unless every mapping is complete, in range, not the node's
 // own, and declared once.
 func TestHostPortsRefuseWhatAMappingCannotExpress(t *testing.T) {
+	t.Parallel()
 	// What does not decode is one empty mapping, whatever made it undecodable.
 	const notAMapping = "hostPorts is not a list of {protocol, hostPort, containerPort} mappings"
 	type refusal struct{ hostPorts, want string }
@@ -94,6 +96,7 @@ func TestHostPortsRefuseWhatAMappingCannotExpress(t *testing.T) {
 // A served document keeps the entry and the rest of its policy; only its
 // published ports are dropped.
 func TestServedHostPortsItCannotValidateAreDropped(t *testing.T) {
+	t.Parallel()
 	for name, hostPorts := range map[string]string{
 		"unknown protocol": `[{"protocol":"ICMP","hostPort":443,"containerPort":8443}]`,
 		"port too large":   `[{"protocol":"TCP","hostPort":70000,"containerPort":8443}]`,
@@ -121,6 +124,7 @@ func TestServedHostPortsItCannotValidateAreDropped(t *testing.T) {
 
 // A strict parse refuses unpinned published ports; a served one drops them.
 func TestHostPortsRequireAPinnedLaunch(t *testing.T) {
+	t.Parallel()
 	hostPorts := `,"hostPorts":[{"protocol":"TCP","hostPort":443,"containerPort":8443}]`
 	for name, containers := range map[string]string{
 		"command any":    `{"digest":%q,"command":{"policy":"any"},"args":{"policy":"deny"},"mounts":{"policy":"deny"},"env":{"policy":"deny"}}`,
@@ -152,6 +156,7 @@ func TestHostPortsRequireAPinnedLaunch(t *testing.T) {
 
 // The front door's shape: a pinned container publishing one port on two protocols.
 func TestHostPortsAcceptAPinnedLaunchWithHostMounts(t *testing.T) {
+	t.Parallel()
 	container := fmt.Sprintf(`{"digest":%q,"command":{"policy":"exact","argv":["/nginx"]},"args":{"policy":"deny"},"mounts":{"policy":"exact","rules":[{"destination":"/etc/nginx","kind":"host","source":"/usr/lib/c8s/router-nginx","readOnly":true}]},"env":{"policy":"match","variables":{"HOSTNAME":{"present":true}}}}`, hostPortsDigest)
 	entry := `{"containers":[` + container + `],"hostPorts":[{"protocol":"TCP","hostPort":443,"containerPort":8443},{"protocol":"UDP","hostPort":443,"containerPort":8443}]}`
 	w, err := ParseWorkloadJSON([]byte(entry))
@@ -180,6 +185,7 @@ func grantingEntry(t *testing.T, argv []string, mappings ...HostPort) Workload {
 
 // One entry must declare every mapping and admit the launch.
 func TestGrantsHostPorts(t *testing.T) {
+	t.Parallel()
 	https := HostPort{Protocol: "TCP", HostPort: 443, ContainerPort: 8443}
 	http := HostPort{Protocol: "TCP", HostPort: 80, ContainerPort: 8080}
 	argv := []string{"/nginx"}
@@ -224,6 +230,7 @@ func TestGrantsHostPorts(t *testing.T) {
 
 // A sandbox is held to what some entry declares; no launch is known yet.
 func TestDeclaresHostPorts(t *testing.T) {
+	t.Parallel()
 	https := HostPort{Protocol: "TCP", HostPort: 443, ContainerPort: 8443}
 	argv := []string{"/nginx"}
 	for _, tc := range []struct {

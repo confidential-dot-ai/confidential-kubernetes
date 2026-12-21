@@ -5,6 +5,7 @@ import "testing"
 // A requested path is rejected unless it is already canonical: the request path
 // and the store key must be the same bytes, so nothing here may repair input.
 func TestCanonicalSecretPath(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		in   string
@@ -43,6 +44,7 @@ func TestCanonicalSecretPath(t *testing.T) {
 }
 
 func TestSecretsPolicyAllows(t *testing.T) {
+	t.Parallel()
 	grant := &SecretsPolicy{
 		Policy: PolicyAllow,
 		Read:   []string{"/tenant/a/**", "/shared/token"},
@@ -76,6 +78,7 @@ func TestSecretsPolicyAllows(t *testing.T) {
 // A deny grant (the default for an entry that says nothing) allows nothing,
 // including paths that appear in its own lists.
 func TestSecretsPolicyDenyAllowsNothing(t *testing.T) {
+	t.Parallel()
 	deny := &SecretsPolicy{Policy: PolicyDeny, Read: []string{"/a"}}
 	if deny.Allows("/a", OpRead) {
 		t.Fatal("deny policy released a path")
@@ -92,6 +95,7 @@ func TestSecretsPolicyDenyAllowsNothing(t *testing.T) {
 // The root subtree covers everything below it but not "/" itself, so a grant
 // cannot be widened by asking for the root.
 func TestSecretsPolicyRootSubtree(t *testing.T) {
+	t.Parallel()
 	root := &SecretsPolicy{Policy: PolicyAllow, Read: []string{"/**"}}
 	if !root.Allows("/anything/at/all", OpRead) {
 		t.Fatal("root subtree did not cover a nested path")
@@ -104,6 +108,7 @@ func TestSecretsPolicyRootSubtree(t *testing.T) {
 // normalizeSecrets is the write-time gate: "any" is not a secrets policy, and a
 // write grant with no read is unusable by the only client there is.
 func TestNormalizeSecretsRejects(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		in   SecretsPolicy
@@ -128,6 +133,7 @@ func TestNormalizeSecretsRejects(t *testing.T) {
 // so an entry that releases nothing serializes exactly as it did before the
 // field existed.
 func TestNormalizeSecretsDropsEmptyGrant(t *testing.T) {
+	t.Parallel()
 	p := &SecretsPolicy{Policy: PolicyDeny}
 	if err := normalizeSecrets(&p); err != nil {
 		t.Fatalf("normalizeSecrets: %v", err)

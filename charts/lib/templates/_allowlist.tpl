@@ -570,16 +570,18 @@
 
 {{/* The mesh endpoint shape the webhook injects into every covered pod: the
      image's entrypoint, the three credential paths it reads, the credential
-     volume it mounts read-only, and the probe variable a pod with forwarded
-     probes carries (internal/webhook/pod_mutator.go). Takes root, digest,
+     volume it mounts read-only, and the probe and peer-policy variables a pod
+     may carry (internal/podmesh). Takes root, digest,
      image, imageEnv and entrypoint. */ -}}
 {{- define "c8s.meshShapes" -}}
 {{- $certs := first (first (get (include "c8s.injectedMountTables" (dict "root" .root) | fromJson) "get-cert")) -}}
 {{- $args := include "c8s.meshArgs" .root | fromJsonArray -}}
 {{- $out := list -}}
-{{- range $env := list (list) (list (dict "name" "C8S_MESH_PROBES" "valueFrom" (dict "fieldRef" dict))) -}}
-{{- $matched := include "c8s.componentEnv" (dict "imageEnv" $.imageEnv "container" (dict "env" $env) "where" "injected mesh endpoint") | fromJson -}}
+{{- range $probeEnv := list (list) (list (dict "name" "C8S_MESH_PROBES" "valueFrom" (dict "fieldRef" dict))) -}}
+{{- range $peerEnv := list (list) (list (dict "name" "C8S_MESH_PEER_WORKLOADS" "valueFrom" (dict "fieldRef" dict))) -}}
+{{- $matched := include "c8s.componentEnv" (dict "imageEnv" $.imageEnv "container" (dict "env" (concat $probeEnv $peerEnv)) "where" "injected mesh endpoint") | fromJson -}}
 {{- $out = append $out (dict "digest" $.digest "image" $.image "command" (dict "policy" "exact" "argv" $.entrypoint) "args" (dict "policy" "exact" "argv" $args) "mounts" (dict "policy" "exact" "rules" (list $certs)) "env" $matched) -}}
+{{- end -}}
 {{- end -}}
 {{ $out | toJson }}
 {{- end -}}

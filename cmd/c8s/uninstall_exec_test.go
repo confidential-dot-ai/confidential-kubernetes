@@ -375,6 +375,13 @@ func TestWaitPodsGone(t *testing.T) {
 	})
 
 	t.Run("polls at the 5s interval until pods are gone", func(t *testing.T) {
+		if podPollInterval != 5*time.Second {
+			t.Fatalf("default podPollInterval = %v, want 5s", podPollInterval)
+		}
+		orig := podPollInterval
+		podPollInterval = 50 * time.Millisecond
+		t.Cleanup(func() { podPollInterval = orig })
+
 		f := newFakeBin(t)
 		state := filepath.Join(f.dir, "first-poll-done")
 		f.tool(t, "kubectl", `if [ ! -f '`+state+`' ]; then : > '`+state+`'; echo pod/armtls-mesh-x; fi`)
@@ -385,8 +392,8 @@ func TestWaitPodsGone(t *testing.T) {
 		if n := len(f.calls(t)); n < 2 {
 			t.Errorf("polled %d times, want at least 2", n)
 		}
-		if elapsed := time.Since(start); elapsed < 4*time.Second {
-			t.Errorf("second poll after %v, want the 5s interval respected", elapsed)
+		if elapsed := time.Since(start); elapsed < 40*time.Millisecond {
+			t.Errorf("second poll after %v, want the poll interval respected", elapsed)
 		}
 	})
 

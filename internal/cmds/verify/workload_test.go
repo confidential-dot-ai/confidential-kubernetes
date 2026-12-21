@@ -116,6 +116,7 @@ func caSignedWorkloadLeaf(t *testing.T, matched *armtls.MatchedWorkload) (*x509.
 // --sandbox-id: the stamp is CA-vouched, and pinning without the chain check
 // would pin a string the presenter chose.
 func TestBuildPolicyWorkloadFlagsRequireMeshCA(t *testing.T) {
+	t.Parallel()
 	if _, err := buildPolicy(config{workload: "api"}); err == nil {
 		t.Fatal("--workload accepted without --mesh-ca")
 	}
@@ -137,6 +138,7 @@ func TestBuildPolicyWorkloadFlagsRequireMeshCA(t *testing.T) {
 }
 
 func TestApplyWorkloadPolicyReportsProvenance(t *testing.T) {
+	t.Parallel()
 	_, digest := testHeldAllowlist(t)
 	matched := &armtls.MatchedWorkload{Name: "api", AllowlistVersion: "4", AllowlistDigest: digest}
 	leaf, _ := caSignedWorkloadLeaf(t, matched)
@@ -162,6 +164,7 @@ func TestApplyWorkloadPolicyReportsProvenance(t *testing.T) {
 // A malformed matched-workload extension fails the verdict rather than being
 // ignored — damage never reads as absence.
 func TestApplyWorkloadPolicyUnparseableFailsClosed(t *testing.T) {
+	t.Parallel()
 	oc := Outcome{Verified: true}
 	applyWorkloadPolicy(&oc, config{}, &evidence{workloadErr: errSandboxTest}, nil)
 	if oc.Verified {
@@ -265,6 +268,7 @@ func TestApplyWorkloadPolicyPins(t *testing.T) {
 // validate one version of the file and hash another; the digest comparison must
 // be against the bytes that were parsed.
 func TestHeldAllowlistIsReadOnce(t *testing.T) {
+	t.Parallel()
 	canonical, digest := testHeldAllowlist(t)
 	matched := &armtls.MatchedWorkload{Name: "api", AllowlistVersion: "4", AllowlistDigest: digest}
 	leaf, caPath := caSignedWorkloadLeaf(t, matched)
@@ -294,6 +298,7 @@ func TestHeldAllowlistIsReadOnce(t *testing.T) {
 }
 
 func TestLoadHeldAllowlist(t *testing.T) {
+	t.Parallel()
 	if held, err := loadHeldAllowlist(""); held != nil || err != nil {
 		t.Fatalf("unset --allowlist = %v, %v; want nil, nil", held, err)
 	}

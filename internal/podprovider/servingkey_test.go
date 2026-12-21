@@ -16,6 +16,7 @@ import (
 // ends; with the key the server is given, the pin taken at assignment still
 // accepts the renewed certificate.
 func TestServingKeyPinAcceptsRenewedCertificate(t *testing.T) {
+	t.Parallel()
 	key, _, err := armtls.GenerateKeyPair()
 	if err != nil {
 		t.Fatal(err)

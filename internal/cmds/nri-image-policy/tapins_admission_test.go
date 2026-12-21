@@ -10,6 +10,7 @@ import (
 )
 
 func TestNodePolicyMountAdmission(t *testing.T) {
+	t.Parallel()
 	const pins = "/run/node-ta-policy.json"
 	const address = "/run/node-ta-address"
 	for _, tc := range []struct {

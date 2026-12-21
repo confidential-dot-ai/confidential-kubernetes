@@ -17,6 +17,7 @@ import (
 // An acme front door (TEE-held in-guest ACME serving key) serves attest-lb,
 // with the mode committed into the transcript.
 func TestAttestLBServedOnACMEFrontDoor(t *testing.T) {
+	t.Parallel()
 	identity := writeTestMeshIdentity(t)
 	certPath, servingDER := writeTestServingLeaf(t)
 	prov := &capturingProvider{}
@@ -79,6 +80,7 @@ func TestAttestLBServedOnACMEFrontDoor(t *testing.T) {
 
 // attest-pq commits the front-door mode the same way.
 func TestAttestPQCommitsFrontDoorMode(t *testing.T) {
+	t.Parallel()
 	identity := writeTestMeshIdentity(t)
 	prov := &capturingProvider{}
 	srv := NewServer(Config{
@@ -125,6 +127,7 @@ func TestAttestPQCommitsFrontDoorMode(t *testing.T) {
 // A front door with no stated mode has nothing to commit: attest-pq refuses
 // rather than serve an unclassified binding.
 func TestAttestPQRefusedWithoutFrontDoorMode(t *testing.T) {
+	t.Parallel()
 	identity := writeTestMeshIdentity(t)
 	srv := NewServer(Config{
 		Routes:               testRoutes(t),

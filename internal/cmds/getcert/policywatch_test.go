@@ -16,6 +16,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	pkgallowlist "github.com/confidential-dot-ai/confidential-kubernetes/pkg/allowlist"
@@ -477,6 +478,7 @@ func TestStampedPolicyStale(t *testing.T) {
 }
 
 func TestPolicyRenewDelay(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name      string
 		interval  time.Duration
@@ -549,26 +551,38 @@ func TestTAWatchInterval(t *testing.T) {
 
 // A watch tick before the first generation lands polls no Trust Authority route.
 func TestRenewLoopSkipsWatchUntilFirstGeneration(t *testing.T) {
-	var requests atomic.Int64
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests.Add(1)
-		http.NotFound(w, r)
-	}))
-	t.Cleanup(srv.Close)
-	attempts := stubObtainCertFailing(t)
+	synctest.Test(t, func(t *testing.T) {
+		var requests atomic.Int64
+		taClient, policyClient := inMemoryClients(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			requests.Add(1)
+			http.NotFound(w, r)
+		}))
+		attempts := stubObtainCertFailing(t)
 
-	cfg := config{
-		RenewInterval:        time.Hour,
-		InitialRetryInterval: time.Hour,
-		CAWatchInterval:      10 * time.Millisecond,
-	}
-	startRenewLoop(t, cfg, srv.URL, &credentials{volume: testVolume(t), instanceID: testInstanceID})
+		cfg := config{
+			RenewInterval:        time.Hour,
+			InitialRetryInterval: time.Hour,
+			CAWatchInterval:      10 * time.Millisecond,
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() {
+			done <- renewLoop(ctx, cfg, taClient, policyClient, &credentials{volume: testVolume(t), instanceID: testInstanceID})
+		}()
+		defer func() {
+			cancel()
+			if err := <-done; err != nil {
+				t.Errorf("renewLoop returned %v, want nil on shutdown", err)
+			}
+		}()
 
-	time.Sleep(100 * time.Millisecond)
-	if got := requests.Load(); got != 0 {
-		t.Fatalf("%d Trust Authority requests while nothing was published, want 0", got)
-	}
-	if got := len(attempts()); got != 0 {
-		t.Fatalf("%d certificate attempts on an hour-long initial retry, want 0", got)
-	}
+		time.Sleep(100 * time.Millisecond)
+		synctest.Wait()
+		if got := requests.Load(); got != 0 {
+			t.Fatalf("%d Trust Authority requests while nothing was published, want 0", got)
+		}
+		if got := len(attempts()); got != 0 {
+			t.Fatalf("%d certificate attempts on an hour-long initial retry, want 0", got)
+		}
+	})
 }

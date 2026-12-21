@@ -231,6 +231,7 @@ func TestVerifyRefusesEmptySiteProfileFlag(t *testing.T) {
 }
 
 func TestTDXMissingStatusDiagnostic(t *testing.T) {
+	t.Parallel()
 	assertMissingStatusDiagnostic(t, "", "online TDX verification requires a verified Intel TCB status and collateral expiry")
 	assertMissingStatusDiagnostic(t, "site.json", "site-selected TDX verification requires a verified Intel TCB status and collateral expiry")
 }

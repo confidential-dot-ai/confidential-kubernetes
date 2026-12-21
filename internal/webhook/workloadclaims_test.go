@@ -30,6 +30,7 @@ func findVolume(pod *corev1.Pod, name string) *corev1.Volume {
 // the pod spec must carry no volume or mount for it (a hostPath would fail
 // PodSecurity restricted).
 func TestWorkloadClaims_NodeCVMLeavesMountToNRI(t *testing.T) {
+	t.Parallel()
 	pod := newInjectablePod()
 	mutatePod(pod, &injection{WorkloadID: "api"}, Config{
 		GetCertImage:          "img",
@@ -55,6 +56,7 @@ func TestWorkloadClaims_NodeCVMLeavesMountToNRI(t *testing.T) {
 // images from the inventory — so the webhook must not pass per-init-container
 // names it would reject as an unknown flag.
 func TestWorkloadClaims_PassesNoInitContainerNames(t *testing.T) {
+	t.Parallel()
 	pod := newInjectablePod()
 	pod.Spec.InitContainers = []corev1.Container{{Name: "setup"}, {Name: "migrate"}}
 	mutatePod(pod, &injection{WorkloadID: "api"}, Config{
@@ -76,6 +78,7 @@ func TestWorkloadClaims_PassesNoInitContainerNames(t *testing.T) {
 // No host dir: the webhook injects neither a volume nor the socket group, so
 // nothing in the pod spec claims to reach an inventory.
 func TestWorkloadClaims_NoHostDirNoInventory(t *testing.T) {
+	t.Parallel()
 	pod := newInjectablePod()
 	mutatePod(pod, &injection{WorkloadID: "api"}, Config{
 		GetCertImage:      "img",
@@ -97,6 +100,7 @@ func TestWorkloadClaims_NoHostDirNoInventory(t *testing.T) {
 // only reach it if the pod carries that supplemental group. Without it, connect
 // fails closed and the pod hangs on its initial cert.
 func TestWorkloadClaims_InjectsInventorySupplementalGroup(t *testing.T) {
+	t.Parallel()
 	pod := newInjectablePod()
 	mutatePod(pod, &injection{WorkloadID: "api"}, Config{
 		GetCertImage:          "img",

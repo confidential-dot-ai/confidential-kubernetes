@@ -46,6 +46,7 @@ func containerNamed(pod *corev1.Pod, name string) *corev1.Container {
 // No annotation, no fetcher: a pod that asks for nothing gets the cert
 // containers only.
 func TestNoSecretsRequestedInjectsNothing(t *testing.T) {
+	t.Parallel()
 	pod := podWithApp()
 	mutateWithSecrets(t, pod, nil)
 	if c := containerNamed(pod, reservedSecretContainerName); c != nil {
@@ -62,6 +63,7 @@ func TestNoSecretsRequestedInjectsNothing(t *testing.T) {
 // once every main container is running, so an ordinary init container would
 // deadlock the pod it gates.
 func TestFetcherIsANativeSidecarOrderedAfterCertWait(t *testing.T) {
+	t.Parallel()
 	pod := podWithApp()
 	mutateWithSecrets(t, pod, []string{"DB=/api/db"})
 
@@ -84,6 +86,7 @@ func TestFetcherIsANativeSidecarOrderedAfterCertWait(t *testing.T) {
 }
 
 func TestFetcherArgs(t *testing.T) {
+	t.Parallel()
 	pod := podWithApp()
 	mutatePod(pod, &injection{
 		WorkloadID: "api",
@@ -105,6 +108,7 @@ func TestFetcherArgs(t *testing.T) {
 
 // The allowlist pins the fetcher's mount table, so the directory is fixed.
 func TestSecretDirIsFixed(t *testing.T) {
+	t.Parallel()
 	pod := podWithApp()
 	mutatePod(pod, &injection{
 		WorkloadID: "api",
@@ -127,6 +131,7 @@ func TestSecretDirIsFixed(t *testing.T) {
 // The directory is readable pod-wide by design, but only the fetcher may write
 // it: a workload able to write could replace a value a sibling has yet to read.
 func TestOnlyTheFetcherMountsSecretsWritable(t *testing.T) {
+	t.Parallel()
 	pod := podWithApp()
 	pod.Spec.InitContainers = append(pod.Spec.InitContainers, corev1.Container{Name: "user-init"})
 	mutateWithSecrets(t, pod, []string{"DB=/api/db"})
@@ -153,6 +158,7 @@ func TestOnlyTheFetcherMountsSecretsWritable(t *testing.T) {
 // A hostPath here would write a released secret to host-visible storage,
 // outside the TEE boundary.
 func TestReservedSecretsVolumeMustBeMemoryBacked(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		source corev1.VolumeSource
@@ -180,6 +186,7 @@ func TestReservedSecretsVolumeMustBeMemoryBacked(t *testing.T) {
 // The injected volume is memory-backed: a released value must never reach the
 // node's disk.
 func TestInjectedSecretsVolumeIsTmpfs(t *testing.T) {
+	t.Parallel()
 	pod := podWithApp()
 	mutateWithSecrets(t, pod, []string{"DB=/api/db"})
 
@@ -199,6 +206,7 @@ func TestInjectedSecretsVolumeIsTmpfs(t *testing.T) {
 
 // A pod declaring the fetcher's name would collide with the injected one.
 func TestFetcherNameIsReserved(t *testing.T) {
+	t.Parallel()
 	pod := podWithApp()
 	pod.Spec.Containers = append(pod.Spec.Containers, corev1.Container{Name: reservedSecretContainerName})
 	if err := rejectReservedCertContainer(pod); err == nil {
@@ -209,6 +217,7 @@ func TestFetcherNameIsReserved(t *testing.T) {
 // The secrets annotations are injection detail, so setting one without opting
 // the pod in must fail loudly rather than be ignored.
 func TestSecretsAnnotationsRequireOptIn(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{AnnotationSecrets, AnnotationSecretDir} {
 		pod := podWithApp()
 		pod.Annotations = map[string]string{name: "DB=/api/db"}
@@ -219,6 +228,7 @@ func TestSecretsAnnotationsRequireOptIn(t *testing.T) {
 }
 
 func TestSecretsAnnotationParsing(t *testing.T) {
+	t.Parallel()
 	pod := podWithApp()
 	pod.Annotations = map[string]string{
 		AnnotationWorkload: "api",
@@ -237,6 +247,7 @@ func TestSecretsAnnotationParsing(t *testing.T) {
 // help: the file already exists. Without this guard `kubectl debug` reads a
 // secret straight out of a live pod.
 func TestEphemeralContainerCannotMountReservedVolumes(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		mount    string
@@ -301,6 +312,7 @@ func TestEphemeralContainerCannotMountReservedVolumes(t *testing.T) {
 // typo in the annotation is a rejected manifest rather than a Running pod whose
 // c8s-secret container crash-loops.
 func TestSecretsSpecValidate(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		specs   []string

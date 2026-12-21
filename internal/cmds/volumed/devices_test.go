@@ -28,6 +28,7 @@ func sysBlockWith(t *testing.T, devices map[string]string) SerialDevices {
 }
 
 func TestDeviceFindsTheMatchingSerial(t *testing.T) {
+	t.Parallel()
 	d := sysBlockWith(t, map[string]string{
 		"vda": "confai-rootdisk",
 		"vdb": "confai-scratch",
@@ -45,6 +46,7 @@ func TestDeviceFindsTheMatchingSerial(t *testing.T) {
 // The host can attach two devices claiming one serial. Picking either would
 // make which volume a pod gets depend on scan order.
 func TestDeviceRefusesADuplicateSerial(t *testing.T) {
+	t.Parallel()
 	d := sysBlockWith(t, map[string]string{
 		"vdb": "c8s-vol-weights",
 		"vdc": "c8s-vol-weights",
@@ -59,6 +61,7 @@ func TestDeviceRefusesADuplicateSerial(t *testing.T) {
 }
 
 func TestDeviceReportsNoSuchSerial(t *testing.T) {
+	t.Parallel()
 	d := sysBlockWith(t, map[string]string{"vda": "confai-scratch"})
 	if _, err := d.Device("weights"); err == nil {
 		t.Fatal("resolved a volume with no device")
@@ -68,6 +71,7 @@ func TestDeviceReportsNoSuchSerial(t *testing.T) {
 // A device with no serial file is not a candidate, not an error: the root disk
 // and the scratch disk sit alongside these.
 func TestDeviceIgnoresDevicesWithoutSerials(t *testing.T) {
+	t.Parallel()
 	d := sysBlockWith(t, map[string]string{
 		"loop0": "",
 		"vda":   "",
@@ -85,6 +89,7 @@ func TestDeviceIgnoresDevicesWithoutSerials(t *testing.T) {
 // The name is part of a serial the transport truncates at 20 bytes, so a name
 // too long to fit is refused rather than matched against a truncated serial.
 func TestDeviceRefusesANameTooLongForASerial(t *testing.T) {
+	t.Parallel()
 	d := sysBlockWith(t, map[string]string{"vdb": "c8s-vol-thirteenchar"})
 	if _, err := d.Device("thirteenchars"); err == nil {
 		t.Fatal("accepted a name longer than the serial holds")
@@ -92,6 +97,7 @@ func TestDeviceRefusesANameTooLongForASerial(t *testing.T) {
 }
 
 func TestDeviceRefusesAMalformedName(t *testing.T) {
+	t.Parallel()
 	d := sysBlockWith(t, map[string]string{"vdb": "c8s-vol-weights"})
 	for _, name := range []string{"", "Weights", "../../etc", "we/ights", "-weights"} {
 		if _, err := d.Device(name); err == nil {
@@ -102,6 +108,7 @@ func TestDeviceRefusesAMalformedName(t *testing.T) {
 
 // A serial that merely starts with the volume's is a different volume.
 func TestDeviceMatchesTheWholeSerial(t *testing.T) {
+	t.Parallel()
 	d := sysBlockWith(t, map[string]string{"vdb": "c8s-vol-weights2"})
 	if _, err := d.Device("weights"); err == nil {
 		t.Fatal("matched a serial that only shares a prefix")
@@ -109,6 +116,7 @@ func TestDeviceMatchesTheWholeSerial(t *testing.T) {
 }
 
 func TestDeviceReportsAnUnreadableSysBlock(t *testing.T) {
+	t.Parallel()
 	d := SerialDevices{SysBlock: filepath.Join(t.TempDir(), "absent")}
 	if _, err := d.Device("weights"); err == nil {
 		t.Fatal("succeeded with no sysfs to read")
@@ -116,10 +124,12 @@ func TestDeviceReportsAnUnreadableSysBlock(t *testing.T) {
 }
 
 func TestSerialDevicesSatisfiesDevices(t *testing.T) {
+	t.Parallel()
 	var _ Devices = SerialDevices{}
 }
 
 func TestSerialDevicesDefaultTheirPaths(t *testing.T) {
+	t.Parallel()
 	var d SerialDevices
 	if got := d.sysBlock(); got != SysBlock {
 		t.Errorf("sysBlock = %q, want %q", got, SysBlock)
@@ -161,6 +171,7 @@ func sysBlockSCSI(t *testing.T, devices map[string]string) SerialDevices {
 }
 
 func TestDeviceFindsASCSISerialFromVPD80(t *testing.T) {
+	t.Parallel()
 	d := sysBlockSCSI(t, map[string]string{
 		"sda": "confai-containerd",
 		"sdb": "confai-models",
@@ -178,6 +189,7 @@ func TestDeviceFindsASCSISerialFromVPD80(t *testing.T) {
 // A mixed node: the root disk is virtio and the hotplugged ciphertext is SCSI.
 // Both spellings have to resolve in one sweep.
 func TestDeviceResolvesVirtioAndSCSITogether(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	mkVirtio := func(dev, serial string) {
 		dir := filepath.Join(root, dev)
@@ -213,6 +225,7 @@ func TestDeviceResolvesVirtioAndSCSITogether(t *testing.T) {
 // The same serial on a virtio and a SCSI disk is still ambiguous; reading two
 // spellings must not turn a refusal into a scan-order-dependent pick.
 func TestDeviceRefusesADuplicateAcrossTransports(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(root, "vdb"), 0o755); err != nil {
 		t.Fatalf("mkdir: %v", err)
@@ -236,6 +249,7 @@ func TestDeviceRefusesADuplicateAcrossTransports(t *testing.T) {
 // virtio wins when a device somehow carries both, so behaviour on existing
 // nodes is exactly what it was before VPD was consulted.
 func TestDevicePrefersTheVirtioSpelling(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	dir := filepath.Join(root, "vdc", "device")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -259,6 +273,7 @@ func TestDevicePrefersTheVirtioSpelling(t *testing.T) {
 }
 
 func TestParseVPD80(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		in   []byte

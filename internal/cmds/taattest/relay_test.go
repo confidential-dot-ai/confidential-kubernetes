@@ -226,13 +226,19 @@ func (r *replica) awaitRefresh(t *testing.T) {
 // tunnelClientIP.
 func postAs(ctx context.Context, t *testing.T, base, session string, body []byte) *http.Response {
 	t.Helper()
+	return postFrom(ctx, t, base, session, tunnelClientIP, body)
+}
+
+// postFrom is postAs for client.
+func postFrom(ctx context.Context, t *testing.T, base, session, client string, body []byte) *http.Response {
+	t.Helper()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+tunnelEndpoint, bytes.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
 	}
 	req.Header.Set(sessionHeader, session)
 	req.Header.Set("Content-Type", "application/octet-stream")
-	req.Header.Set("X-Real-IP", tunnelClientIP)
+	req.Header.Set("X-Real-IP", client)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -542,6 +548,7 @@ func TestRelayFindsAPeerThatJustAppeared(t *testing.T) {
 // only the relay listener reads X-Real-IP from a non-loopback peer, and the
 // public listener does not serve the relay route.
 func TestRelayClientAddressIsTheFrontDoors(t *testing.T) {
+	t.Parallel()
 	budget := &budgetRouter{full: true}
 	srv := newTunnelServer(t, budget)
 	srv.bindings = NewBindings()
@@ -781,6 +788,7 @@ func TestRelayOwnerChargesTheForwardedClient(t *testing.T) {
 // TestSessionIDsCarryTheReplicaTag: every session a replica issues starts with
 // its tag.
 func TestSessionIDsCarryTheReplicaTag(t *testing.T) {
+	t.Parallel()
 	n := newRelayNet()
 	a := newReplica(t, n, "192.0.2.1", echoBackend)
 	for range 3 {
@@ -795,6 +803,7 @@ func TestSessionIDsCarryTheReplicaTag(t *testing.T) {
 // TestRelayOffKeepsTheLoneReplica: without a relay a session another replica
 // issued gets 401, as before.
 func TestRelayOffKeepsTheLoneReplica(t *testing.T) {
+	t.Parallel()
 	srv := newTunnelServer(t, &budgetRouter{})
 	srv.bindings = NewBindings()
 	if srv.peers != nil {
@@ -808,6 +817,7 @@ func TestRelayOffKeepsTheLoneReplica(t *testing.T) {
 }
 
 func TestParseReplicaTag(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name    string
 		in      string
@@ -832,6 +842,7 @@ func TestParseReplicaTag(t *testing.T) {
 }
 
 func TestCheckRelayFlags(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name    string
 		port    int
@@ -979,6 +990,7 @@ func TestRelayKeepsThePeerSetWhenTheLookupFails(t *testing.T) {
 // TestPeerSetResolve: the peer set leaves out this pod's own addresses and
 // queries at most maxPeers.
 func TestPeerSetResolve(t *testing.T) {
+	t.Parallel()
 	many := make([]netip.Addr, maxPeers+6)
 	for i := range many {
 		many[i] = netip.AddrFrom4([4]byte{198, 51, 100, byte(i)})
@@ -1021,6 +1033,7 @@ func TestPeerSetResolve(t *testing.T) {
 // TestRelayRefusesBeforeLookingForTheOwner: the size check and the in-flight
 // budget refuse a request for another replica's session without a lookup.
 func TestRelayRefusesBeforeLookingForTheOwner(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name       string
 		length     int64
@@ -1303,6 +1316,7 @@ func TestRelayOwnerMetersTheForwardedClient(t *testing.T) {
 // tunnel path still charges a request from outside the front door to its own
 // address, whether its session is local or another replica's.
 func TestRelayEnabledPublicPathIgnoresRelayHeaders(t *testing.T) {
+	t.Parallel()
 	n := newRelayNet()
 	a := newReplica(t, n, "192.0.2.1", echoBackend)
 	_, local := establishSession(t, a.public.URL, testNonce(t))

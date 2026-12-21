@@ -152,9 +152,18 @@ func deriveFromLog(ctx context.Context, cfg config, status io.Writer) (config, f
 	cfg.routeDigests = []string{hex.EncodeToString(routeDigest[:])}
 	cfg.pinPolicies = history.pins
 	cfg.unmeasuredPolicyHistory = history.unmeasured
-	fmt.Fprintf(status, "log: cluster %s, genesis %s, head %d %s; mesh CA held by a Trust Authority of an accepted image, evidence taken %s\n",
-		state.Cluster, chain.Hashes[0], state.Head.Seq, state.Head.Hash, time.Unix(e.IssuedAt, 0).UTC().Format(time.RFC3339))
+	issuedAt := time.Unix(e.IssuedAt, 0).UTC()
+	fmt.Fprintf(status, "log: cluster %s, genesis %s, head %d %s; mesh CA held by a Trust Authority of an accepted image, evidence taken %s (%s)\n",
+		state.Cluster, chain.Hashes[0], state.Head.Seq, state.Head.Hash, issuedAt.Format(time.RFC3339), formatEvidenceAge(time.Now(), issuedAt))
 	return cfg, cleanup, nil
+}
+
+func formatEvidenceAge(now, issuedAt time.Time) string {
+	age := now.Sub(issuedAt).Round(time.Second)
+	if age < 0 {
+		return fmt.Sprintf("%s ahead of local clock", -age)
+	}
+	return fmt.Sprintf("%s ago", age)
 }
 
 type policyHistoryPlan struct {

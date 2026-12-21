@@ -59,6 +59,7 @@ func TestGuestReaderRefusesUnattestedStatusAndRemovesTrustFiles(t *testing.T) {
 }
 
 func TestSetupRegistersWithoutNetworkEffectsBeforeLeadership(t *testing.T) {
+	t.Parallel()
 	cfg := fixtureConfig(t)
 	var requests atomic.Int64
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -171,6 +172,7 @@ func TestStatusReadIsPinnedToTheAssignedServingKey(t *testing.T) {
 // A guest answer past maxGuestBody is refused where it is read, so no status
 // projection is parsed out of its prefix.
 func TestGuestStatusReadRefusesAnOversizedAnswer(t *testing.T) {
+	t.Parallel()
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write(bytes.Repeat([]byte("x"), maxGuestBody+1))
 	}))

@@ -76,6 +76,26 @@ opens one. Stop the pods holding one before rolling volumed back: an older
 volumed cannot adopt the mapping, so it drops the record, and the mapping stays
 open, reported stuck, until the node reboots.
 
+## Verity mappings carry the root hash in their UUID
+
+From this release volumed creates each verity mapping with `dmsetup` and the
+UUID `C8S-VERITY-<root hash>-<pod UID>-<volume name>`, where an earlier volumed
+left veritysetup's `CRYPT-VERITY-` UUID ([volumes.md](volumes.md#opening-a-volume)).
+A node of this release reports both as `verified`; an older node reports a
+mapping with the new UUID as unknown storage and refuses a container mounting
+an unencrypted volume through it. Roll the node image before volumed.
+Encrypted volumes are not affected: their storage is reported from the crypt
+mapping below.
+
+## Shared volume stacks need this volumed to roll back from
+
+`--share-immutable` names a volume's mappings for the volume, not for a pod
+([volumes.md](volumes.md#sharing-one-stack-between-pods)). A volumed of an
+earlier release does not recognize those names: it tries to close them as
+strays, and those its pods still mount stay open, reported stuck, until the
+node reboots. Stop the pods using shared volumes, or drop the flag and let
+them restart, before rolling volumed back.
+
 ## The service-account volume needs a declaration
 
 From this release, a node admits a container that receives its pod's

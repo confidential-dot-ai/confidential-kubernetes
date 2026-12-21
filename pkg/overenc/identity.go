@@ -16,6 +16,9 @@ const (
 	// never be replayed across them.
 	lbTranscriptDomain = types.BindingAttestLB
 	identityNonceBytes = 32
+	// routerKeyCommitDomain opens the fields a router-key handshake appends
+	// to the identity transcript.
+	routerKeyCommitDomain = "c8s/router-key-commit/v1"
 	// RouteDigestBytes is the length of the route digest both transcripts
 	// bind: SHA-256 of the applied route manifest's bytes.
 	RouteDigestBytes = sha256.Size
@@ -35,6 +38,26 @@ const (
 // server's contribution. Every variable-length field is length-prefixed to
 // make the transcript unambiguous across the Go and browser implementations.
 func IdentityTranscriptHash(mode types.FrontDoorMode, xwingEK, xwingCT, sessionID, nonce, leafDER, caDER, routeDigest []byte) ([]byte, error) {
+	return identityTranscriptHash(mode, xwingEK, xwingCT, sessionID, nonce, leafDER, caDER, routeDigest)
+}
+
+// RouterKeyTranscriptHash is [IdentityTranscriptHash] for a handshake that
+// asks for the router key: the report data also commits the key's ID and
+// encapsulation key, so the evidence covers the key the bundle carries:
+//
+//	SHA-384( ... || LP(route_digest) || LP("c8s/router-key-commit/v1") ||
+//	         LP(key_id) || LP(router_xwing_ek) )
+func RouterKeyTranscriptHash(mode types.FrontDoorMode, xwingEK, xwingCT, sessionID, nonce, leafDER, caDER, routeDigest, keyID, routerEK []byte) ([]byte, error) {
+	if len(keyID) != KeyIDBytes {
+		return nil, fmt.Errorf("overenc: identity transcript key id must be %d bytes, got %d", KeyIDBytes, len(keyID))
+	}
+	if len(routerEK) != XWingEKBytes {
+		return nil, fmt.Errorf("overenc: identity transcript router key must be %d bytes, got %d", XWingEKBytes, len(routerEK))
+	}
+	return identityTranscriptHash(mode, xwingEK, xwingCT, sessionID, nonce, leafDER, caDER, routeDigest, []byte(routerKeyCommitDomain), keyID, routerEK)
+}
+
+func identityTranscriptHash(mode types.FrontDoorMode, xwingEK, xwingCT, sessionID, nonce, leafDER, caDER, routeDigest []byte, extra ...[]byte) ([]byte, error) {
 	if mode == "" {
 		return nil, fmt.Errorf("overenc: identity transcript requires a front-door mode")
 	}
@@ -61,7 +84,7 @@ func IdentityTranscriptHash(mode types.FrontDoorMode, xwingEK, xwingCT, sessionI
 	caHash := sha256.Sum256(caDER)
 	var encoded []byte
 	// Most-stable fields first so a signer can reuse the hash state across sessions.
-	for _, field := range [][]byte{
+	for _, field := range append([][]byte{
 		[]byte(identityTranscriptDomain),
 		[]byte(mode),
 		caHash[:],
@@ -71,7 +94,7 @@ func IdentityTranscriptHash(mode types.FrontDoorMode, xwingEK, xwingCT, sessionI
 		sessionID,
 		nonce,
 		routeDigest,
-	} {
+	}, extra...) {
 		var err error
 		if encoded, err = appendLengthPrefixed(encoded, field); err != nil {
 			return nil, err

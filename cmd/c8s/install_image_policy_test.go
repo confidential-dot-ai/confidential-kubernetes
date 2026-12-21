@@ -15,6 +15,7 @@ import (
 )
 
 func TestImagePreflightUsesRequestedRepositories(t *testing.T) {
+	t.Parallel()
 	digest := "sha256:" + strings.Repeat("1", 64)
 	const requested = "us-artifactregistry.gcr.io/gke-release/kube-proxy:v1"
 	const alias = "gke.gcr.io/kube-proxy:v1"
@@ -43,6 +44,7 @@ func TestImagePreflightUsesRequestedRepositories(t *testing.T) {
 }
 
 func TestImagePreflightMatchesStatusByContainerNameAndKind(t *testing.T) {
+	t.Parallel()
 	digest := "sha256:" + strings.Repeat("1", 64)
 	other := "sha256:" + strings.Repeat("2", 64)
 	pod := deploymentPod("tenant", "app", "example.test/app:v1", digest)
@@ -66,6 +68,7 @@ func TestImagePreflightMatchesStatusByContainerNameAndKind(t *testing.T) {
 }
 
 func TestImagePreflightReportsUnresolvedContainers(t *testing.T) {
+	t.Parallel()
 	pod := daemonSetPod("addons", "pending", "example.test/app:v1", "")
 	pod.Spec.InitContainers = []corev1.Container{{Name: "init", Image: "example.test/init:v1"}}
 	pod.Spec.EphemeralContainers = []corev1.EphemeralContainer{{EphemeralContainerCommon: corev1.EphemeralContainerCommon{Name: "debug", Image: "example.test/debug:v1"}}}
@@ -83,6 +86,7 @@ func TestImagePreflightReportsUnresolvedContainers(t *testing.T) {
 }
 
 func TestImagePreflightDoesNotUseStaleDigests(t *testing.T) {
+	t.Parallel()
 	old := "sha256:" + strings.Repeat("1", 64)
 	current := "sha256:" + strings.Repeat("2", 64)
 	for _, tc := range []struct{ request, status string }{
@@ -101,6 +105,7 @@ func TestImagePreflightDoesNotUseStaleDigests(t *testing.T) {
 }
 
 func TestImagePreflightUsesUnpulledSpecPins(t *testing.T) {
+	t.Parallel()
 	digest := "sha256:" + strings.Repeat("1", 64)
 	pod := daemonSetPod("addons", "pinned", "example.test/app@"+digest, "")
 	pod.Status.ContainerStatuses = nil
@@ -113,6 +118,7 @@ func TestImagePreflightUsesUnpulledSpecPins(t *testing.T) {
 }
 
 func TestImagePreflightUsesServedWorkloadAndInitDigests(t *testing.T) {
+	t.Parallel()
 	mainDigest := "sha256:" + testSeedDigest
 	initDigest := "sha256:" + strings.Repeat("3", 64)
 	otherDigest := "sha256:" + strings.Repeat("4", 64)
@@ -150,6 +156,7 @@ func TestImagePreflightUsesServedWorkloadAndInitDigests(t *testing.T) {
 }
 
 func TestImagePreflightClassifiesBeforeDeduplicating(t *testing.T) {
+	t.Parallel()
 	digest := "sha256:" + strings.Repeat("1", 64)
 	pods := []corev1.Pod{
 		daemonSetPod("addons", "exempt", "provider.test/app:v1", digest),

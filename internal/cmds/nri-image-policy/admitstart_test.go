@@ -34,6 +34,7 @@ func meshStartPlugin(t *testing.T, ready bool) (*plugin, *api.PodSandbox, *int) 
 // collector's entry grants its exit, and a container the decision refuses does
 // not run.
 func TestStartContainerBindsExitsWhileInitializing(t *testing.T) {
+	t.Parallel()
 	p, pod, extensions := meshStartPlugin(t, false)
 	if p.Ready() {
 		t.Fatal("the fixture is ready, so this start does not take the initializing path")

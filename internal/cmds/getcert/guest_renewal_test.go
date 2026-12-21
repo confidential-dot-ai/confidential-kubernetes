@@ -15,6 +15,7 @@ import (
 // published generation inside that request, and its retry is paced by the
 // unpublished backoff.
 func TestGuestEvidenceLossDuringRenewalRetriesOnUnpublishedBackoff(t *testing.T) {
+	t.Parallel()
 	creds := publishedCredentials(t, newTestCA(t), time.Hour)
 	guest := GuestConfig{
 		InstanceID: testInstanceID,

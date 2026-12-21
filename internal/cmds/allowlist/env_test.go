@@ -10,6 +10,7 @@ import (
 )
 
 func TestDeriveRequiresExplicitEnvironment(t *testing.T) {
+	t.Parallel()
 	if _, err := runDerive(t, deployJSON(), "w", "-"); err == nil {
 		t.Fatal("implicit env accepted")
 	}
@@ -42,6 +43,7 @@ func TestDeriveRequiresExplicitEnvironment(t *testing.T) {
 }
 
 func TestEnvironmentEditsAndCollisionShapes(t *testing.T) {
+	t.Parallel()
 	for _, policy := range []string{"exact", "match"} {
 		t.Run(policy, func(t *testing.T) {
 			testEnvironmentEditsAndCollisionShapes(t, policy)
@@ -77,6 +79,7 @@ func testEnvironmentEditsAndCollisionShapes(t *testing.T, policy string) {
 }
 
 func TestDeriveMixedEnvironmentMatchers(t *testing.T) {
+	t.Parallel()
 	file := filepath.Join(t.TempDir(), "env.json")
 	data := `{"seed":{"policy":"deny"},"frontend":{"policy":"match","variables":{"MODE":{"exact":"production"},"GPU_SERIAL":{"present":true}}},"worker":{"policy":"any"}}`
 	if err := os.WriteFile(file, []byte(data), 0600); err != nil {

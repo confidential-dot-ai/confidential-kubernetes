@@ -166,7 +166,9 @@ unbound, since a served entry binds no volume.
 
 `c8s.meshShapes` adds the pod mesh endpoint to the endpoint image's entry,
 pinned to its entrypoint, arguments (`c8s.meshArgs`) and credential mount, with one container
-per combination of the optional probe variable.
+per combination of the two optional variables the injector may add,
+`C8S_MESH_PROBES` and `C8S_MESH_PEER_WORKLOADS`: four shapes. The node grants
+the mesh role only to an endpoint whose environment resolves to one of them.
 
 `c8s.componentShapes` collects them per digest, tagging each shape the node
 grants a platform role with `role` (`c8s.platformRole`). Every component
@@ -259,7 +261,7 @@ unnamed.
 the SHA-256 of the rendered entry, so a changed digest, argv or mount yields a
 new name. The TA seeds additively by name, so the new entry lands beside the old
 one, as with the digest-named entries. The entry's own name sits inside its
-argv, as `c8s-cert`'s `--expected-workload`. The hash therefore renders the pod
+argv, as `c8s-cert`'s and `ta-attest`'s `--expected-workload`. The hash therefore renders the pod
 with `routerNamePlaceholder` set in the context, under which
 `c8s.routerWorkloadName` returns a fixed placeholder.
 

@@ -155,6 +155,7 @@ func postAttestSandbox(t *testing.T, h AttestHandler, challenge, csrPEM string, 
 
 // A valid inventory token gets its sandbox ID stamped into the signed leaf.
 func TestAttest_SandboxToken_StampedOnLeaf(t *testing.T) {
+	t.Parallel()
 	stub := newStubAttestationApi(t, testLaunchDigest)
 	h, signer := newSandboxTestEnv(t, stub.URL())
 	csrPEM := sandboxCSR(t)
@@ -175,6 +176,7 @@ func TestAttest_SandboxToken_StampedOnLeaf(t *testing.T) {
 
 // No token ⇒ no extension (the pre-sandbox flow is unchanged).
 func TestAttest_SandboxToken_AbsentWhenNotRequested(t *testing.T) {
+	t.Parallel()
 	stub := newStubAttestationApi(t, testLaunchDigest)
 	h, _ := newSandboxTestEnv(t, stub.URL())
 	// No token, so the CSR names the leaf itself.
@@ -192,6 +194,7 @@ func TestAttest_SandboxToken_AbsentWhenNotRequested(t *testing.T) {
 // A token bound to a different key than the CSR's must be rejected: only the
 // get-cert holding the bound key may redeem the token.
 func TestAttest_SandboxToken_RejectsWrongRequesterKey(t *testing.T) {
+	t.Parallel()
 	stub := newStubAttestationApi(t, testLaunchDigest)
 	h, signer := newSandboxTestEnv(t, stub.URL())
 	victimCSR := sandboxCSR(t)
@@ -206,6 +209,7 @@ func TestAttest_SandboxToken_RejectsWrongRequesterKey(t *testing.T) {
 // A token signed by a key other than the inventory key Trust Authority resolves must be
 // rejected: the token must come from the attested inventory.
 func TestAttest_SandboxToken_RejectsForeignInventoryEAR(t *testing.T) {
+	t.Parallel()
 	stub := newStubAttestationApi(t, testLaunchDigest)
 	h, _ := newSandboxTestEnv(t, stub.URL())
 	// A second environment with a signing key the handler does not trust.
@@ -223,6 +227,7 @@ func TestAttest_SandboxToken_RejectsForeignInventoryEAR(t *testing.T) {
 // another pod's sandbox. Trust Authority resolves the key from the inventory's own
 // privileged-port endpoint, so the impostor's own key never matches.
 func TestAttest_SandboxToken_RejectsKeyTheInventoryDoesNotHold(t *testing.T) {
+	t.Parallel()
 	stub := newStubAttestationApi(t, testLaunchDigest)
 	h, _ := newSandboxTestEnv(t, stub.URL())
 
@@ -241,6 +246,7 @@ func TestAttest_SandboxToken_RejectsKeyTheInventoryDoesNotHold(t *testing.T) {
 // anything is dialed — that boundary is what stops a workload pointing the
 // callback at its own pod IP and answering as its node's inventory.
 func TestAttest_SandboxToken_RejectsHostOutsideNodeCIDRs(t *testing.T) {
+	t.Parallel()
 	stub := newStubAttestationApi(t, testLaunchDigest)
 	h, signer := newSandboxTestEnv(t, stub.URL())
 	hosts, err := workloadclaims.ParseInventoryHosts([]string{"192.168.99.0/24"}) // not testInventoryHost
@@ -331,6 +337,7 @@ func TestAttest_SandboxToken_RefusalWithholdsInventoryDetail(t *testing.T) {
 // With no CIDRs configured Trust Authority has no boundary to apply, so it refuses tokens
 // outright rather than dialing wherever it is pointed.
 func TestAttest_SandboxToken_RejectsWithoutConfiguredCIDRs(t *testing.T) {
+	t.Parallel()
 	stub := newStubAttestationApi(t, testLaunchDigest)
 	h, signer := newSandboxTestEnv(t, stub.URL())
 	h.InventoryHosts = nil
@@ -345,6 +352,7 @@ func TestAttest_SandboxToken_RejectsWithoutConfiguredCIDRs(t *testing.T) {
 // challenge — not the one this request consumes — is rejected, so a captured or
 // pre-signed token cannot be replayed against a fresh challenge.
 func TestAttest_SandboxToken_RejectsStaleNonce(t *testing.T) {
+	t.Parallel()
 	stub := newStubAttestationApi(t, testLaunchDigest)
 	h, signer := newSandboxTestEnv(t, stub.URL())
 	csrPEM := sandboxCSR(t)
@@ -358,6 +366,7 @@ func TestAttest_SandboxToken_RejectsStaleNonce(t *testing.T) {
 // A Trust Authority without an inventory resolver cannot verify sandbox tokens and must
 // reject a request that carries one rather than stamp it unverified.
 func TestAttest_SandboxToken_RejectsWhenUnverifiable(t *testing.T) {
+	t.Parallel()
 	stub := newStubAttestationApi(t, testLaunchDigest)
 	h, signer := newSandboxTestEnv(t, stub.URL())
 	h.SandboxDigests = nil
@@ -371,6 +380,7 @@ func TestAttest_SandboxToken_RejectsWhenUnverifiable(t *testing.T) {
 // A malformed token envelope, and one whose signed bytes are not a token, are
 // both refused before any callback is attempted.
 func TestAttest_SandboxToken_RejectsMalformedEnvelope(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		token json.RawMessage
@@ -396,6 +406,7 @@ func TestAttest_SandboxToken_RejectsMalformedEnvelope(t *testing.T) {
 // (A non-IA5 ID like "sandbox-🙂" is unrepresentable: the token's IA5String
 // marshal refuses it. ValidateSandboxID's own test pins that case.)
 func TestAttest_SandboxToken_RejectsSandboxID(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		id   string
@@ -434,6 +445,7 @@ func TestAttest_SandboxToken_RejectsSandboxID(t *testing.T) {
 }
 
 func TestVerifySandboxTokenRejectsStrictJSONViolations(t *testing.T) {
+	t.Parallel()
 	stub := newStubAttestationApi(t, testLaunchDigest)
 	h, signer := newSandboxTestEnv(t, stub.URL())
 	for _, tc := range []struct {

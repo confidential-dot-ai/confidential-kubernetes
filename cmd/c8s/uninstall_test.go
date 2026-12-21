@@ -16,6 +16,7 @@ import (
 )
 
 func TestBuildHelmUninstallArgs(t *testing.T) {
+	t.Parallel()
 	got := buildHelmUninstallArgs("c8s", "c8s-system", true)
 	assertArgsEqual(t, got, []string{
 		"uninstall", "c8s", "--namespace", "c8s-system", "--wait", "--timeout=5m",
@@ -29,6 +30,7 @@ func TestBuildHelmUninstallArgs(t *testing.T) {
 // --host-sweep=false asks for nothing and must error rather than silently
 // no-op.
 func TestValidateUninstallFlagsRejectsSweepOnlyWithoutSweep(t *testing.T) {
+	t.Parallel()
 	if err := validateUninstallFlags(false, true); err == nil {
 		t.Fatal("--host-sweep-only with --host-sweep=false: want error, got nil")
 	}
@@ -54,6 +56,7 @@ func chartValuesTree(t *testing.T, doc string) map[string]any {
 
 // The sweep uses the release's NRI host-path overrides.
 func TestHostConfigFromValuesUsesNRIPaths(t *testing.T) {
+	t.Parallel()
 	tree := chartValuesTree(t, `
 nriImagePolicy:
   image:
@@ -75,6 +78,7 @@ nriImagePolicy:
 }
 
 func TestImagePullSecretNames(t *testing.T) {
+	t.Parallel()
 	tree := chartValuesTree(t, `
 imagePullSecret: regcred
 imagePullSecrets:
@@ -92,6 +96,7 @@ imagePullSecrets:
 }
 
 func TestSweepImageRefRequiresPin(t *testing.T) {
+	t.Parallel()
 	// Neither digest nor tag — never fall back to a floating default for a
 	// privileged image with the host root mounted.
 	tree := chartValuesTree(t, `
@@ -110,6 +115,7 @@ nriImagePolicy:
 // already be admitted; the plugin's own image is the one image guaranteed
 // on the allowlist (the installer ran it).
 func TestSweepImageRefIsTheNriImage(t *testing.T) {
+	t.Parallel()
 	tree := chartValuesTree(t, `
 nriImagePolicy:
   image:
@@ -129,6 +135,7 @@ nriImagePolicy:
 // on pods that still have a container to hold a mapping: a Succeeded or Failed
 // pod has none, so counting it would refuse an uninstall with nothing to lose.
 func TestFilterVolumePodsKeepsOnlyLivePodsHoldingVolumes(t *testing.T) {
+	t.Parallel()
 	lines := []string{
 		"default\tinference-0\tRunning\tweights=/tenant-a/volumes/weights",
 		"default\tweb-0\tRunning\t", // no volume annotation
@@ -147,6 +154,7 @@ func TestFilterVolumePodsKeepsOnlyLivePodsHoldingVolumes(t *testing.T) {
 // --force does not make the leak clean, and the text has to say so: it names
 // the pods, what re-running costs, and the reboot that closes the mappings.
 func TestForcedVolumePodsWarning(t *testing.T) {
+	t.Parallel()
 	got := forcedVolumePodsWarning([]string{"default/inference-0", "tenant-a/rag-1"})
 	for _, want := range []string{
 		"default/inference-0",
@@ -166,6 +174,7 @@ func TestForcedVolumePodsWarning(t *testing.T) {
 // two cleanup paths must not drift: a name added or renamed on the mesh side
 // must be added here too.
 func TestHostSweepScriptMeshNetfilterNames(t *testing.T) {
+	t.Parallel()
 	names := []string{
 		// Base-chain jumps (as "parent -j chain" in -D form).
 		"-D OUTPUT -j ARMTLS-MESH",
@@ -199,6 +208,7 @@ func TestHostSweepScriptMeshNetfilterNames(t *testing.T) {
 }
 
 func TestHostConfigFromEmbeddedChartValues(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("helm"); err != nil {
 		t.Fatal("helm CLI not found")
 	}
@@ -215,6 +225,7 @@ func TestHostConfigFromEmbeddedChartValues(t *testing.T) {
 }
 
 func TestSweepImageTag(t *testing.T) {
+	t.Parallel()
 	for cliVersion, want := range map[string]string{
 		"dev":               "main",
 		"v0.1.0":            "v0.1.0",
@@ -231,6 +242,7 @@ func TestSweepImageTag(t *testing.T) {
 // whose image policy refused the sweep carries the refusal and needs the
 // plugin removed on the node itself; the node that swept is not named.
 func TestUnfinishedSweepReport(t *testing.T) {
+	t.Parallel()
 	cfg := hostUninstallConfig{
 		ContainerdConfigDir: "/etc/containerd",
 		RestartCommand:      hostRestartCommand,
@@ -303,6 +315,7 @@ func sweepStatePod(name, node string, state corev1.ContainerState) corev1.Pod {
 }
 
 func TestHostSweepDaemonSetShape(t *testing.T) {
+	t.Parallel()
 	cfg := hostUninstallConfig{
 		ContainerdConfigDir: "/etc/containerd",
 		RestartCommand:      hostRestartCommand,
@@ -401,6 +414,7 @@ func TestHostSweepDaemonSetShape(t *testing.T) {
 // renders as constants; the release only names the pull secrets, the sweep
 // image and the two host paths a stock values file sets.
 func TestHostConfigFromValues(t *testing.T) {
+	t.Parallel()
 	tree := chartValuesTree(t, `
 nriImagePolicy:
   image:

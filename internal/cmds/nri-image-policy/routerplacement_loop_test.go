@@ -11,6 +11,7 @@ import (
 )
 
 func TestWorkerWithoutTAConnectionRetainsUnknownDecision(t *testing.T) {
+	t.Parallel()
 	check := workerPolicyCheck(&config{Worker: true}, nil)
 	if eligible, err := check(t.Context()); eligible || err == nil {
 		t.Fatalf("missing Trust Authority produced a decision: %v, %v", eligible, err)
@@ -18,6 +19,7 @@ func TestWorkerWithoutTAConnectionRetainsUnknownDecision(t *testing.T) {
 }
 
 func TestWorkerRouterStartupClearsBeforeChecking(t *testing.T) {
+	t.Parallel()
 	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "worker", UID: "node-1", Labels: map[string]string{routerEligibleLabel: "true"}}}
 	client := fake.NewClientset(node, strandedRouter())
 	placement := testPlacement(client)
@@ -37,6 +39,7 @@ func TestWorkerRouterStartupClearsBeforeChecking(t *testing.T) {
 }
 
 func TestReadWorkerNodeName(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		contents string
 		want     string

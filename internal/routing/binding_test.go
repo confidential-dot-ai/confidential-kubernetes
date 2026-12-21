@@ -69,6 +69,7 @@ func (f *fixture) getOn(connection string) *httptest.ResponseRecorder {
 // refused with the code of whichever digest changed, before any backend is
 // selected; an unbound or unknown connection routes by the applied manifest.
 func TestListenerRefusesAChangedBinding(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	web := startBackend(t, "web", issueLeaf(t, f.mesh, "web"))
 	f.apply(t, simpleManifest(1, web.addr()))
@@ -121,6 +122,7 @@ func TestListenerRefusesAChangedBinding(t *testing.T) {
 // TestEmptyRouterDigestComparesAsAValue: a session bound with no router
 // digest is refused once the router has one, and the other way round.
 func TestEmptyRouterDigestComparesAsAValue(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	f.apply(t, simpleManifest(1, "127.0.0.1:1"))
 	unbound := Binding{RouteDigest: f.state.Current().Signed.Digest()}
@@ -147,13 +149,14 @@ func TestEmptyRouterDigestComparesAsAValue(t *testing.T) {
 // TestForwardRefusesAChangedBinding: a tunnelled request bound to another
 // manifest is refused with a BindingChangedError and never reaches a backend.
 func TestForwardRefusesAChangedBinding(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	web := startBackend(t, "web", issueLeaf(t, f.mesh, "web"))
 	f.apply(t, simpleManifest(1, web.addr()))
 	bound := f.bound(t)
 	f.apply(t, simpleManifest(2, web.addr()))
 	sealedHost := []types.HeaderField{{Name: "Host", Value: testHost}}
-	_, err := forwardAll(f.proxy, outerRequest(testHost), types.TunnelRequest{Path: "/", Headers: sealedHost}, bound)
+	_, err := forwardAll(f.proxy, outerRequest(testHost), types.TunnelRequest{Method: http.MethodGet, Path: "/", Headers: sealedHost}, bound)
 	var changed *BindingChangedError
 	if !errors.As(err, &changed) || changed.Code != types.ErrorCodeRouteDigestChanged {
 		t.Fatalf("Forward() bound to a replaced manifest = %v, want a BindingChangedError %q", err, types.ErrorCodeRouteDigestChanged)
@@ -168,6 +171,7 @@ func TestForwardRefusesAChangedBinding(t *testing.T) {
 // the previous digest, and retires the pools, rather than serve it by a
 // backend accepted under the renewed one.
 func TestRenewalBeforeThePollRefusesABoundDial(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	web := startBackend(t, "web", issueStampedLeaf(t, f.mesh, "web", digestOf(0x43)))
 	f.apply(t, simpleManifest(1, web.addr()))
@@ -199,6 +203,7 @@ func TestRenewalBeforeThePollRefusesABoundDial(t *testing.T) {
 
 // An unbound dial retires pools on renewal and serves under the renewed leaf.
 func TestRenewalBeforeThePollServesAnUnboundDial(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	web := startBackend(t, "web", issueStampedLeaf(t, f.mesh, "web", digestOf(0x43)))
 	f.apply(t, simpleManifest(1, web.addr()))
@@ -226,6 +231,7 @@ func TestRenewalBeforeThePollServesAnUnboundDial(t *testing.T) {
 // TestTransportUnderAnotherDigest: a bound request never takes a workload
 // transport whose pool was accepted under another router digest.
 func TestTransportUnderAnotherDigest(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	f.apply(t, simpleManifest(1, "127.0.0.1:1"))
 	if err := f.transports.dropMeshPools(); err != nil {
@@ -249,6 +255,7 @@ func TestTransportUnderAnotherDigest(t *testing.T) {
 // pool was built under another router digest, as a poll between its binding
 // check and its pool lookup leaves it, is refused and so is its connection.
 func TestListenerRefusesAPoolUnderAnotherDigest(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	f.apply(t, simpleManifest(1, "127.0.0.1:1"))
 	if err := f.transports.dropMeshPools(); err != nil {
@@ -277,6 +284,7 @@ func TestListenerRefusesAPoolUnderAnotherDigest(t *testing.T) {
 // is no renewal, so a bound connection is not refused for it, and a request a
 // client drives through syncRouterDigest retires no pool while it fails.
 func TestUnreadableCredentialKeepsTheRouterDigest(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	web := startBackend(t, "web", issueLeaf(t, f.mesh, "web"))
 	f.apply(t, simpleManifest(1, web.addr()))
@@ -317,6 +325,7 @@ func TestUnreadableCredentialKeepsTheRouterDigest(t *testing.T) {
 // credential tracks no router digest, so the stamped leaf published after it
 // is no renewal.
 func TestFirstReadFailureTracksNoDigest(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	web := startBackend(t, "web", issueLeaf(t, f.mesh, "web"))
 	f.apply(t, simpleManifest(1, web.addr()))
@@ -333,6 +342,7 @@ func TestFirstReadFailureTracksNoDigest(t *testing.T) {
 // A handshake before any credential read makes the router read it, even for
 // an unstamped leaf, whose empty digest an unread router also reports.
 func TestSyncRouterDigestReadsAnUnreadCredential(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	if _, known := f.transports.knownRouterDigest(); known {
 		t.Fatal("knownRouterDigest() before any read = known, want unknown")
@@ -349,6 +359,7 @@ func TestSyncRouterDigestReadsAnUnreadCredential(t *testing.T) {
 // X-C8s-Expect-Allowlist is routed only while that digest is the router's,
 // read fresh, and the backend never sees the header.
 func TestListenerChecksTheExpectedAllowlist(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	web := startBackend(t, "web", issueLeaf(t, f.mesh, "web"))
 	f.apply(t, simpleManifest(1, web.addr()))
@@ -392,6 +403,7 @@ func TestListenerChecksTheExpectedAllowlist(t *testing.T) {
 // routed only while that digest is the applied one, and the backend never sees
 // the header.
 func TestListenerChecksTheExpectedRoute(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	web := startBackend(t, "web", issueLeaf(t, f.mesh, "web"))
 	f.apply(t, simpleManifest(1, web.addr()))

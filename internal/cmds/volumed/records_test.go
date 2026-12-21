@@ -73,6 +73,7 @@ func testRecord() Record {
 }
 
 func TestFileRecordsKeepsWhatWasWrittenAndForgetsWhatWasRemoved(t *testing.T) {
+	t.Parallel()
 	recs := FileRecords{Dir: t.TempDir()}
 	rec := testRecord()
 	if err := recs.Put(rec); err != nil {
@@ -100,6 +101,7 @@ func TestFileRecordsKeepsWhatWasWrittenAndForgetsWhatWasRemoved(t *testing.T) {
 // A volumed killed mid-write must leave the next one a record it can decode,
 // never a truncated one it would treat as an unrecorded mapping.
 func TestFileRecordsWritesOnlyCompleteRecords(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	recs := FileRecords{Dir: dir}
 	if err := recs.Put(testRecord()); err != nil {
@@ -131,6 +133,7 @@ func TestFileRecordsWritesOnlyCompleteRecords(t *testing.T) {
 // A record names the pod directory and the mapping a later volumed acts on as
 // root, so a name that is not a pod UID and a volume never becomes a file.
 func TestFileRecordsRefusesANameThatIsNotAPodAndVolume(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	recs := FileRecords{Dir: dir}
 	for name, rec := range map[string]Record{
@@ -148,6 +151,7 @@ func TestFileRecordsRefusesANameThatIsNotAPodAndVolume(t *testing.T) {
 }
 
 func TestFileRecordsSkipsWhatItCannotDecode(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	for _, name := range []string{"junk" + recordExt, "not-a-record"} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte("{"), 0o600); err != nil {
@@ -170,6 +174,7 @@ func TestFileRecordsSkipsWhatItCannotDecode(t *testing.T) {
 // What an unreadable record covers is not known, so it is not read as no
 // record.
 func TestFileRecordsReportsARecordItCannotRead(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	recs := FileRecords{Dir: dir}
 	if err := recs.Put(testRecord()); err != nil {
@@ -191,6 +196,7 @@ func TestFileRecordsReportsARecordItCannotRead(t *testing.T) {
 // record, so only the file named for the volume counts. A name that is no
 // volume's is not even read.
 func TestFileRecordsReadsARecordOnlyFromTheFileNamedForIt(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	recs := FileRecords{Dir: dir}
 	rec := testRecord()
@@ -217,6 +223,7 @@ func TestFileRecordsReadsARecordOnlyFromTheFileNamedForIt(t *testing.T) {
 }
 
 func TestFileRecordsReportsAnUnreadableStateDir(t *testing.T) {
+	t.Parallel()
 	recs := FileRecords{Dir: filepath.Join(t.TempDir(), "absent")}
 	if _, err := recs.List(); err == nil {
 		t.Fatal("listed records in a directory that does not exist")
@@ -229,6 +236,7 @@ func TestFileRecordsReportsAnUnreadableStateDir(t *testing.T) {
 // A record's commitment is handed only to the layers it was written for, and
 // only when the record holds a usable one.
 func TestRecordRefusesWhatThisDaemonCouldNotHaveWritten(t *testing.T) {
+	t.Parallel()
 	cases := map[string]func(*Record){
 		"a truncated commitment":       func(r *Record) { r.Commitment = "ab" },
 		"a commitment that is not hex": func(r *Record) { r.Commitment = strings.Repeat("zz", 32) },

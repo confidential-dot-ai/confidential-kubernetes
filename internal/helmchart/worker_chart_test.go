@@ -3,7 +3,6 @@ package helmchart
 import (
 	"maps"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -52,8 +51,7 @@ func helmTemplateWorkerStock(t *testing.T, stockFile string, args ...string) (st
 		"--include-crds",
 		"-f", workerChart + "/" + stockFile,
 	}
-	out, err := helmOutput(exec.Command("helm", slices.Concat(base, workerRenderArgs, args)...))
-	return string(out), err
+	return runHelmTemplate(workerChart, slices.Concat(base, workerRenderArgs, args))
 }
 
 // chartRender is one chart's render with args: helmTemplate or helmTemplateWorker.
@@ -239,8 +237,12 @@ func TestWorkerChartRouterLaunchContract(t *testing.T) {
 	if !slices.ContainsFunc(attest.VolumeMounts, func(m corev1.VolumeMount) bool { return m.MountPath == "/run/nri-image-policy" && m.ReadOnly }) {
 		t.Error("ta-attest reads the measured-policy journal without mounting /run/nri-image-policy read-only")
 	}
-	if got, want := expectedWorkloadArg(cert), routerEntryName(t, renderedSeed(t, out)); want == "" || got != want {
-		t.Errorf("c8s-cert --expected-workload = %q, want the seeded router entry %q", got, want)
+	wantRouterEntry := routerEntryName(t, renderedSeed(t, out))
+	if got := expectedWorkloadArg(cert); wantRouterEntry == "" || got != wantRouterEntry {
+		t.Errorf("c8s-cert --expected-workload = %q, want the seeded router entry %q", got, wantRouterEntry)
+	}
+	if got := expectedWorkloadArg(attest); wantRouterEntry == "" || got != wantRouterEntry {
+		t.Errorf("ta-attest --expected-workload = %q, want the seeded router entry %q", got, wantRouterEntry)
 	}
 	nginx := renderedDeploymentContainer(t, out, "c8s-router", "nginx")
 	port, ok := findContainerPort(nginx, "https")

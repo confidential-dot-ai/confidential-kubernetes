@@ -385,6 +385,7 @@ allowlist:
                 - "--front-door-mode-file=/run/c8s-node/router/front-door-mode"
                 - "--serving-cert-file=/etc/c8s/certs/tls.crt"
                 - "--acme-serving-cert-file=/etc/c8s-acme-tls/cert.pem"
+                - "--expected-workload=@ROUTER_WORKLOAD@"
                 - "--measured-policies-file=/run/nri-image-policy/measured-policies"
                 - "--image-policy-file=/run/c8s-node/ta.json"
                 - "--operator-keys-file=/run/c8s-node/operator-pubkey"

@@ -64,6 +64,7 @@ type set struct {
 	nodes        []*node // by slot; a replaced slot points at the new instance
 	store        *Memory
 	storeTimeout time.Duration
+	gossip       time.Duration // each replica's gossip interval and peer timeout
 	operator     *ecdsa.PrivateKey
 	opPEM        string
 	genesis      cdschain.Entry
@@ -89,12 +90,12 @@ func endpoints(n int) []string {
 
 func newSet(t *testing.T, n int, builds ...string) *set {
 	t.Helper()
-	return newSetWithStoreTimeout(t, n, time.Second, builds...)
+	return newSetWith(t, n, time.Second, T, builds...)
 }
 
-func newSetWithStoreTimeout(t *testing.T, n int, timeout time.Duration, builds ...string) *set {
+func newSetWith(t *testing.T, n int, storeTimeout, gossip time.Duration, builds ...string) *set {
 	t.Helper()
-	s := &set{t: t, store: NewMemory(), storeTimeout: timeout}
+	s := &set{t: t, store: NewMemory(), storeTimeout: storeTimeout, gossip: gossip}
 	s.operator = newKey(t)
 	s.opPEM, _ = cdschain.PublicKeyPEM(&s.operator.PublicKey)
 	s.nodes = make([]*node, n)
@@ -131,7 +132,7 @@ func (s *set) boot(slot int, b string) *node {
 	n.Replica, err = New(Config{
 		Cluster: "lane", Endpoints: endpoints(len(s.nodes)), Self: self,
 		OperatorKeys: []*ecdsa.PublicKey{&s.operator.PublicKey},
-		Gossip:       T, PeerTimeout: T, StoreTimeout: s.storeTimeout, WarnEntries: 3,
+		Gossip:       s.gossip, PeerTimeout: s.gossip, StoreTimeout: s.storeTimeout, WarnEntries: 3,
 		Mesh: mesh,
 		Peer: &http.Client{Transport: s.transport(n, nil)},
 		Attested: func(pins armtls.Pins) (*http.Client, error) {
@@ -164,7 +165,11 @@ func (s *set) boot(slot int, b string) *node {
 	n.handler = n.Handler(func(*http.Request, []byte, []*ecdsa.PublicKey) error { return nil })
 	ctx, cancel := context.WithCancel(context.Background())
 	n.cancel = cancel
-	s.t.Cleanup(cancel)
+	done := make(chan struct{})
+	s.t.Cleanup(func() {
+		cancel()
+		<-done
+	})
 	s.mu.Lock()
 	if old := s.nodes[slot]; old != nil {
 		old.down = true
@@ -172,7 +177,10 @@ func (s *set) boot(slot int, b string) *node {
 	}
 	s.nodes[slot] = n
 	s.mu.Unlock()
-	go n.Run(ctx)
+	go func() {
+		defer close(done)
+		n.Run(ctx)
+	}()
 	return n
 }
 

@@ -3,6 +3,7 @@ package nriimagepolicy
 import "testing"
 
 func TestExtractDigest(t *testing.T) {
+	t.Parallel()
 	const hex = "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2"
 	tests := []struct {
 		input, want string
