@@ -145,7 +145,14 @@ timestamp. Its plaintext is a CBOR map: `method` and `path` (text), `headers`
 `expect_route` and `expect_router`, which only a following session uses
 ([Continue across a change](#continue-across-a-change)). A map that repeats a
 key or gives one of these members another type is refused; members the router
-does not know are ignored.
+does not know are ignored. The router forwards the sealed headers to the
+backend except hop-by-hop fields, `Content-Length`, `X-C8s-Session`,
+`X-C8s-Connection`, `Forwarded`, `X-Real-IP`, every `X-Forwarded-*` field and,
+as nginx does, every name with an underscore. The sealed `Host` becomes the
+backend request's host, and `Content-Length` is that of the sealed body. The
+backend gets `X-Real-IP` and `X-Forwarded-Proto` as nginx set them on the
+tunnel request, `X-Forwarded-For` holding the `X-Real-IP` address alone, and
+`X-C8s-Exporter` from the router.
 
 A replica relaying a request to its owner first checks the declared size and
 its own in-flight bounds. The owner checks a request in this order: it names a

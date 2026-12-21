@@ -23,6 +23,11 @@ changes from the commit history between their tags.
   only containers that still exist and have not exited, so the restarted plugin
   could report a smaller set than the pod ran and match an entry it should not
   ([docs/secrets.md](docs/secrets.md#the-report-is-a-high-water-mark)).
+- The router tunnel no longer forwards sealed `X-Forwarded-*` headers or
+  sealed header names with an underscore to backends, so a client cannot pass
+  `X-C8s_Exporter` to a backend that folds `_` into `-`. The backend's
+  `X-Forwarded-For` holds the client address nginx recorded, without the
+  history the client sent ([docs/routes-evidence.md](docs/routes-evidence.md)).
 
 ## [0.144.0] - 2026-12-19
 
