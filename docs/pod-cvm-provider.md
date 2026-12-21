@@ -73,6 +73,9 @@ characters, letters, digits, `-`, `_` and `.`, starting and ending with a letter
 or digit. It names this provider's records, its Node and its Cloud instances,
 and the provider refuses to start without a valid one.
 
+`cloudURL` is the Cloud API base URL the provider sends its bearer token to. It
+must be an `https` URL with a host; the provider refuses to start otherwise.
+
 `taAddress` names the external TA host and port; `taImagePolicyFile` contains
 the generated policy binding every admitted TA image to the same exact measured
 TA configuration. Both are required. A DNS host and a different TA image or

@@ -9,6 +9,11 @@ changes from the commit history between their tags.
 
 ## [Unreleased]
 
+### Changed
+- The pod CVM provider refuses to start unless `cloudURL` is an `https` URL
+  with a host, since it sends its Cloud bearer token there
+  ([docs/pod-cvm-provider.md](docs/pod-cvm-provider.md)).
+
 ## [0.144.0] - 2026-12-19
 
 ### Added
