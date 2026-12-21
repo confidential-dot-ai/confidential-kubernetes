@@ -69,7 +69,8 @@ type Resolution struct {
 // Authorizer checks an operator request's token for its exact body under keys.
 type Authorizer func(r *http.Request, body []byte, keys []*ecdsa.PublicKey) error
 
-// Status reports the replica; Serving is why it serves nothing, if so.
+// Status reports the replica without reading the store; Serving is why it
+// serves nothing, if so, a failed last store read included.
 func (r *Replica) Status() Status {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -82,6 +83,8 @@ func (r *Replica) Status() Status {
 	}
 	if err := r.refusalLocked(); err != nil {
 		s.Serving = err.Error()
+	} else {
+		s.Serving = r.storeRefusalLocked()
 	}
 	if r.state != nil {
 		r.chainStatusLocked(&s)

@@ -53,7 +53,7 @@ func (r *Replica) Seal(ctx context.Context, path string, value []byte) (string, 
 	st := r.store
 	r.mu.Unlock()
 	if st == nil {
-		return "", fmt.Errorf("%w: the store is unreachable: no store credential yet", ErrUnavailable)
+		return "", errNoStore
 	}
 	sealed := aead.Seal(nil, nil, value, []byte(path))
 	h := sealedHash(sealed)
