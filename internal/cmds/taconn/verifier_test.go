@@ -184,3 +184,37 @@ func TestImagePinVerifierRequiresGuestRegisters(t *testing.T) {
 		})
 	}
 }
+
+func TestLocalVerifierTDXTCBStatuses(t *testing.T) {
+	upToDate := []teetypes.TdxTcbStatus{teetypes.TdxUpToDate}
+	for _, tc := range []struct {
+		name  string
+		given []teetypes.TdxTcbStatus
+		want  []teetypes.TdxTcbStatus
+	}{
+		{"default", nil, upToDate},
+		{"caller statuses", []teetypes.TdxTcbStatus{teetypes.TdxUpToDate, teetypes.TdxOutOfDate}, []teetypes.TdxTcbStatus{teetypes.TdxUpToDate, teetypes.TdxOutOfDate}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var got localverify.Params
+			stubVerifyLocally(t, func(_ context.Context, _ string, _ json.RawMessage, p localverify.Params) (*teetypes.VerificationResult, error) {
+				got = p
+				return nil, nil
+			})
+			v := LocalVerifier{TDXCollateralProfile: "site.json"}
+			if _, err := v.Verify(context.Background(), "tdx", nil, localverify.Params{TDXTCBStatuses: tc.given}); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(got.TDXTCBStatuses, tc.want) || got.TDXCollateralProfile != "site.json" {
+				t.Errorf("LocalVerifier.Verify(%v) forwarded statuses %v and profile %q, want %v and %q", tc.given, got.TDXTCBStatuses, got.TDXCollateralProfile, tc.want, "site.json")
+			}
+		})
+	}
+}
+
+func stubVerifyLocally(t *testing.T, stub localverify.VerifyFunc) {
+	t.Helper()
+	orig := verifyLocally
+	verifyLocally = stub
+	t.Cleanup(func() { verifyLocally = orig })
+}

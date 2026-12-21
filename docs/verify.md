@@ -250,7 +250,8 @@ does not serve, exits 3 without a verdict. An invalid snapshot signature, a
 selection that changes during the read, or a missing or corrupt Intel response
 fails the verdict (exit 2). Include the same flag on TA connections for Genesis,
 decree submission and signed allowlist writes. Without it, those connections
-verify the TDX quote and pins but check no Intel TCB status. A Pod CVM leaf
+require an `UpToDate` status from Intel PCS, so a site that cannot reach PCS
+must pass the flag. A Pod CVM leaf
 carries only a TA-issued certificate. Verify such a leaf through its pinned mesh
 CA.
 
