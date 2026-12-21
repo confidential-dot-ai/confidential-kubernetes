@@ -54,9 +54,9 @@ pod_cvm_record() {
     found="$(kubectl -n "$NS" get secret "$1" --ignore-not-found -o name)" || return
     [ -n "$found" ] && echo yes || echo no
 }
-cloud_behaviour() { curl -fsS -X PUT --data-binary "$1" "$(cloud_url)/control/behaviour"; }
-cloud_calls() { curl -fsS "$(cloud_url)/control/calls"; }
-cloud_instances() { curl -fsS "$(cloud_url)/control/instances"; }
+cloud_behaviour() { curl -fsS --cacert "$(cloud_ca)" -X PUT --data-binary "$1" "$(cloud_url)/control/behaviour"; }
+cloud_calls() { curl -fsS --cacert "$(cloud_ca)" "$(cloud_url)/control/calls"; }
+cloud_instances() { curl -fsS --cacert "$(cloud_ca)" "$(cloud_url)/control/instances"; }
 
 node_name() {
     case "$1" in
