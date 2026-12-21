@@ -340,8 +340,8 @@ func (b retryBarrier) RoundTrip(req *http.Request) (*http.Response, error) {
 	return res, err
 }
 
+// Runs serially: PeerTimeout is load-sensitive under parallel -race runs.
 func TestRetryRechecksHeldEntryAfterRound(t *testing.T) {
-	t.Parallel()
 	for _, change := range []string{"fork", "resolve removes entry"} {
 		t.Run(change, func(t *testing.T) {
 			// The retry's round asks the first peer once; a slow machine

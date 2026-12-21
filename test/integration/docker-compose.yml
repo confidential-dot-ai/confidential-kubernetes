@@ -48,6 +48,9 @@ services:
   tls-holder:
     image: nginx:1.30-alpine
     entrypoint: ["sleep", "2147483647"]
+    # sleep as PID 1 ignores SIGTERM; init reaps it immediately on teardown.
+    init: true
+    stop_grace_period: 1s
     volumes:
       - tls-certs:/tls
 

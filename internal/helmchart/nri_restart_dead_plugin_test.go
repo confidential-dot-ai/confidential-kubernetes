@@ -16,6 +16,7 @@ import (
 type deadPluginFixture struct {
 	script     string
 	root       string
+	bin        string
 	log        string
 	runtimeDir string
 	// healthAnswers makes the pre-restart health-socket probe succeed.
@@ -60,13 +61,14 @@ func newDeadPluginFixture(t *testing.T) *deadPluginFixture {
 	f := &deadPluginFixture{
 		script: filepath.Join(dir, "restart-tail.sh"),
 		root:   filepath.Join(dir, "host"),
+		bin:    filepath.Join(dir, "bin"),
 		log:    filepath.Join(dir, "calls.log"),
 	}
 	f.runtimeDir = filepath.Join(f.root, "run/nri-image-policy")
 	if err := os.MkdirAll(f.runtimeDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	bin := filepath.Join(dir, "bin")
+	bin := f.bin
 	if err := os.MkdirAll(bin, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -91,15 +93,10 @@ printf 'ok [http 200]'`)
 	if err := os.WriteFile(f.script, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("PATH", bin+":/bin:/usr/bin")
 	return f
 }
 
-func (f *deadPluginFixture) run(
-	t *testing.T,
-	restartNeeded bool,
-	checkRC int,
-) (string, []string) {
+func (f *deadPluginFixture) run(t *testing.T, restartNeeded bool, checkRC int) (string, []string) {
 	t.Helper()
 	_ = os.Remove(f.log)
 	cmd := exec.Command("/bin/sh", f.script)
@@ -111,7 +108,14 @@ func (f *deadPluginFixture) run(
 	if restartNeeded {
 		needed = 1
 	}
-	cmd.Env = append(os.Environ(),
+	env := make([]string, 0, len(os.Environ())+4)
+	for _, entry := range os.Environ() {
+		if !strings.HasPrefix(entry, "PATH=") {
+			env = append(env, entry)
+		}
+	}
+	cmd.Env = append(env,
+		"PATH="+f.bin+":/bin:/usr/bin",
 		fmt.Sprintf("RESTART_NEEDED=%d", needed),
 		fmt.Sprintf("PLUGIN_CHECK_RC=%d", checkRC),
 		fmt.Sprintf("HEALTH_GUARD_RC=%d", guardRC),
@@ -139,6 +143,7 @@ func calledWith(calls []string, prefix string) bool {
 // window, so a plugin that keeps dying does not bounce containerd on every
 // init retry.
 func TestChartNriInstallerRestartsForDeadPlugin(t *testing.T) {
+	t.Parallel()
 	f := newDeadPluginFixture(t)
 	stamp := filepath.Join(f.runtimeDir, "dead-plugin-restart")
 
@@ -194,6 +199,7 @@ func TestChartNriInstallerRestartsForDeadPlugin(t *testing.T) {
 // the plugin's own health socket still answers, the installer must not restart
 // the runtime on the check's word alone.
 func TestChartNriInstallerTrustsHealthSocketOverProcessCheck(t *testing.T) {
+	t.Parallel()
 	f := newDeadPluginFixture(t)
 	f.healthAnswers = true
 	out, calls := f.run(t, false, 1)

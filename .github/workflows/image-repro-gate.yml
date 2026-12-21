@@ -94,7 +94,7 @@ jobs:
             base_manifest="$RUNNER_TEMP/base-build-pins.json"
             changed_paths="$RUNNER_TEMP/changed-paths"
             git show "${base}:.github/build-pins.json" >"$base_manifest"
-            git diff --name-only -z "$base" HEAD -- >"$changed_paths"
+            git diff --no-renames --name-only -z "$base" HEAD -- >"$changed_paths"
             result=$(bash .github/scripts/repro-gate-changes \
               .github/build-pins.json "$base_manifest" "$changed_paths")
             image=$(sed -n 's/^image=//p' <<<"$result")

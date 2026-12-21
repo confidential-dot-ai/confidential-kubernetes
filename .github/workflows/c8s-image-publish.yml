@@ -12,7 +12,7 @@ name: c8s-image
 # being the obvious-but-wrong reading of that list.
 run-name: >-
   ${{ (github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'main')
-      && 'c8s-image BUILDS (main push)'
+      && format('c8s-image BUILDS (main push {0})', github.event.workflow_run.head_sha)
    || format('c8s-image skipped ({0} on {1}, not a main push)', github.event.workflow_run.event, github.event.workflow_run.head_branch) }}
 
 on:
@@ -36,8 +36,14 @@ jobs:
   # to main, and only such a run reaches this job. The vX.Y.Z tag that names
   # that run's exact revision is the release. Manual builds go through
   # c8s-image-manual.yml and never mint or move release aliases.
+  #
+  # Non-release pushes also classify whether worker and/or Trust Authority
+  # inputs changed since the previous published main push: unchanged guest
+  # images alias sha-<before> -> sha-<head> on ubuntu-latest instead of
+  # rebuilding on 16-core the-machine runners. Every ambiguous check fails
+  # closed to a full build.
   release-context:
-    name: Resolve release context
+    name: Resolve release and build context
     if: |
       github.event_name == 'workflow_run' &&
       github.event.workflow_run.conclusion == 'success' &&
@@ -47,8 +53,13 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      actions: read
+      packages: read
     outputs:
       tag: ${{ steps.release-tag.outputs.tag }}
+      before_sha: ${{ steps.classify.outputs.before_sha }}
+      worker_changed: ${{ steps.classify.outputs.worker_changed }}
+      ta_changed: ${{ steps.classify.outputs.ta_changed }}
     steps:
       - name: Checkout the parent Docker revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -81,16 +92,152 @@ jobs:
           fi
           echo "tag=${release_tags[0]:-}" >> "$GITHUB_OUTPUT"
 
+      - name: Setup ORAS
+        if: steps.release-tag.outputs.tag == ''
+        uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2.0.4
+        with:
+          version: "1.2.3"
+
+      - name: Log in to GHCR
+        if: steps.release-tag.outputs.tag == ''
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Classify guest-image changes
+        id: classify
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          RELEASE_TAG: ${{ steps.release-tag.outputs.tag }}
+        run: |
+          set -euo pipefail
+          emit_full_build() {
+            {
+              echo "before_sha="
+              echo "worker_changed=true"
+              echo "ta_changed=true"
+            } >> "$GITHUB_OUTPUT"
+            echo "$1" >> "$GITHUB_STEP_SUMMARY"
+          }
+
+          if [ -n "$RELEASE_TAG" ]; then
+            emit_full_build "release ${RELEASE_TAG}: building all guest images"
+            exit 0
+          fi
+
+          if [ ! -f .github/scripts/guest-image-changes.sh ]; then
+            emit_full_build "guest-image-changes.sh absent at ${HEAD_SHA:0:7}: failing closed to full build"
+            exit 0
+          fi
+
+          if ! resolved=$(bash .github/scripts/guest-image-changes.sh resolve-before "$GITHUB_REPOSITORY" "$HEAD_SHA"); then
+            emit_full_build "guest-image-changes.sh resolve-before failed: failing closed to full build"
+            exit 0
+          fi
+          before=$(sed -n 's/^before=//p' <<<"$resolved")
+          if [ -z "$before" ]; then
+            emit_full_build "no prior published main commit resolved: failing closed to full build"
+            exit 0
+          fi
+
+          base_manifest="$RUNNER_TEMP/base-build-pins.json"
+          changed_paths="$RUNNER_TEMP/changed-paths"
+          if ! git show "${before}:.github/build-pins.json" >"$base_manifest"; then
+            emit_full_build "could not read .github/build-pins.json at ${before:0:7}: failing closed to full build"
+            exit 0
+          fi
+          # --no-renames lists both old and new paths when a file moves across
+          # image profiles or out of a profile into docs/tests.
+          if ! git diff --no-renames --name-only -z "$before" HEAD -- >"$changed_paths"; then
+            emit_full_build "git diff ${before:0:7}..${HEAD_SHA:0:7} failed: failing closed to full build"
+            exit 0
+          fi
+          if ! result=$(bash .github/scripts/guest-image-changes.sh classify \
+            .github/build-pins.json "$base_manifest" "$changed_paths"); then
+            emit_full_build "guest-image-changes.sh classify failed for ${before:0:7}..${HEAD_SHA:0:7}: failing closed to full build"
+            exit 0
+          fi
+          worker=$(sed -n 's/^worker=//p' <<<"$result")
+          ta=$(sed -n 's/^ta=//p' <<<"$result")
+          if [[ ! "$worker" =~ ^(true|false)$ || ! "$ta" =~ ^(true|false)$ ]]; then
+            emit_full_build "unexpected guest-image-changes output ($result): failing closed to full build"
+            exit 0
+          fi
+          {
+            echo "before_sha=$before"
+            echo "worker_changed=$worker"
+            echo "ta_changed=$ta"
+          } >> "$GITHUB_OUTPUT"
+          echo "diff \`${before:0:7}..${HEAD_SHA:0:7}\`: worker_changed=\`${worker}\`, ta_changed=\`${ta}\`" >> "$GITHUB_STEP_SUMMARY"
+
   build-and-push:
     needs: release-context
+    if: needs.release-context.outputs.worker_changed == 'true' || needs.release-context.outputs.ta_changed == 'true'
     permissions:
       contents: read
       packages: write # Publish trusted floating and commit-scoped artifacts.
     uses: ./.github/workflows/c8s-image.yml
     with:
       release_tag: ${{ needs.release-context.outputs.tag }}
+      build_worker: ${{ needs.release-context.outputs.worker_changed == 'true' }}
+      build_ta: ${{ needs.release-context.outputs.ta_changed == 'true' }}
     secrets:
       MODULE_SIG_KEY_PEM: ${{ secrets.MODULE_SIG_KEY_PEM }}
+
+  # Alias unchanged guest images from sha-<before> -> sha-<head> on a hosted
+  # runner instead of rebuilding identical bytes on 16-core the-machine VMs.
+  # Never runs for releases (tag != ''); never moves floating tags.
+  retag-unchanged:
+    name: Retag unchanged guest images
+    needs: release-context
+    if: |
+      needs.release-context.outputs.tag == '' &&
+      (needs.release-context.outputs.worker_changed != 'true' ||
+       needs.release-context.outputs.ta_changed != 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout retag script
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.workflow_sha }}
+          sparse-checkout: .github/scripts
+
+      - name: Setup ORAS
+        uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2.0.4
+        with:
+          version: "1.2.3"
+
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Retag unchanged sha-<before> tags to sha-<head>
+        env:
+          BEFORE_SHA: ${{ needs.release-context.outputs.before_sha }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          WORKER_CHANGED: ${{ needs.release-context.outputs.worker_changed }}
+          TA_CHANGED: ${{ needs.release-context.outputs.ta_changed }}
+        run: |
+          set -euo pipefail
+          args=(--before "$BEFORE_SHA" --head "$HEAD_SHA")
+          if [ "$WORKER_CHANGED" != true ]; then
+            args+=(--worker)
+          fi
+          if [ "$TA_CHANGED" != true ]; then
+            args+=(--ta)
+          fi
+          bash .github/scripts/retag-guest-images.sh "${args[@]}"
 
   # Wait for every guest-image build, then preflight every exact alias before
   # creating any of them, from the digests the build legs recorded. Registry

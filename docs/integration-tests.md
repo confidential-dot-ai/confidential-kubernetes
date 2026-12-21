@@ -17,9 +17,9 @@ in [glossary.md](glossary.md).
 
 Prerequisites:
 
-- Both harnesses: docker with Compose v2 (`docker compose`), make, OpenSSL
+- Both harnesses: docker with Compose v2 (`docker compose`), make, go, OpenSSL
   (macOS LibreSSL lacks `x509 -ext`), and curl.
-- The kind harness also: kind, kubectl, helm, go, and python3 with PyYAML.
+- The kind harness also: kind, kubectl, helm, jq, and python3 with PyYAML.
   Podman works as kind's provider with `KIND_EXPERIMENTAL_PROVIDER=podman`, but
   `docker` must stay on PATH: the harness builds images and reaches into the
   node with it. CI pins helm and kind in

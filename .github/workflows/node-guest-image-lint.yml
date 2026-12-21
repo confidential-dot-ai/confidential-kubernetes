@@ -29,8 +29,13 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
+      # Reads the queue's pass records.
+      actions: read
     outputs:
       relevant: ${{ steps.changes.outputs.relevant }}
+      passed: ${{ steps.passed.outputs.passed }}
+      record: ${{ steps.passed.outputs.record }}
+      confos-release: ${{ steps.release.outputs.release }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -44,8 +49,6 @@ jobs:
               - "images/node-guest/**"
               - "images/ta-guest/**"
               - "internal/cmds/ta/**"
-              - "test/e2e/**"
-              - "test/conformance/**"
               - ".github/workflows/node-guest-image-lint.yml"
               - ".github/build-pins.json"
               - ".github/scripts/pin-manifest.sh"
@@ -59,90 +62,60 @@ jobs:
               - ".github/workflows/c8s-image-publish.yml"
               - ".github/workflows/c8s-image-manual.yml"
 
-  lint:
-    name: worker-image invariants
-    runs-on: ubuntu-latest
-    needs: changes
-    if: needs.changes.outputs.relevant == 'true'
-    outputs:
-      confos-release: ${{ steps.release.outputs.release }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: passed
+        if: steps.changes.outputs.relevant == 'true'
+        uses: ./.github/actions/queue-passed
+        with:
+          prefix: node-guest-image-lint-passed
 
       - name: Resolve node-image pins
         id: pins
+        if: steps.changes.outputs.relevant == 'true' && steps.passed.outputs.passed != 'true'
         run: |
           bash .github/scripts/pin-manifest.sh export \
             --manifest .github/build-pins.json \
             --domain node-image \
             --format github-output >> "$GITHUB_OUTPUT"
 
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: confidential-dot-ai/confidential-os-builder
-          ref: ${{ steps.pins.outputs.confos }}
-          path: confos
-
-      - uses: ./.github/actions/setup-go-c8s
-        with:
-          build-cache: none
-
-      - name: The worker image's kernel, runtime wrapper and unit ordering
-        env:
-          CONFOS_DIR: ${{ github.workspace }}/confos
-        run: make test-node-guest-image-invariants
-
-      - name: Each image gives its attester a node-local bind
-        env:
-          CONFOS_DIR: ${{ github.workspace }}/confos
-        run: make test-node-guest-image-attester-finalize
-
+      # Resolve CONFOS_RELEASE directly at the pinned confos SHA so apparmor,
+      # immutable-root and cloud-init-disabled start immediately in parallel
+      # instead of waiting on the lint job.
       - name: Resolve the confos base release
         id: release
+        if: steps.changes.outputs.relevant == 'true' && steps.passed.outputs.passed != 'true'
+        env:
+          CONFOS_REF: ${{ steps.pins.outputs.confos }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          conf=confos/mkosi/base/mkosi.conf
-          rel=$(sed -n 's/^Release=[[:space:]]*//p' "$conf" | head -1)
-          [ -n "$rel" ] || { echo "::error::no Release= in $conf"; exit 1; }
+          rel=""
+          if conf=$(timeout --kill-after=5s 60s gh api \
+            "repos/confidential-dot-ai/confidential-os-builder/contents/mkosi/base/mkosi.conf?ref=${CONFOS_REF}" \
+            -H 'Accept: application/vnd.github.raw+json' 2>/dev/null); then
+            rel=$(sed -n '/^Release=/{s/^Release=[[:space:]]*//p;q;}' <<<"$conf")
+          fi
+          if [ -z "$rel" ]; then
+            tmp=$(mktemp -d)
+            trap 'rm -rf "$tmp"' EXIT
+            git -C "$tmp" init -q
+            git -C "$tmp" remote add origin https://github.com/confidential-dot-ai/confidential-os-builder.git
+            timeout --kill-after=5s 120s git -C "$tmp" fetch --depth=1 --filter=blob:none origin "$CONFOS_REF"
+            rel=$(git -C "$tmp" show "${CONFOS_REF}:mkosi/base/mkosi.conf" | sed -n '/^Release=/{s/^Release=[[:space:]]*//p;q;}')
+          fi
+          [[ "$rel" =~ ^[a-z0-9][a-z0-9._-]*$ ]] || {
+            echo "::error::invalid or missing Release= in confos/mkosi/base/mkosi.conf (got '$rel')"
+            exit 1
+          }
           echo "release=$rel" >> "$GITHUB_OUTPUT"
 
-  systemd:
-    name: worker host units under systemd
+  # Runs the unprivileged worker and TA invariant/unit checks on one VM with a
+  # single confos checkout and go-gate-build cache restore.
+  lint:
+    name: worker and TA invariants
     runs-on: ubuntu-latest
     needs: changes
-    if: needs.changes.outputs.relevant == 'true'
+    if: needs.changes.outputs.relevant == 'true' && needs.changes.outputs.passed != 'true'
     timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Run the systemd-level harness
-        run: make test-node-guest-image-systemd
-
-  containerd:
-    name: every pod runtime reaches the measured wrapper
-    runs-on: ubuntu-latest
-    needs: changes
-    if: needs.changes.outputs.relevant == 'true'
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - uses: ./.github/actions/setup-go-c8s
-        with:
-          build-cache: none
-
-      - name: Check the baked containerd configuration's handlers
-        run: make test-node-guest-image-containerd
-
-  ta-image:
-    name: ta-guest-image invariants
-    runs-on: ubuntu-latest
-    needs: changes
-    if: needs.changes.outputs.relevant == 'true'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -163,18 +136,35 @@ jobs:
           path: confos
           persist-credentials: false
 
+      # go-gate-build is populated with CGO_ENABLED=0 -trimpath by ci.yml;
+      # matching those flags lets all three Go checks below reuse compiled deps.
+      - uses: ./.github/actions/setup-go-c8s
+        with:
+          build-cache: gate
+
+      - name: The worker image's kernel, runtime wrapper and unit ordering
+        env:
+          CONFOS_DIR: ${{ github.workspace }}/confos
+          CGO_ENABLED: "0"
+          GOFLAGS: -trimpath
+        run: make test-node-guest-image-invariants
+
+      - name: Each image gives its attester a node-local bind
+        env:
+          CONFOS_DIR: ${{ github.workspace }}/confos
+        run: make test-node-guest-image-attester-finalize
+
       - name: ta-guest-image invariants
         run: |
           .github/scripts/ta-guest-image-invariants.sh
           bash .github/scripts/tests/test-ta-guest-image-invariants.sh
 
-      - uses: ./.github/actions/setup-go-c8s
-        with:
-          build-cache: none
-
       - name: The unit's arguments are the ones `c8s ta` accepts
         # ci.yml is gated on Go paths, so a unit-only change reaches this
         # check here.
+        env:
+          CGO_ENABLED: "0"
+          GOFLAGS: -trimpath
         run: |
           go test -list '^TestTAImageServiceArguments$' ./internal/cmds/ta | grep -Fx TestTAImageServiceArguments
           go test -count=1 -run '^TestTAImageServiceArguments$' ./internal/cmds/ta
@@ -187,10 +177,39 @@ jobs:
             .github/scripts/ta-guest-image-invariants.sh \
             .github/scripts/tests/test-ta-guest-image-invariants.sh
 
+      - name: Check the baked containerd configuration's handlers
+        env:
+          CGO_ENABLED: "0"
+          GOFLAGS: -trimpath
+        run: make test-node-guest-image-containerd
+
+      - name: Run the gpu-cc-enforce unit test
+        run: make test-node-guest-image-gpu-cc
+
+      - name: Run the scratch-enforce unit test
+        run: make test-node-guest-image-scratch
+
+      - name: Run the containerd-data-disk unit test
+        run: make test-node-guest-image-containerd-data-disk
+
+  systemd:
+    name: worker host units under systemd
+    runs-on: ubuntu-latest
+    needs: changes
+    if: needs.changes.outputs.relevant == 'true' && needs.changes.outputs.passed != 'true'
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run the systemd-level harness
+        run: make test-node-guest-image-systemd
+
   immutable-root:
     name: immutable root and c8s writable state
-    needs: [changes, lint]
-    if: needs.changes.outputs.relevant == 'true'
+    needs: changes
+    if: needs.changes.outputs.relevant == 'true' && needs.changes.outputs.passed != 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -225,81 +244,50 @@ jobs:
     # Runs as root, so it gets its own job: no privileged step shares a
     # workspace with the confos checkout. The gate needs the release, not
     # the tree.
-    needs: [changes, lint]
-    if: needs.changes.outputs.relevant == 'true'
+    needs: changes
+    if: needs.changes.outputs.relevant == 'true' && needs.changes.outputs.passed != 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Run the gate
         # Root: mounts a private /etc/cloud to place the marker where
         # ds-identify and the units read it; the runner VM is disposable.
         env:
-          CONFOS_RELEASE: ${{ needs.lint.outputs.confos-release }}
+          CONFOS_RELEASE: ${{ needs.changes.outputs.confos-release }}
         run: sudo CONFOS_RELEASE="$CONFOS_RELEASE" make test-node-guest-image-cloud-init
-
-  gpu-cc:
-    name: gpu-cc-enforce logic
-    runs-on: ubuntu-latest
-    needs: changes
-    if: needs.changes.outputs.relevant == 'true'
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Run the gpu-cc-enforce unit test
-        run: make test-node-guest-image-gpu-cc
-
-  scratch:
-    name: scratch-enforce logic
-    runs-on: ubuntu-latest
-    needs: changes
-    if: needs.changes.outputs.relevant == 'true'
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Run the scratch-enforce unit test
-        run: make test-node-guest-image-scratch
-
-  containerd-data-disk:
-    name: containerd-data-disk logic
-    runs-on: ubuntu-latest
-    needs: changes
-    if: needs.changes.outputs.relevant == 'true'
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Run the containerd-data-disk unit test
-        run: make test-node-guest-image-containerd-data-disk
 
   apparmor:
     name: AppArmor config and boot gate
-    needs: [changes, lint]
-    if: needs.changes.outputs.relevant == 'true'
+    needs: changes
+    if: needs.changes.outputs.relevant == 'true' && needs.changes.outputs.passed != 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Run AppArmor regression tests
         env:
-          CONFOS_RELEASE: ${{ needs.lint.outputs.confos-release }}
+          CONFOS_RELEASE: ${{ needs.changes.outputs.confos-release }}
         run: make test-node-guest-image-apparmor
 
-      - name: Shellcheck the AppArmor and end-to-end scripts
+      - name: Shellcheck the AppArmor scripts
         run: |
           shellcheck -x -P SCRIPTDIR images/node-guest/check-apparmor-config.sh \
             images/node-guest/tests/apparmor-{config,enforce,kernel}-test.sh
-          shellcheck -x -P SCRIPTDIR test/e2e/lib{,-test}.sh
-          shellcheck -x -P SCRIPTDIR test/conformance/run.sh test/conformance/backends/*.sh
 
       - name: Exercise the real AppArmor kernel and parser
         env:
-          CONFOS_RELEASE: ${{ needs.lint.outputs.confos-release }}
+          CONFOS_RELEASE: ${{ needs.changes.outputs.confos-release }}
         run: bash images/node-guest/tests/apparmor-kernel-test.sh
 
   result:
     name: node-guest-image lint result
     runs-on: ubuntu-latest
-    needs: [changes, lint, systemd, containerd, ta-image, immutable-root, cloud-init-disabled, gpu-cc, scratch, containerd-data-disk, apparmor]
+    needs: [changes, lint, systemd, immutable-root, cloud-init-disabled, apparmor]
     if: always()
     steps:
       # A job skipped by a failed dependency also reports skipped, so the changes job is read on its own.
@@ -310,3 +298,19 @@ jobs:
         run: |
           echo "$RESULTS"
           exit 1
+
+      - name: Record the change as passed
+        if: github.event_name == 'merge_group' && needs.changes.outputs.relevant == 'true' && needs.changes.outputs.record != '' && needs.changes.outputs.passed != 'true'
+        env:
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: echo "$RUN_URL" >queue-passed.txt
+
+      - name: Upload the pass record
+        if: github.event_name == 'merge_group' && needs.changes.outputs.relevant == 'true' && needs.changes.outputs.record != '' && needs.changes.outputs.passed != 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ needs.changes.outputs.record }}
+          path: queue-passed.txt
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true

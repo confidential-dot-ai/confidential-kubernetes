@@ -526,13 +526,11 @@ func TestIssueWaitsForFrontDoor(t *testing.T) {
 	var up atomic.Bool
 	handler := mgr.handler()
 	frontDoor := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !up.Load() {
-			if probes.Add(1) >= 2 {
-				up.Store(true)
-			}
+		if probes.Add(1) <= 2 {
 			http.Error(w, "starting", http.StatusServiceUnavailable)
 			return
 		}
+		up.Store(true)
 		handler.ServeHTTP(w, r)
 	}))
 	t.Cleanup(frontDoor.Close)

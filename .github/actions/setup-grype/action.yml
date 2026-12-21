@@ -1,40 +1,57 @@
 name: Set up grype
 description: >-
-  Put the grype release that anchore/scan-action installs into the runner
-  tool cache, where the scan step looks before downloading it. The binary is
-  kept in the actions cache and fetched by fetch-release.sh on a miss, because the
-  GitHub release download returns 504 under burst load. VERSION must match
-  the default in the pinned scan-action's GrypeVersion.js; if it does not,
-  scan-action downloads its own grype as before.
+  Put the pinned grype release on PATH and into the runner tool cache. The
+  release archive is cached on main (never written by PR/queue branches) and
+  its SHA-256 is verified on every run before extracting.
+
+outputs:
+  grype:
+    description: Path to the installed grype binary.
+    value: ${{ steps.install.outputs.grype }}
 
 runs:
   using: composite
   steps:
     - id: dir
       shell: bash
-      run: echo "dir=$RUNNER_TOOL_CACHE/grype/0.122.1" >>"$GITHUB_OUTPUT"
+      run: |
+        echo "dir=$RUNNER_TOOL_CACHE/grype/0.122.1" >>"$GITHUB_OUTPUT"
+        echo "archive_dir=$HOME/.cache/c8s-tools/grype-archive" >>"$GITHUB_OUTPUT"
 
     - id: cache
-      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
-        path: ${{ steps.dir.outputs.dir }}
-        key: grype-bin-0.122.1-${{ runner.os }}-${{ runner.arch }}
+        path: ${{ steps.dir.outputs.archive_dir }}
+        key: grype-archive-0.122.1-${{ runner.os }}-${{ runner.arch }}
 
     - name: Install grype (checksum-pinned)
-      if: steps.cache.outputs.cache-hit != 'true'
+      id: install
       shell: bash
       env:
+        ARCHIVE_DIR: ${{ steps.dir.outputs.archive_dir }}
         DIR: ${{ steps.dir.outputs.dir }}
         VERSION: 0.122.1
         # SHA256 from the release's checksums.txt (linux_amd64).
         SHA256: f1ba7e2917ee1395618de20a98da0aa7c0fb1788927797651047c50502a37538
       run: |
         set -euo pipefail
-        archive="$RUNNER_TEMP/grype.tar.gz"
-        "$GITHUB_ACTION_PATH/../../scripts/fetch-release.sh" anchore/grype "v$VERSION" \
-          "grype_${VERSION}_linux_amd64.tar.gz" "$archive"
+        archive="$ARCHIVE_DIR/grype_${VERSION}_linux_amd64.tar.gz"
+        if ! echo "$SHA256  $archive" | sha256sum -c - >/dev/null 2>&1; then
+          mkdir -p "$ARCHIVE_DIR"
+          "$GITHUB_ACTION_PATH/../../scripts/fetch-release.sh" anchore/grype "v$VERSION" \
+            "grype_${VERSION}_linux_amd64.tar.gz" "$archive"
+        fi
         echo "$SHA256  $archive" | sha256sum -c -
         # Tool cache layout: <tool>/<version>/<arch>/ plus <arch>.complete.
         mkdir -p "$DIR/x64"
         tar -xzf "$archive" -C "$DIR/x64" grype
         touch "$DIR/x64.complete"
+        echo "$DIR/x64" >>"$GITHUB_PATH"
+        echo "grype=$DIR/x64/grype" >>"$GITHUB_OUTPUT"
+
+    - name: Save grype archive cache
+      if: steps.cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.dir.outputs.archive_dir }}
+        key: grype-archive-0.122.1-${{ runner.os }}-${{ runner.arch }}

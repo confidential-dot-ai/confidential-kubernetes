@@ -64,9 +64,35 @@ cleanup() {
 }
 trap cleanup EXIT
 
-for tool in docker kind kubectl helm go openssl curl python3; do
+for tool in docker kind kubectl helm go openssl curl jq python3; do
     command -v "$tool" >/dev/null 2>&1 || { echo "FAIL: $tool not available" >&2; exit 1; }
 done
+
+# Strip @digest and any :tag (only after the last /, preserving host:port).
+strip_ref_tag() {
+    local base="${1%@*}"
+    local last="${base##*/}"
+    if [ "${last#*:}" != "$last" ]; then
+        printf '%s\n' "${base%:*}"
+    else
+        printf '%s\n' "$base"
+    fi
+}
+
+# build_image <dockerfile> <tag> [cache-ref]: use buildx inline registry cache
+# from :main when available (avoiding cold snapshot.debian.org apt-get in CI),
+# falling back to plain docker build for podman or offline environments.
+build_image() {
+    local dockerfile="$1" tag="$2" cache_ref="${3:-}"
+    if [ -n "$cache_ref" ] && [ "${KIND_EXPERIMENTAL_PROVIDER:-}" != podman ] && docker buildx version >/dev/null 2>&1; then
+        if docker buildx build -q --provenance=false --load \
+            --cache-from "type=registry,ref=$cache_ref" \
+            -f "$dockerfile" -t "$tag" . >/dev/null; then
+            return 0
+        fi
+    fi
+    docker build -q -f "$dockerfile" -t "$tag" . >/dev/null
+}
 
 # --- Build + Cluster ---
 
@@ -75,49 +101,38 @@ kind delete cluster --name "$CLUSTER" >/dev/null 2>&1 || true
 kind create cluster --name "$CLUSTER" --image "$NODE_IMAGE" --wait 120s >"$WORKDIR/kind-create.log" 2>&1 &
 KIND_PID=$!
 
-# The component Dockerfiles copy a prebuilt build/c8s: build it for the
-# docker host's Linux first, then the host's own below, for `c8s install`.
-# On a Linux host of the same arch the second build is a cache hit.
+# The component and mock Dockerfiles copy prebuilt build/* binaries: build them
+# for the docker host's Linux in parallel (reusing the host Go build cache),
+# then build build/c8s for the host below only when it differs (e.g. macOS).
 DOCKER_ARCH="$(docker version --format '{{.Server.Arch}}')"
-GOOS=linux GOARCH="$DOCKER_ARCH" make build-c8s >/dev/null
+mkdir -p build
+GO_PIDS=()
+GOOS=linux GOARCH="$DOCKER_ARCH" make build-c8s >/dev/null & GO_PIDS+=($!)
+CGO_ENABLED=0 GOOS=linux GOARCH="$DOCKER_ARCH" go build -C test/mock-attestation -trimpath -ldflags="-s -w" -o "$REPO_ROOT/build/mock-attestation" . & GO_PIDS+=($!)
+CGO_ENABLED=0 GOOS=linux GOARCH="$DOCKER_ARCH" go build -C test/mock-cloud       -trimpath -ldflags="-s -w" -o "$REPO_ROOT/build/mock-cloud"       . & GO_PIDS+=($!)
+go build -trimpath -o "$WORKDIR/optoken" ./test/integration/cluster/optoken & GO_PIDS+=($!)
+for pid in "${GO_PIDS[@]}"; do
+    wait "$pid" || fail "component binary or optoken build failed"
+done
 
 BUILD_PIDS=()
-docker build -q -f cmd/c8s/Dockerfile               -t "ghcr.io/confidential-dot-ai/c8s-operator:$IMAGE_TAG"     . >/dev/null & BUILD_PIDS+=($!)
-docker build -q -f cmd/ta/Dockerfile                -t "ghcr.io/confidential-dot-ai/trust-authority:$IMAGE_TAG" . >/dev/null & BUILD_PIDS+=($!)
-docker build -q -f cmd/nri-image-policy/Dockerfile  -t "ghcr.io/confidential-dot-ai/nri-image-policy:$IMAGE_TAG" . >/dev/null & BUILD_PIDS+=($!)
-docker build -q -f cmd/armtls-mesh/Dockerfile        -t "ghcr.io/confidential-dot-ai/armtls-mesh:$IMAGE_TAG"       . >/dev/null & BUILD_PIDS+=($!)
-docker build -q -f test/mock-attestation/Dockerfile -t "ghcr.io/confidential-dot-ai/mock-attestation:$IMAGE_TAG" . >/dev/null & BUILD_PIDS+=($!)
-docker build -q -f test/mock-cloud/Dockerfile       -t "ghcr.io/confidential-dot-ai/mock-cloud:$IMAGE_TAG"       . >/dev/null & BUILD_PIDS+=($!)
-go build -o "$WORKDIR/optoken" ./test/integration/cluster/optoken & BUILD_PIDS+=($!)
+# Only nri-image-policy and armtls-mesh run apt-get layers; the rest just COPY prebuilt binaries.
+build_image cmd/c8s/Dockerfile               "ghcr.io/confidential-dot-ai/c8s-operator:$IMAGE_TAG"     & BUILD_PIDS+=($!)
+build_image cmd/ta/Dockerfile                "ghcr.io/confidential-dot-ai/trust-authority:$IMAGE_TAG"  & BUILD_PIDS+=($!)
+build_image cmd/nri-image-policy/Dockerfile  "ghcr.io/confidential-dot-ai/nri-image-policy:$IMAGE_TAG" "ghcr.io/confidential-dot-ai/nri-image-policy:main" & BUILD_PIDS+=($!)
+build_image cmd/armtls-mesh/Dockerfile       "ghcr.io/confidential-dot-ai/armtls-mesh:$IMAGE_TAG"      "ghcr.io/confidential-dot-ai/armtls-mesh:main"      & BUILD_PIDS+=($!)
+build_image test/mock-attestation/Dockerfile "ghcr.io/confidential-dot-ai/mock-attestation:$IMAGE_TAG" & BUILD_PIDS+=($!)
+build_image test/mock-cloud/Dockerfile       "ghcr.io/confidential-dot-ai/mock-cloud:$IMAGE_TAG"       & BUILD_PIDS+=($!)
 for pid in "${BUILD_PIDS[@]}"; do
-    wait "$pid" || fail "component image or optoken build failed"
+    wait "$pid" || fail "component image build failed"
 done
 
-log "Building the c8s binary"
-make build-c8s >/dev/null
+if [ "$(go env GOOS)" != linux ] || [ "$(go env GOARCH)" != "$DOCKER_ARCH" ]; then
+    log "Building the c8s binary"
+    make build-c8s >/dev/null
+fi
 
-log "Waiting for kind cluster"
-wait "$KIND_PID" || { cat "$WORKDIR/kind-create.log" >&2; fail "kind cluster did not come up (node image: $NODE_IMAGE)"; }
-NODE="$(kind get nodes --name "$CLUSTER" | head -1)"
-[ -n "$NODE" ] || fail "kind reported no node"
-NODE_IP="$(kubectl get node "$NODE" -o jsonpath='{.status.addresses[?(@.type=="InternalIP")].address}')"
-[ -n "$NODE_IP" ] || fail "could not resolve the node IP"
-# The node stands in for a confidential one; values.yaml selects this label.
-kubectl label node "$NODE" c8s.test/confidential=true >/dev/null \
-    || fail "could not label the node confidential"
-
-log "Loading images into the cluster"
-# One at a time: the podman provider crosses images loaded in a single call.
-# The TA is not one of them: it runs outside the cluster, in a container of
-# the kind network.
-for img in c8s-operator nri-image-policy armtls-mesh mock-attestation; do
-    kind load docker-image "ghcr.io/confidential-dot-ai/$img:$IMAGE_TAG" --name "$CLUSTER" >/dev/null
-done
-
-# Test-client and workload images, pre-pulled in parallel so their store
-# digests are known when the floor is written. The curl image is deliberately
-# KEPT OUT of the floor: the admission test needs a digest the plugin has never
-# seen, so denial is deterministic instead of racing the plugin's pull interval.
+# Resolve fixture image refs while kind finishes starting.
 ADOPT_IMAGE="docker.io/$(python3 -c '
 import sys, yaml
 for doc in yaml.safe_load_all(sys.stdin):
@@ -132,14 +147,107 @@ repo = img["repository"]
 if "/" not in repo or ("." not in repo.split("/")[0] and ":" not in repo.split("/")[0] and repo.split("/")[0] != "localhost"):
     repo = "docker.io/" + repo
 print(repo + "@" + img["digest"])' < charts/lib/files/components.yaml)"
+
+FIXTURE_REFS=("docker.io/$CURL_IMAGE" "docker.io/$WORKLOAD_IMAGE" "$ADOPT_IMAGE" "$ROUTER_NGINX_REF")
+
+# When the host Docker daemon uses the containerd image store (so docker save
+# preserves upstream OCI index/manifest digests), pre-pull missing fixture
+# images on the host while kind create finishes — hiding registry pull latency
+# and sharing the host's image cache / credentials / IPv6 stack.
+HOST_PULL_PIDS=()
+if [ "${KIND_EXPERIMENTAL_PROVIDER:-}" != podman ] \
+    && docker info --format '{{json .DriverStatus}}' 2>/dev/null | grep -q 'io.containerd.snapshotter'; then
+    for ref in "${FIXTURE_REFS[@]}"; do
+        (
+            short="${ref#docker.io/}"
+            docker image inspect "$short" >/dev/null 2>&1 || docker pull -q "$short" >/dev/null 2>&1 || true
+        ) &
+        HOST_PULL_PIDS+=($!)
+    done
+fi
+
+log "Waiting for kind cluster"
+wait "$KIND_PID" || { cat "$WORKDIR/kind-create.log" >&2; fail "kind cluster did not come up (node image: $NODE_IMAGE)"; }
+for pid in ${HOST_PULL_PIDS[@]+"${HOST_PULL_PIDS[@]}"}; do
+    wait "$pid" || true
+done
+NODE="$(kind get nodes --name "$CLUSTER" | head -1)"
+[ -n "$NODE" ] || fail "kind reported no node"
+NODE_IP="$(kubectl get node "$NODE" -o jsonpath='{.status.addresses[?(@.type=="InternalIP")].address}')"
+[ -n "$NODE_IP" ] || fail "could not resolve the node IP"
+# The node stands in for a confidential one; values.yaml selects this label.
+kubectl label node "$NODE" c8s.test/confidential=true >/dev/null \
+    || fail "could not label the node confidential"
+
+log "Loading images into the cluster"
+# Test-client and workload images, loaded/pulled in parallel with kind load so
+# their store digests are known when the floor is written. The curl image is
+# deliberately KEPT OUT of the floor: the admission test needs a digest the
+# plugin has never seen, so denial is deterministic instead of racing the
+# plugin's pull interval.
 PULL_PIDS=()
 for ref in "docker.io/$CURL_IMAGE" "docker.io/$WORKLOAD_IMAGE" "$ADOPT_IMAGE" "$ROUTER_NGINX_REF"; do
-    node_exec ctr -n k8s.io images pull "$ref" >/dev/null &
+    (
+        short="${ref#docker.io/}"
+        digest="${ref##*@}"
+        base="$(strip_ref_tag "$ref")"
+        if [ "${KIND_EXPERIMENTAL_PROVIDER:-}" != podman ] \
+            && [ "$(docker image inspect "$short" --format '{{.Id}}' 2>/dev/null || true)" = "$digest" ] \
+            && docker save "$short" | docker exec -i "$NODE" ctr -n k8s.io images import --base-name "$base" --digests - >/dev/null 2>&1 \
+            && [ "$(node_exec ctr -n k8s.io images ls "name==$base@$digest" | awk 'NR==2 {print $3}')" = "$digest" ]; then
+            if [ "$ref" != "$base@$digest" ]; then
+                node_exec ctr -n k8s.io images tag --force "$base@$digest" "$ref" >/dev/null
+            fi
+        else
+            node_exec ctr -n k8s.io images pull "$ref" >/dev/null
+        fi
+    ) &
     PULL_PIDS+=($!)
 done
+# The TA is not one of them: it runs outside the cluster, in a container of
+# the kind network. Under podman, load one at a time because its provider
+# crosses images loaded in a single call.
+CLUSTER_IMAGES=(
+    "ghcr.io/confidential-dot-ai/c8s-operator:$IMAGE_TAG"
+    "ghcr.io/confidential-dot-ai/nri-image-policy:$IMAGE_TAG"
+    "ghcr.io/confidential-dot-ai/armtls-mesh:$IMAGE_TAG"
+    "ghcr.io/confidential-dot-ai/mock-attestation:$IMAGE_TAG"
+)
+if [ "${KIND_EXPERIMENTAL_PROVIDER:-}" = podman ]; then
+    for img in "${CLUSTER_IMAGES[@]}"; do
+        kind load docker-image "$img" --name "$CLUSTER" >/dev/null
+    done
+else
+    kind load docker-image "${CLUSTER_IMAGES[@]}" --name "$CLUSTER" >/dev/null
+fi
 for pid in "${PULL_PIDS[@]}"; do
     wait "$pid" || fail "could not pull fixture image into the node (registry rate limit?)"
 done
+# Drop extra per-platform manifest refs that `ctr images import --digests`
+# writes beside each fixture's multi-arch index so the floor scan sees only the
+# pinned fixture digests.
+EXTRA_REFS=()
+while IFS=$'\t' read -r digest ref; do
+    base="$(strip_ref_tag "$ref")"
+    is_fixture_repo=0
+    is_expected=0
+    for want in "${FIXTURE_REFS[@]}"; do
+        wbase="$(strip_ref_tag "$want")"
+        if [ "$base" = "$wbase" ]; then
+            is_fixture_repo=1
+            if [ "$digest" = "${want##*@}" ]; then
+                is_expected=1
+                break
+            fi
+        fi
+    done
+    if [ "$is_fixture_repo" -eq 1 ] && [ "$is_expected" -eq 0 ]; then
+        EXTRA_REFS+=("$ref")
+    fi
+done < <(store_digests)
+if [ "${#EXTRA_REFS[@]}" -gt 0 ]; then
+    node_exec ctr -n k8s.io images rm "${EXTRA_REFS[@]}" >/dev/null 2>&1 || true
+fi
 
 log "Writing the allowlist floor"
 # Every image in the node's store (kind system images, the loaded C8s images,
@@ -170,7 +278,9 @@ for line in open(sys.argv[1]):
 # only under the chart's argv-pinned entry, never by digest; an any-argv row
 # here would union-admit any argv and void the uninstall regression — and the
 # adopted workload's image, whose only entry is the one install writes for it.
-floor = {d: r for d, r in floor.items() if r not in (sys.argv[3], sys.argv[5]) and d != sys.argv[4]}
+excluded_refs = {sys.argv[3], sys.argv[5]}
+excluded_digests = {sys.argv[4]} | {r.rsplit("@", 1)[1] for r in excluded_refs if "@" in r}
+floor = {d: r for d, r in floor.items() if r not in excluded_refs and d not in excluded_digests}
 
 def entry_name(digest, ref):
     # Mirrors pkg/allowlist DigestEntryName.
@@ -244,12 +354,15 @@ c8s_install() {
 # kind's preloaded images carry no such name, so the kubelet reports their
 # image ID, a digest the plugin never matches and the install's image-policy
 # preflight cannot find in the floor; a restarted kubelet reports the name.
-while IFS=$'\t' read -r digest ref; do
-    case "$ref" in
-        *@*) ;;
-        *) node_exec ctr -n k8s.io images tag --force "$ref" "${ref%:*}@$digest" >/dev/null ;;
-    esac
-done < "$WORKDIR/floor.tsv"
+docker exec -i "$NODE" sh -eu -c '
+    tab="$(printf "\t")"
+    while IFS="$tab" read -r digest ref; do
+        case "$ref" in
+            *@*) ;;
+            *) ctr -n k8s.io images tag --force "$ref" "${ref%:*}@$digest" >/dev/null ;;
+        esac
+    done
+' < "$WORKDIR/floor.tsv"
 node_exec systemctl restart kubelet
 # kubelet_reports_store_digests: every container the cluster runs reports a
 # digest of the floor scan.
@@ -346,9 +459,9 @@ c8s_install "${TA_INSTALL_FLAGS[@]}" --wait=false || fail "c8s install failed"
 
 # The installer patches the node's containerd config and restarts it, and the
 # plugin comes up with the restarted runtime.
-for _ in $(seq 1 300); do
+for _ in $(seq 1 600); do
     node_exec test -S /run/nri-image-policy/health.sock && break
-    sleep 1
+    sleep 0.5
 done
 node_exec test -S /run/nri-image-policy/health.sock \
     || fail "NRI plugin never answered its health socket on the node"
@@ -356,9 +469,9 @@ node_exec test -S /run/nri-image-policy/workload-claims.sock \
     || fail "admission inventory socket missing on the node"
 pass "NRI plugin registered with containerd and serves the admission inventory"
 
-for _ in $(seq 1 60); do
+for _ in $(seq 1 300); do
     node_exec test -s /run/nri-image-policy/node-ip && break
-    sleep 1
+    sleep 0.2
 done
 [ "$(node_exec cat /run/nri-image-policy/node-ip)" = "$NODE_IP" ] \
     || fail "the NRI plugin did not publish the node address in /run/nri-image-policy/node-ip"
@@ -366,8 +479,12 @@ pass "NRI plugin publishes the node address"
 
 # The restart interrupted the installer's own install container, admitted only
 # argv-pinned by the seed TA serves. A fresh pod retries it at once, rather
-# than on kubelet's crash backoff.
-kubectl -n "$NS" delete pod -l app.kubernetes.io/component=nri-installer-worker
+# than on kubelet's crash backoff. Retry briefly while kube-apiserver finishes
+# coming back from the single-node containerd restart.
+for _ in $(seq 1 30); do
+    kubectl -n "$NS" delete pod -l app.kubernetes.io/component=nri-installer-worker >/dev/null 2>&1 && break
+    sleep 0.5
+done
 kubectl -n "$NS" rollout status ds/c8s-nri-image-policy-worker --timeout=300s \
     || fail "NRI plugin did not become healthy"
 pass "NRI installer DaemonSet Ready on the served allowlist"
@@ -388,9 +505,9 @@ EOF
 # node's heartbeat while the mock Cloud answers.
 kubectl -n "$NS" wait --for=condition=Available deploy/c8s-operator --timeout=300s \
     || fail "c8s-operator not Available"
-for _ in $(seq 1 120); do
+for _ in $(seq 1 240); do
     [ "$(kubectl get node "$POD_CVM_NODE" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null)" = True ] && break
-    sleep 1
+    sleep 0.5
 done
 [ "$(kubectl get node "$POD_CVM_NODE" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}')" = True ] \
     || fail "the Pod CVM provider's node $POD_CVM_NODE never became Ready"
@@ -506,9 +623,9 @@ pass "GET /routes serves the PUT bytes and a token whose pbh is their digest"
 log "Confidential workload"
 kubectl apply -f test/integration/cluster/manifests/workload.yaml
 # Webhook injection: the pod template gains the get-cert sidecar and the cw label.
-for _ in $(seq 1 30); do
+for _ in $(seq 1 60); do
     POD="$(kubectl -n demo get pod -l app=serving -o jsonpath='{.items[0].metadata.name}' 2>/dev/null)" && [ -n "$POD" ] && break
-    sleep 1
+    sleep 0.5
 done
 [ -n "$POD" ] || fail "demo workload pod never appeared"
 INIT_NAMES="$(kubectl -n demo get pod "$POD" -o jsonpath='{.spec.initContainers[*].name}')"
@@ -544,9 +661,9 @@ for c in containers:
 pass "service-account token remains on the application and is absent from injected sidecars"
 
 # The operator provisions the workload's headless Service.
-for _ in $(seq 1 30); do
+for _ in $(seq 1 60); do
     kubectl -n demo get svc c8s-vllm >/dev/null 2>&1 && break
-    sleep 1
+    sleep 0.5
 done
 CLUSTERIP="$(kubectl -n demo get svc c8s-vllm -o jsonpath='{.spec.clusterIP}' 2>/dev/null || true)"
 [ "$CLUSTERIP" = "None" ] || fail "c8s-vllm is not a headless Service (clusterIP: $CLUSTERIP)"
@@ -584,11 +701,30 @@ for _ in $(seq 1 480); do
 done
 [ "$APP_READY" = "true" ] && [ "$CERT_READY" = "true" ] \
     || fail "app and cert sidecar never became ready (app=$APP_READY cert=$CERT_READY)"
-if kubectl -n demo wait --for=condition=Ready "pod/$POD" --timeout=10s >/dev/null 2>&1; then
-    fail "mesh endpoint reported ready on a leaf that does not name the pod's workload (B1)"
-fi
+POD_IP="$(kubectl -n demo get pod "$POD" -o jsonpath='{.status.podIP}')"
+[ -n "$POD_IP" ] || fail "could not resolve the workload pod IP"
+# Probe c8s-mesh /readyz directly from the node (the exact kubelet probe path)
+# to confirm B1 actively returns 503 for the unnamed leaf rather than relying
+# on a blind negative wait.
+B1_REFUSED=""
+READYZ_OUT=""
+for _ in $(seq 1 30); do
+    READYZ_OUT="$(node_exec curl -sS --max-time 5 -w '\n%{http_code}' "http://$POD_IP:15021/readyz" 2>&1 || true)"
+    READYZ_CODE="$(tail -n1 <<<"$READYZ_OUT")"
+    if [ "$READYZ_CODE" = "200" ]; then
+        fail "mesh endpoint reported ready on a leaf that does not name the pod's workload (B1)"
+    fi
+    if [ "$READYZ_CODE" = "503" ] && grep -q "does not name the pod's workload" <<<"$READYZ_OUT"; then
+        B1_REFUSED=1
+        break
+    fi
+    sleep 0.5
+done
+[ -n "$B1_REFUSED" ] || fail "mesh /readyz did not report B1 unnamed-leaf 503: $READYZ_OUT"
 MESH_READY="$(kubectl -n demo get pod "$POD" -o jsonpath='{range .status.initContainerStatuses[?(@.name=="c8s-mesh")]}{.ready}{end}')"
 [ "$MESH_READY" = "false" ] || fail "c8s-mesh not held unready by B1 (ready=$MESH_READY)"
+POD_READY="$(kubectl -n demo get pod "$POD" -o jsonpath='{range .status.conditions[?(@.type=="Ready")]}{.status}{end}')"
+[ "$POD_READY" = "False" ] || fail "pod/$POD reported Ready despite B1 (Ready=$POD_READY)"
 pass "mesh /readyz holds the cw pod unready until its leaf names its workload (B1)"
 
 # The issued leaf is bound to the workload's in-cluster DNS identity. The
@@ -614,9 +750,9 @@ pass "hostNetwork tenant pod rejected at admission"
 log "ResourceQuota admission"
 kubectl create namespace quota-test >/dev/null
 kubectl -n quota-test create quota compute --hard=requests.cpu=2,requests.memory=2Gi,limits.cpu=4,limits.memory=4Gi >/dev/null
-for _ in $(seq 1 30); do
+for _ in $(seq 1 60); do
     [ -n "$(kubectl -n quota-test get resourcequota compute -o jsonpath='{.status.hard.limits\.cpu}')" ] && break
-    sleep 1
+    sleep 0.5
 done
 [ -n "$(kubectl -n quota-test get resourcequota compute -o jsonpath='{.status.hard.limits\.cpu}')" ] \
     || fail "ResourceQuota status.hard never populated"
@@ -641,30 +777,6 @@ python3 -c 'import json,sys; cs={c["name"] for c in json.load(open(sys.argv[1]))
 kubectl -n quota-test delete pod quota-check --force --grace-period=0 >/dev/null 2>&1 || true
 kubectl delete namespace quota-test --wait=false >/dev/null
 pass "mutated pod with all injected sidecars admitted under ResourceQuota without LimitRange"
-
-log "Dynamic provisioning (issue #210)"
-# kind's default class is local-path, the node cluster's shape: the provisioner's
-# hostPath helper runs in VAP-exempt local-path-storage. If the exemption
-# regresses, the helper is denied and this PVC stays Pending.
-kubectl apply -f - >/dev/null <<EOF
-apiVersion: v1
-kind: PersistentVolumeClaim
-metadata: {name: prov-check, namespace: demo}
-spec:
-  accessModes: [ReadWriteOnce]
-  resources: {requests: {storage: 16Mi}}
-EOF
-# WORKLOAD_IMAGE, not the floor-excluded curl fixture: the pod must clear NRI image admission.
-python3 "$SCRIPT_DIR/pod-fixture.py" pvc prov-check demo "$WORKLOAD_IMAGE" -- \
-    sh -c 'echo c8s > /data/probe && sleep 3600' > "$WORKDIR/prov-check.yaml"
-kubectl apply -f "$WORKDIR/prov-check.yaml" >/dev/null
-kubectl -n demo wait --for=condition=Ready pod/prov-check --timeout=120s \
-    || fail "local-path PVC never bound — the provisioner's helper pod must admit in VAP-exempt local-path-storage (kubectl -n demo describe pvc prov-check)"
-[ "$(kubectl -n demo exec prov-check -- cat /data/probe)" = "c8s" ] \
-    || fail "read-back through the provisioned local-path volume failed"
-kubectl -n demo delete pod prov-check --wait=false >/dev/null
-kubectl -n demo delete pvc prov-check --wait=false >/dev/null
-pass "PVC on the default class dynamically provisioned and writable"
 
 log "Image admission (NRI fail-closed)"
 pod_fixture client denied demo sleep 3600 > "$WORKDIR/denied.yaml"
@@ -699,10 +811,58 @@ code="$(allowlist_set curl)"
 kubectl -n demo wait --for=condition=Ready=false pod/denied --timeout=60s \
     || fail "pod still Ready after its image left the allowlist"
 pass "signed allowlist removal kills the running container (plugin rechecked on apply)"
-# Later steps run the curl image again.
+# Later steps run the curl image again: re-add it now so TA's node delay and
+# the plugin pull elapse while the independent PVC check (WORKLOAD_IMAGE) runs.
 kubectl -n demo delete pod denied --wait=false >/dev/null
+CURL_READD_PREV_VER=""
+for _ in $(seq 1 20); do
+    ver="$(node_exec curl -s --max-time 2 --unix-socket /run/nri-image-policy/health.sock http://localhost/healthz | jq -r '.allowlist_version // empty' 2>/dev/null || true)"
+    if [[ "$ver" =~ ^[1-9][0-9]*$ ]]; then
+        CURL_READD_PREV_VER="$ver"
+        break
+    fi
+    sleep 0.5
+done
+[ -n "$CURL_READD_PREV_VER" ] || fail "could not read NRI plugin allowlist_version before re-adding curl"
 code="$(allowlist_set curl "$WORKDIR/add-curl.json")"
 [ "$code" = "204" ] || fail "signed allowlist re-add of curl: want HTTP 204, got $code"
+
+log "Dynamic provisioning (issue #210)"
+# kind's default class is local-path, the node cluster's shape: the provisioner's
+# hostPath helper runs in VAP-exempt local-path-storage. If the exemption
+# regresses, the helper is denied and this PVC stays Pending.
+kubectl apply -f - >/dev/null <<EOF
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: prov-check, namespace: demo}
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: {requests: {storage: 16Mi}}
+EOF
+# WORKLOAD_IMAGE, not the floor-excluded curl fixture: the pod must clear NRI image admission.
+python3 "$SCRIPT_DIR/pod-fixture.py" pvc prov-check demo "$WORKLOAD_IMAGE" -- \
+    sh -c 'echo c8s > /data/probe && sleep 3600' > "$WORKDIR/prov-check.yaml"
+kubectl apply -f "$WORKDIR/prov-check.yaml" >/dev/null
+kubectl -n demo wait --for=condition=Ready pod/prov-check --timeout=120s \
+    || fail "local-path PVC never bound — the provisioner's helper pod must admit in VAP-exempt local-path-storage (kubectl -n demo describe pvc prov-check)"
+[ "$(kubectl -n demo exec prov-check -- cat /data/probe)" = "c8s" ] \
+    || fail "read-back through the provisioned local-path volume failed"
+kubectl -n demo delete pod prov-check --wait=false >/dev/null
+kubectl -n demo delete pvc prov-check --wait=false >/dev/null
+pass "PVC on the default class dynamically provisioned and writable"
+
+# Wait for the plugin to apply the curl re-add before starting curl-based mesh
+# pods so kubelet never enters CreateContainerError backoff on them.
+curl_readd_applied=0
+for _ in $(seq 1 120); do
+    cur_ver="$(node_exec curl -s --max-time 2 --unix-socket /run/nri-image-policy/health.sock http://localhost/healthz | jq -r '.allowlist_version // 0' 2>/dev/null || echo 0)"
+    if [ "$cur_ver" -gt "$CURL_READD_PREV_VER" ] 2>/dev/null; then
+        curl_readd_applied=1
+        break
+    fi
+    sleep 0.5
+done
+[ "$curl_readd_applied" -eq 1 ] || fail "NRI plugin did not advance allowlist_version past $CURL_READD_PREV_VER after re-adding curl"
 
 log "Mesh"
 # Every pod of a covered namespace carries its own endpoint, and the pod's
@@ -723,6 +883,9 @@ POD_IP="$(kubectl -n demo get pod "$POD" -o jsonpath='{.status.podIP}')"
 [ -n "$POD_IP" ] || fail "could not resolve the workload pod IP"
 
 pod_fixture client it-mesh-client default sleep 1200 | kubectl apply -f - >/dev/null
+# Start the exempt-namespace client in parallel while it-mesh-client waits on
+# the curl allowlist update and mesh init.
+pod_fixture client it-mesh-excl kube-system sleep 600 | kubectl apply -f - >/dev/null
 kubectl wait --for=condition=Ready pod/it-mesh-client --timeout=180s || fail "mesh client pod not Ready"
 pass "a second member pod became Ready behind its own endpoint"
 
@@ -738,14 +901,13 @@ resolved="$(kubectl -n demo exec "$POD" -c app -- timeout 15 nslookup kubernetes
 $resolved"
 echo "$resolved" | grep -q "$KUBERNETES_IP" \
     || fail "member pod's resolver answered without the kubernetes ClusterIP $KUBERNETES_IP: $resolved"
-if kubectl -n demo exec "$POD" -c app -- timeout 8 nslookup example.com 192.0.2.53 >/dev/null 2>&1; then
+if kubectl -n demo exec "$POD" -c app -- timeout 5 nslookup example.com 192.0.2.53 >/dev/null 2>&1; then
     fail "member pod reached an unnamed resolver on UDP/53; the exception names the cluster DNS server only"
 fi
 pass "member pod resolves through the named resolver and no other"
 
 # A pod of an exempt namespace is not a member: its plaintext dial reaches the
 # member's inbound listener, which refuses it for want of an armTLS peer.
-pod_fixture client it-mesh-excl kube-system sleep 600 | kubectl apply -f - >/dev/null
 kubectl wait --for=condition=Ready pod/it-mesh-excl -n kube-system --timeout=120s \
     || fail "exempt-namespace client pod not Ready"
 out="$(kubectl exec -n kube-system it-mesh-excl -- sh -c "curl -s -o /dev/null -w '%{http_code}' --max-time 8 http://$POD_IP:8080/; echo rc=\$?" || true)"
@@ -756,44 +918,31 @@ pass "plaintext dial from a non-member pod never reaches the workload ($out)"
 log "Route publication"
 # E4: route publication is off by default, so /.well-known/c8s/routes is 404;
 # "Routing by the route manifest" checks it with router.routePublication on.
-# publication prints the status of one front-door GET of the path and leaves
-# the status, Cache-Control and base64 body in routes-pub.txt. It runs in an
-# exempt namespace: a member pod's egress is carried over armTLS, which the
-# front door does not speak.
-kubectl -n kube-system delete configmap it-mesh-ca --ignore-not-found >/dev/null
-kubectl -n kube-system create configmap it-mesh-ca --from-file=ca.pem="$WORKDIR/ta-mesh-ca.pem"
-publication() {
-    kubectl -n kube-system delete pod it-routes-pub --ignore-not-found >/dev/null 2>&1 || true
-    python3 "$CLUSTER_HARNESS_DIR/pod-fixture.py" front-door it-routes-pub kube-system "$CURL_IMAGE" \
-        --ca-configmap it-mesh-ca -- sh -c \
-        "curl -sS --cacert /ca/ca.pem -D /tmp/h -o /tmp/b -w '%{http_code}\n' https://c8s-router.$ROUTER_NS.svc/.well-known/c8s/routes; grep -i '^cache-control:' /tmp/h | tr -d '\r'; echo; base64 -w0 /tmp/b" \
-        | kubectl apply -f - >/dev/null
-    kubectl -n kube-system wait --for=jsonpath='{.status.phase}'=Succeeded pod/it-routes-pub --timeout=120s >/dev/null \
-        || fail "route publication request failed"
-    kubectl -n kube-system logs it-routes-pub > "$WORKDIR/routes-pub.txt" || fail "could not read the it-routes-pub logs"
-    kubectl -n kube-system delete pod it-routes-pub --ignore-not-found >/dev/null 2>&1 || true
-    head -n1 "$WORKDIR/routes-pub.txt"
-}
-code="$(publication)"
-[ "$code" = "404" ] || fail "route publication off: want HTTP 404, got $code"
-pass "route publication off by default: /.well-known/c8s/routes is 404"
-
-log "router front door"
-# The front-door client verifies the router against the mesh CA, read from
-# TA: the router's pod is a mesh member, and a member admits no exec. Over
-# plain curl like every other TA read here — in-process verification cannot
-# pass this lane's synthetic evidence (see the header).
+# Both front-door checks run in an exempt namespace against the TA mesh CA
+# ConfigMap: a member pod's egress is carried over armTLS, which nginx does not
+# speak. Launch both read-only probes together to overlap pod startup.
 curl -sSk "$(ta_url)/ca" > "$WORKDIR/mesh-ca.pem" \
     || fail "could not read the mesh CA from TA"
 grep -q "BEGIN CERTIFICATE" "$WORKDIR/mesh-ca.pem" || fail "the mesh CA read from TA is not a certificate"
 kubectl -n kube-system delete configmap it-mesh-ca --ignore-not-found >/dev/null
-kubectl -n kube-system create configmap it-mesh-ca --from-file=ca.pem="$WORKDIR/mesh-ca.pem"
-# The front door answers plain TLS, so its client must not be a member: a
-# member's dial is captured into armTLS, which nginx does not speak. An exempt
-# namespace is the in-cluster stand-in for the external clients it serves.
+kubectl -n kube-system create configmap it-mesh-ca --from-file=ca.pem="$WORKDIR/mesh-ca.pem" >/dev/null
+kubectl -n kube-system delete pod it-routes-pub it-curl-healthz --ignore-not-found >/dev/null 2>&1 || true
+python3 "$CLUSTER_HARNESS_DIR/pod-fixture.py" front-door it-routes-pub kube-system "$CURL_IMAGE" \
+    --ca-configmap it-mesh-ca -- sh -c \
+    "curl -sS --cacert /ca/ca.pem -D /tmp/h -o /tmp/b -w '%{http_code}\n' https://c8s-router.$ROUTER_NS.svc/.well-known/c8s/routes; grep -i '^cache-control:' /tmp/h | tr -d '\r'; echo; base64 -w0 /tmp/b" \
+    | kubectl apply -f - >/dev/null
 front_door_pod it-curl-healthz kube-system it-mesh-ca "https://c8s-router.$ROUTER_NS.svc/healthz" \
     > "$WORKDIR/curl-healthz.yaml"
-kubectl apply -f "$WORKDIR/curl-healthz.yaml"
+kubectl apply -f "$WORKDIR/curl-healthz.yaml" >/dev/null
+kubectl -n kube-system wait --for=jsonpath='{.status.phase}'=Succeeded pod/it-routes-pub --timeout=120s >/dev/null \
+    || fail "route publication request failed"
+kubectl -n kube-system logs it-routes-pub > "$WORKDIR/routes-pub.txt" || fail "could not read the it-routes-pub logs"
+kubectl -n kube-system delete pod it-routes-pub --wait=false --ignore-not-found >/dev/null 2>&1 || true
+code="$(head -n1 "$WORKDIR/routes-pub.txt")"
+[ "$code" = "404" ] || fail "route publication off: want HTTP 404, got $code"
+pass "route publication off by default: /.well-known/c8s/routes is 404"
+
+log "router front door"
 kubectl -n kube-system wait --for=jsonpath='{.status.phase}'=Succeeded pod/it-curl-healthz --timeout=120s \
     || fail "front-door healthz request failed"
 [ "$(kubectl -n kube-system logs it-curl-healthz)" = "ok" ] || fail "front-door /healthz did not return ok"
@@ -821,11 +970,29 @@ TMPL_ANNOTATION="$(kubectl -n adopted get deploy web -o jsonpath='{.spec.templat
 # what keeps the leaf readable. Only a stamped template may carry these.
 kubectl -n adopted patch deploy web --type merge -p '{"spec":{"template":{"metadata":{"annotations":{"confidential.ai/c8s-get-cert-run-as-user":"101","confidential.ai/c8s-get-cert-run-as-group":"101"}}}}}' \
     || fail "could not annotate the adopted template"
+
+# Store the manifest the install wrote while deploy/web rolls out so the
+# upgraded router polls and applies it before the front-door check runs.
+# Its backend names the allowlist entry install wrote for the adopted workload,
+# which is the name TA stamps on that pod's leaf and the router requires.
+python3 - "$WORKDIR/routes-install.json" > "$WORKDIR/routes-web.json" <<'PY' || fail "the install's route manifest does not name the adopted workload"
+import json, sys
+m = json.load(open(sys.argv[1]))
+m["revision"] += 1
+for host in m["hosts"].values():
+    backend = host["routes"][0]["backend"]
+    assert backend["workload"] == "web", backend
+print(json.dumps(m))
+PY
+code="$(ta_write PUT /routes "$WORKDIR/routes-web.json")"
+[ "$code" = "204" ] || fail "route manifest naming the adopted workload: want HTTP 204, got $code"
+
 kubectl -n adopted rollout status deploy/web --timeout=300s || fail "adopted workload never rolled out"
 pass "install adopted a running workload (template stamped, rollout injected)"
 
 # The status mirror aggregates a user-declared ConfidentialWorkload CR over
-# the cw-labeled pods (kubectl get cwl).
+# the cw-labeled pods (kubectl get cwl). Create it after rollout so its initial
+# reconcile observes the ready pod instead of waiting for periodic resync.
 cat > "$WORKDIR/cw.yaml" <<'EOF'
 apiVersion: confidential.ai/v1alpha2
 kind: ConfidentialWorkload
@@ -839,35 +1006,19 @@ spec:
 EOF
 kubectl apply -f "$WORKDIR/cw.yaml"
 SUMMARY=""
-for _ in $(seq 1 30); do
+for _ in $(seq 1 120); do
     SUMMARY="$(kubectl -n adopted get cwl web -o jsonpath='{.status.attestationSummary.total}/{.status.attestationSummary.attested}' 2>/dev/null || true)"
     [ "$SUMMARY" = "1/1" ] && break
-    sleep 2
+    sleep 0.5
 done
 [ "$SUMMARY" = "1/1" ] || fail "status mirror never reported the adopted workload (got: $SUMMARY)"
 pass "status mirror reports the adopted workload (attestationSummary 1/1)"
-
-# Store the manifest the install wrote, at the next revision: its backend
-# names the allowlist entry install wrote for the adopted workload, which is
-# the name TA stamps on that pod's leaf and the router requires of a
-# workload backend.
-python3 - "$WORKDIR/routes-install.json" > "$WORKDIR/routes-web.json" <<'PY' || fail "the install's route manifest does not name the adopted workload"
-import json, sys
-m = json.load(open(sys.argv[1]))
-m["revision"] += 1
-for host in m["hosts"].values():
-    backend = host["routes"][0]["backend"]
-    assert backend["workload"] == "web", backend
-print(json.dumps(m))
-PY
-code="$(ta_write PUT /routes "$WORKDIR/routes-web.json")"
-[ "$code" = "204" ] || fail "route manifest naming the adopted workload: want HTTP 204, got $code"
 
 # The front door routes its catch-all to the adopted workload, which the
 # routing sidecar reaches as a mesh client of that workload. The router polls
 # the manifest, so the request repeats until it applies.
 BODY=""
-for _ in $(seq 1 10); do
+for _ in $(seq 1 40); do
     kubectl -n kube-system delete pod it-curl-root --ignore-not-found >/dev/null 2>&1 || true
     front_door_pod it-curl-root kube-system it-mesh-ca "https://c8s-router.$ROUTER_NS.svc/" \
         > "$WORKDIR/curl-root.yaml"
@@ -880,7 +1031,7 @@ for _ in $(seq 1 10); do
     case "$BODY" in
         *"Welcome to nginx"*) break ;;
     esac
-    sleep 2
+    sleep 0.5
 done
 case "$BODY" in
     *"Welcome to nginx"*) ;;

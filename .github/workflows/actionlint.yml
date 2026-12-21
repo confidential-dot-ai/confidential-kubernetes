@@ -19,125 +19,188 @@ jobs:
   lint:
     name: Lint workflows
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+      # Reads the queue's pass records.
+      actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - name: Test pin manifest utility
-        run: bash .github/scripts/tests/test-pin-manifest.sh
+      - id: changes
+        uses: ./.github/actions/relevant-changes
+        with:
+          filters: |
+            relevant:
+              - ".github/**"
+              - "charts/**"
+              # Fixtures read by release/pin script tests under .github/scripts/tests/.
+              - "CHANGELOG.md"
+              - "images/node-guest/worker/mkosi.sync"
+              - "cmd/ta-kata/Dockerfile"
+              - "test/e2e/**"
+              - "test/conformance/**"
 
-      - name: Test the release tag resolver
-        run: bash .github/scripts/tests/test-release-pin.sh
+      - id: passed
+        if: steps.changes.outputs.relevant == 'true'
+        uses: ./.github/actions/queue-passed
+        with:
+          prefix: actionlint-passed
 
-      - name: Test the release CLI build
-        run: bash .github/scripts/tests/test-release-cli.sh
-
-      - name: Test the release allowlist seed render
-        run: bash .github/scripts/tests/test-release-seeds.sh
-
-      - name: Test the release guest statement
-        run: bash .github/scripts/tests/test-release-guests.sh
-
-      - name: Test the changelog roll
-        run: bash .github/scripts/tests/test-prepare-release.sh
-
-      - name: Test the release decision
-        run: bash .github/scripts/tests/test-calculate-release-version.sh
-
-      - name: Test the confos mkosi pin reader
-        run: bash .github/scripts/tests/test-confos-mkosi-pin.sh
-
-      - name: Test the ghcr digest resolver
-        run: bash .github/scripts/tests/test-ghcr-digest.sh
-
-      - name: Test the merge queue pass lookup
-        run: bash .github/scripts/tests/test-queue-passed.sh
-
-      - name: Test the chart attestation-api digest copy
-        run: bash .github/scripts/tests/test-chart-attestation-api-digest.sh
-
-      - name: Test the chart's third-party image pins
-        run: bash .github/scripts/tests/test-chart-image-pins.sh
-
-      - name: Test the confidential-inference compatibility judge
-        run: bash .github/scripts/tests/test-confidential-inference-compat.sh
-
-      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+      - if: steps.changes.outputs.relevant == 'true' && steps.passed.outputs.passed != 'true'
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
           version: v3.14.4
 
-      - name: Lint and render the cloud chart
-        env:
-          CHART_DIR: charts/cloud
-        run: .github/scripts/chart-verify.sh
+      # Auto-discover and run all standalone workflow/chart/e2e-lib tests in
+      # parallel (4 workers). test-ta-guest-image-invariants.sh requires a
+      # confos checkout and runs in node-guest-image-lint.yml.
+      - name: Run workflow script and chart tests
+        if: steps.changes.outputs.relevant == 'true' && steps.passed.outputs.passed != 'true'
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
 
-      - name: Test the release chart's digest stamp
-        run: bash .github/scripts/tests/test-chart-stamp.sh
+          names=()
+          kinds=()
+          targets=()
+          for script in .github/scripts/tests/test-*.sh; do
+            base=$(basename "$script")
+            [ "$base" = test-ta-guest-image-invariants.sh ] && continue
+            names+=("$base")
+            kinds+=(bash)
+            targets+=("$script")
+          done
+          for script in .github/scripts/tests/test_*.py; do
+            names+=("$(basename "$script")")
+            kinds+=(python)
+            targets+=("$script")
+          done
+          names+=("chart-verify.sh" "test/e2e/lib-test.sh")
+          kinds+=(chart-verify bash)
+          targets+=(".github/scripts/chart-verify.sh" "test/e2e/lib-test.sh")
+          [ "${#names[@]}" -gt 0 ] || { echo "::error::no workflow script tests discovered"; exit 1; }
 
-      - name: Test in-place update classification
-        run: python3 -B .github/scripts/tests/test_in_place_update.py
+          run_test() {
+            local kind="$1" target="$2"
+            case "$kind" in
+              bash) bash "$target" </dev/null ;;
+              python) python3 -B "$target" </dev/null ;;
+              chart-verify) CHART_DIR=charts/cloud "$target" </dev/null ;;
+              *) echo "unknown test kind: $kind" >&2; return 2 ;;
+            esac
+          }
 
-      - name: Test repro-gate change classification
-        run: bash .github/scripts/tests/test-repro-gate-changes.sh
+          logdir=$(mktemp -d)
+          trap 'rm -rf "$logdir"' EXIT
+          running=0
+          max_jobs=4
+          for i in "${!names[@]}"; do
+            kind="${kinds[$i]}"
+            target="${targets[$i]}"
+            (
+              rc=0
+              run_test "$kind" "$target" || rc=$?
+              printf '%s\n' "$rc" >"$logdir/$i.rc"
+              exit "$rc"
+            ) >"$logdir/$i.log" 2>&1 &
+            running=$((running + 1))
+            if [ "$running" -ge "$max_jobs" ]; then
+              wait -n || true
+              running=$((running - 1))
+            fi
+          done
+          wait || true
 
-      - name: Test the pin-watch PR opener
-        run: bash .github/scripts/tests/test-pin-watch-pr.sh
+          failed=""
+          for i in "${!names[@]}"; do
+            name="${names[$i]}"
+            rc=$(cat "$logdir/$i.rc" 2>/dev/null || echo 1)
+            echo "::group::$name"
+            cat "$logdir/$i.log"
+            echo "::endgroup::"
+            if [ "$rc" != 0 ]; then
+              failed="$failed $name"
+            fi
+          done
+          [ -z "$failed" ] || { echo "::error::failed tests:$failed"; exit 1; }
+          echo "All ${#names[@]} workflow script and chart tests passed"
 
-      - name: Test the one-command image publisher
-        run: bash .github/scripts/tests/test-publish-ref-images.sh
+      # Seed on main pushes even when queue-passed skips validation so version
+      # bumps populate the archive cache on normal merge-queue merges.
+      - name: Restore actionlint archive
+        id: actionlint-cache
+        if: (steps.changes.outputs.relevant == 'true' && steps.passed.outputs.passed != 'true') || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/c8s-tools/actionlint-archive
+          key: actionlint-archive-1.7.12-${{ runner.os }}-${{ runner.arch }}
 
       - name: Install actionlint (checksum-pinned)
+        if: (steps.changes.outputs.relevant == 'true' && steps.passed.outputs.passed != 'true') || (github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.actionlint-cache.outputs.cache-hit != 'true')
         env:
+          VERSION: 1.7.12
           # SHA256 from the v1.7.12 release's checksums.txt (linux_amd64).
           SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
         run: |
           set -euo pipefail
-          .github/scripts/fetch-release.sh rhysd/actionlint v1.7.12 actionlint_1.7.12_linux_amd64.tar.gz actionlint.tar.gz
-          echo "$SHA256  actionlint.tar.gz" | sha256sum -c -
-          tar xzf actionlint.tar.gz actionlint
+          archive="$HOME/.cache/c8s-tools/actionlint-archive/actionlint_${VERSION}_linux_amd64.tar.gz"
+          if ! echo "$SHA256  $archive" | sha256sum -c - >/dev/null 2>&1; then
+            tmp="$RUNNER_TEMP/actionlint_${VERSION}_linux_amd64.tar.gz"
+            .github/scripts/fetch-release.sh rhysd/actionlint "v$VERSION" "actionlint_${VERSION}_linux_amd64.tar.gz" "$tmp"
+            echo "$SHA256  $tmp" | sha256sum -c -
+            mkdir -p "$(dirname "$archive")"
+            mv -f "$tmp" "$archive"
+          fi
+          echo "$SHA256  $archive" | sha256sum -c -
+          tar xzf "$archive" -C "$RUNNER_TEMP" actionlint
+
+      - name: Save actionlint archive
+        if: steps.actionlint-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' && ((steps.changes.outputs.relevant == 'true' && steps.passed.outputs.passed != 'true') || github.event_name == 'push')
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/c8s-tools/actionlint-archive
+          key: ${{ steps.actionlint-cache.outputs.cache-primary-key }}
 
       - name: Lint workflows
+        if: steps.changes.outputs.relevant == 'true' && steps.passed.outputs.passed != 'true'
         # Ignores the findings that pre-exist on origin/main so only new ones
-        # fail the gate: docker.yml's word-wise read (SC2013) and grype.yml's
-        # unquoted expansion (SC2086).
+        # fail the gate: docker.yml's word-wise read (SC2013) and existing
+        # unquoted expansions (SC2086).
         run: |
           set -euo pipefail
-          ./actionlint \
+          "$RUNNER_TEMP/actionlint" \
             -ignore 'SC2013' \
             -ignore 'SC2086'
 
       - name: Shellcheck scripts
+        if: steps.changes.outputs.relevant == 'true' && steps.passed.outputs.passed != 'true'
         run: |
+          set -euo pipefail
           shellcheck \
-            .github/scripts/calculate-release-version.sh \
-            .github/scripts/pin-manifest.sh \
-            .github/scripts/release-pin.sh \
-            .github/scripts/confos-mkosi-pin.sh \
-            .github/scripts/ghcr-digest.sh \
-            .github/scripts/queue-passed.sh \
-            .github/scripts/chart-attestation-api-digest.sh \
+            .github/scripts/*.sh \
             .github/scripts/repro-gate-changes \
-            .github/scripts/build-gate-images.sh \
-            .github/scripts/tests/test-pin-manifest.sh \
-            .github/scripts/tests/test-queue-passed.sh \
-            .github/scripts/tests/test-release-pin.sh \
-            .github/scripts/tests/test-confos-mkosi-pin.sh \
-            .github/scripts/tests/test-ghcr-digest.sh \
-            .github/scripts/tests/test-chart-attestation-api-digest.sh \
-            .github/scripts/chart-image-pins.sh \
-            .github/scripts/tests/test-chart-image-pins.sh \
-            .github/scripts/chart-stamp.sh \
-            .github/scripts/tests/test-chart-stamp.sh \
-            .github/scripts/tests/test-repro-gate-changes.sh \
-            .github/scripts/pin-watch-pr.sh \
-            .github/scripts/tests/test-pin-watch-pr.sh \
-            .github/scripts/publish-ref-images.sh \
-            .github/scripts/tests/test-publish-ref-images.sh \
-            .github/scripts/confidential-inference-compat.sh \
-            .github/scripts/tests/test-confidential-inference-compat.sh \
-            .github/scripts/release-seeds.sh \
-            .github/scripts/tests/test-release-seeds.sh \
-            .github/scripts/release-guests.sh \
-            .github/scripts/tests/test-release-guests.sh \
-            .github/scripts/prepare-release.sh \
-            .github/scripts/tests/test-prepare-release.sh \
-            .github/scripts/tests/test-calculate-release-version.sh
+            .github/scripts/tests/test-*.sh
+          shellcheck -x -P SCRIPTDIR \
+            test/e2e/lib.sh \
+            test/e2e/lib-test.sh \
+            test/conformance/run.sh \
+            test/conformance/backends/*.sh
+
+      - name: Record the change as passed
+        if: github.event_name == 'merge_group' && steps.changes.outputs.relevant == 'true' && steps.passed.outputs.record != '' && steps.passed.outputs.passed != 'true'
+        env:
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: echo "$RUN_URL" >queue-passed.txt
+
+      - name: Upload the pass record
+        if: github.event_name == 'merge_group' && steps.changes.outputs.relevant == 'true' && steps.passed.outputs.record != '' && steps.passed.outputs.passed != 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.passed.outputs.record }}
+          path: queue-passed.txt
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true

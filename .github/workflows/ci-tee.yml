@@ -43,9 +43,14 @@ jobs:
           sudo apt-get update -qq
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends make gcc libc6-dev curl ca-certificates
       - uses: ./.github/actions/setup-go-c8s
+        with:
+          build-cache: gate
       - name: Check formatting
         run: make fmt
       - name: Install controller-gen
+        env:
+          CGO_ENABLED: "0"
+          GOFLAGS: -trimpath
         run: make install-controller-gen
       - name: Check chart CRDs
         run: make check-crd-chart
@@ -63,6 +68,9 @@ jobs:
           echo "$RUNNER_TEMP/golangci-lint" >>"$GITHUB_PATH"
       - name: golangci-lint
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        env:
+          CGO_ENABLED: "0"
+          GOFLAGS: -trimpath
         with:
           install-mode: none
 
@@ -148,17 +156,25 @@ jobs:
           set -euo pipefail
           sudo apt-get update -qq
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
-            make gcc libc6-dev curl ca-certificates cryptsetup-bin e2fsprogs nftables python3
+            make gcc libc6-dev curl ca-certificates cryptsetup-bin e2fsprogs erofs-utils iptables nftables python3
       - name: Keep temporary files in the work folder
         run: echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
       - uses: ./.github/actions/setup-go-c8s
+        with:
+          build-cache: gate
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
           version: v3.14.4
       - name: Measure coverage
+        env:
+          CGO_ENABLED: "0"
+          GOFLAGS: -trimpath
         run: ./scripts/coverage-gate.sh run head.out
       - name: Measure kernel verity coverage
         if: ${{ !cancelled() }}
+        env:
+          CGO_ENABLED: "0"
+          GOFLAGS: -trimpath
         run: ./scripts/coverage-gate.sh kernel head.out
       - name: Report total coverage
         run: ./scripts/coverage-gate.sh total head.out
