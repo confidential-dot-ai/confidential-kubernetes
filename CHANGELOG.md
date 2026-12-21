@@ -10,6 +10,12 @@ changes from the commit history between their tags.
 ## [Unreleased]
 
 ### Fixed
+- The router front door accepts clients that offer only P-256 or P-384 for
+  key exchange. Since 0.144.0 it offered X25519MLKEM768 and X25519 alone, so
+  such a client's handshake failed with a `handshake_failure` alert. It still
+  picks X25519MLKEM768 whenever the client supports it. On a cluster of
+  workers the fix reaches the router with the worker image, which carries the
+  router's nginx configuration.
 - A Trust Authority replica whose last store read failed, or that has no store
   credential yet, says so under `serving` in `c8s ta ha status`. Before,
   `serving` was empty while the replica refused issuance, policy reads and

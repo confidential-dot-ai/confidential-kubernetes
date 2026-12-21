@@ -121,6 +121,36 @@ func TestRouterNginxProxyProtocol(t *testing.T) {
 		router.assertBackendNeverSaw(t, "headerless")
 	})
 
+	t.Run("the front door prefers the hybrid group and accepts NIST-only clients", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			version uint16
+			offered []tls.CurveID
+			want    tls.CurveID
+		}{
+			{"default client", tls.VersionTLS13, nil, tls.X25519MLKEM768},
+			{"no hybrid", tls.VersionTLS13, []tls.CurveID{tls.X25519, tls.CurveP256}, tls.X25519},
+			{"P-256 only", tls.VersionTLS13, []tls.CurveID{tls.CurveP256}, tls.CurveP256},
+			{"P-384 only", tls.VersionTLS13, []tls.CurveID{tls.CurveP384}, tls.CurveP384},
+			{"P-256 only over TLS 1.2", tls.VersionTLS12, []tls.CurveID{tls.CurveP256}, tls.CurveP256},
+		} {
+			cfg := router.tls.Clone()
+			cfg.MinVersion, cfg.MaxVersion = tc.version, tc.version
+			cfg.CurvePreferences = tc.offered
+			conn, err := net.DialTimeout("tcp", netip.AddrPortFrom(viaOther, 8443).String(), 5*time.Second)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tlsConn := tls.Client(conn, cfg)
+			err = tlsConn.Handshake()
+			got := tlsConn.ConnectionState().CurveID
+			_ = tlsConn.Close()
+			if err != nil || got != tc.want {
+				t.Errorf("%s: handshake = %v, %v, want %v", tc.name, got, err, tc.want)
+			}
+		}
+	})
+
 	t.Run("responses name no nginx version", func(t *testing.T) {
 		for port, path := range map[uint16]string{8443: "/echo", 8080: "/"} {
 			if resp := router.get(t, viaOther, port, nil, path, ""); resp.err != nil || resp.server != "nginx" {
