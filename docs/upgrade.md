@@ -315,7 +315,9 @@ so its counter started from the seed again. Repeat step 3 until `list` passes
 the highest number from step 2. A node that stays higher takes nothing until its
 plugin restarts: restart containerd there, one node at a time, having published
 every entry its pods need, since on that first pull the plugin kills what the
-new document does not admit. A measured worker has no shell for that, so
+new document does not admit. A pod that keeps running through the restart gets
+no secret and no mesh certificate renewal until it is recreated, so delete those
+pods afterwards. A measured worker has no shell for that, so
 relaunch its VM instead; it stages the new policy at boot. Repeat step 2 until
 every node reports a version at or above this one.
 

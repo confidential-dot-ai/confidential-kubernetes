@@ -9,6 +9,14 @@ changes from the commit history between their tags.
 
 ## [Unreleased]
 
+### Fixed
+- After a plugin restart, which a containerd restart causes, the node's
+  inventory refuses to report a pod that was already running, so that pod gets
+  no secret and no mesh certificate until it is recreated. The runtime lists
+  only containers that still exist and have not exited, so the restarted plugin
+  could report a smaller set than the pod ran and match an entry it should not
+  ([docs/secrets.md](docs/secrets.md#the-report-is-a-high-water-mark)).
+
 ## [0.144.0] - 2026-12-19
 
 ### Added

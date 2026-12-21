@@ -112,14 +112,17 @@ Y* ([armtls.md](armtls.md#matched-workload)).
   allowlist write and this node pulling it gets its identity once the retry
   passes. Killing a running container the applied allowlist no longer admits is
   not such a refusal: the pod loses the container, not its identity.
-- **A plugin restart empties the inventory, and the startup check refills it.**
-  NRI replays the full container list whenever the plugin connects, whatever the
-  kill knob says. Until it completes, a callback gets a 404 or an empty set,
-  which the TA refuses; a partial set still issues a membership-only leaf. The same
+- **A plugin restart ends issuance for every pod already running.** The
+  inventory is process memory, and containerd replays only the containers that
+  still exist and have not exited, so the restarted plugin cannot rebuild a
+  running sandbox's history. A callback for any sandbox the replay lists gets an
+  error, which the TA refuses, until the pod is deleted and its replacement
+  starts under the new process. The startup check still records each listed
+  container for the plugin's own checks, whatever the kill knob says. The same
   replay takes each running member pod back under the mesh gate: the gate proves
   the namespace the runtime reports is the sandbox's own, verifies the ruleset
   live in it, and re-checks each listed container; a pod any of that fails for is
-  refused for its life, and a member's renewal otherwise survives the restart.
+  refused for its life.
 
 ## Corner 5 — the inventory is not control-plane-redirectable, at either end
 
