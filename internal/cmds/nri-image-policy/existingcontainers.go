@@ -34,7 +34,7 @@ func (p *plugin) Synchronize(ctx context.Context, pods []*api.PodSandbox, ctrs [
 	// deferred: sandbox existence needs no allowlist.
 	if p.inventory != nil {
 		for _, pod := range pods {
-			p.inventory.recordSandbox(pod.GetId())
+			p.inventory.adoptSandbox(pod.GetId())
 		}
 		p.inventory.awaitRecovery()
 	}
