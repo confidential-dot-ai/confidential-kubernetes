@@ -9,7 +9,7 @@
 #      --dry-run` before boot, because volume devices must be attached at VM
 #      creation — there is no disk hotplug on the metal node kernels).
 #   2. Allowlist the reader busybox invocation as a WORKLOAD entry (digest +
-#      exact argv + secrets grant), run it, and curl its served secret back out
+#      exact argv and env + secrets grant), run it, and curl its served secret back out
 #      of the immutable volume.
 #   3. Prove argv enforcement: the reader's pod with a different argv is denied.
 #   4. Allowlist the writer invocation, run it, and curl its served file out of
@@ -17,8 +17,8 @@
 #      marker, and read both back to prove the first write reached the
 #      ciphertext device, not a pod-local fs.
 #
-# Needs kubectl pointed at a cluster with C8s installed with --volumes, `c8s`
-# and `crane` on PATH, the volume devices already attached to E2E_VOL_NODE
+# Needs kubectl pointed at a cluster with C8s installed with --volumes, `c8s`,
+# `crane` and `jq` on PATH, the volume devices already attached to E2E_VOL_NODE
 # (serials c8s-vol-<name>), and:
 #   C8S_TA_URL         the cluster's TA, as its launch names it
 #   C8S_TA_PIN         the pin document binding that TA to its configuration
@@ -147,6 +147,31 @@ digest=$(c8s allowlist inspect-image "$BUSYBOX" | awk '$1 == "digest:" { print $
 [ -n "$digest" ] || fail "no digest resolved for $BUSYBOX"
 image="$BUSYBOX@$digest"
 
+# A grant needs every variable pinned: the image's own, HOSTNAME (the pod sets
+# hostname to its entry's name) and the kubelet's for the API server's Service
+# (the pod turns service links off, so no other Service adds any).
+image_env=$(crane config "$image" | jq -c '[.config.Env // [] | .[] | capture("^(?<k>[^=]*)=(?<v>.*)$") | {(.k): .v}] | add // {}') \
+  || fail "could not read the environment of $image"
+api_ip=$(kubectl -n default get service kubernetes -o jsonpath='{.spec.clusterIP}')
+api_port=$(kubectl -n default get service kubernetes -o jsonpath='{.spec.ports[?(@.name=="https")].port}')
+[ -n "$api_ip" ] && [ -n "$api_port" ] || fail "could not read the API server's Service"
+
+# env_values <hostname> — the exact launch environment of a consumer pod.
+env_values() {
+  jq -nc --argjson image "$image_env" --arg host "$1" --arg ip "$api_ip" --arg port "$api_port" '
+    $image + {
+      HOSTNAME: $host,
+      KUBERNETES_SERVICE_HOST: $ip,
+      KUBERNETES_SERVICE_PORT: $port,
+      KUBERNETES_SERVICE_PORT_HTTPS: $port,
+      KUBERNETES_PORT: "tcp://\($ip):\($port)",
+      ("KUBERNETES_PORT_\($port)_TCP"): "tcp://\($ip):\($port)",
+      ("KUBERNETES_PORT_\($port)_TCP_ADDR"): $ip,
+      ("KUBERNETES_PORT_\($port)_TCP_PORT"): $port,
+      ("KUBERNETES_PORT_\($port)_TCP_PROTO"): "tcp"
+    }'
+}
+
 entry() {
   # $1 = entry name, $2 = argv script, $3 = granted secret path, $4 = volume name
   cat <<EOF
@@ -162,7 +187,8 @@ entry() {
         "args":    { "policy": "exact", "argv": ["$2"] },
         "mounts":  { "policy": "exact", "rules": [
           { "destination": "/mnt/c8s-data/c8s-volumes/$4", "kind": "data" }
-        ] }
+        ] },
+        "env":     { "policy": "exact", "values": $(env_values "$1") }
       }
     ],
     "secrets": { "policy": "allow", "read": ["$3"] }
@@ -187,6 +213,8 @@ consumer_pod() {
   },
   "spec": {
     "nodeSelector": { "kubernetes.io/hostname": "$E2E_VOL_NODE" },
+    "hostname": "$2",
+    "enableServiceLinks": false,
     "restartPolicy": "Never",
     "automountServiceAccountToken": false,
     "securityContext": {
