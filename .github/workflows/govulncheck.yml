@@ -20,53 +20,103 @@ permissions:
   contents: read
 
 jobs:
-    changes:
-      name: Relevant changes
-      runs-on: ubuntu-latest
-      permissions:
-        contents: read
-        pull-requests: read
-      outputs:
-        relevant: ${{ steps.changes.outputs.relevant }}
-      steps:
-        - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-          with:
-            persist-credentials: false
-        - id: changes
-          uses: ./.github/actions/relevant-changes
-          with:
-            filters: |
-              relevant:
-                - ".github/actions/relevant-changes/**"
-                - "**.go"
-                - "go.mod"
-                - "go.sum"
-                - "go.work"
-                - "go.work.sum"
-                - ".github/workflows/govulncheck.yml"
+  result:
+    name: govulncheck result
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+      # Reads the queue's pass records.
+      actions: read
+    env:
+      GOVULNCHECK_VERSION: v1.11.0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-    govulncheck_job:
-      runs-on: ubuntu-latest
-      name: Run govulncheck
-      needs: changes
-      if: needs.changes.outputs.relevant == 'true'
-      steps:
-        - uses: golang/govulncheck-action@032d45514ae346b1db93c04b0c90b841c370344f # v1.1.0
-          with:
-             go-version-file: 'go.mod'
-             go-package: ./...
+      - id: changes
+        uses: ./.github/actions/relevant-changes
+        with:
+          filters: |
+            relevant:
+              - ".github/actions/relevant-changes/**"
+              - "**.go"
+              - "**/go.mod"
+              - "**/go.sum"
+              - "go.work"
+              - "go.work.sum"
+              - ".github/workflows/govulncheck.yml"
 
-    result:
-      name: govulncheck result
-      runs-on: ubuntu-latest
-      needs: [changes, govulncheck_job]
-      if: always()
-      steps:
-        # A job skipped by a failed dependency also reports skipped, so the changes job is read on its own.
-        - name: Require every job to have succeeded or skipped
-          if: needs.changes.result != 'success' || contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
-          env:
-            RESULTS: ${{ toJSON(needs) }}
-          run: |
-            echo "$RESULTS"
-            exit 1
+      # Advisories arrive daily, so a queue pass counts on its UTC day only.
+      - id: passed
+        if: steps.changes.outputs.relevant == 'true'
+        uses: ./.github/actions/queue-passed
+        with:
+          prefix: govulncheck-passed
+          daily: "true"
+
+      # govulncheck type-checks source without compiling object files, so
+      # restoring a build cache costs more time than the scan itself. Also run
+      # on main pushes so version bumps seed the binary cache even when
+      # queue-passed skips the scan.
+      - if: (steps.changes.outputs.relevant == 'true' && steps.passed.outputs.passed != 'true') || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+        uses: ./.github/actions/setup-go-c8s
+        with:
+          build-cache: none
+
+      - name: Resolve Go version
+        id: go-version
+        if: (steps.changes.outputs.relevant == 'true' && steps.passed.outputs.passed != 'true') || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+        run: echo "version=$(go env GOVERSION)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore govulncheck binary
+        id: govulncheck-cache
+        if: (steps.changes.outputs.relevant == 'true' && steps.passed.outputs.passed != 'true') || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/c8s-tools/govulncheck
+          key: govulncheck-${{ env.GOVULNCHECK_VERSION }}-${{ steps.go-version.outputs.version }}-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Install govulncheck
+        if: steps.govulncheck-cache.outputs.cache-hit != 'true' && ((steps.changes.outputs.relevant == 'true' && steps.passed.outputs.passed != 'true') || (github.event_name == 'push' && github.ref == 'refs/heads/main'))
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.cache/c8s-tools/govulncheck"
+          CGO_ENABLED=0 GOBIN="$HOME/.cache/c8s-tools/govulncheck" \
+            go install "golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}"
+
+      # Only main saves the tool binary so PR branches never leak cache entries.
+      - name: Save govulncheck binary
+        if: steps.govulncheck-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' && ((steps.changes.outputs.relevant == 'true' && steps.passed.outputs.passed != 'true') || github.event_name == 'push')
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/c8s-tools/govulncheck
+          key: ${{ steps.govulncheck-cache.outputs.cache-primary-key }}
+
+      # `work` covers every module in go.work in one pass; ./... stops at the root module.
+      - name: Run govulncheck
+        if: steps.changes.outputs.relevant == 'true' && steps.passed.outputs.passed != 'true'
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          set -euo pipefail
+          bin="$HOME/.cache/c8s-tools/govulncheck/govulncheck"
+          "$bin" -version
+          "$bin" work
+
+      - name: Record the change as passed
+        if: github.event_name == 'merge_group' && steps.changes.outputs.relevant == 'true' && steps.passed.outputs.record != '' && steps.passed.outputs.passed != 'true'
+        env:
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: echo "$RUN_URL" >queue-passed.txt
+
+      - name: Upload the pass record
+        if: github.event_name == 'merge_group' && steps.changes.outputs.relevant == 'true' && steps.passed.outputs.record != '' && steps.passed.outputs.passed != 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.passed.outputs.record }}
+          path: queue-passed.txt
+          if-no-files-found: error
+          retention-days: 2
+          overwrite: true

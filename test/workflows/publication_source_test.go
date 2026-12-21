@@ -196,3 +196,186 @@ func TestComponentPublicationSourceGuard(t *testing.T) {
 		})
 	}
 }
+
+func TestSingleJobWorkflowsPreserveRequiredCheckNames(t *testing.T) {
+	cases := []struct {
+		file      string
+		jobID     string
+		checkName string
+	}{
+		{
+			file:      "grype.yml",
+			jobID:     "result",
+			checkName: "Scan for vulnerabilities result",
+		},
+		{
+			file:      "govulncheck.yml",
+			jobID:     "result",
+			checkName: "govulncheck result",
+		},
+		{
+			file:      "docs-install-parity.yml",
+			jobID:     "result",
+			checkName: "docs install parity result",
+		},
+		{
+			file:      "pin-hygiene.yml",
+			jobID:     "result",
+			checkName: "pin hygiene result",
+		},
+		{
+			file:      "actionlint.yml",
+			jobID:     "lint",
+			checkName: "Lint workflows",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.file, func(t *testing.T) {
+			var doc struct {
+				Jobs map[string]struct {
+					Name  string
+					Steps []workflowStep
+				}
+			}
+			readYAML(t, filepath.Join("../../.github/workflows", tc.file), &doc)
+			if len(doc.Jobs) != 1 {
+				t.Fatalf("%s has %d jobs, want 1", tc.file, len(doc.Jobs))
+			}
+			job, ok := doc.Jobs[tc.jobID]
+			if !ok {
+				t.Fatalf("%s missing job %q", tc.file, tc.jobID)
+			}
+			if job.Name != tc.checkName {
+				t.Fatalf("%s job %q name = %q, want %q", tc.file, tc.jobID, job.Name, tc.checkName)
+			}
+		})
+	}
+}
+
+func TestDockerTDXPublishingAndGrypeOverlapInvariants(t *testing.T) {
+	var doc struct {
+		Jobs map[string]struct {
+			RunsOn string `yaml:"runs-on"`
+			Steps  []workflowStep
+		}
+	}
+	readYAML(t, "../../.github/workflows/docker.yml", &doc)
+
+	images := doc.Jobs["images"]
+	if !strings.Contains(images.RunsOn, "'cloud-tdx'") || !strings.Contains(images.RunsOn, "merge_group") {
+		t.Fatalf("docker.yml images runs-on = %q, must keep cloud-tdx for publishing and hosted runner for merge_group", images.RunsOn)
+	}
+	var checkedTDX, overlappedGrype bool
+	for _, step := range images.Steps {
+		if strings.Contains(step.Run, "/dev/tdx_guest") {
+			checkedTDX = true
+		}
+		if strings.Contains(step.Run, "db update") && strings.Contains(step.Run, "make build-c8s") {
+			dbIdx := strings.Index(step.Run, "db update")
+			buildIdx := strings.Index(step.Run, "make build-c8s")
+			if dbIdx < buildIdx {
+				overlappedGrype = true
+			}
+		}
+	}
+	if !checkedTDX {
+		t.Fatal("docker.yml images must verify /dev/tdx_guest on publishing runs")
+	}
+	if !overlappedGrype {
+		t.Fatal("docker.yml images must start grype db update before make build-c8s")
+	}
+
+	changes := doc.Jobs["changes"]
+	var foundFilter, foundPassed bool
+	for _, step := range changes.Steps {
+		if step.ID == "filter" {
+			foundFilter = true
+			if !strings.Contains(step.If, "pull_request") {
+				t.Errorf("docker.yml filter step should skip on pull_request: if=%q", step.If)
+			}
+		}
+		if step.ID == "passed" {
+			foundPassed = true
+			if step.If != "github.event_name == 'merge_group'" {
+				t.Errorf("docker.yml queue-passed should run only on merge_group: if=%q", step.If)
+			}
+		}
+	}
+	if !foundFilter || !foundPassed {
+		t.Fatalf("docker.yml changes missing expected steps (filter=%v, passed=%v)", foundFilter, foundPassed)
+	}
+}
+
+func TestSemVerReleaseSingleImageJobInvariants(t *testing.T) {
+	var doc struct {
+		Jobs map[string]struct {
+			Strategy    yaml.Node
+			Environment struct {
+				Name string
+			}
+			Steps []workflowStep
+		}
+	}
+	readYAML(t, "../../.github/workflows/semver-tag.yml", &doc)
+
+	images := doc.Jobs["images"]
+	if !images.Strategy.IsZero() {
+		t.Fatal("semver-tag.yml images must run as one job without a matrix")
+	}
+	var imagesGateCache, cliGateCache, uploadedAllDigests, kataChecks bool
+	for _, step := range images.Steps {
+		if step.Uses == "./.github/actions/setup-go-c8s" && step.With["build-cache"] == "gate" {
+			imagesGateCache = true
+		}
+		if strings.HasPrefix(step.Uses, "actions/upload-artifact@") &&
+			step.With["name"] == "release-digest-all-${{ inputs.target-sha }}" &&
+			step.With["path"] == "release-digest/*.tsv" {
+			uploadedAllDigests = true
+		}
+		if strings.Contains(step.Run, "$image:load-check") && strings.Contains(step.Run, "@$kata_digest") {
+			kataChecks = true
+		}
+	}
+	for _, step := range doc.Jobs["cli"].Steps {
+		if step.Uses == "./.github/actions/setup-go-c8s" && step.With["build-cache"] == "gate" {
+			cliGateCache = true
+		}
+	}
+	if !imagesGateCache || !cliGateCache {
+		t.Fatalf("semver-tag.yml must use build-cache: gate in images (%v) and cli (%v)", imagesGateCache, cliGateCache)
+	}
+	if !uploadedAllDigests {
+		t.Fatal("semver-tag.yml images must upload release-digest-all-${{ inputs.target-sha }} containing release-digest/*.tsv")
+	}
+	if !kataChecks {
+		t.Fatal("semver-tag.yml images must load-check ta-kata before push and on the staged digest")
+	}
+	for _, job := range []string{"publish", "sign"} {
+		if doc.Jobs[job].Environment.Name != "release" {
+			t.Errorf("semver-tag.yml %s environment = %q, want release", job, doc.Jobs[job].Environment.Name)
+		}
+	}
+}
+
+func TestGrypeAndGovulncheckDropRedundantCaches(t *testing.T) {
+	for _, step := range readWorkflow(t, "grype.yml").Jobs["result"].Steps {
+		if step.Uses == "./.github/actions/setup-go-c8s" {
+			t.Fatal("grype.yml must not call setup-go-c8s")
+		}
+	}
+	var usesSetupGoNone, usesWork bool
+	for _, step := range readWorkflow(t, "govulncheck.yml").Jobs["result"].Steps {
+		if strings.HasPrefix(step.Uses, "golang/govulncheck-action@") {
+			t.Fatal("govulncheck.yml must not use golang/govulncheck-action")
+		}
+		if step.Uses == "./.github/actions/setup-go-c8s" && step.With["build-cache"] == "none" {
+			usesSetupGoNone = true
+		}
+		if strings.Contains(step.Run, `"$bin" work`) {
+			usesWork = true
+		}
+	}
+	if !usesSetupGoNone || !usesWork {
+		t.Fatalf("govulncheck.yml must use setup-go-c8s (build-cache: none) (%v) and scan work (%v)", usesSetupGoNone, usesWork)
+	}
+}

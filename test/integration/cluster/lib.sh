@@ -39,8 +39,12 @@ TA_PORT=8443
 # Short enough that the conformance suite's ~140 waits for a write to take
 # effect on nodes fit its timeout. TA requires --router-cert-ttl positive and
 # shorter than --allowlist-node-delay (internal/cmds/ta/run.go).
-ROUTER_CERT_TTL=12s
-ALLOWLIST_NODE_DELAY=13s
+ROUTER_CERT_TTL="${C8S_IT_ROUTER_CERT_TTL:-5s}"
+ALLOWLIST_NODE_DELAY="${C8S_IT_ALLOWLIST_NODE_DELAY:-6s}"
+# TA and optoken share the host clock here, so a short skew avoids stalling
+# the first operator write on a non-persistent TA while still exercising the
+# skew window (conformance reads --jwt-clock-skew dynamically via ta_arg).
+JWT_CLOCK_SKEW="${C8S_IT_JWT_CLOCK_SKEW:-5}"
 ta_address() { cat "$WORKDIR/ta-address"; }
 ta_host() {
     local address
@@ -114,14 +118,14 @@ pass() {
 # ROUTER_CERT_TTL, so three take seconds.
 router_credential_steady() {
     local logs withdrawn published=0
-    for _ in $(seq 1 30); do
+    for _ in $(seq 1 120); do
         if logs="$(kubectl -n "$ROUTER_NS" logs -l app.kubernetes.io/name=router --all-containers --prefix --tail=-1 2>/dev/null)"; then
             withdrawn="$(grep -e "published generation is no longer usable" -e "refused to renew the published generation" <<<"$logs" || true)"
             [ -z "$withdrawn" ] || fail "the router withdrew its credential: $withdrawn"
             published="$(grep -c "credential generation published" <<<"$logs" || true)"
             [ "$published" -lt 3 ] || return 0
         fi
-        sleep 2
+        sleep 0.5
     done
     fail "the router published $published credential generations in 60s, want 3"
 }
@@ -179,7 +183,7 @@ ta_serve() {
         --router-cert-ttl="$ROUTER_CERT_TTL" \
         --allowlist-node-delay="$ALLOWLIST_NODE_DELAY" \
         --challenge-ttl=60s \
-        --jwt-clock-skew=30 \
+        --jwt-clock-skew="$JWT_CLOCK_SKEW" \
         --secrets-max-paths-per-workload=64 \
         --port="$TA_PORT" \
         --log-level=debug \
@@ -190,9 +194,9 @@ ta_serve() {
 # ta_wait blocks until the TA container serves: it refuses to serve at all
 # until a verified self-report binds the configuration it booted on.
 ta_wait() {
-    for _ in $(seq 1 60); do
+    for _ in $(seq 1 300); do
         ta_healthy && return 0
-        sleep 1
+        sleep 0.2
     done
     docker logs "$TA_CONTAINER" 2>&1 | tail -30 || true
     fail "TA never answered /healthz at $(ta_url)"
@@ -230,9 +234,9 @@ cloud_start() {
         -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}')
     [ -n "$ip" ] || fail "the mock Cloud has no address on the $KIND_NETWORK network"
     echo "$ip:8080" > "$WORKDIR/cloud-address"
-    for _ in $(seq 1 30); do
+    for _ in $(seq 1 150); do
         curl -fsS "$(cloud_url)/healthz" >/dev/null 2>&1 && return 0
-        sleep 1
+        sleep 0.2
     done
     fail "the mock Cloud never answered at $(cloud_url)"
 }
@@ -311,7 +315,7 @@ allowlist_set() {
 # starts, so a 401 saying so is retried with a fresh token.
 ta_write() {
     local method="$1" path="$2" bodyfile="$3" token code
-    for _ in $(seq 1 30); do
+    for _ in $(seq 1 120); do
         token="$("$WORKDIR/optoken" "$WORKDIR/operator.key" "$method" "$path" "$bodyfile")"
         # Always exit 0: curl prints 000 on transport failure, and callers
         # assert on the code itself.
@@ -321,7 +325,7 @@ ta_write() {
         if [ "$code" != 401 ] || ! grep -q 'issued too early' "$WORKDIR/ta-write.out"; then
             break
         fi
-        sleep 2
+        sleep 0.5
     done
     echo "$code"
 }
@@ -357,10 +361,10 @@ run_pod() {
     local ns="$1" name="$2" cmd="$3" phase
     kubectl delete pod "$name" -n "$ns" --ignore-not-found >/dev/null 2>&1 || true
     pod_fixture client "$name" "$ns" sh -c "$cmd" | kubectl apply -f - >/dev/null
-    for _ in $(seq 1 60); do
+    for _ in $(seq 1 240); do
         phase="$(kubectl get pod "$name" -n "$ns" -o jsonpath='{.status.phase}' 2>/dev/null || true)"
         case "$phase" in Succeeded|Failed) break ;; esac
-        sleep 2
+        sleep 0.5
     done
     kubectl logs "$name" -n "$ns" 2>/dev/null || true
     kubectl delete pod "$name" -n "$ns" --ignore-not-found >/dev/null 2>&1 || true

@@ -8,13 +8,40 @@ description: >-
 runs:
   using: composite
   steps:
-    - uses: azure/setup-helm@9bc31f4ebc9c6b171d7bfbaa5d006ae7abdb4310 # v5.0.1
+    - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
       with:
         version: v3.14.4
 
-    - name: Install kind
+    # The binary is cached on main, and its pinned sha256 is verified on every
+    # run before installation, cache hit or not.
+    - name: Restore kind binary
+      id: kind-cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/c8s-tools/kind
+        key: kind-v0.33.0-aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d-${{ runner.os }}-${{ runner.arch }}
+
+    - name: Install kind (checksum-pinned)
       shell: bash
+      env:
+        VERSION: v0.33.0
+        SHA256: aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d
       run: |
-        "$GITHUB_ACTION_PATH/../../scripts/fetch-release.sh" kubernetes-sigs/kind v0.33.0 kind-linux-amd64 "$RUNNER_TEMP/kind"
-        echo "aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d  $RUNNER_TEMP/kind" | sha256sum -c -
-        sudo install "$RUNNER_TEMP/kind" /usr/local/bin/kind
+        set -euo pipefail
+        bin="$HOME/.cache/c8s-tools/kind/kind-$VERSION-linux-amd64"
+        if ! echo "$SHA256  $bin" | sha256sum -c - >/dev/null 2>&1; then
+          tmp="$RUNNER_TEMP/kind-$VERSION-linux-amd64"
+          "$GITHUB_ACTION_PATH/../../scripts/fetch-release.sh" kubernetes-sigs/kind "$VERSION" kind-linux-amd64 "$tmp"
+          echo "$SHA256  $tmp" | sha256sum -c -
+          mkdir -p "$(dirname "$bin")"
+          mv -f "$tmp" "$bin"
+        fi
+        echo "$SHA256  $bin" | sha256sum -c -
+        sudo install "$bin" /usr/local/bin/kind
+
+    - name: Save kind binary
+      if: steps.kind-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/c8s-tools/kind
+        key: ${{ steps.kind-cache.outputs.cache-primary-key }}

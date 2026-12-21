@@ -125,16 +125,13 @@ jobs:
           [ "$missing" -eq 0 ] || {
             echo "::error::docker.yml paths-filter references a directory that does not exist: the component would be classed unchanged and silently skip its image build"
             exit 1; }
-      # Skip on workflow_dispatch: a manual run has no before/after diff base for
-      # paths-filter to compute against, and we fan out to every component anyway
-      # (docker-build-matrix.sh has an explicit dispatch fan-out). With
-      # this step skipped its outputs read empty downstream, which the matrix
-      # script correctly sees as "no per-component filter" before falling through
-      # to the fan-out.
+      # Skip on workflow_dispatch (no diff base; fan out to all components) and
+      # on pull_request (images never run on PRs into main; the merge queue
+      # runs them). Keep checkout + glob check above so broken globs fail PRs.
       # v4 reads a merge group's base from the event; an older pin would not.
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         id: filter
-        if: github.event_name != 'workflow_dispatch'
+        if: github.event_name != 'workflow_dispatch' && github.event_name != 'pull_request'
         with:
           predicate-quantifier: every
           filters: |
@@ -198,6 +195,7 @@ jobs:
               - '!**/testdata/**'
       - name: Build Docker matrix
         id: docker-matrix
+        if: github.event_name != 'pull_request'
         env:
           # Every image ships the same multi-command build/c8s binary, so a
           # change to it rebuilds them all.
@@ -212,8 +210,10 @@ jobs:
         run: .github/scripts/docker-build-matrix.sh
       # A merge group whose change an earlier queue run already built and
       # scanned that UTC day skips the build: the scan's advisories change
-      # daily. A push always builds: it publishes.
+      # daily. A push always builds (it publishes), and PRs skip images, so
+      # only merge_group needs the lookup.
       - id: passed
+        if: github.event_name == 'merge_group'
         uses: ./.github/actions/queue-passed
         with:
           prefix: docker-passed
@@ -246,20 +246,23 @@ jobs:
           [ -c /dev/tdx_guest ] || { echo "::error::no /dev/tdx_guest: this runner is not a TDX guest"; exit 1; }
           uname -r
 
-      # The VM's runner is the actions-runner image, which lacks make and jq.
+      # The TDX VM's runner is the actions-runner image, which lacks make and jq.
+      # Hosted ubuntu-26.04 runners already carry them.
       - name: Install make and jq
         run: |
           set -euo pipefail
-          sudo apt-get update -qq
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends make jq ca-certificates
+          if ! dpkg -s make jq ca-certificates >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends make jq ca-certificates
+          fi
 
       # make build-c8s uses -trimpath and CGO_ENABLED=0, which miss the go-ci cache.
       - uses: ./.github/actions/setup-go-c8s
         with:
           build-cache: gate
 
-      - name: Build Go binary
-        run: make build-c8s
+      - id: grype
+        uses: ./.github/actions/setup-grype
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@594f3bf4285d9ea8dc53c9a0c9c4092420091003 # v4.4.0
@@ -275,22 +278,60 @@ jobs:
             type=sha,prefix=
             type=ref,event=branch
 
+      # Publish on push AND on workflow_dispatch (the manual rebuild path).
+      # Merge queue runs only load for the scan.
+      - name: Log in to GHCR
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Overlap `grype db update` with Go compilation, parallel image builds,
+      # the Kata attester load check, and (on push/dispatch) parallel pushes.
+      #
       # Every image is built, and the Kata image has passed its load check,
-      # before any is pushed. The :main cache is read without a login.
-      - name: Build every image
+      # before any is pushed. Layer cache rides inside the pushed :main image
+      # (inline), not the Actions cache, so it does not crowd the 10 GB repo
+      # cache cap and semver-tag.yml reuses the same apt layers CI scanned.
+      # The provenance record names this run as the builder. Findings fail
+      # nothing; missing/failed scans fail the step.
+      - name: Build, push, and scan images
         env:
+          GRYPE_BIN: ${{ steps.grype.outputs.grype }}
           MATRIX: ${{ needs.changes.outputs.matrix }}
           META: ${{ steps.meta.outputs.json }}
+          PUSH: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
         run: |
           set -euo pipefail
+          [ -x "$GRYPE_BIN" ] || { echo "::error::setup-grype left no executable grype binary"; exit 1; }
           components=$(jq -er '.include[] | [.binary, .image, .dockerfile] | @tsv' <<<"$MATRIX")
           labels=()
           while IFS= read -r label; do
             labels+=(--label "$label")
           done < <(jq -er '.labels | to_entries[] | "\(.key)=\(.value)"' <<<"$META")
           [ "${#labels[@]}" -gt 0 ] || { echo "::error::no labels from the metadata step"; exit 1; }
+
           logdir=$(mktemp -d)
-          trap 'rm -rf "$logdir"' EXIT
+          grype_pid=""
+          cleanup() {
+            if [ -n "$grype_pid" ]; then
+              kill "$grype_pid" 2>/dev/null || true
+            fi
+            rm -rf "$logdir"
+          }
+          trap cleanup EXIT
+
+          # Warm the vulnerability DB in the background while building/pushing
+          # so concurrent scans read it without racing and without serial wait.
+          "$GRYPE_BIN" db update </dev/null >"$logdir/grype-db.log" 2>&1 &
+          grype_pid=$!
+
+          echo "::group::Build Go binary"
+          make build-c8s
+          echo "::endgroup::"
+
           binaries=()
           pids=()
           while IFS=$'\t' read -r binary image dockerfile; do
@@ -308,7 +349,7 @@ jobs:
                 echo "$binary(load)" >"$logdir/$binary.fail"
                 exit 1
               fi
-            ) >"$logdir/$binary.log" 2>&1 &
+            ) >"$logdir/$binary.build.log" 2>&1 &
             pids+=("$!")
           done <<<"$components"
           failed=""
@@ -317,7 +358,7 @@ jobs:
             status=0
             wait "${pids[$i]}" || status=$?
             echo "::group::Build $binary"
-            cat "$logdir/$binary.log"
+            cat "$logdir/$binary.build.log"
             echo "::endgroup::"
             # A subshell killed before it wrote its marker still fails.
             if [ -f "$logdir/$binary.fail" ]; then
@@ -328,111 +369,64 @@ jobs:
           done
           [ -z "$failed" ] || { echo "::error::failed:$failed"; exit 1; }
 
-      # Publish on push AND on workflow_dispatch (the manual rebuild path).
-      # Merge queue runs only load for the scan.
-      - name: Log in to GHCR
-        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        with:
-          registry: ${{ env.REGISTRY }}
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      # Every computed tag: the short SHA and the branch. A later release job
-      # performs the separate, version-stamped all-component build and is the
-      # only writer of `latest`. The push reuses the layers built above.
-      #
-      # Layer cache rides inside the pushed :main image (inline), not the
-      # Actions cache: exporting every layer there filled a third of the
-      # repository's 10 GB cap and evicted the small caches image builds depend
-      # on (c8s-image.yml, apt-debs). The only layers that can hit are the
-      # apt-get installs that precede the binary COPY, and sharing those is what
-      # matters: the release rebuild in semver-tag.yml resolves the same
-      # packages as the image CI scanned instead of whatever the mirror holds
-      # later. Merge queue runs read :main and, not pushing, write nothing.
-      #
-      # The provenance record names this run as the builder, as the build
-      # action gives a public repository's push.
-      - name: Push every image
-        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
-        env:
-          MATRIX: ${{ needs.changes.outputs.matrix }}
-          META: ${{ steps.meta.outputs.json }}
-        run: |
-          set -euo pipefail
-          components=$(jq -er '.include[] | [.binary, .image, .dockerfile] | @tsv' <<<"$MATRIX")
-          tags=$(jq -er '.tags[] | sub("^[^:]*:"; "")' <<<"$META")
-          labels=()
-          while IFS= read -r label; do
-            labels+=(--label "$label")
-          done < <(jq -er '.labels | to_entries[] | "\(.key)=\(.value)"' <<<"$META")
-          [ "${#labels[@]}" -gt 0 ] || { echo "::error::no labels from the metadata step"; exit 1; }
-          builder="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT"
-          logdir=$(mktemp -d)
-          trap 'rm -rf "$logdir"' EXIT
-          binaries=()
-          pids=()
-          while IFS=$'\t' read -r binary image dockerfile; do
-            binaries+=("$binary")
-            named=()
-            for tag in $tags; do
-              named+=(--tag "$image:$tag")
+          push_failed=""
+          if [ "$PUSH" = true ]; then
+            mapfile -t tag_list < <(jq -er '.tags[] | sub("^[^:]*:"; "")' <<<"$META")
+            [ "${#tag_list[@]}" -gt 0 ] || { echo "::error::no tags from the metadata step"; exit 1; }
+            builder="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT"
+            push_pids=()
+            while IFS=$'\t' read -r binary image dockerfile; do
+              named=()
+              for tag in "${tag_list[@]}"; do
+                named+=(--tag "$image:$tag")
+              done
+              (
+                docker buildx build --push "${named[@]}" "${labels[@]}" --file "$dockerfile" \
+                  --cache-from "type=registry,ref=$image:main" --cache-to type=inline \
+                  --attest "type=provenance,mode=max,builder-id=$builder" . </dev/null
+              ) >"$logdir/$binary.push.log" 2>&1 &
+              push_pids+=("$!")
+            done <<<"$components"
+            for i in "${!binaries[@]}"; do
+              binary="${binaries[$i]}"
+              if ! wait "${push_pids[$i]}"; then
+                push_failed="$push_failed $binary"
+              fi
+              echo "::group::Push $binary"
+              cat "$logdir/$binary.push.log"
+              echo "::endgroup::"
             done
-            (
-              docker buildx build --push "${named[@]}" "${labels[@]}" --file "$dockerfile" \
-                --cache-from "type=registry,ref=$image:main" --cache-to type=inline \
-                --attest "type=provenance,mode=max,builder-id=$builder" . </dev/null
-            ) >"$logdir/$binary.log" 2>&1 &
-            pids+=("$!")
-          done <<<"$components"
-          failed=""
+          fi
+
+          grype_db_status=0
+          wait "$grype_pid" || grype_db_status=$?
+          grype_pid=""
+          echo "::group::Update Grype vulnerability DB"
+          cat "$logdir/grype-db.log"
+          echo "::endgroup::"
+          if [ "$grype_db_status" -ne 0 ]; then
+            [ -z "$push_failed" ] || echo "::error::not pushed:$push_failed"
+            echo "::error::grype db update failed (exit $grype_db_status)"
+            exit 1
+          fi
+
+          scan_pids=()
+          for binary in "${binaries[@]}"; do
+            GRYPE_DB_AUTO_UPDATE=false "$GRYPE_BIN" "built/$binary:ci" </dev/null >"$logdir/$binary.scan.log" 2>&1 &
+            scan_pids+=("$!")
+          done
+          scan_failed=""
           for i in "${!binaries[@]}"; do
             binary="${binaries[$i]}"
-            if ! wait "${pids[$i]}"; then
-              failed="$failed $binary"
-            fi
-            echo "::group::Push $binary"
-            cat "$logdir/$binary.log"
-            echo "::endgroup::"
-          done
-          [ -z "$failed" ] || { echo "::error::not pushed:$failed"; exit 1; }
-
-      - uses: ./.github/actions/setup-grype
-        if: ${{ !cancelled() }}
-
-      # Findings fail nothing. It runs after a failed build too, and then
-      # fails on the images that were not built.
-      - name: Scan every image
-        if: ${{ !cancelled() }}
-        env:
-          MATRIX: ${{ needs.changes.outputs.matrix }}
-        run: |
-          set -euo pipefail
-          binaries=$(jq -er '.include[].binary' <<<"$MATRIX")
-          grype=$(find "$RUNNER_TOOL_CACHE/grype" -type f -name grype | head -n 1)
-          [ -x "$grype" ] || { echo "::error::setup-grype left no grype in the tool cache"; exit 1; }
-          # Warm the vulnerability DB once so concurrent scans read it without racing.
-          "$grype" db update
-          logdir=$(mktemp -d)
-          trap 'rm -rf "$logdir"' EXIT
-          list=()
-          pids=()
-          while read -r binary; do
-            list+=("$binary")
-            GRYPE_DB_AUTO_UPDATE=false "$grype" "built/$binary:ci" </dev/null >"$logdir/$binary.log" 2>&1 &
-            pids+=("$!")
-          done <<<"$binaries"
-          failed=""
-          for i in "${!list[@]}"; do
-            binary="${list[$i]}"
-            if ! wait "${pids[$i]}"; then
-              failed="$failed $binary"
+            if ! wait "${scan_pids[$i]}"; then
+              scan_failed="$scan_failed $binary"
             fi
             echo "::group::Scan $binary"
-            cat "$logdir/$binary.log"
+            cat "$logdir/$binary.scan.log"
             echo "::endgroup::"
           done
-          [ -z "$failed" ] || { echo "::error::not scanned:$failed"; exit 1; }
+          [ -z "$push_failed" ] || { echo "::error::not pushed:$push_failed"; exit 1; }
+          [ -z "$scan_failed" ] || { echo "::error::not scanned:$scan_failed"; exit 1; }
 
   # For each component image NOT in this run's build matrix, copy the image of
   # the commit before this push under `:<short-sha>`. Without this job, a push

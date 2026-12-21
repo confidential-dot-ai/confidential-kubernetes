@@ -5,10 +5,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"gopkg.in/yaml.v3"
 )
 
 func TestCoverageGateMeasuresGoExecution(t *testing.T) {
@@ -251,5 +254,218 @@ cp dm.out "$2/dm-verity.out"
 				t.Fatalf("wrong profile union: %q %v", total, err)
 			}
 		})
+	}
+}
+
+func TestCIWorkflowGuardsAndTeeParity(t *testing.T) {
+	ci := readWorkflow(t, "ci.yml")
+
+	// Coverage must install nftables/erofs-utils/iptables/verity tools before
+	// measuring ordinary coverage so those tests do not silently skip.
+	covSteps := ci.Jobs["coverage"].Steps
+	installIdx, measureIdx := -1, -1
+	var queueBaselineRun string
+	for i, step := range covSteps {
+		if step.ID == "queue-baseline" {
+			queueBaselineRun = step.Run
+		}
+		if strings.Contains(step.Run, "apt-get install") {
+			installIdx = i
+			for _, pkg := range []string{"cryptsetup-bin", "e2fsprogs", "erofs-utils", "iptables", "nftables"} {
+				if !strings.Contains(step.Run, pkg) {
+					t.Errorf("ci.yml coverage tool install misses %s", pkg)
+				}
+			}
+		}
+		if strings.Contains(step.Run, "./scripts/coverage-gate.sh run") {
+			measureIdx = i
+		}
+	}
+	if installIdx < 0 || measureIdx < 0 || installIdx > measureIdx {
+		t.Fatalf("ci.yml coverage must install tools before Measure coverage (install=%d, measure=%d)", installIdx, measureIdx)
+	}
+	for _, invariant := range []string{"merge_group", "gh-readonly-queue/", ".tree.sha", "coverage-total.txt"} {
+		if !strings.Contains(queueBaselineRun, invariant) {
+			t.Errorf("ci.yml coverage queue-baseline step missing trust/validation invariant %q", invariant)
+		}
+	}
+
+	// Build & Test restores deterministic mtimes before make test and prunes
+	// Go 1.27 -a/-d cache entries by entry dir rather than inner files.
+	testSteps := ci.Jobs["test"].Steps
+	mtimesIdx, runTestIdx := -1, -1
+	var pruneRun string
+	for i, step := range testSteps {
+		if strings.Contains(step.Run, "restore-git-mtimes.py") {
+			mtimesIdx = i
+		}
+		if strings.Contains(step.Run, "make test") {
+			runTestIdx = i
+		}
+		if strings.Contains(step.Name, "Drop build cache entries") {
+			pruneRun = step.Run
+		}
+	}
+	if mtimesIdx < 0 || runTestIdx < 0 || mtimesIdx > runTestIdx {
+		t.Fatalf("ci.yml test must restore git mtimes before make test (mtimes=%d, test=%d)", mtimesIdx, runTestIdx)
+	}
+	if !strings.Contains(pruneRun, "-maxdepth 2") || !strings.Contains(pruneRun, "*-d") {
+		t.Errorf("ci.yml Go build cache drop step must prune -maxdepth 2 *-a/*-d entries: %s", pruneRun)
+	}
+
+	// CRD filter must watch go.mod and go.sum for k8s.io/apimachinery schema bumps.
+	foundCRD := false
+	for _, step := range ci.Jobs["changes"].Steps {
+		if step.ID == "crd" {
+			foundCRD = true
+			for _, f := range []string{`"go.mod"`, `"go.sum"`} {
+				if !strings.Contains(step.With["filters"], f) {
+					t.Errorf("ci.yml crd filter misses %s", f)
+				}
+			}
+		}
+	}
+	if !foundCRD {
+		t.Fatal("ci.yml changes job missing step with id `crd`")
+	}
+
+	// actions/cache includes the configured path in its cache version hash, so
+	// every restore and save of go-gate-build must use ~/.cache/go-build.
+	gateCacheRefs := 0
+	for jobName, job := range ci.Jobs {
+		for _, step := range job.Steps {
+			if strings.Contains(step.With["key"], "gate-build-cache-key") {
+				gateCacheRefs++
+				if step.With["path"] != "~/.cache/go-build" {
+					t.Errorf("ci.yml %s step %q uses path %q for go-gate-build, want ~/.cache/go-build", jobName, step.Name, step.With["path"])
+				}
+			}
+		}
+	}
+	if gateCacheRefs < 3 {
+		t.Fatalf("expected >= 3 go-gate-build cache steps in ci.yml, found %d", gateCacheRefs)
+	}
+
+	// gate-build-cache's kind lookup key must stay aligned with setup-kind-harness.
+	var kindAction struct {
+		Runs struct {
+			Steps []workflowStep
+		}
+	}
+	readYAML(t, "../../.github/actions/setup-kind-harness/action.yml", &kindAction)
+	var actionKindKey, ciKindKey string
+	for _, step := range kindAction.Runs.Steps {
+		if step.ID == "kind-cache" {
+			actionKindKey = step.With["key"]
+		}
+	}
+	for _, step := range ci.Jobs["gate-build-cache"].Steps {
+		if step.ID == "lookup-kind" {
+			ciKindKey = step.With["key"]
+		}
+	}
+	if actionKindKey == "" || actionKindKey != ciKindKey {
+		t.Errorf("ci.yml gate-build-cache lookup-kind key %q != setup-kind-harness key %q", ciKindKey, actionKindKey)
+	}
+
+	// ci-tee.yml preserves /dev/tdx_guest checks in every job and uses gate cache
+	// for lint and coverage (matching ci.yml).
+	ciTee := readWorkflow(t, "ci-tee.yml")
+	for _, jobName := range []string{"lint", "test", "coverage"} {
+		hasTDX := false
+		buildCache := ""
+		for _, step := range ciTee.Jobs[jobName].Steps {
+			if strings.Contains(step.Run, "/dev/tdx_guest") {
+				hasTDX = true
+			}
+			if step.Uses == "./.github/actions/setup-go-c8s" {
+				buildCache = step.With["build-cache"]
+			}
+		}
+		if !hasTDX {
+			t.Errorf("ci-tee.yml %s lost /dev/tdx_guest check", jobName)
+		}
+		if (jobName == "lint" || jobName == "coverage") && buildCache != "gate" {
+			t.Errorf("ci-tee.yml %s build-cache = %q, want %q", jobName, buildCache, "gate")
+		}
+	}
+}
+
+func TestCIIntegrationFiltersCoverShippedSources(t *testing.T) {
+	ci := readWorkflow(t, "ci.yml")
+	var raw string
+	for _, step := range ci.Jobs["changes"].Steps {
+		if step.ID == "it" {
+			raw = step.With["filters"]
+		}
+	}
+	if raw == "" {
+		t.Fatal("ci.yml changes job has no paths-filter step with id `it`")
+	}
+	var byName map[string][]string
+	if err := yaml.Unmarshal([]byte(raw), &byName); err != nil {
+		t.Fatalf("parse ci.yml integration filters: %v", err)
+	}
+	var filters []changesFilter
+	for _, name := range []string{"it_go", "it_common"} {
+		globs, ok := byName[name]
+		if !ok {
+			t.Fatalf("ci.yml it step missing filter %q", name)
+		}
+		filter := changesFilter{name: name}
+		for _, glob := range globs {
+			pattern := regexp.MustCompile("^" + globRegexp(t, strings.TrimPrefix(glob, "!")) + "$")
+			if strings.HasPrefix(glob, "!") {
+				filter.negative = append(filter.negative, pattern)
+			} else {
+				filter.positive = append(filter.positive, pattern)
+			}
+		}
+		filters = append(filters, filter)
+	}
+	for _, path := range shippedSources(t) {
+		matched := false
+		for _, filter := range filters {
+			if filter.matches(path) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			t.Errorf("%s is compiled into build/c8s but matches neither it_go nor it_common in ci.yml", path)
+		}
+	}
+	for _, ignored := range []string{
+		"internal/cmds/volumed/reconcile_test.go",
+		"internal/cmds/ta/README.md",
+		"internal/cmds/getcert/testdata/sample.pem",
+	} {
+		for _, filter := range filters {
+			if filter.matches(ignored) {
+				t.Errorf("%s matched ci.yml integration filter %q; test/doc/testdata edits should not trigger integration", ignored, filter.name)
+			}
+		}
+	}
+	// Verify every non-Go filter stays single-pattern under predicate-quantifier: every
+	// and actually matches representative paths.
+	samples := map[string][]string{
+		"it_common":  {"charts/control-plane/values.yaml", "go.mod", "test/conformance/steps/go.mod", "test/conformance/steps/go.sum", "Makefile", ".github/workflows/ci.yml"},
+		"it_compose": {"test/integration/run.sh", "test/mock-ta/Dockerfile"},
+		"it_cluster": {"test/integration/cluster/run.sh", "test/mock-cloud/Dockerfile", ".github/actions/setup-kind-harness/action.yml"},
+	}
+	for name, paths := range samples {
+		globs, ok := byName[name]
+		if !ok {
+			t.Fatalf("ci.yml it step missing filter %q", name)
+		}
+		if len(globs) != 1 {
+			t.Errorf("ci.yml %s has %d list items under predicate-quantifier: every, want 1 brace-expanded glob", name, len(globs))
+		}
+		pattern := regexp.MustCompile("^" + globRegexp(t, globs[0]) + "$")
+		for _, p := range paths {
+			if !pattern.MatchString(p) {
+				t.Errorf("ci.yml %s filter did not match %s", name, p)
+			}
+		}
 	}
 }

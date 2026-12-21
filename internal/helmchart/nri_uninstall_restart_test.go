@@ -21,6 +21,7 @@ func installedNode(t *testing.T, installer, hostConfig string) *nodeFixture {
 // leaves no plugin artifact behind: the documents the plugin renders itself and
 // the directories the installer's mounts created go with it.
 func TestHostSweepRestoresTheHostConfig(t *testing.T) {
+	t.Parallel()
 	earlierPluginPath := "/opt/nri/plugins/05-nri-image-policy"
 	n := installedNode(t, installerScript(t), cosContainerdConfig)
 	writeTestFile(t, n.hostPath(earlierPluginPath), "an earlier install")
@@ -58,6 +59,7 @@ func TestHostSweepRestoresTheHostConfig(t *testing.T) {
 
 // Another NRI plugin's config keeps the directory it sits in.
 func TestHostSweepKeepsADirectoryAnotherPluginUses(t *testing.T) {
+	t.Parallel()
 	n := installedNode(t, installerScript(t), cosContainerdConfig)
 	foreign := nodeConfigDir + "/20-other-plugin.conf"
 	writeTestFile(t, n.hostPath(foreign), "another plugin's config")
@@ -74,6 +76,7 @@ func TestHostSweepKeepsADirectoryAnotherPluginUses(t *testing.T) {
 // stripped the block but never restarted containerd still restarts while the
 // plugin runs, and a run on a clean node restarts nothing.
 func TestHostSweepRestartsWhileThePluginRuns(t *testing.T) {
+	t.Parallel()
 	n := installedNode(t, installerScript(t), cosContainerdConfig)
 	out, err := n.run(t, HostSweepScript(), "RESTART_FAILS=1")
 	if err == nil {
@@ -104,6 +107,7 @@ func TestHostSweepRestartsWhileThePluginRuns(t *testing.T) {
 // A plugin that outlives the restart fails the run, which keeps the artifacts
 // a retry needs.
 func TestHostSweepFailsWhileThePluginSurvives(t *testing.T) {
+	t.Parallel()
 	n := installedNode(t, installerScript(t), plainContainerdConfig)
 	out, err := n.run(t, HostSweepScript(), "PLUGIN_SURVIVES=1")
 	if err == nil {
@@ -120,6 +124,7 @@ func TestHostSweepFailsWhileThePluginSurvives(t *testing.T) {
 // A plugin scan that cannot answer counts as a running plugin: the sweep
 // restarts containerd and fails rather than leave the plugin to it.
 func TestHostSweepTreatsAnUnknownPluginAsRunning(t *testing.T) {
+	t.Parallel()
 	n := installedNode(t, installerScript(t), plainContainerdConfig)
 	if out, err := n.run(t, HostSweepScript(), "RESTART_FAILS=1"); err == nil {
 		t.Fatalf("a run whose restart failed succeeded\n%s", out)
@@ -139,6 +144,7 @@ func TestHostSweepTreatsAnUnknownPluginAsRunning(t *testing.T) {
 // A config whose managed-block markers are unpaired is left to the operator:
 // the sweep does not guess which host lines are its own.
 func TestHostSweepRefusesUnpairedMarkers(t *testing.T) {
+	t.Parallel()
 	n := newNodeFixture(t, unpairedMarkerContainerdConfig)
 	writeTestFile(t, n.hostPath(nodePluginPath), "plugin")
 	out, err := n.run(t, HostSweepScript())
@@ -155,6 +161,7 @@ func TestHostSweepRefusesUnpairedMarkers(t *testing.T) {
 
 // The sweep's other steps run on a node whose plugin it could not remove.
 func TestHostSweepContinuesPastThePlugin(t *testing.T) {
+	t.Parallel()
 	n := newNodeFixture(t, unpairedMarkerContainerdConfig)
 	if _, err := n.run(t, HostSweepScript()); err == nil {
 		t.Fatal("sweep succeeded")

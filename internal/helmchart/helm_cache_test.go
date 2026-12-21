@@ -82,6 +82,7 @@ var nonCacheableHelmFlags = map[string]bool{
 	"--keyring":           true,
 	"--kube-ca-file":      true,
 	"--kubeconfig":        true,
+	"--output-dir":        true,
 	"--post-renderer":     true,
 	"--registry-config":   true,
 	"--repository-cache":  true,

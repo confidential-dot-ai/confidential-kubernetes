@@ -55,6 +55,7 @@ func cloudRouterNginxFiles(t *testing.T) map[string]string {
 // process namespace, which would expose the credential containers' /proc to
 // nginx.
 func TestChartRouterServesWithoutASharedProcessNamespace(t *testing.T) {
+	t.Parallel()
 	out, err := helmTemplate(t)
 	if err != nil {
 		t.Fatalf("helm template: %v\n%s", err, out)
@@ -101,6 +102,7 @@ func TestChartRouterServesWithoutASharedProcessNamespace(t *testing.T) {
 // The entrypoint watches the credentials the router serves: the ones get-cert
 // publishes.
 func TestChartRouterServeWatchesTheServedCredentials(t *testing.T) {
+	t.Parallel()
 	out, err := helmTemplate(t)
 	if err != nil {
 		t.Fatalf("helm template: %v\n%s", err, out)
@@ -116,6 +118,7 @@ func TestChartRouterServeWatchesTheServedCredentials(t *testing.T) {
 // $per_handshake, so nginx reads them on each TLS handshake and a renewal
 // needs no reload, which would close every idle connection.
 func TestChartRouterReadsItsCertificatePerHandshake(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		files func(*testing.T) map[string]string
@@ -124,6 +127,7 @@ func TestChartRouterReadsItsCertificatePerHandshake(t *testing.T) {
 		{name: "worker", files: libRouterNginxFiles},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			data := tc.files(t)
 			cfg := parseNginxConfig(t, data["nginx.conf"])
 			perHandshake, ok := cfg.maps[nginxMapKey{source: "$ssl_server_name", target: "$per_handshake"}]
@@ -157,6 +161,7 @@ func TestChartRouterReadsItsCertificatePerHandshake(t *testing.T) {
 // A renewal replaces the certificate and key nginx serves; the entrypoint
 // signals nothing and nginx keeps running, so no connection is closed.
 func TestRouterServeLeavesNginxRunningThroughARenewal(t *testing.T) {
+	t.Parallel()
 	run := startServeScript(t, cloudServeScript, func(tlsDir string) {
 		for _, name := range []string{"tls.key", "tls.crt", "ca.crt"} {
 			writeAtomic(t, filepath.Join(tlsDir, name), "pair-1")
@@ -176,6 +181,7 @@ func TestRouterServeLeavesNginxRunningThroughARenewal(t *testing.T) {
 }
 
 func TestRouterServeRecoversAfterCredentialWithdrawal(t *testing.T) {
+	t.Parallel()
 	run := startServeScript(t, cloudServeScript, func(tlsDir string) {
 		for _, name := range []string{"tls.key", "tls.crt", "ca.crt"} {
 			writeAtomic(t, filepath.Join(tlsDir, name), "pair-1")
@@ -191,6 +197,7 @@ func TestRouterServeRecoversAfterCredentialWithdrawal(t *testing.T) {
 // entrypoint adds the ACME certificate and key to the watch when that mode is
 // acme.
 func TestWorkerRouterServeWatchesTheACMECertificate(t *testing.T) {
+	t.Parallel()
 	script := libRouterNginxFiles(t)["serve.sh"]
 	for _, line := range []string{
 		`mode_file=/run/c8s-node/router/front-door-mode`,
@@ -206,6 +213,7 @@ func TestWorkerRouterServeWatchesTheACMECertificate(t *testing.T) {
 // mode: it watches the mesh leaf alone and starts nginx once with no ACME
 // files.
 func TestCloudRouterServeWithoutFrontDoorModeServesTheMeshLeaf(t *testing.T) {
+	t.Parallel()
 	run := startServeScript(t, cloudServeScript, func(dir string) {
 		for _, name := range []string{"tls.crt", "tls.key", "ca.crt"} {
 			writeAtomic(t, filepath.Join(dir, name), "mesh-1")
@@ -229,6 +237,7 @@ func TestCloudRouterServeWithoutFrontDoorModeServesTheMeshLeaf(t *testing.T) {
 // ACME certificate in acme mode. In ta mode the standby acme sidecar writes no
 // ACME files, and their absence is no withdrawal.
 func TestWorkerRouterServeFollowsTheFrontDoorMode(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		mode, withdraw string
 	}{
@@ -238,6 +247,7 @@ func TestWorkerRouterServeFollowsTheFrontDoorMode(t *testing.T) {
 		{mode: "ta", withdraw: "mesh/tls.crt"},
 	} {
 		t.Run(tc.mode+" "+tc.withdraw, func(t *testing.T) {
+			t.Parallel()
 			run := startServeScript(t, workerServeScript, func(dir string) {
 				for _, d := range []string{"mesh", "acme", "launch"} {
 					if err := os.MkdirAll(filepath.Join(dir, d), 0o755); err != nil {
@@ -263,6 +273,7 @@ func TestWorkerRouterServeFollowsTheFrontDoorMode(t *testing.T) {
 }
 
 func TestRouterServeWaitsForInitialCredentials(t *testing.T) {
+	t.Parallel()
 	run := launchServeScript(t, cloudServeScript, func(string) {})
 	writeAtomic(t, filepath.Join(run.tlsDir, "tls.crt"), "pair-1")
 	writeAtomic(t, filepath.Join(run.tlsDir, "tls.key"), "pair-1")
@@ -275,9 +286,11 @@ func TestRouterServeWaitsForInitialCredentials(t *testing.T) {
 }
 
 func TestRouterServeShutdown(t *testing.T) {
+	t.Parallel()
 	for _, sig := range []syscall.Signal{syscall.SIGTERM, syscall.SIGINT, syscall.SIGQUIT} {
 		for _, serving := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/serving=%t", sig, serving), func(t *testing.T) {
+				t.Parallel()
 				run := launchServeScript(t, cloudServeScript, func(dir string) {
 					if serving {
 						writeAtomic(t, filepath.Join(dir, "tls.crt"), "pair-1")
@@ -312,6 +325,7 @@ func TestRouterServeShutdown(t *testing.T) {
 }
 
 func TestRouterServePropagatesUnexpectedNginxExit(t *testing.T) {
+	t.Parallel()
 	run := startServeScript(t, cloudServeScript, func(dir string) {
 		writeAtomic(t, filepath.Join(dir, "tls.crt"), "pair-1")
 		writeAtomic(t, filepath.Join(dir, "tls.key"), "pair-1")
@@ -333,6 +347,7 @@ func TestRouterServePropagatesUnexpectedNginxExit(t *testing.T) {
 // nginx.conf includes and the connection identifier carries, so identifiers
 // from before an nginx restart are never reused.
 func TestRouterServeNamesEachStart(t *testing.T) {
+	t.Parallel()
 	var starts []string
 	for range 2 {
 		run := startServeScript(t, cloudServeScript, func(tlsDir string) {
@@ -365,6 +380,7 @@ func TestRouterServeNamesEachStart(t *testing.T) {
 // The front door resumes no TLS session: a resumed session keeps the leaf it
 // began with after a renewal, while attest-lb attests the leaf on disk.
 func TestChartRouterResumesNoTLSSession(t *testing.T) {
+	t.Parallel()
 	out, err := helmTemplate(t)
 	if err != nil {
 		t.Fatalf("helm template: %v\n%s", err, out)

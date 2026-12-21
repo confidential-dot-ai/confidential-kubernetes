@@ -99,6 +99,7 @@ func nriTable(t *testing.T, config string) map[string]any {
 // once, and a second run, or a run after a reboot that kept the file, changes
 // nothing and restarts nothing.
 func TestChartNriInstallerEditsContainerdConfigOnce(t *testing.T) {
+	t.Parallel()
 	script := installerScript(t)
 	for _, tc := range []struct {
 		name, config, hostTableLine, keptLine string
@@ -123,6 +124,7 @@ func TestChartNriInstallerEditsContainerdConfigOnce(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			n := newNodeFixture(t, tc.config)
 			if out, err := n.run(t, script); err != nil {
 				t.Fatalf("install: %v\n%s", err, out)
@@ -159,6 +161,7 @@ func TestChartNriInstallerEditsContainerdConfigOnce(t *testing.T) {
 // A node whose config carries the block an earlier installer appended keeps
 // its bytes, so an upgrade restarts nothing for the config.
 func TestChartNriInstallerKeepsAnEarlierManagedBlock(t *testing.T) {
+	t.Parallel()
 	script := installerScript(t)
 	block := "# BEGIN c8s-nri-image-policy (managed)\n" + renderedNriToml(t, script) + "\n# END c8s-nri-image-policy (managed)\n"
 	earlier := plainContainerdConfig + "\n" + block
@@ -178,6 +181,7 @@ func TestChartNriInstallerKeepsAnEarlierManagedBlock(t *testing.T) {
 // Every run checks the config containerd runs with, so an import or a
 // containerd that drops the validator after the install fails the installer.
 func TestChartNriInstallerRefusesAnEffectiveConfigWithoutThePlugin(t *testing.T) {
+	t.Parallel()
 	script := installerScript(t)
 	n := newNodeFixture(t, cosContainerdConfig)
 	if out, err := n.run(t, script); err != nil {
@@ -197,6 +201,7 @@ func TestChartNriInstallerRefusesAnEffectiveConfigWithoutThePlugin(t *testing.T)
 // A run that stopped after rendering leaves a candidate file the next run
 // replaces.
 func TestChartNriInstallerReplacesAnInterruptedCandidate(t *testing.T) {
+	t.Parallel()
 	n := newNodeFixture(t, cosContainerdConfig)
 	writeTestFile(t, n.hostPath(nodeContainerdTOML+".c8s-new"), "garbage [\n")
 	if out, err := n.run(t, installerScript(t)); err != nil {
@@ -212,6 +217,7 @@ func TestChartNriInstallerReplacesAnInterruptedCandidate(t *testing.T) {
 // install with the node unchanged: no boot config, no binary, the containerd
 // config's bytes, and no restart.
 func TestChartNriInstallerRefusalsLeaveTheNodeUntouched(t *testing.T) {
+	t.Parallel()
 	script := installerScript(t)
 	for _, tc := range []struct {
 		name, config, want string
@@ -227,6 +233,7 @@ func TestChartNriInstallerRefusalsLeaveTheNodeUntouched(t *testing.T) {
 		{"an unpaired managed-block marker", unpairedMarkerContainerdConfig, "unpaired or twice", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			n := newNodeFixture(t, tc.config)
 			out, err := n.run(t, script, tc.env...)
 			if err == nil {
@@ -253,6 +260,7 @@ func TestChartNriInstallerRefusalsLeaveTheNodeUntouched(t *testing.T) {
 // The plugin's config check runs on the files and syslog socket the plugin
 // opens at start, before containerd is asked to load anything.
 func TestChartNriInstallerChecksTheBootConfigFirst(t *testing.T) {
+	t.Parallel()
 	n := newNodeFixture(t, cosContainerdConfig)
 	if _, err := n.run(t, installerScript(t), "CHECK_CONFIG_RC=1"); err == nil {
 		t.Fatal("install succeeded")
@@ -277,6 +285,7 @@ func TestChartNriInstallerChecksTheBootConfigFirst(t *testing.T) {
 // A plugin that never turns healthy exits before its logger reaches the
 // pod, so the installer's failure carries the plugin's journal.
 func TestChartNriInstallerPrintsThePluginJournal(t *testing.T) {
+	t.Parallel()
 	n := newNodeFixture(t, cosContainerdConfig)
 	out, err := n.run(t, installerScript(t), "PLUGIN_HEALTH_RC=7")
 	if err == nil {
