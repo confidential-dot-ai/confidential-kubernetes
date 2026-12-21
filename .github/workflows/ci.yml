@@ -138,10 +138,12 @@ jobs:
     # attests before it hands the job over, runs code that someone with push
     # access pushed or merged: a push, or a pull request from one of this
     # repository's branches. A fork's pull request runs on a hosted runner, as
-    # does Dependabot's, whose bumps no one has read yet, and a merge queue
-    # group, which can hold either. Attestation protects the job from its
-    # host, not the host from the job.
-    runs-on: ${{ (github.event_name == 'push' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]')) && 'cloud-tdx' || 'ubuntu-26.04' }}
+    # does a bot's (Dependabot, pin-watch), whose changes no one has read yet,
+    # and a merge queue group, which can hold either. A fork's run executes
+    # its own workflow file, so the line that holds forks back is GitHub's
+    # approval of their workflows, not this expression. Attestation protects
+    # the job from its host, not the host from the job.
+    runs-on: ${{ (github.event_name == 'push' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot')) && 'cloud-tdx' || 'ubuntu-26.04' }}
     # As ci-tee.yml's: a wedged download must not hold a Cloud instance for
     # hours. Waiting for an instance does not count.
     timeout-minutes: 30
@@ -226,7 +228,7 @@ jobs:
   test:
     name: Build & Test
     # As Lint's.
-    runs-on: ${{ (github.event_name == 'push' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]')) && 'cloud-tdx' || 'ubuntu-26.04' }}
+    runs-on: ${{ (github.event_name == 'push' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot')) && 'cloud-tdx' || 'ubuntu-26.04' }}
     timeout-minutes: 45 # As Lint's, and ci-tee.yml's.
     needs: changes
     # A push still runs it: it saves the build cache the other runs restore.
