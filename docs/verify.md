@@ -249,11 +249,10 @@ same component rules as the connected check. An unreachable site, or an object i
 does not serve, exits 3 without a verdict. An invalid snapshot signature, a
 selection that changes during the read, or a missing or corrupt Intel response
 fails the verdict (exit 2). Include the same flag on TA connections for Genesis,
-decree submission and signed allowlist writes. Without it, those connections
-require an `UpToDate` status from Intel PCS, so a site that cannot reach PCS
-must pass the flag. A Pod CVM leaf
-carries only a TA-issued certificate. Verify such a leaf through its pinned mesh
-CA.
+decree submission, signed allowlist writes and `c8s install`. Without it, those
+connections require an `UpToDate` status from Intel PCS, so a site that cannot
+reach PCS must pass the flag. A Pod CVM leaf carries only a TA-issued
+certificate. Verify such a leaf through its pinned mesh CA.
 
 A TDX verdict reports Intel's advisories and the earliest signed
 `nextUpdate` across the four collateral documents. A site verification also
