@@ -147,3 +147,36 @@ func TestRoleIsBoundByBootConfigAlone(t *testing.T) {
 		t.Fatalf("a served document bound the %q role", got)
 	}
 }
+
+// A role is decided when a create is validated, before an fs-verity file can
+// be measured, so a declaration binding one takes no fsVerityFile rule.
+func TestRoleTakesNoFSVerityFile(t *testing.T) {
+	digest, err := types.ParseDigest(digestA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		role string
+		kind MountClass
+		ok   bool
+	}{
+		{role: RoleMesh, kind: MountFSVerityFile},
+		{role: RoleMesh, kind: MountNodeRootFile, ok: true},
+		{kind: MountFSVerityFile, ok: true},
+	} {
+		rule := MountRule{Destination: "/usr/bin/tool", Kind: tc.kind, Source: "/opt/tool", ReadOnly: true}
+		if tc.kind == MountFSVerityFile {
+			rule.VerityDigest = strings.Repeat("b", 64)
+		}
+		a := &Allowlist{Schema: Schema, Workloads: map[string]Workload{"entry": {Containers: []Container{{
+			Digest:  digest,
+			Role:    tc.role,
+			Command: ArgvPolicy{Policy: PolicyExact, Argv: []string{"/usr/local/bin/armtls-mesh"}},
+			Args:    ArgvPolicy{Policy: PolicyDeny},
+			Mounts:  MountPolicy{Policy: PolicyExact, Rules: []MountRule{rule}},
+		}}}}}
+		if err := a.Normalize(); (err == nil) != tc.ok {
+			t.Errorf("Normalize(role %q, %s rule) = %v, want accepted %t", tc.role, tc.kind, err, tc.ok)
+		}
+	}
+}

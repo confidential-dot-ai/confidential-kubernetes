@@ -148,6 +148,15 @@ changes from the commit history between their tags.
   with a liftable creation denial and explicit component-set reason after
   verifying sandbox integrity, so replacement pods created during a retirement
   window recover automatically after `c8s allowlist components unretire`.
+- `nri-image-policy` records each fs-verity digest the start check measured
+  and judges a file a later check cannot measure on that digest. Before, after
+  an enforcer restart, a pod whose completed init container binds an
+  `fsVerityFile` file matched no allowlist entry, and a recheck after an
+  allowlist apply kept a container whose recorded digest the new allowlist
+  refuses when it could not measure the file again.
+- An allowlist refuses a declaration that binds a role and carries an
+  `fsVerityFile` rule: the enforcer decides a role before it can measure the
+  file. A served document drops such a component set.
 - The Trust Authority KMS client now applies the shared 5-minute `NotBefore`
   clock-skew allowance when validating the pinned KMS TLS certificate, while
   continuing to reject expired certificates immediately.

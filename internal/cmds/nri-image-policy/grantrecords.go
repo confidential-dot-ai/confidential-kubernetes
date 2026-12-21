@@ -2,9 +2,13 @@ package nriimagepolicy
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+
+	"github.com/containerd/nri/pkg/api"
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/fileutil"
 )
@@ -73,4 +77,41 @@ func (g *grantRecords) read(containerID string) ([][]string, error) {
 
 func (g *grantRecords) path(containerID string) string {
 	return filepath.Join(g.dir, containerID)
+}
+
+// sweep removes the records of containers the runtime does not list.
+func (g *grantRecords) sweep(ctrs []*api.Container) error {
+	if g == nil {
+		return nil
+	}
+	if err := requireOwnerOnly(g.dir, true); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	listed := make(map[string]bool, len(ctrs))
+	for _, ctr := range ctrs {
+		listed[ctr.GetId()] = true
+	}
+	entries, err := os.ReadDir(g.dir)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, entry := range entries {
+		id := entry.Name()
+		if listed[id] || !validContainerID(id) || !entry.Type().IsRegular() {
+			continue
+		}
+		path := filepath.Join(g.dir, id)
+		if err := requireOwnerOnly(path, false); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }
