@@ -32,7 +32,7 @@ inputs:
   cache:
     description: >-
       Restore the Go module and build caches that ci.yml's test job saves
-      (go-mod-<go.sum hash>, go-ci-<main sha>). Restore only: every job
+      (go-mod-<go.sum hash>, go-ci-v2-<main sha>). Restore only: every job
       that did its own save-on-miss (setup-go's built-in cache did, per
       go.sum hash, Go version and branch) left a duplicate 300-500 MB
       entry, and those crowded the repository's 10 GB cache cap. Set
@@ -41,7 +41,7 @@ inputs:
   build-cache:
     description: >-
       Which Go build cache to restore: "ci" for ci.yml's test job
-      (go-ci-*), "gate" for the release build of ./cmd/c8s
+      (go-ci-v2-*), "gate" for the release build of ./cmd/c8s
       (go-gate-build-*, saved by ci.yml's gate-build-cache job), or "none" to
       restore Go modules only (for lint, coverage, mutation, and small non-race
       test jobs that get no hits from the -race go-ci cache).
@@ -117,9 +117,9 @@ runs:
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~/.cache/go-build
-        key: go-ci-${{ github.sha }}
+        key: go-ci-v2-${{ github.sha }}
         restore-keys: |
-          go-ci-
+          go-ci-v2-
 
     - id: gate-key
       if: inputs.build-cache == 'gate'
