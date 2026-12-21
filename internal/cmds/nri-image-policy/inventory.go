@@ -186,9 +186,10 @@ func (b *admissionInventory) recordSandbox(sandboxID string) {
 	b.sandboxes[sandboxID] = struct{}{}
 }
 
-// adoptSandbox notes a live pod sandbox listed at Synchronize. The runtime
-// lists only the containers that still exist and have not exited, so this
-// process cannot rebuild the sandbox's admission history.
+// adoptSandbox notes a pod sandbox Synchronize lists, or that a container it
+// lists runs in. The runtime lists only the containers that still exist and
+// have not exited, so this process cannot rebuild the sandbox's admission
+// history.
 func (b *admissionInventory) adoptSandbox(sandboxID string) {
 	if sandboxID == "" {
 		return

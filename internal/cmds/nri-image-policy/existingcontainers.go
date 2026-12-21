@@ -36,6 +36,9 @@ func (p *plugin) Synchronize(ctx context.Context, pods []*api.PodSandbox, ctrs [
 		for _, pod := range pods {
 			p.inventory.adoptSandbox(pod.GetId())
 		}
+		for _, ctr := range ctrs {
+			p.inventory.adoptSandbox(ctr.GetPodSandboxId())
+		}
 		p.inventory.awaitRecovery()
 	}
 

@@ -279,7 +279,8 @@ func TestDigestsForSandboxRefusesSandboxesInheritedAtSynchronize(t *testing.T) {
 		policy    policyConfig
 		ready     bool
 		namespace string
-		listed    bool
+		survivor  bool
+		podHidden bool
 	}{
 		{
 			name:      "deferred, no container listed",
@@ -291,21 +292,29 @@ func TestDigestsForSandboxRefusesSandboxesInheritedAtSynchronize(t *testing.T) {
 			policy:    policyConfig{Mode: ModeFailClosed},
 			ready:     true,
 			namespace: "default",
-			listed:    true,
+			survivor:  true,
+		},
+		{
+			name:      "container listed, sandbox not listed",
+			policy:    policyConfig{Mode: ModeFailClosed},
+			ready:     true,
+			namespace: "default",
+			survivor:  true,
+			podHidden: true,
 		},
 		{
 			name:      "audit mode",
 			policy:    policyConfig{Mode: ModeAudit},
 			ready:     true,
 			namespace: "default",
-			listed:    true,
+			survivor:  true,
 		},
 		{
 			name:      "exempt namespace",
 			policy:    policyConfig{Mode: ModeFailClosed, ExemptNamespaces: []string{"kube-system"}},
 			ready:     true,
 			namespace: "kube-system",
-			listed:    true,
+			survivor:  true,
 		},
 	}
 	for _, tc := range tests {
@@ -321,12 +330,16 @@ func TestDigestsForSandboxRefusesSandboxesInheritedAtSynchronize(t *testing.T) {
 			}
 			pod := makePod(tc.namespace, "pod")
 			var ctrs []*api.Container
-			if tc.listed {
+			if tc.survivor {
 				survivor := makeCtrWithImage(pod.Id, "survivor", "registry/repo@"+pushDigestA)
 				survivor.State = api.ContainerState_CONTAINER_RUNNING
 				ctrs = append(ctrs, survivor)
 			}
-			if _, err := p.Synchronize(t.Context(), []*api.PodSandbox{pod}, ctrs); err != nil {
+			pods := []*api.PodSandbox{pod}
+			if tc.podHidden {
+				pods = nil
+			}
+			if _, err := p.Synchronize(t.Context(), pods, ctrs); err != nil {
 				t.Fatal(err)
 			}
 

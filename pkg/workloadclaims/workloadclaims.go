@@ -468,7 +468,7 @@ type SandboxResolver interface {
 	// (digest, argv) detail for secret release. Admitted means the container
 	// was let run, not that it passed a check. known=false means no such
 	// sandbox (a 404 on the wire); a known sandbox with no containers returns
-	// empty slices.
+	// empty slices. A sandbox whose history is incomplete returns an error.
 	DigestsForSandbox(sandboxID string) (digests []string, containers []SandboxContainer, known bool, err error)
 }
 
