@@ -58,10 +58,11 @@ func runPodBootstrap(t *testing.T, cfg *config, root string, podKey []byte, base
 	cfg.Containerd.Socket = filepath.Join(dir, "containerd.sock")
 	cfg.Plugin.HealthAddr = "unix://" + filepath.Join(dir, "health.sock")
 	startSocket := filepath.Join(dir, "start.sock")
-	// The plugin's sweep must not reach the host's own start records.
-	oldRecords := startRecordDir
+	// The plugin's sweeps must not reach the host's own records.
+	oldRecords, oldDigests := startRecordDir, verityDigestDir
 	startRecordDir = filepath.Join(dir, "starts")
-	t.Cleanup(func() { startRecordDir = oldRecords })
+	verityDigestDir = filepath.Join(dir, "digests")
+	t.Cleanup(func() { startRecordDir, verityDigestDir = oldRecords, oldDigests })
 	oldListen := listenPodStarts
 	listenPodStarts = func() (net.Listener, error) { return podstart.Listen(startSocket) }
 	t.Cleanup(func() { listenPodStarts = oldListen })

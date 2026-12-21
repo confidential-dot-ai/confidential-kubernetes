@@ -182,13 +182,23 @@ wrapper, and there a start the runtime sends while the enforcer is disconnected,
 or one the enforcer does not answer in time on a runtime that predates the NRI
 failure policy, runs on the create-time judgement until the enforcer stops the
 container: at once after a timeout, and at its next synchronization for a start
-sent while it was disconnected. A node-root file matches no `fsVerityFile` rule. Nothing is kept between checks: after an enforcer restart, and at each
-allowlist apply, the check of existing containers measures each running
-container again and, where `enforce_existing` applies, stops one whose file no
-longer qualifies. A file that check cannot measure, because the container has
-no live process, no measurement worker is free, or the budget ran out, is
-judged on its source alone, as at create time: the container is left running,
-but its inventory record carries no fs-verity evidence.
+sent while it was disconnected. A node-root file matches no `fsVerityFile` rule.
+
+The start check records each digest it measured in
+`/run/nri-image-policy-verity-digests`, which only the enforcer can write and
+which outlives an enforcer restart. After a restart, and at each allowlist
+apply, the check of existing containers measures each running container again
+and, where `enforce_existing` applies, stops one whose file no longer
+qualifies. A file that check cannot measure, because the container has no live
+process, as a completed init container has not, no measurement worker is free,
+or the budget ran out, is judged on the digest its start check recorded: a
+bind holds the file itself, and the kernel enforces its fs-verity digest, so
+that digest still names what the container reads. A file with no recorded
+digest is judged on its source alone, as at create time: the container is left
+running, but its inventory record carries no fs-verity evidence.
+
+A declaration that binds a role takes no `fsVerityFile` rule: the enforcer
+decides a role when it validates a create, before the file can be measured.
 
 Lint allows a `nodeRootFile` or `fsVerityFile` rule on a pinned search path,
 where a `data` or `host` rule is an error.
