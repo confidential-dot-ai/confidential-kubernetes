@@ -190,6 +190,18 @@ func (s *Server) pathOf(id string) tunnelPath {
 	return pathSession
 }
 
+// frontDoorPathOf is pathOf on the front door, which relays an ID another
+// replica issued.
+func (s *Server) frontDoorPathOf(id string) tunnelPath {
+	if path := s.pathOf(id); path != pathSession {
+		return path
+	}
+	if _, relayed := s.ownerTag(id); relayed {
+		return pathRelay
+	}
+	return pathSession
+}
+
 // sessionReplayIDs is how many request IDs every session's window remembers.
 func (s *Server) sessionReplayIDs() int {
 	s.mu.Lock()

@@ -83,7 +83,7 @@ func (s *Server) RelayHandler() http.Handler {
 	mux.HandleFunc("GET "+relayTagPath, func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, tagResponse{Tag: s.tag.String()})
 	})
-	mux.Handle("POST "+relayTunnelPath, s.limitTunnel(relayedClientKey, s.handleRelayedTunnel))
+	mux.Handle("POST "+relayTunnelPath, s.limitTunnel(relayedClientKey, s.pathOf, s.handleRelayedTunnel))
 	return server.RequestLogger(mux)
 }
 

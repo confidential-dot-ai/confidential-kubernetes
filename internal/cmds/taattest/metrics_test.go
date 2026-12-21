@@ -1,6 +1,7 @@
 package taattest
 
 import (
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -107,6 +108,22 @@ func TestTunnelRefusalsAreCounted(t *testing.T) {
 				return srv
 			},
 			path: "router_key", reason: "client_rate",
+		},
+		{
+			name: "client rate on another replica's session",
+			refuse: func(t *testing.T) *Server {
+				srv, ts, _ := newTestServerWith(t, func(s *Server) {
+					refusedClients(s)
+					s.peers = &peerSet{}
+				})
+				raw := make([]byte, overenc.SessionIDBytes)
+				for i := range srv.tag {
+					raw[i] = ^srv.tag[i]
+				}
+				postTunnelBody(t, ts.URL, base64.RawURLEncoding.EncodeToString(raw), []byte("record")).Body.Close()
+				return srv
+			},
+			path: "relay", reason: "client_rate",
 		},
 		{
 			name: "unknown session",

@@ -457,7 +457,7 @@ func (s *Server) Handler() http.Handler {
 	// method/path/headers/body are sealed inside the request envelope, so nginx
 	// only needs to route this one fixed path to the sidecar.
 	r.Method(http.MethodPost, wellKnownPrefix+"/tunnel",
-		s.limitTunnel(clientKey, s.handleTunnel))
+		s.limitTunnel(clientKey, s.frontDoorPathOf, s.handleTunnel))
 	if s.cfg.PublishRoutes {
 		r.Method(http.MethodGet, routes.PublicationPath, s.perClient(http.HandlerFunc(s.handleRoutePublication)))
 		if s.cfg.Log != nil {
@@ -491,15 +491,16 @@ func (s *Server) perClient(next http.Handler) http.Handler {
 
 // limitTunnel is perClient for the tunnel, counting its refusals; key names
 // the client as issuer.RateLimitBy's does. It runs before the session lookup,
-// so a request the client aggregate refuses never reaches the store lock.
-func (s *Server) limitTunnel(key issuer.KeyFunc, next http.HandlerFunc) http.Handler {
+// so a request the client aggregate refuses never reaches the store lock;
+// pathOf labels its refusals.
+func (s *Server) limitTunnel(key issuer.KeyFunc, pathOf func(id string) tunnelPath, next http.HandlerFunc) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		bucket := key(r)
 		if bucket == "" {
 			bucket = issuer.SourceAddrKey(r)
 		}
 		if !s.clientLimiter.Allow(bucket) {
-			s.metrics.refuse(s.pathOf(r.Header.Get(sessionHeader)), refusedClientRate)
+			s.metrics.refuse(pathOf(r.Header.Get(sessionHeader)), refusedClientRate)
 			http.Error(w, "rate limit exceeded", http.StatusTooManyRequests)
 			return
 		}
