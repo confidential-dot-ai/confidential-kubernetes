@@ -128,9 +128,11 @@ func (c *Config) validate() error {
 		return err
 	}
 	c.CloudURL = strings.TrimRight(c.CloudURL, "/")
-	// The provider sends its Cloud bearer token to this URL.
-	if u, err := url.Parse(c.CloudURL); err != nil || u.Scheme != "https" || u.Host == "" {
-		return errors.New("cloudURL must be an https URL with a host")
+	// The provider sends its Cloud bearer token to this URL and appends API
+	// paths to it, so it must be a plain https base.
+	if u, err := url.Parse(c.CloudURL); err != nil || u.Scheme != "https" || u.Hostname() == "" ||
+		u.User != nil || u.RawQuery != "" || u.ForceQuery || strings.Contains(c.CloudURL, "#") {
+		return errors.New("cloudURL must be an https URL with a host and no user info, query or fragment")
 	}
 	// The ID names this provider's records, Node and Cloud instances; an empty
 	// one would claim objects that carry no provider label.

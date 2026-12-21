@@ -163,6 +163,12 @@ func TestValidateRequiresAnHTTPSCloudURL(t *testing.T) {
 		{"no scheme", "cloud.example", false},
 		{"no host", "https:///v1", false},
 		{"unparseable", "https://cloud example", false},
+		{"port only", "https://:8443", false},
+		{"user info", "https://user:pass@cloud.example", false},
+		{"query", "https://cloud.example?a=1", false},
+		{"bare query", "https://cloud.example/?", false},
+		{"fragment", "https://cloud.example#frag", false},
+		{"bare fragment", "https://cloud.example/#", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := fixtureConfig(t)
