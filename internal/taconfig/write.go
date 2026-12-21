@@ -54,6 +54,9 @@ func Format(doc Document) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	if _, err := allowlist.ParseJSON([]byte(rendered.Workloads)); err != nil {
+		return nil, fmt.Errorf("workloads: %w", err)
+	}
 	data, err := yaml.Marshal(rendered)
 	if err != nil {
 		return nil, fmt.Errorf("render Trust Authority config: %w", err)

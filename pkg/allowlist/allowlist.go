@@ -341,11 +341,12 @@ func ParseServedJSON(data []byte) (*Allowlist, error) {
 	return parseJSON(data, servedDocument{})
 }
 
-// ParseStoredJSON decodes the document Trust Authority stores, for a write built from it.
-// It refuses what ParseJSON refuses, except that it keeps an entry failing a
-// pinning rule only authored documents face (one a newer release added), so
-// the write can repair or delete that entry. A write that still holds the
-// entry is refused by the Trust Authority's ParseJSON.
+// ParseStoredJSON decodes a document a release already accepted: the one Trust
+// Authority stores, a chain's policy entry or a launch file's seed. It refuses
+// what ParseJSON refuses, except that it keeps an entry failing a pinning rule
+// only authored documents face (one a newer release added), so a write built
+// from it can repair or delete that entry. A write that still holds the entry
+// is refused by the Trust Authority's ParseJSON.
 func ParseStoredJSON(data []byte) (*Allowlist, error) {
 	return parseJSON(data, storedDocument{})
 }
