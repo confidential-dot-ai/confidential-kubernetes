@@ -15,9 +15,12 @@ changes from the commit history between their tags.
   ([docs/pod-cvm-provider.md](docs/pod-cvm-provider.md)).
 
 ### Changed
-- The pod CVM provider refuses to start unless `cloudURL` is an `https` URL
-  with a host, since it sends its Cloud bearer token there
-  ([docs/pod-cvm-provider.md](docs/pod-cvm-provider.md)).
+- **Breaking:** the pod CVM provider refuses to start unless `cloudURL` is an
+  `https` URL with a host and no user info, query or fragment, since it sends
+  its Cloud bearer token there, and it reaches the Cloud API over TLS 1.3 only
+  ([docs/pod-cvm-provider.md](docs/pod-cvm-provider.md)). An operator
+  configured with an `http` `cloudURL` fails to start
+  ([docs/upgrade.md](docs/upgrade.md#the-pod-cvm-provider-needs-an-https-cloud-url)).
 
 ## [0.144.0] - 2026-12-19
 

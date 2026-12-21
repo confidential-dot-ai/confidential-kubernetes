@@ -181,6 +181,18 @@ image together in the same component set. If the webhook rolls out ahead of
 `/volume-readyz`, leaving pods permanently `NotReady`. If it rolls out ahead of
 `get-cert`, older `get-cert` images reject `--signal-ready` at start.
 
+## The pod CVM provider needs an https Cloud URL
+
+From this release, the pod CVM provider refuses a `cloudURL` that is not an
+`https` URL with a host and no user info, query or fragment, and it reaches
+the Cloud API over TLS 1.3 only
+([pod-cvm-provider.md](pod-cvm-provider.md)). An operator whose
+`podCVMProvider` configuration names another `cloudURL` does not start, so its
+webhooks and controllers stop with it, and a Cloud API that offers only TLS 1.2
+fails every call. Before step 5, point `cloudURL` at the
+Cloud API's `https` address, and set `cloudCAFile` if a private CA signs its
+certificate.
+
 ## 1. Render the new release's TA seed
 
 Render from the values the upgrade will apply, or the entries you publish are
