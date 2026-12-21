@@ -17,6 +17,7 @@ import (
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/cmdsutil"
 	haapi "github.com/confidential-dot-ai/confidential-kubernetes/internal/taha"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/allowlist"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/cdschain"
 )
 
@@ -163,7 +164,7 @@ func TestVerifyPolicySuccessorWithoutConfirmation(t *testing.T) {
 func TestVerifyPolicyRejectsWithoutSuccess(t *testing.T) {
 	t.Parallel()
 	for _, kind := range []string{
-		"digest", "malformed digest", "noncanonical", "signature", "retired signer", "already held", "competing entry",
+		"digest", "malformed digest", "noncanonical", "unpinned grant", "signature", "retired signer", "already held", "competing entry",
 		"wrong genesis", "saved genesis", "saved fork", "rollback", "corrupt record", "not serving", "not fresh",
 		"not member", "fork", "missing held", "changed head", "held hash", "held cluster",
 	} {
@@ -177,6 +178,20 @@ func TestVerifyPolicyRejectsWithoutSuccess(t *testing.T) {
 				digest = "invalid"
 			case "noncanonical":
 				policy := []byte(`{"workloads":{},"schema":"c8s.allowlist/v1"}`)
+				digest = fmt.Sprintf("%x", sha256.Sum256(policy))
+				body, _ := f.entry.Decode()
+				body.Payload, _ = json.Marshal(cdschain.Policy{Allowlist: policy})
+				f.entry, _ = cdschain.Sign(f.key, body)
+			case "unpinned grant":
+				doc, err := allowlist.ParseStoredJSON([]byte(`{"schema":"c8s.allowlist/v1","workloads":{"w":{"containers":[{"digest":"sha256:` + strings.Repeat("1", 64) +
+					`","command":{"policy":"exact","argv":["/app"]},"args":{"policy":"deny"},"env":{"policy":"any"}}],"secrets":{"policy":"allow","read":["/s"]}}}}`))
+				if err != nil {
+					t.Fatal(err)
+				}
+				policy, err := doc.Canonical()
+				if err != nil {
+					t.Fatal(err)
+				}
 				digest = fmt.Sprintf("%x", sha256.Sum256(policy))
 				body, _ := f.entry.Decode()
 				body.Payload, _ = json.Marshal(cdschain.Policy{Allowlist: policy})
@@ -247,7 +262,10 @@ func TestVerifyPolicyRejectsWithoutSuccess(t *testing.T) {
 			if kind == "noncanonical" && (!strings.Contains(err.Error(), "canonical") || f.reads == 0) {
 				t.Fatalf("fixture failed before native canonical validation: %v", err)
 			}
-			if (kind == "digest" || kind == "malformed digest") && f.reads != 0 {
+			if kind == "unpinned grant" && !strings.Contains(err.Error(), "env") {
+				t.Fatalf("verifyPolicy(unpinned grant) = %v, want the env refusal", err)
+			}
+			if (kind == "digest" || kind == "malformed digest" || kind == "unpinned grant") && f.reads != 0 {
 				t.Fatal("digest mismatch read the network")
 			}
 		})
