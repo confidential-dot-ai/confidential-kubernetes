@@ -9,6 +9,13 @@ changes from the commit history between their tags.
 
 ## [Unreleased]
 
+### Fixed
+- The router tunnel no longer forwards sealed `X-Forwarded-*` headers or
+  sealed header names with an underscore to backends, so a client cannot pass
+  `X-C8s_Exporter` to a backend that folds `_` into `-`. The backend's
+  `X-Forwarded-For` holds the client address nginx recorded, without the
+  history the client sent ([docs/routes-evidence.md](docs/routes-evidence.md)).
+
 ## [0.144.0] - 2026-12-19
 
 ### Added
