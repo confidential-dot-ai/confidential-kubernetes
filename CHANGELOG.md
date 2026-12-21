@@ -9,6 +9,14 @@ changes from the commit history between their tags.
 
 ## [Unreleased]
 
+### Changed
+- **Breaking:** an entry with a `secrets` grant must pin every container's
+  `env`: `deny`, `exact`, or `match` with only `exact` matchers and no
+  `serviceLinks`. The write path refuses an entry that leaves it to the host,
+  and release refuses one stored before; `c8s allowlist lint` drops its
+  warning for that shape, which no longer parses
+  ([docs/upgrade.md](docs/upgrade.md#entries-with-grants-need-a-pinned-env)).
+
 ## [0.144.0] - 2026-12-19
 
 ### Added

@@ -95,8 +95,9 @@ admit it for.
 
 The grant belongs to the entry, not to a container, because the released file
 lands on a volume every container in the pod can read. An entry holding a grant
-must therefore pin every container's command line and mounts: left loose, the
-host could change what a container runs and the pod would still match the entry
+must therefore pin every container's command line, mounts and environment: left
+loose, the host could change what a container runs, or load code into it
+through a variable such as `LD_PRELOAD`, and the pod would still match the entry
 that holds the grant — [allowlist-entries.md](allowlist-entries.md). Where the
 file lands inside the pod is not policy; only the store path is.
 

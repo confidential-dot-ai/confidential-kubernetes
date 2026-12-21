@@ -144,7 +144,9 @@ or `deny`: `exact` lists each mount the container may have, by destination and
 kind, and `deny` admits none. So a consumer carries one `data` rule per volume
 at `<volume-dir>/<NAME>`, by default `/mnt/c8s-data/c8s-volumes/<NAME>` and
 otherwise where `confidential.ai/c8s-volume-dir` points inside `/mnt/c8s-data/`,
-while a container that mounts nothing carries `deny`. Grant the exact path, not
+while a container that mounts nothing carries `deny`. The grant also requires
+every container's `env` pinned ([allowlist-entries.md](allowlist-entries.md#secrets)).
+Grant the exact path, not
 a subtree: the annotation naming which volume to open is host-written.
 
 The node reports an encrypted volume's mount as `encrypted` storage, and an

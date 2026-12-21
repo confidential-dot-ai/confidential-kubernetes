@@ -63,6 +63,17 @@ for `egress` beside an absent `env`, `any`, or a `present` matcher. Repair each
 with `c8s allowlist edit <NAME>`, or remove it with `c8s allowlist delete
 <NAME>`, before any other write.
 
+## Entries with grants need a pinned env
+
+From this release, an entry that holds a `secrets` grant must pin every
+container's `env`, as an entry with exits does
+([allowlist-entries.md](allowlist-entries.md#secrets)). The TA refuses any
+write that keeps an older entry with a grant and an unpinned env, and releases
+nothing to that entry. To find such entries, run `c8s allowlist export` and
+look for `secrets` beside an absent `env`, `any`, or a `present` matcher.
+Repair each with `c8s allowlist edit <NAME>`, or remove it with `c8s allowlist
+delete <NAME>`, before any other write.
+
 ## Unencrypted volumes need the whole release
 
 A volume built with `c8s volume create --unencrypted` mounts as `verified`
