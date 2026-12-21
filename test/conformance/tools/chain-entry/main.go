@@ -93,6 +93,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	fs.StringVar(&o.conn.MeasurementsConfig, "image-policy-file", "", "the pin document of the Trust Authority")
 	fs.BoolVar(&o.conn.Insecure, "insecure", false, "tests only: a plaintext http:// replica, not attested")
 	fs.StringVar(&o.conn.OperatorKey, "operator-key", "", "the operator's EC private key PEM file")
+	fs.StringVar(&o.conn.TDXCollateralProfile, "tdx-collateral-profile", "", "the site profile that selects Intel collateral for a TDX replica, instead of Intel PCS")
 	fs.StringVar(&o.genesis, "genesis", "", "the genesis hash the chain must start at")
 	switch cmd {
 	case "head":
