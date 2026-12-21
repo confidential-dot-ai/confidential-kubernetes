@@ -500,8 +500,8 @@ func TestLintOfflineWarningSurface(t *testing.T) {
 			{"digest":"`+digA+`","image":"docker.io/library/busybox:latest",
 			 "command":{"policy":"any"},"args":{"policy":"any"},"mounts":{"policy":"any"}}]},
 		"other":{"secrets":{"policy":"allow","read":["/**"]},"containers":[
-			{"digest":"`+digA+`","command":{"policy":"exact","argv":["/app"]},"args":{"policy":"deny"}},
-			{"digest":"`+digB+`","command":{"policy":"deny"},"args":{"policy":"deny"}}]}}}`)
+			{"digest":"`+digA+`","command":{"policy":"exact","argv":["/app"]},"args":{"policy":"deny"},"env":{"policy":"deny"}},
+			{"digest":"`+digB+`","command":{"policy":"deny"},"args":{"policy":"deny"},"env":{"policy":"deny"}}]}}}`)
 
 	out, _, err := runCmd("lint", file)
 	if err != nil {

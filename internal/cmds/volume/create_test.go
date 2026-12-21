@@ -187,8 +187,9 @@ func TestPrintResultNamesSerialAnnotationGrantAndMountPolicy(t *testing.T) {
 	}
 }
 
-// The printed grant and mounts policy must form an entry the allowlist write
-// path accepts: a grant refuses any mounts policy that leaves the table open.
+// The printed grant and mounts policy, with env pinned, must form an entry the
+// allowlist write path accepts: a grant refuses any mounts policy that leaves
+// the table open.
 func TestPrintedMountPolicyIsAcceptedWithTheGrant(t *testing.T) {
 	t.Parallel()
 	entry := fmt.Sprintf(`{
@@ -198,7 +199,8 @@ func TestPrintedMountPolicyIsAcceptedWithTheGrant(t *testing.T) {
     "digest": "sha256:%s",
     "command": {"policy": "exact", "argv": ["/app"]},
     "args": {"policy": "deny"},
-    "mounts": %s
+    "mounts": %s,
+    "env": {"policy": "deny"}
   }],
   "secrets": {"policy": "allow", "read": ["/tenant-a/volumes/weights"]}
 }`, strings.Repeat("a", 64), grantMounts("weights"))

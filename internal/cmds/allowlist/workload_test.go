@@ -60,6 +60,11 @@ func ctrJSON(digest, argv string) string {
 	return `{"digest":"` + digest + `","command":{"policy":"exact","argv":["` + argv + `"]},"args":{"policy":"deny"}}`
 }
 
+// grantCtrJSON is ctrJSON with the env deny a secrets grant requires.
+func grantCtrJSON(digest, argv string) string {
+	return strings.TrimSuffix(ctrJSON(digest, argv), "}") + `,"env":{"policy":"deny"}}`
+}
+
 // oneContainerEntry is an entry admitting digest under one exact command.
 func oneContainerEntry(t *testing.T, digest string) pkgallowlist.Workload {
 	t.Helper()
@@ -227,7 +232,7 @@ func TestWorkloadApplyRefusesEntryShadowedByLive(t *testing.T) {
 	url, methods := servingAllowlistTA(t, live)
 
 	file := writeFile(t, "wl.json", `{"schema":"c8s.allowlist/v1","workloads":{
-		"api":{"containers":[`+ctrJSON(digA, "/app")+`],"secrets":{"policy":"allow","read":["/api/**"]}}}}`)
+		"api":{"containers":[`+grantCtrJSON(digA, "/app")+`],"secrets":{"policy":"allow","read":["/api/**"]}}}}`)
 	_, stderr, err := runCmd("apply", file, "--url", url, "--insecure", "--dry-run")
 	if err == nil || !strings.Contains(err.Error(), "lint error") {
 		t.Fatalf("expected a refusal, got %v", err)
@@ -514,6 +519,39 @@ func TestWorkloadDeleteEntryARuleNowRefuses(t *testing.T) {
 	}
 	if _, ok := ta.workload("keep"); !ok {
 		t.Fatal("an entry the delete did not name was lost")
+	}
+}
+
+// Two stored grants whose env the host chooses: a write that repairs one
+// keeps the other and is refused, and one apply repairing both lands.
+func TestWorkloadApplyRepairsEveryEntryARuleNowRefuses(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	keyPath, pub := newOperatorKeypair(t, dir, "op.key")
+	srv, ta := taTestServer(t, []*ecdsa.PublicKey{pub})
+	entry := func(container string) string {
+		return `{"containers":[` + container + `],"secrets":{"policy":"allow","read":["/s"]}}`
+	}
+	stored, err := pkgallowlist.ParseServedJSON([]byte(`{"schema":"c8s.allowlist/v1","workloads":{` +
+		`"a":` + entry(ctrJSON(digA, "/a")) + `,"b":` + entry(ctrJSON(digA, "/b")) + `}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ta.seedWorkload("a", stored.Workloads["a"])
+	ta.seedWorkload("b", stored.Workloads["b"])
+
+	one := writeFile(t, "one.json", `{"a":`+entry(grantCtrJSON(digA, "/a"))+`}`)
+	if _, _, err := runCmd("apply", one, "--url", srv.URL, "--insecure", "--operator-key", keyPath); err == nil || !strings.Contains(err.Error(), `workload "b"`) {
+		t.Fatalf("apply a = %v, want Trust Authority to refuse the write naming b", err)
+	}
+	both := writeFile(t, "both.json", `{"a":`+entry(grantCtrJSON(digA, "/a"))+`,"b":`+entry(grantCtrJSON(digA, "/b"))+`}`)
+	if _, _, err := runCmd("apply", both, "--url", srv.URL, "--insecure", "--operator-key", keyPath); err != nil {
+		t.Fatalf("apply a and b = %v, want nil", err)
+	}
+	for _, name := range []string{"a", "b"} {
+		if w, ok := ta.workload(name); !ok || w.PinnedForGrant() != nil {
+			t.Fatalf("workload %q after apply = %+v, want its env pinned", name, w)
+		}
 	}
 }
 

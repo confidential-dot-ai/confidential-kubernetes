@@ -151,23 +151,35 @@ func TestExplainDoesNotDropAContainerWithoutARole(t *testing.T) {
 	}
 }
 
-// A matching entry whose grant is refused for an unconstrained argv names that
-// as the refusal, with no grant in the answer.
+// A matching entry whose grant is refused for an argv or env the host chooses
+// names that as the refusal, with no grant in the answer.
 func TestExplainNamesUnpinnedGrant(t *testing.T) {
 	t.Parallel()
-	eh := newExplainHarness(t)
-	al, _ := eh.h.Policy.Allowlist()
-	api := al.Workloads["api"]
-	api.Containers[0].Args = pkgallowlist.ArgvPolicy{Policy: pkgallowlist.PolicyAny}
-	al.Workloads["api"] = api
-	eh.h.Policy = fakePolicy{al: al}
+	for _, tc := range []struct {
+		name    string
+		unpin   func(*pkgallowlist.Container)
+		refusal string
+	}{
+		{"args any", func(c *pkgallowlist.Container) { c.Args = pkgallowlist.ArgvPolicy{Policy: pkgallowlist.PolicyAny} }, "args"},
+		{"env any", func(c *pkgallowlist.Container) { c.Env = pkgallowlist.EnvPolicy{Policy: pkgallowlist.PolicyAny} }, "env"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			eh := newExplainHarness(t)
+			al, _ := eh.h.Policy.Allowlist()
+			api := al.Workloads["api"]
+			tc.unpin(&api.Containers[0])
+			al.Workloads["api"] = api
+			eh.h.Policy = fakePolicy{al: al}
 
-	_, resp := eh.serve(testSandbox)
-	if resp.Match != "api" {
-		t.Fatalf("match = %q, want api", resp.Match)
-	}
-	if resp.Grant != nil || resp.Refusal == "" {
-		t.Fatalf("refusal = %q, grant = %v; want a refusal and no grant", resp.Refusal, resp.Grant)
+			_, resp := eh.serve(testSandbox)
+			if resp.Match != "api" {
+				t.Fatalf("match = %q, want api", resp.Match)
+			}
+			if resp.Grant != nil || !strings.Contains(resp.Refusal, tc.refusal) {
+				t.Fatalf("Explain(%s) refusal = %q, grant = %v; want a refusal naming %s and no grant", tc.name, resp.Refusal, resp.Grant, tc.refusal)
+			}
+		})
 	}
 }
 
@@ -241,7 +253,7 @@ func TestExplainReportsEarlyRefusals(t *testing.T) {
 	t.Run("an image no entry in force lists", func(t *testing.T) {
 		eh := newExplainHarness(t)
 		eh.inv.containers = append(eh.inv.containers,
-			workloadclaims.SandboxContainer{Digest: testWorkerImg, Argv: []string{"sh"}})
+			workloadclaims.SandboxContainer{Digest: testWorkerImg, Argv: []string{"sh"}, Env: emptyEnv()})
 		_, resp := eh.serve(testSandbox)
 		if !strings.Contains(resp.Refusal, "is not allowlisted") {
 			t.Fatalf("refusal = %q", resp.Refusal)
@@ -277,8 +289,8 @@ func TestExplainReportsEarlyRefusals(t *testing.T) {
 			}),
 		}
 		eh.inv.containers = []workloadclaims.SandboxContainer{
-			{Digest: testAppImg, Argv: []string{"/serve"}},
-			{Digest: testAppImg2, Argv: []string{"/metrics"}},
+			{Digest: testAppImg, Argv: []string{"/serve"}, Env: emptyEnv()},
+			{Digest: testAppImg2, Argv: []string{"/metrics"}, Env: emptyEnv()},
 			reportedSidecar(testMeshImg, roleMesh, "/mesh"),
 		}
 
@@ -380,16 +392,16 @@ func TestExplainAgreesWithTheMatcher(t *testing.T) {
 		running []workloadclaims.SandboxContainer
 	}{
 		{"match", []workloadclaims.SandboxContainer{
-			{Digest: testAppImg, Argv: []string{"/serve"}},
-			{Digest: testAppImg2, Argv: []string{"/metrics"}},
+			{Digest: testAppImg, Argv: []string{"/serve"}, Env: emptyEnv()},
+			{Digest: testAppImg2, Argv: []string{"/metrics"}, Env: emptyEnv()},
 			{Digest: testInjected, Argv: []string{"/c8s", "get-cert"}, Role: roleCredentials},
 		}},
 		{"foreign image", []workloadclaims.SandboxContainer{
-			{Digest: testAppImg, Argv: []string{"/serve"}},
+			{Digest: testAppImg, Argv: []string{"/serve"}, Env: emptyEnv()},
 			{Digest: testOther, Argv: []string{"sh"}},
 		}},
 		{"wrong argv", []workloadclaims.SandboxContainer{
-			{Digest: testAppImg, Argv: []string{"/bin/sh"}},
+			{Digest: testAppImg, Argv: []string{"/bin/sh"}, Env: emptyEnv()},
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

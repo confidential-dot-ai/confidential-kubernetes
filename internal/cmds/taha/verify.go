@@ -12,6 +12,7 @@ import (
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/cmdsutil"
 	haapi "github.com/confidential-dot-ai/confidential-kubernetes/internal/taha"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/allowlist"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/cdschain"
 )
 
@@ -89,6 +90,11 @@ func reviewedPolicyDigest(entry cdschain.Entry, digest string) (cdschain.Hash, e
 	}
 	if cdschain.Hash(sha256.Sum256(policy.Allowlist)) != expected {
 		return cdschain.Hash{}, errors.New("the signed policy does not match --policy-sha256")
+	}
+	// A replica validates a new entry as authored, though replay reads it as
+	// stored.
+	if _, err := allowlist.ParseJSON(policy.Allowlist); err != nil {
+		return cdschain.Hash{}, fmt.Errorf("the signed policy: %w", err)
 	}
 	return expected, nil
 }

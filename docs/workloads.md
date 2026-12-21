@@ -213,9 +213,34 @@ name to the other mounts:
 ]}}
 ```
 
+A grant also requires every container's environment pinned, so `env.json` maps
+container name to an `exact` policy listing every variable it launches with:
+the image's, `HOSTNAME`, and the kubelet's variables for the API server's
+Service. Set the pod's `hostname` and `enableServiceLinks: false` so those are
+the only ones and you know their values:
+
+```json
+{"<CONTAINER>": {"policy": "exact", "values": {
+  "PATH": "<IMAGE_PATH>",
+  "HOSTNAME": "<HOSTNAME>",
+  "KUBERNETES_SERVICE_HOST": "<API_IP>",
+  "KUBERNETES_SERVICE_PORT": "443",
+  "KUBERNETES_SERVICE_PORT_HTTPS": "443",
+  "KUBERNETES_PORT": "tcp://<API_IP>:443",
+  "KUBERNETES_PORT_443_TCP": "tcp://<API_IP>:443",
+  "KUBERNETES_PORT_443_TCP_ADDR": "<API_IP>",
+  "KUBERNETES_PORT_443_TCP_PORT": "443",
+  "KUBERNETES_PORT_443_TCP_PROTO": "tcp"
+}}}
+```
+
+`<IMAGE_PATH>` is the `PATH` the image's configuration sets (add any other
+variable it sets), `<HOSTNAME>` the pod's `hostname`, and `<API_IP>` the
+cluster IP of the `kubernetes` Service in the `default` namespace.
+
 ```sh
 kubectl -n <NAMESPACE> get deploy <NAME> -o json |
-  c8s allowlist derive <ENTRY> - --env any --mounts-file mounts.json \
+  c8s allowlist derive <ENTRY> - --env-file env.json --mounts-file mounts.json \
     --secret-read /tenant-a/db --secret-read /tenant-a/volumes/weights > entry.json
 c8s allowlist apply entry.json $PIN $KEY
 ```

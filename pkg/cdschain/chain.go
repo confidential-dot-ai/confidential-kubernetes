@@ -378,7 +378,10 @@ func (s *State) applyPayload(b Body) error {
 		if err := DecodeStrict(b.Payload, &p); err != nil {
 			return err
 		}
-		doc, err := allowlist.ParseJSON(p.Allowlist)
+		// Stored, not authored: an entry valid when it was signed stays
+		// replayable after a release adds a pinning rule. A new entry faces
+		// ParseJSON in the replica's Validate; release checks the rule again.
+		doc, err := allowlist.ParseStoredJSON(p.Allowlist)
 		if err != nil {
 			return err
 		}

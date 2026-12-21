@@ -341,11 +341,12 @@ func ParseServedJSON(data []byte) (*Allowlist, error) {
 	return parseJSON(data, servedDocument{})
 }
 
-// ParseStoredJSON decodes the document Trust Authority stores, for a write built from it.
-// It refuses what ParseJSON refuses, except that it keeps an entry failing a
-// pinning rule only authored documents face (one a newer release added), so
-// the write can repair or delete that entry. A write that still holds the
-// entry is refused by the Trust Authority's ParseJSON.
+// ParseStoredJSON decodes a document a release already accepted: the one Trust
+// Authority stores, a chain's policy entry or a launch file's seed. It refuses
+// what ParseJSON refuses, except that it keeps an entry failing a pinning rule
+// only authored documents face (one a newer release added), so a write built
+// from it can repair or delete that entry. A write that still holds the entry
+// is refused by the Trust Authority's ParseJSON.
 func ParseStoredJSON(data []byte) (*Allowlist, error) {
 	return parseJSON(data, storedDocument{})
 }
@@ -595,6 +596,7 @@ var (
 	errGrantUnpinnedMounts        = fmt.Errorf("a secrets grant requires every container's mounts policy to be deny, or exact without host rules (read-only nodeRootFile rules are allowed)")
 	errHostPortsUnpinnedLaunch    = fmt.Errorf("declared host ports need every container to pin its launch: command, args and mounts not any, and env constrained")
 	errCapabilitiesUnpinnedLaunch = fmt.Errorf("declared capabilities need every container to pin its launch: command, args and mounts not any, and env constrained")
+	errGrantUnpinnedEnv           = fmt.Errorf("a secrets grant requires every container's env policy to be deny, exact, or match with only exact matchers and no serviceLinks")
 	errStaticPodDeclaresGrants    = fmt.Errorf("a static pod's entry grants no host ports or capabilities, so it may declare none")
 	errEgressUnpinnedEnv          = fmt.Errorf("declared egress needs the env policy to be deny, exact, or match with only exact matchers")
 )
@@ -657,10 +659,17 @@ func (w Workload) MountsPinned() bool {
 }
 
 // PinnedForGrant reports why a secrets grant on w would release a value to a
-// launch the host shaped, or nil when the entry pins its argv and mounts. Env
-// is not required until a policy can pin it on a real pod: exact fingerprints
-// the whole environment, including the pod-specific HOSTNAME.
+// launch the host shaped, or nil when every container pins its argv, mounts
+// and env. A variable such as LD_PRELOAD or BASH_ENV runs code a pinned argv
+// does not name, so the host may choose no variable or value.
 func (w Workload) PinnedForGrant() error {
+	if err := w.argvAndMountsPinned(); err != nil {
+		return err
+	}
+	return w.everyEnvPinned(errGrantUnpinnedEnv)
+}
+
+func (w Workload) argvAndMountsPinned() error {
 	if !w.ArgvPinned() {
 		return errGrantUnpinnedArgv
 	}
@@ -670,24 +679,30 @@ func (w Workload) PinnedForGrant() error {
 	return nil
 }
 
+// everyEnvPinned returns unpinned naming the first container whose env the
+// host shapes, or nil.
+func (w Workload) everyEnvPinned(unpinned error) error {
+	for _, c := range w.containers() {
+		if !c.envPinned() {
+			return fmt.Errorf("container %s: %w", c.Digest, unpinned)
+		}
+	}
+	return nil
+}
+
 // PinnedForEgress reports why declared exits on w would carry out of the TEE
 // whatever a launch the host shaped sends, or nil when the entry declares
-// none, or pins its argv and mounts as a secrets grant must and pins its env.
-// Application TLS is an exit's only protection, and the host could turn it off
-// or redirect it through a variable such as HTTPS_PROXY or SSL_CERT_FILE.
+// none, or pins its launch as a secrets grant must. Application TLS is an
+// exit's only protection, and the host could turn it off or redirect it
+// through a variable such as HTTPS_PROXY or SSL_CERT_FILE.
 func (w Workload) PinnedForEgress() error {
 	if len(w.Egress) == 0 {
 		return nil
 	}
-	if err := w.PinnedForGrant(); err != nil {
+	if err := w.argvAndMountsPinned(); err != nil {
 		return fmt.Errorf("declared egress needs the launch pinned as a secrets grant does: %w", err)
 	}
-	for _, c := range w.containers() {
-		if !c.envPinned() {
-			return fmt.Errorf("container %s: %w", c.Digest, errEgressUnpinnedEnv)
-		}
-	}
-	return nil
+	return w.everyEnvPinned(errEgressUnpinnedEnv)
 }
 
 // envPinned reports whether the host chooses no variable or value of c's

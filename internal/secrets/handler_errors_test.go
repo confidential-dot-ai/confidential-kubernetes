@@ -238,7 +238,7 @@ func TestContainerWithoutDigestRefuses(t *testing.T) {
 	t.Parallel()
 	hn := newHarness(t)
 	hn.inv.containers = []workloadclaims.SandboxContainer{
-		{Digest: testAppImg, Argv: []string{"/serve"}},
+		{Digest: testAppImg, Argv: []string{"/serve"}, Env: emptyEnv()},
 		{Digest: "", Argv: []string{"/other"}},
 	}
 	if w := do(hn.h, hn.request(t, http.MethodGet, "/api/db")); w.Code != http.StatusForbidden {

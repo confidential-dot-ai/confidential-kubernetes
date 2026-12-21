@@ -15,6 +15,12 @@ changes from the commit history between their tags.
   does. A workstation that cannot reach Intel PCS passes
   `--tdx-collateral-profile`, which `c8s install` now also takes
   ([docs/verify.md](docs/verify.md#require-a-current-intel-tcb-on-tdx)).
+- **Breaking:** an entry with a `secrets` grant must pin every container's
+  `env`: `deny`, `exact`, or `match` with only `exact` matchers and no
+  `serviceLinks`. The write path refuses an entry that leaves it to the host,
+  and release refuses one stored before; `c8s allowlist lint` drops its
+  warning for that shape, which no longer parses
+  ([docs/upgrade.md](docs/upgrade.md#entries-with-grants-need-a-pinned-env)).
 
 ### Fixed
 - After a plugin restart, which a containerd restart causes, the node's

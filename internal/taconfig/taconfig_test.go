@@ -155,8 +155,8 @@ func TestParseRefusesAnUndeclaredField(t *testing.T) {
 }
 
 // Every reader of a launch file (the Trust Authority, a worker's stage, the
-// CLIs) parses its workloads strictly, so this release reads a configuration
-// whose entries declare the service-account volume.
+// CLIs) refuses unknown fields in its workloads, so this release reads a
+// configuration whose entries declare the service-account volume.
 func TestParseReadsAServiceAccountDeclaration(t *testing.T) {
 	_, operatorPEM := testKey(t)
 	_, anchorPEM := testKey(t)

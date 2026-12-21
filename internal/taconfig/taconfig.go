@@ -130,7 +130,10 @@ func (w wire) parse() (*Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("operatorPublicKeys: %w", err)
 	}
-	workloads, err := allowlist.ParseJSON([]byte(w.Workloads))
+	// Stored: a launch file a release accepted keeps booting and staging after
+	// a newer release adds a pinning rule its entries fail. Format refuses to
+	// write such an entry, and release checks the rule again.
+	workloads, err := allowlist.ParseStoredJSON([]byte(w.Workloads))
 	if err != nil {
 		return nil, fmt.Errorf("workloads: %w", err)
 	}

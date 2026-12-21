@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"math/big"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +16,8 @@ import (
 	"github.com/confidential-dot-ai/attestation-go/attestation/teetypes"
 	"github.com/confidential-dot-ai/attestation-go/remote"
 	"github.com/confidential-dot-ai/attestation-go/runtimemeasure"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/allowlist"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/cdschain"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/certutil"
 )
@@ -185,5 +188,24 @@ func TestCAEvidenceCheckCertificateValidation(t *testing.T) {
 	notYetValidPEM := makeCA(now.Add(ClockAllowance+time.Minute), now.Add(2*time.Hour), caKey)
 	if _, _, err := baseEvidence(notYetValidPEM).Check(chain, now); err == nil {
 		t.Error("Check(not-yet-valid CA) = nil, want error")
+	}
+}
+
+// An accepted launch file whose seed holds a grant a newer pinning rule
+// refuses (an env the host chooses) still verifies.
+func TestSeedAllowlistKeepsAnEntryANewerRuleRefuses(t *testing.T) {
+	workloads := `{"schema":"c8s.allowlist/v1","workloads":{"w":{"containers":[{"digest":"sha256:` + strings.Repeat("1", 64) +
+		`","command":{"policy":"exact","argv":["/app"]},"args":{"policy":"deny"},"env":{"policy":"any"}}],"secrets":{"policy":"allow","read":["/s"]}}}}`
+	if _, err := allowlist.ParseJSON([]byte(workloads)); err == nil {
+		t.Fatal("ParseJSON(seed) = nil, want the grant refused")
+	}
+	launch := "schemaVersion: c8s-ta/v1\nworkloads: " + strconv.Quote(workloads) + "\n"
+	state := &cdschain.State{Accepted: []cdschain.Build{{Measurements: testutil.TAPinDocument(testutil.TestMeasurement, launch), Version: "v1.0.0"}}}
+	seed, err := seedAllowlist(state)
+	if err != nil {
+		t.Fatalf("seedAllowlist = %v, want nil", err)
+	}
+	if !strings.Contains(string(seed), `"secrets"`) {
+		t.Fatalf("seedAllowlist = %s, want the grant kept", seed)
 	}
 }

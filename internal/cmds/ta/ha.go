@@ -194,7 +194,7 @@ func servePolicy(store *allowlist.Store, s *cdschain.State, seed *pkgallowlist.A
 	doc := seed
 	if s.Policy != nil {
 		var err error
-		if doc, err = pkgallowlist.ParseJSON(s.Policy); err != nil {
+		if doc, err = pkgallowlist.ParseStoredJSON(s.Policy); err != nil {
 			return err
 		}
 	}
@@ -269,7 +269,25 @@ func validateEntry(b cdschain.Body, keys []*ecdsa.PublicKey, pods []remote.Image
 	if err := validatePodAuthorities(b, pods); err != nil {
 		return err
 	}
+	if err := validatePolicy(b); err != nil {
+		return err
+	}
 	return validateRoutes(b, keys, mesh, store)
+}
+
+// validatePolicy refuses a policy entry a standalone Trust Authority would
+// refuse as a write. The chain replays policy entries under the stored
+// posture, so a pinning rule a newer release added is enforced here.
+func validatePolicy(b cdschain.Body) error {
+	if b.Type != cdschain.TypePolicy {
+		return nil
+	}
+	var p cdschain.Policy
+	if err := cdschain.DecodeStrict(b.Payload, &p); err != nil {
+		return err
+	}
+	_, err := pkgallowlist.ParseJSON(p.Allowlist)
+	return err
 }
 
 // validatePodAuthorities refuses a nodes or operator-keys entry naming a Pod

@@ -235,6 +235,9 @@ func deployOnNode(ctx context.Context, name, node string) error {
 	for _, variable := range p.containers[0].env {
 		args = append(args, "--env", variable)
 	}
+	if w.pinsHostname(p.containers[0].ref) {
+		args = append(args, "--hostname", podHostname)
+	}
 	if len(p.secrets) > 0 {
 		args = append(args, "--annotation", annotationSecrets+"="+strings.Join(p.secrets, ","))
 	}
