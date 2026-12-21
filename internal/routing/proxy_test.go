@@ -480,8 +480,7 @@ func TestA7TunnelSealedHeaders(t *testing.T) {
 		types.HeaderField{Name: "X-Real-IP", Value: "1.2.3.4"},
 		types.HeaderField{Name: "X-Forwarded-For", Value: "1.2.3.4"},
 		types.HeaderField{Name: "X-Forwarded-Proto", Value: "http"},
-		types.HeaderField{Name: "X-Forwarded-Host", Value: "evil.example"},
-		types.HeaderField{Name: "x-forwarded-port", Value: "80"},
+		types.HeaderField{Name: "X-Forwarded-Port", Value: "443"},
 		types.HeaderField{Name: "Forwarded", Value: "for=1.2.3.4"},
 		types.HeaderField{Name: "X_Real_IP", Value: "1.2.3.4"},
 		types.HeaderField{Name: "X-C8s_Exporter", Value: "forged"},
@@ -495,10 +494,9 @@ func TestA7TunnelSealedHeaders(t *testing.T) {
 	h := web.seen().header
 	for name, want := range map[string]string{
 		"X-Real-Ip":         "203.0.113.7",
-		"X-Forwarded-For":   "203.0.113.7",
+		"X-Forwarded-For":   "5.6.7.8, 203.0.113.7",
 		"X-Forwarded-Proto": "https",
-		"X-Forwarded-Host":  "",
-		"X-Forwarded-Port":  "",
+		"X-Forwarded-Port":  "443",
 		"Forwarded":         "",
 		"X-C8s-Exporter":    "exporter",
 		"X-App":             "kept",

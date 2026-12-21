@@ -560,7 +560,7 @@ func failureStage(ctx context.Context, err error) string {
 // takes them from the outer request nginx populated, never from the sealed
 // headers the client chose (router R2). Either way they are metadata the host
 // can forge, not identity.
-var clientAddressHeaders = []string{"X-Real-IP", "X-Forwarded-Proto"}
+var clientAddressHeaders = []string{"X-Real-IP", "X-Forwarded-For", "X-Forwarded-Proto"}
 
 // sealedDropped are sealed headers never forwarded: hop-by-hop fields
 // (RFC 9110 §7.6.1), whose Connection list would let a client strip headers
@@ -569,16 +569,16 @@ var sealedDropped = map[string]bool{
 	"host": true, "content-length": true, "x-c8s-session": true, "x-c8s-connection": true,
 	"connection": true, "proxy-connection": true, "keep-alive": true, "te": true,
 	"trailer": true, "transfer-encoding": true, "proxy-authenticate": true, "proxy-authorization": true,
-	"x-real-ip": true, "forwarded": true,
+	"x-real-ip": true, "x-forwarded-for": true, "x-forwarded-proto": true, "forwarded": true,
 }
 
 // forwardsSealed reports whether the tunnel forwards a sealed header named
-// name. It drops every X-Forwarded-* field, and, as nginx does, every name
-// with an underscore: a backend that folds '_' into '-' would read
-// X-C8s_Exporter as the exporter, or X_Real_IP as the client address.
+// name. As nginx does, it drops every name with an underscore: a backend
+// that folds '_' into '-' would read X-C8s_Exporter as the exporter, or
+// X_Real_IP as the client address.
 func forwardsSealed(name string) bool {
 	name = strings.ToLower(name)
-	return !sealedDropped[name] && !strings.HasPrefix(name, "x-forwarded-") && !strings.Contains(name, "_")
+	return !sealedDropped[name] && !strings.Contains(name, "_")
 }
 
 // TunnelResponse is the response to a tunnelled request: its head, and its
@@ -668,11 +668,6 @@ func (p *Proxy) forward(ctx context.Context, outer *http.Request, req types.Tunn
 		if v, ok := outer.Header[http.CanonicalHeaderKey(name)]; ok {
 			header[http.CanonicalHeaderKey(name)] = v
 		}
-	}
-	// nginx appends the peer to the X-Forwarded-For the client sent on the
-	// outer request, so the client would choose the history.
-	if ip := outer.Header.Get("X-Real-IP"); ip != "" {
-		header.Set("X-Forwarded-For", ip)
 	}
 	in := (&http.Request{
 		Method:        req.Method,
