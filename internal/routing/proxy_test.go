@@ -476,8 +476,14 @@ func TestA7TunnelSealedHeaders(t *testing.T) {
 		types.HeaderField{Name: "Host", Value: testHost},
 		types.HeaderField{Name: "X-Real-IP", Value: "1.2.3.4"},
 		types.HeaderField{Name: "X-Forwarded-For", Value: "1.2.3.4"},
+		types.HeaderField{Name: "X-Forwarded-Proto", Value: "http"},
+		types.HeaderField{Name: "X-Forwarded-Host", Value: "evil.example"},
+		types.HeaderField{Name: "x-forwarded-port", Value: "80"},
 		types.HeaderField{Name: "Forwarded", Value: "for=1.2.3.4"},
+		types.HeaderField{Name: "X_Real_IP", Value: "1.2.3.4"},
+		types.HeaderField{Name: "X-C8s_Exporter", Value: "forged"},
 		types.HeaderField{Name: "X-C8s-Exporter", Value: "exporter"},
+		types.HeaderField{Name: "X-App", Value: "kept"},
 		types.HeaderField{Name: "Connection", Value: "X-C8s-Exporter"},
 	)
 	if resp.Status != http.StatusOK {
@@ -488,11 +494,19 @@ func TestA7TunnelSealedHeaders(t *testing.T) {
 		"X-Real-Ip":         "203.0.113.7",
 		"X-Forwarded-For":   "203.0.113.7",
 		"X-Forwarded-Proto": "https",
+		"X-Forwarded-Host":  "",
+		"X-Forwarded-Port":  "",
 		"Forwarded":         "",
 		"X-C8s-Exporter":    "exporter",
+		"X-App":             "kept",
 	} {
-		if got := h.Get(name); got != want {
+		if got := h.Values(name); strings.Join(got, ",") != want {
 			t.Errorf("backend %s = %q, want %q", name, got, want)
+		}
+	}
+	for name, values := range h {
+		if strings.Contains(name, "_") {
+			t.Errorf("backend %s = %q, want no header with an underscore", name, values)
 		}
 	}
 

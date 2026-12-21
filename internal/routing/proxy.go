@@ -569,7 +569,16 @@ var sealedDropped = map[string]bool{
 	"host": true, "content-length": true, "x-c8s-session": true, "x-c8s-connection": true,
 	"connection": true, "proxy-connection": true, "keep-alive": true, "te": true,
 	"trailer": true, "transfer-encoding": true, "proxy-authenticate": true, "proxy-authorization": true,
-	"x-real-ip": true, "x-forwarded-for": true, "x-forwarded-proto": true, "forwarded": true,
+	"x-real-ip": true, "forwarded": true,
+}
+
+// forwardsSealed reports whether the tunnel forwards a sealed header named
+// name. It drops every X-Forwarded-* field, and, as nginx does, every name
+// with an underscore: a backend that folds '_' into '-' would read
+// X-C8s_Exporter as the exporter, or X_Real_IP as the client address.
+func forwardsSealed(name string) bool {
+	name = strings.ToLower(name)
+	return !sealedDropped[name] && !strings.HasPrefix(name, "x-forwarded-") && !strings.Contains(name, "_")
 }
 
 // TunnelResponse is the response to a tunnelled request: its head, and its
@@ -650,7 +659,7 @@ func (p *Proxy) forward(ctx context.Context, outer *http.Request, req types.Tunn
 
 	header := http.Header{}
 	for _, f := range req.Headers {
-		if !sealedDropped[strings.ToLower(f.Name)] {
+		if forwardsSealed(f.Name) {
 			header.Add(f.Name, f.Value)
 		}
 	}
