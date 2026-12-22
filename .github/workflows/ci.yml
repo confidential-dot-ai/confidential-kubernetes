@@ -381,15 +381,13 @@ jobs:
             exit 1
           fi
 
-      # The cw-guard rule assertions resolve through iptables-translate;
-      # C8S_REQUIRE_IPTABLES_TRANSLATE fails the job if it is missing. The pod
-      # ruleset golden is checked with nft. The volume build tests run the real
-      # mkfs.erofs and veritysetup, and skip without them. The Cloud runner
-      # image has them all, and apt there can take minutes.
+      # The pod ruleset golden is checked with nft. The volume build tests run
+      # the real mkfs.erofs and veritysetup, and skip without them. The Cloud
+      # runner image has them all, and apt there can take minutes.
       - name: Install iptables, nftables and the volume build tools
         run: |
           missing=
-          for tool in iptables-translate nft mkfs.erofs veritysetup; do
+          for tool in nft mkfs.erofs veritysetup; do
             command -v "$tool" >/dev/null || missing=1
           done
           if [ -n "$missing" ]; then
@@ -399,14 +397,13 @@ jobs:
 
       - name: Test
         env:
-          C8S_REQUIRE_IPTABLES_TRANSLATE: "1"
           # The router's nginx runs under docker; a missing daemon fails.
           C8S_REQUIRE_DOCKER: "1"
         # C8S_TEST_COUNT= : unchanged packages reuse cached results from the
         # restored GOCACHE; Go invalidates by content, so edits still rerun.
-        # External binaries the tests exec (iptables-translate) are covered
-        # via the testlog's stat of the LookPath'd path: an apt bump changes
-        # its mtime and invalidates the cached pass.
+        # Go does not recheck files outside the module, so a cached pass
+        # survives a new version of a tool the tests exec (nft, mkfs.erofs)
+        # until the package changes.
         # Only on a Cloud runner, which saves the cache on a push to main: Go
         # keys a cached result on what the test read, not on the user that ran
         # it, and Cloud runs tests as root. A hosted runner (a merge queue group

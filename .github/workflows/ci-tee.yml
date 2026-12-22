@@ -128,7 +128,6 @@ jobs:
       - name: Test
         if: ${{ !cancelled() }}
         env:
-          C8S_REQUIRE_IPTABLES_TRANSLATE: "1"
           C8S_REQUIRE_DOCKER: "1"
         run: make test
       - name: Test the pod ruleset in a network namespace
