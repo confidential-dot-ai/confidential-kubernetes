@@ -2,6 +2,7 @@ package workflows
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -368,22 +369,22 @@ func TestCIWorkflowGuardsAndTeeParity(t *testing.T) {
 		t.Errorf("ci.yml gate-build-cache lookup-kind key %q != setup-kind-harness key %q", ciKindKey, actionKindKey)
 	}
 
-	// ci-tee.yml preserves /dev/tdx_guest checks in every job and uses gate cache
-	// for lint and coverage (matching ci.yml).
+	// ci-tee.yml checks the chosen TEE's guest device in every job and uses gate
+	// cache for lint and coverage (matching ci.yml).
 	ciTee := readWorkflow(t, "ci-tee.yml")
 	for _, jobName := range []string{"lint", "test", "coverage"} {
-		hasTDX := false
+		checksDevice := false
 		buildCache := ""
 		for _, step := range ciTee.Jobs[jobName].Steps {
-			if strings.Contains(step.Run, "/dev/tdx_guest") {
-				hasTDX = true
+			if strings.Contains(step.Run, `.github/scripts/check-tee-guest.sh "$TEE"`) && step.Env["TEE"] == "${{ inputs.tee }}" {
+				checksDevice = true
 			}
 			if step.Uses == "./.github/actions/setup-go-c8s" {
 				buildCache = step.With["build-cache"]
 			}
 		}
-		if !hasTDX {
-			t.Errorf("ci-tee.yml %s lost /dev/tdx_guest check", jobName)
+		if !checksDevice {
+			t.Errorf("ci-tee.yml %s lost its check of the TEE guest device", jobName)
 		}
 		if (jobName == "lint" || jobName == "coverage") && buildCache != "gate" {
 			t.Errorf("ci-tee.yml %s build-cache = %q, want %q", jobName, buildCache, "gate")
@@ -467,5 +468,42 @@ func TestCIIntegrationFiltersCoverShippedSources(t *testing.T) {
 				t.Errorf("ci.yml %s filter did not match %s", name, p)
 			}
 		}
+	}
+}
+
+// TestCheckTEEGuestNamesTheDevice runs the guest check: a known TEE passes on
+// its own guest and elsewhere fails naming its device, and any other name is
+// refused before that.
+func TestCheckTEEGuestNamesTheDevice(t *testing.T) {
+	for _, tc := range []struct {
+		tee, device string
+	}{
+		{"tdx", "/dev/tdx_guest"},
+		{"sev-snp", "/dev/sev-guest"},
+		{"snp", ""},
+		{"", ""},
+	} {
+		t.Run("tee="+tc.tee, func(t *testing.T) {
+			want := 2
+			if tc.device != "" {
+				want = 1
+				if _, err := os.Stat(tc.device); err == nil {
+					want = 0
+				}
+			}
+			out, err := exec.CommandContext(t.Context(), "bash", "../../.github/scripts/check-tee-guest.sh", tc.tee).CombinedOutput()
+			got := 0
+			if exit := (*exec.ExitError)(nil); errors.As(err, &exit) {
+				got = exit.ExitCode()
+			} else if err != nil {
+				t.Fatalf("running the check: %v", err)
+			}
+			if got != want {
+				t.Errorf("exit = %d, want %d; output: %s", got, want, out)
+			}
+			if want == 1 && !strings.Contains(string(out), "no "+tc.device) {
+				t.Errorf("output does not name %s: %s", tc.device, out)
+			}
+		})
 	}
 }
