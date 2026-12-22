@@ -471,31 +471,39 @@ func TestCIIntegrationFiltersCoverShippedSources(t *testing.T) {
 	}
 }
 
-// TestCheckTEEGuestNamesTheDevice runs the guest check off a TEE guest: a known
-// TEE fails naming its device, and any other name is refused before that.
+// TestCheckTEEGuestNamesTheDevice runs the guest check: a known TEE passes on
+// its own guest and elsewhere fails naming its device, and any other name is
+// refused before that.
 func TestCheckTEEGuestNamesTheDevice(t *testing.T) {
 	for _, tc := range []struct {
 		tee, device string
-		code        int
 	}{
-		{"tdx", "/dev/tdx_guest", 1},
-		{"sev-snp", "/dev/sev-guest", 1},
-		{"snp", "", 2},
-		{"", "", 2},
+		{"tdx", "/dev/tdx_guest"},
+		{"sev-snp", "/dev/sev-guest"},
+		{"snp", ""},
+		{"", ""},
 	} {
-		if tc.device != "" {
-			if _, err := os.Stat(tc.device); err == nil {
-				t.Skipf("%s exists: this machine is a %s guest", tc.device, tc.tee)
+		t.Run("tee="+tc.tee, func(t *testing.T) {
+			want := 2
+			if tc.device != "" {
+				want = 1
+				if _, err := os.Stat(tc.device); err == nil {
+					want = 0
+				}
 			}
-		}
-		cmd := exec.CommandContext(t.Context(), "bash", "../../.github/scripts/check-tee-guest.sh", tc.tee)
-		out, err := cmd.CombinedOutput()
-		var exit *exec.ExitError
-		if !errors.As(err, &exit) || exit.ExitCode() != tc.code {
-			t.Errorf("tee %q: err = %v, want exit %d; output: %s", tc.tee, err, tc.code, out)
-		}
-		if tc.device != "" && !strings.Contains(string(out), "no "+tc.device) {
-			t.Errorf("tee %q: output does not name %s: %s", tc.tee, tc.device, out)
-		}
+			out, err := exec.CommandContext(t.Context(), "bash", "../../.github/scripts/check-tee-guest.sh", tc.tee).CombinedOutput()
+			got := 0
+			if exit := (*exec.ExitError)(nil); errors.As(err, &exit) {
+				got = exit.ExitCode()
+			} else if err != nil {
+				t.Fatalf("running the check: %v", err)
+			}
+			if got != want {
+				t.Errorf("exit = %d, want %d; output: %s", got, want, out)
+			}
+			if want == 1 && !strings.Contains(string(out), "no "+tc.device) {
+				t.Errorf("output does not name %s: %s", tc.device, out)
+			}
+		})
 	}
 }
