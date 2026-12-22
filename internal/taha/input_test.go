@@ -331,7 +331,9 @@ func TestInputRetriesBehindARefusedStoreHead(t *testing.T) {
 
 func TestInputConfirmationOutlivesInputReadDeadline(t *testing.T) {
 	t.Parallel()
-	s := newSetWith(t, 3, 10*time.Millisecond, T)
+	// A poll waits unless a peer answered within the gossip interval, and each
+	// peer answers 40ms late: a long interval keeps a slow machine serving.
+	s := newSetWith(t, 3, 10*time.Millisecond, 10*T)
 	s.bootstrap()
 	store, _ := inputStore(t, s)
 	for _, n := range s.nodes[1:] {
