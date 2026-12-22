@@ -5,7 +5,7 @@
 # of the two has room (cloud-any), as the tee input says. integration-tee.yml
 # runs the Integration job on both.
 #
-# ci.yml runs Lint and Build & Test on cloud-tdx runners for pushes and for pull
+# ci.yml runs Lint and Build & Test on cloud-any runners for pushes and for pull
 # requests a person opens from this repository's branches; a fork's or a bot's
 # pull request and a merge queue group on a hosted runner; and Coverage gate on
 # a hosted runner alone, as its total depends on the runner: the total here is
