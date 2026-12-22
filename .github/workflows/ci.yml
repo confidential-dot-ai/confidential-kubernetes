@@ -250,9 +250,10 @@ jobs:
         if: runner.environment != 'github-hosted'
         run: '[ -c /dev/tdx_guest ] || { echo "::error::no /dev/tdx_guest: this runner is not a TDX guest"; exit 1; }'
 
-      # Neither kind of runner installs what the steps below run: make,
-      # python3, jq, a Docker daemon, and gh to prune caches on a push to
-      # main. A Cloud runner has them from its image. Lint needs make alone.
+      # Neither kind of runner installs what the steps below run: make, gcc
+      # and libc6-dev for go test -race, python3, jq, a Docker daemon, and gh
+      # to prune caches on a push to main. A Cloud runner has them from its
+      # image. Lint needs make, and curl when its linter archive is not cached.
 
       # Tests bind temporary files into containers, which on a Cloud runner
       # are the guest's: the runner shares its work folder with the guest, not
