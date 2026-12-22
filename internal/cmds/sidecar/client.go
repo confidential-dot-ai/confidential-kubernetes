@@ -21,55 +21,39 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/workloadclaims"
 )
 
-// leafProvider presents the pod's Trust Authority-issued leaf as the client certificate.
-// It reloads from disk on each provision, so a renewal written by the cert
-// sidecar is picked up without restarting this one.
-type leafProvider struct{ certPath, keyPath string }
+// oneLeaf presents the leaf a client was built with. The sandbox token is
+// bound to that leaf's key, so a renewal written meanwhile must not change the
+// leaf presented: every caller builds a client for one pass.
+type oneLeaf struct{ cert *tls.Certificate }
 
-func (p leafProvider) Provision(context.Context) (*tls.Certificate, time.Duration, error) {
-	cert, err := tls.LoadX509KeyPair(p.certPath, p.keyPath)
-	if err != nil {
-		return nil, 0, fmt.Errorf("load leaf %s: %w", p.certPath, err)
-	}
-	return &cert, time.Hour, nil
+func (l oneLeaf) Provision(context.Context) (*tls.Certificate, time.Duration, error) {
+	return l.cert, time.Hour, nil
 }
 
 // LoadLeaf reads the pod's leaf and key and returns the leaf's public key,
 // which a sandbox token is bound to.
 func LoadLeaf(certPath, keyPath string) (tls.Certificate, crypto.PublicKey, error) {
-	leaf, _, err := leafProvider{certPath: certPath, keyPath: keyPath}.Provision(context.Background())
+	leaf, err := tls.LoadX509KeyPair(certPath, keyPath)
 	if err != nil {
-		return tls.Certificate{}, nil, err
+		return tls.Certificate{}, nil, fmt.Errorf("load leaf %s: %w", certPath, err)
 	}
 	parsed, err := x509.ParseCertificate(leaf.Certificate[0])
 	if err != nil {
 		return tls.Certificate{}, nil, fmt.Errorf("parse leaf %s: %w", certPath, err)
 	}
-	return *leaf, parsed.PublicKey, nil
+	return leaf, parsed.PublicKey, nil
 }
 
-// NewClient builds the mTLS client to the Trust Authority and returns the leaf's public key,
-// which the sandbox token is bound to.
+// NewClient builds the mTLS client to the Trust Authority and returns the public key of
+// the leaf it presents, which the sandbox token is bound to.
 func NewClient(cfg Config, pins armtls.Pins) (*http.Client, crypto.PublicKey, error) {
-	provider := leafProvider{certPath: cfg.CertPath, keyPath: cfg.KeyPath}
-	_, pub, err := LoadLeaf(cfg.CertPath, cfg.KeyPath)
-	if err != nil {
-		return nil, nil, err
-	}
 	// The source ParsePins resolved, read again as the client runs.
 	current := func() (armtls.Pins, error) {
 		return cmdsutil.TAPins(workloadclaims.TAPinsPath, cmdsutil.ImagePolicySource{File: cfg.MeasurementsConfig, JSON: cfg.MeasurementsConfigJSON})
 	}
-	tlsCfg, _, err := armtls.NewClientTLSConfig(&armtls.ClientConfig{
-		Policy: pins.VerifyPolicy(cfg.AttestationApiURL),
-		Current: func() (*armtls.VerifyPolicy, error) {
-			p, err := current()
-			return p.VerifyPolicy(cfg.AttestationApiURL), err
-		},
-		CertProvider: provider,
-	})
+	tlsCfg, pub, err := clientTLS(cfg, pins, current)
 	if err != nil {
-		return nil, nil, fmt.Errorf("build Trust Authority client: %w", err)
+		return nil, nil, err
 	}
 	// Read per request, so a long-running sidecar follows a Trust Authority
 	// upgrade and leaves a connection made to a build since retired.
@@ -79,6 +63,27 @@ func NewClient(cfg Config, pins armtls.Pins) (*http.Client, crypto.PublicKey, er
 		Transport: armtls.NewRetiringTransport(base, current, cfg.AttestationApiURL),
 	}, workloadclaims.TAAddressPath)
 	return client, pub, err
+}
+
+// clientTLS is NewClient's TLS configuration and the key of the leaf it
+// presents.
+func clientTLS(cfg Config, pins armtls.Pins, current func() (armtls.Pins, error)) (*tls.Config, crypto.PublicKey, error) {
+	leaf, pub, err := LoadLeaf(cfg.CertPath, cfg.KeyPath)
+	if err != nil {
+		return nil, nil, err
+	}
+	tlsCfg, _, err := armtls.NewClientTLSConfig(&armtls.ClientConfig{
+		Policy: pins.VerifyPolicy(cfg.AttestationApiURL),
+		Current: func() (*armtls.VerifyPolicy, error) {
+			p, err := current()
+			return p.VerifyPolicy(cfg.AttestationApiURL), err
+		},
+		CertProvider: oneLeaf{&leaf},
+	})
+	if err != nil {
+		return nil, nil, fmt.Errorf("build Trust Authority client: %w", err)
+	}
+	return tlsCfg, pub, nil
 }
 
 // Do performs one store request: a fresh challenge, a sandbox token redeemed

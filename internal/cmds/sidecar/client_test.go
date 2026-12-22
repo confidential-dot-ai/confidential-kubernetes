@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/ecdsa"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
 	"net/http"
@@ -93,33 +94,27 @@ func TestNewClientWithoutLeaf(t *testing.T) {
 	}
 }
 
-// The provider reloads from disk, so a renewal written by the cert sidecar is
-// picked up without restarting this one.
-func TestLeafProviderReloads(t *testing.T) {
+// A renewal written after NewClient read the leaf must not change the leaf the
+// client presents: the sandbox token is bound to the key NewClient returned.
+func TestNewClientPresentsTheLeafItsKeyIsFrom(t *testing.T) {
 	dir := t.TempDir()
-	certPath, keyPath, first := testutil.WriteLeaf(t, dir)
-	p := leafProvider{certPath: certPath, keyPath: keyPath}
-
-	got, ttl, err := p.Provision(context.Background())
+	cfg := testConfig("https://ta.example")
+	var first *ecdsa.PublicKey
+	cfg.CertPath, cfg.KeyPath, first = testutil.WriteLeaf(t, dir)
+	tlsCfg, pub, err := clientTLS(cfg, testPins(), func() (armtls.Pins, error) { return testPins(), nil })
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ttl <= 0 {
-		t.Fatalf("ttl = %v, want positive", ttl)
+
+	_, _, _ = testutil.WriteLeaf(t, dir) // a renewal lands on the same paths
+	got, err := tlsCfg.GetClientCertificate(&tls.CertificateRequestInfo{})
+	if err != nil {
+		t.Fatal(err)
 	}
 	parsed, _ := x509.ParseCertificate(got.Certificate[0])
-	if !parsed.PublicKey.(*ecdsa.PublicKey).Equal(first) {
-		t.Fatal("first provision returned the wrong key")
-	}
-
-	_, _, second := testutil.WriteLeaf(t, dir) // renewal lands on the same paths
-	got, _, err = p.Provision(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	parsed, _ = x509.ParseCertificate(got.Certificate[0])
-	if !parsed.PublicKey.(*ecdsa.PublicKey).Equal(second) {
-		t.Fatal("provision did not pick up the renewed leaf")
+	presented := parsed.PublicKey.(*ecdsa.PublicKey)
+	if !presented.Equal(pub) || !presented.Equal(first) {
+		t.Fatal("the client presents a leaf other than the one whose key it returned")
 	}
 }
 
