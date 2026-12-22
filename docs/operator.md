@@ -186,7 +186,9 @@ The TA signs a DNS SAN for any member pod on a node that requests one its leaf
 DNS rules admit, so every name you add with `c8s ta config new --leaf-dns-name`
 or `--leaf-dns-pattern`, the router's included, is open to all of them. A
 client that trusts the mesh CA must not authenticate a peer by its hostname
-([armtls.md](armtls.md#ta-issuance)).
+([armtls.md](armtls.md#ta-issuance)). In front-door mode `ta` the router serves
+such a leaf, so its clients authenticate it with attest-lb or attest-pq
+([routes-evidence.md](routes-evidence.md)).
 
 The webhook refuses a pod that occupies what injection owns — a reserved
 container name, the credential volume or mount under another shape, host network
