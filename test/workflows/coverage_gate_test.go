@@ -2,6 +2,7 @@ package workflows
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -375,7 +376,7 @@ func TestCIWorkflowGuardsAndTeeParity(t *testing.T) {
 		checksDevice := false
 		buildCache := ""
 		for _, step := range ciTee.Jobs[jobName].Steps {
-			if strings.Contains(step.Run, "/dev/tdx_guest") && strings.Contains(step.Run, "/dev/sev-guest") && strings.Contains(step.Run, `[ -c "$device" ]`) {
+			if strings.Contains(step.Run, `.github/scripts/check-tee-guest.sh "$TEE"`) && step.Env["TEE"] == "${{ inputs.tee }}" {
 				checksDevice = true
 			}
 			if step.Uses == "./.github/actions/setup-go-c8s" {
@@ -466,6 +467,35 @@ func TestCIIntegrationFiltersCoverShippedSources(t *testing.T) {
 			if !pattern.MatchString(p) {
 				t.Errorf("ci.yml %s filter did not match %s", name, p)
 			}
+		}
+	}
+}
+
+// TestCheckTEEGuestNamesTheDevice runs the guest check off a TEE guest: a known
+// TEE fails naming its device, and any other name is refused before that.
+func TestCheckTEEGuestNamesTheDevice(t *testing.T) {
+	for _, tc := range []struct {
+		tee, device string
+		code        int
+	}{
+		{"tdx", "/dev/tdx_guest", 1},
+		{"sev-snp", "/dev/sev-guest", 1},
+		{"snp", "", 2},
+		{"", "", 2},
+	} {
+		if tc.device != "" {
+			if _, err := os.Stat(tc.device); err == nil {
+				t.Skipf("%s exists: this machine is a %s guest", tc.device, tc.tee)
+			}
+		}
+		cmd := exec.CommandContext(t.Context(), "bash", "../../.github/scripts/check-tee-guest.sh", tc.tee)
+		out, err := cmd.CombinedOutput()
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() != tc.code {
+			t.Errorf("tee %q: err = %v, want exit %d; output: %s", tc.tee, err, tc.code, out)
+		}
+		if tc.device != "" && !strings.Contains(string(out), "no "+tc.device) {
+			t.Errorf("tee %q: output does not name %s: %s", tc.tee, tc.device, out)
 		}
 	}
 }

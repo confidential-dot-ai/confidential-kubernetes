@@ -45,12 +45,7 @@ jobs:
         env:
           TEE: ${{ inputs.tee }}
         run: |
-          case "$TEE" in
-            tdx) device=/dev/tdx_guest ;;
-            sev-snp) device=/dev/sev-guest ;;
-            *) echo "::error::tee is $TEE: it must be tdx or sev-snp"; exit 1 ;;
-          esac
-          [ -c "$device" ] || { echo "::error::no $device: this runner is not a $TEE guest"; exit 1; }
+          .github/scripts/check-tee-guest.sh "$TEE"
           uname -r
       # What a hosted runner brings, in case the runner image lacks it.
       - name: Install the tools the job needs
@@ -102,12 +97,7 @@ jobs:
         env:
           TEE: ${{ inputs.tee }}
         run: |
-          case "$TEE" in
-            tdx) device=/dev/tdx_guest ;;
-            sev-snp) device=/dev/sev-guest ;;
-            *) echo "::error::tee is $TEE: it must be tdx or sev-snp"; exit 1 ;;
-          esac
-          [ -c "$device" ] || { echo "::error::no $device: this runner is not a $TEE guest"; exit 1; }
+          .github/scripts/check-tee-guest.sh "$TEE"
           uname -r
       - name: Install the tools the job needs
         run: |
@@ -173,12 +163,7 @@ jobs:
         env:
           TEE: ${{ inputs.tee }}
         run: |
-          case "$TEE" in
-            tdx) device=/dev/tdx_guest ;;
-            sev-snp) device=/dev/sev-guest ;;
-            *) echo "::error::tee is $TEE: it must be tdx or sev-snp"; exit 1 ;;
-          esac
-          [ -c "$device" ] || { echo "::error::no $device: this runner is not a $TEE guest"; exit 1; }
+          .github/scripts/check-tee-guest.sh "$TEE"
           uname -r
       - name: Install the tools the job needs
         run: |
