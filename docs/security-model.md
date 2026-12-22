@@ -136,10 +136,15 @@ egress is the other way out in the clear.
 
 ## Another tenant's pod
 
-- **Obtain a certificate naming another pod**: the sandbox token comes from the
-  node's admission inventory over a node-local socket that identifies the
-  caller by kernel peer credentials, and binds the sandbox, the key, and the
-  challenge ([getcert-workload-binding.md](getcert-workload-binding.md));
+- **Obtain a certificate naming another pod**: a leaf names its pod by sandbox
+  ID. On a node that ID comes from a sandbox token, which the node's admission
+  inventory serves over a node-local socket that identifies the caller by kernel
+  peer credentials, and which binds the sandbox, the key, and the challenge
+  ([getcert-workload-binding.md](getcert-workload-binding.md)). A Pod CVM's ID
+  comes from its quote-bound pod claims, with no sandbox token
+  ([armtls.md](armtls.md#pod-cvm-issuance)). A DNS SAN names
+  no pod: a node member pod can request any name the TA's leaf DNS rules admit
+  ([armtls.md](armtls.md#ta-issuance));
   [Identity comes from hardware evidence](guarantees.md#identity-comes-from-hardware-evidence).
 - **Collect another workload's secret, or have its volume opened**: release
   needs a leaf chaining to the mesh CA, a fresh token naming that sandbox, an
