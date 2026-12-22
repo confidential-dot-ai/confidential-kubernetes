@@ -139,10 +139,11 @@ jobs:
     # access pushed or merged: a push, or a pull request from one of this
     # repository's branches. A fork's pull request runs on a hosted runner, as
     # does a bot's (Dependabot, pin-watch), whose changes no one has read yet,
-    # and a merge queue group, which can hold either. A fork's run executes
-    # its own workflow file, so the line that holds forks back is GitHub's
-    # approval of their workflows, not this expression. Attestation protects
-    # the job from its host, not the host from the job.
+    # and a merge queue group, which can hold either. This is where an
+    # unedited workflow sends a run, not a boundary: a pull request's run
+    # executes its own copy of this file, and a bot's push comes here as any
+    # push does. What holds a fork back is GitHub's approval of its workflows.
+    # Attestation protects the job from its host, not the host from the job.
     runs-on: ${{ (github.event_name == 'push' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot')) && 'cloud-tdx' || 'ubuntu-26.04' }}
     # As ci-tee.yml's: a wedged download must not hold a Cloud instance for
     # hours. Waiting for an instance does not count.
