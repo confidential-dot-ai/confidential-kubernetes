@@ -54,6 +54,7 @@ jobs:
               - ".github/actions/relevant-changes/**"
               - ".github/actions/setup-go-c8s/**"
               - ".github/actions/setup-kind-harness/**"
+              - ".github/scripts/check-tee-guest.sh"
               - ".github/scripts/restore-git-mtimes.py"
               - "**.go"
               - "**/go.mod"
@@ -134,9 +135,10 @@ jobs:
 
   lint:
     name: Lint
-    # A fresh Cloud TDX instance (cloud-tdx), which the runners' controller
-    # attests before it hands the job over, runs code that someone with push
-    # access pushed or merged: a push, or a pull request from one of this
+    # A fresh Cloud confidential VM (cloud-any: a TDX guest or, when TDX has no
+    # room, an SEV-SNP guest), which the runners' controller attests before it
+    # hands the job over, runs code that someone with push access pushed or
+    # merged: a push, or a pull request from one of this
     # repository's branches. A fork's pull request runs on a hosted runner, as
     # does a bot's (Dependabot, pin-watch), whose changes no one has read yet,
     # and a merge queue group, which can hold either. This is where an
@@ -144,7 +146,7 @@ jobs:
     # executes its own copy of this file, and a bot's push comes here as any
     # push does. What holds a fork back is GitHub's approval of its workflows.
     # Attestation protects the job from its host, not the host from the job.
-    runs-on: ${{ (github.event_name == 'push' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot')) && 'cloud-tdx' || 'ubuntu-26.04' }}
+    runs-on: ${{ (github.event_name == 'push' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot')) && 'cloud-any' || 'ubuntu-26.04' }}
     # As ci-tee.yml's: a wedged download must not hold a Cloud instance for
     # hours. Waiting for an instance does not count.
     timeout-minutes: 30
@@ -156,10 +158,10 @@ jobs:
           persist-credentials: false
 
       # The controller attests the instance before it hands the job over;
-      # this checks the job did land on one, as the other cloud-tdx jobs do.
-      - name: Check the runner is a TDX guest
+      # this checks the job did land on one, of either TEE.
+      - name: Check the runner is a confidential VM
         if: runner.environment != 'github-hosted'
-        run: '[ -c /dev/tdx_guest ] || { echo "::error::no /dev/tdx_guest: this runner is not a TDX guest"; exit 1; }'
+        run: .github/scripts/check-tee-guest.sh any
 
       - uses: ./.github/actions/setup-go-c8s
         with:
@@ -229,7 +231,7 @@ jobs:
   test:
     name: Build & Test
     # As Lint's.
-    runs-on: ${{ (github.event_name == 'push' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot')) && 'cloud-tdx' || 'ubuntu-26.04' }}
+    runs-on: ${{ (github.event_name == 'push' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot')) && 'cloud-any' || 'ubuntu-26.04' }}
     timeout-minutes: 45 # For Lint's reason; ci-tee.yml's limit for this job.
     needs: changes
     # A push still runs it: it saves the build cache the other runs restore.
@@ -245,10 +247,10 @@ jobs:
           persist-credentials: false
 
       # The controller attests the instance before it hands the job over;
-      # this checks the job did land on one, as the other cloud-tdx jobs do.
-      - name: Check the runner is a TDX guest
+      # this checks the job did land on one, of either TEE.
+      - name: Check the runner is a confidential VM
         if: runner.environment != 'github-hosted'
-        run: '[ -c /dev/tdx_guest ] || { echo "::error::no /dev/tdx_guest: this runner is not a TDX guest"; exit 1; }'
+        run: .github/scripts/check-tee-guest.sh any
 
       # Neither kind of runner installs what the steps below run: make, gcc
       # and libc6-dev for go test -race, python3, jq, a Docker daemon, and gh
@@ -675,7 +677,7 @@ jobs:
   coverage:
     name: Coverage gate
     # Hosted alone: the total depends on the runner. One commit covered 0.7
-    # points more on cloud-tdx than here, past the gate's tolerance, so a
+    # points more on a Cloud TDX runner than here, past the gate's tolerance, so a
     # baseline cached on one kind would fail a head measured on the other.
     runs-on: ubuntu-26.04
     needs: changes
