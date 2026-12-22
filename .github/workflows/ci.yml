@@ -134,11 +134,32 @@ jobs:
 
   lint:
     name: Lint
-    runs-on: ubuntu-latest
+    # A fresh Cloud TDX instance (cloud-tdx), which the runners' controller
+    # attests before it hands the job over, runs code that someone with push
+    # access pushed or merged: a push, or a pull request from one of this
+    # repository's branches. A fork's pull request runs on a hosted runner, as
+    # does a bot's (Dependabot, pin-watch), whose changes no one has read yet,
+    # and a merge queue group, which can hold either. This is where an
+    # unedited workflow sends a run, not a boundary: a pull request's run
+    # executes its own copy of this file, and a bot's push comes here as any
+    # push does. What holds a fork back is GitHub's approval of its workflows.
+    # Attestation protects the job from its host, not the host from the job.
+    runs-on: ${{ (github.event_name == 'push' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot')) && 'cloud-tdx' || 'ubuntu-26.04' }}
+    # As ci-tee.yml's: a wedged download must not hold a Cloud instance for
+    # hours. Waiting for an instance does not count.
+    timeout-minutes: 30
     needs: changes
     if: needs.changes.outputs.relevant == 'true' && needs.changes.outputs.passed != 'true'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The controller attests the instance before it hands the job over;
+      # this checks the job did land on one, as the other cloud-tdx jobs do.
+      - name: Check the runner is a TDX guest
+        if: runner.environment != 'github-hosted'
+        run: '[ -c /dev/tdx_guest ] || { echo "::error::no /dev/tdx_guest: this runner is not a TDX guest"; exit 1; }'
 
       - uses: ./.github/actions/setup-go-c8s
         with:
@@ -207,7 +228,9 @@ jobs:
 
   test:
     name: Build & Test
-    runs-on: ubuntu-latest
+    # As Lint's.
+    runs-on: ${{ (github.event_name == 'push' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot')) && 'cloud-tdx' || 'ubuntu-26.04' }}
+    timeout-minutes: 45 # For Lint's reason; ci-tee.yml's limit for this job.
     needs: changes
     # A push still runs it: it saves the build cache the other runs restore.
     if: needs.changes.outputs.relevant == 'true' && (needs.changes.outputs.passed != 'true' || github.event_name == 'push')
@@ -220,6 +243,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      # The controller attests the instance before it hands the job over;
+      # this checks the job did land on one, as the other cloud-tdx jobs do.
+      - name: Check the runner is a TDX guest
+        if: runner.environment != 'github-hosted'
+        run: '[ -c /dev/tdx_guest ] || { echo "::error::no /dev/tdx_guest: this runner is not a TDX guest"; exit 1; }'
+
+      # Tests bind temporary files into containers, which on a Cloud runner
+      # are the guest's: the runner shares its work folder with the guest, not
+      # /tmp.
+      - name: Keep temporary files in the work folder
+        run: echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
 
       # Go's test cache hashes (size, mode, mtime, isDir) for repo paths
       # tests stat or open; content-derived mtimes keep unchanged packages
@@ -278,13 +313,15 @@ jobs:
       # artifacts — so save-on-miss goes stale and cached test results never
       # materialize. Restore the freshest entry; a new one is saved per main
       # push and superseded entries are pruned. Holds -race test objects only.
+      # v2: saved on Cloud runners, where tests run as root; the earlier
+      # go-ci-<sha> entries were saved on hosted runners, so none is restored.
       - name: Restore Go build cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/go-build
-          key: go-ci-${{ github.sha }}
+          key: go-ci-v2-${{ github.sha }}
           restore-keys: |
-            go-ci-
+            go-ci-v2-
 
       - name: Restore darwin build cache for macOS CLI build
         if: needs.changes.outputs.passed != 'true'
@@ -347,9 +384,18 @@ jobs:
       # The cw-guard rule assertions resolve through iptables-translate;
       # C8S_REQUIRE_IPTABLES_TRANSLATE fails the job if it is missing. The pod
       # ruleset golden is checked with nft. The volume build tests run the real
-      # mkfs.erofs and veritysetup, and skip without them.
+      # mkfs.erofs and veritysetup, and skip without them. The Cloud runner
+      # image has them all, and apt there can take minutes.
       - name: Install iptables, nftables and the volume build tools
-        run: sudo apt-get update && sudo apt-get install -y iptables nftables erofs-utils cryptsetup-bin
+        run: |
+          missing=
+          for tool in iptables-translate nft mkfs.erofs veritysetup; do
+            command -v "$tool" >/dev/null || missing=1
+          done
+          if [ -n "$missing" ]; then
+            sudo apt-get update
+            sudo apt-get install -y iptables nftables erofs-utils cryptsetup-bin
+          fi
 
       - name: Test
         env:
@@ -361,7 +407,11 @@ jobs:
         # External binaries the tests exec (iptables-translate) are covered
         # via the testlog's stat of the LookPath'd path: an apt bump changes
         # its mtime and invalidates the cached pass.
-        run: make test C8S_TEST_COUNT=
+        # Only on a Cloud runner, which saves the cache on a push to main: Go
+        # keys a cached result on what the test read, not on the user that ran
+        # it, and Cloud runs tests as root. A hosted runner (a merge queue group
+        # or a fork) reuses the compiled packages and reruns every test.
+        run: make test C8S_TEST_COUNT=${{ runner.environment == 'github-hosted' && '-count=1' || '' }}
 
       - name: Test the pod ruleset in a network namespace
         if: needs.changes.outputs.passed != 'true'
@@ -393,7 +443,7 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/go-build
-          key: go-ci-${{ github.sha }}
+          key: go-ci-v2-${{ github.sha }}
 
       - name: Prune superseded Go caches
         # Only the CI cache families this workflow manages (go-ci-*, go-mod-*,
@@ -402,7 +452,7 @@ jobs:
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
-          CURRENT_CI: go-ci-${{ github.sha }}
+          CURRENT_CI: go-ci-v2-${{ github.sha }}
           CURRENT_MOD: go-mod-${{ hashFiles('**/go.sum') }}
           CURRENT_GOLANGCI_ARCHIVE: golangci-lint-archive-${{ env.GOLANGCI_LINT_VERSION }}-${{ env.GOLANGCI_LINT_SHA256 }}
           REPO: ${{ github.repository }}
@@ -622,7 +672,10 @@ jobs:
 
   coverage:
     name: Coverage gate
-    runs-on: ubuntu-latest
+    # Hosted alone: the total depends on the runner. One commit covered 0.7
+    # points more on cloud-tdx than here, past the gate's tolerance, so a
+    # baseline cached on one kind would fail a head measured on the other.
+    runs-on: ubuntu-26.04
     needs: changes
     # Main's merge queue runs it instead of PRs into main: it still blocks the
     # merge, without slowing every PR push.
@@ -688,6 +741,8 @@ jobs:
 
       - if: steps.queue-baseline.outputs.seeded != 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - if: steps.queue-baseline.outputs.seeded != 'true'
         uses: ./.github/actions/setup-go-c8s
@@ -754,6 +809,7 @@ jobs:
         with:
           ref: ${{ env.BASE_SHA }}
           path: base
+          persist-credentials: false
 
       - name: Measure base coverage
         if: env.BASE_SHA != '' && steps.baseline.outputs.cache-hit != 'true'

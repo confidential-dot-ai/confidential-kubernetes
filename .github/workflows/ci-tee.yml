@@ -3,16 +3,19 @@
 # controller attests before it hands the job over, and deletes afterwards.
 # integration-tee.yml runs the Integration job the same way.
 #
-# A trial: it shows which of these jobs pass there, how long they take and
-# what the runner lacks. It saves no cache and gates nothing; ci.yml stays the
-# gate. Keep the steps here in step with ci.yml's while both exist. What is
-# left out is what ci.yml does only on a push to main or against a base
-# commit: saving and pruning caches, and comparing coverage with the base.
+# ci.yml runs Lint and Build & Test on the same runners for pushes and for pull
+# requests a person opens from this repository's branches; a fork's or a bot's
+# pull request and a merge queue group on a hosted runner; and Coverage gate on
+# a hosted runner alone, as its total depends on the runner: the total here is
+# not comparable with the gate's. This runs them on request, on any branch, and
+# saves no cache and gates nothing. Keep the steps here in step with ci.yml's
+# while both exist. What is left out is what ci.yml does only on a push to main
+# or against a base commit: saving and pruning caches, and comparing coverage
+# with the base. ci.yml also skips apt when the runner has the test tools.
 name: CI (TEE)
 
 on:
-  # On request alone, as the other lanes on our own runners start: a pull
-  # request's code does not reach them.
+  # On request alone.
   workflow_dispatch:
 
 concurrency:
@@ -35,8 +38,7 @@ jobs:
         run: |
           [ -c /dev/tdx_guest ] || { echo "::error::no /dev/tdx_guest: this runner is not a TDX guest"; exit 1; }
           uname -r
-      # The runner is the actions-runner image, which lacks what a hosted
-      # runner brings.
+      # What a hosted runner brings, in case the runner image lacks it.
       - name: Install the tools the job needs
         run: |
           set -euo pipefail

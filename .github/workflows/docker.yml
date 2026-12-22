@@ -246,8 +246,8 @@ jobs:
           [ -c /dev/tdx_guest ] || { echo "::error::no /dev/tdx_guest: this runner is not a TDX guest"; exit 1; }
           uname -r
 
-      # The TDX VM's runner is the actions-runner image, which lacks make and jq.
-      # Hosted ubuntu-26.04 runners already carry them.
+      # make and jq, in case the runner image lacks them; hosted ubuntu-26.04
+      # runners carry them.
       - name: Install make and jq
         run: |
           set -euo pipefail
