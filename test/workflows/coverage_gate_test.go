@@ -472,14 +472,15 @@ func TestCIIntegrationFiltersCoverShippedSources(t *testing.T) {
 }
 
 // TestCheckTEEGuestNamesTheDevice runs the guest check: a known TEE passes on
-// its own guest and elsewhere fails naming its device, and any other name is
-// refused before that.
+// its own guest and elsewhere fails naming its device, any passes on either
+// guest, and another name is refused before that.
 func TestCheckTEEGuestNamesTheDevice(t *testing.T) {
 	for _, tc := range []struct {
-		tee, device string
+		tee, device string // device: every device the check names, as it prints them
 	}{
 		{"tdx", "/dev/tdx_guest"},
 		{"sev-snp", "/dev/sev-guest"},
+		{"any", "/dev/tdx_guest /dev/sev-guest"},
 		{"snp", ""},
 		{"", ""},
 	} {
@@ -487,8 +488,10 @@ func TestCheckTEEGuestNamesTheDevice(t *testing.T) {
 			want := 2
 			if tc.device != "" {
 				want = 1
-				if _, err := os.Stat(tc.device); err == nil {
-					want = 0
+				for _, device := range strings.Fields(tc.device) {
+					if _, err := os.Stat(device); err == nil {
+						want = 0
+					}
 				}
 			}
 			out, err := exec.CommandContext(t.Context(), "bash", "../../.github/scripts/check-tee-guest.sh", tc.tee).CombinedOutput()
