@@ -471,41 +471,47 @@ func TestCIIntegrationFiltersCoverShippedSources(t *testing.T) {
 	}
 }
 
-// TestCheckTEEGuestNamesTheDevice runs the guest check: a known TEE passes on
-// its own guest and elsewhere fails naming its device, any passes on either
-// guest, and another name is refused before that.
+// TestCheckTEEGuestNamesTheDevice runs the guest check against a directory
+// that holds the guest devices the case names: a known TEE passes with its
+// own device and names the one it found, any passes with either, a missing
+// device fails naming what it looked for, and another name is refused.
 func TestCheckTEEGuestNamesTheDevice(t *testing.T) {
 	for _, tc := range []struct {
-		tee, device string // device: every device the check names, as it prints them
+		tee     string
+		present []string
+		exit    int
+		output  string // after the directory, which each case has its own
 	}{
-		{"tdx", "/dev/tdx_guest"},
-		{"sev-snp", "/dev/sev-guest"},
-		{"any", "/dev/tdx_guest /dev/sev-guest"},
-		{"snp", ""},
-		{"", ""},
+		{"tdx", []string{"tdx_guest"}, 0, "guest device: DEV/tdx_guest"},
+		{"tdx", []string{"sev-guest"}, 1, "no DEV/tdx_guest"},
+		{"sev-snp", []string{"sev-guest"}, 0, "guest device: DEV/sev-guest"},
+		{"sev-snp", []string{"tdx_guest"}, 1, "no DEV/sev-guest"},
+		{"any", []string{"tdx_guest"}, 0, "guest device: DEV/tdx_guest"},
+		{"any", []string{"sev-guest"}, 0, "guest device: DEV/sev-guest"},
+		{"any", nil, 1, "no DEV/tdx_guest DEV/sev-guest"},
+		{"snp", []string{"tdx_guest", "sev-guest"}, 2, "it must be tdx, sev-snp or any"},
+		{"", []string{"tdx_guest", "sev-guest"}, 2, "it must be tdx, sev-snp or any"},
 	} {
-		t.Run("tee="+tc.tee, func(t *testing.T) {
-			want := 2
-			if tc.device != "" {
-				want = 1
-				for _, device := range strings.Fields(tc.device) {
-					if _, err := os.Stat(device); err == nil {
-						want = 0
-					}
+		t.Run("tee="+tc.tee+" with "+strings.Join(tc.present, "+"), func(t *testing.T) {
+			dev := t.TempDir()
+			for _, name := range tc.present {
+				// A character device, as the check asks, that needs no root.
+				if err := os.Symlink("/dev/null", filepath.Join(dev, name)); err != nil {
+					t.Fatal(err)
 				}
 			}
-			out, err := exec.CommandContext(t.Context(), "bash", "../../.github/scripts/check-tee-guest.sh", tc.tee).CombinedOutput()
+			cmd := exec.CommandContext(t.Context(), "bash", "../../.github/scripts/check-tee-guest.sh", tc.tee)
+			cmd.Env = append(os.Environ(), "TEE_GUEST_DEV="+dev)
+			out, err := cmd.CombinedOutput()
 			got := 0
 			if exit := (*exec.ExitError)(nil); errors.As(err, &exit) {
 				got = exit.ExitCode()
 			} else if err != nil {
 				t.Fatalf("running the check: %v", err)
 			}
-			if got != want {
-				t.Errorf("exit = %d, want %d; output: %s", got, want, out)
-			}
-			if want == 1 && !strings.Contains(string(out), "no "+tc.device) {
-				t.Errorf("output does not name %s: %s", tc.device, out)
+			want := strings.ReplaceAll(tc.output, "DEV", dev)
+			if got != tc.exit || !strings.Contains(string(out), want) {
+				t.Errorf("exit = %d, want %d with %q; output: %s", got, tc.exit, want, out)
 			}
 		})
 	}
