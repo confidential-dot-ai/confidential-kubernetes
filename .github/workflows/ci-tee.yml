@@ -1,7 +1,8 @@
 # Runs the Lint, Build & Test and Coverage gate jobs of ci.yml inside a
 # confidential VM. Each job gets a fresh VM as its runner, which the runners'
 # controller attests before it hands the job over, and deletes afterwards.
-# integration-tee.yml runs the Integration job the same way.
+# The VM is a TDX guest (cloud-tdx) or an SEV-SNP guest (cloud-snp), as the tee
+# input says. integration-tee.yml runs the Integration job on both.
 #
 # ci.yml runs Lint and Build & Test on the same runners for pushes and for pull
 # requests a person opens from this repository's branches; a fork's or a bot's
@@ -17,9 +18,15 @@ name: CI (TEE)
 on:
   # On request alone.
   workflow_dispatch:
+    inputs:
+      tee:
+        description: 'TEE the runners are guests of'
+        type: choice
+        options: [tdx, sev-snp]
+        default: tdx
 
 concurrency:
-  group: ci-tee-${{ github.ref }}
+  group: ci-tee-${{ inputs.tee }}-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -28,15 +35,16 @@ permissions:
 jobs:
   lint:
     name: Lint
-    runs-on: cloud-tdx
+    runs-on: ${{ inputs.tee == 'sev-snp' && 'cloud-snp' || 'cloud-tdx' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Check the runner is a TDX guest
+      - name: Check the runner is a guest of the chosen TEE
         run: |
-          [ -c /dev/tdx_guest ] || { echo "::error::no /dev/tdx_guest: this runner is not a TDX guest"; exit 1; }
+          device=${{ inputs.tee == 'sev-snp' && '/dev/sev-guest' || '/dev/tdx_guest' }}
+          [ -c "$device" ] || { echo "::error::no $device: this runner is not a guest of the chosen TEE"; exit 1; }
           uname -r
       # What a hosted runner brings, in case the runner image lacks it.
       - name: Install the tools the job needs
@@ -78,15 +86,16 @@ jobs:
 
   test:
     name: Build & Test
-    runs-on: cloud-tdx
+    runs-on: ${{ inputs.tee == 'sev-snp' && 'cloud-snp' || 'cloud-tdx' }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Check the runner is a TDX guest
+      - name: Check the runner is a guest of the chosen TEE
         run: |
-          [ -c /dev/tdx_guest ] || { echo "::error::no /dev/tdx_guest: this runner is not a TDX guest"; exit 1; }
+          device=${{ inputs.tee == 'sev-snp' && '/dev/sev-guest' || '/dev/tdx_guest' }}
+          [ -c "$device" ] || { echo "::error::no $device: this runner is not a guest of the chosen TEE"; exit 1; }
           uname -r
       - name: Install the tools the job needs
         run: |
@@ -142,15 +151,16 @@ jobs:
 
   coverage:
     name: Coverage
-    runs-on: cloud-tdx
+    runs-on: ${{ inputs.tee == 'sev-snp' && 'cloud-snp' || 'cloud-tdx' }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Check the runner is a TDX guest
+      - name: Check the runner is a guest of the chosen TEE
         run: |
-          [ -c /dev/tdx_guest ] || { echo "::error::no /dev/tdx_guest: this runner is not a TDX guest"; exit 1; }
+          device=${{ inputs.tee == 'sev-snp' && '/dev/sev-guest' || '/dev/tdx_guest' }}
+          [ -c "$device" ] || { echo "::error::no $device: this runner is not a guest of the chosen TEE"; exit 1; }
           uname -r
       - name: Install the tools the job needs
         run: |

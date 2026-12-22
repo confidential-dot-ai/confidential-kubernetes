@@ -368,22 +368,22 @@ func TestCIWorkflowGuardsAndTeeParity(t *testing.T) {
 		t.Errorf("ci.yml gate-build-cache lookup-kind key %q != setup-kind-harness key %q", ciKindKey, actionKindKey)
 	}
 
-	// ci-tee.yml preserves /dev/tdx_guest checks in every job and uses gate cache
-	// for lint and coverage (matching ci.yml).
+	// ci-tee.yml checks the chosen TEE's guest device in every job and uses gate
+	// cache for lint and coverage (matching ci.yml).
 	ciTee := readWorkflow(t, "ci-tee.yml")
 	for _, jobName := range []string{"lint", "test", "coverage"} {
-		hasTDX := false
+		checksDevice := false
 		buildCache := ""
 		for _, step := range ciTee.Jobs[jobName].Steps {
-			if strings.Contains(step.Run, "/dev/tdx_guest") {
-				hasTDX = true
+			if strings.Contains(step.Run, "/dev/tdx_guest") && strings.Contains(step.Run, "/dev/sev-guest") && strings.Contains(step.Run, `[ -c "$device" ]`) {
+				checksDevice = true
 			}
 			if step.Uses == "./.github/actions/setup-go-c8s" {
 				buildCache = step.With["build-cache"]
 			}
 		}
-		if !hasTDX {
-			t.Errorf("ci-tee.yml %s lost /dev/tdx_guest check", jobName)
+		if !checksDevice {
+			t.Errorf("ci-tee.yml %s lost its check of the TEE guest device", jobName)
 		}
 		if (jobName == "lint" || jobName == "coverage") && buildCache != "gate" {
 			t.Errorf("ci-tee.yml %s build-cache = %q, want %q", jobName, buildCache, "gate")
