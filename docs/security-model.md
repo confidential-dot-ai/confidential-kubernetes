@@ -141,7 +141,7 @@ egress is the other way out in the clear.
   over a node-local socket that identifies the caller by kernel peer
   credentials, and binds the sandbox, the key, and the challenge
   ([getcert-workload-binding.md](getcert-workload-binding.md)). A DNS SAN names
-  no pod: any member pod can request one
+  no pod: a member pod can request any name the TA's leaf DNS rules admit
   ([armtls.md](armtls.md#ta-issuance));
   [Identity comes from hardware evidence](guarantees.md#identity-comes-from-hardware-evidence).
 - **Collect another workload's secret, or have its volume opened**: release

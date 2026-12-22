@@ -134,16 +134,18 @@ request with none of those names is refused `403 csr_denied`, and so is a
 on the signed extensions below.
 
 A DNS SAN on a mesh leaf is a routing label, not an identity. The TA checks a
-CSR's DNS SANs only against the configuration's leaf DNS rules, the same for
-every requester, and the webhook checks `confidential.ai/c8s-san` only for
-syntax. Any member pod can therefore carry any name those rules admit: any
+CSR's DNS SANs only against the TA configuration's leaf DNS rules
+(`leafDNSNames`, `leafDNSPatterns`), the same for every requester, and the
+webhook checks `confidential.ai/c8s-san` only for syntax. Any member pod on a
+node can therefore carry any name those rules admit: any
 `<service>.<namespace>.svc`, whatever its own namespace, and any name an
-operator adds. Never authenticate a peer by verifying its hostname against the
-mesh CA. Mesh endpoints and the router do not: they authenticate a leaf by its
-chain and signed extensions, and the router refuses an address backend that
-chains to the mesh CA. To learn which workload a peer is, read its
-[matched-workload stamp](#matched-workload): the workload name, and the
-allowlist digest of the policy that matched it, which must be one you trust.
+operator adds. A Pod CVM CSR carries no SAN. Never authenticate a peer by
+verifying its hostname against the mesh CA. Mesh endpoints and the router do
+not: they authenticate a leaf by its chain and signed extensions, and the router
+refuses an address backend that chains to the mesh CA. To learn which workload
+a peer is, read its [matched-workload stamp](#matched-workload): the workload
+name, and the allowlist digest of the policy that matched it, which must be one
+you trust.
 A mesh endpoint checks an outbound peer's workload only when its pod opts in
 ([The mesh endpoint profile](#the-mesh-endpoint-profile)); otherwise, and on
 every inbound connection, a mesh connection proves membership, not workload.

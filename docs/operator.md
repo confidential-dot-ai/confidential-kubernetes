@@ -182,9 +182,9 @@ mandatory as soon as the pod asks for secrets, volumes, discovery output, or a
 renewal interval. `confidential.ai/c8s-san` only refines the SAN of a pod that
 already carries it.
 
-The TA signs a DNS SAN for any member pod that requests one its leaf DNS rules
-admit, so every name you add with `c8s ta config new --leaf-dns-name` or
-`--leaf-dns-pattern`, the router's included, is open to every member pod. A
+The TA signs a DNS SAN for any member pod on a node that requests one its leaf
+DNS rules admit, so every name you add with `c8s ta config new --leaf-dns-name`
+or `--leaf-dns-pattern`, the router's included, is open to all of them. A
 client that trusts the mesh CA must not authenticate a peer by its hostname
 ([armtls.md](armtls.md#ta-issuance)).
 
