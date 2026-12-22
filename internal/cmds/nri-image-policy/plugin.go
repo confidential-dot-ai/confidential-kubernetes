@@ -385,7 +385,13 @@ func (p *plugin) SandboxForPeer(peer workloadclaims.Peer) (workloadclaims.Caller
 	}, nil
 }
 
+// DigestsForSandbox fails for a sandbox this process inherited at
+// Synchronize: its history is incomplete, and a subset would let the pod match
+// an entry the containers it ran exceed. The pod answers again once recreated.
 func (p *plugin) DigestsForSandbox(sandboxID string) ([]string, []workloadclaims.SandboxContainer, bool, error) {
+	if p.inventory.inheritedSandbox(sandboxID) {
+		return nil, nil, true, fmt.Errorf("sandbox %s ran before this enforcer connected, so its admission history is incomplete; delete the pod to have it answered", sandboxID)
+	}
 	return p.inventory.DigestsForSandbox(sandboxID)
 }
 

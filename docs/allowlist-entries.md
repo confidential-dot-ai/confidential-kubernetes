@@ -229,9 +229,12 @@ platform role to none.
 `read` path and may add a `write` list under the same path rules; paths are
 absolute and clean, and the only wildcard is a trailing `/**`, matching
 strictly beneath its base. A grant requires every container of the entry to pin
-its argv (`command` and `args` `exact` or `deny`) and its mounts (`deny`, or
+its argv (`command` and `args` `exact` or `deny`), its mounts (`deny`, or
 `exact` with no `host` rule; read-only `nodeRootFile` and `fsVerityFile` are
-allowed). Release:
+allowed) and its `env` (`deny`, `exact`, or `match` with only `exact` matchers
+and no `serviceLinks`), since a variable such as `LD_PRELOAD` or `BASH_ENV`
+runs code the pinned argv does not name. A pod's `HOSTNAME` is its name unless
+the pod sets `hostname`, so set it to pin `HOSTNAME`. Release:
 [secrets.md](secrets.md).
 
 ## `egress`
@@ -242,12 +245,9 @@ reaches directly, outside the mesh. An entry has exactly the members `cidr` and
 is IPv4, and is no broader than `/16` (IPv4) or `/48` (IPv6). Ranges that are
 not unicast hosts are refused: `/0`, loopback, link-local, multicast, reserved
 and broadcast, and the IPv6 forms that embed IPv4 addresses. An entry with
-egress pins its launch as a grant does and pins every container's `env`:
-`deny`, `exact`, or `match` with only `exact` matchers and no `serviceLinks`,
-since a variable such
+egress pins its launch, `env` included, as a grant does, since a variable such
 as `HTTPS_PROXY` or `SSL_CERT_FILE` can redirect or disable the application TLS
-that protects an exit. A pod's `HOSTNAME` is its name unless the pod sets
-`hostname`, so set it to pin `HOSTNAME`. A node refuses an exit that overlaps a
+that protects an exit. A node refuses an exit that overlaps a
 cluster range, its own address, the resolver, or the TA. The node drops a
 connection from the pod to one of its egress entries that netfilter on the
 node translates to another destination, such as a Service published with an
@@ -460,5 +460,5 @@ path overlaps a `data` or `host` mount, two entries no running set can tell
 apart, and an entry another entry shadows, which an entry declaring
 `serviceAccount` does to the same entry without it. Warnings are judgements: an entry
 with no containers, a `command: deny` container, a shared digest widened to
-`any`, a tag-form label, a root-subtree grant, a grant whose containers pin no
-environment value, and a stale chart shape `--seed` names.
+`any`, a tag-form label, a root-subtree grant, and a stale chart shape `--seed`
+names.

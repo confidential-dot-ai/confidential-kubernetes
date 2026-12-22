@@ -31,9 +31,10 @@ func requireGuestRoot(root *os.Root) error {
 	return nil
 }
 
-// publishRootGeneration is the rooted form of publishGeneration. All names
-// stay relative to the verified directory handle, including link replacement
-// and cleanup. No pathname re-resolution can redirect private material.
+// publishRootGeneration is publishGeneration on a Pod CVM's root-owned volume.
+// All names stay relative to the verified directory handle, including link
+// replacement and cleanup. No pathname re-resolution can redirect private
+// material.
 func publishRootGeneration(v credentialVolume, g *generation) error {
 	if err := requireGuestRoot(v.root); err != nil {
 		return err

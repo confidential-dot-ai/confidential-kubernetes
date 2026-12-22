@@ -2,6 +2,7 @@ package taconfig
 
 import (
 	"bytes"
+	"strings"
 	"testing"
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/allowlist"
@@ -135,5 +136,32 @@ func TestFormatWritesAnAbsentLeafNameList(t *testing.T) {
 	}
 	if len(cfg.DNSSANPatterns) != 1 {
 		t.Fatalf("DNS SAN rules = %v", cfg.DNSSANPatterns)
+	}
+}
+
+// A launch file a release accepted with a grant a newer pinning rule refuses
+// (an env the host chooses) still parses, and no new one is written.
+func TestLaunchFileKeepsAnEntryANewerRuleRefuses(t *testing.T) {
+	_, operatorPEM := testKey(t)
+	_, anchorPEM := testKey(t)
+	legacy := `{"schema":"c8s.allowlist/v1","workloads":{"w":{"containers":[{"digest":"sha256:` + strings.Repeat("1", 64) +
+		`","command":{"policy":"exact","argv":["/app"]},"args":{"policy":"deny"},"env":{"policy":"any"}}],"secrets":{"policy":"allow","read":["/s"]}}}}`
+	if _, err := allowlist.ParseJSON([]byte(legacy)); err == nil {
+		t.Fatal("ParseJSON(legacy) = nil, want the grant refused")
+	}
+	launch := testDocument(t, operatorPEM, anchorPEM)
+	launch.Workloads = legacy
+	cfg, err := Parse(render(t, launch))
+	if err != nil {
+		t.Fatalf("Parse(legacy launch file) = %v, want nil", err)
+	}
+	stored := cfg.Workloads
+	if stored.Workloads["w"].Secrets == nil {
+		t.Fatalf("Parse(legacy launch file) workloads = %+v, want the grant kept", stored.Workloads)
+	}
+	document := testDocumentFor(t, operatorPEM, anchorPEM)
+	document.Workloads = stored
+	if _, err := Format(document); err == nil {
+		t.Fatal("Format(legacy workloads) = nil, want the grant refused")
 	}
 }

@@ -73,6 +73,16 @@ characters, letters, digits, `-`, `_` and `.`, starting and ending with a letter
 or digit. It names this provider's records, its Node and its Cloud instances,
 and the provider refuses to start without a valid one.
 
+`cloudURL` is the Cloud API base URL the provider sends its bearer token to. It
+must be an `https` URL with a host and no user info, query or fragment; the
+provider refuses to start otherwise. It connects over TLS 1.3 only. The
+optional `cloudCAFile` names PEM CA certificates that replace the system roots
+for that connection, for a Cloud API behind a private CA.
+
+The loader does not bound the availability parameters `vCPUs`, `memoryMiB`,
+`reservedMemoryMiB` and `maxPods`, and it ignores unknown keys, so a misspelt
+optional key takes its default.
+
 `taAddress` names the external TA host and port; `taImagePolicyFile` contains
 the generated policy binding every admitted TA image to the same exact measured
 TA configuration. Both are required. A DNS host and a different TA image or

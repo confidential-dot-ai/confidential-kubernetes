@@ -34,6 +34,7 @@ func registerAllowlist(sc *godog.ScenarioContext) {
 	sc.Step(`^"([^"]*)" matches "([^"]*)" of "([^"]*)" exact "([^"]*)"$`, entryMatchesExact)
 	sc.Step(`^"([^"]*)" matches "([^"]*)" of "([^"]*)" present$`, entryMatchesPresent)
 	sc.Step(`^"([^"]*)" matches the variables the node and the image add to every container of "([^"]*)" present$`, entryMatchesRuntimeVariables)
+	sc.Step(`^"([^"]*)" matches the variables the node and the image add to every container of "([^"]*)" exactly$`, entryMatchesRuntimeValues)
 	sc.Step(`^no workload entry declares both "([^"]*)" and "([^"]*)"$`, noEntryDeclaresBoth)
 	sc.Step(`^a workload entry admits image "([^"]*)" under any argv$`, someEntryAdmitsAnyArgv)
 	sc.Step(`^the entries declaring image "([^"]*)" are removed from the served allowlist$`, entriesRemoved)
@@ -292,6 +293,87 @@ func entryMatchesRuntimeVariables(ctx context.Context, name, image string) error
 		}
 	}
 	return nil
+}
+
+// podHostname is the hostname of a pod whose first container an entry pins
+// HOSTNAME of, so an entry described before the pod knows the value.
+const podHostname = "c8s-conformance"
+
+// entryMatchesRuntimeValues pins the variables the node and the image add to
+// their values, as a secrets grant requires. The pod gets podHostname and no
+// service links, so only the API server's Service adds variables.
+func entryMatchesRuntimeValues(ctx context.Context, name, image string) error {
+	w := getWorld(ctx)
+	ref, err := w.be.call("image_ref", image)
+	if err != nil {
+		return err
+	}
+	imageEnv, err := w.be.call("image_env", ref)
+	if err != nil {
+		return err
+	}
+	api, err := kubectl(nil, "-n", "default", "get", "service", "kubernetes",
+		"-o", `jsonpath={.spec.clusterIP} {.spec.ports[?(@.name=="https")].port}`)
+	if err != nil {
+		return err
+	}
+	values, err := runtimeValues(imageEnv, api)
+	if err != nil {
+		return fmt.Errorf("image %s (%s): %w", image, ref, err)
+	}
+	for variable, value := range values {
+		if err := matchVariable(ctx, name, image, variable, envMatcher{Exact: &value}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// runtimeValues is the environment a container launches with beside its pod
+// spec's: imageEnv, the image's NAME=VALUE lines, and the kubelet's variables
+// for the API server's Service at api, "<IP> <PORT>".
+func runtimeValues(imageEnv, api string) (map[string]string, error) {
+	ip, port, ok := strings.Cut(strings.TrimSpace(api), " ")
+	if !ok || ip == "" || port == "" {
+		return nil, fmt.Errorf("the API server's Service %q is not <IP> <PORT>", api)
+	}
+	addr := "tcp://" + ip + ":" + port
+	prefix := "KUBERNETES_PORT_" + port + "_TCP"
+	values := map[string]string{
+		"HOSTNAME":                      podHostname,
+		"KUBERNETES_SERVICE_HOST":       ip,
+		"KUBERNETES_SERVICE_PORT":       port,
+		"KUBERNETES_SERVICE_PORT_HTTPS": port,
+		"KUBERNETES_PORT":               addr,
+		prefix:                          addr,
+		prefix + "_ADDR":                ip,
+		prefix + "_PORT":                port,
+		prefix + "_PROTO":               "tcp",
+	}
+	for _, entry := range strings.Split(strings.TrimSpace(imageEnv), "\n") {
+		if entry == "" {
+			continue
+		}
+		variable, value, ok := strings.Cut(entry, "=")
+		if !ok {
+			return nil, fmt.Errorf("environment entry %q is not NAME=VALUE", entry)
+		}
+		values[variable] = value
+	}
+	return values, nil
+}
+
+// pinsHostname reports whether an entry the scenario described requires
+// podHostname of the image at ref.
+func (w *world) pinsHostname(ref string) bool {
+	for _, e := range w.entries {
+		for _, c := range e.containers() {
+			if m, ok := c.Env.Variables["HOSTNAME"]; ok && c.Image == ref && m.Exact != nil && *m.Exact == podHostname {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // noEntryDeclaresBoth checks that no entry, served or described, names both

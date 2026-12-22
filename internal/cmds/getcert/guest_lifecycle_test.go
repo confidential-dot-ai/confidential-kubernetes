@@ -127,7 +127,7 @@ func TestGuestRunRecoversRenewsAndWithdrawsOnShutdown(t *testing.T) {
 		t.Fatalf("outage published credentials: %v", err)
 	}
 	outage.Store(false)
-	volume := credentialVolume{root: root, leafName: "tls.crt", keyName: "tls.key", caName: "ca.crt"}
+	volume := credentialVolume{root: root, guest: true, leafName: "tls.crt", keyName: "tls.key", caName: "ca.crt"}
 	bound, err := issuerKeyIDOf(ca.Cert)
 	if err != nil {
 		t.Fatal(err)
@@ -189,7 +189,7 @@ func TestGuestRunRejectsLostVolumeCustodyAndIssuerBinding(t *testing.T) {
 			}
 			defer root.Close()
 			claims := guestTestClaims(t)
-			volume := credentialVolume{root: root, leafName: "tls.crt", keyName: "tls.key", caName: "ca.crt"}
+			volume := credentialVolume{root: root, guest: true, leafName: "tls.crt", keyName: "tls.key", caName: "ca.crt"}
 			creds := &credentials{volume: volume, instanceID: claims.InstanceID()}
 			g, err := issueFor(newTestCA(t), creds, time.Hour)
 			if err != nil {

@@ -67,7 +67,8 @@ var ErrNoDiscovery = errors.New("routerdiscovery: target serves no discovery doc
 // the router presents another one, it attests the front door again (see
 // reattestingTransport).
 //
-// verify is localverify.Verify in production, a stub in tests.
+// verify is localverify.Verify in production, a stub in tests. TDX evidence
+// must have an UpToDate Intel TCB status.
 //
 // Returns [ErrNoDiscovery] when base serves no discovery document, so callers
 // can fall back to direct armTLS verification for a non-fronted endpoint.
@@ -258,6 +259,7 @@ func verifyDocument(ctx context.Context, data []byte, verify localverify.VerifyF
 		Measurements:       measurements,
 		ExpectedReportData: erd[:sha512.Size384],
 		RuntimeExtensions:  d.Attestation.RuntimeExtensions,
+		TDXTCBStatuses:     []teetypes.TdxTcbStatus{teetypes.TdxUpToDate},
 	}); err != nil {
 		return nil, err
 	}

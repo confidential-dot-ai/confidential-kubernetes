@@ -17,15 +17,23 @@ type PinVerifier interface {
 	Verify(context.Context, string, json.RawMessage, localverify.Params) (*teetypes.VerificationResult, error)
 }
 
+// verifyLocally is localverify.Verify, a stub in tests.
+var verifyLocally localverify.VerifyFunc = localverify.Verify
+
 // LocalVerifier verifies evidence in-process, including the launch-digest pins
 // in Params. Operator clients do not trust a remote service's unsigned verdict.
+// TDX evidence must have an UpToDate Intel TCB status unless Params names
+// other statuses.
 type LocalVerifier struct {
 	TDXCollateralProfile string
 }
 
 func (v LocalVerifier) Verify(ctx context.Context, platform string, evidence json.RawMessage, params localverify.Params) (*teetypes.VerificationResult, error) {
 	params.TDXCollateralProfile = v.TDXCollateralProfile
-	return localverify.Verify(ctx, platform, evidence, params)
+	if len(params.TDXTCBStatuses) == 0 {
+		params.TDXTCBStatuses = []teetypes.TdxTcbStatus{teetypes.TdxUpToDate}
+	}
+	return verifyLocally(ctx, platform, evidence, params)
 }
 
 // ImagePinVerifier requires a complete image tuple on the verified claims,

@@ -257,10 +257,15 @@ func run(ctx context.Context, cfg config) error {
 		return err
 	}
 	// The key is published in this directory, so it must never reach
-	// persistent storage.
-	if err := cmdsutil.RequireRAMBackedDir("--key-path", volume.dir); err != nil {
+	// persistent storage. The verified handle is held for the process
+	// lifetime: re-resolving the path would let a swapped directory receive
+	// the key or plant one.
+	root, err := cmdsutil.OpenRAMBackedDir("--key-path", volume.dir)
+	if err != nil {
 		return err
 	}
+	defer root.Close()
+	volume.root = root
 	slog.Debug("credential volume validated")
 
 	client, policyClient, err := newTAClient(cfg)
@@ -756,9 +761,9 @@ func caBundleFromChain(chainPEM []byte) ([]byte, error) {
 	return out, nil
 }
 
-// privateKeyMode returns 0640 for setgid directories, 0600 otherwise.
-func privateKeyMode(path string) (os.FileMode, error) {
-	info, err := os.Stat(filepath.Dir(path))
+// privateKeyMode returns 0640 for a setgid directory, 0600 otherwise.
+func privateKeyMode(dir *os.Root) (os.FileMode, error) {
+	info, err := dir.Stat(".")
 	if err != nil {
 		return 0, err
 	}

@@ -465,7 +465,10 @@ func TestA7TunnelSealedHeaders(t *testing.T) {
 	f.apply(t, simpleManifest(1, web.addr()))
 	forward := func(headers ...types.HeaderField) tunnelled {
 		t.Helper()
-		resp, err := forwardAll(f.proxy, outerRequest(testHost), types.TunnelRequest{Method: "GET", Path: "/", Headers: headers}, f.bound(t))
+		outer := outerRequest(testHost)
+		// nginx appends the peer to what the client sent.
+		outer.Header.Set("X-Forwarded-For", "5.6.7.8, 203.0.113.7")
+		resp, err := forwardAll(f.proxy, outer, types.TunnelRequest{Method: "GET", Path: "/", Headers: headers}, f.bound(t))
 		if err != nil {
 			t.Fatalf("Forward() = %v, want nil", err)
 		}
@@ -476,8 +479,13 @@ func TestA7TunnelSealedHeaders(t *testing.T) {
 		types.HeaderField{Name: "Host", Value: testHost},
 		types.HeaderField{Name: "X-Real-IP", Value: "1.2.3.4"},
 		types.HeaderField{Name: "X-Forwarded-For", Value: "1.2.3.4"},
+		types.HeaderField{Name: "X-Forwarded-Proto", Value: "http"},
+		types.HeaderField{Name: "X-Forwarded-Port", Value: "443"},
 		types.HeaderField{Name: "Forwarded", Value: "for=1.2.3.4"},
+		types.HeaderField{Name: "X_Real_IP", Value: "1.2.3.4"},
+		types.HeaderField{Name: "X-C8s_Exporter", Value: "forged"},
 		types.HeaderField{Name: "X-C8s-Exporter", Value: "exporter"},
+		types.HeaderField{Name: "X-App", Value: "kept"},
 		types.HeaderField{Name: "Connection", Value: "X-C8s-Exporter"},
 	)
 	if resp.Status != http.StatusOK {
@@ -486,13 +494,20 @@ func TestA7TunnelSealedHeaders(t *testing.T) {
 	h := web.seen().header
 	for name, want := range map[string]string{
 		"X-Real-Ip":         "203.0.113.7",
-		"X-Forwarded-For":   "203.0.113.7",
+		"X-Forwarded-For":   "5.6.7.8, 203.0.113.7",
 		"X-Forwarded-Proto": "https",
+		"X-Forwarded-Port":  "443",
 		"Forwarded":         "",
 		"X-C8s-Exporter":    "exporter",
+		"X-App":             "kept",
 	} {
-		if got := h.Get(name); got != want {
+		if got := h.Values(name); strings.Join(got, ",") != want {
 			t.Errorf("backend %s = %q, want %q", name, got, want)
+		}
+	}
+	for name, values := range h {
+		if strings.Contains(name, "_") {
+			t.Errorf("backend %s = %q, want no header with an underscore", name, values)
 		}
 	}
 
@@ -887,6 +902,41 @@ func TestExpiredRouterLeafRetiresPools(t *testing.T) {
 	f.transports.mu.Unlock()
 	if f.transports.For(backend) == pooled {
 		t.Fatal("pool outlived the leaf its connections presented, want it retired")
+	}
+}
+
+// TestPoolsExpireWithTheEarliestLeaf: a workload dial bounds the pools by
+// the backend leaf it accepted as well as the router leaf it presented.
+func TestPoolsExpireWithTheEarliestLeaf(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		backendTTL time.Duration
+		wantRouter bool
+	}{
+		{name: "backend leaf expires first", backendTTL: 10 * time.Minute},
+		{name: "router leaf expires first", backendTTL: time.Hour, wantRouter: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			leaf := issueLeafFor(t, f.mesh, "web", testDigest, nil, tc.backendTTL)
+			web := startBackend(t, "web", leaf)
+			f.apply(t, simpleManifest(1, web.addr()))
+			if got := f.get("/").Code; got != http.StatusOK {
+				t.Fatalf("GET / = %d, want %d", got, http.StatusOK)
+			}
+			want := leaf.Leaf.NotAfter
+			if tc.wantRouter {
+				want = f.routerLeaf.Leaf.NotAfter
+			}
+			f.transports.mu.Lock()
+			got := f.transports.leafExpiry
+			f.transports.mu.Unlock()
+			if !got.Equal(want) {
+				t.Fatalf("leafExpiry after a dial to a backend leaf valid for %s = %s, want %s", tc.backendTTL, got, want)
+			}
+		})
 	}
 }
 

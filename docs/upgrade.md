@@ -63,6 +63,27 @@ for `egress` beside an absent `env`, `any`, or a `present` matcher. Repair each
 with `c8s allowlist edit <NAME>`, or remove it with `c8s allowlist delete
 <NAME>`, before any other write.
 
+## Entries with grants need a pinned env
+
+From this release, an entry that holds a `secrets` grant must pin every
+container's `env`, as an entry with exits does
+([allowlist-entries.md](allowlist-entries.md#secrets)). The TA refuses any
+write that keeps an older entry with a grant and an unpinned env, and releases
+nothing to that entry. To find such entries, run `c8s allowlist export` and
+look for `secrets` beside an absent `env`, `any`, or a `present` matcher.
+Before any other write, fix all of them in one write, since a write that
+repairs one keeps the others:
+
+- To repair them, put every repaired entry in one file and run `c8s allowlist
+  apply <FILE>`.
+- To remove them, run `c8s allowlist delete <NAME>...` with every name.
+- To do both, repair them all first, then delete the ones you remove.
+
+A TA configuration whose `workloads` seed holds such an entry still boots, and
+its entry gets no secrets. `c8s ta config new` refuses to write a new one, so
+repair the same entries in the file you pass as `--workloads` before you
+render a configuration with this release.
+
 ## Unencrypted volumes need the whole release
 
 A volume built with `c8s volume create --unencrypted` mounts as `verified`
@@ -180,6 +201,18 @@ image together in the same component set. If the webhook rolls out ahead of
 `armtls-mesh`, older mesh images answer `404` on `/secret-readyz` and
 `/volume-readyz`, leaving pods permanently `NotReady`. If it rolls out ahead of
 `get-cert`, older `get-cert` images reject `--signal-ready` at start.
+
+## The pod CVM provider needs an https Cloud URL
+
+From this release, the pod CVM provider refuses a `cloudURL` that is not an
+`https` URL with a host and no user info, query or fragment, and it reaches
+the Cloud API over TLS 1.3 only
+([pod-cvm-provider.md](pod-cvm-provider.md)). An operator whose
+`podCVMProvider` configuration names another `cloudURL` does not start, so its
+webhooks and controllers stop with it, and a Cloud API that offers only TLS 1.2
+fails every call. Before step 5, point `cloudURL` at the
+Cloud API's `https` address, and set `cloudCAFile` if a private CA signs its
+certificate.
 
 ## 1. Render the new release's TA seed
 
@@ -315,7 +348,9 @@ so its counter started from the seed again. Repeat step 3 until `list` passes
 the highest number from step 2. A node that stays higher takes nothing until its
 plugin restarts: restart containerd there, one node at a time, having published
 every entry its pods need, since on that first pull the plugin kills what the
-new document does not admit. A measured worker has no shell for that, so
+new document does not admit. A pod that keeps running through the restart gets
+no secret and no mesh certificate renewal until it is recreated, so delete those
+pods afterwards. A measured worker has no shell for that, so
 relaunch its VM instead; it stages the new policy at boot. Repeat step 2 until
 every node reports a version at or above this one.
 

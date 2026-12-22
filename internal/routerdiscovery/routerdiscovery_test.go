@@ -178,6 +178,23 @@ func TestNewVerifiedHTTPClient_PassesRuntimeExtensions(t *testing.T) {
 	}
 }
 
+func TestNewVerifiedHTTPClient_RequiresUpToDateTDX(t *testing.T) {
+	servingCert, leaf := plainServingCert(t)
+	lb := fakeLB(t, servingCert, discoveryDoc(t, leaf, []byte("issuance-challenge"), "ta", string(teetypes.PlatformTDX), `{"quote":"fake"}`))
+
+	var got []teetypes.TdxTcbStatus
+	verify := func(ctx context.Context, platform string, evidence json.RawMessage, p localverify.Params) (*teetypes.VerificationResult, error) {
+		got = p.TDXTCBStatuses
+		return approvingVerify(nil)(ctx, platform, evidence, p)
+	}
+	if _, err := NewVerifiedHTTPClient(context.Background(), lb.URL, nil, verify); err != nil {
+		t.Fatalf("NewVerifiedHTTPClient: %v", err)
+	}
+	if want := []teetypes.TdxTcbStatus{teetypes.TdxUpToDate}; !slices.Equal(got, want) {
+		t.Errorf("verifier got TDX TCB statuses %v, want %v", got, want)
+	}
+}
+
 // TestNewVerifiedHTTPClient_NoDiscovery proves a target without a discovery
 // document (a direct Trust Authority endpoint) signals ErrNoDiscovery so the caller falls
 // back to armTLS serving-cert verification.

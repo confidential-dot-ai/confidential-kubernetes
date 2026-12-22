@@ -109,6 +109,19 @@ func issueStampedLeaf(t testing.TB, ca *issuer.CA, workload string, digest []byt
 // not nil, as Trust Authority stamps a pod CVM's leaf.
 func issueAgentLeaf(t testing.TB, ca *issuer.CA, workload string, digest, clientDocumentDigest []byte, dnsNames ...string) tls.Certificate {
 	t.Helper()
+	return issueLeafFor(t, ca, workload, digest, clientDocumentDigest, 30*time.Minute, dnsNames...)
+}
+
+// issueLeafFor is issueAgentLeaf valid for ttl.
+func issueLeafFor(
+	t testing.TB,
+	ca *issuer.CA,
+	workload string,
+	digest, clientDocumentDigest []byte,
+	ttl time.Duration,
+	dnsNames ...string,
+) tls.Certificate {
+	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -123,7 +136,7 @@ func issueAgentLeaf(t testing.TB, ca *issuer.CA, workload string, digest, client
 	if err != nil {
 		t.Fatal(err)
 	}
-	params := issuer.SignCSRParams{CSR: csr, TTL: 30 * time.Minute, SandboxID: testSandboxID, ClientDocumentDigest: clientDocumentDigest}
+	params := issuer.SignCSRParams{CSR: csr, TTL: ttl, SandboxID: testSandboxID, ClientDocumentDigest: clientDocumentDigest}
 	if workload != "" {
 		params.MatchedWorkload = &armtls.MatchedWorkload{
 			Name:             workload,

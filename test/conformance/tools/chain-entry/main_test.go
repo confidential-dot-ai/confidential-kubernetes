@@ -343,3 +343,11 @@ func TestSendRetriesAnUnconfirmedEntry(t *testing.T) {
 		t.Fatalf("never confirmed: %q after %d posts; want 202 once retryFor ran out", got, f.posts)
 	}
 }
+
+// The site profile reaches the connection, which refuses it on plaintext.
+func TestTDXCollateralProfileReachesTheConnection(t *testing.T) {
+	err := run(context.Background(), []string{"head", "--url", "http://127.0.0.1:1", "--insecure", "--genesis", "x", "--tdx-collateral-profile", "site.json"}, &bytes.Buffer{})
+	if want := "--tdx-collateral-profile requires attested HTTPS"; err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("run(head --tdx-collateral-profile over http) = %v, want an error containing %q", err, want)
+	}
+}

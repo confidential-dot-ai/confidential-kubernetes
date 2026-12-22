@@ -145,7 +145,13 @@ timestamp. Its plaintext is a CBOR map: `method` and `path` (text), `headers`
 `expect_route` and `expect_router`, which only a following session uses
 ([Continue across a change](#continue-across-a-change)). A map that repeats a
 key or gives one of these members another type is refused; members the router
-does not know are ignored.
+does not know are ignored. The router forwards the sealed headers to the
+backend except hop-by-hop fields, `Content-Length`, `X-C8s-Session`,
+`X-C8s-Connection`, `Forwarded`, `X-Real-IP`, `X-Forwarded-For`,
+`X-Forwarded-Proto` and, as nginx does, every name with an underscore. The sealed `Host` becomes the
+backend request's host, and `Content-Length` is that of the sealed body. The
+backend gets `X-Real-IP`, `X-Forwarded-For` and `X-Forwarded-Proto` as nginx
+set them on the tunnel request, and `X-C8s-Exporter` from the router.
 
 A replica relaying a request to its owner first checks the declared size and
 its own in-flight bounds. The owner checks a request in this order: it names a
@@ -272,8 +278,12 @@ replaced router digest, and it sends a request to a workload backend only over
 a connection established under the router digest the request holds to. A leaf
 renewed under the same digest retires no connection, and address backends
 keep one pool across router digests, so their connections can outlive a
-renewal. A busy pooled backend connection lives at most until the router leaf
-it presented expires (at most 6 h). A renewal between the check and the dial routes the request again
+renewal. A busy pooled backend connection lives at most until the first to
+expire of the router leaf it presented (at most 6 h) and the workload backend
+leaf it accepted. An upgraded connection leaves its pool, so neither leaf bounds it.
+A mesh CA rotation retires every pool at the next poll, or at an earlier bound
+request's credential read: leaves the old CA signed stay valid until they
+expire, and each pooled connection is already bounded by them. A renewal between the check and the dial routes the request again
 under the new digest if the request names it.
 
 A holder names only digests it, or the client it got the session from,

@@ -522,6 +522,41 @@ func TestAPodLaunchKeyIsNoNodeOrOperatorAuthorityOnTheChain(t *testing.T) {
 	}
 }
 
+// A policy entry a newer pinning rule refuses (a grant whose env the host
+// chooses) is refused as a new entry, yet a replica still serves it from the
+// chain, where release refuses the grant.
+func TestPolicyEntryANewerRuleRefuses(t *testing.T) {
+	t.Parallel()
+	doc, err := pkgallowlist.ParseStoredJSON([]byte(`{"schema":"c8s.allowlist/v1","workloads":{"w":{"containers":[{"digest":"` + digestA +
+		`","command":{"policy":"exact","argv":["/app"]},"args":{"policy":"deny"},"env":{"policy":"any"}}],"secrets":{"policy":"allow","read":["/s"]}}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy, err := doc.Canonical()
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, _ := json.Marshal(cdschain.Policy{Allowlist: legacy})
+	if err := validateEntry(cdschain.Body{Type: cdschain.TypePolicy, Payload: payload}, nil, nil, nil, nil); err == nil {
+		t.Fatal("validateEntry(legacy policy) = nil, want the grant refused")
+	}
+
+	store, err := allowlist.OpenInMemory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := servePolicy(&store, &cdschain.State{Policy: legacy, PolicySeq: 1}, nil, true); err != nil {
+		t.Fatalf("servePolicy(legacy policy) = %v, want nil", err)
+	}
+	served, _, err := store.LoadAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := served.Workloads["w"].PinnedForGrant(); err == nil {
+		t.Fatal("served PinnedForGrant = nil, want the grant refused at release")
+	}
+}
+
 // The replica flags take only values a replica runs with, and only on a Trust Authority
 // whose configuration has an ha block.
 func TestValidateHAConfig(t *testing.T) {

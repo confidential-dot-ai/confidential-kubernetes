@@ -10,6 +10,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -44,6 +45,7 @@ type Config struct {
 	Namespace         string `json:"namespace"`
 	CloudURL          string `json:"cloudURL"`
 	CloudTokenFile    string `json:"cloudTokenFile"`
+	CloudCAFile       string `json:"cloudCAFile,omitempty"`
 	Image             string `json:"image"`
 	ImageManifestFile string `json:"imageManifestFile"`
 	LaunchKeyFile     string `json:"launchKeyFile"`
@@ -68,6 +70,7 @@ type Config struct {
 	MaxDeletionGraceSeconds    int64                   `json:"maxDeletionGraceSeconds,omitempty"`
 
 	token     string
+	cloudCAs  *x509.CertPool
 	key       *ecdsa.PrivateKey
 	pub       string
 	manifest  []byte
@@ -97,6 +100,9 @@ func LoadConfig(path string) (*Config, error) {
 			*p = filepath.Join(filepath.Dir(path), *p)
 		}
 	}
+	if cfg.CloudCAFile != "" && !filepath.IsAbs(cfg.CloudCAFile) {
+		cfg.CloudCAFile = filepath.Join(filepath.Dir(path), cfg.CloudCAFile)
+	}
 	if err := cfg.loadTrust(); err != nil {
 		return nil, err
 	}
@@ -122,6 +128,12 @@ func (c *Config) validate() error {
 		return err
 	}
 	c.CloudURL = strings.TrimRight(c.CloudURL, "/")
+	// The provider sends its Cloud bearer token to this URL and appends API
+	// paths to it, so it must be a plain https base.
+	if u, err := url.Parse(c.CloudURL); err != nil || u.Scheme != "https" || u.Hostname() == "" ||
+		u.User != nil || u.RawQuery != "" || u.ForceQuery || strings.Contains(c.CloudURL, "#") {
+		return errors.New("cloudURL must be an https URL with a host and no user info, query or fragment")
+	}
 	// The ID names this provider's records, Node and Cloud instances; an empty
 	// one would claim objects that carry no provider label.
 	if c.ProviderID == "" {
@@ -161,6 +173,16 @@ func (c *Config) loadTrust() error {
 	c.token = strings.TrimSpace(string(token))
 	if c.token == "" || strings.ContainsAny(c.token, " \t\r\n") {
 		return errors.New("cloud token file must hold one bearer token")
+	}
+	if c.CloudCAFile != "" {
+		ca, err := readFile(c.CloudCAFile)
+		if err != nil {
+			return err
+		}
+		c.cloudCAs = x509.NewCertPool()
+		if !c.cloudCAs.AppendCertsFromPEM(ca) {
+			return errors.New("cloud CA file must hold PEM certificates")
+		}
 	}
 	key, err := readFile(c.LaunchKeyFile)
 	if err != nil {

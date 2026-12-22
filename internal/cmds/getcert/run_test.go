@@ -633,13 +633,6 @@ func TestCommandRejectsUnreadableDiscoveryFiles(t *testing.T) {
 	}
 }
 
-func TestPrivateKeyModeRequiresDirectory(t *testing.T) {
-	t.Parallel()
-	if _, err := privateKeyMode(filepath.Join(t.TempDir(), "missing", "tls.key")); err == nil {
-		t.Fatal("privateKeyMode succeeded for a missing directory")
-	}
-}
-
 func TestCreateCSR(t *testing.T) {
 	t.Parallel()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -801,10 +794,7 @@ func TestPublishedKeyPermissions(t *testing.T) {
 			if err := os.Chmod(dir, dirMode); err != nil {
 				t.Fatal(err)
 			}
-			v, err := credentialVolumeFor(filepath.Join(dir, "tls.crt"), filepath.Join(dir, "tls.key"), filepath.Join(dir, "ca.crt"))
-			if err != nil {
-				t.Fatal(err)
-			}
+			v := nodeVolume(t, dir)
 			key, keyPEM := testKey(t)
 			// Both the initial publication and the renewal that follows it.
 			for _, ttl := range []time.Duration{time.Hour, 2 * time.Hour} {

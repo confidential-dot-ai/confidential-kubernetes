@@ -33,6 +33,8 @@ var (
 	installOperatorKey  string
 	installRoutesOut    string
 	installRoutesMaxAge time.Duration
+	// installTDXCollateralProfile is --tdx-collateral-profile.
+	installTDXCollateralProfile string
 	// installRoutesRevision is --routes-revision; zero lets NextRevision pick.
 	installRoutesRevision uint64
 	// installRoutesOutSet and installRoutesMaxAgeSet report whether the flag
@@ -153,10 +155,11 @@ func installTAConn(url string) *taconn.Options {
 		pin = installTA.path
 	}
 	return &taconn.Options{
-		URL:                url,
-		MeasurementsConfig: pin,
-		OperatorKey:        installOperatorKeyPath(),
-		Timeout:            15 * time.Second,
+		URL:                  url,
+		MeasurementsConfig:   pin,
+		OperatorKey:          installOperatorKeyPath(),
+		TDXCollateralProfile: installTDXCollateralProfile,
+		Timeout:              15 * time.Second,
 	}
 }
 

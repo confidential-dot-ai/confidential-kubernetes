@@ -572,6 +572,15 @@ var sealedDropped = map[string]bool{
 	"x-real-ip": true, "x-forwarded-for": true, "x-forwarded-proto": true, "forwarded": true,
 }
 
+// forwardsSealed reports whether the tunnel forwards a sealed header named
+// name. As nginx does, it drops every name with an underscore: a backend
+// that folds '_' into '-' would read X-C8s_Exporter as the exporter, or
+// X_Real_IP as the client address.
+func forwardsSealed(name string) bool {
+	name = strings.ToLower(name)
+	return !sealedDropped[name] && !strings.Contains(name, "_")
+}
+
 // TunnelResponse is the response to a tunnelled request: its head, and its
 // body as the backend streams it.
 type TunnelResponse struct {
@@ -606,7 +615,8 @@ func (p *Proxy) Forward(outer *http.Request, req types.TunnelRequest, bound Bind
 }
 
 func (p *Proxy) forward(ctx context.Context, outer *http.Request, req types.TunnelRequest, bound Binding) (TunnelResponse, error) {
-	// RFC 9110 §5.6.2 tokens (underscores allowed) for method and header names.
+	// RFC 9110 §5.6.2 tokens for method and header names; forwardsSealed drops
+	// header names with underscores.
 	if !httpguts.ValidHeaderFieldName(req.Method) {
 		return textResponse(http.StatusBadRequest, "invalid request method"), nil
 	}
@@ -650,7 +660,7 @@ func (p *Proxy) forward(ctx context.Context, outer *http.Request, req types.Tunn
 
 	header := http.Header{}
 	for _, f := range req.Headers {
-		if !sealedDropped[strings.ToLower(f.Name)] {
+		if forwardsSealed(f.Name) {
 			header.Add(f.Name, f.Value)
 		}
 	}

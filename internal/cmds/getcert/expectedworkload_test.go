@@ -12,7 +12,7 @@ import (
 func TestExpectedWorkloadReachesTheMeshEndpoint(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	node := credentialVolume{dir: dir, leafName: "tls.crt", keyName: "tls.key", caName: "ca.crt"}
+	node := nodeVolume(t, dir)
 	root := guestTempRoot(t)
 	guest := guestRootVolume(root)
 	for name, tc := range map[string]struct {

@@ -807,3 +807,24 @@ func TestRoutesOutNeverClobbersByDefault(t *testing.T) {
 		t.Fatalf("--routes-out = %q, want the new manifest", b)
 	}
 }
+
+func TestInstallTAConnCarriesTDXCollateralProfile(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"unset", nil, ""},
+		{"site profile", []string{"--tdx-collateral-profile", "site.json"}, "site.json"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resetCLIState(t)
+			if err := installCmd.Flags().Parse(tc.args); err != nil {
+				t.Fatal(err)
+			}
+			if got := installTAConn("https://ta").TDXCollateralProfile; got != tc.want {
+				t.Errorf("installTAConn(%v).TDXCollateralProfile = %q, want %q", tc.args, got, tc.want)
+			}
+		})
+	}
+}

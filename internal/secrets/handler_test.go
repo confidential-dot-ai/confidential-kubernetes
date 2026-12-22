@@ -185,6 +185,16 @@ func componentEntry(t *testing.T, digest, image string) pkgallowlist.Workload {
 	}}}
 }
 
+// emptyEnv is the evidence of a launch with no environment, which an env deny
+// policy admits.
+func emptyEnv() *pkgallowlist.EnvObservation {
+	env, err := pkgallowlist.ObserveEnv(nil)
+	if err != nil {
+		panic(err)
+	}
+	return env
+}
+
 // leafFor mints a client certificate carrying sandboxID, as Trust Authority stamps it.
 func leafFor(t *testing.T, sandboxID string) (*x509.Certificate, *ecdsa.PrivateKey) {
 	t.Helper()
@@ -250,11 +260,13 @@ func newHarness(t *testing.T) *harness {
 					Digest:  mustDigest(t, testAppImg),
 					Command: pkgallowlist.ArgvPolicy{Policy: pkgallowlist.PolicyExact, Argv: []string{"/serve"}},
 					Args:    pkgallowlist.ArgvPolicy{Policy: pkgallowlist.PolicyDeny},
+					Env:     pkgallowlist.EnvPolicy{Policy: pkgallowlist.PolicyDeny},
 				},
 				{
 					Digest:  mustDigest(t, testAppImg2),
 					Command: pkgallowlist.ArgvPolicy{Policy: pkgallowlist.PolicyExact, Argv: []string{"/metrics"}},
 					Args:    pkgallowlist.ArgvPolicy{Policy: pkgallowlist.PolicyDeny},
+					Env:     pkgallowlist.EnvPolicy{Policy: pkgallowlist.PolicyDeny},
 				},
 			},
 			Secrets: &pkgallowlist.SecretsPolicy{
@@ -267,8 +279,8 @@ func newHarness(t *testing.T) *harness {
 	inv := &fakeInventory{
 		keys: map[string]*ecdsa.PublicKey{testHost: signerPublicKey(t, signer)},
 		containers: []workloadclaims.SandboxContainer{
-			{Digest: testAppImg, Argv: []string{"/serve"}},
-			{Digest: testAppImg2, Argv: []string{"/metrics"}},
+			{Digest: testAppImg, Argv: []string{"/serve"}, Env: emptyEnv()},
+			{Digest: testAppImg2, Argv: []string{"/metrics"}, Env: emptyEnv()},
 			{Digest: testInjected, Argv: []string{"/c8s", "get-cert", "--san=x"}, Role: roleCredentials},
 		},
 	}
@@ -307,6 +319,7 @@ func (hn *harness) declareBulkEntry(t *testing.T) *x509.Certificate {
 			Digest:  mustDigest(t, testBulkImg),
 			Command: pkgallowlist.ArgvPolicy{Policy: pkgallowlist.PolicyExact, Argv: []string{"/bulk"}},
 			Args:    pkgallowlist.ArgvPolicy{Policy: pkgallowlist.PolicyDeny},
+			Env:     pkgallowlist.EnvPolicy{Policy: pkgallowlist.PolicyDeny},
 		}},
 		Secrets: &pkgallowlist.SecretsPolicy{
 			Policy: pkgallowlist.PolicyAllow,
@@ -318,7 +331,7 @@ func (hn *harness) declareBulkEntry(t *testing.T) *x509.Certificate {
 		hn.inv.bySandbox = map[string][]workloadclaims.SandboxContainer{}
 	}
 	hn.inv.bySandbox[testBulkSandbox] = []workloadclaims.SandboxContainer{
-		{Digest: testBulkImg, Argv: []string{"/bulk"}},
+		{Digest: testBulkImg, Argv: []string{"/bulk"}, Env: emptyEnv()},
 		{Digest: testInjected, Argv: []string{"/c8s", "get-secret"}, Role: roleCredentials},
 	}
 	leaf, _ := leafFor(t, testBulkSandbox)
@@ -705,11 +718,16 @@ func TestEntryWithoutGrantRefused(t *testing.T) {
 	}
 }
 
-// A grant on an entry that leaves a container's argv or mounts to the host is
-// refused at release, whatever the write path let through: the value would go
-// to whatever command line the host chose, or beside a volume it added.
+// A grant on an entry that leaves a container's argv, mounts or env to the
+// host is refused at release, whatever the write path let through: the value
+// would go to whatever command line the host chose, beside a volume it added,
+// or to a process a variable such as LD_PRELOAD loads code into.
 func TestGrantOnUnpinnedEntryRefused(t *testing.T) {
 	t.Parallel()
+	var presentOnly pkgallowlist.EnvPolicy
+	if err := json.Unmarshal([]byte(`{"policy":"match","variables":{"LD_PRELOAD":{"present":true}}}`), &presentOnly); err != nil {
+		t.Fatal(err)
+	}
 	for name, tc := range map[string]struct {
 		metrics pkgallowlist.Container
 		want    string
@@ -729,6 +747,29 @@ func TestGrantOnUnpinnedEntryRefused(t *testing.T) {
 			},
 			want: "mounts policy",
 		},
+		"env absent": {
+			metrics: pkgallowlist.Container{
+				Command: pkgallowlist.ArgvPolicy{Policy: pkgallowlist.PolicyExact, Argv: []string{"/metrics"}},
+				Args:    pkgallowlist.ArgvPolicy{Policy: pkgallowlist.PolicyDeny},
+			},
+			want: "env policy",
+		},
+		"env any": {
+			metrics: pkgallowlist.Container{
+				Command: pkgallowlist.ArgvPolicy{Policy: pkgallowlist.PolicyExact, Argv: []string{"/metrics"}},
+				Args:    pkgallowlist.ArgvPolicy{Policy: pkgallowlist.PolicyDeny},
+				Env:     pkgallowlist.EnvPolicy{Policy: pkgallowlist.PolicyAny},
+			},
+			want: "env policy",
+		},
+		"env present only": {
+			metrics: pkgallowlist.Container{
+				Command: pkgallowlist.ArgvPolicy{Policy: pkgallowlist.PolicyExact, Argv: []string{"/metrics"}},
+				Args:    pkgallowlist.ArgvPolicy{Policy: pkgallowlist.PolicyDeny},
+				Env:     presentOnly,
+			},
+			want: "env policy",
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			hn := newHarness(t)
@@ -744,12 +785,18 @@ func TestGrantOnUnpinnedEntryRefused(t *testing.T) {
 							Digest:  mustDigest(t, testAppImg),
 							Command: pkgallowlist.ArgvPolicy{Policy: pkgallowlist.PolicyExact, Argv: []string{"/serve"}},
 							Args:    pkgallowlist.ArgvPolicy{Policy: pkgallowlist.PolicyDeny},
+							Env:     pkgallowlist.EnvPolicy{Policy: pkgallowlist.PolicyDeny},
 						},
 						metrics,
 					},
 					Secrets: &pkgallowlist.SecretsPolicy{Policy: pkgallowlist.PolicyAllow, Read: []string{"/api/**"}},
 				},
 			}}}
+			preload, err := pkgallowlist.ObserveEnv([]string{"LD_PRELOAD=/tmp/hook.so"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			hn.inv.containers[1].Env = preload
 			stored := []byte("stored-secret")
 			hn.seed(t, "/api/db", stored)
 
@@ -773,7 +820,7 @@ func TestReleaseRefusedUntilEveryMainIsRunning(t *testing.T) {
 	stored := []byte("stored-secret")
 	hn.seed(t, "/api/db", stored)
 	hn.inv.containers = []workloadclaims.SandboxContainer{
-		{Digest: testAppImg, Argv: []string{"/serve"}},
+		{Digest: testAppImg, Argv: []string{"/serve"}, Env: emptyEnv()},
 		{Digest: testInjected, Argv: []string{"/c8s", "get-cert", "--san=x"}, Role: roleCredentials},
 	}
 	w := do(hn.h, hn.request(t, http.MethodGet, "/api/db"))
@@ -816,6 +863,7 @@ func TestGrantOfAnotherEntryIsNotHonoured(t *testing.T) {
 			Digest:  mustDigest(t, testWorkerImg),
 			Command: pkgallowlist.ArgvPolicy{Policy: pkgallowlist.PolicyExact, Argv: []string{"/work"}},
 			Args:    pkgallowlist.ArgvPolicy{Policy: pkgallowlist.PolicyDeny},
+			Env:     pkgallowlist.EnvPolicy{Policy: pkgallowlist.PolicyDeny},
 		}},
 		Secrets: &pkgallowlist.SecretsPolicy{
 			Policy: pkgallowlist.PolicyAllow,
@@ -864,8 +912,8 @@ func TestInjectedImageFromPreviousReleaseIsDropped(t *testing.T) {
 	t.Parallel()
 	hn := newHarness(t)
 	hn.inv.containers = []workloadclaims.SandboxContainer{
-		{Digest: testAppImg, Argv: []string{"/serve"}},
-		{Digest: testAppImg2, Argv: []string{"/metrics"}},
+		{Digest: testAppImg, Argv: []string{"/serve"}, Env: emptyEnv()},
+		{Digest: testAppImg2, Argv: []string{"/metrics"}, Env: emptyEnv()},
 		{Digest: testInjectedOld, Argv: []string{"/c8s", "get-cert", "--san=x"}, Role: roleCredentials},
 	}
 	if w := do(hn.h, hn.request(t, http.MethodPost, "/api/db")); w.Code != http.StatusCreated {
@@ -1122,6 +1170,7 @@ func TestSecretReleaseEnforcesEnvEvidence(t *testing.T) {
 			hn := newHarness(t)
 			al := hn.h.Policy.(fakePolicy).al
 			al.Workloads["api"].Containers[0].Env = pkgallowlist.EnvPolicy{Policy: pkgallowlist.PolicyExact, Values: map[string]string{"MODE": "production"}}
+			hn.inv.containers[0].Env = nil
 			if !tc.unknown {
 				hn.inv.containers[0].Env, _ = pkgallowlist.ObserveEnv(tc.env)
 			}
@@ -1133,7 +1182,7 @@ func TestSecretReleaseEnforcesEnvEvidence(t *testing.T) {
 	}
 }
 
-func TestSecretReleaseEnforcesMixedEnvironmentMatchers(t *testing.T) {
+func TestSecretReleaseEnforcesMatchEnvironment(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name   string
@@ -1142,9 +1191,7 @@ func TestSecretReleaseEnforcesMixedEnvironmentMatchers(t *testing.T) {
 		want   int
 	}{
 		{"matches", []string{"MODE=production", "GPU_SERIAL=one"}, false, http.StatusCreated},
-		{"changed present", []string{"MODE=production", "GPU_SERIAL=two"}, false, http.StatusCreated},
-		{"empty present", []string{"MODE=production", "GPU_SERIAL="}, false, http.StatusCreated},
-		{"changed exact", []string{"MODE=unsafe", "GPU_SERIAL=one"}, false, http.StatusForbidden},
+		{"changed value", []string{"MODE=production", "GPU_SERIAL=two"}, false, http.StatusForbidden},
 		{"missing", []string{"MODE=production"}, false, http.StatusForbidden},
 		{"extra", []string{"MODE=production", "GPU_SERIAL=one", "LD_PRELOAD=unsafe"}, false, http.StatusForbidden},
 		{"old evidence", []string{"MODE=production", "GPU_SERIAL=one"}, true, http.StatusForbidden},
@@ -1153,7 +1200,7 @@ func TestSecretReleaseEnforcesMixedEnvironmentMatchers(t *testing.T) {
 			hn := newHarness(t)
 			al := hn.h.Policy.(fakePolicy).al
 			var policy pkgallowlist.EnvPolicy
-			if err := json.Unmarshal([]byte(`{"policy":"match","variables":{"MODE":{"exact":"production"},"GPU_SERIAL":{"present":true}}}`), &policy); err != nil {
+			if err := json.Unmarshal([]byte(`{"policy":"match","variables":{"MODE":{"exact":"production"},"GPU_SERIAL":{"exact":"one"}}}`), &policy); err != nil {
 				t.Fatal(err)
 			}
 			al.Workloads["api"].Containers[0].Env = policy

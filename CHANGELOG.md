@@ -9,7 +9,45 @@ changes from the commit history between their tags.
 
 ## [Unreleased]
 
+### Added
+- The pod CVM provider's optional `cloudCAFile` names the CA certificates it
+  trusts for the Cloud API in place of the system roots
+  ([docs/pod-cvm-provider.md](docs/pod-cvm-provider.md)).
+
+### Changed
+- **Breaking:** the CLI's Trust Authority and router connections require
+  Intel's current collateral to rate a TDX platform `UpToDate`, as `c8s verify`
+  does. A workstation that cannot reach Intel PCS passes
+  `--tdx-collateral-profile`, which `c8s install` now also takes
+  ([docs/verify.md](docs/verify.md#require-a-current-intel-tcb-on-tdx)).
+- **Breaking:** an entry with a `secrets` grant must pin every container's
+  `env`: `deny`, `exact`, or `match` with only `exact` matchers and no
+  `serviceLinks`. The write path refuses an entry that leaves it to the host,
+  and release refuses one stored before; `c8s allowlist lint` drops its
+  warning for that shape, which no longer parses
+  ([docs/upgrade.md](docs/upgrade.md#entries-with-grants-need-a-pinned-env)).
+- **Breaking:** the pod CVM provider refuses to start unless `cloudURL` is an
+  `https` URL with a host and no user info, query or fragment, since it sends
+  its Cloud bearer token there, and it reaches the Cloud API over TLS 1.3 only
+  ([docs/pod-cvm-provider.md](docs/pod-cvm-provider.md)). An operator
+  configured with an `http` `cloudURL` fails to start
+  ([docs/upgrade.md](docs/upgrade.md#the-pod-cvm-provider-needs-an-https-cloud-url)).
+
 ### Fixed
+- After a plugin restart, which a containerd restart causes, the node's
+  inventory refuses to report a pod that was already running, so that pod gets
+  no secret and no mesh certificate until it is recreated. The runtime lists
+  only containers that still exist and have not exited, so the restarted plugin
+  could report a smaller set than the pod ran and match an entry it should not
+  ([docs/secrets.md](docs/secrets.md#the-report-is-a-high-water-mark)).
+- The router tunnel no longer forwards sealed header names with an underscore
+  to backends, so a client cannot pass `X-C8s_Exporter` to a backend that folds
+  `_` into `-` ([docs/routes-evidence.md](docs/routes-evidence.md)).
+- The router retires its pooled backend connections once the workload
+  backend leaf one of them accepted expires, not only the router leaf it
+  presented, so a busy connection no longer serves requests past the
+  backend's leaf
+  ([docs/routes-evidence.md](docs/routes-evidence.md)).
 - A Trust Authority replica whose last store read failed, or that has no store
   credential yet, says so under `serving` in `c8s ta ha status`. Before,
   `serving` was empty while the replica refused issuance, policy reads and

@@ -1,12 +1,17 @@
 package podprovider
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -142,5 +147,106 @@ func TestTheProviderCarriesRegistryMirrorsIntoPodDocuments(t *testing.T) {
 		if valid && !slices.Equal(loaded.document("pod-a").RegistryMirrors, cfg.RegistryMirrors) {
 			t.Fatalf("pod document mirrors = %+v, want %+v", loaded.document("pod-a").RegistryMirrors, cfg.RegistryMirrors)
 		}
+	}
+}
+
+// The provider sends its Cloud bearer token to cloudURL, so it must be https.
+func TestValidateRequiresAnHTTPSCloudURL(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, url string
+		valid     bool
+	}{
+		{"https", "https://cloud.example", true},
+		{"https with port and path", "https://cloud.example:8443/api/", true},
+		{"empty", "", false},
+		{"plain http", "http://cloud.example", false},
+		{"no scheme", "cloud.example", false},
+		{"no host", "https:///v1", false},
+		{"unparseable", "https://cloud example", false},
+		{"port only", "https://:8443", false},
+		{"user info", "https://user:pass@cloud.example", false},
+		{"query", "https://cloud.example?a=1", false},
+		{"bare query", "https://cloud.example/?", false},
+		{"fragment", "https://cloud.example#frag", false},
+		{"bare fragment", "https://cloud.example/#", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := fixtureConfig(t)
+			cfg.CloudURL = tc.url
+			if err := cfg.validate(); (err == nil) != tc.valid {
+				t.Errorf("validate() with cloudURL %q = %v, want valid %v", tc.url, err, tc.valid)
+			}
+		})
+	}
+}
+
+func TestLoadConfigTrustsTheCloudCAFile(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"items":[]}`)
+	}))
+	defer srv.Close()
+	serverCA := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
+	for _, tc := range []struct {
+		name     string
+		ca       []byte
+		loads    bool
+		connects bool
+	}{
+		{"system roots", nil, true, false},
+		{"server CA", serverCA, true, true},
+		{"not PEM", []byte("not a certificate"), false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := fixtureConfig(t)
+			dir := filepath.Dir(cfg.CloudTokenFile)
+			cfg.CloudURL = srv.URL
+			if tc.ca != nil {
+				if err := os.WriteFile(filepath.Join(dir, "cloud-ca.pem"), tc.ca, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				cfg.CloudCAFile = "cloud-ca.pem"
+			}
+			body, err := json.Marshal(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(dir, "config.json")
+			if err := os.WriteFile(path, body, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			loaded, err := LoadConfig(path)
+			if (err == nil) != tc.loads {
+				t.Fatalf("LoadConfig(cloudCAFile %q) = %v, want loads %v", cfg.CloudCAFile, err, tc.loads)
+			}
+			if err != nil {
+				return
+			}
+			err = newCloudClient(loaded).Ping(context.Background())
+			if (err == nil) != tc.connects {
+				t.Errorf("Ping() with cloudCAFile %q = %v, want connects %v", cfg.CloudCAFile, err, tc.connects)
+			}
+		})
+	}
+}
+
+func TestCloudClientRequiresTLS13(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		cas  *x509.CertPool
+	}{
+		{"system roots", nil},
+		{"cloud CA file", x509.NewCertPool()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := fixtureConfig(t)
+			cfg.cloudCAs = tc.cas
+			got := newCloudClient(cfg).http.Transport.(*http.Transport).TLSClientConfig
+			if got == nil || got.MinVersion != tls.VersionTLS13 || got.RootCAs != tc.cas {
+				t.Errorf("newCloudClient(%s) TLS config = %+v, want MinVersion TLS 1.3 and the configured roots", tc.name, got)
+			}
+		})
 	}
 }

@@ -2,7 +2,6 @@ package allowlist
 
 import (
 	"encoding/json"
-	"slices"
 	"strings"
 	"testing"
 
@@ -43,7 +42,7 @@ func TestLintOfflineFindingOrder(t *testing.T) {
 	al := mustParseAllowlist(t, `{"schema":"`+pkgallowlist.Schema+`","workloads":{
 		"a-empty":{},
 		"b-tagged":{"label":"`+tagged+`","containers":[`+component+`,`+denied+`]},
-		"c-granted":{"secrets":{"policy":"allow","read":["/**"]},"containers":[`+ctrJSON(digD, "/app")+`]},
+		"c-granted":{"secrets":{"policy":"allow","read":["/**"]},"containers":[`+grantCtrJSON(digD, "/app")+`]},
 		"d-open":{"containers":[`+open+`]},
 		"e-pinned":{"containers":[`+ctrJSON(digC, "/app")+`]}}}`)
 
@@ -60,7 +59,6 @@ func TestLintOfflineFindingOrder(t *testing.T) {
 		"leaves args any",
 		`image "` + tagged + `" is a tag`,
 		"the container can never start",
-		"grants secrets without pinning environment values",
 		`grants the root secret subtree "/**"`,
 		"appears in 2 entries and one grants 'any'",
 	} {
@@ -95,10 +93,10 @@ func TestLintAcceptsDeriveOutput(t *testing.T) {
 			wants: []string{"ok: no findings"},
 		},
 		{
-			name:  "secret grant is linted, not rejected",
-			args:  []string{"derive", "dynamo-secret", pod, "--env=any", "--secret-read", "/test/hello"},
+			name:  "secret grant",
+			args:  []string{"derive", "dynamo-secret", pod, "--env=deny", "--secret-read", "/test/hello"},
 			entry: "dynamo-secret",
-			wants: []string{`workload "dynamo-secret" grants secrets without pinning environment values`},
+			wants: []string{"ok: no findings"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -145,6 +143,19 @@ func TestLintRefusesGrantWithOpenMounts(t *testing.T) {
 	}
 	if _, _, err := runCmd("lint", writeFile(t, "entry.json", derived)); err == nil || !strings.Contains(err.Error(), "mounts policy") {
 		t.Fatalf("lint = %v, want the grant refused over its mounts policy", err)
+	}
+}
+
+// A derived grant whose env the host chooses is refused the same way.
+func TestLintRefusesGrantWithOpenEnv(t *testing.T) {
+	t.Parallel()
+	pod := writeFile(t, "pod.json", deployJSON())
+	derived, _, err := runCmd("derive", "dynamo", pod, "--env=any", "--secret-read", "/test/hello")
+	if err != nil {
+		t.Fatalf("derive: %v", err)
+	}
+	if _, _, err := runCmd("lint", writeFile(t, "entry.json", derived)); err == nil || !strings.Contains(err.Error(), "env policy") {
+		t.Fatalf("lint = %v, want the grant refused over its env policy", err)
 	}
 }
 
@@ -384,30 +395,6 @@ func TestLintSwappedMainAndInitIsNotShadowed(t *testing.T) {
 	}
 }
 
-func TestLintWarnsWhenSecretsPinNoEnvValue(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name, env string
-		warns     bool
-	}{
-		{"any", `{"policy":"any"}`, true},
-		{"presence only", `{"policy":"match","variables":{"GPU_SERIAL":{"present":true}}}`, true},
-		{"one exact value", `{"policy":"match","variables":{"GPU_SERIAL":{"present":true},"MODE":{"exact":"production"}}}`, false},
-		{"empty match", `{"policy":"match","variables":{}}`, false},
-		{"exact", `{"policy":"exact","values":{"MODE":"production"}}`, false},
-		{"deny", `{"policy":"deny"}`, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			al := mustParseAllowlist(t, `{"schema":"c8s.allowlist/v1","workloads":{"w":{"secrets":{"policy":"allow","read":["/app/key"]},"containers":[`+
-				`{"digest":"`+digA+`","command":{"policy":"exact","argv":["/app"]},"args":{"policy":"deny"},"env":`+tc.env+`}]}}}`)
-			warned := slices.ContainsFunc(lintOffline(al), func(f finding) bool { return strings.Contains(f.msg, "without pinning environment values") })
-			if warned != tc.warns {
-				t.Fatalf("secret warning = %v, want %v", warned, tc.warns)
-			}
-		})
-	}
-}
-
 // --- indistinguishable entries ---
 
 // entryPair builds a document with two entries whose container lists are given
@@ -499,7 +486,7 @@ func TestLintAmbiguityIgnoresDeclarationOrder(t *testing.T) {
 // thing that never resolves.
 func TestLintAmbiguityIgnoresTheGrant(t *testing.T) {
 	t.Parallel()
-	body := `[{"digest":"` + digA + `","command":{"policy":"exact","argv":["/app"]},"args":{"policy":"deny"}}]`
+	body := `[{"digest":"` + digA + `","command":{"policy":"exact","argv":["/app"]},"args":{"policy":"deny"},"env":{"policy":"deny"}}]`
 	al, err := pkgallowlist.ParseJSON([]byte(`{"schema":"` + pkgallowlist.Schema + `","workloads":{
 		"alpha":{"containers":` + body + `,"secrets":{"policy":"allow","read":["/a/**"]}},
 		"beta":{"containers":` + body + `,"secrets":{"policy":"allow","read":["/b/**"]}}}}`))

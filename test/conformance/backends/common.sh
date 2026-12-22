@@ -65,7 +65,8 @@
 #                                    --host-network, --run-as-user <uid>,
 #                                    --add-capability <cap>, --label <k=v>,
 #                                    --annotation <k=v>, --env <NAME=VALUE>
-#                                    (the first container's),
+#                                    (the first container's), --hostname
+#                                    <name> (also turns off service links),
 #                                    --disk-volume <path> (an emptyDir on the
 #                                    node's disk in the last container),
 #                                    --init-container '<image> <command...>'

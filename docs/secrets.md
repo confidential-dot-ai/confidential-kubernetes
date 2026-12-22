@@ -95,8 +95,9 @@ admit it for.
 
 The grant belongs to the entry, not to a container, because the released file
 lands on a volume every container in the pod can read. An entry holding a grant
-must therefore pin every container's command line and mounts: left loose, the
-host could change what a container runs and the pod would still match the entry
+must therefore pin every container's command line, mounts and environment: left
+loose, the host could change what a container runs, or load code into it
+through a variable such as `LD_PRELOAD`, and the pod would still match the entry
 that holds the grant — [allowlist-entries.md](allowlist-entries.md). Where the
 file lands inside the pod is not policy; only the store path is.
 
@@ -203,6 +204,11 @@ so present a set it does not have: a victim entry's containers plus an extra
 image that exits, the secret collected in that window and read when it restarts.
 The cost is that a pod which ever ran an image outside its entry never receives
 a secret, which is the correct direction for a release decision.
+
+The record lives in the admission plugin's memory. A plugin restart, which a
+containerd restart causes, cannot rebuild it for a pod already running: the
+runtime lists only the containers that still exist and have not exited. The
+report for such a pod fails, so it receives no secret until it is recreated.
 
 ## Restarts
 
