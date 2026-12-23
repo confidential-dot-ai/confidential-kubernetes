@@ -57,6 +57,11 @@ type Options struct {
 	Insecure             bool
 	TDXCollateralProfile string
 
+	// PinDocument is the --image-policy-file document of a direct command that
+	// read it once because it also signs it. Connections are then verified
+	// against these bytes, never against a later read of the file.
+	PinDocument []byte
+
 	// Verifier verifies endpoint evidence. Nil defaults to LocalVerifier.
 	Verifier PinVerifier
 
@@ -113,8 +118,7 @@ func (o *Options) HTTPClient(ctx context.Context) (*http.Client, error) {
 		fmt.Fprintln(os.Stderr, "warning: --url is http:// with --insecure; Trust Authority attestation is NOT verified (dev/test only)")
 		return &http.Client{Timeout: o.Timeout}, nil
 	}
-	// The file is read again here, so the set the connection is verified
-	// against is held to the same rules as the one endpoint read.
+	// The pins are loaded again, from the held document or the file, under the same rules.
 	pins, err := o.loadPins()
 	if err != nil {
 		return nil, err
@@ -249,7 +253,7 @@ func (o *Options) loadPins() (refvalues.ReferenceValues, error) {
 		if flags := pins.Flags(); len(flags) != 0 {
 			return refvalues.ReferenceValues{}, fmt.Errorf("%s pins a build, and this command only ever reaches Trust Authority, which is pinned to the configuration it runs on: pass --ta-image-policy-file", strings.Join(flags, " and "))
 		}
-		return (cmdsutil.ImagePolicySource{File: o.MeasurementsConfig}).Values()
+		return o.directPins()
 	}
 	source := cmdsutil.ImagePolicySource{File: o.MeasurementsConfig}
 	if source.IsSet() {
@@ -257,6 +261,19 @@ func (o *Options) loadPins() (refvalues.ReferenceValues, error) {
 	}
 	digests, err := o.loadMeasurements()
 	return refvalues.FromFlags(digests, nil), err
+}
+
+// directPins loads a direct command's pin document: the copy the command
+// already read, when it holds one, else the file.
+func (o *Options) directPins() (refvalues.ReferenceValues, error) {
+	if o.PinDocument == nil {
+		return (cmdsutil.ImagePolicySource{File: o.MeasurementsConfig}).Values()
+	}
+	set, err := refvalues.Parse(o.PinDocument)
+	if err != nil {
+		return refvalues.ReferenceValues{}, fmt.Errorf("--image-policy-file: measurements config %s: %w", o.MeasurementsConfig, err)
+	}
+	return set, nil
 }
 
 // pinVerifier holds the endpoint to pins as images, whichever flag supplied

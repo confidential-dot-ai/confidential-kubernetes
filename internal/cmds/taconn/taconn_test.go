@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"github.com/spf13/pflag"
 
 	"github.com/confidential-dot-ai/attestation-go/attestation/teetypes"
+	"github.com/confidential-dot-ai/attestation-go/refvalues"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/localverify"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil/certtest"
@@ -294,6 +296,30 @@ func TestHTTPClientRequiresALaunchBoundPinForADirectTA(t *testing.T) {
 				t.Fatal("a pin that is not one Trust Authority VM's identity was accepted")
 			}
 		})
+	}
+}
+
+// A command that signs its pin document verifies its connections against the
+// bytes it read, whatever the file holds by the time it connects.
+func TestDirectTAConnectionsUseThePinDocumentTheCommandRead(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "ta-pin.json")
+	read := []byte(testutil.TAPinDocument(testutil.TestMeasurement, testutil.TALaunchFile))
+	if err := os.WriteFile(path, []byte(testutil.TAPinDocument(testutil.NextTAImage, testutil.TALaunchFile)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	o := Options{URL: "https://ta.example:8443", MeasurementsConfig: path, PinDocument: read, DirectTA: true}
+	want, err := refvalues.Parse(read)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := o.loadPins()
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("pins %+v, %v; want those of the document the command read", got, err)
+	}
+
+	o.PinDocument = []byte("{")
+	if _, err := o.loadPins(); err == nil || !strings.Contains(err.Error(), "--image-policy-file: measurements config "+path) {
+		t.Fatalf("err = %v, want the document's parse error under the flag and file it came from", err)
 	}
 }
 
