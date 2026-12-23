@@ -113,6 +113,10 @@ the listener answers 503 `route_digest_changed` without forwarding; a malformed
 value never matches. This check runs before the allowlist one and reads nothing.
 The header is dropped before forwarding, and a request without it is unaffected.
 
+The worker can [extend idle connection reuse](launch-configuration.md#backend-connection-reuse)
+to 10 seconds for selected static workloads. Reuse still requires the same
+backend and policy binding. The idle timeout does not limit active streams.
+
 A renewal of the router's certificate reaches new connections only: nginx
 reads it on each TLS handshake and resumes no TLS session. A handshake on an
 attest-lb connection that is already bound attests the serving leaf that

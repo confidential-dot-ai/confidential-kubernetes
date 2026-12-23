@@ -12,11 +12,11 @@ import (
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/dnsname"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/types"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/workloadname"
 )
 
-// Router selects the router's public hostnames and front-door limits. All
-// fields are optional; non-empty Hostnames switches the front door to ACME.
-// The route manifest, not this block, names every backend.
+// Router selects the router's public hostnames, front-door limits and backend
+// connection reuse. Only the route manifest defines where requests may go.
 type Router struct {
 	Hostnames        []string `yaml:"hostnames,omitempty" json:"hostnames,omitempty"`
 	ACMEEmail        string   `yaml:"acmeEmail,omitempty" json:"acme_email,omitempty"`
@@ -32,6 +32,9 @@ type Router struct {
 	// nginx takes the client address from; empty trusts none. The address
 	// feeds only rate limits and forwarded headers.
 	ProxyProtocolPeers []string `yaml:"proxyProtocolPeers,omitempty" json:"proxy_protocol_peers,omitempty"`
+	// LongKeepAliveWorkloads lists exact workload names whose backends
+	// accept idle connections for longer than 10 seconds.
+	LongKeepAliveWorkloads []string `yaml:"longKeepAliveWorkloads,omitempty" json:"long_keep_alive_workloads,omitempty"`
 }
 
 // DefaultMaxRequestBodyBytes is the router's application request body cap
@@ -68,7 +71,7 @@ func (r Router) TunnelConnectionLimit() uint64 {
 // Empty reports whether the block sets no field.
 func (r Router) Empty() bool {
 	return len(r.Hostnames) == 0 && r.ACMEEmail == "" && r.ACMEDirectoryURL == "" && r.MaxRequestBodyBytes == 0 &&
-		r.MaxTunnelConnectionsPerClient == 0 && len(r.ProxyProtocolPeers) == 0
+		r.MaxTunnelConnectionsPerClient == 0 && len(r.ProxyProtocolPeers) == 0 && len(r.LongKeepAliveWorkloads) == 0
 }
 
 // maxStagedHostnames bounds the hostnames file staging writes, and with it
@@ -120,7 +123,29 @@ func (r Router) Validate() (ValidRouter, error) {
 	if err != nil {
 		return ValidRouter{}, fmt.Errorf("router.proxyProtocolPeers: %w", err)
 	}
+	if err := ValidateLongKeepAliveWorkloads(r.LongKeepAliveWorkloads); err != nil {
+		return ValidRouter{}, fmt.Errorf("router.longKeepAliveWorkloads: %w", err)
+	}
 	return ValidRouter{router: r, peers: peers}, nil
+}
+
+// ValidateLongKeepAliveWorkloads checks both launch documents and staged names.
+func ValidateLongKeepAliveWorkloads(names []string) error {
+	const maxNames = 64
+	if len(names) > maxNames {
+		return fmt.Errorf("lists more than %d names", maxNames)
+	}
+	seen := make(map[string]bool, len(names))
+	for _, name := range names {
+		if !workloadname.Valid(name) {
+			return fmt.Errorf("invalid workload name %q", name)
+		}
+		if seen[name] {
+			return fmt.Errorf("lists %q twice", name)
+		}
+		seen[name] = true
+	}
+	return nil
 }
 
 // parseProxyProtocolPeers accepts distinct IPv4 or IPv6 CIDRs, each written
@@ -189,6 +214,7 @@ func BindRouterFlags(f *pflag.FlagSet, router *Router) {
 	f.Uint64Var(&router.MaxRequestBodyBytes, "router-max-request-body-bytes", 0, "largest application request body the router accepts, in bytes (default 1048576)")
 	f.Uint64Var(&router.MaxTunnelConnectionsPerClient, "router-max-tunnel-connections-per-client", 0, "attest-pq tunnel requests one client address may hold open at the router (default 512, at most 65535)")
 	f.StringArrayVar(&router.ProxyProtocolPeers, "router-proxy-protocol-peer", nil, "CIDR of an L4 proxy whose PROXY header the router's PROXY listeners trust for the client address; repeatable")
+	f.StringArrayVar(&router.LongKeepAliveWorkloads, "router-long-keep-alive-workload", nil, "exact workload name for 10s idle connection reuse (requires a backend idle timeout above 10s, repeatable)")
 }
 
 // RouterTLSSnippetDir is where the node image installs tls-ta.conf and
@@ -196,8 +222,8 @@ func BindRouterFlags(f *pflag.FlagSet, router *Router) {
 // c8s.routerWorkerConfigDir must equal it.
 const RouterTLSSnippetDir = "/usr/lib/c8s/router-nginx"
 
-// optionalLine renders an optional single-line value: empty stays empty.
-func optionalLine(s string) []byte {
+// terminatedLines leaves an empty file empty.
+func terminatedLines(s string) []byte {
 	if s == "" {
 		return []byte{}
 	}
@@ -215,6 +241,7 @@ const (
 	routerRequestBodyOutput   = "router/request-body.conf"
 	routerTunnelConnsOutput   = "router/tunnel-connections.conf"
 	routerProxyProtocolOutput = "router/proxy-protocol.conf"
+	routerLongKeepAliveOutput = "router/long-keep-alive-workloads"
 )
 
 // routerOutputNames are those files, the set both RouterOutputs writes and
@@ -228,6 +255,7 @@ var routerOutputNames = []string{
 	routerRequestBodyOutput,
 	routerTunnelConnsOutput,
 	routerProxyProtocolOutput,
+	routerLongKeepAliveOutput,
 }
 
 // RouterOutputs are the router's public inputs from router, a document's
@@ -248,16 +276,13 @@ func (v ValidRouter) outputs() map[string][]byte {
 	if len(router.Hostnames) > 0 {
 		mode = types.FrontDoorModeACME
 	}
-	hostnames := []byte{}
-	if len(router.Hostnames) > 0 {
-		hostnames = []byte(strings.Join(router.Hostnames, "\n") + "\n")
-	}
 	return map[string][]byte{
 		// nginx includes this in its server block to pick the certificate.
 		routerTLSOutput:           []byte(fmt.Sprintf("include %s/tls-%s.conf;\n", RouterTLSSnippetDir, mode)),
-		routerHostnamesOutput:     hostnames,
-		routerACMEEmailOutput:     optionalLine(router.ACMEEmail),
-		routerACMEDirectoryOutput: optionalLine(router.ACMEDirectoryURL),
+		routerHostnamesOutput:     terminatedLines(strings.Join(router.Hostnames, "\n")),
+		routerLongKeepAliveOutput: terminatedLines(strings.Join(router.LongKeepAliveWorkloads, "\n")),
+		routerACMEEmailOutput:     terminatedLines(router.ACMEEmail),
+		routerACMEDirectoryOutput: terminatedLines(router.ACMEDirectoryURL),
 		routerModeOutput:          []byte(string(mode) + "\n"),
 		// nginx includes this in its application location.
 		routerRequestBodyOutput: []byte(fmt.Sprintf("client_max_body_size %d;\n", router.RequestBodyLimit())),

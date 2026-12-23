@@ -23,8 +23,9 @@ import (
 const (
 	dialTimeout      = 5 * time.Second
 	handshakeTimeout = 10 * time.Second
-	// INVARIANT: shorter than any backend's keep-alive timeout (gunicorn's is 2 s).
-	idleConnTimeout = time.Second
+	// Keep the default below short backend timeouts (gunicorn's is 2 s).
+	idleConnTimeout     = time.Second
+	longIdleConnTimeout = 10 * time.Second
 )
 
 // TransportConfig configures Transports.
@@ -43,6 +44,10 @@ type TransportConfig struct {
 	// Agents is where Retain checks that an agent backend's pool still
 	// reaches the address discovery reports for it. nil keeps none.
 	Agents *AgentIndex
+	// LongKeepAliveWorkloads names static workloads whose backends all
+	// keep idle connections open for more than 10 seconds. A streamed POST
+	// cannot be replayed if a backend closes a connection during reuse.
+	LongKeepAliveWorkloads []string
 }
 
 // routerLeaf hands one generation's leaf to a mesh handshake. Renewal is
@@ -181,6 +186,7 @@ func (t *Transports) routerDigestOf(cred MeshCredential) ([]byte, error) {
 
 // NewTransports returns an empty cache.
 func NewTransports(cfg TransportConfig) *Transports {
+	cfg.LongKeepAliveWorkloads = slices.Clone(cfg.LongKeepAliveWorkloads)
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
 	}
@@ -261,10 +267,14 @@ func (t *Transports) build(b routes.Backend, pinned bool) *http.Transport {
 		Timeout:   dialTimeout,
 		KeepAlive: 30 * time.Second,
 	}
+	idleTimeout := idleConnTimeout
+	if b.Workload != "" && b.AgentLabel == "" && slices.Contains(t.cfg.LongKeepAliveWorkloads, b.Workload) {
+		idleTimeout = longIdleConnTimeout
+	}
 	transport := &http.Transport{
 		DialContext:         dialer.DialContext,
 		TLSHandshakeTimeout: handshakeTimeout,
-		IdleConnTimeout:     idleConnTimeout,
+		IdleConnTimeout:     idleTimeout,
 		MaxIdleConnsPerHost: 32,
 		// A larger head fits neither nginx's proxy_buffer_size nor one
 		// tunnel frame, and the tunnel reservation covers this much.

@@ -360,6 +360,7 @@ func TestWorkerChartRouterReadsLaunchFiles(t *testing.T) {
 	attest := renderedDeploymentContainer(t, out, "c8s-router", "ta-attest")
 	for _, arg := range []string{
 		"--front-door-mode-file=/run/c8s-node/router/front-door-mode",
+		"--long-keep-alive-workloads-file=/run/c8s-node/router/long-keep-alive-workloads",
 		"--serving-cert-file=/etc/c8s/certs/tls.crt",
 		"--acme-serving-cert-file=/etc/c8s-acme-tls/cert.pem",
 	} {

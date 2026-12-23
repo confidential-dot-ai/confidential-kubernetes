@@ -160,6 +160,7 @@ securityContext:
   (printf "--generation=%s" .Values.router.attest.generation)
   (printf "--attestation-api-url=%s" (include "c8s.attestationApiURL" .))
   (printf "--front-door-mode-file=%s/front-door-mode" (include "c8s.routerWorkerSettingsDir" .))
+  (printf "--long-keep-alive-workloads-file=%s/long-keep-alive-workloads" (include "c8s.routerWorkerSettingsDir" .))
   (printf "--serving-cert-file=%s" (include "c8s.certFile" .))
   (printf "--acme-serving-cert-file=%s/cert.pem" (include "router.acmeCertDir" .))
   (printf "--expected-workload=%s" (include "c8s.routerWorkloadName" .))
