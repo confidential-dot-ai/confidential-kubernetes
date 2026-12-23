@@ -46,11 +46,13 @@ type world struct {
 	running map[string]*pod
 	// What the scenario did to the node and the Trust Authority, undone after it: the
 	// Kubernetes nodes whose plugin it addressed, those it left stopped,
-	// whether it blocked the pull and whether it restarted the Trust Authority.
-	nodes       map[string]bool
-	pluginDown  map[string]bool
-	taBlocked   bool
-	taRestarted bool
+	// whether it started one, whether it blocked the pull and whether it
+	// restarted the Trust Authority.
+	nodes         map[string]bool
+	pluginDown    map[string]bool
+	pluginStarted bool
+	taBlocked     bool
+	taRestarted   bool
 }
 
 type pod struct {
