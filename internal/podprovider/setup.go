@@ -132,10 +132,12 @@ func (n *virtualNode) Ping(ctx context.Context) error {
 	return err
 }
 
+var errNodeRegistrationPending = errors.New("provider node registration is pending")
+
 func (n *virtualNode) checkOwnership(ctx context.Context) error {
 	g := n.guard.Load()
 	if g == nil {
-		return errors.New("provider node registration is pending")
+		return errNodeRegistrationPending
 	}
 	_, err := g.Get(ctx, n.cfg.NodeName, metav1.GetOptions{})
 	return err
@@ -227,9 +229,20 @@ type orphanWorker struct{ reconciler *Reconciler }
 
 func (*orphanWorker) NeedLeaderElection() bool { return true }
 func (w *orphanWorker) Start(ctx context.Context) error {
+	var listed time.Time
 	for {
 		if err := w.reconciler.sweep(ctx); err != nil {
 			ctrl.LoggerFrom(ctx).Error(err, "Pod CVM orphan recovery failed")
+		}
+		if time.Since(listed) >= instanceSweepInterval {
+			start := time.Now()
+			err := w.reconciler.sweepInstances(ctx)
+			if !errors.Is(err, errNodeRegistrationPending) {
+				listed = start
+				if err != nil {
+					ctrl.LoggerFrom(ctx).Error(err, "Pod CVM instance sweep failed")
+				}
+			}
 		}
 		select {
 		case <-ctx.Done():

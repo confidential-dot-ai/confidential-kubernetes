@@ -4,8 +4,10 @@ The optional Pod CVM provider lets the Kubernetes scheduler place an opted-in
 Pod on a virtual node. The operator then launches one Cloud CVM for that Pod
 UID from a generic launch document that names no pod, verifies that the guest
 has run no containers, delivers the pod through one authenticated assignment,
-and projects verified guest status back to Kubernetes. Deleting the Pod
-terminates its CVM before releasing the provider finalizer. A running Pod's CVM
+and projects verified guest status back to Kubernetes. With a record, the provider
+terminates the CVM before releasing the finalizer. Without one the CVM can outlive
+the finalizer, or an enabled [deletion sweep](#recovery-and-teardown) can delete it as soon
+as Pod deletion starts, regardless of `maxDeletionGraceSeconds`. A recorded running Pod's CVM
 is terminated once the deletion's grace period has passed, or after
 `maxDeletionGraceSeconds` if that is shorter, so a delete with the default
 grace period keeps the CVM for up to 30 seconds; `--grace-period=0 --force`
@@ -58,9 +60,10 @@ and size placeholders with compatible Cloud values:
 
 ```json
 {
-  "providerID": "cloud-pods",
-  "nodeName": "cloud-pods",
+  "providerID": "<cluster>-<provider>",
+  "nodeName": "<provider>-node",
   "namespace": "c8s-system",
+  "deleteOrphanInstances": false,
   "cloudURL": "https://api.cloud.confidential.ai",
   "cloudTokenFile": "cloud-token",
   "image": "c8s-pod@V2_COMPATIBLE_CATALOG_VERSION",
@@ -87,6 +90,8 @@ and size placeholders with compatible Cloud values:
 characters, letters, digits, `-`, `_` and `.`, starting and ending with a letter
 or digit. It names this provider's records, its Node and its Cloud instances,
 and the provider refuses to start without a valid one.
+Replace `<cluster>` and `<provider>` to give each provider a unique `nodeName` in its cluster and a unique `providerID` across the Cloud account.
+Reusing an ID can delete another provider's live CVMs. [Drain before changing ownership](upgrade.md#pod-cvm-instance-ownership).
 
 `cloudURL` is the Cloud API base URL the provider sends its bearer token to. It
 must be an `https` URL with a host and no user info, query or fragment; the
@@ -411,6 +416,27 @@ created, or creates the one the provider then destroys. A replay Cloud refuses
 outright, for example for lack of capacity, shows that nothing exists under the
 key, and the Pod is released without an instance. Cleanup therefore never waits
 on an unresolved create.
+
+After Node registration and about once a minute thereafter, the instance sweep lists Cloud instances
+labelled `podcvm-provider=<providerID>` with a 40-digit lowercase hex `podcvm-uid`. Check malformed
+or missing labels manually. A failed or incomplete Pod list stops the sweep.
+A live opted-in Pod on this Node protects its instance even without a record. For absent, opted-out
+or deleting Pods the sweep checks for a record twice, again under the reconcile lock. Only the matching
+Pod waits during the Cloud delete. By default the sweep logs candidates and their count.
+Follow the [ownership checks](upgrade.md#pod-cvm-instance-ownership) before enabling `deleteOrphanInstances`.
+Only this sweep uses the switch. When enabled it can delete a terminating Pod's unrecorded CVM
+on the first sweep, without waiting for Pod grace or `maxDeletionGraceSeconds`.
+
+If a live opted-in Pod loses its record, stop the provider and preserve its instance.
+Restore the matching Secret from a trusted backup. Check the original instance ID and verify
+guest status before continuing. The allocation key alone cannot recover the guest's serving key.
+If you cannot verify ownership and guest status, keep the upgrade paused.
+
+An unreadable record blocks deletion. Stop the provider, preserve the Secret and restore it from
+a trusted backup. If that fails, independently verify the Pod UID, allocation and Cloud ownership.
+With the provider stopped, request Pod deletion, destroy the matching CVM and confirm it is gone.
+Only then remove the corrupt record and that Pod's `confidential.ai/pod-cvm` finalizer.
+Leave both in place if identity or the outcome of a pending create is uncertain.
 
 Existing records retain their original launch inputs when configuration changes.
 Records key on the provider ID and the Pod UID, not on the Cloud credential, so

@@ -44,6 +44,7 @@ type Config struct {
 	NodeName          string `json:"nodeName"`
 	Namespace         string `json:"namespace"`
 	CloudURL          string `json:"cloudURL"`
+	DeleteOrphans     bool   `json:"deleteOrphanInstances,omitempty"`
 	CloudTokenFile    string `json:"cloudTokenFile"`
 	CloudCAFile       string `json:"cloudCAFile,omitempty"`
 	Image             string `json:"image"`

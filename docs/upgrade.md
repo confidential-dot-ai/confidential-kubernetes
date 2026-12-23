@@ -26,6 +26,50 @@ TA: this release refuses that launch file, the TA pin and the node documents.
   the TA's evidence itself, inside its 15s `--timeout`.
 - A root shell on each node for steps 2 and 4. A measured node image has none.
 
+## Pod CVM instance ownership
+
+Before upgrading, check every provider on the Cloud account, including idle ones in other clusters.
+Compare the proposed settings with each running `config.json` (`operator.podCVMProvider.existingSecret` or `--pod-cvm-provider-config`).
+For each, export `context` with its kubectl context. Run this Bash 4.4+ script beside the trusted `config.json` and credential files. It needs curl, jq, OpenSSL and permission to list Pods and Secrets across namespaces. Discard all output on any failure.
+
+```bash
+set +x
+set -euo pipefail
+providerID=$(jq -er '.providerID' config.json)
+nodeName=$(jq -er '.nodeName' config.json)
+cloudURL=$(jq -er '.cloudURL | sub("/+$"; "")' config.json)
+cloudCAFile=$(jq -er '.cloudCAFile // ""' config.json)
+cloudTokenFile=$(jq -er '.cloudTokenFile' config.json)
+token=$(jq -eRrs 'gsub("^\\s+|\\s+$"; "") | select(test("^\\S+$"))' "$cloudTokenFile")
+page=()
+for ((i=0; i<1000; i++)); do
+  result=$(printf 'Authorization: Bearer %s\n' "$token" |
+    curl -qgfsSG --location --max-redirs 0 --proto '=https' --tlsv1.3 ${cloudCAFile:+--cacert "$cloudCAFile"} \
+      -H @- -H 'Api-Version: 2026-10-15' --data-urlencode "label=podcvm-provider=$providerID" \
+      "${page[@]}" "$cloudURL/v1/instances")
+  jq -r '.items[] | [.id,.labels["podcvm-provider"],.labels["podcvm-uid"]] | @tsv' <<<"$result"
+  next=$(jq -er '.nextPageToken // ""' <<<"$result")
+  [[ -n "$next" ]] || break
+  page=(--data-urlencode "pageToken=$next")
+done
+[[ -z "$next" ]] || exit 1
+kubectl --context "${context:?}" get secrets -A -l confidential.ai/pod-cvm-provider -L confidential.ai/pod-cvm-provider
+kubectl --context "$context" get pods -A --field-selector "spec.nodeName=$nodeName" -o json |
+  jq -r 'if (.metadata.continue // "") != "" then error("partial Pod list") else .items[] end |
+    .metadata | select(.annotations["confidential.ai/pod-cvm"]=="true") |
+    [.uid,.namespace,.name,(.deletionTimestamp // "live")] | @tsv' |
+  while read -r uid ns name state; do
+    key=$(printf '%s\0%s' "$providerID" "$uid" | openssl dgst -sha256 -r | cut -c1-40)
+    printf '%s %s/%s %s %s\n' "$key" "$ns" "$name" "$uid" "$state"
+  done
+```
+
+1. Match each instance's `podcvm-provider` to one provider and `podcvm-uid` (first 20 bytes of SHA-256 over provider ID, NUL and Pod UID, in lowercase hex) to the Pod and Secret `podcvm-<podcvm-uid>` in the provider's `namespace`. Confirm an apparent absence with `kubectl --context "$context" -n <namespace> get secret podcvm-<podcvm-uid>` in that cluster. Stop on any error, partial inventory, unreadable record, missing or malformed label, or uncertain ownership.
+2. Preserve every live Pod's instance. If its record is missing, [recover it](pod-cvm-provider.md#recovery-and-teardown) first.
+3. Before changing `providerID`, `nodeName`, `namespace`, `cloudURL` or account, stop new placements and drain under the old settings. For duplicate IDs, drain **all providers sharing the ID across clusters** before upgrading any. Wait for all instances and records to disappear, then assign unique IDs.
+4. Upgrade with `deleteOrphanInstances` off (default). A confirmed orphan can remain during this step.
+5. After upgrading, check each logged candidate against a fresh inventory. Rule out a live owner in every cluster. Only after confirming each orphan may you set `"deleteOrphanInstances": true` and restart the operator. Verify deletion in Cloud.
+
 ## Flags that changed
 
 An install from before v0.99.0 names flags this release's CLI does not take.
