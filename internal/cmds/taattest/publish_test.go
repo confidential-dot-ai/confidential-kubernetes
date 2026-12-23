@@ -16,7 +16,9 @@ func getPublication(t *testing.T, srv *Server) (*http.Response, []byte) {
 	t.Helper()
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
-	resp, err := http.Get(ts.URL + routes.PublicationPath)
+	// Through ts's own client, as getReadyz does: the 404 before the first
+	// apply has no body either.
+	resp, err := ts.Client().Get(ts.URL + routes.PublicationPath)
 	if err != nil {
 		t.Fatal(err)
 	}

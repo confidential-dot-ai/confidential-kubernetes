@@ -479,9 +479,13 @@ func pkixExtensionWithGarbage() pkix.Extension {
 	return pkix.Extension{Id: armtls.OIDMatchedWorkload, Value: []byte{0x30, 0x01}}
 }
 
-func getReadyz(t *testing.T, base string) (int, string) {
+// getReadyz asks through ts's own client. A ready answer has no body, and the
+// transport returns such a connection to its idle pool before it hands the
+// response over: on the default transport, another test's Server.Close closes
+// it there and breaks the request.
+func getReadyz(t *testing.T, ts *httptest.Server) (int, string) {
 	t.Helper()
-	resp, err := http.Get(base + "/readyz")
+	resp, err := ts.Client().Get(ts.URL + "/readyz")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -510,14 +514,14 @@ func TestReadyzGatesOnMatchedWorkloadStamp(t *testing.T) {
 
 	t.Run("no expected workload keeps always-ready", func(t *testing.T) {
 		ts := newReadyzServer(t, writeTestMeshIdentity(t), "")
-		if status, _ := getReadyz(t, ts.URL); status != http.StatusOK {
+		if status, _ := getReadyz(t, ts); status != http.StatusOK {
 			t.Fatalf("status = %d, want 200", status)
 		}
 	})
 
 	t.Run("unnamed leaf is not ready", func(t *testing.T) {
 		ts := newReadyzServer(t, writeTestMeshIdentity(t), "web")
-		status, body := getReadyz(t, ts.URL)
+		status, body := getReadyz(t, ts)
 		if status != http.StatusServiceUnavailable {
 			t.Fatalf("status = %d, want 503", status)
 		}
@@ -530,7 +534,7 @@ func TestReadyzGatesOnMatchedWorkloadStamp(t *testing.T) {
 		// nginx proxies /readyz from the public front door, so the body must
 		// not disclose the configured or the stamped workload name.
 		ts := newReadyzServer(t, writeStampedMeshIdentity(t, "other"), "web")
-		status, body := getReadyz(t, ts.URL)
+		status, body := getReadyz(t, ts)
 		if status != http.StatusServiceUnavailable {
 			t.Fatalf("status = %d, want 503", status)
 		}
@@ -544,7 +548,7 @@ func TestReadyzGatesOnMatchedWorkloadStamp(t *testing.T) {
 
 	t.Run("matching stamped leaf is ready", func(t *testing.T) {
 		ts := newReadyzServer(t, writeStampedMeshIdentity(t, "web"), "web")
-		if status, body := getReadyz(t, ts.URL); status != http.StatusOK {
+		if status, body := getReadyz(t, ts); status != http.StatusOK {
 			t.Fatalf("status = %d, want 200: %s", status, body)
 		}
 	})
@@ -553,7 +557,7 @@ func TestReadyzGatesOnMatchedWorkloadStamp(t *testing.T) {
 		// A damaged extension must read as not-ready, never as absence.
 		ext := pkixExtensionWithGarbage()
 		ts := newReadyzServer(t, writeTestMeshIdentityWithLeafExtensions(t, ext), "web")
-		status, body := getReadyz(t, ts.URL)
+		status, body := getReadyz(t, ts)
 		if status != http.StatusServiceUnavailable {
 			t.Fatalf("status = %d, want 503", status)
 		}
@@ -568,7 +572,7 @@ func TestReadyzGatesOnMatchedWorkloadStamp(t *testing.T) {
 			t.Fatal(err)
 		}
 		ts := newReadyzServer(t, identity, "web")
-		if status, _ := getReadyz(t, ts.URL); status != http.StatusServiceUnavailable {
+		if status, _ := getReadyz(t, ts); status != http.StatusServiceUnavailable {
 			t.Fatalf("status = %d, want 503", status)
 		}
 	})
@@ -618,7 +622,7 @@ func TestReadyzGatesOnMatchedWorkloadStamp(t *testing.T) {
 	} {
 		t.Run(tc.name+" is not ready", func(t *testing.T) {
 			ts := newReadyzServer(t, tc.mutate(t), "web")
-			status, body := getReadyz(t, ts.URL)
+			status, body := getReadyz(t, ts)
 			if status != http.StatusServiceUnavailable {
 				t.Fatalf("status = %d, want 503: %s", status, body)
 			}
@@ -795,13 +799,8 @@ func TestMalformedChainBlockOnlyRefusesAttestLB(t *testing.T) {
 	appendTestPEMBlock(t, identity.certFile, []byte("not a certificate"))
 	ts, _ := newAttestLBServer(t, identity)
 
-	resp, err := http.Get(ts.URL + "/readyz")
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("GET /readyz = %d, want 200", resp.StatusCode)
+	if status, _ := getReadyz(t, ts); status != http.StatusOK {
+		t.Fatalf("GET /readyz = %d, want 200", status)
 	}
 	ck, err := overenc.GenerateClientKey()
 	if err != nil {
