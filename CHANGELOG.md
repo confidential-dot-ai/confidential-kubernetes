@@ -49,6 +49,9 @@ changes from the commit history between their tags.
 - The router tunnel no longer forwards sealed header names with an underscore
   to backends, so a client cannot pass `X-C8s_Exporter` to a backend that folds
   `_` into `-` ([docs/routes-evidence.md](docs/routes-evidence.md)).
+- `c8s ta config new` and configuration readers reject component sets in
+  the allowlist seed. Previously the Trust Authority rejected the generated
+  configuration only at startup.
 - The router retires its pooled backend connections once the workload
   backend leaf one of them accepted expires, not only the router leaf it
   presented, so a busy connection no longer serves requests past the

@@ -5,6 +5,7 @@ import (
 	"log/slog"
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/allowlist"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/taconfig"
 	pkgallowlist "github.com/confidential-dot-ai/confidential-kubernetes/pkg/allowlist"
 )
 
@@ -15,8 +16,8 @@ import (
 // reflects the configuration. Any error fails closed: Trust Authority must not serve an
 // empty or partial allowlist because its seed could not be applied.
 func seedWorkloads(store *allowlist.Store, seed *pkgallowlist.Allowlist) error {
-	if len(seed.Components) > 0 {
-		return fmt.Errorf("the components section is written by an operator, never seeded: remove it from the measured configuration")
+	if err := taconfig.CheckSeed(seed); err != nil {
+		return err
 	}
 	added, retired, err := store.SeedWorkloads(seed.Workloads)
 	if err != nil {

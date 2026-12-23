@@ -137,6 +137,9 @@ func (w wire) parse() (*Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("workloads: %w", err)
 	}
+	if err := CheckSeed(workloads); err != nil {
+		return nil, fmt.Errorf("workloads: %w", err)
+	}
 	// A standalone Trust Authority pins at least one node. A replica set's launch file
 	// publishes the chain's first set, which may be typed and empty.
 	parseNodes := refvalues.Parse
@@ -194,6 +197,14 @@ func (w wire) parse() (*Config, error) {
 		return nil, fmt.Errorf("podImagePolicy: %w", err)
 	}
 	return cfg, nil
+}
+
+// CheckSeed refuses an allowlist seed that carries component sets.
+func CheckSeed(seed *allowlist.Allowlist) error {
+	if len(seed.Components) > 0 {
+		return errors.New("the components section is written by an operator, never seeded: remove it")
+	}
+	return nil
 }
 
 // parseNodeCIDRs builds the inventory bound Trust Authority dials within. Each entry must
