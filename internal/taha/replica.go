@@ -127,6 +127,11 @@ type Replica struct {
 	own        map[string]bool // build measurements -> this replica's attestation passes them
 	warned     [2]int64
 	handing    map[int]bool
+	// storeRefused is the store entry the last store read refused, which a
+	// resolution may drop; nil when that read refused none.
+	storeRefused        *cdschain.Head
+	storeRefusedThrough uint64
+
 	// forwardFails failed write-forwards in a row; none is tried before
 	// forwardAfter.
 	forwardFails int
@@ -366,10 +371,15 @@ func (r *Replica) refreshRead(ctx context.Context) ([]byte, uint64, error) {
 	}
 	switch was := r.storeErr; {
 	case err == nil:
-		r.storeErr = ""
+		r.storeErr, r.storeRefused, r.storeRefusedThrough = "", nil, 0
 	case caller.Err() != nil && errors.Is(err, caller.Err()):
 		// The caller gave up: that says nothing about the store.
 	default:
+		r.storeRefused, r.storeRefusedThrough = nil, 0
+		if refused := (*refusedEntry)(nil); errors.As(err, &refused) {
+			r.storeRefusedThrough = refused.through
+			r.storeRefused = &cdschain.Head{V: cdschain.Version, Cluster: r.cfg.Cluster, Seq: refused.seq, Hash: refused.hash}
+		}
 		if r.storeErr = err.Error(); r.storeErr != was {
 			slog.Error("Trust Authority replica refuses: the store read failed", "error", err)
 		}
@@ -413,8 +423,26 @@ func (r *Replica) reconcileRead(ctx context.Context, st Store, raw []byte) ([]by
 		out, err := r.writeForward(ctx, st, raw, from)
 		return out, 0, err
 	} else if errors.Is(err, ErrInvalid) {
-		// The store's entry is refused, not the caller's: a write waits.
-		return nil, 0, fmt.Errorf("%w: the Trust Authority store holds an entry this replica refuses: %v", ErrUnavailable, err)
+		// The store's entry is refused, not the caller's: a write waits. The
+		// refused entry, when adopt names one, stays for Status to report.
+		out := fmt.Errorf("%w: the Trust Authority store holds an entry this replica refuses: %v", ErrUnavailable, err)
+		if refused := (*refusedEntry)(nil); errors.As(err, &refused) {
+			// Check the suffix outside the lock, without adopting it. A store
+			// cannot raise the recovery bound with an unsigned extension.
+			state := refused.state
+			for _, e := range refused.tail {
+				if ctx.Err() != nil {
+					return nil, 0, ctx.Err()
+				}
+				next, err := state.Apply(e)
+				if err != nil {
+					break
+				}
+				state = next
+			}
+			return nil, 0, &refusedEntry{seq: refused.seq, hash: refused.hash, through: state.Head.Seq, err: out}
+		}
+		return nil, 0, out
 	} else if err != nil {
 		return nil, 0, err
 	}
@@ -491,6 +519,19 @@ func walk(ctx context.Context, st Store, h cdschain.Head, from uint64, meets fun
 	}
 }
 
+// Only a verified entry refused by the writer policy can justify a drop.
+type refusedEntry struct {
+	state   *cdschain.State
+	tail    []cdschain.Entry
+	through uint64
+	seq     uint64
+	hash    cdschain.Hash
+	err     error
+}
+
+func (e *refusedEntry) Error() string { return e.err.Error() }
+func (e *refusedEntry) Unwrap() error { return e.err }
+
 var (
 	errDropped = errors.New("on a branch a resolve dropped")
 	// ErrHalted is a replica halted on a fork.
@@ -509,7 +550,7 @@ func (r *Replica) adopt(entries []cdschain.Entry, source string) error {
 			r.adoptedLocked()
 		}
 	}()
-	for _, e := range entries {
+	for i, e := range entries {
 		b, err := e.Decode()
 		if err != nil {
 			return fmt.Errorf("%w: %s: %w", ErrInvalid, source, err)
@@ -530,11 +571,11 @@ func (r *Replica) adopt(entries []cdschain.Entry, source string) error {
 			r.haltLocked(Fork{Seq: r.state.Head.Seq, Mine: r.state.Head.Hash, Theirs: b.Prev, Source: source})
 			return ErrHalted
 		}
-		if err == nil {
-			err = r.writersAllowed(next)
-		}
 		if err != nil {
 			return fmt.Errorf("%w: %s: %w", ErrInvalid, source, err)
+		}
+		if err := r.writersAllowed(next); err != nil {
+			return &refusedEntry{state: next, tail: entries[i+1:], seq: b.Seq, hash: hash, err: fmt.Errorf("%w: %s: %w", ErrInvalid, source, err)}
 		}
 		r.chain, r.state, changed = append(r.chain, e), next, true
 	}
@@ -880,13 +921,21 @@ func (r *Replica) Resolve(seq uint64, keep, drop cdschain.Hash) error {
 	if seq == 0 {
 		return fmt.Errorf("%w: the genesis cannot be dropped; re-root instead", ErrInvalid)
 	}
+	if keep == (cdschain.Hash{}) && r.fork != nil {
+		return fmt.Errorf("%w: a store drop cannot settle a fork at seq %d", ErrInvalid, r.fork.Seq)
+	}
 	// A replica holding the dropped entry drops it, whether or not it saw
 	// the kept one; one holding a third entry at seq refuses (an operator
-	// typo, or a fork this resolution does not settle).
-	if held := r.hashAtLocked(seq); keep == drop || (held != drop && held != keep && held != (cdschain.Hash{})) {
+	// typo, or a fork this resolution does not settle). A zero keep names
+	// none: the replica keeps what it holds, such as the entry a rerun of
+	// the resolution finds written at seq since.
+	if held := r.hashAtLocked(seq); keep == drop || (keep != (cdschain.Hash{}) && held != drop && held != keep && held != (cdschain.Hash{})) {
 		return fmt.Errorf("%w: the resolution names neither entry this replica holds at seq %d", ErrInvalid, seq)
 	}
 	holdsDrop := r.holdsLocked(cdschain.Head{Seq: seq, Hash: drop})
+	if keep == (cdschain.Hash{}) && holdsDrop {
+		return fmt.Errorf("%w: this replica already adopted the refused entry at seq %d", ErrInvalid, seq)
+	}
 	for _, d := range r.done {
 		if d.Seq >= seq && holdsDrop {
 			return fmt.Errorf("%w: this replica answered a write done at seq %d on the dropped branch", ErrInvalid, d.Seq)
@@ -906,6 +955,6 @@ func (r *Replica) Resolve(seq uint64, keep, drop cdschain.Hash) error {
 	}
 	r.dropped[drop] = seq
 	r.fork = nil
-	slog.Warn("Trust Authority fork resolved by the operator", "audit", true, "seq", seq, "dropped", drop)
+	slog.Warn("Trust Authority branch dropped by the operator", "audit", true, "seq", seq, "dropped", drop)
 	return nil
 }

@@ -127,6 +127,57 @@ func TestPlanResolution(t *testing.T) {
 	}
 }
 
+func TestResolveFlagSelection(t *testing.T) {
+	zero := strings.Repeat("0", 64)
+	for flags, want := range map[string]string{
+		"":                  "pass one of --keep and --drop",
+		"--keep a --drop b": "pass one of --keep and --drop",
+		"--keep " + zero:    "--keep: the zero hash names no entry",
+		"--drop " + zero:    "--drop: the zero hash names no entry",
+	} {
+		cmd := newResolveCmd(&options{})
+		cmd.SetArgs(strings.Fields("--seq 1 " + flags))
+		if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: got %v, want %s", flags, err, want)
+		}
+	}
+}
+
+func TestPlanDrop(t *testing.T) {
+	t.Parallel()
+	drop := cdschain.Hash{2}
+	refusing := func(hash cdschain.Hash, seq uint64) *haapi.Status {
+		return &haapi.Status{CanDrop: true, StoreRefused: &cdschain.Head{Seq: seq, Hash: hash}, StoreRefusedThrough: seq}
+	}
+	check := func(want string, lost []int, ack cdschain.Hash, statuses ...*haapi.Status) {
+		t.Helper()
+		for _, retry := range []bool{false, true} {
+			if retry && want == "no replica refuses" {
+				want = ""
+			}
+			err := planDrop(statuses, 5, drop, lost, ack, 5, retry)
+			if (err == nil) != (want == "") || err != nil && !strings.Contains(err.Error(), want) {
+				t.Errorf("retry %t: %v, want %q", retry, err, want)
+			}
+		}
+	}
+	zero, ok, match := cdschain.Hash{}, &haapi.Status{CanDrop: true}, refusing(drop, 5)
+	check("upgrade", []int{1}, zero, match, &haapi.Status{})
+	check("", nil, zero, match, match, ok)
+	check("does not answer", nil, zero, match, nil, ok)
+	check("", []int{1}, zero, match, nil, ok)
+	check("cannot verify", nil, zero, &haapi.Status{CanDrop: true, StoreError: "offline"})
+	tail := refusing(drop, 5)
+	tail.StoreRefusedThrough = 6
+	check("raise --lost-head", nil, zero, tail)
+	check("no replica refuses", nil, zero, ok, ok, ok)
+	check("slot 0 refuses another store entry at seq 6", nil, zero, refusing(drop, 6))
+	check("slot 1 refuses another store entry at seq 6", nil, zero, match, refusing(cdschain.Hash{3}, 6))
+	check("another store entry", nil, zero, match, refusing(cdschain.Hash{3}, 5), ok)
+	check("halted on a fork at seq 4", nil, zero, match, &haapi.Status{CanDrop: true, Fork: &haapi.Fork{Seq: 4}}, ok)
+	check("acknowledged", nil, drop, match, ok, ok)
+}
+
 // The record never goes down and refuses another genesis.
 func TestAcknowledge(t *testing.T) {
 	t.Parallel()
@@ -152,6 +203,21 @@ func TestResolutionsSkipPendingReplicas(t *testing.T) {
 	reqs := resolutions([]*haapi.Status{{Held: held}, {Pending: true}, nil}, "lane", 5, cdschain.Hash{1}, cdschain.Hash{2})
 	if len(reqs) != 1 || reqs[0].Slot != 0 || reqs[0].Cluster != "lane" {
 		t.Fatalf("resolutions %+v", reqs)
+	}
+}
+
+func TestOldReplicaRejectsOnlyStoreDrops(t *testing.T) {
+	var old struct {
+		Cluster, Nonce string
+		Slot           int
+		Seq            uint64
+		Keep, Drop     cdschain.Hash
+	}
+	for _, keep := range []cdschain.Hash{{1}, {}} {
+		body, _ := json.Marshal(resolutions([]*haapi.Status{{Held: &cdschain.Head{}}}, "lane", 5, keep, cdschain.Hash{2})[0])
+		if err := cdschain.DecodeStrict(body, &old); (err != nil) != (keep == (cdschain.Hash{})) {
+			t.Fatalf("old replica: %s: %v", body, err)
+		}
 	}
 }
 

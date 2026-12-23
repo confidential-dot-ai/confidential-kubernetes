@@ -59,6 +59,10 @@ func (f *faultyMemory) GetHead(ctx context.Context) ([]byte, error) {
 }
 
 func newLiveReplica(t *testing.T) *liveReplica {
+	return newLiveReplicaWithWriters(t, nil)
+}
+
+func newLiveReplicaWithWriters(t *testing.T, writers func([]*ecdsa.PublicKey) error) *liveReplica {
 	t.Helper()
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
@@ -83,6 +87,7 @@ func newLiveReplica(t *testing.T) *liveReplica {
 		Endpoints:    []string{endpoint},
 		Self:         0,
 		OperatorKeys: []*ecdsa.PublicKey{&key.PublicKey},
+		Writers:      writers,
 		Gossip:       200 * time.Millisecond,
 		PeerTimeout:  200 * time.Millisecond,
 		StoreTimeout: time.Second,
@@ -273,13 +278,8 @@ func TestGenesisWithALostAnswer(t *testing.T) {
 	}
 }
 
-// forkedReplica is a replica that holds a policy entry and then halts on a
-// fork right above it: mine, which it answered done, against another
-// writer's entry on its store.
-func forkedReplica(t *testing.T) (l *liveReplica, o *options, seq uint64, mine cdschain.Entry) {
+func (l *liveReplica) startWithPolicy(t *testing.T, o *options) *cdschain.State {
 	t.Helper()
-	l = newLiveReplica(t)
-	o = l.options()
 	pin := []byte(testutil.TAPinDocument(testutil.TestMeasurement, "schemaVersion: c8s-ta/v1"))
 	if err := o.genesis(context.Background(), &bytes.Buffer{}, []string{l.url}, "lane", "v1.0.0", pin, ""); err != nil {
 		t.Fatal(err)
@@ -289,7 +289,28 @@ func forkedReplica(t *testing.T) (l *liveReplica, o *options, seq uint64, mine c
 	if handled, err := WritePolicy(context.Background(), writeOpts, policyDocument(t, "ghcr.io/x/w:v1"), nil, state.CurrentPolicyVersion()); !handled || err != nil {
 		t.Fatalf("policy write: %v %v", handled, err)
 	}
-	state = l.waitServing(t)
+	return l.waitServing(t)
+}
+
+// forkedReplica is a replica that holds a policy entry and then halts on a
+// fork right above it: mine, which it answered done, against another
+// writer's entry on its store.
+func forkedReplica(t *testing.T) (*liveReplica, *options, uint64, cdschain.Entry) {
+	return recoveryReplica(t, false)
+}
+
+// A rotation in the store either conflicts with a submitted entry or
+// violates the replica's operator key policy.
+func recoveryReplica(t *testing.T, refuse bool) (l *liveReplica, o *options, seq uint64, mine cdschain.Entry) {
+	t.Helper()
+	l = newLiveReplicaWithWriters(t, func(keys []*ecdsa.PublicKey) error {
+		if refuse && len(keys) > 1 {
+			return errors.New("forbidden operator key")
+		}
+		return nil
+	})
+	o = l.options()
+	state := l.startWithPolicy(t, o)
 	keys, _ := cdschain.PublicKeyPEM(&l.key.PublicKey)
 	entryAt := func(variant string) cdschain.Entry {
 		payload, _ := json.Marshal(cdschain.OperatorKeys{Keys: keys + variant})
@@ -300,11 +321,12 @@ func forkedReplica(t *testing.T) (l *liveReplica, o *options, seq uint64, mine c
 		return e
 	}
 	seq = state.Head.Seq + 1
-	mine = entryAt("")
-	if _, done, err := l.replica.Submit(context.Background(), mine); err != nil || !done {
-		t.Fatalf("submit: %v %v", done, err)
+	if !refuse {
+		mine = entryAt("")
+		if _, done, err := l.replica.Submit(t.Context(), mine); err != nil || !done {
+			t.Fatalf("submit: %v %v", done, err)
+		}
 	}
-	// Another writer's entry at the same seq lands on the store: a fork.
 	other, _ := cdschain.PublicKeyPEM(&testKey(t).PublicKey)
 	theirs := entryAt(other)
 	data, _ := theirs.Encode()
@@ -316,6 +338,10 @@ func forkedReplica(t *testing.T) (l *liveReplica, o *options, seq uint64, mine c
 	next, _ := json.Marshal(cdschain.Head{V: cdschain.Version, Cluster: "lane", Seq: seq, Hash: theirs.Hash()})
 	if err := l.store.CASHead(ctx, old, next); err != nil {
 		t.Fatal(err)
+	}
+	if refuse {
+		_, _ = l.replica.Current(ctx)
+		return l, l.options(), seq, theirs
 	}
 	deadline := time.Now().Add(10 * time.Second)
 	for l.replica.Status().Fork == nil {
@@ -334,15 +360,27 @@ func TestResolveRewritesTheAllowlistAboveTheDroppedBranch(t *testing.T) {
 	l, o, seq, mine := forkedReplica(t)
 	ctx := context.Background()
 	var out bytes.Buffer
-	if err := o.resolve(ctx, &out, []string{l.url}, seq, mine.Hash(), nil, 0, false, 10*time.Second); err != nil {
+	tail := seq + 3
+	mux := http.NewServeMux()
+	mux.Handle("/", l.replica.Handler(func(*http.Request, []byte, []*ecdsa.PublicKey) error { return nil }))
+	mux.HandleFunc(haapi.StatusPath, func(w http.ResponseWriter, _ *http.Request) {
+		status := l.replica.Status()
+		if status.Fork != nil {
+			status.StoreRefusedThrough = tail
+		}
+		_ = json.NewEncoder(w).Encode(status)
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	if err := o.resolve(ctx, &out, []string{srv.URL}, seq, mine.Hash(), cdschain.Hash{}, nil, 0, false, 10*time.Second); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out.String(), "slot 0: resolved") {
 		t.Fatalf("printed %q", out.String())
 	}
 	state := l.waitServing(t)
-	if state.Head.Seq <= seq || state.PolicySeq <= seq || state.Head.Seq != state.PolicySeq {
-		t.Fatalf("head %d, policy at %d: want the allowlist written again above seq %d", state.Head.Seq, state.PolicySeq, seq)
+	if state.PolicySeq <= tail || state.Head.Seq != state.PolicySeq {
+		t.Fatalf("head %d, policy at %d: want the allowlist written again above seq %d", state.Head.Seq, state.PolicySeq, tail)
 	}
 	resp, err := http.Get(l.url + haapi.ChainPath + "?from=" + strconv.FormatUint(seq, 10))
 	if err != nil {
@@ -359,7 +397,7 @@ func TestResolveRewritesTheAllowlistAboveTheDroppedBranch(t *testing.T) {
 // a replica still halted, naming the seq to resolve next.
 func TestResolveRefusals(t *testing.T) {
 	l := newLiveReplica(t)
-	if err := l.options().resolve(context.Background(), &bytes.Buffer{}, []string{l.url}, 1, cdschain.Hash{7}, nil, 0, false, time.Second); err == nil || !strings.Contains(err.Error(), "holds a chain") {
+	if err := l.options().resolve(context.Background(), &bytes.Buffer{}, []string{l.url}, 1, cdschain.Hash{7}, cdschain.Hash{}, nil, 0, false, time.Second); err == nil || !strings.Contains(err.Error(), "holds a chain") {
 		t.Fatalf("resolve on a pending set: %v", err)
 	}
 	halted := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -369,6 +407,58 @@ func TestResolveRefusals(t *testing.T) {
 	err := l.options().afterResolve(context.Background(), []string{halted.URL}, 3, time.Second)
 	if err == nil || !strings.Contains(err.Error(), "resolve seq 4 next") {
 		t.Fatalf("after a resolve with a replica still halted: %v", err)
+	}
+}
+
+func TestDropRetryRechecksTheSurvivingChain(t *testing.T) {
+	check := func(l *liveReplica, h cdschain.Head, want string) {
+		t.Helper()
+		o := l.options()
+		o.stateDir = t.TempDir()
+		plan := &resolvePlan{Seq: h.Seq, Drop: h.Hash, Held: h.Seq}
+		if err := o.savePlan("lane", plan); err != nil {
+			t.Fatal(err)
+		}
+		err := o.resolve(t.Context(), io.Discard, []string{l.url}, h.Seq, cdschain.Hash{}, h.Hash, nil, h.Seq, true, time.Second)
+		if saved, _ := o.plan("lane"); err == nil || !strings.Contains(err.Error(), want) || saved == nil || *saved != *plan {
+			t.Fatalf("retry: %v, want %s and plan retained", err, want)
+		}
+	}
+	l, _, _, _ := forkedReplica(t)
+	check(l, l.replica.State().Head, "halted on a fork")
+	l = newLiveReplica(t)
+	check(l, l.startWithPolicy(t, l.options()).Head, "adopted")
+}
+
+// A signed entry refused by the writer policy does not create a fork.
+func TestResolveDropsARefusedStoreEntry(t *testing.T) {
+	l, o, seq, refused := recoveryReplica(t, true)
+	ctx := context.Background()
+	for _, bound := range []uint64{0, seq - 1} {
+		if err := o.resolve(ctx, io.Discard, []string{l.url}, seq, cdschain.Hash{}, refused.Hash(), nil, bound, bound != 0, time.Second); err == nil || !strings.Contains(err.Error(), "--lost-head") {
+			t.Fatalf("bound %d: %v", bound, err)
+		}
+	}
+	if err := o.savePlan("lane", &resolvePlan{Seq: seq - 1, Keep: cdschain.Hash{7}, Held: seq + 3}); err != nil {
+		t.Fatal(err)
+	}
+	server := testutil.NewARMTLSServer(t, l.replica.Handler(func(*http.Request, []byte, []*ecdsa.PublicKey) error { return nil }))
+	o.URL, o.Insecure, o.DirectTA = "", false, true
+	o.endpoints = []string{strings.TrimPrefix(server.URL, "https://")}
+	o.Verifier, o.MeasurementsConfig = testutil.ApproveAll(), testutil.TAPinFile(t)
+	var out bytes.Buffer
+	cmd := newResolveCmd(o)
+	cmd.SetOut(&out)
+	cmd.SetArgs([]string{"--seq", strconv.FormatUint(seq, 10), "--drop", refused.Hash().String(), "--lost-head", strconv.FormatUint(seq+1, 10)})
+	if err := cmd.ExecuteContext(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "slot 0: resolved, dropping "+refused.Hash().String()) || !strings.Contains(out.String(), "warning: --lost-head") {
+		t.Fatalf("printed %q", out.String())
+	}
+	state := l.waitServing(t)
+	if state.PolicySeq <= seq+3 || state.Head.Seq != state.PolicySeq {
+		t.Fatalf("head %d, policy at %d: want the allowlist written again above seq %d", state.Head.Seq, state.PolicySeq, seq+3)
 	}
 }
 
@@ -521,16 +611,16 @@ func TestResolveResumesFromItsPlan(t *testing.T) {
 	l, o, seq, mine := forkedReplica(t)
 	ctx := context.Background()
 	held := l.replica.Status().Held.Seq
-	if err := o.resolve(ctx, io.Discard, []string{l.url}, seq, mine.Hash(), nil, 0, false, 0); err == nil {
+	if err := o.resolve(ctx, io.Discard, []string{l.url}, seq, mine.Hash(), cdschain.Hash{}, nil, 0, false, 0); err == nil {
 		t.Fatal("a resolve with no time to settle succeeded")
 	}
 	if p, err := o.plan("lane"); err != nil || p == nil || p.Held != held || p.Keep != mine.Hash() {
 		t.Fatalf("plan after the failed run: %+v %v, want held %d", p, err, held)
 	}
-	if err := o.resolve(ctx, io.Discard, []string{l.url}, seq+1, mine.Hash(), nil, 0, false, 10*time.Second); err == nil || !strings.Contains(err.Error(), "not finished") {
+	if err := o.resolve(ctx, io.Discard, []string{l.url}, seq+1, mine.Hash(), cdschain.Hash{}, nil, 0, false, 10*time.Second); err == nil || !strings.Contains(err.Error(), "not finished") {
 		t.Fatalf("another resolve over an unfinished one: %v", err)
 	}
-	if err := o.resolve(ctx, io.Discard, []string{l.url}, seq, mine.Hash(), nil, 0, false, 10*time.Second); err != nil {
+	if err := o.resolve(ctx, io.Discard, []string{l.url}, seq, mine.Hash(), cdschain.Hash{}, nil, 0, false, 10*time.Second); err != nil {
 		t.Fatalf("the rerun: %v", err)
 	}
 	if state := l.waitServing(t); state.PolicySeq <= held {
@@ -551,7 +641,7 @@ func TestResolveTakesOverThePlanThatShowedItsFork(t *testing.T) {
 	if err := o.savePlan("lane", &resolvePlan{Seq: seq + 3, Keep: cdschain.Hash{9}, Drop: cdschain.Hash{8}, Held: held}); err != nil {
 		t.Fatal(err)
 	}
-	if err := o.resolve(ctx, io.Discard, []string{l.url}, seq, mine.Hash(), nil, 0, false, 10*time.Second); err != nil {
+	if err := o.resolve(ctx, io.Discard, []string{l.url}, seq, mine.Hash(), cdschain.Hash{}, nil, 0, false, 10*time.Second); err != nil {
 		t.Fatalf("the resolve of the fork the saved plan showed: %v", err)
 	}
 	if state := l.waitServing(t); state.PolicySeq <= held {
@@ -574,6 +664,18 @@ func TestDoneOnDropped(t *testing.T) {
 	o := &options{Options: taconn.Options{Insecure: true, Timeout: 5 * time.Second}}
 	onChain, other := entries[5].Hash(), cdschain.Hash{2}
 	done := func(seq uint64) cdschain.Head { return cdschain.Head{Seq: seq, Hash: entries[seq].Hash()} }
+	for _, head := range []cdschain.Head{done(5), done(7), {Seq: 7, Hash: other}} {
+		if err := o.checkDrop(t.Context(), []string{srv.URL}, []*haapi.Status{{Held: &head}}, 5, onChain); err == nil {
+			t.Fatalf("allowed drop under held head %+v", head)
+		}
+	}
+	alt, _ := testChain(t, 6)
+	peer := httptest.NewServer(&racedReplica{entries: alt})
+	defer peer.Close()
+	heads := []*haapi.Status{{Held: &cdschain.Head{Seq: 5, Hash: onChain}}, {Held: &cdschain.Head{Seq: 5, Hash: alt[5].Hash()}}}
+	if err := o.checkDrop(t.Context(), []string{srv.URL, peer.URL}, heads, 5, other); err == nil || !strings.Contains(err.Error(), "disagrees") {
+		t.Fatalf("divergent holders: %v", err)
+	}
 	forkOn := func(mine, theirs cdschain.Hash, d ...cdschain.Head) *haapi.Status {
 		return &haapi.Status{Held: &cdschain.Head{Seq: 7}, Fork: &haapi.Fork{Seq: 5, Mine: mine, Theirs: theirs}, Confirmed: d}
 	}
@@ -583,11 +685,11 @@ func TestDoneOnDropped(t *testing.T) {
 		drop     cdschain.Hash
 		want     string
 	}{
-		{"halted on the dropped branch", []*haapi.Status{forkOn(onChain, other, done(5))}, onChain, "on the branch --keep drops"},
+		{"halted on the dropped branch", []*haapi.Status{forkOn(onChain, other, done(5))}, onChain, "on the branch the resolution drops"},
 		{"halted on the kept branch", []*haapi.Status{forkOn(onChain, other, done(7))}, other, ""},
-		{"done at the fork on the dropped entry", []*haapi.Status{{Held: &cdschain.Head{Seq: 7}, Confirmed: []cdschain.Head{done(5)}}}, onChain, "on the branch --keep drops"},
-		{"done above the fork on the dropped branch", []*haapi.Status{{Held: &cdschain.Head{Seq: 7}, Confirmed: []cdschain.Head{done(7)}}}, onChain, "on the branch --keep drops"},
-		{"done above the fork on the kept branch", []*haapi.Status{{Held: &cdschain.Head{Seq: 7}, Confirmed: []cdschain.Head{done(7)}}}, other, ""},
+		{"done at the fork on the dropped entry", []*haapi.Status{{Held: &cdschain.Head{Seq: 7}, Confirmed: []cdschain.Head{done(5)}}}, onChain, "on the branch the resolution drops"},
+		{"done above the fork on the dropped branch", []*haapi.Status{{Held: &cdschain.Head{Seq: 7}, Confirmed: []cdschain.Head{done(7)}}}, onChain, "on the branch the resolution drops"},
+		{"done above the fork on the kept branch", []*haapi.Status{{Held: &cdschain.Head{Seq: 7}, Confirmed: []cdschain.Head{done(5), done(6), done(7)}}}, other, ""},
 		{"done below the fork", []*haapi.Status{{Held: &cdschain.Head{Seq: 7}, Confirmed: []cdschain.Head{done(4)}}}, onChain, ""},
 		{"a done write no replica shows", []*haapi.Status{{Held: &cdschain.Head{Seq: 7}, Confirmed: []cdschain.Head{{Seq: 6, Hash: cdschain.Hash{9}}}}}, onChain, "cannot tell"},
 	} {

@@ -144,6 +144,11 @@ func TestStoreOtherBranchHalts(t *testing.T) {
 	if _, err := s.serves(0); !errors.Is(err, ErrHalted) && s.node(0).halted() == nil {
 		t.Fatalf("not halted on another branch: %v", err)
 	}
+	for _, seq := range []uint64{1, 2} {
+		if err := s.node(0).Resolve(seq, cdschain.Hash{}, cdschain.Hash{7}); !errors.Is(err, ErrInvalid) || s.node(0).Status().Fork == nil {
+			t.Fatalf("store drop at %d with a fork: %v", seq, err)
+		}
+	}
 }
 
 // REROOT: a store holding another genesis is a fork at seq 0.
@@ -640,6 +645,8 @@ func TestMalformedBodiesAreRefused(t *testing.T) {
 			t.Errorf("POST %s with %.12q: %d, want %d", path, body, rec.Code, want)
 		}
 	}
+	bareDrop, _ := json.Marshal(Resolution{Cluster: "lane", Seq: 1, Drop: cdschain.Hash{7}})
+	post(ResolvePath, string(bareDrop), http.StatusUnprocessableEntity)
 	for path, limit := range map[string]int{GenesisPath: cdschain.MaxEntryBytes, HandoffPath: 0, GossipPath: 64 << 10, EntriesPath: cdschain.MaxEntryBytes} {
 		post(path, "not json", http.StatusBadRequest)
 		post(path, `{"unknown": 1}`, http.StatusBadRequest)
@@ -1048,6 +1055,9 @@ func TestResolveDropsAnUnseenFork(t *testing.T) {
 	s.node(0).mu.Lock()
 	s.node(0).done = nil
 	s.node(0).mu.Unlock()
+	if err := s.node(0).Resolve(head.Seq, cdschain.Hash{}, head.Hash); !errors.Is(err, ErrInvalid) || s.node(0).State().Head != head {
+		t.Fatalf("store drop cut an adopted chain: %v", err)
+	}
 	if err := s.node(0).Resolve(head.Seq, keep, head.Hash); err != nil {
 		t.Fatalf("dropping the held entry: %v", err)
 	}
@@ -1408,6 +1418,10 @@ func TestWritersCheckedOnEveryInstalledChain(t *testing.T) {
 	if st := s.node(0).Status(); st.Fork != nil || !strings.Contains(st.StoreError, "after entry 1") || st.Serving != st.StoreError || st.Held.Hash != g.Hash() {
 		t.Errorf("status under the refused store head: %+v", st)
 	}
+	s.storeWrite(operatorKeys(t, newKey(t), g.Hash(), 1, s.opPEM))
+	if _, err := s.node(0).refresh(t.Context()); err == nil || s.node(0).Status().StoreRefused != nil {
+		t.Fatalf("invalid signature: %v", err)
+	}
 	s.setHead(held)
 	s.waitServing(0)
 	// So it does from a store with no head, which it writes forward.
@@ -1419,5 +1433,49 @@ func TestWritersCheckedOnEveryInstalledChain(t *testing.T) {
 	s.waitServing(0)
 	if head := s.storeHead(); head.Hash != g.Hash() {
 		t.Errorf("the replica wrote %+v over the store with no head", head)
+	}
+}
+
+// Dropping the refused entry restores the set without a fork.
+func TestResolveDropsARefusedStoreEntry(t *testing.T) {
+	s := newSet(t, 3)
+	forbidden := newKey(t)
+	for i := range 3 {
+		s.node(i).cfg.Writers = refusing(forbidden)
+	}
+	s.bootstrap()
+	head := s.node(0).State().Head
+	badPEM, _ := cdschain.PublicKeyPEM(&forbidden.PublicKey)
+	add := operatorKeys(t, s.operator, head.Hash, head.Seq+1, s.opPEM+badPEM)
+	s.storeWrite(add)
+	successor := operatorKeys(t, forbidden, add.Hash(), head.Seq+2, s.opPEM)
+	s.storeWrite(successor)
+	s.storeWrite(operatorKeys(t, newKey(t), successor.Hash(), head.Seq+3, s.opPEM))
+	want := cdschain.Head{V: cdschain.Version, Cluster: "lane", Seq: head.Seq + 1, Hash: add.Hash()}
+	for i := range 3 {
+		s.waitFor(fmt.Sprintf("slot %d to name the refused store entry", i), func() bool {
+			st := s.node(i).Status()
+			return st.StoreRefused != nil && *st.StoreRefused == want && st.StoreRefusedThrough == head.Seq+2 && st.Serving != ""
+		})
+		if st := s.node(i).Status(); st.Fork != nil || st.Held.Hash != head.Hash {
+			t.Fatalf("slot %d under the refused store head: %+v", i, st)
+		}
+	}
+	for i := range 3 {
+		if err := s.node(i).Resolve(want.Seq, cdschain.Hash{}, add.Hash()); err != nil {
+			t.Fatalf("slot %d refused the resolution: %v", i, err)
+		}
+	}
+	for i := range 3 {
+		s.waitServing(i)
+		if st := s.node(i).Status(); st.StoreRefused != nil || st.Held.Hash != head.Hash {
+			t.Errorf("slot %d after the resolution: %+v", i, st)
+		}
+	}
+	if got := s.storeHead(); got.Hash != head.Hash {
+		t.Errorf("the store head is %+v, want the set's head written over it", got)
+	}
+	if _, done, err := s.node(0).Submit(context.Background(), operatorKeys(t, s.operator, head.Hash, head.Seq+1, s.opPEM)); err != nil || !done {
+		t.Errorf("a write after the resolution: done=%v %v", done, err)
 	}
 }
