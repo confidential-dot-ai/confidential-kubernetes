@@ -5,9 +5,9 @@
 # only that the TEE's guest device is there. A job whose runner never comes
 # stays queued until GitHub drops it; nothing here watches the runners.
 #
-# The harness still uses mock attestation here: what this adds over ci.yml is
-# the kernel, the CPU and the memory encryption of a real TEE under compose.
-# It gates nothing yet.
+# The harness still uses mock attestation here. ci.yml runs it in a
+# confidential VM too, of whichever TEE has room: what this adds is a run on
+# each TEE by name. It gates nothing yet.
 name: Integration (TEE)
 
 on:

@@ -225,8 +225,8 @@ jobs:
   # would start a VM for each image: every image ships the same binary.
   #
   # A merge queue run loads and scans on a hosted runner: its group can carry
-  # a fork's pull request, whose code stays off our own runners, and it
-  # publishes nothing.
+  # a fork's pull request, which this job keeps off the runners it publishes
+  # from, and it publishes nothing.
   images:
     name: Docker images
     runs-on: ${{ github.event_name == 'merge_group' && 'ubuntu-26.04' || 'cloud-tdx' }}
