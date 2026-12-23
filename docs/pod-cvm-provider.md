@@ -18,7 +18,10 @@ to five minutes, or 10 seconds if absent) plus up to five seconds of jitter.
 Pod updates cannot trigger an earlier check. Neither grace nor an earlier
 verification deadline is extended. Other read failures leave the CVM running
 until the next check or the end of grace.
-An earlier verification deadline ends grace with `GuestVerificationTimedOut`.
+Up to eight checks run in the background. The provider polls for a result after
+one second. Slow checks and full slots use a three to five second retry.
+An earlier verification deadline ends grace with `GuestVerificationTimedOut`
+unless a check completed before that deadline showed the Pod had ended.
 The provider starts cleanup early if the guest reports success or failure or
 Cloud reports the instance ended, restarted or gone. If another launch owns
 the instance, the Pod fails with `InstanceIdentityMismatch` and stays held.
