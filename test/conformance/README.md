@@ -128,7 +128,19 @@ and undoes that, and restarts the TA. Each is undone after the scenario, and
 a plugin is started again wherever the TA was restarted, since a plugin only
 accepts the versions a restarted TA serves after a start of its own. The
 mesh members a controller owns, such as the router, are recreated too, since
-a member stays bound to the CA key of its first leaf.
+a member stays bound to the CA key of its first leaf. The same cleanup
+recreates them after any plugin start: a plugin restart ends issuance for
+every pod already running ([getcert-workload-binding](../../docs/getcert-workload-binding.md)),
+so a member that ran through one gets no renewal. All of them are recreated,
+whichever node's plugin started.
+
+A scenario that starts a plugin therefore cannot count on the router for the
+rest of its steps: the router runs on without renewal until its leaf lapses,
+then stops answering. The members are recreated in the cleanup and not as the
+plugin starts, because a member gets no leaf while a scenario still blocks
+the TA, and a scenario about a restart has to observe the state the restart
+left. A start the backend reports as failed counts as a start, since the
+backend may have restarted the plugin before it gave up waiting for it.
 
 Where a scenario is about the TA's own API, the backend sends the request as
 the scenario says rather than through its signed path: a write with the

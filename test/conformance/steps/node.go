@@ -112,11 +112,22 @@ func pluginStarts(ctx context.Context, node string) error {
 			return err
 		}
 	}
-	if _, err := w.be.call("plugin_start", k8sNode); err != nil {
+	if err := w.startPlugin(k8sNode); err != nil {
 		return err
 	}
 	delete(w.pluginDown, k8sNode)
 	return nil
+}
+
+// startPlugin asks the backend to start a node's plugin and records that it
+// acted. A start that fails counts: the backend may have restarted the plugin
+// before it gave up waiting for it. One the backend cannot make does not.
+func (w *world) startPlugin(k8sNode string) error {
+	_, err := w.be.call("plugin_start", k8sNode)
+	if !errors.Is(err, godog.ErrSkip) {
+		w.pluginStarted = true
+	}
+	return err
 }
 
 func pluginIsReady(ctx context.Context, node string) error {
@@ -239,7 +250,11 @@ func versionBelowApplied(ctx context.Context, node string) error {
 // restarted, since only a start lets a plugin accept the versions a
 // restarted Trust Authority serves, whether or not the scenario spoke of its node. After
 // a Trust Authority restart the mesh members are recreated too: only a member started
-// after the Trust Authority holds a leaf under the mesh CA it minted.
+// after the Trust Authority holds a leaf under the mesh CA it minted. A plugin start,
+// the scenario's or the one here, recreates them as well: a plugin answers
+// for no pod that was running before it started, so such a member's leaf is
+// never renewed. They are recreated once, after the last start, and here
+// rather than at the start itself (see the README).
 func (w *world) restoreNode() error {
 	var errs []error
 	if w.taBlocked {
@@ -255,10 +270,9 @@ func (w *world) restoreNode() error {
 		if !w.pluginDown[k8sNode] && !w.taRestarted {
 			continue
 		}
-		_, err := w.be.call("plugin_start", k8sNode)
-		errs = append(errs, err)
+		errs = append(errs, w.startPlugin(k8sNode))
 	}
-	if w.taRestarted {
+	if w.taRestarted || w.pluginStarted {
 		_, err := w.be.call("mesh_restart")
 		errs = append(errs, err)
 	}

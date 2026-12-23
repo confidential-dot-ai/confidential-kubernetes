@@ -338,7 +338,8 @@ plugin_stop() {
 # A containerd restart launches the plugins in plugin_path again; shims
 # survive it, so running containers do too. The new plugin registers, runs
 # its startup check once ready, and pulls afresh (its applied version starts
-# over).
+# over). It answers for none of the sandboxes that were running, so the steps
+# recreate the mesh members after the scenario (mesh_restart).
 plugin_start() {
     node_exec systemctl restart containerd
     for _ in $(seq 1 60); do

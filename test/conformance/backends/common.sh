@@ -51,7 +51,7 @@
 #                                    API Service
 #   mesh_restart                     recreate every controller-owned mesh member and wait
 #                                    until all are ready, so each holds a leaf under the
-#                                    TA's mesh CA
+#                                    TA's mesh CA and started under the running plugin
 #   served_version                   the version of the allowlist TA serves now
 #   applied_version                  the allowlist version the admission plugin
 #                                    on the node decides with, from its health
@@ -721,7 +721,11 @@ MESH_CERT_CONTAINER=c8s-cert
 # the CA key of its first leaf for the pod's life (get-cert R3), so only a pod
 # created after the restart holds a leaf under the new CA. Every member a
 # controller owns, the router among them, outlives the scenario and must be
-# recreated; a scenario's own pods are bare and go with its namespace.
+# recreated; a scenario's own pods are bare and go with its namespace. A
+# plugin start calls for the same: the new plugin answers for no sandbox that
+# was running before it, so a member that ran through it gets no renewal. The
+# steps call this in a scenario's cleanup, never from plugin_start: the README
+# beside this suite says why.
 #
 # The router is recreated by name, never left to the owned-member sweep: it
 # verifies every routed backend, so a router kept on the old CA rejects every
