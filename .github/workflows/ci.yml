@@ -55,6 +55,7 @@ jobs:
               - ".github/actions/setup-go-c8s/**"
               - ".github/actions/setup-kind-harness/**"
               - ".github/scripts/check-tee-guest.sh"
+              - ".github/scripts/keep-go-build-cache.sh"
               - ".github/scripts/restore-git-mtimes.py"
               - "**.go"
               - "**/go.mod"

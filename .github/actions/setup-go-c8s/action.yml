@@ -141,3 +141,14 @@ runs:
         key: ${{ steps.gate-key.outputs.key }}
         restore-keys: |
           ${{ steps.gate-key.outputs.prefix }}
+    # The entry is saved once for a go.sum and restored for as long as that
+    # lasts, and the go command trims a cache that old. Not for the ci cache,
+    # which its job saves again.
+    - if: inputs.cache == 'true' && inputs.build-cache == 'gate'
+      shell: bash
+      env:
+        # The action's own folder: a caller may check this repository out
+        # under another path than the workspace.
+        ACTION_PATH: ${{ github.action_path }}
+      run: |
+        "$ACTION_PATH/../../scripts/keep-go-build-cache.sh" ~/.cache/go-build
