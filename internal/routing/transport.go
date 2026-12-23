@@ -273,6 +273,11 @@ func (t *Transports) build(b routes.Backend, pinned bool) *http.Transport {
 		// headers only when generation ends. The proxy bounds the request.
 	}
 	if b.Workload != "" {
+		// Static workloads can reuse more of a burst without multiplying
+		// the extra idle sockets by every discovered agent.
+		if b.AgentLabel == "" {
+			transport.MaxIdleConnsPerHost = 64
+		}
 		transport.DialTLSContext = t.dialWorkload(b.Workload, b.AgentLabel, t.routerDigest, t.routerDigestKnown, pinned, dialer)
 		return transport
 	}

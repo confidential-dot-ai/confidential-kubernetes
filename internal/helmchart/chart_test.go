@@ -1305,7 +1305,7 @@ func TestChartRendersRouterTLSAndDiscovery(t *testing.T) {
 	// Application requests go to the routing listener, which dials backends
 	// itself.
 	app := cfg.location(t, "prefix", "/")
-	app.assertDirective(t, "proxy_pass", "http://127.0.0.1:8802")
+	app.assertDirective(t, "proxy_pass", "http://routing_listener")
 	// $host drops a trailing dot, which M1 keeps.
 	app.assertDirective(t, "proxy_set_header", "Host", "$http_host")
 	cfg.assertNoDirectivePrefix(t, "proxy_ssl_")
@@ -2875,13 +2875,22 @@ var basePlatformArgs = []string{
 // the forwarding headers, streaming settings and timeouts the catch-all
 // carried: non-streaming LLM responses send nothing until done, and a dead
 // listener must fail fast.
-func assertRouterRoutingLocation(t *testing.T, route *nginxBlock, port, readTimeout string) {
+func assertRouterRoutingLocation(t *testing.T, cfg nginxConfig, route *nginxBlock) {
 	t.Helper()
+	pool := cfg.upstreams["routing_listener"]
+	if len(cfg.upstreams) != 1 || pool == nil {
+		t.Fatalf("nginx upstreams = %v, want only the routing listener", cfg.upstreams)
+	}
+	if servers := pool.directives["server"]; len(servers) != 1 || !slices.Equal(servers[0], []string{"127.0.0.1:8802"}) {
+		t.Fatalf("routing listener servers = %v, want only 127.0.0.1:8802", servers)
+	}
+	pool.assertDirective(t, "keepalive", "16")
+	pool.assertDirective(t, "keepalive_timeout", "5s")
 	for name, want := range map[string]string{
-		"proxy_pass":              "http://127.0.0.1:" + port,
+		"proxy_pass":              "http://routing_listener",
 		"proxy_connect_timeout":   "5s",
-		"proxy_read_timeout":      readTimeout,
-		"proxy_send_timeout":      readTimeout,
+		"proxy_read_timeout":      "3600s",
+		"proxy_send_timeout":      "3600s",
 		"proxy_buffering":         "off",
 		"proxy_request_buffering": "off",
 		"proxy_http_version":      "1.1",
@@ -2905,15 +2914,12 @@ func TestChartRouterRoutingLocation(t *testing.T) {
 	}
 	cfg := renderedRouterNginxConfig(t, out)
 	route := cfg.location(t, "prefix", "/")
-	assertRouterRoutingLocation(t, route, "8802", "3600s")
+	assertRouterRoutingLocation(t, cfg, route)
 	route.assertDirective(t, "include", "/mnt/c8s-data/nginx/request-body.conf")
 	route.assertNoDirective(t, "client_max_body_size")
 	route.assertNoDirective(t, "add_header")
 	cfg.assertNoDirectivePrefix(t, "proxy_ssl_")
 	cfg.http.assertNoDirective(t, "resolver")
-	if len(cfg.upstreams) != 0 {
-		t.Fatalf("nginx renders upstream blocks %v, want none: ta-attest dials every backend", cfg.upstreams)
-	}
 	if got := renderedConfigMap(t, out, "c8s-router-nginx").Data["request-body.conf"]; got != "client_max_body_size 1048576;\n" {
 		t.Errorf("request-body.conf = %q, want the default body limit", got)
 	}
@@ -3029,7 +3035,11 @@ func TestRouterNginxMatchesItsContainers(t *testing.T) {
 				cfg.location(t, key.match, key.path).assertDirective(t, "proxy_pass", "http://127.0.0.1:"+attestPort)
 			}
 			assertContainerArgs(t, attest, "--routing-host=127.0.0.1")
-			cfg.location(t, "prefix", "/").assertDirective(t, "proxy_pass", "http://127.0.0.1:"+argValue(t, attest.Args, "--routing-port="))
+			pool := cfg.upstreams["routing_listener"]
+			if pool == nil {
+				t.Fatal("routing listener upstream missing")
+			}
+			pool.assertDirective(t, "server", "127.0.0.1:"+argValue(t, attest.Args, "--routing-port="))
 			backend, err := time.ParseDuration(argValue(t, attest.Args, "--backend-timeout="))
 			if err != nil {
 				t.Fatal(err)
@@ -3130,7 +3140,7 @@ func assertRouterWebSocketUpgrade(t *testing.T, cfg nginxConfig, route *nginxBlo
 	t.Helper()
 	upgrade := cfg.mapBlock(t, "$http_upgrade", "$connection_upgrade")
 	upgrade.assertDirective(t, "default", "upgrade")
-	upgrade.assertDirective(t, `""`, "close")
+	upgrade.assertDirective(t, `""`, `""`)
 	route.assertDirective(t, "proxy_set_header", "Upgrade", "$http_upgrade")
 	route.assertDirective(t, "proxy_set_header", "Connection", "$connection_upgrade")
 	route.assertDirective(t, "proxy_http_version", "1.1")

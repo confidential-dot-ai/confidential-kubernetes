@@ -334,6 +334,7 @@ func (e *routingEngine) start(ctx context.Context, readHeaderTimeout time.Durati
 	}
 	srv := &http.Server{
 		Handler:           e.proxy,
+		IdleTimeout:       15 * time.Second, // Longer than nginx's 5s upstream idle timeout.
 		ReadHeaderTimeout: readHeaderTimeout,
 		ErrorLog:          server.NewErrorLog(e.log),
 	}

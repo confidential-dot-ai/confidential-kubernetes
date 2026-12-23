@@ -10,7 +10,47 @@ import (
 	"time"
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/routes"
 )
+
+func TestBackendIdlePools(t *testing.T) {
+	t.Parallel()
+	pools := NewTransports(TransportConfig{})
+	for _, tc := range []struct {
+		name    string
+		backend routes.Backend
+		want    int
+	}{
+		{
+			name:    "static workload",
+			backend: routes.Backend{Workload: "web", Address: "web:443"},
+			want:    64,
+		},
+		{
+			name:    "discovered agent",
+			backend: routes.Backend{Workload: "web", Address: "web:443", AgentLabel: "agent"},
+			want:    32,
+		},
+		{
+			name:    "address",
+			backend: routes.Backend{Address: "web:443", ServerName: "web"},
+			want:    32,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			unpinned := pools.For(tc.backend)
+			pinned, ok := pools.ForRouterDigest(tc.backend, "")
+			if !ok {
+				t.Fatal("no transport for the initial router digest")
+			}
+			for _, tr := range []*http.Transport{unpinned, pinned} {
+				if tr.MaxIdleConnsPerHost != tc.want || tr.IdleConnTimeout != time.Second {
+					t.Errorf("idle pool = %d connections for %s, want %d for 1s", tr.MaxIdleConnsPerHost, tr.IdleConnTimeout, tc.want)
+				}
+			}
+		})
+	}
+}
 
 // gunicorn's default keep-alive timeout, a short one for a backend to have.
 const gunicornKeepAlive = 2 * time.Second
