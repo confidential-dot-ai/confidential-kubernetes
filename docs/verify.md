@@ -21,8 +21,9 @@ Prerequisites:
 - Outbound HTTPS to `kdsintf.amd.com` for AMD endorsement certificates
   evidence does not carry inline.
 - For TDX, outbound HTTPS to `api.trustedservices.intel.com`
-  and `certificates.trustedservices.intel.com` for Intel collateral, or to the
-  origin of a `--tdx-collateral-profile` site profile.
+  and `certificates.trustedservices.intel.com` for Intel collateral, a
+  collateral mirror named by `--intel-collateral-mirror`, or the origin of a
+  `--tdx-collateral-profile` site profile.
 - The measurements you accept, from the operator or from the image build.
 
 ## Choose the pins and the CA anchor
@@ -253,6 +254,33 @@ decree submission, signed allowlist writes and `c8s install`. Without it, those
 connections require an `UpToDate` status from Intel PCS, so a site that cannot
 reach PCS must pass the flag. A Pod CVM leaf carries only a TA-issued
 certificate. Verify such a leaf through its pinned mesh CA.
+
+To check TDX at a site that reaches no Intel service but runs a collateral
+mirror, pass the mirror's base URL. The CLI fetches each Intel URL
+`https://H/P` as `<mirror>/H/P`, the same scheme TDX guests use to read the
+host collateral cache over vsock (host CID 2, port 8455) before they fall back
+to Intel. A host that serves that cache on its network address serves both. Reach a
+plain `http` cache through a tunnel to loopback, for example
+`ssh -L 8455:10.0.0.10:8455 <host>`:
+
+```sh
+c8s ta verify "https://${TA_ADDRESS}" --image-policy-file ta-pin.json \
+    --intel-collateral-mirror http://127.0.0.1:8455
+```
+
+`C8S_INTEL_COLLATERAL_MIRROR` sets the mirror when the flag is absent. The
+mirror must return Intel's bodies and issuer chain headers unchanged. The
+URL takes `https`, or `http` to a loopback host only, and no credentials,
+query or fragment. The CLI checks every TCB info, QE identity and CRL against
+Intel's signatures and root as it does for Intel's own responses, so a mirror
+cannot forge a status. It can withhold collateral, or serve an older signed
+copy that has not reached its `nextUpdate`, which delays a status change or a
+new revocation until then; the verdict reports that deadline. Plain `http`
+off loopback would let anyone on the path do the same, so it is refused.
+Withheld collateral exits 3 without a verdict. The mirror applies
+only to the live check, not to `--tdx-collateral-profile` or `--tdx-offline`.
+TA connections check no Intel TCB status without a site profile, so they fetch
+no Intel collateral and take no mirror.
 
 A TDX verdict reports Intel's advisories and the earliest signed
 `nextUpdate` across the four collateral documents. A site verification also
