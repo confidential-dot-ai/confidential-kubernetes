@@ -476,6 +476,12 @@ func TestCIIntegrationFiltersCoverShippedSources(t *testing.T) {
 // own device and names the one it found, any passes with either, a missing
 // device fails naming what it looked for, and another name is refused.
 func TestCheckTEEGuestNamesTheDevice(t *testing.T) {
+	const script = "../../.github/scripts/check-tee-guest.sh"
+	// Go tracks this read, so a change to the script reruns this test when it
+	// is run alone (-run); a run of the whole package walks the checkout.
+	if _, err := os.ReadFile(script); err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		tee     string
 		present []string
@@ -500,7 +506,7 @@ func TestCheckTEEGuestNamesTheDevice(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			cmd := exec.CommandContext(t.Context(), "bash", "../../.github/scripts/check-tee-guest.sh", tc.tee)
+			cmd := exec.CommandContext(t.Context(), "bash", script, tc.tee)
 			cmd.Env = append(os.Environ(), "TEE_GUEST_DEV="+dev)
 			out, err := cmd.CombinedOutput()
 			got := 0
