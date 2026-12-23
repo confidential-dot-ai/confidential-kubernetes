@@ -108,7 +108,7 @@ jobs:
             it_common:
               - "{charts/**,images/node-guest/worker/embed.go,images/node-guest/worker/image-policy.yaml.in,**/go.mod,**/go.sum,go.work,go.work.sum,Makefile,.github/workflows/ci.yml,.github/actions/relevant-changes/**,.github/actions/setup-go-c8s/**}"
             it_compose:
-              - "{test/integration/*,test/mock-attestation/**,test/mock-inventory/**,test/mock-ta/**}"
+              - "{test/integration/*,test/mock-attestation/**,test/mock-inventory/**,test/mock-ta/**,.github/scripts/install-compose.sh,.github/scripts/check-tee-guest.sh}"
             it_cluster:
               - "{test/integration/cluster/**,test/mock-attestation/**,test/mock-cloud/**,.github/actions/setup-kind-harness/**}"
       # A merge queue run that passes records the tree it tested and its base's
@@ -142,7 +142,8 @@ jobs:
     # merged: a push, or a pull request from one of this
     # repository's branches. A fork's pull request runs on a hosted runner, as
     # does a bot's (Dependabot, pin-watch), whose changes no one has read yet,
-    # and a merge queue group, which can hold either. This is where an
+    # and a merge queue group, which can hold either (Integration's goes to
+    # Cloud; see that job). This is where an
     # unedited workflow sends a run, not a boundary: a pull request's run
     # executes its own copy of this file, and a bot's push comes here as any
     # push does. What holds a fork back is GitHub's approval of its workflows.
@@ -639,14 +640,39 @@ jobs:
 
   integration:
     name: Integration
-    runs-on: ubuntu-latest
+    # As Lint's, and a merge queue group too, which is where this job runs for
+    # main: someone with write access queued each change in the group, a
+    # fork's or a bot's included, and the instance is deleted after the job.
+    # A runner that never comes holds the queue until the job is cancelled.
+    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot')) && 'cloud-any' || 'ubuntu-26.04' }}
     needs: changes
     # Main's merge queue runs it instead of PRs into main: it still blocks the
     # merge, without slowing every PR push.
     if: needs.changes.outputs.integration == 'true' && needs.changes.outputs.passed != 'true' && (github.event_name != 'pull_request' || github.base_ref != 'main')
-    timeout-minutes: 15
+    timeout-minutes: 15 # Waiting for an instance does not count.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The controller attests the instance before it hands the job over;
+      # this checks the job did land on one, of either TEE.
+      - name: Check the runner is a confidential VM
+        if: runner.environment != 'github-hosted'
+        run: .github/scripts/check-tee-guest.sh any
+
+      # The harness binds temporary files into containers, which on a Cloud
+      # runner are the guest's: the runner shares its work folder with the
+      # guest, not /tmp.
+      - name: Keep temporary files in the work folder
+        if: runner.environment != 'github-hosted'
+        run: echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
+
+      # A hosted runner brings the Compose plugin; a Cloud runner's image has
+      # the Docker daemon and client without it.
+      - name: Install Docker Compose
+        if: runner.environment != 'github-hosted'
+        run: .github/scripts/install-compose.sh
 
       # The harness builds with -trimpath and CGO_ENABLED=0, which miss the go-ci cache.
       - uses: ./.github/actions/setup-go-c8s
