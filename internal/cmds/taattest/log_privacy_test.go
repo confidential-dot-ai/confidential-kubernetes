@@ -214,8 +214,8 @@ func TestRouterLogPrivacy(t *testing.T) {
 		Path:    "/dead/CANARY_P?q=CANARY_Q",
 		Headers: hostHeaders(),
 		Body:    []byte("CANARY_BODY"),
-	}); reply.Status != http.StatusBadGateway {
-		t.Fatalf("tunnel failing backend status = %d, want 502", reply.Status)
+	}); reply.Status != http.StatusServiceUnavailable {
+		t.Fatalf("tunnel failing backend status = %d, want 503", reply.Status)
 	}
 
 	// Client abort via tunnel.
@@ -322,8 +322,8 @@ func TestRouterLogPrivacy(t *testing.T) {
 	}
 
 	// Failing backend via plain listener.
-	if w := plainReq(context.Background(), "/dead/CANARY_P?q=CANARY_Q", nil); w.Code != http.StatusBadGateway {
-		t.Fatalf("plain failing backend status = %d, want 502", w.Code)
+	if w := plainReq(context.Background(), "/dead/CANARY_P?q=CANARY_Q", nil); w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("plain failing backend status = %d, want 503", w.Code)
 	}
 
 	// Client abort via plain listener.

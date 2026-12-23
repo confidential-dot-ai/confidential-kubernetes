@@ -17,6 +17,7 @@ import (
 
 	"github.com/confidential-dot-ai/attestation-go/attestation/teetypes"
 	"github.com/confidential-dot-ai/attestation-go/remote"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/routing"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/overenc"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/taidentity"
@@ -175,6 +176,7 @@ func routedRunConfig(t *testing.T, attestPort int) config {
 			launchKeysFile:  filepath.Join(t.TempDir(), "absent"),
 			pollInterval:    time.Hour,
 			backendTimeout:  time.Hour,
+			backendMaxConns: routing.DefaultMaxConnsPerHost,
 			host:            "127.0.0.1",
 			port:            freePort(t),
 			reservedPaths:   defaultReservedPaths,

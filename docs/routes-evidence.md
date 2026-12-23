@@ -124,6 +124,16 @@ authenticate, return the JSON error envelope, except for a rate-limit 429
 answer with 200 and `application/octet-stream` is sealed: open it to learn
 whether it is a refusal ([the tunnel's answers](#the-attest-pq-tunnel)).
 
+A request the router could not get to its backend gets 503
+`backend_unavailable` with the JSON envelope and `Retry-After: 1`, inside the
+sealed response for a tunnelled request: the dial failed, the handshake broke
+off on the network, or no connection to that backend freed up within 15 s. The
+router holds at most `ta-attest --backend-max-conns` (256 by default)
+connections to one backend address, so a burst waits for them instead of
+opening one handshake per request. Nothing reached the backend, so the request
+is safe to retry. A backend leaf the router does not accept, or a backend that
+refuses the router's, still gets 502 `backend unavailable` in plain text.
+
 ## The attest-pq tunnel
 
 An attest-pq handshake derives two session secrets from the X-Wing shared
@@ -220,7 +230,7 @@ Unsealed errors, for a request that did not authenticate:
 
 A refusal is a sealed response of one frame, frame 0 marked final, whose CBOR
 map has `status` and `error` (the code) and no `headers`. No other sealed
-response has `error`: a backend's answer, and the 400, 404 and 502 the router
+response has `error`: a backend's answer, and the 400, 404, 502 and 503 the router
 seals itself when it cannot route a request, keep the response form.
 
 | `status` | `error` | Extra members | Meaning |

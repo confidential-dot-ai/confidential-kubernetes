@@ -95,6 +95,11 @@ const (
 	// ErrorCodeKMSUnavailable: the KMS a pod secret release is brokered to
 	// did not answer usefully. Retry.
 	ErrorCodeKMSUnavailable = "kms_unavailable"
+	// ErrorCodeBackendUnavailable: the router got no connection to the
+	// route's backend: the dial or handshake failed on the network, or none
+	// was free within the wait. Nothing reached the backend. Retry after the
+	// response's Retry-After.
+	ErrorCodeBackendUnavailable = "backend_unavailable"
 )
 
 // ErrorResponse is the body a C8s service returns with a non-2xx status: one

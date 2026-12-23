@@ -43,7 +43,15 @@ type TransportConfig struct {
 	// Agents is where Retain checks that an agent backend's pool still
 	// reaches the address discovery reports for it. nil keeps none.
 	Agents *AgentIndex
+	// MaxConnsPerHost bounds one backend pool's connections, dialling,
+	// in use and idle. A request past it waits for one to free up. Zero
+	// means DefaultMaxConnsPerHost.
+	MaxConnsPerHost int
 }
+
+// DefaultMaxConnsPerHost bounds a backend pool so a burst of requests queues
+// for connections instead of opening one handshake per request.
+const DefaultMaxConnsPerHost = 256
 
 // routerLeaf hands one generation's leaf to a mesh handshake. Renewal is
 // get-cert's: a configuration built from this carries one connection.
@@ -184,6 +192,9 @@ func NewTransports(cfg TransportConfig) *Transports {
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
 	}
+	if cfg.MaxConnsPerHost == 0 {
+		cfg.MaxConnsPerHost = DefaultMaxConnsPerHost
+	}
 	t := &Transports{cfg: cfg, cache: map[poolKey]pooled{}}
 	t.stamp.log = cfg.Logger
 	if cfg.Allowlist != nil {
@@ -265,7 +276,9 @@ func (t *Transports) build(b routes.Backend, pinned bool) *http.Transport {
 		DialContext:         dialer.DialContext,
 		TLSHandshakeTimeout: handshakeTimeout,
 		IdleConnTimeout:     idleConnTimeout,
-		MaxIdleConnsPerHost: 32,
+		MaxConnsPerHost:     t.cfg.MaxConnsPerHost,
+		// Every connection a burst opened may return to the pool.
+		MaxIdleConnsPerHost: t.cfg.MaxConnsPerHost,
 		// A larger head fits neither nginx's proxy_buffer_size nor one
 		// tunnel frame, and the tunnel reservation covers this much.
 		MaxResponseHeaderBytes: maxResponseHeadBytes,
