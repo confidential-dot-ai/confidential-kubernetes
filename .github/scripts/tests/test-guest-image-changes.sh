@@ -321,6 +321,9 @@ EOF
 run_resolve_before "$c2" "parent published with all 6 tags" \
   GITHUB_RUN_ID=999 GUEST_BEFORE_NOW_EPOCH="$now_plus_1200"
 
+echo '{"workflow_runs":[{"run_number":10,"head_sha":"'"$c2"'","status":"completed","conclusion":"success","updated_at":"2026-12-21T10:02:00Z"}]}' >"$state/docker-runs.json"
+run_resolve_before "" "Docker rerun newer than published guest" GITHUB_RUN_ID=999 GUEST_BEFORE_NOW_EPOCH="$now_plus_1200"
+
 # Case 1b: Manual override run after c2's automatic publish -> skips c2 and falls back to c1.
 populate_tags "${c1:0:7}"
 cat >"$state/docker-runs.json" <<EOF

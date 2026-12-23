@@ -8,12 +8,8 @@ on:
   # workflow_run, so a path gate here does not just skip a component build, it
   # deletes that merge's measured image build.
   #
-  # A push that changes no buildable source is cheap AND is the correct thing to
-  # publish: paths-filter reports every component unchanged, docker-build-matrix.sh
-  # emits has_images=false with every component in retag_matrix, `images`
-  # skips, and retag-unchanged aliases each component's image at the commit
-  # before to :<short-sha> (`oras tag` writes the registry tag index only, no layer upload).
-  # That alias is what the worker image bakes at that C8S_REF.
+  # Unchanged components reuse the preceding tags only after successful
+  # publishers. A busy, missing or failed publisher triggers a full build.
   push:
     branches: [main]
   # A pull request into main builds nothing: `Docker result` passes and the
@@ -197,6 +193,8 @@ jobs:
         id: docker-matrix
         if: github.event_name != 'pull_request'
         env:
+          GH_TOKEN: ${{ github.event_name == 'push' && github.token || '' }}
+          BEFORE_SHA: ${{ github.event.before }}
           # Every image ships the same multi-command build/c8s binary, so a
           # change to it rebuilds them all.
           SHARED: ${{ steps.filter.outputs['shared-core'] == 'true' || steps.filter.outputs['shared-cmdsutil'] == 'true' || steps.filter.outputs['shared-root'] == 'true' || steps.filter.outputs['shared-embeds'] == 'true' || steps.filter.outputs.c8s == 'true' }}
@@ -207,7 +205,17 @@ jobs:
           ARMTLS_MESH: ${{ steps.filter.outputs['armtls-mesh'] }}
           NRI_IMAGE_POLICY: ${{ steps.filter.outputs['nri-image-policy'] }}
           VOLUMED: ${{ steps.filter.outputs.volumed }}
-        run: .github/scripts/docker-build-matrix.sh
+        run: |
+          set -euo pipefail
+          # A dispatch can move a short tag off the staged release even after it succeeds.
+          if [[ "$GITHUB_EVENT_NAME" == push && "$SHARED" != true ]]; then
+            runs="$(timeout --kill-after=5s 30s gh api --paginate -H "X-GitHub-Api-Version: 2026-03-10" \
+              "/repos/${GITHUB_REPOSITORY}/actions/workflows/docker.yml/runs?head_sha=${BEFORE_SHA}&per_page=100" \
+              --jq '.workflow_runs[] | select(.event == "push" or .event == "workflow_dispatch") | if .status != "completed" then "wait" elif .event == "push" and .conclusion == "success" then "reuse" else "rebuild" end')" || runs=""
+            if [[ -z "$runs" ]] || grep -vxq reuse <<<"$runs"; then export SHARED=true; fi
+          fi
+          unset GH_TOKEN
+          .github/scripts/docker-build-matrix.sh
       # A merge group whose change an earlier queue run already built and
       # scanned that UTC day skips the build: the scan's advisories change
       # daily. A push always builds (it publishes), and PRs skip images, so
@@ -435,15 +443,15 @@ jobs:
   #
   # Source = `:<short before>`: `changes` diffs this push against that commit,
   # so an unchanged component's image is the one that commit was tagged with,
-  # built or retagged by its own run. That tag moves only if a dispatch at
-  # that commit, or a rerun of its build, rebuilds it, so the source cannot
-  # move under a slow run or a newer push, as `:main` can. `oras tag` only mutates the registry's tag index — no layer
-  # upload, no manifest rewrite.
+  # built or retagged by its own run. That tag moves only in a Docker run at
+  # that commit (its build, its release promotion, a dispatch or a rerun), and
+  # is copied only after successful push runs, with no dispatch, and only
+  # when it matches any staged release. Pin the digest before copying.
   retag-unchanged:
     name: Retag unchanged
     runs-on: ubuntu-latest
-    # The wait below is an hour at most.
-    timeout-minutes: 75
+    # The wait below is two hours at most.
+    timeout-minutes: 135
     needs: [changes, images]
     # Run when `images` either succeeded or was skipped (has_images=false
     # means nothing was rebuilt this run, so every component needs
@@ -458,6 +466,7 @@ jobs:
     # Job-level permissions REPLACE the workflow-level block for this job, so
     # packages: write has to be restated here or `oras tag` loses its push scope.
     permissions:
+      actions: read # List the Docker runs at the commit before.
       contents: read
       packages: write
     steps:
@@ -469,17 +478,17 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Setup ORAS
         uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2.0.4
-      # The commit before may still be building or retagging in its own run,
-      # which can wait for its confidential VM: its tag is waited for, an hour
-      # at most. One that never appears is a failed run before this one; a
-      # dispatch of this workflow at that commit publishes every image.
+      # The preceding run may still be building or promoting images.
+      # Use one two-hour budget for the entire set, including registry retries.
       - name: Retag :<before> -> :${{ github.sha }} (short)
         env:
+          GH_TOKEN: ${{ github.token }}
           MATRIX: ${{ needs.changes.outputs.retag_matrix }}
           # metadata-action's `type=sha,prefix=` emits the 7-char prefix of
           # the commit SHA. Match it.
           FULL_SHA: ${{ github.sha }}
           BEFORE_SHA: ${{ github.event.before }}
+          SETTLE_WAIT_SECONDS: "7200"
         run: |
           set -euo pipefail
           SHORT_SHA="${FULL_SHA:0:7}"
@@ -488,30 +497,65 @@ jobs:
             exit 1
           fi
           BEFORE="${BEFORE_SHA:0:7}"
-          deadline=$((SECONDS + 3600))
-          failed=""
-          for IMAGE in $(jq -er '.include[].image' <<<"$MATRIX"); do
-            # Tagged already, by an earlier attempt or by a dispatch at this
-            # commit that rebuilt it, before or during the wait: kept.
-            kept=false
-            until oras manifest fetch "${IMAGE}:${BEFORE}" > /dev/null 2>&1; do
-              if oras manifest fetch "${IMAGE}:${SHORT_SHA}" > /dev/null 2>&1; then
-                kept=true
+          deadline=$((SECONDS + SETTLE_WAIT_SECONDS))
+          IMAGES="$(jq -er '.include[].image' <<<"$MATRIX")"
+          # A release promotes images one at a time. Check the entire set
+          # before writing any tag, and keep the exact digests we checked.
+          while :; do
+            sources=()
+            waiting=""
+            runs="$(timeout --kill-after=5s 30s gh api --paginate -H "X-GitHub-Api-Version: 2026-03-10" \
+              "/repos/${GITHUB_REPOSITORY}/actions/workflows/docker.yml/runs?head_sha=${BEFORE_SHA}&per_page=100" \
+              --jq '.workflow_runs[] | select(.event == "push" or .event == "workflow_dispatch") | if .status != "completed" then "wait" elif .event == "push" and .conclusion == "success" then "reuse" else "rebuild" end')" || runs=""
+            settled=false
+            if [[ -n "$runs" ]] && ! grep -Fxq wait <<<"$runs"; then settled=true; fi
+            for IMAGE in $IMAGES; do
+              if ! tags="$(oras repo tags "$IMAGE" 2>&1)"; then
+                waiting="the tags of ${IMAGE} could not be read, re-run this job"
+                if "$settled" && grep -Eiq 'name[ _]unknown' <<<"$tags"; then
+                  echo "::error::repository ${IMAGE} is absent, dispatch this workflow at ${BEFORE_SHA} to publish it"
+                  exit 1
+                fi
                 break
               fi
-              if [ "$SECONDS" -ge "$deadline" ]; then
-                echo "::error::${IMAGE}:${BEFORE} did not appear within 60m; dispatch this workflow at ${BEFORE_SHA} to publish it"
+              if grep -Fxq -- "$SHORT_SHA" <<<"$tags"; then continue; fi
+              if ! "$settled"; then
+                waiting="the Docker runs at ${BEFORE_SHA} had not ended successfully or could not be listed, repair the publisher or dispatch at ${FULL_SHA}"
+                break
+              fi
+              if grep -vxq reuse <<<"$runs"; then
+                echo "::error::a Docker publisher failed or was dispatched at ${BEFORE_SHA}, dispatch this workflow at ${FULL_SHA} to publish every image"
                 exit 1
               fi
-              echo "waiting for ${IMAGE}:${BEFORE}"
-              sleep 30
+              if ! grep -Fxq -- "$BEFORE" <<<"$tags"; then
+                waiting="${IMAGE}:${BEFORE} did not appear, dispatch this workflow at ${BEFORE_SHA} to publish it"
+                break
+              fi
+              digest="$(oras resolve "${IMAGE}:${BEFORE}")" || { waiting="the digest of ${IMAGE}:${BEFORE} could not be read, re-run this job"; break; }
+              if grep -Fxq -- "release-${BEFORE_SHA}" <<<"$tags"; then
+                staged="$(oras resolve "${IMAGE}:release-${BEFORE_SHA}")" || { waiting="the digest of ${IMAGE}:release-${BEFORE_SHA} could not be read, re-run the push at ${BEFORE_SHA} or dispatch at ${FULL_SHA}"; break; }
+                if [ "$digest" != "$staged" ]; then
+                  waiting="${IMAGE}:${BEFORE} does not name the staged build, re-run the Docker run of the push at ${BEFORE_SHA} or dispatch this workflow at ${FULL_SHA} to publish every image, then re-run this job"
+                  break
+                fi
+              fi
+              sources+=("${IMAGE}@${digest}")
             done
-            if [ "$kept" = true ] || oras manifest fetch "${IMAGE}:${SHORT_SHA}" > /dev/null 2>&1; then
-              echo "==> ${IMAGE}:${SHORT_SHA} exists; kept"
-              continue
+            [ -n "$waiting" ] || break
+            if [ "$SECONDS" -ge "$deadline" ]; then
+              echo "::error::after $((SETTLE_WAIT_SECONDS / 60))m, $waiting"
+              exit 1
             fi
-            echo "==> oras tag ${IMAGE}:${BEFORE} ${SHORT_SHA}"
-            oras tag "${IMAGE}:${BEFORE}" "${SHORT_SHA}" || failed="$failed ${IMAGE}"
+            echo "Waiting for the previous build. $waiting"
+            sleep 30
+          done
+          if [ "${#sources[@]}" -eq 0 ]; then exit 0; fi
+          failed=""
+          for source in "${sources[@]}"; do
+            IMAGE="${source%@*}"
+            tags="$(oras repo tags "$IMAGE")" || { failed="$failed $IMAGE"; continue; }
+            if grep -Fxq -- "$SHORT_SHA" <<<"$tags"; then continue; fi
+            oras tag "$source" "$SHORT_SHA" || failed="$failed $IMAGE"
           done
           [ -z "$failed" ] || { echo "::error::not retagged:$failed"; exit 1; }
 

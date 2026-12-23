@@ -166,6 +166,18 @@ jobs:
             emit_full_build "unexpected guest-image-changes output ($result): failing closed to full build"
             exit 0
           fi
+          # A push can rebuild unchanged components. Never alias a guest
+          # across different or unreadable component digests.
+          for component in c8s-operator armtls-mesh volumed nri-image-policy; do
+            if [[ "$worker" == true && ( "$ta" == true || "$component" != c8s-operator ) ]]; then continue; fi
+            image="ghcr.io/confidential-dot-ai/$component"
+            if ! old=$(timeout 30s oras resolve "$image:${before:0:7}") ||
+               ! new=$(timeout 30s oras resolve "$image:${HEAD_SHA:0:7}") ||
+               [[ ! "$old" =~ ^sha256:[0-9a-f]{64}$ || "$new" != "$old" ]]; then
+              worker=true
+              if [[ "$component" == c8s-operator ]]; then ta=true; fi
+            fi
+          done
           {
             echo "before_sha=$before"
             echo "worker_changed=$worker"

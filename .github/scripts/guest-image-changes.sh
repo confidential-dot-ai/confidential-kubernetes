@@ -270,6 +270,10 @@ resolve_before() {
       fi
     fi
 
+    # A Docker rerun can replace components before its guest run appears.
+    if [[ "$pub_latest_conclusion" == success && ( "$status" != completed || -z "$updated_at" || "$pub_created_at" < "$updated_at" ) ]]; then
+      continue
+    fi
     # Accept candidate if its automatic publication succeeded and all 6 tags exist in GHCR.
     if [ "$pub_latest_conclusion" = "success" ] && all_guest_tags_present "${cand:0:7}"; then
       printf 'before=%s\n' "$cand"
