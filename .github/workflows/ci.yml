@@ -55,6 +55,7 @@ jobs:
               - ".github/actions/setup-go-c8s/**"
               - ".github/actions/setup-kind-harness/**"
               - ".github/scripts/check-tee-guest.sh"
+              - ".github/scripts/keep-go-build-cache.sh"
               - ".github/scripts/restore-git-mtimes.py"
               - "**.go"
               - "**/go.mod"
@@ -309,6 +310,8 @@ jobs:
           else
             mkdir -p "$RUNNER_TEMP/go-gate-build"
           fi
+          # The job saves the ci cache, not this one, so nothing here should be trimmed.
+          .github/scripts/keep-go-build-cache.sh "$RUNNER_TEMP/go-gate-build"
 
       # Go bumps an entry's mtime when it uses one older than an hour, so a
       # marker an hour older than the restore tells used entries from stale ones.
