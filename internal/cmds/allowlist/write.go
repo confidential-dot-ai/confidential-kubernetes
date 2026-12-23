@@ -176,7 +176,7 @@ before upload; --strict makes lint warnings fatal.`,
 			if err != nil {
 				return err
 			}
-			if err := replaceIfUnchanged(ctx(cmd), c, desired, version, signer); err != nil {
+			if err := replaceIfUnchanged(ctx(cmd), c, desired, allowlistRead{document: live, version: version}, signer); err != nil {
 				if errors.Is(err, errAllowlistChanged) {
 					return fmt.Errorf("nothing was uploaded: %w", err)
 				}
@@ -215,16 +215,17 @@ func (e *unconfirmedError) Error() string {
 
 func (e *unconfirmedError) Unwrap() error { return e.cause }
 
-// replaceIfUnchanged writes doc in place of the allowlist at version, the
-// version of the read doc was built from, so it never overwrites a write made
-// since. Trust Authority commits the document and its operator signature in one write.
+// replaceIfUnchanged writes doc in place of the allowlist read, the read doc
+// was built from, so it never overwrites a write made since. Trust Authority
+// commits the document and its operator signature in one write.
 //
 // When the answer leaves it open whether the write landed, it reads the
 // allowlist back and reports what happened: nil if the Trust Authority serves doc, an
 // *unconfirmedError if the Trust Authority still serves version, else errAllowlistChanged. A
 // refusal of the write itself, or an error before sending, is returned as is:
 // nothing was written.
-func replaceIfUnchanged(ctx context.Context, c allowlistclient.Client, doc *pkgallowlist.Allowlist, version string, signer allowlistclient.Authorizer) error {
+func replaceIfUnchanged(ctx context.Context, c allowlistclient.Client, doc *pkgallowlist.Allowlist, read allowlistRead, signer allowlistclient.Authorizer) error {
+	version := read.version
 	if version == "" {
 		// Without a version the write would be unconditional.
 		return errors.New(`the Trust Authority served the allowlist without a version, so the write cannot be made conditional on it`)
@@ -235,7 +236,7 @@ func replaceIfUnchanged(ctx context.Context, c allowlistclient.Client, doc *pkga
 		// single Trust Authority, which takes the PUT below. A policy that changed since
 		// the read becomes errAllowlistChanged, which the caller re-reads
 		// and retries on, as for a single Trust Authority's 412.
-		handled, err := hacli.WritePolicy(ctx, cs.opts, doc, version)
+		handled, err := hacli.WritePolicy(ctx, cs.opts, doc, read.document, version)
 		if errors.Is(err, hacli.ErrPolicyChanged) {
 			err = errAllowlistChanged
 		}

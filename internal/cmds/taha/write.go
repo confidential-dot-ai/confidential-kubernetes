@@ -394,15 +394,21 @@ func submitEncoded(ctx context.Context, client *http.Client, url string, body []
 var ErrPolicyChanged = errors.New("the allowlist changed since it was read")
 
 // WritePolicy writes doc as a policy entry when the Trust Authority at opts is a replica
-// set (handled), conditional on the allowlist version it was read at
-// (cdschain.State.CurrentPolicyVersion).
-func WritePolicy(ctx context.Context, opts *taconn.Options, doc *pkgallowlist.Allowlist, version string) (bool, error) {
+// set (handled), conditional on the allowlist doc was made from: read, at the
+// version it was read at (cdschain.State.CurrentPolicyVersion). Two branches
+// of a fork can hold different policies at one version.
+func WritePolicy(ctx context.Context, opts *taconn.Options, doc, read *pkgallowlist.Allowlist, version string) (bool, error) {
 	canonical, err := doc.Canonical()
 	if err != nil {
 		return false, err
 	}
 	handled, err := writeEntry(ctx, opts, cdschain.TypePolicy, func(state *cdschain.State) (any, error) {
 		if version != state.CurrentPolicyVersion() {
+			return nil, ErrPolicyChanged
+		}
+		if same, err := servedAs(state.Policy, read); err != nil {
+			return nil, err
+		} else if !same {
 			return nil, ErrPolicyChanged
 		}
 		return cdschain.Policy{Allowlist: canonical}, nil
@@ -456,6 +462,33 @@ func WriteSecret(ctx context.Context, opts *taconn.Options, path string, sealed 
 		}
 		return cdschain.Secret{Path: path, Sealed: sealed}, nil
 	})
+}
+
+// servedAs reports whether read is policy, the chain's newest, as a replica
+// serves it: a missing workloads section as an empty one. Before a policy
+// entry the version alone names the launch seed.
+func servedAs(policy []byte, read *pkgallowlist.Allowlist) (bool, error) {
+	if policy == nil {
+		return true, nil
+	}
+	if read == nil {
+		return false, nil
+	}
+	held, err := pkgallowlist.ParseStoredJSON(policy)
+	if err != nil {
+		return false, err
+	}
+	var forms [2][]byte
+	for i, al := range []*pkgallowlist.Allowlist{held, read} {
+		served := *al
+		if served.Workloads == nil {
+			served.Workloads = map[string]pkgallowlist.Workload{}
+		}
+		if forms[i], err = served.Canonical(); err != nil {
+			return false, err
+		}
+	}
+	return bytes.Equal(forms[0], forms[1]), nil
 }
 
 // writeEntry appends payload(state) through the replica at opts, unless the

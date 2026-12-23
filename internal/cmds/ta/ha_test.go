@@ -32,6 +32,7 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/taha"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil"
 	pkgallowlist "github.com/confidential-dot-ai/confidential-kubernetes/pkg/allowlist"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/allowlistclient"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/armtls"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/cdschain"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/cdspin"
@@ -251,6 +252,51 @@ func TestSecretsPolicyFollowsAForkToTheKeptDocument(t *testing.T) {
 		if !bytes.Equal(read(), s.Policy) {
 			t.Fatal("a policy at a version served before was not served")
 		}
+	}
+}
+
+// The allowlist an operator reads from a replica is the chain's policy, a
+// missing workloads section read as an empty one: the document an edit is
+// made conditional on (hacli.WritePolicy).
+func TestOperatorReadIsTheChainsPolicy(t *testing.T) {
+	seed := parseSeed(t, map[string]string{"attestation-api": digestA})
+	bare, err := pkgallowlist.ParseJSON([]byte(`{"schema":"` + pkgallowlist.Schema + `"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, doc := range map[string]*pkgallowlist.Allowlist{
+		"workloads":            parseSeed(t, map[string]string{"attestation-api": digestA, "web": digestB}),
+		"no workloads section": bare,
+	} {
+		t.Run(name, func(t *testing.T) {
+			store, err := allowlist.OpenInMemory()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := seedWorkloads(&store, seed); err != nil {
+				t.Fatal(err)
+			}
+			policy, _ := doc.Canonical()
+			state := &cdschain.State{Policy: policy, PolicySeq: 7}
+			if err := chainPolicyServer(&store, seed)(state); err != nil {
+				t.Fatal(err)
+			}
+			h := allowlist.Handler{Store: &store}
+			srv := httptest.NewServer(http.HandlerFunc(h.HandleList))
+			defer srv.Close()
+			read, version, err := allowlistclient.NewClientWithHTTP(srv.URL, srv.Client()).List(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := *doc
+			if want.Workloads == nil {
+				want.Workloads = map[string]pkgallowlist.Workload{}
+			}
+			wantRaw, _ := want.Canonical()
+			if got, _ := read.Canonical(); !bytes.Equal(got, wantRaw) || version != state.CurrentPolicyVersion() {
+				t.Fatalf("an operator read version %s of %s, want version %s of %s", version, got, state.CurrentPolicyVersion(), wantRaw)
+			}
+		})
 	}
 }
 

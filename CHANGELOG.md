@@ -172,6 +172,11 @@ changes from the commit history between their tags.
   managed configurations before upgrading.
 
 ### Fixed
+- A `c8s allowlist` edit against a Trust Authority replica set is conditional
+  on the allowlist it was made from, not only on its version. After
+  `c8s ta ha resolve` keeps one branch of a fork, the kept allowlist can have
+  the version the dropped one had; an edit made from the dropped allowlist is
+  now read again and applied to the kept one, where it overwrote it before.
 - `c8s verify --ta-images` verifies routers on AMD SEV-SNP workers. Their
   verdict is at best partial (exit 4): `not_proven` names the node's policy
   history, which SEV-SNP does not measure. Intel TDX workers keep the RTMR[3]

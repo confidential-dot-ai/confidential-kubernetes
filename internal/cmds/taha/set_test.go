@@ -250,7 +250,7 @@ func forkedReplica(t *testing.T) (l *liveReplica, o *options, seq uint64, mine c
 	}
 	state := l.waitServing(t)
 	writeOpts := &taconn.Options{URL: l.url, Insecure: true, OperatorKey: l.keyPath, Timeout: 5 * time.Second}
-	if handled, err := WritePolicy(context.Background(), writeOpts, policyDocument(t, "ghcr.io/x/w:v1"), state.CurrentPolicyVersion()); !handled || err != nil {
+	if handled, err := WritePolicy(context.Background(), writeOpts, policyDocument(t, "ghcr.io/x/w:v1"), nil, state.CurrentPolicyVersion()); !handled || err != nil {
 		t.Fatalf("policy write: %v %v", handled, err)
 	}
 	state = l.waitServing(t)
