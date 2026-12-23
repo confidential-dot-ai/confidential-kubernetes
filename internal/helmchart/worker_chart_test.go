@@ -290,7 +290,7 @@ func TestWorkerChartRouterReadsLaunchFiles(t *testing.T) {
 	var route *nginxBlock
 	for _, block := range cfg.all {
 		if slices.ContainsFunc(block.directives["proxy_pass"], func(args []string) bool {
-			return slices.Equal(args, []string{"http://127.0.0.1:8802"})
+			return slices.Equal(args, []string{"http://routing_listener"})
 		}) {
 			route = block
 		}
@@ -299,7 +299,7 @@ func TestWorkerChartRouterReadsLaunchFiles(t *testing.T) {
 		t.Fatal("launch-driven routing location missing")
 	}
 	assertRouterWebSocketUpgrade(t, cfg, route)
-	assertRouterRoutingLocation(t, route, "8802", "3600s")
+	assertRouterRoutingLocation(t, cfg, route)
 	// The signed launch file sets the body limit, not a chart value.
 	route.assertDirective(t, "include", "/run/c8s-node/router/request-body.conf")
 	route.assertNoDirective(t, "client_max_body_size")

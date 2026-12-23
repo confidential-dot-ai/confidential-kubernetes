@@ -1,6 +1,7 @@
 package helmchart
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/ecdsa"
@@ -57,6 +58,38 @@ func TestRouterNginxProxyProtocol(t *testing.T) {
 	router := startRouter(t, image, certs, []string{trusted.gateway.String() + "/32", "2001:db8::/32"}, trusted, other)
 	viaTrusted := router.ips[trusted.name]
 	viaOther := router.ips[other.name]
+
+	t.Run("application requests reuse the routing listener connection", func(t *testing.T) {
+		// One public connection keeps both requests on the same nginx worker.
+		conn := router.dial(t, viaOther, 8443, nil, true)
+		defer conn.Close()
+		reader := bufio.NewReader(conn)
+		var listenerID, publicID string
+		for i := range 2 {
+			_, err := fmt.Fprintf(conn, "GET /reuse HTTP/1.1\r\nHost: router.test\r\nConnection: keep-alive\r\nX-C8s-Connection: client-%d\r\n\r\n", i)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp, err := http.ReadResponse(reader, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusNoContent || resp.Header.Get("X-Stub-Connection") != "" {
+				t.Fatalf("GET /reuse = %d, headers %v, want 204 and no Connection header at the listener", resp.StatusCode, resp.Header)
+			}
+			gotListener := resp.Header.Get("X-Stub-Listener")
+			gotPublic := resp.Header.Get("X-Stub-Public")
+			if gotListener == "" || gotPublic == "" || strings.HasPrefix(gotPublic, "client-") {
+				t.Fatalf("missing listener or router-generated connection ID: %v", resp.Header)
+			}
+			if i == 0 {
+				listenerID, publicID = gotListener, gotPublic
+			} else if listenerID != gotListener || publicID != gotPublic {
+				t.Fatalf("listener and public connections changed from (%s, %s) to (%s, %s)", listenerID, publicID, gotListener, gotPublic)
+			}
+		}
+	})
 
 	t.Run("a trusted peer's header names the client", func(t *testing.T) {
 		for _, client := range []string{"203.0.113.5", "2001:db8::7"} {
@@ -450,6 +483,12 @@ http {
         listen 127.0.0.1:8801;
         listen 127.0.0.1:8802;
         listen 127.0.0.1:8402;
+        location = /reuse {
+            add_header X-Stub-Connection $http_connection;
+            add_header X-Stub-Listener $connection;
+            add_header X-Stub-Public $http_x_c8s_connection;
+            return 204;
+        }
         location / {
             default_type text/plain;
             return 200 "x-real-ip=$http_x_real_ip\nx-forwarded-for=$http_x_forwarded_for\n";

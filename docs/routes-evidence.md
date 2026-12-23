@@ -82,6 +82,19 @@ An unreadable credential blocks forwarding with 502 while retaining the binding;
 an attest-pq request receives that 502 inside its sealed response. The check
 runs as a request is admitted, so a response already streaming runs to its end.
 
+Each nginx worker keeps up to 16 idle HTTP/1.1 connections to the local
+routing listener for up to five seconds. The listener closes idle connections
+after 15 seconds. Requests from different clients can share a local connection
+in sequence. For each request, nginx replaces `X-C8s-Connection` with the
+public connection's identifier. The listener uses that identifier for the
+binding and selects the backend for each request.
+
+The listener keeps up to 64 idle connections per static workload pool and
+32 per agent or address pool. Pinned and unpinned workload requests use
+separate pools. All backend pools close idle connections after one second.
+Use a longer keep-alive timeout on the backend to reduce the risk of it
+closing a reused connection as the router starts a streamed upload.
+
 A client that attests on one connection and forwards on others can send
 `X-C8s-Expect-Allowlist: <hex>`, the allowlist digest of the router stamp it
 verified. The routing listener reads the published router credential and, unless
