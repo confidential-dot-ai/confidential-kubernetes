@@ -4,7 +4,44 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/spf13/pflag"
 )
+
+func TestRouterLongKeepAliveFlags(t *testing.T) {
+	var router Router
+	flags := pflag.NewFlagSet("router", pflag.ContinueOnError)
+	BindRouterFlags(flags, &router)
+	if err := flags.Parse([]string{
+		"--router-long-keep-alive-workload=api",
+		"--router-long-keep-alive-workload=API",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if router.Empty() {
+		t.Fatal("router with only keep-alive settings would be omitted")
+	}
+	outputs, err := RouterOutputs(router)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := string(outputs["router/long-keep-alive-workloads"]); got != "api\nAPI\n" {
+		t.Fatalf("staged workloads = %q, want both exact names", got)
+	}
+}
+
+func TestRouterLongKeepAliveWorkloadLimit(t *testing.T) {
+	names := make([]string, 65)
+	for i := range names {
+		names[i] = "api-" + strconv.Itoa(i)
+	}
+	if err := ValidateLongKeepAliveWorkloads(names[:64]); err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateLongKeepAliveWorkloads(names); err == nil {
+		t.Fatal("accepted 65 names")
+	}
+}
 
 // A router block the baked router cannot serve is refused where it is read, so
 // no staging publishes a file nginx would read as syntax.
@@ -15,6 +52,21 @@ func TestRouterValidateRefusesABlockTheRouterCannotServe(t *testing.T) {
 		router Router
 		want   string
 	}{
+		{
+			name:   "wildcard workload",
+			router: Router{LongKeepAliveWorkloads: []string{"api-*"}},
+			want:   "router.longKeepAliveWorkloads",
+		},
+		{
+			name:   "workload with newline",
+			router: Router{LongKeepAliveWorkloads: []string{"api\nother"}},
+			want:   "router.longKeepAliveWorkloads",
+		},
+		{
+			name:   "workload listed twice",
+			router: Router{LongKeepAliveWorkloads: []string{"api", "api"}},
+			want:   "twice",
+		},
 		{
 			name:   "hostname is an address",
 			router: Router{Hostnames: []string{"10.0.0.1"}},

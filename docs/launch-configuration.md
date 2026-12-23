@@ -38,6 +38,7 @@ that admits it names the worker image it is bound to
 | `router.maxRequestBodyBytes` | no | Largest application request body the public listener accepts. Default 1048576. |
 | `router.maxTunnelConnectionsPerClient` | no | Most attest-pq tunnel requests one client address (IPv4 address or IPv6 /64) may hold open; a streamed response holds its slot until it ends. 1 to 65535. Default 512. |
 | `router.proxyProtocolPeers` | no | Up to 64 CIDRs, IPv4 or IPv6, each in canonical form and narrower than `/0`: the L4 proxies whose PROXY protocol header the router's PROXY listeners take the client address from ([operator.md](operator.md#proxy-protocol)). Empty trusts none. |
+| `router.longKeepAliveWorkloads` | no | Up to 64 distinct, exact static workload names. The router keeps idle HTTP connections to these workloads for up to 10 seconds instead of one. Repeat `c8s worker new` flag `--router-long-keep-alive-workload` for each name. |
 | `kubernetes.apiServer` | yes | The API server's `<host>:<port>`, the host a lowercase DNS name or a unicast IPv4 address (private ones included), the port 1..65535 without leading zeros. No scheme, path, user or brackets. |
 | `kubernetes.caCertificate` | yes | One PEM `CERTIFICATE` block without headers, holding a CA certificate, with nothing but whitespace before or after it. |
 | `kubernetes.podCIDR` | yes | The pod range: IPv4, written as its network address and prefix length. |
@@ -50,6 +51,14 @@ that admits it names the worker image it is bound to
 Neither range may reach into `0.0.0.0/8`, `127.0.0.0/8`, `169.254.0.0/16` or
 `224.0.0.0/4`, overlap the other, or overlap a node subnet (`nodeCIDRs`) of
 the TA configuration that `ta.measurements` binds.
+
+## Backend connection reuse
+
+Use `c8s worker new --router-long-keep-alive-workload=api` only if **every
+routed port** of `api` keeps idle connections open for longer than 10 seconds.
+A backend closing first can race a new request whose streamed body the router
+cannot replay. List each rollout name separately. Agent and address backends
+always retain the one-second default.
 
 ## GPU models
 

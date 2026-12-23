@@ -117,6 +117,7 @@ func TestAdmitAddsTheWorkerImageBoundToTheDocumentsBytes(t *testing.T) {
 func TestAdmitPrintsTheFactsTheDocumentCarries(t *testing.T) {
 	f := newAdmitFixture(t, teetypes.FamilySNP)
 	f.doc.Router.ProxyProtocolPeers = []string{"10.0.0.0/8", "2001:db8::/32"}
+	f.doc.Router.LongKeepAliveWorkloads = []string{"api", "api-blue"}
 	f.document = marshalDocument(t, f.doc)
 	var report strings.Builder
 	if err := admitted(t, f, f.document).Report(&report); err != nil {
@@ -137,6 +138,7 @@ func TestAdmitPrintsTheFactsTheDocumentCarries(t *testing.T) {
 		"router TLS SAN                c8s.acme.example\n",
 		"router hostnames              api.acme.example\n",
 		"router PROXY protocol peers   10.0.0.0/8, 2001:db8::/32\n",
+		"router 10s idle workloads     api, api-blue\n",
 		"registry mirrors              none\n",
 		"Signing certifies these node images:\n  server\n",
 		"  worker-" + hex.EncodeToString(independentDigest(f.family, f.document)[:6]) + "  bound to this document, launch_file_digest " + hex.EncodeToString(independentDigest(f.family, f.document)) + "\n",

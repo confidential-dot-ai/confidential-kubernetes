@@ -17,6 +17,7 @@ import (
 
 	"github.com/confidential-dot-ai/attestation-go/attestation/teetypes"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/cmdsutil"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/nodeservices"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/routing"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/server"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/armtls"
@@ -128,6 +129,20 @@ func checkRateFlags(cfg config) error {
 
 // loadFiles applies the launch-driven file inputs over their flags.
 func loadFiles(cfg *config) error {
+	if path := cfg.routing.longKeepAliveFile; path != "" {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return fmt.Errorf("--long-keep-alive-workloads-file: %w", err)
+		}
+		var names []string
+		if len(data) != 0 {
+			names = strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
+		}
+		if err := nodeservices.ValidateLongKeepAliveWorkloads(names); err != nil {
+			return fmt.Errorf("--long-keep-alive-workloads-file: %w", err)
+		}
+		cfg.routing.longKeepAliveWorkloads = names
+	}
 	if cfg.frontDoorModeFile != "" {
 		if cfg.frontDoorMode != "" {
 			return fmt.Errorf("--front-door-mode and --front-door-mode-file are mutually exclusive")

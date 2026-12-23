@@ -3,6 +3,7 @@ package taattest
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/types"
@@ -44,6 +45,35 @@ func TestLoadFiles(t *testing.T) {
 		}
 		if cfg.servingCertFile != want {
 			t.Errorf("mode %s: serving cert = %q, want %q", mode, cfg.servingCertFile, want)
+		}
+	}
+}
+
+func TestLongKeepAliveFile(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "workloads")
+	cfg := config{routing: routingConfig{longKeepAliveFile: path}}
+	if err := loadFiles(&cfg); err == nil {
+		t.Fatal("accepted a missing configured file")
+	}
+	for _, tc := range []struct {
+		data    string
+		want    []string
+		invalid bool
+	}{
+		{data: "api\napi-blue\n", want: []string{"api", "api-blue"}},
+		{data: ""},
+		{data: "api*\n", invalid: true},
+		{data: "api\napi\n", invalid: true},
+	} {
+		if err := os.WriteFile(path, []byte(tc.data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := loadFiles(&cfg); (err != nil) != tc.invalid {
+			t.Fatalf("loadFiles(%q) error = %v", tc.data, err)
+		}
+		if got := cfg.routing.longKeepAliveWorkloads; !tc.invalid && !slices.Equal(got, tc.want) {
+			t.Errorf("loadFiles(%q) = %v, want %v", tc.data, got, tc.want)
 		}
 	}
 }
