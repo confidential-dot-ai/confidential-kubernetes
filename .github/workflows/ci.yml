@@ -94,9 +94,11 @@ jobs:
               - "api/**"
               - "charts/control-plane/crds/**"
       # Narrower shipped-source + harness filters for Integration (compose) and
-      # Integration (cluster) so test-only, doc-only, or script-only diffs do
+      # Integration (cluster) so test-only, doc-only, or unrelated script-only diffs do
       # not spin up Docker Compose or Kind clusters while still covering every
       # source compiled into build/c8s, the charts, Dockerfiles, and harnesses.
+      # A script one of the two jobs runs belongs in its filter, as
+      # install-compose.sh, install-cluster-tools.sh and merge-group-own.sh are.
       # WARNING: predicate-quantifier: every ANDs separate YAML list items, so
       # it_common/it_compose/it_cluster MUST keep all positive alternatives in
       # one brace-expanded pattern (adding a second list item would AND them).

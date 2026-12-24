@@ -85,7 +85,8 @@ operator-token signer and verified by the TA; only the client-side evidence chec
 is skipped, so they travel plain `curl`.
 
 The kind node image is pinned by digest in `test/integration/cluster/lib.sh`;
-bump it with the kind release. A replacement needs a containerd whose NRI
+bump it with the kind release, and kubectl's version and SHA-256 in
+`.github/scripts/install-cluster-tools.sh` with it. A replacement needs a containerd whose NRI
 supports `ValidateContainerAdjustment`, the call the plugin's environment and
 mount enforcement runs in.
 
