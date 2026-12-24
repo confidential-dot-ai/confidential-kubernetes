@@ -11,11 +11,13 @@ CI runs them as the Integration and Integration (cluster) jobs. For main,
 both run in its merge queue rather than on pull requests. Integration (TEE)
 runs the docker-compose harness inside an Intel TDX and an AMD SEV-SNP guest,
 still with mock attestation, on request alone; it gates nothing. On main,
-Integration itself runs in a Cloud confidential VM of either TEE, merge queue
-included when its group holds no fork's and no bot's pull request;
-Integration (cluster) runs on a hosted runner. The Compose plugin that
+Integration and Integration (cluster) run in a Cloud confidential VM of either
+TEE, merge queue
+included when its group holds no fork's and no bot's pull request.
+The Compose plugin that
 Integration and Integration (TEE) install is pinned by version and SHA-256 in
-`.github/scripts/install-compose.sh`. Terms are defined
+`.github/scripts/install-compose.sh`, and the kubectl Integration (cluster)
+installs in `.github/scripts/install-cluster-tools.sh`. Terms are defined
 in [glossary.md](glossary.md).
 
 Prerequisites:
@@ -83,7 +85,8 @@ operator-token signer and verified by the TA; only the client-side evidence chec
 is skipped, so they travel plain `curl`.
 
 The kind node image is pinned by digest in `test/integration/cluster/lib.sh`;
-bump it with the kind release. A replacement needs a containerd whose NRI
+bump it with the kind release, and kubectl's version and SHA-256 in
+`.github/scripts/install-cluster-tools.sh` with it. A replacement needs a containerd whose NRI
 supports `ValidateContainerAdjustment`, the call the plugin's environment and
 mount enforcement runs in.
 

@@ -60,6 +60,7 @@ jobs:
               - ".github/scripts/check-tee-guest.sh"
               - ".github/scripts/fetch-release.sh"
               - ".github/scripts/install-compose.sh"
+              - ".github/scripts/install-cluster-tools.sh"
               - ".github/scripts/keep-go-build-cache.sh"
               - ".github/scripts/merge-group-own.sh"
               - ".github/scripts/restore-git-mtimes.py"
@@ -93,9 +94,11 @@ jobs:
               - "api/**"
               - "charts/control-plane/crds/**"
       # Narrower shipped-source + harness filters for Integration (compose) and
-      # Integration (cluster) so test-only, doc-only, or script-only diffs do
+      # Integration (cluster) so test-only, doc-only, or unrelated script-only diffs do
       # not spin up Docker Compose or Kind clusters while still covering every
       # source compiled into build/c8s, the charts, Dockerfiles, and harnesses.
+      # A script one of the two jobs runs belongs in its filter, as
+      # install-compose.sh, install-cluster-tools.sh and merge-group-own.sh are.
       # WARNING: predicate-quantifier: every ANDs separate YAML list items, so
       # it_common/it_compose/it_cluster MUST keep all positive alternatives in
       # one brace-expanded pattern (adding a second list item would AND them).
@@ -112,12 +115,12 @@ jobs:
               - "!**/*.md"
               - "!**/testdata/**"
             it_common:
-              - "{charts/**,images/node-guest/worker/embed.go,images/node-guest/worker/image-policy.yaml.in,**/go.mod,**/go.sum,go.work,go.work.sum,Makefile,.github/workflows/ci.yml,.github/actions/relevant-changes/**,.github/actions/setup-go-c8s/**}"
+              - "{charts/**,images/node-guest/worker/embed.go,images/node-guest/worker/image-policy.yaml.in,**/go.mod,**/go.sum,go.work,go.work.sum,Makefile,.github/workflows/ci.yml,.github/actions/relevant-changes/**,.github/actions/setup-go-c8s/**,.github/scripts/keep-go-build-cache.sh}"
             it_compose:
               - "{test/integration/*,test/mock-attestation/**,test/mock-inventory/**,test/mock-ta/**,.github/scripts/install-compose.sh,.github/scripts/fetch-release.sh,.github/scripts/check-tee-guest.sh,.github/scripts/merge-group-own.sh}"
             it_cluster:
-              - "{test/integration/cluster/**,test/mock-attestation/**,test/mock-cloud/**,.github/actions/setup-kind-harness/**}"
-      # Where Integration runs for a merge queue group: on a Cloud runner only
+              - "{test/integration/cluster/**,test/mock-attestation/**,test/mock-cloud/**,.github/actions/setup-kind-harness/**,.github/scripts/install-cluster-tools.sh,.github/scripts/fetch-release.sh,.github/scripts/check-tee-guest.sh,.github/scripts/merge-group-own.sh}"
+      # Where Integration and Integration (cluster) run for a merge queue group: on a Cloud runner only
       # when the group holds no fork's and no bot's pull request.
       - id: group
         if: github.event_name == 'merge_group'
@@ -700,14 +703,33 @@ jobs:
 
   integration-cluster:
     name: Integration (cluster)
-    runs-on: ubuntu-latest
+    # As Integration's, merge queue groups included. The runner image must be
+    # one whose Docker volumes are on the scratch disk and whose kernel has
+    # the rule extensions kube-proxy loads; on an older one no pod starts.
+    runs-on: ${{ (github.event_name == 'push' || (github.event_name == 'merge_group' && needs.changes.outputs.own_group == 'true') || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot')) && 'cloud-any' || 'ubuntu-26.04' }}
     needs: changes
     # Main's merge queue runs it instead of PRs into main: it still blocks the
     # merge, without slowing every PR push.
     if: needs.changes.outputs.integration_cluster == 'true' && needs.changes.outputs.passed != 'true' && (github.event_name != 'pull_request' || github.base_ref != 'main')
-    timeout-minutes: 30
+    timeout-minutes: 30 # Waiting for an instance does not count.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check the runner is a confidential VM
+        if: runner.environment != 'github-hosted'
+        run: .github/scripts/check-tee-guest.sh any
+
+      # As Integration: the harness's files must be where the guest sees them.
+      - name: Keep temporary files in the work folder
+        if: runner.environment != 'github-hosted'
+        run: echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
+
+      # kubectl at the kind node's version and PyYAML, on every runner: a Cloud
+      # runner's image has neither, and a hosted image need not keep them.
+      - name: Install kubectl and PyYAML
+        run: .github/scripts/install-cluster-tools.sh
 
       # The harness builds with -trimpath and CGO_ENABLED=0, which miss the go-ci cache.
       - uses: ./.github/actions/setup-go-c8s

@@ -7,7 +7,8 @@
 CLUSTER_HARNESS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 CLUSTER="${C8S_IT_CLUSTER:-c8s-it}"
-# kind v0.33.0's Kubernetes 1.34 image, pinned by digest. Its containerd
+# kind v0.33.0's Kubernetes 1.34 image, pinned by digest; kubectl in
+# .github/scripts/install-cluster-tools.sh is pinned at its version. Its containerd
 # includes NRI adjustment validation, required for env enforcement.
 NODE_IMAGE="${C8S_IT_NODE_IMAGE:-kindest/node:v1.34.11@sha256:44e222ee2132dab25ff87301682f89eb82c7880ea3a1bf543bfe9708fd08d67d}"
 IMAGE_TAG=it
