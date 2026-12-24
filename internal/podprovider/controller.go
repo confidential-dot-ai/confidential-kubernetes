@@ -49,14 +49,17 @@ type Reconciler struct {
 	ownsNode   func(context.Context) error
 	recorder   events.EventRecorder
 	// jitter returns a random duration in [0, n); nil adds none.
-	jitter func(n time.Duration) time.Duration
-	mu     sync.Mutex
-	// nextLook is when each deleted Pod whose instance is held may be looked
-	// at again, under mu. It is not saved: a restarted provider looks at once.
-	nextLook map[types.UID]time.Time
-	// looks are the looks at held Pods being made or not yet used, under mu.
+	jitter    func(n time.Duration) time.Duration
+	mu        sync.Mutex
 	looks     map[types.UID]*heldLook
 	lookSlots chan struct{}
+	retries   map[types.UID]heldRetry
+}
+
+// A retry holds a read deadline or a terminal status and its last retry time.
+type heldRetry struct {
+	at     time.Time
+	status *corev1.PodStatus
 }
 
 // A heldLook publishes its result and completion time by closing done.
@@ -68,7 +71,6 @@ type heldLook struct {
 	err            error
 	projection     podstatus.PodProjection
 	guestErr       error
-	unpublished    *corev1.PodStatus // under mu, retry even after destruction starts
 }
 
 func (l *heldLook) finished() bool {
@@ -350,10 +352,9 @@ func (r *Reconciler) deletePod(ctx context.Context, pod *corev1.Pod) (ctrl.Resul
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	var publicationErr error
-	if prior := r.looks[pod.UID]; prior != nil && prior.unpublished != nil {
-		publicationErr = r.publishStatus(ctx, pod, *prior.unpublished)
-	} else if end, held := r.graceEnd(pod, rec); held {
+	last := r.retries[pod.UID].status
+	verified := false
+	if end, held := r.graceEnd(pod, rec); last == nil && held {
 		// The verification deadline ends the grace period: deleting a Pod
 		// must not keep an unverified guest longer than leaving it would.
 		// It is reported even when the grace period has since passed too.
@@ -361,38 +362,28 @@ func (r *Reconciler) deletePod(ctx context.Context, pod *corev1.Pod) (ctrl.Resul
 		// two readings cannot hide which came first.
 		now := r.now()
 		wait, timedOut := heldFor(end, rec.VerificationDeadline, now)
-		var last *corev1.PodStatus
-		verified := false
-		look := prior
+		look := r.looks[pod.UID]
 		if look.finished() {
 			var retry time.Duration
 			if inside, _ := heldFor(end, rec.VerificationDeadline, look.ended); inside > 0 {
 				last, verified, retry = r.endedWhileHeld(ctx, pod, rec, look, now)
 			}
-			if last == nil {
-				delete(r.looks, pod.UID)
-			}
 			if last == nil && wait > 0 {
-				// A poll interval from the look's start; Cloud's wait runs
-				// from the look's end; no later than the end of the wait.
-				next := look.started.Add(pollInterval)
-				if !next.After(look.ended) {
-					next = look.ended.Add(minLookGap)
+				delete(r.looks, pod.UID)
+				// Poll from the start, but respect Cloud's wait from completion.
+				delay := pollInterval - look.ended.Sub(look.started)
+				if delay <= 0 {
+					delay = minLookGap
 				}
-				if after := look.ended.Add(retry); after.After(next) {
-					next = after
-				}
-				if limit := now.Add(wait); next.After(limit) {
-					next = limit
-				}
-				r.lookAgainAt(pod.UID, next)
+				next := look.ended.Add(max(delay, retry))
+				r.retryHeld(pod.UID, now.Add(min(wait, next.Sub(now))), nil)
 			}
 			look = nil
 		}
 		if wait > 0 && last == nil {
 			// Looks are spaced from start to start, whatever triggered this
 			// pass. The spacing never delays the end of the wait.
-			if next, ok := r.nextLook[pod.UID]; look == nil && ok && now.Before(next) {
+			if next := r.retries[pod.UID].at; look == nil && now.Before(next) {
 				return ctrl.Result{RequeueAfter: min(wait, next.Sub(now))}, nil
 			}
 			if rec.InstanceID == "" {
@@ -417,26 +408,26 @@ func (r *Reconciler) deletePod(ctx context.Context, pod *corev1.Pod) (ctrl.Resul
 		if last != nil {
 			rec.TerminalStatus = last
 			if err := r.save(ctx, rec, secret); err != nil {
-				if !apierrors.IsInvalid(err) && !apierrors.IsRequestEntityTooLargeError(err) {
+				if !rejectedStatus(err) {
 					return ctrl.Result{}, err
 				}
 				log.FromContext(ctx).Info("held Pod CVM's last status cannot be saved", "pod", client.ObjectKeyFromObject(pod), "cause", err.Error())
 				rec.TerminalStatus = nil
 			}
-			statusErr := r.publish(ctx, pod, *last, verified)
-			if rec.TerminalStatus == nil && statusErr != nil && prior != nil {
-				prior.unpublished = last
-			}
-			publicationErr = errors.Join(statusErr, r.publishEndpoints(ctx, pod, nil))
 		}
 	}
-	pending := r.looks[pod.UID]
-	retryStatus := pending != nil && pending.unpublished != nil && publicationErr != nil
-	if !retryStatus {
-		r.forgetLooks(pod.UID)
+	r.forgetLooks(pod.UID)
+	var publicationErr error
+	if last != nil {
+		err := r.publish(ctx, pod, *last, verified)
+		// Permanent rejections use the fallback in finishDeletion.
+		if rec.TerminalStatus == nil && err != nil && !rejectedStatus(err) {
+			r.retryHeld(pod.UID, r.now(), last)
+		}
+		publicationErr = errors.Join(err, r.publishEndpoints(ctx, pod, nil))
 	}
 	done, err := r.removeInstance(ctx, rec, secret)
-	if err != nil || !done || retryStatus {
+	if err != nil || !done || r.retries[pod.UID].status != nil {
 		return ctrl.Result{RequeueAfter: pollInterval}, errors.Join(publicationErr, err)
 	}
 	// Finish the Pod before deleting the record. A crash between them
@@ -447,11 +438,15 @@ func (r *Reconciler) deletePod(ctx context.Context, pod *corev1.Pod) (ctrl.Resul
 	return ctrl.Result{}, r.discard(ctx, secret)
 }
 
-func (r *Reconciler) lookAgainAt(uid types.UID, next time.Time) {
-	if r.nextLook == nil {
-		r.nextLook = map[types.UID]time.Time{}
+func rejectedStatus(err error) bool {
+	return apierrors.IsInvalid(err) || apierrors.IsRequestEntityTooLargeError(err)
+}
+
+func (r *Reconciler) retryHeld(uid types.UID, at time.Time, status *corev1.PodStatus) {
+	if r.retries == nil {
+		r.retries = map[types.UID]heldRetry{}
 	}
-	r.nextLook[uid] = next
+	r.retries[uid] = heldRetry{at: at, status: status}
 }
 
 func (r *Reconciler) forgetLooks(uid types.UID) {
@@ -459,7 +454,7 @@ func (r *Reconciler) forgetLooks(uid types.UID) {
 		look.cancel()
 		delete(r.looks, uid)
 	}
-	delete(r.nextLook, uid)
+	delete(r.retries, uid)
 }
 
 // heldFor is how much longer at now a deleted Pod's instance is left running:
@@ -615,7 +610,11 @@ func (r *Reconciler) releaseFinalizer(ctx context.Context, pod *corev1.Pod, rec 
 	if !controllerutil.ContainsFinalizer(pod, finalizer) {
 		return nil
 	}
-	if err := ignoreNotFound(r.publishStatus(ctx, pod, terminalStatus(pod, rec, r.now()))); err != nil {
+	err := r.publishStatus(ctx, pod, terminalStatus(pod, rec, r.now()))
+	if rejectedStatus(err) && rec != nil && rec.TerminalStatus != nil {
+		err = r.publishStatus(ctx, pod, terminalStatus(pod, nil, r.now()))
+	}
+	if err := ignoreNotFound(err); err != nil {
 		return err
 	}
 	// The endpoints named the instance that is gone. An earlier withdrawal
@@ -744,7 +743,7 @@ func (r *Reconciler) sweep(ctx context.Context) error {
 	for uid := range r.looks {
 		pending[identityKey(r.cfg.ProviderID, string(uid))] = uid
 	}
-	for uid := range r.nextLook {
+	for uid := range r.retries {
 		pending[identityKey(r.cfg.ProviderID, string(uid))] = uid
 	}
 	r.mu.Unlock()
@@ -761,7 +760,7 @@ func (r *Reconciler) sweep(ctx context.Context) error {
 			if tracked {
 				r.mu.Lock()
 				stale := r.now().Add(-time.Duration(r.cfg.MaxDeletionGraceSeconds) * time.Second)
-				if look := r.looks[uid]; (look == nil || look.finished() && look.ended.Before(stale)) && r.nextLook[uid].Before(stale) {
+				if look := r.looks[uid]; (look == nil || look.finished() && look.ended.Before(stale)) && r.retries[uid].at.Before(stale) {
 					r.forgetLooks(uid)
 				}
 				r.mu.Unlock()

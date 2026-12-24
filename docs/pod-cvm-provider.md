@@ -22,6 +22,8 @@ Up to eight checks run in the background. The provider polls for a result after
 one second. Slow checks and full slots use a three to five second retry.
 An earlier verification deadline ends grace with `GuestVerificationTimedOut`
 unless a check completed before that deadline showed the Pod had ended.
+If Kubernetes rejects the terminal status as invalid or too large, the provider
+can report `InstanceDestroyed` after confirming destruction.
 The provider starts cleanup early if the guest reports success or failure or
 Cloud reports the instance ended, restarted or gone. If another launch owns
 the instance, the Pod fails with `InstanceIdentityMismatch` and stays held.
