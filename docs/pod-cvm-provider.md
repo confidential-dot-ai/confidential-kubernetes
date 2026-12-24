@@ -408,7 +408,7 @@ force-deleted Pods and same-name Pods with a new UID. A Pod or record counts
 as gone only on the API server's own not-found answer; a 404 from something in
 front of it is a failed request and is retried. Likewise a Cloud 404 means the
 instance is gone only when it carries Cloud's `not_found` code. Do not manually remove provider
-records or finalizers to bypass cleanup.
+records or finalizers except in the verified unreadable-record recovery below.
 
 A create whose response was lost is resolved, however old, by replaying the
 exact saved request under its idempotency key: Cloud returns the instance it
@@ -417,26 +417,24 @@ outright, for example for lack of capacity, shows that nothing exists under the
 key, and the Pod is released without an instance. Cleanup therefore never waits
 on an unresolved create.
 
-After Node registration and about once a minute thereafter, the instance sweep lists Cloud instances
-labelled `podcvm-provider=<providerID>` with a 40-digit lowercase hex `podcvm-uid`. Check malformed
-or missing labels manually. A failed or incomplete Pod list stops the sweep.
-A live opted-in Pod on this Node protects its instance even without a record. For absent, opted-out
-or deleting Pods the sweep checks for a record twice, again under the reconcile lock. Only the matching
-Pod waits during the Cloud delete. By default the sweep logs candidates and their count.
-Follow the [ownership checks](upgrade.md#pod-cvm-instance-ownership) before enabling `deleteOrphanInstances`.
-Only this sweep uses the switch. When enabled it can delete a terminating Pod's unrecorded CVM
-on the first sweep, without waiting for Pod grace or `maxDeletionGraceSeconds`.
+After Node registration and about once a minute thereafter, the sweep checks nonterminated instances
+with `podcvm-provider=<providerID>` and a 40-digit lowercase hex `podcvm-uid`. A failed or partial Pod list stops it.
+A live opted-in Pod on this Node protects its instance. The sweep reports a missing or unreadable record as
+`live Pod has no readable record` and excludes that instance from the candidate count.
+For absent, opted-out or deleting Pods it checks twice for a record, again under the reconcile lock,
+then rechecks the ID, ownership labels and status in Cloud. Only the matching Pod waits for Cloud.
+By default it logs candidates and their count. Follow the [ownership checks](upgrade.md#pod-cvm-instance-ownership) before enabling `deleteOrphanInstances`.
+Only this sweep uses the switch. It can then delete a terminating Pod's unrecorded CVM on the first sweep without waiting for grace or `maxDeletionGraceSeconds`.
 
-If a live opted-in Pod loses its record, stop the provider and preserve its instance.
-Restore the matching Secret from a trusted backup. Check the original instance ID and verify
-guest status before continuing. The allocation key alone cannot recover the guest's serving key.
-If you cannot verify ownership and guest status, keep the upgrade paused.
+If a live Pod loses its record, stop the provider and preserve its instance. Sweep protection cannot stop
+normal reconciliation from recreating the record or attempting another launch. Restore the original Secret
+from a trusted backup. Check the original instance ID and verify guest status before continuing.
+The allocation key alone cannot recover the guest's serving key.
 
-An unreadable record blocks deletion. Stop the provider, preserve the Secret and restore it from
-a trusted backup. If that fails, independently verify the Pod UID, allocation and Cloud ownership.
-With the provider stopped, request Pod deletion, destroy the matching CVM and confirm it is gone.
-Only then remove the corrupt record and that Pod's `confidential.ai/pod-cvm` finalizer.
-Leave both in place if identity or the outcome of a pending create is uncertain.
+An unreadable record blocks deletion. Stop the provider, preserve the Secret and try restoring a trusted backup.
+Only if restoration fails, independently verify the Pod UID, allocation and Cloud ownership. With the provider
+stopped, request Pod deletion, destroy the matching CVM and confirm it is gone. Only then remove the corrupt
+record and that Pod's `confidential.ai/pod-cvm` finalizer. If identity or a pending create is uncertain, leave both in place.
 
 Existing records retain their original launch inputs when configuration changes.
 Records key on the provider ID and the Pod UID, not on the Cloud credential, so

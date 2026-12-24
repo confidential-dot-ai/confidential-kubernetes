@@ -16,10 +16,8 @@ const instanceSweepInterval = time.Minute
 // List Pods after Cloud so a live Pod protects its instance even if the
 // record was lost. Pod UIDs cannot be reused.
 func (r *Reconciler) sweepInstances(ctx context.Context) error {
-	if r.ownsNode != nil {
-		if err := r.ownsNode(ctx); err != nil {
-			return fmt.Errorf("provider node: %w", err)
-		}
+	if err := r.ownsNode(ctx); err != nil {
+		return fmt.Errorf("provider node: %w", err)
 	}
 	instances, err := r.cloud.List(ctx, r.cfg.ProviderID)
 	if err != nil {
@@ -42,10 +40,7 @@ func (r *Reconciler) sweepInstances(ctx context.Context) error {
 	var errs []error
 	candidates := 0
 	for i := range instances {
-		if live[recordPrefix+instances[i].Labels[allocationLabel]] {
-			continue
-		}
-		candidate, err := r.sweepInstance(ctx, &instances[i])
+		candidate, err := r.sweepInstance(ctx, &instances[i], live)
 		if candidate {
 			candidates++
 		}
@@ -59,13 +54,15 @@ func (r *Reconciler) sweepInstances(ctx context.Context) error {
 
 // Any record protects the instance. Recheck absence under the lock before
 // reserving the key so another Pod can reconcile during the Cloud request.
-func (r *Reconciler) sweepInstance(ctx context.Context, in *instance) (bool, error) {
+func (r *Reconciler) sweepInstance(ctx context.Context, in *instance, live map[string]bool) (bool, error) {
 	allocation := in.Labels[allocationLabel]
+	key := recordPrefix + allocation
 	if in.ID == "" || in.Status == "terminated" || in.Labels[providerLabel] != r.cfg.ProviderID || !allocationValue.MatchString(allocation) {
 		return false, nil
 	}
-	key := recordPrefix + allocation
-	if _, _, err := r.loadRecord(ctx, key); !notFound(err) {
+	if _, _, err := r.loadRecord(ctx, key); live[key] && err != nil {
+		return false, fmt.Errorf("live Pod has no readable record %s/%s: %w", r.cfg.Namespace, key, err)
+	} else if !notFound(err) {
 		return false, err
 	}
 	r.mu.Lock()
@@ -80,11 +77,19 @@ func (r *Reconciler) sweepInstance(ctx context.Context, in *instance) (bool, err
 		r.sweeping = ""
 		r.mu.Unlock()
 	}()
-	// Ownership can change while the provider pages through Cloud.
-	if r.ownsNode != nil {
-		if err := r.ownsNode(ctx); err != nil {
-			return false, fmt.Errorf("provider node: %w", err)
-		}
+	// Cleanup may have removed the instance and its record since List.
+	current, err := r.cloud.Get(ctx, in.ID)
+	if errors.Is(err, errCloudNotFound) {
+		return false, nil
+	}
+	if err != nil || current.Status == "terminated" {
+		return false, err
+	}
+	if current.ID != in.ID || current.Labels[providerLabel] != r.cfg.ProviderID || current.Labels[allocationLabel] != allocation {
+		return false, errors.New("instance identity changed since listing")
+	}
+	if err := r.ownsNode(ctx); err != nil {
+		return false, fmt.Errorf("provider node: %w", err)
 	}
 	log.FromContext(ctx).Info("Pod CVM orphan candidate", "deleteOrphanInstances", r.cfg.DeleteOrphans, "instance", in.ID, "record", key, "namespace", r.cfg.Namespace)
 	if !r.cfg.DeleteOrphans {
