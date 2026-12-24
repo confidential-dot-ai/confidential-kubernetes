@@ -155,37 +155,30 @@ func TestChallengesAreBounded(t *testing.T) {
 	}
 }
 
-// TestChallengesNeedTheirPort: without --acme-challenge-port a replica asks
-// nobody.
-func TestChallengesNeedTheirPort(t *testing.T) {
+// TestChallengesNeedASidecar: a replica asks nobody without
+// --acme-challenge-port, or in ta mode, where no sidecar holds a token.
+func TestChallengesNeedASidecar(t *testing.T) {
 	n := newRelayNet()
-	r := newReplica(t, n, "203.0.113.1", noBackend(t))
-	r.awaitRefresh(t)
-	lookups := r.lookups.Load()
-	if status, _ := getChallenge(t, r.public.URL, testToken); status != http.StatusNotFound {
-		t.Fatalf("challenge without a challenge port = %d, want 404", status)
-	}
-	if got := r.lookups.Load(); got != lookups {
-		t.Fatal("a replica without a challenge port looked peers up")
-	}
-}
-
-// TestChallengesNeedACMEMode: in ta mode no sidecar holds a token, so a
-// replica asks nobody.
-func TestChallengesNeedACMEMode(t *testing.T) {
-	n := newRelayNet()
-	for mode, want := range map[types.FrontDoorMode]int32{types.FrontDoorModeTA: 0, types.FrontDoorModeACME: 1} {
+	for _, tc := range []struct {
+		mode types.FrontDoorMode
+		port int
+		want int32
+	}{
+		{types.FrontDoorModeACME, 8402, 1},
+		{types.FrontDoorModeACME, 0, 0},
+		{types.FrontDoorModeTA, 8402, 0},
+	} {
 		var lookups atomic.Int32
 		s := NewServer(Config{
 			Routes:        &relayRouter{testRouter: testRouter{State: testRoutes(t).State}},
 			Evidence:      fixedEvidence{},
-			FrontDoorMode: mode,
+			FrontDoorMode: tc.mode,
 			Bindings:      NewBindings(),
 			Relay: &RelayConfig{
 				Peers:         relayPeers,
 				Dial:          n.dial,
 				DialMember:    n.dial,
-				ChallengePort: 8402,
+				ChallengePort: tc.port,
 				Lookup: func(context.Context, string) ([]netip.Addr, error) {
 					lookups.Add(1)
 					return nil, nil
@@ -195,10 +188,10 @@ func TestChallengesNeedACMEMode(t *testing.T) {
 		public := httptest.NewServer(s.Handler())
 		defer public.Close()
 		if status, _ := getChallenge(t, public.URL, testToken); status != http.StatusNotFound {
-			t.Errorf("challenge in %s mode = %d, want 404", mode, status)
+			t.Errorf("challenge in %s mode with port %d = %d, want 404", tc.mode, tc.port, status)
 		}
-		if got := lookups.Load(); got != want {
-			t.Errorf("a challenge in %s mode looked peers up %d times, want %d", mode, got, want)
+		if got := lookups.Load(); got != tc.want {
+			t.Errorf("a challenge in %s mode with port %d looked peers up %d times, want %d", tc.mode, tc.port, got, tc.want)
 		}
 	}
 }

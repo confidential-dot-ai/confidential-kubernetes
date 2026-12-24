@@ -15,9 +15,10 @@ changes from the commit history between their tags.
   Other backends keep the one-second default.
 - In `acme` mode a router pod answers a CA's HTTP-01 challenge for a token that
   another router pod holds, so a rolling update can issue the new pod's
-  certificate while the old one serves. The old pod has to run this release
-  already: roll onto it with `Recreate`
+  certificate while the old one serves
   ([docs/routes-evidence.md](docs/routes-evidence.md#acme-challenges-between-replicas)).
+  The old pod has to run this release already: roll onto it with `Recreate`
+  ([docs/launch-configuration.md](docs/launch-configuration.md#a-workers-control-plane)).
 - `c8s worker control-plane render --router-replicas 2` (or `3`) runs that many
   routers, each on its own worker, with a disruption budget and a roll that
   replaces one at a time
