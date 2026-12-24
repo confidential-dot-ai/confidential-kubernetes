@@ -98,7 +98,7 @@ func (r *Reconciler) sweepInstance(ctx context.Context, in *instance, live map[s
 		return true, err
 	}
 	if launch == nil || launch.ID != in.ID {
-		return true, errors.New("Cloud idempotency key does not identify this instance")
+		return true, errors.New("cloud idempotency key does not identify this instance")
 	}
 	return true, r.cloud.Delete(ctx, in.ID)
 }
