@@ -38,6 +38,9 @@ changes from the commit history between their tags.
   ([docs/pod-cvm-provider.md](docs/pod-cvm-provider.md)). An operator
   configured with an `http` `cloudURL` fails to start
   ([docs/upgrade.md](docs/upgrade.md#the-pod-cvm-provider-needs-an-https-cloud-url)).
+- The Pod CVM provider reports possible orphan instances without deleting them.
+  [Check ownership across clusters](docs/upgrade.md#pod-cvm-instance-ownership)
+  before removing an instance manually.
 
 ### Fixed
 - A Trust Authority replica checks the store again after attesting a

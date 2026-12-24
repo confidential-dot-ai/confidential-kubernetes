@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"regexp"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
@@ -18,10 +19,21 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/workloadclaims"
 )
 
+const (
+	providerLabel   = "podcvm-provider"
+	allocationLabel = "podcvm-uid"
+	recordPrefix    = "podcvm-"
+	allocationBytes = 20
+)
+
+var allocationValue = regexp.MustCompile(fmt.Sprintf("^[0-9a-f]{%d}$", hex.EncodedLen(allocationBytes)))
+
 func identityKey(provider, uid string) string {
 	sum := sha256.Sum256([]byte(provider + "\x00" + uid))
-	return "podcvm-" + hex.EncodeToString(sum[:20])
+	return recordPrefix + hex.EncodeToString(sum[:allocationBytes])
 }
+
+func allocationOf(key string) string { return strings.TrimPrefix(key, recordPrefix) }
 
 // launch freezes the pod and its client document and builds the create request for its generic
 // instance: the signed generic document and the pod's own ingress rules. The
@@ -103,7 +115,7 @@ func (c *Config) signedRequest(doc podlaunch.Document, ports []uint16) (createRe
 	name := doc.Node.Name
 	return createRequest{
 		Image: c.Image, Size: c.Size, Location: c.Location, Tee: c.tee(), Name: name, Count: 1,
-		Labels:  map[string]string{"podcvm-provider": c.ProviderID, "podcvm-uid": strings.TrimPrefix(name, "podcvm-")},
+		Labels:  map[string]string{providerLabel: c.ProviderID, allocationLabel: allocationOf(name)},
 		Network: networkSpec{PublicIP: c.PublicIP, Ingress: rules}, Readiness: readinessSpec{TCPPorts: []int{}},
 		Trust: trustSpec{LaunchKey: c.pub, InitData: initData{Format: podlaunch.SchemaVersion, Document: data, Signature: []byte(sig)}},
 	}, nil

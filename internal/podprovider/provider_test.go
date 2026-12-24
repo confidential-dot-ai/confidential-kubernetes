@@ -82,6 +82,8 @@ type fakeCloud struct {
 	deleteCalls int
 	create      func(string, createRequest) (*instance, error)
 	find        func(string) (*instance, error)
+	snapshot    []instance
+	listed      string
 	get         func(string) (*instance, error)
 	ping        func() error
 }
@@ -100,6 +102,10 @@ func (f *fakeCloud) Find(_ context.Context, key string) (*instance, error) {
 	}
 	return f.in, nil
 }
+func (f *fakeCloud) List(_ context.Context, provider string) ([]instance, error) {
+	f.listed = provider
+	return f.snapshot, nil
+}
 func (f *fakeCloud) Get(_ context.Context, id string) (*instance, error) {
 	if f.get != nil {
 		return f.get(id)
@@ -112,7 +118,7 @@ func (f *fakeCloud) Get(_ context.Context, id string) (*instance, error) {
 func (f *fakeCloud) Delete(_ context.Context, id string) error {
 	f.deleteCalls++
 	if f.in == nil || f.in.ID != id {
-		return errCloudNotFound
+		return nil // as cloudClient.Delete answers an instance already gone
 	}
 	f.in.Status = "terminating"
 	return nil
@@ -234,7 +240,8 @@ func fixture(t *testing.T, pod *corev1.Pod) (*Reconciler, *fakeCloud, *fakeGuest
 	if err := corev1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&corev1.Pod{}).WithObjects(pod).Build()
+	c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&corev1.Pod{}).WithObjects(pod).
+		WithIndex(&corev1.Pod{}, "spec.nodeName", func(obj client.Object) []string { return []string{obj.(*corev1.Pod).Spec.NodeName} }).Build()
 	f := &fakeCloud{}
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -249,6 +256,7 @@ func fixture(t *testing.T, pod *corev1.Pod) (*Reconciler, *fakeCloud, *fakeGuest
 func fixtureReconciler(t *testing.T, pod *corev1.Pod) (*Reconciler, *fakeCloud) {
 	t.Helper()
 	r, cloud, _ := fixture(t, pod)
+	r.ownsNode = func(context.Context) error { return nil }
 	return r, cloud
 }
 

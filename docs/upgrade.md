@@ -26,6 +26,52 @@ TA: this release refuses that launch file, the TA pin and the node documents.
   the TA's evidence itself, inside its 15s `--timeout`.
 - A root shell on each node for steps 2 and 4. A measured node image has none.
 
+## Pod CVM instance ownership
+
+If you use the Pod CVM provider, check every provider on the Cloud account before step 1, including idle ones across clusters. Compare proposed settings with each running `config.json` (`operator.podCVMProvider.existingSecret` or `--pod-cvm-provider-config`).
+For each provider, export its kubectl context as `context`. Run with Bash 4.4+, curl, jq, awk and OpenSSL beside the trusted config and credential files. Use a local copy with a verified HTTPS endpoint for the same account if the old URL uses HTTP. You need account-wide visibility, provider Secret access and permission to list Pods across namespaces. Discard partial output on failure.
+
+```bash
+set +x -euo pipefail
+cfg() { jq -er "$1" config.json; }
+read -r provider ns node <<<"$(cfg '[.providerID,.namespace,.nodeName] | @tsv')"
+: "${provider:?}" "${ns:?}" "${node:?}"
+ca=$(cfg '.cloudCAFile // ""')
+token=$(jq -eRrs 'gsub("^\\s+|\\s+$"; "") | select(test("^\\S+$"))' "$(cfg .cloudTokenFile)")
+page=() instances=()
+for ((i=0; i<1000; i++)); do
+  result=$(printf 'Authorization: Bearer %s\n' "$token" |
+    curl -qgfsSG --location --max-redirs 0 --proto '=https' --tlsv1.3 ${ca:+--cacert "$ca"} \
+      -H @- -H 'Api-Version: 2026-10-15' "${page[@]}" "$(cfg '.cloudURL | sub("/+$"; "")')/v1/instances")
+  instances+=("$(jq -r '.items[] | [.id,.labels["podcvm-provider"],.labels["podcvm-uid"]] | @tsv' <<<"$result")")
+  next=$(jq -er '.nextPageToken // ""' <<<"$result")
+  [[ -n "$next" ]] || break
+  page=(--data-urlencode "pageToken=$next")
+done
+[[ -z "$next" ]] || exit 1
+kube() { kubectl --context "${context:?}" get "$@" -o json | jq -c 'if (.metadata.continue // "") != "" then error("partial list") else .items[] end'; }
+records=$(kube secrets -n "$ns" -l "confidential.ai/pod-cvm-provider=$provider" |
+  jq -r --arg id "$provider" '.metadata.name as $name | (try (.data["state.json"] | @base64d | fromjson) catch null) as $r |
+    if $r.version == 3 and $r.providerID == $id and $r.key == $name and ($r.uid | type == "string") and (($r.assignment != null) == ($r.servingKey != null))
+    then [$name,$r.uid,($r.instanceID // "-")] | @tsv else error("invalid or unsupported record " + $name) end')
+printf '%s\n' "${instances[@]}" "$records"
+kube pods -A --field-selector "spec.nodeName=$node" |
+  jq -r '.metadata | select(.annotations["confidential.ai/pod-cvm"]=="true") | [.uid,.namespace,.name,(.deletionTimestamp // "live")] | @tsv' |
+  while read -r uid podns name state; do
+    key=$(printf '%s\0%s' "$provider" "$uid" | openssl dgst -sha256 -r | cut -c1-40)
+    printf '%s %s/%s %s %s\n' "$key" "$podns" "$name" "$uid" "$state"
+    if [[ $state == live ]] && ! awk -v key="podcvm-$key" -v uid="$uid" '$1 == key && $2 == uid { ok=1 } END { exit !ok }' <<<"$records"; then
+      match=$(printf '%s\n' "${instances[@]}" | awk -F '\t' -v p="$provider" -v k="$key" '$2 FS $3 == p FS k {print "yes"}')
+      if [[ -z $match ]]; then echo "$podns/$name has no record, no instance"; continue; fi
+      echo "Missing live Pod record $ns/podcvm-$key" >&2; exit 1
+    fi
+  done
+```
+
+- **Verify ownership.** This lists the whole account. The scan filters on `label=podcvm-provider=<providerID>`. Identify unrelated instances independently. For every Pod CVM, match `podcvm-provider` to one provider and `podcvm-uid` to its Pod and Secret `podcvm-<podcvm-uid>` (first 20 SHA-256 bytes in lowercase hex). Check the recorded instance ID. Confirm any apparent absence by Secret name in the provider namespace. A missing or wrong provider label hides the instance from that provider's scan. It skips malformed allocations. Stop on errors, bad labels or uncertain ownership. A Pod waiting for capacity can have neither record nor instance. Check its status and repeat the inventory after placement settles. If a live Pod has a matching instance, preserve it and [recover its missing or unreadable record](pod-cvm-provider.md#recovery-and-teardown) first.
+- **Drain before changing settings.** Drain records older than version 3 with the original provider. Stop placement and drain under the old settings before changing `providerID`, `nodeName`, `namespace`, `cloudURL` or account. Wait for the affected instances and records to disappear, then stop the old provider before applying the new settings. Shared IDs can cause one cluster to report another cluster's live instances. When changing `providerID`, choose an ID unique across the account and an unused `nodeName` in the cluster. The new provider refuses to adopt the old Node.
+- **Deploy at [step 5](#5-run-the-upgrade).** The [instance scan](pod-cvm-provider.md#recovery-and-teardown) only reports candidates. For each candidate, repeat the inventory across all clusters on the account. Independently confirm which provider launched the instance and that no Pod, record or pending create still needs it. Only then delete it manually in Cloud and verify it is gone. If in doubt, preserve it.
+
 ## Flags that changed
 
 An install from before v0.99.0 names flags this release's CLI does not take.
@@ -210,7 +256,7 @@ the Cloud API over TLS 1.3 only
 ([pod-cvm-provider.md](pod-cvm-provider.md)). An operator whose
 `podCVMProvider` configuration names another `cloudURL` does not start, so its
 webhooks and controllers stop with it, and a Cloud API that offers only TLS 1.2
-fails every call. Before step 5, point `cloudURL` at the
+fails every call. [Drain before changing the URL](#pod-cvm-instance-ownership), then before step 5 point `cloudURL` at the
 Cloud API's `https` address, and set `cloudCAFile` if a private CA signs its
 certificate.
 
