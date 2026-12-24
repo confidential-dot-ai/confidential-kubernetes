@@ -28,13 +28,14 @@ cw_namespace_owned() { [ "${CW_NAMESPACE_CREATED:-}" = "$1" ]; }
 
 # ta_measurement_args fills the measurement_args array with the TA endpoint
 # pin: a complete policy file (C8S_MEASUREMENTS_CONFIG) when supplied, else the
-# launch-only digest (C8S_MEASUREMENTS), which is then required.
+# launch-only digest (C8S_MEASUREMENTS), which is then required and which only
+# a router front door accepts: a direct TA URL needs the TA's pin file.
 # shellcheck disable=SC2034  # the array is consumed by the sourcing script
 ta_measurement_args() {
   if [ -n "${C8S_MEASUREMENTS_CONFIG:-}" ]; then
     measurement_args=(--image-policy-file "$C8S_MEASUREMENTS_CONFIG")
   else
-    : "${C8S_MEASUREMENTS:?pins the launch measurement of the TA endpoint}"
+    : "${C8S_MEASUREMENTS:?set C8S_MEASUREMENTS_CONFIG to the TA pin or C8S_MEASUREMENTS to the router digest}"
     measurement_args=(--measurements "$C8S_MEASUREMENTS")
   fi
 }

@@ -268,8 +268,11 @@ The two attested handshakes, attest-pq and attest-lb, are
 [routes-evidence.md](routes-evidence.md)'s. The mode is a trust statement:
 `ta-attest` commits it into both transcripts and refuses attest-lb unless the
 serving key is TEE-held, since a host holding the key could terminate a client's
-TLS with the same leaf. For the same reason `c8s allowlist` and `c8s routes`
-refuse a front door outside mode `ta`, wanting a direct TA URL.
+TLS with the same leaf. `c8s allowlist` can use a router front door only in
+mode `ta`, verifying discovery with the router's pins. For direct TA access
+use `--image-policy-file ta-pin.json`. Always point `c8s routes --url` at the TA
+with that launch-bound pin because the router does not relay `/routes`.
+
 In mode `ta` attest-lb binds the mesh identity leaf, which is the leaf nginx
 serves; a mesh leaf or CA outside its validity window is a credential failure,
 503 `binding_unavailable`. In mode `acme` it binds the leaf
