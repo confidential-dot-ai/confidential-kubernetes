@@ -496,17 +496,20 @@ router pod, while only the pod that ordered the certificate holds the token.
 In `acme` mode a replica that lacks a token asks every other replica for it
 over the relay port, one round of at most 64 replicas within 5 s, and answers
 404 when none holds it. Anyone can send such a token, so a replica runs at most
-16 rounds at once and answers 503 past that.
+16 rounds at once and answers 503 past that. A flood of unknown tokens can
+therefore refuse a CA's validation and delay a certificate: the pod tries again
+each minute, and one that has a certificate keeps serving it.
 
 Unlike a tunnel request, a challenge goes to any mesh member the relay Service
 names, whatever its workload: during a roll to another release the new pod has
 another workload name, and needs its certificate before it is Ready. The answer
 needs no trust in the member that gave it. It is public, the CA checks it
 against the account that ordered, and a replica passes on nothing that is not a
-key authorization of the token asked for. A member that answers with its own
-could obtain a certificate for the name, as the host can already, since it
-controls DNS and port 80; a client that needs more checks the router's
-attestation.
+key authorization of the token asked for. A member that answers with another
+account's fails that validation, and no more. A member that places an order of
+its own could have its token answered here and obtain a certificate for the
+name, as the host can already, since it controls DNS and port 80; a client that
+needs more checks the router's attestation.
 
 ## The route digest
 

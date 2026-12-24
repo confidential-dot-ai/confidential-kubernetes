@@ -273,7 +273,8 @@ type Server struct {
 	peers *peerSet
 	relay *http.Client
 	// challengeRelay asks the other replicas for ACME challenges, one of
-	// challenges held for each; nil without Config.Relay.ChallengePort.
+	// challenges held for each; nil without Config.Relay.ChallengePort, and
+	// outside acme front-door mode, whose sidecars alone hold tokens.
 	challengeRelay   *http.Client
 	challenges       chan struct{}
 	measuredPolicies *armtls.Journal
@@ -383,7 +384,7 @@ func NewServer(cfg Config) *Server {
 	if cfg.Relay != nil {
 		s.relay = relayClient(cfg.Relay.Dial)
 		s.peers = newPeerSet(cfg.Relay, s.tag, s.relay, s.log)
-		if cfg.Relay.ChallengePort != 0 {
+		if cfg.Relay.ChallengePort != 0 && cfg.FrontDoorMode == types.FrontDoorModeACME {
 			s.challengeRelay = relayClient(cfg.Relay.DialMember)
 			s.challenges = make(chan struct{}, maxChallenges)
 		}

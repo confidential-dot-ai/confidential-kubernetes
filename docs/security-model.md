@@ -246,12 +246,16 @@ build, which `c8s measurements derive` turns into a measurements config
 - **Read a session through another router replica**: a replica that relays a
   tunnel request to the session's owner holds no session secret, so it can
   drop, delay or misdirect the request but not read or change it. It relays
-  only to a peer whose mesh leaf names the router's own workload, so a mesh
-  member under another workload cannot pose as the session's owner. A mesh
+  a tunnel request only to a peer whose mesh leaf names the router's own
+  workload, so a mesh member under another workload cannot pose as the
+  session's owner. A mesh
   member that reaches the relay port can submit sealed requests under any client
   address, which moves the limits they count against and the client address
   headers the backend receives, never the sealed request
-  ([routes-evidence.md](routes-evidence.md#relay-between-replicas)).
+  ([routes-evidence.md](routes-evidence.md#relay-between-replicas)). An ACME
+  challenge is asked of any mesh member, whose answer is public and can only be
+  a key authorization of that token
+  ([routes-evidence.md](routes-evidence.md#acme-challenges-between-replicas)).
 - **Move a session after its handshake**: a session routes by the manifest and
   router allowlist digest that handshake bound, or by those a request of a
   following attest-pq session names; once neither holds the router answers 503

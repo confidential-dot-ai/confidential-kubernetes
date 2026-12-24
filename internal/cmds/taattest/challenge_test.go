@@ -6,13 +6,16 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/issuer"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/routing"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/types"
 )
 
 const (
@@ -164,6 +167,39 @@ func TestChallengesNeedTheirPort(t *testing.T) {
 	}
 	if got := r.lookups.Load(); got != lookups {
 		t.Fatal("a replica without a challenge port looked peers up")
+	}
+}
+
+// TestChallengesNeedACMEMode: in ta mode no sidecar holds a token, so a
+// replica asks nobody.
+func TestChallengesNeedACMEMode(t *testing.T) {
+	n := newRelayNet()
+	for mode, want := range map[types.FrontDoorMode]int32{types.FrontDoorModeTA: 0, types.FrontDoorModeACME: 1} {
+		var lookups atomic.Int32
+		s := NewServer(Config{
+			Routes:        &relayRouter{testRouter: testRouter{State: testRoutes(t).State}},
+			Evidence:      fixedEvidence{},
+			FrontDoorMode: mode,
+			Bindings:      NewBindings(),
+			Relay: &RelayConfig{
+				Peers:         relayPeers,
+				Dial:          n.dial,
+				DialMember:    n.dial,
+				ChallengePort: 8402,
+				Lookup: func(context.Context, string) ([]netip.Addr, error) {
+					lookups.Add(1)
+					return nil, nil
+				},
+			},
+		})
+		public := httptest.NewServer(s.Handler())
+		defer public.Close()
+		if status, _ := getChallenge(t, public.URL, testToken); status != http.StatusNotFound {
+			t.Errorf("challenge in %s mode = %d, want 404", mode, status)
+		}
+		if got := lookups.Load(); got != want {
+			t.Errorf("a challenge in %s mode looked peers up %d times, want %d", mode, got, want)
+		}
 	}
 }
 
