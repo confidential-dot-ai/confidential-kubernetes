@@ -860,6 +860,7 @@ func TestCheckRelayFlags(t *testing.T) {
 		{name: "challenges", port: 8803, peers: "relay:8803", challenges: 65535},
 		{name: "challenges without the relay", challenges: 8402, wantErr: true},
 		{name: "challenge port out of range", port: 8803, peers: "relay:8803", challenges: 65536, wantErr: true},
+		{name: "negative challenge port", port: 8803, peers: "relay:8803", challenges: -1, wantErr: true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
