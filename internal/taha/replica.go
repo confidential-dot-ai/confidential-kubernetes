@@ -49,9 +49,10 @@ type Config struct {
 	WarnBytes      int64
 	Mesh           *issuer.MeshCA
 	// Peer reaches the other replicas for gossip, which member signatures
-	// authenticate; Attested(pins) admits only a replica whose attested
-	// build pins name (key handoff).
-	Peer     *http.Client
+	// authenticate.
+	Peer *http.Client
+	// Attested admits only builds named by the pins. Each handoff needs
+	// a fresh connection, attestation before reading the body and no replay.
 	Attested func(armtls.Pins) (*http.Client, error)
 	// SelfCheck reports whether this replica's own attestation passes one
 	// build's pins; an error is "no answer", which evicts nothing.

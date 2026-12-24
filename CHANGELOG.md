@@ -40,6 +40,10 @@ changes from the commit history between their tags.
   ([docs/upgrade.md](docs/upgrade.md#the-pod-cvm-provider-needs-an-https-cloud-url)).
 
 ### Fixed
+- A Trust Authority replica checks the store again after attesting a
+  joining replica. It withholds the keys if the accepted builds or the
+  joiner's membership changed during the handshake
+  ([handoff](docs/ta-ha.md#genesis-joining-handoff)).
 - After a plugin restart, which a containerd restart causes, the node's
   inventory refuses to report a pod that was already running, so that pod gets
   no secret and no mesh certificate until it is recreated. The runtime lists
