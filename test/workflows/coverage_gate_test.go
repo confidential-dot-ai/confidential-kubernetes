@@ -452,7 +452,7 @@ func TestCIIntegrationFiltersCoverShippedSources(t *testing.T) {
 	samples := map[string][]string{
 		"it_common":  {"charts/control-plane/values.yaml", "go.mod", "test/conformance/steps/go.mod", "test/conformance/steps/go.sum", "Makefile", ".github/workflows/ci.yml"},
 		"it_compose": {"test/integration/run.sh", "test/mock-ta/Dockerfile", ".github/scripts/install-compose.sh", ".github/scripts/fetch-release.sh", ".github/scripts/merge-group-own.sh"},
-		"it_cluster": {"test/integration/cluster/run.sh", "test/mock-cloud/Dockerfile", ".github/actions/setup-kind-harness/action.yml"},
+		"it_cluster": {"test/integration/cluster/run.sh", "test/mock-cloud/Dockerfile", ".github/actions/setup-kind-harness/action.yml", ".github/scripts/install-cluster-tools.sh", ".github/scripts/fetch-release.sh", ".github/scripts/merge-group-own.sh"},
 	}
 	for name, paths := range samples {
 		globs, ok := byName[name]
