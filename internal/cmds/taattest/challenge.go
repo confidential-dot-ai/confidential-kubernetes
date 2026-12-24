@@ -145,11 +145,9 @@ func validChallengeToken(token string) bool {
 	return token != "" && len(token) <= maxChallengeToken && isBase64URL(token)
 }
 
+// isBase64URL reports whether s holds base64url characters alone. Go's decoder
+// would also pass line breaks.
 func isBase64URL(s string) bool {
-	for _, c := range s {
-		if !('a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' || c == '-' || c == '_') {
-			return false
-		}
-	}
-	return true
+	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+	return strings.Trim(s, alphabet) == ""
 }

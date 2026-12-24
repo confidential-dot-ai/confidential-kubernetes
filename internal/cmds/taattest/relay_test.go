@@ -844,10 +844,11 @@ func TestParseReplicaTag(t *testing.T) {
 func TestCheckRelayFlags(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
-		name    string
-		port    int
-		peers   string
-		wantErr bool
+		name       string
+		port       int
+		peers      string
+		challenges int
+		wantErr    bool
 	}{
 		{name: "off", port: 0, peers: ""},
 		{name: "on", port: 8803, peers: "c8s-router-relay.c8s-router.svc.cluster.local:8803"},
@@ -856,12 +857,15 @@ func TestCheckRelayFlags(t *testing.T) {
 		{name: "peers without a port", port: 8803, peers: "relay", wantErr: true},
 		{name: "peers without a host", port: 8803, peers: ":8803", wantErr: true},
 		{name: "port out of range", port: 70000, peers: "relay:8803", wantErr: true},
+		{name: "challenges", port: 8803, peers: "relay:8803", challenges: 65535},
+		{name: "challenges without the relay", challenges: 8402, wantErr: true},
+		{name: "challenge port out of range", port: 8803, peers: "relay:8803", challenges: 65536, wantErr: true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			err := checkRelayFlags(config{relayPort: tc.port, relayPeers: tc.peers})
+			err := checkRelayFlags(config{relayPort: tc.port, relayPeers: tc.peers, acmeChallengePort: tc.challenges})
 			if (err != nil) != tc.wantErr {
-				t.Fatalf("checkRelayFlags(%d, %q) = %v, want error %v", tc.port, tc.peers, err, tc.wantErr)
+				t.Fatalf("checkRelayFlags(%d, %q, %d) = %v, want error %v", tc.port, tc.peers, tc.challenges, err, tc.wantErr)
 			}
 		})
 	}
