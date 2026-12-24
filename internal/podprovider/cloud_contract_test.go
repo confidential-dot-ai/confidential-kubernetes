@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -127,5 +129,41 @@ func TestNodeRegistrationAdoptsOnlyItsOwnNode(t *testing.T) {
 	n := &virtualNode{cfg: cfg, cloud: &fakeCloud{}, kube: kube, node: want}
 	if err := n.checkOwnership(context.Background()); err == nil {
 		t.Fatal("ownership accepted before UID registration")
+	}
+}
+
+func TestCloudListFollowsEveryPageOfTheProvidersInstances(t *testing.T) {
+	var calls int
+	pages := map[string]string{"": `{"items":[{"id":"i-one"}],"nextPageToken":"two"}`, "two": `{"items":[{"id":"i-two"},{"id":"i-three"}]}`}
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if r.Method != http.MethodGet || r.URL.Path != "/v1/instances" || !slices.Equal(q["label"], []string{"podcvm-provider=a provider&id"}) || q.Has("status") {
+			t.Errorf("wrong listing %s %s", r.Method, r.URL)
+		}
+		if pages != nil {
+			_, _ = fmt.Fprint(w, pages[q.Get("pageToken")])
+			return
+		}
+		calls++
+		_, _ = fmt.Fprintf(w, `{"items":[],"nextPageToken":"%d"}`, calls)
+	}))
+	defer srv.Close()
+	c := newCloudClient(&Config{CloudURL: srv.URL, token: "test"})
+	c.http.Transport = srv.Client().Transport
+	got, err := c.List(t.Context(), "a provider&id")
+	if err != nil || len(got) != 3 || got[0].ID != "i-one" || got[2].ID != "i-three" {
+		t.Fatalf("instances %v, error %v", got, err)
+	}
+	pages["two"] = `{"items":[],"nextPageToken":"two"}`
+	if _, err := c.List(t.Context(), "a provider&id"); err == nil {
+		t.Fatal("a listing that repeats its page token never ends")
+	}
+	pages["two"] = `{`
+	if got, err := c.List(t.Context(), "a provider&id"); err == nil || got != nil {
+		t.Fatalf("a failed page returned %v", got)
+	}
+	pages = nil
+	if _, err := c.List(t.Context(), "a provider&id"); err == nil || calls != maxListPages {
+		t.Fatalf("error %v after %d pages", err, calls)
 	}
 }

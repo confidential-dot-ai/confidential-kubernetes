@@ -4,14 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 )
-
-const instanceSweepInterval = time.Minute
 
 // List Pods after Cloud so a live Pod protects its instance even if the
 // record was lost. Pod UIDs cannot be reused.
@@ -88,12 +85,20 @@ func (r *Reconciler) sweepInstance(ctx context.Context, in *instance, live map[s
 	if current.ID != in.ID || current.Labels[providerLabel] != r.cfg.ProviderID || current.Labels[allocationLabel] != allocation {
 		return false, errors.New("instance identity changed since listing")
 	}
+	// Labels identify candidates. Only the original create key authorizes deletion.
+	var launch *instance
+	if r.cfg.DeleteOrphans {
+		launch, err = r.cloud.Find(ctx, key)
+	}
 	if err := r.ownsNode(ctx); err != nil {
 		return false, fmt.Errorf("provider node: %w", err)
 	}
 	log.FromContext(ctx).Info("Pod CVM orphan candidate", "deleteOrphanInstances", r.cfg.DeleteOrphans, "instance", in.ID, "record", key, "namespace", r.cfg.Namespace)
-	if !r.cfg.DeleteOrphans {
-		return true, nil
+	if !r.cfg.DeleteOrphans || err != nil {
+		return true, err
+	}
+	if launch == nil || launch.ID != in.ID {
+		return true, errors.New("Cloud idempotency key does not identify this instance")
 	}
 	return true, r.cloud.Delete(ctx, in.ID)
 }

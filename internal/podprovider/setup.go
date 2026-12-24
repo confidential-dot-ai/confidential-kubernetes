@@ -234,7 +234,7 @@ func (w *orphanWorker) Start(ctx context.Context) error {
 		if err := w.reconciler.sweep(ctx); err != nil {
 			ctrl.LoggerFrom(ctx).Error(err, "Pod CVM orphan recovery failed")
 		}
-		if time.Since(listed) >= instanceSweepInterval {
+		if time.Since(listed) >= time.Minute {
 			start := time.Now()
 			err := w.reconciler.sweepInstances(ctx)
 			if !errors.Is(err, errNodeRegistrationPending) {

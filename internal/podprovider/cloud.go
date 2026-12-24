@@ -18,7 +18,6 @@ import (
 
 const cloudTimeout = 20 * time.Second
 
-// maxListPages bounds one listing of the provider's instances.
 const maxListPages = 1000
 
 var errCloudNotFound = errors.New("cloud instance not found")
@@ -225,7 +224,6 @@ func (c *cloudClient) Create(ctx context.Context, key string, req createRequest)
 	return &out.Items[0], nil
 }
 
-// instancePage is one page of a Cloud instance listing.
 type instancePage struct {
 	Items         []instance `json:"items"`
 	NextPageToken string     `json:"nextPageToken"`

@@ -417,19 +417,15 @@ outright, for example for lack of capacity, shows that nothing exists under the
 key, and the Pod is released without an instance. Cleanup therefore never waits
 on an unresolved create.
 
-After Node registration and about once a minute thereafter, the sweep checks nonterminated instances
-with `podcvm-provider=<providerID>` and a 40-digit lowercase hex `podcvm-uid`. A failed or partial Pod list stops it.
-A live opted-in Pod on this Node protects its instance. The sweep reports a missing or unreadable record as
-`live Pod has no readable record` and excludes that instance from the candidate count.
-For absent, opted-out or deleting Pods it checks twice for a record, again under the reconcile lock,
-then rechecks the ID, ownership labels and status in Cloud. Only the matching Pod waits for Cloud.
+After Node registration and about once a minute thereafter, the sweep checks nonterminated instances with `podcvm-provider=<providerID>` and a 40-digit lowercase hex `podcvm-uid`. A partial or failed Pod list stops it.
+A live opted-in Pod on this Node protects its instance. A missing or unreadable record produces `live Pod has no readable record` and excludes the instance from the count.
+For absent, opted-out or deleting Pods the sweep checks twice for a record, again under the reconcile lock, then rechecks the ID, labels and status in Cloud. Only the matching Pod waits.
 By default it logs candidates and their count. Follow the [ownership checks](upgrade.md#pod-cvm-instance-ownership) before enabling `deleteOrphanInstances`.
-Only this sweep uses the switch. It can then delete a terminating Pod's unrecorded CVM on the first sweep without waiting for grace or `maxDeletionGraceSeconds`.
+Only this sweep uses the switch. Deletion requires Cloud to return the same instance ID for the original create key `podcvm-<podcvm-uid>`. A failed, empty or conflicting lookup leaves the candidate in place.
+Once verified, a terminating Pod's unrecorded CVM can be deleted on the first sweep regardless of grace or `maxDeletionGraceSeconds`.
 
-If a live Pod loses its record, stop the provider and preserve its instance. Sweep protection cannot stop
-normal reconciliation from recreating the record or attempting another launch. Restore the original Secret
-from a trusted backup. Check the original instance ID and verify guest status before continuing.
-The allocation key alone cannot recover the guest's serving key.
+If a live Pod loses its record, stop the provider and preserve its instance. Normal reconciliation can recreate the record or attempt another launch.
+Restore the original Secret from a trusted backup. Check the original instance ID and verify guest status before continuing. The allocation key alone cannot recover the guest's serving key.
 
 An unreadable record blocks deletion. Stop the provider, preserve the Secret and try restoring a trusted backup.
 Only if restoration fails, independently verify the Pod UID, allocation and Cloud ownership. With the provider
