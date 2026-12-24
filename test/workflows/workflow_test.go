@@ -15,9 +15,12 @@ type workflowStep struct {
 }
 
 type workflowDocument struct {
+	Env  map[string]string
 	Jobs map[string]struct {
-		Env   map[string]string
-		Steps []workflowStep
+		Permissions    map[string]string
+		TimeoutMinutes int `yaml:"timeout-minutes"`
+		Env            map[string]string
+		Steps          []workflowStep
 	}
 }
 

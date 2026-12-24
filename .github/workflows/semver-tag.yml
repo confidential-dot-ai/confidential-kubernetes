@@ -30,15 +30,14 @@ env:
   # CPU TEEs whose allowlist seed is a release asset, as `c8s node-image
   # render --hardware-platform` names them.
   RELEASE_SEED_PLATFORMS: tdx sev-snp
-  # An hour: an older Docker run may still be waiting for its confidential VM.
-  RELEASE_WAIT_ATTEMPTS: "120"
-  RELEASE_WAIT_INTERVAL: 30s
+  # Includes query time. Queued runners can outlast any finite wait.
+  RELEASE_WAIT_SECONDS: "14400"
 
 jobs:
   calculate:
     name: Calculate release version
     runs-on: ubuntu-latest
-    timeout-minutes: 75
+    timeout-minutes: 255
     permissions:
       actions: read
       contents: read
@@ -81,8 +80,8 @@ jobs:
               gh api -H "X-GitHub-Api-Version: $GITHUB_API_VERSION" "$@"
           }
 
-          older=0
-          for ((attempt = 1; attempt <= RELEASE_WAIT_ATTEMPTS; attempt++)); do
+          deadline=$((SECONDS + RELEASE_WAIT_SECONDS))
+          while :; do
             if ! older="$(
               github_api "/repos/$GITHUB_REPOSITORY/actions/workflows/docker.yml/runs?event=push&branch=$GITHUB_REF_NAME&per_page=100" \
                 --jq '.workflow_runs[] | select(.status != "completed") | .id' \
@@ -99,14 +98,13 @@ jobs:
               break
             fi
 
-            echo "waiting on $older older Docker run(s) ($attempt/$RELEASE_WAIT_ATTEMPTS)"
-            sleep "$RELEASE_WAIT_INTERVAL"
+            if (( SECONDS >= deadline )); then
+              echo "::error::older Docker runs exceeded the release wait budget"
+              exit 1
+            fi
+            echo "waiting on $older older Docker run(s)"
+            sleep 30
           done
-
-          if [ "$older" != "0" ]; then
-            echo "::error::older Docker runs exceeded the release wait budget"
-            exit 1
-          fi
 
       # Fetch only after serialization: an older run may create the baseline
       # tag while this run is waiting.

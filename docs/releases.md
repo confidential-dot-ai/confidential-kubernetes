@@ -534,7 +534,33 @@ Creating `refs/tags/vX.Y.Z` reserves the version before any registry write.
 Registry publication is not a transaction, so a failure after that can leave a
 release incomplete. Re-run the failed **Docker** workflow to repair component
 and chart publication, the CLI assets, the allowlist seeds and the signed
-statement. A re-run
+statement. A push rebuilds all images when the preceding Docker runs are
+missing, busy, unsuccessful, unreadable or include **any** manual dispatch.
+Even a successful dispatch can move the short tag off a staged release.
+**Retag unchanged** waits up to two hours for late runs and promotion.
+A late failure or dispatch blocks copying. For these or a persistent staged
+digest mismatch, repair promotion or dispatch **Docker** at the new HEAD.
+Guest builds compare baked component digests at both commits and rebuild
+affected guests on changes or read failures. Release calculation waits up to
+four hours for older pushes. Queue time is unbounded.
+
+For each missing destination, **Retag unchanged** checks the source and any
+staged digest before the first copy. It neither validates nor replaces existing
+destinations. A failed destination recheck or copy fails the job after the
+other copies have been tried.
+
+Pause merges and pushes to `main` for repair. Include the release commit and
+every later commit with a provisional short tag, even on successful runs or
+pushes that landed during repair. Repair promotion first if possible. Dispatch
+**Docker** for each still-affected commit oldest first using a branch or tag
+at that commit and its full `expected_sha`. Let each finish before the next.
+Check `oras resolve "$image:$short_sha"` for every affected image against the
+repaired `release-<full-sha>` digest or the digest built by that dispatch.
+Re-run a failed retag only after repairing the source and verifying it against
+the promoted build, or after a dispatch filled all destinations. Verify the
+tags again before resuming pushes.
+
+A release re-run
 rebuilds the CLI with the toolchain of the published binary and requires each
 published binary and seed and the published statement to equal what it built;
 it uploads only what is missing. If an interrupted first run left a draft
