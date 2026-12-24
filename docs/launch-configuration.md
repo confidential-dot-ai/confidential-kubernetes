@@ -304,10 +304,10 @@ CRD identity allocation and L7 policy settings.
 The image flags must be the worker image build's, so the router it renders is
 the launch the release's component set pins.
 
-The router Deployment defaults to `Recreate`. Use that strategy, or
+The router Deployment defaults to one pod and `Recreate`. Use that strategy, or
 `--router-node-ports` below, when only one worker is router-eligible: a surge
 pod cannot bind the same host ports, so a roll that waits for it stalls. With `Recreate`, expect a front-door outage
-while the replacement starts.
+while the replacement starts, and when its worker stops.
 
 With a second eligible worker, `--router-rolling-update` sets `maxSurge: 1`
 and `maxUnavailable: 0`. Send clients through a Service or load balancer that
@@ -331,6 +331,35 @@ old pod runs a release that asks. Roll onto the first such release with
 `Recreate`, unless validation reaches the new pod. To switch back to
 `Recreate`, omit the flag and apply the render with the same field manager so
 `spec.strategy.rollingUpdate` is removed as well.
+
+### Several routers
+
+With two or three router-eligible workers, `--router-replicas 2` (or `3`) runs
+a router on each of that many, so the front door outlives the loss of one
+worker. Clients must reach them through a Service or load balancer that leaves
+out a worker whose router is down. The host ports keep two routers off one
+worker: with fewer eligible workers than replicas the rest stay Pending, and
+a roll never completes.
+
+- A roll replaces one router at a time, and goes on once the new one is Ready:
+  it serves its certificate and has fetched the route manifest. Until then one
+  router fewer serves. The regular containers sleep before they stop, as in a
+  rolling update.
+- The PodDisruptionBudget `c8s-router` lets a node drain evict one router at a
+  time.
+- An attested session lives in one router. The others relay its requests, but
+  when its router stops its client attests again, and a roll that changes the
+  router's image, arguments or mounts relays nothing between old and new pods
+  ([routes-evidence.md](routes-evidence.md#relay-between-replicas)).
+- In `acme` mode each router orders its own certificate for the same names, and
+  again after each restart. A public CA limits how many it issues for one set
+  of names, Let's Encrypt to five in seven days. A router refused one stays un-Ready
+  while the others serve, and a roll waits for it.
+
+The flag excludes `--router-rolling-update` and `--router-node-ports`. Switch a
+running cluster to it once its routers run a release that answers each other's
+ACME challenges
+([routes-evidence.md](routes-evidence.md#acme-challenges-between-replicas)).
 
 ### Router on NodePorts
 

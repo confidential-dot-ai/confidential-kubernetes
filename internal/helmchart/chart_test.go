@@ -1920,7 +1920,8 @@ func TestChartRefusesUnpinnedTA(t *testing.T) {
 }
 
 // TestRouterIsOneReplica: relayed tunnel traffic and peer tag queries grow
-// with router replicas, so each chart runs one, plus one surge pod in a roll.
+// with router replicas, so each chart runs one by default, plus one surge pod
+// in a roll, and the worker chart at most three.
 // See docs/routes-evidence.md#relay-between-replicas.
 func TestRouterIsOneReplica(t *testing.T) {
 	t.Parallel()
@@ -1954,6 +1955,18 @@ func TestRouterIsOneReplica(t *testing.T) {
 		router := renderedDeployment(t, out, "c8s-router")
 		assertOneRouterReplica(t, router)
 		assertOneRouterSurgePod(t, router)
+	})
+	t.Run("worker replicas", func(t *testing.T) {
+		t.Parallel()
+		for _, refused := range [][]string{
+			{"--set", "router.replicas=0"},
+			{"--set", "router.replicas=4"},
+			{"--set", "router.replicas=2,router.rollingUpdate=true"},
+		} {
+			if out, err := helmTemplateWorker(t, refused...); err == nil {
+				t.Errorf("helm template %v rendered, want it refused:\n%.200s", refused, out)
+			}
+		}
 	})
 }
 

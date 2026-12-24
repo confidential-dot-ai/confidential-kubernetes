@@ -29,6 +29,13 @@ operator:
     enabled: false
 
 router:
+  ## How many router pods run, each on its own eligible worker: two pods would
+  ## collide on the host ports. With 2 or 3 a roll replaces one at a time and
+  ## a node drain takes one at a time; with fewer eligible workers than
+  ## replicas the rest stay Pending and a roll never completes. Excludes
+  ## rollingUpdate and nodePorts.
+  ## `c8s worker control-plane render --router-replicas` sets it.
+  replicas: 1
   ## A surge pod needs a second eligible worker; with one it stays Pending.
   rollingUpdate: false
   ## nodePorts publishes the router on NodePorts instead of host ports, which

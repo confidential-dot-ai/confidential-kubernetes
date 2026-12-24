@@ -364,8 +364,10 @@ configuration, so whoever controls that can sign routes of their own —
 detectable only by pinning the route digest or the operator keys.
 
 - Until a manifest is applied, application requests get 503; an applied manifest
-  keeps routing them however stale it is. Readiness ignores route state, so a
-  new pod is Ready before its first fetch. What the attested handshakes
+  keeps routing them however stale it is. `/readyz` stays 503 until the first
+  fetch settles: a manifest is applied, or the TA has none or pins no operator
+  keys. Only a replicated router's pods probe it (`router.replicas`), so a
+  single router is Ready before its first fetch. What the attested handshakes
   refuse, and when, is [routes-evidence.md](routes-evidence.md).
 - A request whose `Host` is not a manifest host, or whose path matches no route,
   gets 404. The router's own paths are never routed by the manifest.
@@ -453,8 +455,8 @@ detectable only by pinning the route digest or the operator keys.
   Service `<release>-router-relay`, and answers them on `--relay-port` (8803),
   which a NetworkPolicy opens to router pods only. Without either flag the relay
   is off, and another replica's session gets 401 `channel_error`. The charts
-  run the router as one replica, which a chart test enforces, so requests are
-  relayed only while a rolling update of the worker chart
+  run one router by default, so requests are relayed only with the worker
+  chart's `router.replicas` above 1, or while its rolling update
   (`router.rollingUpdate` or `router.nodePorts`) runs the old and new pods side
   by side; the old pod's sessions end when it stops. A `Recreate` rollout
   relays nothing. A replica relays only to replicas whose mesh leaf names the

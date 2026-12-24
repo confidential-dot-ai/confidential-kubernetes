@@ -6,12 +6,18 @@ metadata:
   labels:
     {{- include "router.labels" . | nindent 4 }}
 spec:
-  replicas: 1
+  replicas: {{ include "router.replicas" . }}
   strategy:
     {{- /* Two pods on a node would collide on nginx's host ports, so with
            them a surge pod needs a second router-eligible worker.
-           router.podSpec adds the preStop sleeps the old pod drains with. */}}
-    {{- if include "router.rollingUpdate" . }}
+           router.podSpec adds the preStop sleeps the old pod drains with.
+           Several replicas fill their workers, so a roll frees one first. */}}
+    {{- if include "router.replicated" . }}
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 0
+      maxUnavailable: 1
+    {{- else if include "router.rollingUpdate" . }}
     type: RollingUpdate
     rollingUpdate:
       maxSurge: 1

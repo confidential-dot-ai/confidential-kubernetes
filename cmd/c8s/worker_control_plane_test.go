@@ -19,7 +19,9 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	policyv1 "k8s.io/api/policy/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	k8syaml "k8s.io/apimachinery/pkg/util/yaml"
 	"sigs.k8s.io/yaml"
 
@@ -57,6 +59,7 @@ func workerControlPlaneTestConfig() workerControlPlaneConfig {
 	return workerControlPlaneConfig{
 		nodeImageRenderConfig: workerRenderConfig(),
 		webhookHost:           "127.0.0.1",
+		routerReplicas:        1,
 	}
 }
 
@@ -217,6 +220,111 @@ func TestWorkerClusterRouterRollingUpdate(t *testing.T) {
 	delete(recreate, routerDeploymentKey)
 	if !reflect.DeepEqual(rolling, recreate) {
 		t.Error("the opt-in changed resources other than the router Deployment")
+	}
+}
+
+// --router-replicas runs that many routers under a disruption budget. A roll
+// frees one worker's host ports at a time and goes on once the new router
+// holds its routes. The allowlist entry and every other object stay.
+func TestWorkerClusterRouterReplicas(t *testing.T) {
+	t.Parallel()
+	doc := &worker.Document{Kubernetes: worker.Kubernetes{ClusterDNS: "10.53.0.10"}}
+	cfg := workerControlPlaneTestConfig()
+	cfg.routerReplicas = 2
+	cluster, err := renderWorkerCluster(context.Background(), cfg, doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	objects, stockObjects := renderedObjects(t, cluster), renderTestWorkerCluster(t, cfg.platform)
+	if got, want := routerEntryName(t, objects), routerEntryName(t, stockObjects); got != want {
+		t.Fatalf("router entry = %s, want %s", got, want)
+	}
+	router, stock := routerDeployment(t, objects), routerDeployment(t, stockObjects)
+
+	if got := router.Spec.Replicas; got == nil || *got != 2 {
+		t.Fatalf("router replicas = %v, want 2", got)
+	}
+	strategy := router.Spec.Strategy
+	if strategy.Type != appsv1.RollingUpdateDeploymentStrategyType || strategy.RollingUpdate == nil ||
+		strategy.RollingUpdate.MaxSurge.String() != "0" || strategy.RollingUpdate.MaxUnavailable.String() != "1" {
+		t.Fatalf("router strategy = %+v, want RollingUpdate with maxSurge 0 and maxUnavailable 1", strategy)
+	}
+	hostPorts := 0
+	for i := range router.Spec.Template.Spec.Containers {
+		c := &router.Spec.Template.Spec.Containers[i]
+		if c.Lifecycle == nil || c.Lifecycle.PreStop == nil || c.Lifecycle.PreStop.Sleep == nil {
+			t.Errorf("container %s lifecycle = %+v, want a preStop sleep", c.Name, c.Lifecycle)
+		}
+		c.Lifecycle = nil
+		for _, p := range c.Ports {
+			if p.HostPort != 0 {
+				hostPorts++
+			}
+		}
+		if c.Name == "nginx" {
+			if got := c.ReadinessProbe.HTTPGet.Path; got != "/readyz" {
+				t.Errorf("nginx readiness path = %q, want /readyz", got)
+			}
+			c.ReadinessProbe = nil
+		}
+	}
+	// They are what keeps two routers off one worker.
+	if hostPorts == 0 {
+		t.Error("the replicated router maps no host port")
+	}
+	for i := range stock.Spec.Template.Spec.Containers {
+		if c := &stock.Spec.Template.Spec.Containers[i]; c.Name == "nginx" {
+			c.ReadinessProbe = nil
+		}
+	}
+	router.Spec.Strategy, router.Spec.Replicas = stock.Spec.Strategy, stock.Spec.Replicas
+	if !reflect.DeepEqual(router, stock) {
+		t.Error("the opt-in changed more than the router's replicas, strategy, readiness and drain hooks")
+	}
+
+	const budgetKey = "PodDisruptionBudget/c8s-router/c8s-router"
+	var budget policyv1.PodDisruptionBudget
+	stored, ok := objects[budgetKey]
+	if !ok {
+		t.Fatalf("no %s", budgetKey)
+	}
+	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(stored.Object, &budget); err != nil {
+		t.Fatal(err)
+	}
+	if got := budget.Spec.MaxUnavailable; got == nil || got.String() != "1" {
+		t.Errorf("disruption budget maxUnavailable = %v, want 1", got)
+	}
+	if !reflect.DeepEqual(budget.Spec.Selector, stock.Spec.Selector) {
+		t.Errorf("disruption budget selector = %v, want the Deployment's %v", budget.Spec.Selector, stock.Spec.Selector)
+	}
+	delete(objects, budgetKey)
+	delete(objects, routerDeploymentKey)
+	delete(stockObjects, routerDeploymentKey)
+	if !reflect.DeepEqual(objects, stockObjects) {
+		t.Error("the opt-in changed resources other than the router Deployment and its budget")
+	}
+}
+
+// A replicated router fills its workers' host ports, so nothing that rolls
+// with a surge pod combines with it.
+func TestWorkerClusterRouterReplicasRefused(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name   string
+		change func(*workerControlPlaneConfig)
+	}{
+		{"none", func(c *workerControlPlaneConfig) { c.routerReplicas = 0 }},
+		{"above the bound", func(c *workerControlPlaneConfig) { c.routerReplicas = maxRouterReplicas + 1 }},
+		{"rolling update", func(c *workerControlPlaneConfig) { c.routerRollingUpdate = true }},
+		{"node ports", func(c *workerControlPlaneConfig) { c.routerNodePorts = &routerNodePorts{revision: "r2"} }},
+	}
+	for _, tc := range tests {
+		cfg := workerControlPlaneTestConfig()
+		cfg.document, cfg.outputDir, cfg.routerReplicas = "document.json", t.TempDir(), 2
+		tc.change(&cfg)
+		if err := renderWorkerControlPlane(context.Background(), cfg); err == nil || !strings.Contains(err.Error(), "--router-replicas") {
+			t.Errorf("%s: renderWorkerControlPlane() = %v, want --router-replicas refused", tc.name, err)
+		}
 	}
 }
 

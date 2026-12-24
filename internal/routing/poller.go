@@ -3,9 +3,11 @@ package routing
 import (
 	"context"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
+	"sync/atomic"
 	"time"
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/operatorauth"
@@ -34,6 +36,7 @@ type Poller struct {
 	cfg     PollerConfig
 	log     *slog.Logger
 	keyHash string
+	settled atomic.Bool
 }
 
 // NewPoller returns a Poller. It does not start polling; call Run.
@@ -44,6 +47,13 @@ func NewPoller(cfg PollerConfig) *Poller {
 	}
 	return &Poller{cfg: cfg, log: logger}
 }
+
+// Settled reports whether this router has once held the routes the Trust
+// Authority had for it: a manifest was applied, or the Trust Authority
+// answered that it stores none or pins no keys to sign one with. A manifest
+// that is refused or waits for its notBefore settles nothing: another replica
+// may still serve the one before it. Once true it stays true.
+func (p *Poller) Settled() bool { return p.settled.Load() }
 
 // Run polls immediately, then every Interval, until ctx is cancelled. A failed
 // poll changes nothing (A6) and is retried at the next tick.
@@ -70,6 +80,11 @@ func (p *Poller) Run(ctx context.Context) {
 
 // Poll fetches the signed manifest once and offers it to the State.
 func (p *Poller) Poll(ctx context.Context) (err error) {
+	defer func() {
+		if p.cfg.State.Current() != nil || errors.Is(err, errNoManifest) || errors.Is(err, operatorauth.ErrNoPublishedKeys) {
+			p.settled.Store(true)
+		}
+	}()
 	if t := p.cfg.Transports; t != nil {
 		if err := t.dropMeshPools(); err != nil {
 			return fmt.Errorf("mesh CAs: %w", err)

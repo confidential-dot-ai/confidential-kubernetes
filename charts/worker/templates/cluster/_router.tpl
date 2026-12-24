@@ -27,6 +27,21 @@
 {{- if or .Values.router.rollingUpdate .Values.router.nodePorts }}true{{ end -}}
 {{- end -}}
 
+{{/* router.replicas; each of several holds a worker's host ports, so neither a
+     surge pod nor the pods of router.nodePorts fit beside them. */}}
+{{- define "router.replicas" -}}
+{{- $replicas := int .Values.router.replicas -}}
+{{- if and (gt $replicas 1) (include "router.rollingUpdate" .) -}}
+{{- fail "router.replicas above 1 excludes router.rollingUpdate and router.nodePorts: its roll replaces one pod at a time" -}}
+{{- end -}}
+{{- $replicas -}}
+{{- end -}}
+
+{{/* "true" when several routers run. */}}
+{{- define "router.replicated" -}}
+{{- if gt (include "router.replicas" . | int) 1 }}true{{ end -}}
+{{- end -}}
+
 {{/* The router.nodePorts revision label, which the revision's Services select. */}}
 {{- define "router.revisionLabel" -}}
 confidential.ai/router-revision: {{ .Values.router.nodePorts.revision | quote }}
@@ -66,10 +81,16 @@ initContainers:
     "settingsMounts" (include "router.nodeConfigMount" . | fromYamlArray)
   ) }}
 containers:
-{{- if include "router.rollingUpdate" . }}
+{{- if or (include "router.rollingUpdate" .) (include "router.replicated" .) }}
   {{- /* Keep every request handler running while Service endpoints converge. */}}
   {{- $containers = $containers | fromYamlArray }}
   {{- range $containers }}
+  {{- /* A roll stops the next router once this one is Ready, so it must hold
+         the routes by then. */}}
+  {{- if and (eq .name "nginx") (include "router.replicated" $) }}
+  {{- $_ := set .readinessProbe.httpGet "path" "/readyz" }}
+  {{- $_ := set .readinessProbe "timeoutSeconds" 5 }}
+  {{- end }}
   {{- $_ := set . "lifecycle" (dict "preStop" (dict "sleep" (dict "seconds" (include "router.preStopSleepSeconds" $ | int)))) }}
   {{- end }}
   {{- toYaml $containers | nindent 2 }}

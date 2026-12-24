@@ -164,6 +164,11 @@
             }
           }
         },
+        "replicas": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 3
+        },
         "rollingUpdate": {
           "type": "boolean"
         }

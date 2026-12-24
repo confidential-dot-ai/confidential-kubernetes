@@ -206,7 +206,7 @@ type Config struct {
 	MeshIdentityCAFile   string
 	// ExpectedWorkload gates /readyz, attest-pq and attest-lb on the installed
 	// mesh identity leaf carrying a matched-workload stamp with this exact name.
-	// Empty keeps /readyz unconditionally 200 and permits an unstamped leaf.
+	// Empty leaves the identity out of /readyz and permits an unstamped leaf.
 	ExpectedWorkload string
 	// MeasuredPoliciesFile is the node's journal of allowlist policies
 	// extended into RTMR[3] (armtls.NodeJournal). Both bundles carry it,
@@ -215,6 +215,9 @@ type Config struct {
 	// Routes gates attested sessions, routes the tunnel and serves the route
 	// publication. Required.
 	Routes Router
+	// RoutesSettled holds /readyz at 503 until it reports true
+	// (routing.Poller.Settled). nil leaves readiness to the identity.
+	RoutesSettled func() bool
 	// Bindings records attest-lb handshakes; the routing listener must read
 	// the same store. Required.
 	Bindings *Bindings
@@ -1083,7 +1086,8 @@ func (s *Server) servingLeaf() (*x509.Certificate, servedLeaf, error) {
 // workload. So ingress never routes external traffic to a front door whose
 // committed identity is unusable or unnamed (initial deploy, or a post-foreign
 // renewal). Absent, malformed, or duplicate stamps fail closed. Without the
-// flag, today's always-ready behavior is kept.
+// flag the identity gates nothing. Either way a new router is not ready before
+// its first route fetch settles (Config.RoutesSettled).
 //
 // nginx proxies this endpoint from the public front door (location = /readyz),
 // so the 503 body carries a reason that is not configuration and the specifics
@@ -1111,12 +1115,15 @@ func (s *Server) readiness() (int, string) {
 }
 
 func (s *Server) computeReadiness() (int, string) {
-	if s.cfg.ExpectedWorkload == "" {
-		return http.StatusOK, ""
-	}
 	notReady := func(reason string, detail ...any) (int, string) {
 		s.log.Warn("readiness gate withholding traffic", append([]any{"reason", reason}, detail...)...)
 		return http.StatusServiceUnavailable, reason
+	}
+	if s.cfg.RoutesSettled != nil && !s.cfg.RoutesSettled() {
+		return notReady("route manifest not fetched yet")
+	}
+	if s.cfg.ExpectedWorkload == "" {
+		return http.StatusOK, ""
 	}
 	// Exactly the load attest-pq/attest-lb do: reading and parsing the leaf
 	// alone would report ready on a credential those endpoints refuse — an
