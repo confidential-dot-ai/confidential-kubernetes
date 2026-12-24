@@ -151,3 +151,35 @@ func TestChallengesAreBounded(t *testing.T) {
 		t.Fatalf("challenge within the bound = %d, want 404", status)
 	}
 }
+
+// TestChallengesNeedTheirPort: without --acme-challenge-port a replica asks
+// nobody.
+func TestChallengesNeedTheirPort(t *testing.T) {
+	n := newRelayNet()
+	r := newReplica(t, n, "203.0.113.1", noBackend(t))
+	r.awaitRefresh(t)
+	lookups := r.lookups.Load()
+	if status, _ := getChallenge(t, r.public.URL, testToken); status != http.StatusNotFound {
+		t.Fatalf("challenge without a challenge port = %d, want 404", status)
+	}
+	if got := r.lookups.Load(); got != lookups {
+		t.Fatal("a replica without a challenge port looked peers up")
+	}
+}
+
+func TestValidChallengeToken(t *testing.T) {
+	for token, want := range map[string]bool{
+		testToken:                                true,
+		"_-09azAZ":                               true,
+		strings.Repeat("a", maxChallengeToken):   true,
+		strings.Repeat("a", maxChallengeToken+1): false,
+		"":                                       false,
+		"a/b":                                    false,
+		"a=":                                     false,
+		"\na\n":                                  false,
+	} {
+		if got := validChallengeToken(token); got != want {
+			t.Errorf("validChallengeToken(%q) = %t, want %t", token, got, want)
+		}
+	}
+}
