@@ -168,7 +168,14 @@ func labelled(id, provider, key string) instance {
 
 const orphanUID = "22222222-2222-2222-2222-222222222222"
 
-func TestInstanceSweepDestroysOnlyARecordlessInstanceOfItsOwn(t *testing.T) {
+func sweepLogged(t *testing.T, r *Reconciler) (string, error) {
+	var lines strings.Builder
+	ctx := logr.NewContext(t.Context(), funcr.NewJSON(func(line string) { lines.WriteString(line + "\n") }, funcr.Options{}))
+	err := r.sweepInstances(ctx)
+	return lines.String(), err
+}
+
+func TestInstanceSweepReportsOnlyRecordlessCandidates(t *testing.T) {
 	const provider = "test-provider"
 	orphan := identityKey(provider, orphanUID)
 	live := identityKey(provider, string(fixturePod().UID))
@@ -177,7 +184,6 @@ func TestInstanceSweepDestroysOnlyARecordlessInstanceOfItsOwn(t *testing.T) {
 		in         instance
 		fresh      *instance
 		getErr     error
-		find       func(string) (*instance, error)
 		pod        func(*corev1.Pod)
 		prepare    func(*testing.T, *Reconciler)
 		candidates int
@@ -187,30 +193,28 @@ func TestInstanceSweepDestroysOnlyARecordlessInstanceOfItsOwn(t *testing.T) {
 		"terminating": {in: labelled("i-deleting", provider, live), candidates: 1, pod: func(p *corev1.Pod) {
 			p.DeletionTimestamp, p.Finalizers = new(metav1.Now()), []string{finalizer}
 		}},
-		"live Pod without record":      {in: labelled("i-live", provider, live), wantErr: "live Pod has no readable record"},
-		"live Pod with corrupt record": {in: labelled("i-corrupt", provider, live), prepare: writeRawRecord(live, "{"), wantErr: "live Pod has no readable record"},
-		"failed Pod list":              {in: labelled("i-held", provider, live), wantErr: "Pods unavailable", prepare: podListError(errors.New("Pods unavailable"))},
-		"incomplete Pod list":          {in: labelled("i-partial", provider, live), wantErr: "incomplete provider Pod list", prepare: podListError(nil)},
-		"no record":                    {in: listed, candidates: 1},
-		"missing launch":               {in: listed, candidates: 1, find: func(string) (*instance, error) { return nil, nil }, wantErr: "idempotency key"},
-		"different launch":             {in: listed, candidates: 1, find: func(string) (*instance, error) { return new(labelled("other", provider, orphan)), nil }, wantErr: "idempotency key"},
-		"lookup unavailable":           {in: listed, candidates: 1, find: func(string) (*instance, error) { return nil, errors.New("lookup failed") }, wantErr: "lookup failed"},
-		"gone since list":              {in: listed, getErr: errCloudNotFound},
-		"terminated since list":        {in: listed, fresh: &instance{ID: listed.ID, Labels: listed.Labels, Status: "terminated"}},
-		"changed ID":                   {in: listed, fresh: new(labelled("other", provider, orphan)), wantErr: "identity changed"},
-		"changed provider":             {in: listed, fresh: new(labelled(listed.ID, "other", orphan)), wantErr: "identity changed"},
-		"changed allocation":           {in: listed, fresh: new(labelled(listed.ID, provider, live)), wantErr: "identity changed"},
-		"failed refresh":               {in: listed, getErr: &cloudProblem{status: http.StatusNotFound}, wantErr: "HTTP 404"},
-		"another provider":             {in: labelled("i-other", "other-provider", orphan)},
-		"no allocation label":          {in: instance{ID: "i-bare", Status: "running", Labels: map[string]string{providerLabel: provider}}},
-		"malformed allocation":         {in: instance{ID: "i-odd", Status: "running", Labels: map[string]string{providerLabel: provider, allocationLabel: "../" + strings.Repeat("a", 37)}}},
-		"terminated":                   {in: instance{ID: "i-ended", Status: "terminated", Labels: labelled("", provider, orphan).Labels}},
-		"no identity":                  {in: labelled("", provider, orphan)},
-		"record naming no instance":    {in: labelled("i-unrecorded", provider, orphan), prepare: writeRecord},
-		"unreadable record":            {in: labelled("i-unreadable", provider, orphan), prepare: writeRawRecord(orphan, "{"), wantErr: "record is invalid"},
-		"failed record read":           {in: labelled("i-unread", provider, orphan), prepare: func(_ *testing.T, r *Reconciler) { failReads[*corev1.Secret](r, errors.New("unavailable")) }, wantErr: "unavailable"},
-		"bare 404 on the record read":  {in: labelled("i-proxied", provider, orphan), prepare: func(t *testing.T, r *Reconciler) { failReads[*corev1.Secret](r, bare404(t)) }, wantErr: "instance i-proxied"},
-		"record of another version":    {in: labelled("i-versioned", provider, orphan), prepare: writeRawRecord(orphan, `{"version":2}`), wantErr: "record version"},
+		"live Pod without record":         {in: labelled("i-live", provider, live), wantErr: "live Pod has no readable record"},
+		"live Pod with corrupt record":    {in: labelled("i-corrupt", provider, live), prepare: writeRawRecord(live, "{"), wantErr: "live Pod has no readable record"},
+		"failed Pod list":                 {in: labelled("i-held", provider, live), wantErr: "Pods unavailable", prepare: podListError(errors.New("Pods unavailable"))},
+		"incomplete Pod list":             {in: labelled("i-partial", provider, live), wantErr: "incomplete provider Pod list", prepare: podListError(nil)},
+		"no record":                       {in: listed, candidates: 1},
+		"live Pod and VM gone since list": {in: labelled("i-stale", provider, live), getErr: errCloudNotFound},
+		"gone since list":                 {in: listed, getErr: errCloudNotFound},
+		"terminated since list":           {in: listed, fresh: &instance{ID: listed.ID, Labels: listed.Labels, Status: "terminated"}},
+		"changed ID":                      {in: listed, fresh: new(labelled("other", provider, orphan)), wantErr: "identity changed"},
+		"changed provider":                {in: listed, fresh: new(labelled(listed.ID, "other", orphan)), wantErr: "identity changed"},
+		"changed allocation":              {in: listed, fresh: new(labelled(listed.ID, provider, live)), wantErr: "identity changed"},
+		"failed refresh":                  {in: listed, getErr: &cloudProblem{status: http.StatusNotFound}, wantErr: "HTTP 404"},
+		"another provider":                {in: labelled("i-other", "other-provider", orphan)},
+		"no allocation label":             {in: instance{ID: "i-bare", Status: "running", Labels: map[string]string{providerLabel: provider}}},
+		"malformed allocation":            {in: instance{ID: "i-odd", Status: "running", Labels: map[string]string{providerLabel: provider, allocationLabel: "../" + strings.Repeat("a", 37)}}},
+		"terminated":                      {in: instance{ID: "i-ended", Status: "terminated", Labels: labelled("", provider, orphan).Labels}},
+		"no identity":                     {in: labelled("", provider, orphan)},
+		"record naming no instance":       {in: labelled("i-unrecorded", provider, orphan), prepare: writeRecord},
+		"unreadable record":               {in: labelled("i-unreadable", provider, orphan), prepare: writeRawRecord(orphan, "{"), wantErr: "record is invalid"},
+		"failed record read":              {in: labelled("i-unread", provider, orphan), prepare: func(_ *testing.T, r *Reconciler) { failReads[*corev1.Secret](r, errors.New("unavailable")) }, wantErr: "unavailable"},
+		"bare 404 on the record read":     {in: labelled("i-proxied", provider, orphan), prepare: func(t *testing.T, r *Reconciler) { failReads[*corev1.Secret](r, bare404(t)) }, wantErr: "instance i-proxied"},
+		"record of another version":       {in: labelled("i-versioned", provider, orphan), prepare: writeRawRecord(orphan, `{"version":2}`), wantErr: "record version"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			pod := fixturePod()
@@ -218,34 +222,23 @@ func TestInstanceSweepDestroysOnlyARecordlessInstanceOfItsOwn(t *testing.T) {
 				tc.pod(pod)
 			}
 			r, cloud := fixtureReconciler(t, pod)
-			cloud.snapshot, cloud.in, cloud.find = []instance{tc.in}, &tc.in, tc.find
+			cloud.snapshot, cloud.in = []instance{tc.in}, &tc.in
 			if tc.fresh != nil || tc.getErr != nil {
 				cloud.get = func(string) (*instance, error) { return tc.fresh, tc.getErr }
 			}
 			if tc.prepare != nil {
 				tc.prepare(t, r)
 			}
-			for i := range 3 { // Observe once, then try deletion twice.
-				var lines strings.Builder
-				ctx := logr.NewContext(t.Context(), funcr.NewJSON(func(line string) { lines.WriteString(line) }, funcr.Options{}))
-				want, deletes := tc.wantErr, tc.candidates*i
-				if tc.find != nil {
-					deletes = 0
-					if i == 0 {
-						want = ""
-					}
-				}
-				if err := r.sweepInstances(ctx); (err == nil) != (want == "") || (err != nil && !strings.Contains(err.Error(), want)) {
-					t.Fatalf("sweep %d: got %v, want %q", i, err, want)
-				}
-				summary := fmt.Sprintf(`"candidates":%d,`, tc.candidates)
-				if strings.Count(lines.String(), "Pod CVM orphan candidate") != tc.candidates || (want == "" || tc.candidates != 0) && !strings.Contains(lines.String(), summary) {
-					t.Fatalf("sweep %d: want %d candidates, got %s", i, tc.candidates, lines.String())
-				}
-				if cloud.listed != provider || cloud.createCalls != 0 || cloud.deleteCalls != deletes || (cloud.deleteCalls > 0 && cloud.lastDeleted != tc.in.ID) {
-					t.Fatalf("sweep %d: listed %q, created %d, deleted %q %d times", i, cloud.listed, cloud.createCalls, cloud.lastDeleted, cloud.deleteCalls)
-				}
-				r.cfg.DeleteOrphans = true
+			lines, err := sweepLogged(t, r)
+			if (err == nil) != (tc.wantErr == "") || err != nil && !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("got %v, want %q", err, tc.wantErr)
+			}
+			summary := fmt.Sprintf(`"candidates":%d`, tc.candidates)
+			if strings.Count(lines, "Pod CVM orphan candidate") != tc.candidates || err == nil && !strings.Contains(lines, summary) {
+				t.Fatalf("want %d candidates, got %s", tc.candidates, lines)
+			}
+			if cloud.listed != provider || cloud.createCalls != 0 || cloud.deleteCalls != 0 {
+				t.Fatalf("listed %q, created %d, deleted %d", cloud.listed, cloud.createCalls, cloud.deleteCalls)
 			}
 		})
 	}
@@ -275,69 +268,65 @@ func writeRawRecord(key, state string) func(*testing.T, *Reconciler) {
 	}
 }
 
-func TestInstanceSweepReservesOnlyTheDeletingKey(t *testing.T) {
-	pod, other := fixturePod(), fixturePod()
-	other.Name, other.UID = "other", "other"
-	r, cloud := fixtureReconciler(t, other)
-	r.cfg.DeleteOrphans = true
-	unreadable := identityKey(r.cfg.ProviderID, "unreadable")
-	writeRawRecord(unreadable, "{")(t, r)
-	orphan := labelled("lost", r.cfg.ProviderID, identityKey(r.cfg.ProviderID, string(pod.UID)))
-	next := labelled("next", r.cfg.ProviderID, identityKey(r.cfg.ProviderID, "gone"))
-	cloud.snapshot = []instance{labelled("held", r.cfg.ProviderID, unreadable), orphan, next}
-	current := map[string]*instance{orphan.ID: &orphan, next.ID: &next}
-	cloud.get = func(id string) (*instance, error) { return current[id], nil }
-	launches := map[string]*instance{identityKey(r.cfg.ProviderID, string(pod.UID)): &orphan, identityKey(r.cfg.ProviderID, "gone"): &next}
-	cloud.find = func(key string) (*instance, error) { return launches[key], nil }
-	failed := errors.New("delete failed")
-	cloud.onDelete = func(id string) error {
-		if id == "lost" {
-			if err := r.client.Create(t.Context(), pod); err != nil {
-				t.Fatal(err)
-			}
-			if !r.mu.TryLock() {
-				t.Fatal("Cloud delete holds the reconcile lock")
-			}
-			r.mu.Unlock()
-			if reconcileResult(t, r, pod).RequeueAfter == 0 || cloud.createCalls != 0 {
-				t.Fatal("the reserved Pod did not wait")
-			}
-			reconcileResult(t, r, other)
-			return failed
-		}
-		return nil
+func TestInstanceSweepReportsAcrossClustersWithoutDeleting(t *testing.T) {
+	pod := fixturePod()
+	owner, cloud := fixtureReconciler(t, pod)
+	runToRunning(t, owner, pod)
+	rec := getRecord(t, owner, pod)
+	if rec.InstanceID == "" || rec.InstanceID != cloud.in.ID {
+		t.Fatal("expected a recorded instance in the first cluster")
 	}
-	if err := r.sweepInstances(t.Context()); !errors.Is(err, failed) || cloud.createCalls != 1 || cloud.deleteCalls != 2 || r.sweeping != "" {
-		t.Fatalf("sweep %v, creates %d, deletes %d, reserved %q", err, cloud.createCalls, cloud.deleteCalls, r.sweeping)
+
+	other := fixturePod()
+	other.UID = "other-uid"
+	r, _ := fixtureReconciler(t, other)
+	r.cfg.ClusterID = "second-cluster"
+	r.cfg.ProviderID = owner.cfg.ProviderID
+	// An obsolete configuration key must not turn a report into a delete.
+	if err := decode([]byte(`{"deleteOrphanInstances":true}`), r.cfg); err != nil {
+		t.Fatal(err)
+	}
+	r.cloud = cloud
+	cloud.snapshot = []instance{*cloud.in}
+	lines, err := sweepLogged(t, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(lines, "Pod CVM orphan candidate") || !strings.Contains(lines, rec.InstanceID) ||
+		!strings.Contains(lines, rec.Key) || !strings.Contains(lines, r.cfg.Namespace) || cloud.deleteCalls != 0 {
+		t.Fatalf("report %s, deletes %d", lines, cloud.deleteCalls)
 	}
 }
 
-func TestInstanceSweepReadsTheRecordAgainUnderTheLock(t *testing.T) {
+func TestInstanceSweepRechecksTheRecordAfterCloudRefresh(t *testing.T) {
 	r, cloud := fixtureReconciler(t, fixturePod())
-	r.cfg.DeleteOrphans = true
-	cloud.snapshot = []instance{labelled("i-late", r.cfg.ProviderID, identityKey(r.cfg.ProviderID, orphanUID))}
-	cloud.in = &cloud.snapshot[0]
-	writeRecord(t, r)
-	get, reads := missTheFirstRecordRead(), 0
-	r.client = interceptor.NewClient(r.client.(client.WithWatch), interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, k client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-		free := r.mu.TryLock()
-		if free {
-			r.mu.Unlock()
-		}
-		if free != (reads == 0) {
-			t.Fatalf("record read %d: unlocked=%t", reads+1, free)
-		}
-		reads++
-		return get(ctx, c, k, obj, opts...)
-	}})
-	if err := r.sweepInstances(t.Context()); err != nil || reads != 2 || cloud.deleteCalls != 0 {
-		t.Fatalf("error %v, record reads %d, deleted %v", err, reads, cloud.deleteCalls)
+	in := labelled("i-late", r.cfg.ProviderID, identityKey(r.cfg.ProviderID, orphanUID))
+	cloud.get = func(string) (*instance, error) {
+		writeRecord(t, r)
+		return &in, nil
+	}
+	if reported, err := r.sweepInstance(t.Context(), &in, nil); err != nil || reported {
+		t.Fatalf("record appeared during refresh: reported=%t, error=%v", reported, err)
+	}
+}
+
+func TestInstanceSweepReportsCandidatesAfterAnUnreadableRecord(t *testing.T) {
+	r, cloud := fixtureReconciler(t, fixturePod())
+	bad := identityKey(r.cfg.ProviderID, "unreadable")
+	writeRawRecord(bad, "{")(t, r)
+	next := labelled("next", r.cfg.ProviderID, identityKey(r.cfg.ProviderID, orphanUID))
+	cloud.snapshot, cloud.in = []instance{labelled("held", r.cfg.ProviderID, bad), next}, &next
+	lines, err := sweepLogged(t, r)
+	if err == nil || !strings.Contains(err.Error(), "instance held") {
+		t.Fatalf("want the unreadable record error for instance held, got %v", err)
+	}
+	if !strings.Contains(lines, `"instance":"next"`) || !strings.Contains(lines, `"candidates":1`) || cloud.deleteCalls != 0 {
+		t.Fatalf("sweep %v, log %s, deletes %d", err, lines, cloud.deleteCalls)
 	}
 }
 
 func TestInstanceSweepWaitsForTheProvidersNode(t *testing.T) {
 	r, cloud := fixtureReconciler(t, fixturePod())
-	r.cfg.DeleteOrphans = true
 	r.ownsNode = (&virtualNode{}).checkOwnership
 	if err := r.sweepInstances(t.Context()); !errors.Is(err, errNodeRegistrationPending) || cloud.listed != "" {
 		t.Fatalf("before registration: %v", err)
@@ -346,7 +335,7 @@ func TestInstanceSweepWaitsForTheProvidersNode(t *testing.T) {
 	r.ownsNode = func(context.Context) error { return nil }
 	cloud.snapshot = []instance{labelled("i-orphan", r.cfg.ProviderID, identityKey(r.cfg.ProviderID, "gone"))}
 	cloud.in = &cloud.snapshot[0]
-	cloud.find = func(string) (*instance, error) {
+	cloud.get = func(string) (*instance, error) {
 		r.ownsNode = func(context.Context) error { return lost }
 		return cloud.in, nil
 	}

@@ -23,6 +23,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/manager"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/podstatus"
@@ -58,6 +59,18 @@ func TestGuestReaderRefusesUnattestedStatusAndRemovesTrustFiles(t *testing.T) {
 	}
 }
 
+type sweepManager struct {
+	manager.Manager
+	workers map[time.Duration]bool
+}
+
+func (m *sweepManager) Add(r manager.Runnable) error {
+	if w, ok := r.(*orphanWorker); ok {
+		m.workers[w.interval] = w.NeedLeaderElection()
+	}
+	return m.Manager.Add(r)
+}
+
 func TestSetupRegistersWithoutNetworkEffectsBeforeLeadership(t *testing.T) {
 	t.Parallel()
 	cfg := fixtureConfig(t)
@@ -91,8 +104,12 @@ func TestSetupRegistersWithoutNetworkEffectsBeforeLeadership(t *testing.T) {
 			t.Fatal("provider registered without loaded trust")
 		}
 	}
-	if err := Setup(mgr, cfg); err != nil {
+	registered := &sweepManager{Manager: mgr, workers: make(map[time.Duration]bool)}
+	if err := Setup(registered, cfg); err != nil {
 		t.Fatal(err)
+	}
+	if !registered.workers[pollInterval] || !registered.workers[time.Minute] {
+		t.Fatalf("want independent leader-only cleanup and reporting workers, got %v", registered.workers)
 	}
 	if requests.Load() != 0 {
 		t.Fatal("registration contacted Kubernetes or Cloud before manager leadership")

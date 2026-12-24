@@ -83,8 +83,6 @@ type fakeCloud struct {
 	create      func(string, createRequest) (*instance, error)
 	find        func(string) (*instance, error)
 	snapshot    []instance
-	onDelete    func(string) error
-	lastDeleted string
 	listed      string
 	get         func(string) (*instance, error)
 	ping        func() error
@@ -119,10 +117,6 @@ func (f *fakeCloud) Get(_ context.Context, id string) (*instance, error) {
 }
 func (f *fakeCloud) Delete(_ context.Context, id string) error {
 	f.deleteCalls++
-	f.lastDeleted = id
-	if f.onDelete != nil {
-		return f.onDelete(id)
-	}
 	if f.in == nil || f.in.ID != id {
 		return nil // as cloudClient.Delete answers an instance already gone
 	}

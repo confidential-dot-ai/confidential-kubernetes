@@ -68,10 +68,11 @@ func Setup(mgr manager.Manager, cfg *Config) error {
 	if err := mgr.Add(n); err != nil {
 		return err
 	}
-	if err := mgr.Add(&orphanWorker{reconciler: r}); err != nil {
+	// A slow Cloud inventory must not delay cleanup of saved records.
+	if err := mgr.Add(&orphanWorker{sweep: r.sweep, interval: pollInterval, failure: "Pod CVM orphan recovery failed"}); err != nil {
 		return err
 	}
-	return nil
+	return mgr.Add(&orphanWorker{sweep: r.sweepInstances, interval: time.Minute, failure: "Pod CVM instance sweep failed"})
 }
 
 type virtualNode struct {
@@ -225,29 +226,25 @@ func ensureOwnedNode(ctx context.Context, api coreclient.NodeInterface, want *co
 	return nil
 }
 
-type orphanWorker struct{ reconciler *Reconciler }
+type orphanWorker struct {
+	sweep    func(context.Context) error
+	interval time.Duration
+	failure  string
+}
 
 func (*orphanWorker) NeedLeaderElection() bool { return true }
 func (w *orphanWorker) Start(ctx context.Context) error {
-	var listed time.Time
 	for {
-		if err := w.reconciler.sweep(ctx); err != nil {
-			ctrl.LoggerFrom(ctx).Error(err, "Pod CVM orphan recovery failed")
-		}
-		if time.Since(listed) >= time.Minute {
-			start := time.Now()
-			err := w.reconciler.sweepInstances(ctx)
-			if !errors.Is(err, errNodeRegistrationPending) {
-				listed = start
-				if err != nil {
-					ctrl.LoggerFrom(ctx).Error(err, "Pod CVM instance sweep failed")
-				}
-			}
+		delay := w.interval
+		if err := w.sweep(ctx); errors.Is(err, errNodeRegistrationPending) {
+			delay = pollInterval
+		} else if err != nil {
+			ctrl.LoggerFrom(ctx).Error(err, w.failure)
 		}
 		select {
 		case <-ctx.Done():
 			return nil
-		case <-time.After(pollInterval):
+		case <-time.After(delay):
 		}
 	}
 }

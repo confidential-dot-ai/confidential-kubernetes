@@ -38,7 +38,7 @@ const (
 )
 
 // Reconciler owns a single provider's immutable Pod-to-instance records.
-// The instance sweep reserves one key while deleting outside the mutex.
+// One leader and one mutex serialize normal and orphan paths around side effects.
 type Reconciler struct {
 	client     client.Client
 	cfg        *Config
@@ -48,7 +48,6 @@ type Reconciler struct {
 	now        func() time.Time
 	ownsNode   func(context.Context) error
 	recorder   events.EventRecorder
-	sweeping   string // record key reserved by the single instance sweep, under mu
 	// jitter returns a random duration in [0, n); nil adds none.
 	jitter    func(n time.Duration) time.Duration
 	mu        sync.Mutex
@@ -97,9 +96,6 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 	if pod.Spec.NodeName != r.cfg.NodeName {
 		return ctrl.Result{}, nil
-	}
-	if r.sweeping != "" && r.sweeping == identityKey(r.cfg.ProviderID, string(pod.UID)) {
-		return ctrl.Result{RequeueAfter: pollInterval}, nil
 	}
 	// Deletion comes first: a pod whose opt-in was removed past admission
 	// still owns an instance, and only deletePod destroys it and releases

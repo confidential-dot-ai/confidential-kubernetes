@@ -38,9 +38,9 @@ changes from the commit history between their tags.
   ([docs/pod-cvm-provider.md](docs/pod-cvm-provider.md)). An operator
   configured with an `http` `cloudURL` fails to start
   ([docs/upgrade.md](docs/upgrade.md#the-pod-cvm-provider-needs-an-https-cloud-url)).
-- The Pod CVM provider reports unrecorded orphan candidates by default.
-  Before upgrading or enabling `deleteOrphanInstances`,
-  [check ownership](docs/upgrade.md#pod-cvm-instance-ownership).
+- The Pod CVM provider reports possible orphan instances without deleting them.
+  [Check ownership across clusters](docs/upgrade.md#pod-cvm-instance-ownership)
+  before removing an instance manually.
 
 ### Fixed
 - After a plugin restart, which a containerd restart causes, the node's

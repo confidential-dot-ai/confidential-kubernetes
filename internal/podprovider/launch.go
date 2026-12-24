@@ -26,7 +26,7 @@ const (
 	allocationBytes = 20
 )
 
-var allocationValue = regexp.MustCompile(fmt.Sprintf("^[0-9a-f]{%d}$", 2*allocationBytes))
+var allocationValue = regexp.MustCompile(fmt.Sprintf("^[0-9a-f]{%d}$", hex.EncodedLen(allocationBytes)))
 
 func identityKey(provider, uid string) string {
 	sum := sha256.Sum256([]byte(provider + "\x00" + uid))

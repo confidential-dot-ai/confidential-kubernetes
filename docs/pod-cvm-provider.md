@@ -5,10 +5,10 @@ Pod on a virtual node. The operator then launches one Cloud CVM for that Pod
 UID from a generic launch document that names no pod, verifies that the guest
 has run no containers, delivers the pod through one authenticated assignment,
 and projects verified guest status back to Kubernetes. With a record, the provider
-terminates the CVM before releasing the finalizer. Without one the CVM can outlive
-the finalizer, or an enabled [deletion sweep](#recovery-and-teardown) can delete it as soon
-as Pod deletion starts, regardless of `maxDeletionGraceSeconds`. A recorded running Pod's CVM
-is terminated once the deletion's grace period has passed, or after
+terminates the CVM before releasing the finalizer. Without a record, the CVM can
+outlive the finalizer. See [Recovery and teardown](#recovery-and-teardown).
+For a running Pod with a record, the provider terminates the CVM at the end
+of the deletion grace period, or after
 `maxDeletionGraceSeconds` if that is shorter, so a delete with the default
 grace period keeps the CVM for up to 30 seconds; `--grace-period=0 --force`
 terminates it at once, and so does deleting a Pod its CVM has not received
@@ -25,7 +25,8 @@ one second. Slow checks and full slots use a three to five second retry.
 An earlier verification deadline ends grace with `GuestVerificationTimedOut`
 unless a check completed before that deadline showed the Pod had ended.
 If Kubernetes rejects the terminal status as invalid or too large, the provider
-can report `InstanceDestroyed` after confirming destruction.
+can report `InstanceDestroyed` after confirming destruction. Without a record,
+neither that status nor finalizer removal confirms termination. Check Cloud directly.
 The provider starts cleanup early if the guest reports success or failure or
 Cloud reports the instance ended, restarted or gone. If another launch owns
 the instance, the Pod fails with `InstanceIdentityMismatch` and stays held.
@@ -63,7 +64,6 @@ and size placeholders with compatible Cloud values:
   "providerID": "<cluster>-<provider>",
   "nodeName": "<provider>-node",
   "namespace": "c8s-system",
-  "deleteOrphanInstances": false,
   "cloudURL": "https://api.cloud.confidential.ai",
   "cloudTokenFile": "cloud-token",
   "image": "c8s-pod@V2_COMPATIBLE_CATALOG_VERSION",
@@ -91,7 +91,7 @@ characters, letters, digits, `-`, `_` and `.`, starting and ending with a letter
 or digit. It names this provider's records, its Node and its Cloud instances,
 and the provider refuses to start without a valid one.
 Replace `<cluster>` and `<provider>` to give each provider a unique `nodeName` in its cluster and a unique `providerID` across the Cloud account.
-Reusing an ID can delete another provider's live CVMs. [Drain before changing ownership](upgrade.md#pod-cvm-instance-ownership).
+If providers share an ID, each can report the other's live CVMs as orphan candidates. [Drain before changing ownership](upgrade.md#pod-cvm-instance-ownership).
 
 `cloudURL` is the Cloud API base URL the provider sends its bearer token to. It
 must be an `https` URL with a host and no user info, query or fragment; the
@@ -403,12 +403,12 @@ or provide Kubernetes cluster DNS/Service networking inside the guest.
 Before each Cloud creation, the operator saves the exact signed request in a
 provider-owned Secret and holds the Pod with a finalizer. Retries use the same
 request and idempotency key, including after restart or an ambiguous create
-response. The record is retained until deletion is confirmed. An orphan sweep also handles
-force-deleted Pods and same-name Pods with a new UID. A Pod or record counts
+response. The provider keeps the record until it confirms deletion. It also checks
+saved records for force-deleted Pods and same-name Pods with a new UID. A Pod or record counts
 as gone only on the API server's own not-found answer; a 404 from something in
 front of it is a failed request and is retried. Likewise a Cloud 404 means the
-instance is gone only when it carries Cloud's `not_found` code. Do not manually remove provider
-records or finalizers except in the verified unreadable-record recovery below.
+instance is gone only when it carries Cloud's `not_found` code. Leave finalizers in place. Remove a record manually only during the
+unreadable-record recovery below.
 
 A create whose response was lost is resolved, however old, by replaying the
 exact saved request under its idempotency key: Cloud returns the instance it
@@ -417,20 +417,30 @@ outright, for example for lack of capacity, shows that nothing exists under the
 key, and the Pod is released without an instance. Cleanup therefore never waits
 on an unresolved create.
 
-After Node registration and about once a minute thereafter, the sweep checks nonterminated instances with `podcvm-provider=<providerID>` and a 40-digit lowercase hex `podcvm-uid`. A partial or failed Pod list stops it.
-A live opted-in Pod on this Node protects its instance. A missing or unreadable record produces `live Pod has no readable record` and excludes the instance from the count.
-For absent, opted-out or deleting Pods the sweep checks twice for a record, again under the reconcile lock, then rechecks the ID, labels and status in Cloud. Only the matching Pod waits.
-By default it logs candidates and their count. Follow the [ownership checks](upgrade.md#pod-cvm-instance-ownership) before enabling `deleteOrphanInstances`.
-Only this sweep uses the switch. Deletion requires Cloud to return the same instance ID for the original create key `podcvm-<podcvm-uid>`. A failed, empty or conflicting lookup leaves the candidate in place.
-Once verified, a terminating Pod's unrecorded CVM can be deleted on the first sweep regardless of grace or `maxDeletionGraceSeconds`.
+After Node registration, the provider checks Cloud about once a minute for
+nonterminated instances with `podcvm-provider=<providerID>` and a 40-digit
+lowercase hex `podcvm-uid`. A failed or partial Pod list stops the scan.
+For an instance without a local record, the provider rechecks its ID, labels
+and status in Cloud and reads the Secret again. A present or unreadable record
+excludes the instance. For a live opted-in Pod on this Node, a missing or
+unreadable record produces a `live Pod has no readable record` error instead
+of a candidate.
+
+The scan only reports candidates. Each `Pod CVM orphan candidate` log entry
+names the instance, expected record Secret and namespace. `Pod CVM instance sweep`
+gives the candidate count. Neither the labels nor the create key identify the
+owning cluster. Before any manual deletion, [check ownership across all clusters
+on the account](upgrade.md#pod-cvm-instance-ownership). Preserve the instance
+if ownership is uncertain.
 
 If a live Pod loses its record, stop the provider and preserve its instance. Normal reconciliation can recreate the record or attempt another launch.
 Restore the original Secret from a trusted backup. Check the original instance ID and verify guest status before continuing. The allocation key alone cannot recover the guest's serving key.
 
 An unreadable record blocks deletion. Stop the provider, preserve the Secret and try restoring a trusted backup.
-Only if restoration fails, independently verify the Pod UID, allocation and Cloud ownership. With the provider
-stopped, request Pod deletion, destroy the matching CVM and confirm it is gone. Only then remove the corrupt
-record and that Pod's `confidential.ai/pod-cvm` finalizer. If identity or a pending create is uncertain, leave both in place.
+If restoration fails, independently verify the Pod UID, allocation and Cloud ownership.
+Stop if identity or a pending create is uncertain. With the provider stopped, request Pod deletion
+and confirm that the same UID is terminating. Destroy the matching CVM and verify it is gone.
+Only then remove the corrupt Secret and restart the provider to finish Pod deletion.
 
 Existing records retain their original launch inputs when configuration changes.
 Records key on the provider ID and the Pod UID, not on the Cloud credential, so
