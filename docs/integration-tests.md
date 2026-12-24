@@ -17,7 +17,7 @@ included when its group holds no fork's and no bot's pull request.
 The Compose plugin that
 Integration and Integration (TEE) install is pinned by version and SHA-256 in
 `.github/scripts/install-compose.sh`, and the kubectl Integration (cluster)
-installs there in `.github/scripts/install-cluster-tools.sh`. Terms are defined
+installs in `.github/scripts/install-cluster-tools.sh`. Terms are defined
 in [glossary.md](glossary.md).
 
 Prerequisites:

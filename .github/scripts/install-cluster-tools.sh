@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # install-cluster-tools.sh: install what the cluster integration harness
 # needs and a runner's image lacks: kubectl, at the kind node's version and
-# pinned here by sha256, and PyYAML from the distribution. A hosted runner
-# brings both.
+# pinned here by sha256, and PyYAML from the distribution.
 set -euo pipefail
 version=v1.34.11
 sha256=8efbb9435132a190920eb65a47a8c1ecf755ad85ab57a600c9bedbab460bb7a8
