@@ -645,8 +645,10 @@ func TestMalformedBodiesAreRefused(t *testing.T) {
 			t.Errorf("POST %s with %.12q: %d, want %d", path, body, rec.Code, want)
 		}
 	}
-	bareDrop, _ := json.Marshal(Resolution{Cluster: "lane", Seq: 1, Drop: cdschain.Hash{7}})
-	post(ResolvePath, string(bareDrop), http.StatusUnprocessableEntity)
+	for _, keep := range []cdschain.Hash{{}, {1}} {
+		badMode, _ := json.Marshal(Resolution{Cluster: "lane", Seq: 1, Keep: keep, Drop: cdschain.Hash{7}, DropRefused: keep != (cdschain.Hash{})})
+		post(ResolvePath, string(badMode), http.StatusUnprocessableEntity)
+	}
 	for path, limit := range map[string]int{GenesisPath: cdschain.MaxEntryBytes, HandoffPath: 0, GossipPath: 64 << 10, EntriesPath: cdschain.MaxEntryBytes} {
 		post(path, "not json", http.StatusBadRequest)
 		post(path, `{"unknown": 1}`, http.StatusBadRequest)
@@ -1436,7 +1438,6 @@ func TestWritersCheckedOnEveryInstalledChain(t *testing.T) {
 	}
 }
 
-// Dropping the refused entry restores the set without a fork.
 func TestResolveDropsARefusedStoreEntry(t *testing.T) {
 	s := newSet(t, 3)
 	forbidden := newKey(t)
@@ -1455,15 +1456,16 @@ func TestResolveDropsARefusedStoreEntry(t *testing.T) {
 	for i := range 3 {
 		s.waitFor(fmt.Sprintf("slot %d to name the refused store entry", i), func() bool {
 			st := s.node(i).Status()
-			return st.StoreRefused != nil && *st.StoreRefused == want && st.StoreRefusedThrough == head.Seq+2 && st.Serving != ""
+			return st.StoreRefused != nil && *st.StoreRefused == want && st.StoreRefusedThrough == head.Seq+2 &&
+				st.Serving != "" && st.Fork == nil && st.Held != nil && st.Held.Hash == head.Hash
 		})
-		if st := s.node(i).Status(); st.Fork != nil || st.Held.Hash != head.Hash {
-			t.Fatalf("slot %d under the refused store head: %+v", i, st)
-		}
 	}
 	for i := range 3 {
-		if err := s.node(i).Resolve(want.Seq, cdschain.Hash{}, add.Hash()); err != nil {
-			t.Fatalf("slot %d refused the resolution: %v", i, err)
+		body, _ := json.Marshal(Resolution{Cluster: "lane", Slot: i, Seq: want.Seq, Drop: add.Hash(), DropRefused: true})
+		rec := httptest.NewRecorder()
+		s.node(i).handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, ResolvePath, bytes.NewReader(body)))
+		if rec.Code != http.StatusNoContent {
+			t.Fatalf("slot %d refused the resolution: %d %s", i, rec.Code, rec.Body)
 		}
 	}
 	for i := range 3 {

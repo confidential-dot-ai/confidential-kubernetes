@@ -292,15 +292,12 @@ func (l *liveReplica) startWithPolicy(t *testing.T, o *options) *cdschain.State 
 	return l.waitServing(t)
 }
 
-// forkedReplica is a replica that holds a policy entry and then halts on a
-// fork right above it: mine, which it answered done, against another
-// writer's entry on its store.
+// The replica confirmed mine before a competing store entry halted it.
 func forkedReplica(t *testing.T) (*liveReplica, *options, uint64, cdschain.Entry) {
 	return recoveryReplica(t, false)
 }
 
-// A rotation in the store either conflicts with a submitted entry or
-// violates the replica's operator key policy.
+// The store rotation either forks the chain or violates the operator key policy.
 func recoveryReplica(t *testing.T, refuse bool) (l *liveReplica, o *options, seq uint64, mine cdschain.Entry) {
 	t.Helper()
 	l = newLiveReplicaWithWriters(t, func(keys []*ecdsa.PublicKey) error {
@@ -430,12 +427,10 @@ func TestDropRetryRechecksTheSurvivingChain(t *testing.T) {
 	check(l, l.startWithPolicy(t, l.options()).Head, "adopted")
 }
 
-// A signed entry refused by the writer policy does not create a fork.
 func TestResolveDropsARefusedStoreEntry(t *testing.T) {
 	l, o, seq, refused := recoveryReplica(t, true)
-	ctx := context.Background()
 	for _, bound := range []uint64{0, seq - 1} {
-		if err := o.resolve(ctx, io.Discard, []string{l.url}, seq, cdschain.Hash{}, refused.Hash(), nil, bound, bound != 0, time.Second); err == nil || !strings.Contains(err.Error(), "--lost-head") {
+		if err := o.resolve(t.Context(), io.Discard, []string{l.url}, seq, cdschain.Hash{}, refused.Hash(), nil, bound, bound != 0, time.Second); err == nil || !strings.Contains(err.Error(), "--lost-head") {
 			t.Fatalf("bound %d: %v", bound, err)
 		}
 	}
@@ -450,7 +445,7 @@ func TestResolveDropsARefusedStoreEntry(t *testing.T) {
 	cmd := newResolveCmd(o)
 	cmd.SetOut(&out)
 	cmd.SetArgs([]string{"--seq", strconv.FormatUint(seq, 10), "--drop", refused.Hash().String(), "--lost-head", strconv.FormatUint(seq+1, 10)})
-	if err := cmd.ExecuteContext(ctx); err != nil {
+	if err := cmd.ExecuteContext(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out.String(), "slot 0: resolved, dropping "+refused.Hash().String()) || !strings.Contains(out.String(), "warning: --lost-head") {
@@ -664,17 +659,23 @@ func TestDoneOnDropped(t *testing.T) {
 	o := &options{Options: taconn.Options{Insecure: true, Timeout: 5 * time.Second}}
 	onChain, other := entries[5].Hash(), cdschain.Hash{2}
 	done := func(seq uint64) cdschain.Head { return cdschain.Head{Seq: seq, Hash: entries[seq].Hash()} }
-	for _, head := range []cdschain.Head{done(5), done(7), {Seq: 7, Hash: other}} {
-		if err := o.checkDrop(t.Context(), []string{srv.URL}, []*haapi.Status{{Held: &head}}, 5, onChain); err == nil {
-			t.Fatalf("allowed drop under held head %+v", head)
+	for head, want := range map[cdschain.Head]string{done(5): "adopted", done(7): "adopted", {Seq: 5, Hash: other}: "cannot show", {Seq: 7, Hash: other}: "cannot show"} {
+		if err := o.checkDrop(t.Context(), []string{srv.URL}, []*haapi.Status{{Held: &head}}, 5, onChain); err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("held head %+v: %v, want %s", head, err, want)
 		}
 	}
 	alt, _ := testChain(t, 6)
-	peer := httptest.NewServer(&racedReplica{entries: alt})
-	defer peer.Close()
-	heads := []*haapi.Status{{Held: &cdschain.Head{Seq: 5, Hash: onChain}}, {Held: &cdschain.Head{Seq: 5, Hash: alt[5].Hash()}}}
-	if err := o.checkDrop(t.Context(), []string{srv.URL, peer.URL}, heads, 5, other); err == nil || !strings.Contains(err.Error(), "disagrees") {
-		t.Fatalf("divergent holders: %v", err)
+	for _, pair := range [][2][]cdschain.Entry{{entries, alt}, {entries, entries[:5]}, {entries[:5], entries}, {entries[:5], entries[:5]}, {entries, entries}} {
+		a, b := &racedReplica{entries: pair[0]}, &racedReplica{entries: pair[1]}
+		left, right := httptest.NewServer(a), httptest.NewServer(b)
+		defer left.Close()
+		defer right.Close()
+		heads := []*haapi.Status{{Held: new(a.head())}, {Held: new(b.head())}}
+		agree := *heads[0].Held == *heads[1].Held
+		err := o.checkDrop(t.Context(), []string{left.URL, right.URL}, heads, 5, other)
+		if (err == nil) != agree || err != nil && !strings.Contains(err.Error(), "disagrees") {
+			t.Fatalf("heads agree=%t: %v", agree, err)
+		}
 	}
 	forkOn := func(mine, theirs cdschain.Hash, d ...cdschain.Head) *haapi.Status {
 		return &haapi.Status{Held: &cdschain.Head{Seq: 7}, Fork: &haapi.Fork{Seq: 5, Mine: mine, Theirs: theirs}, Confirmed: d}
