@@ -32,19 +32,18 @@ Before step 1, check every provider on the Cloud account, including idle ones ac
 For each provider, export its kubectl context as `context`. Run with Bash 4.4+, curl, jq, awk and OpenSSL beside the trusted config and credential files. Use a local copy with a verified HTTPS endpoint for the same account if the old URL uses HTTP. You need account-wide visibility, provider Secret access and permission to list Pods across namespaces. Discard partial output on failure.
 
 ```bash
-set +x
-set -euo pipefail
+set +x -euo pipefail
 cfg() { jq -er "$1" config.json; }
 read -r provider ns node <<<"$(cfg '[.providerID,.namespace,.nodeName] | @tsv')"
 : "${provider:?}" "${ns:?}" "${node:?}"
 ca=$(cfg '.cloudCAFile // ""')
 token=$(jq -eRrs 'gsub("^\\s+|\\s+$"; "") | select(test("^\\S+$"))' "$(cfg .cloudTokenFile)")
-page=()
+page=() instances=()
 for ((i=0; i<1000; i++)); do
   result=$(printf 'Authorization: Bearer %s\n' "$token" |
     curl -qgfsSG --location --max-redirs 0 --proto '=https' --tlsv1.3 ${ca:+--cacert "$ca"} \
       -H @- -H 'Api-Version: 2026-10-15' "${page[@]}" "$(cfg '.cloudURL | sub("/+$"; "")')/v1/instances")
-  jq -r '.items[] | [.id,.labels["podcvm-provider"],.labels["podcvm-uid"]] | @tsv' <<<"$result"
+  instances+=("$(jq -r '.items[] | [.id,.labels["podcvm-provider"],.labels["podcvm-uid"]] | @tsv' <<<"$result")")
   next=$(jq -er '.nextPageToken // ""' <<<"$result")
   [[ -n "$next" ]] || break
   page=(--data-urlencode "pageToken=$next")
@@ -55,22 +54,23 @@ records=$(kube secrets -n "$ns" -l "confidential.ai/pod-cvm-provider=$provider" 
   jq -r --arg id "$provider" '.metadata.name as $name | (try (.data["state.json"] | @base64d | fromjson) catch null) as $r |
     if $r.version == 3 and $r.providerID == $id and $r.key == $name and ($r.uid | type == "string") and (($r.assignment != null) == ($r.servingKey != null))
     then [$name,$r.uid,($r.instanceID // "-")] | @tsv else error("invalid or unsupported record " + $name) end')
-printf '%s\n' "$records"
+printf '%s\n' "${instances[@]}" "$records"
 kube pods -A --field-selector "spec.nodeName=$node" |
   jq -r '.metadata | select(.annotations["confidential.ai/pod-cvm"]=="true") | [.uid,.namespace,.name,(.deletionTimestamp // "live")] | @tsv' |
   while read -r uid podns name state; do
     key=$(printf '%s\0%s' "$provider" "$uid" | openssl dgst -sha256 -r | cut -c1-40)
     printf '%s %s/%s %s %s\n' "$key" "$podns" "$name" "$uid" "$state"
     if [[ $state == live ]] && ! awk -v key="podcvm-$key" -v uid="$uid" '$1 == key && $2 == uid { ok=1 } END { exit !ok }' <<<"$records"; then
+      match=$(printf '%s\n' "${instances[@]}" | awk -F '\t' -v p="$provider" -v k="$key" '$2 FS $3 == p FS k {print "yes"}')
+      if [[ -z $match ]]; then echo "$podns/$name has no record, no instance"; continue; fi
       echo "Missing live Pod record $ns/podcvm-$key" >&2; exit 1
     fi
   done
 ```
 
-- **Verify ownership.** This lists the whole account. The sweep filters on `label=podcvm-provider=<providerID>`. Identify unrelated instances independently. For every Pod CVM, match `podcvm-provider` to one provider and `podcvm-uid` to its Pod and Secret `podcvm-<podcvm-uid>` (first 20 SHA-256 bytes in lowercase hex). Check the recorded instance ID. Confirm any apparent absence by Secret name in the provider namespace. A missing or wrong provider label hides the instance from that provider's sweep. It skips malformed allocations. Stop on errors, bad labels or uncertain ownership. Preserve live instances and [recover missing or unreadable records](pod-cvm-provider.md#recovery-and-teardown) first.
+- **Verify ownership.** This lists the whole account. The sweep filters on `label=podcvm-provider=<providerID>`. Identify unrelated instances independently. For every Pod CVM, match `podcvm-provider` to one provider and `podcvm-uid` to its Pod and Secret `podcvm-<podcvm-uid>` (first 20 SHA-256 bytes in lowercase hex). Check the recorded instance ID. Confirm any apparent absence by Secret name in the provider namespace. A missing or wrong provider label hides the instance from that provider's sweep. It skips malformed allocations. Stop on errors, bad labels or uncertain ownership. A Pod waiting for capacity can have neither record nor instance. Check its status and repeat the inventory after placement settles. If a live Pod has a matching instance, preserve it and [recover its missing or unreadable record](pod-cvm-provider.md#recovery-and-teardown) first.
 - **Drain before changing settings.** Drain records older than version 3 with the original provider. Stop placement and drain under the old settings before changing `providerID`, `nodeName`, `namespace`, `cloudURL` or account. Drain **all providers sharing an ID across clusters** before upgrading any. Wait for all instances and records to disappear, then assign unique IDs.
-- **Deploy at [step 5](#5-run-the-upgrade).** Leave `deleteOrphanInstances` off (default). Confirmed orphans may remain if no drain is required.
-- **After step 5**, repeat the inventory across clusters for every logged candidate. Only after excluding all live owners may you set `"deleteOrphanInstances": true` and restart the operator. Verify deletion in Cloud.
+- **Deploy at [step 5](#5-run-the-upgrade).** Leave `deleteOrphanInstances` off (default). Confirmed orphans may remain if no drain is required. After step 5, repeat the inventory across clusters for every logged candidate. Only after excluding all live owners may you set `"deleteOrphanInstances": true` and restart the operator. Verify deletion in Cloud.
 
 ## Flags that changed
 
