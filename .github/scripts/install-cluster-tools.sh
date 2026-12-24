@@ -7,7 +7,7 @@ version=v1.34.11
 sha256=8efbb9435132a190920eb65a47a8c1ecf755ad85ab57a600c9bedbab460bb7a8
 tmp=$(mktemp)
 trap 'rm -f "$tmp"' EXIT
-curl -fsSL --retry 3 -o "$tmp" "https://dl.k8s.io/release/$version/bin/linux/amd64/kubectl"
+curl -fsSL --connect-timeout 20 --max-time 300 --retry 3 --retry-all-errors -o "$tmp" "https://dl.k8s.io/release/$version/bin/linux/amd64/kubectl"
 echo "$sha256  $tmp" | sha256sum -c -
 sudo install "$tmp" /usr/local/bin/kubectl
 kubectl version --client
