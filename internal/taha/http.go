@@ -54,6 +54,10 @@ type Status struct {
 	ChainBytes   int64           `json:"chain_bytes"`
 	Build        string          `json:"build,omitempty"`
 	Serving      string          `json:"serving,omitempty"`
+
+	CanDrop             bool           `json:"can_drop"`
+	StoreRefused        *cdschain.Head `json:"store_refused,omitempty"`
+	StoreRefusedThrough uint64         `json:"store_refused_through,omitempty"` // last verified seq on the refused branch
 }
 
 // Resolution is an operator's settlement of a fork at one replica.
@@ -64,6 +68,9 @@ type Resolution struct {
 	Keep    cdschain.Hash `json:"keep"`
 	Drop    cdschain.Hash `json:"drop"`
 	Nonce   string        `json:"nonce"`
+
+	// Older replicas reject this field if swapped in after the status check.
+	DropRefused bool `json:"drop_refused,omitempty"`
 }
 
 // Authorizer checks an operator request's token for its exact body under keys.
@@ -81,6 +88,7 @@ func (r *Replica) Status() Status {
 		StoreError: r.storeErr,
 		Fork:       r.fork,
 	}
+	s.CanDrop, s.StoreRefused, s.StoreRefusedThrough = true, r.storeRefused, r.storeRefusedThrough
 	if err := r.refusalLocked(); err != nil {
 		s.Serving = err.Error()
 	} else {
@@ -189,7 +197,7 @@ func (r *Replica) Handler(authorize Authorizer) http.Handler {
 	mux.HandleFunc("POST "+ResolvePath, func(w http.ResponseWriter, req *http.Request) {
 		var res Resolution
 		if body, ok := r.operator(w, req, authorize, 4096); ok {
-			if err := cdschain.DecodeStrict(body, &res); err != nil || res.Cluster != r.cfg.Cluster || res.Slot != r.slot() {
+			if err := cdschain.DecodeStrict(body, &res); err != nil || res.Cluster != r.cfg.Cluster || res.Slot != r.slot() || res.DropRefused != (res.Keep == (cdschain.Hash{})) {
 				http.Error(w, "the resolution is not for this replica", http.StatusUnprocessableEntity)
 				return
 			}

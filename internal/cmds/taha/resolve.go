@@ -22,31 +22,48 @@ import (
 
 func newResolveCmd(o *options) *cobra.Command {
 	var seq uint64
-	var keep string
+	var keep, drop string
 	var assumeLost []int
 	var settle time.Duration
 	var lostHead uint64
 	cmd := &cobra.Command{
 		Use:   "resolve",
-		Short: "Settle a fork: keep one of the two entries the replicas hold at a seq",
+		Short: "Settle a fork, or drop a store entry the replicas refuse",
 		Long: `Read every replica's status (--endpoints), and send each an operator-signed
 request to keep --keep at --seq and drop the other entry. It refuses when a
 replica on the dropped side answered a write done at or after --seq, when
 the dropped entry is this CLI's acknowledged head, or when a replica does not
 answer; name a replica lost or restarted since the fork with --assume-lost.
 
+Before --drop, check every operator record, fence lost slots and resolve forks.
+All responders need can_drop. All their chains must lack the entry at --seq or
+agree on a survivor other than the refused entry. On retries, including --keep,
+repeat --lost-head once and --assume-lost for each still-missing fenced slot.
+
 Once the set serves again it writes the kept chain's allowlist again, as a
-policy entry above every head a replica held, so a node that pulled the
+policy entry above all held heads and verified refused tails, so a node that pulled the
 dropped branch's allowlist sees a newer version and fetches the kept one. A
 replica named by --assume-lost may have held a longer dropped branch than any
 replica that answers: --lost-head then names the highest seq it may have
 held. A replica still halted names the next seq to resolve.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			kept, err := cdschain.ParseHash(keep)
-			if err != nil {
-				return fmt.Errorf("--keep: %w", err)
+			if (keep == "") == (drop == "") {
+				return errors.New("pass one of --keep and --drop")
 			}
+			var kept, dropped cdschain.Hash
+			flag, value, target := "--keep", keep, &kept
+			if drop != "" {
+				flag, value, target = "--drop", drop, &dropped
+			}
+			hash, err := cdschain.ParseHash(value)
+			if err != nil {
+				return fmt.Errorf("%s: %w", flag, err)
+			}
+			if hash == (cdschain.Hash{}) {
+				return fmt.Errorf("%s: the zero hash names no entry", flag)
+			}
+			*target = hash
 			if len(o.endpoints) == 0 {
 				return errors.New("pass --endpoints: a resolution needs every replica of the set")
 			}
@@ -54,27 +71,31 @@ held. A replica still halted names the next seq to resolve.`,
 			if err != nil {
 				return err
 			}
-			return o.resolve(cmd.Context(), cmd.OutOrStdout(), urls, seq, kept, assumeLost, lostHead, cmd.Flags().Changed("lost-head"), settle)
+			return o.resolve(cmd.Context(), cmd.OutOrStdout(), urls, seq, kept, dropped, assumeLost, lostHead, cmd.Flags().Changed("lost-head"), settle)
 		},
 	}
 
-	cmd.Flags().Uint64Var(&seq, "seq", 0, "the seq of the fork")
+	cmd.Flags().Uint64Var(&seq, "seq", 0, "the seq of the fork or refused store entry")
 	cmd.Flags().StringVar(&keep, "keep", "", "the hash of the entry to keep at --seq")
-	cmd.Flags().IntSliceVar(&assumeLost, "assume-lost", nil, "slot of a replica lost or restarted since the fork (repeatable); what it answered done is not known")
+	cmd.Flags().StringVar(&drop, "drop", "", "instead of --keep: the hash of the store entry at --seq that the replicas refuse")
+	cmd.Flags().IntSliceVar(&assumeLost, "assume-lost", nil, "lost or restarted slot with unknown confirmations. Repeat for each missing slot on every attempt. This does not fence it")
 	cmd.Flags().DurationVar(&settle, "settle-timeout", 30*time.Second, "how long to wait for the set to serve again and take the allowlist refresh")
-	cmd.Flags().Uint64Var(&lostHead, "lost-head", 0, "with --assume-lost: the highest seq a lost replica may have held; the allowlist refresh is written above it")
+	cmd.Flags().Uint64Var(&lostHead, "lost-head", 0, "required with --assume-lost or --drop. Repeat on retries, covering verified refused tails and every seq possibly served")
 	_ = cmd.MarkFlagRequired("seq")
-	_ = cmd.MarkFlagRequired("keep")
 	return cmd
 }
 
-// resolve settles the fork at seq on the replicas at urls, keeping kept.
-func (o *options) resolve(ctx context.Context, out io.Writer, urls []string, seq uint64, kept cdschain.Hash, assumeLost []int, lostHead uint64, lostHeadSet bool, settle time.Duration) error {
+func (o *options) resolve(ctx context.Context, out io.Writer, urls []string, seq uint64, kept, dropped cdschain.Hash, assumeLost []int, lostHead uint64, lostHeadSet bool, settle time.Duration) error {
+	if kept == (cdschain.Hash{}) && (!lostHeadSet || lostHead < seq) {
+		return errors.New("--drop requires --lost-head at least as high as --seq")
+	}
 	statuses := o.statuses(ctx, urls)
-	cluster := ""
+	cluster, observed, refused := "", seq, uint64(0)
 	for _, s := range statuses {
 		if s != nil && s.Held != nil {
 			cluster = s.Held.Cluster
+			refused = max(refused, s.StoreRefusedThrough)
+			observed = max(observed, s.Held.Seq, refused)
 		}
 	}
 	if cluster == "" {
@@ -85,26 +106,24 @@ func (o *options) resolve(ctx context.Context, out io.Writer, urls []string, seq
 		return err
 	}
 	plan, err := o.plan(cluster)
-	switch {
-	case err != nil:
+	if err != nil {
 		return err
-	case plan != nil && plan.Seq == seq && plan.Keep == kept:
-		// A rerun: the first run may have cleared forks and cut chains, so
-		// the plan, not the statuses now, says what was dropped and held.
-		// Only an explicit higher lost-head bound can extend that plan;
-		// the current head may already include this resolve's refresh.
-		if lostHeadSet {
-			plan.Held = max(plan.Held, lostHead)
+	}
+	retry := plan != nil && plan.Seq == seq && plan.Keep == kept && (kept != (cdschain.Hash{}) || plan.Drop == dropped)
+	if retry {
+		// The current head may include this plan's own allowlist refresh.
+		held = max(plan.Held, lostHead, refused)
+	} else if plan != nil {
+		supersedingKeep := kept == (cdschain.Hash{}) && plan.Keep != (cdschain.Hash{})
+		if !haltedAt(statuses, seq) && !supersedingKeep {
+			path, _ := o.planPath(cluster)
+			return fmt.Errorf("the resolve of seq %d is not finished: run it again first, or remove %s to abandon it", plan.Seq, path)
 		}
-	case plan != nil && !haltedAt(statuses, seq):
-		path, _ := o.planPath(cluster)
-		return fmt.Errorf("the resolve of seq %d keeping %s is not finished: run it again first, or remove %s to abandon it", plan.Seq, plan.Keep, path)
-	default:
-		if plan != nil {
-			// The resolve of plan.Seq showed the fork at seq (afterResolve):
-			// this one takes over its allowlist refresh.
-			held = max(held, plan.Held)
-		}
+		held = max(held, plan.Held)
+	}
+	if retry && kept != (cdschain.Hash{}) {
+		plan.Held = held
+	} else {
 		rec, err := o.record(cluster)
 		if err != nil {
 			return err
@@ -113,12 +132,20 @@ func (o *options) resolve(ctx context.Context, out io.Writer, urls []string, seq
 		if err != nil {
 			return err
 		}
-		drop, err := planResolution(statuses, seq, kept, assumeLost, ackedAt)
+		drop := dropped
+		if kept != (cdschain.Hash{}) {
+			drop, err = planResolution(statuses, seq, kept, assumeLost, ackedAt)
+		} else if err = planDrop(statuses, seq, dropped, assumeLost, ackedAt, lostHead, retry); err == nil {
+			err = o.checkDrop(ctx, urls, statuses, seq, dropped)
+		}
 		if err != nil {
 			return err
 		}
 		if err := o.doneOnDropped(ctx, urls, statuses, seq, drop); err != nil {
 			return err
+		}
+		if kept == (cdschain.Hash{}) && len(assumeLost) == 0 && lostHead > observed {
+			fmt.Fprintln(out, "warning: --lost-head exceeds the reported heads. Each extra sequence costs a policy write")
 		}
 		plan = &resolvePlan{Seq: seq, Keep: kept, Drop: drop, Held: held}
 	}
@@ -134,6 +161,10 @@ func (o *options) resolve(ctx context.Context, out io.Writer, urls []string, seq
 		if err := o.operatorPost(ctx, urls[slot], haapi.ResolvePath, body); err != nil {
 			return fmt.Errorf("slot %d: %w; run the resolve again", slot, err)
 		}
+		if kept == (cdschain.Hash{}) {
+			fmt.Fprintf(out, "slot %d: resolved, dropping %s at seq %d\n", slot, plan.Drop, seq)
+			continue
+		}
 		fmt.Fprintf(out, "slot %d: resolved, keeping %s at seq %d\n", slot, kept, seq)
 	}
 	if err := o.afterResolve(ctx, urls, plan.Held, settle); err != nil {
@@ -148,8 +179,7 @@ type resolvePlan struct {
 	Seq  uint64        `json:"seq"`
 	Keep cdschain.Hash `json:"keep"`
 	Drop cdschain.Hash `json:"drop"`
-	// Held is the highest seq a replica held before the first run cut any
-	// chain (refreshAbove).
+	// Held covers held heads, verified refused tails and lost replicas.
 	Held uint64 `json:"held"`
 }
 
@@ -206,7 +236,7 @@ func (o *options) ackedAt(ctx context.Context, urls []string, statuses []*haapi.
 	}
 	at, err := o.entryAt(ctx, urls, statuses, seq, rec.Acknowledged)
 	if err != nil {
-		return at, fmt.Errorf("this CLI's acknowledged head: %w; it cannot tell whether --keep drops it", err)
+		return at, fmt.Errorf("this CLI's acknowledged head: %w; it cannot tell whether the resolution drops it", err)
 	}
 	return at, nil
 }
@@ -244,7 +274,8 @@ func (o *options) doneOnDropped(ctx context.Context, urls []string, statuses []*
 		if s == nil {
 			continue
 		}
-		for _, d := range s.Confirmed {
+		// Confirmations ascend on one chain and Resolve never cuts a confirmed prefix.
+		for _, d := range s.Confirmed[max(0, len(s.Confirmed)-1):] {
 			if d.Seq < seq {
 				continue
 			}
@@ -253,12 +284,45 @@ func (o *options) doneOnDropped(ctx context.Context, urls []string, statuses []*
 			if s.Fork != nil && s.Fork.Seq == seq {
 				at = s.Fork.Mine
 			} else if at, err = o.entryAt(ctx, urls, statuses, seq, d); err != nil {
-				return fmt.Errorf("slot %d answered a write done at seq %d: %w; it cannot tell whether --keep drops it", slot, d.Seq, err)
+				return fmt.Errorf("slot %d answered a write done at seq %d: %w; it cannot tell whether the resolution drops it", slot, d.Seq, err)
 			}
 			if at == drop {
-				return fmt.Errorf("slot %d answered a write done at seq %d on the branch --keep drops", slot, d.Seq)
+				return fmt.Errorf("slot %d answered a write done at seq %d on the branch the resolution drops", slot, d.Seq)
 			}
 		}
+	}
+	return nil
+}
+
+// ReadChain attempts a store refresh. Check every holder before posting to any slot.
+func (o *options) checkDrop(ctx context.Context, urls []string, statuses []*haapi.Status, seq uint64, drop cdschain.Hash) error {
+	var survivor *cdschain.Hash
+	for slot, s := range statuses {
+		if s == nil || s.Held == nil {
+			continue
+		}
+		client, err := o.client(ctx, urls[slot])
+		if err != nil {
+			return err
+		}
+		entries, err := haapi.ReadChain(ctx, client, urls[slot], seq)
+		if err != nil {
+			return fmt.Errorf("slot %d: %w", slot, err)
+		}
+		if s.Held.Seq >= seq && !linksUpTo(entries, seq, *s.Held) {
+			return fmt.Errorf("slot %d cannot show its held chain at seq %d", slot, seq)
+		}
+		var at cdschain.Hash // Zero means this replica has no entry at seq.
+		if len(entries) != 0 {
+			at = entries[0].Hash()
+		}
+		switch {
+		case at == drop:
+			return fmt.Errorf("slot %d adopted the refused entry at seq %d: stop and inspect it, use --keep only for a confirmed fork", slot, seq)
+		case survivor != nil && *survivor != at:
+			return fmt.Errorf("slot %d disagrees at seq %d: wait for agreement or resolve a reported fork with --keep", slot, seq)
+		}
+		survivor = &at
 	}
 	return nil
 }
@@ -278,10 +342,7 @@ func linksUpTo(entries []cdschain.Entry, seq uint64, head cdschain.Head) bool {
 	return true
 }
 
-// refreshAbove is the highest seq any replica may have held before the
-// resolve: an allowlist served at a version above it outranks every policy
-// entry of a dropped branch. A replica assumed lost did not say, so the
-// operator names it (lostHead).
+// The refreshed policy must outrank even a verified tail no respondent adopted.
 func refreshAbove(statuses []*haapi.Status, assumeLost []int, lostHead uint64, lostHeadSet bool) (uint64, error) {
 	if len(assumeLost) > 0 && !lostHeadSet {
 		return 0, errors.New("--assume-lost needs --lost-head: the highest seq a lost replica may have held, so the allowlist refresh outranks its branch")
@@ -289,7 +350,7 @@ func refreshAbove(statuses []*haapi.Status, assumeLost []int, lostHead uint64, l
 	held := lostHead
 	for _, s := range statuses {
 		if s != nil && s.Held != nil {
-			held = max(held, s.Held.Seq)
+			held = max(held, s.Held.Seq, s.StoreRefusedThrough)
 		}
 	}
 	return held, nil
@@ -411,6 +472,39 @@ func planResolution(statuses []*haapi.Status, seq uint64, keep cdschain.Hash, as
 	return drop, nil
 }
 
+// planDrop requires a matching refusal on the first attempt. A retry may
+// find the store repaired, but must repeat the safety checks.
+func planDrop(statuses []*haapi.Status, seq uint64, drop cdschain.Hash, assumeLost []int, ackedAt cdschain.Hash, lostHead uint64, retry bool) error {
+	reported := false
+	for slot, s := range statuses {
+		switch {
+		case s == nil && !slices.Contains(assumeLost, slot):
+			return fmt.Errorf("slot %d does not answer: a resolution needs every replica, or --assume-lost %d", slot, slot)
+		case s == nil:
+		case !s.CanDrop:
+			return fmt.Errorf("slot %d does not support --drop, upgrade first or follow the blocked-set recovery in docs/ta-ha.md", slot)
+		case s.Fork != nil:
+			return fmt.Errorf("slot %d is halted on a fork at seq %d: resolve it with --keep first", slot, s.Fork.Seq)
+		case s.StoreRefused == nil && s.StoreError != "":
+			return fmt.Errorf("slot %d cannot verify the store: %s", slot, s.StoreError)
+		case s.StoreRefused == nil:
+		case s.StoreRefused.Seq != seq || s.StoreRefused.Hash != drop:
+			return fmt.Errorf("slot %d refuses another store entry at seq %d: %s", slot, s.StoreRefused.Seq, s.StoreRefused.Hash)
+		case s.StoreRefusedThrough > lostHead:
+			return fmt.Errorf("slot %d verified entries through %d, raise --lost-head to cover them", slot, s.StoreRefusedThrough)
+		default:
+			reported = true
+		}
+	}
+	if !reported && !retry {
+		return fmt.Errorf("no replica refuses the store entry %s at seq %d", drop, seq)
+	}
+	if ackedAt == drop {
+		return fmt.Errorf("the dropped entry %s is on the chain of this CLI's acknowledged head", drop)
+	}
+	return nil
+}
+
 // haltedAt reports whether a replica is halted on a fork at seq.
 func haltedAt(statuses []*haapi.Status, seq uint64) bool {
 	return slices.ContainsFunc(statuses, func(s *haapi.Status) bool { return s != nil && s.Fork != nil && s.Fork.Seq == seq })
@@ -422,7 +516,7 @@ func resolutions(statuses []*haapi.Status, cluster string, seq uint64, keep, dro
 	out := map[int]haapi.Resolution{}
 	for slot, s := range statuses {
 		if s != nil && s.Held != nil {
-			out[slot] = haapi.Resolution{Cluster: cluster, Slot: slot, Seq: seq, Keep: keep, Drop: drop, Nonce: rand.Text()}
+			out[slot] = haapi.Resolution{Cluster: cluster, Slot: slot, Seq: seq, Keep: keep, Drop: drop, Nonce: rand.Text(), DropRefused: keep == (cdschain.Hash{})}
 		}
 	}
 	return out

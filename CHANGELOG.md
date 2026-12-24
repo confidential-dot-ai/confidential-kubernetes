@@ -13,6 +13,9 @@ changes from the commit history between their tags.
 - Workers can keep idle router connections to selected static workloads for
   up to 10 seconds with [`router.longKeepAliveWorkloads`](docs/launch-configuration.md#fields).
   Other backends keep the one-second default.
+- `c8s ta ha resolve --drop` recovers from a signed store entry that
+  replicas refuse under their operator key policy. See
+  [fork recovery](docs/ta-ha.md#fork-recovery) for the required bounds.
 - The pod CVM provider's optional `cloudCAFile` names the CA certificates it
   trusts for the Cloud API in place of the system roots
   ([docs/pod-cvm-provider.md](docs/pod-cvm-provider.md)).

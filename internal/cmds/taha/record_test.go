@@ -283,7 +283,7 @@ func blockedRecordDir(t *testing.T) string {
 func TestResolveStopsOnAnUnsavedRecord(t *testing.T) {
 	l, o, seq, mine := forkedReplica(t)
 	ctx := context.Background()
-	if err := o.resolve(ctx, io.Discard, []string{l.url}, seq, mine.Hash(), nil, 0, false, 10*time.Second); err != nil {
+	if err := o.resolve(ctx, io.Discard, []string{l.url}, seq, mine.Hash(), cdschain.Hash{}, nil, 0, false, 10*time.Second); err != nil {
 		t.Fatal(err)
 	}
 	held := l.waitServing(t).PolicySeq
@@ -339,7 +339,7 @@ func TestResolveRestoredCompletedPlanDoesNotRefreshAgain(t *testing.T) {
 		return fileutil.WriteAtomicDurable(target, data, mode)
 	}
 	run := func() error {
-		return o.resolve(context.Background(), io.Discard, []string{l.url}, seq, mine.Hash(), nil, 0, false, 10*time.Second)
+		return o.resolve(context.Background(), io.Discard, []string{l.url}, seq, mine.Hash(), cdschain.Hash{}, nil, 0, false, 10*time.Second)
 	}
 	if err := run(); err != nil {
 		t.Fatal(err)
@@ -361,27 +361,27 @@ func TestResolveRestoredCompletedPlanDoesNotRefreshAgain(t *testing.T) {
 }
 
 func TestResolveRetryRepairsAcknowledgementWithoutRefreshing(t *testing.T) {
-	for _, missingRecord := range []bool{false, true} {
-		name := "stale record"
-		if missingRecord {
-			name = "missing record"
-		}
+	for _, name := range []string{"stale record", "missing record", "refused entry"} {
 		t.Run(name, func(t *testing.T) {
-			l, o, seq, mine := forkedReplica(t)
+			l, o, seq, mine := recoveryReplica(t, name == "refused entry")
+			keep, drop, bound := mine.Hash(), cdschain.Hash{}, uint64(0)
+			if name == "refused entry" {
+				keep, drop, bound = drop, keep, seq+1
+			}
 			o.persist = func(path string, data []byte, mode os.FileMode) error {
-				if filepath.Ext(path) == ".json" {
+				if filepath.Ext(path) == ".json" && l.replica.State().Head.Seq > bound {
 					return failedPersist(path, data, mode)
 				}
 				return fileutil.WriteAtomicDurable(path, data, mode)
 			}
 			run := func() error {
-				return o.resolve(context.Background(), io.Discard, []string{l.url}, seq, mine.Hash(), nil, 0, false, 10*time.Second)
+				return o.resolve(context.Background(), io.Discard, []string{l.url}, seq, keep, drop, nil, bound, bound != 0, 10*time.Second)
 			}
 			if err := run(); !errors.Is(err, errRecordNotSaved) {
 				t.Fatalf("refresh with unsaved acknowledgement: %v", err)
 			}
 			head := l.waitServing(t).Head
-			if missingRecord {
+			if name == "missing record" {
 				path, err := o.recordPath("lane")
 				if err != nil {
 					t.Fatal(err)
