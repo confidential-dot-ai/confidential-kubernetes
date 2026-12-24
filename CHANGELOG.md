@@ -49,7 +49,8 @@ changes from the commit history between their tags.
 - The Pod CVM provider releases a deleted Pod's instance during the grace
   period once the guest reports completion or Cloud reports the instance
   has ended. Polling observes Cloud's retry delay even when another Pod
-  update arrives during the wait.
+  update arrives during the wait. Up to eight background checks can run
+  without blocking the reconciliation of other Pods.
 - The router tunnel no longer forwards sealed header names with an underscore
   to backends, so a client cannot pass `X-C8s_Exporter` to a backend that folds
   `_` into `-` ([docs/routes-evidence.md](docs/routes-evidence.md)).

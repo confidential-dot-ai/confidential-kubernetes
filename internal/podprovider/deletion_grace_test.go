@@ -10,6 +10,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -39,7 +40,7 @@ func TestDeletionLeavesTheInstanceUntilTheGracePeriodHasPassed(t *testing.T) {
 	runToRunning(t, r, pod)
 	end := deleteWithGraceLeft(t, r, pod, 30*time.Second)
 
-	res, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(pod)})
+	res, err := reconcileLooked(r, pod)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -323,7 +324,7 @@ func TestVerificationDeadlineEndsTheGracePeriod(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	res, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(pod)})
+	res, err := reconcileLooked(r, pod)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -467,13 +468,13 @@ func TestDeletionEndsTheWaitWhenTheInstanceEnded(t *testing.T) {
 	}
 }
 
-func TestDeletionSkipsGuestAfterSpecChange(t *testing.T) {
-	pod, r, _, guest := heldPod(t)
-	reads := guest.reads
+func TestDeletionRejectsGuestResultAfterSpecChange(t *testing.T) {
+	pod, r, cloud, _ := heldPod(t)
+	rec := getRecord(t, r, pod)
+	projection, _ := succeededGuest(t.Context(), rec, "")
 	pod.Spec.Containers[0].Image = "changed"
-	r.endedWhileHeld(t.Context(), pod, getRecord(t, r, pod), r.now(), time.Second)
-	if guest.reads != reads {
-		t.Fatal("read guest for a different spec")
+	if last, _, _ := r.endedWhileHeld(t.Context(), pod, rec, &heldLook{in: cloud.in, projection: projection}, r.now()); last != nil {
+		t.Fatal("accepted a guest result for a different spec")
 	}
 }
 
@@ -596,8 +597,10 @@ func TestDeletionDoesNotWaitAgainWhenTheWaitEndedDuringALook(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			at := end.Add(-30 * time.Second)
+			r.now = func() time.Time { return at }
 			r.guest = func(context.Context, *record, string) (podstatus.PodProjection, error) {
-				r.now = func() time.Time { return end }
+				at = end
 				return podstatus.PodProjection{}, errors.New("no answer in time")
 			}
 			if res := reconcileResult(t, r, pod); cloud.deleteCalls != 1 {
@@ -671,12 +674,11 @@ func TestDeletionReportsADeadlineThatPassedDuringALook(t *testing.T) {
 	if err := r.save(context.Background(), rec, secret); err != nil {
 		t.Fatal(err)
 	}
+	at := end.Add(-30 * time.Second)
+	r.now = func() time.Time { return at }
 	r.guest = func(_ context.Context, rec *record, _ string) (podstatus.PodProjection, error) {
-		r.now = func() time.Time { return deadline }
-		p := fixtureProjection(rec)
-		p.Status.Phase = corev1.PodSucceeded
-		p.Status.ContainerStatuses[0].State = &podstatus.ContainerState{Terminated: &podstatus.ContainerTerminated{}}
-		return p, nil
+		at = deadline
+		return succeededGuest(t.Context(), rec, "")
 	}
 	if err := reconcile(t, r, pod); err != nil {
 		t.Fatal(err)
@@ -762,14 +764,8 @@ func TestDeletionDoesNotLookAgainBeforeCloudAllows(t *testing.T) {
 		t.Fatalf("%d reads, requeue %s: want 1 read and the 20s Cloud asked for", *gets, got)
 	}
 	at(25 * time.Second)
-	// Scheduling another Pod must prune old entries without losing this wait.
-	cutoff := r.now().Add(-time.Duration(r.cfg.MaxDeletionGraceSeconds) * time.Second)
-	r.nextLook["removed"] = cutoff.Add(-time.Second)
-	r.nextLook["boundary"] = cutoff
-	r.lookAgainAt("other", end, r.now())
-	if _, stale := r.nextLook["removed"]; stale || r.nextLook["boundary"] != cutoff || r.nextLook["other"] != end {
-		t.Fatalf("next looks after pruning: %v", r.nextLook)
-	}
+	// Another Pod's schedule must not shorten Cloud's wait.
+	r.retryHeld("other", end, nil)
 	if got := reconcileResult(t, r, pod).RequeueAfter; *gets != 1 || got != 15*time.Second {
 		t.Fatalf("%d reads, requeue %s for a pass 5s into a 20s wait: want no new read and the 15s left", *gets, got)
 	}
@@ -801,9 +797,10 @@ func TestDeletionLooksAPollIntervalApart(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pod, r, cloud, _ := heldPod(t)
 			end := getPod(t, r, pod).DeletionTimestamp.Time
-			r.now = func() time.Time { return end.Add(-60 * time.Second) }
+			at := end.Add(-60 * time.Second)
+			r.now = func() time.Time { return at }
 			gets := countGets(cloud, func() (*instance, error) {
-				r.now = func() time.Time { return end.Add(-60*time.Second + tc.took) }
+				at = at.Add(tc.took)
 				return cloud.in, nil
 			})
 			if got := reconcileResult(t, r, pod).RequeueAfter; *gets != 1 || got != tc.want {
@@ -844,10 +841,10 @@ func TestDeletionSpacesLooksFromWhenTheLastEnded(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pod, r, cloud, _ := heldPod(t)
 			end := getPod(t, r, pod).DeletionTimestamp.Time
-			after := end.Add(-tc.left + tc.took)
-			r.now = func() time.Time { return end.Add(-tc.left) }
+			after, at := end.Add(-tc.left+tc.took), end.Add(-tc.left)
+			r.now = func() time.Time { return at }
 			gets := countGets(cloud, func() (*instance, error) {
-				r.now = func() time.Time { return after }
+				at = after
 				if tc.retry != 0 {
 					return nil, &cloudProblem{status: http.StatusTooManyRequests, retryAfter: tc.retry}
 				}
@@ -856,14 +853,267 @@ func TestDeletionSpacesLooksFromWhenTheLastEnded(t *testing.T) {
 			if got := reconcileResult(t, r, pod).RequeueAfter; got != tc.want {
 				t.Fatalf("requeued after %s, want %s", got, tc.want)
 			}
-			if next := r.nextLook[pod.UID]; next != after.Add(tc.want) || next.After(end) {
+			if next := r.retries[pod.UID].at; next != after.Add(tc.want) || next.After(end) {
 				t.Fatalf("next look kept as %s after the look ended, want %s and no later than the end of the hold", next.Sub(after), tc.want)
 			}
 			// A pass triggered just short of that time is not another look.
-			r.now = func() time.Time { return after.Add(tc.want - time.Millisecond) }
+			at = after.Add(tc.want - time.Millisecond)
 			if reconcileResult(t, r, pod); *gets != 1 {
 				t.Fatalf("%d reads for a pass before the next look was due, want 1", *gets)
 			}
 		})
+	}
+}
+
+func succeededGuest(_ context.Context, rec *record, _ string) (podstatus.PodProjection, error) {
+	p := fixtureProjection(rec)
+	p.Status.Phase = corev1.PodSucceeded
+	p.Status.ContainerStatuses[0].State = &podstatus.ContainerState{Terminated: &podstatus.ContainerTerminated{}}
+	return p, nil
+}
+
+func blockGuestRead(r *Reconciler) <-chan struct{} {
+	started := make(chan struct{})
+	r.guest = func(ctx context.Context, _ *record, _ string) (podstatus.PodProjection, error) {
+		close(started)
+		<-ctx.Done()
+		return podstatus.PodProjection{}, ctx.Err()
+	}
+	return started
+}
+
+func awaitLook(t *testing.T, signal <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-signal:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for background check")
+	}
+}
+
+func TestHeldLookCancellation(t *testing.T) {
+	for _, stop := range []string{"shutdown", "orphan", "grace expired"} {
+		t.Run(stop, func(t *testing.T) {
+			pod, r, cloud, _ := heldPod(t)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			started := blockGuestRead(r)
+			r.lookSlots = make(chan struct{}, 1)
+			req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(pod)}
+			first, err := r.Reconcile(ctx, req)
+			if err != nil || first.RequeueAfter != time.Second {
+				t.Fatalf("first pass: %v, %v", first, err)
+			}
+			awaitLook(t, started)
+			look := r.looks[pod.UID]
+			if res, err := r.Reconcile(ctx, req); err != nil || res.RequeueAfter != 3*time.Second || cloud.deleteCalls != 0 || r.looks[pod.UID] != look {
+				t.Fatalf("pending check: %v, %v", res, err)
+			}
+			switch stop {
+			case "shutdown":
+				r.startLook(ctx, "other", getRecord(t, r, pod), r.now(), time.Minute)
+				if r.looks["other"] != nil {
+					t.Fatal("started a second read at capacity")
+				}
+				cancel()
+			case "orphan":
+				gone := getPod(t, r, pod)
+				gone.Finalizers = nil
+				if err := r.client.Update(ctx, gone); err != nil {
+					t.Fatal(err)
+				}
+				r.looks["missing"] = &heldLook{cancel: func() {}}
+				r.retryHeld("unscheduled", r.now(), &corev1.PodStatus{Phase: corev1.PodSucceeded})
+				if err := r.sweep(ctx); err != nil {
+					t.Fatal(err)
+				}
+			case "grace expired":
+				end := getPod(t, r, pod).DeletionTimestamp.Time
+				r.now = func() time.Time { return end }
+				if _, err := r.Reconcile(ctx, req); err != nil || cloud.deleteCalls != 1 {
+					t.Fatalf("cleanup: %v, %d deletes", err, cloud.deleteCalls)
+				}
+			}
+			awaitLook(t, look.done)
+			if len(r.lookSlots) != 0 || stop != "shutdown" && len(r.looks)+len(r.retries) != 0 {
+				t.Fatal("retained slot or cleanup state")
+			}
+		})
+	}
+}
+
+func TestSweepExpiresOnlyStaleResultsOnReadFailure(t *testing.T) {
+	pod, r, _, _ := heldPod(t)
+	now := r.now()
+	r.startLook(t.Context(), pod.UID, getRecord(t, r, pod), now, time.Minute)
+	<-r.looks[pod.UID].done
+	r.retryHeld(pod.UID, now.Add(time.Minute), nil)
+	failReads[*corev1.Pod](r, bare404(t))
+	for _, age := range []time.Duration{0, 24 * time.Hour} {
+		r.now = func() time.Time { return now.Add(age) }
+		if err := r.sweep(t.Context()); err == nil || (r.looks[pod.UID] != nil) != (age == 0) || (len(r.retries) > 0) != (age == 0) {
+			t.Fatalf("age %s: %v, %d looks, %d retries", age, err, len(r.looks), len(r.retries))
+		}
+	}
+}
+
+// Completion time decides whether a result beat the deadline.
+func TestDeletionCountsALookFromWhenItEnded(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		ended, usedAt time.Duration // before the end of the grace period
+		want          corev1.PodPhase
+	}{
+		{"ended before the deadline, used after it", 11 * time.Second, 9 * time.Second, corev1.PodSucceeded},
+		{"ended after the deadline", 9 * time.Second, 9 * time.Second, corev1.PodFailed},
+		{"ended after the grace period", -time.Second, -time.Second, corev1.PodRunning},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pod, r, cloud, _ := heldPod(t)
+			end := getPod(t, r, pod).DeletionTimestamp.Time
+			if tc.want != corev1.PodRunning {
+				editRecord(t, r, pod, func(rec *record) { rec.VerificationDeadline = new(end.Add(-10 * time.Second)) })
+			}
+			at := end.Add(-30 * time.Second)
+			r.now = func() time.Time { return at }
+			r.guest = func(_ context.Context, rec *record, _ string) (podstatus.PodProjection, error) {
+				at = end.Add(-tc.ended)
+				return succeededGuest(t.Context(), rec, "")
+			}
+			r.startLook(t.Context(), pod.UID, getRecord(t, r, pod), at, time.Minute)
+			<-r.looks[pod.UID].done
+			at = end.Add(-tc.usedAt)
+			reconcileResult(t, r, pod)
+			if got := getPod(t, r, pod).Status; got.Phase != tc.want || cloud.deleteCalls != 1 {
+				t.Fatalf("Pod is %s/%q with %d destruction requests, want %s and 1", got.Phase, got.Reason, cloud.deleteCalls, tc.want)
+			}
+		})
+	}
+}
+
+func TestDeletionStaysHeldWhenALookPanics(t *testing.T) {
+	pod, r, cloud, _ := heldPod(t)
+	r.guest = func(context.Context, *record, string) (podstatus.PodProjection, error) {
+		panic("guest answer not understood")
+	}
+	if res := reconcileResult(t, r, pod); cloud.deleteCalls != 0 || res.RequeueAfter != pollInterval {
+		t.Fatalf("%d destruction requests, requeue %s after a look that panicked: want the Pod held and another look in %s", cloud.deleteCalls, res.RequeueAfter, pollInterval)
+	}
+}
+
+func TestDeletionRetriesTerminalStatus(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		conflict bool
+		want     corev1.PodPhase
+		reason   string
+	}{
+		{"during grace", false, corev1.PodSucceeded, ""},
+		{"grace elapsed", false, corev1.PodSucceeded, ""},
+		{"grace expires during save", false, corev1.PodSucceeded, ""},
+		{"transient save error", false, corev1.PodSucceeded, ""},
+		{"guest success", true, corev1.PodSucceeded, ""},
+		{"permanent rejection", false, corev1.PodFailed, instanceDestroyedReason},
+		{"saved but rejected", false, corev1.PodFailed, instanceDestroyedReason},
+		{"conflict then rejection", true, corev1.PodFailed, instanceDestroyedReason},
+		{"no check", true, corev1.PodFailed, verificationTimeoutReason},
+		{"finished check", true, corev1.PodFailed, verificationTimeoutReason},
+		{"in flight", true, corev1.PodFailed, verificationTimeoutReason},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pod, r, cloud, _ := heldPod(t)
+			end := getPod(t, r, pod).DeletionTimestamp.Time
+			if tc.reason == verificationTimeoutReason {
+				editRecord(t, r, pod, func(rec *record) { rec.VerificationDeadline = new(end.Add(-time.Second)) })
+			} else {
+				r.guest = succeededGuest
+			}
+			rec := getRecord(t, r, pod)
+			var stopped <-chan struct{}
+			switch tc.name {
+			case "no check":
+			case "in flight":
+				started := blockGuestRead(r)
+				r.startLook(t.Context(), pod.UID, rec, r.now(), time.Minute)
+				awaitLook(t, started)
+				stopped = r.looks[pod.UID].done
+			default:
+				r.startLook(t.Context(), pod.UID, rec, r.now(), time.Minute)
+				awaitLook(t, r.looks[pod.UID].done)
+			}
+			expired := func() time.Time { return end }
+			if tc.name != "during grace" && tc.name != "grace expires during save" {
+				r.now = expired
+			}
+			conflict, original := tc.conflict, r.client
+			r.client = interceptor.NewClient(r.client.(client.WithWatch), interceptor.Funcs{
+				Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+					if s, ok := obj.(*corev1.Secret); ok && tc.name != "saved but rejected" && bytes.Contains(s.Data["state.json"], []byte(`"terminalStatus":`)) {
+						if tc.name == "grace expires during save" {
+							r.now = expired
+						}
+						if tc.name == "transient save error" {
+							return errors.New("record conflict")
+						}
+						return apierrors.NewRequestEntityTooLargeError("record too large")
+					}
+					return c.Update(ctx, obj, opts...)
+				},
+				SubResourcePatch: func(ctx context.Context, c client.Client, sub string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+					if conflict {
+						conflict = false
+						return errors.New("status conflict")
+					}
+					if tc.reason == instanceDestroyedReason && obj.(*corev1.Pod).Status.Phase == corev1.PodSucceeded {
+						if tc.name == "conflict then rejection" {
+							return &apierrors.StatusError{ErrStatus: metav1.Status{Reason: metav1.StatusReasonInvalid}}
+						}
+						return apierrors.NewRequestEntityTooLargeError("status too large")
+					}
+					return c.SubResource(sub).Patch(ctx, obj, patch, opts...)
+				},
+			})
+			req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(pod)}
+			if tc.name == "transient save error" {
+				r.startLook(t.Context(), "other", rec, end.Add(time.Hour), time.Second)
+				awaitLook(t, r.looks["other"].done)
+				if _, err := r.Reconcile(t.Context(), req); err == nil || cloud.deleteCalls != 0 {
+					t.Fatal("lost result on transient record error")
+				}
+				r.client = original
+			}
+			if _, err := r.Reconcile(t.Context(), req); (err != nil) != (tc.conflict || tc.reason == instanceDestroyedReason) || cloud.deleteCalls != 1 {
+				t.Fatalf("cleanup: %v, %d deletes", err, cloud.deleteCalls)
+			}
+			if stopped != nil {
+				awaitLook(t, stopped)
+			}
+			cloud.in.Status = "terminated"
+			reconcileResult(t, r, pod)
+			got := getPod(t, r, pod)
+			if controllerutil.ContainsFinalizer(got, finalizer) || len(r.lookSlots)+len(r.retries) != 0 || got.Status.Phase != tc.want || tc.reason != "" && got.Status.Reason != tc.reason {
+				t.Fatalf("after cleanup: %s/%s, finalizers %v", got.Status.Phase, got.Status.Reason, got.Finalizers)
+			}
+		})
+	}
+}
+
+// A late pass starts the next due check immediately.
+func TestDeletionStartsALookThatFellDueBeforeTheLastWasUsed(t *testing.T) {
+	pod, r, cloud, _ := heldPod(t)
+	start := r.now()
+	gets := countGets(cloud, nil)
+	r.now = func() time.Time { return start.Add(9800 * time.Millisecond) }
+	r.startLook(t.Context(), pod.UID, getRecord(t, r, pod), start, time.Minute)
+	first := r.looks[pod.UID]
+	awaitLook(t, first.done)
+	r.now = func() time.Time { return start.Add(10100 * time.Millisecond) }
+	res, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(pod)})
+	if err != nil || r.looks[pod.UID] == nil || r.looks[pod.UID] == first {
+		t.Fatalf("%v, requeue %s: want a new look started by the pass that used the last", err, res.RequeueAfter)
+	}
+	awaitLook(t, r.looks[pod.UID].done)
+	if *gets != 2 {
+		t.Fatalf("%d Cloud reads, want 2", *gets)
 	}
 }
