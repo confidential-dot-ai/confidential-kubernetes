@@ -410,7 +410,9 @@ release is ready; confirm the router namespace too, with
 An upgrade that changes the router pod rolls it, and the front door is down from
 the moment the old pod stops serving until the new one serves — up to 10 seconds
 for the old pod to go, since one router pod holds the public port of its node,
-plus a few seconds for the new pod to start.
+plus a few seconds for the new pod to start. `c8s install` runs one router; a
+cluster rendered with `--router-replicas` rolls them one at a time
+([launch-configuration.md](launch-configuration.md#several-routers)).
 
 Where the upgrade changes the node's admission plugin too, the front door can
 stay down for about 55 seconds. Helm applies the new router and the new plugin

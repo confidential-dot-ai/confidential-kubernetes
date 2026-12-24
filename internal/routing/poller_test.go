@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil/certtest"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/operatorauth"
@@ -119,6 +120,11 @@ func TestPollerSettles(t *testing.T) {
 		{"applied", func(t *testing.T, f *fixture, ta *testTA) {
 			ta.serve(t, f.op.sign(t, simpleManifest(1, "127.0.0.1:1").bytes(t)))
 		}, true},
+		{"staged", func(t *testing.T, f *fixture, ta *testTA) {
+			m := simpleManifest(1, "127.0.0.1:1")
+			m.notBefore = f.clock.Now().Add(time.Hour)
+			ta.serve(t, f.op.sign(t, m.bytes(t)))
+		}, false},
 		{"none stored", func(*testing.T, *fixture, *testTA) {}, true},
 		{"no operator keys", func(_ *testing.T, _ *fixture, ta *testTA) { ta.keysPEM = nil }, true},
 		{"unreachable", func(_ *testing.T, _ *fixture, ta *testTA) { ta.ts.Close() }, false},

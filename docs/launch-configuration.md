@@ -342,9 +342,13 @@ worker: with fewer eligible workers than replicas the rest stay Pending, and
 a roll never completes.
 
 - A roll replaces one router at a time, and goes on once the new one is Ready:
-  it serves its certificate and has fetched the route manifest. Until then one
+  it serves its certificate and has applied the route manifest. Until then one
   router fewer serves. The regular containers sleep before they stop, as in a
   rolling update.
+- A TA that stores no manifest, or pins no operator keys, also makes a new
+  router Ready, or a new cluster's never would be. So don't roll while the TA
+  has lost its manifest: the old routers keep the one they applied, the new
+  ones answer application requests with 503 until you write it again.
 - The PodDisruptionBudget `c8s-router` lets a node drain evict one router at a
   time.
 - An attested session lives in one router. The others relay its requests, but
@@ -352,14 +356,19 @@ a roll never completes.
   router's image, arguments or mounts relays nothing between old and new pods
   ([routes-evidence.md](routes-evidence.md#relay-between-replicas)).
 - In `acme` mode each router orders its own certificate for the same names, and
-  again after each restart. A public CA limits how many it issues for one set
-  of names, Let's Encrypt to five in seven days. A router refused one stays un-Ready
-  while the others serve, and a roll waits for it.
+  again after each restart, so a roll takes one per router. Let's Encrypt
+  issues five for one set of names in seven days, whichever account asks, and
+  allows one more about every 34 hours. With two routers that is two rolls a
+  week, with three it is one. A router refused a certificate stays un-Ready
+  while the others serve, and it and the roll go on once the CA issues again.
 
 The flag excludes `--router-rolling-update` and `--router-node-ports`. Switch a
 running cluster to it once its routers run a release that answers each other's
 ACME challenges
 ([routes-evidence.md](routes-evidence.md#acme-challenges-between-replicas)).
+To switch back, omit the flag, apply the render with the same field manager,
+and delete `PodDisruptionBudget/c8s-router` in `c8s-router`, which the render no
+longer holds. The single router rolls with `Recreate`, so expect its outage.
 
 ### Router on NodePorts
 

@@ -366,9 +366,11 @@ detectable only by pinning the route digest or the operator keys.
 - Until a manifest is applied, application requests get 503; an applied manifest
   keeps routing them however stale it is. `/readyz` stays 503 until the first
   fetch settles: a manifest is applied, or the TA has none or pins no operator
-  keys. Only a replicated router's pods probe it (`router.replicas`), so a
-  single router is Ready before its first fetch. What the attested handshakes
-  refuse, and when, is [routes-evidence.md](routes-evidence.md).
+  keys. Only a replicated router's pods are probed there (`router.replicas`): a
+  single router's pod is probed at `/healthz`, so it is Ready before its first
+  fetch, while a monitor of the public `/readyz` sees 503 until then. What the
+  attested handshakes refuse, and when, is
+  [routes-evidence.md](routes-evidence.md).
 - A request whose `Host` is not a manifest host, or whose path matches no route,
   gets 404. The router's own paths are never routed by the manifest.
 - On an `acme` front door every manifest host is also a certificate name: a new
