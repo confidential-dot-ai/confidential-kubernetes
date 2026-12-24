@@ -294,6 +294,9 @@ func TestWorkerClusterRouterReplicas(t *testing.T) {
 	if got := budget.Spec.MaxUnavailable; got == nil || got.String() != "1" {
 		t.Errorf("disruption budget maxUnavailable = %v, want 1", got)
 	}
+	if got := budget.Spec.UnhealthyPodEvictionPolicy; got == nil || *got != policyv1.AlwaysAllow {
+		t.Errorf("disruption budget unhealthyPodEvictionPolicy is not %s: a router that is not Ready would block a drain", policyv1.AlwaysAllow)
+	}
 	if !reflect.DeepEqual(budget.Spec.Selector, stock.Spec.Selector) {
 		t.Errorf("disruption budget selector = %v, want the Deployment's %v", budget.Spec.Selector, stock.Spec.Selector)
 	}

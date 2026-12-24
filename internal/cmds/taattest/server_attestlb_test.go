@@ -494,6 +494,29 @@ func getReadyz(t *testing.T, ts *httptest.Server) (int, string) {
 	return resp.StatusCode, string(body)
 }
 
+// TestReadyzWaitsForRoutes: /readyz is 200 only once the first route manifest
+// fetch has settled.
+func TestReadyzWaitsForRoutes(t *testing.T) {
+	t.Parallel()
+	for settled, want := range map[bool]int{false: http.StatusServiceUnavailable, true: http.StatusOK} {
+		identity := writeTestMeshIdentity(t)
+		srv := NewServer(Config{
+			Routes:               testRoutes(t),
+			Evidence:             &capturingProvider{},
+			MeshIdentityCertFile: identity.certFile,
+			MeshIdentityKeyFile:  identity.keyFile,
+			MeshIdentityCAFile:   identity.caFile,
+			RoutesSettled:        func() bool { return settled },
+			Bindings:             NewBindings(),
+		})
+		ts := httptest.NewServer(srv.Handler())
+		t.Cleanup(ts.Close)
+		if status, body := getReadyz(t, ts); status != want {
+			t.Errorf("/readyz with settled %t = %d %q, want %d", settled, status, body, want)
+		}
+	}
+}
+
 func TestReadyzGatesOnMatchedWorkloadStamp(t *testing.T) {
 	t.Parallel()
 	newReadyzServer := func(t *testing.T, identity testMeshIdentity, expected string) *httptest.Server {

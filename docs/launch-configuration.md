@@ -347,8 +347,11 @@ a roll never completes.
   rolling update.
 - A TA that stores no manifest, or pins no operator keys, also makes a new
   router Ready, or a new cluster's never would be. So don't roll while the TA
-  has lost its manifest: the old routers keep the one they applied, the new
-  ones answer application requests with 503 until you write it again.
+  has lost either: the old routers keep the manifest they applied, the new
+  ones answer application requests with 503 until the TA has both again.
+- While the TA holds a manifest whose `notBefore` is still to come, a new
+  router is not Ready and a roll waits. Roll before you stage one or after it
+  applies.
 - The PodDisruptionBudget `c8s-router` lets a node drain evict one router at a
   time.
 - An attested session lives in one router. The others relay its requests, but
@@ -358,9 +361,11 @@ a roll never completes.
 - In `acme` mode each router orders its own certificate for the same names, and
   again after each restart, so a roll takes one per router. Let's Encrypt
   issues five for one set of names in seven days, whichever account asks, and
-  allows one more about every 34 hours. With two routers that is two rolls a
-  week, with three it is one. A router refused a certificate stays un-Ready
-  while the others serve, and it and the roll go on once the CA issues again.
+  allows one more about every 34 hours. The first certificates and the
+  renewals count too, so with two routers that is at most two rolls a week,
+  with three one, and fewer in the week the routers are new. A router refused a
+  certificate stays un-Ready while the others serve, and it and the roll go on
+  once the CA issues again.
 
 The flag excludes `--router-rolling-update` and `--router-node-ports`. Switch a
 running cluster to it once its routers run a release that answers each other's

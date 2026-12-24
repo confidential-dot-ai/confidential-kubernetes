@@ -525,9 +525,10 @@ holding the credentials platform role, refusing a flag naming another; on an
 install they come from `--ta-pin`. Reads stay unauthenticated at the TA; a
 write still needs the body-bound operator token, and the operator private key
 never enters the cluster. nginx rate-limits the route per client and in
-aggregate. Both bounds are nginx's: the TA limits per source IP and sees the whole
-front door as one pod IP, so only nginx's aggregate bound stops front-door
-clients draining the bucket operator writes share.
+aggregate, in each router pod. Both bounds are nginx's: the TA limits per source
+IP and sees all of a router pod's clients as that pod's, so only nginx's
+aggregate bound stops them draining the bucket operator writes through that pod
+share.
 
 ## Pod CVM
 
