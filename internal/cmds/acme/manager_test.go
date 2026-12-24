@@ -3,6 +3,8 @@ package acme
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/pem"
 	"log/slog"
 	"net/http"
@@ -12,6 +14,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -640,6 +643,28 @@ func TestIndependentHostnameIssuanceAndExpansion(t *testing.T) {
 	}
 	if len(mgr.tokens) != 0 {
 		t.Fatal("probe tokens remain")
+	}
+}
+
+// TestProbeAnswerIsAKeyAuthorization: another replica passes the probe's answer
+// on only in the form taattest's fetchKeyAuth takes, the token and a SHA-256.
+func TestProbeAnswerIsAKeyAuthorization(t *testing.T) {
+	t.Parallel()
+	mgr := newTestManager(t, newTestCA(t), testDomains)
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		token := strings.TrimPrefix(r.URL.Path, challengePrefix)
+		answer := httptest.NewRecorder()
+		mgr.handler().ServeHTTP(answer, r)
+		thumbprint, ok := strings.CutPrefix(answer.Body.String(), token+".")
+		if sum, err := base64.RawURLEncoding.DecodeString(thumbprint); !ok || err != nil || len(sum) != sha256.Size {
+			t.Errorf("the answer to token %q is %q, want a key authorization", token, answer.Body)
+		}
+		_, _ = w.Write(answer.Body.Bytes())
+	}))
+	defer front.Close()
+	mgr.probe = testPublicProbeClient(t, front.URL)
+	if !mgr.probeDomain(context.Background(), testDomains[0]) {
+		t.Fatal("a name whose path reaches the manager is unreachable")
 	}
 }
 
