@@ -11,10 +11,13 @@ is terminated once the deletion's grace period has passed, or after
 grace period keeps the CVM for up to 30 seconds; `--grace-period=0 --force`
 terminates it at once, and so does deleting a Pod its CVM has not received
 yet. The guest is not told to stop its containers earlier. During grace the
-provider normally checks again 10 seconds after each look. A Cloud 429 keeps
-the last status and can extend that wait to `Retry-After` (up to five minutes,
-or 10 seconds if absent) plus up to five seconds of jitter. Other
-read failures leave the CVM running until the next check or the end of grace.
+provider normally starts checks 10 seconds apart. If a check takes at least
+10 seconds, the next starts one second after it ends. A Cloud 429 keeps the
+last status and can extend the wait from the response by `Retry-After` (up
+to five minutes, or 10 seconds if absent) plus up to five seconds of jitter.
+Pod updates cannot trigger an earlier check. Neither grace nor an earlier
+verification deadline is extended. Other read failures leave the CVM running
+until the next check or the end of grace.
 An earlier verification deadline ends grace with `GuestVerificationTimedOut`.
 The provider starts cleanup early if the guest reports success or failure or
 Cloud reports the instance ended, restarted or gone. If another launch owns
