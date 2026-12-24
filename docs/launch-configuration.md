@@ -324,8 +324,11 @@ seconds. Connections and attested
 sessions do not migrate between routers; clients may need to re-attest.
 
 In `acme` mode, only the pod requesting a certificate holds its HTTP-01
-challenge tokens. If validation cannot reach the new pod before it is Ready,
-keep `Recreate` ([operator.md](operator.md#the-router)). To switch back to
+challenge tokens, and the other router pods ask it for one they lack
+([routes-evidence.md](routes-evidence.md#acme-challenges-between-replicas)).
+So validation may reach any router pod while the new one is not Ready, once the
+old pod runs a release that asks. Roll onto the first such release with
+`Recreate`, unless validation reaches the new pod. To switch back to
 `Recreate`, omit the flag and apply the render with the same field manager so
 `spec.strategy.rollingUpdate` is removed as well.
 

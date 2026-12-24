@@ -267,8 +267,12 @@ type Server struct {
 	routerKey *routerKey
 	// peers and relay find and reach the other replicas; nil without
 	// Config.Relay.
-	peers            *peerSet
-	relay            *http.Client
+	peers *peerSet
+	relay *http.Client
+	// challengeRelay asks the other replicas for ACME challenges, one of
+	// challenges held for each; nil without Config.Relay.ChallengePort.
+	challengeRelay   *http.Client
+	challenges       chan struct{}
 	measuredPolicies *armtls.Journal
 	// now is the service clock a tunnel request's timestamp may lead by
 	// overenc.MaxClockAheadSeconds.
@@ -376,6 +380,10 @@ func NewServer(cfg Config) *Server {
 	if cfg.Relay != nil {
 		s.relay = relayClient(cfg.Relay.Dial)
 		s.peers = newPeerSet(cfg.Relay, s.tag, s.relay, s.log)
+		if cfg.Relay.ChallengePort != 0 {
+			s.challengeRelay = relayClient(cfg.Relay.DialMember)
+			s.challenges = make(chan struct{}, maxChallenges)
+		}
 	}
 	return s
 }
@@ -450,6 +458,11 @@ func (s *Server) Handler() http.Handler {
 	// only needs to route this one fixed path to the sidecar.
 	r.Method(http.MethodPost, wellKnownPrefix+"/tunnel",
 		s.perClient(http.HandlerFunc(s.handleTunnel)))
+	// Unmetered per client, as /readyz is: a CA's validators can share the
+	// node's address. maxChallenges bounds a flood.
+	if s.challenges != nil {
+		r.Get(challengePath+"{token}", s.handleChallenge)
+	}
 	if s.cfg.PublishRoutes {
 		r.Method(http.MethodGet, routes.PublicationPath, s.perClient(http.HandlerFunc(s.handleRoutePublication)))
 		if s.cfg.Log != nil {
