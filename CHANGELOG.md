@@ -17,7 +17,8 @@ changes from the commit history between their tags.
   another router pod holds, so a rolling update can issue the new pod's
   certificate while the old one serves
   ([docs/routes-evidence.md](docs/routes-evidence.md#acme-challenges-between-replicas)).
-  The old pod has to run this release already: roll onto it with `Recreate`
+  The old pod has to run this release already: roll onto it with `Recreate`,
+  unless the router is on NodePorts
   ([docs/launch-configuration.md](docs/launch-configuration.md#a-workers-control-plane)).
 - `c8s worker control-plane render --router-replicas 2` (or `3`) runs that many
   routers, each on its own worker, with a disruption budget and a roll that
