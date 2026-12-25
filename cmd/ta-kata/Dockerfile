@@ -5,7 +5,7 @@
 # The attester is .github/build-pins.json's attestation_api_digest: pin-watch
 # writes this line and pin-hygiene compares it
 # (.github/scripts/chart-attestation-api-digest.sh).
-FROM ghcr.io/confidential-dot-ai/attestation-api@sha256:0f43784ae909fbdb3993e32e6ae9f98cbc4c50e9c48f61214138ed3395a77b58 AS attester
+FROM ghcr.io/confidential-dot-ai/attestation-api@sha256:3a66a663da21fab42ba177862b41e586ae19713df3dec08bf8921a97c8a16ff3 AS attester
 
 # Bump: crane digest gcr.io/distroless/cc-debian12:latest
 FROM gcr.io/distroless/cc-debian12:latest@sha256:e5d81ddde149641e2a9ba55be4545bc125c67de07508b03ba4c22e6eb0ded5aa
