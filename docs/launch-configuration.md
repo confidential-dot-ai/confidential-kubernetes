@@ -223,7 +223,8 @@ On a worker with an NVIDIA GPU, `gpu-ready.service` runs
 needs to recover and keeps the answer in the node's `GPUReady` condition. It
 writes with the kubelet's credentials. It covers what happens after boot: a
 worker whose GPU fails the [boot check](gpu-attestation.md) powers off before it
-can report.
+can report. Its node, if it had one, then stops being `Ready` and keeps the last
+`GPUReady`, so watch `Ready` too.
 
 | Status | Reason | When |
 |---|---|---|
