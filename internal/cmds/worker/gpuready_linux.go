@@ -42,6 +42,9 @@ const (
 	gpuReadsToReport = 3
 	// gpuConditionRefresh is how often an unchanged condition is written.
 	gpuConditionRefresh = 5 * time.Minute
+	// nodeWait is how long a worker without a GPU waits for its node before
+	// it fails, for systemd to start it again.
+	nodeWait = 5 * time.Minute
 	// newWorkerAfter is how long since boot a worker with a broken GPU waits
 	// before it asks for a new one.
 	newWorkerAfter = 6 * time.Hour
@@ -71,7 +74,7 @@ node has never had the condition.`,
 			reporter := &gpuReporter{client: nriimagepolicy.WorkerNodeClient, now: time.Now}
 			read := func(ctx context.Context) gpuReading { return readGPUs(ctx, gpus) }
 			if gpus == 0 {
-				if read, err = reporter.readLostGPUs(cmd.Context(), logger, gpuReadInterval); err != nil || read == nil {
+				if read, err = reporter.readLostGPUs(cmd.Context(), nodeWait, gpuReadInterval); err != nil || read == nil {
 					return err
 				}
 			}
@@ -226,13 +229,13 @@ type gpuReporter struct {
 
 // readLostGPUs is the read of a worker that lists no GPU: a failed one if its
 // node has a condition, so an earlier boot had a GPU, and otherwise nil. It waits
-// for the kubelet to register the node.
-func (r *gpuReporter) readLostGPUs(ctx context.Context, logger *slog.Logger, interval time.Duration) (func(context.Context) gpuReading, error) {
+// up to timeout for the kubelet to register the node.
+func (r *gpuReporter) readLostGPUs(ctx context.Context, timeout, interval time.Duration) (func(context.Context) gpuReading, error) {
 	var read func(context.Context) gpuReading
-	err := wait.PollUntilContextCancel(ctx, interval, true, func(ctx context.Context) (bool, error) {
-		_, node, err := r.node(ctx)
-		if err != nil {
-			logger.Warn("read whether this worker's node had a GPU", "error", err)
+	var unread error
+	err := wait.PollUntilContextTimeout(ctx, interval, timeout, true, func(ctx context.Context) (bool, error) {
+		var node *corev1.Node
+		if _, node, unread = r.node(ctx); unread != nil {
 			return false, nil
 		}
 		if slices.ContainsFunc(node.Status.Conditions, func(c corev1.NodeCondition) bool {
@@ -244,7 +247,10 @@ func (r *gpuReporter) readLostGPUs(ctx context.Context, logger *slog.Logger, int
 		}
 		return true, nil
 	})
-	return read, err
+	if err != nil {
+		return nil, fmt.Errorf("read whether this worker's node had a GPU: %w", errors.Join(err, unread))
+	}
+	return read, nil
 }
 
 func (r *gpuReporter) node(ctx context.Context) (coreclient.NodeInterface, *corev1.Node, error) {

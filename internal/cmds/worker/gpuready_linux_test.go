@@ -3,7 +3,7 @@ package worker
 import (
 	"context"
 	"errors"
-	"log/slog"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -56,6 +56,18 @@ func TestReadGPUs(t *testing.T) {
 				t.Errorf("read %+v, want state %d and a message with %q", got, tc.want, tc.message)
 			}
 		})
+	}
+}
+
+// An NVLink read that hangs says nothing of the GPUs, and one that a GPU without
+// NVLink fails changes nothing.
+func TestLinkErrorsOfAReadThatHangs(t *testing.T) {
+	works := gpuReading{gpuWorks, "message"}
+	if got := linkErrors("", context.DeadlineExceeded, works); got.state != gpuUnread {
+		t.Errorf("an NVLink read that hangs reads as %+v, want unread", got)
+	}
+	if got := linkErrors("", errors.New("exit status 3"), works); got != works {
+		t.Errorf("a GPU without NVLink reads as %+v, want %+v", got, works)
 	}
 }
 
@@ -196,8 +208,14 @@ func TestLastXids(t *testing.T) {
 	if got, want := lastXids([]byte(log), boot), "13 on 0000:0b:00 at 2030-01-01T00:00:01Z, 119 on 0000:0c:00 at 2030-01-01T00:01:00Z"; got != want {
 		t.Errorf("lastXids = %q, want %q", got, want)
 	}
-	if got := lastXids([]byte(strings.Repeat(log, 10)), boot); strings.Count(got, " on ") != xidsToReport {
-		t.Errorf("lastXids of 20 errors = %q, want the last %d", got, xidsToReport)
+	log = ""
+	var want []string
+	for i := range xidsToReport + 2 {
+		log += fmt.Sprintf("4,%d,%d000000,-;NVRM: Xid (PCI:0000:0b:00): %d, pid=7\n", i, i, 100+i)
+		want = append(want, fmt.Sprintf("%d on 0000:0b:00 at 2030-01-01T00:00:%02dZ", 100+i, i))
+	}
+	if got, want := lastXids([]byte(log), boot), strings.Join(want[2:], ", "); got != want {
+		t.Errorf("lastXids = %q, want the newest: %q", got, want)
 	}
 	if got := lastXids(nil, boot); got != "" {
 		t.Errorf("lastXids of an empty log = %q", got)
@@ -309,7 +327,7 @@ func TestGPUReporterKnowsALostGPU(t *testing.T) {
 			return gets == 1, nil, errors.New("not registered yet")
 		})
 		reporter := &gpuReporter{client: func() (coreclient.CoreV1Interface, string, error) { return client.CoreV1(), "worker", nil }}
-		read, err := reporter.readLostGPUs(t.Context(), slog.New(slog.DiscardHandler), time.Millisecond)
+		read, err := reporter.readLostGPUs(t.Context(), time.Minute, time.Millisecond)
 		if err != nil || (read != nil) != tc.lost || gets != 2 {
 			t.Fatalf("a node with %s: lost %v, %v after %d reads, want %v after 2", tc.had, read != nil, err, gets, tc.lost)
 		}
@@ -324,6 +342,15 @@ func TestGPUReporterKnowsALostGPU(t *testing.T) {
 		if got.Status != corev1.ConditionUnknown || !strings.Contains(got.Message, "had one at an earlier boot") {
 			t.Errorf("a lost GPU reads as %+v, want Unknown", got)
 		}
+	}
+}
+
+// A worker that cannot read its node fails with the reason, so its log has it.
+func TestGPUReporterGivesUpOnItsNode(t *testing.T) {
+	reporter := &gpuReporter{client: func() (coreclient.CoreV1Interface, string, error) { return nil, "", errors.New("no kubeconfig") }}
+	read, err := reporter.readLostGPUs(t.Context(), 10*time.Millisecond, time.Millisecond)
+	if read != nil || err == nil || !strings.Contains(err.Error(), "no kubeconfig") {
+		t.Errorf("readLostGPUs = %v, %v, want why the node cannot be read", read != nil, err)
 	}
 }
 

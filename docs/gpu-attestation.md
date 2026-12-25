@@ -31,7 +31,9 @@ accepted. For each boot it does the following:
    empty list refuses any NVIDIA PCI function instead.
 
 Any failure powers the node off. A node without an NVIDIA device skips the
-check, unless its worker document requires a GPU.
+check, unless its worker document requires a GPU. A GPU that fails on a worker
+after this check shows in its node's
+[`GPUReady` condition](launch-configuration.md#a-workers-gpu-condition).
 
 The gate is
 [`gpu-cc-enforce.sh`](../images/node-guest/worker/mkosi.extra/usr/local/bin/gpu-cc-enforce.sh)
