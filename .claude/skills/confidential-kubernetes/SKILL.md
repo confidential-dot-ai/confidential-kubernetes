@@ -106,7 +106,7 @@ and the commands defined in `cmd/c8s` itself: `install`, `uninstall`, `operator`
 | Sidecars: `get-cert` (`c8s-cert`), `armtls-mesh` (`c8s-mesh`), `probe-file` (`c8s-cert-wait`), and when a pod asks for them `get-secret` (`c8s-secret`) and `get-volume` (`c8s-volume`) | every member pod | `internal/cmds/{getcert,armtlsmesh,probefile,getsecret,getvolume,sidecar}` |
 | `ta-attest`, `allowlist-proxy`, `acme` | the router pod (the attestation container is named `ta-attest`) | `internal/cmds/{taattest,allowlistproxy,acme}`, `pkg/overenc`, `pkg/routes` |
 | `volumed`, `attestation-probes` (beside the cloud chart's attestation-api), `volume attach\|detach` | the node | `internal/cmds/{volumed,attestationprobes,volume}` |
-| `worker stage`, `launch-config stage`, `node-services`, `pod-status` | guest boot | `internal/cmds/{worker,nodeservices,podstatus}`, `internal/podlaunch` |
+| `worker stage`, `worker gpu-ready`, `launch-config stage`, `node-services`, `pod-status` | guest boot | `internal/cmds/{worker,nodeservices,podstatus}`, `internal/podlaunch` |
 | Operator CLIs: `keys`, `measurements`, `allowlist`, `routes`, `secrets`, `volume create`, `verify`, `ta verify\|ca\|config\|ha` | the operator's machine | `internal/cmds/{keys,measurements,allowlist,routes,secrets,volume,verify,taca,talaunch,ta,taha}`, with `internal/cmds/taconn` for the TA connection |
 
 Shared libraries: `pkg/armtls` (TLS configs, pins, certificate extensions),

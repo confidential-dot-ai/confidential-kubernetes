@@ -150,6 +150,24 @@ func TestGPUReporterKeepsTheTransitionTime(t *testing.T) {
 	check(reporter(), corev1.ConditionFalse, now, broken)
 }
 
+// The report has the newest error numbers with their GPU and time, and nothing
+// else of their lines, which can name a tenant's process.
+func TestLastXids(t *testing.T) {
+	boot := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
+	log := "4,1,1000000,-;NVRM: Xid (PCI:0000:0b:00): 13, pid=7, name=tenant, Graphics Exception\n" +
+		"6,2,1500000,-;an unrelated line\n SUBSYSTEM=pci\n" +
+		"4,3,60000000,-;NVRM: Xid (PCI:0000:0c:00): 119, pid=7, name=tenant, Timeout after 6s\n"
+	if got, want := lastXids([]byte(log), boot), "13 on 0000:0b:00 at 2030-01-01T00:00:01Z, 119 on 0000:0c:00 at 2030-01-01T00:01:00Z"; got != want {
+		t.Errorf("lastXids = %q, want %q", got, want)
+	}
+	if got := lastXids([]byte(strings.Repeat(log, 10)), boot); strings.Count(got, " on ") != xidsToReport {
+		t.Errorf("lastXids of 20 errors = %q, want the last %d", got, xidsToReport)
+	}
+	if got := lastXids(nil, boot); got != "" {
+		t.Errorf("lastXids of an empty log = %q", got)
+	}
+}
+
 func TestCountNVIDIAGPUs(t *testing.T) {
 	root := t.TempDir()
 	for name, ids := range map[string][2]string{

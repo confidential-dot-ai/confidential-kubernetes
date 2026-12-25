@@ -16,6 +16,9 @@ changes from the commit history between their tags.
 - The pod CVM provider's optional `cloudCAFile` names the CA certificates it
   trusts for the Cloud API in place of the system roots
   ([docs/pod-cvm-provider.md](docs/pod-cvm-provider.md)).
+- A worker with NVIDIA GPUs reports on its node, in the condition `GPUReady`,
+  whether one of them needs a reset or a reboot
+  ([docs/launch-configuration.md](docs/launch-configuration.md#a-workers-gpu-condition)).
 
 ### Changed
 - The router reuses connections from nginx to the routing listener and

@@ -216,6 +216,27 @@ launch did not bind, one that breaks the rules, or a bad token leaves none.
 document and token writes the same bytes; under a running kubelet it
 restarts the static pods.
 
+## A worker's GPU condition
+
+On a worker with an NVIDIA GPU, `gpu-ready.service` runs
+`c8s worker gpu-ready`, which asks the driver every 30 seconds what each GPU
+needs to recover and keeps the answer in the node's `GPUReady` condition. It
+writes with the kubelet's credentials.
+
+| Status | Reason | When |
+|---|---|---|
+| `True` | `GPUsWork` | The last read found no GPU that needs a reset or a reboot. |
+| `False` | `GPURecoveryRequired` | Three reads found one that does, with no good read between them. The message names the GPU, its driver and VBIOS versions, and the newest Xid error numbers in the kernel log with their GPUs and times. |
+| `Unknown` | `GPUsUnread` | Three reads failed or did not return, or fewer GPUs were listed than the worker has. The GPUs may still work. |
+
+A worker without an NVIDIA GPU has no such condition. An unchanged one is
+written again every five minutes. The condition stops nothing by itself: the
+node stays schedulable, and a `MachineHealthCheck` or an operator acts on it.
+The message carries no other text of the kernel log, whose lines can name a
+tenant's process. It goes with the node, so record it before you delete one.
+Whether a GPU works is the worker's own word, and the API server can change
+it, so use the condition for repair and never for trust.
+
 ## A worker's control plane
 
 The worker image's static pods are the Cilium agent, kube-proxy and CoreDNS,

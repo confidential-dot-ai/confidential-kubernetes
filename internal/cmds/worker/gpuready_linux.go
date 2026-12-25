@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"golang.org/x/sys/unix"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/wait"
@@ -22,7 +24,8 @@ import (
 	nriimagepolicy "github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/nri-image-policy"
 )
 
-// gpuReadyCondition is the node condition gpu-ready keeps.
+// gpuReadyCondition is the node condition gpu-ready keeps:
+// docs/launch-configuration.md#a-workers-gpu-condition.
 const gpuReadyCondition corev1.NodeConditionType = "GPUReady"
 
 const (
@@ -220,6 +223,11 @@ func readGPUs(ctx context.Context, gpus int) gpuReading {
 		links, err := nvidiaSMI(ctx, "nvlink", "--status")
 		reading = linkErrors(links, err, reading)
 	}
+	if reading.state == gpuBroken {
+		if xids := lastXids(kernelLog(), bootTime()); xids != "" {
+			reading.message += "; last Xids " + xids
+		}
+	}
 	return reading
 }
 
@@ -292,4 +300,58 @@ func linkErrors(out string, err error, reading gpuReading) gpuReading {
 		return gpuReading{gpuUnread, "nvidia-smi nvlink does not return"}
 	}
 	return reading
+}
+
+// xidsToReport bounds the error numbers in the condition's message.
+const xidsToReport = 5
+
+// xidRecord is a kernel log record, stamped in microseconds since boot, of a
+// GPU error. What follows the number can name a process, which must not leave
+// the worker.
+var xidRecord = regexp.MustCompile(`(?m)^\d+,\d+,(\d+),[^;]*;.*NVRM: Xid \(PCI:([0-9a-fA-F:.]+)\): (\d+)`)
+
+// lastXids are the newest GPU errors in the kernel log of a worker booted at
+// boot, the oldest first.
+func lastXids(log []byte, boot time.Time) string {
+	records := xidRecord.FindAllSubmatch(log, -1)
+	var xids []string
+	for _, record := range records[max(0, len(records)-xidsToReport):] {
+		stamp, err := time.ParseDuration(string(record[1]) + "us")
+		if err != nil {
+			continue
+		}
+		xids = append(xids, fmt.Sprintf("%s on %s at %s", record[3], record[2], boot.Add(stamp).UTC().Format(time.RFC3339)))
+	}
+	return strings.Join(xids, ", ")
+}
+
+// bootTime is when the kernel log's clock, which stops in suspend, was zero.
+func bootTime() time.Time {
+	var up unix.Timespec
+	if err := unix.ClockGettime(unix.CLOCK_MONOTONIC, &up); err != nil {
+		return time.Time{}
+	}
+	return time.Now().Add(-time.Duration(up.Nano()))
+}
+
+// kernelLog is what /dev/kmsg still holds, nothing if it cannot be read.
+func kernelLog() []byte {
+	fd, err := unix.Open("/dev/kmsg", unix.O_RDONLY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil
+	}
+	defer unix.Close(fd)
+	var log bytes.Buffer
+	record := make([]byte, 8192)
+	for {
+		n, err := unix.Read(fd, record)
+		// A record overwritten during the read; the next one follows.
+		if errors.Is(err, unix.EPIPE) || errors.Is(err, unix.EINTR) {
+			continue
+		}
+		if err != nil || n == 0 {
+			return log.Bytes()
+		}
+		log.Write(record[:n])
+	}
 }

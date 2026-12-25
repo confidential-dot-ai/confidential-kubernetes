@@ -127,6 +127,7 @@ can run alongside staging; containerd waits for them. Kubernetes owns the core a
 | Unix-socket attestation API | systemd service | Every worker |
 | NRI image admission | systemd service; the plugin containerd requires | Every worker, before pods |
 | containerd and the kubelet | systemd services | Every worker, after staging |
+| [GPU condition](../../docs/launch-configuration.md#a-workers-gpu-condition) | systemd service | Every worker with an NVIDIA GPU |
 | Cilium agent, kube-proxy and CoreDNS | kubelet static pods | Every worker |
 | armTLS mesh endpoint and packet rules | Sidecar the webhook injects; rules installed by NRI image admission | Every member pod, on any worker |
 | Router, certificate renewal and attestation helpers | Deployment | Any worker |
