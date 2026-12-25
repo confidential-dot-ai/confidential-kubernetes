@@ -58,6 +58,18 @@ func TestReadGPUs(t *testing.T) {
 	}
 }
 
+// An NVLink read that hangs says nothing of the GPUs, and one that a GPU without
+// NVLink fails changes nothing.
+func TestLinkErrorsOfAReadThatHangs(t *testing.T) {
+	works := gpuReading{gpuWorks, "message"}
+	if got := linkErrors("", context.DeadlineExceeded, works); got.state != gpuUnread {
+		t.Errorf("an NVLink read that hangs reads as %+v, want unread", got)
+	}
+	if got := linkErrors("", errors.New("exit status 3"), works); got != works {
+		t.Errorf("a GPU without NVLink reads as %+v, want %+v", got, works)
+	}
+}
+
 // The condition follows three reads of a kind, w(orks), b(roken) or u(nread),
 // with no good read between them, and stays until then. "." is no condition yet.
 func TestGPUHealthNeedsThreeReads(t *testing.T) {
