@@ -3,6 +3,7 @@ package worker
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -180,8 +181,14 @@ func TestLastXids(t *testing.T) {
 	if got, want := lastXids([]byte(log), boot), "13 on 0000:0b:00 at 2030-01-01T00:00:01Z, 119 on 0000:0c:00 at 2030-01-01T00:01:00Z"; got != want {
 		t.Errorf("lastXids = %q, want %q", got, want)
 	}
-	if got := lastXids([]byte(strings.Repeat(log, 10)), boot); strings.Count(got, " on ") != xidsToReport {
-		t.Errorf("lastXids of 20 errors = %q, want the last %d", got, xidsToReport)
+	log = ""
+	var want []string
+	for i := range xidsToReport + 2 {
+		log += fmt.Sprintf("4,%d,%d000000,-;NVRM: Xid (PCI:0000:0b:00): %d, pid=7\n", i, i, 100+i)
+		want = append(want, fmt.Sprintf("%d on 0000:0b:00 at 2030-01-01T00:00:%02dZ", 100+i, i))
+	}
+	if got, want := lastXids([]byte(log), boot), strings.Join(want[2:], ", "); got != want {
+		t.Errorf("lastXids = %q, want the newest: %q", got, want)
 	}
 	if got := lastXids(nil, boot); got != "" {
 		t.Errorf("lastXids of an empty log = %q", got)

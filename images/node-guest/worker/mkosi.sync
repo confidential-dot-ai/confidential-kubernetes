@@ -313,6 +313,7 @@ sed \
 # The pod profile's sync builds the Pod CVM image's floor from these bytes.
 install -m 0644 "$TMP/floor-template.yaml" "$CACHE_DIR/floor-template.yaml"
 "$C8S" worker new --no-nvidia-devices --help >/dev/null || fail "c8s $C8S_REF does not support the staged NVIDIA policy this worker profile requires"
+"$C8S" worker gpu-ready --help >/dev/null || fail "c8s $C8S_REF does not have the gpu-ready command this worker profile runs"
 "$C8S" worker floor \
     --floor-template "$TMP/floor-template.yaml" \
     --static-pods "$STATIC_PODS" \

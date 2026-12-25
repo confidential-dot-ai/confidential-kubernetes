@@ -221,13 +221,15 @@ restarts the static pods.
 On a worker with an NVIDIA GPU, `gpu-ready.service` runs
 `c8s worker gpu-ready`, which asks the driver every 30 seconds what each GPU
 needs to recover and keeps the answer in the node's `GPUReady` condition. It
-writes with the kubelet's credentials.
+writes with the kubelet's credentials. It covers what happens after boot: a
+worker whose GPU fails the [boot check](gpu-attestation.md) powers off before it
+can report.
 
 | Status | Reason | When |
 |---|---|---|
-| `True` | `GPUsWork` | The last read found no GPU that needs a reset or a reboot. |
-| `False` | `GPURecoveryRequired` | Three reads found one that does, with no good read between them. The message names the GPU, its driver and VBIOS versions, and the newest Xid error numbers in the kernel log with their GPUs and times. |
-| `Unknown` | `GPUsUnread` | Three reads failed or did not return, or fewer GPUs were listed than the worker has. The GPUs may still work. |
+| `True` | `GPUsWork` | The last read listed every GPU, and none needs a reset, a reboot or to be drained. |
+| `False` | `GPURecoveryRequired` | Three reads found one that does, or one that is lost, with no good read between them. Reads that fail do not end it. The message has what the driver says of the GPU, and up to five of the newest Xid error numbers in the kernel log with their GPUs and times, if that can be read. |
+| `Unknown` | `GPUsUnread` | Three reads failed, did not return, listed fewer GPUs than the worker has or had an answer this release does not know. The GPUs may still work. |
 
 A worker without an NVIDIA GPU has no such condition. An unchanged one is
 written again every five minutes. The condition stops nothing by itself: the
