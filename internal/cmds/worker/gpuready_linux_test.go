@@ -2,6 +2,7 @@ package worker
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,8 +11,10 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
 	coreclient "k8s.io/client-go/kubernetes/typed/core/v1"
+	clienttesting "k8s.io/client-go/testing"
 )
 
 // Each case is what nvidia-smi prints and exits with for the recovery actions
@@ -56,21 +59,21 @@ func TestReadGPUs(t *testing.T) {
 }
 
 // The condition follows three reads of a kind, w(orks), b(roken) or u(nread),
-// with no good read between them. "." leaves the condition as it is.
+// with no good read between them, and stays until then. "." is no condition yet.
 func TestGPUHealthNeedsThreeReads(t *testing.T) {
 	statuses := map[corev1.ConditionStatus]string{corev1.ConditionTrue: "T", corev1.ConditionFalse: "F", corev1.ConditionUnknown: "U"}
 	states := map[rune]gpuState{'w': gpuWorks, 'b': gpuBroken, 'u': gpuUnread}
 	for reads, want := range map[string]string{
-		"wbbbb":     "T..FF",
-		"wbbwbb":    "T..T..",
-		"wbbbw":     "T..FT",
-		"wuuuu":     "T..UU",
-		"wuuwuu":    "T..T..",
+		"wbbbb":     "TTTFF",
+		"wbbwbb":    "TTTTTT",
+		"wbbbw":     "TTTFT",
+		"wuuuu":     "TTTUU",
+		"wuuwuu":    "TTTTTT",
 		"bububb":    "....FF",
-		"bbbuuuu":   "..F....",
-		"uuubbbw":   "..U..FT",
-		"buuubb":    "...U.F",
-		"wuuuwbuub": "T..UT....",
+		"bbbuuuu":   "..FFFFF",
+		"uuubbbw":   "..UUUFT",
+		"buuubb":    "...UUF",
+		"wuuuwbuub": "TTTUTTTTT",
 	} {
 		var health gpuHealth
 		got := ""
@@ -101,6 +104,11 @@ func TestGPUReaderHoldsOneRead(t *testing.T) {
 		if got := reader.next(t.Context(), time.Millisecond); got.state != gpuUnread {
 			t.Fatalf("a read that hangs is %+v, want unread", got)
 		}
+	}
+	stopped, stop := context.WithCancel(t.Context())
+	stop()
+	if got := reader.next(stopped, time.Hour); got.state != gpuUnread {
+		t.Errorf("a stopped worker's read is %+v, want unread", got)
 	}
 	close(release)
 	if got := reader.next(t.Context(), time.Minute); got.state != gpuBroken || started != 1 {
@@ -165,6 +173,46 @@ func TestLastXids(t *testing.T) {
 	}
 	if got := lastXids(nil, boot); got != "" {
 		t.Errorf("lastXids of an empty log = %q", got)
+	}
+}
+
+// A GPU breaks while the API server refuses the write, then the driver hangs.
+// The node still learns that the GPU broke.
+func TestGPUReporterRetriesAFailedWrite(t *testing.T) {
+	client := fake.NewClientset(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "worker"}})
+	refused := true
+	client.PrependReactor("patch", "nodes", func(clienttesting.Action) (bool, runtime.Object, error) {
+		return refused, nil, errors.New("refused")
+	})
+	reporter := &gpuReporter{now: time.Now, client: func() (coreclient.CoreV1Interface, string, error) {
+		return client.CoreV1(), "worker", nil
+	}}
+	var health gpuHealth
+	observe := func(reading gpuReading) error {
+		condition, ok := health.observe(reading)
+		if !ok {
+			return nil
+		}
+		return reporter.report(t.Context(), condition)
+	}
+	for range gpuReadsToReport - 1 {
+		if err := observe(gpuReading{gpuBroken, "GPU 0 needs Reset"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := observe(gpuReading{gpuBroken, "GPU 0 needs Reset"}); err == nil {
+		t.Fatal("the refused write reports no error")
+	}
+	refused = false
+	if err := observe(gpuReading{state: gpuUnread}); err != nil {
+		t.Fatal(err)
+	}
+	node, err := client.CoreV1().Nodes().Get(t.Context(), "worker", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := node.Status.Conditions; len(got) != 1 || got[0].Status != corev1.ConditionFalse || got[0].Message != "GPU 0 needs Reset" {
+		t.Errorf("conditions %+v, want the broken GPU", got)
 	}
 }
 
