@@ -360,6 +360,8 @@ So on a cluster of workers, keep this order:
    is from before router pods answered each other's ACME challenges, also when
    you roll back
    ([why](launch-configuration.md#a-workers-control-plane)).
+   `--router-node-ports` can stay: its ACME Service sends validation to the new
+   pod.
    A worker on the new image refuses the previous router pod, which stays in
    `CreateContainerError` there
    ([why](#the-service-account-volume-needs-a-declaration)).

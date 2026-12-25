@@ -345,6 +345,17 @@ new one is Ready once it has:
 - in `acme` mode, a certificate for the launch hostnames and the manifest's
   hosts, except those that do not reach a router.
 
+Once Ready, it stays so when the TA is out, when the manifest gains a host, and
+when a renewal of its certificate fails. Three things take it out again:
+
+- Its mesh identity expires, as in every other mode: the pod's mesh sidecar is
+  Ready only while it holds a valid one. A TA that is out for longer than the
+  identities last takes out every router.
+- Its `acme` sidecar restarts. The router is back once its certificate covers
+  the manifest's hosts of that moment, so a host the CA refuses keeps it out
+  until the manifest drops that host.
+- Its `ta-attest` restarts. The router is back once it has fetched the routes.
+
 A router cannot tell a new cluster from a TA that lost its manifest or its
 operator keys. Before each roll of a cluster that has routes, run
 
@@ -371,7 +382,7 @@ worker: with fewer eligible workers than replicas the rest stay Pending, and
 a roll never completes.
 
 - A roll replaces one router at a time, and goes on once the new one is Ready
-  ([below](#a-new-router-is-ready)). Until then one router fewer serves. The
+  ([above](#a-new-router-is-ready)). Until then one router fewer serves. The
   regular containers sleep before they stop, as in a rolling update.
 - The PodDisruptionBudget `c8s-router` lets a node drain evict one router at a
   time.
