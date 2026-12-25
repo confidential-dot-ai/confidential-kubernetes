@@ -55,8 +55,8 @@ func NewGPUReadyCmd() *cobra.Command {
 		Long: `Ask the NVIDIA driver every 30 seconds whether a GPU needs a reset or a
 reboot, and keep the answer in the GPUReady condition of this worker's node,
 and in GPUNeedsNewWorker whether a new worker should replace it, both written
-with the kubelet's credentials. Exits at once on a worker without an NVIDIA
-GPU.`,
+with the kubelet's credentials. Exits on a worker without an NVIDIA GPU whose
+node has never had the condition.`,
 		Args:         cobra.NoArgs,
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -64,25 +64,37 @@ GPU.`,
 				return err
 			}
 			gpus, err := countNVIDIAGPUs("")
-			if err != nil || gpus == 0 {
+			if err != nil {
 				return err
 			}
 			logger := slog.New(slog.NewTextHandler(cmd.ErrOrStderr(), nil))
-			reader := &gpuReader{read: func(ctx context.Context) gpuReading { return readGPUs(ctx, gpus) }}
 			reporter := &gpuReporter{client: nriimagepolicy.WorkerNodeClient, now: time.Now}
+			if gpus == 0 {
+				lost, err := reporter.lostGPUs(cmd.Context(), gpuReadInterval)
+				if err != nil || !lost {
+					return err
+				}
+				// With one to list, a driver that lists none is a failed read.
+				gpus = 1
+			}
+			reader := &gpuReader{read: func(ctx context.Context) gpuReading { return readGPUs(ctx, gpus) }}
 			var health gpuHealth
+			conditions := startConditions()
+			report := func(ctx context.Context) {
+				if err := reporter.report(ctx, conditions...); err != nil {
+					logger.Warn("report the GPUs' condition", "error", err)
+				}
+			}
+			report(cmd.Context())
 			wait.UntilWithContext(cmd.Context(), func(ctx context.Context) {
 				reading := reader.next(ctx, gpuReadTimeout)
 				if reading.state != gpuWorks {
 					logger.Warn("read the GPUs", "found", reading.message)
 				}
-				condition, ok := health.observe(reading)
-				if !ok {
-					return
+				if condition, ok := health.observe(reading); ok {
+					conditions = []corev1.NodeCondition{condition, needsNewWorker(condition, uptime())}
 				}
-				if err := reporter.report(ctx, condition, needsNewWorker(condition, uptime())); err != nil {
-					logger.Warn("report the GPUs' condition", "error", err)
-				}
+				report(ctx)
 			}, gpuReadInterval)
 			return nil
 		},
@@ -186,9 +198,16 @@ func gpuCondition(status corev1.ConditionStatus, reason, message string) corev1.
 	return corev1.NodeCondition{Type: gpuReadyCondition, Status: status, Reason: reason, Message: message}
 }
 
-// needsNewWorker is newWorkerCondition of a worker up for this long.
+// startConditions withdraw what an earlier boot asked for, since a rebooted
+// worker keeps its node. GPUReady stays as it is until the GPUs are read.
+func startConditions() []corev1.NodeCondition {
+	return []corev1.NodeCondition{needsNewWorker(gpuCondition(corev1.ConditionUnknown, "GPUsUnread", "the GPUs are not read yet"), 0)}
+}
+
+// needsNewWorker is newWorkerCondition of a worker up for this long. Its message
+// is never empty, since the API server would keep the last one.
 func needsNewWorker(gpus corev1.NodeCondition, up time.Duration) corev1.NodeCondition {
-	condition := corev1.NodeCondition{Type: newWorkerCondition, Status: corev1.ConditionFalse, Reason: gpus.Reason}
+	condition := corev1.NodeCondition{Type: newWorkerCondition, Status: corev1.ConditionFalse, Reason: gpus.Reason, Message: gpus.Message}
 	switch {
 	case gpus.Status != corev1.ConditionFalse:
 	case up < newWorkerAfter:
@@ -207,6 +226,32 @@ type gpuReporter struct {
 	written []corev1.NodeCondition
 }
 
+// lostGPUs waits for this worker's node and reports whether it has the
+// condition, so an earlier boot had a GPU that this one lacks.
+func (r *gpuReporter) lostGPUs(ctx context.Context, interval time.Duration) (bool, error) {
+	var lost bool
+	err := wait.PollUntilContextCancel(ctx, interval, true, func(ctx context.Context) (bool, error) {
+		_, node, err := r.node(ctx)
+		if err != nil {
+			return false, nil
+		}
+		lost = slices.ContainsFunc(node.Status.Conditions, func(c corev1.NodeCondition) bool { return c.Type == gpuReadyCondition })
+		return true, nil
+	})
+	return lost, err
+}
+
+func (r *gpuReporter) node(ctx context.Context) (coreclient.NodeInterface, *corev1.Node, error) {
+	client, name, err := r.client()
+	if err != nil {
+		return nil, nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, gpuReadTimeout)
+	defer cancel()
+	node, err := client.Nodes().Get(ctx, name, metav1.GetOptions{})
+	return client.Nodes(), node, err
+}
+
 func (r *gpuReporter) report(ctx context.Context, conditions ...corev1.NodeCondition) error {
 	now := metav1.NewTime(r.now())
 	same := slices.EqualFunc(conditions, r.written, func(c, w corev1.NodeCondition) bool {
@@ -215,16 +260,13 @@ func (r *gpuReporter) report(ctx context.Context, conditions ...corev1.NodeCondi
 	if same {
 		return nil
 	}
-	client, name, err := r.client()
-	if err != nil {
-		return err
-	}
 	ctx, cancel := context.WithTimeout(ctx, gpuReadTimeout)
 	defer cancel()
-	node, err := client.Nodes().Get(ctx, name, metav1.GetOptions{})
+	nodes, node, err := r.node(ctx)
 	if err != nil {
 		return err
 	}
+	conditions = slices.Clone(conditions)
 	for i := range conditions {
 		conditions[i].LastHeartbeatTime, conditions[i].LastTransitionTime = now, now
 		for _, held := range node.Status.Conditions {
@@ -237,7 +279,7 @@ func (r *gpuReporter) report(ctx context.Context, conditions ...corev1.NodeCondi
 	if err != nil {
 		return err
 	}
-	if _, err := client.Nodes().PatchStatus(ctx, name, patch); err != nil {
+	if _, err := nodes.PatchStatus(ctx, node.Name, patch); err != nil {
 		return err
 	}
 	r.written = conditions
@@ -254,8 +296,10 @@ func readGPUs(ctx context.Context, gpus int) gpuReading {
 		reading = linkErrors(links, err, reading)
 	}
 	if reading.state == gpuBroken {
-		if xids := lastXids(kernelLog(), time.Now().Add(-uptime())); xids != "" {
-			reading.message += "; last Xids " + xids
+		if up := uptime(); up > 0 {
+			if xids := lastXids(kernelLog(), time.Now().Add(-up)); xids != "" {
+				reading.message += "; last Xids " + xids
+			}
 		}
 	}
 	return reading
@@ -355,7 +399,8 @@ func lastXids(log []byte, boot time.Time) string {
 	return strings.Join(xids, ", ")
 }
 
-// uptime is the kernel log's clock, which stops in suspend.
+// uptime is the kernel log's clock, which stops in suspend, or 0 if it cannot
+// be read.
 func uptime() time.Duration {
 	var up unix.Timespec
 	if err := unix.ClockGettime(unix.CLOCK_MONOTONIC, &up); err != nil {
