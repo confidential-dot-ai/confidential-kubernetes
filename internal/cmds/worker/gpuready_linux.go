@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -28,6 +29,11 @@ import (
 // docs/launch-configuration.md#a-workers-gpu-condition.
 const gpuReadyCondition corev1.NodeConditionType = "GPUReady"
 
+// newWorkerCondition is True on a worker that a new one should replace: its
+// GPU is broken, and it has run long enough that its host is not the likelier
+// cause. It bounds how often a host whose GPU stays broken gets a new worker.
+const newWorkerCondition corev1.NodeConditionType = "GPUNeedsNewWorker"
+
 const (
 	gpuReadInterval = 30 * time.Second
 	gpuReadTimeout  = 20 * time.Second
@@ -36,6 +42,9 @@ const (
 	gpuReadsToReport = 3
 	// gpuConditionRefresh is how often an unchanged condition is written.
 	gpuConditionRefresh = 5 * time.Minute
+	// newWorkerAfter is how long since boot a worker with a broken GPU waits
+	// before it asks for a new one.
+	newWorkerAfter = 6 * time.Hour
 )
 
 // NewGPUReadyCmd returns `worker gpu-ready`, run on a worker with an NVIDIA GPU.
@@ -45,8 +54,9 @@ func NewGPUReadyCmd() *cobra.Command {
 		Short: "Report on this worker's node whether its NVIDIA GPUs work",
 		Long: `Ask the NVIDIA driver every 30 seconds whether a GPU needs a reset or a
 reboot, and keep the answer in the GPUReady condition of this worker's node,
-written with the kubelet's credentials. Exits at once on a worker without an
-NVIDIA GPU.`,
+and in GPUNeedsNewWorker whether a new worker should replace it, both written
+with the kubelet's credentials. Exits at once on a worker without an NVIDIA
+GPU.`,
 		Args:         cobra.NoArgs,
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -70,7 +80,7 @@ NVIDIA GPU.`,
 				if !ok {
 					return
 				}
-				if err := reporter.report(ctx, condition); err != nil {
+				if err := reporter.report(ctx, condition, needsNewWorker(condition, uptime())); err != nil {
 					logger.Warn("report the GPUs' condition", "error", err)
 				}
 			}, gpuReadInterval)
@@ -174,17 +184,33 @@ func gpuCondition(status corev1.ConditionStatus, reason, message string) corev1.
 	return corev1.NodeCondition{Type: gpuReadyCondition, Status: status, Reason: reason, Message: message}
 }
 
-// gpuReporter writes the condition to this worker's node.
+// needsNewWorker is newWorkerCondition of a worker up for this long.
+func needsNewWorker(gpus corev1.NodeCondition, up time.Duration) corev1.NodeCondition {
+	condition := corev1.NodeCondition{Type: newWorkerCondition, Status: corev1.ConditionFalse, Reason: gpus.Reason}
+	switch {
+	case gpus.Status != corev1.ConditionFalse:
+	case up < newWorkerAfter:
+		condition.Reason = "WorkerIsNew"
+		condition.Message = fmt.Sprintf("a GPU broke within %s of boot, so look at the host first", newWorkerAfter)
+	default:
+		condition.Status = corev1.ConditionTrue
+	}
+	return condition
+}
+
+// gpuReporter writes the conditions to this worker's node.
 type gpuReporter struct {
 	client  func() (coreclient.CoreV1Interface, string, error)
 	now     func() time.Time
-	written corev1.NodeCondition
+	written []corev1.NodeCondition
 }
 
-func (r *gpuReporter) report(ctx context.Context, condition corev1.NodeCondition) error {
+func (r *gpuReporter) report(ctx context.Context, conditions ...corev1.NodeCondition) error {
 	now := metav1.NewTime(r.now())
-	same := condition.Status == r.written.Status && condition.Reason == r.written.Reason && condition.Message == r.written.Message
-	if same && now.Sub(r.written.LastHeartbeatTime.Time) < gpuConditionRefresh {
+	same := slices.EqualFunc(conditions, r.written, func(c, w corev1.NodeCondition) bool {
+		return c.Status == w.Status && c.Reason == w.Reason && c.Message == w.Message && now.Sub(w.LastHeartbeatTime.Time) < gpuConditionRefresh
+	})
+	if same {
 		return nil
 	}
 	client, name, err := r.client()
@@ -197,20 +223,22 @@ func (r *gpuReporter) report(ctx context.Context, condition corev1.NodeCondition
 	if err != nil {
 		return err
 	}
-	condition.LastHeartbeatTime, condition.LastTransitionTime = now, now
-	for _, held := range node.Status.Conditions {
-		if held.Type == gpuReadyCondition && held.Status == condition.Status {
-			condition.LastTransitionTime = held.LastTransitionTime
+	for i := range conditions {
+		conditions[i].LastHeartbeatTime, conditions[i].LastTransitionTime = now, now
+		for _, held := range node.Status.Conditions {
+			if held.Type == conditions[i].Type && held.Status == conditions[i].Status {
+				conditions[i].LastTransitionTime = held.LastTransitionTime
+			}
 		}
 	}
-	patch, err := json.Marshal(map[string]any{"status": map[string]any{"conditions": []corev1.NodeCondition{condition}}})
+	patch, err := json.Marshal(map[string]any{"status": map[string]any{"conditions": conditions}})
 	if err != nil {
 		return err
 	}
 	if _, err := client.Nodes().PatchStatus(ctx, name, patch); err != nil {
 		return err
 	}
-	r.written = condition
+	r.written = conditions
 	return nil
 }
 
@@ -224,7 +252,7 @@ func readGPUs(ctx context.Context, gpus int) gpuReading {
 		reading = linkErrors(links, err, reading)
 	}
 	if reading.state == gpuBroken {
-		if xids := lastXids(kernelLog(), bootTime()); xids != "" {
+		if xids := lastXids(kernelLog(), time.Now().Add(-uptime())); xids != "" {
 			reading.message += "; last Xids " + xids
 		}
 	}
@@ -325,13 +353,13 @@ func lastXids(log []byte, boot time.Time) string {
 	return strings.Join(xids, ", ")
 }
 
-// bootTime is when the kernel log's clock, which stops in suspend, was zero.
-func bootTime() time.Time {
+// uptime is the kernel log's clock, which stops in suspend.
+func uptime() time.Duration {
 	var up unix.Timespec
 	if err := unix.ClockGettime(unix.CLOCK_MONOTONIC, &up); err != nil {
-		return time.Time{}
+		return 0
 	}
-	return time.Now().Add(-time.Duration(up.Nano()))
+	return time.Duration(up.Nano())
 }
 
 // kernelLog is what /dev/kmsg still holds, nothing if it cannot be read.

@@ -120,19 +120,23 @@ func TestGPUReporterKeepsTheTransitionTime(t *testing.T) {
 	}
 	check := func(r *gpuReporter, status corev1.ConditionStatus, heartbeat, transition time.Time) {
 		t.Helper()
-		if err := r.report(t.Context(), gpuCondition(status, "Reason", "message")); err != nil {
+		condition := gpuCondition(status, "Reason", "message")
+		if err := r.report(t.Context(), condition, needsNewWorker(condition, 0)); err != nil {
 			t.Fatal(err)
 		}
 		node, err := client.CoreV1().Nodes().Get(t.Context(), "worker", metav1.GetOptions{})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(node.Status.Conditions) != 2 {
-			t.Fatalf("conditions %+v, want Ready kept and one GPUReady", node.Status.Conditions)
+		if len(node.Status.Conditions) != 3 {
+			t.Fatalf("conditions %+v, want Ready kept and one of each other", node.Status.Conditions)
 		}
 		for _, got := range node.Status.Conditions {
 			if got.Type == gpuReadyCondition && (got.Status != status || !got.LastHeartbeatTime.Time.Equal(heartbeat) || !got.LastTransitionTime.Time.Equal(transition)) {
 				t.Errorf("condition %+v, want %s since %s, written %s", got, status, transition, heartbeat)
+			}
+			if got.Type == newWorkerCondition && (got.Status != corev1.ConditionFalse || !got.LastTransitionTime.Time.Equal(start)) {
+				t.Errorf("condition %+v, want False since %s", got, start)
 			}
 		}
 	}
@@ -140,7 +144,7 @@ func TestGPUReporterKeepsTheTransitionTime(t *testing.T) {
 	check(r, corev1.ConditionTrue, start, start)
 	now = start.Add(time.Minute)
 	check(r, corev1.ConditionTrue, start, start)
-	now = start.Add(6 * time.Minute)
+	now = start.Add(gpuConditionRefresh)
 	check(r, corev1.ConditionTrue, now, start)
 	now = start.Add(7 * time.Minute)
 	check(r, corev1.ConditionFalse, now, now)
@@ -148,6 +152,29 @@ func TestGPUReporterKeepsTheTransitionTime(t *testing.T) {
 	broken := now
 	now = start.Add(8 * time.Minute)
 	check(reporter(), corev1.ConditionFalse, now, broken)
+}
+
+// Only a broken GPU asks for a new worker, and only once the worker has run
+// for long enough, so a host whose GPU stays broken is not given one after
+// another.
+func TestNeedsNewWorker(t *testing.T) {
+	for _, tc := range []struct {
+		gpus   corev1.ConditionStatus
+		up     time.Duration
+		want   corev1.ConditionStatus
+		reason string
+	}{
+		{corev1.ConditionTrue, newWorkerAfter, corev1.ConditionFalse, "Reason"},
+		{corev1.ConditionUnknown, newWorkerAfter, corev1.ConditionFalse, "Reason"},
+		{corev1.ConditionFalse, newWorkerAfter - time.Second, corev1.ConditionFalse, "WorkerIsNew"},
+		{corev1.ConditionFalse, newWorkerAfter, corev1.ConditionTrue, "Reason"},
+		{corev1.ConditionFalse, 0, corev1.ConditionFalse, "WorkerIsNew"},
+	} {
+		got := needsNewWorker(gpuCondition(tc.gpus, "Reason", "message"), tc.up)
+		if got.Type != newWorkerCondition || got.Status != tc.want || got.Reason != tc.reason {
+			t.Errorf("GPUReady %s on a worker up for %s: %+v, want %s for %s", tc.gpus, tc.up, got, tc.want, tc.reason)
+		}
+	}
 }
 
 // The report has the newest error numbers with their GPU and time, and nothing
