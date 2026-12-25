@@ -85,6 +85,9 @@ type manager struct {
 	// routes ta-attest fetched that reaches a router. Once true it stays true:
 	// a host the manifest gains later takes no serving router out.
 	covered atomic.Bool
+	// namesKnown is whether domains holds the hosts of the routes ta-attest
+	// fetched, none included. Only run's goroutine uses it.
+	namesKnown bool
 
 	mu     sync.Mutex
 	client *acme.Client
@@ -99,6 +102,7 @@ func newManager(directoryURL, email, certDir, keyDir string, domains []string, l
 		keyDir:       keyDir,
 		domains:      domains,
 		configured:   domains,
+		namesKnown:   true,
 		log:          log,
 		recheck:      recheckInterval,
 		retry:        retryInterval,
@@ -156,10 +160,10 @@ func (m *manager) run(ctx context.Context) {
 		m.awaitRouteFetch(ctx)
 	}
 	for {
-		namesKnown := !m.followsRouteManifest() || m.followRouteManifest()
-		if m.ensure(ctx) && namesKnown {
-			m.covered.Store(true)
+		if m.followsRouteManifest() {
+			m.namesKnown = m.followRouteManifest()
 		}
+		m.ensure(ctx)
 		wait := m.recheck
 		if m.needsIssue() || m.followsRouteManifest() {
 			wait = m.retry
@@ -364,12 +368,21 @@ func sameDomainSet(a, b []string) bool {
 	return slices.Equal(slices.Compact(a), slices.Compact(b))
 }
 
-// ensure runs one issuance if the disk certificate needs one, and reports
-// whether the certificate served then covers every name that reaches a router.
-// A renewal that fails leaves a certificate that still does.
-func (m *manager) ensure(ctx context.Context) bool {
+// noteCoverage sets covered if the disk certificate covers names, which are
+// every name that may reach a router.
+func (m *manager) noteCoverage(names []string) {
+	if m.namesKnown && m.covers(names) {
+		m.covered.Store(true)
+	}
+}
+
+// ensure runs one issuance if the disk certificate needs one.
+// INVARIANT: coverage is noted before each step that can block, so a router
+// whose certificate is still good does not wait for the CA to be ready.
+func (m *manager) ensure(ctx context.Context) {
+	m.noteCoverage(m.domains)
 	if !m.needsIssue() {
-		return true
+		return
 	}
 	ctx, cancel := context.WithTimeout(ctx, issueTimeout)
 	defer cancel()
@@ -377,27 +390,28 @@ func (m *manager) ensure(ctx context.Context) bool {
 	if m.httpPort != 0 {
 		if err := m.frontDoorReady(ctx); err != nil {
 			m.log.Error("certificate issuance failed", "error", err)
-			return m.covers(m.domains)
+			return
 		}
 	}
 	domains := m.reachableDomains(ctx)
 	if len(domains) == 0 {
 		m.log.Warn("no configured hostname reaches this router's public HTTP challenge path")
-		return m.covers(m.domains)
+		return
 	}
 	if len(domains) > maxCertificateNames {
 		m.log.Warn("more names reach this router than one certificate holds", "left_out", domains[maxCertificateNames:])
 		domains = domains[:maxCertificateNames]
 	}
+	m.noteCoverage(domains)
 	if !m.needsIssueFor(domains) {
-		return m.covers(domains)
+		return
 	}
 	if err := m.issueDomains(ctx, domains); err != nil {
 		m.log.Error("certificate issuance failed", "domains", domains, "error", err)
-		return m.covers(domains)
+		return
 	}
 	m.log.Info("certificate issued", "domains", domains)
-	return true
+	m.noteCoverage(domains)
 }
 
 // acmeClient lazily initializes the ACME account: key from disk or freshly

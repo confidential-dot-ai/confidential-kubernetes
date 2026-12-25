@@ -271,17 +271,20 @@ func TestCoversOnlyWhatWasIssued(t *testing.T) {
 	t.Parallel()
 	mgr := newTestManager(t, newTestCA(t), testDomains)
 	mgr.probe = testPublicProbeClient(t, "http://127.0.0.1:1")
-	if mgr.ensure(t.Context()) {
+	mgr.ensure(t.Context())
+	if mgr.covered.Load() {
 		t.Error("covered although no name reaches the router")
 	}
 	mgr.probe = nil
 	directory := mgr.directoryURL
 	mgr.directoryURL = "http://127.0.0.1:1"
-	if mgr.ensure(t.Context()) {
+	mgr.ensure(t.Context())
+	if mgr.covered.Load() {
 		t.Error("covered although the CA issued nothing")
 	}
 	mgr.directoryURL = directory
-	if !mgr.ensure(t.Context()) {
+	mgr.ensure(t.Context())
+	if !mgr.covered.Load() {
 		t.Error("not covered although the CA issued a certificate")
 	}
 }
@@ -305,11 +308,60 @@ func TestAFailedRenewalStillCovers(t *testing.T) {
 				fail(mgr)
 				ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 				defer cancel()
-				if got, want := mgr.ensure(ctx), remaining > 0; got != want {
+				mgr.ensure(ctx)
+				if got, want := mgr.covered.Load(), remaining > 0; got != want {
 					t.Errorf("covered is %t, want %t", got, want)
 				}
 			})
 		}
+	}
+}
+
+// A sidecar that restarts with a certificate that is due for renewal covers
+// its names while the CA keeps the renewal waiting, also where the certificate
+// leaves out a name that reaches no router.
+func TestARenewalInFlightDoesNotHoldCoverage(t *testing.T) {
+	t.Parallel()
+	ca := newTestCA(t)
+	for name, inCertificate := range map[string][]string{"every name": testDomains, "the names that reach a router": testDomains[:1]} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			mgr := newTestManager(t, ca, testDomains)
+			keyPEM, chainPEM := backdatedCert(t, ca, inCertificate, -89*24*time.Hour, 24*time.Hour)
+			writeCertPair(t, mgr, keyPEM, chainPEM)
+			front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if !slices.Contains(inCertificate, r.Host) {
+					http.NotFound(w, r)
+					return
+				}
+				mgr.handler().ServeHTTP(w, r)
+			}))
+			t.Cleanup(front.Close)
+			mgr.probe = testPublicProbeClient(t, front.URL)
+			asked := make(chan struct{}, 1)
+			stalled := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+				select {
+				case asked <- struct{}{}:
+				default:
+				}
+				<-r.Context().Done()
+			}))
+			t.Cleanup(stalled.Close)
+			mgr.directoryURL = stalled.URL
+
+			ctx, cancel := context.WithCancel(t.Context())
+			done := make(chan struct{})
+			go func() { mgr.run(ctx); close(done) }()
+			defer func() { cancel(); <-done }()
+			select {
+			case <-asked:
+			case <-time.After(30 * time.Second):
+				t.Fatal("the renewal never reached the CA")
+			}
+			if !mgr.covered.Load() {
+				t.Error("not covered while the renewal waits for the CA")
+			}
+		})
 	}
 }
 
@@ -318,7 +370,8 @@ func TestAFailedRenewalStillCovers(t *testing.T) {
 func TestAKeptCertificateDoesNotCoverANewHost(t *testing.T) {
 	t.Parallel()
 	mgr, publication := newRouteFollower(t)
-	if !mgr.ensure(t.Context()) {
+	mgr.ensure(t.Context())
+	if !mgr.covered.Swap(false) {
 		t.Fatal("the launch hostnames got no certificate")
 	}
 	var missed atomic.Bool
@@ -334,11 +387,13 @@ func TestAKeptCertificateDoesNotCoverANewHost(t *testing.T) {
 	mgr.probe = testPublicProbeClient(t, front.URL)
 	publication.apply(t, "route.example")
 	mgr.followRouteManifest()
-	if mgr.ensure(t.Context()) {
+	mgr.ensure(t.Context())
+	if mgr.covered.Load() {
 		t.Error("covered without the manifest's host")
 	}
 	missed.Store(false)
-	if !mgr.ensure(t.Context()) {
+	mgr.ensure(t.Context())
+	if !mgr.covered.Load() {
 		t.Error("not covered although every name was ordered")
 	}
 }

@@ -355,8 +355,8 @@ when a renewal of its certificate fails. Three things take it out again:
   Ready only while it holds a valid one. A TA that is out for longer than the
   identities last takes out every router.
 - Its `acme` sidecar restarts. The router is back once its certificate covers
-  the manifest's hosts of that moment, so a host the CA refuses keeps it out
-  until the manifest drops that host.
+  the manifest's hosts of that moment, without waiting for a renewal that is
+  due. A host the CA refuses keeps it out until the manifest drops that host.
 - Its `ta-attest` restarts. The router is back once it has fetched the routes.
 
 A router cannot tell a new cluster from a TA that lost its manifest or its

@@ -132,7 +132,7 @@ func TestReadyHandler(t *testing.T) {
 	}
 }
 
-// /servingz is the pod's readiness: nginx serves the self-signed placeholder
+// /servingz is a lone router's readiness: nginx serves the self-signed placeholder
 // until the first issuance, so written files alone are not ready. /handoverz
 // waits for the names too.
 func TestServingzWaitsForIssuedCertificate(t *testing.T) {
