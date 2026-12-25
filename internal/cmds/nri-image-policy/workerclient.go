@@ -11,6 +11,17 @@ import (
 	"k8s.io/client-go/rest"
 )
 
+// WorkerNodeClient returns a client with this worker's kubelet credential, and
+// the worker's node name, which the credential must name too.
+func WorkerNodeClient() (coreclient.CoreV1Interface, string, error) {
+	name, err := readWorkerNodeName(workerKubeletEnvironment)
+	if err != nil {
+		return nil, "", err
+	}
+	client, err := (&config{Worker: true}).workerNodeClient(nodeKubeconfig, name)
+	return client, name, err
+}
+
 func (c *config) workerNodeClient(kubeconfig, nodeName string) (coreclient.CoreV1Interface, error) {
 	nodeAPI, err := c.nodeAPIConfig(kubeconfig)
 	if err != nil {

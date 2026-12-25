@@ -9,7 +9,7 @@ import (
 
 // The images bake this build, so it stages a worker document too.
 func TestOperatorBuildOffersEveryWorkerCommand(t *testing.T) {
-	if got := workerSubcommands(t); !slices.Equal(got, []string{"control-plane", "floor", "new", "pod-floor", "stage"}) {
-		t.Fatalf("worker commands = %v, want control-plane, floor, new, pod-floor and stage", got)
+	if got := workerSubcommands(t); !slices.Equal(got, []string{"control-plane", "floor", "gpu-ready", "new", "pod-floor", "stage"}) {
+		t.Fatalf("worker commands = %v, want control-plane, floor, gpu-ready, new, pod-floor and stage", got)
 	}
 }
