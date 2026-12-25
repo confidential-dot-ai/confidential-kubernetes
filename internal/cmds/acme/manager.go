@@ -297,6 +297,16 @@ func (m *manager) servesIssued() bool {
 	return err == nil && !bytes.Equal(leaf.RawIssuer, leaf.RawSubject)
 }
 
+// covers reports whether the disk certificate is CA-issued, valid now and
+// names every one of names.
+func (m *manager) covers(names []string) bool {
+	leaf, err := m.diskLeaf()
+	if err != nil || bytes.Equal(leaf.RawIssuer, leaf.RawSubject) || time.Now().After(leaf.NotAfter) {
+		return false
+	}
+	return !slices.ContainsFunc(names, func(name string) bool { return !slices.Contains(leaf.DNSNames, name) })
+}
+
 // bootstrap writes a self-signed placeholder key + cert when no certificate
 // parses from disk, so nginx (whose config names both files) can start and
 // serve the :80 challenge proxy the first real issuance needs. The
@@ -355,7 +365,8 @@ func sameDomainSet(a, b []string) bool {
 }
 
 // ensure runs one issuance if the disk certificate needs one, and reports
-// whether the certificate then covers every name that reaches a router.
+// whether the certificate served then covers every name that reaches a router.
+// A renewal that fails leaves a certificate that still does.
 func (m *manager) ensure(ctx context.Context) bool {
 	if !m.needsIssue() {
 		return true
@@ -366,25 +377,24 @@ func (m *manager) ensure(ctx context.Context) bool {
 	if m.httpPort != 0 {
 		if err := m.frontDoorReady(ctx); err != nil {
 			m.log.Error("certificate issuance failed", "error", err)
-			return false
+			return m.covers(m.domains)
 		}
 	}
 	domains := m.reachableDomains(ctx)
 	if len(domains) == 0 {
 		m.log.Warn("no configured hostname reaches this router's public HTTP challenge path")
-		return false
+		return m.covers(m.domains)
 	}
 	if len(domains) > maxCertificateNames {
 		m.log.Warn("more names reach this router than one certificate holds", "left_out", domains[maxCertificateNames:])
 		domains = domains[:maxCertificateNames]
 	}
 	if !m.needsIssueFor(domains) {
-		leaf, err := m.diskLeaf()
-		return err == nil && !slices.ContainsFunc(domains, func(name string) bool { return !slices.Contains(leaf.DNSNames, name) })
+		return m.covers(domains)
 	}
 	if err := m.issueDomains(ctx, domains); err != nil {
 		m.log.Error("certificate issuance failed", "domains", domains, "error", err)
-		return false
+		return m.covers(domains)
 	}
 	m.log.Info("certificate issued", "domains", domains)
 	return true

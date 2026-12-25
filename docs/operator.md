@@ -370,11 +370,10 @@ detectable only by pinning the route digest or the operator keys.
   keys. Router pods are probed there where a roll starts a new one while an old
   one serves (`router.replicas`, `router.rollingUpdate`, `router.nodePorts`;
   [when a new router is Ready](launch-configuration.md#a-new-router-is-ready)).
-  With `Recreate` nothing waits for the new pod: it is probed at `/healthz` and
-  Ready before its first fetch, while a monitor of the public `/readyz` sees 503
-  until then. What the
-  attested handshakes refuse, and when, is
-  [routes-evidence.md](routes-evidence.md).
+  With `Recreate` no old router serves meanwhile, so nginx is probed at
+  `/healthz` and does not wait for the first fetch, while a monitor of the
+  public `/readyz` sees 503 until then. What the attested handshakes refuse, and
+  when, is [routes-evidence.md](routes-evidence.md).
 - A request whose `Host` is not a manifest host, or whose path matches no route,
   gets 404. The router's own paths are never routed by the manifest.
 - On an `acme` front door every manifest host is also a certificate name: a new

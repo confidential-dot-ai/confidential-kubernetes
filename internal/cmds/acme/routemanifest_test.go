@@ -286,6 +286,33 @@ func TestCoversOnlyWhatWasIssued(t *testing.T) {
 	}
 }
 
+// A sidecar that restarts while its certificate is due for renewal still
+// covers the names, whatever keeps the renewal from succeeding, until the
+// certificate expires.
+func TestAFailedRenewalStillCovers(t *testing.T) {
+	t.Parallel()
+	ca := newTestCA(t)
+	for name, remaining := range map[string]time.Duration{"valid": 24 * time.Hour, "expired": -time.Hour} {
+		for failure, fail := range map[string]func(*manager){
+			"the CA is out":               func(m *manager) { m.directoryURL = "http://127.0.0.1:1" },
+			"no name reaches a router":    func(m *manager) { m.probe = testPublicProbeClient(t, "http://127.0.0.1:1") },
+			"the front door does not run": func(m *manager) { m.httpPort = freePort(t) },
+		} {
+			t.Run(name+", "+failure, func(t *testing.T) {
+				mgr := newTestManager(t, ca, testDomains)
+				keyPEM, chainPEM := backdatedCert(t, ca, testDomains, -89*24*time.Hour, remaining)
+				writeCertPair(t, mgr, keyPEM, chainPEM)
+				fail(mgr)
+				ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+				defer cancel()
+				if got, want := mgr.ensure(ctx), remaining > 0; got != want {
+					t.Errorf("covered is %t, want %t", got, want)
+				}
+			})
+		}
+	}
+}
+
 // A certificate kept for a name that a probe missed does not cover a name the
 // manifest gained.
 func TestAKeptCertificateDoesNotCoverANewHost(t *testing.T) {

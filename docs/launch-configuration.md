@@ -343,7 +343,8 @@ new one is Ready once it has:
 - fetched the routes: it applied the TA's manifest, or the TA stores none or
   pins no operator keys, as on a new cluster;
 - in `acme` mode, a certificate for the launch hostnames and the manifest's
-  hosts, except those that do not reach a router.
+  hosts, except those that do not reach a router and those past the 100 names
+  one certificate holds ([operator.md](operator.md#route-manifest)).
 
 Once Ready, it stays so when the TA is out, when the manifest gains a host, and
 when a renewal of its certificate fails. Three things take it out again:
@@ -366,11 +367,14 @@ c8s routes show --url https://<TA_ADDRESS> --image-policy-file ta-pin.json \
 
 and roll only if it prints the manifest, verified, and the configuration the TA
 was last launched with holds the operator keys, which the command does not
-show. Otherwise the new routers replace the old ones, which keep the manifest
+show. If the TA answers that it has no manifest, or holds no keys, new routers
+are Ready without routes: they replace the old ones, which keep the manifest
 they applied, and answer application requests with 503 until the TA has both
-again. While the TA holds a manifest whose `notBefore` is still to come, a new
-router is not Ready and the roll waits: roll before you stage one or after it
-applies.
+again.
+If the TA does not answer, or holds a manifest whose `notBefore` is still to
+come, a new router is not Ready and the roll waits, the old routers serving but
+for the one that `--router-replicas` stops first: roll before you stage a
+manifest or after it applies.
 
 ### Several routers
 
@@ -399,11 +403,12 @@ a roll never completes.
   certificate stays un-Ready while the others serve, and it and the roll go on
   once the CA issues again.
 
-The flag excludes `--router-rolling-update` and `--router-node-ports`. Switch a
-running cluster to it once its routers run a release that answers each other's
-ACME challenges
-([routes-evidence.md](routes-evidence.md#acme-challenges-between-replicas)).
-To switch back, omit the flag, apply the render with the same field manager,
+The flag excludes `--router-rolling-update` and `--router-node-ports`. In `acme`
+mode, switch a running cluster to it in two steps: roll its one router onto a
+release whose routers answer each other's ACME challenges
+([routes-evidence.md](routes-evidence.md#acme-challenges-between-replicas)), and
+once that router is Ready, render the same release again with the flag. In the
+other modes one render does both. To switch back, omit the flag, apply the render with the same field manager,
 and delete `PodDisruptionBudget/c8s-router` in `c8s-router`, which the render no
 longer holds. The single router rolls with `Recreate`, so expect its outage.
 

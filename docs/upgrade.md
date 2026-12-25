@@ -361,7 +361,8 @@ So on a cluster of workers, keep this order:
    you roll back
    ([why](launch-configuration.md#a-workers-control-plane)).
    `--router-node-ports` can stay: its ACME Service sends validation to the new
-   pod.
+   pod. Go from one router to several only after this upgrade
+   ([how](launch-configuration.md#several-routers)).
    A worker on the new image refuses the previous router pod, which stays in
    `CreateContainerError` there
    ([why](#the-service-account-volume-needs-a-declaration)).
@@ -416,7 +417,9 @@ release is ready; confirm the router namespace too, with
 `c8s install` runs one router. An upgrade that changes its pod rolls it, and the
 front door is down from the moment the old pod stops serving until the new one
 serves — up to 10 seconds for the old pod to go, since it holds the public port
-of its node, plus a few seconds for the new pod to start. Several routers, which
+of its node, plus a few seconds for the new pod to start. In `acme` mode the new
+pod also orders a certificate first, once it has fetched the routes or, if the
+TA does not answer, after a minute. Several routers, which
 `c8s worker control-plane render --router-replicas` runs, roll one at a time
 while the others serve
 ([launch-configuration.md](launch-configuration.md#several-routers)).
