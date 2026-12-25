@@ -4,5 +4,5 @@ import "github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/wor
 
 // In every Linux build, as the worker image bakes the untagged binary.
 func init() {
-	workerCmd.AddCommand(worker.NewStageCmd(), worker.NewGPUReadyCmd())
+	workerCmd.AddCommand(worker.NewStageCmd())
 }
