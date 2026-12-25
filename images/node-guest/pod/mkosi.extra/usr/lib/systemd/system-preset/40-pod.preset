@@ -8,3 +8,4 @@ disable worker-stage.service
 disable containerd.service
 disable nri-image-policy.service
 disable kubelet.service
+disable gpu-ready.service
