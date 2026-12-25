@@ -13,6 +13,13 @@ changes from the commit history between their tags.
 - Workers can keep idle router connections to selected static workloads for
   up to 10 seconds with [`router.longKeepAliveWorkloads`](docs/launch-configuration.md#fields).
   Other backends keep the one-second default.
+- In `acme` mode a router pod answers a CA's HTTP-01 challenge for a token that
+  another router pod holds, so a rolling update can issue the new pod's
+  certificate while the old one serves
+  ([docs/routes-evidence.md](docs/routes-evidence.md#acme-challenges-between-replicas)).
+  The old pod has to run this release already: roll onto it with `Recreate`,
+  unless the router is on NodePorts
+  ([docs/launch-configuration.md](docs/launch-configuration.md#a-workers-control-plane)).
 - The pod CVM provider's optional `cloudCAFile` names the CA certificates it
   trusts for the Cloud API in place of the system roots
   ([docs/pod-cvm-provider.md](docs/pod-cvm-provider.md)).

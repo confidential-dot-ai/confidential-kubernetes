@@ -356,6 +356,10 @@ So on a cluster of workers, keep this order:
    ([launch-configuration.md](launch-configuration.md#a-workers-control-plane)),
    apply it, and wait until the router pod is Ready, with
    `kubectl -n c8s-router wait --for=condition=Ready pod --all --timeout=5m`.
+   In `acme` mode, omit `--router-rolling-update` where one of the two releases
+   is from before router pods answered each other's ACME challenges, also when
+   you roll back
+   ([why](launch-configuration.md#a-workers-control-plane)).
    A worker on the new image refuses the previous router pod, which stays in
    `CreateContainerError` there
    ([why](#the-service-account-volume-needs-a-declaration)).

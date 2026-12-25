@@ -286,13 +286,14 @@ launch file `router.hostnames`
 applied route manifest ([Route manifest](#route-manifest)), and never one
 outside that set. `router.hostnames` turns ACME on: with none the sidecar
 stands by, whatever the manifest holds.
-It keeps one certificate for those whose public challenge path
-reaches this router, probing each with a one-off token first, so an
-unreachable name blocks no other. The certificate is kept while it covers the
-reachable names, renewal fires at two thirds of its lifetime, and a covered name
-that stops answering is dropped only in the last sixth — so moving a production
-hostname needs its challenge path on the new router while HTTPS still reaches
-the old one.
+It keeps one certificate for those whose public challenge path reaches this
+router, probing each with a one-off token first, so an unreachable name blocks
+no other. The path may reach any pod of the router
+([routes-evidence.md](routes-evidence.md#acme-challenges-between-replicas)).
+The certificate is kept while it covers the reachable names, renewal fires at
+two thirds of its lifetime, and a covered name that stops answering is dropped
+only in the last sixth — so moving a production hostname needs its challenge
+path on the new router while HTTPS still reaches the old one.
 An `acme` router pod is Ready only once the sidecar serves a CA-issued leaf, so
 delayed or failed issuance keeps it un-Ready rather than restarting it; the
 rollout wait in [upgrade.md](upgrade.md#5-run-the-upgrade) includes issuance.

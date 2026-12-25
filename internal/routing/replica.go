@@ -23,6 +23,17 @@ var ErrNotReplica = errors.New("routing: peer is not a replica of this router")
 // compared: replicas may be stamped under different allowlists while a write
 // rolls out, and a relay carries sealed bytes only.
 func ReplicaDialer(identity CredentialSource) func(ctx context.Context, network, addr string) (net.Conn, error) {
+	return meshDialer(func() (*tls.Config, error) { return replicaClientConfig(identity) })
+}
+
+// MemberDialer is ReplicaDialer accepting any mesh member. Its peer may run
+// another release of the router, or be no router at all, so it is only for
+// what that peer may see and answer.
+func MemberDialer(identity CredentialSource) func(ctx context.Context, network, addr string) (net.Conn, error) {
+	return meshDialer(func() (*tls.Config, error) { return memberClientConfig(identity, nil) })
+}
+
+func meshDialer(clientConfig func() (*tls.Config, error)) func(ctx context.Context, network, addr string) (net.Conn, error) {
 	// A replica that vanishes mid-request is noticed within a minute; one
 	// that is slow is the owner's to bound.
 	dialer := &net.Dialer{
@@ -35,7 +46,7 @@ func ReplicaDialer(identity CredentialSource) func(ctx context.Context, network,
 		},
 	}
 	return func(ctx context.Context, network, addr string) (net.Conn, error) {
-		config, err := replicaClientConfig(identity)
+		config, err := clientConfig()
 		if err != nil {
 			return nil, fmt.Errorf("%w: %w", errRouterCredential, err)
 		}
@@ -55,6 +66,18 @@ func ReplicaDialer(identity CredentialSource) func(ctx context.Context, network,
 }
 
 func replicaClientConfig(identity CredentialSource) (*tls.Config, error) {
+	return memberClientConfig(identity, func(cert *tls.Certificate) (func(armtls.Peer) error, error) {
+		workload, err := routerWorkload(cert)
+		if err != nil {
+			return nil, err
+		}
+		return acceptReplica(workload), nil
+	})
+}
+
+// memberClientConfig is a mesh client's under identity. acceptFor, when set,
+// makes the check of the peer from this router's own certificate.
+func memberClientConfig(identity CredentialSource, acceptFor func(*tls.Certificate) (func(armtls.Peer) error, error)) (*tls.Config, error) {
 	cred, err := identity()
 	if err != nil {
 		return nil, err
@@ -62,14 +85,16 @@ func replicaClientConfig(identity CredentialSource) (*tls.Config, error) {
 	if len(cred.MeshCAs) != 1 {
 		return nil, fmt.Errorf("mesh CA bundle holds %d certificates, want one", len(cred.MeshCAs))
 	}
-	workload, err := routerWorkload(cred.Certificate)
-	if err != nil {
-		return nil, err
+	var accept func(armtls.Peer) error
+	if acceptFor != nil {
+		if accept, err = acceptFor(cred.Certificate); err != nil {
+			return nil, err
+		}
 	}
 	config, _, err := armtls.NewMeshClientTLSConfig(&armtls.MeshConfig{
 		CertProvider: routerLeaf{cert: cred.Certificate},
 		MeshCA:       cred.MeshCAs[0],
-		AcceptPeer:   acceptReplica(workload),
+		AcceptPeer:   accept,
 	})
 	return config, err
 }

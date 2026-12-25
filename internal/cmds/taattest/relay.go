@@ -34,6 +34,12 @@ type RelayConfig struct {
 	Peers string
 	// Dial reaches a peer's relay listener.
 	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
+	// ChallengePort is the loopback port of this pod's acme sidecar. Set, the
+	// replicas answer the HTTP-01 challenges of each other's sidecars, which
+	// DialMember reaches: a roll to another release has peers under another
+	// workload name, and its new pod gets no other certificate.
+	ChallengePort int
+	DialMember    func(ctx context.Context, network, addr string) (net.Conn, error)
 	// Lookup resolves Peers' host. nil uses the default resolver.
 	Lookup func(ctx context.Context, host string) ([]netip.Addr, error)
 	// Timeout bounds one exchange with the owner from when the client's
@@ -76,14 +82,17 @@ func relayClient(dial func(ctx context.Context, network, addr string) (net.Conn,
 	}
 }
 
-// RelayHandler serves the relay listener: the replica's tag, and tunnel
-// requests other replicas relay to this one.
+// RelayHandler serves the relay listener: the replica's tag, its acme sidecar's
+// challenges, and tunnel requests other replicas relay to this one.
 func (s *Server) RelayHandler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET "+relayTagPath, func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, tagResponse{Tag: s.tag.String()})
 	})
 	mux.Handle("POST "+relayTunnelPath, issuer.RateLimitBy(s.clientLimiter, relayedClientKey, http.HandlerFunc(s.handleRelayedTunnel)))
+	if s.challenges != nil {
+		mux.HandleFunc("GET "+relayChallengePath+"{token}", s.handleRelayedChallenge)
+	}
 	return server.RequestLogger(mux)
 }
 
