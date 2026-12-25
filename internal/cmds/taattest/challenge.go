@@ -113,8 +113,9 @@ func writeKeyAuth(w http.ResponseWriter, keyAuth string) {
 }
 
 // fetchKeyAuth reads the key authorization of token from url.
-// INVARIANT: it returns nothing but token's key authorization, so a mesh
-// member that answers cannot choose what the router's public port serves.
+// INVARIANT: it returns nothing but token, a dot and 43 base64url characters,
+// so a mesh member that answers cannot choose what the router's public port
+// serves beyond them.
 func fetchKeyAuth(ctx context.Context, client *http.Client, url, token string) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
