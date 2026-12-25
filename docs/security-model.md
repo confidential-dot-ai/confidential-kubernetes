@@ -253,8 +253,8 @@ build, which `c8s measurements derive` turns into a measurements config
   address, which moves the limits they count against and the client address
   headers the backend receives, never the sealed request
   ([routes-evidence.md](routes-evidence.md#relay-between-replicas)). An ACME
-  challenge is asked of any mesh member, whose answer is public and can only be
-  a key authorization of that token
+  challenge is asked of any mesh member. Its answer is public, and a wrong one
+  makes the CA's validation fail
   ([routes-evidence.md](routes-evidence.md#acme-challenges-between-replicas)).
 - **Move a session after its handshake**: a session routes by the manifest and
   router allowlist digest that handshake bound, or by those a request of a

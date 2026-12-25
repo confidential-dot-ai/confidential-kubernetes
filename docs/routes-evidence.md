@@ -503,10 +503,11 @@ each minute, and one that has a certificate keeps serving it.
 Unlike a tunnel request, a challenge goes to any mesh member the relay Service
 names, whatever its workload: during a roll to another release the new pod has
 another workload name, and needs its certificate before it is Ready. The answer
-needs no trust in the member that gave it. It is public, the CA checks it
-against the account that ordered, and a replica passes on nothing that is not a
-key authorization of the token asked for. A member that answers with another
-account's fails that validation, and no more. A member that places an order of
+needs no trust in the member that gave it. It is public, and a replica checks
+only its form: the token asked for, a dot and a 32-byte base64url thumbprint.
+Whether the thumbprint is that of the account that ordered is the CA's to
+check, so a member that answers first with another one makes that validation
+fail, and no more. A member that places an order of
 its own could have its token answered here and obtain a certificate for the
 name, as the host can already, since it controls DNS and port 80; a client that
 needs more checks the router's attestation.

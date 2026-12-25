@@ -326,9 +326,10 @@ sessions do not migrate between routers; clients may need to re-attest.
 In `acme` mode, only the pod requesting a certificate holds its HTTP-01
 challenge tokens, and the other router pods ask it for one they lack
 ([routes-evidence.md](routes-evidence.md#acme-challenges-between-replicas)).
-So validation may reach any router pod while the new one is not Ready, once the
-old pod runs a release that asks. Roll onto the first such release with
-`Recreate`, unless validation reaches the new pod. To switch back to
+So validation may reach any router pod while the new one is not Ready, once
+both run a release that does this. Roll onto the first such release, and back
+to one before it, with `Recreate`, unless validation reaches the new pod: the
+new pod otherwise gets no certificate and the roll stalls. To switch back to
 `Recreate`, omit the flag and apply the render with the same field manager so
 `spec.strategy.rollingUpdate` is removed as well.
 
