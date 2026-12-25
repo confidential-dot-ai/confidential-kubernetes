@@ -3,6 +3,7 @@ package worker
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -291,23 +292,37 @@ func TestGPUReporterWithdrawsAnOldRequest(t *testing.T) {
 	}
 }
 
-// A worker that lists no GPU has lost one if its node has the condition. The
-// node can be missing at first, before the kubelet has registered it.
+// A worker that lists no GPU has lost one if its node has either condition, and
+// never reads as one whose GPUs work. The node can be missing at first, before
+// the kubelet has registered it.
 func TestGPUReporterKnowsALostGPU(t *testing.T) {
-	for _, had := range []bool{true, false} {
+	for _, tc := range []struct {
+		had  corev1.NodeConditionType
+		lost bool
+	}{{gpuReadyCondition, true}, {newWorkerCondition, true}, {corev1.NodeReady, false}} {
 		node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "worker"}}
-		if had {
-			node.Status.Conditions = []corev1.NodeCondition{gpuCondition(corev1.ConditionTrue, "GPUsWork", "message")}
-		}
+		node.Status.Conditions = []corev1.NodeCondition{{Type: tc.had, Status: corev1.ConditionTrue}}
 		client := fake.NewClientset(node)
-		reads := 0
+		gets := 0
 		client.PrependReactor("get", "nodes", func(clienttesting.Action) (bool, runtime.Object, error) {
-			reads++
-			return reads == 1, nil, errors.New("not registered yet")
+			gets++
+			return gets == 1, nil, errors.New("not registered yet")
 		})
 		reporter := &gpuReporter{client: func() (coreclient.CoreV1Interface, string, error) { return client.CoreV1(), "worker", nil }}
-		if lost, err := reporter.lostGPUs(t.Context(), time.Millisecond); err != nil || lost != had || reads != 2 {
-			t.Errorf("lostGPUs = %v, %v after %d reads, want %v after 2", lost, err, reads, had)
+		read, err := reporter.readLostGPUs(t.Context(), slog.New(slog.DiscardHandler), time.Millisecond)
+		if err != nil || (read != nil) != tc.lost || gets != 2 {
+			t.Fatalf("a node with %s: lost %v, %v after %d reads, want %v after 2", tc.had, read != nil, err, gets, tc.lost)
+		}
+		if !tc.lost {
+			continue
+		}
+		var health gpuHealth
+		var got corev1.NodeCondition
+		for range gpuReadsToReport {
+			got, _ = health.observe(read(t.Context()))
+		}
+		if got.Status != corev1.ConditionUnknown || !strings.Contains(got.Message, "had one at an earlier boot") {
+			t.Errorf("a lost GPU reads as %+v, want Unknown", got)
 		}
 	}
 }

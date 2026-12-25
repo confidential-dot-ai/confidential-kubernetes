@@ -69,15 +69,13 @@ node has never had the condition.`,
 			}
 			logger := slog.New(slog.NewTextHandler(cmd.ErrOrStderr(), nil))
 			reporter := &gpuReporter{client: nriimagepolicy.WorkerNodeClient, now: time.Now}
+			read := func(ctx context.Context) gpuReading { return readGPUs(ctx, gpus) }
 			if gpus == 0 {
-				lost, err := reporter.lostGPUs(cmd.Context(), gpuReadInterval)
-				if err != nil || !lost {
+				if read, err = reporter.readLostGPUs(cmd.Context(), logger, gpuReadInterval); err != nil || read == nil {
 					return err
 				}
-				// With one to list, a driver that lists none is a failed read.
-				gpus = 1
 			}
-			reader := &gpuReader{read: func(ctx context.Context) gpuReading { return readGPUs(ctx, gpus) }}
+			reader := &gpuReader{read: read}
 			var health gpuHealth
 			conditions := startConditions()
 			report := func(ctx context.Context) {
@@ -226,19 +224,27 @@ type gpuReporter struct {
 	written []corev1.NodeCondition
 }
 
-// lostGPUs waits for this worker's node and reports whether it has the
-// condition, so an earlier boot had a GPU that this one lacks.
-func (r *gpuReporter) lostGPUs(ctx context.Context, interval time.Duration) (bool, error) {
-	var lost bool
+// readLostGPUs is the read of a worker that lists no GPU: a failed one if its
+// node has a condition, so an earlier boot had a GPU, and otherwise nil. It waits
+// for the kubelet to register the node.
+func (r *gpuReporter) readLostGPUs(ctx context.Context, logger *slog.Logger, interval time.Duration) (func(context.Context) gpuReading, error) {
+	var read func(context.Context) gpuReading
 	err := wait.PollUntilContextCancel(ctx, interval, true, func(ctx context.Context) (bool, error) {
 		_, node, err := r.node(ctx)
 		if err != nil {
+			logger.Warn("read whether this worker's node had a GPU", "error", err)
 			return false, nil
 		}
-		lost = slices.ContainsFunc(node.Status.Conditions, func(c corev1.NodeCondition) bool { return c.Type == gpuReadyCondition })
+		if slices.ContainsFunc(node.Status.Conditions, func(c corev1.NodeCondition) bool {
+			return c.Type == gpuReadyCondition || c.Type == newWorkerCondition
+		}) {
+			read = func(context.Context) gpuReading {
+				return gpuReading{gpuUnread, "the worker lists no NVIDIA GPU, and had one at an earlier boot"}
+			}
+		}
 		return true, nil
 	})
-	return lost, err
+	return read, err
 }
 
 func (r *gpuReporter) node(ctx context.Context) (coreclient.NodeInterface, *corev1.Node, error) {

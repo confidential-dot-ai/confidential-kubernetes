@@ -227,7 +227,7 @@ writes with the kubelet's credentials.
 |---|---|---|
 | `True` | `GPUsWork` | The last read found no GPU that needs a reset or a reboot. |
 | `False` | `GPURecoveryRequired` | Three reads found one that does, with no good read between them. The message names the GPU, its driver and VBIOS versions, and the newest Xid error numbers in the kernel log with their GPUs and times. |
-| `Unknown` | `GPUsUnread` | Three reads failed or did not return, or fewer GPUs were listed than the worker has. The GPUs may still work. |
+| `Unknown` | `GPUsUnread` | Three reads failed or did not return, fewer GPUs were listed than the worker has, or it has none and its node had one at an earlier boot. A GPU that only cannot be read may still work. |
 
 A second condition, `GPUNeedsNewWorker`, says whether a new worker should
 replace this one:
@@ -238,12 +238,15 @@ replace this one:
 | `False` | `WorkerIsNew` | `GPUReady` is `False` on a younger worker. A GPU that breaks that early points at the host, where another worker would likely get the same GPU. |
 | `False` | `GPUsWork`, `GPUsUnread` | `GPUReady` has the same reason, or the service has just started and has not read the GPUs yet. |
 
-Let a `MachineHealthCheck` act on `GPUNeedsNewWorker`, so that a host whose GPU
-stays broken gets a new worker at most every six hours. Alert on `GPUReady`,
-which does not wait, and do not replace a worker for it.
+Let a `MachineHealthCheck` act on `GPUNeedsNewWorker` with the status `True`, so
+that a host whose GPU stays broken gets a new worker at most every six hours. A
+timeout of a few minutes is enough, since it comes on top of the six hours. Alert
+on `GPUReady`, which does not wait, and do not replace a worker for it.
 
-A worker without an NVIDIA GPU has neither condition. If its node has them
-from an earlier boot, the GPU is lost, and `GPUReady` becomes `Unknown`.
+A reboot starts the six hours again. A `True` from before it stands until the
+service first reaches the API server.
+
+A worker that never had an NVIDIA GPU has neither condition.
 Unchanged conditions are written again every five minutes. Neither stops
 anything by itself: the node stays schedulable. The messages carry no other
 text of the kernel log, whose lines can name a tenant's process. They go with
