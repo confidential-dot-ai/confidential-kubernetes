@@ -727,8 +727,8 @@ func TestRoutingFlagDefaults(t *testing.T) {
 }
 
 // TestRunRoutingListenerBeforeFirstApply runs ta-attest against a Trust Authority that
-// cannot be reached: the routing listener answers 503 (A2) while readiness
-// stays 200.
+// cannot be reached: the routing listener answers 503 (A2), and the router is
+// not ready.
 func TestRunRoutingListenerBeforeFirstApply(t *testing.T) {
 	port, routingPort := freePort(t), freePort(t)
 	cfg := routedRunConfig(t, port)
@@ -759,8 +759,8 @@ func TestRunRoutingListenerBeforeFirstApply(t *testing.T) {
 	if got := get(routingPort, "/"); got != http.StatusServiceUnavailable {
 		t.Fatalf("routing listener GET / before the first apply = %d, want %d (A2)", got, http.StatusServiceUnavailable)
 	}
-	if got := get(port, "/readyz"); got != http.StatusOK {
-		t.Fatalf("GET /readyz before the first apply = %d, want %d (A2 leaves readiness alone)", got, http.StatusOK)
+	if got := get(port, "/readyz"); got != http.StatusServiceUnavailable {
+		t.Fatalf("GET /readyz before the first fetch settles = %d, want %d", got, http.StatusServiceUnavailable)
 	}
 	cancel()
 	select {

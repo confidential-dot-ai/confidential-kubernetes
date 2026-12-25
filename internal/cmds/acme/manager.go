@@ -21,6 +21,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/crypto/acme"
@@ -80,6 +81,14 @@ type manager struct {
 	recheck time.Duration
 	retry   time.Duration
 
+	// covered is whether the certificate has once covered every name of the
+	// routes ta-attest fetched that reaches a router. Once true it stays true:
+	// a host the manifest gains later takes no serving router out.
+	covered atomic.Bool
+	// namesKnown is whether domains holds the hosts of the routes ta-attest
+	// fetched, none included. Only run's goroutine uses it.
+	namesKnown bool
+
 	mu     sync.Mutex
 	client *acme.Client
 	tokens map[string]string // challenge token -> key authorization
@@ -93,6 +102,7 @@ func newManager(directoryURL, email, certDir, keyDir string, domains []string, l
 		keyDir:       keyDir,
 		domains:      domains,
 		configured:   domains,
+		namesKnown:   true,
 		log:          log,
 		recheck:      recheckInterval,
 		retry:        retryInterval,
@@ -146,9 +156,12 @@ func (m *manager) run(ctx context.Context) {
 	if err := m.bootstrap(); err != nil {
 		m.log.Error("bootstrap certificate failed", "error", err)
 	}
+	if m.followsRouteManifest() {
+		m.awaitRouteFetch(ctx)
+	}
 	for {
 		if m.followsRouteManifest() {
-			m.followRouteManifest()
+			m.namesKnown = m.followRouteManifest()
 		}
 		m.ensure(ctx)
 		wait := m.recheck
@@ -167,18 +180,54 @@ func (m *manager) followsRouteManifest() bool {
 	return m.routePublicationPort != 0
 }
 
+// routeFetchSettled reports whether ta-attest is ready, which it is only once
+// its first route fetch settled.
+func (m *manager) routeFetchSettled() bool {
+	client := &http.Client{Timeout: 2 * time.Second}
+	resp, err := client.Get(fmt.Sprintf("http://127.0.0.1:%d/readyz", m.routePublicationPort))
+	if err != nil {
+		return false
+	}
+	resp.Body.Close()
+	return resp.StatusCode == http.StatusOK
+}
+
+// awaitRouteFetch waits for ta-attest's first route fetch, so that one order
+// covers the launch hostnames and the manifest's hosts. It waits at most
+// m.retry: the launch hostnames need a certificate also while no manifest
+// applies.
+func (m *manager) awaitRouteFetch(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(ctx, m.retry)
+	defer cancel()
+	for !m.routeFetchSettled() {
+		select {
+		case <-ctx.Done():
+			m.log.Warn("ta-attest is not ready; ordering without its route manifest's hosts")
+			return
+		case <-time.After(min(time.Second, m.retry)):
+		}
+	}
+}
+
 // followRouteManifest makes the certificate cover the configured domains plus
 // the hosts of the route manifest the router applied. A manifest it cannot
-// read keeps the current names.
-func (m *manager) followRouteManifest() {
+// read keeps the current names. It reports whether these are the names of the
+// routes ta-attest fetched, none included.
+func (m *manager) followRouteManifest() bool {
+	// Read first: a manifest applied in between is then read below.
+	settled := m.routeFetchSettled()
 	hosts, err := m.appliedRouteHosts()
 	if err != nil {
 		m.log.Warn("applied route manifest not read; keeping the current certificate names", "error", err)
-		return
+		return settled && errors.Is(err, errNoAppliedManifest)
 	}
 	alsoConfigured := func(host string) bool { return slices.Contains(m.configured, host) }
 	m.domains = slices.Concat(m.configured, slices.DeleteFunc(hosts, alsoConfigured))
+	return true
 }
+
+// errNoAppliedManifest is ta-attest answering that it applied none.
+var errNoAppliedManifest = errors.New("no route manifest is applied")
 
 // maxPublicationBytes holds a published manifest of the Trust Authority's 1 MiB cap.
 const maxPublicationBytes = 4 << 20
@@ -195,6 +244,9 @@ func (m *manager) appliedRouteHosts() ([]string, error) {
 		return nil, err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, errNoAppliedManifest
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("GET %s: %s", url, resp.Status)
 	}
@@ -247,6 +299,16 @@ func (m *manager) needsIssue() bool {
 func (m *manager) servesIssued() bool {
 	leaf, err := m.diskLeaf()
 	return err == nil && !bytes.Equal(leaf.RawIssuer, leaf.RawSubject)
+}
+
+// covers reports whether the disk certificate is CA-issued, valid now and
+// names every one of names.
+func (m *manager) covers(names []string) bool {
+	leaf, err := m.diskLeaf()
+	if err != nil || bytes.Equal(leaf.RawIssuer, leaf.RawSubject) || time.Now().After(leaf.NotAfter) {
+		return false
+	}
+	return !slices.ContainsFunc(names, func(name string) bool { return !slices.Contains(leaf.DNSNames, name) })
 }
 
 // bootstrap writes a self-signed placeholder key + cert when no certificate
@@ -306,13 +368,31 @@ func sameDomainSet(a, b []string) bool {
 	return slices.Equal(slices.Compact(a), slices.Compact(b))
 }
 
+// noteCoverage sets covered if the disk certificate covers names, which are
+// every name that may reach a router.
+func (m *manager) noteCoverage(names []string) {
+	if m.namesKnown && m.covers(names) {
+		m.covered.Store(true)
+	}
+}
+
 // ensure runs one issuance if the disk certificate needs one.
+// INVARIANT: coverage is noted before each step that can block, so a router
+// whose certificate is still good does not wait for the CA to be ready.
 func (m *manager) ensure(ctx context.Context) {
+	m.noteCoverage(m.domains)
 	if !m.needsIssue() {
 		return
 	}
 	ctx, cancel := context.WithTimeout(ctx, issueTimeout)
 	defer cancel()
+	// A name probed while nginx still starts would read as not reaching it.
+	if m.httpPort != 0 {
+		if err := m.frontDoorReady(ctx); err != nil {
+			m.log.Error("certificate issuance failed", "error", err)
+			return
+		}
+	}
 	domains := m.reachableDomains(ctx)
 	if len(domains) == 0 {
 		m.log.Warn("no configured hostname reaches this router's public HTTP challenge path")
@@ -322,6 +402,7 @@ func (m *manager) ensure(ctx context.Context) {
 		m.log.Warn("more names reach this router than one certificate holds", "left_out", domains[maxCertificateNames:])
 		domains = domains[:maxCertificateNames]
 	}
+	m.noteCoverage(domains)
 	if !m.needsIssueFor(domains) {
 		return
 	}
@@ -330,6 +411,7 @@ func (m *manager) ensure(ctx context.Context) {
 		return
 	}
 	m.log.Info("certificate issued", "domains", domains)
+	m.noteCoverage(domains)
 }
 
 // acmeClient lazily initializes the ACME account: key from disk or freshly
@@ -425,11 +507,6 @@ func (m *manager) frontDoorReady(ctx context.Context) error {
 // issueDomains runs the RFC 8555 HTTP-01 flow and installs the key in keyDir
 // and the full chain in certDir.
 func (m *manager) issueDomains(ctx context.Context, domains []string) error {
-	if m.httpPort != 0 {
-		if err := m.frontDoorReady(ctx); err != nil {
-			return err
-		}
-	}
 	client, err := m.acmeClient(ctx)
 	if err != nil {
 		return err

@@ -1,0 +1,16 @@
+{{- if include "router.replicated" . }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "router.fullname" . }}
+  namespace: {{ include "c8s.routerMeshNamespace" . }}
+  labels:
+    {{- include "router.labels" . | nindent 4 }}
+spec:
+  maxUnavailable: 1
+  {{- /* A router that is not Ready serves nobody, so it never holds a drain. */}}
+  unhealthyPodEvictionPolicy: AlwaysAllow
+  selector:
+    matchLabels:
+      {{- include "router.selectorLabels" . | nindent 6 }}
+{{- end }}

@@ -304,16 +304,17 @@ CRD identity allocation and L7 policy settings.
 The image flags must be the worker image build's, so the router it renders is
 the launch the release's component set pins.
 
-The router Deployment defaults to `Recreate`. Use that strategy, or
+The router Deployment defaults to one pod and `Recreate`. Use that strategy, or
 `--router-node-ports` below, when only one worker is router-eligible: a surge
 pod cannot bind the same host ports, so a roll that waits for it stalls. With `Recreate`, expect a front-door outage
-while the replacement starts.
+while the replacement starts, and when its worker stops.
 
 With a second eligible worker, `--router-rolling-update` sets `maxSurge: 1`
 and `maxUnavailable: 0`. Send clients through a Service or load balancer that
 tracks Ready endpoints on both workers; a client pinned to the old worker's
-host port does not follow the new router. Ready means the router serves its
-certificate; verify its identity and test an application route as well.
+host port does not follow the new router.
+[Ready](#a-new-router-is-ready) does not cover the router's identity or its
+backends; verify the one and test an application route as well.
 
 Each regular router container sleeps for 5 seconds before shutdown to let
 endpoint removal propagate. This uses half the existing 10-second grace
@@ -334,6 +335,84 @@ certificate and the roll stalls. With [NodePorts](#router-on-nodeports) port 80
 reaches only the new pod, so those rolls need no `Recreate`. To switch back to
 `Recreate`, omit the flag and apply the render with the same field manager so
 `spec.strategy.rollingUpdate` is removed as well.
+
+### A new router is Ready
+
+In a roll that starts a new router while an old one serves
+(`--router-rolling-update`, `--router-node-ports` or `--router-replicas`), the
+new one is Ready once it has:
+
+- fetched the routes: it applied the TA's manifest, or the TA stores none or
+  pins no operator keys, as on a new cluster;
+- in `acme` mode, a certificate for the launch hostnames and the manifest's
+  hosts, except those that do not reach a router and those past the 100 names
+  one certificate holds ([operator.md](operator.md#route-manifest)).
+
+Once Ready, it stays so when the TA is out, when the manifest gains a host, and
+when a renewal of its certificate fails. Three things take it out again:
+
+- Its mesh identity expires, as in every other mode: the pod's mesh sidecar is
+  Ready only while it holds a valid one. A TA that is out for longer than the
+  identities last takes out every router.
+- Its `acme` sidecar restarts. The router is back once its certificate covers
+  the manifest's hosts of that moment, without waiting for a renewal that is
+  due. A host the CA refuses keeps it out until the manifest drops that host.
+- Its `ta-attest` restarts. The router is back once it has fetched the routes.
+
+A router cannot tell a new cluster from a TA that lost its manifest or its
+operator keys. Before each roll of a cluster that has routes, run
+
+```sh
+c8s routes show --url https://<TA_ADDRESS> --image-policy-file ta-pin.json \
+  --operator-keys operator-pub.pem
+```
+
+and roll only if it prints the manifest, verified, and the configuration the TA
+was last launched with holds the operator keys, which the command does not
+show. If the TA answers that it has no manifest, or holds no keys, new routers
+are Ready without routes: they replace the old ones, which keep the manifest
+they applied, and answer application requests with 503 until the TA has both
+again.
+If the TA does not answer, or holds a manifest whose `notBefore` is still to
+come, a new router is not Ready and the roll waits, the old routers serving but
+for the one that `--router-replicas` stops first: roll before you stage a
+manifest or after it applies.
+
+### Several routers
+
+With two or three router-eligible workers, `--router-replicas 2` (or `3`) runs
+a router on each of that many, so the front door outlives the loss of one
+worker. Clients must reach them through a Service or load balancer that leaves
+out a worker whose router is down. The host ports keep two routers off one
+worker: with fewer eligible workers than replicas the rest stay Pending, and
+a roll never completes.
+
+- A roll replaces one router at a time, and goes on once the new one is Ready
+  ([above](#a-new-router-is-ready)). Until then one router fewer serves. The
+  regular containers sleep before they stop, as in a rolling update.
+- The PodDisruptionBudget `c8s-router` lets a node drain evict one router at a
+  time.
+- An attested session lives in one router. The others relay its requests, but
+  when its router stops its client attests again, and a roll that changes the
+  router's image, arguments or mounts relays nothing between old and new pods
+  ([routes-evidence.md](routes-evidence.md#relay-between-replicas)).
+- In `acme` mode each router orders its own certificate for the same names, and
+  again after each restart, so a roll takes one per router. Let's Encrypt
+  issues five for one set of names in seven days, whichever account asks, and
+  allows one more about every 34 hours. The first certificates and the
+  renewals count too, so with two routers that is at most two rolls a week,
+  with three one, and fewer in the week the routers are new. A router refused a
+  certificate stays un-Ready while the others serve, and it and the roll go on
+  once the CA issues again.
+
+The flag excludes `--router-rolling-update` and `--router-node-ports`. In `acme`
+mode, switch a running cluster to it in two steps: roll its one router onto a
+release whose routers answer each other's ACME challenges
+([routes-evidence.md](routes-evidence.md#acme-challenges-between-replicas)), and
+once that router is Ready, render the same release again with the flag. In the
+other modes one render does both. To switch back, omit the flag, apply the render with the same field manager,
+and delete `PodDisruptionBudget/c8s-router` in `c8s-router`, which the render no
+longer holds. The single router rolls with `Recreate`, so expect its outage.
 
 ### Router on NodePorts
 

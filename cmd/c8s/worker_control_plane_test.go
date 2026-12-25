@@ -19,7 +19,9 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	policyv1 "k8s.io/api/policy/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	k8syaml "k8s.io/apimachinery/pkg/util/yaml"
 	"sigs.k8s.io/yaml"
 
@@ -57,6 +59,7 @@ func workerControlPlaneTestConfig() workerControlPlaneConfig {
 	return workerControlPlaneConfig{
 		nodeImageRenderConfig: workerRenderConfig(),
 		webhookHost:           "127.0.0.1",
+		routerReplicas:        1,
 	}
 }
 
@@ -209,14 +212,142 @@ func TestWorkerClusterRouterRollingUpdate(t *testing.T) {
 		}
 		c.Lifecycle = nil
 	}
+	assertHandoverReadiness(t, rolled)
+	resetReadiness(rolled, stock)
 	rolled.Spec.Strategy = stock.Spec.Strategy
 	if !reflect.DeepEqual(rolled, stock) {
-		t.Error("the opt-in changed more than the router strategy and drain hooks")
+		t.Error("the opt-in changed more than the router strategy, readiness and drain hooks")
 	}
 	delete(rolling, routerDeploymentKey)
 	delete(recreate, routerDeploymentKey)
 	if !reflect.DeepEqual(rolling, recreate) {
 		t.Error("the opt-in changed resources other than the router Deployment")
+	}
+}
+
+// --router-replicas runs that many routers under a disruption budget. A roll
+// frees one worker's host ports at a time and goes on once the new router
+// holds its routes. The allowlist entry and every other object stay.
+func TestWorkerClusterRouterReplicas(t *testing.T) {
+	t.Parallel()
+	doc := &worker.Document{Kubernetes: worker.Kubernetes{ClusterDNS: "10.53.0.10"}}
+	cfg := workerControlPlaneTestConfig()
+	cfg.routerReplicas = 2
+	cluster, err := renderWorkerCluster(context.Background(), cfg, doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	objects, stockObjects := renderedObjects(t, cluster), renderTestWorkerCluster(t, cfg.platform)
+	if got, want := routerEntryName(t, objects), routerEntryName(t, stockObjects); got != want {
+		t.Fatalf("router entry = %s, want %s", got, want)
+	}
+	router, stock := routerDeployment(t, objects), routerDeployment(t, stockObjects)
+
+	if got := router.Spec.Replicas; got == nil || *got != 2 {
+		t.Fatalf("router replicas = %v, want 2", got)
+	}
+	strategy := router.Spec.Strategy
+	if strategy.Type != appsv1.RollingUpdateDeploymentStrategyType || strategy.RollingUpdate == nil ||
+		strategy.RollingUpdate.MaxSurge.String() != "0" || strategy.RollingUpdate.MaxUnavailable.String() != "1" {
+		t.Fatalf("router strategy = %+v, want RollingUpdate with maxSurge 0 and maxUnavailable 1", strategy)
+	}
+	hostPorts := 0
+	for i := range router.Spec.Template.Spec.Containers {
+		c := &router.Spec.Template.Spec.Containers[i]
+		if c.Lifecycle == nil || c.Lifecycle.PreStop == nil || c.Lifecycle.PreStop.Sleep == nil {
+			t.Errorf("container %s lifecycle = %+v, want a preStop sleep", c.Name, c.Lifecycle)
+		}
+		c.Lifecycle = nil
+		for _, p := range c.Ports {
+			if p.HostPort != 0 {
+				hostPorts++
+			}
+		}
+	}
+	// They are what keeps two routers off one worker.
+	if hostPorts == 0 {
+		t.Error("the replicated router maps no host port")
+	}
+	assertHandoverReadiness(t, router)
+	resetReadiness(router, stock)
+	router.Spec.Strategy, router.Spec.Replicas = stock.Spec.Strategy, stock.Spec.Replicas
+	if !reflect.DeepEqual(router, stock) {
+		t.Error("the opt-in changed more than the router's replicas, strategy, readiness and drain hooks")
+	}
+
+	const budgetKey = "PodDisruptionBudget/c8s-router/c8s-router"
+	var budget policyv1.PodDisruptionBudget
+	stored, ok := objects[budgetKey]
+	if !ok {
+		t.Fatalf("no %s", budgetKey)
+	}
+	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(stored.Object, &budget); err != nil {
+		t.Fatal(err)
+	}
+	if got := budget.Spec.MaxUnavailable; got == nil || got.String() != "1" {
+		t.Errorf("disruption budget maxUnavailable = %v, want 1", got)
+	}
+	if got := budget.Spec.UnhealthyPodEvictionPolicy; got == nil || *got != policyv1.AlwaysAllow {
+		t.Errorf("disruption budget unhealthyPodEvictionPolicy is not %s: a router that is not Ready would block a drain", policyv1.AlwaysAllow)
+	}
+	if !reflect.DeepEqual(budget.Spec.Selector, stock.Spec.Selector) {
+		t.Errorf("disruption budget selector = %v, want the Deployment's %v", budget.Spec.Selector, stock.Spec.Selector)
+	}
+	delete(objects, budgetKey)
+	delete(objects, routerDeploymentKey)
+	delete(stockObjects, routerDeploymentKey)
+	if !reflect.DeepEqual(objects, stockObjects) {
+		t.Error("the opt-in changed resources other than the router Deployment and its budget")
+	}
+}
+
+// assertHandoverReadiness checks that a router that takes over from another is
+// Ready only once it holds the routes and a certificate for their hosts.
+func assertHandoverReadiness(t *testing.T, router appsv1.Deployment) {
+	t.Helper()
+	pod := router.Spec.Template.Spec
+	for name, want := range map[string]string{"nginx": "/readyz", "acme": "/handoverz"} {
+		c, ok := findPodContainer(slices.Concat(pod.InitContainers, pod.Containers), name)
+		if !ok || c.ReadinessProbe == nil || c.ReadinessProbe.HTTPGet == nil || c.ReadinessProbe.HTTPGet.Path != want {
+			t.Errorf("container %s readiness = %+v, want GET %s", name, c.ReadinessProbe, want)
+		}
+	}
+}
+
+// resetReadiness drops the readiness probes of nginx and acme.
+func resetReadiness(routers ...appsv1.Deployment) {
+	for _, router := range routers {
+		pod := router.Spec.Template.Spec
+		for _, containers := range [][]corev1.Container{pod.InitContainers, pod.Containers} {
+			for i := range containers {
+				if name := containers[i].Name; name == "nginx" || name == "acme" {
+					containers[i].ReadinessProbe = nil
+				}
+			}
+		}
+	}
+}
+
+// A replicated router fills its workers' host ports, so nothing that rolls
+// with a surge pod combines with it.
+func TestWorkerClusterRouterReplicasRefused(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name   string
+		change func(*workerControlPlaneConfig)
+	}{
+		{"none", func(c *workerControlPlaneConfig) { c.routerReplicas = 0 }},
+		{"above the bound", func(c *workerControlPlaneConfig) { c.routerReplicas = maxRouterReplicas + 1 }},
+		{"rolling update", func(c *workerControlPlaneConfig) { c.routerRollingUpdate = true }},
+		{"node ports", func(c *workerControlPlaneConfig) { c.routerNodePorts = &routerNodePorts{revision: "r2"} }},
+	}
+	for _, tc := range tests {
+		cfg := workerControlPlaneTestConfig()
+		cfg.document, cfg.outputDir, cfg.routerReplicas = "document.json", t.TempDir(), 2
+		tc.change(&cfg)
+		if err := renderWorkerControlPlane(context.Background(), cfg); err == nil || !strings.Contains(err.Error(), "--router-replicas") {
+			t.Errorf("%s: renderWorkerControlPlane() = %v, want --router-replicas refused", tc.name, err)
+		}
 	}
 }
 
@@ -286,11 +417,13 @@ func TestWorkerClusterRouterNodePorts(t *testing.T) {
 				stock.Spec.Template.Spec.Containers[i].Ports[j].HostPort = 0
 			}
 		}
+		assertHandoverReadiness(t, router)
+		resetReadiness(router, stock)
 		delete(pod.Labels, routerRevisionLabel)
 		pod.Spec.ReadinessGates = nil
 		router.Spec.Strategy = stock.Spec.Strategy
 		if !reflect.DeepEqual(router, stock) {
-			t.Errorf("%s: the router Deployment differs from the default beyond its strategy, drain hooks, host ports, revision label and readiness gate", platform)
+			t.Errorf("%s: the router Deployment differs from the default beyond its strategy, readiness, drain hooks, host ports, revision label and readiness gate", platform)
 		}
 
 		selector := router.Spec.Selector.MatchLabels

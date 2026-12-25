@@ -476,10 +476,10 @@ The relay's cost grows with the number of replicas, N:
   from the session ID before it authenticates the request, so any client can
   force those rounds. One round asks at most 64 replicas.
 
-Both charts run one router replica. A rolling update of the worker chart
-(`router.rollingUpdate` or `router.nodePorts`) adds one surge pod while it runs,
-so at most two replicas relay, and only during the roll. A chart test enforces
-both bounds.
+Both charts run one router replica by default. The worker chart runs up to three
+with `router.replicas`, and its rolling update of a single router
+(`router.rollingUpdate` or `router.nodePorts`) adds one surge pod while it runs.
+So at most three replicas relay. A chart test enforces these bounds.
 
 A relaying replica holds none of the session's secrets: it can drop, delay or
 misdirect a request, but cannot read or change it. Any mesh member that reaches

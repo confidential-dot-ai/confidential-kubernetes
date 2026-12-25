@@ -75,6 +75,10 @@ var (
 		"Service/c8s-router/c8s-router-candidate",
 		"Service/c8s-router/c8s-router-https",
 	}
+	// The routers' disruption budget, held only with --router-replicas above 1.
+	workerClusterRouterReplicasObjects = []string{
+		"PodDisruptionBudget/c8s-router/c8s-router",
+	}
 	// The operator's Pod CVM provider grants, held only with --pod-cvm-provider.
 	workerClusterPodCVMProviderObjects = []string{
 		"ClusterRole//c8s-operator-pod-cvm",
@@ -90,6 +94,8 @@ type workerControlPlaneConfig struct {
 	webhookHost string
 	// podCVMProvider grants the operator what its Pod CVM provider needs.
 	podCVMProvider bool
+	// routerReplicas is how many router pods run, each on its own worker.
+	routerReplicas int
 	// routerRollingUpdate rolls the router with a surge pod instead of Recreate.
 	routerRollingUpdate bool
 	// routerNodePorts, when set, publishes the router on NodePorts instead of
@@ -103,6 +109,11 @@ type routerNodePorts struct {
 	revision               string
 	https, acme, candidate int
 }
+
+// maxRouterReplicas bounds --router-replicas, as the chart's schema does: each
+// router orders its own certificate for the same names, which a public CA
+// limits to a few a week, and each asks every other for sessions it lacks.
+const maxRouterReplicas = 3
 
 // The router's NodePorts when --router-node-ports names none.
 const (
@@ -146,6 +157,9 @@ document's clusterDNS. The image flags must be the worker image build's, so the
 router this renders is the one its floor pins. --pod-cvm-provider adds the
 grants the operator's Pod CVM provider needs (run the operator with
 --pod-cvm-provider-config); its records are Secrets in c8s-system.
+--router-replicas 2 or 3 runs that many routers, each on its own router-eligible
+worker, with a disruption budget; a roll replaces one at a time. With fewer such
+workers the rest stay Pending and a roll never completes.
 --router-rolling-update rolls the router onto another router-eligible worker
 before stopping the old pod, whose containers sleep 5s before they stop; with
 one such worker the roll never completes.
@@ -181,6 +195,7 @@ condition is True, which nothing in c8s sets.`,
 	f.StringVar(&cfg.chartDir, "chart-dir", "", "c8s-worker chart directory; empty uses the chart bundled in this binary")
 	f.StringVar(&cfg.outputDir, "output-dir", "", "directory for cluster.yaml (required)")
 	f.BoolVar(&cfg.podCVMProvider, "pod-cvm-provider", false, "grant the operator's Pod CVM provider its nodes, pods/status and c8s-system Secrets")
+	f.IntVar(&cfg.routerReplicas, "router-replicas", 1, "router pods, each on its own router-eligible worker (1 to 3); above 1 excludes --router-rolling-update and --router-node-ports")
 	f.BoolVar(&cfg.routerRollingUpdate, "router-rolling-update", false, "roll the router with maxSurge 1 and maxUnavailable 0 instead of Recreate, its containers sleeping 5s before they stop; needs a second router-eligible worker")
 	f.BoolVar(&nodePorts, "router-node-ports", false, "publish the router on NodePorts instead of host ports and roll it with a surge pod, on one router-eligible worker as well")
 	f.StringVar(&ports.revision, "router-revision", "", "the router pods' revision label, new for each roll (required with --router-node-ports)")
@@ -197,6 +212,12 @@ func renderWorkerControlPlane(ctx context.Context, cfg workerControlPlaneConfig)
 	}
 	if cfg.document == "" || cfg.webhookHost == "" {
 		return fmt.Errorf("--document and --webhook-host are required")
+	}
+	if cfg.routerReplicas < 1 || cfg.routerReplicas > maxRouterReplicas {
+		return fmt.Errorf("--router-replicas must be between 1 and %d, got %d", maxRouterReplicas, cfg.routerReplicas)
+	}
+	if cfg.routerReplicas > 1 && (cfg.routerRollingUpdate || cfg.routerNodePorts != nil) {
+		return fmt.Errorf("--router-replicas above 1 excludes --router-rolling-update and --router-node-ports")
 	}
 	if cfg.routerNodePorts != nil {
 		if err := cfg.routerNodePorts.validate(); err != nil {
@@ -239,6 +260,10 @@ func renderWorkerCluster(ctx context.Context, cfg workerControlPlaneConfig, doc 
 	if cfg.podCVMProvider {
 		args = append(args, "--set", "operator.podCVMProvider.enabled=true")
 		held = slices.Sorted(slices.Values(slices.Concat(held, workerClusterPodCVMProviderObjects)))
+	}
+	if cfg.routerReplicas > 1 {
+		args = append(args, "--set", fmt.Sprintf("router.replicas=%d", cfg.routerReplicas))
+		held = slices.Sorted(slices.Values(slices.Concat(held, workerClusterRouterReplicasObjects)))
 	}
 	if cfg.routerRollingUpdate {
 		args = append(args, "--set", "router.rollingUpdate=true")

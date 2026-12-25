@@ -20,11 +20,20 @@ changes from the commit history between their tags.
   The old pod has to run this release already: roll onto it with `Recreate`,
   unless the router is on NodePorts
   ([docs/launch-configuration.md](docs/launch-configuration.md#a-workers-control-plane)).
+- `c8s worker control-plane render --router-replicas 2` (or `3`) runs that many
+  routers, each on its own worker, with a disruption budget and a roll that
+  replaces one at a time
+  ([docs/launch-configuration.md](docs/launch-configuration.md#several-routers)).
 - The pod CVM provider's optional `cloudCAFile` names the CA certificates it
   trusts for the Cloud API in place of the system roots
   ([docs/pod-cvm-provider.md](docs/pod-cvm-provider.md)).
 
 ### Changed
+- The router's `/readyz` answers 503 until its first route manifest fetch
+  settles ([docs/operator.md](docs/operator.md#route-manifest)). In a rolling
+  update a new router is Ready only after that, and in `acme` mode once its
+  certificate covers the manifest's hosts, so the old one keeps serving them
+  ([docs/launch-configuration.md](docs/launch-configuration.md#a-new-router-is-ready)).
 - The router reuses connections from nginx to the routing listener and
   keeps up to 64 idle connections per static workload pool, up from 32
   ([route evidence](docs/routes-evidence.md)).

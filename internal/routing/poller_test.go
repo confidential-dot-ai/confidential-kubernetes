@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil/certtest"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/operatorauth"
@@ -103,6 +104,55 @@ func TestA1A3PollAppliesFromTA(t *testing.T) {
 	}
 	if got := f.state.Current(); got == nil || got.Manifest.Revision != 3 {
 		t.Fatalf("Current() after poll = %v, want revision 3", got)
+	}
+}
+
+// A new router is settled by an applied manifest, or by a Trust Authority that
+// has none for it, and by no failure that leaves it without the routes another
+// replica may serve.
+func TestPollerSettles(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		ta   func(*testing.T, *fixture, *testTA)
+		want bool
+	}{
+		{"applied", func(t *testing.T, f *fixture, ta *testTA) {
+			ta.serve(t, f.op.sign(t, simpleManifest(1, "127.0.0.1:1").bytes(t)))
+		}, true},
+		{"staged", func(t *testing.T, f *fixture, ta *testTA) {
+			m := simpleManifest(1, "127.0.0.1:1")
+			m.notBefore = f.clock.Now().Add(time.Hour)
+			ta.serve(t, f.op.sign(t, m.bytes(t)))
+		}, false},
+		{"none stored", func(*testing.T, *fixture, *testTA) {}, true},
+		{"no operator keys", func(_ *testing.T, _ *fixture, ta *testTA) { ta.keysPEM = nil }, true},
+		{"unreachable", func(_ *testing.T, _ *fixture, ta *testTA) { ta.ts.Close() }, false},
+		{"failing", func(_ *testing.T, _ *fixture, ta *testTA) { ta.fail(http.StatusInternalServerError, nil) }, false},
+		{"refused", func(_ *testing.T, _ *fixture, ta *testTA) { ta.fail(http.StatusOK, []byte(`{"manifest":1}`)) }, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			ta := startTA(t)
+			ta.keysPEM = publicKeysPEM(t, f.op)
+			client := ta.client(t)
+			tc.ta(t, f, ta)
+			p := NewPoller(PollerConfig{State: f.state, Fetcher: client, Keys: client})
+			if p.Settled() {
+				t.Fatal("Settled() before the first poll")
+			}
+			err := p.Poll(context.Background())
+			if got := p.Settled(); got != tc.want {
+				t.Fatalf("Settled() after poll() = %v is %t, want %t", err, got, tc.want)
+			}
+			ta.fail(http.StatusInternalServerError, nil)
+			_ = p.Poll(context.Background())
+			if got := p.Settled(); got != tc.want {
+				t.Fatalf("Settled() after a later failure is %t, want %t", got, tc.want)
+			}
+		})
 	}
 }
 
