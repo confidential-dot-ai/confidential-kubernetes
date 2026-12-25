@@ -135,6 +135,8 @@ func (r *gpuReader) next(ctx context.Context, timeout time.Duration) gpuReading 
 	case reading := <-r.running:
 		r.running = nil
 		return reading
+	case <-ctx.Done():
+		return gpuReading{gpuUnread, ctx.Err().Error()}
 	case <-time.After(timeout + time.Second):
 		return gpuReading{gpuUnread, "nvidia-smi does not return"}
 	}
@@ -144,27 +146,27 @@ func (r *gpuReader) next(ctx context.Context, timeout time.Duration) gpuReading 
 // the GPUs, so it neither adds to the broken count nor clears it.
 type gpuHealth struct {
 	broken, failed int
+	condition      corev1.NodeCondition
 }
 
-// observe returns the condition the readings so far support, and false while
-// they don't support one yet.
+// observe returns the last condition the readings supported, so that one whose
+// write failed is written again, and false while they have supported none.
 func (h *gpuHealth) observe(reading gpuReading) (corev1.NodeCondition, bool) {
 	switch reading.state {
 	case gpuWorks:
-		*h = gpuHealth{}
-		return gpuCondition(corev1.ConditionTrue, "GPUsWork", reading.message), true
+		*h = gpuHealth{condition: gpuCondition(corev1.ConditionTrue, "GPUsWork", reading.message)}
 	case gpuBroken:
 		h.broken++
 		if h.broken >= gpuReadsToReport {
-			return gpuCondition(corev1.ConditionFalse, "GPURecoveryRequired", reading.message), true
+			h.condition = gpuCondition(corev1.ConditionFalse, "GPURecoveryRequired", reading.message)
 		}
 	default:
 		h.failed++
 		if h.failed >= gpuReadsToReport && h.broken < gpuReadsToReport {
-			return gpuCondition(corev1.ConditionUnknown, "GPUsUnread", reading.message), true
+			h.condition = gpuCondition(corev1.ConditionUnknown, "GPUsUnread", reading.message)
 		}
 	}
-	return corev1.NodeCondition{}, false
+	return h.condition, h.condition.Type != ""
 }
 
 func gpuCondition(status corev1.ConditionStatus, reason, message string) corev1.NodeCondition {
