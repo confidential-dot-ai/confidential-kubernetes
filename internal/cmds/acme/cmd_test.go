@@ -96,7 +96,7 @@ func TestReadyHandler(t *testing.T) {
 	dir := t.TempDir()
 	cert := filepath.Join(dir, "cert.pem")
 	key := filepath.Join(dir, "key.pem")
-	handler := readyHandler(nil, cert, key)
+	handler := readyHandler(nil, nil, cert, key)
 
 	get := func() int {
 		rec := httptest.NewRecorder()
@@ -133,14 +133,15 @@ func TestReadyHandler(t *testing.T) {
 }
 
 // /servingz is the pod's readiness: nginx serves the self-signed placeholder
-// until the first issuance, so written files alone are not ready.
+// until the first issuance, so written files alone are not ready. /handoverz
+// waits for the names too.
 func TestServingzWaitsForIssuedCertificate(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	cert := filepath.Join(dir, "cert.pem")
 	key := filepath.Join(dir, "key.pem")
-	var issued bool
-	handler := readyHandler(func() bool { return issued }, cert, key)
+	var issued, covered bool
+	handler := readyHandler(func() bool { return issued }, func() bool { return covered }, cert, key)
 	get := func(path string) int {
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
@@ -166,5 +167,12 @@ func TestServingzWaitsForIssuedCertificate(t *testing.T) {
 	issued = true
 	if got := get("/servingz"); got != http.StatusOK {
 		t.Errorf("GET /servingz with an issued certificate = %d, want %d", got, http.StatusOK)
+	}
+	if got := get("/handoverz"); got != http.StatusServiceUnavailable {
+		t.Errorf("GET /handoverz with names not covered = %d, want %d", got, http.StatusServiceUnavailable)
+	}
+	covered = true
+	if got := get("/handoverz"); got != http.StatusOK {
+		t.Errorf("GET /handoverz with every name covered = %d, want %d", got, http.StatusOK)
 	}
 }

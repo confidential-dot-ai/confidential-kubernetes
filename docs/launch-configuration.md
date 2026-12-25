@@ -312,8 +312,9 @@ while the replacement starts, and when its worker stops.
 With a second eligible worker, `--router-rolling-update` sets `maxSurge: 1`
 and `maxUnavailable: 0`. Send clients through a Service or load balancer that
 tracks Ready endpoints on both workers; a client pinned to the old worker's
-host port does not follow the new router. Ready means the router serves its
-certificate; verify its identity and test an application route as well.
+host port does not follow the new router.
+[Ready](#a-new-router-is-ready) does not cover the router's identity or its
+backends; verify the one and test an application route as well.
 
 Each regular router container sleeps for 5 seconds before shutdown to let
 endpoint removal propagate. This uses half the existing 10-second grace
@@ -333,6 +334,33 @@ new pod otherwise gets no certificate and the roll stalls. To switch back to
 `Recreate`, omit the flag and apply the render with the same field manager so
 `spec.strategy.rollingUpdate` is removed as well.
 
+### A new router is Ready
+
+In a roll that starts a new router while an old one serves
+(`--router-rolling-update`, `--router-node-ports` or `--router-replicas`), the
+new one is Ready once it has:
+
+- fetched the routes: it applied the TA's manifest, or the TA stores none or
+  pins no operator keys, as on a new cluster;
+- in `acme` mode, a certificate for the launch hostnames and the manifest's
+  hosts, except those that do not reach a router.
+
+A router cannot tell a new cluster from a TA that lost its manifest or its
+operator keys. Before each roll of a cluster that has routes, run
+
+```sh
+c8s routes show --url https://<TA_ADDRESS> --image-policy-file ta-pin.json \
+  --operator-keys operator-pub.pem
+```
+
+and roll only if it prints the manifest, verified, and the configuration the TA
+was last launched with holds the operator keys, which the command does not
+show. Otherwise the new routers replace the old ones, which keep the manifest
+they applied, and answer application requests with 503 until the TA has both
+again. While the TA holds a manifest whose `notBefore` is still to come, a new
+router is not Ready and the roll waits: roll before you stage one or after it
+applies.
+
 ### Several routers
 
 With two or three router-eligible workers, `--router-replicas 2` (or `3`) runs
@@ -342,17 +370,9 @@ out a worker whose router is down. The host ports keep two routers off one
 worker: with fewer eligible workers than replicas the rest stay Pending, and
 a roll never completes.
 
-- A roll replaces one router at a time, and goes on once the new one is Ready:
-  it serves its certificate and has applied the route manifest. Until then one
-  router fewer serves. The regular containers sleep before they stop, as in a
-  rolling update.
-- A TA that stores no manifest, or pins no operator keys, also makes a new
-  router Ready, or a new cluster's never would be. So don't roll while the TA
-  has lost either: the old routers keep the manifest they applied, the new
-  ones answer application requests with 503 until the TA has both again.
-- While the TA holds a manifest whose `notBefore` is still to come, a new
-  router is not Ready and a roll waits. Roll before you stage one or after it
-  applies.
+- A roll replaces one router at a time, and goes on once the new one is Ready
+  ([below](#a-new-router-is-ready)). Until then one router fewer serves. The
+  regular containers sleep before they stop, as in a rolling update.
 - The PodDisruptionBudget `c8s-router` lets a node drain evict one router at a
   time.
 - An attested session lives in one router. The others relay its requests, but

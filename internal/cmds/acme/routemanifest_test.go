@@ -17,11 +17,13 @@ import (
 )
 
 // routePublication stands in for ta-attest: 404 until a manifest is applied,
-// then the applied manifest's envelope.
+// then the applied manifest's envelope. Its /readyz answers 503 while
+// unsettled.
 type routePublication struct {
-	port     int
-	envelope atomic.Pointer[[]byte]
-	reads    atomic.Int32
+	unsettled atomic.Bool
+	port      int
+	envelope  atomic.Pointer[[]byte]
+	reads     atomic.Int32
 }
 
 func newRoutePublication(t *testing.T) *routePublication {
@@ -36,6 +38,11 @@ func newRoutePublication(t *testing.T) *routePublication {
 			return
 		}
 		_, _ = w.Write(*envelope)
+	})
+	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, _ *http.Request) {
+		if p.unsettled.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}
 	})
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
@@ -189,6 +196,133 @@ func TestRunFollowsTheAppliedRouteManifest(t *testing.T) {
 
 	publication.apply(t)
 	awaitCertificateFor(t, mgr, configured)
+}
+
+// The first order waits for the router's first route fetch, so the first
+// certificate, which makes the pod Ready, covers the manifest's hosts.
+func TestFirstOrderWaitsForTheRouteFetch(t *testing.T) {
+	t.Parallel()
+	mgr, publication := newRouteFollower(t)
+	publication.unsettled.Store(true)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() { mgr.run(ctx); close(done) }()
+	defer func() { cancel(); <-done }()
+
+	time.Sleep(1500 * time.Millisecond)
+	if mgr.servesIssued() {
+		t.Fatal("a certificate was ordered before the route fetch settled")
+	}
+	publication.apply(t, "route.example")
+	publication.unsettled.Store(false)
+	awaitCovered(t, mgr)
+	awaitCertificateFor(t, mgr, []string{"infer.lb.example.com", "lb.example.com", "route.example"})
+	if got := publication.reads.Load(); got != 1 {
+		t.Fatalf("the first certificate took %d reads of the manifest, want 1", got)
+	}
+}
+
+// The launch hostnames get a certificate while the route fetch does not settle,
+// but the pod takes over from another router only once the hosts of what it
+// fetched are covered too. A manifest that changes later does not undo that.
+func TestHandoverWaitsForTheRouteHosts(t *testing.T) {
+	t.Parallel()
+	for name, hosts := range map[string][]string{"a manifest": {"route.example"}, "no manifest": nil} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			mgr, publication := newRouteFollower(t)
+			publication.unsettled.Store(true)
+			mgr.retry = 10 * time.Millisecond
+			ctx, cancel := context.WithCancel(t.Context())
+			done := make(chan struct{})
+			go func() { mgr.run(ctx); close(done) }()
+			defer func() { cancel(); <-done }()
+
+			configured := []string{"infer.lb.example.com", "lb.example.com"}
+			awaitCertificateFor(t, mgr, configured)
+			publication.awaitReads(t, 3)
+			if mgr.covered.Load() {
+				t.Fatal("covered before the route fetch settled")
+			}
+			if hosts != nil {
+				publication.apply(t, hosts...)
+			}
+			publication.unsettled.Store(false)
+			awaitCovered(t, mgr)
+			leaf, err := mgr.diskLeaf()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := slices.Concat(configured, hosts); !sameDomainSet(leaf.DNSNames, want) {
+				t.Fatalf("covered with a certificate for %v, want %v", leaf.DNSNames, want)
+			}
+			publication.unsettled.Store(true)
+			publication.awaitReads(t, 3)
+			if !mgr.covered.Load() {
+				t.Fatal("a later failed fetch took the router out")
+			}
+		})
+	}
+}
+
+// A failed order covers nothing, and a name that reaches no router is left
+// out of what is covered.
+func TestCoversOnlyWhatWasIssued(t *testing.T) {
+	t.Parallel()
+	mgr := newTestManager(t, newTestCA(t), testDomains)
+	mgr.probe = testPublicProbeClient(t, "http://127.0.0.1:1")
+	if mgr.ensure(t.Context()) {
+		t.Error("covered although no name reaches the router")
+	}
+	mgr.probe = nil
+	directory := mgr.directoryURL
+	mgr.directoryURL = "http://127.0.0.1:1"
+	if mgr.ensure(t.Context()) {
+		t.Error("covered although the CA issued nothing")
+	}
+	mgr.directoryURL = directory
+	if !mgr.ensure(t.Context()) {
+		t.Error("not covered although the CA issued a certificate")
+	}
+}
+
+// A certificate kept for a name that a probe missed does not cover a name the
+// manifest gained.
+func TestAKeptCertificateDoesNotCoverANewHost(t *testing.T) {
+	t.Parallel()
+	mgr, publication := newRouteFollower(t)
+	if !mgr.ensure(t.Context()) {
+		t.Fatal("the launch hostnames got no certificate")
+	}
+	var missed atomic.Bool
+	missed.Store(true)
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Host == testDomains[0] && missed.Load() {
+			http.NotFound(w, r)
+			return
+		}
+		mgr.handler().ServeHTTP(w, r)
+	}))
+	t.Cleanup(front.Close)
+	mgr.probe = testPublicProbeClient(t, front.URL)
+	publication.apply(t, "route.example")
+	mgr.followRouteManifest()
+	if mgr.ensure(t.Context()) {
+		t.Error("covered without the manifest's host")
+	}
+	missed.Store(false)
+	if !mgr.ensure(t.Context()) {
+		t.Error("not covered although every name was ordered")
+	}
+}
+
+func awaitCovered(t *testing.T, mgr *manager) {
+	t.Helper()
+	for deadline := time.Now().Add(30 * time.Second); !mgr.covered.Load(); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the certificate never covered the names")
+		}
+	}
 }
 
 // awaitCertificateFor waits for a CA-issued certificate on disk whose names

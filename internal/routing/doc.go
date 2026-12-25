@@ -14,7 +14,8 @@
 //
 // A manifest that is only staged counts as unapplied, so a replica that
 // starts while the Trust Authority serves a manifest whose notBefore is still ahead refuses
-// sessions until then. The state does not change readiness reporting (A2).
+// sessions until then. Readiness waits for the first fetch alone
+// (Poller.Settled): what is applied later does not change it.
 //
 // Requirement IDs in comments (A1, B3, F2, …) refer to
 // the route policy specification.

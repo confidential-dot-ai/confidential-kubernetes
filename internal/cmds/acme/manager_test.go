@@ -549,8 +549,8 @@ func TestIssueWaitsForFrontDoor(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	if err := mgr.issueDomains(ctx, mgr.domains); err != nil {
-		t.Fatalf("issue: %v", err)
+	if !mgr.ensure(ctx) {
+		t.Fatal("no certificate was issued")
 	}
 }
 

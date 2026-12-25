@@ -212,9 +212,11 @@ func TestWorkerClusterRouterRollingUpdate(t *testing.T) {
 		}
 		c.Lifecycle = nil
 	}
+	assertHandoverReadiness(t, rolled)
+	resetReadiness(rolled, stock)
 	rolled.Spec.Strategy = stock.Spec.Strategy
 	if !reflect.DeepEqual(rolled, stock) {
-		t.Error("the opt-in changed more than the router strategy and drain hooks")
+		t.Error("the opt-in changed more than the router strategy, readiness and drain hooks")
 	}
 	delete(rolling, routerDeploymentKey)
 	delete(recreate, routerDeploymentKey)
@@ -261,22 +263,13 @@ func TestWorkerClusterRouterReplicas(t *testing.T) {
 				hostPorts++
 			}
 		}
-		if c.Name == "nginx" {
-			if got := c.ReadinessProbe.HTTPGet.Path; got != "/readyz" {
-				t.Errorf("nginx readiness path = %q, want /readyz", got)
-			}
-			c.ReadinessProbe = nil
-		}
 	}
 	// They are what keeps two routers off one worker.
 	if hostPorts == 0 {
 		t.Error("the replicated router maps no host port")
 	}
-	for i := range stock.Spec.Template.Spec.Containers {
-		if c := &stock.Spec.Template.Spec.Containers[i]; c.Name == "nginx" {
-			c.ReadinessProbe = nil
-		}
-	}
+	assertHandoverReadiness(t, router)
+	resetReadiness(router, stock)
 	router.Spec.Strategy, router.Spec.Replicas = stock.Spec.Strategy, stock.Spec.Replicas
 	if !reflect.DeepEqual(router, stock) {
 		t.Error("the opt-in changed more than the router's replicas, strategy, readiness and drain hooks")
@@ -305,6 +298,33 @@ func TestWorkerClusterRouterReplicas(t *testing.T) {
 	delete(stockObjects, routerDeploymentKey)
 	if !reflect.DeepEqual(objects, stockObjects) {
 		t.Error("the opt-in changed resources other than the router Deployment and its budget")
+	}
+}
+
+// assertHandoverReadiness checks that a router that takes over from another is
+// Ready only once it holds the routes and a certificate for their hosts.
+func assertHandoverReadiness(t *testing.T, router appsv1.Deployment) {
+	t.Helper()
+	pod := router.Spec.Template.Spec
+	for name, want := range map[string]string{"nginx": "/readyz", "acme": "/handoverz"} {
+		c, ok := findPodContainer(slices.Concat(pod.InitContainers, pod.Containers), name)
+		if !ok || c.ReadinessProbe == nil || c.ReadinessProbe.HTTPGet == nil || c.ReadinessProbe.HTTPGet.Path != want {
+			t.Errorf("container %s readiness = %+v, want GET %s", name, c.ReadinessProbe, want)
+		}
+	}
+}
+
+// resetReadiness drops the readiness probes of nginx and acme.
+func resetReadiness(routers ...appsv1.Deployment) {
+	for _, router := range routers {
+		pod := router.Spec.Template.Spec
+		for _, containers := range [][]corev1.Container{pod.InitContainers, pod.Containers} {
+			for i := range containers {
+				if name := containers[i].Name; name == "nginx" || name == "acme" {
+					containers[i].ReadinessProbe = nil
+				}
+			}
+		}
 	}
 }
 
@@ -397,11 +417,13 @@ func TestWorkerClusterRouterNodePorts(t *testing.T) {
 				stock.Spec.Template.Spec.Containers[i].Ports[j].HostPort = 0
 			}
 		}
+		assertHandoverReadiness(t, router)
+		resetReadiness(router, stock)
 		delete(pod.Labels, routerRevisionLabel)
 		pod.Spec.ReadinessGates = nil
 		router.Spec.Strategy = stock.Spec.Strategy
 		if !reflect.DeepEqual(router, stock) {
-			t.Errorf("%s: the router Deployment differs from the default beyond its strategy, drain hooks, host ports, revision label and readiness gate", platform)
+			t.Errorf("%s: the router Deployment differs from the default beyond its strategy, readiness, drain hooks, host ports, revision label and readiness gate", platform)
 		}
 
 		selector := router.Spec.Selector.MatchLabels

@@ -1956,8 +1956,37 @@ func TestRouterIsOneReplica(t *testing.T) {
 		assertOneRouterReplica(t, router)
 		assertOneRouterSurgePod(t, router)
 	})
+	t.Run("worker default", func(t *testing.T) {
+		t.Parallel()
+		out, err := helmTemplateWorker(t)
+		if err != nil {
+			t.Fatalf("helm template: %v\n%s", err, out)
+		}
+		router := renderedDeployment(t, out, "c8s-router")
+		assertOneRouterReplica(t, router)
+		if router.Spec.Strategy.Type != appsv1.RecreateDeploymentStrategyType {
+			t.Errorf("router strategy = %q, want Recreate", router.Spec.Strategy.Type)
+		}
+		if strings.Contains(out, "kind: PodDisruptionBudget") {
+			t.Error("a single router has a disruption budget, which would block its worker's drain")
+		}
+	})
 	t.Run("worker replicas", func(t *testing.T) {
 		t.Parallel()
+		out, err := helmTemplateWorker(t, "--set", "router.replicas=3")
+		if err != nil {
+			t.Fatalf("helm template: %v\n%s", err, out)
+		}
+		router := renderedDeployment(t, out, "c8s-router")
+		if got := router.Spec.Replicas; got == nil || *got != 3 {
+			t.Errorf("router replicas = %v, want 3", got)
+		}
+		if rolling := router.Spec.Strategy.RollingUpdate; rolling == nil || rolling.MaxSurge.String() != "0" || rolling.MaxUnavailable.String() != "1" {
+			t.Errorf("router rolling update = %+v, want maxSurge 0 and maxUnavailable 1", rolling)
+		}
+		if !strings.Contains(out, "kind: PodDisruptionBudget") {
+			t.Error("several routers have no disruption budget")
+		}
 		for _, refused := range [][]string{
 			{"--set", "router.replicas=0"},
 			{"--set", "router.replicas=4"},

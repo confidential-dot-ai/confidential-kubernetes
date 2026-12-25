@@ -42,6 +42,11 @@
 {{- if gt (include "router.replicas" . | int) 1 }}true{{ end -}}
 {{- end -}}
 
+{{/* "true" when a roll starts a new router while an old one serves. */}}
+{{- define "router.handsOver" -}}
+{{- if or (include "router.rollingUpdate" .) (include "router.replicated" .) }}true{{ end -}}
+{{- end -}}
+
 {{/* The router.nodePorts revision label, which the revision's Services select. */}}
 {{- define "router.revisionLabel" -}}
 confidential.ai/router-revision: {{ .Values.router.nodePorts.revision | quote }}
@@ -81,13 +86,13 @@ initContainers:
     "settingsMounts" (include "router.nodeConfigMount" . | fromYamlArray)
   ) }}
 containers:
-{{- if or (include "router.rollingUpdate" .) (include "router.replicated" .) }}
+{{- if include "router.handsOver" . }}
   {{- /* Keep every request handler running while Service endpoints converge. */}}
   {{- $containers = $containers | fromYamlArray }}
   {{- range $containers }}
-  {{- /* A roll stops the next router once this one is Ready, so it must hold
-         the routes by then. */}}
-  {{- if and (eq .name "nginx") (include "router.replicated" $) }}
+  {{- /* A roll stops an old router once the new one is Ready, so it must hold
+         the routes by then (and their hosts' names, router.acmeContainer). */}}
+  {{- if eq .name "nginx" }}
   {{- $_ := set .readinessProbe.httpGet "path" "/readyz" }}
   {{- $_ := set .readinessProbe "timeoutSeconds" 5 }}
   {{- end }}
@@ -212,7 +217,8 @@ securityContext:
      runc exec it was not granted. The readiness probe keeps the pod out
      of Ready while nginx serves the self-signed placeholder, until the CA
      has issued the leaf. The leaf also covers the hosts of the route
-     manifest ta-attest publishes. */}}
+     manifest ta-attest publishes, and a router that takes over from another is
+     Ready only once it does. */}}
 {{- define "router.acmeContainer" -}}
 - name: acme
   image: {{ include "c8s.image" . }}
@@ -228,7 +234,7 @@ securityContext:
     failureThreshold: 60
   readinessProbe:
     httpGet:
-      path: /servingz
+      path: {{ if include "router.handsOver" . }}/handoverz{{ else }}/servingz{{ end }}
       port: acme-ready
     periodSeconds: 2
   ports:

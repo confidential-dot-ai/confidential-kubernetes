@@ -367,9 +367,12 @@ detectable only by pinning the route digest or the operator keys.
 - Until a manifest is applied, application requests get 503; an applied manifest
   keeps routing them however stale it is. `/readyz` stays 503 until the first
   fetch settles: a manifest is applied, or the TA has none or pins no operator
-  keys. Only a replicated router's pods are probed there (`router.replicas`): a
-  single router's pod is probed at `/healthz`, so it is Ready before its first
-  fetch, while a monitor of the public `/readyz` sees 503 until then. What the
+  keys. Router pods are probed there where a roll starts a new one while an old
+  one serves (`router.replicas`, `router.rollingUpdate`, `router.nodePorts`;
+  [when a new router is Ready](launch-configuration.md#a-new-router-is-ready)).
+  With `Recreate` nothing waits for the new pod: it is probed at `/healthz` and
+  Ready before its first fetch, while a monitor of the public `/readyz` sees 503
+  until then. What the
   attested handshakes refuse, and when, is
   [routes-evidence.md](routes-evidence.md).
 - A request whose `Host` is not a manifest host, or whose path matches no route,
@@ -528,7 +531,8 @@ never enters the cluster. nginx rate-limits the route per client and in
 aggregate, in each router pod. Both bounds are nginx's: the TA limits per source
 IP and sees all of a router pod's clients as that pod's, so only nginx's
 aggregate bound stops them draining the bucket operator writes through that pod
-share.
+share. Each router pod has its own bucket, so the TA can see the aggregate once
+per router.
 
 ## Pod CVM
 

@@ -411,11 +411,12 @@ runs `helm upgrade --install` and, with `--wait` on by default, returns once the
 release is ready; confirm the router namespace too, with
 `kubectl -n c8s-router wait --for=condition=Ready pod --all --timeout=5m`.
 
-An upgrade that changes the router pod rolls it, and the front door is down from
-the moment the old pod stops serving until the new one serves — up to 10 seconds
-for the old pod to go, since one router pod holds the public port of its node,
-plus a few seconds for the new pod to start. `c8s install` runs one router; a
-cluster rendered with `--router-replicas` rolls them one at a time
+`c8s install` runs one router. An upgrade that changes its pod rolls it, and the
+front door is down from the moment the old pod stops serving until the new one
+serves — up to 10 seconds for the old pod to go, since it holds the public port
+of its node, plus a few seconds for the new pod to start. Several routers, which
+`c8s worker control-plane render --router-replicas` runs, roll one at a time
+while the others serve
 ([launch-configuration.md](launch-configuration.md#several-routers)).
 
 Where the upgrade changes the node's admission plugin too, the front door can

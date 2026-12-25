@@ -90,7 +90,8 @@ from --standby-cert-dir instead, and the sidecar only reports ready once that
 leaf exists.
 
 With --route-publication-port the certificate also covers the hosts of the
-route manifest the router applied, re-read every minute.`,
+route manifest the router applied, re-read every minute. The first order waits
+up to a minute for the router's first route fetch.`,
 		Args:         cobra.NoArgs,
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -162,7 +163,7 @@ func runStandby(ctx context.Context, cfg config, logger *slog.Logger) error {
 	}
 	if cfg.readyPort != 0 {
 		addr := net.JoinHostPort("", strconv.Itoa(cfg.readyPort))
-		ready := readyHandler(nil, filepath.Join(cfg.standbyCertDir, standbyCertFile), filepath.Join(cfg.standbyCertDir, standbyKeyFile))
+		ready := readyHandler(nil, nil, filepath.Join(cfg.standbyCertDir, standbyCertFile), filepath.Join(cfg.standbyCertDir, standbyKeyFile))
 		if _, err := cmdsutil.ServeInBackground(ctx, addr, ready, logger); err != nil {
 			return fmt.Errorf("--ready-port: %w", err)
 		}
@@ -263,7 +264,7 @@ func runWith(ctx context.Context, cfg config, probe *http.Client) error {
 	}
 	if cfg.readyPort != 0 {
 		readyAddr := net.JoinHostPort("", strconv.Itoa(cfg.readyPort))
-		if _, err := cmdsutil.ServeInBackground(ctx, readyAddr, readyHandler(mgr.servesIssued, mgr.certPath(), mgr.keyPath()), logger); err != nil {
+		if _, err := cmdsutil.ServeInBackground(ctx, readyAddr, readyHandler(mgr.servesIssued, mgr.covered.Load, mgr.certPath(), mgr.keyPath()), logger); err != nil {
 			return fmt.Errorf("--ready-port: %w", err)
 		}
 	}
@@ -283,7 +284,10 @@ func runWith(ctx context.Context, cfg config, probe *http.Client) error {
 // /servingz is the pod's readiness: nginx serves the placeholder until the
 // first issuance, so the pod is Ready only once issued also holds. A nil
 // issued (standby, which serves the mesh leaf) adds nothing to /readyz.
-func readyHandler(issued func() bool, paths ...string) http.Handler {
+//
+// /handoverz is the readiness of a pod that takes over from another router: it
+// also waits until covered, so the names the old router serves stay served.
+func readyHandler(issued, covered func() bool, paths ...string) http.Handler {
 	written := func() bool {
 		for _, path := range paths {
 			if fi, err := os.Stat(path); err != nil || fi.Size() == 0 {
@@ -310,6 +314,13 @@ func readyHandler(issued func() bool, paths ...string) http.Handler {
 			return
 		}
 		fmt.Fprintln(w, "serving")
+	})
+	mux.HandleFunc("GET /handoverz", func(w http.ResponseWriter, _ *http.Request) {
+		if !written() || (issued != nil && !issued()) || (covered != nil && !covered()) {
+			http.Error(w, "the certificate does not cover the routes' hosts yet", http.StatusServiceUnavailable)
+			return
+		}
+		fmt.Fprintln(w, "covered")
 	})
 	return mux
 }
