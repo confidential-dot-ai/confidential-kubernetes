@@ -32,8 +32,8 @@ type AdmitInputs struct {
 }
 
 // Admission is a worker document that passed every check. Nodes is the set
-// admitting it: the set in force, if any, then each worker image entry bound
-// to the document's launch file digest.
+// admitting it: the set in force, if any, then each worker image entry it does
+// not hold yet, bound to the document's launch file digest.
 type Admission struct {
 	Nodes    []byte
 	document *Document
@@ -41,6 +41,10 @@ type Admission struct {
 	digest   []byte
 	added    []string
 }
+
+// InForce says that the set in force already admits every worker image entry
+// with the document, so there is nothing to sign.
+func (a Admission) InForce() bool { return len(a.added) == 0 }
 
 // launchDigestSchema is the measurements schema that reads
 // launch_file_digest.
@@ -87,20 +91,20 @@ func admit(
 	if err != nil {
 		return Admission{}, err
 	}
-	added := boundTo(image, digest)
-	if err := checkNotAdmitted(nodes, added); err != nil {
-		return Admission{}, err
+	var added []string
+	for _, pin := range boundTo(image, digest) {
+		if missing, _ := refvalues.Diff(refvalues.ReferenceValues{Images: []remote.ImagePin{pin}}, nodes); len(missing) == 0 {
+			continue
+		}
+		pin.Name = freeName(nodes.Images, pin.Name)
+		nodes.Images = append(nodes.Images, pin)
+		added = append(added, pin.Name)
 	}
-	nodes.Images = append(nodes.Images, added...)
 	set, err := admittedSet(nodes)
 	if err != nil {
 		return Admission{}, fmt.Errorf("the node images with the worker image added: %w", err)
 	}
-	names := make([]string, len(added))
-	for i, pin := range added {
-		names[i] = pin.Name
-	}
-	return Admission{Nodes: set, document: doc, ca: ca, digest: digest, added: names}, nil
+	return Admission{Nodes: set, document: doc, ca: ca, digest: digest, added: added}, nil
 }
 
 // parseWorkerImage is the worker image's measurements, binding no launch yet.
@@ -141,18 +145,14 @@ func boundTo(image refvalues.ReferenceValues, digest []byte) []remote.ImagePin {
 	return bound
 }
 
-// checkNotAdmitted refuses entries the set in force already holds, by name or
-// by what they admit.
-func checkNotAdmitted(nodes refvalues.ReferenceValues, added []remote.ImagePin) error {
-	for _, pin := range added {
-		if slices.ContainsFunc(nodes.Images, func(held remote.ImagePin) bool { return held.Name == pin.Name }) {
-			return fmt.Errorf("--nodes already holds an entry named %q", pin.Name)
-		}
+// freeName is name, or name with the lowest number from 2 that no held entry
+// has: another worker image admitted with the same document has the name.
+func freeName(held []remote.ImagePin, name string) string {
+	free := name
+	for n := 2; slices.ContainsFunc(held, func(pin remote.ImagePin) bool { return pin.Name == free }); n++ {
+		free = fmt.Sprintf("%s-%d", name, n)
 	}
-	if missing, _ := refvalues.Diff(refvalues.ReferenceValues{Images: added}, nodes); len(missing) != len(added) {
-		return errors.New("--nodes already admits the worker image with this document")
-	}
-	return nil
+	return free
 }
 
 // admittedSet is the node image set a nodes entry accepts, under the
