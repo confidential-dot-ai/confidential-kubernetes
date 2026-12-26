@@ -75,6 +75,7 @@ NVIDIA GPU.`,
 			for {
 				reading, pause := reader.next(ctx, gpuReadTimeout, gpuKillGrace), gpuReadInterval
 				if reading.state != gpuWorks {
+					reading.message += xidEvidence()
 					logger.Warn("read the GPUs", "found", reading.message)
 					pause = gpuRetryInterval
 				}
@@ -248,11 +249,6 @@ func readGPUs(ctx context.Context, gpus int) gpuReading {
 		links, err := nvidiaSMI(ctx, "nvlink", "--status")
 		reading = linkErrors(links, err, reading)
 	}
-	if reading.state == gpuBroken {
-		if xids := lastXids(kernelLog(), bootTime()); xids != "" {
-			reading.message += "; last Xids " + xids
-		}
-	}
 	return reading
 }
 
@@ -327,6 +323,15 @@ func linkErrors(out string, err error, reading gpuReading) gpuReading {
 		return gpuHangs
 	}
 	return reading
+}
+
+// xidEvidence ends the message of a read that is not good. It makes no call to
+// a GPU, so a driver that hangs does not hold it back.
+func xidEvidence() string {
+	if xids := lastXids(kernelLog(), bootTime()); xids != "" {
+		return "; last Xids " + xids
+	}
+	return ""
 }
 
 // xidsToReport bounds the error numbers in the condition's message.

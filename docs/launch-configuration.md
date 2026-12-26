@@ -219,24 +219,33 @@ restarts the static pods.
 ## A worker's GPU condition
 
 On a worker with an NVIDIA GPU, `gpu-ready.service` runs
-`c8s worker gpu-ready`, which asks the driver every 30 seconds what each GPU
-needs to recover and keeps the answer in the node's `GPUReady` condition. It
-writes with the kubelet's credentials. It covers what happens after boot: a
-worker whose GPU fails the [boot check](gpu-attestation.md) powers off before it
-can report. Its node, if it had one, then stops being `Ready` and keeps the last
-`GPUReady`, so watch `Ready` too.
+`c8s worker gpu-ready`, which asks the driver every two minutes what each GPU
+needs to recover, sooner after a read that finds a fault, and keeps the answer
+in the node's `GPUReady` condition. It writes with the kubelet's credentials. It
+covers what happens after boot: a worker whose GPU fails the
+[boot check](gpu-attestation.md) powers off before it can report. Its node, if
+it had one, then stops being `Ready` and keeps the last `GPUReady`, so watch
+`Ready` too.
+
+The status changes to `False` or `Unknown` at the third read of its kind, and
+only a good read starts either count again. A GPU that hangs the driver for good
+is `False` within ten minutes.
 
 | Status | Reason | When |
 |---|---|---|
 | `True` | `GPUsWork` | The last read listed every GPU, and none needs a reset, a reboot or to be drained. |
-| `False` | `GPURecoveryRequired` | Three reads found one that does, or one that is lost, with no good read between them. Reads that fail do not end it. The message has what the driver says of the GPU, and up to five of the newest Xid error numbers in the kernel log with their GPUs and times, if that can be read. |
-| `Unknown` | `GPUsUnread` | Three reads failed, did not return, listed fewer GPUs than the worker has or had an answer this release does not know. The GPUs may still work. |
+| `False` | `GPURecoveryRequired` | A GPU needs one of these or is lost, or the driver did not answer within two minutes. |
+| `Unknown` | `GPUsUnread` | The driver returned an error, listed fewer GPUs than the worker has or gave an answer this release does not know. The GPUs may still work. |
+
+The message of `False` and `Unknown` has what the driver said and up to five of
+the newest Xid error numbers in the kernel log with their GPUs and times, if
+that can be read.
 
 A worker without an NVIDIA GPU has no such condition. An unchanged one is
-written again every five minutes. The condition stops nothing by itself: the
-node stays schedulable, and a `MachineHealthCheck` or an operator acts on it.
-The message carries no other text of the kernel log, whose lines can name a
-tenant's process. It goes with the node, so record it before you delete one.
+written again every six minutes or so. The condition stops nothing by itself:
+the node stays schedulable, and a `MachineHealthCheck` or an operator acts on
+it. It carries no other text of the kernel log, whose lines can name a tenant's
+process. It goes with the node, so record it before you delete one.
 Whether a GPU works is the worker's own word, and the API server can change
 it, so use the condition for repair and never for trust.
 
