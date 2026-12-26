@@ -17,7 +17,7 @@ changes from the commit history between their tags.
   trusts for the Cloud API in place of the system roots
   ([docs/pod-cvm-provider.md](docs/pod-cvm-provider.md)).
 - `c8s worker gpu-ready` keeps the `GPUReady` condition of a worker's node:
-  whether one of its NVIDIA GPUs needs a reset or a reboot.
+  whether one of its NVIDIA GPUs needs a reset or a reboot, or hangs the driver.
 
 ### Changed
 - The router reuses connections from nginx to the routing listener and

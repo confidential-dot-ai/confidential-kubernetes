@@ -16,7 +16,6 @@ import (
 	"github.com/spf13/cobra"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/util/wait"
 	coreclient "k8s.io/client-go/kubernetes/typed/core/v1"
 
 	nriimagepolicy "github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/nri-image-policy"
@@ -26,8 +25,18 @@ import (
 const gpuReadyCondition corev1.NodeConditionType = "GPUReady"
 
 const (
-	gpuReadInterval = 30 * time.Second
-	gpuReadTimeout  = 20 * time.Second
+	// gpuReadInterval is the pause after a good read. Each read makes calls to
+	// the GPUs' firmware, so a worker whose GPUs work gets few.
+	gpuReadInterval = 2 * time.Minute
+	// gpuRetryInterval is the pause after any other read.
+	gpuRetryInterval = 30 * time.Second
+	// gpuReadTimeout is how long the driver has to answer before the read
+	// counts as one of a broken GPU, so it is far above what a busy one needs.
+	gpuReadTimeout = 2 * time.Minute
+	// gpuKillGrace is how long nvidia-smi may take to end once killed.
+	gpuKillGrace = 5 * time.Second
+	// nodeTimeout bounds each request to the API server.
+	nodeTimeout = 20 * time.Second
 	// gpuReadsToReport is how many reads must find a GPU broken, or fail,
 	// with no good read between them, before the condition says so.
 	gpuReadsToReport = 3
@@ -40,9 +49,10 @@ func NewGPUReadyCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "gpu-ready",
 		Short: "Report on this worker's node whether its NVIDIA GPUs work",
-		Long: `Ask the NVIDIA driver every 30 seconds whether a GPU needs a reset or a
+		Long: `Ask the NVIDIA driver every two minutes whether a GPU needs a reset or a
 reboot, and keep the answer in the GPUReady condition of this worker's node,
-written with the kubelet's credentials. Exits at once on a worker without an
+written with the kubelet's credentials. A driver that does not answer counts
+as a broken GPU. Exits at once on a worker without an
 NVIDIA GPU.`,
 		Args:         cobra.NoArgs,
 		SilenceUsage: true,
@@ -58,20 +68,24 @@ NVIDIA GPU.`,
 			reader := &gpuReader{read: func(ctx context.Context) gpuReading { return readGPUs(ctx, gpus) }}
 			reporter := &gpuReporter{client: nriimagepolicy.WorkerNodeClient, now: time.Now}
 			var health gpuHealth
-			wait.UntilWithContext(cmd.Context(), func(ctx context.Context) {
-				reading := reader.next(ctx, gpuReadTimeout)
+			ctx := cmd.Context()
+			for {
+				reading, pause := reader.next(ctx, gpuReadTimeout, gpuKillGrace), gpuReadInterval
 				if reading.state != gpuWorks {
 					logger.Warn("read the GPUs", "found", reading.message)
+					pause = gpuRetryInterval
 				}
-				condition, ok := health.observe(reading)
-				if !ok {
-					return
+				if condition, ok := health.observe(reading); ok {
+					if err := reporter.report(ctx, condition); err != nil {
+						logger.Warn("report the GPUs' condition", "error", err)
+					}
 				}
-				if err := reporter.report(ctx, condition); err != nil {
-					logger.Warn("report the GPUs' condition", "error", err)
+				select {
+				case <-ctx.Done():
+					return nil
+				case <-time.After(pause):
 				}
-			}, gpuReadInterval)
-			return nil
+			}
 		},
 	}
 }
@@ -114,6 +128,9 @@ type gpuReading struct {
 	message string
 }
 
+// gpuHangs is the reading of a driver that does not answer in time.
+var gpuHangs = gpuReading{gpuBroken, fmt.Sprintf("nvidia-smi did not answer within %s", gpuReadTimeout)}
+
 // gpuReader runs one read at a time. A driver call can hang where no signal
 // reaches the process, so next stops waiting for a read without ending it.
 type gpuReader struct {
@@ -121,8 +138,11 @@ type gpuReader struct {
 	running chan gpuReading
 }
 
-func (r *gpuReader) next(ctx context.Context, timeout time.Duration) gpuReading {
-	if r.running == nil {
+// next reads the GPUs, or waits once more for a read that did not end when
+// killed. What such a read returns in the end has been counted already.
+func (r *gpuReader) next(ctx context.Context, timeout, grace time.Duration) gpuReading {
+	late := r.running != nil
+	if !late {
 		result := make(chan gpuReading, 1)
 		r.running = result
 		go func() {
@@ -134,15 +154,18 @@ func (r *gpuReader) next(ctx context.Context, timeout time.Duration) gpuReading 
 	select {
 	case reading := <-r.running:
 		r.running = nil
+		if late {
+			return r.next(ctx, timeout, grace)
+		}
 		return reading
 	case <-ctx.Done():
 		return gpuReading{gpuUnread, ctx.Err().Error()}
-	case <-time.After(timeout + time.Second):
-		return gpuReading{gpuUnread, "nvidia-smi does not return"}
+	case <-time.After(timeout + grace):
+		return gpuHangs
 	}
 }
 
-// gpuHealth turns readings into the condition. A failed read says nothing of
+// gpuHealth turns readings into the condition. An unread one says nothing of
 // the GPUs, so it neither adds to the broken count nor clears it.
 type gpuHealth struct {
 	broken, failed int
@@ -190,7 +213,7 @@ func (r *gpuReporter) report(ctx context.Context, condition corev1.NodeCondition
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(ctx, gpuReadTimeout)
+	ctx, cancel := context.WithTimeout(ctx, nodeTimeout)
 	defer cancel()
 	node, err := client.Nodes().Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
@@ -268,6 +291,8 @@ func recoveryActions(out string, err error, gpus int) gpuReading {
 	switch {
 	case len(broken) > 0:
 		return gpuReading{gpuBroken, strings.Join(broken, "; ")}
+	case errors.Is(err, context.DeadlineExceeded):
+		return gpuHangs
 	case err != nil:
 		return gpuReading{gpuUnread, fmt.Sprintf("nvidia-smi: %v", err)}
 	case unread != "":
@@ -291,7 +316,7 @@ func linkErrors(out string, err error, reading gpuReading) gpuReading {
 		}
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
-		return gpuReading{gpuUnread, "nvidia-smi nvlink does not return"}
+		return gpuHangs
 	}
 	return reading
 }
