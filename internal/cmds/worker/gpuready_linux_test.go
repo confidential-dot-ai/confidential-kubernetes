@@ -1,0 +1,253 @@
+package worker
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/kubernetes/fake"
+	coreclient "k8s.io/client-go/kubernetes/typed/core/v1"
+	clienttesting "k8s.io/client-go/testing"
+)
+
+// Each case is what nvidia-smi prints and exits with for the recovery actions
+// and for the NVLinks of a worker with two GPUs.
+func TestReadGPUs(t *testing.T) {
+	const healthy = "0, 00000000:0B:00.0, None, 1.2, 9.8\n1, 00000000:0C:00.0, None, 1.2, 9.8"
+	for name, tc := range map[string]struct {
+		actions, links string
+		actionsExit    string
+		linksExit      string
+		want           gpuState
+		message        string
+	}{
+		"both work":             {actions: healthy, want: gpuWorks},
+		"one needs a reset":     {actions: "0, 00000000:0B:00.0, None, 1.2, 9.8\n1, 00000000:0C:00.0, Reset, 1.2, 9.8", want: gpuBroken, message: "GPU 1 (00000000:0C:00.0) needs Reset, driver 1.2, VBIOS 9.8"},
+		"one needs a reboot":    {actions: "0, 00000000:0B:00.0, System Reboot, 1.2, 9.8\n1, 00000000:0C:00.0, None, 1.2, 9.8", want: gpuBroken, message: "GPU 0 (00000000:0B:00.0) needs System Reboot"},
+		"one is to be drained":  {actions: "0, 00000000:0B:00.0, Drain and Reset, 1.2, 9.8\n1, 00000000:0C:00.0, None, 1.2, 9.8", want: gpuBroken, message: "needs Drain and Reset"},
+		"the action is refused": {actions: "0, 00000000:0B:00.0, [GPU requires reset], 1.2, 9.8\n1, 00000000:0C:00.0, None, 1.2, 9.8", want: gpuBroken, message: "GPU requires reset"},
+		"one is lost":           {actions: "Unable to determine the device handle for GPU0: 0000:0B:00.0: GPU is lost.  Reboot the system to recover this GPU", actionsExit: "15", want: gpuBroken, message: "GPU is lost"},
+		"only NVLink tells":     {actions: healthy, links: "GPU 0: NVIDIA B300 (UUID: GPU-a)\n\t Link 0: 53 GB/s\nGPU 1: NVIDIA B300 (UUID: GPU-b)\nUnable to retrieve NVLink information: GPU requires reset", linksExit: "255", want: gpuBroken, message: "NVLink of GPU 1: Unable to retrieve NVLink information: GPU requires reset; otherwise no GPU needs a reset, driver 1.2, VBIOS 9.8"},
+		"no NVLink":             {actions: healthy, links: "Not Supported", linksExit: "3", want: gpuWorks},
+		"an IMEX domain":        {actions: "0, 00000000:0B:00.0, Recover IMEX Domain, 1.2, 9.8\n1, 00000000:0C:00.0, None, 1.2, 9.8", want: gpuWorks},
+		"an action not known":   {actions: "0, 00000000:0B:00.0, Polish, 1.2, 9.8\n1, 00000000:0C:00.0, None, 1.2, 9.8", want: gpuUnread, message: `"Polish"`},
+		"no action to read":     {actions: "0, 00000000:0B:00.0, [N/A], 1.2, 9.8\n1, 00000000:0C:00.0, None, 1.2, 9.8", want: gpuUnread, message: `"[N/A]"`},
+		"one is not listed":     {actions: "0, 00000000:0B:00.0, None, 1.2, 9.8", want: gpuUnread, message: "lists 1 of 2 GPUs"},
+		"no driver":             {actions: "NVIDIA-SMI has failed", actionsExit: "9", want: gpuUnread, message: "exit status 9"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			script := "#!/bin/sh\nif [ \"$1\" = nvlink ]; then\ncat <<'EOF'\n" + tc.links + "\nEOF\nexit " + tc.linksExit +
+				"\nfi\ncat <<'EOF'\n" + tc.actions + "\nEOF\nexit " + tc.actionsExit + "\n"
+			if err := os.WriteFile(filepath.Join(dir, "nvidia-smi"), []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+			got := readGPUs(t.Context(), 2)
+			if got.state != tc.want || !strings.Contains(got.message, tc.message) {
+				t.Errorf("read %+v, want state %d and a message with %q", got, tc.want, tc.message)
+			}
+		})
+	}
+}
+
+// Either call can hang, on a driver that waits for a GPU's firmware. A stopped
+// worker's call says nothing of the GPUs.
+func TestReadGPUsThatHang(t *testing.T) {
+	const actions = "echo '0, 00000000:0B:00.0, None, 1.2, 9.8'\n"
+	for name, script := range map[string]string{
+		"the recovery actions": "exec sleep 60\n",
+		"the NVLinks":          "[ \"$1\" = nvlink ] && exec sleep 60\n" + actions,
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "nvidia-smi"), []byte("#!/bin/sh\n"+script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+			hangs, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			if got := readGPUs(hangs, 1); got != gpuHangs {
+				t.Errorf("read %+v, want %+v", got, gpuHangs)
+			}
+			stopped, stop := context.WithCancel(t.Context())
+			time.AfterFunc(time.Second, stop)
+			if got := readGPUs(stopped, 1); got.state == gpuBroken {
+				t.Errorf("a stopped worker reads %+v", got)
+			}
+		})
+	}
+}
+
+// The condition follows three reads of a kind, w(orks), b(roken) or u(nread),
+// with no good read between them, and stays until then. "." is no condition yet.
+func TestGPUHealthNeedsThreeReads(t *testing.T) {
+	statuses := map[corev1.ConditionStatus]string{corev1.ConditionTrue: "T", corev1.ConditionFalse: "F", corev1.ConditionUnknown: "U"}
+	states := map[rune]gpuState{'w': gpuWorks, 'b': gpuBroken, 'u': gpuUnread}
+	for reads, want := range map[string]string{
+		"wbbbb":     "TTTFF",
+		"wbbwbb":    "TTTTTT",
+		"wbbbw":     "TTTFT",
+		"wuuuu":     "TTTUU",
+		"wuuwuu":    "TTTTTT",
+		"bububb":    "....FF",
+		"bbbuuuu":   "..FFFFF",
+		"uuubbbw":   "..UUUFT",
+		"buuubb":    "...UUF",
+		"wuuuwbuub": "TTTUTTTTT",
+	} {
+		var health gpuHealth
+		got := ""
+		for _, read := range reads {
+			condition, ok := health.observe(gpuReading{state: states[read]})
+			if !ok {
+				got += "."
+				continue
+			}
+			got += statuses[condition.Status]
+		}
+		if got != want {
+			t.Errorf("reads %s give %s, want %s", reads, got, want)
+		}
+	}
+}
+
+// A read that never returns is one of a broken GPU each time, and no second read
+// starts beside it. Once it returns, a new one answers in its place.
+func TestGPUReaderHoldsOneRead(t *testing.T) {
+	started, release := 0, make(chan struct{})
+	reader := &gpuReader{read: func(context.Context) gpuReading {
+		started++
+		if started == 1 {
+			<-release
+			return gpuHangs
+		}
+		return gpuReading{state: gpuWorks}
+	}}
+	for range 2 {
+		if got := reader.next(t.Context(), time.Millisecond, 0); got != gpuHangs {
+			t.Fatalf("a read that hangs is %+v, want %+v", got, gpuHangs)
+		}
+	}
+	stopped, stop := context.WithCancel(t.Context())
+	stop()
+	if got := reader.next(stopped, time.Hour, 0); got.state != gpuUnread {
+		t.Errorf("a stopped worker's read is %+v, want unread", got)
+	}
+	close(release)
+	if got := reader.next(t.Context(), time.Minute, 0); got.state != gpuWorks || started != 2 {
+		t.Errorf("read %+v after %d reads, want the second one's", got, started)
+	}
+}
+
+func TestGPUReporterKeepsTheTransitionTime(t *testing.T) {
+	ready := corev1.NodeCondition{Type: corev1.NodeReady, Status: corev1.ConditionTrue}
+	client := fake.NewClientset(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "worker"}, Status: corev1.NodeStatus{Conditions: []corev1.NodeCondition{ready}}})
+	now := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
+	start := now
+	reporter := func() *gpuReporter {
+		return &gpuReporter{now: func() time.Time { return now }, client: func() (coreclient.CoreV1Interface, string, error) {
+			return client.CoreV1(), "worker", nil
+		}}
+	}
+	check := func(r *gpuReporter, status corev1.ConditionStatus, heartbeat, transition time.Time) {
+		t.Helper()
+		if err := r.report(t.Context(), gpuCondition(status, "Reason", "message")); err != nil {
+			t.Fatal(err)
+		}
+		node, err := client.CoreV1().Nodes().Get(t.Context(), "worker", metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(node.Status.Conditions) != 2 {
+			t.Fatalf("conditions %+v, want Ready kept and one GPUReady", node.Status.Conditions)
+		}
+		for _, got := range node.Status.Conditions {
+			if got.Type == gpuReadyCondition && (got.Status != status || !got.LastHeartbeatTime.Time.Equal(heartbeat) || !got.LastTransitionTime.Time.Equal(transition)) {
+				t.Errorf("condition %+v, want %s since %s, written %s", got, status, transition, heartbeat)
+			}
+		}
+	}
+	r := reporter()
+	check(r, corev1.ConditionTrue, start, start)
+	now = start.Add(time.Minute)
+	check(r, corev1.ConditionTrue, start, start)
+	now = start.Add(6 * time.Minute)
+	check(r, corev1.ConditionTrue, now, start)
+	now = start.Add(7 * time.Minute)
+	check(r, corev1.ConditionFalse, now, now)
+	// A restarted reporter holds nothing of what the last one wrote.
+	broken := now
+	now = start.Add(8 * time.Minute)
+	check(reporter(), corev1.ConditionFalse, now, broken)
+}
+
+// A GPU breaks while the API server refuses the write, then no read succeeds.
+// The node still learns that the GPU broke.
+func TestGPUReporterRetriesAFailedWrite(t *testing.T) {
+	client := fake.NewClientset(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "worker"}})
+	refused := true
+	client.PrependReactor("patch", "nodes", func(clienttesting.Action) (bool, runtime.Object, error) {
+		return refused, nil, errors.New("refused")
+	})
+	reporter := &gpuReporter{now: time.Now, client: func() (coreclient.CoreV1Interface, string, error) {
+		return client.CoreV1(), "worker", nil
+	}}
+	var health gpuHealth
+	observe := func(reading gpuReading) error {
+		condition, ok := health.observe(reading)
+		if !ok {
+			return nil
+		}
+		return reporter.report(t.Context(), condition)
+	}
+	for range gpuReadsToReport - 1 {
+		if err := observe(gpuReading{gpuBroken, "GPU 0 needs Reset"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := observe(gpuReading{gpuBroken, "GPU 0 needs Reset"}); err == nil {
+		t.Fatal("the refused write reports no error")
+	}
+	refused = false
+	if err := observe(gpuReading{state: gpuUnread}); err != nil {
+		t.Fatal(err)
+	}
+	node, err := client.CoreV1().Nodes().Get(t.Context(), "worker", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := node.Status.Conditions; len(got) != 1 || got[0].Status != corev1.ConditionFalse || got[0].Message != "GPU 0 needs Reset" {
+		t.Errorf("conditions %+v, want the broken GPU", got)
+	}
+}
+
+func TestCountNVIDIAGPUs(t *testing.T) {
+	root := t.TempDir()
+	for name, ids := range map[string][2]string{
+		"0000:0b:00.0": {"0x10de", "0x030200"},
+		"0000:0c:00.0": {"0x10de", "0x030000"},
+		"0000:0d:00.0": {"0x10de", "0x068000"},
+		"0000:0e:00.0": {"0x1af4", "0x030000"},
+	} {
+		dir := filepath.Join(root, pciDevices, name)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for file, value := range map[string]string{"vendor": ids[0], "class": ids[1]} {
+			if err := os.WriteFile(filepath.Join(dir, file), []byte(value+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if got, err := countNVIDIAGPUs(root); err != nil || got != 2 {
+		t.Errorf("countNVIDIAGPUs = %d, %v, want 2", got, err)
+	}
+}
