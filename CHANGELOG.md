@@ -43,6 +43,11 @@ changes from the commit history between their tags.
   before removing an instance manually.
 
 ### Fixed
+- `c8s ta ha accept-node` admits a new worker image launched with a worker
+  document the chain already certifies, as after an upgrade that leaves the
+  document unchanged. Before, it refused, since both entries got the same name.
+  Run again for the same image and document, it now succeeds and writes nothing
+  ([docs/launch-configuration.md](docs/launch-configuration.md#admitting-a-worker-document)).
 - A Trust Authority replica checks the store again after attesting a
   joining replica. It withholds the keys if the accepted builds or the
   joiner's membership changed during the handshake
