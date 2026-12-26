@@ -3,17 +3,22 @@
 # shell, and printk goes to no console, so an NVIDIA Xid is otherwise lost
 # with the VM.
 #
-# The selection is kernel-log.jq: kernel lines of priority warning or worse,
-# and NVRM, Xid, nvidia and NVLink lines at any priority. It reads this boot's
-# kernel lines from the journal, from its start, so a restart writes the same
-# file again and loses nothing. The file stops at 64 MiB per boot: the first
-# lines of a fault are the ones that matter, and the cap keeps a printk flood
-# from filling the scratch disk.
+# kernel-log.jq is the selection: kernel lines of priority warning or worse,
+# and lines matching NVRM, Xid (and SXid), nvidia, "GPU has fallen off" or
+# NVLink (any case) at any priority. It reads this boot's kernel lines from
+# the journal, from its start. A restart truncates the file and writes the
+# same bytes again, so a reader that keeps its offset sees no repeat.
+#
+# The file keeps the first 64 MiB of the boot's selected lines: the first
+# lines of a fault matter most, and the cap keeps a printk flood from filling
+# the scratch disk. At the cap jq dies of SIGXFSZ, its last line may be cut,
+# and the unit stops cleanly until the next boot; the stop is in the journal.
 #
 # The file is root:root 0640 in a 0750 directory, readable by a pod that
 # mounts /var/log/c8s-kernel and runs in group 0, as a pod that reads
 # /var/log/pods does. The image policy lets only a launch that an allowlist
-# entry pins mount a host path.
+# entry pins mount a host path. An image without this unit has no directory,
+# so a reader mounts it with hostPath type DirectoryOrCreate.
 [Unit]
 Description=Export kernel warnings and GPU driver lines for the node log agent
 Requires=worker-stage.service

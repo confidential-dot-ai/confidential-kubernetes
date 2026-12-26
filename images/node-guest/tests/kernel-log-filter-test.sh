@@ -28,6 +28,10 @@ ok "any NVRM line at info is kept" kept 6 'NVRM: GPU at PCI:0000:1b:00: GPU-0'
 ok "an SXid is kept" kept 6 'nvidia-nvswitch0: SXid (PCI:0000:05:00.0): 12028, Non-fatal, Link 32'
 ok "the driver's load line is kept" kept 5 'NVRM: loading NVIDIA UNIX Open Kernel Module for x86_64  595.71.05'
 ok "an NVLink line is kept" kept 6 'nvidia 0000:1b:00.0: NVLink link 3 down'
+# Unsplit, as journald stores a line without an identifier prefix it accepts.
+unsplit() { jq -nc --arg m "$1" '{PRIORITY: "6", SYSLOG_IDENTIFIER: "kernel", MESSAGE: $m, __REALTIME_TIMESTAMP: "1"}' | jq -r -f "$FILTER" | jq -r .msg; }
+ok "an unsplit Xid line is kept whole" test "$(unsplit 'NVRM: Xid (PCI:0000:1b:00): 13')" = 'NVRM: Xid (PCI:0000:1b:00): 13'
+ok "an unsplit SXid line is kept whole" test "$(unsplit 'nvidia-nvswitch0: SXid (PCI:0000:05:00.0): 12028')" = 'nvidia-nvswitch0: SXid (PCI:0000:05:00.0): 12028'
 
 CASE=priority
 ok "a warning is kept" kept 4 'WARNING: CPU: 3 PID: 1 at mm/page_alloc.c:4000'
