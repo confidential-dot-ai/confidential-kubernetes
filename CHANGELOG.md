@@ -17,7 +17,8 @@ changes from the commit history between their tags.
   trusts for the Cloud API in place of the system roots
   ([docs/pod-cvm-provider.md](docs/pod-cvm-provider.md)).
 - A worker with NVIDIA GPUs reports on its node, in the condition `GPUReady`,
-  whether one of them needs a reset or a reboot, or hangs the driver
+  whether one of them needs a reset or a reboot, or hangs the driver, and in
+  `GPUNeedsNewWorker` whether a new worker should replace it
   ([docs/launch-configuration.md](docs/launch-configuration.md#a-workers-gpu-condition)).
 
 ### Changed

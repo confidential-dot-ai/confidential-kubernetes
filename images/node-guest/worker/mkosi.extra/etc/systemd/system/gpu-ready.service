@@ -9,7 +9,7 @@ StartLimitIntervalSec=0
 [Service]
 Type=exec
 ExecStart=/usr/local/bin/c8s worker gpu-ready
-# It exits cleanly on a worker without an NVIDIA GPU.
+# It exits cleanly on a worker that never had an NVIDIA GPU.
 Restart=on-failure
 RestartSec=5
 

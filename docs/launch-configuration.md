@@ -241,13 +241,34 @@ The message of `False` and `Unknown` has what the driver said and up to five of
 the newest Xid error numbers in the kernel log with their GPUs and times, if
 that can be read.
 
-A worker without an NVIDIA GPU has no such condition. An unchanged one is
-written again every six minutes or so. The condition stops nothing by itself:
-the node stays schedulable, and a `MachineHealthCheck` or an operator acts on
-it. It carries no other text of the kernel log, whose lines can name a tenant's
-process. It goes with the node, so record it before you delete one.
-Whether a GPU works is the worker's own word, and the API server can change
-it, so use the condition for repair and never for trust.
+A second condition, `GPUNeedsNewWorker`, says whether a new worker should
+replace this one:
+
+| Status | Reason | When |
+|---|---|---|
+| `True` | `GPURecoveryRequired` | `GPUReady` is `False`, and the worker booted at least six hours ago. |
+| `False` | `WorkerIsNew` | `GPUReady` is `False` on a younger worker. A GPU that breaks that early points at the host, where another worker would likely get the same GPU. |
+| `False` | `GPUsWork`, `GPUsUnread` | `GPUReady` has the same reason, or the service has just started and has not read the GPUs yet. |
+
+Let a `MachineHealthCheck` act on `GPUNeedsNewWorker` with the status `True`, so
+that a host whose GPU stays broken gets a new worker at most every six hours. A
+timeout of a few minutes is enough, since it comes on top of the six hours. Alert
+on `GPUReady`, which does not wait, and do not replace a worker for it.
+
+A reboot starts the six hours again. A `True` from before it stands until the
+service first reaches the API server.
+
+A worker without an NVIDIA GPU has neither condition, unless its node got them
+at an earlier boot. `GPUReady` is then `Unknown`, and its message says that the
+GPU is gone. Such a worker does not ask for a new one, since it can also be one
+that never had a GPU and took over the address, and with it the node.
+
+Unchanged conditions are written again every six minutes or so. Neither stops
+anything by itself: the node stays schedulable. The messages carry no other
+text of the kernel log, whose lines can name a tenant's process. They go with
+the node, so record them before you delete one. Whether a GPU works is the
+worker's own word, and the API server can change it, so use the conditions for
+repair and never for trust.
 
 ## A worker's control plane
 

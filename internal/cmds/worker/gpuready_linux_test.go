@@ -160,19 +160,23 @@ func TestGPUReporterKeepsTheTransitionTime(t *testing.T) {
 	}
 	check := func(r *gpuReporter, status corev1.ConditionStatus, heartbeat, transition time.Time) {
 		t.Helper()
-		if err := r.report(t.Context(), gpuCondition(status, "Reason", "message")); err != nil {
+		condition := gpuCondition(status, "Reason", "message")
+		if err := r.report(t.Context(), condition, needsNewWorker(condition, 0)); err != nil {
 			t.Fatal(err)
 		}
 		node, err := client.CoreV1().Nodes().Get(t.Context(), "worker", metav1.GetOptions{})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(node.Status.Conditions) != 2 {
-			t.Fatalf("conditions %+v, want Ready kept and one GPUReady", node.Status.Conditions)
+		if len(node.Status.Conditions) != 3 {
+			t.Fatalf("conditions %+v, want Ready kept and one of each other", node.Status.Conditions)
 		}
 		for _, got := range node.Status.Conditions {
 			if got.Type == gpuReadyCondition && (got.Status != status || !got.LastHeartbeatTime.Time.Equal(heartbeat) || !got.LastTransitionTime.Time.Equal(transition)) {
 				t.Errorf("condition %+v, want %s since %s, written %s", got, status, transition, heartbeat)
+			}
+			if got.Type == newWorkerCondition && (got.Status != corev1.ConditionFalse || !got.LastTransitionTime.Time.Equal(start)) {
+				t.Errorf("condition %+v, want False since %s", got, start)
 			}
 		}
 	}
@@ -180,7 +184,7 @@ func TestGPUReporterKeepsTheTransitionTime(t *testing.T) {
 	check(r, corev1.ConditionTrue, start, start)
 	now = start.Add(time.Minute)
 	check(r, corev1.ConditionTrue, start, start)
-	now = start.Add(6 * time.Minute)
+	now = start.Add(gpuConditionRefresh)
 	check(r, corev1.ConditionTrue, now, start)
 	now = start.Add(7 * time.Minute)
 	check(r, corev1.ConditionFalse, now, now)
@@ -188,6 +192,29 @@ func TestGPUReporterKeepsTheTransitionTime(t *testing.T) {
 	broken := now
 	now = start.Add(8 * time.Minute)
 	check(reporter(), corev1.ConditionFalse, now, broken)
+}
+
+// Only a broken GPU asks for a new worker, and only once the worker has run
+// for long enough, so a host whose GPU stays broken is not given one after
+// another.
+func TestNeedsNewWorker(t *testing.T) {
+	for _, tc := range []struct {
+		gpus   corev1.ConditionStatus
+		up     time.Duration
+		want   corev1.ConditionStatus
+		reason string
+	}{
+		{corev1.ConditionTrue, newWorkerAfter, corev1.ConditionFalse, "Reason"},
+		{corev1.ConditionUnknown, newWorkerAfter, corev1.ConditionFalse, "Reason"},
+		{corev1.ConditionFalse, newWorkerAfter - time.Second, corev1.ConditionFalse, "WorkerIsNew"},
+		{corev1.ConditionFalse, newWorkerAfter, corev1.ConditionTrue, "Reason"},
+		{corev1.ConditionFalse, 0, corev1.ConditionFalse, "WorkerIsNew"},
+	} {
+		got := needsNewWorker(gpuCondition(tc.gpus, "Reason", "message"), tc.up)
+		if got.Type != newWorkerCondition || got.Status != tc.want || got.Reason != tc.reason || got.Message == "" {
+			t.Errorf("GPUReady %s on a worker up for %s: %+v, want %s for %s", tc.gpus, tc.up, got, tc.want, tc.reason)
+		}
+	}
 }
 
 // The report has the newest error numbers with their GPU and time, and nothing
@@ -251,6 +278,98 @@ func TestGPUReporterRetriesAFailedWrite(t *testing.T) {
 	}
 	if got := node.Status.Conditions; len(got) != 1 || got[0].Status != corev1.ConditionFalse || got[0].Message != "GPU 0 needs Reset" {
 		t.Errorf("conditions %+v, want the broken GPU", got)
+	}
+}
+
+// A rebooted worker keeps its node, so it withdraws the request of its last
+// boot before it has read a GPU. It asks again only once it has run for long
+// enough, with a message that says why.
+func TestGPUReporterWithdrawsAnOldRequest(t *testing.T) {
+	boot := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
+	before := metav1.NewTime(boot.Add(-time.Hour))
+	client := fake.NewClientset(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "worker"}, Status: corev1.NodeStatus{Conditions: []corev1.NodeCondition{
+		{Type: gpuReadyCondition, Status: corev1.ConditionFalse, Reason: "GPURecoveryRequired", Message: "GPU 0 needs Reset", LastTransitionTime: before},
+		{Type: newWorkerCondition, Status: corev1.ConditionTrue, Reason: "GPURecoveryRequired", Message: "GPU 0 needs Reset", LastTransitionTime: before},
+	}}})
+	now := boot
+	reporter := &gpuReporter{now: func() time.Time { return now }, client: func() (coreclient.CoreV1Interface, string, error) {
+		return client.CoreV1(), "worker", nil
+	}}
+	broken := gpuCondition(corev1.ConditionFalse, "GPURecoveryRequired", "GPU 0 needs Reset")
+	for _, step := range []struct {
+		up      time.Duration
+		report  []corev1.NodeCondition
+		status  corev1.ConditionStatus
+		since   time.Duration
+		message string
+	}{
+		{0, startConditions(), corev1.ConditionFalse, 0, "not read yet"},
+		{time.Minute, []corev1.NodeCondition{broken, needsNewWorker(broken, time.Minute)}, corev1.ConditionFalse, 0, "look at the host first"},
+		{newWorkerAfter, []corev1.NodeCondition{broken, needsNewWorker(broken, newWorkerAfter)}, corev1.ConditionTrue, newWorkerAfter, "GPU 0 needs Reset"},
+	} {
+		now = boot.Add(step.up)
+		if err := reporter.report(t.Context(), step.report...); err != nil {
+			t.Fatal(err)
+		}
+		node, err := client.CoreV1().Nodes().Get(t.Context(), "worker", metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(node.Status.Conditions) != 2 {
+			t.Fatalf("conditions %+v, want one of each", node.Status.Conditions)
+		}
+		for _, got := range node.Status.Conditions {
+			if got.Type == gpuReadyCondition && (got.Status != corev1.ConditionFalse || !got.LastTransitionTime.Equal(&before)) {
+				t.Errorf("up for %s: %+v, want False since the last boot", step.up, got)
+			}
+			if got.Type == newWorkerCondition && (got.Status != step.status || !got.LastTransitionTime.Time.Equal(boot.Add(step.since)) || !strings.Contains(got.Message, step.message)) {
+				t.Errorf("up for %s: %+v, want %s since %s with %q", step.up, got, step.status, boot.Add(step.since), step.message)
+			}
+		}
+	}
+}
+
+// A worker that lists no GPU has lost one if its node has either condition, and
+// never reads as one whose GPUs work. The node can be missing at first, before
+// the kubelet has registered it.
+func TestGPUReporterKnowsALostGPU(t *testing.T) {
+	for _, tc := range []struct {
+		had  corev1.NodeConditionType
+		lost bool
+	}{{gpuReadyCondition, true}, {newWorkerCondition, true}, {corev1.NodeReady, false}} {
+		node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "worker"}}
+		node.Status.Conditions = []corev1.NodeCondition{{Type: tc.had, Status: corev1.ConditionTrue}}
+		client := fake.NewClientset(node)
+		gets := 0
+		client.PrependReactor("get", "nodes", func(clienttesting.Action) (bool, runtime.Object, error) {
+			gets++
+			return gets == 1, nil, errors.New("not registered yet")
+		})
+		reporter := &gpuReporter{client: func() (coreclient.CoreV1Interface, string, error) { return client.CoreV1(), "worker", nil }}
+		read, err := reporter.readLostGPUs(t.Context(), time.Minute, time.Millisecond)
+		if err != nil || (read != nil) != tc.lost || gets != 2 {
+			t.Fatalf("a node with %s: lost %v, %v after %d reads, want %v after 2", tc.had, read != nil, err, gets, tc.lost)
+		}
+		if !tc.lost {
+			continue
+		}
+		var health gpuHealth
+		var got corev1.NodeCondition
+		for range gpuReadsToReport {
+			got, _ = health.observe(read(t.Context()))
+		}
+		if got.Status != corev1.ConditionUnknown || !strings.Contains(got.Message, "had one at an earlier boot") {
+			t.Errorf("a lost GPU reads as %+v, want Unknown", got)
+		}
+	}
+}
+
+// A worker that cannot read its node fails with the reason, so its log has it.
+func TestGPUReporterGivesUpOnItsNode(t *testing.T) {
+	reporter := &gpuReporter{client: func() (coreclient.CoreV1Interface, string, error) { return nil, "", errors.New("no kubeconfig") }}
+	read, err := reporter.readLostGPUs(t.Context(), 10*time.Millisecond, time.Millisecond)
+	if read != nil || err == nil || !strings.Contains(err.Error(), "no kubeconfig") {
+		t.Errorf("readLostGPUs = %v, %v, want why the node cannot be read", read != nil, err)
 	}
 }
 
