@@ -59,15 +59,31 @@ func TestReadGPUs(t *testing.T) {
 	}
 }
 
-// An NVLink read that hangs says nothing of the GPUs, and one that a GPU without
-// NVLink fails changes nothing.
-func TestLinkErrorsOfAReadThatHangs(t *testing.T) {
-	works := gpuReading{gpuWorks, "message"}
-	if got := linkErrors("", context.DeadlineExceeded, works); got.state != gpuUnread {
-		t.Errorf("an NVLink read that hangs reads as %+v, want unread", got)
-	}
-	if got := linkErrors("", errors.New("exit status 3"), works); got != works {
-		t.Errorf("a GPU without NVLink reads as %+v, want %+v", got, works)
+// Either call can hang, on a driver that waits for a GPU's firmware. A stopped
+// worker's call says nothing of the GPUs.
+func TestReadGPUsThatHang(t *testing.T) {
+	const actions = "echo '0, 00000000:0B:00.0, None, 1.2, 9.8'\n"
+	for name, script := range map[string]string{
+		"the recovery actions": "exec sleep 60\n",
+		"the NVLinks":          "[ \"$1\" = nvlink ] && exec sleep 60\n" + actions,
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "nvidia-smi"), []byte("#!/bin/sh\n"+script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+			hangs, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			if got := readGPUs(hangs, 1); got != gpuHangs {
+				t.Errorf("read %+v, want %+v", got, gpuHangs)
+			}
+			stopped, stop := context.WithCancel(t.Context())
+			time.AfterFunc(time.Second, stop)
+			if got := readGPUs(stopped, 1); got.state == gpuBroken {
+				t.Errorf("a stopped worker reads %+v", got)
+			}
+		})
 	}
 }
 
@@ -104,28 +120,31 @@ func TestGPUHealthNeedsThreeReads(t *testing.T) {
 	}
 }
 
-// A read that never returns is a failed one each time, and no second read
-// starts beside it. Once it returns, its answer counts.
+// A read that never returns is one of a broken GPU each time, and no second read
+// starts beside it. Once it returns, a new one answers in its place.
 func TestGPUReaderHoldsOneRead(t *testing.T) {
 	started, release := 0, make(chan struct{})
 	reader := &gpuReader{read: func(context.Context) gpuReading {
 		started++
-		<-release
-		return gpuReading{state: gpuBroken}
+		if started == 1 {
+			<-release
+			return gpuHangs
+		}
+		return gpuReading{state: gpuWorks}
 	}}
 	for range 2 {
-		if got := reader.next(t.Context(), time.Millisecond); got.state != gpuUnread {
-			t.Fatalf("a read that hangs is %+v, want unread", got)
+		if got := reader.next(t.Context(), time.Millisecond, 0); got != gpuHangs {
+			t.Fatalf("a read that hangs is %+v, want %+v", got, gpuHangs)
 		}
 	}
 	stopped, stop := context.WithCancel(t.Context())
 	stop()
-	if got := reader.next(stopped, time.Hour); got.state != gpuUnread {
+	if got := reader.next(stopped, time.Hour, 0); got.state != gpuUnread {
 		t.Errorf("a stopped worker's read is %+v, want unread", got)
 	}
 	close(release)
-	if got := reader.next(t.Context(), time.Minute); got.state != gpuBroken || started != 1 {
-		t.Errorf("read %+v after %d reads, want the one that hung to count", got, started)
+	if got := reader.next(t.Context(), time.Minute, 0); got.state != gpuWorks || started != 2 {
+		t.Errorf("read %+v after %d reads, want the second one's", got, started)
 	}
 }
 
@@ -222,7 +241,7 @@ func TestLastXids(t *testing.T) {
 	}
 }
 
-// A GPU breaks while the API server refuses the write, then the driver hangs.
+// A GPU breaks while the API server refuses the write, then no read succeeds.
 // The node still learns that the GPU broke.
 func TestGPUReporterRetriesAFailedWrite(t *testing.T) {
 	client := fake.NewClientset(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "worker"}})
