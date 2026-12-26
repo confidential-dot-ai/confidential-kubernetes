@@ -16,8 +16,9 @@ changes from the commit history between their tags.
 - The pod CVM provider's optional `cloudCAFile` names the CA certificates it
   trusts for the Cloud API in place of the system roots
   ([docs/pod-cvm-provider.md](docs/pod-cvm-provider.md)).
-- `c8s worker gpu-ready` keeps the `GPUReady` condition of a worker's node:
-  whether one of its NVIDIA GPUs needs a reset or a reboot, or hangs the driver.
+- A worker with NVIDIA GPUs reports on its node, in the condition `GPUReady`,
+  whether one of them needs a reset or a reboot, or hangs the driver
+  ([docs/launch-configuration.md](docs/launch-configuration.md#a-workers-gpu-condition)).
 
 ### Changed
 - The router reuses connections from nginx to the routing listener and

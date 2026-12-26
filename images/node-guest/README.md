@@ -116,7 +116,8 @@ Host units are enabled at build time. The runtime and node services require
 `worker-stage.service` and start after it. So do `containerd-data-disk.service`
 (which reads the document's `imageCacheDisk`) and `gpu-cc-enforce.service`
 (which reads `/run/c8s-node/nvidia-gpu-models.json` only after staging
-authenticates the worker document). The pod image masks this worker-only GPU
+authenticates the worker document) and `gpu-ready.service` (which names the node
+that staging derived). The pod image masks this worker-only GPU
 drop-in and retains the CC and attestation checks. The remaining boot gates
 (`scratch-enforce`, `apparmor-enforce`, `c8s-modules-latch` and `models-disk`)
 can run alongside staging; containerd waits for them. Kubernetes owns the core application services:
@@ -127,6 +128,7 @@ can run alongside staging; containerd waits for them. Kubernetes owns the core a
 | Unix-socket attestation API | systemd service | Every worker |
 | NRI image admission | systemd service; the plugin containerd requires | Every worker, before pods |
 | containerd and the kubelet | systemd services | Every worker, after staging |
+| [GPU condition](../../docs/launch-configuration.md#a-workers-gpu-condition) | systemd service | Every worker with an NVIDIA GPU |
 | Cilium agent, kube-proxy and CoreDNS | kubelet static pods | Every worker |
 | armTLS mesh endpoint and packet rules | Sidecar the webhook injects; rules installed by NRI image admission | Every member pod, on any worker |
 | Router, certificate renewal and attestation helpers | Deployment | Any worker |

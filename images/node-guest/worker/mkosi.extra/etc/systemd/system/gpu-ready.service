@@ -1,0 +1,20 @@
+[Unit]
+Description=Report on this worker's node whether its NVIDIA GPUs work
+# It names the node staging derived, and reads the driver once the boot's own
+# GPU check is done.
+Requires=worker-stage.service
+After=worker-stage.service gpu-cc-enforce.service nvidia-persistenced.service kubelet.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+ExecStart=/usr/local/bin/c8s worker gpu-ready
+# It exits cleanly on a worker without an NVIDIA GPU.
+Restart=on-failure
+RestartSec=5
+
+# vsock fence: only attestation-api may use AF_VSOCK (see kernel/gpu.config).
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

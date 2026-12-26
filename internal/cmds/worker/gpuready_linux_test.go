@@ -3,6 +3,7 @@ package worker
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -187,6 +188,30 @@ func TestGPUReporterKeepsTheTransitionTime(t *testing.T) {
 	broken := now
 	now = start.Add(8 * time.Minute)
 	check(reporter(), corev1.ConditionFalse, now, broken)
+}
+
+// The report has the newest error numbers with their GPU and time, and nothing
+// else of their lines, which can name a tenant's process.
+func TestLastXids(t *testing.T) {
+	boot := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
+	log := "4,1,1000000,-;NVRM: Xid (PCI:0000:0b:00): 13, pid=7, name=tenant, Graphics Exception\n" +
+		"6,2,1500000,-;an unrelated line\n SUBSYSTEM=pci\n" +
+		"4,3,60000000,-;NVRM: Xid (PCI:0000:0c:00): 119, pid=7, name=tenant, Timeout after 6s\n"
+	if got, want := lastXids([]byte(log), boot), "13 on 0000:0b:00 at 2030-01-01T00:00:01Z, 119 on 0000:0c:00 at 2030-01-01T00:01:00Z"; got != want {
+		t.Errorf("lastXids = %q, want %q", got, want)
+	}
+	log = ""
+	var want []string
+	for i := range xidsToReport + 2 {
+		log += fmt.Sprintf("4,%d,%d000000,-;NVRM: Xid (PCI:0000:0b:00): %d, pid=7\n", i, i, 100+i)
+		want = append(want, fmt.Sprintf("%d on 0000:0b:00 at 2030-01-01T00:00:%02dZ", 100+i, i))
+	}
+	if got, want := lastXids([]byte(log), boot), strings.Join(want[2:], ", "); got != want {
+		t.Errorf("lastXids = %q, want the newest: %q", got, want)
+	}
+	if got := lastXids(nil, boot); got != "" {
+		t.Errorf("lastXids of an empty log = %q", got)
+	}
 }
 
 // A GPU breaks while the API server refuses the write, then no read succeeds.

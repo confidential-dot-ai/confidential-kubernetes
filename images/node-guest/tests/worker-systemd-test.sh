@@ -138,6 +138,7 @@ systemctl daemon-reload
 # The dependencies under test, as systemd parsed them.
 contains() { case " $1 " in *" $2 "*) return 0 ;; *) return 1 ;; esac; }
 ordered_after() { contains "$(systemctl show -p After --value "$1")" "$2"; }
+independent_of() { ! contains "$(systemctl show -p After -p Requires --value "$1" | tr '\n' ' ')" "$2"; }
 required_by_the_runtime() { contains "$(systemctl show -p Requires --value containerd.service)" "$1"; }
 active() { systemctl is-active --quiet "$1"; }
 not_active() { ! active "$1"; }
@@ -166,6 +167,10 @@ for unit in "${GATES[@]}"; do
 done
 for unit in "${STAGED_GATES[@]}"; do
     ok "$unit is ordered after staging" ordered_after "$unit" worker-stage.service
+done
+ok "the GPU report waits for the GPU gate" ordered_after gpu-ready.service gpu-cc-enforce.service
+for unit in containerd.service kubelet.service; do
+    ok "$unit does not wait for the GPU report" independent_of "$unit" gpu-ready.service
 done
 ok "the image cache backing waits for staging" contains "${STAGED_GATES[*]}" containerd-data-disk.service
 ok "the runtime requires its root's backing" required_by_the_runtime containerd-data-disk.service
