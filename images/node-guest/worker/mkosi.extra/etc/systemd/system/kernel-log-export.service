@@ -1,0 +1,61 @@
+# Export the kernel's warnings and the GPU driver's lines to a file the
+# cluster's node log agent can read: a worker serves no kubelet logs and no
+# shell, and printk goes to no console, so an NVIDIA Xid is otherwise lost
+# with the VM.
+#
+# The selection is kernel-log.jq: kernel lines of priority warning or worse,
+# and NVRM, Xid, nvidia and NVLink lines at any priority. It reads this boot's
+# kernel lines from the journal, from its start, so a restart writes the same
+# file again and loses nothing. The file stops at 64 MiB per boot: the first
+# lines of a fault are the ones that matter, and the cap keeps a printk flood
+# from filling the scratch disk.
+#
+# The file is root:root 0640 in a 0750 directory, readable by a pod that
+# mounts /var/log/c8s-kernel and runs in group 0, as a pod that reads
+# /var/log/pods does. The image policy lets only a launch that an allowlist
+# entry pins mount a host path.
+[Unit]
+Description=Export kernel warnings and GPU driver lines for the node log agent
+Requires=worker-stage.service
+After=worker-stage.service systemd-journald.service
+
+[Service]
+Type=simple
+# The shell opens the file: systemd sets up StandardOutput= before it creates
+# LogsDirectory=. pipefail makes a failed journalctl or jq a failed unit,
+# which restarts.
+ExecStart=/bin/bash -o pipefail -c 'journalctl --dmesg --follow --no-tail --output=json | jq --unbuffered -c -f /usr/lib/c8s/worker/kernel-log.jq > /var/log/c8s-kernel/kernel.log'
+# The cap: a write past 64 MiB kills jq with SIGXFSZ (exit 153), a clean stop
+# until the next boot.
+LimitFSIZE=64M
+LimitCORE=0
+SuccessExitStatus=153
+LogsDirectory=c8s-kernel
+LogsDirectoryMode=0750
+UMask=0027
+Restart=on-failure
+RestartSec=5
+
+# Root only to read the journal files it owns; no capability, no network.
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+
+[Install]
+WantedBy=multi-user.target

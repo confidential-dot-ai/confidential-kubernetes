@@ -589,6 +589,15 @@ A worker's kubelet answers no log request, so `kubectl logs` reads nothing
 there, and the image denies `kubectl exec`, `attach` and `port-forward` (see
 [Post-start exec](#post-start-exec)).
 
+The kernel log reaches no console either. `kernel-log-export.service` writes
+this boot's kernel warnings and errors, and every NVIDIA driver line (NVRM,
+Xid, NVLink) at any priority, to `/var/log/c8s-kernel/kernel.log`, one JSON
+object per line (`{"time":<unix s>,"priority":<0-7>,"msg":"..."}`), up to
+64 MiB per boot. A log agent that mounts that directory read-only and runs
+in group 0 can ship the lines; under the image policy only an allowlisted
+launch can mount it. The selection is
+`worker/mkosi.extra/usr/lib/c8s/worker/kernel-log.jq`.
+
 **`Read-only file system` inside a container** — check its `volumeMounts` and
 `readOnlyRootFilesystem` setting. For a host service, check the unit's systemd
 sandbox (`ProtectSystem` and `ReadWritePaths`), then the measured writable
