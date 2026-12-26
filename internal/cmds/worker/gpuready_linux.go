@@ -38,7 +38,7 @@ const (
 	// gpuReadInterval is the pause after a good read. Each read makes calls to
 	// the GPUs' firmware, so a worker whose GPUs work gets few.
 	gpuReadInterval = 2 * time.Minute
-	// gpuRetryInterval is the pause after any other read.
+	// gpuRetryInterval is the pause after any other read, or a failed report.
 	gpuRetryInterval = 30 * time.Second
 	// gpuReadTimeout is how long the driver has to answer before the read
 	// counts as one of a broken GPU, so it is far above what a busy one needs.
@@ -92,10 +92,12 @@ the condition.`,
 			reader := &gpuReader{read: read}
 			var health gpuHealth
 			ctx, conditions := cmd.Context(), startConditions()
-			report := func() {
-				if err := reporter.report(ctx, conditions...); err != nil {
+			report := func() bool {
+				err := reporter.report(ctx, conditions...)
+				if err != nil {
 					logger.Warn("report the GPUs' condition", "error", err)
 				}
+				return err == nil
 			}
 			report()
 			for {
@@ -108,7 +110,9 @@ the condition.`,
 				if condition, ok := health.observe(reading); ok {
 					conditions = []corev1.NodeCondition{condition, needsNewWorker(condition, uptime())}
 				}
-				report()
+				if !report() {
+					pause = gpuRetryInterval
+				}
 				select {
 				case <-ctx.Done():
 					return nil
