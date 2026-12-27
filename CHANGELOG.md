@@ -9,6 +9,8 @@ changes from the commit history between their tags.
 
 ## [Unreleased]
 
+## [0.145.0] - 2026-12-27
+
 ### Added
 - Workers can keep idle router connections to selected static workloads for
   up to 10 seconds with [`router.longKeepAliveWorkloads`](docs/launch-configuration.md#fields).
@@ -266,7 +268,8 @@ changes from the commit history between their tags.
   more, and the `beta` branch is retired. Published betas stay verifiable as
   [docs/releases.md](docs/releases.md#beta-releases) describes.
 
-[Unreleased]: https://github.com/confidential-dot-ai/confidential-kubernetes/compare/v0.144.0...HEAD
+[Unreleased]: https://github.com/confidential-dot-ai/confidential-kubernetes/compare/v0.145.0...HEAD
+[0.145.0]: https://github.com/confidential-dot-ai/confidential-kubernetes/compare/v0.144.0...v0.145.0
 [0.144.0]: https://github.com/confidential-dot-ai/confidential-kubernetes/compare/v0.143.0...v0.144.0
 [0.143.0]: https://github.com/confidential-dot-ai/confidential-kubernetes/compare/v0.142.0...v0.143.0
 [0.142.0]: https://github.com/confidential-dot-ai/confidential-kubernetes/compare/v0.141.0...v0.142.0
