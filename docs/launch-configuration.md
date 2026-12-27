@@ -218,14 +218,14 @@ restarts the static pods.
 
 ## A worker's GPU condition
 
-On a worker with an NVIDIA GPU, `gpu-ready.service` runs
-`c8s worker gpu-ready`, which asks the driver every two minutes what each GPU
-needs to recover, sooner after a read that finds a fault, and keeps the answer
-in the node's `GPUReady` condition. It writes with the kubelet's credentials. It
-covers what happens after boot: a worker whose GPU fails the
-[boot check](gpu-attestation.md) powers off before it can report. Its node, if
-it had one, then stops being `Ready` and keeps the last `GPUReady`, so watch
-`Ready` too.
+`gpu-ready.service` runs `c8s worker gpu-ready` on every worker, and
+[ends on most of those without an NVIDIA GPU](#a-worker-that-lists-no-gpu). With
+a GPU, it asks the driver every two minutes what each GPU needs to recover, sooner
+after a read that finds a fault, and keeps the answer in the node's `GPUReady`
+condition. It writes with the kubelet's credentials. It covers what happens
+after boot: a worker whose GPU fails the [boot check](gpu-attestation.md) powers
+off before it can report. Its node, if it had one, then stops being `Ready` and
+keeps the last `GPUReady`, so watch `Ready` too.
 
 The status changes to `False` or `Unknown` at the third read of its kind, and
 only a good read starts either count again. A GPU that hangs the driver for good
@@ -234,20 +234,51 @@ is `False` within ten minutes.
 | Status | Reason | When |
 |---|---|---|
 | `True` | `GPUsWork` | The last read listed every GPU, and none needs a reset, a reboot or to be drained. |
-| `False` | `GPURecoveryRequired` | A GPU needs one of these or is lost, or the driver did not answer within two minutes. |
-| `Unknown` | `GPUsUnread` | The driver returned an error, listed fewer GPUs than the worker has or gave an answer this release does not know. The GPUs may still work. |
+| `False` | `GPURecoveryRequired` | A GPU needs one of these, the driver says that it is lost, or the driver did not answer within two minutes. |
+| `Unknown` | `GPUsUnread` | The driver returned an error, listed fewer GPUs than the worker has or gave an answer this release does not know. The GPUs may still work. Also if the worker [no longer lists a GPU](#a-worker-that-lists-no-gpu). |
 
 The message of `False` and `Unknown` has what the driver said and up to five of
 the newest Xid error numbers in the kernel log with their GPUs and times, if
 that can be read.
 
-A worker without an NVIDIA GPU has no such condition. An unchanged one is
-written again every six minutes or so. The condition stops nothing by itself:
-the node stays schedulable, and a `MachineHealthCheck` or an operator acts on
-it. It carries no other text of the kernel log, whose lines can name a tenant's
-process. It goes with the node, so record it before you delete one.
-Whether a GPU works is the worker's own word, and the API server can change
-it, so use the condition for repair and never for trust.
+A second condition, `GPUNeedsNewWorker`, says whether a new worker should
+replace this one:
+
+| Status | Reason | When |
+|---|---|---|
+| `True` | `GPURecoveryRequired` | `GPUReady` is `False`, and the worker booted at least six hours ago. |
+| `False` | `WorkerIsNew` | `GPUReady` is `False` on a younger worker. A GPU that breaks that early points at the host, where another worker would likely get the same GPU. |
+| `False` | `GPUsWork`, `GPUsUnread` | `GPUReady` has the same reason, or the service has just started and has not read the GPUs yet. |
+
+Let a `MachineHealthCheck` act on `GPUNeedsNewWorker` with the status `True`, so
+that a host whose GPU stays broken gets a new worker at most every six hours.
+What acts on it must replace the machine, as a `MachineHealthCheck` does:
+deleting only the node does not start the six hours again. A timeout of a few
+minutes is enough, since it comes on top of the six hours. Alert on `GPUReady`,
+which does not wait, and do not replace a worker for it.
+
+A reboot starts the six hours again. A `True` from before it stands until the
+service first reaches the API server.
+
+Unchanged conditions are written again every six minutes or so. Neither stops
+anything by itself: the node stays schedulable. The messages carry no other
+text of the kernel log, whose lines can name a tenant's process. They go with
+the node, so record them before you delete one. Whether a GPU works is the
+worker's own word, and the API server can change it, so use the conditions for
+repair and never for trust.
+
+### A worker that lists no GPU
+
+A worker whose PCI devices include no NVIDIA GPU looks at boot whether its node
+has either condition. It tries for up to five minutes, then the service fails
+with the reason, and systemd starts it again. If the node has neither, the
+service writes none and ends.
+
+If the node has one, an earlier worker on it had a GPU: this one before a
+reboot, or another whose address and node this one took over. The service cannot
+tell which, so it never asks for a new worker. `GPUNeedsNewWorker` is `False`
+from the start, and `GPUReady` keeps its old status until the third read, when
+it becomes `Unknown`.
 
 ## A worker's control plane
 
