@@ -18,6 +18,12 @@ changes from the commit history between their tags.
   ([docs/pod-cvm-provider.md](docs/pod-cvm-provider.md)).
 
 ### Changed
+- GPU workers run NVIDIA driver 595.112.13 (was 595.71.05), which fixes GSP
+  heap exhaustion that made B300 GPUs unusable after about five days. The
+  worker's GPU attestation runtime is built against NVIDIA's attestation SDK
+  2026.11.23 (libnvat 2.1.0), which this driver needs, and no longer bundles
+  libxml2 or ICU. This changes worker image measurements; replace GPU workers
+  to roll it out.
 - The router reuses connections from nginx to the routing listener and
   keeps up to 64 idle connections per static workload pool, up from 32
   ([route evidence](docs/routes-evidence.md)).
