@@ -89,36 +89,8 @@ the condition.`,
 					return err
 				}
 			}
-			reader := &gpuReader{read: read}
-			var health gpuHealth
-			ctx, conditions := cmd.Context(), startConditions()
-			report := func() bool {
-				err := reporter.report(ctx, conditions...)
-				if err != nil {
-					logger.Warn("report the GPUs' condition", "error", err)
-				}
-				return err == nil
-			}
-			report()
-			for {
-				reading, pause := reader.next(ctx, gpuReadTimeout, gpuKillGrace), gpuReadInterval
-				if reading.state != gpuWorks {
-					reading.message += xidEvidence()
-					logger.Warn("read the GPUs", "found", reading.message)
-					pause = gpuRetryInterval
-				}
-				if condition, ok := health.observe(reading); ok {
-					conditions = []corev1.NodeCondition{condition, needsNewWorker(condition, uptime())}
-				}
-				if !report() {
-					pause = gpuRetryInterval
-				}
-				select {
-				case <-ctx.Done():
-					return nil
-				case <-time.After(pause):
-				}
-			}
+			reporter.keep(cmd.Context(), logger, read)
+			return nil
 		},
 	}
 }
@@ -255,6 +227,41 @@ type gpuReporter struct {
 	client  func() (coreclient.CoreV1Interface, string, error)
 	now     func() time.Time
 	written []corev1.NodeCondition
+}
+
+// keep reports what read finds until ctx ends. It withdraws an earlier boot's
+// request before the first read, which can hang.
+func (r *gpuReporter) keep(ctx context.Context, logger *slog.Logger, read func(context.Context) gpuReading) {
+	reader := &gpuReader{read: read}
+	var health gpuHealth
+	conditions := startConditions()
+	report := func() bool {
+		err := r.report(ctx, conditions...)
+		if err != nil {
+			logger.Warn("report the GPUs' condition", "error", err)
+		}
+		return err == nil
+	}
+	report()
+	for {
+		reading, pause := reader.next(ctx, gpuReadTimeout, gpuKillGrace), gpuReadInterval
+		if reading.state != gpuWorks {
+			reading.message += xidEvidence()
+			logger.Warn("read the GPUs", "found", reading.message)
+			pause = gpuRetryInterval
+		}
+		if condition, ok := health.observe(reading); ok {
+			conditions = []corev1.NodeCondition{condition, needsNewWorker(condition, uptime())}
+		}
+		if !report() {
+			pause = gpuRetryInterval
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(pause):
+		}
+	}
 }
 
 // readLostGPUs is the read of a worker that lists no GPU: a failed one if its

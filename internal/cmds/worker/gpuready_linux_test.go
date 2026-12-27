@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -326,6 +327,31 @@ func TestGPUReporterWithdrawsAnOldRequest(t *testing.T) {
 				t.Errorf("up for %s: %+v, want %s since %s with %q", step.up, got, step.status, boot.Add(step.since), step.message)
 			}
 		}
+	}
+}
+
+// The first read can hang, so the old request is withdrawn before it.
+func TestGPUReporterWithdrawsBeforeItReads(t *testing.T) {
+	client := fake.NewClientset(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "worker"}, Status: corev1.NodeStatus{Conditions: []corev1.NodeCondition{
+		{Type: newWorkerCondition, Status: corev1.ConditionTrue, Reason: "GPURecoveryRequired", Message: "GPU 0 needs Reset"},
+	}}})
+	reporter := &gpuReporter{now: time.Now, client: func() (coreclient.CoreV1Interface, string, error) {
+		return client.CoreV1(), "worker", nil
+	}}
+	ctx, cancel := context.WithCancel(t.Context())
+	var atFirstRead []corev1.NodeCondition
+	reporter.keep(ctx, slog.New(slog.DiscardHandler), func(context.Context) gpuReading {
+		defer cancel()
+		node, err := client.CoreV1().Nodes().Get(t.Context(), "worker", metav1.GetOptions{})
+		if err != nil {
+			t.Error(err)
+			return gpuReading{}
+		}
+		atFirstRead = node.Status.Conditions
+		return gpuReading{gpuWorks, "1 GPU works"}
+	})
+	if len(atFirstRead) != 1 || atFirstRead[0].Type != newWorkerCondition || atFirstRead[0].Status != corev1.ConditionFalse {
+		t.Errorf("conditions at the first read %+v, want the request withdrawn", atFirstRead)
 	}
 }
 
