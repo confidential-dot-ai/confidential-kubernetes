@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -330,29 +331,42 @@ func TestGPUReporterWithdrawsAnOldRequest(t *testing.T) {
 	}
 }
 
-// The first read can hang, so the old request is withdrawn before it.
+// A read can hang, so an old request that the API server at first keeps is
+// withdrawn before the first one.
 func TestGPUReporterWithdrawsBeforeItReads(t *testing.T) {
-	client := fake.NewClientset(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "worker"}, Status: corev1.NodeStatus{Conditions: []corev1.NodeCondition{
-		{Type: newWorkerCondition, Status: corev1.ConditionTrue, Reason: "GPURecoveryRequired", Message: "GPU 0 needs Reset"},
-	}}})
-	reporter := &gpuReporter{now: time.Now, client: func() (coreclient.CoreV1Interface, string, error) {
-		return client.CoreV1(), "worker", nil
-	}}
-	ctx, cancel := context.WithCancel(t.Context())
-	var atFirstRead []corev1.NodeCondition
-	reporter.keep(ctx, slog.New(slog.DiscardHandler), func(context.Context) gpuReading {
-		defer cancel()
-		node, err := client.CoreV1().Nodes().Get(t.Context(), "worker", metav1.GetOptions{})
-		if err != nil {
-			t.Error(err)
-			return gpuReading{}
+	synctest.Test(t, func(t *testing.T) {
+		client := fake.NewClientset(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "worker"}, Status: corev1.NodeStatus{Conditions: []corev1.NodeCondition{
+			{Type: newWorkerCondition, Status: corev1.ConditionTrue, Reason: "GPURecoveryRequired", Message: "GPU 0 needs Reset"},
+		}}})
+		patches := 0
+		client.PrependReactor("patch", "nodes", func(clienttesting.Action) (bool, runtime.Object, error) {
+			patches++
+			return patches <= 2, nil, errors.New("refused")
+		})
+		reporter := &gpuReporter{now: time.Now, client: func() (coreclient.CoreV1Interface, string, error) {
+			return client.CoreV1(), "worker", nil
+		}}
+		ctx, cancel := context.WithCancel(t.Context())
+		start, waited := time.Now(), time.Duration(0)
+		var atFirstRead []corev1.NodeCondition
+		reporter.keep(ctx, slog.New(slog.DiscardHandler), func(context.Context) gpuReading {
+			defer cancel()
+			waited = time.Since(start)
+			node, err := client.CoreV1().Nodes().Get(t.Context(), "worker", metav1.GetOptions{})
+			if err != nil {
+				t.Error(err)
+				return gpuReading{}
+			}
+			atFirstRead = node.Status.Conditions
+			return gpuReading{gpuWorks, "1 GPU works"}
+		})
+		if len(atFirstRead) != 1 || atFirstRead[0].Type != newWorkerCondition || atFirstRead[0].Status != corev1.ConditionFalse {
+			t.Errorf("conditions at the first read %+v, want the request withdrawn", atFirstRead)
 		}
-		atFirstRead = node.Status.Conditions
-		return gpuReading{gpuWorks, "1 GPU works"}
+		if waited != 2*gpuRetryInterval {
+			t.Errorf("read the GPUs after %s, want two retries", waited)
+		}
 	})
-	if len(atFirstRead) != 1 || atFirstRead[0].Type != newWorkerCondition || atFirstRead[0].Status != corev1.ConditionFalse {
-		t.Errorf("conditions at the first read %+v, want the request withdrawn", atFirstRead)
-	}
 }
 
 // A worker that lists no GPU has lost one if its node has either condition, and
@@ -384,7 +398,7 @@ func TestGPUReporterKnowsALostGPU(t *testing.T) {
 		for range gpuReadsToReport {
 			got, _ = health.observe(read(t.Context()))
 		}
-		if got.Status != corev1.ConditionUnknown || !strings.Contains(got.Message, "had one at an earlier boot") {
+		if got.Status != corev1.ConditionUnknown || !strings.Contains(got.Message, "its node has had one") {
 			t.Errorf("a lost GPU reads as %+v, want Unknown", got)
 		}
 	}

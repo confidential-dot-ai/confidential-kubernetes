@@ -229,8 +229,8 @@ type gpuReporter struct {
 	written []corev1.NodeCondition
 }
 
-// keep reports what read finds until ctx ends. It withdraws an earlier boot's
-// request before the first read, which can hang.
+// keep reports what read finds until ctx ends. It reads nothing before it has
+// withdrawn an earlier boot's request, since a read can hang.
 func (r *gpuReporter) keep(ctx context.Context, logger *slog.Logger, read func(context.Context) gpuReading) {
 	reader := &gpuReader{read: read}
 	var health gpuHealth
@@ -242,7 +242,13 @@ func (r *gpuReporter) keep(ctx context.Context, logger *slog.Logger, read func(c
 		}
 		return err == nil
 	}
-	report()
+	for !report() {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(gpuRetryInterval):
+		}
+	}
 	for {
 		reading, pause := reader.next(ctx, gpuReadTimeout, gpuKillGrace), gpuReadInterval
 		if reading.state != gpuWorks {
@@ -265,7 +271,7 @@ func (r *gpuReporter) keep(ctx context.Context, logger *slog.Logger, read func(c
 }
 
 // readLostGPUs is the read of a worker that lists no GPU: a failed one if its
-// node has a condition, so an earlier boot had a GPU, and otherwise nil. It waits
+// node has a condition, so a worker on it had a GPU, and otherwise nil. It waits
 // up to timeout for the kubelet to register the node.
 func (r *gpuReporter) readLostGPUs(ctx context.Context, timeout, interval time.Duration) (func(context.Context) gpuReading, error) {
 	var read func(context.Context) gpuReading
@@ -279,7 +285,7 @@ func (r *gpuReporter) readLostGPUs(ctx context.Context, timeout, interval time.D
 			return c.Type == gpuReadyCondition || c.Type == newWorkerCondition
 		}) {
 			read = func(context.Context) gpuReading {
-				return gpuReading{gpuUnread, "the worker lists no NVIDIA GPU, and had one at an earlier boot"}
+				return gpuReading{gpuUnread, "the worker lists no NVIDIA GPU, and its node has had one"}
 			}
 		}
 		return true, nil

@@ -218,9 +218,9 @@ restarts the static pods.
 
 ## A worker's GPU condition
 
-`gpu-ready.service` runs `c8s worker gpu-ready` on every worker, and ends on one
-that has no NVIDIA GPU and [never had one](#a-worker-that-lists-no-gpu). With a
-GPU, it asks the driver every two minutes what each GPU needs to recover, sooner
+`gpu-ready.service` runs `c8s worker gpu-ready` on every worker, and
+[ends on most of those without an NVIDIA GPU](#a-worker-that-lists-no-gpu). With
+a GPU, it asks the driver every two minutes what each GPU needs to recover, sooner
 after a read that finds a fault, and keeps the answer in the node's `GPUReady`
 condition. It writes with the kubelet's credentials. It covers what happens
 after boot: a worker whose GPU fails the [boot check](gpu-attestation.md) powers
@@ -269,13 +269,16 @@ repair and never for trust.
 
 ### A worker that lists no GPU
 
-A worker whose PCI devices include no NVIDIA GPU reads its node once at boot. If
-the node has neither condition, the service writes none and ends. If it has one,
-from an earlier boot, the GPU is gone. `GPUNeedsNewWorker` is then `False` from
-the start, and `GPUReady` keeps its old status until the third read, when it
-becomes `Unknown` with a message that says so. Such a worker never asks for a
-new one, since it can also be one that never had a GPU and took over the
-address, and with it the node.
+A worker whose PCI devices include no NVIDIA GPU looks at boot whether its node
+has either condition. It tries for up to five minutes, then the service fails
+with the reason, and systemd starts it again. If the node has neither, the
+service writes none and ends.
+
+If the node has one, an earlier worker on it had a GPU: this one before a
+reboot, or another whose address and node this one took over. The service cannot
+tell which, so it never asks for a new worker. `GPUNeedsNewWorker` is `False`
+from the start, and `GPUReady` keeps its old status until the third read, when
+it becomes `Unknown`.
 
 ## A worker's control plane
 
