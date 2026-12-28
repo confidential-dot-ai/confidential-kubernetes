@@ -117,16 +117,9 @@ jobs:
       # measured rootfs — "stable" drifts between legs across a Rust release.
       RUST_TOOLCHAIN: "1.98.0"
       # Digest-pinned; oras verifies layers. Plus independent sha256s.
-      LIBNVAT_REF: ghcr.io/confidential-dot-ai/libnvat@sha256:4b3c396dbe906b2f60042558ed0f2dc4791a96f840ba0970a6d358027c572819
-      LIBNVAT_SO_SHA256: 1dd6c5429632c8c9ae59aa687cf96593f01c5597afe342f72ec3d8d5ddb0bbae
-      NVAT_H_SHA256: c6c9f32538611c5dfca2a103bfba5a258156a5e7b035ef9f0b7e21f20151314b
-      # The image bundles these exact Ubuntu 24.04 debs; bump a pin by its
-      # package's snapshot path and sha256.
-      LIBNVAT_DEPS_POOL: https://snapshot.ubuntu.com/ubuntu/20261129T000000Z/pool/main
-      LIBXML2_DEB: libx/libxml2/libxml2_2.9.14+dfsg-1.3ubuntu3.10_amd64.deb
-      LIBXML2_DEB_SHA256: c5a065f85c1e6f605741e365e40cad71c3ceb0e85e2791400bd35b8896e12ad1
-      LIBICU74_DEB: i/icu/libicu74_74.2-1ubuntu3.1_amd64.deb
-      LIBICU74_DEB_SHA256: c9a70989678660eed9a1e904c74fa043da8bec8e2036856fc16e31ced79b04f8
+      LIBNVAT_REF: ghcr.io/confidential-dot-ai/libnvat@sha256:0dc00170d5ed63876a6e29ce51529361f1f6ba2c33919e4e76bec5ea5f7dd188
+      LIBNVAT_SO_SHA256: 73160732e6ba534f9e199b872903cc235af714eaf36f4a4ed279994c8ee4e66e
+      NVAT_H_SHA256: bdbc598d4bf73955caf3a1c855ebfe58d49f07c64fa22fb1bb09529b74aa1fec
     steps:
       - name: Check the gate inputs
         env:
@@ -411,13 +404,6 @@ jobs:
           path: confidential-os-builder/output/gpu/cache
           key: ${{ runner.os }}-gpu-artifacts-${{ hashFiles('confidential-os-builder/bin/confos-fetch-gpu') }}
 
-      - name: Restore libnvat libxml2 and ICU debs
-        id: libnvat-debs
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: vendor/debs
-          key: ${{ runner.os }}-libnvat-debs-${{ env.LIBXML2_DEB_SHA256 }}-${{ env.LIBICU74_DEB_SHA256 }}
-
       - name: Attestation binary key
         id: attest-sha
         run: |
@@ -429,8 +415,6 @@ jobs:
             "$LIBNVAT_REF" \
             "$LIBNVAT_SO_SHA256" \
             "$NVAT_H_SHA256" \
-            "$LIBXML2_DEB_SHA256" \
-            "$LIBICU74_DEB_SHA256" \
             | sha256sum | cut -d' ' -f1)
           {
             echo "sha=$sha"
@@ -439,7 +423,7 @@ jobs:
 
       - name: Restore attestation-api binary
         # Keyed on the exact build inputs (attestation-rs commit, rustc pin,
-        # libnvat pin and bundled libxml2/ICU pins), not this workflow file.
+        # libnvat pin), not this workflow file.
         id: attest-bin
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -462,45 +446,18 @@ jobs:
           set -euo pipefail
           mkdir -p vendor/libnvat
           oras pull "$LIBNVAT_REF" -o vendor/libnvat
-          echo "$LIBNVAT_SO_SHA256  vendor/libnvat/libnvat.so.1.2.0" | sha256sum -c -
+          echo "$LIBNVAT_SO_SHA256  vendor/libnvat/libnvat.so.2.1.0" | sha256sum -c -
           echo "$NVAT_H_SHA256  vendor/libnvat/nvat.h" | sha256sum -c -
-          sudo install -m0755 vendor/libnvat/libnvat.so.1.2.0 \
-            /usr/lib/x86_64-linux-gnu/libnvat.so.1.2.0
-          sudo ln -sf libnvat.so.1.2.0 /usr/lib/x86_64-linux-gnu/libnvat.so.1
-          sudo ln -sf libnvat.so.1     /usr/lib/x86_64-linux-gnu/libnvat.so
+          sudo install -m0755 vendor/libnvat/libnvat.so.2.1.0 \
+            /usr/lib/x86_64-linux-gnu/libnvat.so.2.1.0
+          sudo ln -sf libnvat.so.2.1.0 /usr/lib/x86_64-linux-gnu/libnvat.so.2
+          sudo ln -sf libnvat.so.2     /usr/lib/x86_64-linux-gnu/libnvat.so
           sudo install -m0644 vendor/libnvat/nvat.h /usr/include/nvat.h
           sudo ldconfig
-
-      - name: Fetch libnvat's libxml2 and ICU (Ubuntu 24.04)
-        # Reuses cached debs on hit and always verifies independent sha256s
-        # before unpacking.
-        run: |
-          set -euo pipefail
-          mkdir -p vendor/debs vendor/libnvat-deps
-          if ! echo "$LIBXML2_DEB_SHA256  vendor/debs/libxml2.deb" | sha256sum -c --status 2>/dev/null; then
-            curl -fsSL --connect-timeout 20 --max-time 120 --retry 8 --retry-all-errors \
-              -o vendor/debs/libxml2.deb "$LIBNVAT_DEPS_POOL/$LIBXML2_DEB"
-          fi
-          if ! echo "$LIBICU74_DEB_SHA256  vendor/debs/libicu74.deb" | sha256sum -c --status 2>/dev/null; then
-            curl -fsSL --connect-timeout 20 --max-time 120 --retry 8 --retry-all-errors \
-              -o vendor/debs/libicu74.deb "$LIBNVAT_DEPS_POOL/$LIBICU74_DEB"
-          fi
-          echo "$LIBXML2_DEB_SHA256  vendor/debs/libxml2.deb" | sha256sum -c -
-          echo "$LIBICU74_DEB_SHA256  vendor/debs/libicu74.deb" | sha256sum -c -
-          dpkg-deb -x vendor/debs/libxml2.deb vendor/libnvat-deps
-          dpkg-deb -x vendor/debs/libicu74.deb vendor/libnvat-deps
-
-      - name: Save libnvat libxml2 and ICU debs
-        if: inputs.gate != true && github.ref == 'refs/heads/main' && inputs.confos_ref == '' && steps.libnvat-debs.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: vendor/debs
-          key: ${{ runner.os }}-libnvat-debs-${{ env.LIBXML2_DEB_SHA256 }}-${{ env.LIBICU74_DEB_SHA256 }}
 
       - name: Build attestation-api (nvidia-gpu-attest)
         env:
           NVAT_USE_SYSTEM_LIB: "1"
-          LD_LIBRARY_PATH: ${{ github.workspace }}/vendor/libnvat-deps/usr/lib/x86_64-linux-gnu
         working-directory: attestation-rs
         run: |
           set -euo pipefail
@@ -508,7 +465,7 @@ jobs:
             cargo build -p attestation-api --release \
               --features nvidia-gpu-attest --bin attestation-api
           fi
-          # Must link libnvat with every shared dependency resolved (including libxml2/ICU).
+          # Must link libnvat with every shared dependency resolved.
           ldd_out=$(ldd target/release/attestation-api)
           echo "$ldd_out" | grep -q libnvat
           ! echo "$ldd_out" | grep -q 'not found'
@@ -529,9 +486,7 @@ jobs:
         working-directory: confidential-os-builder
         env:
           ATTEST_GPU_BIN: ${{ github.workspace }}/attestation-rs/target/release/attestation-api
-          LIBNVAT: /usr/lib/x86_64-linux-gnu/libnvat.so.1.2.0
-          # confos-fetch-attest-gpu resolves and bundles libnvat's libxml2 and ICU from here.
-          LD_LIBRARY_PATH: ${{ github.workspace }}/vendor/libnvat-deps/usr/lib/x86_64-linux-gnu
+          LIBNVAT: /usr/lib/x86_64-linux-gnu/libnvat.so.2.1.0
           HEAD_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
           C8S_REF_INPUT: ${{ inputs.c8s_ref }}
           C8S_BINARY: ${{ env.GATE_CORE_IMAGES == 'true' && format('{0}/c8s/build/c8s', github.workspace) || '' }}
