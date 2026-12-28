@@ -9,6 +9,11 @@ changes from the commit history between their tags.
 
 ## [Unreleased]
 
+### Added
+- `c8s ta ha remove-node` stops certifying a worker image on a Trust Authority
+  replica set, with every worker document it was admitted with
+  ([docs/launch-configuration.md](docs/launch-configuration.md#removing-a-worker-image)).
+
 ## [0.145.0] - 2026-12-27
 
 ### Added

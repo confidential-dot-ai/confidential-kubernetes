@@ -362,6 +362,9 @@ So on a cluster of workers, keep this order:
 3. Relaunch each worker on the new release's image.
 4. Let the deadline pass only after the last relaunch, and after the last time
    you might roll back to the previous release.
+5. On a Trust Authority replica set, then stop certifying the previous worker
+   image with `c8s ta ha remove-node`
+   ([launch-configuration.md](launch-configuration.md#removing-a-worker-image)).
 
 To roll back after the deadline, first put the previous set, which the document
 still holds, back in force with `c8s allowlist components unretire <PREVIOUS>`,

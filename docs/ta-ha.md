@@ -336,6 +336,7 @@ The clients that do this: get-cert, the sidecars, allowlist-proxy, ta-attest and
 | `raise-floor --to [--force]` | evicts builds below a version |
 | `accept-node --worker-document --worker-image` | admits a worker document: writes a `nodes` entry adding the worker image bound to the document's digest, after you confirm the facts it prints |
 | `store-credential --file` | posts the store kubeconfig (one https server, inline CA, a token, a namespace) to every replica |
+| `remove-node --worker-image` | stops certifying a worker image: writes a `nodes` entry without the image, whichever worker document it was admitted with, after you confirm ([launch-configuration.md](launch-configuration.md#removing-a-worker-image)) |
 | `resolve --seq --keep [--assume-lost --lost-head] [--settle-timeout]` | settles a fork |
 
 Notes:

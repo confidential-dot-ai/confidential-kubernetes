@@ -140,6 +140,31 @@ configuration's `nodes` must bind a launch (`approver_key`, `launch_file` or
 `launch_file_digest`), as every `nodes` entry of the chain does
 ([ta-ha.md](ta-ha.md#configuration)).
 
+## Removing a worker image
+
+An image stays certified until the operator takes it off the chain, whether or
+not a worker still runs it. Once the workers on a newer image have replaced
+it, derive the old release's measurements again and remove them:
+
+```sh
+c8s ta ha remove-node \
+    --url https://ta-1.example.org:8443 \
+    --operator-key operator.key \
+    --image-policy-file ta-pin.json \
+    --worker-image worker-image.json
+```
+
+The entry it writes leaves out every node image that certifies
+`--worker-image`, whichever worker document each binds, and keeps the others
+unchanged. Images are compared by launch digest and registers, since two TDX
+images can share the launch digest. The command prints the names of the images
+it removes and of those that stay, and writes only once you confirm. If the
+chain does not certify the image, it says `not certified`, exits 0 and writes
+nothing. It refuses to remove the last node image.
+
+A worker that still runs the image gets no new certificate from then on, and
+neither do its pods. To roll back to the image, admit it again with
+`accept-node`.
 
 ## Launch binding
 
