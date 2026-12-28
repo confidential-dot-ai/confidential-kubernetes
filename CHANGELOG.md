@@ -10,16 +10,26 @@ changes from the commit history between their tags.
 ## [Unreleased]
 
 ### Added
+- `c8s worker gpu-ready` keeps the `GPUReady` condition of a worker's node:
+  whether one of its NVIDIA GPUs needs a reset or a reboot, or hangs the driver.
+
+## [0.145.0] - 2026-12-27
+
+### Added
 - Workers can keep idle router connections to selected static workloads for
   up to 10 seconds with [`router.longKeepAliveWorkloads`](docs/launch-configuration.md#fields).
   Other backends keep the one-second default.
 - The pod CVM provider's optional `cloudCAFile` names the CA certificates it
   trusts for the Cloud API in place of the system roots
   ([docs/pod-cvm-provider.md](docs/pod-cvm-provider.md)).
-- `c8s worker gpu-ready` keeps the `GPUReady` condition of a worker's node:
-  whether one of its NVIDIA GPUs needs a reset or a reboot, or hangs the driver.
 
 ### Changed
+- GPU workers run NVIDIA driver 595.112.13 (was 595.71.05), which fixes GSP
+  heap exhaustion that made B300 GPUs unusable after about five days. The
+  worker's GPU attestation runtime is built against NVIDIA's attestation SDK
+  2026.11.23 (libnvat 2.1.0), which this driver needs, and no longer bundles
+  libxml2 or ICU. This changes worker image measurements; replace GPU workers
+  to roll it out.
 - The router reuses connections from nginx to the routing listener and
   keeps up to 64 idle connections per static workload pool, up from 32
   ([route evidence](docs/routes-evidence.md)).
@@ -262,7 +272,8 @@ changes from the commit history between their tags.
   more, and the `beta` branch is retired. Published betas stay verifiable as
   [docs/releases.md](docs/releases.md#beta-releases) describes.
 
-[Unreleased]: https://github.com/confidential-dot-ai/confidential-kubernetes/compare/v0.144.0...HEAD
+[Unreleased]: https://github.com/confidential-dot-ai/confidential-kubernetes/compare/v0.145.0...HEAD
+[0.145.0]: https://github.com/confidential-dot-ai/confidential-kubernetes/compare/v0.144.0...v0.145.0
 [0.144.0]: https://github.com/confidential-dot-ai/confidential-kubernetes/compare/v0.143.0...v0.144.0
 [0.143.0]: https://github.com/confidential-dot-ai/confidential-kubernetes/compare/v0.142.0...v0.143.0
 [0.142.0]: https://github.com/confidential-dot-ai/confidential-kubernetes/compare/v0.141.0...v0.142.0
