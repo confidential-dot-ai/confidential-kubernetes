@@ -17,11 +17,21 @@ import (
 )
 
 type verifiedPolicy struct {
-	ArtifactSHA256 cdschain.Hash                    `json:"artifact_sha256"`
-	PolicySHA256   cdschain.Hash                    `json:"policy_sha256"`
-	Predecessor    cdschain.Head                    `json:"predecessor"`
-	Entry          cdschain.Head                    `json:"entry"`
-	CurrentEntries map[cdschain.Type]cdschain.Entry `json:"current_entries"`
+	ArtifactSHA256  cdschain.Hash                    `json:"artifact_sha256"`
+	PolicySHA256    cdschain.Hash                    `json:"policy_sha256"`
+	Predecessor     cdschain.Head                    `json:"predecessor"`
+	Entry           cdschain.Head                    `json:"entry"`
+	CurrentEntries  map[cdschain.Type]cdschain.Entry `json:"current_entries"`
+	EntryBytes      int                              `json:"entry_bytes"`
+	CompressedBytes int                              `json:"compressed_bytes"`
+	StoreLimitBytes int                              `json:"store_limit_bytes"`
+}
+
+type verifiedPolicyInput struct {
+	encoded  []byte
+	entry    cdschain.Entry
+	approved cdschain.Hash
+	size     entryStoreSize
 }
 
 func newVerifyPolicyCmd(o *options) *cobra.Command {
@@ -51,11 +61,7 @@ invalidate the successor. An absent local record is treated as first use.`,
 			if err != nil {
 				return err
 			}
-			encoded, entry, err := readSubmittedPolicy(file, target)
-			if err != nil {
-				return err
-			}
-			approved, err := reviewedPolicyDigest(entry, digest)
+			input, err := o.readVerifiedPolicyInput(file, target, digest)
 			if err != nil {
 				return err
 			}
@@ -63,7 +69,7 @@ invalidate the successor. An absent local record is treated as first use.`,
 			if err != nil {
 				return err
 			}
-			return w.verifyPolicy(cmd.Context(), cmd.OutOrStdout(), target, encoded, entry, approved)
+			return w.verifyPolicy(cmd.Context(), cmd.OutOrStdout(), cmd.ErrOrStderr(), target, input)
 		},
 	}
 	f := cmd.Flags()
@@ -99,15 +105,66 @@ func reviewedPolicyDigest(entry cdschain.Entry, digest string) (cdschain.Hash, e
 	return expected, nil
 }
 
+func (o *options) readVerifiedPolicyInput(file string, target policyTarget, digest string) (verifiedPolicyInput, error) {
+	encoded, entry, err := readSubmittedPolicy(file, target)
+	if err != nil {
+		return verifiedPolicyInput{}, err
+	}
+	approved, err := reviewedPolicyDigest(entry, digest)
+	if err != nil {
+		return verifiedPolicyInput{}, err
+	}
+	_, size, err := measureCompactEntryStoreSize(entry, o.storeLimitBytes())
+	if err != nil {
+		return verifiedPolicyInput{}, err
+	}
+	return verifiedPolicyInput{
+		encoded:  encoded,
+		entry:    entry,
+		approved: approved,
+		size:     size,
+	}, nil
+}
+
+func latestCurrentEntries(entries []cdschain.Entry) (map[cdschain.Type]cdschain.Entry, error) {
+	current := make(map[cdschain.Type]cdschain.Entry)
+	for _, held := range entries {
+		body, err := held.Decode()
+		if err != nil {
+			return nil, err
+		}
+		if body.Type == cdschain.TypePolicy || body.Type == cdschain.TypeRoutes {
+			current[body.Type] = held
+		}
+	}
+	return current, nil
+}
+
+func verifiedPolicyResult(
+	input verifiedPolicyInput,
+	history *policyHistory,
+	current map[cdschain.Type]cdschain.Entry,
+) verifiedPolicy {
+	return verifiedPolicy{
+		ArtifactSHA256:  cdschain.Hash(sha256.Sum256(input.encoded)),
+		PolicySHA256:    input.approved,
+		Predecessor:     history.state.Head,
+		Entry:           history.entry,
+		CurrentEntries:  current,
+		EntryBytes:      input.size.entryBytes,
+		CompressedBytes: input.size.compressedBytes,
+		StoreLimitBytes: input.size.limitBytes,
+	}
+}
+
 func (w *writer) verifyPolicy(
 	ctx context.Context,
 	out io.Writer,
+	errOut io.Writer,
 	target policyTarget,
-	encoded []byte,
-	entry cdschain.Entry,
-	approved cdschain.Hash,
+	input verifiedPolicyInput,
 ) error {
-	history, err := w.readPolicy(ctx, target, entry)
+	history, err := w.readPolicy(ctx, target, input.entry)
 	if err != nil {
 		return err
 	}
@@ -121,21 +178,13 @@ func (w *writer) verifyPolicy(
 	if err := history.checkServingHead(status); err != nil {
 		return err
 	}
-	current := make(map[cdschain.Type]cdschain.Entry)
-	for _, held := range history.entries {
-		body, err := held.Decode()
-		if err != nil {
-			return err
-		}
-		if body.Type == cdschain.TypePolicy || body.Type == cdschain.TypeRoutes {
-			current[body.Type] = held
-		}
+	current, err := latestCurrentEntries(history.entries)
+	if err != nil {
+		return err
 	}
-	return printJSON(out, verifiedPolicy{
-		ArtifactSHA256: cdschain.Hash(sha256.Sum256(encoded)),
-		PolicySHA256:   approved,
-		Predecessor:    history.state.Head,
-		Entry:          history.entry,
-		CurrentEntries: current,
-	})
+	if err := printJSON(out, verifiedPolicyResult(input, history, current)); err != nil {
+		return err
+	}
+	warnIfNearStoreLimit(errOut, input.size)
+	return nil
 }

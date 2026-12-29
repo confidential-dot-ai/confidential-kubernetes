@@ -28,6 +28,7 @@ type observationTest struct {
 	*submissionTest
 	status haapi.Status
 	output bytes.Buffer
+	errOut bytes.Buffer
 	onRead func()
 }
 
