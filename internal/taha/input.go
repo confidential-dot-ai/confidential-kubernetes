@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
 
@@ -33,77 +34,125 @@ func validateInput(cfg Config, store Store) error {
 }
 
 type inputResult struct {
-	digest  [sha256.Size]byte
-	head    cdschain.Head
-	entry   cdschain.Hash
-	seq     uint64
-	outcome string
-	reason  string
+	digest   [sha256.Size]byte
+	encoding string
+	head     cdschain.Head
+	entry    cdschain.Hash
+	seq      uint64
+	outcome  string
+	reason   string
 }
 
 type inputPoller struct {
-	name     string
-	last     inputResult
-	terminal bool
+	name          string
+	last          inputResult
+	lastKey       string
+	lastRawDigest [sha256.Size]byte
+	terminal      bool
 }
 
-// poll never writes the input. Submit alone owns validation, catch-up and commit.
-func (p *inputPoller) poll(ctx context.Context, r *Replica) (result inputResult, retry bool) {
+func (p *inputPoller) fetchInput(ctx context.Context, r *Replica) (*corev1.ConfigMap, cdschain.Head, *inputResult) {
 	r.mu.Lock()
 	store, ok := r.store.(*Kube)
 	serving := r.slot() >= 0 && r.refusalLocked() == nil
+	var head cdschain.Head
 	if r.state != nil {
-		result.head = r.state.Head
+		head = r.state.Head
 	}
 	r.mu.Unlock()
-	result.outcome, result.reason = "waiting", "replica_not_serving"
 	if !serving || !ok {
-		return result, true
+		return nil, head, &inputResult{head: head, outcome: "waiting", reason: "replica_not_serving"}
 	}
 	readCtx, cancel := context.WithTimeout(ctx, r.cfg.StoreTimeout)
 	cm, err := store.ConfigMaps.Get(readCtx, p.name, metav1.GetOptions{})
 	cancel()
 	if err != nil {
-		result.reason = "input_unavailable"
-		return result, true
+		return nil, head, &inputResult{head: head, outcome: "waiting", reason: "input_unavailable"}
 	}
-	data := cm.BinaryData["entry"]
-	result.digest = sha256.Sum256(data)
-	result.outcome, result.reason = "invalid", "input_shape_or_size"
-	if len(cm.Data) != 0 || len(cm.BinaryData) != 1 || len(data) == 0 || len(data) > MaxKubeEntry {
-		return result, false
+	return cm, head, nil
+}
+
+func inputShapeDigest(cm *corev1.ConfigMap) [sha256.Size]byte {
+	if _, raw, ok := singleSupportedBinaryValue(cm); ok {
+		return sha256.Sum256(raw)
 	}
-	if p.terminal && result.digest == p.last.digest && result.head == p.last.head {
-		return p.last, false
-	}
-	defer func() {
-		// Key the result to the head BEFORE Submit: authority may change in flight.
-		p.last, p.terminal = result, !retry
-	}()
-	e, err := cdschain.ParseEntry(data)
+	return sha256.Sum256(nil)
+}
+
+func decodeInputEntry(key string, raw []byte, rawDigest [sha256.Size]byte, head cdschain.Head) (cdschain.Entry, inputResult, *inputResult) {
+	base := inputResult{encoding: key, head: head}
+	plain, err := decodeEntryBytes(key, raw)
 	if err != nil {
-		result.reason = "invalid_encoding"
-		return result, false
+		base.digest, base.outcome, base.reason = rawDigest, "invalid", "invalid_encoding"
+		return cdschain.Entry{}, inputResult{}, &base
+	}
+	base.digest = sha256.Sum256(plain)
+	e, err := cdschain.ParseEntry(plain)
+	if err != nil {
+		base.outcome, base.reason = "invalid", "invalid_encoding"
+		return cdschain.Entry{}, inputResult{}, &base
 	}
 	b, err := e.Decode()
 	if err != nil || b.Seq == 0 || (b.Type != cdschain.TypePolicy && b.Type != cdschain.TypeRoutes) {
-		result.reason = "invalid_body_or_type"
-		return result, false
+		base.outcome, base.reason = "invalid", "invalid_body_or_type"
+		return cdschain.Entry{}, inputResult{}, &base
 	}
-	result.entry, result.seq = e.Hash(), b.Seq
+	base.entry, base.seq = e.Hash(), b.Seq
+	return e, base, nil
+}
+
+func submitInputEntry(ctx context.Context, r *Replica, e cdschain.Entry, base inputResult) (inputResult, bool) {
 	_, confirmed, err := r.Submit(ctx, e)
 	switch {
 	case errors.Is(err, ErrInvalid):
-		result.reason = "entry_rejected"
+		base.outcome, base.reason = "invalid", "entry_rejected"
 	case errors.Is(err, ErrConflict):
-		result.outcome, result.reason = "conflicting", "predecessor_changed"
+		base.outcome, base.reason = "conflicting", "predecessor_changed"
 	case err != nil || !confirmed:
-		result.outcome, result.reason = "unconfirmed", "retry_same_artifact"
-		return result, true
+		base.outcome, base.reason = "unconfirmed", "retry_same_artifact"
+		return base, true
 	default:
-		result.outcome, result.reason = "confirmed", "accepted_history"
+		base.outcome, base.reason = "confirmed", "accepted_history"
 	}
-	return result, false
+	return base, false
+}
+
+func (p *inputPoller) matchesTerminal(key string, rawDigest [sha256.Size]byte, head cdschain.Head) bool {
+	return p.terminal && key == p.lastKey && rawDigest == p.lastRawDigest && head == p.last.head
+}
+
+func (p *inputPoller) remember(key string, rawDigest [sha256.Size]byte, result inputResult, terminal bool) {
+	// Key the result to the head BEFORE Submit: authority may change in flight.
+	p.last, p.lastKey, p.lastRawDigest, p.terminal = result, key, rawDigest, terminal
+}
+
+// poll never writes the input. Submit alone owns validation, catch-up and commit.
+func (p *inputPoller) poll(ctx context.Context, r *Replica) (inputResult, bool) {
+	cm, head, waiting := p.fetchInput(ctx, r)
+	if waiting != nil {
+		return *waiting, true
+	}
+	key, raw, err := extractEntryConfigMap(cm)
+	if err != nil {
+		return inputResult{
+			digest:  inputShapeDigest(cm),
+			head:    head,
+			outcome: "invalid",
+			reason:  "input_shape_or_size",
+		}, false
+	}
+	rawDigest := sha256.Sum256(raw)
+	if p.matchesTerminal(key, rawDigest, head) {
+		return p.last, false
+	}
+	e, base, invalid := decodeInputEntry(key, raw, rawDigest, head)
+	if invalid != nil {
+		p.remember(key, rawDigest, *invalid, true)
+		return *invalid, false
+	}
+	result, retry := submitInputEntry(ctx, r, e, base)
+	p.remember(key, rawDigest, result, !retry)
+	return result, retry
 }
 
 func (r *Replica) consumeInput(ctx context.Context, name string) {
@@ -114,7 +163,8 @@ func (r *Replica) consumeInput(ctx context.Context, name string) {
 		result, retry := poller.poll(ctx, r)
 		if result != logged {
 			slog.Info("Trust Authority policy input", "configmap", poller.name,
-				"cluster", r.cfg.Cluster, "artifact_sha256", fmt.Sprintf("%x", result.digest),
+				"cluster", r.cfg.Cluster, "encoding", result.encoding,
+				"artifact_sha256", fmt.Sprintf("%x", result.digest),
 				"input_entry_hash", result.entry, "input_seq", result.seq,
 				"observed_head", result.head, "outcome", result.outcome, "reason", result.reason)
 			logged = result

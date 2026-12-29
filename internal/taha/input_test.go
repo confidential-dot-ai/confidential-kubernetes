@@ -2,9 +2,13 @@ package taha
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"log/slog"
+	goruntime "runtime"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +20,7 @@ import (
 	corev1client "k8s.io/client-go/kubernetes/typed/core/v1"
 	ktesting "k8s.io/client-go/testing"
 
+	pkgallowlist "github.com/confidential-dot-ai/confidential-kubernetes/pkg/allowlist"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/cdschain"
 )
 
@@ -359,5 +364,246 @@ func TestInputConfirmationOutlivesInputReadDeadline(t *testing.T) {
 	p := inputPoller{name: "policy-input"}
 	if got, _ := p.poll(ctx, n.Replica); got.outcome == "confirmed" {
 		t.Fatal("cancelled polling reported confirmation")
+	}
+}
+
+func setInputConfigMap(t *testing.T, store *Kube, cm *corev1.ConfigMap) {
+	t.Helper()
+	cm.Name = "policy-input"
+	if _, err := store.ConfigMaps.Create(context.Background(), cm, metav1.CreateOptions{}); err != nil {
+		if _, err := store.ConfigMaps.Update(context.Background(), cm, metav1.UpdateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestInputCompressedConfigMapAndDedup(t *testing.T) {
+	s := newSet(t, 1)
+	s.bootstrap()
+	store, client := inputStore(t, s)
+	s.node(0).cancel()
+	time.Sleep(T)
+	ctx := context.Background()
+
+	doc, err := pkgallowlist.ParseJSON([]byte(`{"schema":"c8s.allowlist/v1","workloads":{"app":{"label":"ghcr.io/x/app:v1","containers":[{"digest":"sha256:` + strings.Repeat("ab", 32) + `","command":{"policy":"exact","argv":["/app","` + strings.Repeat("w", 850000) + `"]},"args":{"policy":"any"}}]}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy, err := doc.Canonical()
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, _ := json.Marshal(cdschain.Policy{Allowlist: policy})
+	head := s.node(0).State().Head
+	e := s.sign(cdschain.Body{Cluster: "lane", Seq: head.Seq + 1, Prev: head.Hash, Type: cdschain.TypePolicy, Payload: payload})
+	rawCompact, _ := e.Encode()
+	rawPadded := append(append([]byte(" \n"), rawCompact...), '\n')
+	if len(rawPadded) <= MaxKubeEntry || len(rawPadded) > cdschain.MaxEntryBytes {
+		t.Fatalf("padded entry len = %d, want (%d, %d]", len(rawPadded), MaxKubeEntry, cdschain.MaxEntryBytes)
+	}
+	gz, err := CompressKubeEntry(rawPadded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	setInputConfigMap(t, store, &corev1.ConfigMap{BinaryData: map[string][]byte{kubeEntryGzipKey: gz}})
+	p := inputPoller{name: "policy-input"}
+	got, retry := p.poll(ctx, s.node(0).Replica)
+	if got.outcome != "confirmed" || retry || got.encoding != kubeEntryGzipKey || got.digest != sha256.Sum256(rawPadded) {
+		t.Fatalf("compressed poll 1 = %+v, retry=%v", got, retry)
+	}
+	if !bytes.Equal(s.node(0).State().Policy, policy) {
+		t.Fatal("large compressed policy was not applied")
+	}
+
+	headHits := 0
+	client.PrependReactor("get", "configmaps", func(a ktesting.Action) (bool, runtime.Object, error) {
+		if a.(ktesting.GetAction).GetName() == "cds-lane-head" {
+			headHits++
+		}
+		return false, nil, nil
+	})
+	// Poll 1 cached under pre-Submit head 0; poll 2 confirms under head 1 and caches it.
+	if got, retry := p.poll(ctx, s.node(0).Replica); got.outcome != "confirmed" || retry {
+		t.Fatalf("compressed poll 2 = %+v, retry=%v", got, retry)
+	}
+	headHits = 0
+	if got, retry := p.poll(ctx, s.node(0).Replica); got.outcome != "confirmed" || retry || headHits != 0 {
+		t.Fatalf("compressed poll 3 = %+v, retry=%v, headHits=%d", got, retry, headHits)
+	}
+}
+
+func TestInputEncodingTransitionsBombDedupAndShapes(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("same entry switches entry to entry.gz", func(t *testing.T) {
+		s := newSet(t, 1)
+		s.bootstrap()
+		store, _ := inputStore(t, s)
+		s.node(0).cancel()
+		time.Sleep(T)
+		e, _ := s.policyEntry(s.node(0).State().Head, "same")
+		raw, _ := e.Encode()
+		gz, err := CompressKubeEntry(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := inputPoller{name: "policy-input"}
+		setInput(t, store, raw)
+		r1, retry := p.poll(ctx, s.node(0).Replica)
+		if r1.outcome != "confirmed" || retry || r1.encoding != kubeEntryKey || r1.digest != sha256.Sum256(raw) {
+			t.Fatalf("legacy poll = %+v, retry=%v", r1, retry)
+		}
+		setInputConfigMap(t, store, &corev1.ConfigMap{BinaryData: map[string][]byte{kubeEntryGzipKey: gz}})
+		r2, retry := p.poll(ctx, s.node(0).Replica)
+		if r2.outcome != "confirmed" || retry || r2.encoding != kubeEntryGzipKey || r2.digest != r1.digest {
+			t.Fatalf("switched encoding poll = %+v, retry=%v (want digest %x)", r2, retry, r1.digest)
+		}
+	})
+
+	t.Run("moving gzip from entry to entry.gz invalidates dedup", func(t *testing.T) {
+		s := newSet(t, 1)
+		s.bootstrap()
+		store, _ := inputStore(t, s)
+		s.node(0).cancel()
+		time.Sleep(T)
+		e, _ := s.policyEntry(s.node(0).State().Head, "renamed")
+		raw, _ := e.Encode()
+		gz, err := CompressKubeEntry(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := inputPoller{name: "policy-input"}
+		setInput(t, store, gz)
+		bad, retry := p.poll(ctx, s.node(0).Replica)
+		if bad.outcome != "invalid" || bad.reason != "invalid_encoding" || bad.encoding != kubeEntryKey || retry {
+			t.Fatalf("misnamed gzip under entry = %+v, retry=%v", bad, retry)
+		}
+		setInputConfigMap(t, store, &corev1.ConfigMap{BinaryData: map[string][]byte{kubeEntryGzipKey: gz}})
+		okRes, retry := p.poll(ctx, s.node(0).Replica)
+		if okRes.outcome != "confirmed" || okRes.encoding != kubeEntryGzipKey || okRes.digest != sha256.Sum256(raw) || retry {
+			t.Fatalf("corrected key entry.gz = %+v, retry=%v", okRes, retry)
+		}
+	})
+
+	t.Run("bomb skips gunzip on second poll", func(t *testing.T) {
+		s := newSet(t, 1)
+		s.bootstrap()
+		store, _ := inputStore(t, s)
+		s.node(0).cancel()
+		time.Sleep(T)
+		bomb := gzipBomb(t, 128<<20)
+		setInputConfigMap(t, store, &corev1.ConfigMap{BinaryData: map[string][]byte{kubeEntryGzipKey: bomb}})
+		p := inputPoller{name: "policy-input"}
+		b1, retry := p.poll(ctx, s.node(0).Replica)
+		if b1.outcome != "invalid" || b1.reason != "invalid_encoding" || b1.encoding != kubeEntryGzipKey || b1.digest != sha256.Sum256(bomb) || retry {
+			t.Fatalf("bomb poll 1 = %+v, retry=%v", b1, retry)
+		}
+		var before, after goruntime.MemStats
+		goruntime.ReadMemStats(&before)
+		b2, retry := p.poll(ctx, s.node(0).Replica)
+		goruntime.ReadMemStats(&after)
+		if b2 != b1 || retry {
+			t.Fatalf("bomb poll 2 = %+v, retry=%v", b2, retry)
+		}
+		if delta := after.TotalAlloc - before.TotalAlloc; delta >= 512<<10 {
+			t.Fatalf("bomb poll 2 allocated %d bytes; expected gunzip to be skipped", delta)
+		}
+	})
+
+	t.Run("lagging entry.gz retries and recovers", func(t *testing.T) {
+		s := newSet(t, 1)
+		s.bootstrap()
+		store, _ := inputStore(t, s)
+		s.node(0).cancel()
+		time.Sleep(T)
+		pre, _ := s.policyEntry(s.node(0).State().Head, "pre")
+		preBody, _ := pre.Decode()
+		next, _ := s.policyEntry(cdschain.Head{V: preBody.V, Cluster: preBody.Cluster, Seq: preBody.Seq, Hash: pre.Hash()}, "next")
+		nextRaw, _ := next.Encode()
+		nextGz, _ := CompressKubeEntry(nextRaw)
+		setInputConfigMap(t, store, &corev1.ConfigMap{BinaryData: map[string][]byte{kubeEntryGzipKey: nextGz}})
+		p := inputPoller{name: "policy-input"}
+		if got, retry := p.poll(ctx, s.node(0).Replica); got.outcome != "unconfirmed" || !retry || got.encoding != kubeEntryGzipKey {
+			t.Fatalf("lagging entry.gz = %+v, retry=%v", got, retry)
+		}
+		if _, _, err := s.node(0).Submit(ctx, pre); err != nil {
+			t.Fatal(err)
+		}
+		if got, retry := p.poll(ctx, s.node(0).Replica); got.outcome != "confirmed" || retry || s.node(0).State().Head.Hash != next.Hash() {
+			t.Fatalf("lagging entry.gz recovery = %+v, retry=%v", got, retry)
+		}
+	})
+
+	t.Run("invalid shapes", func(t *testing.T) {
+		s := newSet(t, 1)
+		s.bootstrap()
+		store, _ := inputStore(t, s)
+		s.node(0).cancel()
+		time.Sleep(T)
+		e, _ := s.policyEntry(s.node(0).State().Head, "shape")
+		raw, _ := e.Encode()
+		gz, _ := CompressKubeEntry(raw)
+		emptyDigest := sha256.Sum256(nil)
+		oversizeGz := make([]byte, MaxKubeEntry+1)
+		shapeCases := []struct {
+			name   string
+			cm     *corev1.ConfigMap
+			digest [sha256.Size]byte
+		}{
+			{"both keys", &corev1.ConfigMap{BinaryData: map[string][]byte{kubeEntryKey: raw, kubeEntryGzipKey: gz}}, emptyDigest},
+			{"neither key", &corev1.ConfigMap{BinaryData: map[string][]byte{}}, emptyDigest},
+			{"extra key", &corev1.ConfigMap{BinaryData: map[string][]byte{kubeEntryGzipKey: gz, "extra": []byte("x")}}, emptyDigest},
+			{"data present", &corev1.ConfigMap{Data: map[string]string{"x": "y"}, BinaryData: map[string][]byte{kubeEntryGzipKey: gz}}, sha256.Sum256(gz)},
+			{"empty entry.gz", &corev1.ConfigMap{BinaryData: map[string][]byte{kubeEntryGzipKey: nil}}, emptyDigest},
+			{"oversize entry.gz", &corev1.ConfigMap{BinaryData: map[string][]byte{kubeEntryGzipKey: oversizeGz}}, sha256.Sum256(oversizeGz)},
+		}
+		p := inputPoller{name: "policy-input"}
+		for _, tc := range shapeCases {
+			setInputConfigMap(t, store, tc.cm)
+			got, retry := p.poll(ctx, s.node(0).Replica)
+			if got.outcome != "invalid" || got.reason != "input_shape_or_size" || got.encoding != "" || got.digest != tc.digest || retry {
+				t.Fatalf("%s: got %+v, retry=%v, want digest %x", tc.name, got, retry, tc.digest)
+			}
+		}
+	})
+}
+
+func TestInputLogsEncodingField(t *testing.T) {
+	s := newSet(t, 1)
+	s.bootstrap()
+	store, _ := inputStore(t, s)
+	e, _ := s.policyEntry(s.node(0).State().Head, "logged")
+	raw, _ := e.Encode()
+	gz := gzipWith(t, gzip.DefaultCompression, raw, nil)
+	setInputConfigMap(t, store, &corev1.ConfigMap{BinaryData: map[string][]byte{kubeEntryGzipKey: gz}})
+
+	var logs bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+	defer slog.SetDefault(prev)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { s.node(0).consumeInput(ctx, "policy-input"); close(done) }()
+	s.waitFor("input policy applied", func() bool { return s.node(0).State().Head.Hash == e.Hash() })
+	cancel()
+	<-done
+	if !strings.Contains(logs.String(), `"encoding":"entry.gz"`) {
+		t.Fatalf("expected encoding field in logs, got %s", logs.String())
+	}
+}
+
+func TestInputRejectsEntryTooLargeFromStore(t *testing.T) {
+	s := newSet(t, 1)
+	s.bootstrap()
+	st := &tooSmallStore{Store: NewMemory()}
+	s.node(0).setStore(st)
+	s.waitFor("store written forward", func() bool { raw, _ := st.GetHead(context.Background()); return raw != nil })
+	st.armed.Store(true)
+
+	e, _ := s.policyEntry(s.node(0).State().Head, "oversize")
+	res, retry := submitInputEntry(context.Background(), s.node(0).Replica, e, inputResult{encoding: kubeEntryGzipKey})
+	if retry || res.outcome != "invalid" || res.reason != "entry_rejected" {
+		t.Fatalf("submitInputEntry(ErrEntryTooLarge) = %+v, retry=%v; want invalid/entry_rejected", res, retry)
 	}
 }

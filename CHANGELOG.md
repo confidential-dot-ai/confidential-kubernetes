@@ -9,6 +9,17 @@ changes from the commit history between their tags.
 
 ## [Unreleased]
 
+### Changed
+- The Trust Authority Kubernetes chain store gzip-compresses newly written
+  chain entries and sealed secrets under `binaryData["entry.gz"]` while
+  continuing to read legacy `binaryData["entry"]` ConfigMaps, and the optional
+  policy input ConfigMap accepts either key. During a rolling upgrade from a
+  pre-compression build, do not run `c8s secrets put` mid-roll, do not submit
+  any chain entry whose uncompressed encoded form exceeds 1 MiB (such as a
+  large policy or routes entry) until all replicas run the new build, and do
+  not roll back all replicas after an `entry.gz` ConfigMap has been written
+  ([docs/ta-ha.md](docs/ta-ha.md#deployment-and-upgrades)).
+
 ## [0.145.0] - 2026-12-27
 
 ### Added

@@ -11,6 +11,8 @@ import (
 	"testing/synctest"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
@@ -128,4 +130,73 @@ func TestForwardKeepsFullBatches(t *testing.T) {
 	} else if want, _ := json.Marshal(head); !bytes.Equal(raw, want) {
 		t.Fatalf("store head %s, want %s", raw, want)
 	}
+}
+
+func TestKubeMixedFormatWriteForwardAndCatchUp(t *testing.T) {
+	ctx := context.Background()
+	s := newSet(t, 3)
+	s.bootstrap()
+	genesisHead := s.node(0).State().Head
+	s.fault(2, true, 0)
+	s.mute(2, true)
+	s.node(2).setStore(s.store.Clone())
+	for range 4 {
+		s.write(0)
+	}
+	if got := s.node(2).State().Head; got != genesisHead {
+		t.Fatalf("isolated replica 2 advanced before kube catch-up: got %+v, want %+v", got, genesisHead)
+	}
+	chain := s.chainOf(0)
+	client := fake.NewClientset()
+	kube := &Kube{ConfigMaps: client.CoreV1().ConfigMaps("c8s-cds"), Cluster: "lane"}
+
+	immutable := true
+	prefix := len(chain) - 2
+	for _, e := range chain[:prefix] {
+		raw, _ := e.Encode()
+		cm := &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Name: "cds-lane-e-" + e.Hash().String()},
+			BinaryData: map[string][]byte{kubeEntryKey: raw},
+			Immutable:  &immutable,
+		}
+		if _, err := kube.ConfigMaps.Create(ctx, cm, metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	client.ClearActions()
+
+	s.node(0).setStore(kube)
+	wantHead, _ := json.Marshal(s.node(0).State().Head)
+	s.waitFor("mixed kube store written forward", func() bool {
+		raw, _ := kube.GetHead(ctx)
+		return bytes.Equal(raw, wantHead)
+	})
+	for _, action := range client.Actions() {
+		if action.GetVerb() == "update" || action.GetVerb() == "delete" {
+			t.Fatalf("writeForward mutated existing ConfigMap: %v", action)
+		}
+	}
+	for _, e := range chain[:prefix] {
+		cm, err := kube.ConfigMaps.Get(ctx, "cds-lane-e-"+e.Hash().String(), metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := cm.BinaryData[kubeEntryKey]; !ok || len(cm.BinaryData) != 1 {
+			t.Fatalf("legacy entry %s was rewritten: keys=%v", e.Hash(), cm.BinaryData)
+		}
+	}
+	for _, e := range chain[prefix:] {
+		cm, err := kube.ConfigMaps.Get(ctx, "cds-lane-e-"+e.Hash().String(), metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cm.Immutable == nil || !*cm.Immutable || len(cm.BinaryData[kubeEntryGzipKey]) == 0 || len(cm.BinaryData) != 1 {
+			t.Fatalf("tail entry %s was not written as entry.gz: %+v", e.Hash(), cm)
+		}
+	}
+
+	s.node(2).setStore(kube)
+	s.waitFor("replica 2 catches up across mixed chain", func() bool {
+		return s.node(2).State().Head == s.node(0).State().Head
+	})
 }
