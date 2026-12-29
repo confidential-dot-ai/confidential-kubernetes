@@ -593,7 +593,8 @@ func (r *Replica) setCredentialLocked(data []byte) error {
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrInvalid, err)
 	}
-	r.store, r.credential = store, bytes.Clone(data)
+	r.setStoreLocked(store)
+	r.credential = bytes.Clone(data)
 	return nil
 }
 
