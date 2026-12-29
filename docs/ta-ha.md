@@ -385,8 +385,10 @@ way before computing its SHA-256. Preparation rejects a hash mismatch or
 noncanonical input and preserves the exact checked bytes in the policy payload.
 It refuses an existing output path, or one in a missing directory, before it
 contacts Trust Authority. It validates the authorized signature and entry against the
-verified predecessor, then creates a mode-0600 file containing the native `body`
-and `sig`, and syncs it before reporting success.
+verified predecessor, checks that the gzip-compressed entry fits within the 1 MiB
+ConfigMap limit (failing before writing `--out` if exceeded and warning on stderr
+at 75% or above), then creates a mode-0600 file containing the native `body`
+and `sig`, and syncs it before reporting the encoded and compressed byte counts.
 
 Signing authorizes the entry at that position. Preparation does not submit it,
 acknowledge its head, cache it as accepted policy or reserve its sequence. If
@@ -421,8 +423,12 @@ This does not confirm the predecessor or candidate, reserve a position, or prove
 Git review or application readiness. Deployment tooling must independently check
 the accepted Git baseline and phase gates. Another write can invalidate the
 successor after validation. An absent local record is first use; callers must
-detect and recover lost established state. ConfigMap size and byte round-trip
-checks belong to publication. Any failed validation withholds JSON and exits 1.
+detect and recover lost established state. Verification checks the compact
+entry's gzip-compressed size against the 1 MiB ConfigMap limit offline (failing
+before contacting Trust Authority if exceeded, warning on stderr at 75% or above
+on success, and reporting `entry_bytes`, `compressed_bytes` and
+`store_limit_bytes` in JSON); ConfigMap byte round-trip checks belong to
+publication. Any failed validation withholds JSON and exits 1.
 
 ### Submit a prepared policy
 

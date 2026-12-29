@@ -56,6 +56,7 @@ func TestSubmitAnswers(t *testing.T) {
 		{http.StatusInternalServerError, "", true, true},
 		{http.StatusConflict, "another write", false, true},
 		{http.StatusBadRequest, "malformed entry", false, true},
+		{http.StatusUnprocessableEntity, "invalid entry: the entry is larger than the store holds", false, true},
 		{http.StatusRequestEntityTooLarge, "too large", false, true},
 		{http.StatusOK, `{"seq":1}`, true, true},
 	} {

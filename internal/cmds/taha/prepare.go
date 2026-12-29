@@ -46,7 +46,7 @@ entry at this position, but does not commit it or reserve the position.`,
 			if err != nil {
 				return err
 			}
-			return w.preparePolicy(cmd.Context(), cmd.OutOrStdout(), target, policy, output)
+			return w.preparePolicy(cmd.Context(), cmd.OutOrStdout(), cmd.ErrOrStderr(), target, policy, output)
 		},
 	}
 	f := cmd.Flags()
@@ -102,7 +102,14 @@ func newOutput(path string) error {
 	return nil
 }
 
-func (w *writer) preparePolicy(ctx context.Context, out io.Writer, target policyTarget, policy []byte, path string) error {
+func (w *writer) preparePolicy(
+	ctx context.Context,
+	out io.Writer,
+	errOut io.Writer,
+	target policyTarget,
+	policy []byte,
+	path string,
+) error {
 	state, err := w.verifiedTarget(ctx, &target)
 	if err != nil {
 		return err
@@ -111,17 +118,18 @@ func (w *writer) preparePolicy(ctx context.Context, out io.Writer, target policy
 	if err != nil {
 		return err
 	}
-	encoded, err := e.Encode()
+	encoded, size, err := measureCompactEntryStoreSize(e, w.o.storeLimitBytes())
 	if err != nil {
 		return err
-	}
-	if len(encoded) > cdschain.MaxEntryBytes {
-		return fmt.Errorf("prepared entry exceeds %d bytes", cdschain.MaxEntryBytes)
 	}
 	// The entry is signed once: it must be on disk before success is printed.
 	if err := fileutil.WriteNewDurable(path, encoded, 0o600); err != nil {
 		return fmt.Errorf("--out: %w", err)
 	}
-	_, err = fmt.Fprintf(out, "prepared head %d (%s) after %d (%s) in %s; not submitted\n", state.Head.Seq+1, e.Hash(), state.Head.Seq, state.Head.Hash, path)
-	return err
+	if _, err := fmt.Fprintf(out, "prepared head %d (%s) after %d (%s) in %s (%d B, %d B gzipped); not submitted\n",
+		state.Head.Seq+1, e.Hash(), state.Head.Seq, state.Head.Hash, path, size.entryBytes, size.compressedBytes); err != nil {
+		return err
+	}
+	warnIfNearStoreLimit(errOut, size)
+	return nil
 }
