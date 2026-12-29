@@ -156,11 +156,14 @@ c8s ta ha remove-node \
 
 The entry it writes leaves out every node image that certifies
 `--worker-image`, whichever worker document each binds, and keeps the others
-unchanged. Images are compared by launch digest and registers, since two TDX
-images can share the launch digest. The command prints the names of the images
-it removes and of those that stay, and writes only once you confirm. If the
-chain does not certify the image, it says `not certified`, exits 0 and writes
-nothing. It refuses to remove the last node image.
+unchanged. An entry certifies the image if it has the image's launch digest and
+every register the entry pins has the image's value, so an entry that pins fewer
+registers is removed too. Two TDX images can share the launch digest, so the
+command refuses a `--worker-image` that lacks a register an entry with its
+launch digest pins. The command prints the names of the images it removes and of
+those that stay, and writes only once you confirm. If the chain does not certify
+the image, it says `not certified`, exits 0 and writes nothing. It refuses to
+remove the last node image.
 
 A worker that still runs the image gets no new certificate from then on, and
 neither do its pods. To roll back to the image, admit it again with
