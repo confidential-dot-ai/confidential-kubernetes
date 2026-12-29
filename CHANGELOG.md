@@ -10,9 +10,27 @@ changes from the commit history between their tags.
 ## [Unreleased]
 
 ### Added
+- `c8s ta ha prepare-policy` checks the signed policy entry's gzip-compressed
+  size against the 1 MiB Kubernetes ConfigMap limit before writing `--out`, and
+  `c8s ta ha verify-policy` checks it offline before contacting Trust Authority.
+  Both warn on stderr at 75% or above on success, `prepare-policy` prints
+  encoded and compressed byte counts, and `verify-policy` JSON output adds
+  `entry_bytes`, `compressed_bytes` and `store_limit_bytes`
+  ([docs/ta-ha.md](docs/ta-ha.md#prepare-a-reviewed-policy)).
 - `c8s ta ha remove-node` stops certifying a worker image on a Trust Authority
   replica set, with every worker document it was admitted with
   ([docs/launch-configuration.md](docs/launch-configuration.md#removing-a-worker-image)).
+
+### Changed
+- The Trust Authority Kubernetes chain store gzip-compresses newly written
+  chain entries and sealed secrets under `binaryData["entry.gz"]` while
+  continuing to read legacy `binaryData["entry"]` ConfigMaps, and the optional
+  policy input ConfigMap accepts either key. During a rolling upgrade from a
+  pre-compression build, do not run `c8s secrets put` mid-roll, do not submit
+  any chain entry whose uncompressed encoded form exceeds 1 MiB (such as a
+  large policy or routes entry) until all replicas run the new build, and do
+  not roll back all replicas after an `entry.gz` ConfigMap has been written
+  ([docs/ta-ha.md](docs/ta-ha.md#deployment-and-upgrades)).
 
 ## [0.145.0] - 2026-12-27
 

@@ -31,8 +31,7 @@ type Kube struct {
 	Cluster    string
 }
 
-// MaxKubeEntry is what one ConfigMap holds: less than cdschain.MaxEntryBytes,
-// so this store refuses entries the chain's rules accept (ErrEntryTooLarge).
+// MaxKubeEntry is the stored byte limit for one ConfigMap entry.
 const MaxKubeEntry = 1 << 20
 
 func (s *Kube) GetHead(ctx context.Context) ([]byte, error) {
@@ -79,8 +78,9 @@ func (s *Kube) CASHead(ctx context.Context, old, next []byte) error {
 }
 
 func (s *Kube) PutEntry(ctx context.Context, hash cdschain.Hash, data []byte) error {
-	if len(data) > MaxKubeEntry {
-		return fmt.Errorf("%w: entry %s is %d bytes; a ConfigMap holds %d", ErrEntryTooLarge, hash, len(data), MaxKubeEntry)
+	gz, err := encodeKubeEntry(hash, data)
+	if err != nil {
+		return err
 	}
 	name := "cds-" + s.Cluster + "-e-" + hash.String()
 	// An entry is immutable and named by its hash: one already stored is
@@ -93,10 +93,10 @@ func (s *Kube) PutEntry(ctx context.Context, hash cdschain.Hash, data []byte) er
 	immutable := true
 	cm := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
-		BinaryData: map[string][]byte{"entry": data},
+		BinaryData: map[string][]byte{kubeEntryGzipKey: gz},
 		Immutable:  &immutable,
 	}
-	_, err := s.ConfigMaps.Create(ctx, cm, metav1.CreateOptions{})
+	_, err = s.ConfigMaps.Create(ctx, cm, metav1.CreateOptions{})
 	if err != nil && !apierrors.IsAlreadyExists(err) {
 		return fmt.Errorf("kubernetes put entry: %w", err)
 	}
@@ -111,7 +111,11 @@ func (s *Kube) GetEntry(ctx context.Context, hash cdschain.Hash) ([]byte, error)
 	if err != nil {
 		return nil, fmt.Errorf("kubernetes get entry: %w", err)
 	}
-	return cm.BinaryData["entry"], nil
+	data, err := decodeEntryConfigMap(cm)
+	if err != nil {
+		return nil, fmt.Errorf("kubernetes get entry %s: %w", hash, err)
+	}
+	return data, nil
 }
 
 // kubeconfig is the store credential: a kubeconfig cut down to one https

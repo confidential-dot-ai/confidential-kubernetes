@@ -116,7 +116,10 @@ type Replica struct {
 	// mu held.
 	mu         sync.Mutex
 	confirming singleflight.Group
+	walking    singleflight.Group
+	walkSem    chan struct{}
 	store      Store
+	storeGen   uint64
 	credential []byte
 	storeErr   string
 	chain      []cdschain.Entry
@@ -164,6 +167,7 @@ func New(cfg Config, store Store) (*Replica, error) {
 		cfg:       cfg,
 		member:    key,
 		memberPEM: memberPEM,
+		walkSem:   make(chan struct{}, maxConcurrentWalks),
 		store:     store,
 		heard:     map[int]heard{},
 		dropped:   map[cdschain.Hash]uint64{},
@@ -172,6 +176,11 @@ func New(cfg Config, store Store) (*Replica, error) {
 	}
 	r.self.Store(int64(cfg.Self))
 	return r, nil
+}
+
+func (r *Replica) setStoreLocked(st Store) {
+	r.store = st
+	r.storeGen++
 }
 
 func (r *Replica) slot() int { return int(r.self.Load()) }
@@ -337,7 +346,7 @@ func (r *Replica) refresh(ctx context.Context) ([]byte, error) {
 // refreshRead is refresh, with the seq reconcileRead returns.
 func (r *Replica) refreshRead(ctx context.Context) ([]byte, uint64, error) {
 	r.mu.Lock()
-	st, state := r.store, r.state
+	st, storeGen, state := r.store, r.storeGen, r.state
 	r.mu.Unlock()
 	if state == nil {
 		return nil, 0, fmt.Errorf("%w: the replica holds no chain yet", ErrUnavailable)
@@ -351,7 +360,7 @@ func (r *Replica) refreshRead(ctx context.Context) ([]byte, uint64, error) {
 	var read uint64
 	raw, err := st.GetHead(ctx)
 	if err == nil {
-		raw, read, err = r.reconcileRead(ctx, st, raw)
+		raw, read, err = r.reconcileRead(ctx, st, storeGen, raw)
 	}
 	switch {
 	case errors.Is(err, ErrHalted):
@@ -384,7 +393,7 @@ func (r *Replica) refreshRead(ctx context.Context) ([]byte, uint64, error) {
 // the head the store held when read if it verified (0 for an empty store or a
 // dropped branch; a head this replica wrote forward is not what the store
 // held).
-func (r *Replica) reconcileRead(ctx context.Context, st Store, raw []byte) ([]byte, uint64, error) {
+func (r *Replica) reconcileRead(ctx context.Context, st Store, storeGen uint64, raw []byte) ([]byte, uint64, error) {
 	if raw == nil {
 		// An empty store: wiped, or before entry 0 (written create-if-absent).
 		out, err := r.writeForward(ctx, st, nil, 0)
@@ -405,7 +414,7 @@ func (r *Replica) reconcileRead(ctx context.Context, st Store, raw []byte) ([]by
 		out, err := r.writeForward(ctx, st, raw, h.Seq+1)
 		return out, h.Seq, err
 	}
-	entries, err := walk(ctx, st, h, from, r.meets)
+	entries, err := r.walkStore(ctx, st, storeGen, h, from)
 	if err != nil {
 		return nil, 0, fmt.Errorf("%w: the Trust Authority store names a head that does not verify: %w", ErrUnavailable, err)
 	}
@@ -447,9 +456,44 @@ func (r *Replica) hashAtLocked(seq uint64) cdschain.Hash {
 // maxWalk bounds one walk down the store's prev links: a head that
 // claims any seq costs at most this many reads and their bytes.
 const (
-	maxWalk      = 4096
-	maxWalkBytes = 64 << 20
+	maxWalk            = 4096
+	maxWalkBytes       = 64 << 20
+	maxConcurrentWalks = 2
 )
+
+func (r *Replica) walkStore(ctx context.Context, st Store, storeGen uint64, h cdschain.Head, from uint64) ([]cdschain.Entry, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if r.cfg.StoreTimeout <= 0 {
+		return r.runBoundedWalk(ctx, st, h, from)
+	}
+	key := fmt.Sprintf("%d:%d:%s:%d", storeGen, h.Seq, h.Hash, from)
+	ch := r.walking.DoChan(key, func() (any, error) {
+		walkCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), r.cfg.StoreTimeout)
+		defer cancel()
+		return r.runBoundedWalk(walkCtx, st, h, from)
+	})
+	select {
+	case res := <-ch:
+		if res.Err != nil {
+			return nil, res.Err
+		}
+		return slices.Clone(res.Val.([]cdschain.Entry)), nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (r *Replica) runBoundedWalk(ctx context.Context, st Store, h cdschain.Head, from uint64) ([]cdschain.Entry, error) {
+	select {
+	case r.walkSem <- struct{}{}:
+		defer func() { <-r.walkSem }()
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	return walk(ctx, st, h, from, r.meets)
+}
 
 // meets: the entry at seq whose prev is prev follows this replica's chain.
 func (r *Replica) meets(seq uint64, prev cdschain.Hash) bool {
@@ -465,31 +509,42 @@ func walk(ctx context.Context, st Store, h cdschain.Head, from uint64, meets fun
 	var out []cdschain.Entry
 	want, seq, size := h.Hash, h.Seq, 0
 	for {
-		if len(out) == maxWalk || size > maxWalkBytes {
+		if len(out) == maxWalk {
 			return nil, fmt.Errorf("the store head is more than %d entries or %d bytes ahead", maxWalk, maxWalkBytes)
 		}
-		data, err := st.GetEntry(ctx, want)
+		e, b, n, err := fetchWalkEntry(ctx, st, want, seq, maxWalkBytes-size)
 		if err != nil {
 			return nil, err
 		}
-		if data == nil {
-			return nil, fmt.Errorf("the store holds no entry %s", want)
-		}
-		e, err := cdschain.ParseEntry(data)
-		if err != nil {
-			return nil, err
-		}
-		b, err := e.Decode()
-		if err != nil || e.Hash() != want || b.Seq != seq {
-			return nil, fmt.Errorf("the store's entry %s is not the entry at seq %d", want, seq)
-		}
-		out, size = append(out, e), size+len(data)
+		out, size = append(out, e), size+n
 		if seq == from || meets(seq, b.Prev) {
 			slices.Reverse(out)
 			return out, nil
 		}
 		want, seq = b.Prev, seq-1
 	}
+}
+
+func fetchWalkEntry(ctx context.Context, st Store, want cdschain.Hash, seq uint64, remaining int) (cdschain.Entry, cdschain.Body, int, error) {
+	data, err := st.GetEntry(ctx, want)
+	if err != nil {
+		return cdschain.Entry{}, cdschain.Body{}, 0, err
+	}
+	if data == nil {
+		return cdschain.Entry{}, cdschain.Body{}, 0, fmt.Errorf("the store holds no entry %s", want)
+	}
+	if len(data) > remaining {
+		return cdschain.Entry{}, cdschain.Body{}, 0, fmt.Errorf("the store head is more than %d entries or %d bytes ahead", maxWalk, maxWalkBytes)
+	}
+	e, err := cdschain.ParseEntry(data)
+	if err != nil {
+		return cdschain.Entry{}, cdschain.Body{}, 0, err
+	}
+	b, err := e.Decode()
+	if err != nil || e.Hash() != want || b.Seq != seq {
+		return cdschain.Entry{}, cdschain.Body{}, 0, fmt.Errorf("the store's entry %s is not the entry at seq %d", want, seq)
+	}
+	return e, b, len(data), nil
 }
 
 var (
