@@ -27,6 +27,15 @@ type options struct {
 	genesisPin string
 	// persist replaces fileutil.WriteAtomicDurable in tests.
 	persist func(path string, data []byte, mode os.FileMode) error
+	// storeLimit overrides haapi.MaxKubeEntry in tests when positive.
+	storeLimit int
+}
+
+func (o *options) storeLimitBytes() int {
+	if o.storeLimit > 0 {
+		return o.storeLimit
+	}
+	return haapi.MaxKubeEntry
 }
 
 // newOptions returns the options every `ha` command starts from.

@@ -18,6 +18,10 @@ import (
 	"testing/synctest"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes/fake"
+
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/cdschain"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/operatorauth"
 )
@@ -1231,7 +1235,7 @@ func TestUnverifiedStoreHeadKeepsAMemberAhead(t *testing.T) {
 	old := n.State().Head
 	head := s.write(0)
 	bogus, _ := json.Marshal(cdschain.Head{V: cdschain.Version, Cluster: "lane", Seq: head.Seq + 1000, Hash: cdschain.Hash{1}})
-	if _, _, err := n.reconcileRead(context.Background(), stale, bogus); !errors.Is(err, ErrUnavailable) {
+	if _, _, err := n.reconcileRead(context.Background(), stale, 0, bogus); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("a head that names no entry: %v", err)
 	}
 	n.mu.Lock()
@@ -1419,5 +1423,259 @@ func TestWritersCheckedOnEveryInstalledChain(t *testing.T) {
 	s.waitServing(0)
 	if head := s.storeHead(); head.Hash != g.Hash() {
 		t.Errorf("the replica wrote %+v over the store with no head", head)
+	}
+}
+
+func TestKubeTamperedEntryReturnsUnavailableAndRecovers(t *testing.T) {
+	s := newSet(t, 1)
+	s.bootstrap()
+	s.node(0).cancel()
+	time.Sleep(T)
+	ctx := context.Background()
+	client := fake.NewClientset()
+	kube := &Kube{ConfigMaps: client.CoreV1().ConfigMaps("c8s-cds"), Cluster: "lane"}
+	for _, e := range s.chainOf(0) {
+		raw, _ := e.Encode()
+		if err := kube.PutEntry(ctx, e.Hash(), raw); err != nil {
+			t.Fatal(err)
+		}
+	}
+	head0 := s.node(0).State().Head
+	head0Bytes, _ := json.Marshal(head0)
+	if err := kube.CASHead(ctx, nil, head0Bytes); err != nil {
+		t.Fatal(err)
+	}
+	s.node(0).setStore(kube)
+
+	next := s.entry(head0, 1)
+	nextRaw, _ := next.Encode()
+	nextGz, err := CompressKubeEntry(nextRaw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	head1 := cdschain.Head{V: cdschain.Version, Cluster: "lane", Seq: head0.Seq + 1, Hash: next.Hash()}
+	head1Bytes, _ := json.Marshal(head1)
+	if err := kube.CASHead(ctx, head0Bytes, head1Bytes); err != nil {
+		t.Fatal(err)
+	}
+	name := "cds-lane-e-" + next.Hash().String()
+	otherRaw, _ := s.entry(head0, 2).Encode()
+	wrongHashGz, err := CompressKubeEntry(otherRaw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for caseName, tampered := range map[string][]byte{
+		"corrupt gzip": {0x1f, 0x8b, 0x08, 0x00, 0x00},
+		"gzip bomb":    gzipBomb(t, 128<<20),
+		"wrong hash":   wrongHashGz,
+	} {
+		cm := &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Name: name},
+			BinaryData: map[string][]byte{kubeEntryGzipKey: tampered},
+		}
+		if _, err := kube.ConfigMaps.Create(ctx, cm, metav1.CreateOptions{}); err != nil {
+			if _, err := kube.ConfigMaps.Update(ctx, cm, metav1.UpdateOptions{}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := s.serves(0); !errors.Is(err, ErrUnavailable) {
+			t.Fatalf("%s: served tampered entry: %v", caseName, err)
+		}
+		if st := s.node(0).Status(); s.node(0).halted() != nil || st.StoreError == "" {
+			t.Fatalf("%s: unexpected halt or empty StoreError: %+v", caseName, st)
+		}
+	}
+	good := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: name},
+		BinaryData: map[string][]byte{kubeEntryGzipKey: nextGz},
+	}
+	if _, err := kube.ConfigMaps.Update(ctx, good, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.serves(0); err != nil || got != head1 {
+		t.Fatalf("recovery failed: head=%+v err=%v", got, err)
+	}
+	if st := s.node(0).Status(); st.StoreError != "" || s.node(0).halted() != nil {
+		t.Fatalf("stale error after recovery: %+v", st)
+	}
+}
+
+type walkBarrierStore struct {
+	Store
+	headCalls  atomic.Int64
+	entryCalls atomic.Int64
+	active     atomic.Int64
+	maxActive  atomic.Int64
+	entered    chan struct{}
+	release    chan struct{}
+}
+
+func (w *walkBarrierStore) GetHead(ctx context.Context) ([]byte, error) {
+	w.headCalls.Add(1)
+	return w.Store.GetHead(ctx)
+}
+
+func (w *walkBarrierStore) GetEntry(ctx context.Context, h cdschain.Hash) ([]byte, error) {
+	w.entryCalls.Add(1)
+	cur := w.active.Add(1)
+	for prev := w.maxActive.Load(); cur > prev && !w.maxActive.CompareAndSwap(prev, cur); prev = w.maxActive.Load() {
+	}
+	defer w.active.Add(-1)
+	select {
+	case w.entered <- struct{}{}:
+	default:
+	}
+	select {
+	case <-w.release:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	return w.Store.GetEntry(ctx, h)
+}
+
+func TestConcurrentWalksCoalesceAndIsolateCancellation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := newSet(t, 1)
+		s.bootstrap()
+		s.node(0).cancel()
+		synctest.Wait()
+		next := s.entry(s.node(0).State().Head, 1)
+		s.storeWrite(next)
+
+		barrier := &walkBarrierStore{
+			Store:   s.store,
+			entered: make(chan struct{}, 4),
+			release: make(chan struct{}),
+		}
+		s.node(0).setStore(barrier)
+
+		ctx1, cancel1 := context.WithCancel(context.Background())
+		errCh1 := make(chan error, 1)
+		errCh2 := make(chan error, 1)
+		go func() { _, err := s.node(0).Current(ctx1); errCh1 <- err }()
+		<-barrier.entered
+		go func() { _, err := s.node(0).Current(context.Background()); errCh2 <- err }()
+		synctest.Wait()
+
+		cancel1()
+		if err := <-errCh1; !errors.Is(err, context.Canceled) {
+			t.Fatalf("caller 1 err = %v, want context.Canceled", err)
+		}
+		if st := s.node(0).Status(); st.StoreError != "" {
+			t.Fatalf("caller cancellation polluted StoreError: %q", st.StoreError)
+		}
+		close(barrier.release)
+		if err := <-errCh2; err != nil {
+			t.Fatalf("caller 2 failed after caller 1 canceled: %v", err)
+		}
+		if barrier.headCalls.Load() != 2 || barrier.entryCalls.Load() != 1 {
+			t.Fatalf("GetHead=%d GetEntry=%d, want 2 and 1", barrier.headCalls.Load(), barrier.entryCalls.Load())
+		}
+		if got := s.node(0).State().Head.Hash; got != next.Hash() {
+			t.Fatalf("replica head = %s, want %s", got, next.Hash())
+		}
+	})
+}
+
+func TestDistinctWalksBoundedBySemaphore(t *testing.T) {
+	s := newSet(t, 1)
+	s.bootstrap()
+	s.node(0).cancel()
+	time.Sleep(T)
+	base := s.node(0).State().Head
+
+	barrier := &walkBarrierStore{
+		Store:   s.store,
+		entered: make(chan struct{}, 8),
+		release: make(chan struct{}),
+	}
+	var wg sync.WaitGroup
+	for i := range 4 {
+		e := s.entry(base, i+1)
+		h := cdschain.Head{V: cdschain.Version, Cluster: "lane", Seq: base.Seq + 1, Hash: e.Hash()}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, _ = s.node(0).walkStore(context.Background(), barrier, 0, h, base.Seq+1)
+		}()
+	}
+	for range maxConcurrentWalks {
+		<-barrier.entered
+	}
+	time.Sleep(20 * time.Millisecond)
+	if got := barrier.maxActive.Load(); got != maxConcurrentWalks {
+		close(barrier.release)
+		wg.Wait()
+		t.Fatalf("concurrent distinct walks = %d, want %d", got, maxConcurrentWalks)
+	}
+	close(barrier.release)
+	wg.Wait()
+}
+
+type staticWalkStore struct {
+	Store
+	entries map[cdschain.Hash][]byte
+}
+
+func (s staticWalkStore) GetEntry(_ context.Context, h cdschain.Hash) ([]byte, error) {
+	return s.entries[h], nil
+}
+
+func TestWalkByteBudgetEnforcedOnFinalMeetingEntry(t *testing.T) {
+	t.Parallel()
+	const count = maxWalkBytes/cdschain.MaxEntryBytes + 1
+	entries := make(map[cdschain.Hash][]byte, count)
+	prev := cdschain.Hash{1}
+	meets := func(seq uint64, p cdschain.Hash) bool { return seq == 1 && p == prev }
+
+	build := func(finalExtra int) cdschain.Head {
+		clear(entries)
+		curPrev := prev
+		perOther := maxWalkBytes / count
+		finalTarget := maxWalkBytes - perOther*(count-1) + finalExtra
+		for seq := uint64(1); seq <= count; seq++ {
+			target := perOther
+			if seq == 1 {
+				target = finalTarget
+			}
+			body, _ := json.Marshal(cdschain.Body{V: 1, Cluster: "lane", Seq: seq, Prev: curPrev, Type: cdschain.TypeOperatorKeys, Payload: json.RawMessage(`{"keys":""}`)})
+			e := cdschain.Entry{Body: body, Sig: "x"}
+			raw, _ := e.Encode()
+			if len(raw) > target || target > cdschain.MaxEntryBytes {
+				t.Fatalf("entry %d target %d out of [%d, %d]", seq, target, len(raw), cdschain.MaxEntryBytes)
+			}
+			padded := append(raw, bytes.Repeat([]byte{' '}, target-len(raw))...)
+			entries[e.Hash()] = padded
+			curPrev = e.Hash()
+		}
+		return cdschain.Head{V: 1, Cluster: "lane", Seq: count, Hash: curPrev}
+	}
+
+	okHead := build(0)
+	got, err := walk(context.Background(), staticWalkStore{entries: entries}, okHead, 1, meets)
+	if err != nil || len(got) != count {
+		t.Fatalf("exact maxWalkBytes walk: len=%d err=%v", len(got), err)
+	}
+	overHead := build(1)
+	if _, err := walk(context.Background(), staticWalkStore{entries: entries}, overHead, 1, meets); err == nil {
+		t.Fatal("walk accepted final meeting entry exceeding maxWalkBytes by 1 byte")
+	}
+}
+
+func TestHTTPEntriesReturns422OnEntryTooLarge(t *testing.T) {
+	s := newSet(t, 1)
+	s.bootstrap()
+	st := &tooSmallStore{Store: NewMemory()}
+	s.node(0).setStore(st)
+	s.waitFor("store written forward", func() bool { raw, _ := st.GetHead(context.Background()); return raw != nil })
+	st.armed.Store(true)
+
+	e := s.entry(s.node(0).State().Head, 1)
+	body, _ := e.Encode()
+	req := httptest.NewRequest(http.MethodPost, EntriesPath, bytes.NewReader(body))
+	rec := httptest.NewRecorder()
+	s.node(0).handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), ErrEntryTooLarge.Error()) {
+		t.Fatalf("POST %s = %d %q, want 422 containing %q", EntriesPath, rec.Code, rec.Body.String(), ErrEntryTooLarge)
 	}
 }

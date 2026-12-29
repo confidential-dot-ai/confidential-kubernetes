@@ -58,8 +58,10 @@ Install the usual store credential and establish genesis first. The consumer
 waits until the replica serves; replacing the credential updates its API client
 and namespace for subsequent polls.
 
-The ConfigMap must contain only `binaryData.entry`, holding one base64-encoded
-native signed entry file, with no `data` fields. For example:
+The ConfigMap must contain no `data` fields and exactly one `binaryData` key,
+either `entry` (raw native signed entry bytes) or `entry.gz` (a single gzip
+member without trailing bytes, the `FEXTRA` header flag, or reserved RFC 1952
+flag bits, expanding to at most 2 MiB). For example:
 
 ```sh
 kubectl -n c8s-cds create configmap policy-input \
@@ -68,8 +70,12 @@ kubectl -n c8s-cds create configmap policy-input \
 ```
 
 This generates a local manifest; publish it through the system that manages the
-input ConfigMap. The namespace must match the store credential. The decoded
-file is limited to 1 MiB, including its encoding and whitespace. Trust Authority accepts only
+input ConfigMap. The namespace must match the store credential. The stored
+`binaryData` bytes are limited to 1 MiB (and decompressed bytes to 2 MiB,
+including JSON whitespace). Because Trust Authority re-compresses accepted
+entries with Go's standard gzip level 6 when storing them, publishers writing
+`entry.gz` near 1 MiB should size against the same compressor rather than
+`gzip -9`. Trust Authority accepts only
 non-genesis `policy` and `routes` entries through this input, using the same
 validation, commit and confirmation path as `POST /ha/entries`.
 
@@ -156,11 +162,12 @@ The store holds:
 - the head `{v, cluster, seq, hash}` at `cds-<cluster>-head` (ConfigMap) or `/cds/<cluster>/head` (etcd);
 - each entry at `cds-<cluster>-e-<hash>` (immutable ConfigMap) or `/cds/<cluster>/entries/<hash>`.
 
-A store keeps the first bytes written under an entry's hash. One ConfigMap
-holds an entry of at most 1 MiB, less than the 2 MiB the chain allows one, and
-an entry carries its signed body in base64: with the Kubernetes store a policy
-entry takes an allowlist of about 750 KiB. A replica refuses a submitted
-entry its store cannot hold with HTTP 422, and the chain is unchanged. It
+A store keeps the first bytes written under an entry's hash. The Kubernetes
+store gzip-compresses every newly stored object (chain entries and sealed
+secrets) under `binaryData["entry.gz"]` and still reads legacy
+`binaryData["entry"]` ConfigMaps. One ConfigMap holds at most 1 MiB of stored
+bytes, and one uncompressed entry is at most 2 MiB. A replica refuses a
+submitted entry its store cannot hold with HTTP 422, and the chain is unchanged. It
 takes a genesis without that check, because it may have no store yet, so keep
 a genesis within the limit: the store refuses a larger one when the replica
 writes it. A genesis's operator keys are checked when it is taken
@@ -371,15 +378,17 @@ floor before establishing a genesis record or updating its verified-chain
 cache. An explicit genesis remains binding when a record already exists.
 
 The file must already contain canonical allowlist bytes, with no trailing
-newline, and be at most 1 MiB ([less with the Kubernetes store](#the-chain)). `c8s allowlist export <file>` writes the
+newline, and be at most 1 MiB ([subject to the compressed ConfigMap limit](#the-chain)). `c8s allowlist export <file>` writes the
 allowlist Trust Authority serves in that form: compact JSON of the normalized document. No
 command rewrites an edited file into it, so re-serialize an edited file the same
 way before computing its SHA-256. Preparation rejects a hash mismatch or
 noncanonical input and preserves the exact checked bytes in the policy payload.
 It refuses an existing output path, or one in a missing directory, before it
 contacts Trust Authority. It validates the authorized signature and entry against the
-verified predecessor, then creates a mode-0600 file containing the native `body`
-and `sig`, and syncs it before reporting success.
+verified predecessor, checks that the gzip-compressed entry fits within the 1 MiB
+ConfigMap limit (failing before writing `--out` if exceeded and warning on stderr
+at 75% or above), then creates a mode-0600 file containing the native `body`
+and `sig`, and syncs it before reporting the encoded and compressed byte counts.
 
 Signing authorizes the entry at that position. Preparation does not submit it,
 acknowledge its head, cache it as accepted policy or reserve its sequence. If
@@ -414,8 +423,12 @@ This does not confirm the predecessor or candidate, reserve a position, or prove
 Git review or application readiness. Deployment tooling must independently check
 the accepted Git baseline and phase gates. Another write can invalidate the
 successor after validation. An absent local record is first use; callers must
-detect and recover lost established state. ConfigMap size and byte round-trip
-checks belong to publication. Any failed validation withholds JSON and exits 1.
+detect and recover lost established state. Verification checks the compact
+entry's gzip-compressed size against the 1 MiB ConfigMap limit offline (failing
+before contacting Trust Authority if exceeded, warning on stderr at 75% or above
+on success, and reporting `entry_bytes`, `compressed_bytes` and
+`store_limit_bytes` in JSON); ConfigMap byte round-trip checks belong to
+publication. Any failed validation withholds JSON and exits 1.
 
 ### Submit a prepared policy
 
@@ -499,6 +512,11 @@ Upgrade the Trust Authority build in this order:
 5. `raise-floor` to evict the old build.
 
 After a `raise-floor`, a new worker needs a fresh worker document: an old one pins the evicted Trust Authority build, and `accept-node` refuses it.
+
+When rolling from a pre-compression build to a build that writes `entry.gz` ConfigMaps:
+- Do not run `c8s secrets put` during the roll: sealed secrets are not gossiped or included in key handoff, so an un-upgraded replica cannot read a newly written `entry.gz` secret.
+- Expect brief store-read retries on un-upgraded replicas during the mixed-version window until their `T/2` gossip ping pulls new chain entries uncompressed from peers; wait until all replicas run the new build before submitting any chain entry whose uncompressed encoded form exceeds 1 MiB (such as a large policy or routes entry).
+- Do not roll back all replicas to a pre-compression build once any `entry.gz` ConfigMap has been written (the old build cannot replay `entry.gz` objects from Kubernetes); finish the roll with `raise-floor`.
 
 ## Failures
 

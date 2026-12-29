@@ -46,13 +46,9 @@ func verifyArtifact(t *testing.T, f *observationTest, digest string) error {
 	if dirErr == nil {
 		before = prepareFiles(t, f.w.o.stateDir)
 	}
-	data, entry, err := readSubmittedPolicy(f.path, f.target)
+	input, err := f.w.o.readVerifiedPolicyInput(f.path, f.target, digest)
 	if err == nil {
-		var approved cdschain.Hash
-		approved, err = reviewedPolicyDigest(entry, digest)
-		if err == nil {
-			err = f.w.verifyPolicy(context.Background(), &f.output, f.target, data, entry, approved)
-		}
+		err = f.w.verifyPolicy(context.Background(), &f.output, &f.errOut, f.target, input)
 	}
 	if dirErr == nil {
 		after, readErr := os.ReadDir(f.w.o.stateDir)
@@ -138,7 +134,8 @@ func TestVerifyPolicySuccessorWithoutConfirmation(t *testing.T) {
 			}
 			if kind == "outer whitespace" {
 				data, _ := f.entry.Encode()
-				f.encoded = append(append([]byte(" \n"), data...), '\n')
+				pad := bytes.Repeat([]byte(" \n"), 2048)
+				f.encoded = append(append(pad, data...), pad...)
 			}
 			digest := candidateDigest(t, f)
 			if len(f.status.Confirmed) != 0 {
@@ -151,8 +148,28 @@ func TestVerifyPolicySuccessorWithoutConfirmation(t *testing.T) {
 			if err := json.Unmarshal(f.output.Bytes(), &result); err != nil {
 				t.Fatal(err)
 			}
+			compact, err := f.entry.Encode()
+			if err != nil {
+				t.Fatal(err)
+			}
+			gzCompact, err := haapi.CompressKubeEntry(compact)
+			if err != nil {
+				t.Fatal(err)
+			}
 			if result.Entry != f.head() || result.Predecessor != f.target.head || result.PolicySHA256.String() != digest || result.ArtifactSHA256 != cdschain.Hash(sha256.Sum256(f.encoded)) {
 				t.Fatalf("incorrect validated identities: %+v", result)
+			}
+			if result.EntryBytes != len(compact) || result.CompressedBytes != len(gzCompact) || result.StoreLimitBytes != haapi.MaxKubeEntry {
+				t.Fatalf("incorrect reported sizes: %+v (want entry=%d compressed=%d limit=%d)", result, len(compact), len(gzCompact), haapi.MaxKubeEntry)
+			}
+			if kind == "outer whitespace" {
+				gzRaw, err := haapi.CompressKubeEntry(f.encoded)
+				if err != nil || len(gzRaw) == len(gzCompact) {
+					t.Fatalf("whitespace fixture did not distinguish raw (%d) and compact (%d) gzip sizes", len(gzRaw), len(gzCompact))
+				}
+			}
+			if f.errOut.Len() != 0 {
+				t.Fatalf("unexpected stderr warning: %q", f.errOut.String())
 			}
 			if !reflect.DeepEqual(result.CurrentEntries, current) {
 				t.Fatalf("current entries must identify the latest held body and signature per type: %+v", result.CurrentEntries)
@@ -301,4 +318,104 @@ func TestVerifyPolicyRequiresIndependentInputs(t *testing.T) {
 			t.Fatalf("expected %s refusal: %v", name, err)
 		}
 	}
+}
+
+func TestVerifyPolicyStoreLimitWarningAndOfflineFailure(t *testing.T) {
+	t.Parallel()
+	measureCompressed := func(t *testing.T, f *observationTest) int {
+		t.Helper()
+		compact, err := f.entry.Encode()
+		if err != nil {
+			t.Fatal(err)
+		}
+		gz, err := haapi.CompressKubeEntry(compact)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(gz)
+	}
+
+	t.Run("warns at 75 to 100 percent on success", func(t *testing.T) {
+		t.Parallel()
+		f := verificationFixture(t)
+		compressed := measureCompressed(t, f)
+		f.w.o.storeLimit = compressed
+		if err := verifyArtifact(t, f, candidateDigest(t, f)); err != nil {
+			t.Fatal(err)
+		}
+		var result verifiedPolicy
+		if err := json.Unmarshal(f.output.Bytes(), &result); err != nil {
+			t.Fatal(err)
+		}
+		if result.CompressedBytes != compressed || result.StoreLimitBytes != compressed {
+			t.Fatalf("result sizes = %+v, want %d", result, compressed)
+		}
+		if f.errOut.Len() == 0 || !strings.Contains(f.errOut.String(), "warning:") {
+			t.Fatalf("expected stderr warning, got %q", f.errOut.String())
+		}
+	})
+
+	t.Run("suppresses warning when online verification fails", func(t *testing.T) {
+		t.Parallel()
+		f := verificationFixture(t)
+		f.w.o.storeLimit = measureCompressed(t, f)
+		f.status.Serving = "unavailable"
+		if err := verifyArtifact(t, f, candidateDigest(t, f)); err == nil {
+			t.Fatal("expected verification failure")
+		}
+		if f.output.Len() != 0 || f.errOut.Len() != 0 {
+			t.Fatalf("expected empty stdout/stderr, got out=%q err=%q", f.output.String(), f.errOut.String())
+		}
+	})
+
+	t.Run("fails offline above 100 percent with zero reads and no output", func(t *testing.T) {
+		t.Parallel()
+		f := verificationFixture(t)
+		compressed := measureCompressed(t, f)
+		f.w.o.storeLimit = compressed - 1
+		err := verifyArtifact(t, f, candidateDigest(t, f))
+		if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("%d", compressed)) || !strings.Contains(err.Error(), fmt.Sprintf("%d", compressed-1)) {
+			t.Fatalf("err = %v, want compressed bytes and limit", err)
+		}
+		if f.reads != 0 || f.output.Len() != 0 || f.errOut.Len() != 0 {
+			t.Fatalf("reads=%d out=%q err=%q, want offline refusal with no output", f.reads, f.output.String(), f.errOut.String())
+		}
+	})
+
+	t.Run("command fails before connection on oversized artifact", func(t *testing.T) {
+		t.Parallel()
+		f := verificationFixture(t)
+		compact, err := f.entry.Encode()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(f.path, compact, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		compressed := measureCompressed(t, f)
+		o := newOptions()
+		o.URL = "https://127.0.0.1:1"
+		o.MeasurementsConfig = "nonexistent-pins.json"
+		o.genesisPin = f.target.genesis.String()
+		o.storeLimit = compressed - 1
+		cmd := newVerifyPolicyCmd(o)
+		cmd.SilenceErrors = true
+		cmd.SilenceUsage = true
+		cmd.SetArgs([]string{
+			"--cluster=" + f.target.cluster,
+			fmt.Sprintf("--expect-head=%d:%s", f.target.head.Seq, f.target.head.Hash),
+			"--file=" + f.path,
+			"--policy-sha256=" + candidateDigest(t, f),
+		})
+		var out, errOut bytes.Buffer
+		cmd.SetOut(&out)
+		cmd.SetErr(&errOut)
+		err = cmd.Execute()
+		if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("a ConfigMap holds %d", compressed-1)) {
+			t.Fatalf("cmd err = %v, want offline ConfigMap size refusal before o.connection", err)
+		}
+		if out.Len() != 0 || errOut.Len() != 0 {
+			t.Fatalf("expected empty stdout/stderr, got out=%q err=%q", out.String(), errOut.String())
+		}
+	})
 }

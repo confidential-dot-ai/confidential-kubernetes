@@ -420,7 +420,7 @@ func (s *set) mute(slot int, muted bool) {
 
 func (n *node) setStore(st Store) {
 	n.mu.Lock()
-	n.store = st
+	n.setStoreLocked(st)
 	n.mu.Unlock()
 }
 
