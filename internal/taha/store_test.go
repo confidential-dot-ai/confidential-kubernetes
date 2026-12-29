@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"os"
 	"strings"
 	"sync/atomic"
@@ -76,18 +77,39 @@ func TestStoreContract(t *testing.T) {
 	}
 }
 
-// A ConfigMap holds less than the chain's rules allow one entry, and string
-// data that is UTF-8: the Kubernetes store refuses what it would not return
-// as written.
+func deterministicRandomBytes(size int) []byte {
+	rng := rand.NewChaCha8([32]byte{1, 2, 3, 4})
+	buf := make([]byte, size)
+	_, _ = rng.Read(buf)
+	return buf
+}
+
+// The Kubernetes store enforces uncompressed and compressed size bounds before
+// contacting the API server, and requires UTF-8 head bytes.
 func TestKubeRefusesWhatAConfigMapCannotHold(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	st := &Kube{ConfigMaps: fake.NewClientset().CoreV1().ConfigMaps("c8s-cds"), Cluster: "lane"}
-	if err := st.PutEntry(ctx, cdschain.Hash{1}, make([]byte, MaxKubeEntry)); err != nil {
-		t.Fatalf("an entry of the size a ConfigMap holds: %v", err)
+	client := fake.NewClientset()
+	st := &Kube{ConfigMaps: client.CoreV1().ConfigMaps("c8s-cds"), Cluster: "lane"}
+
+	maxCompressible := make([]byte, cdschain.MaxEntryBytes)
+	if err := st.PutEntry(ctx, cdschain.Hash{1}, maxCompressible); err != nil {
+		t.Fatalf("compressible entry at MaxEntryBytes: %v", err)
 	}
-	if err := st.PutEntry(ctx, cdschain.Hash{2}, make([]byte, MaxKubeEntry+1)); !errors.Is(err, ErrEntryTooLarge) {
-		t.Fatalf("an entry one byte larger = %v, want %v", err, ErrEntryTooLarge)
+	client.ClearActions()
+
+	if err := st.PutEntry(ctx, cdschain.Hash{2}, nil); err == nil {
+		t.Fatal("empty entry was accepted")
+	}
+	if err := st.PutEntry(ctx, cdschain.Hash{3}, make([]byte, cdschain.MaxEntryBytes+1)); !errors.Is(err, ErrEntryTooLarge) {
+		t.Fatalf("compressible entry above MaxEntryBytes = %v, want %v", err, ErrEntryTooLarge)
+	}
+	incompressible := deterministicRandomBytes(MaxKubeEntry)
+	if err := st.PutEntry(ctx, cdschain.Hash{1}, incompressible); !errors.Is(err, ErrEntryTooLarge) {
+		t.Fatalf("incompressible entry exceeding MaxKubeEntry gzipped = %v, want %v", err, ErrEntryTooLarge)
+	}
+	if actions := client.Actions(); len(actions) != 0 {
+		t.Fatalf("refused writes contacted Kubernetes: %v", actions)
 	}
 	if err := st.CASHead(ctx, nil, []byte{0xff}); err == nil {
 		t.Fatal("a head that is not UTF-8 was stored")

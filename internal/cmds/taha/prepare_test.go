@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"net/http"
@@ -16,6 +17,7 @@ import (
 	"strings"
 	"testing"
 
+	haapi "github.com/confidential-dot-ai/confidential-kubernetes/internal/taha"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/cdschain"
 )
 
@@ -63,11 +65,15 @@ func TestPreparePolicyPreservesBytesAndAcceptedState(t *testing.T) {
 		t.Fatalf("reading exact policy bytes: %v", err)
 	}
 	output := filepath.Join(t.TempDir(), "entry.json")
-	var message bytes.Buffer
-	if err := w.preparePolicy(context.Background(), &message, target, checked, output); err != nil {
+	var message, errOut bytes.Buffer
+	if err := w.preparePolicy(context.Background(), &message, &errOut, target, checked, output); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(output)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gz, err := haapi.CompressKubeEntry(data)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,8 +105,12 @@ func TestPreparePolicyPreservesBytesAndAcceptedState(t *testing.T) {
 	if err != nil || json.Unmarshal(cache, &accepted) != nil || accepted.restore() != nil || accepted.state.Head != target.head || accepted.state.Policy != nil || w.chain.state.Head != target.head {
 		t.Fatal("preparation advanced accepted state or cached its candidate")
 	}
-	if !strings.Contains(message.String(), "prepared head") || !strings.Contains(message.String(), "not submitted") {
-		t.Fatalf("misleading result: %s", message.String())
+	wantSizes := fmt.Sprintf("(%d B, %d B gzipped); not submitted", len(data), len(gz))
+	if !strings.Contains(message.String(), "prepared head") || !strings.Contains(message.String(), wantSizes) {
+		t.Fatalf("misleading result: %s (want %q)", message.String(), wantSizes)
+	}
+	if errOut.Len() != 0 {
+		t.Fatalf("unexpected stderr warning: %q", errOut.String())
 	}
 }
 
@@ -137,7 +147,7 @@ func TestPreparePolicyChecksBeforeLocalSideEffects(t *testing.T) {
 			}
 			before := prepareFiles(t, w.o.stateDir)
 			output := filepath.Join(t.TempDir(), "entry.json")
-			err := w.preparePolicy(context.Background(), io.Discard, target, preparedPolicy(t, "reviewed"), output)
+			err := w.preparePolicy(context.Background(), io.Discard, io.Discard, target, preparedPolicy(t, "reviewed"), output)
 			if err == nil {
 				t.Fatal("invalid target or floor accepted")
 			}
@@ -170,7 +180,7 @@ func TestPreparePolicyRefusesSignerAndOutputFailures(t *testing.T) {
 			case "encoded size":
 				policy = preparedPolicy(t, strings.Repeat("x", cdschain.MaxEntryBytes*7/8))
 			}
-			if err := w.preparePolicy(context.Background(), io.Discard, target, policy, output); err == nil {
+			if err := w.preparePolicy(context.Background(), io.Discard, io.Discard, target, policy, output); err == nil {
 				t.Fatal("expected preparation failure")
 			}
 			if name == "existing" {
@@ -258,4 +268,83 @@ func TestNewOutputRefusesBeforeAnythingIsSigned(t *testing.T) {
 	if err := newOutput(filepath.Join(dir, "new.json")); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestPreparePolicyStoreLimitWarningAndFailure(t *testing.T) {
+	t.Parallel()
+	policy := preparedPolicy(t, "reviewed")
+
+	measureCompressed := func(t *testing.T) int {
+		t.Helper()
+		w, target := prepareFixture(t)
+		outPath := filepath.Join(t.TempDir(), "entry.json")
+		if err := w.preparePolicy(context.Background(), io.Discard, io.Discard, target, policy, outPath); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := os.ReadFile(outPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		gz, err := haapi.CompressKubeEntry(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(gz)
+	}
+	compressedBytes := measureCompressed(t)
+	// ECDSA signatures vary slightly across fresh fixtures.
+	const sigSizeMargin = 32
+
+	t.Run("warns at 75 to 100 percent on success", func(t *testing.T) {
+		t.Parallel()
+		w, target := prepareFixture(t)
+		w.o.storeLimit = compressedBytes + sigSizeMargin
+		outPath := filepath.Join(t.TempDir(), "entry.json")
+		var out, errOut bytes.Buffer
+		if err := w.preparePolicy(context.Background(), &out, &errOut, target, policy, outPath); err != nil {
+			t.Fatal(err)
+		}
+		if errOut.Len() == 0 || !strings.Contains(errOut.String(), "warning:") {
+			t.Fatalf("expected stderr warning, got %q", errOut.String())
+		}
+		if _, err := os.Stat(outPath); err != nil {
+			t.Fatalf("expected output artifact: %v", err)
+		}
+	})
+
+	t.Run("fails above 100 percent without writing out or warning", func(t *testing.T) {
+		t.Parallel()
+		w, target := prepareFixture(t)
+		limit := compressedBytes - sigSizeMargin
+		w.o.storeLimit = limit
+		outPath := filepath.Join(t.TempDir(), "entry.json")
+		var out, errOut bytes.Buffer
+		err := w.preparePolicy(context.Background(), &out, &errOut, target, policy, outPath)
+		if err == nil || !strings.Contains(err.Error(), "compressed entry is ") || !strings.Contains(err.Error(), fmt.Sprintf("a ConfigMap holds %d", limit)) {
+			t.Fatalf("err = %v, want compressed size and limit %d", err, limit)
+		}
+		if _, statErr := os.Stat(outPath); !os.IsNotExist(statErr) {
+			t.Fatal("oversized prepare created output file")
+		}
+		if out.Len() != 0 || errOut.Len() != 0 {
+			t.Fatalf("expected empty stdout/stderr, got out=%q err=%q", out.String(), errOut.String())
+		}
+	})
+
+	t.Run("suppresses warning when write fails", func(t *testing.T) {
+		t.Parallel()
+		w, target := prepareFixture(t)
+		w.o.storeLimit = compressedBytes + sigSizeMargin
+		outPath := filepath.Join(t.TempDir(), "existing.json")
+		if err := os.WriteFile(outPath, []byte("keep"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var errOut bytes.Buffer
+		if err := w.preparePolicy(context.Background(), io.Discard, &errOut, target, policy, outPath); err == nil {
+			t.Fatal("expected failure on existing output file")
+		}
+		if errOut.Len() != 0 {
+			t.Fatalf("unexpected warning on failed write: %q", errOut.String())
+		}
+	})
 }

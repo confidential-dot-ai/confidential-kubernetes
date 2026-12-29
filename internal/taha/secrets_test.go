@@ -3,9 +3,17 @@ package taha
 import (
 	"bytes"
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/hkdf"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"testing"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes/fake"
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/secrets"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/cdschain"
@@ -170,5 +178,86 @@ func TestAReplicaThatDoesNotServeReleasesNoSecret(t *testing.T) {
 	s.waitFor("slot 0 to refuse", func() bool { _, err := s.serves(0); return err != nil })
 	if got, err := s.node(0).Secrets().Get(context.Background(), "/app/db"); err == nil {
 		t.Fatalf("released %q", got)
+	}
+}
+
+func sealWithPrefixNonce(t *testing.T, r *Replica, path string, value, noncePrefix []byte) ([]byte, cdschain.Hash) {
+	t.Helper()
+	ca, err := r.cfg.Mesh.Current().CA.Key.ECDH()
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := hkdf.Key(sha256.New, ca.Bytes(), nil, secretKeyLabel+r.cfg.Cluster, 32)
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nonce := make([]byte, gcm.NonceSize())
+	copy(nonce, noncePrefix)
+	sealed := gcm.Seal(nonce, nonce, value, []byte(path))
+	return sealed, sealedHash(sealed)
+}
+
+func TestKubeSealedSecretsCompressionAndLegacy(t *testing.T) {
+	s := newSet(t, 1)
+	s.bootstrap()
+	ctx := context.Background()
+	client := fake.NewClientset()
+	kube := &Kube{ConfigMaps: client.CoreV1().ConfigMaps("c8s-cds"), Cluster: "lane"}
+	s.node(0).setStore(kube)
+	s.waitFor("kube store written forward", func() bool { raw, _ := kube.GetHead(ctx); return raw != nil })
+
+	val := []byte("kube-compressed-secret")
+	h := s.putSecret(0, "/app/kube", val)
+	cm, err := kube.ConfigMaps.Get(ctx, "cds-lane-e-"+h.String(), metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cm.Immutable == nil || !*cm.Immutable || len(cm.BinaryData[kubeEntryGzipKey]) == 0 || len(cm.BinaryData) != 1 {
+		t.Fatalf("unexpected sealed secret ConfigMap: %+v", cm)
+	}
+	if bytes.Contains(cm.BinaryData[kubeEntryGzipKey], val) {
+		t.Fatal("compressed secret ConfigMap contains plaintext")
+	}
+	s.released("/app/kube", val)
+
+	legacyVal := []byte("legacy-magic-prefix-secret")
+	sealed, legacyHash := sealWithPrefixNonce(t, s.node(0).Replica, "/app/legacy", legacyVal, []byte{0x1f, 0x8b})
+	immutable := true
+	legacyCM := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: "cds-lane-e-" + legacyHash.String()},
+		BinaryData: map[string][]byte{kubeEntryKey: sealed},
+		Immutable:  &immutable,
+	}
+	if _, err := kube.ConfigMaps.Create(ctx, legacyCM, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	payload, _ := json.Marshal(cdschain.Secret{Path: "/app/legacy", Sealed: &legacyHash})
+	head := s.node(0).State().Head
+	e := s.sign(cdschain.Body{Cluster: "lane", Seq: head.Seq + 1, Prev: head.Hash, Type: cdschain.TypeSecret, Payload: payload})
+	if _, done, err := s.node(0).Submit(ctx, e); err != nil || !done {
+		t.Fatalf("submitting legacy secret entry: done=%v %v", done, err)
+	}
+	s.released("/app/legacy", legacyVal)
+
+	if err := kube.ConfigMaps.Delete(ctx, cm.Name, metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	corruptCM := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: cm.Name},
+		BinaryData: map[string][]byte{kubeEntryGzipKey: {0x1f, 0x8b, 0x08, 0x00, 0x00}},
+	}
+	if _, err := kube.ConfigMaps.Create(ctx, corruptCM, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.node(0).Secrets().Get(ctx, "/app/kube"); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("corrupt entry.gz secret returned %q, %v; want %v", got, err, ErrUnavailable)
 	}
 }

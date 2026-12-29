@@ -209,7 +209,7 @@ func TestSubmitPolicyRefusesBeforePosting(t *testing.T) {
 func TestSubmitPolicyUnconfirmedResponsesPreserveState(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{
-		"202", "500", "503", "409", "400", "lost", "record failure", "version",
+		"202", "500", "503", "409", "422", "400", "lost", "record failure", "version",
 		"cluster", "seq", "hash", "malformed", "duplicate", "unknown", "trailing", "oversized",
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -222,11 +222,12 @@ func TestSubmitPolicyUnconfirmedResponsesPreserveState(t *testing.T) {
 				f.code = http.StatusAccepted
 			case "500":
 				f.code = http.StatusInternalServerError
-			case "503", "409", "400":
+			case "503", "409", "422", "400":
 				uncertain = false
 				f.code = map[string]int{
 					"503": http.StatusServiceUnavailable,
 					"409": http.StatusConflict,
+					"422": http.StatusUnprocessableEntity,
 					"400": http.StatusBadRequest,
 				}[name]
 			case "lost":
