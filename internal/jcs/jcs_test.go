@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/strictjson"
@@ -69,6 +70,215 @@ func TestSpecVectors(t *testing.T) {
 				t.Fatalf("RequireCanonical = %v, want ErrNotCanonical", err)
 			}
 		})
+	}
+}
+
+const testMaxBytes = 1 << 20
+
+func TestUnmarshalExactIntoAnyFollowsSpecVectors(t *testing.T) {
+	for _, tc := range readSpecVectors(t) {
+		t.Run(tc.Name, func(t *testing.T) {
+			var value any
+			err := UnmarshalExact([]byte(tc.Input.Raw), testMaxBytes, &value)
+			switch {
+			case tc.Expected.Error != "":
+				requireInvalidJSONError(t, err)
+			case tc.Expected.Canonical && err != nil:
+				t.Fatalf("UnmarshalExact = %v, want nil", err)
+			case !tc.Expected.Canonical && !errors.Is(err, ErrNotCanonical):
+				t.Fatalf("UnmarshalExact = %v, want ErrNotCanonical", err)
+			}
+		})
+	}
+}
+
+type kindDocument struct {
+	Kind string `json:"kind"`
+}
+
+type numberDocument struct {
+	F float64 `json:"f"`
+	I int64   `json:"i"`
+}
+
+func TestUnmarshalExact(t *testing.T) {
+	raw := []byte(`{"f":-2,"i":9007199254740991}`)
+	var doc numberDocument
+	if err := UnmarshalExact(raw, len(raw), &doc); err != nil || doc != (numberDocument{F: -2, I: 9007199254740991}) {
+		t.Fatalf("UnmarshalExact = %+v, %v", doc, err)
+	}
+}
+
+func TestUnmarshalExactChecksTheCapBeforeParsing(t *testing.T) {
+	invalid := []byte(`{"kind":`)
+	var doc kindDocument
+	if err := UnmarshalExact(invalid, len(invalid)-1, &doc); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("UnmarshalExact of invalid JSON one byte over the cap = %v, want ErrTooLarge", err)
+	}
+}
+
+func TestUnmarshalExactRefusesNonCanonicalTextBeforeDecoding(t *testing.T) {
+	cases := map[string]string{
+		"space after the brace":      `{ "kind":"a"}`,
+		"escaped key":                `{"\u006bind":"a"}`,
+		"escaped value":              `{"kind":"\u0061"}`,
+		"trailing line feed":         "{\"kind\":\"a\"}\n",
+		"miscased key after a space": `{ "Kind":"a"}`,
+		"wrong type after a space":   `{ "kind":1}`,
+	}
+	for name, raw := range cases {
+		t.Run(name, func(t *testing.T) {
+			var doc kindDocument
+			err := UnmarshalExact([]byte(raw), testMaxBytes, &doc)
+			if !errors.Is(err, ErrNotCanonical) || doc != (kindDocument{}) {
+				t.Fatalf("UnmarshalExact = %+v, %v, want ErrNotCanonical and no decode", doc, err)
+			}
+		})
+	}
+}
+
+func TestUnmarshalExactRefusesCanonicalTextThatIsNotTheValueEncoding(t *testing.T) {
+	cases := map[string]string{
+		"miscased key":                        `{"Kind":"b"}`,
+		"U+212A KELVIN SIGN lowercases to k":  "{\"kind\":\"a\",\"\u212aind\":\"b\"}",
+		"upper-case key beside the exact key": `{"KIND":"b","kind":"a"}`,
+		"null for a string field":             `{"kind":null}`,
+		"absent field without omitempty":      `{}`,
+		"unknown field":                       `{"kind":"a","other":1}`,
+		"number for a string field":           `{"kind":1}`,
+	}
+	for name, raw := range cases {
+		t.Run(name, func(t *testing.T) {
+			var doc kindDocument
+			if err := UnmarshalExact([]byte(raw), testMaxBytes, &doc); !errors.Is(err, ErrNotExact) {
+				t.Fatalf("UnmarshalExact = %v, want ErrNotExact", err)
+			}
+		})
+	}
+}
+
+type nullableDocument struct {
+	A any               `json:"a"`
+	M map[string]string `json:"m"`
+	O string            `json:"o,omitempty"`
+	P *string           `json:"p"`
+	S []string          `json:"s"`
+	Z *string           `json:"z,omitzero"`
+}
+
+func TestUnmarshalExactAcceptsNullAndAbsenceOnlyWhereTheValueEncodesThem(t *testing.T) {
+	var doc nullableDocument
+	if err := UnmarshalExact([]byte(`{"a":null,"m":null,"p":null,"s":null}`), testMaxBytes, &doc); err != nil {
+		t.Fatalf("UnmarshalExact = %v, want null interface, map, pointer and slice and absent omitempty and omitzero fields accepted", err)
+	}
+	for _, raw := range []string{
+		`{"a":null,"m":null,"o":null,"p":null,"s":null}`,
+		`{"a":null,"m":null,"o":"","p":null,"s":null}`,
+		`{"a":null,"m":null,"p":null,"s":null,"z":null}`,
+	} {
+		if err := UnmarshalExact([]byte(raw), testMaxBytes, &doc); !errors.Is(err, ErrNotExact) {
+			t.Errorf("UnmarshalExact(%s) = %v, want ErrNotExact", raw, err)
+		}
+	}
+}
+
+func TestUnmarshalExactRefusesOtherEncodingsOfANumberDocument(t *testing.T) {
+	cases := []string{
+		`{"i":1,"f":1}`,
+		`{"f":1.0,"i":1}`,
+		`{"f":1e0,"i":1}`,
+		`{"f":1,"i":-0}`,
+		`{"f":1,"i":9007199254740992}`,
+		`{"f":1,"i":1,"i":1}`,
+		`{"f":1,"i":1}{}`,
+	}
+	for _, raw := range cases {
+		var doc numberDocument
+		if err := UnmarshalExact([]byte(raw), testMaxBytes, &doc); err == nil {
+			t.Errorf("UnmarshalExact(%s) = nil, want an error", raw)
+		}
+	}
+}
+
+func TestUnmarshalExactErrorsQuoteNoInput(t *testing.T) {
+	cases := map[string]string{
+		"unknown key":          `{"SECRETKEY":1,"f":1,"i":1}`,
+		"int8 overflow":        `{"f":1,"i":9007199254740991}`,
+		"string for a float64": `{"f":"SECRETVALUE","i":1}`,
+	}
+	for name, raw := range cases {
+		t.Run(name, func(t *testing.T) {
+			var doc struct {
+				F float64 `json:"f"`
+				I int8    `json:"i"`
+			}
+			err := UnmarshalExact([]byte(raw), testMaxBytes, &doc)
+			if !errors.Is(err, ErrNotExact) || strings.Contains(err.Error(), "SECRET") || strings.Contains(err.Error(), "9007") {
+				t.Fatalf("UnmarshalExact = %v, want ErrNotExact quoting no input", err)
+			}
+		})
+	}
+}
+
+type unencodable struct{}
+
+func (*unencodable) UnmarshalJSON([]byte) error { return nil }
+
+func (unencodable) MarshalJSON() ([]byte, error) { return nil, errors.New("unencodable") }
+
+func TestUnmarshalExactRefusesAValueMarshalCannotEncode(t *testing.T) {
+	var doc struct {
+		V unencodable `json:"v"`
+	}
+	if err := UnmarshalExact([]byte(`{"v":1}`), testMaxBytes, &doc); !errors.Is(err, ErrNotExact) {
+		t.Fatalf("UnmarshalExact = %v, want ErrNotExact", err)
+	}
+}
+
+func TestUnmarshalExactAcceptsEveryStringMarshalWrites(t *testing.T) {
+	var runes []rune
+	for r := rune(0); r < 0x80; r++ {
+		runes = append(runes, r)
+	}
+	want := kindDocument{Kind: string(append(runes, '\u2028', '\u2029', 'é', '😀'))}
+	raw, err := Marshal(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc kindDocument
+	if err := UnmarshalExact(raw, len(raw), &doc); err != nil || doc != want {
+		t.Fatalf("UnmarshalExact = %+v, %v", doc, err)
+	}
+}
+
+var encodedElements int
+
+type countedElement struct {
+	Kind string `json:"kind"`
+}
+
+func (e countedElement) MarshalJSON() ([]byte, error) {
+	encodedElements++
+	return Marshal(kindDocument(e))
+}
+
+func TestUnmarshalExactStopsEncodingOnceLongerThanRaw(t *testing.T) {
+	const elements = 100000
+	raw := []byte("[{}" + strings.Repeat(",{}", elements-1) + "]")
+	var doc []countedElement
+	encodedElements = 0
+	if err := UnmarshalExact(raw, testMaxBytes, &doc); !errors.Is(err, ErrNotExact) {
+		t.Fatalf("UnmarshalExact = %v, want ErrNotExact", err)
+	}
+	if encodedElements > elements/2 {
+		t.Fatalf("encoded %d of %d elements, want the encode to stop near len(raw)", encodedElements, elements)
+	}
+}
+
+func requireInvalidJSONError(t *testing.T, err error) {
+	t.Helper()
+	if err == nil || errors.Is(err, ErrNotExact) || errors.Is(err, ErrNotCanonical) || errors.Is(err, ErrTooLarge) {
+		t.Fatalf("UnmarshalExact = %v, want an invalid JSON error", err)
 	}
 }
 
