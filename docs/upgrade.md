@@ -362,11 +362,18 @@ So on a cluster of workers, keep this order:
 3. Relaunch each worker on the new release's image.
 4. Let the deadline pass only after the last relaunch, and after the last time
    you might roll back to the previous release.
+5. On a Trust Authority replica set, then stop certifying the previous worker
+   image with `c8s ta ha remove-node`
+   ([launch-configuration.md](launch-configuration.md#removing-a-worker-image)).
 
 To roll back after the deadline, first put the previous set, which the document
 still holds, back in force with `c8s allowlist components unretire <PREVIOUS>`,
-under the same `--url`, `--image-policy-file` and `--operator-key` flags, then
-relaunch the workers on the previous image.
+under the same `--url`, `--image-policy-file` and `--operator-key` flags. If you
+have removed the previous worker image (item 5), also certify it again with
+`c8s ta ha accept-node`, once for each worker document you will launch it with
+([launch-configuration.md](launch-configuration.md#admitting-a-worker-document)).
+Without that the workers and their pods get no certificate. Then relaunch the
+workers on the previous image.
 
 A new cluster takes its first set the same way, without `--retire`, before its
 first pod ([launch-configuration.md](launch-configuration.md#a-workers-control-plane)).

@@ -17,6 +17,9 @@ changes from the commit history between their tags.
   encoded and compressed byte counts, and `verify-policy` JSON output adds
   `entry_bytes`, `compressed_bytes` and `store_limit_bytes`
   ([docs/ta-ha.md](docs/ta-ha.md#prepare-a-reviewed-policy)).
+- `c8s ta ha remove-node` stops certifying a worker image on a Trust Authority
+  replica set, with every worker document it was admitted with
+  ([docs/launch-configuration.md](docs/launch-configuration.md#removing-a-worker-image)).
 
 ### Changed
 - The Trust Authority Kubernetes chain store gzip-compresses newly written
