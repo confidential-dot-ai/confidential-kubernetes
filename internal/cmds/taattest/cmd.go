@@ -49,6 +49,7 @@ type config struct {
 	clientBurst       int
 	relayPort         int
 	relayPeers        string
+	acmeChallengePort int
 
 	// Launch-driven inputs (node image): each file overrides its flag.
 	frontDoorModeFile   string
@@ -96,6 +97,7 @@ func NewCmd() *cobra.Command {
 	f.IntVar(&cfg.clientBurst, "client-burst", defaultClientBurst, "tunnel, route publication and chain requests a client address may make at once before --client-rate applies")
 	f.IntVar(&cfg.relayPort, "relay-port", 0, "port the relay listener answers other replicas on, on every pod address; a tunnel request for a session another replica issued is relayed to it. 0 turns relaying off")
 	f.StringVar(&cfg.relayPeers, "relay-peers", "", "HOST:PORT: a name that resolves to every replica's address, and the port their relay listeners answer on; required with --relay-port")
+	f.IntVar(&cfg.acmeChallengePort, "acme-challenge-port", 0, "loopback port of this pod's acme sidecar; replicas then answer the HTTP-01 challenges of each other's sidecars over the relay, in acme front-door mode only. 0 answers none; needs --relay-port")
 	f.StringVar(&cfg.frontDoorModeFile, "front-door-mode-file", "", "file holding the front-door mode, read at start instead of --front-door-mode")
 	f.StringVar(&cfg.acmeServingCertFile, "acme-serving-cert-file", "", "serving-leaf PEM nginx presents in acme front-door mode; used instead of --serving-cert-file when --front-door-mode-file reads acme")
 	bindRoutingFlags(f, &cfg.routing)
@@ -238,6 +240,9 @@ func run(ctx context.Context, cfg config) error {
 			Peers:   cfg.relayPeers,
 			Dial:    routing.ReplicaDialer(identity.Credential),
 			Timeout: cfg.routing.backendTimeout + cfg.tunnelIOTimeout,
+
+			ChallengePort: cfg.acmeChallengePort,
+			DialMember:    routing.MemberDialer(identity.Credential),
 		}
 	}
 	srv := NewServer(srvCfg)
@@ -279,6 +284,12 @@ func checkRelayFlags(cfg config) error {
 	}
 	if (cfg.relayPort == 0) != (cfg.relayPeers == "") {
 		return errors.New("--relay-port and --relay-peers go together: set both to relay, or neither")
+	}
+	if cfg.acmeChallengePort < 0 || cfg.acmeChallengePort > 65535 {
+		return fmt.Errorf("--acme-challenge-port must be between 0 and 65535, got %d", cfg.acmeChallengePort)
+	}
+	if cfg.acmeChallengePort != 0 && cfg.relayPort == 0 {
+		return errors.New("--acme-challenge-port needs --relay-port: replicas ask each other over the relay")
 	}
 	if cfg.relayPeers == "" {
 		return nil

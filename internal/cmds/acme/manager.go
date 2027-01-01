@@ -600,14 +600,16 @@ func (m *manager) reachableDomains(ctx context.Context) []string {
 }
 
 // probeDomain reports whether a request to name's public challenge path comes
-// back to this manager: it serves a one-off token and checks the answer.
+// back to this manager: it serves a one-off token and checks the answer. The
+// answer has a key authorization's form, the only one another replica passes
+// on (taattest's fetchKeyAuth).
 func (m *manager) probeDomain(ctx context.Context, name string) bool {
-	var raw [32]byte
+	var raw [64]byte
 	if _, err := rand.Read(raw[:]); err != nil {
 		return false
 	}
-	token := base64.RawURLEncoding.EncodeToString(raw[:])
-	proof := "c8s-public-probe." + token
+	token := base64.RawURLEncoding.EncodeToString(raw[:32])
+	proof := token + "." + base64.RawURLEncoding.EncodeToString(raw[32:])
 	m.mu.Lock()
 	m.tokens[token] = proof
 	m.mu.Unlock()

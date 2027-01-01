@@ -324,8 +324,14 @@ seconds. Connections and attested
 sessions do not migrate between routers; clients may need to re-attest.
 
 In `acme` mode, only the pod requesting a certificate holds its HTTP-01
-challenge tokens. If validation cannot reach the new pod before it is Ready,
-keep `Recreate` ([operator.md](operator.md#the-router)). To switch back to
+challenge tokens, and the other router pods ask it for one they lack
+([routes-evidence.md](routes-evidence.md#acme-challenges-between-replicas)). So
+validation may reach any router pod while the new one is not Ready, once both
+run a release that does this. Roll onto the first such release, and back to one
+before it, with `Recreate`: the new pod's own check before it orders and the
+CA's validation otherwise fail when they reach the old pod, the new pod gets no
+certificate and the roll stalls. With [NodePorts](#router-on-nodeports) port 80
+reaches only the new pod, so those rolls need no `Recreate`. To switch back to
 `Recreate`, omit the flag and apply the render with the same field manager so
 `spec.strategy.rollingUpdate` is removed as well.
 
@@ -372,11 +378,12 @@ WebPKI certificate alone does not prove it.
 
 Pass a new revision for each attempt: it changes the pod template, so the same
 images roll again. The ACME HTTP-01 port reaches only the revision's pods. The
-outgoing router therefore cannot complete a challenge during a roll. Each new
-pod requests a new certificate, which counts against the CA's duplicate
-certificate limit. NodePort traffic is source-NATed, so the router sees a node
-address, not the client's: its per-client rate and connection limits then
-apply to every client entering through that node together.
+outgoing router completes a challenge during a roll only where both releases
+answer each other's: the new pod then asks it for the token. Each new pod
+requests a new certificate, which counts against the CA's duplicate certificate
+limit. NodePort traffic is source-NATed, so the router sees a node address, not
+the client's: its per-client rate and connection limits then apply to every
+client entering through that node together.
 
 To adopt the mode from host ports:
 

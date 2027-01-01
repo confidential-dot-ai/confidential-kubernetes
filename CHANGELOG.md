@@ -17,6 +17,13 @@ changes from the commit history between their tags.
   encoded and compressed byte counts, and `verify-policy` JSON output adds
   `entry_bytes`, `compressed_bytes` and `store_limit_bytes`
   ([docs/ta-ha.md](docs/ta-ha.md#prepare-a-reviewed-policy)).
+- In `acme` mode a router pod answers a CA's HTTP-01 challenge for a token that
+  another router pod holds, so a rolling update can issue the new pod's
+  certificate while the old one serves
+  ([docs/routes-evidence.md](docs/routes-evidence.md#acme-challenges-between-replicas)).
+  The old pod has to run this release already: roll onto it with `Recreate`,
+  unless the router is on NodePorts
+  ([docs/launch-configuration.md](docs/launch-configuration.md#a-workers-control-plane)).
 
 ### Changed
 - The Trust Authority Kubernetes chain store gzip-compresses newly written

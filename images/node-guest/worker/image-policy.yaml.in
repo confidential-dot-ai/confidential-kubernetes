@@ -398,6 +398,7 @@ allowlist:
                 - "--publish-routes"
                 - "--relay-port=8803"
                 - "--relay-peers=c8s-router-relay.c8s-router.svc:8803"
+                - "--acme-challenge-port=8402"
             env:
               policy: match
               variables:

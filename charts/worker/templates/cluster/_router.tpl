@@ -174,6 +174,7 @@ securityContext:
   (printf "--reserved-paths=%s" (include "router.reservedPaths" .))
   "--publish-routes")
   (include "router.relayArgs" . | fromJsonArray)
+  (list (printf "--acme-challenge-port=%s" (include "router.acmeChallengePort" .)))
   | toJson -}}
 {{- end -}}
 

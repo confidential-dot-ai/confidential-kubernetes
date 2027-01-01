@@ -118,6 +118,11 @@ func TestRouterNginxProxyProtocol(t *testing.T) {
 		if resp := router.get(t, viaTrusted, 8081, header, "/.well-known/acme-challenge/trusted", ""); resp.status != http.StatusOK {
 			t.Errorf("HTTP-01 via 8081 = %d, %v, want 200 from the challenge port", resp.status, resp.err)
 		}
+		for _, token := range []string{"another-replicas", "sidecar-down"} {
+			if resp := router.get(t, viaTrusted, 8081, header, "/.well-known/acme-challenge/"+token, ""); resp.status != http.StatusOK || resp.body != "ta-attest" {
+				t.Errorf("HTTP-01 for %s = %d %q, %v, want 200 from ta-attest", token, resp.status, resp.body, resp.err)
+			}
+		}
 		if resp := router.get(t, viaTrusted, 8081, header, "/", ""); resp.status != http.StatusMovedPermanently {
 			t.Errorf("GET / via 8081 = %d, %v, want the 301 upgrade", resp.status, resp.err)
 		}
@@ -488,6 +493,18 @@ http {
             add_header X-Stub-Listener $connection;
             add_header X-Stub-Public $http_x_c8s_connection;
             return 204;
+        }
+        location = /.well-known/acme-challenge/another-replicas {
+            if ($server_port = 8402) {
+                return 404;
+            }
+            return 200 "ta-attest";
+        }
+        location = /.well-known/acme-challenge/sidecar-down {
+            if ($server_port = 8402) {
+                return 444;
+            }
+            return 200 "ta-attest";
         }
         location / {
             default_type text/plain;
