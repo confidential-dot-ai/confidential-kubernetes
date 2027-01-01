@@ -32,6 +32,22 @@ var serialNumberLimit = new(big.Int).Lsh(big.NewInt(1), 128)
 // operator machine without meaningfully extending a stolen-cert window.
 const LeafValiditySkew = 5 * time.Minute
 
+// MaxRouterLeafSpan is the maximum validity span (NotAfter - NotBefore) a
+// router mesh leaf may carry. Router leaves are short-lived so that every
+// router refreshes its leaf and picks up allowlist updates before the
+// allowlist-node-delay window elapses.
+//
+// X.509 UTCTime and GeneralizedTime encode timestamps at 1-second resolution
+// (sub-second fractions are truncated on DER marshaling). Issuers that set
+// NotBefore = now and NotAfter = now.Add(ttl) with ttl <= MaxRouterLeafSpan
+// always produce a parsed span <= MaxRouterLeafSpan, so any parsed span
+// strictly greater than MaxRouterLeafSpan is rejected.
+const MaxRouterLeafSpan = time.Minute
+
+// RouterLeafClockAllowance is the bounded clock-skew allowance granted to a
+// router leaf's NotBefore. It matches LeafValiditySkew (5 minutes).
+const RouterLeafClockAllowance = LeafValiditySkew
+
 // BodyAuthentication classifies what AuthenticateLeafBody proved about a
 // certificate's body fields. It is a named type rather than a bool because
 // the zero value — "nothing here authenticated it" — is the one a caller must
@@ -74,6 +90,33 @@ func CheckValidity(cert *x509.Certificate, now time.Time) error {
 	}
 	if now.After(cert.NotAfter) {
 		return fmt.Errorf("certificate expired at NotAfter %s", cert.NotAfter.Format(time.RFC3339))
+	}
+	return nil
+}
+
+// CheckRouterLeafValidity enforces the router mesh leaf validity bounds:
+//   - NotBefore may sit up to RouterLeafClockAllowance in now's future
+//   - NotAfter gets no allowance (an expired leaf is rejected)
+//   - the validity span NotAfter - NotBefore must be non-negative and at most
+//     MaxRouterLeafSpan (X.509 UTCTime/GeneralizedTime has 1-second resolution,
+//     so an issuer stamping now..now+MaxRouterLeafSpan produces an exact
+//     MaxRouterLeafSpan difference after DER round-trip).
+func CheckRouterLeafValidity(leaf *x509.Certificate, now time.Time) error {
+	if leaf.NotBefore.After(now.Add(RouterLeafClockAllowance)) {
+		return fmt.Errorf("router leaf is not yet valid: NotBefore %s is beyond the %s clock-skew allowance",
+			leaf.NotBefore.Format(time.RFC3339), RouterLeafClockAllowance)
+	}
+	if now.After(leaf.NotAfter) {
+		return fmt.Errorf("router leaf expired at NotAfter %s", leaf.NotAfter.Format(time.RFC3339))
+	}
+	span := leaf.NotAfter.Sub(leaf.NotBefore)
+	if span < 0 {
+		return fmt.Errorf("router leaf has invalid validity window: NotAfter %s precedes NotBefore %s",
+			leaf.NotAfter.Format(time.RFC3339), leaf.NotBefore.Format(time.RFC3339))
+	}
+	if span > MaxRouterLeafSpan {
+		return fmt.Errorf("router leaf validity span %s exceeds maximum %s (NotBefore %s, NotAfter %s)",
+			span, MaxRouterLeafSpan, leaf.NotBefore.Format(time.RFC3339), leaf.NotAfter.Format(time.RFC3339))
 	}
 	return nil
 }

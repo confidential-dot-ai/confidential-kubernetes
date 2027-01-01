@@ -260,3 +260,62 @@ func TestAuthenticateLeafBodyCASigned(t *testing.T) {
 		t.Fatal("validity must be enforced on CA-issued leaves too")
 	}
 }
+
+func TestCheckRouterLeafValidity(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	mk := func(nb, na time.Time) *x509.Certificate {
+		return &x509.Certificate{NotBefore: nb, NotAfter: na}
+	}
+
+	t.Run("valid 1-minute leaf accepted", func(t *testing.T) {
+		if err := CheckRouterLeafValidity(mk(now, now.Add(time.Minute)), now); err != nil {
+			t.Fatalf("CheckRouterLeafValidity: %v", err)
+		}
+	})
+
+	t.Run("DER round-trip with sub-second now produces exact 1-minute span", func(t *testing.T) {
+		subSecNow := time.Date(2026, 6, 1, 12, 0, 0, 750_000_000, time.UTC)
+		key := genKey(t)
+		leaf := mintLeaf(t, &key.PublicKey, key, subSecNow, subSecNow.Add(MaxRouterLeafSpan))
+		if err := CheckRouterLeafValidity(leaf, subSecNow); err != nil {
+			t.Fatalf("CheckRouterLeafValidity after DER round-trip: %v", err)
+		}
+	})
+
+	t.Run("61s span rejected", func(t *testing.T) {
+		err := CheckRouterLeafValidity(mk(now, now.Add(61*time.Second)), now)
+		if err == nil || !strings.Contains(err.Error(), "validity span") {
+			t.Fatalf("want validity span rejection, got %v", err)
+		}
+	})
+
+	t.Run("expired leaf rejected", func(t *testing.T) {
+		err := CheckRouterLeafValidity(mk(now.Add(-2*time.Minute), now.Add(-time.Minute)), now)
+		if err == nil || !strings.Contains(err.Error(), "expired") {
+			t.Fatalf("want expired rejection, got %v", err)
+		}
+	})
+
+	t.Run("NotBefore at +4m59s accepted", func(t *testing.T) {
+		nb := now.Add(4*time.Minute + 59*time.Second)
+		if err := CheckRouterLeafValidity(mk(nb, nb.Add(time.Minute)), now); err != nil {
+			t.Fatalf("NotBefore at +4m59s must pass: %v", err)
+		}
+	})
+
+	t.Run("NotBefore at +5m01s rejected", func(t *testing.T) {
+		nb := now.Add(5*time.Minute + time.Second)
+		err := CheckRouterLeafValidity(mk(nb, nb.Add(time.Minute)), now)
+		if err == nil || !strings.Contains(err.Error(), "not yet valid") {
+			t.Fatalf("want NotBefore rejection, got %v", err)
+		}
+	})
+
+	t.Run("NotAfter before NotBefore rejected", func(t *testing.T) {
+		nb := now.Add(2 * time.Minute)
+		err := CheckRouterLeafValidity(mk(nb, now.Add(time.Minute)), now)
+		if err == nil || !strings.Contains(err.Error(), "precedes NotBefore") {
+			t.Fatalf("want negative span rejection, got %v", err)
+		}
+	})
+}
