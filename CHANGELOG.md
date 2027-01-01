@@ -29,6 +29,11 @@ changes from the commit history between their tags.
   not roll back all replicas after an `entry.gz` ConfigMap has been written
   ([docs/ta-ha.md](docs/ta-ha.md#deployment-and-upgrades)).
 
+### Fixed
+- `c8s ta config new` writes `ta-config.yaml` and `ta-pin.json` into the
+  `--out` directory it creates when that path runs through a symlink and
+  then `..`.
+
 ## [0.145.0] - 2026-12-27
 
 ### Added
