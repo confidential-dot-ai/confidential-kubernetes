@@ -1,10 +1,12 @@
 package bootstrap
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"os"
@@ -68,16 +70,21 @@ registry_mirrors:
     endpoint: https://mirror.example:5000
 `
 
-// A case with signature_valid is signed over the vector's own preimage, any other over a changed one.
+// Each case runs with a signature over the vector's preimage as signature_valid says, then with a
+// bad signature, which must be refused before anything is parsed.
 func TestVerifyMatchesSpecVectors(t *testing.T) {
 	key := newOperatorKey(t)
 	for _, vc := range readSpecVectors(t) {
 		t.Run(vc.Name, func(t *testing.T) {
-			anchor, signed := vc.Input.Anchor, vc.Expected.Preimage
-			if !vc.Input.SignatureValid {
-				signed = append([]byte("changed "), signed...)
+			anchor, raw := vc.Input.Anchor, []byte(vc.Input.RawYAML)
+			preimage := signedMessage(anchor.ClusterID, anchor.Role, raw)
+			digest := sha256.Sum256(preimage)
+			if !bytes.Equal(preimage, vc.Expected.Preimage) || hex.EncodeToString(digest[:]) != vc.Expected.SHA256 {
+				t.Fatal("signed message differs from the vector's preimage")
 			}
-			decodedClusterID, err := verifyAs(t, anchor.Role, anchor.ClusterID, []byte(vc.Input.RawYAML), sign(t, key, signed), key)
+			badSignature := sign(t, key, append([]byte("changed "), preimage...))
+			signature := map[bool][]byte{true: sign(t, key, vc.Expected.Preimage), false: badSignature}[vc.Input.SignatureValid]
+			decodedClusterID, err := verifyAs(t, anchor.Role, anchor.ClusterID, raw, signature, key)
 			if accepted := err == nil; accepted != vc.Expected.Accepted {
 				t.Fatalf("accepted = %v, want %v (err %v)", accepted, vc.Expected.Accepted, err)
 			}
@@ -86,6 +93,9 @@ func TestVerifyMatchesSpecVectors(t *testing.T) {
 			}
 			if !vc.Expected.Accepted && !matchesErrorClass(t, err, vc.Expected.Error) {
 				t.Errorf("err = %v, want class %q", err, vc.Expected.Error)
+			}
+			if _, err := verifyAs(t, anchor.Role, anchor.ClusterID, raw, badSignature, key); !errors.Is(err, ErrSignature) {
+				t.Errorf("bad signature: err = %v, want ErrSignature", err)
 			}
 		})
 	}
@@ -109,20 +119,31 @@ func TestVerifyDecodesRoleFields(t *testing.T) {
 func TestVerifyRefusesSignatures(t *testing.T) {
 	key, other := newOperatorKey(t), newOperatorKey(t)
 	p384 := newKey(t, elliptic.P384())
-	valid := string(signBootstrap(t, key, testClusterID, roleTA, testTA))
+	valid := paddedSignatureWithPlusOrSlash(t, key)
+	der, err := base64.StdEncoding.DecodeString(valid)
+	if err != nil {
+		t.Fatal(err)
+	}
 	keys := []*ecdsa.PublicKey{&key.PublicKey}
 	for name, c := range map[string]struct {
 		keys []*ecdsa.PublicKey
 		sig  string
 	}{
-		"trailing LF":   {keys, valid + "\n"},
-		"empty":         {keys, ""},
-		"other key":     {keys, string(signBootstrap(t, other, testClusterID, roleTA, testTA))},
-		"worker scope":  {keys, string(signBootstrap(t, key, testClusterID, roleWorker, testTA))},
-		"other cluster": {keys, string(signBootstrap(t, key, "other", roleTA, testTA))},
-		"no keys":       {nil, valid},
-		"nil key":       {[]*ecdsa.PublicKey{&key.PublicKey, nil}, valid},
-		"P-384 key":     {[]*ecdsa.PublicKey{&p384.PublicKey}, string(signBootstrap(t, p384, testClusterID, roleTA, testTA))},
+		"trailing LF":      {keys, valid + "\n"},
+		"trailing CRLF":    {keys, valid + "\r\n"},
+		"inner LF":         {keys, valid[:8] + "\n" + valid[8:]},
+		"leading space":    {keys, " " + valid},
+		"unpadded":         {keys, strings.TrimRight(valid, "=")},
+		"base64url":        {keys, base64.URLEncoding.EncodeToString(der)},
+		"raw DER":          {keys, string(der)},
+		"DER and one byte": {keys, base64.StdEncoding.EncodeToString(append(der, 0))},
+		"empty":            {keys, ""},
+		"other key":        {keys, string(signBootstrap(t, other, testClusterID, roleTA, testTA))},
+		"worker scope":     {keys, string(signBootstrap(t, key, testClusterID, roleWorker, testTA))},
+		"other cluster":    {keys, string(signBootstrap(t, key, "other", roleTA, testTA))},
+		"no keys":          {nil, valid},
+		"nil key":          {[]*ecdsa.PublicKey{&key.PublicKey, nil}, valid},
+		"P-384 key":        {[]*ecdsa.PublicKey{&p384.PublicKey}, string(signBootstrap(t, p384, testClusterID, roleTA, testTA))},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := VerifyTA(testClusterID, c.keys, []byte(testTA), []byte(c.sig))
@@ -149,9 +170,24 @@ func TestVerifyRefusesSignedDocumentsOfAnotherShape(t *testing.T) {
 	documents := map[string]string{
 		"TA unknown field":         testTA + "replicas: 3\n",
 		"TA other schema":          strings.Replace(testTA, "c8s-bootstrap/v1", "c8s-bootstrap/v2", 1),
-		"TA missing schema":        strings.TrimPrefix(testTA, "schema: c8s-bootstrap/v1\n"),
+		"TA missing schema":        withoutLine(testTA, "schema:"),
+		"TA two documents":         testTA + "---\n" + testTA,
+		"TA alias":                 strings.Replace(testTA, "input_configmap: demo", "input_configmap: &a demo\nkms_url: *a", 1),
+		"TA header only":           "schema: c8s-bootstrap/v1\ncluster_id: demo\nrole: ta\n",
+		"TA empty node_cidrs":      strings.Replace(testTA, `["192.0.2.0/24"]`, "[]", 1),
 		"TA node overlaps service": strings.Replace(testTA, `["192.0.2.0/24"]`, `["203.0.113.128/25"]`, 1),
 		"TA v4-mapped node":        strings.Replace(testTA, `["192.0.2.0/24"]`, `["::ffff:203.0.113.0/120"]`, 1),
+		"worker header only":       "schema: c8s-bootstrap/v1\ncluster_id: demo\nrole: worker\n",
+		"worker nested unknown":    strings.Replace(testWorker, "kubernetes:\n", "kubernetes:\n  token: x\n", 1),
+		"TA empty endpoint":        strings.Replace(testTA, `["r0.example:8443"]`, `[""]`, 1),
+		"worker mirror endpoint":   withoutLine(testWorker, "endpoint:"),
+		"worker mirror registry":   strings.Replace(testWorker, "- registry: docker.io\n    endpoint:", "- endpoint:", 1),
+	}
+	for _, field := range []string{"ha_endpoints", "node_cidrs", "pod_cidr", "service_cidr", "input_configmap"} {
+		documents["TA missing "+field] = withoutLine(testTA, field+":")
+	}
+	for _, field := range []string{"ta_address", "api_server", "ca_certificate", "pod_cidr", "service_cidr", "cluster_dns"} {
+		documents["worker missing "+field] = withoutLine(testWorker, field+":")
 	}
 	for name, raw := range documents {
 		t.Run(name, func(t *testing.T) {
@@ -258,4 +294,25 @@ func sign(t *testing.T, key *ecdsa.PrivateKey, message []byte) []byte {
 		t.Fatal(err)
 	}
 	return []byte(sig)
+}
+
+// paddedSignatureWithPlusOrSlash signs testTA until the encoding differs from its unpadded and base64url forms.
+func paddedSignatureWithPlusOrSlash(t *testing.T, key *ecdsa.PrivateKey) string {
+	t.Helper()
+	for {
+		sig := string(signBootstrap(t, key, testClusterID, roleTA, testTA))
+		if strings.HasSuffix(sig, "=") && strings.ContainsAny(sig, "+/") {
+			return sig
+		}
+	}
+}
+
+func withoutLine(doc, prefix string) string {
+	var kept []string
+	for _, line := range strings.SplitAfter(doc, "\n") {
+		if !strings.HasPrefix(strings.TrimLeft(line, " "), prefix) {
+			kept = append(kept, line)
+		}
+	}
+	return strings.Join(kept, "")
 }
