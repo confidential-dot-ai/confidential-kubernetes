@@ -29,7 +29,8 @@ file's before its first nodes entry) plus each --worker-image entry bound to the
 digest of --worker-document. The document must pin an entry of this chain
 (ta.chain) and an accepted Trust Authority build (ta.measurements). The command prints
 the facts every worker launched with the document joins with, and writes only
-once you confirm them on standard input.`,
+once you confirm them on standard input. If the chain already certifies the
+workers launched with the document, it says so and writes nothing.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			document, err := os.ReadFile(documentPath)
@@ -51,6 +52,10 @@ once you confirm them on standard input.`,
 			a, err := admitOnChain(w.chain, state, document, image)
 			if err != nil {
 				return err
+			}
+			if a.InForce() {
+				fmt.Fprintf(cmd.OutOrStdout(), "already certified at head %d (%s): nothing written\n", state.Head.Seq, state.Head.Hash)
+				return nil
 			}
 			if err := a.Report(cmd.ErrOrStderr()); err != nil {
 				return err

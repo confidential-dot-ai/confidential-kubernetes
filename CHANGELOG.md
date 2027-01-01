@@ -29,6 +29,13 @@ changes from the commit history between their tags.
   not roll back all replicas after an `entry.gz` ConfigMap has been written
   ([docs/ta-ha.md](docs/ta-ha.md#deployment-and-upgrades)).
 
+### Fixed
+- `c8s ta ha accept-node` admits a new worker image launched with a worker
+  document the chain already certifies, as after an upgrade that leaves the
+  document unchanged. Before, it refused, since both entries got the same name.
+  Run again for the same image and document, it now succeeds and writes nothing
+  ([docs/launch-configuration.md](docs/launch-configuration.md#admitting-a-worker-document)).
+
 ## [0.145.0] - 2026-12-27
 
 ### Added

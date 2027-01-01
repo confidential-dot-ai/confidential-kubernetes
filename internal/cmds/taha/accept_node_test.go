@@ -9,8 +9,14 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"gopkg.in/yaml.v3"
 
@@ -18,6 +24,7 @@ import (
 	"github.com/confidential-dot-ai/attestation-go/refvalues"
 	"github.com/confidential-dot-ai/attestation-go/remote"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/cmdsutil"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/taconn"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/worker"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/taconfig"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil/certtest"
@@ -155,6 +162,43 @@ func TestAcceptNodeExtendsTheSetTheChainCertifies(t *testing.T) {
 	}
 	if set, _ := refvalues.Parse(b.Nodes); len(set.Images) != 3 {
 		t.Fatalf("second admission = %d images, want the entry's two and one more", len(set.Images))
+	}
+}
+
+// The command run again, as for a second group of workers with the same
+// document, succeeds, asks nothing and writes nothing.
+func TestAcceptNodeTwiceWritesOneEntry(t *testing.T) {
+	f := newNodeFixture(t)
+	replica := &racedReplica{entries: []cdschain.Entry{f.chain.Genesis}}
+	srv := httptest.NewServer(replica)
+	defer srv.Close()
+	dir := t.TempDir()
+	documentPath, imagePath := filepath.Join(dir, "worker.yaml"), filepath.Join(dir, "worker-image.json")
+	if err := errors.Join(os.WriteFile(documentPath, marshal(t, f.doc), 0o600), os.WriteFile(imagePath, f.image, 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	o := &options{Options: taconn.Options{URL: srv.URL, Insecure: true, OperatorKey: writeOperatorKey(t, f.key), Timeout: 5 * time.Second}, stateDir: t.TempDir()}
+	accept := func(answer string) (stdout, stderr string) {
+		t.Helper()
+		cmd := newAcceptNodeCmd(o)
+		cmd.SetArgs([]string{"--worker-document", documentPath, "--worker-image", imagePath})
+		var out, errOut strings.Builder
+		cmd.SetIn(strings.NewReader(answer))
+		cmd.SetOut(&out)
+		cmd.SetErr(&errOut)
+		if err := cmd.Execute(); err != nil {
+			t.Fatal(err)
+		}
+		return out.String(), errOut.String()
+	}
+	accept("y\n")
+	written := replica.head()
+	stdout, stderr := accept("")
+	if want := fmt.Sprintf("already certified at head 1 (%s): nothing written\n", written.Hash); stdout != want || stderr != "" {
+		t.Errorf("the second run printed %q and %q, want %q and nothing to confirm", stdout, stderr, want)
+	}
+	if head := replica.head(); written.Seq != 1 || head != written {
+		t.Errorf("the head went from %+v to %+v, want entry 1 and no other", written, head)
 	}
 }
 

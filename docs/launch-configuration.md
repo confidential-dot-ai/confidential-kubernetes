@@ -119,19 +119,23 @@ The entry certifies, under `schema_version` `"2"`, every node image the chain
 certifies now (the TA configuration's `nodes` before the first `nodes`
 entry), unchanged, followed by each `--worker-image` entry with
 `launch_file_digest` set to the document's digest (SHA-256 on SEV-SNP, SHA-384
-on TDX) and the digest's first 12 hex digits appended to its name.
+on TDX) and the digest's first 12 hex digits appended to its name. An entry the
+set already holds, by what it certifies and not by its name, is not added again.
+A new worker image launched with a document already in the set is added beside
+the old one, with `-2` or the next free number at the end of its name.
 
 Nothing is written if a check fails: the document breaks the rules above,
-pins another chain or a Trust Authority build the chain does not accept, the set in force
-already admits the worker image with this document, or an entry would bind no
-launch. Otherwise the command prints, to standard error, the API server, the
+pins another chain or a Trust Authority build the chain does not accept, or an entry would
+bind no launch. If the set in force already admits the worker image with this
+document, the command says `already certified`, exits 0 and writes nothing
+either. Otherwise the command prints, to standard error, the API server, the
 CA's subject and SHA-256 fingerprint, the pod and Service ranges, the cluster
 DNS address, the Trust Authority address and chain entry, the router's TLS SAN,
 hostnames and PROXY protocol peers, the NVIDIA GPU policy, and the name of every
 node image it would certify. It writes only
 once you confirm them on standard input: any answer but `y` or `yes` (in any
-case), or none, writes nothing. Workers launched with the same document need
-no new entry; a changed document, such as one naming a new CA, is admitted
+case), or none, writes nothing. Workers launched with the same image and document
+need no new entry; a changed document, such as one naming a new CA, is admitted
 beside the old one.
 
 A standalone Trust Authority certifies the node images its configuration's `nodes` names: add

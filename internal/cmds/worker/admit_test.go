@@ -11,6 +11,8 @@ import (
 	"encoding/pem"
 	"errors"
 	"io"
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 
@@ -224,14 +226,6 @@ func TestAdmitRefusesWhatTheCustomerCannotAdmit(t *testing.T) {
 			pin.Anchor = []byte(publicKeyPEM(t))
 			f.in.Nodes = formatPins(t, teetypes.FamilyTDX, pin)
 		}, "--worker-image pins a sev-snp image and --nodes tdx ones"},
-		{"a set in force admitting this document", func(t *testing.T, f *admitFixture) {
-			f.in.Nodes = admitted(t, *f, f.document).Nodes
-		}, "--nodes already holds an entry named"},
-		{"a set in force admitting this document under another name", func(t *testing.T, f *admitFixture) {
-			held, _ := refvalues.Parse(admitted(t, *f, f.document).Nodes)
-			held.Images[len(held.Images)-1].Name = "renamed"
-			f.in.Nodes = formatPins(t, held.Family, held.Images...)
-		}, "--nodes already admits the worker image with this document"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newAdmitFixture(t, teetypes.FamilySNP)
@@ -286,6 +280,54 @@ func TestAdmitKeepsTheEntriesInForce(t *testing.T) {
 	const server, workerUnderEachDocument = 1, 2
 	if len(missing) != 0 || len(extra) != 1 || len(after.Images) != server+workerUnderEachDocument {
 		t.Fatalf("admitting a second document dropped %d entries and added %d to %d, want none dropped and one added", len(missing), len(extra), len(after.Images))
+	}
+}
+
+// The set in force counts by what it admits, whatever its entries are named.
+func TestAdmitAddsNothingToASetThatAdmitsTheDocument(t *testing.T) {
+	for _, name := range []string{"", "renamed"} {
+		f := newAdmitFixture(t, teetypes.FamilyTDX)
+		first := admitted(t, f, f.document)
+		held, _ := refvalues.Parse(first.Nodes)
+		if name != "" {
+			held.Images[len(held.Images)-1].Name = name
+		}
+		f.in.Nodes = formatPins(t, held.Family, held.Images...)
+		again := admitted(t, f, f.document)
+		if first.InForce() || !again.InForce() || !bytes.Equal(again.Nodes, f.in.Nodes) {
+			t.Errorf("name %q: InForce is %v then %v, and the set went from\n%s\nto\n%s", name, first.InForce(), again.InForce(), f.in.Nodes, again.Nodes)
+		}
+	}
+}
+
+// A new worker image launched with an admitted document, as after an upgrade
+// that leaves the document as it was, is admitted beside the old image. Here
+// the two differ only in a register, which a TDX image's digest leaves out.
+func TestAdmitAddsAnotherImageWithAnAdmittedDocument(t *testing.T) {
+	f := newAdmitFixture(t, teetypes.FamilyTDX)
+	name := "worker-" + hex.EncodeToString(independentDigest(f.family, f.document)[:6])
+	old, _ := refvalues.Parse(f.in.WorkerImage)
+	wantNames := []string{"server", name}
+	f.in.Nodes = admitted(t, f, f.document).Nodes
+	for i, next := range []string{name + "-2", name + "-3"} {
+		upgraded := old.Images[0]
+		upgraded.Registers = maps.Clone(upgraded.Registers)
+		upgraded.Registers[2] = bytes.Repeat([]byte{byte(0xa0 + i)}, len(upgraded.Registers[2]))
+		// The image in force is passed too, and is not added again.
+		held := old.Images[0]
+		held.Name = "held"
+		f.in.WorkerImage = formatPins(t, f.family, held, upgraded)
+		a := admitted(t, f, f.document)
+		f.in.Nodes = a.Nodes
+		wantNames = append(wantNames, next)
+		set, _ := refvalues.Parse(a.Nodes)
+		var names []string
+		for _, pin := range set.Images {
+			names = append(names, pin.Name)
+		}
+		if last := set.Images[len(set.Images)-1]; !slices.Equal(names, wantNames) || !bytes.Equal(last.Registers[2], upgraded.Registers[2]) {
+			t.Fatalf("the set holds %v, want %v, the last with the new image's register", names, wantNames)
+		}
 	}
 }
 
