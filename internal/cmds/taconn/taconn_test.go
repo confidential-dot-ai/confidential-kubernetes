@@ -20,11 +20,13 @@ import (
 	"github.com/confidential-dot-ai/attestation-go/attestation/teetypes"
 	"github.com/confidential-dot-ai/attestation-go/refvalues"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/localverify"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/routerdiscovery"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/testutil/certtest"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/armtls"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/certutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/operatorauth"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/taidentity"
 )
 
 func TestValidateRequiresURL(t *testing.T) {
@@ -75,6 +77,49 @@ func TestHTTPClientFallsBackToARMTLS(t *testing.T) {
 	}
 	if hc.Timeout != time.Second {
 		t.Fatalf("Timeout = %s, want the --timeout value", hc.Timeout)
+	}
+}
+
+func TestFallbackAcceptsTDXPinWithUntouchedRTMR3(t *testing.T) {
+	digest := strings.Repeat("ab", 48)
+	policy := `{"schema_version":"3","tee":"tdx","measurements":[{"name":"ta","mrtd":"` + digest +
+		`","rtmr":[null,"` + digest + `","` + digest + `",""],"launch_file":"schemaVersion: c8s-ta/v1\n","launch_file_field":"init_data"}]}`
+	path := filepath.Join(t.TempDir(), "pin.json")
+	if err := os.WriteFile(path, []byte(policy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	o := Options{URL: "https://" + closedAddr(t), MeasurementsConfig: path, Timeout: time.Second}
+	client, err := o.HTTPClient(t.Context())
+	if err != nil || client.Timeout != o.Timeout {
+		t.Fatalf("fallback client %v, error %v", client, err)
+	}
+}
+
+// The fallback reaches Trust Authority itself, so a command that also takes a
+// router's pins holds it to the same pin a direct command does: an image
+// alone, or a flat digest, would admit any Trust Authority VM of that build.
+func TestHTTPClientFallbackRequiresALaunchBoundPin(t *testing.T) {
+	unbound := filepath.Join(t.TempDir(), "unbound.json")
+	document := `{"schema_version":"1","tee":"sev-snp","measurements":[{"name":"ta","measurement":"` + testutil.TestMeasurement + `"}]}`
+	if err := os.WriteFile(unbound, []byte(document), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, o := range map[string]Options{
+		"image only":  {MeasurementsConfig: unbound},
+		"flat digest": {Measurements: []string{strings.Repeat("ab", 48)}},
+		"digest file": {MeasurementsFile: writeMeasurementsFile(t, strings.Repeat("cd", 48))},
+	} {
+		t.Run(name, func(t *testing.T) {
+			o.URL = "https://" + closedAddr(t)
+			o.Timeout = time.Second
+			if err := o.CheckEndpoint(); err != nil {
+				t.Fatalf("a router's pins were refused before the target was probed: %v", err)
+			}
+			_, err := o.HTTPClient(context.Background())
+			if !errors.Is(err, taidentity.ErrPinUnbound) || !errors.Is(err, routerdiscovery.ErrNoDiscovery) {
+				t.Fatalf("err = %v, want the unbound-pin refusal naming the missing discovery document", err)
+			}
+		})
 	}
 }
 
