@@ -103,10 +103,10 @@ func clearOutputs(rootDir string) error {
 func requireWorkerImage(rootDir string) error {
 	info, err := os.Stat(filepath.Join(rootDir, workerImageMarker))
 	if err != nil {
-		return fmt.Errorf("worker stage runs only on a worker image: %w", err)
+		return fmt.Errorf("this command runs only on a worker image: %w", err)
 	}
 	if !info.Mode().IsRegular() {
-		return fmt.Errorf("worker stage runs only on a worker image: %s is not a regular file", workerImageMarker)
+		return fmt.Errorf("this command runs only on a worker image: %s is not a regular file", workerImageMarker)
 	}
 	return nil
 }

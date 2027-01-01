@@ -17,6 +17,8 @@ changes from the commit history between their tags.
   encoded and compressed byte counts, and `verify-policy` JSON output adds
   `entry_bytes`, `compressed_bytes` and `store_limit_bytes`
   ([docs/ta-ha.md](docs/ta-ha.md#prepare-a-reviewed-policy)).
+- `c8s worker gpu-ready` keeps the `GPUReady` condition of a worker's node:
+  whether one of its NVIDIA GPUs needs a reset or a reboot, or hangs the driver.
 
 ### Changed
 - The Trust Authority Kubernetes chain store gzip-compresses newly written
