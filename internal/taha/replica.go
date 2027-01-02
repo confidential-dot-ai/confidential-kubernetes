@@ -74,6 +74,9 @@ type Config struct {
 	// Anchor is the measured Trust Authority anchor; set, the replica holds
 	// version 2 chains under it.
 	Anchor *Anchor
+	// SelfCheckBuild reports whether this replica's own attestation matches
+	// a version 2 accepted build.
+	SelfCheckBuild func(ctx context.Context, build cdschain.TABuild) (bool, error)
 }
 
 // Errors a write or a read maps to its HTTP status.
