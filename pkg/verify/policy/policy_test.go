@@ -1,7 +1,11 @@
 package policy
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 
@@ -134,5 +138,163 @@ func TestParseErrorNamesFieldNotValue(t *testing.T) {
 	_, err := Parse([]byte(strings.Replace(validPolicy, `"id":"ops","keys":[`+testKey+`]`, `"identities":[{"url":"`+secret+`"}]`, 1)))
 	if err == nil || !strings.Contains(err.Error(), "checks.operator: identities: [0]: invalid") || strings.Contains(err.Error(), "secret") {
 		t.Fatalf("error %q does not name only the field", err)
+	}
+}
+
+// Spec vector digest at attestation-spec 0c56475593261e5c5c97decb8aa2ac47d0c2f415; bump by copying
+// test-vectors/verdict-schemas.json from a newer commit, then update its SHA-256 and the case count.
+const (
+	verdictSchemasSHA256 = "191519893d27ec8e200e433de9bfa655d89f247dd806165cfc33bede273a0c70"
+	policySchemaCases    = 60
+)
+
+type schemaCase struct {
+	Name     string          `json:"name"`
+	Schema   string          `json:"schema"`
+	Input    json.RawMessage `json:"input"`
+	Expected bool            `json:"expected"`
+}
+
+func readSchemaCases(t *testing.T) []schemaCase {
+	t.Helper()
+	raw, err := os.ReadFile("testdata/verdict-schemas.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum := sha256.Sum256(raw); hex.EncodeToString(sum[:]) != verdictSchemasSHA256 {
+		t.Fatal("verdict-schemas.json: digest differs from the pin")
+	}
+	var file struct {
+		Cases []schemaCase `json:"cases"`
+	}
+	if err := json.Unmarshal(raw, &file); err != nil {
+		t.Fatal("verdict-schemas.json: does not decode")
+	}
+	return file.Cases
+}
+
+func TestParseSchemaVectors(t *testing.T) {
+	ran := 0
+	for _, c := range readSchemaCases(t) {
+		if c.Schema != "verify-policy.schema.json" {
+			continue
+		}
+		ran++
+		if _, err := Parse(c.Input); (err == nil) != c.Expected {
+			t.Errorf("%s: accepted is %t, want %t", c.Name, err == nil, c.Expected)
+		}
+	}
+	if ran != policySchemaCases {
+		t.Fatalf("ran %d policy schema cases, want %d", ran, policySchemaCases)
+	}
+}
+
+const (
+	omitted   = `{"mode":"omit"}`
+	sha       = `"sha256:` + "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" + `"`
+	h384      = `"` + "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" + `"`
+	channel   = `"mode":"signed_channel","semver_range":"^1.2.0","sigstore_workflow":"https://github.com/o/r/.github/workflows/r.yml","url_prefix":"https://r.example/"`
+	inlineTDX = `{"mrtd":` + h384 + `,"rtmr1":` + h384 + `,"rtmr2":` + h384 + `}`
+	setBoot   = `{"mode":"set","refs":[{"sha256":` + sha + `,"url":"https://r.example/b"},{"name":"boot-ta","snp":{"measurements":[` + h384 + `]},"tdx":` + inlineTDX + `}]}`
+	setC8s    = `{"mode":"set","refs":[{"sha256":` + sha + `},{"component_set_sha256":` + sha + `,"ta_rootfs":` + sha + `,"worker_rootfs":` + sha + `}]}`
+	setAllow  = `{"history":"active","mode":"set","refs":[{"sha256":` + sha + `}]}`
+)
+
+var releasePolicy = policyWith(setBoot, setC8s, setAllow, keysOp)
+
+func policyWith(boot, cluster, workload, operator string) string {
+	return `{"checks":{"boot":` + boot + `,"cluster":` + cluster + `,"operator":` + operator + `,"policy":` + workload + `,"tee":` + testTEE + `},"schema":"c8s.verify-policy/v1"}`
+}
+
+func TestParseReleaseChecks(t *testing.T) {
+	p, err := Parse([]byte(releasePolicy))
+	if err != nil {
+		t.Fatal(err)
+	}
+	boot, _ := p.Boot.(BootSet)
+	cluster, _ := p.Cluster.(ClusterSet)
+	workload, _ := p.Workload.(WorkloadSet)
+	if len(boot.Manifests) != 1 || len(boot.Inline) != 1 || len(cluster.Manifests) != 1 || len(cluster.Inline) != 1 || workload.History != HistoryActive {
+		t.Error("set refs or history differ from the document")
+	}
+}
+
+func TestParseInlineBootWithOnePlatform(t *testing.T) {
+	for name, dropped := range map[string]string{
+		"tdx only": `,"snp":{"measurements":[` + h384 + `]}`,
+		"snp only": `,"tdx":` + inlineTDX,
+	} {
+		p, err := Parse([]byte(strings.Replace(releasePolicy, dropped, "", 1)))
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if pin := p.Boot.(BootSet).Inline[0]; (pin.TDX == nil) == (pin.SNP == nil) {
+			t.Errorf("%s: want exactly one platform pinned", name)
+		}
+	}
+}
+
+func TestParseWorkloadHistoryDefaultsToStrict(t *testing.T) {
+	for mode, workload := range map[string]string{
+		"operator":       `{"mode":"operator"}`,
+		"set":            `{"mode":"set","refs":[{"sha256":` + sha + `}]}`,
+		"signed_channel": `{"channel":"stable","product":"p",` + channel + `}`,
+	} {
+		p, err := Parse([]byte(policyWith(omitted, omitted, workload, keysOp)))
+		if err != nil || historyOf(p.Workload) != HistoryStrict {
+			t.Errorf("%s: an absent history is not strict: %v", mode, err)
+		}
+	}
+}
+
+func historyOf(w WorkloadCheck) History {
+	switch w := w.(type) {
+	case WorkloadDelegated:
+		return w.History
+	case WorkloadSet:
+		return w.History
+	case WorkloadChannel:
+		return w.History
+	}
+	return ""
+}
+
+func TestParseRefusesReleaseEdits(t *testing.T) {
+	tests := []struct{ name, old, new string }{
+		{"null boot refs", setBoot, `{"mode":"set","refs":null}`},
+		{"null refs element", `"refs":[{"sha256":` + sha + `}]}`, `"refs":[null]}`},
+		{"null inline tdx", `"tdx":` + inlineTDX, `"tdx":null`},
+		{"null inline snp", `"snp":{"measurements":[` + h384 + `]},`, `"snp":null,`},
+		{"null measurements", `"measurements":[` + h384 + `]`, `"measurements":null`},
+		{"null cluster refs", setC8s, `{"mode":"set","refs":null}`},
+		{"null policy refs", `"mode":"set","refs":[{"sha256":` + sha + `}]}`, `"mode":"set","refs":null}`},
+		{"null allowed names", setBoot, `{"allowed_names":null,` + channel + `}`},
+		{"unknown allowed name", setBoot, `{"allowed_names":["boot-gpu"],` + channel + `}`},
+		{"inline boot without measurements", `,"snp":{"measurements":[` + h384 + `]},"tdx":` + inlineTDX, ``},
+		{"history on boot", setBoot, `{"history":"strict","mode":"operator"}`},
+		{"history on omitted policy", setAllow, `{"history":"strict","mode":"omit"}`},
+		{"repeated boot ref", setBoot, `{"mode":"set","refs":[{"sha256":` + sha + `},{"sha256":` + sha + `}]}`},
+		{"short mrtd", `"mrtd":` + h384, `"mrtd":"00"`},
+		{"short rtmr1", `"rtmr1":` + h384, `"rtmr1":"00"`},
+		{"short rtmr2", `"rtmr2":` + h384, `"rtmr2":"00"`},
+		{"short snp measurement", `"measurements":[` + h384 + `]`, `"measurements":["00"]`},
+		{"unknown boot name", `"name":"boot-ta"`, `"name":"boot-gpu"`},
+		{"untagged manifest digest", `{"sha256":` + sha + `,"url"`, `{"sha256":"00","url"`},
+		{"short ta rootfs", `"ta_rootfs":` + sha, `"ta_rootfs":"sha256:00"`},
+		{"short worker rootfs", `"worker_rootfs":` + sha, `"worker_rootfs":"sha256:00"`},
+		{"short component set", `"component_set_sha256":` + sha, `"component_set_sha256":"sha256:00"`},
+		{"untagged policy ref", `"refs":[{"sha256":` + sha + `}]}`, `"refs":[{"sha256":"00"}]}`},
+		{"http url prefix", setC8s, `{` + strings.Replace(channel, "https://r.example/", "http://r.example/", 1) + `}`},
+		{"http sigstore workflow", setC8s, `{` + strings.Replace(channel, "https://github.com", "http://github.com", 1) + `}`},
+		{"empty product", setAllow, `{"channel":"stable","product":"",` + channel + `}`},
+		{"empty channel", setAllow, `{"channel":"","product":"p",` + channel + `}`},
+	}
+	for _, tt := range tests {
+		if strings.Count(releasePolicy, tt.old) != 1 {
+			t.Fatalf("%s: edit does not apply once", tt.name)
+		}
+		if _, err := Parse([]byte(strings.Replace(releasePolicy, tt.old, tt.new, 1))); err == nil {
+			t.Errorf("%s: accepted", tt.name)
+		}
 	}
 }
