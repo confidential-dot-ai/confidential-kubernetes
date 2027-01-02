@@ -554,13 +554,22 @@ func TestArgvOverlaps(t *testing.T) {
 	} {
 		c := Container{Command: tc.command, Args: tc.args}
 		o := Container{Command: tc.otherCommand, Args: tc.otherArgs}
-		if got := c.argvOverlaps(o); got != tc.want {
+		if got := argvOverlaps(c, o); got != tc.want {
 			t.Errorf("%s: argvOverlaps() = %t, want %t", tc.name, got, tc.want)
 		}
-		if got := o.argvOverlaps(c); got != tc.want {
+		if got := argvOverlaps(o, c); got != tc.want {
 			t.Errorf("%s: reversed argvOverlaps() = %t, want %t", tc.name, got, tc.want)
 		}
 	}
+}
+
+// argvOverlaps reports whether the budget charges c the evidence of o, an
+// image-mate that admits any environment.
+func argvOverlaps(c, o Container) bool {
+	c.Env = EnvPolicy{Policy: PolicyDeny}
+	o.Env = EnvPolicy{Policy: PolicyAny}
+	images, _ := indexImages([]Container{c, o})
+	return images[c.Digest.String()].charge(c) == maxRecordVariableEvidenceBytes
 }
 
 // An environment at the per-record limits whose every name byte JSON escapes

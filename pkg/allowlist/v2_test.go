@@ -522,3 +522,20 @@ func TestV2ExactEnvWithNoValuesAdmitsOnlyAnEmptyEnvironment(t *testing.T) {
 		t.Fatal("exact env with no values admitted a variable")
 	}
 }
+
+// The budget check finishes a document's worth of declarations of one
+// match-listed image in seconds.
+func TestVariableEvidenceBudgetOfAFullDocumentIsFast(t *testing.T) {
+	t.Parallel()
+	deny := ArgvPolicy{Policy: PolicyDeny}
+	declaration := Container{Command: deny, Args: deny, Env: EnvPolicy{Policy: PolicyDeny}}
+	w := Workload{Containers: slices.Repeat([]Container{declaration}, MaxV2Bytes/len(`{"digest":"`+testDigest+`"},`))}
+	w.Containers[0].Env = EnvPolicy{Policy: PolicyMatch, Variables: map[string]EnvMatcher{}}
+	start := time.Now()
+	if err := w.CheckVariableEvidenceBudget(); err != nil {
+		t.Fatal(err)
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("CheckVariableEvidenceBudget(%d declarations) took %v", len(w.Containers), elapsed)
+	}
+}
