@@ -2,17 +2,14 @@ package nodeservices
 
 import (
 	"fmt"
-	"net/mail"
 	"net/netip"
-	"net/url"
-	"slices"
 	"strings"
 
 	"github.com/spf13/pflag"
 
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/routersettings"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/dnsname"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/types"
-	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/workloadname"
 )
 
 // Router selects the router's public hostnames, front-door limits and backend
@@ -56,9 +53,6 @@ func (r Router) RequestBodyLimit() uint64 {
 // one address holds at most half the 8 GiB tunnel body spool.
 const DefaultMaxTunnelConnectionsPerClient = 512
 
-// maxTunnelConnectionsPerClient is the largest limit nginx's limit_conn takes.
-const maxTunnelConnectionsPerClient = 65535
-
 // TunnelConnectionLimit is the per-client tunnel request cap the router
 // applies.
 func (r Router) TunnelConnectionLimit() uint64 {
@@ -77,9 +71,6 @@ func (r Router) Empty() bool {
 // maxStagedHostnames bounds the hostnames file staging writes, and with it
 // the names one certificate is ordered for.
 const maxStagedHostnames = 100
-
-// maxProxyProtocolPeers bounds the trusted PROXY peers.
-const maxProxyProtocolPeers = 64
 
 // ValidRouter is a router block staging can publish: every field has been
 // checked by Validate, which is the only way to hold one.
@@ -108,102 +99,25 @@ func (r Router) Validate() (ValidRouter, error) {
 	if len(r.Hostnames) == 0 && (r.ACMEEmail != "" || r.ACMEDirectoryURL != "") {
 		return ValidRouter{}, fmt.Errorf("router.acmeEmail and router.acmeDirectoryURL require router.hostnames")
 	}
-	if r.ACMEEmail != "" && !bareEmail(r.ACMEEmail) {
+	if r.ACMEEmail != "" && !routersettings.BareEmail(r.ACMEEmail) {
 		return ValidRouter{}, fmt.Errorf("router.acmeEmail must be a bare email address")
 	}
 	if r.ACMEDirectoryURL != "" {
-		if err := validateACMEDirectory(r.ACMEDirectoryURL); err != nil {
+		if err := routersettings.ValidateACMEDirectory(r.ACMEDirectoryURL); err != nil {
 			return ValidRouter{}, fmt.Errorf("router.acmeDirectoryURL %w", err)
 		}
 	}
-	if r.MaxTunnelConnectionsPerClient > maxTunnelConnectionsPerClient {
-		return ValidRouter{}, fmt.Errorf("router.maxTunnelConnectionsPerClient is over %d", maxTunnelConnectionsPerClient)
+	if r.MaxTunnelConnectionsPerClient > routersettings.MaxTunnelConnectionsPerClient {
+		return ValidRouter{}, fmt.Errorf("router.maxTunnelConnectionsPerClient is over %d", routersettings.MaxTunnelConnectionsPerClient)
 	}
-	peers, err := parseProxyProtocolPeers(r.ProxyProtocolPeers)
+	peers, err := routersettings.ParseProxyProtocolPeers(r.ProxyProtocolPeers)
 	if err != nil {
 		return ValidRouter{}, fmt.Errorf("router.proxyProtocolPeers: %w", err)
 	}
-	if err := ValidateLongKeepAliveWorkloads(r.LongKeepAliveWorkloads); err != nil {
+	if err := routersettings.ValidateLongKeepAliveWorkloads(r.LongKeepAliveWorkloads); err != nil {
 		return ValidRouter{}, fmt.Errorf("router.longKeepAliveWorkloads: %w", err)
 	}
 	return ValidRouter{router: r, peers: peers}, nil
-}
-
-// ValidateLongKeepAliveWorkloads checks both launch documents and staged names.
-func ValidateLongKeepAliveWorkloads(names []string) error {
-	const maxNames = 64
-	if len(names) > maxNames {
-		return fmt.Errorf("lists more than %d names", maxNames)
-	}
-	seen := make(map[string]bool, len(names))
-	for _, name := range names {
-		if !workloadname.Valid(name) {
-			return fmt.Errorf("invalid workload name %q", name)
-		}
-		if seen[name] {
-			return fmt.Errorf("lists %q twice", name)
-		}
-		seen[name] = true
-	}
-	return nil
-}
-
-// parseProxyProtocolPeers accepts distinct IPv4 or IPv6 CIDRs, each written
-// in its canonical form, none covering every address.
-func parseProxyProtocolPeers(peers []string) ([]netip.Prefix, error) {
-	if len(peers) > maxProxyProtocolPeers {
-		return nil, fmt.Errorf("lists more than %d CIDRs", maxProxyProtocolPeers)
-	}
-	parsed := make([]netip.Prefix, 0, len(peers))
-	for _, raw := range peers {
-		p, err := netip.ParsePrefix(raw)
-		if err != nil {
-			return nil, err
-		}
-		if p.Addr().Is4In6() {
-			return nil, fmt.Errorf("%q is IPv4-mapped, which no IPv4 peer matches; write it as IPv4", raw)
-		}
-		if canonical := p.Masked(); canonical != p || canonical.String() != raw {
-			return nil, fmt.Errorf("%q is not canonical, write %q", raw, canonical.String())
-		}
-		if p.Bits() == 0 {
-			return nil, fmt.Errorf("%q trusts every address", raw)
-		}
-		if slices.Contains(parsed, p) {
-			return nil, fmt.Errorf("lists %q twice", raw)
-		}
-		parsed = append(parsed, p)
-	}
-	return parsed, nil
-}
-
-// bareEmail reports whether s is one address and nothing else: no display
-// name, no angle brackets, no second address.
-func bareEmail(s string) bool {
-	addr, err := mail.ParseAddress(s)
-	return err == nil && addr.Address == s && addr.Name == ""
-}
-
-// validateACMEDirectory accepts the https URL of an ACME directory, written as
-// the ACME client dials it.
-func validateACMEDirectory(raw string) error {
-	u, err := url.Parse(raw)
-	if err != nil {
-		return fmt.Errorf("must be a URL: %w", err)
-	}
-	if u.Scheme != "https" {
-		return fmt.Errorf("must use https")
-	}
-	if u.Host == "" {
-		return fmt.Errorf("must name a host")
-	}
-	if u.User != nil {
-		return fmt.Errorf("must carry no userinfo")
-	}
-	if u.String() != raw {
-		return fmt.Errorf("must be written as it is dialled, which %q is not", u.String())
-	}
-	return nil
 }
 
 // BindRouterFlags binds the flags a document's router block is drafted from.
