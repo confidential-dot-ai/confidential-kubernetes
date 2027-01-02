@@ -22,7 +22,7 @@ import (
 const (
 	maxDepth    = 8
 	maxExpanded = 16 << 20
-	// minBase64Run is the base64 of 4 bytes, the shortest value Scan decodes.
+	// minBase64Run is the base64 of a 4-byte address, the shortest value Scan decodes.
 	minBase64Run    = 6
 	base64Alphabets = `A-Za-z0-9+/_-`
 	maxLeadingWords = 4

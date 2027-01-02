@@ -1,5 +1,6 @@
 // Package canary finds planted values in a response and in the layers Scan
-// decodes from it. A canary is a token planted in a private string field.
+// decodes from it. A canary is a token planted in a private string field, or
+// an address from a documentation range planted in a private IP or CIDR field.
 package canary
 
 import (
@@ -8,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
+	"net/netip"
 	"regexp"
 	"strings"
 )
@@ -15,6 +17,14 @@ import (
 const tokenPrefix = "canary-"
 
 var tokenShape = regexp.MustCompile(`^canary-[0-9a-f]{32}$`)
+
+var documentationRanges = []netip.Prefix{
+	netip.MustParsePrefix("192.0.2.0/24"),
+	netip.MustParsePrefix("198.51.100.0/24"),
+	netip.MustParsePrefix("203.0.113.0/24"),
+	netip.MustParsePrefix("2001:db8::/32"),
+	netip.MustParsePrefix("3fff::/20"),
+}
 
 // Canary is the value planted in one private field.
 type Canary struct {
@@ -31,15 +41,47 @@ func Token() (string, error) {
 	return tokenPrefix + hex.EncodeToString(random), nil
 }
 
-// New returns the canary for token planted in field.
-func New(field, token string) (Canary, error) {
-	if !tokenShape.MatchString(token) {
-		return Canary{}, fmt.Errorf("canary for %s is not a token", field)
+// New returns the canary for value planted in field. The value is a Token or
+// an IP address in a documentation range, in canonical form.
+func New(field, value string) (Canary, error) {
+	if addr, err := netip.ParseAddr(value); err == nil && addr.String() == value {
+		return newAddress(field, addr)
+	}
+	if !tokenShape.MatchString(value) {
+		return Canary{}, fmt.Errorf("canary for %s is neither a token nor an IP address in canonical form", field)
 	}
 	return Canary{
 		Field: field,
-		forms: textForms([]byte(token)),
+		forms: textForms([]byte(value)),
 	}, nil
+}
+
+// newAddress leaves out aligned base64 of the 4-byte form: its few characters
+// occur by chance.
+func newAddress(field string, addr netip.Addr) (Canary, error) {
+	if !isDocumentationAddress(addr) {
+		return Canary{}, fmt.Errorf("canary for %s is an address outside the documentation ranges", field)
+	}
+	as16 := addr.As16()
+	forms := append(textForms([]byte(addr.String())), withHex(as16[:])...)
+	forms = append(forms, alignedBase64Forms(as16[:])...)
+	if addr.Is4() {
+		as4 := addr.As4()
+		forms = append(forms, withHex(as4[:])...)
+	}
+	return Canary{
+		Field: field,
+		forms: forms,
+	}, nil
+}
+
+func isDocumentationAddress(addr netip.Addr) bool {
+	for _, documentation := range documentationRanges {
+		if documentation.Contains(addr) {
+			return true
+		}
+	}
+	return false
 }
 
 func textForms(text []byte) [][]byte {
