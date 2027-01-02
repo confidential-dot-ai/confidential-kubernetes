@@ -222,8 +222,13 @@ func (r *Replica) HandleGossip(ctx context.Context, ping Gossip) (Gossip, error)
 // Run gossips every T/2, so a pong answered within the window renews
 // freshness before the previous one expires; a round waiting on a slow peer
 // never delays the next. It also reads the store, so an idle replica still
-// writes it forward and notices another chain in it.
+// writes it forward and notices another chain in it. On a version 2 replica
+// Run waits for ctx.
 func (r *Replica) Run(ctx context.Context) {
+	if r.v2 != nil {
+		<-ctx.Done()
+		return
+	}
 	if r.cfg.InputConfigMap != "" {
 		go r.consumeInput(ctx, r.cfg.InputConfigMap)
 	}

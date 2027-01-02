@@ -74,6 +74,9 @@ type Authorizer func(r *http.Request, body []byte, keys []*ecdsa.PublicKey) erro
 func (r *Replica) Status() Status {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.v2 != nil {
+		return r.v2StatusLocked()
+	}
 	s := Status{
 		Slot:       r.slot(),
 		Member:     r.memberPEM,
@@ -112,10 +115,14 @@ func (r *Replica) chainStatusLocked(s *Status) {
 }
 
 // Handler serves the HA API; authorize checks operator requests under the
-// held chain's operator keys, the launch file's before a chain.
+// held chain's operator keys, the launch file's before a chain. A version 2
+// replica serves status alone.
 func (r *Replica) Handler(authorize Authorizer) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET "+StatusPath, func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, r.Status()) })
+	if r.v2 != nil {
+		return mux
+	}
 	for path, genesis := range map[string]bool{GenesisPath: true, JoinPath: false} {
 		mux.HandleFunc("GET "+path, func(w http.ResponseWriter, _ *http.Request) {
 			p, err := r.Pending(genesis)

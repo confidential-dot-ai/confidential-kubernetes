@@ -71,6 +71,9 @@ type Config struct {
 	// that names it: on every path that installs a chain, and on Submit
 	// before this replica writes the entry to the store.
 	Writers func([]*ecdsa.PublicKey) error
+	// Anchor is the measured Trust Authority anchor; set, the replica holds
+	// version 2 chains under it.
+	Anchor *Anchor
 }
 
 // Errors a write or a read maps to its HTTP status.
@@ -148,11 +151,16 @@ type Replica struct {
 	indexed  int
 	// caEvidence is the newest mesh CA evidence (attestCA).
 	caEvidence *published.CAEvidence
+	// v2 is nil on a version 1 replica.
+	v2 *chainPair
 }
 
 // New starts a pending replica with a fresh member key.
 func New(cfg Config, store Store) (*Replica, error) {
 	if err := validateInput(cfg, store); err != nil {
+		return nil, err
+	}
+	if err := validateAnchor(cfg); err != nil {
 		return nil, err
 	}
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -173,6 +181,9 @@ func New(cfg Config, store Store) (*Replica, error) {
 		dropped:   map[cdschain.Hash]uint64{},
 		own:       map[string]bool{},
 		handing:   map[int]bool{},
+	}
+	if cfg.Anchor != nil {
+		r.v2 = &chainPair{}
 	}
 	r.self.Store(int64(cfg.Self))
 	return r, nil
@@ -255,6 +266,9 @@ func majority(n int) int { return n/2 + 1 }
 
 // refusalLocked is why the replica serves nothing now, nil when it serves.
 func (r *Replica) refusalLocked() error {
+	if r.v2 != nil {
+		return r.v2RefusalLocked()
+	}
 	switch {
 	case r.state == nil:
 		return fmt.Errorf("%w: the replica holds no chain yet", ErrUnavailable)
