@@ -36,24 +36,12 @@ const (
 // workload's match policy lists.
 func (w Workload) CheckVariableEvidenceBudget() error {
 	containers := w.containers()
-	listed := map[string]bool{}
-	for _, c := range containers {
-		if c.Env.Policy == PolicyMatch {
-			listed[c.Digest.String()] = true
-		}
-	}
+	images, listed := indexImages(containers)
 	total := 0
 	for _, c := range containers {
-		if !listed[c.Digest.String()] {
-			continue
+		if listed[c.Digest.String()] {
+			total += images[c.Digest.String()].charge(c)
 		}
-		charge := 0
-		for _, other := range containers {
-			if c.argvOverlaps(other) {
-				charge = max(charge, other.Env.maxVariableEvidenceBytes())
-			}
-		}
-		total += charge
 	}
 	if total > MaxSandboxVariableEvidenceBytes {
 		return fmt.Errorf("containers of match env images need up to %d bytes of per-variable evidence; a node keeps at most %d per sandbox", total, MaxSandboxVariableEvidenceBytes)
@@ -61,18 +49,91 @@ func (w Workload) CheckVariableEvidenceBudget() error {
 	return nil
 }
 
-// argvOverlaps reports whether some container of c's image satisfies both c's
-// and o's command and args policies. Each pair of policies admits either one
-// argv or every extension of a prefix, so a common argv exists only if one
-// side's shortest argv satisfies both.
-func (c Container) argvOverlaps(o Container) bool {
-	for _, argv := range [][]string{c.shortestArgv(), o.shortestArgv()} {
-		r := RunningContainer{Digest: c.Digest.String(), Argv: argv}
-		if c.admitsProcess(r) && o.admitsProcess(r) {
-			return true
+// indexImages files each container under its image's argv trie and reports
+// the images a match policy lists.
+func indexImages(containers []Container) (images map[string]*argvNode, listed map[string]bool) {
+	images = map[string]*argvNode{}
+	listed = map[string]bool{}
+	for _, c := range containers {
+		digest := c.Digest.String()
+		if images[digest] == nil {
+			images[digest] = &argvNode{}
 		}
+		images[digest].add(c)
+		listed[digest] = listed[digest] || c.Env.Policy == PolicyMatch
 	}
-	return false
+	return images, listed
+}
+
+// argvNode is one argv in a token trie of an image's containers, which keeps
+// the budget check linear in the workload's size. Each count is the largest
+// evidence of the containers it covers.
+type argvNode struct {
+	next map[string]*argvNode
+	// onlyThis covers containers that admit this argv alone.
+	onlyThis int
+	// andLonger covers containers that admit this argv and every extension.
+	andLonger int
+	// below covers containers whose shortest admitted argv starts with this one.
+	below int
+}
+
+func (n *argvNode) add(c Container) {
+	argv, extensible, ok := c.admittedArgvs()
+	if !ok {
+		return
+	}
+	evidence := c.Env.maxVariableEvidenceBytes()
+	n.below = max(n.below, evidence)
+	for _, token := range argv {
+		n = n.child(token)
+		n.below = max(n.below, evidence)
+	}
+	if extensible {
+		n.andLonger = max(n.andLonger, evidence)
+	} else {
+		n.onlyThis = max(n.onlyThis, evidence)
+	}
+}
+
+func (n *argvNode) child(token string) *argvNode {
+	if n.next == nil {
+		n.next = map[string]*argvNode{}
+	}
+	if n.next[token] == nil {
+		n.next[token] = &argvNode{}
+	}
+	return n.next[token]
+}
+
+// charge is the largest evidence of a container whose admitted argvs meet c's.
+// INVARIANT: c was added to n.
+func (n *argvNode) charge(c Container) int {
+	argv, extensible, ok := c.admittedArgvs()
+	if !ok {
+		return 0
+	}
+	charge := n.andLonger
+	for _, token := range argv {
+		n = n.next[token]
+		charge = max(charge, n.andLonger)
+	}
+	if extensible {
+		return max(charge, n.below)
+	}
+	return max(charge, n.onlyThis)
+}
+
+// admittedArgvs describes the argvs c's command and args policies admit: none
+// (ok false), exactly argv, or argv and every extension of it (extensible).
+func (c Container) admittedArgvs() (argv []string, extensible, ok bool) {
+	argv = c.shortestArgv()
+	r := RunningContainer{Digest: c.Digest.String(), Argv: argv}
+	if !c.admitsProcess(r) {
+		return nil, false, false
+	}
+	r.Argv = slices.Concat(argv, []string{""})
+	return argv, c.admitsProcess(r), true
 }
 
 func (c Container) shortestArgv() []string {
