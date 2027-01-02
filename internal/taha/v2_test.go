@@ -325,7 +325,6 @@ func TestV2ServesNoVersion1Route(t *testing.T) {
 		"GET " + JoinPath,
 		"POST " + HandoffPath,
 		"POST " + GossipPath,
-		"POST " + EntriesPath,
 		"GET " + CAEvidencePath,
 		"POST " + ResolvePath,
 		"POST " + StoreCredentialPath,

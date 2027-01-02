@@ -34,6 +34,11 @@ var (
 	errStoreUnwritten = fmt.Errorf("%w: the store does not hold the held chains yet", ErrUnavailable)
 	errForeignHead    = fmt.Errorf("%w: the store holds a chain head this replica did not write", ErrUnavailable)
 	errStoreDown      = fmt.Errorf("%w: a store call failed", ErrUnavailable)
+	errNotNextPublic  = fmt.Errorf("%w: the entry does not follow the public head; re-read it and resubmit", ErrConflict)
+	errPrivateRefused = fmt.Errorf("%w: the private entry is refused", ErrInvalid)
+	errNotMember      = errors.New("the private chain takes member entries alone")
+	errEntryTooLarge  = fmt.Errorf("%w: the entry is larger than the store holds", ErrInvalid)
+	errWriteInDoubt   = fmt.Errorf("%w: the replica holds the entry and writes it to the store", ErrMayHaveCommitted)
 )
 
 // chainPair is what a version 2 replica holds once founded: both chains with their replays, its own build checks,
@@ -41,6 +46,7 @@ var (
 type chainPair struct {
 	public        []cdschain.Envelope
 	publicState   cdschain.PublicState
+	publicHistory cdschain.PublicHistory
 	private       []cdschain.Envelope
 	privatePrefix cdschain.PrivatePrefix
 	// own holds each judged build: true when this replica's attestation matches it.
@@ -200,9 +206,14 @@ func (r *Replica) foundedPair(req foundingRequest) (chainPair, error) {
 	if !holdsSlot(prefix.Members, r.slot(), &r.member.PublicKey) {
 		return chainPair{}, errors.New("the founding roster does not give this replica's member key its slot")
 	}
+	history, err := cdschain.PublicHistory{}.Extend(genesis)
+	if err != nil {
+		return chainPair{}, err
+	}
 	return chainPair{
 		public:        []cdschain.Envelope{req.Public},
 		publicState:   genesis,
+		publicHistory: history,
 		private:       req.Private,
 		privatePrefix: prefix,
 		own:           map[cdschain.TABuild]bool{},
@@ -236,7 +247,9 @@ func (r *Replica) runV2(ctx context.Context) {
 	ticker := time.NewTicker(r.cfg.Gossip / 2)
 	defer ticker.Stop()
 	for {
+		r.v2Writes.Lock()
 		r.refreshV2(ctx)
+		r.v2Writes.Unlock()
 		r.checkBuildV2(ctx)
 		r.findChain(ctx)
 		select {
@@ -248,7 +261,7 @@ func (r *Replica) runV2(ctx context.Context) {
 }
 
 // refreshV2 writes a store that is behind the held pair forward, the public chain first. A head this replica did not
-// write refuses service and halts nothing.
+// write refuses service and halts nothing. It expects v2Writes held.
 func (r *Replica) refreshV2(ctx context.Context) {
 	r.mu.Lock()
 	founded, st := r.v2.founded(), r.store
@@ -427,4 +440,182 @@ func (r *Replica) publicPage(from uint64) (publicChain, bool) {
 		page.Entries = r.v2.public[from:min(held, from+chainPage)]
 	}
 	return page, true
+}
+
+func (r *Replica) servePublicEntry(w http.ResponseWriter, req *http.Request) {
+	var entry cdschain.Envelope
+	if readRequest(w, req, cdschain.MaxEntryBytes, &entry) {
+		head, err := r.appendPublic(req.Context(), entry)
+		reply(w, head, err)
+	}
+}
+
+func (r *Replica) servePrivateEntry(w http.ResponseWriter, req *http.Request) {
+	var entry cdschain.Envelope
+	if readRequest(w, req, cdschain.MaxEntryBytes, &entry) {
+		reply(w, nil, r.appendPrivate(req.Context(), entry))
+	}
+}
+
+// appendPublic commits entry as the next public entry, or finds it held, and returns the public head at it.
+func (r *Replica) appendPublic(ctx context.Context, entry cdschain.Envelope) (cdschain.Head, error) {
+	r.v2Writes.Lock()
+	defer r.v2Writes.Unlock()
+	r.mu.Lock()
+	chain, _, err := r.appendChainsLocked()
+	state, history := r.v2.publicState, r.v2.publicHistory
+	r.mu.Unlock()
+	if err != nil {
+		return cdschain.Head{}, err
+	}
+	if seq, held := chain.seqOf(entry); held {
+		return chain.headAt(seq), nil
+	}
+	next, history, err := r.nextPublic(state, history, entry)
+	if err != nil {
+		return cdschain.Head{}, err
+	}
+	if chain, _, err = r.refreshedChains(ctx); err != nil {
+		return cdschain.Head{}, err
+	}
+	head := storeHead(r.cfg.Cluster, next.Head.Seq, next.Head.Hash)
+	return head, r.commitV2(ctx, chain, entry, head, func(p *chainPair) {
+		p.public, p.publicState, p.publicHistory = append(p.public, entry), next, history
+	})
+}
+
+// appendPrivate commits entry as the next private entry, a member entry citing the held public tip, or finds it held.
+func (r *Replica) appendPrivate(ctx context.Context, entry cdschain.Envelope) error {
+	r.v2Writes.Lock()
+	defer r.v2Writes.Unlock()
+	r.mu.Lock()
+	_, chain, err := r.appendChainsLocked()
+	history, prefix, tip := r.v2.publicHistory, r.v2.privatePrefix, r.v2.publicState.Head
+	r.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	if _, held := chain.seqOf(entry); held {
+		return nil
+	}
+	next, err := nextMemberPrefix(history, prefix, tip, entry)
+	if err != nil {
+		return err
+	}
+	if _, chain, err = r.refreshedChains(ctx); err != nil {
+		return err
+	}
+	head := storeHead(r.cfg.Cluster, next.Head.Seq, next.Head.Hash)
+	return r.commitV2(ctx, chain, entry, head, func(p *chainPair) {
+		p.private, p.privatePrefix = append(p.private, entry), next
+	})
+}
+
+// appendChainsLocked returns the held public and private chains, or why the replica takes no entry.
+func (r *Replica) appendChainsLocked() (heldChain, heldChain, error) {
+	if err := r.v2RefusalLocked(); err != nil {
+		return heldChain{}, heldChain{}, err
+	}
+	public, private := r.heldChainsLocked(r.store)
+	return public, private, nil
+}
+
+// refreshedChains reads the store, then returns the held chains or why the replica takes no entry after that read.
+func (r *Replica) refreshedChains(ctx context.Context) (heldChain, heldChain, error) {
+	r.refreshV2(context.WithoutCancel(ctx))
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.appendChainsLocked()
+}
+
+// seqOf is the seq of the held entry of c that is exactly entry, signature included.
+func (c heldChain) seqOf(entry cdschain.Envelope) (uint64, bool) {
+	i := slices.IndexFunc(c.entries, entry.Equal)
+	if i < 0 {
+		return 0, false
+	}
+	return uint64(i), true
+}
+
+// nextPublic verifies entry after state, holds the keys after it to cfg.Writers, and returns the state and history
+// after it.
+func (r *Replica) nextPublic(state cdschain.PublicState, history cdschain.PublicHistory, entry cdschain.Envelope) (cdschain.PublicState, cdschain.PublicHistory, error) {
+	next, err := state.Next(entry)
+	if errors.Is(err, cdschain.ErrNotNext) {
+		return cdschain.PublicState{}, cdschain.PublicHistory{}, errNotNextPublic
+	}
+	if err == nil && r.cfg.Writers != nil {
+		err = r.cfg.Writers(keysOf(next.ActiveKeys))
+	}
+	if err == nil {
+		history, err = history.Extend(next)
+	}
+	if err != nil {
+		return cdschain.PublicState{}, cdschain.PublicHistory{}, fmt.Errorf("%w: %w", ErrInvalid, err)
+	}
+	return next, history, nil
+}
+
+func keysOf(keys []cdschain.OperatorKey) []*ecdsa.PublicKey {
+	out := make([]*ecdsa.PublicKey, len(keys))
+	for i, key := range keys {
+		out[i] = key.Key
+	}
+	return out
+}
+
+// nextMemberPrefix authorizes entry after prefix against tip, the tip of history, and returns the prefix after it.
+// INVARIANT: a private refusal is one fixed text, so it names no private seq, hash or count.
+func nextMemberPrefix(history cdschain.PublicHistory, prefix cdschain.PrivatePrefix, tip cdschain.PublicHead, entry cdschain.Envelope) (cdschain.PrivatePrefix, error) {
+	// INVARIANT: one writer (ReplicaSlots 1): the held public tip is the authority; the swap checks the private head alone.
+	heads := cdschain.ChainHeads{
+		Public:  tip,
+		Private: prefix.Head,
+	}
+	parsed, next, err := cdschain.AuthorizeAppend(history, prefix, heads, entry)
+	if err == nil && !isMemberEntry(parsed) {
+		err = errNotMember
+	}
+	if err != nil {
+		slog.Info("Trust Authority replica refused a private entry", "audit", true, "reason", err)
+		return cdschain.PrivatePrefix{}, errPrivateRefused
+	}
+	return next, nil
+}
+
+func isMemberEntry(entry cdschain.PrivateEntry) bool {
+	_, isMember := entry.Payload.(cdschain.MemberAssignment)
+	return isMember
+}
+
+// commitV2 puts entry and swaps c's store head from c's held head to head; apply makes the held pair take entry. After
+// a swap that may have applied, the replica holds entry and refuses until a refresh writes its store forward.
+func (r *Replica) commitV2(ctx context.Context, c heldChain, entry cdschain.Envelope, head cdschain.Head, apply func(*chainPair)) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), r.cfg.StoreTimeout)
+	defer cancel()
+	if err := c.putEntry(ctx, entry); err != nil {
+		return entryNotPut(err)
+	}
+	err := c.casHead(ctx, encodeHead(c.head), encodeHead(head))
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if errors.Is(err, ErrConflict) {
+		r.v2.stored = errForeignHead
+		return errForeignHead
+	}
+	apply(r.v2)
+	if err != nil {
+		slog.Warn("Trust Authority store head swap may have applied; the replica writes its store forward", "error", err)
+		r.v2.stored = errStoreUnwritten
+		return errWriteInDoubt
+	}
+	return nil
+}
+
+// entryNotPut is the answer to a PutEntry that failed with err; neither text names the entry's hash or size.
+func entryNotPut(err error) error {
+	if errors.Is(err, ErrEntryTooLarge) {
+		return errEntryTooLarge
+	}
+	return storeDown(err)
 }

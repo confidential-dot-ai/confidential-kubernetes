@@ -41,7 +41,12 @@ type PublicState struct {
 	PreHeadKeys  []OperatorKey
 	ActiveKeys   []OperatorKey
 	HeadSigner   OperatorKey
+	// RoutesRevision is the revision of Routes, 0 before the first routes entry.
+	RoutesRevision uint64
 }
+
+// ErrRoutesRevision is a routes entry whose revision is not above the held routes revision.
+var ErrRoutesRevision = errors.New("the routes revision is not above the held routes revision")
 
 // publicSteps are what replay does to each entry: verify its signature, then parse its body. Tests trace them.
 type publicSteps struct {
@@ -183,10 +188,14 @@ func (s PublicState) applied(payload PublicPayload) (PublicState, error) {
 	case AllowlistDigest:
 		s.Allowlist = p
 	case PublicRoutes:
-		if _, err := routes.ParseV2(p); err != nil {
+		document, err := routes.ParseV2(p)
+		if err != nil {
 			return PublicState{}, errors.New("routes payload is not a c8s.routes/v2 document")
 		}
-		s.Routes = p
+		if document.Revision <= s.RoutesRevision {
+			return PublicState{}, ErrRoutesRevision
+		}
+		s.Routes, s.RoutesRevision = p, document.Revision
 	default:
 		return PublicState{}, errors.New("public chain has a second genesis")
 	}
