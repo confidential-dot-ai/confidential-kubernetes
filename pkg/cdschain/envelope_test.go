@@ -2,6 +2,9 @@ package cdschain
 
 import (
 	"bytes"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -14,6 +17,7 @@ import (
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/jcs"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/strictjson"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/operatorauth"
 )
 
 // Bump: re-copy both files from test-vectors/ of github.com/confidential-dot-ai/attestation-spec at a new commit, then update the constants.
@@ -109,6 +113,38 @@ func decodeB64(t *testing.T, text string) []byte {
 		t.Fatal(err)
 	}
 	return b
+}
+
+func p256Key(t *testing.T) *ecdsa.PrivateKey {
+	t.Helper()
+	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return k
+}
+
+// signedEnvelope signs body without SignEnvelope's body checks.
+func signedEnvelope(t *testing.T, side Side, key *ecdsa.PrivateKey, body []byte) Envelope {
+	t.Helper()
+	sigB64, err := operatorauth.SignDetached(key, signedMessage(side, body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return Envelope{
+		body:   body,
+		sigB64: sigB64,
+	}
+}
+
+// signedStoredEntry signs body, encodes the entry and parses it back.
+func signedStoredEntry(t *testing.T, side Side, key *ecdsa.PrivateKey, body []byte) Envelope {
+	t.Helper()
+	signed, err := SignEnvelope(side, key, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return reparsed(t, signed)
 }
 
 // reparsed encodes entry, parses it back and checks that the parsed entry encodes to the same bytes.
@@ -237,5 +273,122 @@ func TestEncodeRefuses(t *testing.T) {
 	}
 	if _, err := (Envelope{}).Encode(); err == nil {
 		t.Fatal("Encode wrote an entry without a body or signature")
+	}
+}
+
+func TestChainVectorsSignAndVerify(t *testing.T) {
+	for _, tc := range readChainVectors(t) {
+		t.Run(tc.Name, func(t *testing.T) {
+			side := vectorSide(t, tc)
+			body := decodeB64(t, tc.Input.BodyB64)
+			if !bytes.Equal(signedMessage(side, body), decodeB64(t, tc.Expected.SignaturePreimageB64)) {
+				t.Fatal("signature preimage differs from the vector")
+			}
+			key := p256Key(t)
+			entry := signedStoredEntry(t, side, key, body)
+			got, err := entry.VerifySignature(side, []*ecdsa.PublicKey{&p256Key(t).PublicKey, &key.PublicKey})
+			if err != nil || !bytes.Equal(got.raw, body) {
+				t.Fatalf("VerifySignature = %v, want the signed body", err)
+			}
+			if got.Side() != side {
+				t.Fatalf("SignedBody is not of the %s chain", tc.Input.Chain)
+			}
+		})
+	}
+}
+
+func TestVerifySignatureRefuses(t *testing.T) {
+	body := []byte(`{"prev":"` + entryZeroPrev + `","seq":0,"v":2}`)
+	key := p256Key(t)
+	signed, err := SignEnvelope(Public, key, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p384, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seqChanged := Envelope{
+		body:   bytes.Replace(body, []byte(`"seq":0`), []byte(`"seq":1`), 1),
+		sigB64: signed.sigB64,
+	}
+	cases := map[string]struct {
+		entry Envelope
+		side  Side
+		keys  []*ecdsa.PublicKey
+	}{
+		"seq changed after signing":         {entry: seqChanged, side: Public, keys: []*ecdsa.PublicKey{&key.PublicKey}},
+		"signed for the other side":         {entry: signed, side: Private, keys: []*ecdsa.PublicKey{&key.PublicKey}},
+		"a P-384 key among the signer keys": {entry: signed, side: Public, keys: []*ecdsa.PublicKey{&key.PublicKey, &p384.PublicKey}},
+		"a nil key among the signer keys":   {entry: signed, side: Public, keys: []*ecdsa.PublicKey{&key.PublicKey, nil}},
+		"no signer keys":                    {entry: signed, side: Public, keys: []*ecdsa.PublicKey{}},
+		"nil signer keys":                   {entry: signed, side: Public, keys: nil},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			if _, err := tc.entry.VerifySignature(tc.side, tc.keys); err == nil {
+				t.Fatal("VerifySignature accepted the entry")
+			}
+		})
+	}
+}
+
+func TestSignEnvelopeRefusesP384Key(t *testing.T) {
+	p384, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SignEnvelope(Public, p384, []byte(`{"prev":"`+entryZeroPrev+`","seq":0,"v":2}`)); err == nil {
+		t.Fatal("SignEnvelope accepted a P-384 key")
+	}
+}
+
+func TestSignEnvelopeKeepsItsOwnBody(t *testing.T) {
+	body := []byte(`{"prev":"` + entryZeroPrev + `","seq":0,"v":2}`)
+	key := p256Key(t)
+	entry, err := SignEnvelope(Public, key, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body[len(body)-2] = '3'
+	if _, err := entry.VerifySignature(Public, []*ecdsa.PublicKey{&key.PublicKey}); err != nil {
+		t.Fatalf("VerifySignature after the caller changed its buffer = %v", err)
+	}
+}
+
+func TestBodyNotParsedBeforeSignatureVerifies(t *testing.T) {
+	entry := signedEnvelope(t, Public, p256Key(t), []byte("not JSON"))
+	_, err := entry.VerifySignature(Public, []*ecdsa.PublicKey{&p256Key(t).PublicKey})
+	if !errors.Is(err, errEnvelopeSignature) {
+		t.Fatalf("VerifySignature = %v, want the signature error", err)
+	}
+}
+
+func TestSignedBodyRefused(t *testing.T) {
+	const planted = "planted-input"
+	nonZero := strings.Repeat("1", 64)
+	cases := map[string]string{
+		"not JSON":                              `not JSON`,
+		"not canonical":                         `{"seq":0,"prev":"` + entryZeroPrev + `","v":2}`,
+		"format version 1":                      `{"prev":"` + entryZeroPrev + `","seq":0,"v":1}`,
+		"format version 3":                      `{"prev":"` + entryZeroPrev + `","seq":0,"v":3}`,
+		"version missing":                       `{"prev":"` + entryZeroPrev + `","seq":0}`,
+		"version as text":                       `{"prev":"` + entryZeroPrev + `","seq":0,"v":"` + planted + `"}`,
+		"entry 0 with a nonzero prev":           `{"prev":"` + nonZero + `","seq":0,"v":2}`,
+		"entry 0 without prev":                  `{"seq":0,"v":2}`,
+		"entry 0 as entry 1 if ſeq matched seq": `{"prev":"` + nonZero + `","seq":0,"v":2,"ſeq":1}`,
+	}
+	for name, body := range cases {
+		t.Run(name, func(t *testing.T) {
+			key := p256Key(t)
+			entry := signedEnvelope(t, Private, key, []byte(body))
+			_, err := entry.VerifySignature(Private, []*ecdsa.PublicKey{&key.PublicKey})
+			if err == nil || errors.Is(err, errEnvelopeSignature) || strings.Contains(err.Error(), planted) {
+				t.Fatalf("VerifySignature = %v, want a body error that does not quote the body", err)
+			}
+			if _, err := SignEnvelope(Private, key, []byte(body)); err == nil {
+				t.Fatal("SignEnvelope accepted the body")
+			}
+		})
 	}
 }
