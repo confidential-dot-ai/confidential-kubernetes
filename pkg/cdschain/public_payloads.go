@@ -2,6 +2,7 @@ package cdschain
 
 import (
 	"encoding/json"
+	"encoding/json/jsontext"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -27,7 +28,7 @@ type PublicEntry struct {
 	Payload PublicPayload
 }
 
-// PublicPayload is a PublicGenesis, OperatorKeyRotation or AcceptedTA.
+// PublicPayload is a PublicGenesis, OperatorKeyRotation, AcceptedTA, WorkerPools, AllowlistDigest or PublicRoutes.
 type PublicPayload interface {
 	validatePublic() error
 }
@@ -50,6 +51,20 @@ type AcceptedTA struct {
 	Builds []TABuild `json:"builds"`
 }
 
+// WorkerPools replaces the worker pools.
+type WorkerPools struct {
+	Pools []WorkerPool `json:"pools"`
+}
+
+// AllowlistDigest activates the allowlist whose tagged SHA-256 is SHA256, from the manifest at ManifestRef.
+type AllowlistDigest struct {
+	SHA256      string      `json:"sha256"`
+	ManifestRef ManifestRef `json:"manifest_ref"`
+}
+
+// PublicRoutes is a canonical JSON object for the caller to read as a c8s.routes/v2 document.
+type PublicRoutes []byte
+
 // LaunchPins are the launch measurements and manifests a build pins.
 type LaunchPins struct {
 	Platform  string      `json:"platform"`
@@ -63,6 +78,13 @@ type LaunchPins struct {
 type TABuild struct {
 	LaunchPins
 	TrustAnchorSHA256 string `json:"trust_anchor_sha256"`
+}
+
+// WorkerPool pins a worker build, with its trust anchor's unparsed bytes.
+type WorkerPool struct {
+	Pool string `json:"pool"`
+	LaunchPins
+	TrustAnchor []byte `json:"trust_anchor_b64"`
 }
 
 // BootTuple holds the launch registers of exactly one platform.
@@ -141,6 +163,12 @@ func decodePublicPayload(entryType string, raw json.RawMessage) (PublicPayload, 
 		return decodePayload[OperatorKeyRotation](raw)
 	case "accepted_ta":
 		return decodePayload[AcceptedTA](raw)
+	case "nodes":
+		return decodePayload[WorkerPools](raw)
+	case "allowlist_digest":
+		return decodePayload[AllowlistDigest](raw)
+	case "routes":
+		return validated(PublicRoutes(raw))
 	}
 	return nil, errors.New("entry type is not a public chain type")
 }
@@ -176,11 +204,34 @@ func (r OperatorKeyRotation) validatePublic() error {
 func (a AcceptedTA) validatePublic() error {
 	return checkNonEmptySet("builds", a.Builds, TABuild.validate)
 }
+func (w WorkerPools) validatePublic() error { return checkSet("pools", w.Pools, WorkerPool.validate) }
+
+func (a AllowlistDigest) validatePublic() error {
+	return errors.Join(
+		matches(taggedSHA256Pattern, a.SHA256, "sha256"),
+		a.ManifestRef.validateAs("manifest_ref"),
+	)
+}
+
+func (r PublicRoutes) validatePublic() error {
+	if jsontext.Value(r).Kind() != '{' {
+		return errors.New("routes payload is not a JSON object")
+	}
+	return nil
+}
 
 func (b TABuild) validate() error {
 	return errors.Join(
 		b.LaunchPins.validate(),
 		matches(taggedSHA256Pattern, b.TrustAnchorSHA256, "trust_anchor_sha256"),
+	)
+}
+
+func (p WorkerPool) validate() error {
+	return errors.Join(
+		checkNotEmpty("pool", len(p.Pool)),
+		p.LaunchPins.validate(),
+		checkNotEmpty("trust_anchor_b64", len(p.TrustAnchor)),
 	)
 }
 

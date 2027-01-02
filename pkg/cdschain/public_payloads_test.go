@@ -2,6 +2,7 @@ package cdschain
 
 import (
 	"crypto/ecdsa"
+	"encoding/base64"
 	"slices"
 	"strings"
 	"testing"
@@ -9,23 +10,55 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/jcs"
 )
 
+const publicEntrySchemaVectorCount = 15
+
 // inputCanary marks test input that an error must not repeat.
 const inputCanary = "input-canary"
 
+const workerAnchor = "worker anchor"
+
 var (
-	operatorKeyPEM = pemWithBody("b3BlcmF0b3I=")
-	rotatedKeyPEM  = pemWithBody("cm90YXRlZA==")
-	caKeyPEM       = pemWithBody("Y2E=")
-	registerHex    = strings.Repeat("a", 96)
-	rootfsSHA256   = "sha256:" + strings.Repeat("b", 64)
-	taAnchorSHA256 = "sha256:" + strings.Repeat("d", 64)
-	prevHash       = strings.Repeat("1", 64)
-	tdxWant        = TDXBoot{MRTD: strings.Repeat("1", 96), RTMR1: strings.Repeat("2", 96), RTMR2: strings.Repeat("3", 96)}
-	bootRefWant    = ManifestRef{URL: "https://example.com/boot.json", SHA256: "sha256:" + strings.Repeat("c", 64)}
-	c8sRefWant     = ManifestRef{URL: "https://example.com/c8s.json", SHA256: "sha256:" + strings.Repeat("f", 64)}
+	operatorKeyPEM   = pemWithBody("b3BlcmF0b3I=")
+	rotatedKeyPEM    = pemWithBody("cm90YXRlZA==")
+	caKeyPEM         = pemWithBody("Y2E=")
+	registerHex      = strings.Repeat("a", 96)
+	rootfsSHA256     = "sha256:" + strings.Repeat("b", 64)
+	taAnchorSHA256   = "sha256:" + strings.Repeat("d", 64)
+	allowlistSHA256  = "sha256:" + strings.Repeat("e", 64)
+	prevHash         = strings.Repeat("1", 64)
+	tdxWant          = TDXBoot{MRTD: strings.Repeat("1", 96), RTMR1: strings.Repeat("2", 96), RTMR2: strings.Repeat("3", 96)}
+	bootRefWant      = ManifestRef{URL: "https://example.com/boot.json", SHA256: "sha256:" + strings.Repeat("c", 64)}
+	c8sRefWant       = ManifestRef{URL: "https://example.com/c8s.json", SHA256: "sha256:" + strings.Repeat("f", 64)}
+	allowlistRefWant = ManifestRef{URL: "https://example.com/allowlist.json", SHA256: "sha256:" + strings.Repeat("9", 64)}
 )
 
 type object = map[string]any
+
+func TestPublicEntrySchemaVectors(t *testing.T) {
+	var count int
+	for _, tc := range readSpecVectors[schemaVector](t, "chains-schemas.json", chainSchemaVectorsSHA256) {
+		if tc.Schema != "public-entry.schema.json" {
+			continue
+		}
+		count++
+		t.Run(tc.Name, func(t *testing.T) {
+			raw, err := jcs.Canonicalize(tc.Input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			signed, err := signAndVerify(t, Public, raw)
+			if err == nil {
+				_, err = ParsePublicEntry(signed)
+			}
+			if (err == nil) != tc.Expected {
+				t.Fatalf("accepted = %t, want %t", err == nil, tc.Expected)
+			}
+		})
+	}
+	if count != publicEntrySchemaVectorCount {
+		t.Fatalf("got %d public entry vectors, want %d", count, publicEntrySchemaVectorCount)
+	}
+}
 
 func TestParsePublicEntryAccepts(t *testing.T) {
 	b := publicBodies()
@@ -33,6 +66,7 @@ func TestParsePublicEntryAccepts(t *testing.T) {
 	b["snp build"] = edit(b["accepted_ta"], func(o object) { payloadOf(o)["builds"] = []any{snpTABuild()} })
 	b["replica_slots 1"] = edit(b["genesis"], func(o object) { payloadOf(o)["replica_slots"] = 1 })
 	b["replica_slots 5"] = edit(b["genesis"], func(o object) { payloadOf(o)["replica_slots"] = 5 })
+	b["empty pools"] = edit(b["nodes"], func(o object) { payloadOf(o)["pools"] = []any{} })
 	for name, body := range b {
 		if _, err := parsePublicObject(t, body()); err != nil {
 			t.Fatalf("%s: %v", name, err)
@@ -58,12 +92,23 @@ func TestParsePublicEntryKeepsValues(t *testing.T) {
 	if snpBuild.Platform != "snp" || snpBuild.Boot.SNP.Measurement != registerHex || snpBuild.TrustAnchorSHA256 != taAnchorSHA256 {
 		t.Fatal("SNP build entry differs from its body")
 	}
+	if string(mustParsePublic(t, b["nodes"]).Payload.(WorkerPools).Pools[0].TrustAnchor) != workerAnchor {
+		t.Fatal("trust anchor bytes are not the decoded trust_anchor_b64")
+	}
+	allowlist := mustParsePublic(t, b["allowlist_digest"]).Payload.(AllowlistDigest)
+	if allowlist.SHA256 != allowlistSHA256 || allowlist.ManifestRef != allowlistRefWant {
+		t.Fatal("allowlist digest entry differs from its body")
+	}
+	if string(mustParsePublic(t, b["routes"]).Payload.(PublicRoutes)) != `{"version":"c8s.routes/v2"}` {
+		t.Fatal("routes document is not the exact payload bytes")
+	}
 }
 
 func TestParsePublicEntryRefuses(t *testing.T) {
 	b := publicBodies()
 	rotationBody := b["operator_keys"]
 	genesisBody, taBody := b["genesis"], b["accepted_ta"]
+	nodesBody, allowlistBody, routesBody := b["nodes"], b["allowlist_digest"], b["routes"]
 	cases := map[string]func() object{
 		"rotation at seq 0":           edit(rotationBody, func(o object) { o["seq"], o["prev"] = 0, entryZeroPrev }),
 		"private member type":         edit(rotationBody, func(o object) { o["type"] = "member" }),
@@ -134,6 +179,24 @@ func TestParsePublicEntryRefuses(t *testing.T) {
 		"miscased seq":              edit(genesisBody, func(o object) { o["Seq"] = o["seq"]; delete(o, "seq") }),
 		"null boot_ref":             edit(taBody, func(o object) { firstItem(o, "builds")["boot_ref"] = nil }),
 		"null c8s_ref":              edit(taBody, func(o object) { firstItem(o, "builds")["c8s_ref"] = nil }),
+		"null snp tuple":            edit(nodesBody, func(o object) { firstItem(o, "pools")["boot"] = object{"snp": nil} }),
+		"uppercase measurement": edit(nodesBody, func(o object) {
+			bootOf(firstItem(o, "pools"))["snp"] = object{"measurement": strings.ToUpper(registerHex)}
+		}),
+		"tdx tuple under snp":       edit(nodesBody, func(o object) { firstItem(o, "pools")["boot"] = tdxBoot() }),
+		"unknown pool field":        edit(nodesBody, func(o object) { firstItem(o, "pools")[inputCanary] = 1 }),
+		"duplicate pool":            edit(nodesBody, func(o object) { payloadOf(o)["pools"] = []any{firstItem(o, "pools"), firstItem(o, "pools")} }),
+		"empty pool name":           edit(nodesBody, func(o object) { firstItem(o, "pools")["pool"] = "" }),
+		"empty trust anchor":        edit(nodesBody, func(o object) { firstItem(o, "pools")["trust_anchor_b64"] = "" }),
+		"noncanonical anchor b64":   edit(nodesBody, func(o object) { firstItem(o, "pools")["trust_anchor_b64"] = "YR==" }),
+		"null pools":                edit(nodesBody, func(o object) { payloadOf(o)["pools"] = nil }),
+		"null trust_anchor_b64":     edit(nodesBody, func(o object) { firstItem(o, "pools")["trust_anchor_b64"] = nil }),
+		"untagged allowlist digest": edit(allowlistBody, func(o object) { payloadOf(o)["sha256"] = strings.Repeat("e", 64) }),
+		"untagged manifest digest":  edit(allowlistBody, func(o object) { allowlistManifest(o)["sha256"] = strings.Repeat("c", 64) }),
+		"http allowlist manifest":   edit(allowlistBody, func(o object) { allowlistManifest(o)["url"] = "http://" + inputCanary }),
+		"null manifest_ref":         edit(allowlistBody, func(o object) { payloadOf(o)["manifest_ref"] = nil }),
+		"routes not an object":      edit(routesBody, func(o object) { o["payload"] = []any{} }),
+		"null routes payload":       edit(routesBody, func(o object) { o["payload"] = nil }),
 	}
 	for name, body := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -173,6 +236,11 @@ func publicBodies() map[string]func() object {
 			return publicEntryBody(1, prevHash, "operator_keys", object{"keys": []any{rotatedKeyPEM, operatorKeyPEM}})
 		},
 		"accepted_ta": func() object { return publicEntryBody(1, prevHash, "accepted_ta", object{"builds": []any{taBuild()}}) },
+		"nodes":       func() object { return publicEntryBody(1, prevHash, "nodes", object{"pools": []any{workerPool()}}) },
+		"allowlist_digest": func() object {
+			return publicEntryBody(1, prevHash, "allowlist_digest", object{"sha256": allowlistSHA256, "manifest_ref": manifestRef(allowlistRefWant)})
+		},
+		"routes": func() object { return publicEntryBody(1, prevHash, "routes", object{"version": "c8s.routes/v2"}) },
 	}
 }
 
@@ -196,6 +264,12 @@ func taBuild() object {
 func snpTABuild() object {
 	pins := launchPins("snp", snpBoot())
 	pins["trust_anchor_sha256"] = taAnchorSHA256
+	return pins
+}
+
+func workerPool() object {
+	pins := launchPins("snp", snpBoot())
+	pins["pool"], pins["trust_anchor_b64"] = "gpu", base64.StdEncoding.EncodeToString([]byte(workerAnchor))
 	return pins
 }
 
@@ -242,6 +316,8 @@ func tdxRegisters(body object) object { return bootOf(firstItem(body, "builds"))
 
 // buildManifest returns a manifest reference of the first build.
 func buildManifest(body object, ref string) object { return firstItem(body, "builds")[ref].(object) }
+
+func allowlistManifest(body object) object { return payloadOf(body)["manifest_ref"].(object) }
 
 // parsePublicObject signs body as a public entry, verifies it and parses it.
 func parsePublicObject(t *testing.T, body object) (PublicEntry, error) {
