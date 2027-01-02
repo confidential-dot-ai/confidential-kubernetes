@@ -10,6 +10,8 @@ changes from the commit history between their tags.
 ## [Unreleased]
 
 ### Added
+- `c8s release-manifest` writes the canonical `c8s.release-manifest/v1` JSON of
+  one release, with digests computed from local copies of the referenced files.
 - `c8s ta ha prepare-policy` checks the signed policy entry's gzip-compressed
   size against the 1 MiB Kubernetes ConfigMap limit before writing `--out`, and
   `c8s ta ha verify-policy` checks it offline before contacting Trust Authority.
