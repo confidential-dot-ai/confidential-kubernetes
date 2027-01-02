@@ -11,6 +11,8 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -29,10 +31,15 @@ const (
 // The vectors do not carry replica_slots; 3 admits every slot they use.
 const vectorReplicaSlots = 3
 
+const concurrentResponses = 16
+
 var (
-	issuedAt = time.Unix(1_800_000_000, 0)
-	notAfter = issuedAt.Add(time.Minute)
+	issuedAt  = time.Unix(1_800_000_000, 0)
+	notAfter  = issuedAt.Add(time.Minute)
+	expiredAt = notAfter.Add(time.Second)
 )
+
+var errQuoteRefused = errors.New("the quote does not authenticate")
 
 type proofCheckCase struct {
 	Name  string `json:"name"`
@@ -95,6 +102,117 @@ func TestProofCheckVectors(t *testing.T) {
 		t.Run(c.Name, func(t *testing.T) {
 			requireProofCheck(t, proofs, c)
 		})
+	}
+}
+
+func TestHandoffRefusesRetryAfterFailedQuote(t *testing.T) {
+	v := proofNamed(t, readVectorProofs(t), "handoff-slot-0")
+	ch := v.handoff()
+	failedQuote := func() ([64]byte, error) { return v.reportData, errQuoteRefused }
+	if err := ch.Respond(v.connection("A"), issuedAt, response(t, v.memberMessage, failedQuote)); !errors.Is(err, errQuoteRefused) {
+		t.Fatalf("first response error = %v, want %v", err, errQuoteRefused)
+	}
+	if err := ch.Respond(v.connection("A"), issuedAt, response(t, v.memberMessage, v.quote)); !errors.Is(err, errChallengeSpent) {
+		t.Fatalf("retry error = %v, want %v", err, errChallengeSpent)
+	}
+}
+
+func TestHandoffAcceptsOneOfConcurrentResponses(t *testing.T) {
+	v := proofNamed(t, readVectorProofs(t), "handoff-slot-0")
+	ch := v.handoff()
+	r := response(t, v.memberMessage, v.quote)
+	var accepted atomic.Int32
+	var wg sync.WaitGroup
+	for range concurrentResponses {
+		wg.Go(func() {
+			if ch.Respond(v.connection("A"), issuedAt, r) == nil {
+				accepted.Add(1)
+			}
+		})
+	}
+	wg.Wait()
+	if n := accepted.Load(); n != 1 {
+		t.Fatalf("accepted %d concurrent responses, want 1", n)
+	}
+}
+
+func TestHandoffRefusesLateOrRelayedResponse(t *testing.T) {
+	v := proofNamed(t, readVectorProofs(t), "handoff-slot-0")
+	r := response(t, v.memberMessage, v.quote)
+	late, relayed := v.handoff(), v.handoff()
+	if err := late.Respond(v.connection("A"), expiredAt, r); !errors.Is(err, errChallengeExpired) {
+		t.Fatalf("late response error = %v, want %v", err, errChallengeExpired)
+	}
+	if err := relayed.Respond(v.connection("B"), issuedAt, r); !errors.Is(err, errOtherConnection) {
+		t.Fatalf("relayed response error = %v, want %v", err, errOtherConnection)
+	}
+	if err := late.Respond(v.connection("A"), issuedAt, r); !errors.Is(err, errChallengeSpent) {
+		t.Fatalf("retry after a late response error = %v, want %v", err, errChallengeSpent)
+	}
+	if err := relayed.Respond(v.connection("A"), issuedAt, r); !errors.Is(err, errChallengeSpent) {
+		t.Fatalf("retry after a relayed response error = %v, want %v", err, errChallengeSpent)
+	}
+}
+
+func TestFoundingAcceptsResponseAtNotAfter(t *testing.T) {
+	v := proofNamed(t, readVectorProofs(t), "founding-slot-0")
+	proof, err := v.founding().Respond(v.connection("A"), notAfter, v.vectorMember(), v.meshCA(), response(t, v.memberMessage, v.quote))
+	if err != nil {
+		t.Fatalf("response at NotAfter refused: %v", err)
+	}
+	if proof.member != v.vectorMember() || *proof.meshCASPKISHA256 != *v.meshCA() {
+		t.Fatal("founding proof does not name the proven member and mesh CA keys")
+	}
+}
+
+func TestFoundingRefusesRetryAfterFailedPossession(t *testing.T) {
+	v := proofNamed(t, readVectorProofs(t), "founding-slot-0")
+	ch := v.founding()
+	if _, err := ch.Respond(v.connection("A"), issuedAt, v.vectorMember(), v.meshCA(), response(t, []byte("an unrelated message"), v.quote)); !errors.Is(err, errMemberSignature) {
+		t.Fatalf("first response error = %v, want %v", err, errMemberSignature)
+	}
+	if _, err := ch.Respond(v.connection("A"), issuedAt, v.vectorMember(), v.meshCA(), response(t, v.memberMessage, v.quote)); !errors.Is(err, errChallengeSpent) {
+		t.Fatalf("retry error = %v, want %v", err, errChallengeSpent)
+	}
+}
+
+func TestFoundingRefusesLateOrRelayedResponse(t *testing.T) {
+	v := proofNamed(t, readVectorProofs(t), "founding-slot-0")
+	r := response(t, v.memberMessage, v.quote)
+	late, relayed := v.founding(), v.founding()
+	if _, err := late.Respond(v.connection("A"), expiredAt, v.vectorMember(), v.meshCA(), r); !errors.Is(err, errChallengeExpired) {
+		t.Fatalf("late response error = %v, want %v", err, errChallengeExpired)
+	}
+	if _, err := relayed.Respond(v.connection("B"), issuedAt, v.vectorMember(), v.meshCA(), r); !errors.Is(err, errOtherConnection) {
+		t.Fatalf("relayed response error = %v, want %v", err, errOtherConnection)
+	}
+	if _, err := late.Respond(v.connection("A"), issuedAt, v.vectorMember(), v.meshCA(), r); !errors.Is(err, errChallengeSpent) {
+		t.Fatalf("retry after a late response error = %v, want %v", err, errChallengeSpent)
+	}
+	if _, err := relayed.Respond(v.connection("A"), issuedAt, v.vectorMember(), v.meshCA(), r); !errors.Is(err, errChallengeSpent) {
+		t.Fatalf("retry after a relayed response error = %v, want %v", err, errChallengeSpent)
+	}
+}
+
+func TestRefusesReportDataWithNonZeroPadding(t *testing.T) {
+	v := proofNamed(t, readVectorProofs(t), "founding-slot-0")
+	padded := v.reportData
+	padded[len(padded)-1] = 1
+	quote := func() ([64]byte, error) { return padded, nil }
+	if _, err := v.founding().Respond(v.connection("A"), issuedAt, v.vectorMember(), v.meshCA(), response(t, v.memberMessage, quote)); !errors.Is(err, errReportData) {
+		t.Fatalf("non-zero padding error = %v, want %v", err, errReportData)
+	}
+}
+
+func TestIssueDrawsFreshNonces(t *testing.T) {
+	v := proofNamed(t, readVectorProofs(t), "handoff-slot-0")
+	first, second := IssueFounding(v.scope()), IssueFounding(v.scope())
+	if first.Value() == second.Value() || first.Value() == [32]byte{} {
+		t.Fatal("founding challenges are not fresh nonces")
+	}
+	firstHandoff, secondHandoff := IssueHandoff(v.scope(), v.vectorMember(), v.snapshot()), IssueHandoff(v.scope(), v.vectorMember(), v.snapshot())
+	if firstHandoff.Value() == secondHandoff.Value() {
+		t.Fatal("handoff challenges do not draw fresh nonces")
 	}
 }
 
