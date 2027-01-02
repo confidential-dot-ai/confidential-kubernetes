@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
 	"strings"
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/yamlutil"
@@ -71,6 +72,7 @@ type RegistryMirror struct {
 
 type document interface {
 	TA | Worker
+	validate() error
 }
 
 // VerifyTA verifies sig over raw for the TA of clusterID under one of
@@ -82,14 +84,7 @@ func VerifyTA(
 	raw []byte,
 	sig []byte,
 ) (TA, error) {
-	ta, err := verifyThenDecode[TA](clusterID, roleTA, initialOperatorKeys, raw, sig)
-	if err != nil {
-		return TA{}, err
-	}
-	if err := checkNodeCIDRsDisjoint(ta.NodeCIDRs, ta.PodCIDR, ta.ServiceCIDR); err != nil {
-		return TA{}, fmt.Errorf("bootstrap.yaml: %w", err)
-	}
-	return ta, nil
+	return verifyThenDecode[TA](clusterID, roleTA, initialOperatorKeys, raw, sig)
 }
 
 // VerifyWorker verifies sig over raw for a worker of clusterID under one of
@@ -186,7 +181,39 @@ func decodeDocument[T document](raw []byte) (T, error) {
 	if err := yamlutil.Decode(raw, &doc); err != nil {
 		return zero, fmt.Errorf("bootstrap.yaml: %w", err)
 	}
+	if err := doc.validate(); err != nil {
+		return zero, fmt.Errorf("bootstrap.yaml: %w", err)
+	}
 	return doc, nil
+}
+
+func (ta TA) validate() error {
+	if !ta.hasRequiredFields() {
+		return errors.New("a TA needs ha_endpoints, node_cidrs, pod_cidr, service_cidr and input_configmap")
+	}
+	return checkNodeCIDRsDisjoint(ta.NodeCIDRs, ta.PodCIDR, ta.ServiceCIDR)
+}
+
+func (ta TA) hasRequiredFields() bool {
+	return len(ta.HAEndpoints) > 0 && !slices.Contains(ta.HAEndpoints, "") && len(ta.NodeCIDRs) > 0 &&
+		ta.PodCIDR != "" && ta.ServiceCIDR != "" && ta.InputConfigMap != ""
+}
+
+func (w Worker) validate() error {
+	if !w.hasRequiredFields() {
+		return errors.New("a worker needs ta_address, kubernetes with all five fields, and a registry and endpoint per mirror")
+	}
+	return nil
+}
+
+func (w Worker) hasRequiredFields() bool {
+	k := w.Kubernetes
+	return w.TAAddress != "" && k.APIServer != "" && k.CACertificate != "" && k.PodCIDR != "" &&
+		k.ServiceCIDR != "" && k.ClusterDNS != "" && !slices.ContainsFunc(w.RegistryMirrors, isIncompleteMirror)
+}
+
+func isIncompleteMirror(mirror RegistryMirror) bool {
+	return mirror.Registry == "" || mirror.Endpoint == ""
 }
 
 func checkNodeCIDRsDisjoint(nodeCIDRs []string, podCIDR, serviceCIDR string) error {
