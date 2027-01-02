@@ -133,6 +133,11 @@ func TestRouterValidateRefusesABlockTheRouterCannotServe(t *testing.T) {
 			want:   "must name a host",
 		},
 		{
+			name:   "acme directory naming only a port",
+			router: Router{Hostnames: oneHostname, ACMEDirectoryURL: "https://:8443/dir"},
+			want:   "must name a host",
+		},
+		{
 			name:   "acme directory with userinfo",
 			router: Router{Hostnames: oneHostname, ACMEDirectoryURL: "https://u:p@acme.example/dir"},
 			want:   "no userinfo",

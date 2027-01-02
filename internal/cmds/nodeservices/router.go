@@ -194,7 +194,7 @@ func validateACMEDirectory(raw string) error {
 	if u.Scheme != "https" {
 		return fmt.Errorf("must use https")
 	}
-	if u.Host == "" {
+	if u.Hostname() == "" {
 		return fmt.Errorf("must name a host")
 	}
 	if u.User != nil {
