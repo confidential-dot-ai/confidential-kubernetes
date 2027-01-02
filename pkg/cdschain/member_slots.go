@@ -73,6 +73,6 @@ func (s MemberSlots) heldByOtherSlot(slot int, key *ecdsa.PublicKey) bool {
 // sameKeyAs compares public keys by curve point, so two PEM encodings of one key match; an empty slot matches none.
 func sameKeyAs(want *ecdsa.PublicKey) func(*ecdsa.PublicKey) bool {
 	return func(key *ecdsa.PublicKey) bool {
-		return key != nil && key.Equal(want)
+		return key != nil && want != nil && key.Equal(want)
 	}
 }
