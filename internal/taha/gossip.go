@@ -222,11 +222,11 @@ func (r *Replica) HandleGossip(ctx context.Context, ping Gossip) (Gossip, error)
 // Run gossips every T/2, so a pong answered within the window renews
 // freshness before the previous one expires; a round waiting on a slow peer
 // never delays the next. It also reads the store, so an idle replica still
-// writes it forward and notices another chain in it. On a version 2 replica
-// Run waits for ctx.
+// writes it forward and notices another chain in it. A version 2 replica runs
+// runV2 instead.
 func (r *Replica) Run(ctx context.Context) {
 	if r.v2 != nil {
-		<-ctx.Done()
+		r.runV2(ctx)
 		return
 	}
 	if r.cfg.InputConfigMap != "" {
@@ -304,13 +304,20 @@ type Pending struct {
 	Member    string   `json:"member"`
 }
 
+// holdsChainLocked reports whether the replica holds a version 1 chain or a
+// founded version 2 pair.
+func (r *Replica) holdsChainLocked() bool {
+	return r.state != nil || r.v2.founded()
+}
+
 // findChain records whether the store of a replica that holds no chain
-// already holds one: it then waits for a giver and is no genesis.
+// already holds one: it is then no genesis, and a version 1 replica waits
+// for a giver.
 func (r *Replica) findChain(ctx context.Context) {
 	r.mu.Lock()
-	st, pending := r.store, r.state == nil
+	st, holds := r.store, r.holdsChainLocked()
 	r.mu.Unlock()
-	if !pending || st == nil {
+	if holds || st == nil {
 		return
 	}
 	ctx, cancel := context.WithTimeout(ctx, r.cfg.StoreTimeout)
@@ -318,7 +325,7 @@ func (r *Replica) findChain(ctx context.Context) {
 	head, err := st.GetHead(ctx)
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if err == nil && head != nil && r.state == nil {
+	if err == nil && head != nil && !r.holdsChainLocked() {
 		r.joining = true
 	}
 }
@@ -328,7 +335,7 @@ func (r *Replica) findChain(ctx context.Context) {
 func (r *Replica) Pending(genesis bool) (*Pending, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.state != nil || (genesis && r.joining) {
+	if r.holdsChainLocked() || (genesis && r.joining) {
 		return nil, nil
 	}
 	ca, err := cdschain.PublicKeyPEM(r.cfg.Mesh.Current().CA.Key.Public())

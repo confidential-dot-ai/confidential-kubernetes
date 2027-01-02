@@ -1,11 +1,16 @@
 package taha
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
+	"strconv"
+	"time"
 
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/httputil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/cdschain"
 )
 
@@ -14,6 +19,10 @@ type Anchor struct {
 	OperatorKeys []*ecdsa.PublicKey
 	ReplicaSlots int
 }
+
+// maxFoundingBytes holds a genesis and a one-slot roster: two envelopes of at most MaxEntryBytes and the JSON around
+// them.
+const maxFoundingBytes = 2*cdschain.MaxEntryBytes + 64
 
 // INVARIANT: no version 2 refusal names a private seq, hash, count or roster key.
 var (
@@ -36,6 +45,12 @@ type chainPair struct {
 type foundingRequest struct {
 	Public  cdschain.Envelope   `json:"public"`
 	Private []cdschain.Envelope `json:"private"`
+}
+
+// publicChain is a page of the held public chain and its head.
+type publicChain struct {
+	Entries []cdschain.Envelope `json:"entries"`
+	Head    cdschain.Head       `json:"head"`
 }
 
 // validateAnchor holds a version 2 config to one replica slot, one endpoint and a known slot, and refuses version 1
@@ -179,4 +194,65 @@ func (r *Replica) bindsGenesis(genesis cdschain.PublicState) error {
 // cfg.Writers.
 func (r *Replica) writersAllowGenesisKeys() bool {
 	return r.cfg.Writers == nil || r.cfg.Writers(r.cfg.Anchor.OperatorKeys) == nil
+}
+
+// runV2 looks for a chain in the store every Gossip/2 while the replica holds none.
+func (r *Replica) runV2(ctx context.Context) {
+	ticker := time.NewTicker(r.cfg.Gossip / 2)
+	defer ticker.Stop()
+	for {
+		r.findChain(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+func (r *Replica) serveFounding(w http.ResponseWriter, req *http.Request) {
+	var f foundingRequest
+	if readRequest(w, req, maxFoundingBytes, &f) {
+		reply(w, nil, r.found(f))
+	}
+}
+
+// readRequest decodes a body of at most limit bytes strictly into v; its 400 text does not quote the body.
+func readRequest(w http.ResponseWriter, req *http.Request, limit int64, v any) bool {
+	body, ok := httputil.ReadCappedBody(w, req, limit)
+	if ok && cdschain.DecodeStrict(body, v) != nil {
+		http.Error(w, "the request is not a version 2 request", http.StatusBadRequest)
+		return false
+	}
+	return ok
+}
+
+// servePublicChain answers while the replica refuses too: the entries verify by signature.
+func (r *Replica) servePublicChain(w http.ResponseWriter, req *http.Request) {
+	from, err := strconv.ParseUint(req.URL.Query().Get("from"), 10, 64)
+	if err != nil {
+		http.Error(w, "from must be a seq", http.StatusBadRequest)
+		return
+	}
+	page, ok := r.publicPage(from)
+	if !ok {
+		reply(w, nil, errHoldsNoChain)
+		return
+	}
+	writeJSON(w, http.StatusOK, page)
+}
+
+func (r *Replica) publicPage(from uint64) (publicChain, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.v2.founded() {
+		return publicChain{}, false
+	}
+	page := publicChain{
+		Head: r.publicHeadLocked(),
+	}
+	if held := uint64(len(r.v2.public)); from < held {
+		page.Entries = r.v2.public[from:min(held, from+chainPage)]
+	}
+	return page, true
 }
