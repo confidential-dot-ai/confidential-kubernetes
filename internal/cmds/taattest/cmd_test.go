@@ -72,11 +72,6 @@ func TestRunErrors(t *testing.T) {
 			cfg:     config{frontDoorMode: "public"},
 			wantSub: "--front-door-mode",
 		},
-		{
-			name:    "missing platform",
-			cfg:     config{frontDoorMode: types.FrontDoorModeTA},
-			wantSub: "--platform is required",
-		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

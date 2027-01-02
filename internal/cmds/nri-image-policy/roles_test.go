@@ -287,6 +287,7 @@ func TestMeshPolicyAddressesAreParsedAtLoad(t *testing.T) {
 	document := func(resolver, port string) []byte {
 		return []byte(`
 worker: true
+platform: tdx
 allowlist:
   node_tcb: true
   base:

@@ -28,6 +28,10 @@ changes from the commit history between their tags.
   large policy or routes entry) until all replicas run the new build, and do
   not roll back all replicas after an `entry.gz` ConfigMap has been written
   ([docs/ta-ha.md](docs/ta-ha.md#deployment-and-upgrades)).
+- **Breaking:** the NRI plugin refuses a worker configuration without a
+  platform. `c8s ta-attest` without `--platform` serves the platform the node's
+  attestation-api detects, `tdx` or `snp` only, and `c8s worker stage` sets
+  that platform in a baked NRI floor without one.
 
 ## [0.145.0] - 2026-12-27
 
