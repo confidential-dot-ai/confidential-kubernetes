@@ -235,16 +235,18 @@ func (in privateInputs) authorize(steps privateSteps) (PrivateEntry, PrivatePref
 func vectorHistory(t *testing.T, tc privateAuthorizationVector, keys vectorKeys, hashes labelHashes) PublicHistory {
 	var history PublicHistory
 	genesis := hashes.of(tc.Input.PublicHistory[0].Hash)
+	var prev Hash
 	for seq, epoch := range tc.Input.PublicHistory {
 		var err error
-		if history, err = history.Extend(publicStateAt(uint64(seq), hashes.of(epoch.Hash), genesis, publicOf(keys.of(t, epoch.OperatorKeys...)))); err != nil {
+		if history, err = history.Extend(publicStateAt(uint64(seq), hashes.of(epoch.Hash), prev, genesis, publicOf(keys.of(t, epoch.OperatorKeys...)))); err != nil {
 			t.Fatal(err)
 		}
+		prev = hashes.of(epoch.Hash)
 	}
 	return history
 }
 
-func publicStateAt(seq uint64, hash, genesis Hash, operators []*ecdsa.PublicKey) PublicState {
+func publicStateAt(seq uint64, hash, prev, genesis Hash, operators []*ecdsa.PublicKey) PublicState {
 	var active []OperatorKey
 	for _, key := range operators {
 		active = append(active, OperatorKey{Key: key})
@@ -253,6 +255,7 @@ func publicStateAt(seq uint64, hash, genesis Hash, operators []*ecdsa.PublicKey)
 		Cluster:    vectorCluster,
 		Genesis:    genesis,
 		Head:       PublicHead{Seq: seq, Hash: hash},
+		Prev:       prev,
 		ActiveKeys: active,
 	}
 }
@@ -370,18 +373,19 @@ func TestPublicHistoryRefuses(t *testing.T) {
 	}
 	operators := []*ecdsa.PublicKey{&p256Key(t).PublicKey}
 	genesis, next := sha256.Sum256([]byte("genesis")), sha256.Sum256([]byte("next"))
-	if _, err := empty.Extend(publicStateAt(0, next, genesis, operators)); err == nil {
+	if _, err := empty.Extend(publicStateAt(0, next, Hash{}, genesis, operators)); err == nil {
 		t.Fatal("Extend started a history at an entry that is not its genesis")
 	}
-	history, err := empty.Extend(publicStateAt(0, genesis, genesis, operators))
+	history, err := empty.Extend(publicStateAt(0, genesis, Hash{}, genesis, operators))
 	if err != nil {
 		t.Fatal(err)
 	}
-	otherCluster := publicStateAt(1, next, genesis, operators)
+	otherCluster := publicStateAt(1, next, genesis, genesis, operators)
 	otherCluster.Cluster = "other"
 	for name, state := range map[string]PublicState{
-		"skipped seq":     publicStateAt(2, next, genesis, operators),
-		"another genesis": publicStateAt(1, next, next, operators),
+		"skipped seq":     publicStateAt(2, next, genesis, genesis, operators),
+		"another prev":    publicStateAt(1, next, next, genesis, operators),
+		"another genesis": publicStateAt(1, next, genesis, next, operators),
 		"another cluster": otherCluster,
 	} {
 		if _, err := history.Extend(state); err == nil {

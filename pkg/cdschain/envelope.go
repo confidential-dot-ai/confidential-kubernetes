@@ -112,6 +112,20 @@ func (e Envelope) Encode() ([]byte, error) {
 	return data, nil
 }
 
+func (e Envelope) MarshalJSON() ([]byte, error) {
+	return e.Encode()
+}
+
+// UnmarshalJSON is ParseEnvelope, so it refuses null and a stored form that is not canonical.
+func (e *Envelope) UnmarshalJSON(data []byte) error {
+	parsed, err := ParseEnvelope(data)
+	if err != nil {
+		return err
+	}
+	*e = parsed
+	return nil
+}
+
 // Hash is the entry's identity on side.
 func (e Envelope) Hash(side Side) Hash {
 	return sha256.Sum256(entryPreimage(side, e.body))
