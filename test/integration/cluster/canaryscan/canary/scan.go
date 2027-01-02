@@ -2,11 +2,14 @@ package canary
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/asn1"
+	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -14,20 +17,40 @@ import (
 const (
 	maxDepth    = 8
 	maxExpanded = 16 << 20
+	// minBase64Run is the base64 of 4 bytes, the shortest value Scan decodes.
+	minBase64Run    = 6
+	base64Alphabets = `A-Za-z0-9+/_-`
+	maxLeadingWords = 4
+	maxNesting      = 64
 )
 
 // ErrBound reports a response that nests or expands beyond what Scan decodes.
 var ErrBound = errors.New("response exceeds the scan bound")
 
-var utf8BOM = []byte{0xef, 0xbb, 0xbf}
+var errNotDER = errors.New("not DER")
 
-// decoders each return the layers data holds in their encoding, or none.
+var (
+	pemBegin    = []byte("-----BEGIN ")
+	utf8BOM     = []byte{0xef, 0xbb, 0xbf}
+	base64Runs  = regexp.MustCompile(fmt.Sprintf(`[%[1]s]{%[2]d,}(?:\r?\n[%[1]s]+)*`, base64Alphabets, minBase64Run))
+	leadingWord = regexp.MustCompile(`^[a-z0-9]+[-_]`)
+	jsonNesting = map[json.Token]int{
+		json.Delim('['): 1,
+		json.Delim('{'): 1,
+		json.Delim(']'): -1,
+		json.Delim('}'): -1,
+	}
+)
+
+// decoders each return the layers data holds in their encoding, or none. Every
+// layer goes through all of them; their order sets only the path reported first.
 var decoders = []struct {
 	name   string
 	layers func([]byte) ([][]byte, error)
 }{
 	{name: "json", layers: jsonLayers},
 	{name: "pem", layers: pemLayers},
+	{name: "base64", layers: base64Layers},
 	{name: "der", layers: derLayers},
 }
 
@@ -41,11 +64,13 @@ type Hit struct {
 type scanner struct {
 	canaries []Canary
 	expanded int
+	scanned  map[[sha256.Size]byte]bool
 	found    map[string]string
 }
 
 // Scan returns a hit for each canary found in response or in the layers it
-// decodes, up to 8 decodings and 16 MiB of decoded layers in total. It returns
+// decodes, up to 8 decodings and 16 MiB of decoded layers in total. A word
+// that happens to decode as base64 counts as a decoding too. It returns
 // ErrBound beyond either bound, and an error for an empty canary set. With an
 // error it also returns the hits found before it stopped.
 func Scan(response []byte, canaries []Canary) ([]Hit, error) {
@@ -54,6 +79,7 @@ func Scan(response []byte, canaries []Canary) ([]Hit, error) {
 	}
 	s := &scanner{
 		canaries: canaries,
+		scanned:  map[[sha256.Size]byte]bool{},
 		found:    map[string]string{},
 	}
 	err := s.scanLayer(response, "response", 0)
@@ -72,7 +98,13 @@ func checkCanaries(canaries []Canary) error {
 	return nil
 }
 
+// scanLayer skips a layer it already scanned, so the layer counts once
+// against the size bound.
+// INVARIANT: decoders read only data, so a repeated layer decodes the same.
 func (s *scanner) scanLayer(data []byte, path string, depth int) error {
+	if !s.firstScan(data) {
+		return nil
+	}
 	if err := s.checkBounds(data, path, depth); err != nil {
 		return err
 	}
@@ -96,6 +128,15 @@ func (s *scanner) scanLayers(layers [][]byte, path string, depth int) error {
 		}
 	}
 	return nil
+}
+
+func (s *scanner) firstScan(data []byte) bool {
+	digest := sha256.Sum256(data)
+	if s.scanned[digest] {
+		return false
+	}
+	s.scanned[digest] = true
+	return true
 }
 
 func (s *scanner) checkBounds(data []byte, path string, depth int) error {
@@ -130,15 +171,19 @@ func (s *scanner) hits() []Hit {
 }
 
 // jsonLayers returns every key and string value of data, in document order,
-// up to the first byte that is not JSON.
+// up to the first byte that is not JSON. JSON nested deeper than 64 arrays or
+// objects is ErrBound.
 func jsonLayers(data []byte) ([][]byte, error) {
 	decoder := json.NewDecoder(bytes.NewReader(bytes.TrimPrefix(data, utf8BOM)))
 	decoder.UseNumber()
 	var strs [][]byte
-	for {
+	for depth := 0; ; {
 		token, err := decoder.Token()
 		if err != nil {
 			return strs, nil
+		}
+		if depth += jsonNesting[token]; depth > maxNesting {
+			return nil, fmt.Errorf("%w: JSON nests deeper than %d arrays or objects", ErrBound, maxNesting)
 		}
 		if str, ok := token.(string); ok {
 			strs = append(strs, []byte(str))
@@ -146,40 +191,166 @@ func jsonLayers(data []byte) ([][]byte, error) {
 	}
 }
 
+// pemLayers decodes the block at each "-----BEGIN ", which may follow a label
+// on its line or be indented. Each block is read only up to the next one.
 func pemLayers(data []byte) ([][]byte, error) {
 	var blocks [][]byte
-	for block, rest := pem.Decode(data); block != nil; block, rest = pem.Decode(rest) {
-		blocks = append(blocks, block.Bytes)
+	parts := bytes.Split(data, pemBegin)
+	for i := 1; i < len(parts); i++ {
+		if block, _ := pem.Decode(unindented(parts[i-1], parts[i])); block != nil {
+			blocks = append(blocks, block.Bytes)
+		}
 	}
 	return blocks, nil
+}
+
+// unindented returns the block that follows before, with the indent of its
+// BEGIN line removed from its other lines.
+func unindented(before, part []byte) []byte {
+	block := append(slices.Clone(pemBegin), part...)
+	indent := before[bytes.LastIndexByte(before, '\n')+1:]
+	if len(indent) == 0 || len(bytes.Trim(indent, " \t")) > 0 {
+		return block
+	}
+	return bytes.ReplaceAll(block, append([]byte("\n"), indent...), []byte("\n"))
+}
+
+// base64Layers decodes each value of base64 or base64url in data, padded or
+// not, and line-wrapped or not. A value next to an escape is a fragment of a
+// longer value and is skipped; the JSON layer decodes the whole value.
+func base64Layers(data []byte) ([][]byte, error) {
+	var layers [][]byte
+	for _, run := range base64Runs.FindAllIndex(data, -1) {
+		for _, value := range wrappedValues(data, run[0], run[1]) {
+			if !isEscaped(data, value) {
+				layers = append(layers, decodeValue(data[value.start:value.end])...)
+			}
+		}
+	}
+	return layers, nil
+}
+
+type span struct {
+	start, end int
+}
+
+func isEscaped(data []byte, value span) bool {
+	before := value.start > 0 && strings.IndexByte(`%\`, data[value.start-1]) >= 0
+	after := value.end < len(data) && strings.IndexByte(`%\`, data[value.end]) >= 0
+	return before || after
+}
+
+// wrappedValues splits the run data[start:end] into values. A value is a
+// line, any lines of the same width after it, and at most one shorter line
+// that ends it. A longer line, or any line after a shorter one, starts the
+// next value.
+func wrappedValues(data []byte, start, end int) []span {
+	var values []span
+	width, open := 0, false
+	for _, line := range bytes.Split(data[start:end], []byte("\n")) {
+		lineEnd := start + len(bytes.TrimSuffix(line, []byte("\r")))
+		if length := lineEnd - start; !open || length > width {
+			values = append(values, span{start: start, end: lineEnd})
+			width, open = length, true
+		} else {
+			values[len(values)-1].end = lineEnd
+			open = length == width
+		}
+		start += len(line) + 1
+	}
+	return values
+}
+
+func withoutLineBreaks(value []byte) []byte {
+	return bytes.ReplaceAll(bytes.ReplaceAll(value, []byte("\r"), nil), []byte("\n"), nil)
+}
+
+// decodeValue decodes a wrapped value. A value whose lines do not decode
+// together, strictly, may end in a word on the line after it, so it is then
+// also decoded without its last line.
+func decodeValue(value []byte) [][]byte {
+	joined := withoutLineBreaks(value)
+	lastBreak := bytes.LastIndexByte(value, '\n')
+	if lastBreak < 0 || decodesWhole(joined) {
+		return decodeBase64(joined)
+	}
+	return append(decodeBase64(joined), decodeBase64(withoutLineBreaks(value[:lastBreak]))...)
+}
+
+func decodesWhole(value []byte) bool {
+	_, err := alphabet(value).Strict().DecodeString(string(value))
+	return err == nil
+}
+
+// alphabet is base64url for a value that uses a character only base64url has.
+func alphabet(value []byte) *base64.Encoding {
+	if bytes.ContainsAny(value, "-_") {
+		return base64.RawURLEncoding
+	}
+	return base64.RawStdEncoding
+}
+
+// decodeBase64 decodes value in its alphabet. A value with - or _ may also be
+// base64 behind words that end in one, as in "sha256-" or "nonce_sha256-":
+// the part after the last - or _ is also decoded as base64, and the part after
+// each of the first 4 leading words of lowercase letters and digits is decoded
+// in its alphabet.
+func decodeBase64(value []byte) [][]byte {
+	layers := decodeWith(alphabet(value), value)
+	if last := bytes.LastIndexAny(value, "-_"); last >= 0 {
+		layers = append(layers, decodeWith(base64.RawStdEncoding, value[last+1:])...)
+	}
+	for range maxLeadingWords {
+		word := leadingWord.Find(value)
+		if word == nil {
+			break
+		}
+		value = value[len(word):]
+		layers = append(layers, decodeWith(alphabet(value), value)...)
+	}
+	return layers
+}
+
+func decodeWith(encoding *base64.Encoding, value []byte) [][]byte {
+	if len(value) < minBase64Run {
+		return nil
+	}
+	layer, err := encoding.DecodeString(string(value))
+	if err != nil {
+		return nil
+	}
+	return [][]byte{layer}
 }
 
 // derLayers returns the contents of every primitive value when data is one or
 // more DER elements.
 func derLayers(data []byte) ([][]byte, error) {
-	if contents, ok := appendDERElements(nil, data); ok {
-		return contents, nil
+	contents, err := appendDERElements(nil, data, 0)
+	if errors.Is(err, errNotDER) {
+		return nil, nil
 	}
-	return nil, nil
+	return contents, err
 }
 
-func appendDERElements(contents [][]byte, data []byte) ([][]byte, bool) {
+func appendDERElements(contents [][]byte, data []byte, nesting int) ([][]byte, error) {
+	if nesting > maxNesting {
+		return nil, fmt.Errorf("%w: DER nests deeper than %d elements", ErrBound, maxNesting)
+	}
 	for len(data) > 0 {
 		var value asn1.RawValue
 		var err error
 		if data, err = asn1.Unmarshal(data, &value); err != nil {
-			return contents, false
+			return nil, errNotDER
 		}
 		if !value.IsCompound {
 			contents = append(contents, primitiveContents(value))
 			continue
 		}
-		var ok bool
-		if contents, ok = appendDERElements(contents, value.Bytes); !ok {
-			return contents, false
+		if contents, err = appendDERElements(contents, value.Bytes, nesting+1); err != nil {
+			return nil, err
 		}
 	}
-	return contents, true
+	return contents, nil
 }
 
 // primitiveContents drops the unused-bits octet of a BIT STRING, so an
