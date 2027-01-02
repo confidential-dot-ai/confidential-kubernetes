@@ -215,6 +215,36 @@ func TestScanFindsTokenAtAnyNesting(t *testing.T) {
 			path:     "response/base64/base64",
 		},
 		{
+			name:     "base64 in base64 in base64, none padded, on the line before a word that decodes strictly with it",
+			response: append(nestedBase64([]byte(plantedToken+strings.Repeat(".", 15)), 3), "\ndone"...),
+			path:     "response/base64/base64",
+		},
+		{
+			name:     "base64 wrapped at 4 characters per line",
+			response: []byte(wrapped(base64.StdEncoding.EncodeToString([]byte(plantedToken)), 4, "\n")),
+			path:     "response/base64",
+		},
+		{
+			name:     "line-wrapped base64 in base64 in base64 behind a word that ends in a dash",
+			response: []byte("sha256-" + wrapped(string(nestedBase64([]byte(plantedToken), 3)), 32, "\n")),
+			path:     "response/base64/base64",
+		},
+		{
+			name:     "line-wrapped base64 in base64 in base64 on the lines after a wider wrapped value",
+			response: []byte(wrapped(base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0xab}, 60)), 40, "\n") + wrapped(string(nestedBase64([]byte(plantedToken), 3)), 32, "\n")),
+			path:     "response/base64/base64",
+		},
+		{
+			name:     "line-wrapped base64 in base64 in base64 before a line that ends in a percent sign",
+			response: []byte(wrapped(string(nestedBase64([]byte(plantedToken), 3)), 32, "\n") + "100% done\n"),
+			path:     "response/base64/base64",
+		},
+		{
+			name:     "line-wrapped base64 in base64 in base64 after a longer line of letters",
+			response: []byte(strings.Repeat("w", 40) + "\n" + wrapped(string(nestedBase64([]byte(plantedToken), 3)), 32, "\n")),
+			path:     "response/base64/base64",
+		},
+		{
 			name:     "gzip in a certificate extension",
 			response: certificatePEM(t, withExtension(t, gzipped(t, repeatedToken(t)))),
 			path:     "response/pem/der/der/gzip",
@@ -243,6 +273,11 @@ func TestScanFindsTokenAtAnyNesting(t *testing.T) {
 			name:     "base64 gzip in a data URL",
 			response: jsonObject(t, "data:application/gzip;base64,"+base64.StdEncoding.EncodeToString(gzipped(t, repeatedToken(t)))),
 			path:     "response/json/base64/gzip",
+		},
+		{
+			name:     "line-wrapped base64 of base64 gzip",
+			response: []byte(wrapped(string(nestedBase64(gzipped(t, repeatedToken(t)), 2)), 64, "\n")),
+			path:     "response/base64/base64/gzip",
 		},
 		{
 			name:     "line-wrapped base64 gzip after a MIME header",
@@ -505,6 +540,15 @@ func TestScanRefusesJSONNestedDeeperThan64ArraysOrObjects(t *testing.T) {
 	}
 }
 
+func TestScanRefusesJSONNestedDeeperThan64ArraysInAValueCutShort(t *testing.T) {
+	value := base64.RawStdEncoding.EncodeToString(nestedValues(65, "[", "]"))
+	value += strings.Repeat("A", (4-len(value)%4)%4)
+	_, err := Scan([]byte(value+"\nx"), []Canary{newCanary(t, "secret.token", plantedToken)})
+	if !errors.Is(err, ErrBound) {
+		t.Fatalf("JSON 65 arrays deep in a value cut short: error %v, want ErrBound", err)
+	}
+}
+
 func TestScanRefusesExpansionBeyondSixteenMiBInTotal(t *testing.T) {
 	response := []byte(`["` + strings.Repeat("a", maxExpanded/2+1) + `"]`)
 	if _, err := Scan(response, []Canary{newCanary(t, "secret.token", plantedToken)}); !errors.Is(err, ErrBound) {
@@ -534,6 +578,28 @@ func TestScanRefusesDamagedGzip(t *testing.T) {
 	damaged := gzipped(t, repeatedToken(t))[:20]
 	if _, err := Scan(damaged, []Canary{newCanary(t, "secret.token", plantedToken)}); err == nil {
 		t.Fatal("a damaged gzip stream scanned clean")
+	}
+}
+
+func TestScanFindsGzipBesideALabelOrWordBeforeAnErrorInAPiece(t *testing.T) {
+	gz := gzipped(t, repeatedToken(t))
+	if len(gz)%3 != 0 {
+		t.Fatal("gzip length is not a multiple of 3; change the planted token")
+	}
+	encoded := base64.StdEncoding.EncodeToString(gz)
+	for _, response := range []string{"sha256-" + wrapped(encoded, 16, "\n"), wrapped(encoded, 4, "\n") + "done"} {
+		hits, err := Scan([]byte(response), []Canary{newCanary(t, "secret.token", plantedToken)})
+		if len(hits) != 1 || err == nil {
+			t.Errorf("%d-byte response: hits %v, error %v, want the hit and the error", len(response), hits, err)
+		}
+	}
+}
+
+func TestScanRefusesDamagedGzipItAlsoFoundCutShort(t *testing.T) {
+	damaged := base64.RawStdEncoding.EncodeToString(gzipped(t, repeatedToken(t))[:21])
+	response := jsonValue(t, []string{damaged + "\nx", damaged})
+	if _, err := Scan(response, []Canary{newCanary(t, "secret.token", plantedToken)}); err == nil {
+		t.Fatal("a damaged gzip stream scanned clean after a value that holds it cut short")
 	}
 }
 
