@@ -70,7 +70,7 @@ var privateAuthorization = privateSteps{
 	cas:     ChainHeads.requireUnchanged,
 }
 
-// Extend returns h after state, the replay state of the entry after h's tip; it checks seq, cluster and genesis.
+// Extend returns h after state, the replay state of the entry after h's tip; it checks seq, prev, cluster and genesis.
 func (h PublicHistory) Extend(state PublicState) (PublicHistory, error) {
 	if !h.isExtendedBy(state) {
 		return PublicHistory{}, errors.New("public state is not the next entry of the history")
@@ -89,7 +89,8 @@ func (h PublicHistory) isExtendedBy(state PublicState) bool {
 	if len(h.epochs) == 0 {
 		return isGenesisState(state)
 	}
-	return state.Cluster == h.cluster && state.Genesis == h.genesis() && state.Head.Seq == h.tip().head.Seq+1
+	tip := h.tip().head
+	return state.Cluster == h.cluster && state.Genesis == h.genesis() && state.Head.Seq == tip.Seq+1 && state.Prev == tip.Hash
 }
 
 // isGenesisState reports whether state is the one after the genesis entry, whose hash is the chain's genesis.

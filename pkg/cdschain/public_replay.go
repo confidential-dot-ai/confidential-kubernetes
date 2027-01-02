@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	"github.com/confidential-dot-ai/attestation-go/runtimemeasure"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/routes"
 )
 
 // AnchorKeys are the initial operator keys of the measured trust anchors. A nil Worker skips the worker anchor check.
@@ -23,12 +24,13 @@ type OperatorKey struct {
 
 // PublicState is a public chain replayed from genesis. The caller matches Cluster, CAPublicKey and ReplicaSlots to the
 // TA anchor and mesh CA, and Genesis to a worker anchor's ta_genesis. TAHistory holds every build accepted since
-// genesis, in first-accepted order. PreHeadKeys were in force before the head entry, ActiveKeys after it, and
-// HeadSigner is the first PreHeadKeys key that signed it.
+// genesis, in first-accepted order. Prev is the head entry's prev hash. PreHeadKeys were in force before the head entry,
+// ActiveKeys after it, and HeadSigner is the first PreHeadKeys key that signed it.
 type PublicState struct {
 	Cluster      string
 	Genesis      Hash
 	Head         PublicHead
+	Prev         Hash
 	CAPublicKey  *ecdsa.PublicKey
 	ReplicaSlots int
 	AcceptedTA   []TABuild
@@ -65,7 +67,7 @@ func replayPublic(entries []Envelope, anchors AnchorKeys, head PublicHead, steps
 			return PublicState{}, fmt.Errorf("public entry %d: %w", i+1, err)
 		}
 	}
-	return state.endingAt(head, entries[len(entries)-1])
+	return state.endingAt(head)
 }
 
 // INVARIANT: verifyThenParse parses an entry only after it verifies under keys.
@@ -108,6 +110,7 @@ func newPublicState(cluster string, head PublicHead, genesis PublicGenesis, caKe
 		TAHistory:    slices.Clone(genesis.AcceptedTA),
 		PreHeadKeys:  keys,
 		ActiveKeys:   keys,
+		HeadSigner:   keys[0],
 	}
 }
 
@@ -126,18 +129,38 @@ func genesisOperatorKeys(entry Envelope, genesis PublicGenesis, anchors AnchorKe
 	return keys, nil
 }
 
-// next returns the state after entry, which must verify under the keys in force before it.
+// Next returns the state after entry, which must verify under the active keys, then follow the head or fail with
+// ErrNotNext; s does not change.
+func (s PublicState) Next(entry Envelope) (PublicState, error) {
+	return s.next(entry, publicSteps{verify: Envelope.VerifySignature, parse: ParsePublicEntry})
+}
+
 func (s PublicState) next(entry Envelope, steps publicSteps) (PublicState, error) {
 	parsed, err := steps.verifyThenParse(entry, publicKeys(s.ActiveKeys))
 	if err != nil {
 		return PublicState{}, err
 	}
 	if !s.isFollowedBy(parsed) {
-		return PublicState{}, errors.New("public entry does not follow the previous entry of its cluster")
+		return PublicState{}, ErrNotNext
+	}
+	signer, err := firstSigner(entry, s.ActiveKeys)
+	if err != nil {
+		return PublicState{}, err
 	}
 	s.PreHeadKeys = s.ActiveKeys
+	s.HeadSigner = signer
+	s.Prev = parsed.Prev
 	s.Head = PublicHead{Seq: parsed.Seq, Hash: entry.Hash(Public)}
 	return s.applied(parsed.Payload)
+}
+
+func firstSigner(entry Envelope, keys []OperatorKey) (OperatorKey, error) {
+	for _, key := range keys {
+		if _, err := entry.VerifySignature(Public, []*ecdsa.PublicKey{key.Key}); err == nil {
+			return key, nil
+		}
+	}
+	return OperatorKey{}, errors.New("no active key signed the public entry")
 }
 
 func (s PublicState) isFollowedBy(entry PublicEntry) bool {
@@ -160,6 +183,9 @@ func (s PublicState) applied(payload PublicPayload) (PublicState, error) {
 	case AllowlistDigest:
 		s.Allowlist = p
 	case PublicRoutes:
+		if _, err := routes.ParseV2(p); err != nil {
+			return PublicState{}, errors.New("routes payload is not a c8s.routes/v2 document")
+		}
 		s.Routes = p
 	default:
 		return PublicState{}, errors.New("public chain has a second genesis")
@@ -177,18 +203,12 @@ func withNewBuilds(history, builds []TABuild) []TABuild {
 	return history
 }
 
-// endingAt requires the replayed tip to be head and names the first key in force before it that signed it.
-func (s PublicState) endingAt(head PublicHead, tip Envelope) (PublicState, error) {
+// endingAt requires the replayed tip to be head.
+func (s PublicState) endingAt(head PublicHead) (PublicState, error) {
 	if s.Head != head {
 		return PublicState{}, errors.New("replayed public chain does not end at the attested head")
 	}
-	for _, key := range s.PreHeadKeys {
-		if _, err := tip.VerifySignature(Public, []*ecdsa.PublicKey{key.Key}); err == nil {
-			s.HeadSigner = key
-			return s, nil
-		}
-	}
-	return PublicState{}, errors.New("no key in force before the head signed it")
+	return s, nil
 }
 
 // parseOperatorKeys refuses a key that is not P-256 and two texts that decode to one public key.

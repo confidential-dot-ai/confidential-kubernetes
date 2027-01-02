@@ -392,3 +392,45 @@ func TestSignedBodyRefused(t *testing.T) {
 		})
 	}
 }
+
+func TestEnvelopeJSONIsTheStoredForm(t *testing.T) {
+	entry := signedStoredEntry(t, Private, p256Key(t), mustCanonical(t, publicEntryBody(0, Hash{}.String(), "nodes", object{})))
+	stored, err := entry.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := jcs.Marshal(map[string][]Envelope{"entries": {entry}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(doc) != `{"entries":[`+string(stored)+`]}` {
+		t.Fatal("envelope list does not marshal as stored forms")
+	}
+	var decoded map[string][]Envelope
+	if err := jcs.UnmarshalExact(doc, len(doc), &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if decoded["entries"][0].Hash(Private) != entry.Hash(Private) || decoded["entries"][0].sigB64 != entry.sigB64 {
+		t.Fatal("envelope list does not unmarshal to the entry")
+	}
+	if _, err := json.Marshal(Envelope{}); err == nil {
+		t.Fatal("json.Marshal accepted an envelope with no body")
+	}
+}
+
+func TestEnvelopeJSONRefuses(t *testing.T) {
+	entry := signedStoredEntry(t, Public, p256Key(t), mustCanonical(t, publicEntryBody(0, Hash{}.String(), "nodes", object{})))
+	for name, doc := range map[string]string{
+		"null":                    `null`,
+		"non-canonical key order": `{"sig_b64":"` + entry.sigB64 + `","body_b64":"` + base64.StdEncoding.EncodeToString(entry.body) + `"}`,
+		"unknown field":           `{"body_b64":"e30=","` + inputCanary + `":1,"sig_b64":"` + entry.sigB64 + `"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			var decoded Envelope
+			err := json.Unmarshal([]byte(doc), &decoded)
+			if err == nil || strings.Contains(err.Error(), inputCanary) {
+				t.Fatalf("json.Unmarshal error = %v, want a refusal that does not quote input", err)
+			}
+		})
+	}
+}

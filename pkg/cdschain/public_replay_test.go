@@ -3,6 +3,7 @@ package cdschain
 import (
 	"bytes"
 	"crypto/ecdsa"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -144,7 +145,7 @@ func TestReplayPublicRoundTrip(t *testing.T) {
 		link(a, "nodes", object{"pools": []any{workerPool()}}),
 		link(d, "nodes", object{"pools": []any{}}),
 		link(a, "allowlist_digest", object{"sha256": allowlistSHA256, "manifest_ref": manifestRef(allowlistRefWant)}),
-		link(a, "routes", object{"version": "c8s.routes/v2"}),
+		link(a, "routes", routesDocument()),
 		link(d, "operator_keys", object{"keys": pemsOf(t, b, c)}),
 	}
 	anchors := AnchorKeys{TA: publicOf([]*ecdsa.PrivateKey{d, a})}
@@ -157,7 +158,7 @@ func TestReplayPublicRoundTrip(t *testing.T) {
 	if err != nil || state.Head != head || state.Genesis != entries[0].Hash(Public) || !state.CAPublicKey.Equal(wantCA) || state.ReplicaSlots != 3 {
 		t.Fatal("state does not name the head, genesis, P-384 CA key and replica slots")
 	}
-	if !slices.Equal(state.TAHistory, []TABuild{state.AcceptedTA[1], state.AcceptedTA[0]}) || len(state.Pools) != 0 || state.Allowlist.ManifestRef != allowlistRefWant || string(state.Routes) != `{"version":"c8s.routes/v2"}` {
+	if !slices.Equal(state.TAHistory, []TABuild{state.AcceptedTA[1], state.AcceptedTA[0]}) || len(state.Pools) != 0 || state.Allowlist.ManifestRef != allowlistRefWant || !bytes.Equal(state.Routes, mustCanonical(t, routesDocument())) {
 		t.Fatal("state does not hold the TA history in first-accepted order and the latest pools, allowlist digest and routes")
 	}
 	outgoing := []OperatorKey{{PEM: keyPEM(t, a), Key: &a.PublicKey}, {PEM: keyPEM(t, d), Key: &d.PublicKey}}
@@ -174,6 +175,106 @@ func TestReplayPublicRoundTrip(t *testing.T) {
 	entries, head = signedChain(t, append(links, emptyNodes(a, nil))...)
 	if _, err := ReplayPublic(entries, anchors, head); err == nil {
 		t.Fatal("ReplayPublic accepted an entry signed by a removed key")
+	}
+}
+
+func TestNextExtendsTheChain(t *testing.T) {
+	a, b, c := p256Key(t), p256Key(t), p256Key(t)
+	entries, _ := signedChain(t,
+		link(a, "genesis", genesisPayload(pemsOf(t, a, b), keyPEM(t, p256Key(t)))),
+		link(b, "operator_keys", object{"keys": pemsOf(t, b, c)}),
+		emptyNodes(b, nil),
+	)
+	genesis, err := ReplayPublic(entries[:1], AnchorKeys{TA: publicOf([]*ecdsa.PrivateKey{a, b})}, PublicHead{Hash: entries[0].Hash(Public)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := genesis.Next(entries[2]); !errors.Is(err, ErrNotNext) {
+		t.Fatalf("Next of an entry that skips a seq = %v, want ErrNotNext", err)
+	}
+	next, err := genesis.Next(entries[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next.Head != (PublicHead{Seq: 1, Hash: entries[1].Hash(Public)}) || next.Prev != entries[0].Hash(Public) {
+		t.Fatal("Next does not name the new head and its prev")
+	}
+	if next.HeadSigner.PEM != keyPEM(t, b) {
+		t.Fatal("Next does not name the second active key as head signer")
+	}
+	if genesis.Head.Seq != 0 {
+		t.Fatal("Next changed the state it extends")
+	}
+	history, err := PublicHistory{}.Extend(genesis)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := history.Extend(next); err != nil {
+		t.Fatalf("Extend of the state after Next = %v", err)
+	}
+	if _, err := next.Next(entries[1]); !errors.Is(err, ErrNotNext) {
+		t.Fatalf("Next of the head entry again = %v, want ErrNotNext", err)
+	}
+	after, err := next.Next(entries[2])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.PreHeadKeys[1].PEM != keyPEM(t, c) || after.HeadSigner.PEM != keyPEM(t, b) {
+		t.Fatal("Next after a rotation does not name the rotated keys as pre-head keys and their signer")
+	}
+}
+
+func TestNextRefusesAnInvalidEntry(t *testing.T) {
+	a := p256Key(t)
+	genesisLink := link(a, "genesis", genesisPayload(pemsOf(t, a), keyPEM(t, p256Key(t))))
+	unsigned, _ := signedChain(t, genesisLink, emptyNodes(p256Key(t), nil))
+	ipBackend := routesDocument()
+	ipBackend["routes"] = []any{
+		object{
+			"host":  "app.example.com",
+			"match": "prefix",
+			"path":  "/" + inputCanary,
+			"backend": object{
+				"workload": "10.0.0.1",
+				"port":     8080,
+			},
+		},
+	}
+	badRoutes, _ := signedChain(t, genesisLink, link(a, "routes", ipBackend))
+	genesis := replayedTo(t, a, unsigned[:1])
+	for name, entry := range map[string]Envelope{
+		"entry signed by no active key": unsigned[1],
+		"routes with an IP backend":     badRoutes[1],
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := genesis.Next(entry)
+			if err == nil || errors.Is(err, ErrNotNext) || strings.Contains(err.Error(), inputCanary) {
+				t.Fatalf("Next error = %v, want a refusal other than ErrNotNext that does not quote input", err)
+			}
+		})
+	}
+}
+
+func replayedTo(t *testing.T, signer *ecdsa.PrivateKey, entries []Envelope) PublicState {
+	head := PublicHead{Seq: uint64(len(entries) - 1), Hash: entries[len(entries)-1].Hash(Public)}
+	state, err := ReplayPublic(entries, AnchorKeys{TA: publicOf([]*ecdsa.PrivateKey{signer})}, head)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return state
+}
+
+// routesDocument is a minimal valid c8s.routes/v2 document.
+func routesDocument() object {
+	return object{
+		"schema":          "c8s.routes/v2",
+		"revision":        1,
+		"not_before":      "2026-01-01T00:00:00Z",
+		"max_age_seconds": 300,
+		"front_door": object{
+			"hostnames": []any{"app.example.com"},
+		},
+		"routes": []any{},
 	}
 }
 
