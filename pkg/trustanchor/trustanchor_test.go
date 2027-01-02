@@ -273,6 +273,28 @@ func TestFrontDoorModeValues(t *testing.T) {
 	}
 }
 
+// TestRefusedOperatorIdentities covers URLs that the spec's https type refuses.
+func TestRefusedOperatorIdentities(t *testing.T) {
+	anchors := anchorVectors(t)
+	for name, text := range map[string]string{
+		"a space":                           "https://example.com/a b",
+		"a backslash":                       "https://example.com/a\\b",
+		"a control character":               "https://example.com/a\x01b",
+		"a DEL character":                   "https://example.com/a\x7fb",
+		"non-ASCII text":                    "https://example.com/\u00e9",
+		"a bad escape in the path":          "https://example.com/%zz",
+		"a bad escape in the fragment":      "https://example.com/?q#%zz",
+		"a bracketed host that is not IPv6": "https://[:::]/",
+		"a bracketed IPv4 address":          "https://[1.2.3.4]/",
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, vector := range []string{taVector, workerVector} {
+				requireAcceptedByRole(t, edited(t, anchors[vector].Input, set("operator_identity", text)), false)
+			}
+		})
+	}
+}
+
 func TestEditedAnchors(t *testing.T) {
 	anchors := anchorVectors(t)
 	for name, tc := range editCases {

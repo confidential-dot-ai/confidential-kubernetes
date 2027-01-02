@@ -13,6 +13,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -100,8 +101,9 @@ type workerFields struct {
 }
 
 var (
-	// The spec schema's patterns; [^\s\v\p{Z}\x{feff}\\] spells ECMA-262 [^\s\\].
-	httpsURL     = regexp.MustCompile(`^https://(?:\[[a-fA-F0-9:.]+\]|[a-zA-Z0-9.-]+)(?::[0-9]{1,5})?(?:[/?#][^\s\v\p{Z}\x{feff}\\]*)?$`)
+	// The spec schema's patterns.
+	// INVARIANT: URL characters are visible ASCII other than backslash (spec format uri).
+	httpsURL     = regexp.MustCompile(`^https://(?:\[[a-fA-F0-9:.]+\]|[a-zA-Z0-9.-]+)(?::[0-9]{1,5})?(?:[/?#][!-\[\]-~]*)?$`)
 	pemPublicKey = regexp.MustCompile(`^-----BEGIN PUBLIC KEY-----\r?\n(?:[A-Za-z0-9+/]+\r?\n)*[A-Za-z0-9+/]+={0,2}\r?\n-----END PUBLIC KEY-----(?:\r?\n)?$`)
 	taggedSHA256 = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 	hex256       = regexp.MustCompile(`^[0-9a-f]{64}$`) // 256 bits as lowercase hex
@@ -167,7 +169,7 @@ func (s sharedFields) parse(role string) ([]*ecdsa.PublicKey, error) {
 	if !isNonEmptyWithoutNUL(s.ClusterID) {
 		return nil, errors.New("cluster_id must be non-empty and hold no NUL")
 	}
-	if s.OperatorIdentity != "" && !httpsURL.MatchString(s.OperatorIdentity) {
+	if s.OperatorIdentity != "" && !isHTTPSURL(s.OperatorIdentity) {
 		return nil, errors.New("operator_identity must be an https URL")
 	}
 	return parseOperatorKeys(s.OperatorKeys)
@@ -214,6 +216,13 @@ func areDistinctModels(models []string) bool {
 
 func isNonEmptyWithoutNUL(s string) bool {
 	return s != "" && !strings.ContainsRune(s, 0)
+}
+
+// isHTTPSURL also requires url.Parse to accept text: a bracketed host must be IPv6,
+// and escapes in the path and fragment must be valid.
+func isHTTPSURL(text string) bool {
+	_, err := url.Parse(text)
+	return httpsURL.MatchString(text) && err == nil
 }
 
 // parseOperatorKeys refuses two texts that decode to one public key.
