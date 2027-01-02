@@ -151,7 +151,8 @@ func TestSpecCanonicalVectors(t *testing.T) {
 // parseErrors returns the error of each role's parser for raw.
 func parseErrors(raw []byte) []error {
 	_, taErr := ParseTA(raw)
-	return []error{taErr}
+	_, workerErr := ParseWorker(raw)
+	return []error{taErr, workerErr}
 }
 
 // requireAcceptedByRole requires the parser of raw's role to accept it exactly when
@@ -164,10 +165,11 @@ func requireAcceptedByRole(t *testing.T, raw []byte, accept bool) {
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		t.Fatal(err)
 	}
-	wantTA := accept && doc.Role == launchfiles.TA
+	wantTA, wantWorker := accept && doc.Role == launchfiles.TA, accept && doc.Role == launchfiles.Worker
 	_, taErr := ParseTA(raw)
-	if (taErr == nil) != wantTA {
-		t.Fatalf("role %q, want accepted %t: ParseTA = %v", doc.Role, accept, taErr)
+	_, workerErr := ParseWorker(raw)
+	if (taErr == nil) != wantTA || (workerErr == nil) != wantWorker {
+		t.Fatalf("role %q, want accepted %t: ParseTA = %v, ParseWorker = %v", doc.Role, accept, taErr, workerErr)
 	}
 }
 
@@ -224,6 +226,53 @@ func TestNonCanonicalKeyDER(t *testing.T) {
 	}
 }
 
+func TestParsedWorker(t *testing.T) {
+	anchors := anchorVectors(t)
+	got, err := ParseWorker(edited(t, anchors["trust-anchor-gpu-required"].Input, func(doc map[string]any) {
+		setIn("worker", "pool", "gpus")(doc)
+		setIn("worker", "front_door_mode", "acme")(doc)
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireKeys(t, got.OperatorKeys, p256PEM)
+	got.OperatorKeys = nil
+	genesis, err := hex.DecodeString("aeebad4a796fcc2e15dc4c6061b45ed9b373f26adfc798ca7d2d8cc58182718e")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := Worker{
+		ClusterID:        "demo",
+		OperatorIdentity: "https://operator.example/identity",
+		Pool:             "gpus",
+		TAGenesis:        [32]byte(genesis),
+		FrontDoorMode:    FrontDoorACME,
+		NVIDIAGPUModels:  &[]string{"GB200-SXM-192GB"},
+	}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Fatalf("ParseWorker (-want +got):\n%s", diff)
+	}
+}
+
+func TestGPUModelStates(t *testing.T) {
+	anchors := anchorVectors(t)
+	unspecified, unspecifiedErr := ParseWorker(anchors["trust-anchor-gpu-unspecified"].Input)
+	forbidden, forbiddenErr := ParseWorker(anchors["trust-anchor-gpu-forbidden"].Input)
+	if err := errors.Join(unspecifiedErr, forbiddenErr); err != nil {
+		t.Fatal(err)
+	}
+	if unspecified.NVIDIAGPUModels != nil || forbidden.NVIDIAGPUModels == nil || len(*forbidden.NVIDIAGPUModels) != 0 {
+		t.Fatal("nvidia_gpu_models does not keep absent and empty apart")
+	}
+}
+
+func TestFrontDoorModeValues(t *testing.T) {
+	got := []FrontDoorMode{FrontDoorTA, FrontDoorACME, FrontDoorWebPKI, FrontDoorNone}
+	if diff := cmp.Diff([]FrontDoorMode{"ta", "acme", "webpki", "none"}, got); diff != "" {
+		t.Fatalf("FrontDoorMode values (-want +got):\n%s", diff)
+	}
+}
+
 func TestEditedAnchors(t *testing.T) {
 	anchors := anchorVectors(t)
 	for name, tc := range editCases {
@@ -239,7 +288,7 @@ type editCase struct {
 	accept bool
 }
 
-const taVector = "trust-anchor-ta"
+const taVector, workerVector = "trust-anchor-ta", "trust-anchor-gpu-unspecified"
 
 var editCases = map[string]editCase{
 	"three replica slots":                     {taVector, setIn("ta", "replica_slots", 3), true},
@@ -256,6 +305,16 @@ var editCases = map[string]editCase{
 	"one key twice, in LF and in CRLF text":   {taVector, set("operator_keys", []string{p256PEM, strings.ReplaceAll(p256PEM, "\n", "\r\n")}), false},
 	"text before the PEM block":               {taVector, set("operator_keys", []string{"x\n" + p256PEM}), false},
 	"PEM header":                              {taVector, set("operator_keys", []string{strings.Replace(p256PEM, "-----\n", "-----\nComment: x\n\n", 1)}), false},
+	"worker anchor with a ta section too":     {workerVector, set("ta", map[string]any{"replica_slots": 1}), false},
+	"worker section with role ta":             {workerVector, set("role", launchfiles.TA), false},
+	"acme front door":                         {workerVector, setIn("worker", "front_door_mode", "acme"), true},
+	"webpki front door":                       {workerVector, setIn("worker", "front_door_mode", "webpki"), true},
+	"uppercase ta_genesis":                    {workerVector, setIn("worker", "ta_genesis", strings.Repeat("A", 64)), false},
+	"ta_genesis of 66 characters":             {workerVector, setIn("worker", "ta_genesis", strings.Repeat("a", 66)), false},
+	"empty pool":                              {workerVector, setIn("worker", "pool", ""), false},
+	"pool with a NUL":                         {workerVector, setIn("worker", "pool", "a\x00"), false},
+	"empty GPU model":                         {workerVector, setIn("worker", "nvidia_gpu_models", []string{""}), false},
+	"GPU model with a NUL":                    {workerVector, setIn("worker", "nvidia_gpu_models", []string{"a\x00"}), false},
 	"clu\u017fter_id, which encoding/json reads as cluster_id": {taVector, set("clu\u017fter_id", "other"), false},
 }
 
@@ -264,6 +323,7 @@ const marker = "MARKER00"
 
 var quotingCases = map[string]editCase{
 	"unknown field":                  {taVector, set(marker, 1), false},
+	"unknown worker field":           {workerVector, setIn("worker", marker, 1), false},
 	"unknown ta field":               {taVector, setIn("ta", marker, 1), false},
 	"operator key that is not DER":   {taVector, set("operator_keys", []string{"-----BEGIN PUBLIC KEY-----\n" + marker + "\n-----END PUBLIC KEY-----"}), false},
 	"operator_identity that is http": {taVector, set("operator_identity", "http://"+marker), false},

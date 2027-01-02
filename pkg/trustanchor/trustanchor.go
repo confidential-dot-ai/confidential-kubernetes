@@ -9,6 +9,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/sha256"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -26,6 +27,21 @@ const (
 	maxAnchorBytes = 64 << 10 // the spec's trust-anchor.json maximum
 )
 
+// FrontDoorMode is how clients reach a worker's router, its client-facing
+// service: FrontDoorTA pins the router's attested TLS leaf instead of WebPKI,
+// FrontDoorACME requires both, FrontDoorWebPKI attests only inside PQ sessions,
+// and FrontDoorNone marks a worker that runs no router.
+type FrontDoorMode string
+
+const (
+	FrontDoorTA     FrontDoorMode = "ta"
+	FrontDoorACME   FrontDoorMode = "acme"
+	FrontDoorWebPKI FrontDoorMode = "webpki"
+	FrontDoorNone   FrontDoorMode = "none"
+)
+
+var frontDoorModes = []FrontDoorMode{FrontDoorTA, FrontDoorACME, FrontDoorWebPKI, FrontDoorNone}
+
 // TA is a Trust Authority anchor. OperatorIdentity and KMSTLSSPKISHA256 are
 // empty when absent; the document may not hold them as "" or null.
 // KMSTLSSPKISHA256 is sha256:<hex> of the KMS TLS key's SPKI.
@@ -35,6 +51,20 @@ type TA struct {
 	OperatorKeys     []*ecdsa.PublicKey
 	ReplicaSlots     int
 	KMSTLSSPKISHA256 string
+}
+
+// Worker is a worker anchor. OperatorIdentity is empty when absent. TAGenesis
+// is the genesis hash of the TA's public chain. NVIDIAGPUModels nil allows
+// attested confidential-mode GPUs or none, empty forbids NVIDIA devices, and a
+// list requires attested confidential-mode GPUs of those models.
+type Worker struct {
+	ClusterID        string
+	OperatorIdentity string
+	OperatorKeys     []*ecdsa.PublicKey
+	Pool             string
+	TAGenesis        [32]byte
+	FrontDoorMode    FrontDoorMode
+	NVIDIAGPUModels  *[]string
 }
 
 type sharedFields struct {
@@ -51,9 +81,22 @@ type taDocument struct {
 	TA taFields `json:"ta"`
 }
 
+// workerDocument has no ta field, so jcs.UnmarshalExact refuses a TA section.
+type workerDocument struct {
+	sharedFields
+	Worker workerFields `json:"worker"`
+}
+
 type taFields struct {
 	ReplicaSlots     int    `json:"replica_slots"`
 	KMSTLSSPKISHA256 string `json:"kms_tls_spki_sha256,omitempty"`
+}
+
+type workerFields struct {
+	Pool            string        `json:"pool"`
+	TAGenesis       string        `json:"ta_genesis"`
+	FrontDoorMode   FrontDoorMode `json:"front_door_mode"`
+	NVIDIAGPUModels *[]string     `json:"nvidia_gpu_models,omitempty"`
 }
 
 var (
@@ -61,6 +104,7 @@ var (
 	httpsURL     = regexp.MustCompile(`^https://(?:\[[a-fA-F0-9:.]+\]|[a-zA-Z0-9.-]+)(?::[0-9]{1,5})?(?:[/?#][^\s\v\p{Z}\x{feff}\\]*)?$`)
 	pemPublicKey = regexp.MustCompile(`^-----BEGIN PUBLIC KEY-----\r?\n(?:[A-Za-z0-9+/]+\r?\n)*[A-Za-z0-9+/]+={0,2}\r?\n-----END PUBLIC KEY-----(?:\r?\n)?$`)
 	taggedSHA256 = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+	hex256       = regexp.MustCompile(`^[0-9a-f]{64}$`) // 256 bits as lowercase hex
 )
 
 // ParseTA parses a Trust Authority anchor and refuses any other role.
@@ -82,6 +126,31 @@ func ParseTA(raw []byte) (TA, error) {
 		OperatorKeys:     keys,
 		ReplicaSlots:     doc.TA.ReplicaSlots,
 		KMSTLSSPKISHA256: doc.TA.KMSTLSSPKISHA256,
+	}, nil
+}
+
+// ParseWorker parses a worker anchor and refuses any other role.
+func ParseWorker(raw []byte) (Worker, error) {
+	var doc workerDocument
+	if err := jcs.UnmarshalExact(raw, maxAnchorBytes, &doc); err != nil {
+		return Worker{}, err
+	}
+	keys, err := doc.parse(launchfiles.Worker)
+	if err != nil {
+		return Worker{}, err
+	}
+	genesis, err := doc.Worker.parse()
+	if err != nil {
+		return Worker{}, err
+	}
+	return Worker{
+		ClusterID:        doc.ClusterID,
+		OperatorIdentity: doc.OperatorIdentity,
+		OperatorKeys:     keys,
+		Pool:             doc.Worker.Pool,
+		TAGenesis:        genesis,
+		FrontDoorMode:    doc.Worker.FrontDoorMode,
+		NVIDIAGPUModels:  doc.Worker.NVIDIAGPUModels,
 	}, nil
 }
 
@@ -112,6 +181,35 @@ func (t taFields) validate() error {
 		return errors.New("kms_tls_spki_sha256 must be a tagged SHA-256")
 	}
 	return nil
+}
+
+// parse checks the worker section and returns the decoded ta_genesis.
+func (w workerFields) parse() ([32]byte, error) {
+	if !isNonEmptyWithoutNUL(w.Pool) {
+		return [32]byte{}, errors.New("pool must be non-empty and hold no NUL")
+	}
+	if !slices.Contains(frontDoorModes, w.FrontDoorMode) {
+		return [32]byte{}, errors.New("front_door_mode must be ta, acme, webpki or none")
+	}
+	if w.NVIDIAGPUModels != nil && !areDistinctModels(*w.NVIDIAGPUModels) {
+		return [32]byte{}, errors.New("nvidia_gpu_models must be distinct, non-empty and hold no NUL")
+	}
+	genesis, err := hex.DecodeString(w.TAGenesis)
+	if err != nil || !hex256.MatchString(w.TAGenesis) {
+		return [32]byte{}, errors.New("ta_genesis must be 64 lowercase hex characters")
+	}
+	return [32]byte(genesis), nil
+}
+
+func areDistinctModels(models []string) bool {
+	seen := map[string]bool{}
+	for _, model := range models {
+		if !isNonEmptyWithoutNUL(model) || seen[model] {
+			return false
+		}
+		seen[model] = true
+	}
+	return true
 }
 
 func isNonEmptyWithoutNUL(s string) bool {
