@@ -193,13 +193,40 @@ func TestHopRules(t *testing.T) {
 		requests int
 		accepted bool
 	}{
-		{name: "first hop origin not allowed", hops: []string{"https://b.example/x"}},
-		{name: "http first hop with its origin allowed", hops: []string{"http://a.example/x"}},
-		{name: "http redirect with its origin allowed", hops: []string{"https://a.example/x", "http://a.example/y"}, requests: 1},
-		{name: "user info in a redirect", hops: []string{"https://a.example/x", "https://u:p@a.example/y"}, requests: 1},
-		{name: "non-ASCII host lowercasing to an allowed one", hops: []string{"https://a.example/x", "https://%E2%84%AA.example/y"}, requests: 1},
-		{name: "redirect to another port", hops: []string{"https://a.example/x", "https://a.example:8443/y"}, requests: 1},
-		{name: "host case and port 443", hops: []string{"https://A.EXAMPLE:443/x", "https://a.Example/y"}, requests: 2, accepted: true},
+		{
+			name: "first hop origin not allowed",
+			hops: []string{"https://b.example/x"},
+		},
+		{
+			name: "http first hop with its origin allowed",
+			hops: []string{"http://a.example/x"},
+		},
+		{
+			name:     "http redirect with its origin allowed",
+			hops:     []string{"https://a.example/x", "http://a.example/y"},
+			requests: 1,
+		},
+		{
+			name:     "user info in a redirect",
+			hops:     []string{"https://a.example/x", "https://u:p@a.example/y"},
+			requests: 1,
+		},
+		{
+			name:     "non-ASCII host lowercasing to an allowed one",
+			hops:     []string{"https://a.example/x", "https://%E2%84%AA.example/y"},
+			requests: 1,
+		},
+		{
+			name:     "redirect to another port",
+			hops:     []string{"https://a.example/x", "https://a.example:8443/y"},
+			requests: 1,
+		},
+		{
+			name:     "host case and port 443",
+			hops:     []string{"https://A.EXAMPLE:443/x", "https://a.Example/y"},
+			requests: 2,
+			accepted: true,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			network := &vectorNetwork{hops: publicHops(tc.hops...), body: "artifact"}
@@ -264,10 +291,26 @@ func TestFetchFinalResponse(t *testing.T) {
 		status             int
 		accepted, tooLarge bool
 	}{
-		{name: "body of exactly maxBytes", body: "artifact", accepted: true},
-		{name: "body over maxBytes", body: "artifact!", tooLarge: true},
-		{name: "not found", body: "artifact", status: http.StatusNotFound},
-		{name: "partial content", body: "artifact", status: http.StatusPartialContent},
+		{
+			name:     "body of exactly maxBytes",
+			body:     "artifact",
+			accepted: true,
+		},
+		{
+			name:     "body over maxBytes",
+			body:     "artifact!",
+			tooLarge: true,
+		},
+		{
+			name:   "not found",
+			body:   "artifact",
+			status: http.StatusNotFound,
+		},
+		{
+			name:   "partial content",
+			body:   "artifact",
+			status: http.StatusPartialContent,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			network := &vectorNetwork{hops: hops, body: tc.body, finalStatus: tc.status}
@@ -316,9 +359,25 @@ func TestFetchThroughGuardedTransport(t *testing.T) {
 		accepted, mismatch bool
 		artifactRequests   int32
 	}{
-		{name: "redirect chain", artifactAddr: "192.0.2.2", pin: artifactPin, accepted: true, artifactRequests: 1},
-		{name: "digest mismatch", artifactAddr: "192.0.2.2", pin: sha256.Sum256([]byte("other")), mismatch: true, artifactRequests: 1},
-		{name: "private address after a redirect", artifactAddr: "10.0.0.2", pin: artifactPin},
+		{
+			name:             "redirect chain",
+			artifactAddr:     "192.0.2.2",
+			pin:              artifactPin,
+			accepted:         true,
+			artifactRequests: 1,
+		},
+		{
+			name:             "digest mismatch",
+			artifactAddr:     "192.0.2.2",
+			pin:              sha256.Sum256([]byte("other")),
+			mismatch:         true,
+			artifactRequests: 1,
+		},
+		{
+			name:         "private address after a redirect",
+			artifactAddr: "10.0.0.2",
+			pin:          artifactPin,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			releaseHits.Store(0)
