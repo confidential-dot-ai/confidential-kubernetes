@@ -2,9 +2,15 @@ package cdschain
 
 import (
 	"crypto/ecdsa"
+	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
 	"slices"
+
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/jcs"
 )
+
+const infraSchema = "c8s.infra/v1"
 
 // ErrHeadsChanged reports a chain head read at compare-and-swap that is not the head the entry was checked against.
 var ErrHeadsChanged = errors.New("a chain head changed before compare-and-swap")
@@ -41,17 +47,27 @@ type ChainHeads struct {
 	Private PrivateHead
 }
 
+// CommitBinding is the public tip that the store's quorum recorded at the append of the private entry with hash Entry.
+type CommitBinding struct {
+	Entry      Hash
+	PublicHead PublicHead
+}
+
 // privateSteps are the spec's traced steps, named as in its vectors. Tests trace them.
 type privateSteps struct {
-	verify func(entry Envelope, keys []*ecdsa.PublicKey) (SignedBody, *ecdsa.PublicKey, error)
-	parse  func(SignedBody) (PrivateEntry, error)
-	cas    func(heads ChainHeads, public PublicHead, private PrivateHead) error
+	commit  func(binding CommitBinding, entryHash Hash, history PublicHistory) (publicEpoch, error)
+	current func(liveInfra, entryHash Hash) error
+	verify  func(entry Envelope, keys []*ecdsa.PublicKey) (SignedBody, *ecdsa.PublicKey, error)
+	parse   func(SignedBody) (PrivateEntry, error)
+	cas     func(heads ChainHeads, public PublicHead, private PrivateHead) error
 }
 
 var privateAuthorization = privateSteps{
-	verify: verifiedSigner,
-	parse:  ParsePrivateEntry,
-	cas:    ChainHeads.requireUnchanged,
+	commit:  CommitBinding.confirms,
+	current: requireCurrentInfra,
+	verify:  verifiedSigner,
+	parse:   ParsePrivateEntry,
+	cas:     ChainHeads.requireUnchanged,
 }
 
 // Extend returns h after state, the replay state of the entry after h's tip; it checks seq, cluster and genesis.
@@ -97,6 +113,19 @@ func (h PublicHistory) tip() publicEpoch {
 	return h.epochs[len(h.epochs)-1]
 }
 
+// operatorsOfAnyEntry returns each key that was an operator key after any entry of h, once.
+func (h PublicHistory) operatorsOfAnyEntry() []*ecdsa.PublicKey {
+	var keys []*ecdsa.PublicKey
+	for _, epoch := range h.epochs {
+		for _, key := range epoch.operators {
+			if !slices.ContainsFunc(keys, sameKeyAs(key)) {
+				keys = append(keys, key)
+			}
+		}
+	}
+	return keys
+}
+
 // AuthorizeAppend checks entry as the next private entry after prefix, citing the tip of history, against heads. It
 // returns the entry and the prefix after it.
 func AuthorizeAppend(history PublicHistory, prefix PrivatePrefix, heads ChainHeads, entry Envelope) (PrivateEntry, PrivatePrefix, error) {
@@ -117,6 +146,20 @@ func (s privateSteps) authorizeAppend(history PublicHistory, prefix PrivatePrefi
 	return parsed, next, nil
 }
 
+// AuthorizeReplay checks entry, a committed private entry, as the next one after prefix under its commit binding. It
+// returns the entry and the prefix after it.
+func AuthorizeReplay(history PublicHistory, prefix PrivatePrefix, binding CommitBinding, entry Envelope) (PrivateEntry, PrivatePrefix, error) {
+	return privateAuthorization.authorizeReplay(history, prefix, binding, entry)
+}
+
+func (s privateSteps) authorizeReplay(history PublicHistory, prefix PrivatePrefix, binding CommitBinding, entry Envelope) (PrivateEntry, PrivatePrefix, error) {
+	bound, err := s.commit(binding, entry.Hash(Private), history)
+	if err != nil {
+		return PrivateEntry{}, PrivatePrefix{}, err
+	}
+	return s.followingPrefix(history, prefix, bound, entry)
+}
+
 // followingPrefix checks entry as the next entry after prefix, citing cited, and returns the prefix after it.
 // INVARIANT: followingPrefix parses an entry only after it verifies under a key from authenticated history.
 func (s privateSteps) followingPrefix(history PublicHistory, prefix PrivatePrefix, cited publicEpoch, entry Envelope) (PrivateEntry, PrivatePrefix, error) {
@@ -129,6 +172,9 @@ func (s privateSteps) followingPrefix(history PublicHistory, prefix PrivatePrefi
 		return PrivateEntry{}, PrivatePrefix{}, err
 	}
 	if err := prefix.requireFollowedBy(parsed, history, cited); err != nil {
+		return PrivateEntry{}, PrivatePrefix{}, err
+	}
+	if err := requireInfraOfChain(parsed.Payload, history); err != nil {
 		return PrivateEntry{}, PrivatePrefix{}, err
 	}
 	members, err := prefix.membersAfter(parsed.Payload, signer, cited.operators)
@@ -196,4 +242,113 @@ func (p PrivatePrefix) membersAfter(payload PrivatePayload, signer *ecdsa.Public
 		return MemberSlots{}, errors.New("only an operator may sign a secret or infra entry")
 	}
 	return p.Members, nil
+}
+
+// AuthorizeInfra checks entry, the infra entry whose hash the live TA confirms as liveInfra, as a revision newer than
+// appliedRevision.
+func AuthorizeInfra(history PublicHistory, liveInfra Hash, appliedRevision uint64, entry Envelope) (PrivateEntry, error) {
+	return privateAuthorization.authorizeInfra(history, liveInfra, appliedRevision, entry)
+}
+
+// INVARIANT: authorizeInfra parses an entry only after it verifies under a key from authenticated history.
+func (s privateSteps) authorizeInfra(history PublicHistory, liveInfra Hash, appliedRevision uint64, entry Envelope) (PrivateEntry, error) {
+	if err := s.current(liveInfra, entry.Hash(Private)); err != nil {
+		return PrivateEntry{}, err
+	}
+	signed, signer, err := s.verify(entry, history.operatorsOfAnyEntry())
+	if err != nil {
+		return PrivateEntry{}, err
+	}
+	parsed, err := s.parse(signed)
+	if err != nil {
+		return PrivateEntry{}, err
+	}
+	document, err := authorizedInfraDocument(parsed, signer, history)
+	if err != nil {
+		return PrivateEntry{}, err
+	}
+	if err := requireNewerInfra(document, history, appliedRevision); err != nil {
+		return PrivateEntry{}, err
+	}
+	return parsed, nil
+}
+
+// confirms returns the public entry b binds to the private entry with hash entryHash, when history holds it.
+func (b CommitBinding) confirms(entryHash Hash, history PublicHistory) (publicEpoch, error) {
+	bound, held := history.epochAt(b.PublicHead)
+	if b.Entry != entryHash || !held {
+		return publicEpoch{}, errors.New("no commit binding of the entry to an authenticated public entry")
+	}
+	return bound, nil
+}
+
+func requireCurrentInfra(liveInfra, entryHash Hash) error {
+	if liveInfra != entryHash {
+		return errors.New("infra entry is not the live TA's current infra entry")
+	}
+	return nil
+}
+
+type infraBinding struct {
+	Schema    string          `json:"schema"`
+	ClusterID string          `json:"cluster_id"`
+	TAGenesis Hash            `json:"ta_genesis"`
+	Revision  uint64          `json:"revision"`
+	Router    json.RawMessage `json:"router"`
+	TA        json.RawMessage `json:"ta"`
+}
+
+// requireInfraOfChain requires an infra payload to be a document for history's cluster and genesis.
+func requireInfraOfChain(payload PrivatePayload, history PublicHistory) error {
+	document, isInfra := payload.(InfraDocument)
+	if !isInfra {
+		return nil
+	}
+	_, err := infraBindingFor(document, history)
+	return err
+}
+
+// authorizedInfraDocument returns the document of entry, an infra entry of history's chain signed by an operator
+// after the public entry it cites.
+func authorizedInfraDocument(entry PrivateEntry, signer *ecdsa.PublicKey, history PublicHistory) (InfraDocument, error) {
+	document, isInfra := entry.Payload.(InfraDocument)
+	if !isInfra || entry.Cluster != history.cluster || entry.Genesis != history.genesis() {
+		return nil, errors.New("entry is not an infra entry of the authenticated chain")
+	}
+	cited, held := history.epochAt(entry.PublicHead)
+	if !held || !slices.ContainsFunc(cited.operators, sameKeyAs(signer)) {
+		return nil, errors.New("infra entry signer was not an operator after its public_head")
+	}
+	return document, nil
+}
+
+// requireNewerInfra requires document to be for history's chain, at a revision above appliedRevision.
+func requireNewerInfra(document InfraDocument, history PublicHistory, appliedRevision uint64) error {
+	binding, err := infraBindingFor(document, history)
+	if err != nil {
+		return err
+	}
+	if binding.Revision <= appliedRevision {
+		return errors.New("infra document is not a newer revision")
+	}
+	return nil
+}
+
+// infraBindingFor reads document's c8s.infra/v1 fields and requires them to name history's cluster and genesis.
+func infraBindingFor(document InfraDocument, history PublicHistory) (infraBinding, error) {
+	var binding infraBinding
+	if err := jcs.UnmarshalExact(document, MaxEntryBytes, &binding); err != nil {
+		return infraBinding{}, errors.New("infra payload does not have exactly the c8s.infra/v1 fields")
+	}
+	if binding.Schema != infraSchema || binding.Revision == 0 || !isObject(binding.Router) || !isObject(binding.TA) {
+		return infraBinding{}, errors.New("infra payload is not a c8s.infra/v1 document")
+	}
+	if binding.ClusterID != history.cluster || binding.TAGenesis != history.genesis() {
+		return infraBinding{}, errors.New("infra document is not for this cluster and genesis")
+	}
+	return binding, nil
+}
+
+func isObject(raw json.RawMessage) bool {
+	return jsontext.Value(raw).Kind() == '{'
 }
