@@ -6,6 +6,7 @@
 // A signed manifest pairs the manifest bytes with the write token that
 // authorized them. Compile builds the Table that selects a route for a
 // request.
+// ParseV2 validates the c8s.routes/v2 document of a public chain routes entry.
 //
 // A router fetches GET /routes only over TLS that verified the Trust Authority (A1),
 // passes the envelope to VerifySigned with its trusted operator keys and
