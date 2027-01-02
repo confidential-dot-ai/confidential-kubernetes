@@ -40,7 +40,7 @@ var (
 	percentEscape   = regexp.MustCompile(`%[0-9A-Fa-f]{2}`)
 	backslashEscape = regexp.MustCompile(`\\(?:[bfnrt"\\/]|u[0-9A-Fa-f]{4})`)
 	controlEscapes  = map[byte]byte{'b': '\b', 'f': '\f', 'n': '\n', 'r': '\r', 't': '\t'}
-	base64Runs      = regexp.MustCompile(fmt.Sprintf(`[%[1]s]{%[2]d,}(?:\r?\n[%[1]s]+)*`, base64Alphabets, minBase64Run))
+	base64Runs      = regexp.MustCompile(fmt.Sprintf(`[%[1]s]{%[2]d,}(?:\r?\n[%[1]s]+)*|[%[1]s]+(?:\r?\n[%[1]s]+)+`, base64Alphabets, minBase64Run))
 	leadingWord     = regexp.MustCompile(`^[a-z0-9]+[-_]`)
 	jsonNesting     = map[json.Token]int{
 		json.Delim('['): 1,
@@ -51,16 +51,24 @@ var (
 )
 
 // decoders each return the layers data holds in their encoding, or none. Every
-// layer goes through all of them; their order sets only the path reported first.
+// layer goes through all of them; their order sets only the path reported first
+// and the hits found before an error. A layer from a cutShort decoder, and
+// every layer under it, may end early.
 var decoders = []struct {
-	name   string
-	layers func([]byte) ([][]byte, error)
+	name     string
+	layers   func([]byte) ([][]byte, error)
+	cutShort bool
 }{
 	{name: "gzip", layers: gzipLayers},
 	{name: "json", layers: jsonLayers},
 	{name: "escape", layers: escapeLayers},
 	{name: "percent", layers: percentLayers},
 	{name: "pem", layers: pemLayers},
+	{
+		name:     "base64",
+		layers:   base64LayersWithoutLastLine,
+		cutShort: true,
+	},
 	{name: "base64", layers: base64Layers},
 	{name: "der", layers: derLayers},
 }
@@ -75,8 +83,13 @@ type Hit struct {
 type scanner struct {
 	canaries []Canary
 	expanded int
-	scanned  map[[sha256.Size]byte]bool
+	scanned  map[scannedLayer]bool
 	found    map[string]string
+}
+
+type scannedLayer struct {
+	digest   [sha256.Size]byte
+	cutShort bool
 }
 
 // Scan returns a hit for each canary found in response or in the layers it
@@ -91,10 +104,10 @@ func Scan(response []byte, canaries []Canary) ([]Hit, error) {
 	}
 	s := &scanner{
 		canaries: canaries,
-		scanned:  map[[sha256.Size]byte]bool{},
+		scanned:  map[scannedLayer]bool{},
 		found:    map[string]string{},
 	}
-	err := s.scanLayer(response, "response", 0)
+	err := s.scanLayer(response, "response", 0, false)
 	return s.hits(), err
 }
 
@@ -111,10 +124,11 @@ func checkCanaries(canaries []Canary) error {
 }
 
 // scanLayer skips a layer it already scanned, so the layer counts once
-// against the size bound.
+// against the size bound. In a layer that may be cut short, a gzip stream
+// that ends early is not an error.
 // INVARIANT: decoders read only data, so a repeated layer decodes the same.
-func (s *scanner) scanLayer(data []byte, path string, depth int) error {
-	if !s.firstScan(data) {
+func (s *scanner) scanLayer(data []byte, path string, depth int, cutShort bool) error {
+	if !s.firstScan(data, cutShort) {
 		return nil
 	}
 	if err := s.checkBounds(data, path, depth); err != nil {
@@ -123,31 +137,39 @@ func (s *scanner) scanLayer(data []byte, path string, depth int) error {
 	s.match(data, path)
 	for _, decoder := range decoders {
 		layers, err := decoder.layers(data)
-		if err != nil {
+		if err != nil && !endsEarlyInACutShortLayer(err, cutShort) {
 			return fmt.Errorf("%s/%s: %w", path, decoder.name, err)
 		}
-		if err := s.scanLayers(layers, path+"/"+decoder.name, depth+1); err != nil {
+		if err := s.scanLayers(layers, path+"/"+decoder.name, depth+1, cutShort || decoder.cutShort); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (s *scanner) scanLayers(layers [][]byte, path string, depth int) error {
+func endsEarlyInACutShortLayer(err error, cutShort bool) bool {
+	return cutShort && errors.Is(err, io.ErrUnexpectedEOF)
+}
+
+func (s *scanner) scanLayers(layers [][]byte, path string, depth int, cutShort bool) error {
 	for _, layer := range layers {
-		if err := s.scanLayer(layer, path, depth); err != nil {
+		if err := s.scanLayer(layer, path, depth, cutShort); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (s *scanner) firstScan(data []byte) bool {
-	digest := sha256.Sum256(data)
-	if s.scanned[digest] {
+// firstScan reports a layer seen only cut short as new when it turns up whole.
+func (s *scanner) firstScan(data []byte, cutShort bool) bool {
+	layer := scannedLayer{
+		digest:   sha256.Sum256(data),
+		cutShort: cutShort,
+	}
+	if s.scanned[layer] {
 		return false
 	}
-	s.scanned[digest] = true
+	s.scanned[layer] = true
 	return true
 }
 
@@ -295,15 +317,23 @@ func unindented(before, part []byte) []byte {
 // longer value and is skipped; the JSON, escape or percent layer
 // decodes the whole value.
 func base64Layers(data []byte) ([][]byte, error) {
+	return decodeValues(data, decodeValue), nil
+}
+
+// base64LayersWithoutLastLine decodes each line-wrapped value of data without
+// its last line, which may be a word on the line after the value.
+func base64LayersWithoutLastLine(data []byte) ([][]byte, error) {
+	return decodeValues(data, decodeWithoutLastLine), nil
+}
+
+func decodeValues(data []byte, decode func([]byte, span) [][]byte) [][]byte {
 	var layers [][]byte
 	for _, run := range base64Runs.FindAllIndex(data, -1) {
-		for _, value := range wrappedValues(data, run[0], run[1]) {
-			if !isEscaped(data, value) {
-				layers = append(layers, decodeValue(data[value.start:value.end])...)
-			}
+		for _, value := range runValues(data, run[0], run[1]) {
+			layers = append(layers, decode(data, value)...)
 		}
 	}
-	return layers, nil
+	return layers
 }
 
 type span struct {
@@ -316,6 +346,71 @@ func isEscaped(data []byte, value span) bool {
 	return before || after
 }
 
+// runValues splits the run data[start:end] into wrapped values. A word line or
+// a label such as "sha256-" before a value makes a line longer than the value
+// and splits it, so the pieces are also joined again, ahead of the pieces.
+func runValues(data []byte, start, end int) []span {
+	values := wrappedValues(data, start, end)
+	var rejoined []span
+	for i, value := range values {
+		rejoined = append(rejoined, rejoinedValues(data, value, values[i+1:])...)
+	}
+	return append(rejoined, values...)
+}
+
+// rejoinedValues returns the value that starts on the last line of value and,
+// for a value of two lines, the one that starts as far before the end of its
+// first line as its last line is wide.
+func rejoinedValues(data []byte, value span, after []span) []span {
+	lastBreak := bytes.LastIndexByte(data[value.start:value.end], '\n')
+	if lastBreak < 0 {
+		return nil
+	}
+	last := span{
+		start: value.start + lastBreak + 1,
+		end:   value.end,
+	}
+	end := continuedEnd(data, last, after)
+	rejoined := []span{
+		{
+			start: last.start,
+			end:   end,
+		},
+	}
+	if firstEnd, ok := firstOfTwoLinesEnd(data, value); ok {
+		rejoined = append(rejoined, span{
+			start: firstEnd - (last.end - last.start),
+			end:   end,
+		})
+	}
+	return rejoined
+}
+
+// continuedEnd is the end of the value that starts at line: the end of the
+// next value when that starts no wider than line.
+func continuedEnd(data []byte, line span, after []span) int {
+	if len(after) == 0 || firstLineWidth(data, after[0]) > line.end-line.start {
+		return line.end
+	}
+	return after[0].end
+}
+
+func firstOfTwoLinesEnd(data []byte, value span) (int, bool) {
+	if bytes.Count(data[value.start:value.end], []byte("\n")) != 1 {
+		return 0, false
+	}
+	return value.start + firstLineWidth(data, value), true
+}
+
+func firstLineWidth(data []byte, value span) int {
+	line, _, _ := bytes.Cut(data[value.start:value.end], []byte("\n"))
+	return lineLength(line)
+}
+
+func lineLength(line []byte) int {
+	return len(bytes.TrimSuffix(line, []byte("\r")))
+}
+
 // wrappedValues splits the run data[start:end] into values. A value is a
 // line, any lines of the same width after it, and at most one shorter line
 // that ends it. A longer line, or any line after a shorter one, starts the
@@ -324,7 +419,7 @@ func wrappedValues(data []byte, start, end int) []span {
 	var values []span
 	width, open := 0, false
 	for _, line := range bytes.Split(data[start:end], []byte("\n")) {
-		lineEnd := start + len(bytes.TrimSuffix(line, []byte("\r")))
+		lineEnd := start + lineLength(line)
 		if length := lineEnd - start; !open || length > width {
 			values = append(values, span{start: start, end: lineEnd})
 			width, open = length, true
@@ -341,21 +436,22 @@ func withoutLineBreaks(value []byte) []byte {
 	return bytes.ReplaceAll(bytes.ReplaceAll(value, []byte("\r"), nil), []byte("\n"), nil)
 }
 
-// decodeValue decodes a wrapped value. A value whose lines do not decode
-// together, strictly, may end in a word on the line after it, so it is then
-// also decoded without its last line.
-func decodeValue(value []byte) [][]byte {
-	joined := withoutLineBreaks(value)
-	lastBreak := bytes.LastIndexByte(value, '\n')
-	if lastBreak < 0 || decodesWhole(joined) {
-		return decodeBase64(joined)
+func decodeValue(data []byte, value span) [][]byte {
+	if isEscaped(data, value) {
+		return nil
 	}
-	return append(decodeBase64(joined), decodeBase64(withoutLineBreaks(value[:lastBreak]))...)
+	return decodeBase64(withoutLineBreaks(data[value.start:value.end]))
 }
 
-func decodesWhole(value []byte) bool {
-	_, err := alphabet(value).Strict().DecodeString(string(value))
-	return err == nil
+func decodeWithoutLastLine(data []byte, value span) [][]byte {
+	lastBreak := bytes.LastIndexByte(data[value.start:value.end], '\n')
+	if lastBreak < 0 {
+		return nil
+	}
+	return decodeValue(data, span{
+		start: value.start,
+		end:   value.start + lastBreak,
+	})
 }
 
 // alphabet is base64url for a value that uses a character only base64url has.
