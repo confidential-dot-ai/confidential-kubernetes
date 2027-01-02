@@ -322,12 +322,22 @@ func (r *Replica) findChain(ctx context.Context) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, r.cfg.StoreTimeout)
 	defer cancel()
-	head, err := st.GetHead(ctx)
+	inStore, err := r.storeHoldsChain(ctx, st)
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if err == nil && head != nil && !r.holdsChainLocked() {
+	if err == nil && inStore && !r.holdsChainLocked() {
 		r.joining = true
 	}
+}
+
+// storeHoldsChain reports whether st holds a chain head; a version 2 store
+// may hold its private head alone.
+func (r *Replica) storeHoldsChain(ctx context.Context, st Store) (bool, error) {
+	head, err := st.GetHead(ctx)
+	if err == nil && head == nil && r.v2 != nil {
+		head, err = st.GetPrivateHead(ctx)
+	}
+	return head != nil, err
 }
 
 // Pending is nil once the replica holds a chain, or (genesis) found one in

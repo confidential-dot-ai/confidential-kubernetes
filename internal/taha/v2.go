@@ -1,12 +1,15 @@
 package taha
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 
@@ -29,16 +32,20 @@ var (
 	errHoldsNoChain   = fmt.Errorf("%w: the replica holds no chain yet", ErrUnavailable)
 	errCannotServe    = fmt.Errorf("%w: this replica cannot serve at the public head", ErrUnavailable)
 	errStoreUnwritten = fmt.Errorf("%w: the store does not hold the held chains yet", ErrUnavailable)
+	errForeignHead    = fmt.Errorf("%w: the store holds a chain head this replica did not write", ErrUnavailable)
+	errStoreDown      = fmt.Errorf("%w: a store call failed", ErrUnavailable)
 )
 
-// chainPair is what a version 2 replica holds once founded: both chains with their replays, and why the store does not
-// hold the chains, nil once it does.
+// chainPair is what a version 2 replica holds once founded: both chains with their replays, its own build checks,
+// and why the store does not hold the chains, nil once it does.
 type chainPair struct {
 	public        []cdschain.Envelope
 	publicState   cdschain.PublicState
 	private       []cdschain.Envelope
 	privatePrefix cdschain.PrivatePrefix
-	stored        error
+	// own holds each judged build: true when this replica's attestation matches it.
+	own    map[cdschain.TABuild]bool
+	stored error
 }
 
 // foundingRequest founds a version 2 replica: the public genesis entry and the founding roster.
@@ -53,8 +60,18 @@ type publicChain struct {
 	Head    cdschain.Head       `json:"head"`
 }
 
-// validateAnchor holds a version 2 config to one replica slot, one endpoint and a known slot, and refuses version 1
-// inputs.
+// heldChain is one chain of the held pair with the store calls that write it.
+type heldChain struct {
+	side    cdschain.Side
+	entries []cdschain.Envelope
+	head    cdschain.Head
+	getHead func(context.Context) ([]byte, error)
+	casHead func(ctx context.Context, old, next []byte) error
+	put     func(ctx context.Context, hash cdschain.Hash, data []byte) error
+}
+
+// validateAnchor holds a version 2 config to one replica slot, one endpoint, a known slot and an own build check, and
+// refuses version 1 inputs.
 func validateAnchor(cfg Config) error {
 	if cfg.Anchor == nil {
 		return nil
@@ -68,12 +85,18 @@ func validateAnchor(cfg Config) error {
 		return errors.New("a version 2 replica requires its slot")
 	case cfg.InputConfigMap != "" || cfg.OperatorKeys != nil:
 		return errors.New("a version 2 replica does not take policy input or launch operator keys")
+	case cfg.SelfCheckBuild == nil:
+		return errors.New("a version 2 replica requires an own build check")
 	}
 	return nil
 }
 
 func (p *chainPair) founded() bool {
 	return p != nil && len(p.public) > 0
+}
+
+func (p *chainPair) acceptsOwnBuild() bool {
+	return slices.ContainsFunc(p.publicState.AcceptedTA, func(b cdschain.TABuild) bool { return p.own[b] })
 }
 
 func holdsSlot(members cdschain.MemberSlots, slot int, key *ecdsa.PublicKey) bool {
@@ -91,8 +114,18 @@ func storeHead(cluster string, seq uint64, hash cdschain.Hash) cdschain.Head {
 	}
 }
 
+// encodeHead is the stored form of h; marshaling a Head does not fail.
+func encodeHead(h cdschain.Head) []byte {
+	data, _ := json.Marshal(h)
+	return data
+}
+
 func (r *Replica) publicHeadLocked() cdschain.Head {
 	return storeHead(r.cfg.Cluster, r.v2.publicState.Head.Seq, r.v2.publicState.Head.Hash)
+}
+
+func (r *Replica) privateHeadLocked() cdschain.Head {
+	return storeHead(r.cfg.Cluster, r.v2.privatePrefix.Head.Seq, r.v2.privatePrefix.Head.Hash)
 }
 
 // pendingV2Locked reports whether the replica takes a genesis: it holds no pair, and its store holds no chain.
@@ -104,7 +137,7 @@ func (r *Replica) v2RefusalLocked() error {
 	switch {
 	case !r.v2.founded():
 		return errHoldsNoChain
-	case !holdsSlot(r.v2.privatePrefix.Members, r.slot(), &r.member.PublicKey):
+	case !holdsSlot(r.v2.privatePrefix.Members, r.slot(), &r.member.PublicKey), !r.v2.acceptsOwnBuild():
 		return errCannotServe
 	}
 	return r.v2.stored
@@ -172,6 +205,7 @@ func (r *Replica) foundedPair(req foundingRequest) (chainPair, error) {
 		publicState:   genesis,
 		private:       req.Private,
 		privatePrefix: prefix,
+		own:           map[cdschain.TABuild]bool{},
 		stored:        errStoreUnwritten,
 	}, nil
 }
@@ -196,11 +230,14 @@ func (r *Replica) writersAllowGenesisKeys() bool {
 	return r.cfg.Writers == nil || r.cfg.Writers(r.cfg.Anchor.OperatorKeys) == nil
 }
 
-// runV2 looks for a chain in the store every Gossip/2 while the replica holds none.
+// runV2 writes the held pair to the store, checks its own build and, while it holds no chain, looks for one in the
+// store, every Gossip/2.
 func (r *Replica) runV2(ctx context.Context) {
 	ticker := time.NewTicker(r.cfg.Gossip / 2)
 	defer ticker.Stop()
 	for {
+		r.refreshV2(ctx)
+		r.checkBuildV2(ctx)
 		r.findChain(ctx)
 		select {
 		case <-ctx.Done():
@@ -208,6 +245,141 @@ func (r *Replica) runV2(ctx context.Context) {
 		case <-ticker.C:
 		}
 	}
+}
+
+// refreshV2 writes a store that is behind the held pair forward, the public chain first. A head this replica did not
+// write refuses service and halts nothing.
+func (r *Replica) refreshV2(ctx context.Context) {
+	r.mu.Lock()
+	founded, st := r.v2.founded(), r.store
+	r.mu.Unlock()
+	if !founded {
+		return
+	}
+	err := errNoStore
+	if st != nil {
+		err = r.writeForwardV2(ctx, st)
+	}
+	r.mu.Lock()
+	r.v2.stored = err
+	r.mu.Unlock()
+}
+
+// writeForwardV2 writes the held public chain to st, then the held private chain.
+func (r *Replica) writeForwardV2(ctx context.Context, st Store) error {
+	r.mu.Lock()
+	public, private := r.heldChainsLocked(st)
+	r.mu.Unlock()
+	ctx, cancel := context.WithTimeout(ctx, r.cfg.StoreTimeout)
+	defer cancel()
+	if err := public.writeForward(ctx); err != nil {
+		return err
+	}
+	return private.writeForward(ctx)
+}
+
+func (r *Replica) heldChainsLocked(st Store) (heldChain, heldChain) {
+	public := heldChain{
+		side:    cdschain.Public,
+		entries: r.v2.public,
+		head:    r.publicHeadLocked(),
+		getHead: st.GetHead,
+		casHead: st.CASHead,
+		put:     st.PutEntry,
+	}
+	private := heldChain{
+		side:    cdschain.Private,
+		entries: r.v2.private,
+		head:    r.privateHeadLocked(),
+		getHead: st.GetPrivateHead,
+		casHead: st.CASPrivateHead,
+		put:     st.PutEntry,
+	}
+	return public, private
+}
+
+// writeForward puts the entries of c past the store's head of c, then swaps that head to c's.
+func (c heldChain) writeForward(ctx context.Context) error {
+	raw, err := c.getHead(ctx)
+	if err != nil {
+		return storeDown(err)
+	}
+	from, ok := c.writeFrom(raw)
+	switch {
+	case !ok:
+		return errForeignHead
+	case from == uint64(len(c.entries)):
+		return nil
+	}
+	for _, e := range c.entries[from:] {
+		if err := c.putEntry(ctx, e); err != nil {
+			return storeDown(err)
+		}
+	}
+	if err := c.casHead(ctx, raw, encodeHead(c.head)); err != nil {
+		return storeDown(err)
+	}
+	slog.Info("Trust Authority store was behind this replica; wrote it forward", "public", c.side == cdschain.Public)
+	return nil
+}
+
+func (c heldChain) putEntry(ctx context.Context, e cdschain.Envelope) error {
+	data, err := e.Encode()
+	if err != nil {
+		return err
+	}
+	return c.put(ctx, e.Hash(c.side), data)
+}
+
+// writeFrom is the first seq of c to write past the store head raw, 0 when the store holds none (nil), and false when
+// raw is not a head of c.
+// INVARIANT: a head of c is exactly the bytes this replica writes for it; an empty head is not one.
+func (c heldChain) writeFrom(raw []byte) (uint64, bool) {
+	if raw == nil {
+		return 0, true
+	}
+	var h cdschain.Head
+	if cdschain.DecodeStrict(raw, &h) != nil || h.Seq >= uint64(len(c.entries)) {
+		return 0, false
+	}
+	return h.Seq + 1, bytes.Equal(raw, encodeHead(c.headAt(h.Seq)))
+}
+
+func (c heldChain) headAt(seq uint64) cdschain.Head {
+	return storeHead(c.head.Cluster, seq, c.entries[seq].Hash(c.side))
+}
+
+// storeDown logs err, which may name store keys, and returns a text that does not.
+func storeDown(err error) error {
+	slog.Warn("Trust Authority store call failed", "error", err)
+	return errStoreDown
+}
+
+// checkBuildV2 judges this replica's attestation against each accepted build not judged yet; a check that errs leaves
+// the build unjudged.
+func (r *Replica) checkBuildV2(ctx context.Context) {
+	for _, b := range r.unjudgedV2() {
+		ok, err := r.cfg.SelfCheckBuild(ctx, b)
+		if err != nil {
+			slog.Warn("Trust Authority replica cannot check its own build yet", "error", err)
+			continue
+		}
+		r.mu.Lock()
+		r.v2.own[b] = ok
+		r.mu.Unlock()
+	}
+}
+
+func (r *Replica) unjudgedV2() []cdschain.TABuild {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var todo []cdschain.TABuild
+	for _, b := range r.v2.publicState.AcceptedTA {
+		if _, judged := r.v2.own[b]; !judged {
+			todo = append(todo, b)
+		}
+	}
+	return todo
 }
 
 func (r *Replica) serveFounding(w http.ResponseWriter, req *http.Request) {

@@ -14,6 +14,8 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -24,6 +26,8 @@ import (
 
 type object = map[string]any
 
+var testRootfs = "sha256:" + strings.Repeat("d", 64)
+
 var testTABuild = object{
 	"platform": "tdx",
 	"boot": object{
@@ -33,7 +37,7 @@ var testTABuild = object{
 			"rtmr2": strings.Repeat("c", 96),
 		},
 	},
-	"c8s_rootfs": "sha256:" + strings.Repeat("d", 64),
+	"c8s_rootfs": testRootfs,
 	"boot_ref": object{
 		"url":    "https://example.com/boot",
 		"sha256": "sha256:" + strings.Repeat("e", 64),
@@ -88,6 +92,9 @@ func v2Config(t *testing.T, operators []*ecdsa.PublicKey) Config {
 		Anchor: &Anchor{
 			OperatorKeys: operators,
 			ReplicaSlots: 1,
+		},
+		SelfCheckBuild: func(_ context.Context, b cdschain.TABuild) (bool, error) {
+			return b.C8sRootfs == testRootfs, nil
 		},
 	}
 }
@@ -217,15 +224,26 @@ func waitUntil(t *testing.T, what string, cond func() bool) {
 	}
 }
 
+func (f v2Fixture) serving() bool {
+	return f.r.Status().Serving == ""
+}
+
+func (f v2Fixture) judgedBuilds() int {
+	f.r.mu.Lock()
+	defer f.r.mu.Unlock()
+	return len(f.r.v2.own)
+}
+
 func TestV2GenesisHoldsThePair(t *testing.T) {
 	f := newV2Fixture(t, NewMemory())
 	req := f.valid()
 	if err := f.r.found(req); err != nil {
 		t.Fatal(err)
 	}
+	waitUntil(t, "the replica to serve", f.serving)
 	before, head := f.r.Status(), storeHead("lane", 0, req.Public.Hash(cdschain.Public))
-	if before.Pending || before.Held == nil || *before.Held != head || before.ChainEntries != 1 || before.Serving != errStoreUnwritten.Error() {
-		t.Fatal("status does not report an unwritten replica at the public genesis")
+	if before.Pending || before.Held == nil || *before.Held != head || before.ChainEntries != 1 {
+		t.Fatal("status does not report the public genesis")
 	}
 	private, memberKey := req.Private[0].Hash(cdschain.Private).String(), strings.Split(f.r.memberPEM, "\n")[1]
 	if status := string(mustJSON(before)); strings.Contains(status, private) || strings.Contains(status, memberKey) {
@@ -291,6 +309,7 @@ func TestV2NewRefusesAConfigItCannotServe(t *testing.T) {
 		"a slot past the endpoint": func(c *Config) { c.Self = 1 },
 		"policy input":             func(c *Config) { c.InputConfigMap = "policy" },
 		"launch operator keys":     func(c *Config) { c.OperatorKeys = []*ecdsa.PublicKey{&newKey(t).PublicKey} },
+		"no own build check":       func(c *Config) { c.SelfCheckBuild = nil },
 	} {
 		cfg := v2Config(t, nil)
 		edit(&cfg)
@@ -376,7 +395,8 @@ func TestV2ServesPagesOfThePublicChain(t *testing.T) {
 func TestV2RestartedInstanceIsNoGenesis(t *testing.T) {
 	ctx := context.Background()
 	for name, seed := range map[string]func(Store) error{
-		"a public head": func(st Store) error { return st.CASHead(ctx, nil, anotherChainHead()) },
+		"a public head":  func(st Store) error { return st.CASHead(ctx, nil, anotherChainHead()) },
+		"a private head": func(st Store) error { return st.CASPrivateHead(ctx, nil, anotherChainHead()) },
 	} {
 		store := NewMemory()
 		if err := seed(store); err != nil {
@@ -481,5 +501,259 @@ func TestV2FoundingVectorsOfOneReplica(t *testing.T) {
 	}
 	if ran != len(foundingVectorCases) {
 		t.Fatalf("ran %d founding cases, want %d", ran, len(foundingVectorCases))
+	}
+}
+
+// swapOrderStore refuses a head swap that names an entry it does not hold and records each swap that applies. With
+// inDoubt, the first public swap applies and then fails. With readErr, every public head read fails.
+type swapOrderStore struct {
+	*Memory
+	mu      sync.Mutex
+	swaps   []string
+	inDoubt bool
+	readErr error
+}
+
+func (s *swapOrderStore) GetHead(ctx context.Context) ([]byte, error) {
+	if s.readErr != nil {
+		return nil, s.readErr
+	}
+	return s.Memory.GetHead(ctx)
+}
+
+func (s *swapOrderStore) CASHead(ctx context.Context, old, next []byte) error {
+	if !s.holdsEntryOf(ctx, next) {
+		return errors.New("the head names an entry the store does not hold")
+	}
+	if err := s.Memory.CASHead(ctx, old, next); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.swaps = append(s.swaps, "public")
+	if s.inDoubt {
+		s.inDoubt = false
+		return errors.New("connection reset")
+	}
+	return nil
+}
+
+func (s *swapOrderStore) CASPrivateHead(ctx context.Context, old, next []byte) error {
+	if !s.holdsEntryOf(ctx, next) {
+		return errors.New("the head names an entry the store does not hold")
+	}
+	if err := s.Memory.CASPrivateHead(ctx, old, next); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.swaps = append(s.swaps, "private")
+	return nil
+}
+
+func (s *swapOrderStore) holdsEntryOf(ctx context.Context, head []byte) bool {
+	var h cdschain.Head
+	if json.Unmarshal(head, &h) != nil {
+		return false
+	}
+	entry, _ := s.GetEntry(ctx, h.Hash)
+	return entry != nil
+}
+
+func (s *swapOrderStore) writtenInOrder() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Equal(s.swaps, []string{"public", "private"})
+}
+
+func TestV2WritesItsStoreForwardPublicFirst(t *testing.T) {
+	store := &swapOrderStore{
+		Memory:  NewMemory(),
+		inDoubt: true,
+	}
+	f := newV2Fixture(t, store)
+	req := f.valid()
+	f.postFounding(req)
+	waitUntil(t, "the replica to adopt its in-doubt write and serve", func() bool { return f.serving() && store.writtenInOrder() })
+	wiped := &swapOrderStore{
+		Memory: NewMemory(),
+	}
+	f.r.mu.Lock()
+	f.r.setStoreLocked(wiped)
+	f.r.mu.Unlock()
+	waitUntil(t, "the wiped store to be written forward", func() bool { return f.serving() && wiped.writtenInOrder() })
+	ctx := context.Background()
+	public, _ := wiped.GetHead(ctx)
+	private, _ := wiped.GetPrivateHead(ctx)
+	if !bytes.Equal(public, mustJSON(storeHead("lane", 0, req.Public.Hash(cdschain.Public)))) || !bytes.Equal(private, mustJSON(storeHead("lane", 0, req.Private[0].Hash(cdschain.Private)))) {
+		t.Fatal("the store does not hold the replica's heads")
+	}
+	publicEntry, _ := wiped.GetEntry(ctx, req.Public.Hash(cdschain.Public))
+	privateEntry, _ := wiped.GetEntry(ctx, req.Private[0].Hash(cdschain.Private))
+	if !bytes.Equal(publicEntry, mustJSON(req.Public)) || !bytes.Equal(privateEntry, mustJSON(req.Private[0])) {
+		t.Fatal("the store does not hold the replica's entries under their hashes")
+	}
+}
+
+func TestV2StoreFailureKeepsThePrivateChainOutAndNamesNoStoreKey(t *testing.T) {
+	store := &swapOrderStore{
+		Memory:  NewMemory(),
+		readErr: errors.New(`configmaps "cds-lane-head" is forbidden`),
+	}
+	f := newV2Fixture(t, store)
+	f.postFounding(f.valid())
+	waitUntil(t, "the store read to fail", func() bool { return f.r.Status().StoreError == errStoreDown.Error() })
+	if private, _ := store.GetPrivateHead(context.Background()); private != nil {
+		t.Fatal("the private head was written while the public head was unread")
+	}
+	if strings.Contains(string(mustJSON(f.r.Status())), "cds-lane-head") {
+		t.Fatal("the status names a store key")
+	}
+}
+
+func TestV2RefusesStoreHeadsItDidNotWrite(t *testing.T) {
+	store := NewMemory()
+	f := newV2Fixture(t, store)
+	req := f.valid()
+	f.postFounding(req)
+	waitUntil(t, "the replica to serve", f.serving)
+	ctx := context.Background()
+	public, _ := store.GetHead(ctx)
+	private, _ := store.GetPrivateHead(ctx)
+	canary := cdschain.Hash{0xca, 0x4a}
+	for _, tc := range []struct {
+		name string
+		side cdschain.Side
+		head []byte
+	}{
+		{
+			name: "another public entry",
+			side: cdschain.Public,
+			head: mustJSON(storeHead("lane", 1, canary)),
+		},
+		{
+			name: "a forked public genesis",
+			side: cdschain.Public,
+			head: mustJSON(storeHead("lane", 0, canary)),
+		},
+		{
+			name: "a version 1 public head",
+			side: cdschain.Public,
+			head: mustJSON(cdschain.Head{
+				V:       1,
+				Cluster: "lane",
+				Hash:    req.Public.Hash(cdschain.Public),
+			}),
+		},
+		{
+			name: "another cluster's public head",
+			side: cdschain.Public,
+			head: mustJSON(storeHead("other", 0, req.Public.Hash(cdschain.Public))),
+		},
+		{
+			name: "a public head without its seq",
+			side: cdschain.Public,
+			head: []byte(`{"cluster":"lane","hash":"` + req.Public.Hash(cdschain.Public).String() + `","v":2}`),
+		},
+		{
+			name: "the public head as the private head",
+			side: cdschain.Private,
+			head: public,
+		},
+		{
+			name: "an empty private head",
+			side: cdschain.Private,
+			head: []byte{},
+		},
+		{
+			name: "another private entry",
+			side: cdschain.Private,
+			head: mustJSON(storeHead("lane", 1, canary)),
+		},
+	} {
+		cas, held := store.CASHead, public
+		if tc.side == cdschain.Private {
+			cas, held = store.CASPrivateHead, private
+		}
+		if err := cas(ctx, held, tc.head); err != nil {
+			t.Fatal(err)
+		}
+		waitUntil(t, tc.name+" to refuse", func() bool { return f.r.Status().Serving == errForeignHead.Error() })
+		status := string(mustJSON(f.r.Status()))
+		if strings.Contains(status, canary.String()) || strings.Contains(status, req.Private[0].Hash(cdschain.Private).String()) {
+			t.Fatalf("%s: the status carries a private head", tc.name)
+		}
+		if err := cas(ctx, tc.head, held); err != nil {
+			t.Fatal(err)
+		}
+		waitUntil(t, tc.name+" restored to serve", f.serving)
+	}
+}
+
+// gatedStore holds every public head read until open is closed.
+type gatedStore struct {
+	*Memory
+	open chan struct{}
+}
+
+func (s gatedStore) GetHead(ctx context.Context) ([]byte, error) {
+	select {
+	case <-s.open:
+		return s.Memory.GetHead(ctx)
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func TestV2RefusesAHeadItDidNotWriteFromItsGenesis(t *testing.T) {
+	store := gatedStore{
+		Memory: NewMemory(),
+		open:   make(chan struct{}),
+	}
+	ctx, foreign := context.Background(), anotherChainHead()
+	if err := store.CASHead(ctx, nil, foreign); err != nil {
+		t.Fatal(err)
+	}
+	f := newV2Fixture(t, store)
+	if code := f.postFounding(f.valid()); code != http.StatusNoContent {
+		t.Fatalf("genesis answered %d", code)
+	}
+	if s := f.r.Status(); s.Serving == "" || s.StoreError != errStoreUnwritten.Error() {
+		t.Fatal("the replica serves, or reads its store as written, before it read its store")
+	}
+	close(store.open)
+	waitUntil(t, "the store head to refuse", func() bool { return f.r.Status().Serving == errForeignHead.Error() })
+	if head, _ := store.Memory.GetHead(ctx); !bytes.Equal(head, foreign) {
+		t.Fatal("the replica wrote over a head it did not write")
+	}
+}
+
+func TestV2RefusesWhileItsBuildIsNotAccepted(t *testing.T) {
+	f := newV2Fixture(t, NewMemory())
+	other, payload := maps.Clone(testTABuild), f.genesisPayload()
+	other["c8s_rootfs"] = "sha256:" + strings.Repeat("1", 64)
+	payload["accepted_ta"] = []any{other}
+	f.postFounding(f.founding("lane", payload, f.operator, f.r.memberPEM))
+	waitUntil(t, "the replica to judge its build", func() bool { return f.judgedBuilds() == 1 })
+	if s := f.r.Status(); s.Serving != errCannotServe.Error() {
+		t.Fatal("a replica whose build is not accepted serves")
+	}
+	if page, _ := f.chainPageFrom("0"); len(page.Entries) != 1 {
+		t.Fatal("a replica whose build is not accepted does not serve its public chain")
+	}
+}
+
+func TestV2RefusesWhileItCannotCheckItsBuild(t *testing.T) {
+	var checks atomic.Int32
+	f := newV2Fixture(t, NewMemory(), func(c *Config) {
+		c.SelfCheckBuild = func(context.Context, cdschain.TABuild) (bool, error) {
+			checks.Add(1)
+			return false, errors.New("the attestation is not ready")
+		}
+	})
+	f.postFounding(f.valid())
+	waitUntil(t, "a second build check", func() bool { return checks.Load() >= 2 })
+	if f.judgedBuilds() != 0 || f.r.Status().Serving != errCannotServe.Error() {
+		t.Fatal("a build check that errs judged the build")
 	}
 }
