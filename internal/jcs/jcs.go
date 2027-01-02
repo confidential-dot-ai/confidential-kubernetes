@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"strconv"
 	"unicode/utf16"
@@ -22,6 +23,12 @@ const maxSafeInteger = 1<<53 - 1
 
 // ErrNotCanonical reports valid JSON whose bytes differ from its canonical form.
 var ErrNotCanonical = errors.New("JSON is not in canonical form")
+
+// ErrNotExact reports canonical JSON that does not decode to exactly the target value.
+var ErrNotExact = errors.New("JSON document does not match the target type exactly")
+
+// ErrTooLarge reports a document over the caller's size cap.
+var ErrTooLarge = errors.New("JSON document exceeds the size cap")
 
 var errNotSafeInteger = errors.New("JSON number must be an integer from -(2^53-1) to 2^53-1 and not -0")
 
@@ -60,13 +67,56 @@ func RequireCanonical(raw []byte) error {
 	return nil
 }
 
+// INVARIANT: strings are written in their shortest form, so an encoding is never longer
+// than its canonical form.
+var encodeOptions = jsonv2.JoinOptions(json.DefaultOptionsV1(), jsontext.AllowInvalidUTF8(false),
+	jsontext.EscapeForHTML(false), jsontext.EscapeForJS(false), jsontext.PreserveRawStrings(false))
+
 // Marshal returns the canonical bytes of v's encoding/json form, and refuses a string that is not valid UTF-8.
 func Marshal(v any) ([]byte, error) {
-	raw, err := jsonv2.Marshal(v, json.DefaultOptionsV1(), jsontext.AllowInvalidUTF8(false))
-	if err != nil {
+	return marshalWithin(v, math.MaxInt)
+}
+
+// UnmarshalExact refuses raw longer than maxBytes, requires raw to be canonical, decodes it into out
+// with strictjson.Unmarshal, and requires Marshal(out) to equal raw. A field Marshal writes as null
+// (a nil pointer, slice, map or interface without omitempty or omitzero) accepts null; callers
+// validate out. Errors quote no input.
+func UnmarshalExact(raw []byte, maxBytes int, out any) error {
+	if len(raw) > maxBytes {
+		return ErrTooLarge
+	}
+	if err := RequireCanonical(raw); err != nil {
+		return err
+	}
+	if err := strictjson.Unmarshal(raw, out); err != nil {
+		return ErrNotExact
+	}
+	encoded, err := marshalWithin(out, len(raw))
+	if err != nil || !bytes.Equal(encoded, raw) {
+		return ErrNotExact
+	}
+	return nil
+}
+
+// marshalWithin is Marshal, refusing v once its encoding is longer than maxBytes.
+func marshalWithin(v any, maxBytes int) ([]byte, error) {
+	encoded := cappedBuffer{max: maxBytes}
+	if err := jsonv2.MarshalWrite(&encoded, v, encodeOptions); err != nil {
 		return nil, err
 	}
-	return Canonicalize(raw)
+	return Canonicalize(encoded.Bytes())
+}
+
+type cappedBuffer struct {
+	bytes.Buffer
+	max int
+}
+
+func (b *cappedBuffer) Write(p []byte) (int, error) {
+	if len(p) > b.max-b.Len() {
+		return 0, ErrTooLarge
+	}
+	return b.Buffer.Write(p)
 }
 
 // parseStrict refuses duplicate keys, invalid UTF-8, a byte order mark and
