@@ -51,12 +51,6 @@ var (
 		"omit": `{"mode":"omit"}`,
 		"set":  `{"id":"example","keys":[` + strconv.Quote(headSignerKey) + `],"mode":"set"}`,
 	}
-	groundingOwnOfMode = map[string]Own{
-		"omit":           OwnOmitted(),
-		"operator":       OwnDelegated(),
-		"set":            OwnPinned(),
-		"signed_channel": OwnPinned(),
-	}
 )
 
 type groundingModes struct {
@@ -100,18 +94,18 @@ func groundingPolicy(modes groundingModes, column string) []byte {
 		`,"tee":{"platforms":["tdx"],"tdx_tcb_statuses":["UpToDate"]}},"schema":"c8s.verify-policy/v1"}`)
 }
 
-// groundColumn reports one vector column with the rows of Ground behind a proven TDX tee check.
-func groundColumn(modes groundingModes, column string) Report {
+// groundColumn reports one vector column with the rows of Ground, from the modes of p, behind a proven TDX tee check.
+func groundColumn(p *policy.Policy) Report {
 	r := completeReport()
-	if modes.Operator == "omit" {
+	if _, omitted := p.Operator.(policy.Omitted); omitted {
 		r.Checks.Operator = OperatorCheck{Outcome: Unverified()}
 	}
-	workloadMode, history := splitGroundingColumn(column)
+	history := historyOf(p.Workload)
 	g := Ground(OwnChecks{
 		Operator:        r.Checks.Operator.Outcome,
-		Boot:            groundingOwnOfMode[modes.Boot],
-		Cluster:         groundingOwnOfMode[modes.Cluster],
-		Workload:        groundingOwnOfMode[workloadMode],
+		Boot:            ownOf(p.Boot),
+		Cluster:         ownOf(p.Cluster),
+		Workload:        ownOf(p.Workload),
 		WorkloadHistory: history,
 	})
 	r.Checks.Boot.Outcome, r.Checks.Cluster.Outcome = g.Boot, g.Cluster
@@ -170,12 +164,14 @@ func checkPolicyRejected(t *testing.T, name string, modes groundingModes, column
 func checkColumnGrounded(t *testing.T, name string, modes groundingModes, column string, want json.RawMessage) {
 	t.Helper()
 	var wantRows groundingRows
-	got := groundColumn(modes, column)
-	_, parseErr := policy.Parse(groundingPolicy(modes, column))
+	p, err := policy.Parse(groundingPolicy(modes, column))
+	if err != nil {
+		t.Errorf("%s %s: policy refused", name, column)
+		return
+	}
+	got := groundColumn(p)
 	_, encodeErr := Encode(got)
 	switch {
-	case parseErr != nil:
-		t.Errorf("%s %s: policy refused", name, column)
 	case json.Unmarshal(want, &wantRows) != nil:
 		t.Errorf("%s %s: expected rows do not decode", name, column)
 	case groundingRowsOf(got) != wantRows:
