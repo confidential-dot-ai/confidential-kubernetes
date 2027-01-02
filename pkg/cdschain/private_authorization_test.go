@@ -32,7 +32,10 @@ type privateAuthorizationVector struct {
 			PublicHead  vectorHead `json:"public_head"`
 			PrivateHead vectorHead `json:"private_head"`
 		} `json:"heads_at_cas"`
-		Commit          any                `json:"commit"`
+		Commit struct {
+			EntryHash  string     `json:"entry_hash"`
+			PublicHead vectorHead `json:"public_head"`
+		} `json:"commit"`
 		CurrentInfra    string             `json:"current_infra"`
 		AppliedRevision uint64             `json:"applied_revision"`
 		Entry           privateVectorEntry `json:"entry"`
@@ -79,10 +82,14 @@ func (h labelHashes) head(head vectorHead) PublicHead {
 }
 
 type privateInputs struct {
-	history PublicHistory
-	prefix  PrivatePrefix
-	heads   ChainHeads
-	entry   Envelope
+	operation       string
+	history         PublicHistory
+	prefix          PrivatePrefix
+	heads           ChainHeads
+	binding         CommitBinding
+	liveInfra       Hash
+	appliedRevision uint64
+	entry           Envelope
 }
 
 func TestPrivateAuthorizationVectors(t *testing.T) {
@@ -90,9 +97,6 @@ func TestPrivateAuthorizationVectors(t *testing.T) {
 	for _, tc := range readSpecVectors[privateAuthorizationVector](t, "private-authorization.json", privateAuthorizationVectorsSHA256) {
 		cases[tc.Input.Operation]++
 		t.Run(tc.Name, func(t *testing.T) {
-			if tc.Input.Operation != "append" {
-				t.Skip("replay and infra are not authorized yet")
-			}
 			var trace []string
 			in := vectorInputs(t, tc, func(object) {})
 			parsed, next, err := in.authorize(tracedPrivateSteps(&trace))
@@ -102,7 +106,7 @@ func TestPrivateAuthorizationVectors(t *testing.T) {
 			if !slices.Equal(trace, tc.Expected.Trace) {
 				t.Fatalf("trace %v differs from the vector's %d steps", trace, len(tc.Expected.Trace))
 			}
-			if err == nil {
+			if err == nil && in.operation != "infra" {
 				requireNextPrefix(t, in.entry, parsed, next)
 			}
 			if slices.Contains(trace, "cas") && err != nil && !errors.Is(err, ErrHeadsChanged) {
@@ -129,12 +133,15 @@ func requireNextPrefix(t *testing.T, entry Envelope, parsed PrivateEntry, next P
 
 func TestAcceptedVectorVariants(t *testing.T) {
 	for _, tc := range readSpecVectors[privateAuthorizationVector](t, "private-authorization.json", privateAuthorizationVectorsSHA256) {
-		if !tc.Expected.Accepted || tc.Input.Operation != "append" {
+		if !tc.Expected.Accepted {
 			continue
 		}
 		t.Run(tc.Name+"/another cluster", func(t *testing.T) {
 			requireRefusal(t, vectorInputs(t, tc, func(o object) { o["cluster"] = inputCanary }))
 		})
+		if tc.Input.Operation == "infra" {
+			continue
+		}
 		t.Run(tc.Name+"/prefix citing a fork", func(t *testing.T) {
 			in := vectorInputs(t, tc, func(object) {})
 			in.prefix.PublicHead.Hash = sha256.Sum256([]byte("fork"))
@@ -146,12 +153,46 @@ func TestAcceptedVectorVariants(t *testing.T) {
 				o["public_head"] = PublicHead{Seq: cited.Seq + 1, Hash: cited.Hash}
 			}))
 		})
-		if tc.Input.Entry.Body.Type == "member" {
+		switch tc.Input.Entry.Body.Type {
+		case "member":
 			t.Run(tc.Name+"/slot outside the prefix", func(t *testing.T) {
 				requireRefusal(t, vectorInputs(t, tc, func(o object) { o["payload"].(object)["slot"] = 1 }))
 			})
+		case "secret":
+			requireInfraInPlaceOf(t, tc)
 		}
 	}
+}
+
+// requireInfraInPlaceOf requires an operator's infra entry in place of tc's secret to be accepted, and refused when its
+// document is not for the chain.
+func requireInfraInPlaceOf(t *testing.T, tc privateAuthorizationVector) {
+	asInfra := func(edit func(object)) func(object) {
+		return func(o object) {
+			o["type"], o["payload"] = "infra", infraPayload(o["genesis"].(Hash), 1)
+			edit(o["payload"].(object))
+		}
+	}
+	t.Run(tc.Name+"/operator infra", func(t *testing.T) {
+		if _, _, err := vectorInputs(t, tc, asInfra(func(object) {})).authorize(privateAuthorization); err != nil {
+			t.Fatalf("operator infra entry in place of a secret: %v", err)
+		}
+	})
+	for name, edit := range infraDocumentEdits {
+		t.Run(tc.Name+"/operator infra with "+name, func(t *testing.T) {
+			requireRefusal(t, vectorInputs(t, tc, asInfra(edit)))
+		})
+	}
+}
+
+var infraDocumentEdits = map[string]func(object){
+	"another cluster_id": func(o object) { o["cluster_id"] = inputCanary },
+	"another ta_genesis": func(o object) { o["ta_genesis"] = Hash{} },
+	"another schema":     func(o object) { o["schema"] = inputCanary },
+	"revision 0":         func(o object) { o["revision"] = 0 },
+	"null router":        func(o object) { o["router"] = nil },
+	"null ta":            func(o object) { o["ta"] = nil },
+	"unknown field":      func(o object) { o[inputCanary] = 1 },
 }
 
 func requireRefusal(t *testing.T, in privateInputs) {
@@ -166,18 +207,29 @@ func requireRefusal(t *testing.T, in privateInputs) {
 // vectorInputs maps tc's inputs, with edit applied to the entry body; the entry is built first, as its label names it.
 func vectorInputs(t *testing.T, tc privateAuthorizationVector, edit func(object)) privateInputs {
 	keys, hashes, in := vectorKeys{}, labelHashes{}, tc.Input
-	entry := vectorPrivateEntry(t, in.Entry, keys, hashes, edit)
+	entry := vectorPrivateEntry(t, in.Entry, keys, hashes, hashes.of(in.PublicHistory[0].Hash), edit)
 	hashes[in.Entry.Hash] = entry.Hash(Private)
 	return privateInputs{
-		history: vectorHistory(t, tc, keys, hashes),
-		prefix:  vectorPrefix(t, tc, keys, hashes),
-		heads:   ChainHeads{Public: hashes.head(in.HeadsAtCAS.PublicHead), Private: PrivateHead(hashes.head(in.HeadsAtCAS.PrivateHead))},
-		entry:   entry,
+		operation:       in.Operation,
+		history:         vectorHistory(t, tc, keys, hashes),
+		prefix:          vectorPrefix(t, tc, keys, hashes),
+		heads:           ChainHeads{Public: hashes.head(in.HeadsAtCAS.PublicHead), Private: PrivateHead(hashes.head(in.HeadsAtCAS.PrivateHead))},
+		binding:         CommitBinding{Entry: hashes.of(in.Commit.EntryHash), PublicHead: hashes.head(in.Commit.PublicHead)},
+		liveInfra:       hashes.of(in.CurrentInfra),
+		appliedRevision: in.AppliedRevision,
+		entry:           entry,
 	}
 }
 
 func (in privateInputs) authorize(steps privateSteps) (PrivateEntry, PrivatePrefix, error) {
-	return steps.authorizeAppend(in.history, in.prefix, in.heads, in.entry)
+	switch in.operation {
+	case "append":
+		return steps.authorizeAppend(in.history, in.prefix, in.heads, in.entry)
+	case "replay":
+		return steps.authorizeReplay(in.history, in.prefix, in.binding, in.entry)
+	}
+	parsed, err := steps.authorizeInfra(in.history, in.liveInfra, in.appliedRevision, in.entry)
+	return parsed, PrivatePrefix{}, err
 }
 
 func vectorHistory(t *testing.T, tc privateAuthorizationVector, keys vectorKeys, hashes labelHashes) PublicHistory {
@@ -206,7 +258,7 @@ func publicStateAt(seq uint64, hash, genesis Hash, operators []*ecdsa.PublicKey)
 }
 
 // vectorPrivateEntry signs the projected entry, by a fresh key when no key verifies it. A null body is opaque bytes.
-func vectorPrivateEntry(t *testing.T, e privateVectorEntry, keys vectorKeys, hashes labelHashes, edit func(object)) Envelope {
+func vectorPrivateEntry(t *testing.T, e privateVectorEntry, keys vectorKeys, hashes labelHashes, genesis Hash, edit func(object)) Envelope {
 	signer := p256Key(t)
 	if e.VerifiedBy != nil {
 		signer = keys.of(t, *e.VerifiedBy)[0]
@@ -214,21 +266,32 @@ func vectorPrivateEntry(t *testing.T, e privateVectorEntry, keys vectorKeys, has
 	if e.Body == nil {
 		return signedEnvelope(t, Private, signer, []byte("opaque"))
 	}
-	fields := privateBodyFields(e.Body.Type, privateVectorPayload(t, e.Body.Type))
+	fields := privateBodyFields(e.Body.Type, privateVectorPayload(t, e.Body.Type, genesis, e.Body.Revision))
 	fields["genesis"], fields["prev"], fields["seq"] = hashes.of(e.Body.Genesis), hashes.of(e.Body.Prev), e.Body.Seq
 	fields["public_head"] = hashes.head(e.Body.PublicHead)
 	edit(fields)
 	return signedStoredEntry(t, Private, signer, mustCanonical(t, fields))
 }
 
-func privateVectorPayload(t *testing.T, entryType string) object {
+func privateVectorPayload(t *testing.T, entryType string, genesis Hash, revision uint64) object {
 	switch entryType {
 	case "member":
 		return memberPayload(0, keyPEM(t, p256Key(t)))
 	case "secret":
 		return object{"path": "db/password", "sealed_sha256": nil}
 	}
-	return object{}
+	return infraPayload(genesis, revision)
+}
+
+func infraPayload(genesis Hash, revision uint64) object {
+	return object{
+		"schema":     infraSchema,
+		"cluster_id": vectorCluster,
+		"ta_genesis": genesis,
+		"revision":   revision,
+		"router":     object{},
+		"ta":         object{},
+	}
 }
 
 func vectorPrefix(t *testing.T, tc privateAuthorizationVector, keys vectorKeys, hashes labelHashes) PrivatePrefix {
@@ -256,6 +319,14 @@ func memberSlotsOf(t *testing.T, keys ...*ecdsa.PublicKey) MemberSlots {
 func tracedPrivateSteps(trace *[]string) privateSteps {
 	step := func(name string) { *trace = append(*trace, name) }
 	return privateSteps{
+		commit: func(binding CommitBinding, entryHash Hash, history PublicHistory) (publicEpoch, error) {
+			step("commit")
+			return binding.confirms(entryHash, history)
+		},
+		current: func(liveInfra, entryHash Hash) error {
+			step("current")
+			return requireCurrentInfra(liveInfra, entryHash)
+		},
 		verify: func(entry Envelope, keys []*ecdsa.PublicKey) (SignedBody, *ecdsa.PublicKey, error) {
 			step("verify")
 			return verifiedSigner(entry, keys)
@@ -271,10 +342,31 @@ func tracedPrivateSteps(trace *[]string) privateSteps {
 	}
 }
 
+func TestAuthorizeInfraBindsTheDocument(t *testing.T) {
+	vectors := readSpecVectors[privateAuthorizationVector](t, "private-authorization.json", privateAuthorizationVectorsSHA256)
+	active := slices.IndexFunc(vectors, func(tc privateAuthorizationVector) bool { return tc.Name == "infra-current-active-signer" })
+	if active < 0 {
+		t.Fatal("no vector infra-current-active-signer")
+	}
+	for name, edit := range infraDocumentEdits {
+		t.Run(name, func(t *testing.T) {
+			requireRefusal(t, vectorInputs(t, vectors[active], func(o object) { edit(o["payload"].(object)) }))
+		})
+	}
+}
+
 func TestPublicHistoryRefuses(t *testing.T) {
 	var empty PublicHistory
-	if _, _, err := AuthorizeAppend(empty, PrivatePrefix{}, ChainHeads{}, Envelope{}); err == nil {
+	var noEntry Envelope
+	if _, _, err := AuthorizeAppend(empty, PrivatePrefix{}, ChainHeads{}, noEntry); err == nil {
 		t.Fatal("append accepted an entry without a public history")
+	}
+	if _, _, err := AuthorizeReplay(empty, PrivatePrefix{}, CommitBinding{}, noEntry); err == nil {
+		t.Fatal("replay accepted an entry without a public history")
+	}
+	liveInfra := noEntry.Hash(Private)
+	if _, err := AuthorizeInfra(empty, liveInfra, 0, noEntry); err == nil {
+		t.Fatal("infra accepted an entry without a public history")
 	}
 	operators := []*ecdsa.PublicKey{&p256Key(t).PublicKey}
 	genesis, next := sha256.Sum256([]byte("genesis")), sha256.Sum256([]byte("next"))
