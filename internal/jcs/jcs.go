@@ -77,6 +77,11 @@ func Marshal(v any) ([]byte, error) {
 	return marshalWithin(v, math.MaxInt)
 }
 
+// MarshalWithin is Marshal, refusing v with ErrTooLarge once its encoding is longer than maxBytes.
+func MarshalWithin(v any, maxBytes int) ([]byte, error) {
+	return marshalWithin(v, maxBytes)
+}
+
 // UnmarshalExact refuses raw longer than maxBytes, requires raw to be canonical, decodes it into out
 // with strictjson.Unmarshal, and requires Marshal(out) to equal raw. A field Marshal writes as null
 // (a nil pointer, slice, map or interface without omitempty or omitzero) accepts null; callers
