@@ -1,6 +1,7 @@
-// Package transcript computes the attest v2 session transcripts and the TA evidence
-// transcript that TEE report data binds, as the "Session and TA bindings" section
-// of github.com/confidential-dot-ai/attestation-spec defines them.
+// Package transcript computes the attest v2 session transcripts, the TA evidence
+// transcript and the TA founding and handoff proof transcripts that TEE report data
+// binds, as the "Session and TA bindings" and "Founding and handoff proofs" sections
+// of github.com/confidential-dot-ai/attestation-spec define them.
 package transcript
 
 import (
@@ -29,7 +30,7 @@ const (
 	callerDataBytes = 64
 )
 
-// Head is a public chain head.
+// Head is a chain head.
 type Head struct {
 	Seq  uint64
 	Hash [sha256.Size]byte
@@ -161,8 +162,7 @@ func taEvidencePreimage(c TAClaims) []byte {
 	p = appendLengthPrefixed(p, []byte(c.ClusterID))
 	p = appendLengthPrefixed(p, c.MeshCASPKISHA256[:])
 	p = appendLengthPrefixed(p, c.Genesis[:])
-	p = binary.BigEndian.AppendUint64(p, c.Head.Seq)
-	p = appendLengthPrefixed(p, c.Head.Hash[:])
+	p = appendHead(p, c.Head)
 	return binary.BigEndian.AppendUint64(p, c.IssuedAt)
 }
 
