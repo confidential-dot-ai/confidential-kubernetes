@@ -4,11 +4,15 @@ import (
 	"bytes"
 	"context"
 	"crypto/ecdsa"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -185,6 +189,34 @@ func mustJSON(v any) []byte {
 	return data
 }
 
+// postFounding posts req to POST /ha/genesis and returns the answer's status code.
+func (f v2Fixture) postFounding(req any) int {
+	return serve(f.r.Handler(nil), http.MethodPost, GenesisPath, req).Code
+}
+
+// chainPageFrom is the replica's GET /ha/chain page from seq from, and its body.
+func (f v2Fixture) chainPageFrom(from string) (publicChain, string) {
+	rec := serve(f.r.Handler(nil), http.MethodGet, ChainPath+"?from="+from, nil)
+	var page publicChain
+	if err := json.Unmarshal(rec.Body.Bytes(), &page); err != nil {
+		f.t.Fatal(err)
+	}
+	return page, rec.Body.String()
+}
+
+// anotherChainHead is a head of cluster lane that no fixture's replica wrote.
+func anotherChainHead() []byte {
+	return mustJSON(storeHead("lane", 0, cdschain.Hash{1}))
+}
+
+func waitUntil(t *testing.T, what string, cond func() bool) {
+	for deadline := time.Now().Add(5 * time.Second); !cond(); time.Sleep(T / 10) {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+	}
+}
+
 func TestV2GenesisHoldsThePair(t *testing.T) {
 	f := newV2Fixture(t, NewMemory())
 	req := f.valid()
@@ -283,5 +315,171 @@ func TestV2ServesNoVersion1Route(t *testing.T) {
 		if code := serve(h, method, path, nil).Code; code != http.StatusNotFound {
 			t.Fatalf("%s answered %d", route, code)
 		}
+	}
+}
+
+func TestV2TakesAGenesisOverHTTP(t *testing.T) {
+	f := newV2Fixture(t, NewMemory())
+	var pending Pending
+	rec := serve(f.r.Handler(nil), http.MethodGet, GenesisPath, nil)
+	if err := json.Unmarshal(rec.Body.Bytes(), &pending); err != nil || pending.Cluster != "lane" || pending.Member != f.r.memberPEM {
+		t.Fatal("GET genesis on a pending replica does not name its cluster and member key")
+	}
+	req := f.valid()
+	if code := f.postFounding(req); code != http.StatusNoContent {
+		t.Fatalf("genesis answered %d", code)
+	}
+	if code := serve(f.r.Handler(nil), http.MethodGet, GenesisPath, nil).Code; code != http.StatusConflict {
+		t.Fatalf("GET genesis on a founded replica answered %d", code)
+	}
+	again := serve(f.r.Handler(nil), http.MethodPost, GenesisPath, f.valid())
+	if again.Code != http.StatusConflict || strings.Contains(again.Body.String(), req.Private[0].Hash(cdschain.Private).String()) {
+		t.Fatalf("a second genesis answered %d or quoted the private head", again.Code)
+	}
+}
+
+func TestV2GenesisRefusesTheOtherVersion(t *testing.T) {
+	f := newV2Fixture(t, NewMemory())
+	entry := cdschain.Entry{
+		Body: []byte("{}"),
+		Sig:  "c2ln",
+	}
+	v1 := serve(f.r.Handler(nil), http.MethodPost, GenesisPath, entry)
+	if v1.Code != http.StatusBadRequest || strings.Contains(v1.Body.String(), "body") {
+		t.Fatalf("a version 1 entry answered %d or quoted its field", v1.Code)
+	}
+	if code := serve(newSet(t, 1).node(0).handler, http.MethodPost, GenesisPath, f.valid()).Code; code != http.StatusBadRequest {
+		t.Fatalf("a version 1 replica answered a version 2 genesis with %d", code)
+	}
+}
+
+func TestV2ServesPagesOfThePublicChain(t *testing.T) {
+	f := newV2Fixture(t, NewMemory())
+	req := f.valid()
+	f.postFounding(req)
+	head := storeHead("lane", 0, req.Public.Hash(cdschain.Public))
+	page, body := f.chainPageFrom("0")
+	if len(page.Entries) != 1 || page.Entries[0].Hash(cdschain.Public) != req.Public.Hash(cdschain.Public) || page.Head != head {
+		t.Fatal("the chain page is not the public genesis alone")
+	}
+	if strings.Contains(body, req.Private[0].Hash(cdschain.Private).String()) || strings.Contains(body, strings.Split(f.r.memberPEM, "\n")[1]) {
+		t.Fatal("the chain page carries the private head or the member key")
+	}
+	if page, _ := f.chainPageFrom("1"); len(page.Entries) != 0 || page.Head != head {
+		t.Fatal("the chain page past the head is not empty")
+	}
+	if code := serve(f.r.Handler(nil), http.MethodGet, ChainPath+"?from=x", nil).Code; code != http.StatusBadRequest {
+		t.Fatalf("a chain page from no seq answered %d", code)
+	}
+}
+
+func TestV2RestartedInstanceIsNoGenesis(t *testing.T) {
+	ctx := context.Background()
+	for name, seed := range map[string]func(Store) error{
+		"a public head": func(st Store) error { return st.CASHead(ctx, nil, anotherChainHead()) },
+	} {
+		store := NewMemory()
+		if err := seed(store); err != nil {
+			t.Fatal(err)
+		}
+		f := newV2Fixture(t, store)
+		waitUntil(t, "the replica to find "+name, func() bool { return !f.r.Status().Pending })
+		if code := f.postFounding(f.valid()); code != http.StatusConflict {
+			t.Fatalf("%s: a restarted instance answered a genesis with %d", name, code)
+		}
+		if code := serve(f.r.Handler(nil), http.MethodGet, ChainPath+"?from=0", nil).Code; code != http.StatusServiceUnavailable {
+			t.Fatalf("%s: a restarted instance answered the chain with %d", name, code)
+		}
+	}
+}
+
+// Bump with pkg/cdschain/testdata/founding.json: copy foundingVectorsSHA256 from pkg/cdschain/private_roster_test.go.
+const foundingVectorsSHA256 = "ae029d08233b84e1b8e2e11048ab97bb621b9fe41015d4793d833dbb31149937"
+
+// continuityLost is the founding.json continuity of a restarted Trust Authority.
+const continuityLost = "continuity_lost"
+
+// foundingVectorCases differ from found-1 in the anchor's replica slots, the first CA or continuity; a store head
+// stands in for lost continuity.
+// DEVIATION: empty-untrusted-store is left out and restart-cannot-refound runs on a store head: this replica keeps no
+// continuity outside the store.
+var foundingVectorCases = []string{
+	"found-1",
+	"slot-count-mismatch",
+	"wrong-ca",
+	"restart-cannot-refound",
+}
+
+type foundingVector struct {
+	Name  string `json:"name"`
+	Input struct {
+		Continuity string `json:"continuity"`
+		FirstCA    struct {
+			PubkeyPEM string `json:"pubkey_pem"`
+		} `json:"first_ca"`
+		Genesis struct {
+			Body struct {
+				Payload struct {
+					CAPubkeyPEM  string `json:"ca_pubkey_pem"`
+					ReplicaSlots int    `json:"replica_slots"`
+				} `json:"payload"`
+			} `json:"body"`
+		} `json:"genesis"`
+	} `json:"input"`
+	Expected struct {
+		Accepted bool `json:"accepted"`
+	} `json:"expected"`
+}
+
+func foundingVectors(t *testing.T) []foundingVector {
+	data, err := os.ReadFile("../../pkg/cdschain/testdata/founding.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum := sha256.Sum256(data); hex.EncodeToString(sum[:]) != foundingVectorsSHA256 {
+		t.Fatal("founding.json is not the pinned copy")
+	}
+	var vectors struct {
+		Cases []foundingVector `json:"cases"`
+	}
+	if err := json.Unmarshal(data, &vectors); err != nil {
+		t.Fatal("founding.json does not decode")
+	}
+	return vectors.Cases
+}
+
+// foundingStore is an empty store, or one that holds another chain's head when tc's continuity is lost.
+func foundingStore(t *testing.T, tc foundingVector) Store {
+	store := NewMemory()
+	if tc.Input.Continuity == continuityLost {
+		if err := store.CASHead(context.Background(), nil, anotherChainHead()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return store
+}
+
+func TestV2FoundingVectorsOfOneReplica(t *testing.T) {
+	ran := 0
+	for _, tc := range foundingVectors(t) {
+		if !slices.Contains(foundingVectorCases, tc.Name) {
+			continue
+		}
+		ran++
+		f := newV2Fixture(t, foundingStore(t, tc))
+		if tc.Input.Continuity == continuityLost {
+			waitUntil(t, "the replica to find the store head", func() bool { return !f.r.Status().Pending })
+		}
+		payload := f.genesisPayload()
+		payload["replica_slots"] = tc.Input.Genesis.Body.Payload.ReplicaSlots
+		if tc.Input.Genesis.Body.Payload.CAPubkeyPEM != tc.Input.FirstCA.PubkeyPEM {
+			payload["ca_pubkey_pem"] = pemOf(&newKey(t).PublicKey)
+		}
+		if accepted := f.postFounding(f.founding("lane", payload, f.operator, f.r.memberPEM)) == http.StatusNoContent; accepted != tc.Expected.Accepted {
+			t.Fatalf("%s: accepted = %t, want %t", tc.Name, accepted, tc.Expected.Accepted)
+		}
+	}
+	if ran != len(foundingVectorCases) {
+		t.Fatalf("ran %d founding cases, want %d", ran, len(foundingVectorCases))
 	}
 }

@@ -116,14 +116,15 @@ func (r *Replica) chainStatusLocked(s *Status) {
 
 // Handler serves the HA API; authorize checks operator requests under the
 // held chain's operator keys, the launch file's before a chain. A version 2
-// replica serves status alone.
+// replica serves status, genesis and the public chain alone.
 func (r *Replica) Handler(authorize Authorizer) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET "+StatusPath, func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, r.Status()) })
-	if r.v2 != nil {
-		return mux
+	pending := map[string]bool{GenesisPath: true}
+	if r.v2 == nil {
+		pending[JoinPath] = false
 	}
-	for path, genesis := range map[string]bool{GenesisPath: true, JoinPath: false} {
+	for path, genesis := range pending {
 		mux.HandleFunc("GET "+path, func(w http.ResponseWriter, _ *http.Request) {
 			p, err := r.Pending(genesis)
 			if err == nil && p == nil {
@@ -131,6 +132,11 @@ func (r *Replica) Handler(authorize Authorizer) http.Handler {
 			}
 			reply(w, p, err)
 		})
+	}
+	if r.v2 != nil {
+		mux.HandleFunc("POST "+GenesisPath, r.serveFounding)
+		mux.HandleFunc("GET "+ChainPath, r.servePublicChain)
+		return mux
 	}
 	mux.HandleFunc("POST "+GenesisPath, func(w http.ResponseWriter, req *http.Request) {
 		var e cdschain.Entry
