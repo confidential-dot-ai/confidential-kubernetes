@@ -1,12 +1,9 @@
-// Package release parses c8s.release-manifest/v1 documents, which tie the boot
-// manifests, root disks and component set of one C8s release to its source commit.
+// Package release parses the published documents a verifier checks a C8s cluster against:
+// the boot manifest of each node image, the release manifest that ties them to root disks and
+// a component set, the allowlist manifest of a product channel, and an operator's identity document.
 package release
 
-import (
-	"errors"
-
-	"github.com/confidential-dot-ai/confidential-kubernetes/internal/jcs"
-)
+import "errors"
 
 // ReleaseManifestSchema is the schema member of every release manifest.
 const ReleaseManifestSchema = "c8s.release-manifest/v1"
@@ -42,14 +39,7 @@ type RoleRootFS struct {
 
 // ParseReleaseManifest decodes at most 16 KiB of exact canonical bytes and refuses any value the schema does not allow.
 func ParseReleaseManifest(raw []byte) (ReleaseManifest, error) {
-	var m ReleaseManifest
-	if err := jcs.UnmarshalExact(raw, maxReleaseManifestBytes, &m); err != nil {
-		return ReleaseManifest{}, err
-	}
-	if err := m.validate(); err != nil {
-		return ReleaseManifest{}, err
-	}
-	return m, nil
+	return decodeExact[ReleaseManifest](raw, maxReleaseManifestBytes)
 }
 
 func (m ReleaseManifest) validate() error {
