@@ -20,7 +20,7 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/operatorauth"
 )
 
-// Bump: re-copy both files from test-vectors/ of github.com/confidential-dot-ai/attestation-spec at a new commit, then update the constants.
+// Bump: re-copy every testdata/ file from test-vectors/ of github.com/confidential-dot-ai/attestation-spec at a new commit, then update the constants.
 const (
 	specCommit                = "0c56475593261e5c5c97decb8aa2ac47d0c2f415"
 	chainVectorsSHA256        = "b22095bfbce2792e0e3e7ac79fa8800477dab0f058a8a71f6daba86d89161801"
