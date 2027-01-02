@@ -35,8 +35,9 @@ import (
 //	1.3.6.1.4.1.66378.1.5 - matched workload extension
 var OIDMatchedWorkload = asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 66378, 1, 5}
 
-// matchedWorkloadVersion is the only encoding version this package emits or
-// parses. An unknown version fails closed wherever workload identity is read.
+// matchedWorkloadVersion is the encoding version of MatchedWorkload, the
+// version 1 stamp. An unknown version fails closed wherever workload identity
+// is read.
 const matchedWorkloadVersion = 1
 
 // allowlistDigestSize is the exact length of the canonical-allowlist SHA-256.
