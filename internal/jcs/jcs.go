@@ -1,6 +1,6 @@
 // Package jcs produces and checks RFC 8785 canonical JSON (JCS), limited to
-// integer numbers: every number must be an integer from -(2^53-1) to 2^53-1
-// written without a fraction or an exponent, and -0 is refused.
+// unsigned integer numbers: every number must be an integer from 0 to 2^53-1
+// written without a sign, a fraction or an exponent.
 package jcs
 
 import (
@@ -30,7 +30,7 @@ var ErrNotExact = errors.New("JSON document does not match the target type exact
 // ErrTooLarge reports a document over the caller's size cap.
 var ErrTooLarge = errors.New("JSON document exceeds the size cap")
 
-var errNotSafeInteger = errors.New("JSON number must be an integer from -(2^53-1) to 2^53-1 and not -0")
+var errNotSafeInteger = errors.New("JSON number must be an integer from 0 to 2^53-1")
 
 var shortEscapes = map[rune]string{
 	'"':  `\"`,
@@ -214,11 +214,10 @@ func writeLowercaseUnicodeEscape(out *bytes.Buffer, r rune) {
 }
 
 func writeInteger(out *bytes.Buffer, number json.Number) error {
-	text := number.String()
-	n, err := strconv.ParseInt(text, 10, 64)
-	if err != nil || text == "-0" || n < -maxSafeInteger || n > maxSafeInteger {
+	n, err := strconv.ParseUint(number.String(), 10, 64)
+	if err != nil || n > maxSafeInteger {
 		return errNotSafeInteger
 	}
-	out.WriteString(strconv.FormatInt(n, 10))
+	out.WriteString(strconv.FormatUint(n, 10))
 	return nil
 }

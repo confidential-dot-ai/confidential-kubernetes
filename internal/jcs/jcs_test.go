@@ -102,9 +102,9 @@ type numberDocument struct {
 }
 
 func TestUnmarshalExact(t *testing.T) {
-	raw := []byte(`{"f":-2,"i":9007199254740991}`)
+	raw := []byte(`{"f":2,"i":9007199254740991}`)
 	var doc numberDocument
-	if err := UnmarshalExact(raw, len(raw), &doc); err != nil || doc != (numberDocument{F: -2, I: 9007199254740991}) {
+	if err := UnmarshalExact(raw, len(raw), &doc); err != nil || doc != (numberDocument{F: 2, I: 9007199254740991}) {
 		t.Fatalf("UnmarshalExact = %+v, %v", doc, err)
 	}
 }
@@ -188,6 +188,8 @@ func TestUnmarshalExactRefusesOtherEncodingsOfANumberDocument(t *testing.T) {
 		`{"f":1.0,"i":1}`,
 		`{"f":1e0,"i":1}`,
 		`{"f":1,"i":-0}`,
+		`{"f":1,"i":-1}`,
+		`{"f":-2,"i":1}`,
 		`{"f":1,"i":9007199254740992}`,
 		`{"f":1,"i":1,"i":1}`,
 		`{"f":1,"i":1}{}`,
@@ -287,9 +289,9 @@ func TestCanonicalize(t *testing.T) {
 		raw  string
 		want string
 	}{
-		"largest safe integers": {
-			raw:  `[9007199254740991,-9007199254740991,0]`,
-			want: `[9007199254740991,-9007199254740991,0]`,
+		"largest and smallest JSON uint": {
+			raw:  `[9007199254740991,0]`,
+			want: `[9007199254740991,0]`,
 		},
 		"astral key sorts before U+E000 in UTF-16 order, after it in code point order": {
 			raw:  "{\"\uE000\":1,\"\U0001F600\":2}",
@@ -332,6 +334,8 @@ func TestRefused(t *testing.T) {
 		"integral float":       `[1.0]`,
 		"exponent":             `[1e3]`,
 		"2^53":                 `[9007199254740992]`,
+		"-1":                   `[-1]`,
+		"-(2^53-1)":            `[-9007199254740991]`,
 		"-2^53":                `[-9007199254740992]`,
 		"negative zero":        `[-0]`,
 		"leading zero":         `[01]`,
@@ -374,6 +378,9 @@ func TestMarshal(t *testing.T) {
 	}
 	if _, err := Marshal(0.5); err == nil {
 		t.Fatal("Marshal accepted a fraction")
+	}
+	if _, err := Marshal(map[string]int64{"seq": -5}); err == nil {
+		t.Fatal("Marshal accepted a negative integer")
 	}
 	if _, err := Marshal(map[string]string{"k": "x\xff"}); err == nil {
 		t.Fatal("Marshal accepted a value that is not valid UTF-8")
