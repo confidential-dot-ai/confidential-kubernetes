@@ -8,3 +8,6 @@ disable worker-stage.service
 disable containerd.service
 disable nri-image-policy.service
 disable kubelet.service
+# The worker's kernel log export serves the node log agent, which runs on
+# workers only, and it requires worker staging.
+disable kernel-log-export.service

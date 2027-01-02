@@ -192,6 +192,9 @@ jobs:
       - name: Run the containerd-data-disk unit test
         run: make test-node-guest-image-containerd-data-disk
 
+      - name: Run the kernel-log filter unit test
+        run: make test-node-guest-image-kernel-log
+
   systemd:
     name: worker host units under systemd
     runs-on: ubuntu-latest

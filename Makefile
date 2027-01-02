@@ -100,6 +100,10 @@ test-node-guest-image-scratch:
 test-node-guest-image-containerd-data-disk:
 	./images/node-guest/tests/containerd-data-disk-test.sh
 
+# The kernel lines the worker exports for the node log agent. Needs jq.
+test-node-guest-image-kernel-log:
+	./images/node-guest/tests/kernel-log-filter-test.sh
+
 # AppArmor configuration and byte-exact boot-gate regression tests.
 # Needs Docker and CONFOS_RELEASE from the pinned confos base configuration.
 .PHONY: test-node-guest-image-apparmor
