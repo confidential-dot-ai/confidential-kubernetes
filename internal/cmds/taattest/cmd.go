@@ -17,7 +17,7 @@ import (
 
 	"github.com/confidential-dot-ai/attestation-go/attestation/teetypes"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/cmdsutil"
-	"github.com/confidential-dot-ai/confidential-kubernetes/internal/cmds/nodeservices"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/routersettings"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/routing"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/server"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/armtls"
@@ -138,7 +138,7 @@ func loadFiles(cfg *config) error {
 		if len(data) != 0 {
 			names = strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
 		}
-		if err := nodeservices.ValidateLongKeepAliveWorkloads(names); err != nil {
+		if err := routersettings.ValidateLongKeepAliveWorkloads(names); err != nil {
 			return fmt.Errorf("--long-keep-alive-workloads-file: %w", err)
 		}
 		cfg.routing.longKeepAliveWorkloads = names

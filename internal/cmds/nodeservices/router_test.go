@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"github.com/spf13/pflag"
+
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/routersettings"
 )
 
 func TestRouterLongKeepAliveFlags(t *testing.T) {
@@ -27,19 +29,6 @@ func TestRouterLongKeepAliveFlags(t *testing.T) {
 	}
 	if got := string(outputs["router/long-keep-alive-workloads"]); got != "api\nAPI\n" {
 		t.Fatalf("staged workloads = %q, want both exact names", got)
-	}
-}
-
-func TestRouterLongKeepAliveWorkloadLimit(t *testing.T) {
-	names := make([]string, 65)
-	for i := range names {
-		names[i] = "api-" + strconv.Itoa(i)
-	}
-	if err := ValidateLongKeepAliveWorkloads(names[:64]); err != nil {
-		t.Fatal(err)
-	}
-	if err := ValidateLongKeepAliveWorkloads(names); err == nil {
-		t.Fatal("accepted 65 names")
 	}
 }
 
@@ -166,8 +155,8 @@ func TestRouterValidateProxyProtocolPeers(t *testing.T) {
 		{name: "none", peers: nil},
 		{name: "ipv4", peers: []string{"10.0.0.0/8", "192.0.2.7/32"}},
 		{name: "ipv6", peers: []string{"2001:db8::/32", "2001:db8:1::5/128"}},
-		{name: "as many as allowed", peers: proxyPeers(maxProxyProtocolPeers)},
-		{name: "too many", peers: proxyPeers(maxProxyProtocolPeers + 1), want: "more than 64"},
+		{name: "as many as allowed", peers: proxyPeers(routersettings.MaxProxyProtocolPeers)},
+		{name: "too many", peers: proxyPeers(routersettings.MaxProxyProtocolPeers + 1), want: "more than 64"},
 		{name: "host bits set", peers: []string{"10.1.2.3/8"}, want: `write "10.0.0.0/8"`},
 		{name: "ipv6 not compressed", peers: []string{"2001:0db8::/32"}, want: `write "2001:db8::/32"`},
 		{name: "ipv6 upper case", peers: []string{"2001:DB8::/32"}, want: `write "2001:db8::/32"`},
