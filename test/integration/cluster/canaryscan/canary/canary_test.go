@@ -2,6 +2,7 @@ package canary
 
 import (
 	"bytes"
+	"compress/gzip"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -14,7 +15,9 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"math/big"
+	"net/url"
 	"os"
 	"runtime"
 	"slices"
@@ -27,7 +30,7 @@ const proofSchemasSHA256 = "4760ca50286cc5c68af8ebff6216ac6d1948a4e5f929ef93b4e0
 
 const plantedToken = "canary-00112233445566778899aabbccddeeff"
 
-// escapedToken reveals the token only once a JSON layer decodes it.
+// escapedToken reveals the token only once a JSON or escape layer decodes it.
 var escapedToken = `"\u0063` + plantedToken[1:] + `"`
 
 func TestScanFindsTokenAtAnyNesting(t *testing.T) {
@@ -54,6 +57,11 @@ func TestScanFindsTokenAtAnyNesting(t *testing.T) {
 		{
 			name:     "escaped after a byte order mark",
 			response: append([]byte("\xef\xbb\xbf"), `{"value":`+escapedToken+`}`...),
+			path:     "response/json",
+		},
+		{
+			name:     "escaped after a byte order mark in JSON over a third of the size bound",
+			response: append([]byte("\xef\xbb\xbf"), `["`+strings.Repeat(" ", maxExpanded*2/5)+`",`+escapedToken+`]`...),
 			path:     "response/json",
 		},
 		{
@@ -201,6 +209,101 @@ func TestScanFindsTokenAtAnyNesting(t *testing.T) {
 			response: append(nestedBase64([]byte(plantedToken+strings.Repeat(".", 15)), 3), "\neof"...),
 			path:     "response/base64/base64",
 		},
+		{
+			name:     "gzip in a certificate extension",
+			response: certificatePEM(t, withExtension(t, gzipped(t, repeatedToken(t)))),
+			path:     "response/pem/der/der/gzip",
+		},
+		{
+			name:     "gzip in base64url without padding",
+			response: gzipInBase64URL(t, repeatedToken(t)),
+			path:     "response/base64/gzip",
+		},
+		{
+			name:     "gzip in a BIT STRING",
+			response: bitString(t, gzipped(t, repeatedToken(t))),
+			path:     "response/der/gzip",
+		},
+		{
+			name:     "gzip in a JWT payload",
+			response: jsonObject(t, jwt(gzipped(t, repeatedToken(t)))),
+			path:     "response/json/base64/gzip",
+		},
+		{
+			name:     "base64 gzip behind a key in text",
+			response: []byte("body=" + base64.StdEncoding.EncodeToString(gzipped(t, repeatedToken(t)))),
+			path:     "response/base64/gzip",
+		},
+		{
+			name:     "base64 gzip in a data URL",
+			response: jsonObject(t, "data:application/gzip;base64,"+base64.StdEncoding.EncodeToString(gzipped(t, repeatedToken(t)))),
+			path:     "response/json/base64/gzip",
+		},
+		{
+			name:     "line-wrapped base64 gzip after a MIME header",
+			response: mimeBody(gzipped(t, repeatedToken(t))),
+			path:     "response/base64/gzip",
+		},
+		{
+			name:     "percent-encoded base64 gzip in a query",
+			response: jsonObject(t, "/attest?body="+url.QueryEscape(base64.StdEncoding.EncodeToString(gzipped(t, repeatedToken(t))))),
+			path:     "response/json/percent/base64/gzip",
+		},
+		{
+			name:     "base64 gzip with escaped slashes in JSON",
+			response: []byte(`{"value":"` + strings.ReplaceAll(base64.StdEncoding.EncodeToString(gzipped(t, repeatedToken(t))), "/", `\/`) + `"}`),
+			path:     "response/json/base64/gzip",
+		},
+		{
+			name:     "percent-encoded certificate in JSON",
+			response: jsonObject(t, string(percentEncoded(certificatePEM(t, withExtension(t, gzipped(t, repeatedToken(t))))))),
+			path:     "response/json/percent/pem/der/der/gzip",
+		},
+		{
+			name:     "percent-encoded certificate beside a stray percent",
+			response: jsonObject(t, "100%zz\n"+string(percentEncoded(certificatePEM(t, withExtension(t, gzipped(t, repeatedToken(t))))))),
+			path:     "response/json/percent/pem/der/der/gzip",
+		},
+		{
+			name:     "escaped in JSON after HTTP headers",
+			response: []byte("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"value\":" + escapedToken + "}"),
+			path:     "response/escape",
+		},
+		{
+			name:     "Go-quoted PEM with the token in its SAN",
+			response: []byte(fmt.Sprintf("error: bad chain %q\n", certificatePEM(t, &x509.Certificate{DNSNames: []string{plantedToken + ".example"}}))),
+			path:     "response/escape/pem",
+		},
+		{
+			name:     "percent-encoded certificate beside a Latin-1 byte",
+			response: append([]byte("caf\xe9 "), percentEncoded(certificatePEM(t, withExtension(t, gzipped(t, repeatedToken(t)))))...),
+			path:     "response/percent/pem/der/der/gzip",
+		},
+		{
+			name:     "base64 gzip after a form feed escape in JSON behind a prefix",
+			response: []byte(`data: {"value":"\f` + base64.StdEncoding.EncodeToString(gzipped(t, repeatedToken(t))) + `"}`),
+			path:     "response/escape/base64/gzip",
+		},
+		{
+			name:     "percent escape after backspace and form feed escapes in JSON behind a prefix",
+			response: []byte(`data: {"a":"\b\f","b":"\u0025` + hex.EncodeToString([]byte(plantedToken[:1])) + plantedToken[1:] + `"}`),
+			path:     "response/escape/percent",
+		},
+		{
+			name:     "percent escape after a terminal color code in JSON behind a prefix",
+			response: []byte(`data: {"value":"\u001b[31m\u0025` + hex.EncodeToString([]byte(plantedToken[:1])) + plantedToken[1:] + `"}`),
+			path:     "response/escape/percent",
+		},
+		{
+			name:     "lowercase hex in an error",
+			response: jsonObject(t, "unknown key "+hex.EncodeToString([]byte(plantedToken))),
+			path:     "response",
+		},
+		{
+			name:     "uppercase hex in an error",
+			response: jsonObject(t, "unknown key "+strings.ToUpper(hex.EncodeToString([]byte(plantedToken)))),
+			path:     "response",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -272,6 +375,14 @@ func TestScanFindsNoCanaryInSpecAttestBundles(t *testing.T) {
 	}
 }
 
+func TestScanPassesAStrayPercent(t *testing.T) {
+	expectClean(t, jsonObject(t, "100% done"))
+}
+
+func TestScanPassesGzipThatStoresAPercentEscape(t *testing.T) {
+	expectClean(t, storedGzip(t, []byte("100%20done")))
+}
+
 func TestScanRefusesNestingDeeperThanEightDecodings(t *testing.T) {
 	leaf := []byte("leaf text")
 	expectClean(t, nestedJSON(t, leaf, 8))
@@ -325,6 +436,20 @@ func TestScanAllocatesLinearlyInARunOfLeadingWords(t *testing.T) {
 	runtime.ReadMemStats(&after)
 	if perByte := (after.TotalAlloc - before.TotalAlloc) / uint64(len(response)); perByte > 1024 {
 		t.Fatalf("Scan allocated %d bytes per response byte, want at most 1024", perByte)
+	}
+}
+
+func TestScanRefusesDamagedGzip(t *testing.T) {
+	damaged := gzipped(t, repeatedToken(t))[:20]
+	if _, err := Scan(damaged, []Canary{newCanary(t, "secret.token", plantedToken)}); err == nil {
+		t.Fatal("a damaged gzip stream scanned clean")
+	}
+}
+
+func TestScanRefusesAGzipBomb(t *testing.T) {
+	bomb := gzipped(t, make([]byte, maxExpanded+1))
+	if _, err := Scan(bomb, []Canary{newCanary(t, "secret.token", plantedToken)}); !errors.Is(err, ErrBound) {
+		t.Fatalf("error %v, want ErrBound", err)
 	}
 }
 
@@ -386,6 +511,81 @@ func nestedJSON(t *testing.T, data []byte, layers int) []byte {
 		data = jsonValue(t, string(data))
 	}
 	return data
+}
+
+// repeatedToken compresses well enough that the stream does not hold the token as is.
+func repeatedToken(t *testing.T) []byte {
+	t.Helper()
+	return jsonObject(t, strings.Repeat(plantedToken, 4))
+}
+
+// gzipped fails when the compressed stream stores the planted token as is.
+func gzipped(t *testing.T, data []byte) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	writer := gzip.NewWriter(&buf)
+	if _, err := writer.Write(data); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(buf.Bytes(), []byte(plantedToken)) {
+		t.Fatal("gzip stored the planted token uncompressed")
+	}
+	return buf.Bytes()
+}
+
+// gzipInBase64URL fails unless the encoding uses a character only base64url has.
+func gzipInBase64URL(t *testing.T, data []byte) []byte {
+	t.Helper()
+	encoded := base64.RawURLEncoding.EncodeToString(gzipped(t, data))
+	if !strings.ContainsAny(encoded, "-_") {
+		t.Fatal("encoding has no base64url-only character; change the planted token")
+	}
+	return []byte(encoded)
+}
+
+func jwt(payload []byte) string {
+	return base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"none"}`)) + "." + base64.RawURLEncoding.EncodeToString(payload) + ".c2ln"
+}
+
+func mimeBody(data []byte) []byte {
+	header := "Content-Type: application/gzip\r\nContent-Transfer-Encoding: base64\r\n\r\n"
+	return []byte(header + wrapped(base64.StdEncoding.EncodeToString(data), 76, "\r\n"))
+}
+
+// percentEncoded escapes every byte other than a letter or a digit.
+func percentEncoded(data []byte) []byte {
+	var encoded strings.Builder
+	for _, b := range data {
+		if isAlphanumeric(b) {
+			encoded.WriteByte(b)
+		} else {
+			fmt.Fprintf(&encoded, "%%%02X", b)
+		}
+	}
+	return []byte(encoded.String())
+}
+
+func isAlphanumeric(b byte) bool {
+	return 'a' <= b && b <= 'z' || 'A' <= b && b <= 'Z' || '0' <= b && b <= '9'
+}
+
+func storedGzip(t *testing.T, data []byte) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	writer, err := gzip.NewWriterLevel(&buf, gzip.NoCompression)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writer.Write(data); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
 }
 
 // certificateInBase64URL encodes a certificate whose encoding has a character only base64url has.
