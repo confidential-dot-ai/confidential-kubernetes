@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"net"
 	"net/url"
 	"os"
 	"runtime"
@@ -28,7 +29,11 @@ import (
 // Bump: copy test-vectors/proof-schemas.json from the spec and update this digest.
 const proofSchemasSHA256 = "4760ca50286cc5c68af8ebff6216ac6d1948a4e5f929ef93b4e0a2072090d067"
 
-const plantedToken = "canary-00112233445566778899aabbccddeeff"
+const (
+	plantedToken = "canary-00112233445566778899aabbccddeeff"
+	plantedIPv4  = "192.0.2.10"
+	plantedIPv6  = "2001:db8::10"
+)
 
 // escapedToken reveals the token only once a JSON or escape layer decodes it.
 var escapedToken = `"\u0063` + plantedToken[1:] + `"`
@@ -313,6 +318,84 @@ func TestScanFindsTokenAtAnyNesting(t *testing.T) {
 	}
 }
 
+func TestScanFindsAddressInTextAndBinary(t *testing.T) {
+	ipv4 := net.ParseIP(plantedIPv4)
+	ipv6 := net.ParseIP(plantedIPv6)
+	cases := []struct {
+		name     string
+		value    string
+		response []byte
+		path     string
+	}{
+		{
+			name:     "IPv4 text in a CIDR",
+			value:    plantedIPv4,
+			response: jsonObject(t, plantedIPv4+"/32"),
+			path:     "response",
+		},
+		{
+			name:     "IPv4 4-byte form in a certificate SAN",
+			value:    plantedIPv4,
+			response: certificatePEM(t, &x509.Certificate{IPAddresses: []net.IP{ipv4}}),
+			path:     "response/pem",
+		},
+		{
+			name:     "IPv4 4-byte form in hex",
+			value:    plantedIPv4,
+			response: jsonObject(t, "peer "+hex.EncodeToString(ipv4.To4())),
+			path:     "response",
+		},
+		{
+			name:     "IPv4 4-byte form in base64",
+			value:    plantedIPv4,
+			response: jsonObject(t, base64.StdEncoding.EncodeToString(ipv4.To4())),
+			path:     "response/json/base64",
+		},
+		{
+			name:     "IPv4 16-byte form in base64",
+			value:    plantedIPv4,
+			response: jsonObject(t, base64.StdEncoding.EncodeToString(ipv4.To16())),
+			path:     "response",
+		},
+		{
+			name:     "IPv6 text in a CIDR",
+			value:    plantedIPv6,
+			response: jsonObject(t, plantedIPv6+"/128"),
+			path:     "response",
+		},
+		{
+			name:     "IPv6 text percent-encoded",
+			value:    plantedIPv6,
+			response: jsonObject(t, string(percentEncoded([]byte(plantedIPv6)))),
+			path:     "response/json/percent",
+		},
+		{
+			name:     "IPv6 16-byte form in a certificate SAN",
+			value:    plantedIPv6,
+			response: certificatePEM(t, &x509.Certificate{IPAddresses: []net.IP{ipv6}}),
+			path:     "response/pem",
+		},
+		{
+			name:     "IPv6 16-byte form in uppercase hex",
+			value:    plantedIPv6,
+			response: jsonObject(t, "peer "+strings.ToUpper(hex.EncodeToString(ipv6))),
+			path:     "response",
+		},
+		{
+			name:     "IPv6 16-byte form in base64 behind a word",
+			value:    plantedIPv6,
+			response: jsonObject(t, "ip"+base64.StdEncoding.EncodeToString(ipv6)),
+			path:     "response",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			planted := newCanary(t, "infra.peer", tc.value)
+			expectOnlyHit(t, tc.response, planted, tc.path)
+		})
+	}
+}
+
 func TestScanReportsEachCanaryOnceSortedByField(t *testing.T) {
 	tokens := []string{freshToken(t), freshToken(t), freshToken(t)}
 	canaries := []Canary{
@@ -340,9 +423,15 @@ func TestScanRefusesAnEmptyCanarySet(t *testing.T) {
 }
 
 func TestNewRefusesValuesThatAreNoCanary(t *testing.T) {
-	for _, value := range []string{"canary-short", plantedToken + "0", "secret"} {
+	refused := []string{"10.0.0.1", "192.0.3.1", "2001:db9::1", "3fff:1000::1", "2001:DB8::10", "canary-short", plantedToken + "0", "secret"}
+	for _, value := range refused {
 		if _, err := New("field", value); err == nil {
 			t.Errorf("New accepted %q", value)
+		}
+	}
+	for _, value := range []string{"192.0.2.255", "198.51.100.1", "203.0.113.254", "2001:db8:ffff::1", "3fff:fff::1"} {
+		if _, err := New("field", value); err != nil {
+			t.Errorf("New refused %q", value)
 		}
 	}
 }
@@ -358,6 +447,8 @@ func TestScanFindsNoCanaryInSpecAttestBundles(t *testing.T) {
 	canaries := []Canary{
 		newCanary(t, "first.token", freshToken(t)),
 		newCanary(t, "second.token", freshToken(t)),
+		newCanary(t, "ipv4.peer", "203.0.113.77"),
+		newCanary(t, "ipv6.peer", "2001:db8:77::1"),
 	}
 	scanned := 0
 	for _, vector := range specVectors(t) {
