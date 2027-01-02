@@ -24,6 +24,9 @@ var (
 	errChallengeExpired = errors.New("taproof: the challenge expired")
 	errMemberSignature  = errors.New("taproof: the member signature does not verify")
 	errReportData       = errors.New("taproof: the report data does not bind the proof")
+	errUnconfirmed      = errors.New("taproof: release lacks fresh quorum, current bindings or an accepted build")
+	errStateChanged     = errors.New("taproof: the confirmed state is not the challenged state")
+	errProofUsed        = errors.New("taproof: the proof was already used for a release")
 	errMemberKey        = errors.New("taproof: the member key is not a valid P-256 key")
 )
 
@@ -52,6 +55,18 @@ type Response struct {
 	AuthenticateQuote func() ([64]byte, error)
 }
 
+// Confirmation is the state a fresh quorum confirmed at release.
+// MemberSPKISHA256 is the slot's committed key at the private head.
+type Confirmation struct {
+	ClusterID        string
+	Slot             uint32
+	MemberSPKISHA256 [sha256.Size]byte
+	Snapshot         transcript.TAHandoffSnapshot
+	FreshQuorum      bool
+	BindingsCurrent  bool
+	BuildAccepted    bool
+}
+
 // FoundingChallenge is an operator's challenge to one pending founder.
 type FoundingChallenge struct {
 	challenge
@@ -69,7 +84,14 @@ type FoundingProof struct {
 // holds member.
 type HandoffChallenge struct {
 	challenge
+	nonce  [32]byte
 	member MemberKey
+}
+
+// HandoffProof authorizes at most one Release.
+type HandoffProof struct {
+	challenge *HandoffChallenge
+	used      atomic.Bool
 }
 
 type challenge struct {
@@ -131,15 +153,44 @@ func (c *FoundingChallenge) Respond(exporter [32]byte, now time.Time, member Mem
 }
 
 // Respond spends the challenge, then checks the handoff proof in r.
-func (c *HandoffChallenge) Respond(exporter [32]byte, now time.Time, r Response) error {
+func (c *HandoffChallenge) Respond(exporter [32]byte, now time.Time, r Response) (*HandoffProof, error) {
 	if err := c.spend(exporter, now); err != nil {
-		return err
+		return nil, err
 	}
 	t, err := transcript.TAHandoff(c.proof(c.member))
 	if err != nil {
+		return nil, err
+	}
+	if err := verifyBinding(t, c.member, r); err != nil {
+		return nil, err
+	}
+	return &HandoffProof{
+		challenge: c,
+	}, nil
+}
+
+// Format prints the challenge without its nonce.
+func (c *HandoffChallenge) Format(f fmt.State, _ rune) {
+	fmt.Fprint(f, "taproof.HandoffChallenge{nonce redacted}")
+}
+
+// Release authorizes handing the mesh CA and the private state at c.Snapshot
+// to the proven member on the proof's connection.
+// INVARIANT: the first call uses the proof, even one it refuses.
+func (p *HandoffProof) Release(exporter [32]byte, now time.Time, c Confirmation) error {
+	if p.used.Swap(true) {
+		return errProofUsed
+	}
+	if err := p.challenge.checkConnectionAndExpiry(exporter, now); err != nil {
 		return err
 	}
-	return verifyBinding(t, c.member, r)
+	if !c.FreshQuorum || !c.BindingsCurrent || !c.BuildAccepted {
+		return errUnconfirmed
+	}
+	if !p.challenge.confirmsChallengedSlotAndMember(c) || !p.challenge.confirmsChallengedSnapshot(c) {
+		return errStateChanged
+	}
+	return nil
 }
 
 func issueFounding(s Scope, nonce [32]byte) *FoundingChallenge {
@@ -157,6 +208,7 @@ func issueHandoff(s Scope, member MemberKey, snapshot transcript.TAHandoffSnapsh
 			scope: s,
 			value: transcript.TAHandoffChallenge(nonce, snapshot),
 		},
+		nonce:  nonce,
 		member: member,
 	}
 }
@@ -173,6 +225,10 @@ func (c *challenge) spend(exporter [32]byte, now time.Time) error {
 	if c.spent.Swap(true) {
 		return errChallengeSpent
 	}
+	return c.checkConnectionAndExpiry(exporter, now)
+}
+
+func (c *challenge) checkConnectionAndExpiry(exporter [32]byte, now time.Time) error {
 	if exporter != c.scope.Exporter {
 		return errOtherConnection
 	}
@@ -208,4 +264,16 @@ func verifyBinding(t [sha512.Size384]byte, member MemberKey, r Response) error {
 		return errReportData
 	}
 	return nil
+}
+
+func (c *HandoffChallenge) confirmsChallengedSlotAndMember(conf Confirmation) bool {
+	return conf.ClusterID == c.scope.ClusterID &&
+		conf.Slot == c.scope.Slot &&
+		conf.MemberSPKISHA256 == c.member.spkiSHA256
+}
+
+// confirmsChallengedSnapshot recomputes the challenge from the retained nonce
+// and the confirmed genesis and heads.
+func (c *HandoffChallenge) confirmsChallengedSnapshot(conf Confirmation) bool {
+	return transcript.TAHandoffChallenge(c.nonce, conf.Snapshot) == c.value
 }

@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"sync"
 	"sync/atomic"
@@ -44,12 +45,24 @@ var errQuoteRefused = errors.New("the quote does not authenticate")
 type proofCheckCase struct {
 	Name  string `json:"name"`
 	Input struct {
-		Proof      string          `json:"proof"`
-		Evidence   string          `json:"evidence"`
-		Possession string          `json:"possession"`
-		Attempts   json.RawMessage `json:"attempts"`
+		Proof      string           `json:"proof"`
+		Evidence   string           `json:"evidence"`
+		Possession string           `json:"possession"`
+		Attempts   []releaseAttempt `json:"attempts"`
 	} `json:"input"`
 	Expected json.RawMessage `json:"expected"`
+}
+
+type releaseAttempt struct {
+	Fresh             bool       `json:"fresh"`
+	EvidenceValid     bool       `json:"evidence_valid"`
+	PossessionValid   bool       `json:"possession_valid"`
+	Quorum            bool       `json:"quorum"`
+	BindingsCurrent   bool       `json:"bindings_current"`
+	BuildAccepted     bool       `json:"build_accepted"`
+	ProofConnection   string     `json:"proof_connection"`
+	ReleaseConnection string     `json:"release_connection"`
+	State             proofState `json:"state"`
 }
 
 type proofState struct {
@@ -96,10 +109,11 @@ func TestProofCheckVectors(t *testing.T) {
 	}
 	readPinned(t, "testdata/ta-proof-checks.json", taProofChecksSHA256, &vectors)
 	for _, c := range vectors.Cases {
-		if c.checksRelease() {
-			continue
-		}
 		t.Run(c.Name, func(t *testing.T) {
+			if c.checksRelease() {
+				requireReleaseAttempts(t, proofNamed(t, proofs, c.Input.Proof), c)
+				return
+			}
 			requireProofCheck(t, proofs, c)
 		})
 	}
@@ -109,10 +123,10 @@ func TestHandoffRefusesRetryAfterFailedQuote(t *testing.T) {
 	v := proofNamed(t, readVectorProofs(t), "handoff-slot-0")
 	ch := v.handoff()
 	failedQuote := func() ([64]byte, error) { return v.reportData, errQuoteRefused }
-	if err := ch.Respond(v.connection("A"), issuedAt, response(t, v.memberMessage, failedQuote)); !errors.Is(err, errQuoteRefused) {
+	if _, err := ch.Respond(v.connection("A"), issuedAt, response(t, v.memberMessage, failedQuote)); !errors.Is(err, errQuoteRefused) {
 		t.Fatalf("first response error = %v, want %v", err, errQuoteRefused)
 	}
-	if err := ch.Respond(v.connection("A"), issuedAt, response(t, v.memberMessage, v.quote)); !errors.Is(err, errChallengeSpent) {
+	if _, err := ch.Respond(v.connection("A"), issuedAt, response(t, v.memberMessage, v.quote)); !errors.Is(err, errChallengeSpent) {
 		t.Fatalf("retry error = %v, want %v", err, errChallengeSpent)
 	}
 }
@@ -125,7 +139,7 @@ func TestHandoffAcceptsOneOfConcurrentResponses(t *testing.T) {
 	var wg sync.WaitGroup
 	for range concurrentResponses {
 		wg.Go(func() {
-			if ch.Respond(v.connection("A"), issuedAt, r) == nil {
+			if _, err := ch.Respond(v.connection("A"), issuedAt, r); err == nil {
 				accepted.Add(1)
 			}
 		})
@@ -140,16 +154,16 @@ func TestHandoffRefusesLateOrRelayedResponse(t *testing.T) {
 	v := proofNamed(t, readVectorProofs(t), "handoff-slot-0")
 	r := response(t, v.memberMessage, v.quote)
 	late, relayed := v.handoff(), v.handoff()
-	if err := late.Respond(v.connection("A"), expiredAt, r); !errors.Is(err, errChallengeExpired) {
+	if _, err := late.Respond(v.connection("A"), expiredAt, r); !errors.Is(err, errChallengeExpired) {
 		t.Fatalf("late response error = %v, want %v", err, errChallengeExpired)
 	}
-	if err := relayed.Respond(v.connection("B"), issuedAt, r); !errors.Is(err, errOtherConnection) {
+	if _, err := relayed.Respond(v.connection("B"), issuedAt, r); !errors.Is(err, errOtherConnection) {
 		t.Fatalf("relayed response error = %v, want %v", err, errOtherConnection)
 	}
-	if err := late.Respond(v.connection("A"), issuedAt, r); !errors.Is(err, errChallengeSpent) {
+	if _, err := late.Respond(v.connection("A"), issuedAt, r); !errors.Is(err, errChallengeSpent) {
 		t.Fatalf("retry after a late response error = %v, want %v", err, errChallengeSpent)
 	}
-	if err := relayed.Respond(v.connection("A"), issuedAt, r); !errors.Is(err, errChallengeSpent) {
+	if _, err := relayed.Respond(v.connection("A"), issuedAt, r); !errors.Is(err, errChallengeSpent) {
 		t.Fatalf("retry after a relayed response error = %v, want %v", err, errChallengeSpent)
 	}
 }
@@ -216,6 +230,74 @@ func TestIssueDrawsFreshNonces(t *testing.T) {
 	}
 }
 
+func TestHandoffChallengeFormatRedactsNonce(t *testing.T) {
+	ch := proofNamed(t, readVectorProofs(t), "handoff-slot-0").handoff()
+	for _, verb := range []string{"%v", "%+v", "%#v", "%s", "%d", "%x", "%q"} {
+		if fmt.Sprintf(verb, ch) != "taproof.HandoffChallenge{nonce redacted}" {
+			t.Errorf("%s does not redact the nonce", verb)
+		}
+	}
+}
+
+func TestHandoffReleaseSucceedsOnce(t *testing.T) {
+	v := proofNamed(t, readVectorProofs(t), "handoff-slot-0")
+	proof := v.provenHandoff(t)
+	confirmed := confirmation(v.confirmedAttempt())
+	if err := proof.Release(v.connection("A"), issuedAt, confirmed); err != nil {
+		t.Fatalf("release refused: %v", err)
+	}
+	if err := proof.Release(v.connection("A"), issuedAt, confirmed); !errors.Is(err, errProofUsed) {
+		t.Fatalf("second release error = %v, want %v", err, errProofUsed)
+	}
+}
+
+func TestHandoffReleaseRefusalUsesProof(t *testing.T) {
+	v := proofNamed(t, readVectorProofs(t), "handoff-slot-0")
+	confirmed := confirmation(v.confirmedAttempt())
+	unconfirmed := confirmed
+	unconfirmed.FreshQuorum = false
+	refusals := []struct {
+		name     string
+		exporter [32]byte
+		now      time.Time
+		conf     Confirmation
+		want     error
+	}{
+		{
+			name:     "other connection",
+			exporter: v.connection("B"),
+			now:      issuedAt,
+			conf:     confirmed,
+			want:     errOtherConnection,
+		},
+		{
+			name:     "expired",
+			exporter: v.connection("A"),
+			now:      expiredAt,
+			conf:     confirmed,
+			want:     errChallengeExpired,
+		},
+		{
+			name:     "no quorum",
+			exporter: v.connection("A"),
+			now:      issuedAt,
+			conf:     unconfirmed,
+			want:     errUnconfirmed,
+		},
+	}
+	for _, r := range refusals {
+		t.Run(r.name, func(t *testing.T) {
+			proof := v.provenHandoff(t)
+			if err := proof.Release(r.exporter, r.now, r.conf); !errors.Is(err, r.want) {
+				t.Fatalf("release error = %v, want %v", err, r.want)
+			}
+			if err := proof.Release(v.connection("A"), issuedAt, confirmed); !errors.Is(err, errProofUsed) {
+				t.Fatalf("second release error = %v, want %v", err, errProofUsed)
+			}
+		})
+	}
+}
+
 func TestNewMemberKeyHashesSPKIDER(t *testing.T) {
 	der, err := x509.MarshalPKIXPublicKey(&proverKey.PublicKey)
 	if err != nil {
@@ -252,10 +334,65 @@ func respond(t *testing.T, v vectorProof, r Response) error {
 		_, err := v.founding().Respond(v.connection("A"), issuedAt, v.vectorMember(), v.meshCA(), r)
 		return err
 	case "handoff":
-		return v.handoff().Respond(v.connection("A"), issuedAt, r)
+		_, err := v.handoff().Respond(v.connection("A"), issuedAt, r)
+		return err
 	}
 	t.Fatal("proof names neither a founding nor a handoff case")
 	return nil
+}
+
+// requireReleaseAttempts replays every attempt on one challenge, so only the
+// first can spend it.
+func requireReleaseAttempts(t *testing.T, v vectorProof, c proofCheckCase) {
+	t.Helper()
+	var want []bool
+	decodeStrict(t, "expected", c.Expected, &want)
+	if len(want) != len(c.Input.Attempts) {
+		t.Fatal("expected does not give one release per attempt")
+	}
+	ch := v.handoff()
+	for i, a := range c.Input.Attempts {
+		if got := released(t, v, ch, a); got != want[i] {
+			t.Fatalf("attempt %d released: %v, want %v", i, got, want[i])
+		}
+	}
+}
+
+func released(t *testing.T, v vectorProof, ch *HandoffChallenge, a releaseAttempt) bool {
+	t.Helper()
+	now := issuedAt
+	if !a.Fresh {
+		now = expiredAt
+	}
+	proof, err := ch.Respond(v.connection(a.ProofConnection), now, attemptResponse(t, v, a))
+	if err != nil {
+		return false
+	}
+	return proof.Release(v.connection(a.ReleaseConnection), now, confirmation(a)) == nil
+}
+
+func attemptResponse(t *testing.T, v vectorProof, a releaseAttempt) Response {
+	t.Helper()
+	message, quote := v.memberMessage, v.quote
+	if !a.PossessionValid {
+		message = []byte("an unrelated message")
+	}
+	if !a.EvidenceValid {
+		quote = func() ([64]byte, error) { return [64]byte{}, errQuoteRefused }
+	}
+	return response(t, message, quote)
+}
+
+func confirmation(a releaseAttempt) Confirmation {
+	return Confirmation{
+		ClusterID:        a.State.ClusterID,
+		Slot:             a.State.Slot,
+		MemberSPKISHA256: [32]byte(a.State.MemberSPKISHA256),
+		Snapshot:         a.State.snapshot(),
+		FreshQuorum:      a.Quorum,
+		BindingsCurrent:  a.BindingsCurrent,
+		BuildAccepted:    a.BuildAccepted,
+	}
 }
 
 func (s proofState) snapshot() transcript.TAHandoffSnapshot {
@@ -278,6 +415,26 @@ func (v vectorProof) founding() *FoundingChallenge {
 
 func (v vectorProof) handoff() *HandoffChallenge {
 	return issueHandoff(v.scope(), v.vectorMember(), v.snapshot(), [32]byte(v.Nonce))
+}
+
+// provenHandoff is the proof of a passing response on connection A.
+func (v vectorProof) provenHandoff(t *testing.T) *HandoffProof {
+	t.Helper()
+	proof, err := v.handoff().Respond(v.connection("A"), issuedAt, response(t, v.memberMessage, v.quote))
+	if err != nil {
+		t.Fatalf("response refused: %v", err)
+	}
+	return proof
+}
+
+// confirmedAttempt confirms the challenged state with every release condition met.
+func (v vectorProof) confirmedAttempt() releaseAttempt {
+	return releaseAttempt{
+		Quorum:          true,
+		BindingsCurrent: true,
+		BuildAccepted:   true,
+		State:           v.proofState,
+	}
 }
 
 func (v vectorProof) scope() Scope {
