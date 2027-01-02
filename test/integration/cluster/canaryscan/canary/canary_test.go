@@ -1,20 +1,29 @@
 package canary
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"math/big"
+	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
 )
+
+// Bump: copy test-vectors/proof-schemas.json from the spec and update this digest.
+const proofSchemasSHA256 = "4760ca50286cc5c68af8ebff6216ac6d1948a4e5f929ef93b4e0a2072090d067"
 
 const plantedToken = "canary-00112233445566778899aabbccddeeff"
 
@@ -82,6 +91,116 @@ func TestScanFindsTokenAtAnyNesting(t *testing.T) {
 			response: []byte(`{"value":` + escapedToken + "}\n" + `{"value":"trunc`),
 			path:     "response/json",
 		},
+		{
+			name:     "base64 in JSON",
+			response: jsonObject(t, base64.StdEncoding.EncodeToString([]byte(plantedToken))),
+			path:     "response",
+		},
+		{
+			name:     "base64url without padding",
+			response: []byte(base64.RawURLEncoding.EncodeToString(jsonObject(t, plantedToken))),
+			path:     "response",
+		},
+		{
+			name:     "base64 in base64 in a certificate extension",
+			response: certificatePEM(t, withExtension(t, nestedBase64([]byte(plantedToken), 2))),
+			path:     "response/pem/der/der/base64",
+		},
+		{
+			name:     "certificate in base64url without padding",
+			response: certificateInBase64URL(t, withExtension(t, nestedBase64([]byte(plantedToken), 2))),
+			path:     "response/base64/der/der/base64",
+		},
+		{
+			name:     "padded base64 in base64 ending in a newline",
+			response: append(nestedBase64([]byte(plantedToken), 2), '\n'),
+			path:     "response/base64",
+		},
+		{
+			name:     "base64 in base64 behind a key in text",
+			response: append([]byte("body="), nestedBase64([]byte(plantedToken), 2)...),
+			path:     "response/base64",
+		},
+		{
+			name:     "line-wrapped base64 in base64 in a PEM block without its end line",
+			response: append([]byte("-----BEGIN DATA-----\n"), wrapped(string(nestedBase64([]byte(plantedToken), 3)), 64, "\n")...),
+			path:     "response/base64/base64",
+		},
+		{
+			name:     "base64url behind a word, at byte offset 2",
+			response: jsonObject(t, "id"+base64.URLEncoding.EncodeToString([]byte("xy"+plantedToken))),
+			path:     "response",
+		},
+		{
+			name:     "certificate DER whose subject holds a PEM marker",
+			response: certificateDER(t, withSubject(withExtension(t, nestedBase64([]byte(plantedToken), 2)), "-----BEGIN ")),
+			path:     "response/der/der/base64",
+		},
+		{
+			name:     "base64 in base64 on the line after a word",
+			response: []byte("log\n" + string(nestedBase64([]byte(plantedToken), 2))),
+			path:     "response/base64",
+		},
+		{
+			name:     "PEM behind a label, its last line full width",
+			response: append([]byte("cert="), fullLastLinePEM(t, withExtension(t, nestedBase64([]byte(plantedToken), 2)))...),
+			path:     "response/pem/der/der/base64",
+		},
+		{
+			name:     "indented PEM in YAML",
+			response: indented(certificatePEM(t, withExtension(t, nestedBase64([]byte(plantedToken), 2)))),
+			path:     "response/pem/der/der/base64",
+		},
+		{
+			name:     "base64 behind words that end in - and _",
+			response: []byte("nonce_sha256-" + base64.StdEncoding.EncodeToString(append([]byte{0xff, 0xff, 0xff}, nestedBase64([]byte(plantedToken), 1)...))),
+			path:     "response/base64",
+		},
+		{
+			name:     "second of two line-wrapped values",
+			response: []byte(wrapped(base64.RawStdEncoding.EncodeToString(bytes.Repeat([]byte{0xab}, 101)), 32, "\n") + wrapped(string(nestedBase64([]byte(plantedToken), 3)), 32, "\n")),
+			path:     "response/base64/base64",
+		},
+		{
+			name:     "escaped in the second of two PEM certificates",
+			response: append(certificatePEM(t, &x509.Certificate{}), certificatePEM(t, withExtension(t, []byte(escapedToken)))...),
+			path:     "response/pem/der/der/json",
+		},
+		{
+			name:     "base64 in base64 on the line after an escaped word",
+			response: []byte(`C:\Users\xavier` + "\n" + string(nestedBase64([]byte(plantedToken), 2))),
+			path:     "response/base64",
+		},
+		{
+			name:     "base64 behind a word that ends in a dash, also valid base64url",
+			response: []byte("sha384-" + string(base64URLValid(t, nestedBase64([]byte(plantedToken), 3)))),
+			path:     "response/base64/base64",
+		},
+		{
+			name:     "base64url with - and _ behind words that end in _ and -",
+			response: []byte("nonce_sha256-" + base64.RawURLEncoding.EncodeToString(append(nestedBase64([]byte(plantedToken), 1), 0xff, 0xff, 0xff))),
+			path:     "response/base64",
+		},
+		{
+			name:     "base64 with / behind uppercase words that end in a dash",
+			response: []byte("SHA-256-" + base64.StdEncoding.EncodeToString(append([]byte{0xff, 0xff, 0xff}, nestedBase64([]byte(plantedToken), 1)...))),
+			path:     "response/base64",
+		},
+		{
+			name:     "base64 without padding on the line before a word",
+			response: []byte(base64.RawStdEncoding.EncodeToString(nestedBase64([]byte(plantedToken), 1)) + "\nlog\n"),
+			path:     "response/base64",
+		},
+		{
+			name:     "base64 with / on the line before a word with a dash",
+			response: []byte(base64.RawStdEncoding.EncodeToString(append([]byte{0xff, 0xff, 0xff}, nestedBase64([]byte(plantedToken), 1)...)) + "\na-b\n"),
+			path:     "response/base64",
+		},
+		{
+			name:     "base64 in base64 in base64, none padded, on the line before a word",
+			response: append(nestedBase64([]byte(plantedToken+strings.Repeat(".", 15)), 3), "\neof"...),
+			path:     "response/base64/base64",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -132,6 +251,27 @@ func TestTokenIsFresh(t *testing.T) {
 	}
 }
 
+func TestScanFindsNoCanaryInSpecAttestBundles(t *testing.T) {
+	canaries := []Canary{
+		newCanary(t, "first.token", freshToken(t)),
+		newCanary(t, "second.token", freshToken(t)),
+	}
+	scanned := 0
+	for _, vector := range specVectors(t) {
+		if vector.Schema != "attest.schema.json" {
+			continue
+		}
+		scanned++
+		hits, err := Scan(vector.Input, canaries)
+		if err != nil || len(hits) > 0 {
+			t.Errorf("%s: hits %v, error %v", vector.Name, hits, err)
+		}
+	}
+	if scanned != 13 {
+		t.Fatalf("scanned %d attest bundles, want 13", scanned)
+	}
+}
+
 func TestScanRefusesNestingDeeperThanEightDecodings(t *testing.T) {
 	leaf := []byte("leaf text")
 	expectClean(t, nestedJSON(t, leaf, 8))
@@ -142,10 +282,49 @@ func TestScanRefusesNestingDeeperThanEightDecodings(t *testing.T) {
 	}
 }
 
+func TestScanRefusesDERNestedDeeperThan64Elements(t *testing.T) {
+	expectClean(t, nestedSequences(t, 64))
+	canaries := []Canary{newCanary(t, "secret.token", plantedToken)}
+	if _, err := Scan(nestedSequences(t, 65), canaries); !errors.Is(err, ErrBound) {
+		t.Fatalf("65 elements deep: error %v, want ErrBound", err)
+	}
+}
+
+func TestScanRefusesJSONNestedDeeperThan64ArraysOrObjects(t *testing.T) {
+	planted := newCanary(t, "secret.token", plantedToken)
+	expectOnlyHit(t, nestedValues(64, "[", "]"), planted, "response/json")
+	expectOnlyHit(t, nestedValues(64, `{"a":`, "}"), planted, "response/json")
+	expectClean(t, []byte("["+strings.Repeat("[],", 64)+"[]]"))
+	deeper := [][]byte{nestedValues(65, "[", "]"), nestedValues(65, `{"a":`, "}"), nestedValues(10001, "[", "]")}
+	for _, response := range deeper {
+		if _, err := Scan(response, []Canary{planted}); !errors.Is(err, ErrBound) {
+			t.Errorf("%d-byte response: error %v, want ErrBound", len(response), err)
+		}
+	}
+}
+
 func TestScanRefusesExpansionBeyondSixteenMiBInTotal(t *testing.T) {
 	response := []byte(`["` + strings.Repeat("a", maxExpanded/2+1) + `"]`)
 	if _, err := Scan(response, []Canary{newCanary(t, "secret.token", plantedToken)}); !errors.Is(err, ErrBound) {
 		t.Fatalf("error %v, want ErrBound", err)
+	}
+}
+
+// The layers of this response total 12 MiB once and 18 MiB when its repeated
+// string is decoded each time it occurs.
+func TestScanCountsARepeatedLayerOnce(t *testing.T) {
+	value := jsonValue(t, strings.Repeat(" ", 3<<20))
+	expectClean(t, jsonValue(t, []string{string(value), string(value)}))
+}
+
+func TestScanAllocatesLinearlyInARunOfLeadingWords(t *testing.T) {
+	response := []byte(strings.Repeat("a-", 4000))
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	expectClean(t, response)
+	runtime.ReadMemStats(&after)
+	if perByte := (after.TotalAlloc - before.TotalAlloc) / uint64(len(response)); perByte > 1024 {
+		t.Fatalf("Scan allocated %d bytes per response byte, want at most 1024", perByte)
 	}
 }
 
@@ -209,6 +388,85 @@ func nestedJSON(t *testing.T, data []byte, layers int) []byte {
 	return data
 }
 
+// certificateInBase64URL encodes a certificate whose encoding has a character only base64url has.
+func certificateInBase64URL(t *testing.T, template *x509.Certificate) []byte {
+	t.Helper()
+	for {
+		encoded := base64.RawURLEncoding.EncodeToString(certificateDER(t, template))
+		if strings.ContainsAny(encoded, "-_") {
+			return []byte(encoded)
+		}
+	}
+}
+
+// fullLastLinePEM encodes a certificate whose DER length is a multiple of 48,
+// so the last line of its PEM body is full width.
+func fullLastLinePEM(t *testing.T, template *x509.Certificate) []byte {
+	t.Helper()
+	for i := range 1000 {
+		template.DNSNames = []string{strings.Repeat("a", 1+i%48) + ".example"}
+		if der := certificateDER(t, template); len(der)%48 == 0 {
+			return pem.EncodeToMemory(&pem.Block{
+				Type:  "CERTIFICATE",
+				Bytes: der,
+			})
+		}
+	}
+	t.Fatal("no certificate length is a multiple of 48")
+	return nil
+}
+
+func indented(data []byte) []byte {
+	return []byte("chain: |\n  " + strings.ReplaceAll(strings.TrimSuffix(string(data), "\n"), "\n", "\n  ") + "\n")
+}
+
+// base64URLValid fails when encoded has a character only base64 has.
+func base64URLValid(t *testing.T, encoded []byte) []byte {
+	t.Helper()
+	if bytes.ContainsAny(encoded, "+/") {
+		t.Fatal("encoding has a base64-only character; change the planted token")
+	}
+	return encoded
+}
+
+func nestedBase64(data []byte, layers int) []byte {
+	for range layers {
+		data = []byte(base64.StdEncoding.EncodeToString(data))
+	}
+	return data
+}
+
+func wrapped(encoded string, width int, lineBreak string) string {
+	var lines []string
+	for len(encoded) > width {
+		lines = append(lines, encoded[:width])
+		encoded = encoded[width:]
+	}
+	return strings.Join(append(lines, encoded), lineBreak) + lineBreak
+}
+
+func withSubject(template *x509.Certificate, commonName string) *x509.Certificate {
+	template.Subject = pkix.Name{CommonName: commonName}
+	return template
+}
+
+func nestedValues(levels int, open, close string) []byte {
+	return []byte(strings.Repeat(open, levels) + escapedToken + strings.Repeat(close, levels))
+}
+
+func nestedSequences(t *testing.T, levels int) []byte {
+	t.Helper()
+	der := []byte{0x05, 0x00}
+	for range levels {
+		var err error
+		sequence := asn1.RawValue{Tag: asn1.TagSequence, IsCompound: true, Bytes: der}
+		if der, err = asn1.Marshal(sequence); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return der
+}
+
 func bitString(t *testing.T, data []byte) []byte {
 	t.Helper()
 	der, err := asn1.Marshal(asn1.BitString{Bytes: data, BitLength: 8 * len(data)})
@@ -254,4 +512,28 @@ func certificateDER(t *testing.T, template *x509.Certificate) []byte {
 		t.Fatal(err)
 	}
 	return der
+}
+
+type specVector struct {
+	Name   string          `json:"name"`
+	Schema string          `json:"schema"`
+	Input  json.RawMessage `json:"input"`
+}
+
+func specVectors(t *testing.T) []specVector {
+	t.Helper()
+	data, err := os.ReadFile("testdata/proof-schemas.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if digest := sha256.Sum256(data); hex.EncodeToString(digest[:]) != proofSchemasSHA256 {
+		t.Fatal("testdata/proof-schemas.json does not match its pinned digest")
+	}
+	var vectors struct {
+		Cases []specVector `json:"cases"`
+	}
+	if err := json.Unmarshal(data, &vectors); err != nil {
+		t.Fatal(err)
+	}
+	return vectors.Cases
 }

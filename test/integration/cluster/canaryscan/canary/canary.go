@@ -5,6 +5,7 @@ package canary
 import (
 	"bytes"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"fmt"
 	"regexp"
@@ -36,8 +37,34 @@ func New(field, token string) (Canary, error) {
 	}
 	return Canary{
 		Field: field,
-		forms: [][]byte{[]byte(token)},
+		forms: textForms([]byte(token)),
 	}, nil
+}
+
+func textForms(text []byte) [][]byte {
+	return append([][]byte{text}, alignedBase64Forms(text)...)
+}
+
+// alignedBase64Forms returns the base64 forms of data at each byte alignment
+// in both alphabets, so data is found inside a base64 run that does not decode.
+func alignedBase64Forms(data []byte) [][]byte {
+	var forms [][]byte
+	for offset := range 3 {
+		forms = append(forms, alignedBase64(base64.StdEncoding, data, offset))
+		forms = append(forms, alignedBase64(base64.URLEncoding, data, offset))
+	}
+	return forms
+}
+
+// alignedBase64 returns the characters of the encoding of data, starting offset
+// bytes into a stream, that depend on data alone.
+func alignedBase64(encoding *base64.Encoding, data []byte, offset int) []byte {
+	encoded := encoding.EncodeToString(append(make([]byte, offset), data...))
+	// first is the first character with no bit of the offset bytes, and last
+	// ends the last character whose bits are all data.
+	first := (offset*8 + 5) / 6
+	last := (offset + len(data)) * 8 / 6
+	return []byte(encoded[first:last])
 }
 
 func (c Canary) occursIn(data []byte) bool {
