@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -321,5 +322,489 @@ func TestErrorsDoNotQuoteValues(t *testing.T) {
 	raw := strings.Replace(string(encodeComplete(t)), `"head_hash":"`+testHex, `"head_hash":"secret`, 1)
 	if _, err := Parse([]byte(raw)); err == nil || strings.Contains(err.Error(), "secret") {
 		t.Errorf("Parse error %v quotes the value", err)
+	}
+}
+
+func TestEncodeRefusesInvalidOutcomes(t *testing.T) {
+	tests := []struct {
+		name string
+		edit func(r *Report)
+	}{
+		{
+			name: "zero report",
+			edit: func(r *Report) { *r = Report{} },
+		},
+		{
+			name: "nil warnings",
+			edit: func(r *Report) { r.Checks.Boot.WarningCodes = nil },
+		},
+		{
+			name: "warning on an unverified row",
+			edit: func(r *Report) { r.Checks.Workload.WarningCodes = []WarningCode{WarningActiveOnlyHistory} },
+		},
+		{
+			name: "policy warning of another check",
+			edit: func(r *Report) {
+				*r = completeReport()
+				r.Checks.Workload.WarningCodes = []WarningCode{WarningSNPKMRUngrounded}
+			},
+		},
+		{
+			name: "two policy warnings",
+			edit: func(r *Report) {
+				*r = completeReport()
+				r.Checks.Workload.WarningCodes = []WarningCode{WarningActiveOnlyHistory, WarningActiveOnlyHistory}
+			},
+		},
+		{
+			name: "delegated operator",
+			edit: func(r *Report) {
+				*r = completeReport()
+				r.Checks.Operator = OperatorCheck{Outcome: Succeeded(StatusDelegated)}
+			},
+		},
+		{
+			name: "ungrounded with a failure code",
+			edit: func(r *Report) {
+				*r = completeReport()
+				r.Checks.Operator = OperatorCheck{Outcome: Failed(ErrChainInvalid)}
+				r.Checks.Workload = WorkloadCheck{
+					Outcome: Outcome{
+						Status:       StatusUngrounded,
+						ErrorCode:    ErrPolicyMismatch,
+						WarningCodes: []WarningCode{},
+					},
+				}
+			},
+		},
+		{
+			name: "failed with the ungrounded code",
+			edit: func(r *Report) { r.Checks.TEE.Outcome = Failed(ErrUngrounded) },
+		},
+		{
+			name: "proven with an error code",
+			edit: func(r *Report) {
+				*r = completeReport()
+				r.Checks.Boot.ErrorCode = ErrPolicyMismatch
+			},
+		},
+		{
+			name: "unknown failure code",
+			edit: func(r *Report) { r.Checks.TEE.Outcome = Failed("ERR_SECRET_VALUE") },
+		},
+		{
+			name: "proven tee without a cluster identity",
+			edit: func(r *Report) {
+				*r = completeReport()
+				r.Cluster = nil
+			},
+		},
+	}
+	for _, tt := range tests {
+		r := TEEFailed(ErrQuoteInvalid, 1)
+		tt.edit(&r)
+		if _, err := Encode(r); err == nil || r.Verdict() != VerdictFailed || strings.Contains(err.Error(), "SECRET") {
+			t.Errorf("%s: encoded, not failed, or the error quotes a value: %v", tt.name, err)
+		}
+	}
+}
+
+func TestEncodeRefusesSchemaRuleBreaks(t *testing.T) {
+	tests := []struct {
+		name string
+		edit func(r *Report)
+	}{
+		{
+			name: "tcb on a failed tee",
+			edit: func(r *Report) {
+				*r = TEEFailed(ErrQuoteInvalid, 1)
+				r.Checks.TEE.RouterTCB = new(tdxTCB())
+			},
+		},
+		{
+			name: "proven operator after a failed tee",
+			edit: func(r *Report) {
+				operator := r.Checks.Operator
+				*r = TEEFailed(ErrQuoteInvalid, 1)
+				r.Checks.Operator = operator
+			},
+		},
+		{
+			name: "matched on a failed boot row",
+			edit: func(r *Report) {
+				r.Checks.Boot.Outcome = Failed(ErrPolicyMismatch)
+				r.Checks.Cluster = ClusterCheck{Outcome: Ungrounded()}
+				r.Checks.Workload = WorkloadCheck{Outcome: Ungrounded()}
+			},
+		},
+		{
+			name: "success without unpinned_history",
+			edit: func(r *Report) { r.Checks.Workload.UnpinnedHistory = nil },
+		},
+		{
+			name: "snp tcb with a tdx status",
+			edit: func(r *Report) {
+				snpWithStatus := snpTCB()
+				snpWithStatus.Status = policy.TDXUpToDate
+				r.Checks.TEE.TATCB = &snpWithStatus
+			},
+		},
+		{
+			name: "tdx tcb without a status",
+			edit: func(r *Report) { r.Checks.TEE.RouterTCB.Status = "" },
+		},
+		{
+			name: "matched on a failed cluster row",
+			edit: func(r *Report) {
+				r.Checks.Cluster.Outcome = Failed(ErrPolicyMismatch)
+				r.Checks.Workload = WorkloadCheck{Outcome: Ungrounded()}
+			},
+		},
+		{
+			name: "boot match of the wrong role",
+			edit: func(r *Report) { r.Checks.Boot.Matched[0].Role = "worker" },
+		},
+		{
+			name: "repeated unpinned digest",
+			edit: func(r *Report) { r.Checks.Workload.UnpinnedHistory = []string{testSHA2, testSHA2} },
+		},
+		{
+			name: "strict history with an unpinned digest",
+			edit: func(r *Report) {
+				r.Checks.Workload.Outcome = Succeeded(StatusProven)
+				r.Checks.Workload.HistoryMode = policy.HistoryStrict
+			},
+		},
+		{
+			name: "strict history with a warning",
+			edit: func(r *Report) {
+				r.Checks.Workload.Outcome = Succeeded(StatusProven, WarningActiveOnlyHistory)
+				r.Checks.Workload.HistoryMode = policy.HistoryStrict
+				r.Checks.Workload.UnpinnedHistory = []string{}
+			},
+		},
+		{
+			name: "proven operator without a chain sequence",
+			edit: func(r *Report) { r.Checks.Operator.ChainSeq = nil },
+		},
+		{
+			name: "head signer key that is not PEM",
+			edit: func(r *Report) { r.Cluster.HeadSignerPubkeyPEM = testHex },
+		},
+		{
+			name: "snp tee without a boot check lacks its warning",
+			edit: func(r *Report) {
+				r.Checks.Boot = BootCheck{Outcome: Unverified()}
+				r.Checks.Cluster = ClusterCheck{Outcome: Unverified()}
+				r.Checks.Workload = WorkloadCheck{Outcome: Unverified()}
+			},
+		},
+		{
+			name: "delegated cluster without a proven operator",
+			edit: func(r *Report) {
+				r.Checks.Cluster.Outcome = Succeeded(StatusDelegated)
+				r.Checks.Workload = WorkloadCheck{Outcome: Unverified()}
+				r.Checks.Operator = OperatorCheck{Outcome: Unverified()}
+			},
+		},
+		{
+			name: "delegated policy without a proven operator",
+			edit: func(r *Report) {
+				r.Checks.Workload.Outcome = Succeeded(StatusDelegated, WarningActiveOnlyHistory)
+				r.Checks.Operator = OperatorCheck{Outcome: Unverified()}
+			},
+		},
+		{
+			name: "failed boot after a failed tee",
+			edit: func(r *Report) {
+				*r = TEEFailed(ErrQuoteInvalid, 1)
+				r.Checks.Boot.Outcome = Failed(ErrPolicyMismatch)
+			},
+		},
+		{
+			name: "ungrounded cluster after a failed tee",
+			edit: func(r *Report) {
+				*r = TEEFailed(ErrQuoteInvalid, 1)
+				r.Checks.Cluster.Outcome = Ungrounded()
+			},
+		},
+		{
+			name: "ungrounded policy after a failed tee",
+			edit: func(r *Report) {
+				*r = TEEFailed(ErrQuoteInvalid, 1)
+				r.Checks.Workload.Outcome = Ungrounded()
+			},
+		},
+		{
+			name: "delegated cluster after a failed boot",
+			edit: func(r *Report) {
+				r.Checks.Boot = BootCheck{Outcome: Failed(ErrPolicyMismatch)}
+				r.Checks.Cluster.Outcome = Succeeded(StatusDelegated)
+				r.Checks.Workload = WorkloadCheck{Outcome: Unverified()}
+			},
+		},
+		{
+			name: "active_only policy after a delegated cluster",
+			edit: func(r *Report) { r.Checks.Cluster.Outcome = Succeeded(StatusDelegated) },
+		},
+		{
+			name: "delegated policy after an unverified cluster",
+			edit: func(r *Report) {
+				r.Checks.Cluster = ClusterCheck{Outcome: Unverified()}
+				r.Checks.Workload.Outcome = Succeeded(StatusDelegated, WarningActiveOnlyHistory)
+			},
+		},
+		{
+			name: "proven policy after a delegated cluster",
+			edit: func(r *Report) {
+				r.Checks.Cluster.Outcome = Succeeded(StatusDelegated)
+				r.Checks.Workload.Outcome = Succeeded(StatusProven)
+				r.Checks.Workload.HistoryMode = policy.HistoryStrict
+				r.Checks.Workload.UnpinnedHistory = []string{}
+			},
+		},
+		{
+			name: "unverified tee",
+			edit: func(r *Report) {
+				r.Checks.TEE.Status = StatusUnverified
+				r.Cluster = nil
+			},
+		},
+		{
+			name: "ungrounded operator",
+			edit: func(r *Report) { r.Checks.Operator = OperatorCheck{Outcome: Ungrounded()} },
+		},
+		{
+			name: "active_only boot",
+			edit: func(r *Report) {
+				r.Checks.Boot = BootCheck{Outcome: Succeeded(StatusActiveOnly)}
+				r.Checks.Cluster = ClusterCheck{Outcome: Unverified()}
+				r.Checks.Workload = WorkloadCheck{Outcome: Unverified()}
+			},
+		},
+		{
+			name: "strict history on an active_only policy",
+			edit: func(r *Report) {
+				r.Checks.Workload.Outcome = Succeeded(StatusActiveOnly)
+				r.Checks.Workload.HistoryMode = policy.HistoryStrict
+				r.Checks.Workload.UnpinnedHistory = []string{}
+			},
+		},
+		{
+			name: "unknown history mode",
+			edit: func(r *Report) { r.Checks.Workload.HistoryMode = "relaxed" },
+		},
+		{
+			name: "proven operator without an id",
+			edit: func(r *Report) { r.Checks.Operator.ID = "" },
+		},
+		{
+			name: "boot match without a version",
+			edit: func(r *Report) { r.Checks.Boot.Matched[0].Version = "" },
+		},
+		{
+			name: "boot match with a 64-digit commit",
+			edit: func(r *Report) { r.Checks.Boot.Matched[0].Commit = testHex },
+		},
+		{
+			name: "boot match with an untagged digest",
+			edit: func(r *Report) { r.Checks.Boot.Matched[0].SHA256 = testHex },
+		},
+		{
+			name: "boot match of an unknown role without a name",
+			edit: func(r *Report) {
+				r.Checks.Boot.Matched[0].Role = "router"
+				r.Checks.Boot.Matched[0].Name = ""
+			},
+		},
+		{
+			name: "repeated boot match",
+			edit: func(r *Report) { r.Checks.Boot.Matched = append(r.Checks.Boot.Matched, r.Checks.Boot.Matched[0]) },
+		},
+		{
+			name: "release match with an untagged digest",
+			edit: func(r *Report) { r.Checks.Cluster.Matched[0].SHA256 = testHex },
+		},
+		{
+			name: "release match without a version",
+			edit: func(r *Report) { r.Checks.Cluster.Matched[0].Version = "" },
+		},
+		{
+			name: "release match with a 64-digit commit",
+			edit: func(r *Report) { r.Checks.Cluster.Matched[0].Commit = testHex },
+		},
+		{
+			name: "repeated release match",
+			edit: func(r *Report) {
+				r.Checks.Cluster.Matched = append(r.Checks.Cluster.Matched, r.Checks.Cluster.Matched[0])
+			},
+		},
+		{
+			name: "allowlist match without a channel",
+			edit: func(r *Report) { r.Checks.Workload.Matched.Channel = "" },
+		},
+		{
+			name: "allowlist match without a product",
+			edit: func(r *Report) { r.Checks.Workload.Matched.Product = "" },
+		},
+		{
+			name: "allowlist match without a version",
+			edit: func(r *Report) { r.Checks.Workload.Matched.Version = "" },
+		},
+		{
+			name: "allowlist match with a 64-digit commit",
+			edit: func(r *Report) { r.Checks.Workload.Matched.Commit = testHex },
+		},
+		{
+			name: "untagged active digest",
+			edit: func(r *Report) { r.Checks.Workload.ActiveSHA256 = testHex },
+		},
+		{
+			name: "untagged unpinned digest",
+			edit: func(r *Report) { r.Checks.Workload.UnpinnedHistory = []string{testHex} },
+		},
+		{
+			name: "empty cluster id",
+			edit: func(r *Report) { r.Cluster.ClusterID = "" },
+		},
+		{
+			name: "tagged ta genesis",
+			edit: func(r *Report) { r.Cluster.TAGenesis = testSHA },
+		},
+		{
+			name: "untagged router trust anchor",
+			edit: func(r *Report) { r.Cluster.RouterTrustAnchorSHA256 = testHex },
+		},
+		{
+			name: "untagged ta trust anchor",
+			edit: func(r *Report) { r.Cluster.TATrustAnchorSHA256 = testHex },
+		},
+		{
+			name: "unknown tdx status",
+			edit: func(r *Report) { r.Checks.TEE.RouterTCB.Status = "UNKNOWN" },
+		},
+		{
+			name: "unknown platform",
+			edit: func(r *Report) { r.Checks.TEE.TATCB.Platform = "sgx" },
+		},
+		{
+			name: "proven tee without a router tcb",
+			edit: func(r *Report) { r.Checks.TEE.RouterTCB = nil },
+		},
+		{
+			name: "proven tee without a ta tcb",
+			edit: func(r *Report) { r.Checks.TEE.TATCB = nil },
+		},
+		{
+			name: "eval time above the JSON integer limit",
+			edit: func(r *Report) { r.EvalTime = maxJSONInteger + 1 },
+		},
+		{
+			name: "head sequence above the JSON integer limit",
+			edit: func(r *Report) { r.Cluster.HeadSeq = maxJSONInteger + 1 },
+		},
+		{
+			name: "chain sequence above the JSON integer limit",
+			edit: func(r *Report) { *r.Checks.Operator.ChainSeq = maxJSONInteger + 1 },
+		},
+		{
+			name: "ta tcb on a failed tee",
+			edit: func(r *Report) {
+				*r = TEEFailed(ErrQuoteInvalid, 1)
+				r.Checks.TEE.TATCB = new(tdxTCB())
+			},
+		},
+		{
+			name: "matched on a failed policy row",
+			edit: func(r *Report) {
+				matched := r.Checks.Workload.Matched
+				r.Checks.Workload = WorkloadCheck{Outcome: Failed(ErrPolicyMismatch)}
+				r.Checks.Workload.Matched = matched
+			},
+		},
+		{
+			name: "history mode on a failed policy row",
+			edit: func(r *Report) {
+				r.Checks.Workload = WorkloadCheck{Outcome: Failed(ErrPolicyMismatch)}
+				r.Checks.Workload.HistoryMode = policy.HistoryStrict
+			},
+		},
+		{
+			name: "active digest on a failed policy row",
+			edit: func(r *Report) {
+				r.Checks.Workload = WorkloadCheck{Outcome: Failed(ErrPolicyMismatch)}
+				r.Checks.Workload.ActiveSHA256 = testSHA
+			},
+		},
+		{
+			name: "unpinned history on a failed policy row",
+			edit: func(r *Report) {
+				r.Checks.Workload = WorkloadCheck{Outcome: Failed(ErrPolicyMismatch)}
+				r.Checks.Workload.UnpinnedHistory = []string{}
+			},
+		},
+	}
+	for _, tt := range tests {
+		r := completeReport()
+		tt.edit(&r)
+		if _, err := Encode(r); err == nil || r.Verdict() != VerdictFailed {
+			t.Errorf("%s: encoded or not failed", tt.name)
+		}
+	}
+}
+
+func TestSizeCap(t *testing.T) {
+	r := completeReport()
+	r.Cluster.ClusterID = strings.Repeat("a", maxReportBytes)
+	if _, err := Encode(r); err == nil {
+		t.Error("Encode accepts a report above the size cap")
+	}
+	long := `"cluster_id":"` + strings.Repeat("a", maxReportBytes) + `"`
+	raw := strings.Replace(string(encodeComplete(t)), `"cluster_id":"prod"`, long, 1)
+	if _, err := Parse([]byte(raw)); err == nil {
+		t.Error("Parse accepts a report above the size cap")
+	}
+}
+
+func TestProvenTEEWarnsOnlyWithoutBootCheck(t *testing.T) {
+	if tee := ProvenTEE(tdxTCB(), snpTCB(), BootCheck{Outcome: Unverified()}); !slices.Equal(tee.WarningCodes, []WarningCode{WarningSNPKMRUngrounded}) {
+		t.Error("an SNP TA without a boot check does not warn")
+	}
+	if tee := ProvenTEE(snpTCB(), tdxTCB(), BootCheck{Outcome: Unverified()}); !tee.hasWarning() {
+		t.Error("an SNP router without a boot check does not warn")
+	}
+	if tee := ProvenTEE(snpTCB(), tdxTCB(), BootCheck{Outcome: Failed(ErrPolicyMismatch)}); tee.hasWarning() {
+		t.Error("an SNP TEE after a failed boot check warns")
+	}
+}
+
+func TestOutcomeConstructorsWriteWarningArrays(t *testing.T) {
+	for _, o := range []Outcome{Unverified(), Failed(ErrQuoteInvalid), Ungrounded(), Succeeded(StatusProven)} {
+		if o.WarningCodes == nil {
+			t.Errorf("%s: warning_codes is nil", o.Status)
+		}
+	}
+}
+
+func TestEncodeAcceptsTheLargestJSONIntegers(t *testing.T) {
+	r := completeReport()
+	r.EvalTime = maxJSONInteger
+	r.Cluster.HeadSeq = maxJSONInteger
+	*r.Checks.Operator.ChainSeq = maxJSONInteger
+	if _, err := Encode(r); err != nil {
+		t.Errorf("the largest JSON integers are refused: %v", err)
+	}
+}
+
+func TestVerdictFailsOverWarnings(t *testing.T) {
+	r := completeReport()
+	r.Checks.Operator = OperatorCheck{Outcome: Failed(ErrChainInvalid)}
+	raw, err := Encode(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := Parse(raw)
+	if err != nil || parsed.Verdict() != VerdictFailed || !parsed.Checks.Workload.hasWarning() {
+		t.Error("a failed check with a warning elsewhere is not failed with the warning kept")
 	}
 }
