@@ -53,6 +53,10 @@ func (o Own) FailedWith(code ErrorCode) Own {
 	}
 }
 
+func (o Own) isOmitted() bool {
+	return o.mode == modeOmitted
+}
+
 // OwnChecks holds the own result of each check that grounding decides.
 type OwnChecks struct {
 	Operator        Outcome // the operator row; only tee grounds it
