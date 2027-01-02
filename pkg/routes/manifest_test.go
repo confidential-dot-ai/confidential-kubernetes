@@ -168,6 +168,49 @@ func TestParseAccepts(t *testing.T) {
 	}
 }
 
+// TestParseNotBeforeFraction pins the v1 notBefore grammar: a fraction of any
+// length, cut to its first 9 digits.
+func TestParseNotBeforeFraction(t *testing.T) {
+	ca := string(certtest.NewCA(t, "test CA").PEM)
+	tests := []struct {
+		notBefore string
+		wantUTC   string
+	}{
+		{
+			notBefore: "2026-09-01T00:00:00.123456789Z",
+			wantUTC:   "2026-09-01T00:00:00.123456789Z",
+		},
+		{
+			notBefore: "2026-09-01T00:00:00.1234567891Z",
+			wantUTC:   "2026-09-01T00:00:00.123456789Z",
+		},
+		{
+			notBefore: "2026-09-01T00:00:00.0000000001Z",
+			wantUTC:   "2026-09-01T00:00:00Z",
+		},
+		{
+			notBefore: "2026-09-01T02:00:00.99999999999999999999+02:00",
+			wantUTC:   "2026-09-01T00:00:00.999999999Z",
+		},
+		{
+			notBefore: "2016-12-31T23:59:60.9999999999Z",
+			wantUTC:   "2017-01-01T00:00:00.999999999Z",
+		},
+	}
+	for _, tt := range tests {
+		m := baseManifest(ca)
+		m["notBefore"] = tt.notBefore
+		got, err := Parse(encode(t, m))
+		if err != nil {
+			t.Errorf("notBefore %q: Parse = %v, want nil", tt.notBefore, err)
+			continue
+		}
+		if s := got.NotBefore.UTC().Format(time.RFC3339Nano); s != tt.wantUTC {
+			t.Errorf("notBefore %q: NotBefore = %s, want %s", tt.notBefore, s, tt.wantUTC)
+		}
+	}
+}
+
 func TestParseRejects(t *testing.T) {
 	ca := string(certtest.NewCA(t, "test CA").PEM)
 	certBody := strings.TrimSuffix(strings.TrimPrefix(ca, "-----BEGIN CERTIFICATE-----\n"), "-----END CERTIFICATE-----\n")

@@ -28,3 +28,45 @@ func TestParseLeapSecond(t *testing.T) {
 		}
 	}
 }
+
+func TestParseFraction(t *testing.T) {
+	tests := []struct {
+		in      string
+		wantUTC string // empty means refused
+	}{
+		{
+			in:      "2026-09-01T12:34:56.5Z",
+			wantUTC: "2026-09-01T12:34:56.5Z",
+		},
+		{
+			in:      "2026-09-01T12:34:56.000000001Z",
+			wantUTC: "2026-09-01T12:34:56.000000001Z",
+		},
+		{
+			in:      "2026-09-01T12:34:56.123456789+01:00",
+			wantUTC: "2026-09-01T11:34:56.123456789Z",
+		},
+		{
+			in:      "2026-09-01T12:34:56.0000000001Z",
+			wantUTC: "",
+		},
+		{
+			in:      "2026-09-01T12:34:56.0000000000Z",
+			wantUTC: "",
+		},
+		{
+			in:      "2016-12-31T23:59:60.9999999999Z",
+			wantUTC: "",
+		},
+	}
+	for _, tt := range tests {
+		got, err := Parse(tt.in)
+		if tt.wantUTC == "" {
+			if err == nil {
+				t.Errorf("Parse(%q) = %v, want an error", tt.in, got)
+			}
+		} else if err != nil || got.UTC().Format(time.RFC3339Nano) != tt.wantUTC {
+			t.Errorf("Parse(%q) = %v, %v; want %s", tt.in, got, err, tt.wantUTC)
+		}
+	}
+}

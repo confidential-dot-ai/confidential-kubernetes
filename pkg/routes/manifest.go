@@ -153,7 +153,7 @@ func parse(data []byte) (*Manifest, error) {
 	if err != nil {
 		return nil, err
 	}
-	if m.NotBefore, err = timestamp.Parse(notBefore); err != nil {
+	if m.NotBefore, err = timestamp.ParseTruncated(notBefore); err != nil {
 		return nil, fmt.Errorf("notBefore: %w", err)
 	}
 	maxAge, err := integer(top["maxAgeSeconds"], "maxAgeSeconds", maxMaxAgeSeconds)
