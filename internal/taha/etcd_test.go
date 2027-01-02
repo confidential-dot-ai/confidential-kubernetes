@@ -88,16 +88,20 @@ func TestEtcdErrorsNameTheCall(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer st.Client.Close()
-	for name, call := range map[string]func(context.Context) error{
+	for prefix, call := range map[string]func(context.Context) error{
 		"etcd get":       func(ctx context.Context) error { _, err := st.GetHead(ctx); return err },
 		"etcd cas head":  func(ctx context.Context) error { return st.CASHead(ctx, nil, []byte("h")) },
 		"etcd put entry": func(ctx context.Context) error { return st.PutEntry(ctx, cdschain.Hash{1}, []byte("e")) },
+		"etcd put object": func(ctx context.Context) error {
+			_, err := st.PutObject(ctx, []byte("o"))
+			return err
+		},
 	} {
 		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 		err := call(ctx)
 		cancel()
-		if err == nil || !strings.HasPrefix(err.Error(), name+": ") {
-			t.Errorf("%s: %v", name, err)
+		if err == nil || !strings.HasPrefix(err.Error(), prefix+": ") {
+			t.Errorf("%s: %v", prefix, err)
 		}
 	}
 }

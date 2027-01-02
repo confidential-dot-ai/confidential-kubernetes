@@ -24,8 +24,9 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/cdschain"
 )
 
-// Kube keeps the chain in ConfigMaps: cds-<cluster>-head and, immutable,
-// cds-<cluster>-e-<hash>. A Get without resourceVersion is a quorum read.
+// Kube keeps the chains in ConfigMaps: cds-<cluster>-head,
+// cds-<cluster>-head-private and, immutable, cds-<cluster>-e-<hash> and
+// cds-<cluster>-obj-<digest>. A Get without resourceVersion is a quorum read.
 type Kube struct {
 	ConfigMaps corev1client.ConfigMapInterface
 	Cluster    string
@@ -35,7 +36,27 @@ type Kube struct {
 const MaxKubeEntry = 1 << 20
 
 func (s *Kube) GetHead(ctx context.Context) ([]byte, error) {
-	cm, err := s.ConfigMaps.Get(ctx, "cds-"+s.Cluster+"-head", metav1.GetOptions{})
+	return s.getHead(ctx, "cds-"+s.Cluster+"-head")
+}
+
+func (s *Kube) CASHead(ctx context.Context, old, next []byte) error {
+	return s.swapHead(ctx, "cds-"+s.Cluster+"-head", old, next)
+}
+
+func (s *Kube) GetPrivateHead(ctx context.Context) ([]byte, error) {
+	return s.getHead(ctx, s.privateHeadName())
+}
+
+func (s *Kube) CASPrivateHead(ctx context.Context, old, next []byte) error {
+	return s.swapHead(ctx, s.privateHeadName(), old, next)
+}
+
+func (s *Kube) privateHeadName() string {
+	return "cds-" + s.Cluster + "-head-private"
+}
+
+func (s *Kube) getHead(ctx context.Context, name string) ([]byte, error) {
+	cm, err := s.ConfigMaps.Get(ctx, name, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
 		return nil, nil
 	}
@@ -45,46 +66,70 @@ func (s *Kube) GetHead(ctx context.Context) ([]byte, error) {
 	return []byte(cm.Data["head"]), nil
 }
 
-// CASHead keeps the head in a ConfigMap's string data, which holds UTF-8
-// alone: other bytes would not be read back as written, and are refused.
-func (s *Kube) CASHead(ctx context.Context, old, next []byte) error {
+// swapHead compare-and-swaps the head in ConfigMap name's string data, which
+// holds UTF-8 alone: other bytes would not read back as written.
+func (s *Kube) swapHead(ctx context.Context, name string, old, next []byte) error {
 	if !utf8.Valid(next) {
 		return errors.New("kubernetes cas head: the head is not UTF-8")
 	}
-	name := "cds-" + s.Cluster + "-head"
 	var err error
 	if old == nil {
-		cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: name}, Data: map[string]string{"head": string(next)}}
-		_, err = s.ConfigMaps.Create(ctx, cm, metav1.CreateOptions{})
+		err = s.createHead(ctx, name, next)
 	} else {
-		var cm *corev1.ConfigMap
-		if cm, err = s.ConfigMaps.Get(ctx, name, metav1.GetOptions{}); err == nil {
-			if cm.Data["head"] != string(old) {
-				return ErrConflict
-			}
-			// INVARIANT: cm keeps the resourceVersion it was read at, so the
-			// update is refused if anything wrote the head since.
-			cm.Data = map[string]string{"head": string(next)}
-			_, err = s.ConfigMaps.Update(ctx, cm, metav1.UpdateOptions{})
-		}
+		err = s.updateHead(ctx, name, old, next)
 	}
 	switch {
 	case err == nil:
 		return nil
-	case apierrors.IsConflict(err), apierrors.IsAlreadyExists(err), apierrors.IsNotFound(err):
+	case errors.Is(err, ErrConflict), apierrors.IsConflict(err), apierrors.IsAlreadyExists(err), apierrors.IsNotFound(err):
 		return ErrConflict
 	}
 	return fmt.Errorf("kubernetes cas head: %w", err)
 }
 
+func (s *Kube) createHead(ctx context.Context, name string, next []byte) error {
+	cm := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: name},
+		Data:       map[string]string{"head": string(next)},
+	}
+	_, err := s.ConfigMaps.Create(ctx, cm, metav1.CreateOptions{})
+	return err
+}
+
+func (s *Kube) updateHead(ctx context.Context, name string, old, next []byte) error {
+	cm, err := s.ConfigMaps.Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		return err
+	}
+	if cm.Data["head"] != string(old) {
+		return ErrConflict
+	}
+	// INVARIANT: cm keeps the resourceVersion it was read at, so the
+	// update is refused if anything wrote the head since.
+	cm.Data = map[string]string{"head": string(next)}
+	_, err = s.ConfigMaps.Update(ctx, cm, metav1.UpdateOptions{})
+	return err
+}
+
 func (s *Kube) PutEntry(ctx context.Context, hash cdschain.Hash, data []byte) error {
+	return s.putOnce(ctx, "cds-"+s.Cluster+"-e-"+hash.String(), hash, data)
+}
+
+func (s *Kube) PutObject(ctx context.Context, data []byte) (cdschain.Hash, error) {
+	digest, err := objectDigest(data)
+	if err != nil {
+		return cdschain.Hash{}, err
+	}
+	return digest, s.putOnce(ctx, "cds-"+s.Cluster+"-obj-"+digest.String(), digest, data)
+}
+
+func (s *Kube) putOnce(ctx context.Context, name string, hash cdschain.Hash, data []byte) error {
 	gz, err := encodeKubeEntry(hash, data)
 	if err != nil {
 		return err
 	}
-	name := "cds-" + s.Cluster + "-e-" + hash.String()
-	// An entry is immutable and named by its hash: one already stored is
-	// not created again, since admission (a quota) charges refused creates.
+	// A value is immutable and named by its hash: one already stored is not
+	// created again, since admission (a quota) charges refused creates.
 	if _, err := s.ConfigMaps.Get(ctx, name, metav1.GetOptions{}); err == nil {
 		return nil
 	} else if !apierrors.IsNotFound(err) {
@@ -104,7 +149,19 @@ func (s *Kube) PutEntry(ctx context.Context, hash cdschain.Hash, data []byte) er
 }
 
 func (s *Kube) GetEntry(ctx context.Context, hash cdschain.Hash) ([]byte, error) {
-	cm, err := s.ConfigMaps.Get(ctx, "cds-"+s.Cluster+"-e-"+hash.String(), metav1.GetOptions{})
+	return s.get(ctx, "cds-"+s.Cluster+"-e-"+hash.String(), hash)
+}
+
+func (s *Kube) GetObject(ctx context.Context, digest cdschain.Hash) ([]byte, error) {
+	data, err := s.get(ctx, "cds-"+s.Cluster+"-obj-"+digest.String(), digest)
+	if err != nil {
+		return nil, err
+	}
+	return verifiedObject(digest, data)
+}
+
+func (s *Kube) get(ctx context.Context, name string, hash cdschain.Hash) ([]byte, error) {
+	cm, err := s.ConfigMaps.Get(ctx, name, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
 		return nil, nil
 	}
