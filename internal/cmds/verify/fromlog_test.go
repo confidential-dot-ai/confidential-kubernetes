@@ -217,6 +217,44 @@ func TestDeriveFromLog(t *testing.T) {
 	}
 }
 
+// The Trust Authority's TDX status check reads Intel collateral from the
+// mirror too, and a bad mirror is refused before any read.
+func TestDeriveFromLogPassesIntelCollateralMirror(t *testing.T) {
+	c := newLogCluster(t)
+	stubTAEvidence(t, c, c.taLaunch)
+	stub := verifyLocally
+	var got string
+	stubVerifyLocally(t, func(ctx context.Context, platform string, evidence json.RawMessage, params localverify.Params) (*teetypes.VerificationResult, *time.Time, error) {
+		got = params.IntelCollateralMirror
+		return stub(ctx, platform, evidence, params)
+	})
+	srv := c.serve(t)
+	derive := func(cfg config) error {
+		_, cleanup, err := deriveFromLog(t.Context(), cfg, io.Discard)
+		if cleanup != nil {
+			cleanup()
+		}
+		return err
+	}
+
+	t.Setenv(envIntelCollateralMirror, "https://mirror.example")
+	if err := derive(c.config(t, srv.URL, testutil.TestMeasurement)); err != nil || got != "https://mirror.example" {
+		t.Fatalf("mirror from the environment = %q, %v", got, err)
+	}
+	cfg := c.config(t, srv.URL, testutil.TestMeasurement)
+	cfg.intelCollateralMirror = "http://127.0.0.1:8455"
+	if err := derive(cfg); err != nil || got != "http://127.0.0.1:8455" {
+		t.Fatalf("mirror from the flag = %q, %v", got, err)
+	}
+
+	got = ""
+	cfg.url = "https://127.0.0.1:1"
+	cfg.intelCollateralMirror = "http://10.0.0.10:8455"
+	if err := derive(cfg); err == nil || !strings.Contains(err.Error(), "--intel-collateral-mirror") || got != "" {
+		t.Fatalf("a plain http mirror off loopback = %v (verified with %q), want it refused before any read", err, got)
+	}
+}
+
 // A router that refreshes its copy between a client's reads serves evidence
 // naming a head past the chain read before it; the client reads the evidence
 // first, so the chain it reads next holds that head.

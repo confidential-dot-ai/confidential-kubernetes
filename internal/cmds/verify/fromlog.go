@@ -88,6 +88,9 @@ func deriveFromLog(ctx context.Context, cfg config, status io.Writer) (config, f
 	if err != nil {
 		return cfg, nil, err
 	}
+	if cfg.intelCollateralMirror, err = cfg.resolveIntelCollateralMirror(); err != nil {
+		return cfg, nil, err
+	}
 	_, base, err := normalizeTarget(cfg.url, defaultPort(cfg))
 	if err != nil {
 		return cfg, nil, err
@@ -226,7 +229,7 @@ func verifyTAEvidence(ctx context.Context, cfg config, chain *published.Chain, e
 	for i, image := range accepted {
 		digests[i] = image.Digest
 	}
-	params := localverify.Params{Measurements: digests, TDXTCBStatuses: statuses, TDXCollateralProfile: cfg.tdxCollateralProfile}
+	params := localverify.Params{Measurements: digests, TDXTCBStatuses: statuses, TDXCollateralProfile: cfg.tdxCollateralProfile, IntelCollateralMirror: cfg.intelCollateralMirror}
 	params.ExpectedReportData = reportData
 	check := taconn.ImagePinVerifier{Verifier: localPinVerifier{}, Images: accepted}
 	result, err := check.Verify(ctx, string(envelope.Platform), envelope.Evidence, params)
