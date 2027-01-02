@@ -17,6 +17,7 @@ import (
 // bump by copying test-vectors/<name>.json from a newer commit, then update its SHA-256 and case count.
 const (
 	chainsSchemasSHA256 = "82a3f4c253c2d042ad9fc0fc6b2662b559c5a5a05ed4e4aceb6ac40118d75229"
+	routesVectorsSHA256 = "c3c9e8d8f5a81d22e733067a4cfcbcd4f5c66f7650de2d8ca9a2fdf5169b5551"
 )
 
 const (
@@ -63,6 +64,47 @@ func TestParseV2SchemaVectors(t *testing.T) {
 	}
 	if ran != 8 {
 		t.Fatalf("ran %d routes schema cases, want 8", ran)
+	}
+}
+
+func TestRoutesVectors(t *testing.T) {
+	cases := readVectors[struct {
+		Name  string `json:"name"`
+		Input struct {
+			Payload  json.RawMessage `json:"payload"`
+			Reserved []string        `json:"reserved"`
+			Requests []struct {
+				Host string `json:"host"`
+				Path string `json:"path"`
+			} `json:"requests"`
+		} `json:"input"`
+		Expected struct {
+			Valid    bool      `json:"valid"`
+			Selected []*string `json:"selected"`
+		} `json:"expected"`
+	}](t, "routes.json", routesVectorsSHA256)
+	if len(cases) != 4 {
+		t.Fatalf("got %d routes cases, want 4", len(cases))
+	}
+	for _, c := range cases {
+		d, err := ParseV2(c.Input.Payload)
+		if (err == nil) != c.Expected.Valid {
+			t.Errorf("%s: accepted is %t, want %t", c.Name, err == nil, c.Expected.Valid)
+		}
+		if err != nil || !c.Expected.Valid {
+			continue
+		}
+		table, err := CompileV2(d, c.Input.Reserved)
+		if err != nil || len(c.Input.Requests) != len(c.Expected.Selected) {
+			t.Fatalf("%s: reserved paths or request count do not fit", c.Name)
+		}
+		for i, req := range c.Input.Requests {
+			r, _, ok := table.Select(req.Host, req.Path)
+			want := c.Expected.Selected[i]
+			if ok != (want != nil) || ok && r.Backend.Workload != *want {
+				t.Errorf("%s: request %d selects a different backend", c.Name, i)
+			}
+		}
 	}
 }
 
@@ -195,6 +237,84 @@ func TestDocumentV2Valid(t *testing.T) {
 	} {
 		if d.Valid(at) != want {
 			t.Errorf("Valid(%s) = %t, want %t", at, !want, want)
+		}
+	}
+}
+
+func TestTableV2Select(t *testing.T) {
+	route := func(match MatchKind, path, workload string) RouteV2 {
+		return RouteV2{
+			Host:    "app.example.com",
+			Match:   match,
+			Path:    path,
+			Backend: BackendV2{Workload: workload, Port: 8080},
+		}
+	}
+	kube := RouteV2{Host: "kube.example.com", Match: MatchPrefix, Path: "/", Backend: BackendV2{Workload: "kube", Port: 8080}}
+	d := &DocumentV2{Routes: []RouteV2{
+		route(MatchPrefix, "/", "root"),
+		route(MatchPrefix, "/api", "api"),
+		route(MatchPrefix, "/api/v1", "v1"),
+		route(MatchExact, "/api", "api-exact"),
+		route(MatchPrefix, "/docs/", "docs"),
+		route(MatchPrefix, "/admin", "admin"),
+		route(MatchPrefix, "/.well-known/c8s/", "shadowed"),
+		route(MatchExact, "/.well-known/c8s/attest", "shadowed-exact"),
+		kube,
+	}}
+	table, err := CompileV2(d, []string{"/.well-known/c8s/", "/adm"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct{ host, path, want string }{
+		{"app.example.com", "/api/v1/x", "v1"},
+		{"app.example.com", "/apis", "root"},
+		{"app.example.com", "/api", "api-exact"},
+		{"app.example.com", "/%61pi", "api-exact"},
+		{"app.example.com", "/x/../api", "api-exact"},
+		{"app.example.com", "/api/", "api"},
+		{"app.example.com", "/x/../api/v1", "v1"},
+		{"app.example.com", "/docs", "root"},
+		{"app.example.com", "/docs/x", "docs"},
+		{"app.example.com", "/admin/x", "admin"},
+		{"app.example.com", "/adm", ""},
+		{"app.example.com", "/adm/x", ""},
+		{"App.Example.COM:8443", "/", "root"},
+		{"kube.example.com", "/", "kube"},
+		{"\u212Aube.example.com", "/", ""},
+		{"app.example.com.", "/", ""},
+		{"app.example.com", "/.well-known/c8s/attest", ""},
+		{"app.example.com", "/x/../.well-known/c8s/attest", ""},
+		{"app.example.com", "/.well-known/%63%38s/attest", ""},
+		{"app.example.com", "/..", ""},
+		{"app.example.com", "/api%2Fv1", ""},
+		{"app.example.com", "/api//v1", ""},
+		{"other.example.com", "/", ""},
+	}
+	for _, tt := range tests {
+		r, _, ok := table.Select(tt.host, tt.path)
+		if ok != (tt.want != "") || r.Backend.Workload != tt.want {
+			t.Errorf("Select(%q, %q) = %q, want %q", tt.host, tt.path, r.Backend.Workload, tt.want)
+		}
+	}
+	for raw, want := range map[string]string{"/x/../%61pi": "/api", "/x/../%61pi/v1/items": "/api/v1/items"} {
+		if _, path, _ := table.Select("app.example.com", raw); path != want {
+			t.Errorf("Select(%q) matched path %q, want %q", raw, path, want)
+		}
+	}
+	if _, err := CompileV2(d, []string{"/a/../b"}); err == nil {
+		t.Error("accepted a reserved path that is not normalized")
+	}
+}
+
+func TestTableV2SelectsNothingWithoutADocument(t *testing.T) {
+	empty, err := CompileV2(nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, table := range []*TableV2{nil, empty} {
+		if _, _, ok := table.Select("app.example.com", "/"); ok {
+			t.Error("a table without a document selected a route")
 		}
 	}
 }
