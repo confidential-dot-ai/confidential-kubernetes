@@ -8,7 +8,7 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/jcs"
 )
 
-// PublicHead is the public chain tip a private entry was committed against.
+// PublicHead names a public chain entry by its seq and hash.
 type PublicHead struct {
 	Seq  uint64 `json:"seq"`
 	Hash Hash   `json:"hash"`
