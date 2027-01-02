@@ -255,6 +255,28 @@ func TestNextRefusesAnInvalidEntry(t *testing.T) {
 	}
 }
 
+func TestRoutesRevisionRises(t *testing.T) {
+	a := p256Key(t)
+	routesAt := func(revision int) chainLink {
+		document := routesDocument()
+		document["revision"] = revision
+		return link(a, "routes", document)
+	}
+	genesis := link(a, "genesis", genesisPayload(pemsOf(t, a), keyPEM(t, p256Key(t))))
+	for revision, want := range map[int]error{
+		1: ErrRoutesRevision,
+		2: ErrRoutesRevision,
+		3: nil,
+	} {
+		entries, head := signedChain(t, genesis, routesAt(2), routesAt(revision))
+		_, nextErr := replayedTo(t, a, entries[:2]).Next(entries[2])
+		_, replayErr := ReplayPublic(entries, AnchorKeys{TA: publicOf([]*ecdsa.PrivateKey{a})}, head)
+		if !errors.Is(nextErr, want) || !errors.Is(replayErr, want) {
+			t.Fatalf("revision %d after 2: Next = %v, ReplayPublic = %v, want %v", revision, nextErr, replayErr, want)
+		}
+	}
+}
+
 func replayedTo(t *testing.T, signer *ecdsa.PrivateKey, entries []Envelope) PublicState {
 	head := PublicHead{Seq: uint64(len(entries) - 1), Hash: entries[len(entries)-1].Hash(Public)}
 	state, err := ReplayPublic(entries, AnchorKeys{TA: publicOf([]*ecdsa.PrivateKey{signer})}, head)

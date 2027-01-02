@@ -110,6 +110,8 @@ type Replica struct {
 	member    *ecdsa.PrivateKey
 	memberPEM string
 	self      atomic.Int64 // the slot, -1 until learnt
+	// v2Writes orders a version 2 replica's appends and store writes; it is taken before mu.
+	v2Writes sync.Mutex
 
 	// mu guards the fields below, the replica's memory, and is never held
 	// across store, peer or attestation I/O, so a slow store, peer or

@@ -126,6 +126,11 @@ func (e *Envelope) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// Equal reports whether e and o are the same body under the same signature.
+func (e Envelope) Equal(o Envelope) bool {
+	return bytes.Equal(e.body, o.body) && e.sigB64 == o.sigB64
+}
+
 // Hash is the entry's identity on side.
 func (e Envelope) Hash(side Side) Hash {
 	return sha256.Sum256(entryPreimage(side, e.body))

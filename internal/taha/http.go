@@ -17,6 +17,7 @@ import (
 const (
 	GenesisPath         = "/ha/genesis"
 	EntriesPath         = "/ha/entries"
+	PrivateEntriesPath  = "/ha/private-entries"
 	ChainPath           = "/ha/chain"
 	CAEvidencePath      = "/ha/ca-evidence"
 	StatusPath          = "/ha/status"
@@ -116,7 +117,7 @@ func (r *Replica) chainStatusLocked(s *Status) {
 
 // Handler serves the HA API; authorize checks operator requests under the
 // held chain's operator keys, the launch file's before a chain. A version 2
-// replica serves status, genesis and the public chain alone.
+// replica serves only status, genesis, the public chain and the public and private entry appends.
 func (r *Replica) Handler(authorize Authorizer) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET "+StatusPath, func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, r.Status()) })
@@ -136,6 +137,8 @@ func (r *Replica) Handler(authorize Authorizer) http.Handler {
 	if r.v2 != nil {
 		mux.HandleFunc("POST "+GenesisPath, r.serveFounding)
 		mux.HandleFunc("GET "+ChainPath, r.servePublicChain)
+		mux.HandleFunc("POST "+EntriesPath, r.servePublicEntry)
+		mux.HandleFunc("POST "+PrivateEntriesPath, r.servePrivateEntry)
 		return mux
 	}
 	mux.HandleFunc("POST "+GenesisPath, func(w http.ResponseWriter, req *http.Request) {
