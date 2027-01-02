@@ -10,6 +10,9 @@ changes from the commit history between their tags.
 ## [Unreleased]
 
 ### Added
+- `c8s allowlist derive --schema c8s.allowlist/v2` writes a `c8s.allowlist/v2`
+  entry, and `c8s allowlist lint` checks a `c8s.allowlist/v2` document
+  ([docs/allowlist-entries.md](docs/allowlist-entries.md#c8s-allowlist)).
 - `c8s ta ha prepare-policy` checks the signed policy entry's gzip-compressed
   size against the 1 MiB Kubernetes ConfigMap limit before writing `--out`, and
   `c8s ta ha verify-policy` checks it offline before contacting Trust Authority.

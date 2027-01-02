@@ -448,10 +448,20 @@ each `deny` or `exact` policy: an `emptyDir` rule at `/run/c8s/secrets`, or
 wherever the container already mounts the volume (`data` for a `subPath`
 mount).
 
+`derive --schema c8s.allowlist/v2` writes a v2 `workloads` map holding the one
+entry, keyed by the entry name, as canonical JSON with no trailing newline. The
+entry omits each member whose policy is `deny`, except a `deny` mounts policy
+with `serviceAccount`. It refuses a non-empty `--label`, `--secret-read` and an
+entry name that is not a valid workload name, and writes no secret grant.
+
 `apply`, `upload`, and `edit` show a diff before they write. `apply` and
 `upload` lint the whole document first, and `add` checks its one entry against
 the served ones: a lint error blocks the write, and `upload --strict` makes
 warnings block it too. `delete` does neither.
+
+`lint` reads a document whose `schema` is `c8s.allowlist/v2` as a v2 document:
+it must pass every v2 check, a document not in its RFC 8785 canonical form gives
+a warning, and `--seed` is refused. Its secret grants get no finding.
 
 Lint errors are documents that cannot work — a component executable with
 `args`, `mounts`, or `env` left open, a loader variable left to the host, a

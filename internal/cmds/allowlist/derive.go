@@ -15,11 +15,20 @@ import (
 	kubeyaml "sigs.k8s.io/yaml"
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/crane"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/jcs"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/strictjson"
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/yamlutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/allowlist"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/types"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/workloadclaims"
+	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/workloadname"
+)
+
+var (
+	errSchemaFlag   = fmt.Errorf("--schema must be %s or %s", allowlist.Schema, allowlist.SchemaV2)
+	errV2Label      = fmt.Errorf("a %s entry does not carry the label --label sets", allowlist.SchemaV2)
+	errV2SecretRead = fmt.Errorf("a %s entry does not carry the secret paths --secret-read sets", allowlist.SchemaV2)
+	errEntryName    = fmt.Errorf("the entry name must be 1..%d bytes of [A-Za-z0-9][A-Za-z0-9._-]*", workloadname.MaxLen)
 )
 
 // podTemplate is the slice of a Deployment/StatefulSet/DaemonSet/Pod we need.
@@ -300,6 +309,7 @@ func unknownContainerErr(kind, name string) error {
 }
 
 type deriveFlags struct {
+	schema     string
 	label      string
 	secrets    []string
 	envMode    string
@@ -316,7 +326,8 @@ func newDeriveCmd(_ *options) *cobra.Command {
 		Long: `Emit an entry for <name> from a Pod, Deployment, StatefulSet or DaemonSet
 given as a single YAML or JSON document in <file> (or stdin with '-').
 Use explicit YAML fields and expand anchors, aliases and merge keys before deriving.
-The command writes the entry as JSON on stdout for 'allowlist apply'.
+The command writes the entry as JSON on stdout. A c8s.allowlist/v1 entry is
+the input of 'allowlist apply'.
 
 Derive includes the init containers in the set the Trust Authority matches.
 A container with a command and no args needs an args policy of "deny", because
@@ -341,6 +352,12 @@ emptyDir the webhook mounts into every container to each deny or exact policy,
 at /run/c8s/secrets or wherever the container already mounts the volume. Other
 volumes, including c8s volumes, go in --mounts-file.
 
+--schema c8s.allowlist/v2 writes a v2 workloads map holding the one entry,
+keyed by <name>, as canonical JSON with no trailing newline. The entry omits
+each member whose policy is deny, except a deny mounts policy with
+serviceAccount. It refuses a non-empty --label, --secret-read and a <name>
+that is not a valid workload name, and writes no secret grant.
+
 The entry pins argv, so it expires the moment a container command changes:
 re-derive and re-apply whenever the workload is edited.
 
@@ -350,9 +367,14 @@ spec does not state a nonzero uid is named on stderr too: a C8s node refuses a
 container that runs as uid 0.`,
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return deriveEntry(cmd, args[0], args[1], f)
+			write, err := f.entryWriterFor(args[0])
+			if err != nil {
+				return err
+			}
+			return deriveEntry(cmd, args[0], args[1], f, write)
 		},
 	}
+	cmd.Flags().StringVar(&f.schema, "schema", allowlist.Schema, "schema of the written entry: "+allowlist.Schema+" or "+allowlist.SchemaV2)
 	cmd.Flags().StringArrayVar(&f.secrets, "secret-read", nil,
 		"grant read on this secret path (repeatable); omit for no secrets block")
 	cmd.Flags().StringVar(&f.envMode, "env", "", "environment policy for every container: any or deny")
@@ -364,7 +386,7 @@ container that runs as uid 0.`,
 	return cmd
 }
 
-func deriveEntry(cmd *cobra.Command, name, file string, f deriveFlags) error {
+func deriveEntry(cmd *cobra.Command, name, file string, f deriveFlags, write entryWriter) error {
 	spec, err := readPodSpec(cmd, file)
 	if err != nil {
 		return err
@@ -393,7 +415,55 @@ func deriveEntry(cmd *cobra.Command, name, file string, f deriveFlags) error {
 	if err != nil {
 		return err
 	}
-	return writeJSON(cmd.OutOrStdout(), map[string]allowlist.Workload{name: w})
+	return write(cmd.OutOrStdout(), name, w)
+}
+
+type entryWriter func(out io.Writer, name string, w allowlist.Workload) error
+
+// entryWriterFor refuses an entry the --schema form cannot carry before the workload is read.
+func (f deriveFlags) entryWriterFor(name string) (entryWriter, error) {
+	switch f.schema {
+	case allowlist.Schema:
+		return writeEntryV1, nil
+	case allowlist.SchemaV2:
+		if err := f.refuseWhatV2DoesNotCarry(name); err != nil {
+			return nil, err
+		}
+		return writeEntryV2, nil
+	default:
+		return nil, errSchemaFlag
+	}
+}
+
+func (f deriveFlags) refuseWhatV2DoesNotCarry(name string) error {
+	switch {
+	case f.label != "":
+		return errV2Label
+	case len(f.secrets) > 0:
+		return errV2SecretRead
+	case !workloadname.Valid(name):
+		return errEntryName
+	default:
+		return nil
+	}
+}
+
+func writeEntryV1(out io.Writer, name string, w allowlist.Workload) error {
+	return writeJSON(out, map[string]allowlist.Workload{name: w})
+}
+
+func writeEntryV2(out io.Writer, name string, w allowlist.Workload) error {
+	var noSecretGrants []string
+	entry, err := allowlist.EntryV2(w, noSecretGrants)
+	if err != nil {
+		return err
+	}
+	canonicalEntries, err := jcs.Marshal(map[string]json.RawMessage{name: entry})
+	if err != nil {
+		return err
+	}
+	_, err = out.Write(canonicalEntries)
+	return err
 }
 
 func readPodSpec(cmd *cobra.Command, file string) (podTemplate, error) {

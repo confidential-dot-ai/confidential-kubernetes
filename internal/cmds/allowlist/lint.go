@@ -1,8 +1,10 @@
 package allowlist
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"fmt"
 	"maps"
 	"path"
@@ -19,6 +21,8 @@ import (
 	pkgallowlist "github.com/confidential-dot-ai/confidential-kubernetes/pkg/allowlist"
 )
 
+var errSeedWithV2 = fmt.Errorf("--seed does not apply to a %s document", pkgallowlist.SchemaV2)
+
 func newLintCmd(o *options) *cobra.Command {
 	var online, strict bool
 	var seedPath string
@@ -33,8 +37,9 @@ C8s component containers that leave args, mounts or env open.
 --online additionally checks each digest exists in
 its registry via crane.
 
-The file is either a full or partial allowlist document or a name-keyed map of
-entries, the shapes 'apply' accepts and 'derive' emits.
+The file is either a full or partial c8s.allowlist/v1 document or a name-keyed
+map of v1 entries, the shapes 'apply' accepts and 'derive' emits by default, or
+a whole c8s.allowlist/v2 document.
 
 Two entries declaring the same containers with the same launch policies are an
 error: release requires exactly one entry to match, so both are refused
@@ -44,29 +49,21 @@ same.
 --seed names the release's allowlist seed (allowlist-seed.json in the Trust Authority seed
 ConfigMap). Lint then names each chart-generated entry, "<image>-<digest>-<policy>",
 whose image the seed generates under another name: the stale shape of an
-earlier configuration, safe to delete once no pod runs it.`,
+earlier configuration, safe to delete once no pod runs it.
+
+A document whose schema is c8s.allowlist/v2 must pass every check of that
+schema. One that is not in its RFC 8785 canonical form gives a warning. Its
+secret grants get no finding. --seed is refused with a c8s.allowlist/v2
+document.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			data, err := readFileOrStdin(cmd, args[0])
 			if err != nil {
 				return err
 			}
-			entries, err := parseWorkloadEntries(data)
+			al, findings, err := lintDocument(cmd, data, seedPath)
 			if err != nil {
 				return err
-			}
-			al := &pkgallowlist.Allowlist{Schema: pkgallowlist.Schema, Workloads: entries}
-			findings := lintOffline(al)
-			if seedPath != "" {
-				data, err := readFileOrStdin(cmd, seedPath)
-				if err != nil {
-					return err
-				}
-				seed, err := pkgallowlist.ParseJSON(data)
-				if err != nil {
-					return fmt.Errorf("seed: %w", err)
-				}
-				findings = append(findings, staleShapes(al, seed)...)
 			}
 			if online {
 				if err := crane.Require(); err != nil {
@@ -95,6 +92,68 @@ earlier configuration, safe to delete once no pod runs it.`,
 	cmd.Flags().BoolVar(&strict, "strict", false, "exit non-zero if there are any warnings")
 	cmd.Flags().StringVar(&seedPath, "seed", "", "the release's allowlist seed, to name stale chart-generated entries")
 	return cmd
+}
+
+// lintDocument reads data by its schema member and returns its model with the offline findings.
+func lintDocument(cmd *cobra.Command, data []byte, seedPath string) (*pkgallowlist.Allowlist, []finding, error) {
+	if schemaMember(data) == pkgallowlist.SchemaV2 {
+		return lintV2(data, seedPath)
+	}
+	return lintV1(cmd, data, seedPath)
+}
+
+// schemaMember returns "" when data is not a JSON object with a string schema member.
+func schemaMember(data []byte) string {
+	var probe struct {
+		Schema string `json:"schema"`
+	}
+	if jsonv2.Unmarshal(data, &probe, jsonv2.MatchCaseInsensitiveNames(false)) != nil {
+		return ""
+	}
+	return probe.Schema
+}
+
+func lintV1(cmd *cobra.Command, data []byte, seedPath string) (*pkgallowlist.Allowlist, []finding, error) {
+	entries, err := parseWorkloadEntries(data)
+	if err != nil {
+		return nil, nil, err
+	}
+	al := &pkgallowlist.Allowlist{
+		Schema:    pkgallowlist.Schema,
+		Workloads: entries,
+	}
+	findings := lintOffline(al)
+	if seedPath == "" {
+		return al, findings, nil
+	}
+	seedData, err := readFileOrStdin(cmd, seedPath)
+	if err != nil {
+		return nil, nil, err
+	}
+	seed, err := pkgallowlist.ParseJSON(seedData)
+	if err != nil {
+		return nil, nil, fmt.Errorf("seed: %w", err)
+	}
+	return al, append(findings, staleShapes(al, seed)...), nil
+}
+
+func lintV2(data []byte, seedPath string) (*pkgallowlist.Allowlist, []finding, error) {
+	if seedPath != "" {
+		return nil, nil, errSeedWithV2
+	}
+	canonical, err := pkgallowlist.CanonicalV2(data)
+	if err != nil {
+		return nil, nil, err
+	}
+	parsed, err := pkgallowlist.ParseV2(canonical)
+	if err != nil {
+		return nil, nil, err
+	}
+	findings := lintOffline(parsed.Allowlist)
+	if !bytes.Equal(canonical, data) {
+		findings = append(findings, warnf("the document is not in its RFC 8785 canonical form"))
+	}
+	return parsed.Allowlist, findings, nil
 }
 
 func newInspectImageCmd(o *options) *cobra.Command {
