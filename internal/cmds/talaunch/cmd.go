@@ -4,7 +4,6 @@ package talaunch
 
 import (
 	"fmt"
-	"path/filepath"
 
 	"github.com/spf13/cobra"
 
@@ -65,8 +64,7 @@ per --vcpus count the VM may boot with.`,
 			if err := write(opts); err != nil {
 				return err
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "wrote %s and %s\n",
-				filepath.Join(opts.dir, taconfig.ConfigFile), filepath.Join(opts.dir, taconfig.PinFile))
+			fmt.Fprintf(cmd.OutOrStdout(), "wrote %s and %s in %s\n", taconfig.ConfigFile, taconfig.PinFile, opts.dir)
 			return nil
 		},
 	}

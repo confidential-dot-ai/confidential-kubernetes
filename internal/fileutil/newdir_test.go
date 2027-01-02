@@ -26,9 +26,137 @@ func TestWriteNewDirLeavesNothingBehindOnFailure(t *testing.T) {
 
 func TestWriteNewDirRefusesAnExistingDirectory(t *testing.T) {
 	dir := t.TempDir()
+	existing := filepath.Join(dir, "existing")
+	if err := os.WriteFile(existing, []byte("kept"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	files := []NewFile{{Name: "config.yaml", Data: []byte("a"), Mode: 0o644}}
-	if err := WriteNewDir(dir, 0o755, files); err == nil {
-		t.Fatal("WriteNewDir wrote into a directory that already exists")
+	if err := WriteNewDir(dir, 0o755, files); !errors.Is(err, os.ErrExist) {
+		t.Fatalf("existing directory: %v", err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 1 || entries[0].Name() != "existing" {
+		t.Fatalf("refusal changed the directory: %v, %v", entries, err)
+	}
+}
+
+func TestWriteNewDirRefusesADuplicateMember(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "out")
+	file := NewFile{Name: "config.yaml", Data: []byte("a"), Mode: 0o644}
+	if err := WriteNewDir(dir, 0o755, []NewFile{file, file}); !errors.Is(err, os.ErrExist) {
+		t.Fatalf("duplicate member: %v", err)
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatalf("output directory survived a failed write: %v", err)
+	}
+}
+
+func TestWriteNewDirBareNameWithModes(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	files := []NewFile{{Name: "secret", Data: []byte("a"), Mode: 0o600}}
+	if err := WriteNewDir("out/", 0o700, files); err != nil {
+		t.Fatal(err)
+	}
+	created, err := os.Stat(filepath.Join(dir, "out"))
+	if err != nil || created.Mode().Perm() != 0o700 {
+		t.Fatalf("directory mode %v, %v", created, err)
+	}
+	secret, err := os.Stat(filepath.Join(dir, "out", "secret"))
+	if err != nil || secret.Mode().Perm() != 0o600 {
+		t.Fatalf("file mode %v, %v", secret, err)
+	}
+}
+
+// The kernel resolves link before the "..", so link/../out is other/out.
+func TestWriteNewDirWritesIntoTheDirectoryItCreated(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires unprivileged symlinks")
+	}
+	base := t.TempDir()
+	local := filepath.Join(base, "local")
+	other := filepath.Join(base, "other")
+	if err := os.MkdirAll(filepath.Join(other, "sub"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	lexicalTwin := filepath.Join(local, "out")
+	if err := os.MkdirAll(lexicalTwin, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(other, "sub"), filepath.Join(local, "link")); err != nil {
+		t.Fatal(err)
+	}
+	files := []NewFile{{Name: "config.yaml", Data: []byte("a"), Mode: 0o644}}
+	if err := WriteNewDir(local+"/link/../out/", 0o755, files); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(filepath.Join(other, "out", "config.yaml")); err != nil || string(got) != "a" {
+		t.Fatalf("file in the created directory: %q, %v", got, err)
+	}
+	if entries, err := os.ReadDir(lexicalTwin); err != nil || len(entries) != 0 {
+		t.Fatalf("lexical twin received %d entries, %v", len(entries), err)
+	}
+}
+
+// A failed write removes the directory WriteNewDir made, not the one dir
+// names after link is repointed.
+func TestWriteNewDirCleansUpTheDirectoryItCreated(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires unprivileged symlinks")
+	}
+	base := t.TempDir()
+	firstTarget := filepath.Join(base, "first")
+	laterTarget := filepath.Join(base, "later")
+	if err := os.Mkdir(firstTarget, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(laterTarget, "out"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	laterFile := filepath.Join(laterTarget, "out", "kept")
+	if err := os.WriteFile(laterFile, []byte("kept"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(base, "link")
+	if err := os.Symlink(firstTarget, link); err != nil {
+		t.Fatal(err)
+	}
+	injected := errors.New("write failed")
+	repointLinkThenFail := func(*os.Root, NewFile) error {
+		if err := errors.Join(os.Remove(link), os.Symlink(laterTarget, link)); err != nil {
+			t.Fatal(err)
+		}
+		return injected
+	}
+	files := []NewFile{{Name: "config.yaml", Data: []byte("a"), Mode: 0o644}}
+	if err := writeNewDir(filepath.Join(link, "out"), 0o755, files, repointLinkThenFail); !errors.Is(err, injected) {
+		t.Fatalf("failed write: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(firstTarget, "out")); !os.IsNotExist(err) {
+		t.Fatalf("created directory survived a failed write: %v", err)
+	}
+	if got, err := os.ReadFile(laterFile); err != nil || string(got) != "kept" {
+		t.Fatalf("cleanup followed the repointed link: %q, %v", got, err)
+	}
+}
+
+func TestWriteNewDirReportsAFailedCleanup(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("requires a directory mode that denies the caller")
+	}
+	parent := t.TempDir()
+	t.Cleanup(func() { _ = os.Chmod(parent, 0o700) })
+	injected := errors.New("write failed")
+	lockParentThenFail := func(*os.Root, NewFile) error {
+		if err := os.Chmod(parent, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		return injected
+	}
+	files := []NewFile{{Name: "config.yaml", Data: []byte("a"), Mode: 0o644}}
+	err := writeNewDir(filepath.Join(parent, "out"), 0o755, files, lockParentThenFail)
+	if !errors.Is(err, injected) || !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("failed write and cleanup: %v", err)
 	}
 }
 
