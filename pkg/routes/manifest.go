@@ -10,13 +10,13 @@ import (
 	"maps"
 	"math"
 	"net"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/strictjson"
+	"github.com/confidential-dot-ai/confidential-kubernetes/internal/timestamp"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/certutil"
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/workloadname"
 )
@@ -153,7 +153,7 @@ func parse(data []byte) (*Manifest, error) {
 	if err != nil {
 		return nil, err
 	}
-	if m.NotBefore, err = parseTimestamp(notBefore); err != nil {
+	if m.NotBefore, err = timestamp.Parse(notBefore); err != nil {
 		return nil, fmt.Errorf("notBefore: %w", err)
 	}
 	maxAge, err := integer(top["maxAgeSeconds"], "maxAgeSeconds", maxMaxAgeSeconds)
@@ -219,35 +219,6 @@ func parsePatterns(raw json.RawMessage) ([]Pattern, error) {
 		patterns = append(patterns, p)
 	}
 	return patterns, nil
-}
-
-// dateTime is the RFC 3339 §5.6 date-time grammar. time.Parse alone also
-// accepts one-digit fields, comma fractions and offsets such as +24:00.
-var dateTime = regexp.MustCompile(`^(\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}:)(\d{2})(\.\d+)?([Zz]|[+-]([01]\d|2[0-3]):[0-5]\d)$`)
-
-// parseTimestamp parses an RFC 3339 date-time; time.Parse checks the
-// remaining field ranges. A leap second, allowed only at 23:59:60 UTC on
-// 30 June or 31 December, reads as the next second.
-func parseTimestamp(s string) (time.Time, error) {
-	m := dateTime.FindStringSubmatch(s)
-	if m == nil {
-		return time.Time{}, errors.New("not an RFC 3339 date-time")
-	}
-	leap := m[2] == "60"
-	if leap {
-		m[2] = "59"
-	}
-	t, err := time.Parse(time.RFC3339, strings.ToUpper(m[1]+m[2]+m[3]+m[4]))
-	if err != nil || !leap {
-		return t, err
-	}
-	u := t.UTC()
-	_, month, day := u.Date()
-	halfYearEnd := month == time.June && day == 30 || month == time.December && day == 31
-	if !halfYearEnd || u.Hour() != 23 || u.Minute() != 59 {
-		return time.Time{}, errors.New("second 60 is only valid at 23:59 UTC on 30 June or 31 December")
-	}
-	return t.Add(time.Second), nil
 }
 
 func parseHosts(raw json.RawMessage) (map[string]Host, error) {
