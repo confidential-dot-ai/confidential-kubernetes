@@ -29,6 +29,10 @@ changes from the commit history between their tags.
   not roll back all replicas after an `entry.gz` ConfigMap has been written
   ([docs/ta-ha.md](docs/ta-ha.md#deployment-and-upgrades)).
 
+### Fixed
+- A launch file whose `router.acmeDirectoryURL` names a port but no host, such
+  as `https://:8443/dir`, is refused when it is read.
+
 ## [0.145.0] - 2026-12-27
 
 ### Added
