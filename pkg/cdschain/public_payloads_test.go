@@ -15,7 +15,14 @@ const inputCanary = "input-canary"
 var (
 	operatorKeyPEM = pemWithBody("b3BlcmF0b3I=")
 	rotatedKeyPEM  = pemWithBody("cm90YXRlZA==")
+	caKeyPEM       = pemWithBody("Y2E=")
+	registerHex    = strings.Repeat("a", 96)
+	rootfsSHA256   = "sha256:" + strings.Repeat("b", 64)
+	taAnchorSHA256 = "sha256:" + strings.Repeat("d", 64)
 	prevHash       = strings.Repeat("1", 64)
+	tdxWant        = TDXBoot{MRTD: strings.Repeat("1", 96), RTMR1: strings.Repeat("2", 96), RTMR2: strings.Repeat("3", 96)}
+	bootRefWant    = ManifestRef{URL: "https://example.com/boot.json", SHA256: "sha256:" + strings.Repeat("c", 64)}
+	c8sRefWant     = ManifestRef{URL: "https://example.com/c8s.json", SHA256: "sha256:" + strings.Repeat("f", 64)}
 )
 
 type object = map[string]any
@@ -23,6 +30,9 @@ type object = map[string]any
 func TestParsePublicEntryAccepts(t *testing.T) {
 	b := publicBodies()
 	b["crlf operator key"] = edit(b["operator_keys"], func(o object) { payloadOf(o)["keys"] = []any{strings.ReplaceAll(operatorKeyPEM, "\n", "\r\n")} })
+	b["snp build"] = edit(b["accepted_ta"], func(o object) { payloadOf(o)["builds"] = []any{snpTABuild()} })
+	b["replica_slots 1"] = edit(b["genesis"], func(o object) { payloadOf(o)["replica_slots"] = 1 })
+	b["replica_slots 5"] = edit(b["genesis"], func(o object) { payloadOf(o)["replica_slots"] = 5 })
 	for name, body := range b {
 		if _, err := parsePublicObject(t, body()); err != nil {
 			t.Fatalf("%s: %v", name, err)
@@ -37,11 +47,23 @@ func TestParsePublicEntryKeepsValues(t *testing.T) {
 		!slices.Equal(rotationEntry.Payload.(OperatorKeyRotation).Keys, []string{rotatedKeyPEM, operatorKeyPEM}) {
 		t.Fatal("operator key rotation differs from its body")
 	}
+	genesis := mustParsePublic(t, b["genesis"]).Payload.(PublicGenesis)
+	build := genesis.AcceptedTA[0]
+	if genesis.CAPublicKeyPEM != caKeyPEM || genesis.ReplicaSlots != 3 || build.Boot.TDX != tdxWant ||
+		build.C8sRootfs != rootfsSHA256 || build.BootRef != bootRefWant || build.C8sRef != c8sRefWant {
+		t.Fatal("genesis differs from its body")
+	}
+	snpEntry := mustParsePublic(t, edit(b["accepted_ta"], func(o object) { payloadOf(o)["builds"] = []any{snpTABuild()} }))
+	snpBuild := snpEntry.Payload.(AcceptedTA).Builds[0]
+	if snpBuild.Platform != "snp" || snpBuild.Boot.SNP.Measurement != registerHex || snpBuild.TrustAnchorSHA256 != taAnchorSHA256 {
+		t.Fatal("SNP build entry differs from its body")
+	}
 }
 
 func TestParsePublicEntryRefuses(t *testing.T) {
 	b := publicBodies()
 	rotationBody := b["operator_keys"]
+	genesisBody, taBody := b["genesis"], b["accepted_ta"]
 	cases := map[string]func() object{
 		"rotation at seq 0":           edit(rotationBody, func(o object) { o["seq"], o["prev"] = 0, entryZeroPrev }),
 		"private member type":         edit(rotationBody, func(o object) { o["type"] = "member" }),
@@ -63,6 +85,55 @@ func TestParsePublicEntryRefuses(t *testing.T) {
 		"duplicate operator key":      edit(rotationBody, func(o object) { payloadOf(o)["keys"] = []any{operatorKeyPEM, operatorKeyPEM} }),
 		"no operator keys":            edit(rotationBody, func(o object) { payloadOf(o)["keys"] = []any{} }),
 		"null keys":                   edit(rotationBody, func(o object) { payloadOf(o)["keys"] = nil }),
+		"genesis at seq 1":            edit(genesisBody, func(o object) { o["seq"], o["prev"] = 1, prevHash }),
+		"absent seq":                  edit(genesisBody, func(o object) { delete(o, "seq") }),
+		"null seq":                    edit(genesisBody, func(o object) { o["seq"] = nil }),
+		"replica_slots 2":             edit(genesisBody, func(o object) { payloadOf(o)["replica_slots"] = 2 }),
+		"genesis without keys":        edit(genesisBody, func(o object) { payloadOf(o)["operator_keys"] = []any{} }),
+		"duplicate genesis build":     edit(genesisBody, func(o object) { payloadOf(o)["accepted_ta"] = []any{taBuild(), taBuild()} }),
+		"duplicate genesis key":       edit(genesisBody, func(o object) { payloadOf(o)["operator_keys"] = []any{operatorKeyPEM, operatorKeyPEM} }),
+		"invalid second genesis key":  edit(genesisBody, func(o object) { payloadOf(o)["operator_keys"] = []any{operatorKeyPEM, inputCanary} }),
+		"genesis without builds":      edit(genesisBody, func(o object) { payloadOf(o)["accepted_ta"] = []any{} }),
+		"invalid genesis build":       edit(genesisBody, func(o object) { firstItem(o, "accepted_ta")["c8s_rootfs"] = inputCanary }),
+		"ca key not PEM":              edit(genesisBody, func(o object) { payloadOf(o)["ca_pubkey_pem"] = inputCanary }),
+		"text before ca key":          edit(genesisBody, func(o object) { payloadOf(o)["ca_pubkey_pem"] = inputCanary + "\n" + caKeyPEM }),
+		"null operator_keys":          edit(genesisBody, func(o object) { payloadOf(o)["operator_keys"] = nil }),
+		"null accepted_ta":            edit(genesisBody, func(o object) { payloadOf(o)["accepted_ta"] = nil }),
+		"unknown build field":         edit(taBody, func(o object) { firstItem(o, "builds")[inputCanary] = 1 }),
+		"snp tuple under tdx":         edit(taBody, func(o object) { firstItem(o, "builds")["boot"] = snpBoot() }),
+		"tdx and snp tuples":          edit(taBody, func(o object) { bootOf(firstItem(o, "builds"))["snp"] = snpBoot()["snp"] }),
+		"snp and tdx tuples": edit(taBody, func(o object) {
+			payloadOf(o)["builds"] = []any{snpTABuild()}
+			bootOf(firstItem(o, "builds"))["tdx"] = tdxBoot()["tdx"]
+		}),
+		"tdx tuple without rtmr2": edit(taBody, func(o object) { delete(tdxRegisters(o), "rtmr2") }),
+		"uppercase tdx register":  edit(taBody, func(o object) { tdxRegisters(o)["mrtd"] = strings.ToUpper(registerHex) }),
+		"uppercase snp measurement": edit(taBody, func(o object) {
+			payloadOf(o)["builds"] = []any{snpTABuild()}
+			bootOf(firstItem(o, "builds"))["snp"] = object{"measurement": strings.ToUpper(registerHex)}
+		}),
+		"97-character tdx register": edit(taBody, func(o object) { tdxRegisters(o)["mrtd"] = registerHex + "a" }),
+		"95-character rtmr1":        edit(taBody, func(o object) { tdxRegisters(o)["rtmr1"] = registerHex[1:] }),
+		"uppercase rtmr2":           edit(taBody, func(o object) { tdxRegisters(o)["rtmr2"] = strings.ToUpper(registerHex) }),
+		"untagged c8s_rootfs":       edit(taBody, func(o object) { firstItem(o, "builds")["c8s_rootfs"] = strings.Repeat("b", 64) }),
+		"65-hex c8s_rootfs":         edit(taBody, func(o object) { firstItem(o, "builds")["c8s_rootfs"] = rootfsSHA256 + "b" }),
+		"untagged anchor digest":    edit(taBody, func(o object) { firstItem(o, "builds")["trust_anchor_sha256"] = strings.Repeat("d", 64) }),
+		"untagged boot_ref digest":  edit(taBody, func(o object) { buildManifest(o, "boot_ref")["sha256"] = strings.Repeat("c", 64) }),
+		"absent c8s_ref":            edit(taBody, func(o object) { delete(firstItem(o, "builds"), "c8s_ref") }),
+		"untagged c8s_ref digest":   edit(taBody, func(o object) { buildManifest(o, "c8s_ref")["sha256"] = strings.Repeat("c", 64) }),
+		"invalid url escape":        edit(taBody, func(o object) { buildManifest(o, "c8s_ref")["url"] = "https://example.com/%zz" }),
+		"invalid ip literal":        edit(taBody, func(o object) { buildManifest(o, "boot_ref")["url"] = "https://[:::]/m" }),
+		"space in manifest url":     edit(taBody, func(o object) { buildManifest(o, "boot_ref")["url"] = "https://example.com/a b" }),
+		"backslash in manifest url": edit(taBody, func(o object) { buildManifest(o, "boot_ref")["url"] = `https://example.com/a\b` }),
+		"http manifest url":         edit(taBody, func(o object) { buildManifest(o, "boot_ref")["url"] = "http://" + inputCanary }),
+		"duplicate build":           edit(taBody, func(o object) { payloadOf(o)["builds"] = []any{firstItem(o, "builds"), firstItem(o, "builds")} }),
+		"no builds":                 edit(taBody, func(o object) { payloadOf(o)["builds"] = []any{} }),
+		"null builds":               edit(taBody, func(o object) { payloadOf(o)["builds"] = nil }),
+		"null boot":                 edit(taBody, func(o object) { firstItem(o, "builds")["boot"] = nil }),
+		"null tdx tuple":            edit(taBody, func(o object) { firstItem(o, "builds")["boot"] = object{"tdx": nil} }),
+		"miscased seq":              edit(genesisBody, func(o object) { o["Seq"] = o["seq"]; delete(o, "seq") }),
+		"null boot_ref":             edit(taBody, func(o object) { firstItem(o, "builds")["boot_ref"] = nil }),
+		"null c8s_ref":              edit(taBody, func(o object) { firstItem(o, "builds")["c8s_ref"] = nil }),
 	}
 	for name, body := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -90,9 +161,18 @@ func TestParsePublicEntryRefusesPrivateSignature(t *testing.T) {
 // publicBodies returns a builder of a valid body of each public entry type.
 func publicBodies() map[string]func() object {
 	return map[string]func() object{
+		"genesis": func() object {
+			return publicEntryBody(0, entryZeroPrev, "genesis", object{
+				"operator_keys": []any{operatorKeyPEM},
+				"ca_pubkey_pem": caKeyPEM,
+				"accepted_ta":   []any{taBuild()},
+				"replica_slots": 3,
+			})
+		},
 		"operator_keys": func() object {
 			return publicEntryBody(1, prevHash, "operator_keys", object{"keys": []any{rotatedKeyPEM, operatorKeyPEM}})
 		},
+		"accepted_ta": func() object { return publicEntryBody(1, prevHash, "accepted_ta", object{"builds": []any{taBuild()}}) },
 	}
 }
 
@@ -106,6 +186,36 @@ func publicEntryBody(seq int, prev, entryType string, payload object) object {
 		"payload": payload,
 	}
 }
+
+func taBuild() object {
+	pins := launchPins("tdx", tdxBoot())
+	pins["trust_anchor_sha256"] = taAnchorSHA256
+	return pins
+}
+
+func snpTABuild() object {
+	pins := launchPins("snp", snpBoot())
+	pins["trust_anchor_sha256"] = taAnchorSHA256
+	return pins
+}
+
+func tdxBoot() object {
+	return object{"tdx": object{"mrtd": tdxWant.MRTD, "rtmr1": tdxWant.RTMR1, "rtmr2": tdxWant.RTMR2}}
+}
+
+func snpBoot() object { return object{"snp": object{"measurement": registerHex}} }
+
+func launchPins(platform string, boot object) object {
+	return object{
+		"platform":   platform,
+		"boot":       boot,
+		"c8s_rootfs": rootfsSHA256,
+		"boot_ref":   manifestRef(bootRefWant),
+		"c8s_ref":    manifestRef(c8sRefWant),
+	}
+}
+
+func manifestRef(ref ManifestRef) object { return object{"url": ref.URL, "sha256": ref.SHA256} }
 
 // edit returns a builder of body with change applied.
 func edit(body func() object, change func(object)) func() object {
@@ -121,6 +231,17 @@ func pemWithBody(body string) string {
 }
 
 func payloadOf(body object) object { return body["payload"].(object) }
+
+// firstItem returns the first element of the payload's list.
+func firstItem(body object, list string) object { return payloadOf(body)[list].([]any)[0].(object) }
+
+func bootOf(build object) object { return build["boot"].(object) }
+
+// tdxRegisters returns the TDX registers of the first build.
+func tdxRegisters(body object) object { return bootOf(firstItem(body, "builds"))["tdx"].(object) }
+
+// buildManifest returns a manifest reference of the first build.
+func buildManifest(body object, ref string) object { return firstItem(body, "builds")[ref].(object) }
 
 // parsePublicObject signs body as a public entry, verifies it and parses it.
 func parsePublicObject(t *testing.T, body object) (PublicEntry, error) {
