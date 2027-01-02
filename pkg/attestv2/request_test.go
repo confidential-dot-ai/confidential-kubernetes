@@ -154,3 +154,153 @@ func TestFieldEncodingsRefuseNoncanonicalText(t *testing.T) {
 		t.Error("non-hex digest accepted or partly written")
 	}
 }
+
+// Bump: copy the file from attestation-spec test-vectors/ and update its digest.
+const transcriptsSHA256 = "9adc6b09a5b82609a1fad53b5d1838eb053f14d571efb258f245c0f7ae50f67a"
+
+// refusedByDecoding lists cases whose binding fails the bundle schema.
+var refusedByDecoding = map[string]bool{"lb-forbidden-webpki": true}
+
+type bindingClaimsCase struct {
+	Step                 string `json:"step"`
+	Mode                 string `json:"mode"`
+	RequestMode          string `json:"request_mode"`
+	Nonce                string `json:"nonce"`
+	RequestNonce         string `json:"request_nonce"`
+	FrontDoorMode        string `json:"front_door_mode"`
+	AnchorFrontDoorMode  string `json:"anchor_front_door_mode"`
+	ServingLeafSHA256    string `json:"serving_leaf_sha256"`
+	ObservedLeafSHA256   string `json:"observed_leaf_sha256"`
+	XWingEKSHA256        string `json:"xwing_ek_sha256"`
+	RequestXWingEKSHA256 string `json:"request_xwing_ek_sha256"`
+	WantRouterKey        bool   `json:"want_router_key"`
+	RouterKeyPresent     bool   `json:"router_key_present"`
+}
+
+func TestBindingClaimsVectors(t *testing.T) {
+	ran := 0
+	for _, v := range loadVectors(t, "transcripts.json", transcriptsSHA256) {
+		var step struct {
+			Step string `json:"step"`
+		}
+		if err := json.Unmarshal(v.Input, &step); err != nil || step.Step != "binding_claims" {
+			continue
+		}
+		ran++
+		t.Run(v.Name, func(t *testing.T) {
+			c := strictBindingClaims(t, v.Input)
+			bundle, err := attestv2.DecodeBundle(bundleWithClaims(t, c))
+			if (err != nil) != refusedByDecoding[v.Name] {
+				t.Fatalf("decoding refused = %v, want %v", err != nil, refusedByDecoding[v.Name])
+			}
+			if err != nil {
+				return
+			}
+			err = attestv2.MatchRequest(requestFor(t, c, bundle), expectedFor(t, c), bundle)
+			if want := expectedBool(t, v); (err == nil) != want || (err != nil && !errors.Is(err, attestv2.ErrTranscriptMismatch)) {
+				t.Fatalf("match accepted = %v, want %v, or refusal is not a transcript mismatch", err == nil, want)
+			}
+		})
+	}
+	if ran != 11 {
+		t.Fatalf("ran %d binding_claims cases, want 11", ran)
+	}
+}
+
+func TestMatchRequestRefuses(t *testing.T) {
+	pqBundle := decodeShape(t, pqShape)
+	lbBundle := decodeShape(t, lbTDX)
+	pq := pqBundle.Binding.Claims.(attestv2.PQBinding)
+	request := attestv2.PQRequest{Mode: "pq", Nonce: pqBundle.Nonce, XWingEK: pq.XWingEK}
+	anchor := attestv2.Expected{FrontDoorMode: pq.FrontDoorMode}
+	if err := attestv2.MatchRequest(request, anchor, pqBundle); err != nil {
+		t.Fatalf("matching pq request refused: %v", err)
+	}
+	// A zero Expected leaves only the mode check to refuse the first two.
+	for name, tt := range map[string]struct {
+		req    attestv2.Request
+		want   attestv2.Expected
+		bundle attestv2.Bundle
+	}{
+		"lb request, pq bundle": {attestv2.LBRequest{Nonce: pqBundle.Nonce}, attestv2.Expected{}, pqBundle},
+		"pq request, lb bundle": {attestv2.PQRequest{Mode: "pq", Nonce: lbBundle.Nonce}, attestv2.Expected{}, lbBundle},
+		"other front-door mode": {request, attestv2.Expected{FrontDoorMode: "ta"}, pqBundle},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := attestv2.MatchRequest(tt.req, tt.want, tt.bundle); !errors.Is(err, attestv2.ErrTranscriptMismatch) {
+				t.Fatalf("MatchRequest = %v, want ErrTranscriptMismatch", err)
+			}
+		})
+	}
+}
+
+func decodeShape(t *testing.T, shape string) attestv2.Bundle {
+	t.Helper()
+	b, err := attestv2.DecodeBundle(proofSchemaInput(t, shape))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// strictBindingClaims fails on an unknown input key, so a vector bump that adds a claim is noticed.
+func strictBindingClaims(t *testing.T, input json.RawMessage) bindingClaimsCase {
+	t.Helper()
+	dec := json.NewDecoder(bytes.NewReader(input))
+	dec.DisallowUnknownFields()
+	var c bindingClaimsCase
+	if err := dec.Decode(&c); err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+func bundleWithClaims(t *testing.T, c bindingClaimsCase) []byte {
+	t.Helper()
+	shape := map[bool]string{false: pqShape, true: pqRouter}[c.RouterKeyPresent]
+	if c.Mode == "lb" {
+		shape = lbTDX
+	}
+	doc := shapeDoc(t, shape)
+	doc["nonce"] = c.Nonce
+	binding := doc["binding"].(map[string]any)
+	binding["front_door_mode"] = c.FrontDoorMode
+	if c.Mode == "lb" {
+		binding["serving_leaf_sha256"] = c.ServingLeafSHA256
+	}
+	return marshal(t, doc)
+}
+
+// requestFor builds the case's request; a differing key digest flips one bit of the bundle key.
+func requestFor(t *testing.T, c bindingClaimsCase, b attestv2.Bundle) attestv2.Request {
+	t.Helper()
+	if c.RequestMode == "lb" {
+		r, err := attestv2.ParseLBQuery(url.Values{"mode": {"lb"}, "nonce": {c.RequestNonce}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	r := attestv2.PQRequest{Mode: "pq", WantRouterKey: c.WantRouterKey}
+	if err := r.Nonce.UnmarshalText([]byte(c.RequestNonce)); err != nil {
+		t.Fatal(err)
+	}
+	if pq, ok := b.Binding.Claims.(attestv2.PQBinding); ok {
+		r.XWingEK = pq.XWingEK
+	}
+	if c.RequestXWingEKSHA256 != c.XWingEKSHA256 {
+		r.XWingEK[0] ^= 1
+	}
+	return r
+}
+
+func expectedFor(t *testing.T, c bindingClaimsCase) attestv2.Expected {
+	t.Helper()
+	want := attestv2.Expected{FrontDoorMode: c.AnchorFrontDoorMode}
+	if c.ObservedLeafSHA256 != "" {
+		if err := want.ServingLeafSHA256.UnmarshalText([]byte(c.ObservedLeafSHA256)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return want
+}
