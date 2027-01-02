@@ -73,6 +73,165 @@ func TestLongestRangeIsAccepted(t *testing.T) {
 	}
 }
 
+// Each accepted form with its npm semver 7 meaning: versions in and out of the range.
+// Every row lists at least one version in the range.
+func TestAcceptedForms(t *testing.T) {
+	tests := map[string]struct {
+		in  []string
+		out []string
+	}{
+		"1.2.3": {
+			in:  []string{"1.2.3", "v1.2.3"},
+			out: []string{"1.2.2", "1.2.4", "1.2.3-rc.1"},
+		},
+		">1.2.3": {
+			in:  []string{"1.2.4", "2.0.0"},
+			out: []string{"1.2.3", "1.2.4-rc.1"},
+		},
+		">=1.2.3": {
+			in:  []string{"1.2.3"},
+			out: []string{"1.2.2"},
+		},
+		"<1.2.3": {
+			in:  []string{"0.0.0", "1.2.2"},
+			out: []string{"1.2.3", "1.2.3-rc.1"},
+		},
+		"<=1.2.3": {
+			in:  []string{"1.2.3"},
+			out: []string{"1.2.4"},
+		},
+		"^1.2.3": {
+			in:  []string{"1.2.3", "1.9.0", "1.99.0"},
+			out: []string{"1.2.2", "2.0.0", "2.0.0-rc.1", "1.3.0-rc.1"},
+		},
+		"^0.2.3": {
+			in:  []string{"0.2.9"},
+			out: []string{"0.2.2", "0.3.0"},
+		},
+		"^0.0.3": {
+			in:  []string{"0.0.3"},
+			out: []string{"0.0.4"},
+		},
+		"^1.2.3-rc.1": {
+			in:  []string{"1.2.3-rc.2", "1.2.3"},
+			out: []string{"1.2.4-rc.1"},
+		},
+		"^1.2.3-rc.2": {
+			in:  []string{"1.2.3-rc.2", "1.2.3-rc.10", "1.2.3", "1.5.0"},
+			out: []string{"1.2.3-rc.1", "1.2.4-rc.1", "2.0.0"},
+		},
+		">=1.2.3 <1.3.0": {
+			in:  []string{"1.2.9"},
+			out: []string{"1.2.2", "1.3.0"},
+		},
+		">=1.2.3 <2.0.0": {
+			in:  []string{"1.9.9"},
+			out: []string{"1.9.9-rc.1"},
+		},
+		">=1.2.3-rc.1 <1.3.0": {
+			in:  []string{"1.2.3-rc.1", "1.2.3"},
+			out: []string{"1.2.3-beta", "1.2.4-rc.1"},
+		},
+		">=1.2.3-rc.2": {
+			in:  []string{"1.2.3-rc.10"},
+			out: []string{"1.2.3-rc.1"},
+		},
+		">=1.2.3-beta": {
+			in:  []string{"1.2.3-beta"},
+			out: []string{"1.2.3-alpha"},
+		},
+		">=1.2.3-alpha": {
+			in:  []string{"1.2.3-alpha.1"},
+			out: []string{"1.2.3-0"},
+		},
+		">=0.0.0-0": {
+			in:  []string{"0.0.0-rc.1", "1.2.3"},
+			out: []string{"1.2.3-rc.1"},
+		},
+		">=1.2.3-0": {
+			in:  []string{"1.2.3-x-y.0"},
+			out: []string{"1.2.2"},
+		},
+		"1.2.3-0a": {
+			in:  []string{"1.2.3-0a"},
+			out: []string{"1.2.3-0b"},
+		},
+		">=1.2.3-0a": {
+			in:  []string{"1.2.3-0b"},
+			out: []string{"1.2.3-1"},
+		},
+		"1.2.3--": {
+			in:  []string{"1.2.3--"},
+			out: []string{"1.2.3-0"},
+		},
+		"1.2.3 || ^2.0.0": {
+			in:  []string{"1.2.3", "2.1.0"},
+			out: []string{"1.2.4", "3.0.0"},
+		},
+		"1.2.3 || >=2.0.0": {
+			in:  []string{"1.2.3", "2.1.0"},
+			out: []string{"1.5.0"},
+		},
+		">=1.0.0 <1.1.0 || >=2.0.0 <2.1.0": {
+			in:  []string{"1.0.5"},
+			out: []string{"1.5.0"},
+		},
+		">=1.0.0 || >=2.0.0-rc.1": {
+			in:  []string{"2.0.0-rc.2"},
+			out: []string{"1.5.0-rc.1"},
+		},
+		"1.2.3-rc.1 || >=1.0.0": {
+			in:  []string{"1.2.3-rc.1", "1.5.0"},
+			out: []string{"1.2.3-rc.2"},
+		},
+		">1.2.3-1": {
+			in:  []string{"1.2.3-alpha"},
+			out: []string{"1.2.3-0"},
+		},
+		">1.2.3-rc": {
+			in:  []string{"1.2.3-rc.1", "1.2.3-rc-1", "1.2.3-rd"},
+			out: []string{"1.2.3-rc"},
+		},
+		"999999999999999.0.0": {
+			in:  []string{"999999999999999.0.0"},
+			out: []string{"999999999999999.0.1"},
+		},
+		"999999999999999.0.0-999999999999999": {
+			in:  []string{"999999999999999.0.0-999999999999999"},
+			out: []string{"999999999999999.0.0-999999999999998"},
+		},
+		"^999999999999999.0.0": {
+			in:  []string{"999999999999999.5.0"},
+			out: []string{"999999999999998.0.0"},
+		},
+		longestRange: {
+			in:  []string{"1.2.3"},
+			out: []string{"1.2.31"},
+		},
+	}
+	for rangeText, tt := range tests {
+		t.Run(rangeText, func(t *testing.T) {
+			if len(tt.in) == 0 {
+				t.Fatal("an accepted form lists no version in the range")
+			}
+			r, err := Parse(rangeText)
+			if err != nil {
+				t.Fatalf("Parse: %v", err)
+			}
+			for _, v := range tt.in {
+				if !r.Matches(v) {
+					t.Errorf("%q is not in the range", v)
+				}
+			}
+			for _, v := range tt.out {
+				if r.Matches(v) {
+					t.Errorf("%q is in the range", v)
+				}
+			}
+		})
+	}
+}
+
 func TestCaretUpperBoundAdmitsNoPrereleaseOfItsCore(t *testing.T) {
 	r, err := Parse("^1.2.3 >=2.0.0-rc.1")
 	if err != nil {
