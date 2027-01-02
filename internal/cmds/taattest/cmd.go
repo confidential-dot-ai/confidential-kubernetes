@@ -82,7 +82,7 @@ func NewCmd() *cobra.Command {
 	f.StringVar(&cfg.expectedWorkload, "expected-workload", "", "gate /readyz, attest-pq and attest-lb on the mesh identity leaf carrying a matched-workload stamp with this exact name; empty keeps /readyz unconditionally 200 and permits an unstamped leaf")
 	f.StringVar(&cfg.measuredPolicies, "measured-policies-file", "", "the node's journal of allowlist policies extended into TDX RTMR[3]; attest-pq and attest-lb bundles carry it as measured_policies. Empty omits the list")
 	f.StringVar(&cfg.attestationAPIURL, "attestation-api-url", "", "attestation-api URL (production evidence source)")
-	f.StringVar(&cfg.platform, "platform", "", "REQUIRED: TEE platform: snp|az-snp|az-tdx|tdx")
+	f.StringVar(&cfg.platform, "platform", "", "TEE platform: snp|az-snp|az-tdx|tdx; empty serves the platform the attestation-api detects, tdx or snp only")
 	f.StringVar(&cfg.generation, "generation", "genoa", "AMD processor generation for the browser's bare-SNP verifier (platform snp only, ignored otherwise): milan|genoa|turin")
 	f.DurationVar(&cfg.sessionTTL, "session-ttl", 5*time.Minute, "established-session idle TTL")
 	f.DurationVar(&cfg.sessionMaxAge, "session-max-age", defaultSessionMaxAge, "absolute session lifetime: a session's keys retire this long after establishment, however busy it is")
@@ -298,11 +298,6 @@ func attestProvider(cfg config) (EvidenceProvider, error) {
 	case types.FrontDoorModeTA, types.FrontDoorModeWebPKI, types.FrontDoorModeACME:
 	default:
 		return nil, fmt.Errorf("--front-door-mode must be %q, %q, or %q, got %q", types.FrontDoorModeTA, types.FrontDoorModeWebPKI, types.FrontDoorModeACME, cfg.frontDoorMode)
-	}
-	// Same rule as front-door-mode: the advertised TEE is a trust statement,
-	// so the deployer must state it.
-	if cfg.platform == "" {
-		return nil, fmt.Errorf("--platform is required: snp, az-snp, az-tdx, or tdx")
 	}
 	return LiveEvidenceProvider{
 		Client:     armtls.NewAttestationClient(cfg.attestationAPIURL),

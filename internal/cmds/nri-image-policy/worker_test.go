@@ -16,6 +16,7 @@ import (
 
 // workerDocument is a worker's measured config.
 const workerDocument = `
+platform: tdx
 allowlist:
   node_tcb: true
   base:
@@ -73,6 +74,21 @@ func TestWorkerConfigValidation(t *testing.T) {
 		{"containers without an image annotation", func(c *config) { c.Policy.DenyMissingAnnotation = false }, "deny_missing_annotation"},
 		{"a mesh-exempt namespace", func(c *config) { c.Mesh.ExemptNamespaces = []string{"kube-system"} }, "mesh.exempt_namespaces"},
 		{"a credential attestation port", func(c *config) { c.Mesh.CredentialAttestationPort = 8400 }, "credential_attestation_port"},
+		{
+			name:   "no platform",
+			change: func(c *config) { c.Platform = "" },
+			want:   "worker requires platform",
+		},
+		{
+			name:   "a blank platform",
+			change: func(c *config) { c.Platform = " " },
+			want:   "worker requires platform",
+		},
+		{
+			name:   "no worker and no platform",
+			change: func(c *config) { c.Worker = false; c.Policy.Mode = ModeAudit; c.Platform = "" },
+			want:   "",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg, err := parseConfig([]byte(workerDocument))

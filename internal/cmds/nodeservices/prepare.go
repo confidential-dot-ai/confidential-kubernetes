@@ -36,6 +36,9 @@ type FloorInputs struct {
 	Placeholders map[string]string
 	// Outputs are published under PublicDir, each a publicOutputNames entry.
 	Outputs map[string][]byte
+	// Platform is the node's platform for a platform-neutral image, whose
+	// baked floor has none; it is empty for an image whose floor has one.
+	Platform string
 }
 
 // Prepare publishes the Trust Authority pin as ta.json, in.Outputs and the measured NRI
@@ -103,6 +106,9 @@ func Prepare(rootDir string, in FloorInputs) error {
 	if err := setResolver(policy, in.Resolver); err != nil {
 		return err
 	}
+	if err := setPlatform(floor, in.Platform); err != nil {
+		return err
+	}
 	data, err := yaml.Marshal(floor)
 	if err != nil {
 		return err
@@ -132,6 +138,36 @@ func loadFloor(rootDir string) (floor, allowlistSection map[string]any, err erro
 		return nil, nil, fmt.Errorf("baked NRI policy missing allowlist")
 	}
 	return floor, allowlistSection, nil
+}
+
+// FloorHasPlatform reports whether the NRI floor baked into the image has its
+// platform.
+func FloorHasPlatform(rootDir string) (bool, error) {
+	floor, _, err := loadFloor(rootDir)
+	if err != nil {
+		return false, err
+	}
+	return hasPlatform(floor), nil
+}
+
+func hasPlatform(floor map[string]any) bool {
+	_, has := floor["platform"]
+	return has
+}
+
+// setPlatform sets platform in a floor without one. Exactly one of the floor
+// and the caller gives the platform.
+func setPlatform(floor map[string]any, platform string) error {
+	switch {
+	case hasPlatform(floor) && platform != "":
+		return errors.New("baked NRI policy has its platform, and staging was given another")
+	case hasPlatform(floor):
+		return nil
+	case platform == "":
+		return errors.New("baked NRI policy has no platform, and staging was given none")
+	}
+	floor["platform"] = platform
+	return nil
 }
 
 // bindTAPull points the floor's pull at the document's Trust Authority and its

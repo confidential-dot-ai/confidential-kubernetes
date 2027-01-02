@@ -29,7 +29,8 @@ import (
 // config represents the plugin configuration.
 type config struct {
 	// Platform types the armTLS identity the sandbox-digests endpoint serves
-	// to the Trust Authority, as an attestation-api platform string; empty means snp. It must
+	// to the Trust Authority, as an attestation-api platform string; empty means snp, except on a
+	// worker, which must name it. It must
 	// name the node's actual CPU TEE — Trust Authority fails closed when the certificate's
 	// TEE type and the evidence envelope's platform disagree.
 	Platform       string               `yaml:"platform"`
@@ -683,11 +684,14 @@ func (c *config) validatePod() error {
 	return c.validatePodImages()
 }
 
-// validateWorker requires a worker to enforce its policy and to exempt no
-// namespace.
+// validateWorker requires a worker to name its platform, to enforce its policy
+// and to exempt no namespace.
 func (c *config) validateWorker() error {
 	if !c.Worker {
 		return nil
+	}
+	if strings.TrimSpace(c.Platform) == "" {
+		return errors.New("worker requires platform, the node's TEE")
 	}
 	if !c.enforcesWorkerPolicy() {
 		return fmt.Errorf("worker requires allowlist.node_tcb, allowlist.base, policy.mode %q, policy.sandbox %q and policy.deny_missing_annotation", ModeFailClosed, SandboxEnforce)

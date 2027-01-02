@@ -111,20 +111,13 @@ func requireWorkerImage(rootDir string) error {
 	return nil
 }
 
-// stageDocument reads the document once, and parses it only after this
-// worker's launch binding proves it is the document the worker launched with.
-// It renders every output before writing the first.
+// stageDocument parses the document only after this worker's launch binding
+// proves it is the document the worker launched with. It renders every output
+// before writing the first.
 func stageDocument(ctx context.Context, rootDir, documentPath, tokenPath, attestationAPIURL string) error {
-	data, err := readDocument(documentPath)
+	data, err := boundDocument(ctx, rootDir, documentPath, attestationAPIURL)
 	if err != nil {
 		return err
-	}
-	err = launchbinding.VerifyLaunchBinding(ctx, attestationAPIURL, filepath.Join(rootDir, armtls.NodeJournal), data)
-	if errors.Is(err, launchbinding.ErrLaunchFileNotBound) {
-		return fmt.Errorf("--document %s is not the document this worker launched with: %w", documentPath, err)
-	}
-	if err != nil {
-		return fmt.Errorf("check this worker's launch binding: %w", err)
 	}
 	doc, err := Parse(data)
 	if err != nil {
@@ -134,7 +127,28 @@ func stageDocument(ctx context.Context, rootDir, documentPath, tokenPath, attest
 	if err != nil {
 		return err
 	}
-	return writeOutputs(rootDir, doc, token)
+	platform, err := platformInput(ctx, rootDir, attestationAPIURL)
+	if err != nil {
+		return err
+	}
+	return writeOutputs(rootDir, doc, token, platform)
+}
+
+// boundDocument reads the document once and returns it when this worker's
+// launch binding commits it.
+func boundDocument(ctx context.Context, rootDir, documentPath, attestationAPIURL string) ([]byte, error) {
+	data, err := readDocument(documentPath)
+	if err != nil {
+		return nil, err
+	}
+	err = launchbinding.VerifyLaunchBinding(ctx, attestationAPIURL, filepath.Join(rootDir, armtls.NodeJournal), data)
+	if errors.Is(err, launchbinding.ErrLaunchFileNotBound) {
+		return nil, fmt.Errorf("--document %s is not the document this worker launched with: %w", documentPath, err)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("check this worker's launch binding: %w", err)
+	}
+	return data, nil
 }
 
 // writeOutputs checks the floor it writes before writing the node address and
@@ -143,6 +157,7 @@ func writeOutputs(
 	rootDir string,
 	doc *Document,
 	token string,
+	platform string,
 ) error {
 	address, err := cmdsutil.PrimaryIPv4()
 	if err != nil {
@@ -166,6 +181,7 @@ func writeOutputs(
 		Resolver:      doc.Kubernetes.ClusterDNS,
 		Placeholders:  workerValues(name, doc.Kubernetes),
 		Outputs:       outputs,
+		Platform:      platform,
 	})
 	if err != nil {
 		return err
