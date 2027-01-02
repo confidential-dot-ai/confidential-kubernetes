@@ -1,13 +1,14 @@
 package attestv2
 
 import (
-	"bytes"
 	"encoding/json"
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"math"
 	"regexp"
+	"slices"
+	"strings"
 )
 
 const (
@@ -17,6 +18,7 @@ const (
 	MaxBundleSize = 1 << 20
 	// maxSafeInteger is the largest JSON uint the spec allows.
 	maxSafeInteger = 1<<53 - 1
+	rtlogSchema    = "confos-rtlog/v1"
 )
 
 var certificatePattern = regexp.MustCompile(`^` + pemCertificate + `(?:\r?\n)?$`)
@@ -114,10 +116,10 @@ type Head struct {
 }
 
 // DecodeBundle decodes and structurally checks an attest response. It
-// returns ErrTooLarge over MaxBundleSize before parsing. It checks only that
-// Router.RTLog, TAEvidence.RTLog and PublicLog.Entries are JSON objects: the
-// caller checks the router log with the worker profile, the TA log with the TA
-// profile, and the entries as signed chain envelopes.
+// returns ErrTooLarge over MaxBundleSize before parsing. It checks the base
+// shape of both runtime logs and of each public log entry and keeps them raw:
+// the caller checks the router log with the worker profile, the TA log with
+// the TA profile, and the entries as signed chain envelopes.
 func DecodeBundle(raw []byte) (Bundle, error) {
 	b, err := decodeExact[Bundle](raw, MaxBundleSize)
 	if err != nil {
@@ -133,13 +135,13 @@ func (b Bundle) validate() error {
 		b.Router.validate(),
 		b.Cluster.TAEvidence.validate(),
 		require(len(b.Cluster.PublicLog.Entries) > 0, "public_log needs an entry"),
-		requireObjects(b.Cluster.PublicLog.Entries...),
+		requireShape[envelope]("public_log entry", b.Cluster.PublicLog.Entries...),
 	)
 }
 
 func (r Router) validate() error {
 	return errors.Join(
-		requireObjects(r.RTLog),
+		requireShape[runtimeLog]("router rtlog", r.RTLog),
 		require(certificatePattern.MatchString(r.MeshLeafPEM), "mesh_leaf_pem must be one PEM certificate"),
 		require(r.IdentityProof.Alg == "ecdsa-sha384", "identity_proof alg must be ecdsa-sha384"),
 	)
@@ -147,7 +149,7 @@ func (r Router) validate() error {
 
 func (e TAEvidence) validate() error {
 	return errors.Join(
-		requireObjects(e.RTLog),
+		requireShape[runtimeLog]("ta_evidence rtlog", e.RTLog),
 		require(certificatePattern.MatchString(e.MeshCAPEM), "mesh_ca_pem must be one PEM certificate"),
 		require(e.ClusterID != "", "cluster_id must not be empty"),
 		require(e.Head.Seq <= maxSafeInteger, "head seq exceeds 2^53-1"),
@@ -191,11 +193,43 @@ func (b PQBinding) validate() error {
 	)
 }
 
-// requireObjects needs only the first byte: the values already parsed as JSON.
-func requireObjects(values ...json.RawMessage) error {
+// runtimeLog is the base shape of a runtime log, without a role profile.
+type runtimeLog struct {
+	Schema string         `json:"schema"`
+	Events []runtimeEvent `json:"events"`
+}
+
+type runtimeEvent struct {
+	Kind  string `json:"kind"`
+	Value string `json:"value"`
+}
+
+// envelope is the shape of a signed chain entry.
+type envelope struct {
+	BodyB64 B64 `json:"body_b64"`
+	SigB64  B64 `json:"sig_b64"`
+}
+
+func (l runtimeLog) validate() error {
+	return errors.Join(
+		require(l.Schema == rtlogSchema, "rtlog schema must be "+rtlogSchema),
+		require(l.Events != nil, "rtlog events must be an array"),
+		require(!slices.ContainsFunc(l.Events, runtimeEvent.hasNUL), "rtlog event text must not contain NUL"),
+	)
+}
+
+// NUL separates the fields of an event's digest.
+func (e runtimeEvent) hasNUL() bool {
+	return strings.ContainsRune(e.Kind, 0) || strings.ContainsRune(e.Value, 0)
+}
+
+func (envelope) validate() error { return nil }
+
+// requireShape decodes each value exactly as T and discards the result.
+func requireShape[T validated](field string, values ...json.RawMessage) error {
 	for _, v := range values {
-		if !bytes.HasPrefix(v, []byte("{")) {
-			return errors.New("runtime log and public log entry must be JSON objects")
+		if _, err := decodeExact[T](v, len(v)); err != nil {
+			return fmt.Errorf("%s: %w", field, err)
 		}
 	}
 	return nil

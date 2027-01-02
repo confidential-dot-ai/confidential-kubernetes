@@ -61,6 +61,11 @@ func TestDecodeBundleAccepts(t *testing.T) {
 		{"session idle ttl 2^53-1", pqShape, "binding.session_idle_ttl_sec", 1<<53 - 1},
 		{"session max age 1", pqShape, "binding.session_max_age_sec", 1},
 		{"session max age 2^53-1", pqShape, "binding.session_max_age_sec", 1<<53 - 1},
+		{"router rtlog without events", lbTDX, "router.rtlog.events", []any{}},
+		{"two public log entries", lbTDX, "cluster.public_log.entries", func(doc map[string]any) any {
+			entry := lookup(doc, "cluster.public_log.entries.0")
+			return []any{entry, entry}
+		}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			b, err := attestv2.DecodeBundle(marshal(t, editShape(t, tt)))
@@ -74,7 +79,7 @@ func TestDecodeBundleAccepts(t *testing.T) {
 
 func TestDecodeBundleAcceptsUnescapedText(t *testing.T) {
 	for _, tt := range []bundleEdit{
-		{"router rtlog", lbTDX, "router.rtlog", map[string]any{"note": "<>&\u2028\u2029"}},
+		{"router rtlog", lbTDX, "router.rtlog.events.0.value", "<>&\u2028\u2029"},
 		{"collateral url", lbTDX, "router.attestation.collateral.0.url", "https://vendor.example.org/<>&"},
 		{"router key id", pqRouter, "binding.router_key.key_id", "<>&\u2028\u2029"},
 	} {
@@ -110,6 +115,24 @@ func TestDecodeBundleRefuses(t *testing.T) {
 		{"issued_at 2^53", lbTDX, "cluster.ta_evidence.issued_at", 1 << 53},
 		{"no public log entries", lbTDX, "cluster.public_log.entries", []any{}},
 		{"null public log entry", lbTDX, "cluster.public_log.entries", []any{nil}},
+		{"rtlog schema v2", lbTDX, "router.rtlog.schema", "confos-rtlog/v2"},
+		{"unknown rtlog field", lbTDX, "router.rtlog.note", "x"},
+		{"null rtlog events", lbTDX, "router.rtlog.events", nil},
+		{"unknown rtlog event field", lbTDX, "router.rtlog.events.0.note", "x"},
+		{"absent rtlog event value", lbTDX, "router.rtlog.events.0.value", absent},
+		{"NUL in rtlog event kind", lbTDX, "router.rtlog.events.0.kind", "rootfs\x00"},
+		{"number as rtlog event value", lbTDX, "router.rtlog.events.0.value", 1},
+		{"NUL in ta rtlog event value", lbTDX, "cluster.ta_evidence.rtlog.events.1.value", "\x00"},
+		{"ta rtlog schema v2", lbTDX, "cluster.ta_evidence.rtlog.schema", "confos-rtlog/v2"},
+		{"unknown public log entry field", lbTDX, "cluster.public_log.entries.0.note", "x"},
+		{"absent public log entry signature", lbTDX, "cluster.public_log.entries.0.sig_b64", absent},
+		{"empty public log entry body", lbTDX, "cluster.public_log.entries.0.body_b64", ""},
+		{"non-canonical public log entry signature", lbTDX, "cluster.public_log.entries.0.sig_b64", "AB=="},
+		{"line break in public log entry body", lbTDX, "cluster.public_log.entries.0.body_b64", "AAAA\nAAAA"},
+		{"second public log entry without signature", lbTDX, "cluster.public_log.entries", func(doc map[string]any) any {
+			entry := lookup(doc, "cluster.public_log.entries.0").(map[string]any)
+			return []any{entry, map[string]any{"body_b64": entry["body_b64"]}}
+		}},
 		{"zero session idle ttl", pqShape, "binding.session_idle_ttl_sec", 0},
 		{"session idle ttl 2^53", pqShape, "binding.session_idle_ttl_sec", 1 << 53},
 		{"zero session max age", pqShape, "binding.session_max_age_sec", 0},
