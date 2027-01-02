@@ -18,10 +18,11 @@ import (
 	"github.com/confidential-dot-ai/confidential-kubernetes/pkg/operatorauth"
 )
 
-// Bump: re-copy test-vectors/bootstrap.json from the spec repo at a new commit, then update specCommit and specVectorsSHA256.
+// Bump: re-copy test-vectors/bootstrap.json and boot-schemas.json from the spec repo at a new commit, then update all three.
 const (
-	specCommit        = "0c56475593261e5c5c97decb8aa2ac47d0c2f415"
-	specVectorsSHA256 = "e8ecb855f9d22ff6017a26df4b6c83004022f68926a4ce17df5f68ef8bb32192"
+	specCommit          = "0c56475593261e5c5c97decb8aa2ac47d0c2f415"
+	specVectorsSHA256   = "e8ecb855f9d22ff6017a26df4b6c83004022f68926a4ce17df5f68ef8bb32192"
+	schemaVectorsSHA256 = "3650f7021012c2e2245e2a232dd888971546b301b1f8cd03d96748cb59410259"
 )
 
 type vectorCase struct {
@@ -166,7 +167,6 @@ func TestVerifyRefusesInvalidClusterID(t *testing.T) {
 }
 
 func TestVerifyRefusesSignedDocumentsOfAnotherShape(t *testing.T) {
-	key := newOperatorKey(t)
 	documents := map[string]string{
 		"TA unknown field":         testTA + "replicas: 3\n",
 		"TA other schema":          strings.Replace(testTA, "c8s-bootstrap/v1", "c8s-bootstrap/v2", 1),
@@ -189,9 +189,16 @@ func TestVerifyRefusesSignedDocumentsOfAnotherShape(t *testing.T) {
 	for _, field := range []string{"ta_address", "api_server", "ca_certificate", "pod_cidr", "service_cidr", "cluster_dns"} {
 		documents["worker missing "+field] = withoutLine(testWorker, field+":")
 	}
+	assertDocumentsRefused(t, documents)
+}
+
+// assertDocumentsRefused signs each document for the role its name starts with, TA or worker.
+func assertDocumentsRefused(t *testing.T, documents map[string]string) {
+	t.Helper()
+	key := newOperatorKey(t)
 	for name, raw := range documents {
 		t.Run(name, func(t *testing.T) {
-			role := map[bool]string{true: roleTA, false: roleWorker}[strings.HasPrefix(name, "TA")]
+			role := roleOf(name)
 			sig := signBootstrap(t, key, testClusterID, role, raw)
 			decodedClusterID, err := verifyAs(t, role, testClusterID, []byte(raw), sig, key)
 			if err == nil || errors.Is(err, ErrSignature) || errors.Is(err, ErrScope) || decodedClusterID != "" {
@@ -199,6 +206,10 @@ func TestVerifyRefusesSignedDocumentsOfAnotherShape(t *testing.T) {
 			}
 		})
 	}
+}
+
+func roleOf(documentName string) string {
+	return map[bool]string{true: roleTA, false: roleWorker}[strings.HasPrefix(documentName, "TA")]
 }
 
 // verifyAs verifies raw as role and returns the decoded cluster_id.
@@ -242,24 +253,30 @@ func matchesErrorClass(t *testing.T, err error, class string) bool {
 
 func readSpecVectors(t *testing.T) []vectorCase {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join("testdata", "bootstrap.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	digest := sha256.Sum256(data)
-	if hex.EncodeToString(digest[:]) != specVectorsSHA256 {
-		t.Fatalf("testdata/bootstrap.json is not the copy from spec commit %s", specCommit)
-	}
 	var vectors struct {
 		Cases []vectorCase `json:"cases"`
 	}
-	if err := strictjson.Unmarshal(data, &vectors); err != nil {
-		t.Fatalf("decode testdata/bootstrap.json: %v", err)
-	}
+	readPinnedVectors(t, "bootstrap.json", specVectorsSHA256, &vectors)
 	if len(vectors.Cases) == 0 {
 		t.Fatal("testdata/bootstrap.json has no cases")
 	}
 	return vectors.Cases
+}
+
+// readPinnedVectors decodes testdata/name after checking it is the copy from specCommit.
+func readPinnedVectors(t *testing.T, name, wantSHA256 string, out any) {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("testdata", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256.Sum256(data)
+	if hex.EncodeToString(digest[:]) != wantSHA256 {
+		t.Fatalf("testdata/%s is not the copy from spec commit %s", name, specCommit)
+	}
+	if err := strictjson.Unmarshal(data, out); err != nil {
+		t.Fatalf("decode testdata/%s: %v", name, err)
+	}
 }
 
 func newOperatorKey(t *testing.T) *ecdsa.PrivateKey {

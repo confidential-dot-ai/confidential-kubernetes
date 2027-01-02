@@ -10,7 +10,6 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"net/netip"
 	"slices"
 	"strings"
 
@@ -178,8 +177,12 @@ func checkSchemaAndScope(clusterID, role string, raw []byte) error {
 
 func decodeDocument[T document](raw []byte) (T, error) {
 	var zero, doc T
-	if err := yamlutil.Decode(raw, &doc); err != nil {
+	tree, err := yamlutil.DecodeWithTree(raw, &doc)
+	if err != nil {
 		return zero, fmt.Errorf("bootstrap.yaml: %w", err)
+	}
+	if !hasSchemaTypes(tree) {
+		return zero, errors.New("bootstrap.yaml: every value must be a non-empty string, a list or a mapping")
 	}
 	if err := doc.validate(); err != nil {
 		return zero, fmt.Errorf("bootstrap.yaml: %w", err)
@@ -190,6 +193,9 @@ func decodeDocument[T document](raw []byte) (T, error) {
 func (ta TA) validate() error {
 	if !ta.hasRequiredFields() {
 		return errors.New("a TA needs ha_endpoints, node_cidrs, pod_cidr, service_cidr and input_configmap")
+	}
+	if err := ta.checkValues(); err != nil {
+		return err
 	}
 	return checkNodeCIDRsDisjoint(ta.NodeCIDRs, ta.PodCIDR, ta.ServiceCIDR)
 }
@@ -203,7 +209,7 @@ func (w Worker) validate() error {
 	if !w.hasRequiredFields() {
 		return errors.New("a worker needs ta_address, kubernetes with all five fields, and a registry and endpoint per mirror")
 	}
-	return nil
+	return w.checkValues()
 }
 
 func (w Worker) hasRequiredFields() bool {
@@ -217,16 +223,16 @@ func isIncompleteMirror(mirror RegistryMirror) bool {
 }
 
 func checkNodeCIDRsDisjoint(nodeCIDRs []string, podCIDR, serviceCIDR string) error {
-	pod, err := parseIPv4Prefix("pod_cidr", podCIDR)
+	pod, err := parseCIDR("pod_cidr", podCIDR)
 	if err != nil {
 		return err
 	}
-	service, err := parseIPv4Prefix("service_cidr", serviceCIDR)
+	service, err := parseCIDR("service_cidr", serviceCIDR)
 	if err != nil {
 		return err
 	}
 	for _, cidr := range nodeCIDRs {
-		node, err := parseIPv4Prefix("node_cidrs", cidr)
+		node, err := parseCIDR("node_cidrs", cidr)
 		if err != nil {
 			return err
 		}
@@ -235,15 +241,4 @@ func checkNodeCIDRsDisjoint(nodeCIDRs []string, podCIDR, serviceCIDR string) err
 		}
 	}
 	return nil
-}
-
-func parseIPv4Prefix(field, cidr string) (netip.Prefix, error) {
-	prefix, err := netip.ParsePrefix(cidr)
-	if err != nil {
-		return netip.Prefix{}, fmt.Errorf("%s: %w", field, err)
-	}
-	if !prefix.Addr().Is4() {
-		return netip.Prefix{}, fmt.Errorf("%s: %s is not an IPv4 CIDR", field, cidr)
-	}
-	return prefix, nil
 }
