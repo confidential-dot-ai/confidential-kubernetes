@@ -1,9 +1,11 @@
 package routes
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"time"
 
 	"github.com/confidential-dot-ai/confidential-kubernetes/internal/jcs"
@@ -175,4 +177,83 @@ func isNormalized(p string) bool {
 func (d *DocumentV2) Valid(now time.Time) bool {
 	end := d.notBefore.Add(time.Duration(d.MaxAgeSeconds) * time.Second)
 	return !now.Before(d.notBefore) && !now.After(end)
+}
+
+// TableV2 selects the route of a DocumentV2 for a request. It is immutable,
+// and a nil TableV2 selects nothing.
+type TableV2 struct {
+	hosts    map[string]*hostTableV2
+	reserved []string
+}
+
+type hostTableV2 struct {
+	exact  map[string]RouteV2
+	prefix []RouteV2 // longest path first
+}
+
+// CompileV2 builds the TableV2 of d, which may be nil. No route serves a reserved
+// path or its descendants on any host, and each reserved path must be isNormalized.
+func CompileV2(d *DocumentV2, reserved []string) (*TableV2, error) {
+	if !allNormalized(reserved) {
+		return nil, errors.New("routes v2: reserved path is not its own NormalizePath result")
+	}
+	t := &TableV2{
+		hosts:    map[string]*hostTableV2{},
+		reserved: slices.Clone(reserved),
+	}
+	if d == nil {
+		return t, nil
+	}
+	for _, r := range d.Routes {
+		t.add(r)
+	}
+	for _, ht := range t.hosts {
+		slices.SortFunc(ht.prefix, func(a, b RouteV2) int { return cmp.Compare(len(b.Path), len(a.Path)) })
+	}
+	return t, nil
+}
+
+func allNormalized(paths []string) bool {
+	return !slices.ContainsFunc(paths, func(p string) bool { return !isNormalized(p) })
+}
+
+func (t *TableV2) add(r RouteV2) {
+	ht, ok := t.hosts[r.Host]
+	if !ok {
+		ht = &hostTableV2{exact: map[string]RouteV2{}}
+		t.hosts[r.Host] = ht
+	}
+	if r.Match == MatchExact {
+		ht.exact[r.Path] = r
+	} else {
+		ht.prefix = append(ht.prefix, r)
+	}
+}
+
+// Select returns the route for a request to host, which may carry a port, and
+// rawPath, its request-target path as received without the query. It also returns
+// the normalized path it matched, and reports false when rawPath does not
+// normalize, lies at or under a reserved path or matches no route.
+func (t *TableV2) Select(host, rawPath string) (RouteV2, string, bool) {
+	path, ok := NormalizePath(rawPath)
+	if t == nil || !ok || t.isReserved(path) {
+		return RouteV2{}, "", false
+	}
+	ht, ok := t.hosts[canonicalHost(host)]
+	if !ok {
+		return RouteV2{}, "", false
+	}
+	if r, ok := ht.exact[path]; ok {
+		return r, path, true
+	}
+	for _, r := range ht.prefix {
+		if prefixMatches(r.Path, path) {
+			return r, path, true
+		}
+	}
+	return RouteV2{}, "", false
+}
+
+func (t *TableV2) isReserved(path string) bool {
+	return slices.ContainsFunc(t.reserved, func(r string) bool { return prefixMatches(r, path) })
 }
