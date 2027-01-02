@@ -2,16 +2,21 @@ package canary
 
 import (
 	"bytes"
+	"compress/gzip"
 	"crypto/sha256"
 	"encoding/asn1"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 const (
@@ -30,11 +35,14 @@ var ErrBound = errors.New("response exceeds the scan bound")
 var errNotDER = errors.New("not DER")
 
 var (
-	pemBegin    = []byte("-----BEGIN ")
-	utf8BOM     = []byte{0xef, 0xbb, 0xbf}
-	base64Runs  = regexp.MustCompile(fmt.Sprintf(`[%[1]s]{%[2]d,}(?:\r?\n[%[1]s]+)*`, base64Alphabets, minBase64Run))
-	leadingWord = regexp.MustCompile(`^[a-z0-9]+[-_]`)
-	jsonNesting = map[json.Token]int{
+	pemBegin        = []byte("-----BEGIN ")
+	utf8BOM         = []byte{0xef, 0xbb, 0xbf}
+	percentEscape   = regexp.MustCompile(`%[0-9A-Fa-f]{2}`)
+	backslashEscape = regexp.MustCompile(`\\(?:[bfnrt"\\/]|u[0-9A-Fa-f]{4})`)
+	controlEscapes  = map[byte]byte{'b': '\b', 'f': '\f', 'n': '\n', 'r': '\r', 't': '\t'}
+	base64Runs      = regexp.MustCompile(fmt.Sprintf(`[%[1]s]{%[2]d,}(?:\r?\n[%[1]s]+)*`, base64Alphabets, minBase64Run))
+	leadingWord     = regexp.MustCompile(`^[a-z0-9]+[-_]`)
+	jsonNesting     = map[json.Token]int{
 		json.Delim('['): 1,
 		json.Delim('{'): 1,
 		json.Delim(']'): -1,
@@ -48,7 +56,10 @@ var decoders = []struct {
 	name   string
 	layers func([]byte) ([][]byte, error)
 }{
+	{name: "gzip", layers: gzipLayers},
 	{name: "json", layers: jsonLayers},
+	{name: "escape", layers: escapeLayers},
+	{name: "percent", layers: percentLayers},
 	{name: "pem", layers: pemLayers},
 	{name: "base64", layers: base64Layers},
 	{name: "der", layers: derLayers},
@@ -71,8 +82,9 @@ type scanner struct {
 // Scan returns a hit for each canary found in response or in the layers it
 // decodes, up to 8 decodings and 16 MiB of decoded layers in total. A word
 // that happens to decode as base64 counts as a decoding too. It returns
-// ErrBound beyond either bound, and an error for an empty canary set. With an
-// error it also returns the hits found before it stopped.
+// ErrBound beyond either bound, and an error for an empty canary set or a
+// damaged layer. With an error it also returns the hits found before it
+// stopped.
 func Scan(response []byte, canaries []Canary) ([]Hit, error) {
 	if err := checkCanaries(canaries); err != nil {
 		return nil, err
@@ -170,6 +182,23 @@ func (s *scanner) hits() []Hit {
 	return hits
 }
 
+// gzipLayers reads one byte past maxExpanded at most, so an oversized stream
+// trips the size bound.
+func gzipLayers(data []byte) ([][]byte, error) {
+	if !bytes.HasPrefix(data, []byte{0x1f, 0x8b, 0x08}) {
+		return nil, nil
+	}
+	reader, err := gzip.NewReader(bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	layer, err := io.ReadAll(io.LimitReader(reader, maxExpanded+1))
+	if err != nil {
+		return nil, err
+	}
+	return [][]byte{layer}, nil
+}
+
 // jsonLayers returns every key and string value of data, in document order,
 // up to the first byte that is not JSON. JSON nested deeper than 64 arrays or
 // objects is ErrBound.
@@ -189,6 +218,52 @@ func jsonLayers(data []byte) ([][]byte, error) {
 			strs = append(strs, []byte(str))
 		}
 	}
+}
+
+// escapeLayers rewrites each JSON backslash escape in text that is not one
+// JSON value, which the JSON layer reads, and keeps any other backslash. It
+// reaches JSON behind a prefix, such as HTTP headers, and text quoted by Go's %q.
+func escapeLayers(data []byte) ([][]byte, error) {
+	if !isText(data) || !backslashEscape.Match(data) || json.Valid(bytes.TrimPrefix(data, utf8BOM)) {
+		return nil, nil
+	}
+	return [][]byte{backslashEscape.ReplaceAllFunc(data, unescapeBackslash)}, nil
+}
+
+func unescapeBackslash(escape []byte) []byte {
+	if escape[1] == 'u' {
+		code, _ := strconv.ParseUint(string(escape[2:]), 16, 16)
+		return utf8.AppendRune(nil, rune(code))
+	}
+	if control, ok := controlEscapes[escape[1]]; ok {
+		return []byte{control}
+	}
+	return escape[1:]
+}
+
+// percentLayers rewrites each %XX escape in text to its byte and keeps any
+// other %.
+func percentLayers(data []byte) ([][]byte, error) {
+	if !isText(data) || !percentEscape.Match(data) {
+		return nil, nil
+	}
+	return [][]byte{percentEscape.ReplaceAllFunc(data, unescapeByte)}, nil
+}
+
+func unescapeByte(escape []byte) []byte {
+	unescaped, _ := hex.DecodeString(string(escape[1:]))
+	return unescaped
+}
+
+// isText reports whether data holds no control byte but \b \t \n \v \f \r and
+// escape, which text in UTF-8 or Latin-1 holds, as after a decoded \f or in a
+// terminal color code.
+func isText(data []byte) bool {
+	return !slices.ContainsFunc(data, isBinaryControl)
+}
+
+func isBinaryControl(b byte) bool {
+	return b < ' ' && (b < '\b' || b > '\r') && b != '\x1b'
 }
 
 // pemLayers decodes the block at each "-----BEGIN ", which may follow a label
@@ -217,7 +292,8 @@ func unindented(before, part []byte) []byte {
 
 // base64Layers decodes each value of base64 or base64url in data, padded or
 // not, and line-wrapped or not. A value next to an escape is a fragment of a
-// longer value and is skipped; the JSON layer decodes the whole value.
+// longer value and is skipped; the JSON, escape or percent layer
+// decodes the whole value.
 func base64Layers(data []byte) ([][]byte, error) {
 	var layers [][]byte
 	for _, run := range base64Runs.FindAllIndex(data, -1) {

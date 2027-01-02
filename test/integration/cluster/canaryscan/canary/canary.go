@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"regexp"
+	"strings"
 )
 
 const tokenPrefix = "canary-"
@@ -42,7 +43,13 @@ func New(field, token string) (Canary, error) {
 }
 
 func textForms(text []byte) [][]byte {
-	return append([][]byte{text}, alignedBase64Forms(text)...)
+	return append(withHex(text), alignedBase64Forms(text)...)
+}
+
+// withHex returns data and its hex in lowercase and in uppercase.
+func withHex(data []byte) [][]byte {
+	lower := hex.EncodeToString(data)
+	return [][]byte{data, []byte(lower), []byte(strings.ToUpper(lower))}
 }
 
 // alignedBase64Forms returns the base64 forms of data at each byte alignment
